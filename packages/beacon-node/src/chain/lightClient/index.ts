@@ -59,6 +59,10 @@ import {
 } from "./proofs.js";
 
 export type LightClientServerOpts = {
+  /**
+   * Test only. Keeps the server constructed but disables collection, `updateHead` and `initAnchor`,
+   * for spec tests that drive the chain through deep reorgs without serving light clients.
+   */
   disableLightClientServerOnImportBlockHead?: boolean;
   disableLightClientServer?: boolean;
 };
@@ -308,8 +312,6 @@ export class LightClientServer {
     postState: IBeaconStateViewAltair,
     parentBlockSlot: Slot
   ): Promise<void> {
-    // TEMP: To disable this functionality for fork_choice spec tests, together with `updateHead` and
-    // `initAnchor`. Since the tests have deep-reorgs attested data is not available often printing lots of error logs.
     if (this.opts.disableLightClientServerOnImportBlockHead) {
       return Promise.resolve();
     }

@@ -84,96 +84,131 @@ export const dataCollection: TestRunnerFn<DataCollectionTestCase, void> = (fork)
       ) as unknown as BeaconStateAllForks;
       const config = createBeaconConfig(pickConfigForkValues(testcase.config), state.genesisValidatorsRoot);
 
-      const {db, close} = await startIsolatedTmpBeaconDb(config, "lodestar-lc-data-collection-");
-      try {
-        const server = new LightClientServer(
-          {},
-          {
-            config,
-            db,
-            // Head selection is driven by the vectors, so updates are never treated as recent
-            clock: {currentSlot: Number.MAX_SAFE_INTEGER} as never,
-            metrics: null,
-            emitter: {emit: () => {}} as never,
-            logger,
-            signal: new AbortController().signal,
-          }
-        );
+      // Collect each block before its head is reported, then in import order where fork choice reports the
+      // head synchronously while collection is deferred, so the head has to be reconciled once collected
+      await replay(false);
+      await replay(true);
 
-        const genesisState = createCachedBeaconStateTest(state, config);
-        const genesisHeader = {
-          ...genesisState.latestBlockHeader.toValue(),
-          stateRoot: genesisState.hashTreeRoot(),
-        };
-        const genesisRoot = toRootHex(ssz.phase0.BeaconBlockHeader.hashTreeRoot(genesisHeader));
-
-        const statesByRoot = new Map<RootHex, CachedBeaconStateAllForks>([[genesisRoot, genesisState]]);
-
-        // Genesis is never imported, but it is a valid bootstrap target and the first block attests to it
-        const genesisView = new BeaconStateView(genesisState) as IBeaconStateViewAltair;
-        const genesisBlock = createGenesisBlock(config, genesisView).message as BeaconBlock<ForkPostAltair>;
-        const genesisLightClientHeader = blockToLightClientHeader(fork as ForkPostAltair, genesisBlock);
-        expect(toRootHex(ssz.phase0.BeaconBlockHeader.hashTreeRoot(genesisLightClientHeader.beacon))).toEqual(
-          genesisRoot
-        );
-        await server.initAnchor(fromHex(genesisRoot), genesisLightClientHeader, genesisView);
-
-        const getFile = (name: string): Uint8Array => {
-          const bytes = testcase.files.get(name);
-          if (!bytes) throw Error(`File ${name} not found`);
-          return bytes;
-        };
-
-        const forkOfDigest = (digestHex: string): ForkPostAltair =>
-          config.forkDigest2ForkBoundary(fromHex(digestHex)).fork as ForkPostAltair;
-
-        for (const [i, step] of testcase.steps.entries()) {
-          try {
-            if (isNewBlockStep(step)) {
-              const blockFork = forkOfDigest(step.new_block.fork_digest);
-              const signedBlock = sszTypesFor(blockFork).SignedBeaconBlock.deserialize(
-                getFile(step.new_block.data)
-              ) as SignedBeaconBlock;
-              const parentRootHex = toRootHex(signedBlock.message.parentRoot);
-              const preState = statesByRoot.get(parentRootHex);
-              if (!preState) {
-                throw Error(`No post state for parent ${parentRootHex}`);
-              }
-
-              const block = signedBlock.message as BeaconBlock<ForkPostAltair>;
-              const postState = stateTransition(preState, signedBlock, {
-                executionPayloadStatus: ExecutionPayloadStatus.valid,
-                dataAvailabilityStatus: DataAvailabilityStatus.Available,
-                verifyProposer: false,
-                verifyStateRoot: true,
-              });
-              const blockRootHex = toRootHex(
-                ssz.phase0.BeaconBlockHeader.hashTreeRoot(blockToLightClientHeader(blockFork, block).beacon)
-              );
-
-              await server.onImportBlock(
-                block,
-                new BeaconStateView(postState) as IBeaconStateViewAltair,
-                preState.slot
-              );
-              statesByRoot.set(blockRootHex, postState);
-            } else {
-              const {head_block_root: headRootHex, checks} = step.new_head;
-              const headState = statesByRoot.get(headRootHex);
-              if (!headState) {
-                throw Error(`No post state for head ${headRootHex}`);
-              }
-
-              await server.updateHead(fromHex(headRootHex), headState.finalizedCheckpoint);
-              await runChecks(server, config, getFile, headState, checks);
+      async function replay(headFirst: boolean): Promise<void> {
+        const {db, close} = await startIsolatedTmpBeaconDb(config, "lodestar-lc-data-collection-");
+        let deferredHeads = 0;
+        try {
+          const server = new LightClientServer(
+            {},
+            {
+              config,
+              db,
+              // Head selection is driven by the vectors, so updates are never treated as recent
+              clock: {currentSlot: Number.MAX_SAFE_INTEGER} as never,
+              metrics: null,
+              emitter: {emit: () => {}} as never,
+              logger,
+              signal: new AbortController().signal,
             }
-          } catch (e) {
-            (e as Error).message = `Error on step ${i}: ${(e as Error).message}`;
-            throw e;
+          );
+
+          const genesisState = createCachedBeaconStateTest(
+            sszTypesFor(fork).BeaconState.deserializeToViewDU(testcase.initial_state) as unknown as BeaconStateAllForks,
+            config
+          );
+          const genesisHeader = {
+            ...genesisState.latestBlockHeader.toValue(),
+            stateRoot: genesisState.hashTreeRoot(),
+          };
+          const genesisRoot = toRootHex(ssz.phase0.BeaconBlockHeader.hashTreeRoot(genesisHeader));
+
+          const statesByRoot = new Map<RootHex, CachedBeaconStateAllForks>([[genesisRoot, genesisState]]);
+
+          // Genesis is never imported, but it is a valid bootstrap target and the first block attests to it
+          const genesisView = new BeaconStateView(genesisState) as IBeaconStateViewAltair;
+          const genesisBlock = createGenesisBlock(config, genesisView).message as BeaconBlock<ForkPostAltair>;
+          const genesisLightClientHeader = blockToLightClientHeader(fork as ForkPostAltair, genesisBlock);
+          expect(toRootHex(ssz.phase0.BeaconBlockHeader.hashTreeRoot(genesisLightClientHeader.beacon))).toEqual(
+            genesisRoot
+          );
+          await server.initAnchor(fromHex(genesisRoot), genesisLightClientHeader, genesisView);
+
+          const getFile = (name: string): Uint8Array => {
+            const bytes = testcase.files.get(name);
+            if (!bytes) throw Error(`File ${name} not found`);
+            return bytes;
+          };
+
+          const forkOfDigest = (digestHex: string): ForkPostAltair =>
+            config.forkDigest2ForkBoundary(fromHex(digestHex)).fork as ForkPostAltair;
+
+          let appliedHeadRootHex: RootHex | null = null;
+          for (const [i, step] of testcase.steps.entries()) {
+            try {
+              if (isNewBlockStep(step)) {
+                const blockFork = forkOfDigest(step.new_block.fork_digest);
+                const signedBlock = sszTypesFor(blockFork).SignedBeaconBlock.deserialize(
+                  getFile(step.new_block.data)
+                ) as SignedBeaconBlock;
+                const parentRootHex = toRootHex(signedBlock.message.parentRoot);
+                const preState = statesByRoot.get(parentRootHex);
+                if (!preState) {
+                  throw Error(`No post state for parent ${parentRootHex}`);
+                }
+
+                const block = signedBlock.message as BeaconBlock<ForkPostAltair>;
+                const postState = stateTransition(preState, signedBlock, {
+                  executionPayloadStatus: ExecutionPayloadStatus.valid,
+                  dataAvailabilityStatus: DataAvailabilityStatus.Available,
+                  verifyProposer: false,
+                  verifyStateRoot: true,
+                });
+                const blockRootHex = toRootHex(
+                  ssz.phase0.BeaconBlockHeader.hashTreeRoot(blockToLightClientHeader(blockFork, block).beacon)
+                );
+
+                const nextStep = testcase.steps[i + 1];
+                const becomesHead =
+                  headFirst &&
+                  nextStep !== undefined &&
+                  !isNewBlockStep(nextStep) &&
+                  nextStep.new_head.head_block_root === blockRootHex;
+                if (becomesHead) {
+                  await server.updateHead(fromHex(blockRootHex), postState.finalizedCheckpoint);
+                  expect(server["pendingHead"]?.blockRootHex).toEqual(blockRootHex);
+                }
+
+                await server.onImportBlock(
+                  block,
+                  new BeaconStateView(postState) as IBeaconStateViewAltair,
+                  preState.slot
+                );
+                statesByRoot.set(blockRootHex, postState);
+
+                if (becomesHead) {
+                  expect(server["pendingHead"]).toBeNull();
+                  appliedHeadRootHex = blockRootHex;
+                  deferredHeads++;
+                }
+              } else {
+                const {head_block_root: headRootHex, checks} = step.new_head;
+                const headState = statesByRoot.get(headRootHex);
+                if (!headState) {
+                  throw Error(`No post state for head ${headRootHex}`);
+                }
+
+                if (appliedHeadRootHex !== headRootHex) {
+                  await server.updateHead(fromHex(headRootHex), headState.finalizedCheckpoint);
+                }
+                appliedHeadRootHex = null;
+                await runChecks(server, config, getFile, headState, checks);
+              }
+            } catch (e) {
+              (e as Error).message = `Error on step ${i}: ${(e as Error).message}`;
+              throw e;
+            }
           }
+          if (headFirst) {
+            expect(deferredHeads).toBeGreaterThan(0);
+          }
+        } finally {
+          await close();
         }
-      } finally {
-        await close();
       }
     },
     options: {
