@@ -151,7 +151,7 @@ export const dataCollection: TestRunnerFn<DataCollectionTestCase, void> = (fork)
                 ssz.phase0.BeaconBlockHeader.hashTreeRoot(blockToLightClientHeader(blockFork, block).beacon)
               );
 
-              await server.onImportBlockHead(
+              await server.onImportBlock(
                 block,
                 new BeaconStateView(postState) as IBeaconStateViewAltair,
                 preState.slot

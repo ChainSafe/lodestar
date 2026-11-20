@@ -1,4 +1,5 @@
 import {describe, expect, it, vi} from "vitest";
+import {routes} from "@lodestar/api";
 import {createBeaconConfig, createChainForkConfig, defaultChainConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {testLogger} from "@lodestar/logger/test-utils";
@@ -94,7 +95,7 @@ describe("Gloas light client server", () => {
 
       // Exercise the real import path and repository codec that rejected the old
       // native shared multiproof, then read the persisted witness back from disk.
-      await server["onImportBlock"](block, native, block.slot - 1);
+      await server["collectBlockData"](block, native, block.slot - 1);
       native.release();
       const witness = await db.syncCommitteeWitness.get(blockRoot);
       if (!witness) throw Error("Expected a persisted sync committee witness");
@@ -240,6 +241,7 @@ describe("Gloas light client server", () => {
       latestSignatureSlot: gloasSlot,
       finalizedCheckpoint: null,
       finalityBranch: null,
+      hasCompleteHistory: true,
     };
 
     const built = await server["buildUpdate"](ssz.altair.SyncAggregate.defaultValue(), gloasSlot + 1, attestedData);
@@ -293,8 +295,13 @@ describe("Gloas light client server", () => {
 
 describe("LightClientServer.updateHead", () => {
   const MAX_CACHED_SLOTS = 4 * EPOCHS_PER_SYNC_COMMITTEE_PERIOD * SLOTS_PER_EPOCH;
+  const finalizedCheckpoint = {epoch: 0, root: new Uint8Array(32)};
 
-  function chainOf(slots: number[], tag = 0): Map<string, BlockLightClientCache> {
+  function chainOf(
+    slots: number[],
+    opts: {tag?: number; hasCompleteHistory?: boolean; withBestUpdate?: boolean} = {}
+  ): Map<string, BlockLightClientCache> {
+    const {tag = 0, hasCompleteHistory = true, withBestUpdate = true} = opts;
     const map = new Map<string, BlockLightClientCache>();
     let parent: Uint8Array = new Uint8Array(32);
     for (const slot of slots) {
@@ -303,7 +310,8 @@ describe("LightClientServer.updateHead", () => {
       // Distinguishes branches that hold blocks at the same slots
       data.attestedHeader.beacon.proposerIndex = tag;
       data.blockRoot = ssz.phase0.BeaconBlockHeader.hashTreeRoot(data.attestedHeader.beacon);
-      data.bestUpdateRoot = toRootHex(data.blockRoot);
+      data.bestUpdateRoot = withBestUpdate ? toRootHex(data.blockRoot) : null;
+      data.hasCompleteHistory = hasCompleteHistory;
       data.latestSignatureSlot = slot;
       map.set(toRootHex(data.blockRoot), data);
       parent = data.blockRoot;
@@ -333,10 +341,13 @@ describe("LightClientServer.updateHead", () => {
         delete: deleteBestUpdate,
       },
       syncCommitteeWitness: {
+        // Satisfies both the pre-Electra witness count and the post-Gloas branch requirement
         get: vi.fn(async () => ({
           witness: zeroBranch(4),
           currentSyncCommitteeRoot: new Uint8Array(32).fill(0xaa),
           nextSyncCommitteeRoot: new Uint8Array(32).fill(0xbb),
+          currentSyncCommitteeBranch: zeroBranch(CURRENT_SYNC_COMMITTEE_DEPTH_GLOAS),
+          nextSyncCommitteeBranch: zeroBranch(NEXT_SYNC_COMMITTEE_DEPTH_GLOAS),
         })),
         put: vi.fn(async () => undefined),
       },
@@ -392,7 +403,7 @@ describe("LightClientServer.updateHead", () => {
     head.latestSignatureSlot = headSlot;
     server["blockData"].set(toRootHex(head.blockRoot), head);
 
-    await server.updateHead(head.blockRoot, {epoch: 0, root: new Uint8Array(32)});
+    await server.updateHead(head.blockRoot, finalizedCheckpoint);
 
     expect(deleteBestUpdate).not.toHaveBeenCalled();
     expect(putBestUpdate).not.toHaveBeenCalled();
@@ -400,8 +411,8 @@ describe("LightClientServer.updateHead", () => {
 
   it("replaces the served update when the canonical branch changed at the same slots", async () => {
     const attestedSlot = SLOTS_PER_EPOCH + 4;
-    const stale = chainOf([attestedSlot, attestedSlot + 1], 1);
-    const {server, putBestUpdate} = createServer(null);
+    const stale = chainOf([attestedSlot, attestedSlot + 1], {tag: 1});
+    const {server} = createServer(null);
     const staleBuilt = await server["buildUpdate"](
       blockAt(stale, attestedSlot + 1).syncAggregate,
       attestedSlot + 1,
@@ -409,24 +420,17 @@ describe("LightClientServer.updateHead", () => {
     );
     if (!staleBuilt) throw Error("Expected a built update");
 
-    // Serve the stale branch first
-    const stored = staleBuilt.update;
-    const canonical = chainOf([attestedSlot, attestedSlot + 1], 2);
-    const withStored = createServer(stored);
+    const canonical = chainOf([attestedSlot, attestedSlot + 1], {tag: 2});
+    const withStored = createServer(staleBuilt.update);
     setBlockData(withStored.server, canonical);
 
-    await withStored.server.updateHead(blockAt(canonical, attestedSlot + 1).blockRoot, {
-      epoch: 0,
-      root: new Uint8Array(32),
-    });
+    await withStored.server.updateHead(blockAt(canonical, attestedSlot + 1).blockRoot, finalizedCheckpoint);
 
     expect(withStored.putBestUpdate).toHaveBeenCalledTimes(1);
     const written = withStored.putBestUpdate.mock.calls[0][1] as LightClientUpdate;
     expect(toRootHex(ssz.phase0.BeaconBlockHeader.hashTreeRoot(written.attestedHeader.beacon))).toEqual(
       toRootHex(blockAt(canonical, attestedSlot).blockRoot)
     );
-    expect(written.attestedHeader.beacon.slot).toEqual(stored.attestedHeader.beacon.slot);
-    expect(putBestUpdate).not.toHaveBeenCalled();
   });
 
   it("does not rewrite the served update when the head is reported again", async () => {
@@ -475,6 +479,81 @@ describe("LightClientServer.updateHead", () => {
     const remaining = [...server["blockData"].values()].map((data) => data.attestedHeader.beacon.slot);
     expect(remaining.sort((a, b) => a - b)).toEqual([40, 50]);
   });
+
+  it("removes the served update when the complete canonical branch has none", async () => {
+    const {server, deleteBestUpdate} = createServer(ssz.gloas.LightClientUpdate.defaultValue());
+    setBlockData(server, chainOf([gloasSlot, gloasSlot + 1], {withBestUpdate: false}));
+
+    await server.updateHead(blockAt(chainOf([gloasSlot, gloasSlot + 1]), gloasSlot + 1).blockRoot, finalizedCheckpoint);
+
+    expect(deleteBestUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the served update when its history was pruned by the stalled finality bound", async () => {
+    const {server, deleteBestUpdate} = createServer(ssz.gloas.LightClientUpdate.defaultValue());
+    const chain = chainOf([gloasSlot, gloasSlot + 1], {withBestUpdate: false, hasCompleteHistory: false});
+    setBlockData(server, chain);
+
+    await server.updateHead(blockAt(chain, gloasSlot + 1).blockRoot, finalizedCheckpoint);
+
+    expect(deleteBestUpdate).not.toHaveBeenCalled();
+  });
+
+  it("defers a head whose block was not collected yet", async () => {
+    const {server, deleteBestUpdate} = createServer(ssz.gloas.LightClientUpdate.defaultValue());
+    const unknownRoot = new Uint8Array(32).fill(0xee);
+
+    await server.updateHead(unknownRoot, finalizedCheckpoint);
+
+    expect(server["pendingHead"]?.blockRootHex).toBe(toRootHex(unknownRoot));
+    expect(deleteBestUpdate).not.toHaveBeenCalled();
+  });
+
+  it("only pushes the optimistic update when it changes", async () => {
+    const emit = vi.fn();
+    const {server: dbServer} = createServerForFinalityTest();
+    const server = new LightClientServer(
+      {},
+      {
+        config,
+        db: dbServer["db"],
+        clock: {currentSlot: gloasSlot + 2} as never,
+        metrics: null,
+        emitter: {emit} as never,
+        logger: {debug: vi.fn(), error: vi.fn()} as never,
+        signal: new AbortController().signal,
+      }
+    );
+    const chain = chainOf([gloasSlot, gloasSlot + 1, gloasSlot + 2]);
+    for (const slot of [gloasSlot + 1, gloasSlot + 2]) {
+      blockAt(chain, slot).latestSignatureSlot = gloasSlot + 1;
+    }
+    setBlockData(server, chain);
+
+    await server.updateHead(blockAt(chain, gloasSlot + 1).blockRoot, finalizedCheckpoint);
+    await server.updateHead(blockAt(chain, gloasSlot + 2).blockRoot, finalizedCheckpoint);
+
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit.mock.calls[0][0]).toBe(routes.events.EventType.lightClientOptimisticUpdate);
+    expect(server.getFinalityUpdate()).toBeNull();
+  });
+
+  it("bounds non-finalized data to four sync periods below the head", async () => {
+    const {server} = createServer(null);
+    const headSlot = gloasSlot + MAX_CACHED_SLOTS + 16;
+    setBlockData(
+      server,
+      chainOf([headSlot - MAX_CACHED_SLOTS - 1, headSlot - MAX_CACHED_SLOTS, headSlot], {withBestUpdate: false})
+    );
+
+    await server.updateHead(
+      blockAt(chainOf([headSlot - MAX_CACHED_SLOTS - 1, headSlot - MAX_CACHED_SLOTS, headSlot]), headSlot).blockRoot,
+      finalizedCheckpoint
+    );
+
+    const remaining = [...server["blockData"].values()].map((data) => data.attestedHeader.beacon.slot);
+    expect(remaining.sort((a, b) => a - b)).toEqual([headSlot - MAX_CACHED_SLOTS, headSlot]);
+  });
 });
 
 function createStubBlock(slot: number): BeaconBlock<ForkPostAltair> {
@@ -514,6 +593,7 @@ function createBlockData(slot: number): BlockLightClientCache {
     latestSignatureSlot: slot,
     finalizedCheckpoint: null,
     finalityBranch: null,
+    hasCompleteHistory: true,
   };
 }
 
