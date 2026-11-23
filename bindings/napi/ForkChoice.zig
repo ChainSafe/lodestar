@@ -53,8 +53,9 @@ const NO_INDEX: u32 = std.math.maxInt(u32);
 /// An indexed attestation covers at most every committee of one slot.
 const max_attesting_indices = preset.MAX_VALIDATORS_PER_COMMITTEE * preset.MAX_COMMITTEES_PER_SLOT;
 
-/// Heap-allocated so the store's provider can point at it for the life of the instance.
-const Inner = struct {
+/// Shares the store, config, and JS provider callbacks with regen independently of
+/// the binding shell. Heap allocation keeps the provider context and store pointers stable.
+const NativeStore = struct {
     store: Store,
     config_rc: *OwnedConfigRc,
     justified_balances: napi.Ref,
@@ -69,9 +70,22 @@ const Inner = struct {
     validator_count: u64,
     /// Set while a provider runs or its result is read, getters included: the store is mid-call.
     in_provider: bool = false,
-};
 
-inner: *Inner,
+    pub fn deinit(self: *NativeStore) void {
+        self.store.deinit();
+        self.indices.deinit(allocator);
+        self.indices_2.deinit(allocator);
+        self.justified_balances.delete() catch {};
+        self.slot_committee_members.delete() catch {};
+        if (self.state_balance_increments) |ref| ref.delete() catch {};
+        if (self.checkpoint_balance_source) |ref| ref.delete() catch {};
+        if (self.pulled_up_balance_source) |ref| ref.delete() catch {};
+        self.config_rc.unref();
+    }
+};
+pub const NativeStoreRc = @import("state_transition").RefCount(NativeStore);
+
+native_store_rc: *NativeStoreRc,
 const ForkChoice = @This();
 
 /// `anchor` is a block summary (see `onBlock`) whose `slot` is the anchor block's slot
@@ -117,9 +131,7 @@ pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Val
     var ancestors_buffer: [fork_choice.MAX_ANCHOR_ANCESTORS]fork_choice.AnchorAncestor = undefined;
     const ancestors = if (unfinalized_ancestors) |array| try anchorAncestors(array, &ancestors_buffer) else null;
 
-    const inner = try allocator.create(Inner);
-    errdefer allocator.destroy(inner);
-    inner.* = .{
+    const native_store_rc = try NativeStoreRc.create(allocator, .{
         .store = undefined,
         .config_rc = config_rc,
         .justified_balances = justified_balances,
@@ -128,28 +140,20 @@ pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Val
         .checkpoint_balance_source = checkpoint_balance_source,
         .pulled_up_balance_source = pulled_up_balance_source,
         .validator_count = validator_count,
-    };
+    });
+    errdefer allocator.destroy(native_store_rc);
+    const inner = &native_store_rc.instance;
     const state_provider: fork_choice.StateProvider = .{ .ctx = inner, .vtable = &provider_vtable };
     inner.store = if (ancestors) |list|
         try Store.initFromUnfinalizedSummary(allocator, beacon_config, genesis, summary, state_slot, list, state_provider)
     else
         try Store.initFromSummary(allocator, beacon_config, genesis, summary, state_slot, state_provider);
     if (fast_confirmation) inner.fast_confirmation = .init(&inner.store);
-    return .{ .inner = inner };
+    return .{ .native_store_rc = native_store_rc };
 }
 
 pub fn deinit(self: *ForkChoice) void {
-    const inner = self.inner;
-    inner.store.deinit();
-    inner.indices.deinit(allocator);
-    inner.indices_2.deinit(allocator);
-    inner.justified_balances.delete() catch {};
-    inner.slot_committee_members.delete() catch {};
-    if (inner.state_balance_increments) |ref| ref.delete() catch {};
-    if (inner.checkpoint_balance_source) |ref| ref.delete() catch {};
-    if (inner.pulled_up_balance_source) |ref| ref.delete() catch {};
-    inner.config_rc.unref();
-    allocator.destroy(inner);
+    self.native_store_rc.unref();
 }
 
 fn functionRef(env: napi.Env, object: napi.Value, comptime name: [:0]const u8) !napi.Ref {
@@ -165,7 +169,7 @@ fn callProvider(env: napi.Env, ref: napi.Ref, args: anytype) !napi.Value {
 }
 
 fn enter(self: *ForkChoice) !void {
-    if (self.inner.in_provider) return error.ReentrantCall;
+    if (self.native_store_rc.instance.in_provider) return error.ReentrantCall;
 }
 
 const provider_vtable: fork_choice.StateProvider.VTable = .{
@@ -177,7 +181,7 @@ const provider_vtable: fork_choice.StateProvider.VTable = .{
 };
 
 fn providerJustifiedBalances(ctx: *anyopaque, gpa: std.mem.Allocator, checkpoint: Checkpoint) anyerror!fork_choice.JustifiedBalances {
-    const inner: *Inner = @ptrCast(@alignCast(ctx));
+    const inner: *NativeStore = @ptrCast(@alignCast(ctx));
     inner.in_provider = true;
     defer inner.in_provider = false;
     const env = js.env();
@@ -197,7 +201,7 @@ fn providerJustifiedBalances(ctx: *anyopaque, gpa: std.mem.Allocator, checkpoint
 }
 
 fn providerSlotCommitteeMembers(ctx: *anyopaque, gpa: std.mem.Allocator, root: Root, slot: Slot, out: *std.ArrayList(ValidatorIndex)) anyerror!void {
-    const inner: *Inner = @ptrCast(@alignCast(ctx));
+    const inner: *NativeStore = @ptrCast(@alignCast(ctx));
     inner.in_provider = true;
     defer inner.in_provider = false;
     const env = js.env();
@@ -213,7 +217,7 @@ fn providerSlotCommitteeMembers(ctx: *anyopaque, gpa: std.mem.Allocator, root: R
 }
 
 fn providerStateBalanceIncrements(ctx: *anyopaque, _: std.mem.Allocator, root: Root, validators: []const ValidatorIndex, out: []u16) anyerror!void {
-    const inner: *Inner = @ptrCast(@alignCast(ctx));
+    const inner: *NativeStore = @ptrCast(@alignCast(ctx));
     const ref = inner.state_balance_increments orelse {
         @memset(out, 0);
         return;
@@ -230,7 +234,7 @@ fn providerStateBalanceIncrements(ctx: *anyopaque, _: std.mem.Allocator, root: R
 }
 
 fn providerCheckpointBalanceSource(ctx: *anyopaque, gpa: std.mem.Allocator, checkpoint: Checkpoint) anyerror!fork_choice.BalanceSource {
-    const inner: *Inner = @ptrCast(@alignCast(ctx));
+    const inner: *NativeStore = @ptrCast(@alignCast(ctx));
     const ref = inner.checkpoint_balance_source orelse return error.FastConfirmationUnsupported;
     inner.in_provider = true;
     defer inner.in_provider = false;
@@ -243,7 +247,7 @@ fn providerCheckpointBalanceSource(ctx: *anyopaque, gpa: std.mem.Allocator, chec
 }
 
 fn providerPulledUpBalanceSource(ctx: *anyopaque, gpa: std.mem.Allocator, root: Root, epoch: fork_choice.store.Epoch) anyerror!fork_choice.BalanceSource {
-    const inner: *Inner = @ptrCast(@alignCast(ctx));
+    const inner: *NativeStore = @ptrCast(@alignCast(ctx));
     const ref = inner.pulled_up_balance_source orelse return error.FastConfirmationUnsupported;
     inner.in_provider = true;
     defer inner.in_provider = false;
@@ -375,7 +379,7 @@ fn toAttestationData(object: napi.Value) !AttestationData {
 }
 
 /// Each epoch transition since finality, one ahead of the clock, adds at most `MAX_PENDING_DEPOSITS_PER_EPOCH` validators.
-fn validatorLimit(inner: *const Inner) u64 {
+fn validatorLimit(inner: *const NativeStore) u64 {
     const store = &inner.store;
     const epochs = @max(1, (store.currentSlot() / preset.SLOTS_PER_EPOCH + 1) -| store.finalized_checkpoint.epoch);
     return inner.validator_count +| preset.MAX_PENDING_DEPOSITS_PER_EPOCH *| epochs;
@@ -395,13 +399,13 @@ fn widenIndices(list: *std.ArrayList(ValidatorIndex), indices: []const u32, limi
 
 fn blockArg(self: *const ForkChoice, value: js.Number) !BlockIndex {
     const index = try value.toU32Exact();
-    if (index >= self.inner.store.blockCount()) return error.InvalidBlockIndex;
+    if (index >= self.native_store_rc.instance.store.blockCount()) return error.InvalidBlockIndex;
     return index;
 }
 
 fn nodeArg(self: *const ForkChoice, value: js.Number) !ForkChoiceNode {
     const node = fork_choice.store.nodeAt(try value.toU32Exact());
-    if (node.block >= self.inner.store.blockCount()) return error.InvalidNodeId;
+    if (node.block >= self.native_store_rc.instance.store.blockCount()) return error.InvalidNodeId;
     return node;
 }
 
@@ -412,25 +416,25 @@ fn nodeNumber(node: ForkChoiceNode) js.Number {
 // --- time -------------------------------------------------------------------------
 
 pub fn timeMs(self: *ForkChoice) js.Number {
-    return js.Number.from(self.inner.store.time_ms);
+    return js.Number.from(self.native_store_rc.instance.store.time_ms);
 }
 
 pub fn currentSlot(self: *ForkChoice) js.Number {
-    return js.Number.from(self.inner.store.currentSlot());
+    return js.Number.from(self.native_store_rc.instance.store.currentSlot());
 }
 
 /// Spec `compute_time_at_slot_ms`.
 pub fn timeAtSlotMs(self: *ForkChoice, slot: js.Number) !js.Number {
     try self.enter();
-    return js.Number.from(self.inner.store.slotStartMs(try slot.toSafeInteger()));
+    return js.Number.from(self.native_store_rc.instance.store.slotStartMs(try slot.toSafeInteger()));
 }
 
 /// Spec `on_tick`. Time does not run backwards: an earlier `time_ms` is ignored.
 pub fn onTick(self: *ForkChoice, time_ms: js.Number) !void {
     try self.enter();
     const time = try time_ms.toSafeInteger();
-    if (time <= self.inner.store.time_ms) return;
-    try self.inner.store.onTick(time);
+    if (time <= self.native_store_rc.instance.store.time_ms) return;
+    try self.native_store_rc.instance.store.onTick(time);
 }
 
 // --- handlers ---------------------------------------------------------------------
@@ -438,11 +442,11 @@ pub fn onTick(self: *ForkChoice, time_ms: js.Number) !void {
 /// Spec `on_block` from the block's facts. Returns the block's index.
 pub fn onBlock(self: *ForkChoice, block: js.Value) !js.Number {
     try self.enter();
-    const store = &self.inner.store;
+    const store = &self.native_store_rc.instance.store;
     const summary = try blockSummary(store.config, block.toValue());
     const validator_count = try summaryValidatorCount(block.toValue());
     try store.onBlockSummary(summary);
-    self.inner.validator_count = @max(self.inner.validator_count, validator_count);
+    self.native_store_rc.instance.validator_count = @max(self.native_store_rc.instance.validator_count, validator_count);
     return js.Number.from(store.blockIndex(summary.root).?);
 }
 
@@ -465,8 +469,8 @@ pub fn onAttestation(
         .source = .{ .epoch = 0, .root = constants.ZERO_HASH },
         .target = .{ .epoch = try target_epoch.toSafeInteger(), .root = try rootArg(target_root) },
     };
-    const indices = try widenIndices(&self.inner.indices, try attesting_indices.toSlice(), validatorLimit(self.inner));
-    try self.inner.store.onAttestationData(&data, indices, try is_from_block.toBool());
+    const indices = try widenIndices(&self.native_store_rc.instance.indices, try attesting_indices.toSlice(), validatorLimit(&self.native_store_rc.instance));
+    try self.native_store_rc.instance.store.onAttestationData(&data, indices, try is_from_block.toBool());
 }
 
 /// Spec `on_attester_slashing` for two attestations verified against the justified
@@ -479,12 +483,12 @@ pub fn onAttesterSlashing(
     indices_2: js.Uint32Array,
 ) !void {
     try self.enter();
-    const limit = validatorLimit(self.inner);
+    const limit = validatorLimit(&self.native_store_rc.instance);
     const attestation_1 = try toAttestationData(data_1.toValue());
     const attestation_2 = try toAttestationData(data_2.toValue());
-    const wide_1 = try widenIndices(&self.inner.indices, try indices_1.toSlice(), limit);
-    const wide_2 = try widenIndices(&self.inner.indices_2, try indices_2.toSlice(), limit);
-    try self.inner.store.onAttesterSlashingData(&attestation_1, wide_1, &attestation_2, wide_2);
+    const wide_1 = try widenIndices(&self.native_store_rc.instance.indices, try indices_1.toSlice(), limit);
+    const wide_2 = try widenIndices(&self.native_store_rc.instance.indices_2, try indices_2.toSlice(), limit);
+    try self.native_store_rc.instance.store.onAttesterSlashingData(&attestation_1, wide_1, &attestation_2, wide_2);
 }
 
 /// Spec `notify_ptc_messages` for one indexed payload attestation: `positions` are the
@@ -498,7 +502,7 @@ pub fn onPtcVotes(
     blob_data_available: js.Boolean,
 ) !void {
     try self.enter();
-    try self.inner.store.onPtcVotes(
+    try self.native_store_rc.instance.store.onPtcVotes(
         try rootArg(beacon_block_root),
         try slot.toSafeInteger(),
         try positions.toSlice(),
@@ -517,7 +521,7 @@ pub fn onExecutionPayload(
 ) !void {
     try self.enter();
     const satisfied: ?bool = if (inclusion_list_satisfied) |value| try value.toBool() else null;
-    try self.inner.store.onExecutionPayloadEnvelope(
+    try self.native_store_rc.instance.store.onExecutionPayloadEnvelope(
         try rootArg(beacon_block_root),
         try toExecutionStatus(try execution_status.toU32Exact()),
         satisfied,
@@ -527,13 +531,13 @@ pub fn onExecutionPayload(
 /// Returns whether the verdict changed.
 pub fn recordInclusionListSatisfaction(self: *ForkChoice, block: js.Number, satisfied: js.Boolean) !js.Boolean {
     try self.enter();
-    return js.Boolean.from(self.inner.store.recordInclusionListSatisfaction(try self.blockArg(block), try satisfied.toBool()));
+    return js.Boolean.from(self.native_store_rc.instance.store.recordInclusionListSatisfaction(try self.blockArg(block), try satisfied.toBool()));
 }
 
 /// The recorded verdict, `undefined` when the engine reported none.
 pub fn inclusionListSatisfaction(self: *ForkChoice, block: js.Number) !?js.Boolean {
     try self.enter();
-    return switch (self.inner.store.blocks.items(.inclusion_list_satisfaction)[try self.blockArg(block)]) {
+    return switch (self.native_store_rc.instance.store.blocks.items(.inclusion_list_satisfaction)[try self.blockArg(block)]) {
         .unknown => null,
         .unsatisfied => js.Boolean.from(false),
         .satisfied => js.Boolean.from(true),
@@ -542,14 +546,14 @@ pub fn inclusionListSatisfaction(self: *ForkChoice, block: js.Number) !?js.Boole
 
 pub fn isPayloadInclusionListSatisfied(self: *ForkChoice, block: js.Number) !js.Boolean {
     try self.enter();
-    return js.Boolean.from(self.inner.store.isPayloadInclusionListSatisfied(try self.blockArg(block)));
+    return js.Boolean.from(self.native_store_rc.instance.store.isPayloadInclusionListSatisfied(try self.blockArg(block)));
 }
 
 /// Optimistic sync: the payload with `block_hash` and those below it are valid. Returns
 /// the `Store.VerdictResult` tag.
 pub fn onPayloadValid(self: *ForkChoice, block_hash: js.Uint8Array) !js.String {
     try self.enter();
-    return js.String.from(@tagName(self.inner.store.onPayloadValid(try rootArg(block_hash))));
+    return js.String.from(@tagName(self.native_store_rc.instance.store.onPayloadValid(try rootArg(block_hash))));
 }
 
 /// Optimistic sync: the engine judged a payload INVALID, starting from block `from_root`
@@ -566,7 +570,7 @@ pub fn onPayloadInvalid(
     const lvh: ?Root = if (latest_valid_hash) |hash| try rootArg(hash) else null;
     var buf: [16]u8 = undefined;
     const judged_tag = std.meta.stringToEnum(fork_choice.store.InvalidJudged, try judged.toSlice(&buf)) orelse return error.InvalidJudged;
-    const result = try self.inner.store.onPayloadInvalid(try rootArg(from_root), try rootArg(from_block_hash), lvh, judged_tag);
+    const result = try self.native_store_rc.instance.store.onPayloadInvalid(try rootArg(from_root), try rootArg(from_block_hash), lvh, judged_tag);
     return js.String.from(@tagName(result));
 }
 
@@ -575,7 +579,7 @@ pub fn onPayloadInvalid(
 /// nothing was dropped.
 pub fn prune(self: *ForkChoice) !?js.Uint32Array {
     try self.enter();
-    const store = &self.inner.store;
+    const store = &self.native_store_rc.instance.store;
     const old_count = store.blockCount();
     const old_roots = try allocator.dupe(Root, store.blocks.items(.root));
     defer allocator.free(old_roots);
@@ -590,7 +594,7 @@ pub fn prune(self: *ForkChoice) !?js.Uint32Array {
 /// Spec `get_head` as a node id.
 pub fn getHead(self: *ForkChoice) !js.Number {
     try self.enter();
-    return nodeNumber(try self.inner.store.getHead());
+    return nodeNumber(try self.native_store_rc.instance.store.getHead());
 }
 
 /// Spec `get_proposer_head` for the head node `head` and proposal `slot`, proposing
@@ -599,7 +603,7 @@ pub fn getHead(self: *ForkChoice) !js.Number {
 pub fn getProposerHead(self: *ForkChoice, head: js.Number, slot: js.Number, ms_into_slot: js.Number) !js.Value {
     try self.enter();
     const env = js.env();
-    const decision = try fork_choice.proposer_head.decide(&self.inner.store, try self.nodeArg(head), try slot.toSafeInteger(), try toU64(ms_into_slot.toValue()));
+    const decision = try fork_choice.proposer_head.decide(&self.native_store_rc.instance.store, try self.nodeArg(head), try slot.toSafeInteger(), try toU64(ms_into_slot.toValue()));
     return switch (decision) {
         .reorg => |node| js_types.wrap(js.Value, nodeNumber(node).toValue()),
         .keep => |reason| js_types.wrap(js.Value, try env.createStringUtf8(@tagName(reason))),
@@ -609,7 +613,7 @@ pub fn getProposerHead(self: *ForkChoice, head: js.Number, slot: js.Number, ms_i
 /// Spec `is_head_weak`.
 pub fn isHeadWeak(self: *ForkChoice, block: js.Number) !js.Boolean {
     try self.enter();
-    const store = &self.inner.store;
+    const store = &self.native_store_rc.instance.store;
     const index = try self.blockArg(block);
     try fork_choice.head.ensureComputed(store);
     return js.Boolean.from(try fork_choice.head.isHeadWeak(store, index));
@@ -618,7 +622,7 @@ pub fn isHeadWeak(self: *ForkChoice, block: js.Number) !js.Boolean {
 /// Spec `is_parent_strong` for the parent of `block`.
 pub fn isParentStrong(self: *ForkChoice, block: js.Number) !js.Boolean {
     try self.enter();
-    const store = &self.inner.store;
+    const store = &self.native_store_rc.instance.store;
     const index = try self.blockArg(block);
     if (store.blocks.items(.parent)[index] == NO_BLOCK) return error.UnknownParent;
     try fork_choice.head.ensureComputed(store);
@@ -628,13 +632,13 @@ pub fn isParentStrong(self: *ForkChoice, block: js.Number) !js.Boolean {
 /// Spec `is_proposer_equivocation`.
 pub fn isProposerEquivocation(self: *ForkChoice, block: js.Number) !js.Boolean {
     try self.enter();
-    return js.Boolean.from(fork_choice.proposer_head.isProposerEquivocation(&self.inner.store, try self.blockArg(block)));
+    return js.Boolean.from(fork_choice.proposer_head.isProposerEquivocation(&self.native_store_rc.instance.store, try self.blockArg(block)));
 }
 
 /// Spec `get_weight` per node id, in Gwei.
 pub fn weights(self: *ForkChoice) !js.BigUint64Array {
     try self.enter();
-    const store = &self.inner.store;
+    const store = &self.native_store_rc.instance.store;
     try fork_choice.head.ensureComputed(store);
     const out = try js.BigUint64Array.alloc(store.blockCount() * fork_choice.store.NODES_PER_BLOCK);
     for (try out.toSlice(), 0..) |*weight, id| {
@@ -646,7 +650,7 @@ pub fn weights(self: *ForkChoice) !js.BigUint64Array {
 /// Spec `get_attestation_score` per node id, in Gwei.
 pub fn attestationScores(self: *ForkChoice) !js.BigUint64Array {
     try self.enter();
-    const store = &self.inner.store;
+    const store = &self.native_store_rc.instance.store;
     try fork_choice.head.ensureComputed(store);
     return js.BigUint64Array.from(store.head_cache.weight.items);
 }
@@ -654,7 +658,7 @@ pub fn attestationScores(self: *ForkChoice) !js.BigUint64Array {
 /// The best child of each node id, `0xffffffff` for a node without a viable child.
 pub fn bestChildren(self: *ForkChoice) !js.Uint32Array {
     try self.enter();
-    const store = &self.inner.store;
+    const store = &self.native_store_rc.instance.store;
     try fork_choice.head.ensureComputed(store);
     return js.Uint32Array.from(store.head_cache.best_child.items);
 }
@@ -663,7 +667,7 @@ pub fn bestChildren(self: *ForkChoice) !js.Uint32Array {
 /// justified block stands on an invalidated payload and there is no head.
 pub fn executionStatuses(self: *ForkChoice) !js.Uint8Array {
     try self.enter();
-    const store = &self.inner.store;
+    const store = &self.native_store_rc.instance.store;
     fork_choice.head.ensureComputed(store) catch |err| if (err != error.InvalidJustifiedPayload) return err;
     return js.Uint8Array.from(@ptrCast(store.head_cache.execution.items));
 }
@@ -672,7 +676,7 @@ pub fn executionStatuses(self: *ForkChoice) !js.Uint8Array {
 pub fn viableHeads(self: *ForkChoice) !js.Array {
     try self.enter();
     const env = js.env();
-    const heads = try self.inner.store.viableHeads(allocator);
+    const heads = try self.native_store_rc.instance.store.viableHeads(allocator);
     defer allocator.free(heads);
     const out = try env.createArrayWithLength(heads.len);
     for (heads, 0..) |head, i| {
@@ -688,39 +692,39 @@ pub fn viableHeads(self: *ForkChoice) !js.Array {
 // --- store state ------------------------------------------------------------------
 
 pub fn blockCount(self: *ForkChoice) js.Number {
-    return js.Number.from(self.inner.store.blockCount());
+    return js.Number.from(self.native_store_rc.instance.store.blockCount());
 }
 
 /// Validators the store has a latest message slot for.
 pub fn voteCount(self: *ForkChoice) js.Number {
-    return js.Number.from(self.inner.store.latest_votes.items.len);
+    return js.Number.from(self.native_store_rc.instance.store.latest_votes.items.len);
 }
 
 pub fn queuedVoteCount(self: *ForkChoice) js.Number {
-    return js.Number.from(self.inner.store.queuedVoteCount());
+    return js.Number.from(self.native_store_rc.instance.store.queuedVoteCount());
 }
 
 pub fn voteChangesTotal(self: *ForkChoice) js.Number {
-    return js.Number.from(self.inner.store.head_cache.vote_changes_total);
+    return js.Number.from(self.native_store_rc.instance.store.head_cache.vote_changes_total);
 }
 
 pub fn equivocatingCount(self: *ForkChoice) js.Number {
-    return js.Number.from(self.inner.store.equivocating_indices.count());
+    return js.Number.from(self.native_store_rc.instance.store.equivocating_indices.count());
 }
 
 pub fn proposerBoostRoot(self: *ForkChoice) js.Uint8Array {
-    return js.Uint8Array.from(&self.inner.store.proposer_boost_root);
+    return js.Uint8Array.from(&self.native_store_rc.instance.store.proposer_boost_root);
 }
 
 /// Total active unslashed balance of the justified state in Gwei.
 pub fn justifiedTotalBalance(self: *ForkChoice) js.BigInt {
-    return js.BigInt.from(self.inner.store.justified_total_balance);
+    return js.BigInt.from(self.native_store_rc.instance.store.justified_total_balance);
 }
 
 // --- fast confirmation --------------------------------------------------------------
 
 fn fastConfirmation(self: *ForkChoice) !*FastConfirmation {
-    if (self.inner.fast_confirmation) |*fcr| return fcr;
+    if (self.native_store_rc.instance.fast_confirmation) |*fcr| return fcr;
     return error.FastConfirmationDisabled;
 }
 
@@ -728,7 +732,7 @@ fn fastConfirmation(self: *ForkChoice) !*FastConfirmation {
 /// slots' votes.
 pub fn onFastConfirmation(self: *ForkChoice) !void {
     try self.enter();
-    try (try self.fastConfirmation()).onFastConfirmation(&self.inner.store);
+    try (try self.fastConfirmation()).onFastConfirmation(&self.native_store_rc.instance.store);
 }
 
 /// Spec `fcr_store.confirmed_root`.
@@ -756,7 +760,7 @@ pub fn fastConfirmationStore(self: *ForkChoice) !js.Value {
 pub fn checkpoints(self: *ForkChoice) !js.Value {
     try self.enter();
     const env = js.env();
-    const store = &self.inner.store;
+    const store = &self.native_store_rc.instance.store;
     const object = try env.createObject();
     try object.setNamedProperty("justified", try sszValueToNapiValue(env, ct.phase0.Checkpoint, &store.justified_checkpoint));
     try object.setNamedProperty("finalized", try sszValueToNapiValue(env, ct.phase0.Checkpoint, &store.finalized_checkpoint));
@@ -768,14 +772,14 @@ pub fn checkpoints(self: *ForkChoice) !js.Value {
 /// The index of the block with `root`, `undefined` when the store does not have it.
 pub fn blockIndex(self: *ForkChoice, root: js.Uint8Array) !?js.Number {
     try self.enter();
-    const index = self.inner.store.blockIndex(try rootArg(root)) orelse return null;
+    const index = self.native_store_rc.instance.store.blockIndex(try rootArg(root)) orelse return null;
     return js.Number.from(index);
 }
 
 /// The node id the block's `pending` node hangs from, `undefined` for the root block.
 pub fn parentNode(self: *ForkChoice, block: js.Number) !?js.Number {
     try self.enter();
-    const store = &self.inner.store;
+    const store = &self.native_store_rc.instance.store;
     const index = try self.blockArg(block);
     const parent = store.blocks.items(.parent)[index];
     if (parent == NO_BLOCK) return null;
@@ -785,14 +789,14 @@ pub fn parentNode(self: *ForkChoice, block: js.Number) !?js.Number {
 /// Spec `get_ancestor` on node ids, null when the ancestor is older than the store.
 pub fn getAncestor(self: *ForkChoice, node: js.Number, slot: js.Number) !?js.Number {
     try self.enter();
-    const ancestor = self.inner.store.getAncestor(try self.nodeArg(node), try slot.toSafeInteger()) orelse return null;
+    const ancestor = self.native_store_rc.instance.store.getAncestor(try self.nodeArg(node), try slot.toSafeInteger()) orelse return null;
     return nodeNumber(ancestor);
 }
 
 /// Whether the block descends from, or is, the store's finalized block.
 pub fn isFinalizedDescendant(self: *ForkChoice, block: js.Number) !js.Boolean {
     try self.enter();
-    const store = &self.inner.store;
+    const store = &self.native_store_rc.instance.store;
     const ancestor = store.getCheckpointBlock(try self.blockArg(block), store.finalized_checkpoint.epoch) orelse return js.Boolean.from(false);
     return js.Boolean.from(std.mem.eql(u8, &store.blockRoot(ancestor), &store.finalized_checkpoint.root));
 }
@@ -801,7 +805,7 @@ pub fn isFinalizedDescendant(self: *ForkChoice, block: js.Number) !js.Boolean {
 pub fn blockTimeliness(self: *ForkChoice, block: js.Number) !js.Array {
     try self.enter();
     const env = js.env();
-    const timely = self.inner.store.blocks.items(.timely)[try self.blockArg(block)];
+    const timely = self.native_store_rc.instance.store.blocks.items(.timely)[try self.blockArg(block)];
     const out = try env.createArrayWithLength(timely.len);
     for (timely, 0..) |value, i| try out.setElement(@intCast(i), try env.getBoolean(value));
     return js_types.wrap(js.Array, out);
@@ -810,14 +814,14 @@ pub fn blockTimeliness(self: *ForkChoice, block: js.Number) !js.Array {
 /// One byte per PTC position: bit 0 voted, bit 1 payload present, bit 2 blob data available.
 pub fn ptcVotes(self: *ForkChoice, block: js.Number) !js.Uint8Array {
     try self.enter();
-    const votes = &self.inner.store.ptc_votes.items[try self.blockArg(block)];
+    const votes = &self.native_store_rc.instance.store.ptc_votes.items[try self.blockArg(block)];
     return js.Uint8Array.from(@ptrCast(votes));
 }
 
 /// Spec `should_extend_payload`. The block must be from the slot before the store's.
 pub fn shouldExtendPayload(self: *ForkChoice, block: js.Number) !js.Boolean {
     try self.enter();
-    return js.Boolean.from(try self.inner.store.shouldExtendPayload(try self.blockArg(block)));
+    return js.Boolean.from(try self.native_store_rc.instance.store.shouldExtendPayload(try self.blockArg(block)));
 }
 
 /// Spec `should_build_on_full` for an `empty` or `full` head node.
@@ -825,7 +829,7 @@ pub fn shouldBuildOnFull(self: *ForkChoice, head: js.Number, slot: js.Number) !j
     try self.enter();
     const node = try self.nodeArg(head);
     if (node.payload_status == .pending) return error.PendingHeadNode;
-    return js.Boolean.from(self.inner.store.shouldBuildOnFull(node, try slot.toSafeInteger()));
+    return js.Boolean.from(self.native_store_rc.instance.store.shouldBuildOnFull(node, try slot.toSafeInteger()));
 }
 
 /// Every validator's latest message: its slot (`NaN` for none) and the node id it
@@ -833,7 +837,7 @@ pub fn shouldBuildOnFull(self: *ForkChoice, head: js.Number, slot: js.Number) !j
 pub fn latestMessages(self: *ForkChoice) !js.Value {
     try self.enter();
     const env = js.env();
-    const store = &self.inner.store;
+    const store = &self.native_store_rc.instance.store;
     const votes = store.latest_votes.items;
     const slots = try js.Float64Array.alloc(votes.len);
     const nodes = try js.Uint32Array.alloc(votes.len);

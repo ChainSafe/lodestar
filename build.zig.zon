@@ -489,6 +489,7 @@
                     .state_transition,
                     .fork_choice,
                     .metrics,
+                    .beacon_node,
                     .hex,
                     .ere_verifier,
                     "zapi:zapi",
