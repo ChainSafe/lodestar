@@ -19,12 +19,8 @@ import {
 } from "@lodestar/state-transition";
 import {RootHex, bellatrix} from "@lodestar/types";
 import {isErrorAborted, toRootHex} from "@lodestar/utils";
+import {emptyInclusionLists, recordInclusionLists} from "../../execution/engine/omissionClaimSideband.js";
 import {ExecutionPayloadStatus} from "../../execution/index.js";
-import {
-  emptyInclusionLists,
-  pollInclusionListVerdict,
-  recordInclusionLists,
-} from "../../execution/engine/omissionClaimSideband.js";
 import {getShufflingDependentRoot} from "../../util/dependentRoot.js";
 import {isQueueErrorAborted} from "../../util/queue/index.js";
 import {BeaconChain} from "../chain.js";
@@ -343,33 +339,16 @@ export async function importExecutionPayload(
   // A VALID payload that does not satisfy the inclusion list constraints is still imported, fork choice
   // only records the verdict so should_extend_payload moves the head to the EMPTY variant, which the next
   // proposer builds on.
-  // Recorded before the payload enters fork choice. A VALID response must carry a verdict, an
-  // optimistically imported payload counts as satisfied until the engine validates it, anything else as
-  // unsatisfied. A VALID response without a verdict violates the engine API, it is logged and treated as
-  // satisfied so a non-compliant engine does not orphan every payload
   if (inclusionListTransactions !== undefined) {
-    if (
-      execResult.status === ExecutionPayloadStatus.VALID &&
-      execResult.inclusionListSatisfied == null &&
-      execResult.inclusionCheckId
-    ) {
-      execResult.inclusionListSatisfied = await pollInclusionListVerdict(
-        this.executionEngine,
-        execResult.inclusionCheckId
+    const verdict = getInclusionListVerdict(execResult);
+    if (execResult.status === ExecutionPayloadStatus.VALID && verdict === null) {
+      this.logger.warn(
+        "Execution engine reported VALID without an inclusion list verdict, treating as unsatisfied",
+        logCtx
       );
-      this.logger.verbose("Inclusion list verdict", {
-        ...logCtx,
-        inclusionCheckId: execResult.inclusionCheckId,
-        satisfied: String(execResult.inclusionListSatisfied),
-      });
     }
-    if (execResult.status === ExecutionPayloadStatus.VALID && execResult.inclusionListSatisfied == null) {
-      this.logger.warn("Execution engine reported no inclusion list verdict, not enforcing inclusion lists", logCtx);
-    }
-    const satisfied =
-      execResult.status === ExecutionPayloadStatus.VALID
-        ? (execResult.inclusionListSatisfied ?? true)
-        : execResult.status === ExecutionPayloadStatus.SYNCING || execResult.status === ExecutionPayloadStatus.ACCEPTED;
+    const satisfied = verdict === true;
+    this.logger.verbose("Inclusion list verdict", {...logCtx, status: execResult.status, verdict: String(verdict)});
     this.forkChoice.recordPayloadInclusionListSatisfaction(blockRootHex, satisfied);
     if (!satisfied) {
       this.logger.verbose("Payload did not satisfy inclusion list constraints", {
@@ -460,3 +439,10 @@ export async function importExecutionPayload(
   });
 }
 
+export function getInclusionListVerdict(execResult: {
+  status: ExecutionPayloadStatus;
+  inclusionListSatisfied?: boolean | null;
+}): boolean | null {
+  if (execResult.status !== ExecutionPayloadStatus.VALID) return null;
+  return execResult.inclusionListSatisfied ?? null;
+}

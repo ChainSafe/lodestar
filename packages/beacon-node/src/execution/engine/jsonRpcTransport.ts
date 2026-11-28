@@ -218,14 +218,6 @@ export class JsonRpcEngineTransport implements IEngineTransport {
     return parseExecutionPayload(fork, payloadResponse);
   }
 
-  async getInclusionListVerdict(inclusionCheckId: string): Promise<boolean | null> {
-    const method = "engine_getInclusionListVerdictV1";
-    return this.rpc.fetchWithRetries<EngineApiRpcReturnTypes[typeof method], EngineApiRpcParamTypes[typeof method]>(
-      {method, params: [inclusionCheckId]},
-      getInclusionListOpts
-    );
-  }
-
   async getPayloadBodiesByHashV2(blockHashes: RootHex[]): Promise<(ExecutionPayloadBodyV2 | null)[]> {
     const method = "engine_getPayloadBodiesByHashV2";
     assertReqSizeLimit(blockHashes.length, 32);

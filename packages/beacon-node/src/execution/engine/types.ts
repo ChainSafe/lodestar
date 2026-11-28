@@ -1,5 +1,4 @@
 import {SerializedList, Type} from "@chainsafe/ssz";
-import {OmissionClaimRpc, listsFromFlat} from "./omissionClaimSideband.js";
 import {
   BUILDER_DEPOSIT_REQUEST_TYPE,
   BUILDER_EXIT_REQUEST_TYPE,
@@ -35,6 +34,7 @@ import {
   VersionedHashes,
   isExecutionRequestType,
 } from "./interface.js";
+import {OmissionClaimRpc, listsFromFlat} from "./omissionClaimSideband.js";
 import {WithdrawalV1} from "./payloadIdCache.js";
 import {
   DATA,
@@ -113,8 +113,6 @@ export type EngineApiRpcParamTypes = {
   engine_getBlobsV2: [DATA[]];
 
   engine_getInclusionListV1: [];
-
-  engine_getInclusionListVerdictV1: [DATA];
 };
 
 export type PayloadStatus = {
@@ -123,8 +121,6 @@ export type PayloadStatus = {
   validationError: string | null;
   /** PayloadStatusV2: whether a VALID payload satisfied the inclusion list constraints, null otherwise */
   inclusionListSatisfied?: boolean | null;
-  /** EIP-8369: id to poll engine_getInclusionListVerdictV1 when the verdict is pending */
-  inclusionCheckId?: DATA | null;
 };
 
 export type EngineApiRpcReturnTypes = {
@@ -176,8 +172,6 @@ export type EngineApiRpcReturnTypes = {
   engine_getBlobsV2: BlobAndProofV2Rpc[] | null;
 
   engine_getInclusionListV1: InclusionListRpc;
-
-  engine_getInclusionListVerdictV1: boolean | null;
 };
 
 type ExecutionPayloadRpcWithValue = {

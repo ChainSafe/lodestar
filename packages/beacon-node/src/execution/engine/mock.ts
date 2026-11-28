@@ -157,7 +157,6 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
       engine_getClientVersionV1: this.getClientVersionV1.bind(this),
       engine_getBlobsV2: this.getBlobsV2.bind(this),
       engine_getInclusionListV1: this.getInclusionList.bind(this),
-      engine_getInclusionListVerdictV1: this.getInclusionListVerdict.bind(this),
     };
   }
 
@@ -510,10 +509,6 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
 
   private getInclusionList(): EngineApiRpcReturnTypes["engine_getInclusionListV1"] {
     return [];
-  }
-
-  private getInclusionListVerdict(): EngineApiRpcReturnTypes["engine_getInclusionListVerdictV1"] {
-    return true;
   }
 
   private timestampToFork(timestamp: number): ForkPostBellatrix {

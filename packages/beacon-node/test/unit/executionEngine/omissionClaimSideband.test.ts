@@ -9,7 +9,6 @@ import {
   getInclusionLists,
   getOmissionClaims,
   listsFromFlat,
-  pollInclusionListVerdict,
   recordInclusionLists,
   recordOmissionClaims,
 } from "../../../src/execution/engine/omissionClaimSideband.js";
@@ -67,30 +66,5 @@ describe("omissionClaimSideband", () => {
     expect(devExtraInclusionListTxs()).toEqual([]);
     process.env.FOCIL_DEV_EXTRA_IL_TXS = "/nonexistent/extra-il.txt";
     expect(devExtraInclusionListTxs()).toEqual([]);
-  });
-
-  it("polls the verdict until the engine returns one", async () => {
-    const answers: (boolean | null)[] = [null, null, false];
-    const ids: string[] = [];
-    const engine = {
-      getInclusionListVerdict: async (id: string) => {
-        ids.push(id);
-        return answers.shift() ?? null;
-      },
-    };
-    expect(await pollInclusionListVerdict(engine, "0x01", 1, 10)).toBe(false);
-    expect(ids).toEqual(["0x01", "0x01", "0x01"]);
-  });
-
-  it("returns null when the verdict stays pending", async () => {
-    let calls = 0;
-    const engine = {
-      getInclusionListVerdict: async () => {
-        calls++;
-        return null;
-      },
-    };
-    expect(await pollInclusionListVerdict(engine, "0x01", 1, 3)).toBeNull();
-    expect(calls).toBe(3);
   });
 });

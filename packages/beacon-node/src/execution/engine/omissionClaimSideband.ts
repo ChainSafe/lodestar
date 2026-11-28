@@ -34,24 +34,6 @@ export function getInclusionLists(blockHash: string): Uint8Array[][] | undefined
   return inclusionListsByBlockHash.get(blockHash.toLowerCase());
 }
 
-const VERDICT_POLL_INTERVAL_MS = 100;
-const VERDICT_POLL_ATTEMPTS = 40;
-
-/** Polls engine_getInclusionListVerdictV1 until the EL returns a verdict, null when it stays pending */
-export async function pollInclusionListVerdict(
-  engine: {getInclusionListVerdict(inclusionCheckId: string): Promise<boolean | null>},
-  inclusionCheckId: string,
-  intervalMs = VERDICT_POLL_INTERVAL_MS,
-  attempts = VERDICT_POLL_ATTEMPTS
-): Promise<boolean | null> {
-  for (let i = 0; i < attempts; i++) {
-    const verdict = await engine.getInclusionListVerdict(inclusionCheckId);
-    if (verdict !== null) return verdict;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  return null;
-}
-
 export function emptyInclusionLists(): Uint8Array[][] {
   return Array.from({length: INCLUSION_LIST_COMMITTEE_SIZE}, () => []);
 }
