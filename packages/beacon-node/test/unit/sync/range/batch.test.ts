@@ -136,8 +136,17 @@ describe("sync / range / batch", async () => {
   const custodyConfig = new CustodyConfig({config, nodeId});
   const peer = validPeerIdStr;
   const peerSyncMeta = {peerId: peer, client: "lodestar", custodyColumns: custodyConfig.sampledColumns};
-  // Minimal PayloadError context; these tests only read err.type, not the payloadInput.
-  const payloadInput = {slot: 1, blockRootHex: "0x1234"} as unknown as PayloadEnvelopeInput;
+  const payloadBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
+  const payloadInput = PayloadEnvelopeInput.createFromBlock({
+    block: payloadBlock,
+    blockRootHex: toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(payloadBlock.message)),
+    forkName: ForkName.gloas,
+    sampledColumns: [],
+    custodyColumns: [],
+    seenTimestampSec: 0,
+    source: PayloadEnvelopeInputSource.gossip,
+    daOutOfRange: false,
+  });
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -350,6 +359,34 @@ describe("sync / range / batch", async () => {
         return {blockInput, payloadInput};
       }
 
+      it("requests columns without requesting another envelope for an imported FULL input", () => {
+        const {startSlot} = getBatchSlotRange(startEpoch);
+        const {blockInput, payloadInput} = buildGloasBlockWithEnvelope({
+          slot: startSlot,
+          blobCount: 1,
+          sampledColumns: [0, 1],
+          addEnvelope: false,
+          addAllColumns: false,
+        });
+        const batch = new Batch(startEpoch, config, clock, custodyConfig, false, undefined, startSlot, (root) =>
+          root === blockInput.blockRootHex ? payloadInput.getBlockHashHex() : null
+        );
+        batch.startDownloading(peerSyncMeta);
+        batch.downloadingSuccess(peer, [blockInput], new Map([[startSlot, payloadInput]]));
+        expect(batch.state.status).toBe(BatchStatus.AwaitingDownload);
+        expect(batch.requests.envelopesRequest).toBeUndefined();
+        expect(batch.requests.columnsRequest?.columns).toEqual([0, 1]);
+        for (const index of [0, 1]) {
+          const columnSidecar = ssz.gloas.DataColumnSidecar.defaultValue();
+          columnSidecar.slot = startSlot;
+          columnSidecar.index = index;
+          payloadInput.addColumn({columnSidecar, source: PayloadEnvelopeInputSource.byRange, seenTimestampSec: 0});
+        }
+        batch.startDownloading(peerSyncMeta);
+        batch.downloadingSuccess(peer, [blockInput], new Map([[startSlot, payloadInput]]));
+        expect(batch.state.status).toBe(BatchStatus.AwaitingProcessing);
+      });
+
       it("requests the dangling parent payload only if the first block builds on the FULL variant of the parent", () => {
         const parentBid = ssz.gloas.ExecutionPayloadBid.defaultValue();
         parentBid.blockHash = Buffer.alloc(32, 0x22);
@@ -370,6 +407,13 @@ describe("sync / range / batch", async () => {
             expected: true,
           },
           {
+            name: "parent payload is already imported",
+            parentRoot,
+            parentBlockHash: parentBid.blockHash,
+            imported: true,
+            expected: false,
+          },
+          {
             name: "parent block hash matches but parent root does not",
             parentRoot: Buffer.alloc(32, 0x44),
             parentBlockHash: parentBid.blockHash,
@@ -383,7 +427,7 @@ describe("sync / range / batch", async () => {
           },
         ];
 
-        for (const {name, parentRoot, parentBlockHash, expected} of testCases) {
+        for (const {name, parentRoot, parentBlockHash, imported, expected} of testCases) {
           const batch = new Batch(
             startEpoch,
             config,
@@ -391,7 +435,8 @@ describe("sync / range / batch", async () => {
             custodyConfig,
             true,
             parentPayload,
-            Number.MAX_SAFE_INTEGER
+            Number.MAX_SAFE_INTEGER,
+            () => (imported ? toRootHex(parentBid.blockHash) : null)
           );
           batch.startDownloading(peerSyncMeta);
           const {blockInput, payloadInput} = buildGloasBlockWithEnvelope({
@@ -407,6 +452,81 @@ describe("sync / range / batch", async () => {
             expected ? BatchStatus.AwaitingDownload : BatchStatus.AwaitingProcessing
           );
         }
+      });
+
+      it.each([false, true])("keeps downloading parent columns when imported initially=%s", (initiallyImported) => {
+        const {startSlot} = getBatchSlotRange(startEpoch);
+        const sampledColumns = Array.from({length: 66}, (_, index) => index);
+        const {blockInput: parentBlock, payloadInput: parentInput} = buildGloasBlockWithEnvelope({
+          slot: startSlot - 1,
+          blobCount: 1,
+          sampledColumns,
+          addAllColumns: false,
+        });
+        const parent = parentBlock.getBlock() as SignedBeaconBlock<typeof ForkName.gloas>;
+        const parentRoot = ssz.gloas.BeaconBlock.hashTreeRoot(parent.message);
+        const parentPayload: ParentPayload = {
+          blockRoot: parentRoot,
+          blockRootHex: toRootHex(parentRoot),
+          slot: parent.message.slot,
+          proposerIndex: parent.message.proposerIndex,
+          forkName: ForkName.gloas,
+          bid: parent.message.body.signedExecutionPayloadBid.message,
+        };
+        const columns = sampledColumns.map((index) => ({
+          ...ssz.gloas.DataColumnSidecar.defaultValue(),
+          index,
+          slot: parent.message.slot,
+          beaconBlockRoot: parentRoot,
+        }));
+        for (const columnSidecar of columns.slice(0, 64)) {
+          parentInput.addColumn({columnSidecar, source: PayloadEnvelopeInputSource.gossip, seenTimestampSec});
+        }
+        expect(parentInput.hasAllData()).toBe(true);
+        expect(parentInput.hasComputedAllData()).toBe(false);
+        let imported = initiallyImported;
+        const batch = new Batch(startEpoch, config, clock, custodyConfig, true, parentPayload, startSlot, () =>
+          imported ? parentInput.getBlockHashHex() : null
+        );
+        const {blockInput, payloadInput: childInput} = buildGloasBlockWithEnvelope({
+          slot: startSlot,
+          parentRoot,
+          parentBlockHash: parentPayload.bid.blockHash,
+        });
+        const inputs = new Map([
+          [parentInput.slot, parentInput],
+          [childInput.slot, childInput],
+        ]);
+        const peerMeta = {...peerSyncMeta, custodyColumns: sampledColumns};
+
+        batch.startDownloading(peerMeta);
+        batch.downloadingSuccess(peer, [blockInput], inputs);
+        expect(batch.state.status).toBe(BatchStatus.AwaitingDownload);
+        expect(batch.requests.parentPayloadRequest?.envelopeBlockRoot).toBeUndefined();
+        expect(batch.requests.parentPayloadRequest?.columns).toEqual([64, 65]);
+
+        batch.startDownloading(peerMeta);
+        // Import can complete at the reconstruction threshold while this request is in flight.
+        imported = true;
+        parentInput.addColumn({
+          columnSidecar: columns[64],
+          source: PayloadEnvelopeInputSource.byRange,
+          seenTimestampSec,
+        });
+        batch.downloadingSuccess(peer, [blockInput], inputs);
+        expect(batch.state.status).toBe(BatchStatus.AwaitingDownload);
+        expect(batch.requests.parentPayloadRequest?.envelopeBlockRoot).toBeUndefined();
+        expect(batch.requests.parentPayloadRequest?.columns).toEqual([65]);
+
+        batch.startDownloading(peerMeta);
+        parentInput.addColumn({
+          columnSidecar: columns[65],
+          source: PayloadEnvelopeInputSource.byRange,
+          seenTimestampSec,
+        });
+        batch.downloadingSuccess(peer, [blockInput], inputs);
+        expect(parentInput.hasComputedAllData()).toBe(true);
+        expect(batch.state.status).toBe(BatchStatus.AwaitingProcessing);
       });
 
       it("transitions to AwaitingProcessing when every block has a complete payload envelope", () => {

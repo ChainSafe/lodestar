@@ -77,7 +77,8 @@ export type DownloadAndCacheByRangeProps = DownloadByRangeRequests & {
 
 export type CacheByRangeResponsesProps = {
   cache: Pick<SeenBlockInput, "getByBlock">;
-  seenPayloadEnvelopeInputCache: Pick<SeenPayloadEnvelopeInput, "add" | "addFromBid">;
+  seenPayloadEnvelopeInputCache: Pick<SeenPayloadEnvelopeInput, "add" | "addFromBid" | "get">;
+  getFullPayloadBlockHash: (blockRoot: RootHex) => RootHex | null;
   peerIdStr: string;
   responses: ValidatedResponses;
   batchBlocks: IBlockInput[];
@@ -113,6 +114,7 @@ export type ValidatedResponses = {
 export function cacheByRangeResponses({
   cache,
   seenPayloadEnvelopeInputCache,
+  getFullPayloadBlockHash,
   peerIdStr,
   responses,
   batchBlocks,
@@ -131,7 +133,6 @@ export function cacheByRangeResponses({
   const updatedBatchBlocks = new Map<Slot, IBlockInput>(batchBlocks.map((block) => [block.slot, block]));
 
   const payloadEnvelopes = new Map<Slot, PayloadEnvelopeInput>(existingPayloadEnvelopes);
-
   const blocks = responses.validatedBlocks ?? [];
   for (let i = 0; i < blocks.length; i++) {
     const {block, blockRoot} = blocks[i];
@@ -182,12 +183,40 @@ export function cacheByRangeResponses({
     }
   }
 
+  const firstBlockInput = Array.from(updatedBatchBlocks.values()).sort((a, b) => a.slot - b.slot)[0];
+  const firstBlock = firstBlockInput?.getBlock();
+  const buildsOnParent =
+    parentPayload !== undefined &&
+    firstBlock !== undefined &&
+    isGloasBeaconBlock(firstBlock.message) &&
+    byteArrayEquals(firstBlock.message.parentRoot, parentPayload.blockRoot) &&
+    byteArrayEquals(
+      firstBlock.message.body.signedExecutionPayloadBid.message.parentBlockHash,
+      parentPayload.bid.blockHash
+    );
+  if (buildsOnParent && !payloadEnvelopes.has(parentPayload.slot)) {
+    const payloadInput =
+      seenPayloadEnvelopeInputCache.get(parentPayload.blockRootHex) ??
+      seenPayloadEnvelopeInputCache.addFromBid({
+        ...parentPayload,
+        sampledColumns: custodyConfig.sampledColumns,
+        custodyColumns: custodyConfig.custodyColumns,
+        seenTimestampSec,
+        source: PayloadEnvelopeInputSource.byRange,
+      });
+    payloadEnvelopes.set(parentPayload.slot, payloadInput);
+  }
+
   if (downloadedPayloadEnvelopes !== null) {
     for (const [slot, envelope] of downloadedPayloadEnvelopes) {
+      const blockRootHex = toRootHex(envelope.message.beaconBlockRoot);
+      // FULL payloads are already imported, so this response would never be verified.
+      if (getFullPayloadBlockHash(blockRootHex) !== null) {
+        continue;
+      }
       // the only PayloadEnvelopeInput miss is the dangling parent
       let payloadInput = payloadEnvelopes.get(slot);
       if (payloadInput === undefined) {
-        const blockRootHex = toRootHex(envelope.message.beaconBlockRoot);
         if (updatedBatchBlocks.has(slot)) {
           throw new Error(`Missing PayloadEnvelopeInput for in-batch slot ${slot} root ${blockRootHex}`);
         }
@@ -238,8 +267,7 @@ export function cacheByRangeResponses({
       // Gloas DataColumnSidecar has `slot` directly (no signedBlockHeader).
       const dataSlot = firstColumn.slot;
       const payloadInput = payloadEnvelopes.get(dataSlot);
-      if (!payloadInput) {
-        // Should not happen: we built payloadInputs for all gloas blocks above
+      if (!payloadInput || payloadInput.blockRootHex !== blockRootHex) {
         continue;
       }
       for (const columnSidecar of columnSidecars as gloas.DataColumnSidecar[]) {
