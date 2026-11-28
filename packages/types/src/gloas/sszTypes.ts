@@ -491,6 +491,18 @@ export const NewPayloadRequest = new ProgressiveContainerType(
   {typeName: "NewPayloadRequest", jsonCase: "eth2"}
 );
 
+export const OmissionClaim = new ContainerType(
+  {
+    transactionHash: Bytes32,
+    evaluationIndex: UintNum64,
+  },
+  {typeName: "OmissionClaim", jsonCase: "eth2"}
+);
+
+const MAX_OMISSION_CLAIMS = 4096;
+
+export const OmissionClaims = new ListCompositeType(OmissionClaim, MAX_OMISSION_CLAIMS);
+
 export const ExecutionPayloadEnvelope = new ProgressiveContainerType(
   {
     payload: ExecutionPayload,
@@ -498,8 +510,9 @@ export const ExecutionPayloadEnvelope = new ProgressiveContainerType(
     builderIndex: BuilderIndex,
     beaconBlockRoot: Root,
     parentBeaconBlockRoot: Root,
+    omissionClaims: OmissionClaims,
   },
-  activeFields(5),
+  activeFields(6),
   {typeName: "ExecutionPayloadEnvelope", jsonCase: "eth2", cachePermanentRootStruct: true}
 );
 
@@ -537,7 +550,7 @@ export const ExecutionPayloadHeaderEnvelope = new ProgressiveContainerType(
     payloadHeader: ExecutionPayloadHeader,
     ...envelopeFieldsWithoutPayload,
   },
-  activeFields(5),
+  activeFields(6),
   {typeName: "ExecutionPayloadHeaderEnvelope", jsonCase: "eth2"}
 );
 

@@ -9,6 +9,8 @@ import {
   getInclusionLists,
   getOmissionClaims,
   listsFromFlat,
+  omissionClaimsForEnvelope,
+  recordEnvelopeOmissionClaims,
   recordInclusionLists,
   recordOmissionClaims,
 } from "../../../src/execution/engine/omissionClaimSideband.js";
@@ -28,6 +30,21 @@ describe("omissionClaimSideband", () => {
 
   it("sends no claims for a payload this node did not build", () => {
     expect(getOmissionClaims("0x" + "ff".repeat(32))).toEqual([]);
+  });
+
+  it("carries the builder's claims through the envelope to a node that did not build the payload", () => {
+    recordOmissionClaims(blockHash, [claim, {transactionHash: "0x" + "22".repeat(32), evaluationIndex: "0x0"}]);
+    const envelopeClaims = omissionClaimsForEnvelope(blockHash);
+    expect(envelopeClaims).toEqual([
+      {transactionHash: new Uint8Array(32).fill(0x11), evaluationIndex: 2},
+      {transactionHash: new Uint8Array(32).fill(0x22), evaluationIndex: 0},
+    ]);
+    const otherBlockHash = "0xcd" + "00".repeat(31);
+    recordEnvelopeOmissionClaims(otherBlockHash, envelopeClaims);
+    expect(getOmissionClaims(otherBlockHash)).toEqual([
+      claim,
+      {transactionHash: "0x" + "22".repeat(32), evaluationIndex: "0x0"},
+    ]);
   });
 
   it("keeps one list per committee position", () => {

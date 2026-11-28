@@ -96,6 +96,7 @@ import {validateGossipProposerPreferences} from "../../../chain/validation/propo
 import {validateSyncCommitteeGossipContributionAndProof} from "../../../chain/validation/syncCommitteeContributionAndProof.js";
 import {ZERO_HASH} from "../../../constants/index.js";
 import {BuilderApiBid, decodeBuilderUrl} from "../../../execution/builder/apiClient.js";
+import {omissionClaimsForEnvelope} from "../../../execution/engine/omissionClaimSideband.js";
 import {BuilderStatus, NoBidReceived} from "../../../execution/builder/http.js";
 import {getBuilderBidTotalGwei, validateBuilderApiExecutionPayloadBid} from "../../../execution/builder/validateBid.js";
 import {validateGossipFnRetryUnknownRoot} from "../../../network/processor/gossipHandlers.js";
@@ -1336,6 +1337,7 @@ export function getValidatorApi(
             builderIndex: BUILDER_INDEX_SELF_BUILD,
             beaconBlockRoot: fromHex(blockRoot),
             parentBeaconBlockRoot: parentBlockRoot,
+            omissionClaims: omissionClaimsForEnvelope(toRootHex(executionPayload.blockHash)),
           },
           kzgProofs: blobsBundle.proofs,
           blobs: blobsBundle.blobs,
@@ -2390,6 +2392,7 @@ export function getValidatorApi(
         builderIndex: BUILDER_INDEX_SELF_BUILD,
         beaconBlockRoot,
         parentBeaconBlockRoot: parentBlockRoot,
+        omissionClaims: omissionClaimsForEnvelope(toRootHex(executionPayload.blockHash)),
       };
 
       logger.info("Produced execution payload envelope", {

@@ -19,7 +19,11 @@ import {
 } from "@lodestar/state-transition";
 import {RootHex, bellatrix} from "@lodestar/types";
 import {isErrorAborted, toRootHex} from "@lodestar/utils";
-import {emptyInclusionLists, recordInclusionLists} from "../../execution/engine/omissionClaimSideband.js";
+import {
+  emptyInclusionLists,
+  recordEnvelopeOmissionClaims,
+  recordInclusionLists,
+} from "../../execution/engine/omissionClaimSideband.js";
 import {ExecutionPayloadStatus} from "../../execution/index.js";
 import {getShufflingDependentRoot} from "../../util/dependentRoot.js";
 import {isQueueErrorAborted} from "../../util/queue/index.js";
@@ -238,6 +242,7 @@ export async function importExecutionPayload(
         ? emptyInclusionLists()
         : this.inclusionListStore.getInclusionListsByPosition(inclusionListSlot, dependentRoot, true);
     recordInclusionLists(toRootHex(envelope.payload.blockHash), inclusionListsByPosition);
+    recordEnvelopeOmissionClaims(toRootHex(envelope.payload.blockHash), envelope.omissionClaims);
   }
 
   // 4a. Run EL and signature verification in parallel

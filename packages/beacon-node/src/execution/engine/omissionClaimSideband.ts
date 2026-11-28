@@ -1,5 +1,7 @@
 import {readFileSync} from "node:fs";
 import {INCLUSION_LIST_COMMITTEE_SIZE} from "@lodestar/params";
+import {gloas} from "@lodestar/types";
+import {fromHex, toRootHex} from "@lodestar/utils";
 
 /** EIP-8369 omission claim as sent over JSON-RPC: transaction hash plus QUANTITY evaluation index */
 export type OmissionClaimRpc = {transactionHash: string; evaluationIndex: string};
@@ -24,6 +26,23 @@ export function recordOmissionClaims(blockHash: string, claims: OmissionClaimRpc
 
 export function getOmissionClaims(blockHash: string): OmissionClaimRpc[] {
   return omissionClaimsByBlockHash.get(blockHash.toLowerCase()) ?? [];
+}
+
+export function omissionClaimsForEnvelope(blockHash: string): gloas.OmissionClaim[] {
+  return getOmissionClaims(blockHash).map((claim) => ({
+    transactionHash: fromHex(claim.transactionHash),
+    evaluationIndex: Number(BigInt(claim.evaluationIndex)),
+  }));
+}
+
+export function recordEnvelopeOmissionClaims(blockHash: string, claims: gloas.OmissionClaim[]): void {
+  recordOmissionClaims(
+    blockHash,
+    claims.map((claim) => ({
+      transactionHash: toRootHex(claim.transactionHash),
+      evaluationIndex: `0x${claim.evaluationIndex.toString(16)}`,
+    }))
+  );
 }
 
 export function recordInclusionLists(blockHash: string, lists: Uint8Array[][]): void {

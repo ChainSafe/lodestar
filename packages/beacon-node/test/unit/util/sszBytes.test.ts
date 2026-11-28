@@ -569,9 +569,9 @@ describe("SignedExecutionPayloadEnvelope SSZ serialized picking", () => {
   }
 
   it("getSlotFromExecutionPayloadEnvelopeSerialized - invalid data", () => {
-    // slotNumber is at offset 712 within the serialized payload (alpha.6: parentBeaconBlockRoot
-    // shifted the envelope fixed portion to 80), need at least 720 bytes
-    const invalidSizes = [0, 50, 100, 719];
+    // slotNumber is at offset 716 within the serialized payload (omissionClaims offset
+    // shifted the envelope fixed portion to 84), need at least 724 bytes
+    const invalidSizes = [0, 50, 100, 723];
     for (const size of invalidSizes) {
       expect(getSlotFromExecutionPayloadEnvelopeSerialized(Buffer.alloc(size))).toBeNull();
     }
@@ -599,8 +599,8 @@ describe("SignedExecutionPayloadEnvelope SSZ serialized picking", () => {
   }
 
   it("getTransactionCountFromExecutionPayloadEnvelopeSerialized - invalid data", () => {
-    // withdrawals offset is at offset 688, need at least 692 bytes
-    const invalidSizes = [0, 100, 691];
+    // withdrawals offset is at offset 692, need at least 696 bytes
+    const invalidSizes = [0, 100, 695];
     for (const size of invalidSizes) {
       expect(getTransactionCountFromExecutionPayloadEnvelopeSerialized(Buffer.alloc(size))).toBeNull();
     }
@@ -609,8 +609,8 @@ describe("SignedExecutionPayloadEnvelope SSZ serialized picking", () => {
     envelope.message.payload.transactions = SerializedList.fromArray([new Uint8Array(1), new Uint8Array(1)]);
     const bytes = ssz.gloas.SignedExecutionPayloadEnvelope.serialize(envelope);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const transactionsOffset = view.getUint32(684, true);
-    const transactionsStart = 180 + transactionsOffset;
+    const transactionsOffset = view.getUint32(688, true);
+    const transactionsStart = 184 + transactionsOffset;
 
     const firstOffsetNotAligned = Uint8Array.from(bytes);
     new DataView(firstOffsetNotAligned.buffer).setUint32(transactionsStart, 6, true);
@@ -621,7 +621,7 @@ describe("SignedExecutionPayloadEnvelope SSZ serialized picking", () => {
     expect(getTransactionCountFromExecutionPayloadEnvelopeSerialized(firstOffsetPastList)).toBeNull();
 
     const transactionsAfterWithdrawals = Uint8Array.from(bytes);
-    new DataView(transactionsAfterWithdrawals.buffer).setUint32(684, transactionsOffset + 100, true);
+    new DataView(transactionsAfterWithdrawals.buffer).setUint32(688, transactionsOffset + 100, true);
     expect(getTransactionCountFromExecutionPayloadEnvelopeSerialized(transactionsAfterWithdrawals)).toBeNull();
   });
 });
