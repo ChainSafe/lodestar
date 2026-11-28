@@ -1105,10 +1105,10 @@ pub const Store = struct {
         const parent_node: ForkChoiceNode = .{ .block = parent, .payload_status = self.parentPayloadStatus(summary, parent) };
         if (head_mod.execution(self, parent_node) == .invalid) return error.ParentPayloadInvalid;
 
-        const parent_payload = self.standsOn(parent_node);
+        const parent_payload = self.nearestPayload(parent_node);
         const delivers = summary.fork.lt(.gloas) and summary.execution_status != .pre_merge;
-        const delivered = if (delivers) self.findPayload(&summary.payload_block_hash) else null;
-        if (delivered) |payload| try self.checkPayload(payload, parent_payload);
+        const delivered = if (delivers) self.payloadIndex(&summary.payload_block_hash) else null;
+        if (delivered) |payload| try self.checkRedelivery(payload, parent_payload);
 
         // Spec `update_checkpoints` for the block, then `compute_pulled_up_tip`:
         // `update_unrealized_checkpoints`, and `update_checkpoints` again for a block from a
@@ -1507,13 +1507,13 @@ pub const Store = struct {
         if (self.blocks.items(.fork)[block].lt(.gloas)) return error.PreGloasBlock;
         const own_payload = self.blocks.items(.own_payload)[block];
         const hash = self.blocks.items(.bid_block_hash)[block];
-        const hung_from = self.hungFrom(block);
-        const parent_payload = self.standsOn(hung_from);
-        const delivered = if (own_payload != NO_PAYLOAD) own_payload else self.findPayload(&hash);
-        if (delivered) |payload| try self.checkPayload(payload, parent_payload);
+        const parent_node = self.parentNode(block);
+        const parent_payload = self.nearestPayload(parent_node);
+        const delivered = if (own_payload != NO_PAYLOAD) own_payload else self.payloadIndex(&hash);
+        if (delivered) |payload| try self.checkRedelivery(payload, parent_payload);
         if (delivered == null) try self.reservePayload();
         // The root's parent payload is the store's base, which a root's envelope leaves alone.
-        if (execution_status == .valid and hung_from != null) try self.markChainValid(parent_payload);
+        if (execution_status == .valid and parent_node != null) try self.markChainValid(parent_payload);
 
         if (inclusion_list_satisfied) |satisfied| {
             self.blocks.items(.inclusion_list_satisfaction)[block] = if (satisfied) .satisfied else .unsatisfied;
@@ -1537,10 +1537,8 @@ pub const Store = struct {
         fn next(self: *PayloadChain) ?BlockIndex {
             while (self.node) |node| {
                 if (node.block < self.store.anchor_ancestor_count) break;
-                const blocks = self.store.blocks;
-                const own_on_chain = blocks.items(.fork)[node.block].lt(.gloas) or node.payload_status == .full;
-                const parent = blocks.items(.parent)[node.block];
-                self.node = if (parent == NO_BLOCK) null else .{ .block = parent, .payload_status = blocks.items(.parent_payload_status)[node.block] };
+                const own_on_chain = self.store.blocks.items(.fork)[node.block].lt(.gloas) or node.payload_status == .full;
+                self.node = self.store.parentNode(node.block);
                 if (own_on_chain) return node.block;
             }
             self.node = null;
@@ -1553,28 +1551,28 @@ pub const Store = struct {
     }
 
     /// The node `block` hangs from, null for the root.
-    fn hungFrom(self: *const Store, block: BlockIndex) ?ForkChoiceNode {
+    fn parentNode(self: *const Store, block: BlockIndex) ?ForkChoiceNode {
         const parent = self.blocks.items(.parent)[block];
         if (parent == NO_BLOCK) return null;
         return .{ .block = parent, .payload_status = self.blocks.items(.parent_payload_status)[block] };
     }
 
-    /// The payload `node` stands on: the own payload of the first block on its payload chain,
-    /// `NO_PAYLOAD` when the chain leaves the store.
-    fn standsOn(self: *const Store, node: ?ForkChoiceNode) PayloadIndex {
+    /// The nearest payload on `node`'s payload chain, `NO_PAYLOAD` when the chain leaves
+    /// the store.
+    fn nearestPayload(self: *const Store, node: ?ForkChoiceNode) PayloadIndex {
         var chain: PayloadChain = .{ .store = self, .node = node };
         const block = chain.next() orelse return NO_PAYLOAD;
         return self.blocks.items(.own_payload)[block];
     }
 
     /// The payload delivered under `hash`, null for a zero hash, which names no payload.
-    fn findPayload(self: *const Store, hash: *const Root) ?PayloadIndex {
+    fn payloadIndex(self: *const Store, hash: *const Root) ?PayloadIndex {
         if (std.mem.eql(u8, hash, &constants.ZERO_HASH)) return null;
         return self.payload_by_hash.get(hash.*);
     }
 
-    /// The checks before one more block standing on `parent` delivers `payload`.
-    fn checkPayload(self: *const Store, payload: PayloadIndex, parent: PayloadIndex) error{ PayloadInvalidToValid, PayloadParentMismatch }!void {
+    /// The checks before a block standing on `parent` delivers the already known `payload` again.
+    fn checkRedelivery(self: *const Store, payload: PayloadIndex, parent: PayloadIndex) error{ PayloadInvalidToValid, PayloadParentMismatch }!void {
         if (self.payloads.items(.status)[payload] == .invalid) return error.PayloadInvalidToValid;
         // A block hash commits to its parent hash and, from Deneb on, to the parent beacon
         // block root, so every block delivering it stands on the same parent payload.
@@ -1606,7 +1604,7 @@ pub const Store = struct {
     /// every block delivering it, and, as the spec requires, every not yet validated payload
     /// below it. The walk is checked before any write.
     pub fn onPayloadValid(self: *Store, block_hash: Root) VerdictResult {
-        const payload = self.findPayload(&block_hash) orelse return .unknown_lvh;
+        const payload = self.payloadIndex(&block_hash) orelse return .unknown_lvh;
         const walk = self.validWalk(payload) catch return .contradiction;
         if (walk.count == 0 and !walk.validates_root_base) return .already_applied;
         self.markChainValid(payload) catch unreachable;
@@ -1869,9 +1867,8 @@ pub const Store = struct {
         // Votes hold target ids, so renumbering the target table carries every vote over.
         self.distinct_votes.remap(remap);
         self.head_cache.remapVoteWeight(remap, kept);
-        if (parents[finalized] != NO_BLOCK) {
-            const hung_from: ForkChoiceNode = .{ .block = parents[finalized], .payload_status = self.blocks.items(.parent_payload_status)[finalized] };
-            self.root_base_status = head_mod.execution(self, hung_from);
+        if (self.parentNode(finalized)) |parent_node| {
+            self.root_base_status = head_mod.execution(self, parent_node);
         }
         for (0..n) |i| {
             const target = remap[i];
@@ -1900,7 +1897,7 @@ pub const Store = struct {
         // A payload whose parent was dropped now stands on the store's base, as the walks
         // through the compacted blocks do.
         for (self.payloads.items(.parent), delivered_by[0..kept_payloads], 0..) |*parent, block, i| {
-            parent.* = self.standsOn(self.hungFrom(block));
+            parent.* = self.nearestPayload(self.parentNode(block));
             std.debug.assert(parent.* >= PRE_MERGE_PAYLOAD or parent.* < i);
         }
         self.payload_by_hash.clearRetainingCapacity();
