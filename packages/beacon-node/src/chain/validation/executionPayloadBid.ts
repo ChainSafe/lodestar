@@ -224,9 +224,9 @@ async function validateExecutionPayloadBid(
       );
     } catch {
       throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
-        code: ExecutionPayloadBidErrorCode.INCLUSION_LIST_BITS_NOT_INCLUSIVE,
-        builderIndex: bid.builderIndex,
+        code: ExecutionPayloadBidErrorCode.UNKNOWN_INCLUSION_LIST_DEPENDENT_ROOT,
         slot: bid.slot,
+        parentBlockRoot: bidParentBlockRoot,
       });
     }
     if (
