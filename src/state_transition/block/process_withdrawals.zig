@@ -9,7 +9,6 @@ const preset = @import("preset").preset;
 const c = @import("constants");
 const ForkSeq = @import("config").ForkSeq;
 const Withdrawals = types.capella.Withdrawals.Type;
-const ValidatorIndex = types.primitive.ValidatorIndex.Type;
 const ExecutionAddress = types.primitive.ExecutionAddress.Type;
 const hasExecutionWithdrawalCredential = @import("../utils/electra.zig").hasExecutionWithdrawalCredential;
 const hasEth1WithdrawalCredential = @import("../utils/capella.zig").hasEth1WithdrawalCredential;
@@ -17,6 +16,33 @@ const getMaxEffectiveBalance = @import("../utils/validator.zig").getMaxEffective
 const decreaseBalance = @import("../utils/balance.zig").decreaseBalance;
 const Node = @import("persistent_merkle_tree").Node;
 const gloas_withdrawals = @import("process_withdrawals_gloas.zig");
+
+/// At most MAX_WITHDRAWALS_PER_PAYLOAD balances change during a sweep.
+pub const WithdrawnBalances = struct {
+    indices: [preset.MAX_WITHDRAWALS_PER_PAYLOAD]u64 = undefined,
+    amounts: [preset.MAX_WITHDRAWALS_PER_PAYLOAD]u64 = undefined,
+    len: usize = 0,
+
+    pub fn get(self: *const WithdrawnBalances, index: u64) u64 {
+        for (self.indices[0..self.len], self.amounts[0..self.len]) |i, amount| {
+            if (i == index) return amount;
+        }
+        return 0;
+    }
+
+    pub fn add(self: *WithdrawnBalances, index: u64, amount: u64) !void {
+        for (self.indices[0..self.len], self.amounts[0..self.len]) |i, *total| {
+            if (i == index) {
+                total.* = try std.math.add(u64, total.*, amount);
+                return;
+            }
+        }
+        std.debug.assert(self.len < self.indices.len);
+        self.indices[self.len] = index;
+        self.amounts[self.len] = amount;
+        self.len += 1;
+    }
+};
 
 pub const WithdrawalsResult = struct {
     withdrawals: Withdrawals,
@@ -78,6 +104,7 @@ pub fn processWithdrawals(
 
     // Update the next_withdrawal_validator_index
     const validators_len: u64 = @intCast(try state.validatorsCount());
+    if (validators_len == 0) return error.InvalidNextWithdrawalValidatorIndex;
     const next_withdrawal_validator_index = try state.nextWithdrawalValidatorIndex();
     if (expected_withdrawals.len == preset.MAX_WITHDRAWALS_PER_PAYLOAD) {
         // All slots filled, next_withdrawal_validator_index should be validatorIndex having next turn
@@ -96,14 +123,11 @@ pub fn processWithdrawals(
 /// Called by the block proposer to find a list of withdrawals to include in the block.
 ///
 /// This list is assumed to be bounded by `preset.MAX_WITHDRAWALS_PER_PAYLOAD`.
-///
-/// Caller should deinit `withdrawal_balances` with .deinit() after use.
 pub fn getExpectedWithdrawals(
     comptime fork: ForkSeq,
     epoch_cache: *const EpochCache,
     state: *BeaconState(fork),
     withdrawals_result: *WithdrawalsResult,
-    withdrawal_balances: *std.AutoHashMap(ValidatorIndex, usize),
 ) !void {
     if (comptime fork.gte(.gloas)) return gloas_withdrawals.getExpectedWithdrawals(fork, epoch_cache, state, withdrawals_result);
 
@@ -115,6 +139,7 @@ pub fn getExpectedWithdrawals(
     var validators = try state.validators();
     var balances = try state.balances();
     const next_withdrawal_validator_index = try state.nextWithdrawalValidatorIndex();
+    var withdrawn: WithdrawnBalances = .{};
 
     // partial_withdrawals_count is withdrawals coming from EL since electra (EIP-7002)
     var processed_partial_withdrawals_count: u64 = 0;
@@ -136,7 +161,7 @@ pub fn getExpectedWithdrawals(
             var validator: types.phase0.Validator.Type = undefined;
             try validators.getValue(undefined, withdrawal.validator_index, &validator);
 
-            const total_withdrawn: u64 = @intCast(withdrawal_balances.get(withdrawal.validator_index) orelse 0);
+            const total_withdrawn = withdrawn.get(withdrawal.validator_index);
             const balance = try balances.get(withdrawal.validator_index) - total_withdrawn;
 
             if (validator.exit_epoch == c.FAR_FUTURE_EPOCH and
@@ -154,7 +179,7 @@ pub fn getExpectedWithdrawals(
                     .amount = withdrawable_balance,
                 });
                 withdrawal_index += 1;
-                try withdrawal_balances.put(withdrawal.validator_index, total_withdrawn + withdrawable_balance);
+                try withdrawn.add(withdrawal.validator_index, withdrawable_balance);
             }
             processed_partial_withdrawals_count += 1;
         }
@@ -170,7 +195,7 @@ pub fn getExpectedWithdrawals(
         const validator_index = (next_withdrawal_validator_index + n) % validators_count;
         n += 1;
         var validator = try validators.getReadonly(validator_index);
-        const withdraw_balance: u64 = @intCast(withdrawal_balances.get(validator_index) orelse 0);
+        const withdraw_balance = withdrawn.get(validator_index);
         const val_balance = try balances.get(validator_index);
         const balance = if (comptime fork.gte(.electra))
             // Deduct partially withdrawn balance already queued above
@@ -215,7 +240,7 @@ pub fn getExpectedWithdrawals(
                 .amount = partial_amount,
             });
             withdrawal_index += 1;
-            try withdrawal_balances.put(validator_index, withdraw_balance + partial_amount);
+            try withdrawn.add(validator_index, partial_amount);
         }
 
         // Break if we have enough to pack the block
@@ -255,15 +280,11 @@ test "getExpectedWithdrawals counts swept validators without rebuilding validato
         var withdrawals_result = WithdrawalsResult{
             .withdrawals = Withdrawals.initBuffer(&withdrawals_buf),
         };
-        var withdrawal_balances = std.AutoHashMap(ValidatorIndex, usize).init(allocator);
-        defer withdrawal_balances.deinit();
-
         try getExpectedWithdrawals(
             .electra,
             test_state.cached_state.epoch_cache,
             state,
             &withdrawals_result,
-            &withdrawal_balances,
         );
         try state.commit();
         try std.testing.expectEqual(validators_root_before, validators.getRoot());

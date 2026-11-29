@@ -7,37 +7,11 @@ const BeaconState = @import("fork_types").BeaconState;
 const ForkTypes = @import("fork_types").ForkTypes;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const WithdrawalsResult = @import("process_withdrawals.zig").WithdrawalsResult;
+const WithdrawnBalances = @import("process_withdrawals.zig").WithdrawnBalances;
 const gloas = @import("../utils/gloas.zig");
 const decreaseBalance = @import("../utils/balance.zig").decreaseBalance;
 const hasExecutionWithdrawalCredential = @import("../utils/electra.zig").hasExecutionWithdrawalCredential;
 const getMaxEffectiveBalance = @import("../utils/validator.zig").getMaxEffectiveBalance;
-
-/// At most MAX_WITHDRAWALS_PER_PAYLOAD balances change during a sweep.
-const WithdrawnBalances = struct {
-    indices: [preset.MAX_WITHDRAWALS_PER_PAYLOAD]u64 = undefined,
-    amounts: [preset.MAX_WITHDRAWALS_PER_PAYLOAD]u64 = undefined,
-    len: usize = 0,
-
-    fn get(self: *const WithdrawnBalances, index: u64) u64 {
-        for (self.indices[0..self.len], self.amounts[0..self.len]) |i, amount| {
-            if (i == index) return amount;
-        }
-        return 0;
-    }
-
-    fn add(self: *WithdrawnBalances, index: u64, amount: u64) !void {
-        for (self.indices[0..self.len], self.amounts[0..self.len]) |i, *total| {
-            if (i == index) {
-                total.* = try std.math.add(u64, total.*, amount);
-                return;
-            }
-        }
-        std.debug.assert(self.len < self.indices.len);
-        self.indices[self.len] = index;
-        self.amounts[self.len] = amount;
-        self.len += 1;
-    }
-};
 
 pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochCache, state: *BeaconState(fork), out: *WithdrawalsResult) !void {
     std.debug.assert(out.withdrawals.capacity == preset.MAX_WITHDRAWALS_PER_PAYLOAD);
