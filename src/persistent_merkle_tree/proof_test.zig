@@ -141,7 +141,7 @@ test "single proof into caller storage roundtrip without allocations" {
         try testing.expectError(error.InvalidWitnessLength, proof.createSingleProofInto(failing.allocator(), &pool, root, gindex, invalid_witnesses[0..len]));
         try testing.expectEqualDeep(unchanged, invalid_witnesses);
     }
-    const root_proof = try proof.createSingleProofInto(failing.allocator(), &pool, root, @fromBackingInt(@intCast(1)), witnesses[0..0]);
+    const root_proof = try proof.createSingleProofInto(failing.allocator(), &pool, root, @fromBackingInt(1), witnesses[0..0]);
     try testing.expectEqualSlices(u8, &root_hash, &root_proof);
 }
 
@@ -199,7 +199,7 @@ test "single proof invalid gindex" {
     const root = try pool.createLeaf(&leaf_hash);
     defer pool.unref(root);
 
-    const zero_gindex: Gindex = @fromBackingInt(@intCast(0));
+    const zero_gindex: Gindex = @fromBackingInt(0);
     try testing.expectError(error.InvalidGindex, proof.createSingleProof(testing.allocator, &pool, root, zero_gindex));
     try testing.expectError(error.InvalidGindex, proof.createSingleProofInto(testing.allocator, &pool, root, zero_gindex, &.{}));
 

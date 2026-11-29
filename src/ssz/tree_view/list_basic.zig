@@ -372,7 +372,7 @@ pub fn ListBasicTreeView(comptime ST: type) type {
             var length_node: ?Node.Id = try pool.createLeafFromUint(@intCast(new_length));
             defer if (length_node) |id| pool.unref(id);
 
-            const root_with_length = try Node.Id.setNode(new_root, pool, @fromBackingInt(@intCast(3)), length_node.?);
+            const root_with_length = try Node.Id.setNode(new_root, pool, @fromBackingInt(3), length_node.?);
             errdefer pool.unref(root_with_length);
             length_node = null;
 
@@ -419,7 +419,7 @@ pub fn ListBasicTreeView(comptime ST: type) type {
 
             // setNode takes `length_node` into the tree, so null it below to keep the defer from
             // unref-ing what the tree now owns.
-            const root_with_length = try Node.Id.setNode(new_root, pool, @fromBackingInt(@intCast(3)), length_node.?);
+            const root_with_length = try Node.Id.setNode(new_root, pool, @fromBackingInt(3), length_node.?);
             errdefer pool.unref(root_with_length);
             length_node = null;
 

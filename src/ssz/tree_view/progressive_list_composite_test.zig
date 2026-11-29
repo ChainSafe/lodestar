@@ -254,7 +254,7 @@ test "ProgressiveListCompositeTreeView push and growTo should enforce length bou
     try std.testing.expectError(error.LengthOverLimit, view.growTo(ListType.limit + 1));
 
     const length_node = try pool.createLeafFromUint(ListType.limit + 1);
-    const oversized = try pool.createBranch(@fromBackingInt(@intCast(0)), length_node);
+    const oversized = try pool.createBranch(@fromBackingInt(0), length_node);
     defer pool.unref(oversized);
     try std.testing.expectError(error.LengthOverLimit, ListType.TreeView.init(allocator, &pool, oversized));
     try std.testing.expectEqual(@as(usize, 2), try view.length());

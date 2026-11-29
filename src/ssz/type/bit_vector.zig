@@ -82,7 +82,7 @@ pub fn BitVectorType(comptime _length: comptime_int) type {
 
         pub const tree = struct {
             pub fn default(_: *Node.Pool) !Node.Id {
-                return @fromBackingInt(@intCast(chunk_depth));
+                return @fromBackingInt(chunk_depth);
             }
 
             pub fn deserializeFromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
@@ -92,7 +92,7 @@ pub fn BitVectorType(comptime _length: comptime_int) type {
                 const chunk_bytes: []u8 = @ptrCast(&chunks);
                 @memcpy(chunk_bytes[0..byte_length], data[0..byte_length]);
 
-                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(@intCast(0))));
+                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
                 errdefer pool.free(&nodes);
 
                 for (&chunks, 0..) |*chunk, i| {
@@ -122,7 +122,7 @@ pub fn BitVectorType(comptime _length: comptime_int) type {
             }
 
             pub fn fromValue(pool: *Node.Pool, value: *const Type) !Node.Id {
-                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(@intCast(0))));
+                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
                 errdefer pool.free(&nodes);
 
                 for (0..chunk_count) |i| {

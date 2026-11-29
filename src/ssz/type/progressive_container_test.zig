@@ -139,7 +139,7 @@ test "progressive container field gindices should address the field nodes" {
     }
 
     const baseline = pool.getNodesInUse();
-    var nodes: [Fixed.chunk_count]Node.Id = @splat(@fromBackingInt(@intCast(0)));
+    var nodes: [Fixed.chunk_count]Node.Id = @splat(@fromBackingInt(0));
     inline for (Fixed.fields, Fixed.field_indices) |field, index| {
         nodes[index] = try root.getNode(&pool, comptime Fixed.getFieldGindex(field.name));
     }
@@ -787,7 +787,7 @@ test "memory_safety: progressive container tree reads should reject a nonzero te
         const good = try ST.tree.fromValue(&pool, &source);
         defer pool.unref(good);
         const bad_leaf = try pool.createLeafFromUint(1);
-        const bad = try good.setNode(&pool, @fromBackingInt(@intCast(11)), bad_leaf);
+        const bad = try good.setNode(&pool, @fromBackingInt(11), bad_leaf);
         defer pool.unref(bad);
 
         var out = ST.default_value;

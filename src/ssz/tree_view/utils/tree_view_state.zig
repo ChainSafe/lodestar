@@ -107,7 +107,7 @@ pub const TreeViewState = struct {
         } else {
             const replacement = switch (state.kind()) {
                 .zero => blk: {
-                    std.debug.assert(node == @as(Node.Id, @fromBackingInt(@intCast(ChunkedLeaf.k_log2))));
+                    std.debug.assert(node == @as(Node.Id, @fromBackingInt(ChunkedLeaf.k_log2)));
                     break :blk try self.pool.createChunkedLeafEmpty(valid_chunks);
                 },
                 .chunked_leaf => try self.pool.createChunkedLeaf(

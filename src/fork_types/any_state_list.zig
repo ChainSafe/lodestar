@@ -57,7 +57,7 @@ pub fn AnyStateList(comptime field: []const u8) type {
         }
 
         pub fn forkSeq(self: Self) ForkSeq {
-            return @fromBackingInt(@intCast(@backingInt(std.meta.activeTag(self.inner))));
+            return @fromBackingInt(@backingInt(std.meta.activeTag(self.inner)));
         }
 
         pub fn unwrap(self: Self, comptime Schema: type) error{IncompatibleListType}!*Schema.TreeView {

@@ -148,11 +148,11 @@ pub fn FixedContainerType(comptime ST: type) type {
         pub const tree = struct {
             pub fn default(pool: *Node.Pool) !Node.Id {
                 // Zero-filled so a mid-build error's errdefer is a no-op over the unfilled slots.
-                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(@intCast(0))));
+                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
                 errdefer pool.free(&nodes);
                 inline for (fields, 0..) |field, i| {
                     if (comptime isBasicType(field.type)) {
-                        nodes[i] = @fromBackingInt(@intCast(0));
+                        nodes[i] = @fromBackingInt(0);
                     } else {
                         nodes[i] = try field.type.tree.default(pool);
                     }
@@ -166,7 +166,7 @@ pub fn FixedContainerType(comptime ST: type) type {
                 }
 
                 // Zero-filled so a mid-build error's errdefer is a no-op over the unfilled slots.
-                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(@intCast(0))));
+                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
                 errdefer pool.free(&nodes);
                 var offset: usize = 0;
 
@@ -191,7 +191,7 @@ pub fn FixedContainerType(comptime ST: type) type {
 
             pub fn fromValue(pool: *Node.Pool, value: *const Type) !Node.Id {
                 // Zero-filled so a mid-build error's errdefer is a no-op over the unfilled slots.
-                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(@intCast(0))));
+                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
                 errdefer pool.free(&nodes);
 
                 inline for (fields, 0..) |field, i| {
@@ -773,11 +773,11 @@ pub fn VariableContainerType(comptime ST: type) type {
         pub const tree = struct {
             pub fn default(pool: *Node.Pool) !Node.Id {
                 // Zero-filled so a mid-build error's errdefer is a no-op over the unfilled slots.
-                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(@intCast(0))));
+                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
                 errdefer pool.free(&nodes);
                 inline for (fields, 0..) |field, i| {
                     if (comptime isBasicType(field.type)) {
-                        nodes[i] = @fromBackingInt(@intCast(0));
+                        nodes[i] = @fromBackingInt(0);
                     } else {
                         nodes[i] = try field.type.tree.default(pool);
                     }
@@ -792,7 +792,7 @@ pub fn VariableContainerType(comptime ST: type) type {
 
                 const ranges = try readFieldRanges(data);
                 // Zero-filled so a mid-build error's errdefer is a no-op over the unfilled slots.
-                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(@intCast(0))));
+                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
                 errdefer pool.free(&nodes);
 
                 inline for (fields, 0..) |field, i| {
@@ -822,7 +822,7 @@ pub fn VariableContainerType(comptime ST: type) type {
 
             pub fn fromValue(pool: *Node.Pool, value: *const Type) !Node.Id {
                 // Zero-filled so a mid-build error's errdefer is a no-op over the unfilled slots.
-                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(@intCast(0))));
+                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
                 errdefer pool.free(&nodes);
 
                 inline for (fields, 0..) |field, i| {

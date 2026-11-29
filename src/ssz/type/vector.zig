@@ -209,7 +209,7 @@ pub fn FixedVectorType(comptime ST: type, comptime _length: comptime_int, compti
         pub const tree = struct {
             pub fn default(pool: *Node.Pool) !Node.Id {
                 if (comptime isBasicType(Element)) {
-                    return @fromBackingInt(@intCast(chunk_depth));
+                    return @fromBackingInt(chunk_depth);
                 } else {
                     var nodes: [chunk_count]Node.Id = undefined;
 
@@ -253,7 +253,7 @@ pub fn FixedVectorType(comptime ST: type, comptime _length: comptime_int, compti
                 }
 
                 // Zero-filled so a mid-build error's errdefer is a no-op over the unfilled slots.
-                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(@intCast(0))));
+                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
                 errdefer pool.free(&nodes);
 
                 if (comptime isBasicType(Element)) {
@@ -374,7 +374,7 @@ pub fn FixedVectorType(comptime ST: type, comptime _length: comptime_int, compti
                 }
 
                 // Zero-filled so a mid-build error's errdefer is a no-op over the unfilled slots.
-                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(@intCast(0))));
+                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
                 errdefer pool.free(&nodes);
 
                 if (comptime isBasicType(Element)) {
@@ -657,7 +657,7 @@ pub fn VariableVectorType(comptime ST: type, comptime _length: comptime_int) typ
 
                 var elements = try VariableElementIterator(Self).init(data);
                 // Zero-filled so a mid-build error's errdefer is a no-op over the unfilled slots.
-                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(@intCast(0))));
+                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
                 errdefer pool.free(&nodes);
 
                 var i: usize = 0;
@@ -686,7 +686,7 @@ pub fn VariableVectorType(comptime ST: type, comptime _length: comptime_int) typ
 
             pub fn fromValue(pool: *Node.Pool, value: *const Type) !Node.Id {
                 // Zero-filled so a mid-build error's errdefer is a no-op over the unfilled slots.
-                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(@intCast(0))));
+                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
                 errdefer pool.free(&nodes);
 
                 for (0..chunk_count) |i| {

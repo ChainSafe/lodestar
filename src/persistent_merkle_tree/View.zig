@@ -30,7 +30,7 @@ pub const Pool = struct {
             .allocator = allocator,
             .node_pool = node_pool,
             .views = std.ArrayList(View).empty,
-            .next_free = @fromBackingInt(@intCast(0)),
+            .next_free = @fromBackingInt(0),
             .parent_views = std.AutoHashMap(Id, std.array_hash_map.Auto(Id, void)).init(allocator),
         };
         try pool.preheat(initial_capacity);
@@ -55,7 +55,7 @@ pub const Pool = struct {
 
         for (old_size..new_size) |i| {
             self.views.items[i] = View{
-                .root_node = @fromBackingInt(@intCast(0)),
+                .root_node = @fromBackingInt(0),
                 .next_free = @fromBackingInt(@intCast(i + 1)),
                 .parent = null,
             };
@@ -112,7 +112,7 @@ pub const Pool = struct {
         self.node_pool.unref(view.root_node);
         // Poison the slot so a later reuse can't mistake these leftover fields for a live view.
         view.parent = null;
-        view.root_node = @fromBackingInt(@intCast(0));
+        view.root_node = @fromBackingInt(0);
         // push to the free list
         view.next_free = self.next_free;
         self.next_free = view_id;
@@ -186,7 +186,7 @@ pub const Id = enum(u32) {
         } else {
             try self.setRootNodeUnsafe(pool, new_root);
             if (pool.parent_views.get(self)) |children| {
-                try updateChildrenUnsafe(pool, new_root, children, @fromBackingInt(@intCast(1)));
+                try updateChildrenUnsafe(pool, new_root, children, @fromBackingInt(1));
             }
         }
     }

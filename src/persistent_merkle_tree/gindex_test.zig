@@ -8,13 +8,13 @@ const Gindex = @import("gindex.zig").Gindex;
 test {
     var bits: [max_depth]u1 = undefined;
 
-    const a: Gindex = @fromBackingInt(@intCast(9));
+    const a: Gindex = @fromBackingInt(9);
     try std.testing.expectEqualSlices(u1, &[_]u1{ 0, 0, 1 }, a.toPathBits(&bits));
-    try std.testing.expectEqual(@as(Gindex.Path, @fromBackingInt(@intCast(4))), a.toPath());
+    try std.testing.expectEqual(@as(Gindex.Path, @fromBackingInt(4)), a.toPath());
 
-    const b: Gindex = @fromBackingInt(@intCast(10));
+    const b: Gindex = @fromBackingInt(10);
     try std.testing.expectEqualSlices(u1, &[_]u1{ 0, 1, 0 }, b.toPathBits(&bits));
-    try std.testing.expectEqual(@as(Gindex.Path, @fromBackingInt(@intCast(2))), b.toPath());
+    try std.testing.expectEqual(@as(Gindex.Path, @fromBackingInt(2)), b.toPath());
 }
 
 test "concat gindices" {

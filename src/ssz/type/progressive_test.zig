@@ -181,7 +181,7 @@ test "progressive chunkGindex and subtreeIndex should follow subtree boundaries 
     try std.testing.expectEqual(3, progressive.subtreeCount(21));
     const Gindex = @import("persistent_merkle_tree").Gindex;
     // Gloas `finalized_checkpoint.root`: contents root, active field 20, then the `root` chunk.
-    try std.testing.expectEqual(735, @backingInt(Gindex.concat(&.{ @fromBackingInt(@intCast(2)), progressive.chunkGindex(20), @fromBackingInt(@intCast(3)) })));
+    try std.testing.expectEqual(735, @backingInt(Gindex.concat(&.{ @fromBackingInt(2), progressive.chunkGindex(20), @fromBackingInt(3) })));
 }
 
 test "progressive types should derive default roots and trees from their default values" {

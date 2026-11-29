@@ -317,7 +317,7 @@ pub fn FixedProgressiveContainerType(comptime ST: type, comptime active_fields: 
                 defer builder.deinit();
                 inline for (fields, 0..) |field, i| {
                     for (0..comptime inactiveFieldCount(&field_indices, i)) |_| {
-                        try builder.appendOwned(@fromBackingInt(@intCast(0)));
+                        try builder.appendOwned(@fromBackingInt(0));
                     }
                     try builder.appendOwned(try field.type.tree.deserializeFromBytes(pool, data[offset..][0..field.type.fixed_size]));
                     offset += field.type.fixed_size;
@@ -336,7 +336,7 @@ pub fn FixedProgressiveContainerType(comptime ST: type, comptime active_fields: 
                 defer builder.deinit();
                 inline for (fields, 0..) |field, i| {
                     for (0..comptime inactiveFieldCount(&field_indices, i)) |_| {
-                        try builder.appendOwned(@fromBackingInt(@intCast(0)));
+                        try builder.appendOwned(@fromBackingInt(0));
                     }
                     try builder.appendOwned(try field.type.tree.fromValue(pool, &@field(value, field.name)));
                 }
@@ -424,7 +424,7 @@ pub fn FixedProgressiveContainerType(comptime ST: type, comptime active_fields: 
             const field_i = getFieldIndex(name);
             const field_idx = comptime getActiveFieldIndex(active_fields, field_i);
             const chunk_gindex = comptime progressive.chunkGindex(field_idx);
-            return comptime Gindex.concat(&.{ @fromBackingInt(@intCast(2)), chunk_gindex });
+            return comptime Gindex.concat(&.{ @fromBackingInt(2), chunk_gindex });
         }
     };
 }
@@ -775,7 +775,7 @@ pub fn VariableProgressiveContainerType(comptime ST: type, comptime active_field
             const field_i = getFieldIndex(name);
             const field_idx = comptime getActiveFieldIndex(active_fields, field_i);
             const chunk_gindex = comptime progressive.chunkGindex(field_idx);
-            return comptime Gindex.concat(&.{ @fromBackingInt(@intCast(2)), chunk_gindex });
+            return comptime Gindex.concat(&.{ @fromBackingInt(2), chunk_gindex });
         }
 
         // Returns the bytes ranges of all fields, both variable and fixed size.
@@ -955,7 +955,7 @@ pub fn VariableProgressiveContainerType(comptime ST: type, comptime active_field
                 defer builder.deinit();
                 inline for (fields, 0..) |field, i| {
                     for (0..comptime inactiveFieldCount(&field_indices, i)) |_| {
-                        try builder.appendOwned(@fromBackingInt(@intCast(0)));
+                        try builder.appendOwned(@fromBackingInt(0));
                     }
                     try builder.appendOwned(try field.type.tree.deserializeFromBytes(pool, data[ranges[i][0]..ranges[i][1]]));
                 }
@@ -972,7 +972,7 @@ pub fn VariableProgressiveContainerType(comptime ST: type, comptime active_field
                 defer builder.deinit();
                 inline for (fields, 0..) |field, i| {
                     for (0..comptime inactiveFieldCount(&field_indices, i)) |_| {
-                        try builder.appendOwned(@fromBackingInt(@intCast(0)));
+                        try builder.appendOwned(@fromBackingInt(0));
                     }
                     try builder.appendOwned(try field.type.tree.fromValue(pool, &@field(value, field.name)));
                 }

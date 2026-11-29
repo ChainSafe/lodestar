@@ -366,7 +366,7 @@ pub fn BasicPackedChunks(
         pub fn setLength(self: *Self, length: usize) !void {
             const length_node = try self.state.pool.createLeafFromUint(@intCast(length));
             errdefer self.state.pool.unref(length_node);
-            try self.state.setChildNode(@fromBackingInt(@intCast(3)), length_node);
+            try self.state.setChildNode(@fromBackingInt(3), length_node);
         }
     };
 }
@@ -389,7 +389,7 @@ pub fn CompositeChunks(
 
         pub fn elementGindex(index: usize) Gindex {
             return if (comptime ST.kind == .progressive_list)
-                Gindex.concat(&.{ @fromBackingInt(@intCast(2)), progressive.chunkGindex(index) })
+                Gindex.concat(&.{ @fromBackingInt(2), progressive.chunkGindex(index) })
             else
                 Gindex.fromDepth(chunk_depth, index);
         }
@@ -610,7 +610,7 @@ pub fn CompositeChunks(
         pub fn setLength(self: *Self, length: usize) !void {
             const length_node = try self.state.pool.createLeafFromUint(@intCast(length));
             errdefer self.state.pool.unref(length_node);
-            try self.state.setChildNode(@fromBackingInt(@intCast(3)), length_node);
+            try self.state.setChildNode(@fromBackingInt(3), length_node);
         }
 
         fn clearChildrenDataCache(self: *Self) void {

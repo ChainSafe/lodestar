@@ -10,14 +10,14 @@ pub const Gindex = enum(GindexUint) {
     pub const Uint = GindexUint;
 
     pub inline fn fromUint(gindex: GindexUint) Gindex {
-        return @fromBackingInt(@intCast(gindex));
+        return @fromBackingInt(gindex);
     }
 
     pub fn fromDepth(depth: Depth, index: usize) Gindex {
         std.debug.assert(depth <= max_depth);
         const gindex_at_depth = @as(GindexUint, 1) << depth;
         std.debug.assert(index < gindex_at_depth);
-        return @fromBackingInt(@intCast(gindex_at_depth | index));
+        return @fromBackingInt(gindex_at_depth | index);
     }
 
     pub fn pathLen(gindex: Gindex) Depth {
@@ -68,11 +68,11 @@ pub const Gindex = enum(GindexUint) {
         // The self path is a prefix of the child path, so we can just shift
         // the child path to the right by the difference in lengths.
         const shift = child_path_len - self_path_len;
-        return @fromBackingInt(@intCast(@backingInt(child) >> shift));
+        return @fromBackingInt(@backingInt(child) >> shift);
     }
 
     pub fn toPath(gindex: Gindex) Path {
-        return @fromBackingInt(@intCast(if (@backingInt(gindex) == 0) 0 else @as(GindexUint, @intCast(@bitReverse(@backingInt(gindex)) >> @intCast(@clz(@backingInt(gindex)) + 1)))));
+        return @fromBackingInt(if (@backingInt(gindex) == 0) 0 else @as(GindexUint, @intCast(@bitReverse(@backingInt(gindex)) >> @intCast(@clz(@backingInt(gindex)) + 1))));
     }
 
     pub const Path = enum(GindexUint) {
@@ -87,11 +87,11 @@ pub const Gindex = enum(GindexUint) {
         }
 
         pub inline fn next(path: *Path) void {
-            path.* = @fromBackingInt(@intCast(@backingInt(path.*) >> 1));
+            path.* = @fromBackingInt(@backingInt(path.*) >> 1);
         }
 
         pub inline fn nextN(path: *Path, n: Depth) void {
-            path.* = @fromBackingInt(@intCast(@backingInt(path.*) >> n));
+            path.* = @fromBackingInt(@backingInt(path.*) >> n);
         }
     };
 
@@ -116,7 +116,7 @@ pub const Gindex = enum(GindexUint) {
         for (gindices[1..]) |gindex| {
             const path_len = gindex.pathLen();
             const gindex_path = @backingInt(gindex) & ((@as(GindexUint, 1) << @intCast(path_len)) - 1);
-            result = @fromBackingInt(@intCast((@backingInt(result) << @intCast(path_len)) | gindex_path));
+            result = @fromBackingInt((@backingInt(result) << @intCast(path_len)) | gindex_path);
         }
         return result;
     }

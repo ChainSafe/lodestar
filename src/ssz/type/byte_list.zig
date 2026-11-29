@@ -103,8 +103,8 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
         pub const tree = struct {
             pub fn default(pool: *Node.Pool) !Node.Id {
                 return try pool.createBranch(
-                    @fromBackingInt(@intCast(chunk_depth)),
-                    @fromBackingInt(@intCast(0)),
+                    @fromBackingInt(chunk_depth),
+                    @fromBackingInt(0),
                 );
             }
 
@@ -116,7 +116,7 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
                 errdefer pool.unref(len_mixin);
 
                 return try pool.createBranch(
-                    @fromBackingInt(@intCast(chunk_depth)),
+                    @fromBackingInt(chunk_depth),
                     len_mixin,
                 );
             }
@@ -130,8 +130,8 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
                 const chunk_count = (len + 31) / 32;
                 if (chunk_count == 0) {
                     return try pool.createBranch(
-                        @fromBackingInt(@intCast(chunk_depth)),
-                        @fromBackingInt(@intCast(0)),
+                        @fromBackingInt(chunk_depth),
+                        @fromBackingInt(0),
                     );
                 }
 
@@ -172,8 +172,8 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
                 const chunk_count = chunkCount(value);
                 if (chunk_count == 0) {
                     return try pool.createBranch(
-                        @fromBackingInt(@intCast(chunk_depth)),
-                        @fromBackingInt(@intCast(0)),
+                        @fromBackingInt(chunk_depth),
+                        @fromBackingInt(0),
                     );
                 }
 

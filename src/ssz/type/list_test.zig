@@ -1437,7 +1437,7 @@ test "FixedListType chunked serialization preserves mixed zero subtrees without 
         &pool,
         List.chunk_depth + 1 - pmt.ChunkedLeaf.k_log2,
         1,
-        @fromBackingInt(@intCast(pmt.ChunkedLeaf.k_log2)),
+        @fromBackingInt(pmt.ChunkedLeaf.k_log2),
     );
     defer pool.unref(mixed_root);
 

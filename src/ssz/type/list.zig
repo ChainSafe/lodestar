@@ -277,8 +277,8 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
         pub const tree = struct {
             pub fn default(pool: *Node.Pool) !Node.Id {
                 return try pool.createBranch(
-                    @fromBackingInt(@intCast(chunk_depth)),
-                    @fromBackingInt(@intCast(0)),
+                    @fromBackingInt(chunk_depth),
+                    @fromBackingInt(0),
                 );
             }
 
@@ -291,7 +291,7 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                 errdefer pool.unref(len_mixin);
 
                 if (comptime isBasicType(Element)) {
-                    const content_root: Node.Id = @fromBackingInt(@intCast(chunk_depth));
+                    const content_root: Node.Id = @fromBackingInt(chunk_depth);
                     return try pool.createBranch(content_root, len_mixin);
                 } else {
                     var it = Node.SubtreeBuilder.init(pool, chunk_depth);
@@ -327,8 +327,8 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
 
                 if (chunk_count == 0) {
                     return try pool.createBranch(
-                        @fromBackingInt(@intCast(chunk_depth)),
-                        @fromBackingInt(@intCast(0)),
+                        @fromBackingInt(chunk_depth),
+                        @fromBackingInt(0),
                     );
                 }
 
@@ -496,8 +496,8 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                 const chunk_count = chunkCount(value);
                 if (chunk_count == 0) {
                     return try pool.createBranch(
-                        @fromBackingInt(@intCast(chunk_depth)),
-                        @fromBackingInt(@intCast(0)),
+                        @fromBackingInt(chunk_depth),
+                        @fromBackingInt(0),
                     );
                 }
 
@@ -845,8 +845,8 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
         pub const tree = struct {
             pub fn default(pool: *Node.Pool) !Node.Id {
                 return try pool.createBranch(
-                    @fromBackingInt(@intCast(chunk_depth)),
-                    @fromBackingInt(@intCast(0)),
+                    @fromBackingInt(chunk_depth),
+                    @fromBackingInt(0),
                 );
             }
 
@@ -880,8 +880,8 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
 
                 if (len == 0) {
                     return try pool.createBranch(
-                        @fromBackingInt(@intCast(chunk_depth)),
-                        @fromBackingInt(@intCast(0)),
+                        @fromBackingInt(chunk_depth),
+                        @fromBackingInt(0),
                     );
                 }
 
@@ -929,8 +929,8 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
                 const chunk_count = len;
                 if (chunk_count == 0) {
                     return try pool.createBranch(
-                        @fromBackingInt(@intCast(chunk_depth)),
-                        @fromBackingInt(@intCast(0)),
+                        @fromBackingInt(chunk_depth),
+                        @fromBackingInt(0),
                     );
                 }
 

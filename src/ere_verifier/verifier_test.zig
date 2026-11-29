@@ -12,7 +12,7 @@ test "init fails on targets without the native verifier" {
 
 test "init rejects an unknown zkvm kind" {
     if (!Verifier.available) return error.SkipZigTest;
-    try testing.expectError(error.BadKind, Verifier.init(@fromBackingInt(@intCast(7)), &sp1_zero_vk));
+    try testing.expectError(error.BadKind, Verifier.init(@fromBackingInt(7), &sp1_zero_vk));
 }
 
 test "init bounds the program verifying key" {

@@ -106,7 +106,7 @@ pub const State = enum(u32) {
         const raw = @backingInt(s);
         const is_in_use: u32 = @intFromBool((raw & free_bit) == 0);
         const enc: u32 = (raw & kind_field_mask) >> kind_shift;
-        return @fromBackingInt(@intCast(@as(u8, @intCast(is_in_use * (enc + 1)))));
+        return @fromBackingInt(@as(u8, @intCast(is_in_use * (enc + 1))));
     }
 
     pub inline fn refCount(s: State) u32 {
@@ -118,7 +118,7 @@ pub const State = enum(u32) {
         std.debug.assert(k != .free);
         std.debug.assert(rc <= rc_mask);
         const enc: u32 = (@as(u32, @backingInt(k)) - 1) << kind_shift;
-        return @fromBackingInt(@intCast(enc | rc));
+        return @fromBackingInt(enc | rc);
     }
 
     /// Replaces the kind tag while preserving the ref count.
@@ -126,14 +126,14 @@ pub const State = enum(u32) {
         std.debug.assert(!s.isFree());
         std.debug.assert(k != .free);
         const enc: u32 = (@as(u32, @backingInt(k)) - 1) << kind_shift;
-        s.* = @fromBackingInt(@intCast((@backingInt(s.*) & rc_mask) | enc));
+        s.* = @fromBackingInt((@backingInt(s.*) & rc_mask) | enc);
     }
 
     pub inline fn incRefCount(s: *State) Error!u32 {
         std.debug.assert(!s.isFree());
         const rc = s.refCount();
         if (rc == rc_mask) return error.RefCountOverflow;
-        s.* = @fromBackingInt(@intCast(@backingInt(s.*) + 1));
+        s.* = @fromBackingInt(@backingInt(s.*) + 1);
         return rc + 1;
     }
 
@@ -141,7 +141,7 @@ pub const State = enum(u32) {
         std.debug.assert(!s.isFree());
         const rc = s.refCount();
         if (rc == 0) return 0;
-        s.* = @fromBackingInt(@intCast(@backingInt(s.*) - 1));
+        s.* = @fromBackingInt(@backingInt(s.*) - 1);
         return rc - 1;
     }
 };
@@ -186,12 +186,12 @@ inline fn packChildren(left: Id, right: Id) u64 {
 
 /// Decode the left child Id from a packed `payload`.
 inline fn unpackLeft(p: u64) Id {
-    return @fromBackingInt(@intCast(@as(u32, @truncate(p))));
+    return @fromBackingInt(@as(u32, @truncate(p)));
 }
 
 /// Decode the right child Id from a packed `payload`.
 inline fn unpackRight(p: u64) Id {
-    return @fromBackingInt(@intCast(@as(u32, @intCast(p >> 32))));
+    return @fromBackingInt(@as(u32, @intCast(p >> 32)));
 }
 
 /// Reinterpret a `payload` as a heap pointer (chunked_leaf / container_struct).
@@ -221,7 +221,7 @@ inline fn childrenOf(
         },
         .zero => blk: {
             std.debug.assert(idx >= 1);
-            const prev: Id = @fromBackingInt(@intCast(idx - 1));
+            const prev: Id = @fromBackingInt(idx - 1);
             break :blk .{ .left = prev, .right = prev };
         },
         // `noChild` guards prevent reaching here for these variants.
@@ -297,7 +297,7 @@ pub const Pool = struct {
             .nodes = undefined,
             .free_slots = free_slots,
             .chunked_leaf_slab = null,
-            .next_free_node = @fromBackingInt(@intCast(max_depth)),
+            .next_free_node = @fromBackingInt(max_depth),
             .nodes_in_use = max_depth,
             .chunked_leaf_scratch = undefined,
         };
@@ -370,7 +370,7 @@ pub const Pool = struct {
         std.debug.assert(idx < self.nodes.len);
         std.debug.assert(self.nodes.items(.state)[idx].isFree());
         self.free_slots.remove(idx);
-        self.next_free_node = @fromBackingInt(@intCast(self.free_slots.lowest()));
+        self.next_free_node = @fromBackingInt(self.free_slots.lowest());
         self.nodes_in_use += 1;
         return n;
     }
@@ -1266,7 +1266,7 @@ pub const Id = enum(u32) {
         for (0..out.len) |i| {
             // Calculate the gindex bits for the current index
             const index = start_index + i;
-            const gindex: Gindex = @fromBackingInt(@intCast(@as(Gindex.Uint, @intCast(@backingInt(base_gindex) | index))));
+            const gindex: Gindex = @fromBackingInt(@as(Gindex.Uint, @intCast(@backingInt(base_gindex) | index)));
             const d = path_len - diffi;
 
             var path = gindex.toPath();
@@ -1329,7 +1329,7 @@ pub const Id = enum(u32) {
 
         // Zero-filled: the walk can record a slot above this pass's allocation as an unfinalized
         // parent, and the error cleanup must then see a zero id (a no-op) instead of garbage.
-        var path_parents_buf: [max_depth]Id = @splat(@as(Id, @fromBackingInt(@intCast(0))));
+        var path_parents_buf: [max_depth]Id = @splat(@as(Id, @fromBackingInt(0)));
         // at each level, there is at most 1 unfinalized parent per traversal
         // "unfinalized" means it may or may not be part of the new tree.
         // Must start all-null: the cleanup loop reads slots for right-moves it never wrote this
@@ -1365,7 +1365,7 @@ pub const Id = enum(u32) {
         for (0..indices.len) |i| {
             // Calculate the gindex bits for the current index
             const index = indices[i];
-            const gindex: Gindex = @fromBackingInt(@intCast(@as(Gindex.Uint, @intCast(@backingInt(base_gindex) | index))));
+            const gindex: Gindex = @fromBackingInt(@as(Gindex.Uint, @intCast(@backingInt(base_gindex) | index)));
 
             // Calculate the depth offset to navigate from current index to the next
             const next_d_offset = if (i == indices.len - 1)
@@ -1531,7 +1531,7 @@ pub const Id = enum(u32) {
             if (go_left) {
                 path_lefts[i] = path_parents[i + 1];
                 const zero_depth: Depth = @intCast(depthi + @as(usize, leaf_offset));
-                path_rights[i] = @fromBackingInt(@intCast(zero_depth));
+                path_rights[i] = @fromBackingInt(zero_depth);
                 node_id = c.left;
             } else {
                 path_lefts[i] = c.left;
@@ -1551,7 +1551,7 @@ pub const Id = enum(u32) {
             const go_left_last = isLeftIndex(0, index);
             if (go_left_last) {
                 path_lefts[path_len - 1] = c.left;
-                path_rights[path_len - 1] = @fromBackingInt(@intCast(leaf_offset));
+                path_rights[path_len - 1] = @fromBackingInt(leaf_offset);
             } else {
                 path_lefts[path_len - 1] = c.left;
                 path_rights[path_len - 1] = c.right;
@@ -1585,7 +1585,7 @@ pub const Id = enum(u32) {
 
         // Zero-filled: the walk can record a slot above this pass's allocation as an unfinalized
         // parent, and the error cleanup must then see a zero id (a no-op) instead of garbage.
-        var path_parents_buf: [max_depth]Id = @splat(@as(Id, @fromBackingInt(@intCast(0))));
+        var path_parents_buf: [max_depth]Id = @splat(@as(Id, @fromBackingInt(0)));
         // at each level, there is at most 1 unfinalized parent per traversal
         // "unfinalized" means it may or may not be part of the new tree.
         // Must start all-null: the cleanup loop reads slots for right-moves it never wrote this
@@ -1797,7 +1797,7 @@ fn restoreChildrenAndFreeParents(
 /// Note: contents is mutated.
 pub fn fillWithContents(pool: *Pool, contents: []Id, depth: Depth) !Id {
     if (contents.len == 0) {
-        return @fromBackingInt(@intCast(depth));
+        return @fromBackingInt(depth);
     }
     const max_length = @as(Gindex.Uint, 1) << depth;
     if (contents.len > max_length) {
@@ -1829,7 +1829,7 @@ pub fn fillWithContents(pool: *Pool, contents: []Id, depth: Depth) !Id {
 
         // if the count is odd, we need to add a zero node
         if (i != count) {
-            contents[i / 2] = try pool.createBranch(contents[i], @fromBackingInt(@intCast(depth - d)));
+            contents[i / 2] = try pool.createBranch(contents[i], @fromBackingInt(depth - d));
         }
 
         count = (count + 1) / 2;
@@ -2000,14 +2000,14 @@ pub const SubtreeBuilder = struct {
         }
 
         // Initial carry = zero subtree at absolute depth `depth + leaf_offset`.
-        var carry: Id = @fromBackingInt(@intCast(@as(u32, self.depth) + @as(u32, self.leaf_offset)));
+        var carry: Id = @fromBackingInt(@as(u32, self.depth) + @as(u32, self.leaf_offset));
         var start_level: usize = self.depth;
 
         // Find the lowest non-null as starting carry. Its absolute depth is
         // `level + leaf_offset` because each appended Id sits at depth `leaf_offset`.
         for (0..self.depth) |level| {
             if (self.lefts[level] != null) {
-                carry = @fromBackingInt(@intCast(@as(u32, @intCast(level)) + @as(u32, self.leaf_offset)));
+                carry = @fromBackingInt(@as(u32, @intCast(level)) + @as(u32, self.leaf_offset));
                 start_level = level;
                 break;
             }
@@ -2028,7 +2028,7 @@ pub const SubtreeBuilder = struct {
                 carry = branch;
             } else {
                 // Release `carry` on failure; the missing right sibling is a zero-node sentinel.
-                carry = self.pool.createBranch(carry, @fromBackingInt(@intCast(@as(u32, @intCast(level)) + @as(u32, self.leaf_offset)))) catch |err| {
+                carry = self.pool.createBranch(carry, @fromBackingInt(@as(u32, @intCast(level)) + @as(u32, self.leaf_offset))) catch |err| {
                     self.pool.unref(carry);
                     return err;
                 };
