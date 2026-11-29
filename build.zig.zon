@@ -28,20 +28,20 @@
             },
         },
         .hashtree = .{
-            .url = "git+https://github.com/ChainSafe/hashtree-z.git#4cd425a568033ef47f38842e7c36cc0d1ceadc59",
-            .hash = "hashtree-0.1.0-sBOovlgYAAAdfP42btHEsOZqwTx_YHiEu-z27lK55IDO",
+            .url = "git+https://github.com/ChainSafe/hashtree-z.git#69158be34db1ba391287cb454c38db54d0779558",
+            .hash = "hashtree-0.1.0-sBOovnsYAAAuDvEIxJzBkcwqdeKxK_PS6-9TR_eJUYIZ",
         },
         .snappy = .{
-            .url = "git+https://github.com/ChainSafe/snappy.zig.git#c99e69b21408301fbd96bd0021df1769426cbad5",
-            .hash = "snappy-0.1.0-n4Aaqh87AACs8DOky8JoMfhha-vHr23O6Dj98BYFH3OS",
+            .url = "git+https://github.com/ChainSafe/snappy.zig.git#23869bb99490fe155dfa86d729a0dfe0dc423c6a",
+            .hash = "snappy-0.1.0-n4AaqhU7AAC36QpbL_pMXefgn0-cQG4m279mCD_g4AVW",
         },
         .yaml = .{
-            .url = "git+https://github.com/ChainSafe/zig-yaml.git#e27f31598cb38a94e21cf41bb3d867eb16af7d2e",
-            .hash = "zig_yaml-0.1.0-C1161hNSAwCdxkyou487JzcEk4aQw8VIjIfLBmOHr6zh",
+            .url = "git+https://github.com/ChainSafe/zig-yaml.git#2b6c488a73e228ff73b932a7a46216ffe3e27225",
+            .hash = "zig_yaml-0.1.0-C1161hNUAwCH7fuqpc-mOZhSC8bjWO3zbj-BxSy2-wam",
         },
         .zapi = .{
-            .url = "git+https://github.com/ChainSafe/zapi.git#ebcc661ba04b32a6ea8ea1baa5e7d7e08b15a126",
-            .hash = "zapi-4.5.0-rIqzUf4-BQCl1lHP8frxdsbQinwzOTwYy6llSvp8vmT8",
+            .url = "git+https://github.com/ChainSafe/zapi.git#83155940543a03e4e7a10c1224cf22afe10be083",
+            .hash = "zapi-4.5.0-rIqzUeA-BQAyR9X5tk0hSUKsdgcHLxp_sREs7ApmobpR",
         },
         .zbench = .{
             .url = "git+https://github.com/hendriknielaender/zBench#f12a2262bcd9d300207890555c577da5e29de453",
