@@ -22,12 +22,12 @@ const gso_payload_max = ip4_total_length_max - ip4_header_size - udp_header_size
 const ControlHeader = if (os == .linux) linux.cmsghdr else extern struct { len: u32, level: i32, type: i32 };
 const control_alignment = if (os == .linux) @sizeOf(usize) else @sizeOf(u32);
 const control_data = std.mem.alignForward(usize, @sizeOf(ControlHeader), control_alignment);
-// Darwin's values from netinet/in.h and netinet6/in6.h are absent from std.posix in Zig 0.16.
-const ip_pktinfo = if (os == .linux) linux.IP.PKTINFO else 26;
-const ipv6_recvpktinfo = if (os == .linux) linux.IPV6.RECVPKTINFO else 61;
-const ipv6_pktinfo = if (os == .linux) linux.IPV6.PKTINFO else 46;
-const ip_dontfrag = 28;
-const ipv6_dontfrag = 62;
+const ip_pktinfo = std.posix.IP.PKTINFO;
+const ipv6_recvpktinfo = std.posix.IPV6.RECVPKTINFO;
+const ipv6_pktinfo = std.posix.IPV6.PKTINFO;
+// Darwin-only; Linux uses MTU_DISCOVER instead.
+const ip_dontfrag = std.posix.IP.DONTFRAG;
+const ipv6_dontfrag = std.posix.IPV6.DONTFRAG;
 pub const control_size = 64;
 pub const Control = [control_size]u8;
 comptime {
