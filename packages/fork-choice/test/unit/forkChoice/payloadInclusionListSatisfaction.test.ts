@@ -111,6 +111,20 @@ describe("ForkChoice payload inclusion list satisfaction", () => {
   });
 
   describe("shouldExtendPayload", () => {
+    it("refuses to extend while the verdict is pending and extends once it is satisfied", () => {
+      const {forkChoice, headRoot} = setup({isGloas: true, config: hezeConfig});
+      deliverPayload(forkChoice, headRoot);
+      forkChoice.recordPayloadInclusionListSatisfaction(headRoot, null);
+
+      expect(forkChoice.shouldExtendPayload(headRoot)).toBe(false);
+      expect(forkChoice.isPayloadInclusionListSatisfied(headRoot)).toBe(false);
+      expect(forkChoice.getPayloadInclusionListSatisfaction(headRoot)).toBeNull();
+
+      expect(forkChoice.recordPayloadInclusionListSatisfaction(headRoot, true)).toBe(true);
+      expect(forkChoice.shouldExtendPayload(headRoot)).toBe(true);
+      expect(forkChoice.isPayloadInclusionListSatisfied(headRoot)).toBe(true);
+    });
+
     it("refuses to extend a heze payload that did not satisfy the constraints", () => {
       const {forkChoice, headRoot} = setup({isGloas: true, config: hezeConfig});
       deliverPayload(forkChoice, headRoot);

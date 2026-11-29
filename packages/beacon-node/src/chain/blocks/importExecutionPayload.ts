@@ -29,6 +29,7 @@ import {getShufflingDependentRoot} from "../../util/dependentRoot.js";
 import {isQueueErrorAborted} from "../../util/queue/index.js";
 import {BeaconChain} from "../chain.js";
 import {ExecutionInvalidSource} from "../forkChoice/index.js";
+import {getInclusionListVerdict} from "../forkChoiceExecutionEngine.js";
 import {RegenCaller} from "../regen/interface.js";
 import {PayloadEnvelopeInput} from "../seenCache/seenPayloadEnvelopeInput.js";
 import {PayloadEnvelopeInputSource} from "./payloadEnvelopeInput/index.js";
@@ -344,18 +345,33 @@ export async function importExecutionPayload(
   // A VALID payload that does not satisfy the inclusion list constraints is still imported, fork choice
   // only records the verdict so should_extend_payload moves the head to the EMPTY variant, which the next
   // proposer builds on.
-  if (inclusionListTransactions !== undefined) {
+  if (inclusionListTransactions !== undefined && inclusionListsByPosition !== undefined) {
     const verdict = getInclusionListVerdict(execResult);
-    if (execResult.status === ExecutionPayloadStatus.VALID && verdict === null) {
+    const pending = execResult.status !== ExecutionPayloadStatus.VALID;
+    if (!pending && verdict === null) {
       this.logger.warn(
         "Execution engine reported VALID without an inclusion list verdict, treating as unsatisfied",
         logCtx
       );
     }
-    const satisfied = verdict === true;
+    const satisfied = pending ? null : verdict === true;
     this.logger.verbose("Inclusion list verdict", {...logCtx, status: execResult.status, verdict: String(verdict)});
     this.forkChoice.recordPayloadInclusionListSatisfaction(blockRootHex, satisfied);
-    if (!satisfied) {
+    if (pending) {
+      this.executionEngine.retainPendingInclusionListVerdict(blockRootHex, {
+        newPayloadArgs: [
+          fork,
+          envelope.payload,
+          payloadInput.getVersionedHashes(),
+          envelope.parentBeaconBlockRoot,
+          envelope.executionRequests,
+          inclusionListTransactions,
+        ],
+        blockHash: toRootHex(envelope.payload.blockHash),
+        inclusionLists: inclusionListsByPosition,
+        omissionClaims: envelope.omissionClaims,
+      });
+    } else if (!satisfied) {
       this.logger.verbose("Payload did not satisfy inclusion list constraints", {
         ...logCtx,
         blockHash: blockHashHex,
@@ -442,12 +458,4 @@ export async function importExecutionPayload(
     blockHash: blockHashHex,
     delaySec,
   });
-}
-
-export function getInclusionListVerdict(execResult: {
-  status: ExecutionPayloadStatus;
-  inclusionListSatisfied?: boolean | null;
-}): boolean | null {
-  if (execResult.status !== ExecutionPayloadStatus.VALID) return null;
-  return execResult.inclusionListSatisfied ?? null;
 }

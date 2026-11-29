@@ -128,7 +128,7 @@ export class ProtoArray {
    * Execution engine inclusion list verdict per block, recorded on payload import from heze.
    * Spec: heze/fork-choice.md#modified-store (payload_inclusion_list_satisfaction)
    */
-  private payloadInclusionListSatisfaction = new Map<RootHex, boolean>();
+  private payloadInclusionListSatisfaction = new Map<RootHex, boolean | null>();
 
   constructor({
     pruneThreshold,
@@ -952,7 +952,7 @@ export class ProtoArray {
   }
 
   /** Spec: heze/fork-choice.md#new-record_payload_inclusion_list_satisfaction. Returns whether the verdict changed */
-  recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean): boolean {
+  recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean | null): boolean {
     const previous = this.payloadInclusionListSatisfaction.get(blockRoot);
     this.payloadInclusionListSatisfaction.set(blockRoot, satisfied);
     return previous !== satisfied;
@@ -965,11 +965,17 @@ export class ProtoArray {
    * no inclusion list constraints apply.
    */
   isPayloadInclusionListSatisfied(blockRoot: RootHex): boolean {
-    return this.hasPayload(blockRoot) && this.payloadInclusionListSatisfaction.get(blockRoot) !== false;
+    return this.hasPayload(blockRoot) && !this.isPayloadInclusionListUnsatisfied(blockRoot);
   }
 
   getPayloadInclusionListSatisfaction(blockRoot: RootHex): boolean | null {
     return this.payloadInclusionListSatisfaction.get(blockRoot) ?? null;
+  }
+
+  /** A heze payload whose verdict is false or still pending, pre-heze payloads have no entry */
+  private isPayloadInclusionListUnsatisfied(blockRoot: RootHex): boolean {
+    const satisfied = this.payloadInclusionListSatisfaction.get(blockRoot);
+    return satisfied === false || satisfied === null;
   }
 
   /**
@@ -990,7 +996,7 @@ export class ProtoArray {
       return false;
     }
 
-    if (this.payloadInclusionListSatisfaction.get(blockRoot) === false) {
+    if (this.isPayloadInclusionListUnsatisfied(blockRoot)) {
       return false;
     }
 
@@ -1371,7 +1377,7 @@ export class ProtoArray {
       if (
         node.slot === currentSlot &&
         node.payloadStatus === PayloadStatus.FULL &&
-        this.payloadInclusionListSatisfaction.get(node.blockRoot) === false
+        this.isPayloadInclusionListUnsatisfied(node.blockRoot)
       ) {
         return PayloadStatus.PENDING;
       }

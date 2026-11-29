@@ -7,9 +7,10 @@ import {
   LVHVerdictResult,
 } from "@lodestar/fork-choice";
 import {ForkName, ForkPostFulu} from "@lodestar/params";
-import {RootHex, bellatrix} from "@lodestar/types";
+import {RootHex, bellatrix, gloas} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {LogDataBasic, Logger} from "@lodestar/utils";
+import {recordEnvelopeOmissionClaims, recordInclusionLists} from "../execution/engine/omissionClaimSideband.js";
 import {ExecutionPayloadBodyV2} from "../execution/engine/types.js";
 import {DATA} from "../execution/engine/utils.js";
 import {
@@ -34,6 +35,24 @@ export type ForkChoiceExecutionEngineModules = {
   metrics: Metrics | null;
 };
 
+const MAX_PENDING_INCLUSION_LIST_VERDICTS = 256;
+
+/** The exact engine_newPayloadV6 inputs of a payload whose inclusion list verdict the syncing engine did not give */
+export type PendingInclusionListVerdict = {
+  newPayloadArgs: Parameters<IExecutionEngine["notifyNewPayload"]>;
+  blockHash: RootHex;
+  inclusionLists: Uint8Array[][];
+  omissionClaims: gloas.OmissionClaim[];
+};
+
+export function getInclusionListVerdict(execResult: {
+  status: ExecutionPayloadStatus;
+  inclusionListSatisfied?: boolean | null;
+}): boolean | null {
+  if (execResult.status !== ExecutionPayloadStatus.VALID) return null;
+  return execResult.inclusionListSatisfied ?? null;
+}
+
 /**
  * The only handle on the execution engine. Payloads are imported optimistically, so every engine verdict that can
  * change fork choice is applied here.
@@ -43,6 +62,8 @@ export class ForkChoiceExecutionEngine {
   private readonly recomputeHeadAfterELInvalidResponse: () => void;
   private readonly logger: Logger;
   private readonly metrics: Metrics | null;
+  private readonly pendingInclusionListVerdicts = new Map<RootHex, PendingInclusionListVerdict>();
+  private retryingInclusionListVerdicts: Promise<void> | null = null;
 
   constructor(
     private readonly engine: IExecutionEngine,
@@ -95,6 +116,11 @@ export class ForkChoiceExecutionEngine {
       payloadAttributes
     );
     this.applyForkchoiceUpdatedResult(headBlockRoot, headBlockHash, result);
+    if (result.payloadStatus.status === ExecutionPayloadStatus.VALID) {
+      this.retryPendingInclusionListVerdicts().catch((e) => {
+        this.logger.error("Error retrying pending inclusion list verdicts", {}, e as Error);
+      });
+    }
 
     if (result.payloadStatus.status === ExecutionPayloadStatus.INVALID) {
       if (payloadAttributes) {
@@ -103,6 +129,64 @@ export class ForkChoiceExecutionEngine {
       return null;
     }
     return result.payloadId;
+  }
+
+  /**
+   * Spec: heze/optimistic-sync.md#new-how-to-track-inclusion-list-satisfaction. Keep the original inputs of a payload
+   * imported while the engine was syncing, the verdict is asked again with them once a forkchoice update is VALID
+   */
+  retainPendingInclusionListVerdict(blockRoot: RootHex, pending: PendingInclusionListVerdict): void {
+    this.pendingInclusionListVerdicts.set(blockRoot, pending);
+    while (this.pendingInclusionListVerdicts.size > MAX_PENDING_INCLUSION_LIST_VERDICTS) {
+      const oldest = this.pendingInclusionListVerdicts.keys().next().value;
+      if (oldest === undefined) break;
+      this.pendingInclusionListVerdicts.delete(oldest);
+    }
+  }
+
+  retryPendingInclusionListVerdicts(): Promise<void> {
+    if (this.retryingInclusionListVerdicts === null && this.pendingInclusionListVerdicts.size > 0) {
+      this.retryingInclusionListVerdicts = this.askPendingInclusionListVerdicts().finally(() => {
+        this.retryingInclusionListVerdicts = null;
+      });
+    }
+    return this.retryingInclusionListVerdicts ?? Promise.resolve();
+  }
+
+  private async askPendingInclusionListVerdicts(): Promise<void> {
+    let changed = false;
+    for (const [blockRoot, pending] of Array.from(this.pendingInclusionListVerdicts)) {
+      const block = this.forkChoice.getBlockHexDefaultStatus(blockRoot);
+      if (block === null || block.executionStatus === ExecutionStatus.Invalid) {
+        this.pendingInclusionListVerdicts.delete(blockRoot);
+        continue;
+      }
+      recordInclusionLists(pending.blockHash, pending.inclusionLists);
+      recordEnvelopeOmissionClaims(pending.blockHash, pending.omissionClaims);
+      let satisfied: boolean | null;
+      try {
+        const result = await this.engine.notifyNewPayload(...pending.newPayloadArgs);
+        satisfied = result.status === ExecutionPayloadStatus.INVALID ? false : getInclusionListVerdict(result);
+      } catch (e) {
+        this.logger.debug("Error asking a pending inclusion list verdict", {blockRoot}, e as Error);
+        continue;
+      }
+      if (satisfied === null) {
+        continue;
+      }
+      this.pendingInclusionListVerdicts.delete(blockRoot);
+      this.logger.verbose("Inclusion list verdict after execution sync", {
+        blockRoot,
+        blockHash: pending.blockHash,
+        verdict: String(satisfied),
+      });
+      if (this.forkChoice.recordPayloadInclusionListSatisfaction(blockRoot, satisfied)) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.recomputeHeadAfterELInvalidResponse();
+    }
   }
 
   getPayload(...args: Parameters<IExecutionEngine["getPayload"]>): ReturnType<IExecutionEngine["getPayload"]> {

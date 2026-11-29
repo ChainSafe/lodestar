@@ -1,5 +1,5 @@
 import {describe, expect, it} from "vitest";
-import {getInclusionListVerdict} from "../../../../src/chain/blocks/importExecutionPayload.js";
+import {getInclusionListVerdict} from "../../../../src/chain/forkChoiceExecutionEngine.js";
 import {ExecutionPayloadStatus} from "../../../../src/execution/index.js";
 
 describe("getInclusionListVerdict", () => {
