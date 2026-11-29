@@ -1,7 +1,8 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createChainForkConfig, defaultChainConfig} from "@lodestar/config";
-import {ForkName} from "@lodestar/params";
+import {ForkName, SYNC_COMMITTEE_SIZE} from "@lodestar/params";
 import {altair, ssz} from "@lodestar/types";
+import {BitArray} from "@chainsafe/ssz";
 import {RequiredSelective} from "@lodestar/utils";
 import {LightClientErrorCode} from "../../../../src/chain/errors/lightClientError.js";
 import {IBeaconChain} from "../../../../src/chain/index.js";
@@ -41,11 +42,9 @@ describe("Light Client Finality Update validation", () => {
     lightclientFinalityUpdate.finalizedHeader.beacon.slot = 2;
 
     const chain = mockChain();
-    vi.spyOn(chain.lightClientServer, "getFinalityUpdate").mockImplementation(() => {
-      const defaultValue = ssz.altair.LightClientFinalityUpdate.defaultValue();
-      // make the local slot higher than gossiped
-      defaultValue.finalizedHeader.beacon.slot = lightclientFinalityUpdate.finalizedHeader.beacon.slot + 1;
-      return defaultValue;
+    vi.spyOn(chain.lightClientServer, "getLatestForwardedFinality").mockReturnValue({
+      slot: lightclientFinalityUpdate.finalizedHeader.beacon.slot + 1,
+      hasSupermajority: false,
     });
 
     expect(() => {
@@ -54,16 +53,16 @@ describe("Light Client Finality Update validation", () => {
   });
 
   it("should return invalid - finality update received too early", async () => {
-    //No other optimistic_update with a lower or equal attested_header.beacon.slot was already forwarded on the network
     const lightClientFinalityUpdate: altair.LightClientFinalityUpdate =
       ssz.altair.LightClientFinalityUpdate.defaultValue();
     lightClientFinalityUpdate.finalizedHeader.beacon.slot = 2;
     lightClientFinalityUpdate.signatureSlot = 4;
 
     const chain = mockChain();
-    const defaultValue = ssz.altair.LightClientFinalityUpdate.defaultValue();
-    defaultValue.finalizedHeader.beacon.slot = 1;
-    vi.spyOn(chain.lightClientServer, "getFinalityUpdate").mockReturnValue(defaultValue);
+    vi.spyOn(chain.lightClientServer, "getLatestForwardedFinality").mockReturnValue({
+      slot: 1,
+      hasSupermajority: false,
+    });
 
     // make update too early
     vi.spyOn(chain.clock, "msFromSlot").mockReturnValue(0);
@@ -80,6 +79,10 @@ describe("Light Client Finality Update validation", () => {
     lightClientFinalityUpdate.attestedHeader.beacon.slot = lightClientFinalityUpdate.finalizedHeader.beacon.slot + 1;
 
     const chain = mockChain();
+    vi.spyOn(chain.lightClientServer, "getLatestForwardedFinality").mockReturnValue({
+      slot: 41,
+      hasSupermajority: false,
+    });
 
     // make lightclientserver return another update with different value from gossiped
     vi.spyOn(chain.lightClientServer, "getFinalityUpdate").mockImplementation(() => {
@@ -103,52 +106,60 @@ describe("Light Client Finality Update validation", () => {
     lightClientFinalityUpdate.attestedHeader.beacon.slot = lightClientFinalityUpdate.finalizedHeader.beacon.slot + 1;
 
     const chain = mockChain();
-    vi.spyOn(chain.lightClientServer, "getFinalityUpdate").mockImplementation(() => {
-      return ssz.altair.LightClientFinalityUpdate.defaultValue();
-    });
+    vi.spyOn(chain.lightClientServer, "getLatestForwardedFinality").mockReturnValue(null);
+    vi.spyOn(chain.lightClientServer, "getFinalityUpdate").mockReturnValue(null);
 
     // make update not too early
     vi.spyOn(chain.clock, "msFromSlot").mockReturnValue(config.getSyncMessageDueMs(ForkName.altair) + 1000);
-
-    // chain's getFinalityUpdate not mocked.
-    // localFinalityUpdate will be null
-    // latestForwardedFinalitySlot will be -1
 
     expect(() => {
       validateLightClientFinalityUpdate(config, chain, lightClientFinalityUpdate);
     }).toThrow(LightClientErrorCode.FINALITY_UPDATE_NOT_MATCHING_LOCAL);
   });
 
-  it("should not throw for valid update", async () => {
+  it("should not throw for valid update matching local and newer than forwarded", async () => {
     const lightClientFinalityUpdate: altair.LightClientFinalityUpdate =
       ssz.altair.LightClientFinalityUpdate.defaultValue();
     const chain = mockChain();
 
-    // satisfy:
-    // No other finality_update with a lower or equal finalized_header.beacon.slot was already forwarded on the network
     lightClientFinalityUpdate.finalizedHeader.beacon.slot = 2;
     lightClientFinalityUpdate.signatureSlot = lightClientFinalityUpdate.finalizedHeader.beacon.slot + 1;
 
-    vi.spyOn(chain.lightClientServer, "getFinalityUpdate").mockImplementation(() => {
-      const defaultValue = ssz.altair.LightClientFinalityUpdate.defaultValue();
-      defaultValue.finalizedHeader.beacon.slot = 1;
-      return defaultValue;
+    vi.spyOn(chain.lightClientServer, "getLatestForwardedFinality").mockReturnValue({
+      slot: 1,
+      hasSupermajority: false,
     });
-
-    // satisfy:
-    // [IGNORE] The finality_update is received after the block at `signature_slot` was given enough time to propagate
-    // through the network -- i.e. validate that `get_sync_message_due_ms(epoch)` milliseconds
-    // (with a `MAXIMUM_GOSSIP_CLOCK_DISPARITY` allowance) has transpired since the start of `signature_slot`.
     vi.spyOn(chain.clock, "msFromSlot").mockReturnValue(config.getSyncMessageDueMs(ForkName.altair) + 1000);
-
-    // satisfy:
-    // [IGNORE] The received finality_update matches the locally computed one exactly
-    vi.spyOn(chain.lightClientServer, "getFinalityUpdate").mockImplementation(() => {
-      return lightClientFinalityUpdate;
-    });
+    vi.spyOn(chain.lightClientServer, "getFinalityUpdate").mockReturnValue(lightClientFinalityUpdate);
+    const markSpy = vi.spyOn(chain.lightClientServer, "markFinalityUpdateForwarded");
 
     expect(() => {
       validateLightClientFinalityUpdate(config, chain, lightClientFinalityUpdate);
-    }).not.toThrow("Expected validateLightClientFinalityUpdate not to throw");
+    }).not.toThrow();
+    expect(markSpy).toHaveBeenCalledWith(lightClientFinalityUpdate);
+  });
+
+  it("should accept same-slot supermajority upgrade over previously forwarded non-supermajority", async () => {
+    const lightClientFinalityUpdate: altair.LightClientFinalityUpdate =
+      ssz.altair.LightClientFinalityUpdate.defaultValue();
+    lightClientFinalityUpdate.finalizedHeader.beacon.slot = 2;
+    lightClientFinalityUpdate.signatureSlot = 3;
+    // > 2/3 participation
+    const trueCount = Math.floor(SYNC_COMMITTEE_SIZE * 2 / 3) + 1;
+    lightClientFinalityUpdate.syncAggregate.syncCommitteeBits = BitArray.fromBoolArray(
+      Array.from({length: SYNC_COMMITTEE_SIZE}, (_, i) => i < trueCount)
+    );
+
+    const chain = mockChain();
+    vi.spyOn(chain.lightClientServer, "getLatestForwardedFinality").mockReturnValue({
+      slot: 2,
+      hasSupermajority: false,
+    });
+    vi.spyOn(chain.clock, "msFromSlot").mockReturnValue(config.getSyncMessageDueMs(ForkName.altair) + 1000);
+    vi.spyOn(chain.lightClientServer, "getFinalityUpdate").mockReturnValue(lightClientFinalityUpdate);
+
+    expect(() => {
+      validateLightClientFinalityUpdate(config, chain, lightClientFinalityUpdate);
+    }).not.toThrow();
   });
 });

@@ -208,6 +208,13 @@ export class LightClientServer {
 
   private finalized: LightClientFinalityUpdate | null = null;
 
+  /**
+   * Gossip validation must compare against previously forwarded updates, not the locally
+   * computed ones. See ChainSafe/lodestar#10833.
+   */
+  private latestForwardedFinality: {slot: Slot; hasSupermajority: boolean} | null = null;
+  private latestForwardedOptimisticSlot: Slot | null = null;
+
   constructor(
     private readonly opts: LightClientServerOpts,
     modules: LightClientServerModules
@@ -369,6 +376,25 @@ export class LightClientServer {
 
   getFinalityUpdate(): LightClientFinalityUpdate | null {
     return this.finalized;
+  }
+
+  getLatestForwardedFinality(): {slot: Slot; hasSupermajority: boolean} | null {
+    return this.latestForwardedFinality;
+  }
+
+  getLatestForwardedOptimisticSlot(): Slot | null {
+    return this.latestForwardedOptimisticSlot;
+  }
+
+  markFinalityUpdateForwarded(update: LightClientFinalityUpdate): void {
+    this.latestForwardedFinality = {
+      slot: update.finalizedHeader.beacon.slot,
+      hasSupermajority: hasSyncCommitteeSupermajority(update.syncAggregate.syncCommitteeBits),
+    };
+  }
+
+  markOptimisticUpdateForwarded(update: LightClientOptimisticUpdate): void {
+    this.latestForwardedOptimisticSlot = update.attestedHeader.beacon.slot;
   }
 
   /**
@@ -727,6 +753,11 @@ export class LightClientServer {
 
 export function sumBits(bits: BitArray): number {
   return bits.getTrueBitIndexes().length;
+}
+
+/** Spec: sync_aggregate indicates supermajority (> 2/3) sync committee participation */
+export function hasSyncCommitteeSupermajority(bits: BitArray): boolean {
+  return sumBits(bits) * 3 > SYNC_COMMITTEE_SIZE * 2;
 }
 
 export function blockToLightClientHeader(fork: ForkName, block: BeaconBlock<ForkPostAltair>): LightClientHeader {
