@@ -72,6 +72,9 @@ const skippedGossipTests: RegExp[] = [
   /^gossip_beacon_(attestation|aggregate_and_proof)\/.*__accepts_(first|last)_slot_when_epoch_window_closes$/,
   // An epoch above Number.MAX_SAFE_INTEGER fails deserialization, so the exit is rejected instead of ignored.
   /^gossip_voluntary_exit\/gossip_voluntary_exit__ignore_far_future_epoch$/,
+  // The pinned vectors sign the zero root, which is ignored as an unknown block. Unskip with the spec release
+  // whose vectors sign a known block.
+  /^gossip_sync_committee_(message|contribution_and_proof)\//,
 ];
 
 const networking: TestRunnerCustom = (fork, testHandler, testSuite, testSuiteDirpath) => {
