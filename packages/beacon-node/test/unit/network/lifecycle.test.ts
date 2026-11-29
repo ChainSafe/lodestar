@@ -12,6 +12,8 @@ import {LogLevel, defer} from "@lodestar/utils";
 import {ChainEvent} from "../../../src/chain/emitter.js";
 import {INetworkCore} from "../../../src/network/core/types.js";
 import {NetworkEvent, NetworkEventBus} from "../../../src/network/events.js";
+import {GossipType} from "../../../src/network/gossip/interface.js";
+import {stringifyGossipTopic} from "../../../src/network/gossip/topic.js";
 import {Network} from "../../../src/network/network.js";
 import {defaultNetworkOptions} from "../../../src/network/options.js";
 import {AggregatorTracker} from "../../../src/network/processor/aggregatorTracker.js";
@@ -221,4 +223,59 @@ describe("network publication completion", () => {
       }
     }
   );
+});
+
+describe("operation publication topic", () => {
+  const currentEpoch = 10;
+  const getConfig = (gloasForkEpoch: number) =>
+    createBeaconConfig(
+      {
+        ...defaultConfig,
+        ALTAIR_FORK_EPOCH: 0,
+        BELLATRIX_FORK_EPOCH: 0,
+        CAPELLA_FORK_EPOCH: 1,
+        DENEB_FORK_EPOCH: 2,
+        ELECTRA_FORK_EPOCH: 3,
+        FULU_FORK_EPOCH: 4,
+        GLOAS_FORK_EPOCH: gloasForkEpoch,
+        HEZE_FORK_EPOCH: Infinity,
+      },
+      new Uint8Array(32)
+    );
+  const exit = ssz.phase0.SignedVoluntaryExit.defaultValue();
+  exit.message.epoch = 1;
+
+  describe.each([
+    {name: "no upcoming fork", gloasForkEpoch: Infinity},
+    {name: "upcoming fork within lookahead", gloasForkEpoch: currentEpoch + 1},
+  ])("$name", ({gloasForkEpoch}) => {
+    it.each([
+      {type: GossipType.voluntary_exit, publish: (network: Network) => network.publishVoluntaryExit(exit)},
+      {
+        type: GossipType.proposer_slashing,
+        publish: (network: Network) => network.publishProposerSlashing(ssz.phase0.ProposerSlashing.defaultValue()),
+      },
+      {
+        type: GossipType.attester_slashing,
+        publish: (network: Network) => network.publishAttesterSlashing(ssz.electra.AttesterSlashing.defaultValue()),
+      },
+    ] as const)("publishes $type referencing a past fork on the current fork topic", async ({type, publish}) => {
+      const config = getConfig(gloasForkEpoch);
+      const {network, clock, publishGossip} = await fixture(async () => {}, config);
+      clock.setSlot(currentEpoch * SLOTS_PER_EPOCH);
+      try {
+        await publish(network);
+        const boundary = config.getForkBoundaryAtEpoch(currentEpoch);
+        expect(boundary.fork).toBe(ForkName.fulu);
+        expect(publishGossip).toHaveBeenCalledOnce();
+        expect(publishGossip).toHaveBeenCalledWith(
+          stringifyGossipTopic(config, {type, boundary}),
+          expect.any(Uint8Array),
+          expect.anything()
+        );
+      } finally {
+        await network.close();
+      }
+    });
+  });
 });
