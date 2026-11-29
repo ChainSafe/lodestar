@@ -14,8 +14,6 @@ const TARGET_COMMITTEE_SIZE = @import("preset").preset.TARGET_COMMITTEE_SIZE;
 const BeaconConfig = @import("config").BeaconConfig;
 const upgradeStateToFulu = @import("../slot/upgrade_state_to_fulu.zig").upgradeStateToFulu;
 
-// Writing through an undefined optional reads back as null only in fast builds, so run these
-// with -Doptimize=fast to cover the regression.
 test "proposers_next_epoch is set by createFromState and finalProcessEpoch pre-Fulu" {
     const allocator = std.testing.allocator;
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 500_000 });
