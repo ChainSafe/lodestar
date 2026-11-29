@@ -39,9 +39,9 @@ ENV PATH=/opt/zig:$PATH
 WORKDIR /src
 COPY . .
 
-# ReleaseSafe keeps Zig's safety checks (bounds, overflow, unreachable), so
-# those bugs panic and AFL++ records them; under ReleaseFast they pass silently
-# unless they happen to segfault. Not Debug: its sanitize_c emits
+# `safe` keeps Zig's safety checks (bounds, overflow, unreachable), so
+# those bugs panic and AFL++ records them; under `fast` they pass silently
+# unless they happen to segfault. Not `debug`: its sanitize_c emits
 # __ubsan_handle_* calls into blst's C objects that afl-cc cannot resolve. The
 # cache mount only speeds up rebuilds; nothing in it reaches the image.
 #

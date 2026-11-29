@@ -22,7 +22,7 @@ pub fn download(gpa: std.mem.Allocator, io: std.Io) !void {
     if (expected_hex.len != 64) return error.InvalidArchiveDigest;
     _ = try std.fmt.hexToBytes(&expected, expected_hex);
 
-    const base_path = try std.fs.path.join(allocator, &.{ options.spec_test_out_dir, "ssz" });
+    const base_path = try std.Io.Dir.path.join(allocator, &.{ options.spec_test_out_dir, "ssz" });
     var base = try std.Io.Dir.cwd().createDirPathOpen(io, base_path, .{});
     defer base.close(io);
 
@@ -66,7 +66,7 @@ pub fn download(gpa: std.mem.Allocator, io: std.Io) !void {
     var reader: std.Io.Reader = .fixed(body);
     var decompress_buf: [std.compress.flate.max_window_len]u8 = undefined;
     var decompressor = std.compress.flate.Decompress.init(&reader, .gzip, &decompress_buf);
-    try std.tar.pipeToFileSystem(io, staging, &decompressor.reader, .{});
+    try std.tar.extract(io, staging, &decompressor.reader, .{});
     var fixtures = try staging.openDir(io, "fixtures/ssz/ssz", .{});
     fixtures.close(io);
 

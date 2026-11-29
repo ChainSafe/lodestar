@@ -226,7 +226,7 @@ const File = struct {
 
     fn importsBasename(file: File, basename: []const u8) bool {
         for (file.imports) |import| {
-            if (std.mem.eql(u8, std.fs.path.basenamePosix(import.path), basename)) return true;
+            if (std.mem.eql(u8, std.Io.Dir.path.basenamePosix(import.path), basename)) return true;
         }
         return false;
     }
@@ -361,8 +361,8 @@ fn analyze(gpa: Allocator, path: []const u8, text: [:0]const u8, errors: *Errors
 
     return .{
         .path = path,
-        .dir = std.fs.path.dirnamePosix(path) orelse "",
-        .basename = std.fs.path.basenamePosix(path),
+        .dir = std.Io.Dir.path.dirnamePosix(path) orelse "",
+        .basename = std.Io.Dir.path.basenamePosix(path),
         .imports = imports.items,
         .inline_tests = inline_tests,
         .error_set_names = error_set_names.items,

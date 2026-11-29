@@ -6,7 +6,7 @@ const c = @import("config");
 const allocator = std.testing.allocator;
 
 test "validate an existing era file" {
-    const era_path = try std.fs.path.join(
+    const era_path = try std.Io.Dir.path.join(
         allocator,
         &[_][]const u8{ download_era_options.era_out_dir, download_era_options.era_files[0] },
     );
@@ -27,7 +27,7 @@ test "validate an existing era file" {
 }
 
 test "write an era file from an existing era file" {
-    const era_path = try std.fs.path.join(
+    const era_path = try std.Io.Dir.path.join(
         allocator,
         &[_][]const u8{ download_era_options.era_out_dir, download_era_options.era_files[0] },
     );
@@ -49,7 +49,7 @@ test "write an era file from an existing era file" {
 
     const tmp_dir_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(tmp_dir_path);
-    const out_path = try std.fs.path.join(allocator, &[_][]const u8{ tmp_dir_path, "out.era" });
+    const out_path = try std.Io.Dir.path.join(allocator, &[_][]const u8{ tmp_dir_path, "out.era" });
     defer allocator.free(out_path);
 
     // Write known-good era to a new era file
@@ -73,7 +73,7 @@ test "write an era file from an existing era file" {
     // Now check that the two era files are equivalent
 
     // Compare file names
-    if (!std.mem.eql(u8, std.fs.path.basename(final_out_path), std.fs.path.basename(era_path))) {
+    if (!std.mem.eql(u8, std.Io.Dir.path.basename(final_out_path), std.Io.Dir.path.basename(era_path))) {
         return error.IncorrectWrittenEraFileName;
     }
     var out_reader = try era.Reader.open(allocator, std.testing.io, c.mainnet.config, final_out_path);

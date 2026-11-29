@@ -117,7 +117,7 @@ pub fn main(init: std.process.Init) !void {
     var bench = zbench.Benchmark.init(allocator, .{});
     defer bench.deinit();
 
-    const era_path = try std.fs.path.join(
+    const era_path = try std.Io.Dir.path.join(
         allocator,
         &[_][]const u8{ download_era_options.era_out_dir, download_era_options.era_files[0] },
     );

@@ -602,8 +602,7 @@ pub const EpochTransitionCache = struct {
             total_active_stake_by_increment += result.total_active_stake_by_increment;
             scan_unslashed_stakes.merge(result.unslashed_stakes);
 
-            std.mem.copyForwards(
-                u32,
+            @memmove(
                 scan.next_active[next_epoch_shuffling_active_indices_length..][0..result.next_active_count],
                 scan.next_active[chunk.start..][0..result.next_active_count],
             );
@@ -784,7 +783,7 @@ pub const EpochTransitionCache = struct {
     pub fn startShuffling(self: *EpochTransitionCache, allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch) !void {
         std.debug.assert(self.shuffling_job == null);
         const active_indices = try allocator.alloc(u32, self.next_shuffling_active_indices.len);
-        std.mem.copyForwards(u32, active_indices, self.next_shuffling_active_indices);
+        @memmove(active_indices, self.next_shuffling_active_indices);
         self.shuffling_job = ShufflingJob.start(allocator, io, seed, epoch, active_indices);
     }
 

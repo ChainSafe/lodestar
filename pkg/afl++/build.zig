@@ -20,8 +20,8 @@ pub fn addInstrumentedExe(
         "-O3",
     });
     afl_cc.addArg("-o");
-    const fuzz_exe = afl_cc.addOutputFileArg(obj.name);
-    afl_cc.addFileArg(pkg.path("afl.c"));
+    const fuzz_exe = afl_cc.addOutputFileArg2(obj.name, .{});
+    afl_cc.addFileArg2(pkg.path("afl.c"), .{});
     const archive = obj.getEmittedBin();
     // On Linux, link the native archive so AFL++ does not need an LLVM bitcode
     // reader compatible with Zig's. AFL++'s instrumentation pass never sees that
@@ -34,9 +34,9 @@ pub fn addInstrumentedExe(
         obj.use_llvm = true;
         obj.sanitize_coverage_trace_pc_guard = true;
     }
-    afl_cc.addFileArg(if (is_linux) archive else obj.getEmittedLlvmBc());
+    afl_cc.addFileArg2(if (is_linux) archive else obj.getEmittedLlvmBc(), .{});
     for (extra_libs) |lib| {
-        afl_cc.addFileArg(lib.getEmittedBin());
+        afl_cc.addFileArg2(lib.getEmittedBin(), .{});
     }
     return fuzz_exe;
 }
@@ -56,11 +56,11 @@ pub fn addFuzzerRun(
             @panic("Could not find 'afl-fuzz', which is required to run"),
         "-i",
     });
-    run.addDirectoryArg(corpus_dir);
+    run.addDirectoryArg2(corpus_dir, .{});
     run.addArgs(&.{"-o"});
-    run.addDirectoryArg(output_dir);
+    run.addDirectoryArg2(output_dir, .{});
     run.addArgs(&.{"--"});
-    run.addFileArg(exe);
+    run.addFileArg2(exe, .{});
     return run;
 }
 

@@ -447,7 +447,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Use download_era_options.era_files[0] for state
 
-    const era_path_0 = try std.fs.path.join(
+    const era_path_0 = try std.Io.Dir.path.join(
         allocator,
         &[_][]const u8{ download_era_options.era_out_dir, download_era_options.era_files[0] },
     );
@@ -466,7 +466,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Use download_era_options.era_files[1] for state
 
-    const era_path_1 = try std.fs.path.join(
+    const era_path_1 = try std.Io.Dir.path.join(
         allocator,
         &[_][]const u8{ download_era_options.era_out_dir, download_era_options.era_files[1] },
     );

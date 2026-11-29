@@ -93,7 +93,7 @@ pub fn destination(control: []const u8, port: u16) error{InvalidDestinationAddre
         const data = control[offset + control_data .. offset + header.len];
         if (header.level == p.IPPROTO.IP and header.type == ip_pktinfo and data.len >= @sizeOf(p.in_pktinfo)) {
             const info = std.mem.bytesToValue(p.in_pktinfo, data[0..@sizeOf(p.in_pktinfo)]);
-            const octets: [4]u8 = @bitCast(info.addr);
+            const octets = std.mem.toBytes(info.addr);
             // Linux reports the receiving interface's address as spec_dst for broadcast and multicast.
             if (os == .linux and info.addr != info.spec_dst) return error.InvalidDestinationAddress;
             if (octets[0] >= 224 or info.addr == 0) return error.InvalidDestinationAddress;
@@ -125,7 +125,7 @@ pub fn pinSource(control: []align(8) u8, from: Address) usize {
     return switch (from) {
         .ip4 => |ip| putControl(control, p.IPPROTO.IP, ip_pktinfo, p.in_pktinfo{
             .ifindex = 0,
-            .spec_dst = @bitCast(ip.octets),
+            .spec_dst = std.mem.bytesToValue(u32, &ip.octets),
             .addr = 0,
         }),
         .ip6 => |ip| putControl(control, p.IPPROTO.IPV6, ipv6_pktinfo, p.in6_pktinfo{

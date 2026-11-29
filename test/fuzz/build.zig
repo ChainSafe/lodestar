@@ -118,8 +118,9 @@ pub fn build(b: *std.Build) void {
         const mkdir = b.addSystemCommand(&.{
             "mkdir", "-p",
         });
-        mkdir.addDirectoryArg(
+        mkdir.addDirectoryArg2(
             b.path(b.fmt("afl-out/{s}", .{fuzzer.name})),
+            .{},
         );
         const run = afl.addFuzzerRun(
             b,

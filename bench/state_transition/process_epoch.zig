@@ -649,7 +649,7 @@ fn loadStateBytesFromConfiguredEraFiles(allocator: std.mem.Allocator, io: std.Io
     var last_err: ?anyerror = null;
 
     for (download_era_options.era_files) |era_file| {
-        const era_path = try std.fs.path.join(
+        const era_path = try std.Io.Dir.path.join(
             allocator,
             &[_][]const u8{ download_era_options.era_out_dir, era_file },
         );

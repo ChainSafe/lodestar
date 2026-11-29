@@ -107,7 +107,7 @@ pub fn generateElectraState(allocator: Allocator, pool: *Node.Pool, chain_config
     // no need to populate eth1_data_votes
     electra_state.eth1_deposit_index = pubkeys.len;
     // enable this will cause some tests failed
-    // electra_state.randao_mixes = [_][32]u8{[_]u8{4} ** 32} ** preset.EPOCHS_PER_HISTORICAL_VECTOR;
+    // electra_state.randao_mixes = @splat(@splat(4));
     // no need to populate slashings
     // finality
     electra_state.justification_bits = types.phase0.JustificationBits.default_value;

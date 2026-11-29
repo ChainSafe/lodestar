@@ -24,7 +24,7 @@ test "diagnostics should preserve the error and own its details" {
             ("abababababababababababababababababababababababababababababababab") ++
             " actual=0x" ++
             ("cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"),
-        try std.fmt.bufPrint(&output, "{f}", .{&diagnostics.detail.?}),
+        try std.mem.print(&output, "{f}", .{&diagnostics.detail.?}),
     );
 }
 
@@ -42,7 +42,7 @@ test "diagnostics should record withdrawal length mismatch" {
     var output: [64]u8 = undefined;
     try std.testing.expectEqualStrings(
         "WithdrawalsLengthMismatch expected=2 actual=1",
-        try std.fmt.bufPrint(&output, "{f}", .{&diagnostics.detail.?}),
+        try std.mem.print(&output, "{f}", .{&diagnostics.detail.?}),
     );
     try std.testing.expectEqual(
         error.WithdrawalsLengthMismatch,

@@ -567,7 +567,7 @@ pub fn aggregateSerializedPublicKeys(serialized_public_keys: js.Array, pks_valid
 /// a bare string, so they can branch on `err.code` cleanly.
 fn rejectWithError(env: napi.Env, deferred: napi.Deferred, where: []const u8, code: []const u8) !void {
     var msg_buf: [256]u8 = undefined;
-    const msg = std.fmt.bufPrint(&msg_buf, "{s}: {s}", .{ where, code }) catch code;
+    const msg = std.mem.print(&msg_buf, "{s}: {s}", .{ where, code }) catch code;
 
     const code_val = try env.createStringUtf8(code);
     const msg_val = try env.createStringUtf8(msg);

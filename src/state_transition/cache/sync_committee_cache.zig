@@ -49,7 +49,7 @@ pub const SyncCommitteeCache = union(enum) {
         const cloned_indices = try allocator.alloc(ValidatorIndex, indices.len);
         errdefer allocator.free(cloned_indices);
 
-        std.mem.copyForwards(ValidatorIndex, cloned_indices, indices);
+        @memmove(cloned_indices, indices);
         const cache = try SyncCommitteeCacheAltair.initValidatorIndices(allocator, cloned_indices);
         return SyncCommitteeCache{ .altair = cache };
     }

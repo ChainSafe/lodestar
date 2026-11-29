@@ -31,7 +31,7 @@ pub fn main(init: std.process.Init) !void {
         \\
     );
 
-    const preset_tests_dir_name = try std.fs.path.join(allocator, &[_][]const u8{
+    const preset_tests_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{
         spec_test_options.spec_test_out_dir,
         spec_test_options.spec_test_version,
         preset_str,
@@ -53,7 +53,7 @@ pub fn main(init: std.process.Init) !void {
     };
 
     for (supported_forks) |fork| {
-        const static_tests_dir_name = try std.fs.path.join(allocator, &[_][]const u8{
+        const static_tests_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{
             preset_tests_dir_name,
             fork,
             "ssz_static",
@@ -80,7 +80,7 @@ pub fn main(init: std.process.Init) !void {
                 continue;
             }
 
-            const type_name_tests_dir_name = try std.fs.path.join(allocator, &[_][]const u8{
+            const type_name_tests_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{
                 static_tests_dir_name,
                 type_name,
             });
@@ -99,7 +99,7 @@ pub fn main(init: std.process.Init) !void {
 
                 const test_suite_name = type_name_test_entry.name;
 
-                const test_suite_dir_name = try std.fs.path.join(allocator, &[_][]const u8{
+                const test_suite_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{
                     type_name_tests_dir_name,
                     test_suite_name,
                 });
@@ -158,7 +158,7 @@ fn writeStaticTest(
 ) !void {
     try writer.print(
         \\test "Static - {s} {s} {s} {s}" {{
-        \\    const test_dir_name = try std.fs.path.join(allocator, &[_][]const u8{{
+        \\    const test_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{{
         \\        spec_test_options.spec_test_out_dir,
         \\        spec_test_options.spec_test_version,
         \\        build_options.preset,

@@ -24,7 +24,7 @@ const FileStoreFixture = struct {
         var tmp = testing.tmpDir(.{});
         errdefer tmp.cleanup();
 
-        const base = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+        const base = try std.Io.Dir.path.join(allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
         errdefer allocator.free(base);
 
         const store = try FileCPStateDatastore.init(allocator, base);
@@ -303,7 +303,7 @@ test "FileCPStateDatastore operations before initStore return DatastoreNotInitia
 test "FileCPStateDatastore removeMany fans out concurrently" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const base = try std.fs.path.join(testing.allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    const base = try std.Io.Dir.path.join(testing.allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
     defer testing.allocator.free(base);
 
     // `.limited(4)` forces real concurrency for the fan-out regardless of host core count.

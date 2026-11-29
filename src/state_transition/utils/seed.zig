@@ -128,9 +128,9 @@ pub fn getSeed(comptime fork: ForkSeq, state: *BeaconState(fork), epoch: Epoch, 
     var epoch_buf: [8]u8 = undefined;
     std.mem.writeInt(u64, &epoch_buf, epoch, .little);
     var buffer = @as([(types.primitive.DomainType.length + 8 + types.primitive.Bytes32.length)]u8, @splat(0));
-    std.mem.copyForwards(u8, buffer[0..domain_type.len], domain_type[0..]);
-    std.mem.copyForwards(u8, buffer[domain_type.len..(domain_type.len + 8)], epoch_buf[0..]);
-    std.mem.copyForwards(u8, buffer[(domain_type.len + 8)..], mix[0..]);
+    @memmove(buffer[0..domain_type.len], domain_type[0..]);
+    @memmove(buffer[domain_type.len..(domain_type.len + 8)], epoch_buf[0..]);
+    @memmove(buffer[(domain_type.len + 8)..], mix[0..]);
     Sha256.hash(buffer[0..], out, .{});
 }
 
