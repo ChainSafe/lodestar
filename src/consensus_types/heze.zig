@@ -148,6 +148,13 @@ pub const InclusionListsByIndicesRequest = ssz.FixedContainerType(struct {
     indices: InclusionListBits,
 });
 
+pub const OmissionClaim = ssz.FixedContainerType(struct {
+    transaction_hash: p.Bytes32,
+    evaluation_index: p.Uint64,
+});
+
+pub const OmissionClaims = ssz.FixedListType(OmissionClaim, 4096, .{});
+
 pub const ExecutionPayloadBid = ssz.VariableProgressiveContainerType(struct {
     parent_block_hash: p.Bytes32,
     parent_block_root: p.Root,
@@ -162,7 +169,8 @@ pub const ExecutionPayloadBid = ssz.VariableProgressiveContainerType(struct {
     blob_kzg_commitments: BlobKzgCommitments,
     execution_requests_root: p.Root,
     inclusion_list_bits: InclusionListBits,
-}, &@as([13]u1, @splat(1)));
+    omission_claims_root: p.Root,
+}, &@as([14]u1, @splat(1)));
 
 pub const SignedExecutionPayloadBid = ssz.VariableContainerType(struct {
     message: ExecutionPayloadBid,

@@ -48,6 +48,9 @@ test "Heze upgrade preserves bid fields and initializes inclusion list bits" {
         try std.testing.expect(field.type.equals(&@field(value.latest_execution_payload_bid, field.name), &@field(bid, field.name)));
     }
     try std.testing.expect(bid.inclusion_list_bits.equals(&ct.heze.InclusionListBits.default_value));
+    var empty_claims_root: [32]u8 = undefined;
+    try ct.heze.OmissionClaims.hashTreeRoot(allocator, &ct.heze.OmissionClaims.default_value, &empty_claims_root);
+    try std.testing.expectEqualSlices(u8, &empty_claims_root, &bid.omission_claims_root);
     var balances = try upgraded.balances();
     try std.testing.expectEqual(17, try balances.get(0));
 }
