@@ -69,6 +69,25 @@ describe("ForkChoice", () => {
     expect(finalized).toEqual(anchorCheckpoint);
   });
 
+  it("starts from an anchor state past its block", () => {
+    const blockSlot = 2 * SLOTS_PER_EPOCH - 1;
+    const stateSlot = 2 * SLOTS_PER_EPOCH + 1;
+    const config = new bindings.BeaconConfig(chainConfig, new Uint8Array(32));
+    const provider: StateProvider = {
+      justifiedBalances: () => new Uint16Array(VALIDATOR_COUNT).fill(32),
+      slotCommitteeMembers: () => new Uint32Array(0),
+    };
+    const forkChoice = new ForkChoice(config, 0, {...summary(1, root(0), blockSlot), stateSlot}, provider);
+
+    expect(forkChoice.currentSlot).toBe(stateSlot);
+    expect(forkChoice.checkpoints().finalized).toEqual({epoch: 3, root: ANCHOR});
+    expect(forkChoice.getAncestor(pendingNode(0), blockSlot)).toBe(pendingNode(0));
+    expect(forkChoice.getAncestor(pendingNode(0), blockSlot - 1)).toBeUndefined();
+    expect(
+      () => new ForkChoice(config, 0, {...summary(1, root(0), blockSlot), stateSlot: blockSlot - 1}, provider)
+    ).toThrow("AnchorStateBeforeBlock");
+  });
+
   it("starts from an unfinalized anchor at its own checkpoints", () => {
     const finalized = {epoch: 1, root: root(0x0f)};
     const justified = {epoch: 2, root: root(0x0a)};

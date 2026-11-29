@@ -47,6 +47,7 @@ pub const PTC_TIMELINESS_INDEX = 1;
 
 pub const Error = error{
     AnchorStateRootMismatch,
+    AnchorStateBeforeBlock,
     TooManyAnchorAncestors,
     InvalidAnchorAncestor,
     AnchorCheckpointNotAncestor,
@@ -499,20 +500,27 @@ pub const Store = struct {
         var summary = try BlockSummary.fromBlock(allocator, io, anchor_block, anchor_root, anchor_state, execution_status);
         summary.unrealized_justified_checkpoint = summary.justified_checkpoint;
         summary.unrealized_finalized_checkpoint = summary.finalized_checkpoint;
-        return initFromSummary(allocator, config, try state.genesisTime(), summary, provider);
+        return initFromSummary(allocator, config, try state.genesisTime(), summary, try state.slot(), provider);
     }
 
-    /// `get_forkchoice_store` from the anchor's facts alone. `anchor.slot` must be the
-    /// anchor state's slot and the checkpoints the anchor state's realized ones.
+    /// `get_forkchoice_store` from the anchor's facts alone. `anchor.slot` is the anchor
+    /// block's slot and `anchor_state_slot` the anchor state's, later when the state was
+    /// advanced through empty slots; the checkpoints are the anchor state's realized ones.
+    /// The store's time starts at the state's slot. The anchor checkpoint takes the first
+    /// epoch starting at or after it, since `process_slots` to that epoch's start makes
+    /// the state that epoch's checkpoint state.
     pub fn initFromSummary(
         allocator: Allocator,
         config: *const BeaconConfig,
         genesis_time: u64,
         anchor: BlockSummary,
+        anchor_state_slot: Slot,
         provider: StateProvider,
     ) !Store {
-        const checkpoint: Checkpoint = .{ .epoch = computeEpochAtSlot(anchor.slot), .root = anchor.root };
-        return initAnchored(allocator, config, genesis_time, anchor, &.{}, .{
+        const state_epoch = computeEpochAtSlot(anchor_state_slot);
+        const epoch = if (anchor_state_slot == computeStartSlotAtEpoch(state_epoch)) state_epoch else state_epoch + 1;
+        const checkpoint: Checkpoint = .{ .epoch = epoch, .root = anchor.root };
+        return initAnchored(allocator, config, genesis_time, anchor, anchor_state_slot, &.{}, .{
             .justified = checkpoint,
             .finalized = checkpoint,
             .unrealized_justified = checkpoint,
@@ -528,16 +536,18 @@ pub const Store = struct {
     /// still justify must be among them too: `get_head` fails once the justified block is
     /// one the store does not hold. `provider.justifiedBalances`
     /// is asked for the justified checkpoint, whose state the caller usually does not have;
-    /// the anchor state's balances are the closest substitute.
+    /// the anchor state's balances are the closest substitute. `anchor_state_slot` is as in
+    /// `initFromSummary`.
     pub fn initFromUnfinalizedSummary(
         allocator: Allocator,
         config: *const BeaconConfig,
         genesis_time: u64,
         anchor: BlockSummary,
+        anchor_state_slot: Slot,
         ancestors: []const AnchorAncestor,
         provider: StateProvider,
     ) !Store {
-        return initAnchored(allocator, config, genesis_time, anchor, ancestors, .{
+        return initAnchored(allocator, config, genesis_time, anchor, anchor_state_slot, ancestors, .{
             .justified = anchor.justified_checkpoint,
             .finalized = anchor.finalized_checkpoint,
             .unrealized_justified = anchor.unrealized_justified_checkpoint,
@@ -557,10 +567,12 @@ pub const Store = struct {
         config: *const BeaconConfig,
         genesis_time: u64,
         anchor: BlockSummary,
+        anchor_state_slot: Slot,
         ancestors: []const AnchorAncestor,
         checkpoints: AnchorCheckpoints,
         provider: StateProvider,
     ) !Store {
+        if (anchor_state_slot < anchor.slot) return error.AnchorStateBeforeBlock;
         if (ancestors.len > MAX_ANCHOR_ANCESTORS) return error.TooManyAnchorAncestors;
         // Owned by `self` from here on: `self.deinit` is the only cleanup.
         const distinct_votes = try DistinctVotes.init(allocator);
@@ -594,7 +606,7 @@ pub const Store = struct {
             .anchor_ancestor_count = @intCast(ancestors.len),
         };
         errdefer self.deinit();
-        self.time_ms = self.timing.timeAtSlotMs(anchor.slot);
+        self.time_ms = self.timing.timeAtSlotMs(anchor_state_slot);
         try checkExecutionStatus(&anchor);
 
         var parent: BlockIndex = NO_BLOCK;
@@ -650,7 +662,7 @@ pub const Store = struct {
         });
         // `get_head` starts at the justified block and `on_block` checks the finalized one.
         for ([_]Checkpoint{ checkpoints.justified, checkpoints.finalized }) |checkpoint| {
-            const block = self.getCheckpointBlock(anchor_index, checkpoint.epoch);
+            const block = self.getCheckpointBlock(anchor_index, checkpoint.epoch) orelse return error.AnchorCheckpointNotAncestor;
             if (!std.mem.eql(u8, &self.blockRoot(block), &checkpoint.root)) return error.AnchorCheckpointNotAncestor;
         }
         self.installJustifiedBalances(try self.loadJustifiedBalances(self.justified_checkpoint));
@@ -774,16 +786,16 @@ pub const Store = struct {
         return .{ .block = index, .payload_status = .pending };
     }
 
-    /// Spec `get_ancestor`. Walks parent links until a block at or below `slot`; the
-    /// walk stops at the anchor, which has no parent in the store.
-    pub fn getAncestor(self: *const Store, node: ForkChoiceNode, slot: Slot) ForkChoiceNode {
+    /// Spec `get_ancestor`. Walks parent links until a block at or below `slot`; null when
+    /// that block is older than the store's first block, which has no parent in the store.
+    pub fn getAncestor(self: *const Store, node: ForkChoiceNode, slot: Slot) ?ForkChoiceNode {
         const slots = self.blocks.items(.slot);
         const parents = self.blocks.items(.parent);
         const parent_statuses = self.blocks.items(.parent_payload_status);
         var current = node;
         while (slots[current.block] > slot) {
             const parent = parents[current.block];
-            if (parent == NO_BLOCK) break;
+            if (parent == NO_BLOCK) return null;
             const parent_status = parent_statuses[current.block];
             current = .{ .block = parent, .payload_status = parent_status };
         }
@@ -792,20 +804,21 @@ pub const Store = struct {
 
     /// Spec `is_ancestor`.
     pub fn isAncestor(self: *const Store, node: ForkChoiceNode, ancestor: ForkChoiceNode) bool {
-        const node_ancestor = self.getAncestor(node, self.blockSlot(ancestor.block));
+        const node_ancestor = self.getAncestor(node, self.blockSlot(ancestor.block)) orelse return false;
         if (node_ancestor.block != ancestor.block) return false;
         return node_ancestor.payload_status == ancestor.payload_status or ancestor.payload_status == .pending;
     }
 
-    /// Spec `get_checkpoint_block`.
-    pub fn getCheckpointBlock(self: *const Store, index: BlockIndex, epoch: Epoch) BlockIndex {
-        return self.getAncestor(pendingNode(index), computeStartSlotAtEpoch(epoch)).block;
+    /// Spec `get_checkpoint_block`, null when the checkpoint block is older than the store.
+    pub fn getCheckpointBlock(self: *const Store, index: BlockIndex, epoch: Epoch) ?BlockIndex {
+        const node = self.getAncestor(pendingNode(index), computeStartSlotAtEpoch(epoch)) orelse return null;
+        return node.block;
     }
 
-    /// Spec `get_shuffling_dependent_root`.
-    pub fn getShufflingDependentRoot(self: *const Store, index: BlockIndex, epoch: Epoch) Root {
-        const dependent_slot = computeShufflingDependentSlot(epoch);
-        return self.blockRoot(self.getAncestor(pendingNode(index), dependent_slot).block);
+    /// Spec `get_shuffling_dependent_root`, null when the dependent block is older than the store.
+    pub fn getShufflingDependentRoot(self: *const Store, index: BlockIndex, epoch: Epoch) ?Root {
+        const node = self.getAncestor(pendingNode(index), computeShufflingDependentSlot(epoch)) orelse return null;
+        return self.blockRoot(node.block);
     }
 
     // --- checkpoints ------------------------------------------------------------------
@@ -1010,7 +1023,7 @@ pub const Store = struct {
         if (self.currentSlot() < summary.slot) return error.FutureBlock;
         const finalized_slot = computeStartSlotAtEpoch(self.finalized_checkpoint.epoch);
         if (summary.slot <= finalized_slot) return error.BlockBeforeFinalizedSlot;
-        const finalized_block = self.getCheckpointBlock(parent, self.finalized_checkpoint.epoch);
+        const finalized_block = self.getCheckpointBlock(parent, self.finalized_checkpoint.epoch) orelse return error.NotFinalizedDescendant;
         if (!std.mem.eql(u8, &self.blockRoot(finalized_block), &self.finalized_checkpoint.root)) {
             return error.NotFinalizedDescendant;
         }
@@ -1122,7 +1135,12 @@ pub const Store = struct {
         const epoch = self.currentEpoch();
         const head_dependent_root = self.getShufflingDependentRoot(head, epoch);
         const block_dependent_root = self.getShufflingDependentRoot(index, epoch);
-        const is_same_dependent_root = std.mem.eql(u8, &head_dependent_root, &block_dependent_root);
+        // Both are null when the dependent slot is older than the store's first block,
+        // and then both chains share the dependent block.
+        const is_same_dependent_root = if (head_dependent_root) |head_root|
+            if (block_dependent_root) |block_root| std.mem.eql(u8, &head_root, &block_root) else false
+        else
+            block_dependent_root == null;
         if (is_timely and is_first_block and is_same_dependent_root) {
             self.proposer_boost_root = self.blockRoot(index);
             self.head_cache.dirty = true;
@@ -1191,7 +1209,7 @@ pub const Store = struct {
             if (block_slot == data.slot and data.index != 0) return error.SameSlotFullVote;
             if (data.index == 1 and !self.blocks.items(.payload_verified)[block]) return error.AttestationPayloadNotVerified;
         }
-        const checkpoint_block = self.getCheckpointBlock(block, target.epoch);
+        const checkpoint_block = self.getCheckpointBlock(block, target.epoch) orelse return error.AttestationTargetNotInChain;
         if (!std.mem.eql(u8, &self.blockRoot(checkpoint_block), &target.root)) return error.AttestationTargetNotInChain;
     }
 

@@ -344,8 +344,14 @@ Behaviour that differs from proto-array under the flag:
   execution layer that predates #786 is a beacon node policy decision, not a fork
   choice rule.
 
-- `getAncestor` stops at the parentless anchor instead of failing as the spec's dict
-  lookup would. Harmless for anchors at epoch boundaries.
+- `getAncestor` returns null where the spec's dict lookup would fail, below the
+  store's first block. Callers reject or answer false there, except
+  `update_proposer_boost_root`, which counts two missing dependent roots as the same
+  block, one every chain shares.
+- A finalized anchor's checkpoint is the first epoch starting at or after the anchor
+  state's slot, as in Lodestar's `computeAnchorCheckpoint`. The spec takes the state's
+  own epoch; the two agree for the spec's anchors, a block at an epoch's first slot
+  with its post-state.
 - The spec store never prunes, so the runner prunes only after the last step of a
   vector, where the head must not move. Pruning mid-vector rejected block attestations
   for dropped branches that the spec still accepts.

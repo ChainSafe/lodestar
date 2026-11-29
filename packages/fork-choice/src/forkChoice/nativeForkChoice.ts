@@ -200,7 +200,8 @@ export class NativeForkChoice implements IForkChoice {
       {
         root: fromHex(block.blockRoot),
         parentRoot: fromHex(block.parentRoot),
-        slot: anchor.stateSlot,
+        slot: block.slot,
+        stateSlot: anchor.stateSlot,
         proposerIndex: block.proposerIndex,
         stateRoot: fromHex(block.stateRoot),
         justifiedCheckpoint: anchor.justifiedCheckpoint,
@@ -1322,9 +1323,8 @@ export class NativeForkChoice implements IForkChoice {
       throw new ForkChoiceError({code: ForkChoiceErrorCode.MISSING_PROTO_ARRAY_BLOCK, root: blockRoot});
     }
     const id = this.store.getAncestor(blockIndex * 3 + SPEC_PENDING, ancestorSlot);
-    const node = this.nodes[id];
-    // The store stops at its root block; a root above the requested slot is not the ancestor
-    if (node === undefined || (node.slot > ancestorSlot && this.parentNodes[Math.floor(id / 3)] === undefined)) {
+    const node = id === undefined ? undefined : this.nodes[id];
+    if (id === undefined || node === undefined) {
       throw new ForkChoiceError({code: ForkChoiceErrorCode.UNKNOWN_ANCESTOR, descendantRoot: blockRoot, ancestorSlot});
     }
     const {weights, attestationScores} = this.getScores();
