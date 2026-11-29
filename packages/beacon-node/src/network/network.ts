@@ -3,7 +3,7 @@ import type {PublishOpts} from "@libp2p/gossipsub/types";
 import type {PeerId, PrivateKey} from "@libp2p/interface";
 import {peerIdFromPrivateKey} from "@libp2p/peer-id";
 import {routes} from "@lodestar/api";
-import {BeaconConfig} from "@lodestar/config";
+import {BeaconConfig, ForkBoundary} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
 import {ForkSeq} from "@lodestar/params";
 import {ResponseIncoming} from "@lodestar/reqresp";
@@ -424,8 +424,7 @@ export class Network implements INetwork {
   }
 
   async publishVoluntaryExit(voluntaryExit: phase0.SignedVoluntaryExit): Promise<number> {
-    const epoch = voluntaryExit.message.epoch;
-    const boundary = this.config.getForkBoundaryAtEpoch(epoch);
+    const boundary = this.getCurrentForkBoundary();
 
     return this.publishGossip<GossipType.voluntary_exit>({type: GossipType.voluntary_exit, boundary}, voluntaryExit);
   }
@@ -455,8 +454,7 @@ export class Network implements INetwork {
   }
 
   async publishProposerSlashing(proposerSlashing: phase0.ProposerSlashing): Promise<number> {
-    const epoch = computeEpochAtSlot(Number(proposerSlashing.signedHeader1.message.slot as bigint));
-    const boundary = this.config.getForkBoundaryAtEpoch(epoch);
+    const boundary = this.getCurrentForkBoundary();
 
     return this.publishGossip<GossipType.proposer_slashing>(
       {type: GossipType.proposer_slashing, boundary},
@@ -465,8 +463,7 @@ export class Network implements INetwork {
   }
 
   async publishAttesterSlashing(attesterSlashing: AttesterSlashing): Promise<number> {
-    const epoch = computeEpochAtSlot(Number(attesterSlashing.attestation1.data.slot as bigint));
-    const boundary = this.config.getForkBoundaryAtEpoch(epoch);
+    const boundary = this.getCurrentForkBoundary();
 
     return this.publishGossip<GossipType.attester_slashing>(
       {type: GossipType.attester_slashing, boundary},
@@ -563,6 +560,13 @@ export class Network implements INetwork {
       {type: GossipType.proposer_preferences, boundary},
       signedProposerPreferences
     );
+  }
+
+  /**
+   * Exits and slashings can reference any past epoch but peers only stay subscribed to the topics of the current fork
+   */
+  private getCurrentForkBoundary(): ForkBoundary {
+    return this.config.getForkBoundaryAtEpoch(this.clock.currentEpoch);
   }
 
   private async publishGossip<K extends GossipType>(
