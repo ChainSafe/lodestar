@@ -235,26 +235,24 @@ export function lintGrafanaDashboard(json) {
     type: "interval",
   });
 
-  if (!json.templating.list.some((item) => item.name === variableNameFilters)) {
-    json.templating.list.push({
-      datasource: {
-        type: "prometheus",
-        uid: "prometheus_local",
+  assertTemplatingListItemContent(json, variableNameFilters, {
+    datasource: {
+      type: "prometheus",
+      uid: "prometheus_local",
+    },
+    filters: [
+      {
+        condition: "",
+        key: "instance",
+        operator: "=",
+        value: "unstable-super",
       },
-      filters: [
-        {
-          condition: "",
-          key: "instance",
-          operator: "=",
-          value: "unstable-super",
-        },
-      ],
-      hide: 0,
-      name: variableNameFilters,
-      skipUrlSync: false,
-      type: "adhoc",
-    });
-  }
+    ],
+    hide: 0,
+    name: "Filters",
+    skipUrlSync: false,
+    type: "adhoc",
+  });
 
   return json;
 }

@@ -423,9 +423,16 @@
       {
         "datasource": {
           "type": "prometheus",
-          "uid": "${DS_PROMETHEUS}"
+          "uid": "prometheus_local"
         },
-        "filters": [],
+        "filters": [
+          {
+            "condition": "",
+            "key": "instance",
+            "operator": "=",
+            "value": "unstable-super"
+          }
+        ],
         "hide": 0,
         "name": "Filters",
         "skipUrlSync": false,
