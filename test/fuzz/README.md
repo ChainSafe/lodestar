@@ -48,8 +48,9 @@ zig build
 ```
 
 This compiles instrumented Zig static libraries for each fuzz target. On Linux,
-`afl-cc` links the native archives with `afl.c` without reading LLVM bitcode.
-On macOS the build still uses LLVM bitcode and requires compatible LLVM versions.
+Zig emits trace-pc-guard coverage and `afl-cc` links the native archives with
+`afl.c` without reading LLVM bitcode. On macOS the build still uses LLVM bitcode,
+instrumented by `afl-cc`, and requires compatible LLVM versions.
 Both write binaries to `zig-out/bin/fuzz-*`.
 
 ## Running the Fuzzer

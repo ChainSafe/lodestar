@@ -23,13 +23,18 @@ pub fn addInstrumentedExe(
     const fuzz_exe = afl_cc.addOutputFileArg(obj.name);
     afl_cc.addFileArg(pkg.path("afl.c"));
     const archive = obj.getEmittedBin();
-    // Zig already instruments the ELF archive with sanitizer coverage. Link it
-    // directly on Linux so AFL++ does not need a compatible LLVM bitcode reader.
-    // Preserve the existing Mach-O path, where section placement differs.
-    afl_cc.addFileArg(if (obj.root_module.resolved_target.?.result.os.tag == .linux)
-        archive
-    else
-        obj.getEmittedLlvmBc());
+    // On Linux, link the native archive so AFL++ does not need an LLVM bitcode
+    // reader compatible with Zig's. AFL++'s instrumentation pass never sees that
+    // code, so Zig must emit the trace-pc-guard callbacks AFL++'s runtime counts.
+    // Only the LLVM backend emits them; x86_64 Debug would otherwise use the
+    // self-hosted backend and produce an uninstrumented fuzzer.
+    // Mach-O keeps the bitcode path, where section placement differs.
+    const is_linux = obj.root_module.resolved_target.?.result.os.tag == .linux;
+    if (is_linux) {
+        obj.use_llvm = true;
+        obj.sanitize_coverage_trace_pc_guard = true;
+    }
+    afl_cc.addFileArg(if (is_linux) archive else obj.getEmittedLlvmBc());
     for (extra_libs) |lib| {
         afl_cc.addFileArg(lib.getEmittedBin());
     }
