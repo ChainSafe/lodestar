@@ -2106,9 +2106,11 @@ export class BeaconChain implements IBeaconChain {
     // Validators attached to the node
     const validatorIndices = this.beaconProposerCache.getValidatorIndices();
 
-    // Update custody requirement based on finalized state
+    // Update custody requirement based on finalized state.
+    // Use balancesIncludingInactive: fulu validator custody sums effective_balance over every
+    // attached validator, including pending and slashed (ChainSafe/lodestar#10835).
     let effectiveBalances: number[];
-    const effectiveBalanceIncrements = this.checkpointBalancesCache.get(finalizedCheckpoint);
+    const effectiveBalanceIncrements = this.checkpointBalancesCache.getIncludingInactive(finalizedCheckpoint);
     if (effectiveBalanceIncrements) {
       effectiveBalances = validatorIndices.map(
         (index) => (effectiveBalanceIncrements[index] ?? 0) * EFFECTIVE_BALANCE_INCREMENT
