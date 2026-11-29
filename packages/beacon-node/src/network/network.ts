@@ -562,9 +562,8 @@ export class Network implements INetwork {
     );
   }
 
-  /**
-   * Exits and slashings can reference any past epoch but peers only stay subscribed to the topics of the current fork
-   */
+  // Exits and slashings can reference any past epoch but peers unsubscribe from the topics of a fork boundary
+  // FORK_EPOCH_LOOKAHEAD epochs after the next one
   private getCurrentForkBoundary(): ForkBoundary {
     return this.config.getForkBoundaryAtEpoch(this.clock.currentEpoch);
   }
