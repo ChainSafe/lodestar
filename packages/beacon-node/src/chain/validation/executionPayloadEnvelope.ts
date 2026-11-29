@@ -5,7 +5,8 @@ import {
   getExecutionPayloadEnvelopeSignatureSet,
   isStatePostGloas,
 } from "@lodestar/state-transition";
-import {gloas, ssz} from "@lodestar/types";
+import {isForkPostHeze} from "@lodestar/params";
+import {gloas, heze, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {computeExecutionBlockHash} from "../../execution/engine/blockHash.js";
 import {
@@ -198,6 +199,20 @@ async function validateExecutionPayloadEnvelope(
       envelopeRequestsRoot: toRootHex(requestsRoot),
       bidRequestsRoot: toRootHex(bid.executionRequestsRoot),
     });
+  }
+
+  if (isForkPostHeze(chain.config.getForkName(payload.slotNumber))) {
+    const omissionClaimsRoot = ssz.gloas.OmissionClaims.hashTreeRoot(envelope.omissionClaims);
+    const bidOmissionClaimsRoot = (bid as heze.ExecutionPayloadBid).omissionClaimsRoot;
+    if (!byteArrayEquals(omissionClaimsRoot, bidOmissionClaimsRoot)) {
+      throw new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
+        code: ExecutionPayloadEnvelopeErrorCode.OMISSION_CLAIMS_ROOT_MISMATCH,
+        slot: payload.slotNumber,
+        root: blockRootHex,
+        envelopeOmissionClaimsRoot: toRootHex(omissionClaimsRoot),
+        bidOmissionClaimsRoot: toRootHex(bidOmissionClaimsRoot),
+      });
+    }
   }
 
   // Execution request and withdrawal count limits are enforced by the SSZ list limits on decode

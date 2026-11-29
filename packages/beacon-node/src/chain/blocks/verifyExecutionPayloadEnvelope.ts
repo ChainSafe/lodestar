@@ -4,7 +4,8 @@ import {
   computeTimeAtSlot,
   getExecutionPayloadEnvelopeSignatureSet,
 } from "@lodestar/state-transition";
-import {gloas, ssz} from "@lodestar/types";
+import {isForkPostHeze} from "@lodestar/params";
+import {gloas, heze, ssz} from "@lodestar/types";
 import {byteArrayEquals, toHex, toRootHex} from "@lodestar/utils";
 import {IBlsVerifier} from "../bls/index.js";
 
@@ -81,6 +82,15 @@ export function verifyExecutionPayloadEnvelope(
 
   // should not use state.slot, it does not work for skipped slot checkpoint sync
   const blockSlot = state.latestBlockHeader.slot;
+  if (isForkPostHeze(config.getForkName(blockSlot))) {
+    const omissionClaimsRoot = ssz.gloas.OmissionClaims.hashTreeRoot(envelope.omissionClaims);
+    const bidOmissionClaimsRoot = (bid as heze.ExecutionPayloadBid).omissionClaimsRoot;
+    if (!byteArrayEquals(omissionClaimsRoot, bidOmissionClaimsRoot)) {
+      throw new Error(
+        `Omission claims root mismatch envelope=${toRootHex(omissionClaimsRoot)} bid=${toRootHex(bidOmissionClaimsRoot)}`
+      );
+    }
+  }
   if (payload.slotNumber !== blockSlot) {
     throw new Error(
       `Slot mismatch between payload and latest block header payload=${payload.slotNumber} latestBlockHeader=${blockSlot}`

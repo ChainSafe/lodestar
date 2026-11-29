@@ -118,7 +118,7 @@ export function createExecutionPayloadBid(input: ExecutionPayloadBidInput): Exec
         bitLen: inclusionListBits?.bitLen,
       });
     }
-    return {...bid, inclusionListBits};
+    return {...bid, inclusionListBits, omissionClaimsRoot: sszTypesFor(fork).OmissionClaims.hashTreeRoot([])};
   }
 
   return bid;

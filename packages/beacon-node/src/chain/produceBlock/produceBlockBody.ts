@@ -71,6 +71,7 @@ import {
   toRootHex,
 } from "@lodestar/utils";
 import {ZERO_HASH_HEX} from "../../constants/index.js";
+import {omissionClaimsForEnvelope} from "../../execution/engine/omissionClaimSideband.js";
 import {numToQuantity} from "../../execution/engine/utils.js";
 import {IExecutionBuilder, PayloadAttributes, PayloadId} from "../../execution/index.js";
 import {getShufflingDependentRoot} from "../../util/dependentRoot.js";
@@ -402,6 +403,9 @@ export async function produceBlockBody<T extends BlockType>(
           parentBlock
         ),
         false
+      );
+      (bid as heze.ExecutionPayloadBid).omissionClaimsRoot = ssz.gloas.OmissionClaims.hashTreeRoot(
+        omissionClaimsForEnvelope(toRootHex(executionPayload.blockHash))
       );
     }
     const signedBid: gloas.SignedExecutionPayloadBid = {
