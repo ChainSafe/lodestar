@@ -153,6 +153,24 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
     emit(GossipType.execution_payload, ForkName.gloas, data);
   }
 
+  /** A sync committee message signing an unknown block. */
+  function processSyncCommitteeMessage(rootByte: number): void {
+    const syncCommitteeMessage = ssz.altair.SyncCommitteeMessage.defaultValue();
+    syncCommitteeMessage.slot = clockSlot;
+    syncCommitteeMessage.beaconBlockRoot = Buffer.alloc(32, rootByte);
+    const data = ssz.altair.SyncCommitteeMessage.serialize(syncCommitteeMessage);
+    emit(GossipType.sync_committee, ForkName.altair, data);
+  }
+
+  /** A sync committee contribution signing an unknown block. */
+  function processContributionAndProof(rootByte: number): void {
+    const signedContributionAndProof = ssz.altair.SignedContributionAndProof.defaultValue();
+    signedContributionAndProof.message.contribution.slot = clockSlot;
+    signedContributionAndProof.message.contribution.beaconBlockRoot = Buffer.alloc(32, rootByte);
+    const data = ssz.altair.SignedContributionAndProof.serialize(signedContributionAndProof);
+    emit(GossipType.sync_committee_contribution_and_proof, ForkName.altair, data);
+  }
+
   function bufferedBlockCount(): number {
     return (processor as unknown as {awaitingBlockMessageCount: number}).awaitingBlockMessageCount;
   }
@@ -265,6 +283,16 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       // a block has exactly one genuine payload; we keep one extra slot so a malformed front-runner
       // doesn't push the genuine payload out, then drop further messages
       expect(bufferedBlockCount()).toBe(MAX_EXECUTION_PAYLOAD_PER_ROOT);
+    });
+  });
+
+  describe("sync committee gossip that signs an unknown block", () => {
+    it("holds a sync committee message and a contribution, and looks the block up once", () => {
+      processSyncCommitteeMessage(1);
+      processContributionAndProof(1);
+      expect(bufferedBlockCount()).toBe(2);
+      expect(distinctBlockRoots()).toBe(1);
+      expect(unknownBlockRootSpy).toHaveBeenCalledTimes(1);
     });
   });
 

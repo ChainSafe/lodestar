@@ -20,7 +20,16 @@ export async function validateSyncCommitteeGossipContributionAndProof(
 ): Promise<{syncCommitteeParticipantIndices: ValidatorIndex[]}> {
   const contributionAndProof = signedContributionAndProof.message;
   const {contribution, aggregatorIndex} = contributionAndProof;
-  const {subcommitteeIndex, slot} = contribution;
+  const {subcommitteeIndex, slot, beaconBlockRoot} = contribution;
+
+  // [IGNORE] The block being signed (contribution_and_proof.contribution.beacon_block_root) has been seen
+  // (via gossip or non-gossip sources)
+  if (!chain.forkChoice.hasBlock(beaconBlockRoot)) {
+    throw new SyncCommitteeError(GossipAction.IGNORE, {
+      code: SyncCommitteeErrorCode.UNKNOWN_BEACON_BLOCK_ROOT,
+      beaconBlockRoot,
+    });
+  }
 
   const headState = chain.getHeadState();
   validateGossipSyncCommitteeExceptSig(chain, headState, subcommitteeIndex, {
