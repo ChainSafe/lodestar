@@ -1831,12 +1831,13 @@ pub const SlotTiming = struct {
     pub fn init(config: *const BeaconConfig, genesis_time_ms: u64) SlotTiming {
         const chain = config.chain;
         const heze_active = chain.HEZE_FORK_EPOCH != constants.FAR_FUTURE_EPOCH;
-        const changes = heze_active and chain.SLOT_DURATION_MS_HEZE != chain.SLOT_DURATION_MS;
+        const heze_duration_ms = config.getSlotDurationMs(.heze);
+        const changes = heze_active and heze_duration_ms != chain.SLOT_DURATION_MS;
         return .{
             .genesis_time_ms = genesis_time_ms,
-            .duration_ms = if (changes and chain.HEZE_FORK_EPOCH == 0) chain.SLOT_DURATION_MS_HEZE else chain.SLOT_DURATION_MS,
+            .duration_ms = if (changes and chain.HEZE_FORK_EPOCH == 0) heze_duration_ms else chain.SLOT_DURATION_MS,
             .transition_slot = if (changes and chain.HEZE_FORK_EPOCH != 0) computeStartSlotAtEpoch(chain.HEZE_FORK_EPOCH) else null,
-            .transition_duration_ms = chain.SLOT_DURATION_MS_HEZE,
+            .transition_duration_ms = heze_duration_ms,
         };
     }
 
