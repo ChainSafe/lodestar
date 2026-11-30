@@ -5,10 +5,12 @@ import {
   ByteListType,
   ByteVectorType,
   CompatibleUnionType,
+  CompositeTypeAny,
   ContainerType,
   ListBasicType,
   ListCompositeType,
   ProgressiveBitListType,
+  ProgressiveByteListType,
   ProgressiveContainerType,
   ProgressiveListBasicType,
   ProgressiveListCompositeType,
@@ -16,142 +18,109 @@ import {
   UintBigintType,
   UintNumberType,
   VectorBasicType,
+  VectorCompositeType,
+  isBasicType,
+  isCompositeType,
 } from "@chainsafe/ssz";
 
-const boolean = new BooleanType();
-const uint8 = new UintNumberType(1);
-const uint16 = new UintNumberType(2);
-const uint32 = new UintNumberType(4);
-const uint64 = new UintBigintType(8);
-const uint128 = new UintBigintType(16);
-const uint256 = new UintBigintType(32);
+type UintKind = "Uint8" | "Uint16" | "Uint32" | "Uint64" | "Uint128" | "Uint256";
 
-const bytes4 = new ByteVectorType(4);
-const bytes32 = new ByteVectorType(32);
-const bytes52 = new ByteVectorType(52);
-const bytes64 = new ByteVectorType(64);
+/** The `typeDescriptor` of an ethereum/ssz-specs fixture: the full declaration of the case's type. */
+export type SszTypeDescriptor =
+  | {kind: UintKind | "Byte"}
+  | {kind: "Boolean"}
+  | {kind: "BitVector" | "ByteVector"; length: number}
+  | {kind: "BitList" | "ByteList"; limit: number}
+  | {kind: "ProgressiveBitList"; limit?: number}
+  | {kind: "Vector"; length: number; elementType: SszTypeDescriptor}
+  | {kind: "List"; limit: number; elementType: SszTypeDescriptor}
+  | {kind: "ProgressiveList"; limit?: number; elementType: SszTypeDescriptor}
+  | {kind: "Container"; fields: SszFieldDescriptor[]}
+  | {kind: "ProgressiveContainer"; activeFields: number[]; fields: SszFieldDescriptor[]}
+  | {kind: "CompatibleUnion"; options: {selector: number; type: SszTypeDescriptor}[]};
 
-const sampleUint16List4 = new ListBasicType(uint16, 4);
-const sampleUint64ProgressiveList = new ProgressiveListBasicType(uint64);
-const sampleSquare = new ProgressiveContainerType({side: uint16, color: uint8}, [true, false, true]);
-const sampleCircle = new ProgressiveContainerType({radius: uint16, color: uint8}, [false, true, true]);
+type SszFieldDescriptor = {name: string; type: SszTypeDescriptor};
 
-const sampleShape = new CompatibleUnionType({1: sampleSquare, 2: sampleCircle, 127: sampleSquare});
-const sampleNumbers = new CompatibleUnionType({1: sampleUint16List4, 2: sampleUint16List4});
-const sampleSquareProgressiveList = new ProgressiveListCompositeType(sampleSquare);
-const sampleCircleProgressiveList = new ProgressiveListCompositeType(sampleCircle);
-const sampleEmptyProne = new CompatibleUnionType({
-  1: sampleSquareProgressiveList,
-  2: sampleCircleProgressiveList,
-});
-const sampleSquareOnly = new CompatibleUnionType({5: sampleSquare});
-const sampleNestedShape = new CompatibleUnionType({1: sampleShape, 2: sampleSquareOnly});
-
-const basicTypes: Record<string, Type<unknown>> = {
-  Boolean: boolean,
-  Uint8: uint8,
-  Uint16: uint16,
-  Uint32: uint32,
-  Uint64: uint64,
-  Uint128: uint128,
-  Uint256: uint256,
-  Bytes4: bytes4,
-  Bytes32: bytes32,
-  Bytes52: bytes52,
-  Bytes64: bytes64,
-  ByteList512KiB: new ByteListType(512 * 1024),
-  SampleBitVector8: new BitVectorType(8),
-  SampleBitVector64: new BitVectorType(64),
-  SampleBitList16: new BitListType(16),
-  SampleUint16Vector3: new VectorBasicType(uint16, 3),
-  SampleUint64Vector4: new VectorBasicType(uint64, 4),
-  SampleUint32List16: new ListBasicType(uint32, 16),
-  SampleBytes32List8: new ListCompositeType(bytes32, 8),
-};
-
-const compatibleUnionTypes: Record<string, Type<unknown>> = {
-  SampleShape: sampleShape,
-  SampleNumbers: sampleNumbers,
-  SampleEmptyProne: sampleEmptyProne,
-  SampleNestedShape: sampleNestedShape,
-  SampleShapeContainer: new ContainerType({tag: uint64, body: sampleShape}),
-  SampleShapeProgressiveContainer: new ProgressiveContainerType({tag: uint64, body: sampleShape}, [true, false, true]),
-  SampleShapeProgressiveList: new ProgressiveListCompositeType(sampleShape),
-};
-
-const boundaryTypes: Record<string, Type<unknown>> = {
-  BoundaryBitVector1: new BitVectorType(1),
-  BoundaryBitVector7: new BitVectorType(7),
-  BoundaryBitVector9: new BitVectorType(9),
-  BoundaryBitVector255: new BitVectorType(255),
-  BoundaryBitVector256: new BitVectorType(256),
-  BoundaryBitVector257: new BitVectorType(257),
-  BoundaryBitList256: new BitListType(256),
-  BoundaryUint64List32: new ListBasicType(uint64, 32),
-};
-
-const sampleInnerShape = new ProgressiveContainerType({x: uint16, y: uint8}, [true, false, true]);
-const progressiveContainerTypes: Record<string, Type<unknown>> = {
-  SampleSquare: sampleSquare,
-  SampleCircle: sampleCircle,
-  SampleOneField: new ProgressiveContainerType({a: uint16}, [true]),
-  SampleLeadingGaps: new ProgressiveContainerType({c: uint32}, [false, false, true]),
-  SampleMultipleGaps: new ProgressiveContainerType({a: uint8, b: uint16, c: uint32}, [
-    true,
-    false,
-    false,
-    true,
-    false,
-    true,
-  ]),
-  SampleWidestLayout: new ProgressiveContainerType({tail: uint8}, [...Array(255).fill(false), true]),
-  SampleLevelBoundary: new ProgressiveContainerType({first: uint16, last: uint8}, [
-    true,
-    ...Array(20).fill(false),
-    true,
-  ]),
-  SampleBoundedListField: new ProgressiveContainerType({head: uint64, body: sampleUint16List4}, [true, false, true]),
-  SampleProgressiveFields: new ProgressiveContainerType(
-    {head: uint64, numbers: sampleUint64ProgressiveList, flags: new ProgressiveBitListType()},
-    [true, true, true]
-  ),
-  SampleOuterShape: new ProgressiveContainerType({head: uint8, inner: sampleInnerShape}, [true, false, true]),
-  SampleSquareProgressiveList: sampleSquareProgressiveList,
-  SampleShapeContainer: new ContainerType({tag: uint8, shape: sampleSquare}),
-};
-
-const sampleUint16ProgressiveList = new ProgressiveListBasicType(uint16);
-const progressiveTypes: Record<string, Type<unknown>> = {
-  SampleUint64ProgressiveList: sampleUint64ProgressiveList,
-  SampleBytes32ProgressiveList: new ProgressiveListCompositeType(bytes32),
-  SampleNestedProgressiveList: new ProgressiveListCompositeType(sampleUint16ProgressiveList),
-  ProgressiveBitList: new ProgressiveBitListType(),
-  SampleContainerWithProgressiveList: new ContainerType({
-    a: uint16,
-    b: sampleUint64ProgressiveList,
-    c: uint8,
-  }),
-};
-
-const typesBySuite: Record<string, Record<string, Type<unknown>>> = {
-  test_basic_types: basicTypes,
-  test_compatible_unions: compatibleUnionTypes,
-  test_decode_failure_smoke: {SmokeBitList8: new BitListType(8)},
-  test_merkleization_boundaries: boundaryTypes,
-  test_progressive_containers: progressiveContainerTypes,
-  test_progressive_types: progressiveTypes,
-};
-
-export function getSszSpecTestType(testSuite: string, typeName: string): Type<unknown> {
-  const suiteTypes = typesBySuite[testSuite];
-  if (suiteTypes === undefined) {
-    throw Error(`Unknown SSZ test suite ${testSuite}`);
+/**
+ * Builds the type a descriptor declares. Collections of `Byte` become byte arrays, which merkleize
+ * the same but read their fixture value as one hex string.
+ */
+export function sszTypeFromDescriptor(descriptor: SszTypeDescriptor): Type<unknown> {
+  switch (descriptor.kind) {
+    case "Uint8":
+    case "Byte":
+      return new UintNumberType(1);
+    case "Uint16":
+      return new UintNumberType(2);
+    case "Uint32":
+      return new UintNumberType(4);
+    case "Uint64":
+      return new UintBigintType(8);
+    case "Uint128":
+      return new UintBigintType(16);
+    case "Uint256":
+      return new UintBigintType(32);
+    case "Boolean":
+      return new BooleanType();
+    case "BitVector":
+      return new BitVectorType(descriptor.length);
+    case "BitList":
+      return new BitListType(descriptor.limit);
+    case "ProgressiveBitList":
+      return new ProgressiveBitListType({limit: descriptor.limit});
+    case "ByteVector":
+      return new ByteVectorType(descriptor.length);
+    case "ByteList":
+      return new ByteListType(descriptor.limit);
+    case "Vector": {
+      if (descriptor.elementType.kind === "Byte") return new ByteVectorType(descriptor.length);
+      const elementType = sszTypeFromDescriptor(descriptor.elementType);
+      if (isBasicType(elementType)) return new VectorBasicType(elementType, descriptor.length);
+      return new VectorCompositeType(asComposite(elementType), descriptor.length);
+    }
+    case "List": {
+      if (descriptor.elementType.kind === "Byte") return new ByteListType(descriptor.limit);
+      const elementType = sszTypeFromDescriptor(descriptor.elementType);
+      if (isBasicType(elementType)) return new ListBasicType(elementType, descriptor.limit);
+      return new ListCompositeType(asComposite(elementType), descriptor.limit);
+    }
+    case "ProgressiveList": {
+      const opts = {limit: descriptor.limit};
+      if (descriptor.elementType.kind === "Byte") return new ProgressiveByteListType(opts);
+      const elementType = sszTypeFromDescriptor(descriptor.elementType);
+      if (isBasicType(elementType)) return new ProgressiveListBasicType(elementType, opts);
+      return new ProgressiveListCompositeType(asComposite(elementType), opts);
+    }
+    case "Container":
+      return new ContainerType(fieldTypes(descriptor.fields));
+    case "ProgressiveContainer":
+      return new ProgressiveContainerType(
+        fieldTypes(descriptor.fields),
+        descriptor.activeFields.map((bit) => bit === 1)
+      );
+    case "CompatibleUnion": {
+      const options: Record<number, Type<unknown>> = {};
+      for (const option of descriptor.options) {
+        options[option.selector] = sszTypeFromDescriptor(option.type);
+      }
+      return new CompatibleUnionType(options);
+    }
   }
+}
 
-  const type = suiteTypes[typeName];
-  if (type === undefined) {
-    throw Error(`Unknown SSZ type ${typeName} in ${testSuite}`);
-  }
-
+function asComposite(type: Type<unknown>): CompositeTypeAny {
+  if (!isCompositeType(type)) throw Error(`Expected a composite element type, got ${type.typeName}`);
   return type;
+}
+
+function fieldTypes(fields: SszFieldDescriptor[]): Record<string, Type<unknown>> {
+  const types: Record<string, Type<unknown>> = {};
+  for (const field of fields) {
+    types[field.name] = sszTypeFromDescriptor(field.type);
+  }
+  // Integer-like keys would reorder in a JS object, and SSZ field order is part of the type.
+  if (Object.keys(types).join() !== fields.map((field) => field.name).join()) {
+    throw Error(`Field order not preserved: ${fields.map((field) => field.name).join()}`);
+  }
+  return types;
 }
