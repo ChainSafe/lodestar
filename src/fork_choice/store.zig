@@ -736,7 +736,7 @@ pub const Store = struct {
         return slot_math.slotAtMs(self.clock_config, self.time_ms).?;
     }
 
-    /// Spec `compute_time_at_slot_ms`, with the chain's slot duration change at Heze.
+    /// Spec `compute_time_at_slot_ms`.
     pub fn slotStartMs(self: *const Store, slot: Slot) u64 {
         return slot_math.slotStartMs(self.clock_config, slot);
     }
