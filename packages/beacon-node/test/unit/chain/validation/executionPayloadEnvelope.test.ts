@@ -6,7 +6,7 @@ import {IBeaconChain} from "../../../../src/chain/index.js";
 import {validateGossipExecutionPayloadEnvelope} from "../../../../src/chain/validation/executionPayloadEnvelope.js";
 
 describe("chain / validation / executionPayloadEnvelope omission claims root", () => {
-  const claims: gloas.OmissionClaim[] = [{transactionHash: new Uint8Array(32).fill(0x11), evaluationIndex: 1}];
+  const claims: gloas.OmissionClaim[] = [{transactionHash: new Uint8Array(32).fill(0x11), evaluationIndex: 1n}];
 
   async function validationErrorCode(
     envelopeClaims: gloas.OmissionClaim[],

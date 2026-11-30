@@ -494,7 +494,7 @@ export const NewPayloadRequest = new ProgressiveContainerType(
 export const OmissionClaim = new ContainerType(
   {
     transactionHash: Bytes32,
-    evaluationIndex: UintNum64,
+    evaluationIndex: UintBn64,
   },
   {typeName: "OmissionClaim", jsonCase: "eth2"}
 );

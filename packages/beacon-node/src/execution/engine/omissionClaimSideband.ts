@@ -31,7 +31,7 @@ export function getOmissionClaims(blockHash: string): OmissionClaimRpc[] {
 export function omissionClaimsForEnvelope(blockHash: string): gloas.OmissionClaim[] {
   return getOmissionClaims(blockHash).map((claim) => ({
     transactionHash: fromHex(claim.transactionHash),
-    evaluationIndex: Number(BigInt(claim.evaluationIndex)),
+    evaluationIndex: BigInt(claim.evaluationIndex),
   }));
 }
 

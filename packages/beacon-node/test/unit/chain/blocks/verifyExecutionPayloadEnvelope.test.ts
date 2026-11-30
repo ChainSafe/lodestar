@@ -21,8 +21,8 @@ describe("chain / blocks / verifyExecutionPayloadEnvelope omission claims root",
     new Uint8Array(32)
   );
   const claims: gloas.OmissionClaim[] = [
-    {transactionHash: new Uint8Array(32).fill(0x11), evaluationIndex: 0},
-    {transactionHash: new Uint8Array(32).fill(0x22), evaluationIndex: 3},
+    {transactionHash: new Uint8Array(32).fill(0x11), evaluationIndex: 0n},
+    {transactionHash: new Uint8Array(32).fill(0x22), evaluationIndex: 3n},
   ];
 
   function verify(envelopeClaims: gloas.OmissionClaim[], committedClaims: gloas.OmissionClaim[]): void {
