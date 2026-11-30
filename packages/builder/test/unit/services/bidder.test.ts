@@ -291,6 +291,30 @@ describe("Bidder", () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
+  it("aborts a build retrieving its payload when superseded after the bid deadline", async () => {
+    addProposerPreferences();
+    const {bidder, ledger} = createBidder();
+    const pendingPayload = defer<Awaited<ReturnType<typeof payloadSource.getPayload>>>();
+    payloadSource.getPayload.mockReturnValueOnce(pendingPayload.promise);
+
+    const superseded = bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(msToDeadline);
+    expect(payloadSource.getPayload).toHaveBeenCalledOnce();
+    // The bid deadline is 1800 ms before the proposal slot
+    clock.msToSlot = () => 1800;
+    await bidder.onPayloadAttributes(payloadAttributesEvent({parentBlockRoot, parentBlockHash: Buffer.alloc(32, 10)}));
+    pendingPayload.resolve({
+      ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),
+      fork: ForkName.gloas,
+    });
+    await superseded;
+
+    expect(payloadSource.prepare).toHaveBeenCalledOnce();
+    expect(api.beacon.publishExecutionPayloadBid).not.toHaveBeenCalled();
+    expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(false);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
   it("does not build without proposer preferences", async () => {
     const {bidder} = createBidder();
 

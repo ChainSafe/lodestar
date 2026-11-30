@@ -84,13 +84,6 @@ export class Bidder {
       return;
     }
 
-    // Payload attributes that are emitted again can arrive after the bid deadline, e.g. on a late PTC quorum
-    if (this.getMsToDeadline(slot) <= 0) {
-      logger.debug("Ignoring payload attributes after bid deadline", logCtx);
-      metrics?.bids.total.inc({result: BidResult.deadlinePassed});
-      return;
-    }
-
     // The beacon node emits payload attributes again if the parent payload variant it would build on changes.
     // Bids are only propagated for the variant selected by fork choice, a bid on the other one is of no use.
     for (const [supersededBuildId, {slot: buildSlot, parentBlockRoot: buildParentBlockRoot}] of this.activeBuilds) {
@@ -101,6 +94,15 @@ export class Bidder {
         orchestrator.abort(supersededBuildId);
       }
     }
+
+    // Payload attributes that are emitted again can arrive after the bid deadline, e.g. on a late PTC quorum.
+    // Only skipped after aborting the superseded build, it may still be retrieving its payload to bid on.
+    if (this.getMsToDeadline(slot) <= 0) {
+      logger.debug("Ignoring payload attributes after bid deadline", logCtx);
+      metrics?.bids.total.inc({result: BidResult.deadlinePassed});
+      return;
+    }
+
     const build: ActiveBuild = {slot, parentBlockRoot};
     this.activeBuilds.set(buildId, build);
 
@@ -144,6 +146,10 @@ export class Bidder {
         },
         getPayloadAt: Date.now() + msToDeadline,
       });
+      // The payload can be retrieved in the same moment the build is superseded
+      if (this.activeBuilds.get(buildId) !== build) {
+        return;
+      }
 
       if (this.modules.headTracker.isHeadOptimistic()) {
         logger.warn("Beacon node head is optimistic, not bidding", logCtx);
