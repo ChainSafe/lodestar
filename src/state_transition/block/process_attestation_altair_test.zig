@@ -41,8 +41,14 @@ test "memory_safety: processAttestationsAltair should cap its buffer for oversiz
     try state.setSlot(attestation_slot + preset.MIN_ATTESTATION_INCLUSION_DELAY);
 
     const bit_len = 16 * MAX_AGGREGATION_BITS;
+    // Deliberately oversized raw fixture: the AggregationBits typed constructor is now
+    // bounded by the preset limit, so the negative case assembles .data/.bit_len directly,
+    // fully backed by zero bytes of ceil(bit_len/8).
+    const byte_len = try std.math.divCeil(usize, bit_len, 8);
+    var bits_data = try std.ArrayList(u8).initCapacity(allocator, byte_len);
+    bits_data.appendNTimesAssumeCapacity(0, byte_len);
     var attestation: ct.gloas.Attestation.Type = .{
-        .aggregation_bits = try .fromBitLen(allocator, bit_len),
+        .aggregation_bits = .{ .data = bits_data, .bit_len = bit_len },
         .data = std.mem.zeroes(ct.gloas.AttestationData.Type),
         .signature = std.mem.zeroes(ct.primitive.BLSSignature.Type),
         .committee_bits = .empty,

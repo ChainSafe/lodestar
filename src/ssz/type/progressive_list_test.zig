@@ -1034,3 +1034,85 @@ test "progressive limits should not change merkleization or serialization" {
     defer decoded.deinit(allocator);
     try std.testing.expectError(error.LengthOverLimit, Limited.deserializeFromBytes(allocator, &bytes, &decoded));
 }
+
+test "limit 0 progressive lists accept only empty values" {
+    const allocator = std.testing.allocator;
+    const Fixed = FixedProgressiveListType(UintType(64), .{ .limit = 0 });
+    const Variable = VariableProgressiveListType(FixedProgressiveListType(UintType(8), .{}), .{ .limit = 0 });
+    const UnboundedFixed = FixedProgressiveListType(UintType(64), .{});
+    const UnboundedVariable = VariableProgressiveListType(FixedProgressiveListType(UintType(8), .{}), .{});
+
+    try std.testing.expectEqual(@as(usize, 0), Fixed.limit);
+    try std.testing.expectEqual(@as(usize, 0), Fixed.max_size);
+    try std.testing.expectEqual(@as(usize, 0), Variable.limit);
+    try std.testing.expectEqual(@as(usize, 0), Variable.max_size);
+
+    var fixed_root: [32]u8 = undefined;
+    try Fixed.hashTreeRoot(allocator, &Fixed.default_value, &fixed_root);
+    try std.testing.expectEqualSlices(u8, &Fixed.default_root, &fixed_root);
+    var unbounded_fixed_root: [32]u8 = undefined;
+    try UnboundedFixed.hashTreeRoot(allocator, &UnboundedFixed.default_value, &unbounded_fixed_root);
+    try std.testing.expectEqualSlices(u8, &unbounded_fixed_root, &fixed_root);
+
+    var variable_root: [32]u8 = undefined;
+    try Variable.hashTreeRoot(allocator, &Variable.default_value, &variable_root);
+    try std.testing.expectEqualSlices(u8, &Variable.default_root, &variable_root);
+    var unbounded_variable_root: [32]u8 = undefined;
+    try UnboundedVariable.hashTreeRoot(allocator, &UnboundedVariable.default_value, &unbounded_variable_root);
+    try std.testing.expectEqualSlices(u8, &unbounded_variable_root, &variable_root);
+
+    try expectLimit0Decode(Fixed, allocator, "");
+    // An empty variable-element list serializes to zero bytes: no offset table.
+    try expectLimit0Decode(Variable, allocator, "");
+
+    var fixed_json_out = Fixed.default_value;
+    defer fixed_json_out.deinit(allocator);
+    var fixed_scanner = std.json.Scanner.initCompleteInput(allocator, "[]");
+    defer fixed_scanner.deinit();
+    try Fixed.deserializeFromJson(allocator, &fixed_scanner, &fixed_json_out);
+    try std.testing.expectEqual(@as(usize, 0), fixed_json_out.items.len);
+
+    var variable_json_out = Variable.default_value;
+    defer Variable.deinit(allocator, &variable_json_out);
+    var variable_scanner = std.json.Scanner.initCompleteInput(allocator, "[]");
+    defer variable_scanner.deinit();
+    try Variable.deserializeFromJson(allocator, &variable_scanner, &variable_json_out);
+    try std.testing.expectEqual(@as(usize, 0), variable_json_out.items.len);
+
+    // Fixed non-empty rejection must precede any allocation.
+    var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
+    var failing_out = Fixed.default_value;
+    defer failing_out.deinit(failing.allocator());
+    try std.testing.expectError(error.LengthOverLimit, Fixed.deserializeFromBytes(failing.allocator(), &([_]u8{1} ** 8), &failing_out));
+    try std.testing.expect(!failing.has_induced_failure);
+
+    // A variable-element limit0 list rejects non-empty offset tables before any allocation: the
+    // first offset carries the count, and 1 exceeds the limit.
+    var variable_failing_out = Variable.default_value;
+    defer Variable.deinit(failing.allocator(), &variable_failing_out);
+    try std.testing.expectError(error.invalidOffsetCount, Variable.deserializeFromBytes(failing.allocator(), &.{ 4, 0, 0, 0 }, &variable_failing_out));
+    try std.testing.expect(!failing.has_induced_failure);
+
+    var fixed_json_reject = Fixed.default_value;
+    defer fixed_json_reject.deinit(allocator);
+    var fixed_json_over = std.json.Scanner.initCompleteInput(allocator, "[\"1\"]");
+    defer fixed_json_over.deinit();
+    try std.testing.expectError(error.LengthOverLimit, Fixed.deserializeFromJson(allocator, &fixed_json_over, &fixed_json_reject));
+
+    var variable_json_reject = Variable.default_value;
+    defer Variable.deinit(allocator, &variable_json_reject);
+    var variable_json_over = std.json.Scanner.initCompleteInput(allocator, "[[]]");
+    defer variable_json_over.deinit();
+    try std.testing.expectError(error.LengthOverLimit, Variable.deserializeFromJson(allocator, &variable_json_over, &variable_json_reject));
+}
+
+fn expectLimit0Decode(
+    comptime ST: type,
+    allocator: std.mem.Allocator,
+    serialized: []const u8,
+) !void {
+    var out = ST.default_value;
+    defer ST.deinit(allocator, &out);
+    try ST.deserializeFromBytes(allocator, serialized, &out);
+    try std.testing.expectEqual(@as(usize, 0), out.items.len);
+}
