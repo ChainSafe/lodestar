@@ -1444,6 +1444,21 @@ test "unfinalized anchor: ancestors must be ordered, distinct and hold both chec
     try testing.expectError(error.TooManyAnchorAncestors, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, &too_many, provider));
 }
 
+test "unfinalized anchor: unrealized checkpoints must equal the realized ones" {
+    const allocator = testing.allocator;
+    const config = &@import("config").mainnet.config;
+    const provider = Provider.stateProvider();
+    const base = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot, .status = .pre_merge });
+
+    var anchor = base;
+    anchor.unrealized_justified_checkpoint = .{ .epoch = 3, .root = tagRoot(0x0b) };
+    try testing.expectError(error.AnchorUnrealizedCheckpointMismatch, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, &unfinalized_ancestors, provider));
+
+    anchor = base;
+    anchor.unrealized_finalized_checkpoint = unfinalized_justified;
+    try testing.expectError(error.AnchorUnrealizedCheckpointMismatch, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, &unfinalized_ancestors, provider));
+}
+
 test "unfinalized anchor: a Gloas anchor hangs from its ancestors' empty nodes" {
     const allocator = testing.allocator;
     const config_mod = @import("config");
