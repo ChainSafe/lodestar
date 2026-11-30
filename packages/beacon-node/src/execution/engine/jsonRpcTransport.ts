@@ -16,6 +16,7 @@ import {
   OmissionClaimRpc,
   getInclusionLists,
   getOmissionClaims,
+  parseOmissionClaims,
   recordOmissionClaims,
 } from "./omissionClaimSideband.js";
 import {GetPayloadResult, IEngineTransport} from "./transport.js";
@@ -208,7 +209,8 @@ export class JsonRpcEngineTransport implements IEngineTransport {
     if (omissionClaims !== undefined && "executionPayload" in payloadResponse) {
       recordOmissionClaims(payloadResponse.executionPayload.blockHash, omissionClaims);
     }
-    return parseExecutionPayload(fork, payloadResponse);
+    const parsed = parseExecutionPayload(fork, payloadResponse);
+    return omissionClaims === undefined ? parsed : {...parsed, omissionClaims: parseOmissionClaims(omissionClaims)};
   }
 
   async getPayloadBodiesByHashV2(blockHashes: RootHex[]): Promise<(ExecutionPayloadBodyV2 | null)[]> {

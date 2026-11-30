@@ -1,6 +1,6 @@
 import {Logger} from "@lodestar/logger";
 import {ForkName, ForkPostFulu, ForkSeq, SLOTS_PER_EPOCH, isForkPostBellatrix} from "@lodestar/params";
-import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei, bellatrix} from "@lodestar/types";
+import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei, bellatrix, gloas} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {ErrorAborted, isErrorAborted} from "@lodestar/utils";
 import {Metrics} from "../../metrics/index.js";
@@ -408,6 +408,7 @@ export class ExecutionEngineHttp implements IExecutionEngine {
     executionPayloadValue: Wei;
     blobsBundle?: BlobsBundle;
     executionRequests?: ExecutionRequests;
+    omissionClaims?: gloas.OmissionClaim[];
     shouldOverrideBuilder?: boolean;
   }> {
     return this.withTransport(fork, undefined, (transport) => transport.getPayload(fork, payloadId, signal));

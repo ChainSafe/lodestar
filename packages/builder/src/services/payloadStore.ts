@@ -8,6 +8,7 @@ export type BuiltPayload = {
   executionPayload: ExecutionPayload<ForkPostGloas>;
   executionRequests: gloas.ExecutionRequests;
   blobsBundle: BlobsBundle<ForkPostGloas>;
+  omissionClaims: gloas.OmissionClaim[];
   /** Value of the payload to the fee recipient in wei, as reported by the execution client */
   executionPayloadValue: bigint;
 };

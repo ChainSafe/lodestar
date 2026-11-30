@@ -71,7 +71,7 @@ export function createExecutionPayloadBid(input: ExecutionPayloadBidInput): Exec
     );
   }
 
-  const {fork, executionPayload, executionRequests, blobsBundle} = input.payload;
+  const {fork, executionPayload, executionRequests, blobsBundle, omissionClaims} = input.payload;
   if (executionPayload.gasLimit > Number.MAX_SAFE_INTEGER) {
     throw new ExecutionPayloadBidError({
       code: ExecutionPayloadBidErrorCode.INVALID_GAS_LIMIT,
@@ -118,7 +118,11 @@ export function createExecutionPayloadBid(input: ExecutionPayloadBidInput): Exec
         bitLen: inclusionListBits?.bitLen,
       });
     }
-    return {...bid, inclusionListBits, omissionClaimsRoot: sszTypesFor(fork).OmissionClaims.hashTreeRoot([])};
+    return {
+      ...bid,
+      inclusionListBits,
+      omissionClaimsRoot: sszTypesFor(fork).OmissionClaims.hashTreeRoot(omissionClaims),
+    };
   }
 
   return bid;

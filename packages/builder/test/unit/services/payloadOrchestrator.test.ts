@@ -70,6 +70,7 @@ function builtPayload(
     executionPayload: ssz.gloas.ExecutionPayload.defaultValue(),
     executionRequests: ssz.gloas.ExecutionRequests.defaultValue(),
     blobsBundle: ssz.gloas.BlobsBundle.defaultValue(),
+    omissionClaims: [],
     executionPayloadValue: 1n,
   };
 }

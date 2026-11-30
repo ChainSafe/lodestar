@@ -27,11 +27,15 @@ export function getOmissionClaims(blockHash: string): OmissionClaimRpc[] {
   return omissionClaimsByBlockHash.get(blockHash.toLowerCase()) ?? [];
 }
 
-export function omissionClaimsForEnvelope(blockHash: string): gloas.OmissionClaim[] {
-  return getOmissionClaims(blockHash).map((claim) => ({
+export function parseOmissionClaims(claims: OmissionClaimRpc[]): gloas.OmissionClaim[] {
+  return claims.map((claim) => ({
     transactionHash: fromHex(claim.transactionHash),
     evaluationIndex: BigInt(claim.evaluationIndex),
   }));
+}
+
+export function omissionClaimsForEnvelope(blockHash: string): gloas.OmissionClaim[] {
+  return parseOmissionClaims(getOmissionClaims(blockHash));
 }
 
 export function recordEnvelopeOmissionClaims(blockHash: string, claims: gloas.OmissionClaim[]): void {

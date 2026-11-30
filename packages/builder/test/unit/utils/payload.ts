@@ -30,6 +30,7 @@ export function mockBuiltPayload({
     executionPayload,
     executionRequests: ssz.gloas.ExecutionRequests.defaultValue(),
     blobsBundle: ssz.fulu.BlobsBundle.defaultValue(),
+    omissionClaims: [],
     executionPayloadValue: BigInt(valueGwei) * GWEI_TO_WEI,
   };
 }

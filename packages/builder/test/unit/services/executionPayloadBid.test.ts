@@ -81,7 +81,30 @@ describe("createExecutionPayloadBid", () => {
       blobKzgCommitments: payload.blobsBundle.commitments,
       executionRequestsRoot: ssz.heze.ExecutionRequests.hashTreeRoot(payload.executionRequests),
       inclusionListBits,
+      omissionClaimsRoot: ssz.gloas.OmissionClaims.hashTreeRoot([]),
     });
+  });
+
+  it("commits a Heze bid to the omission claims returned by the execution client", () => {
+    const payload = createBuiltPayload(ForkName.heze);
+    payload.omissionClaims = [
+      {transactionHash: Buffer.alloc(32, 7), evaluationIndex: 3n},
+      {transactionHash: Buffer.alloc(32, 8), evaluationIndex: 2n ** 64n - 1n},
+    ];
+
+    const bid = createExecutionPayloadBid({
+      slot,
+      parentBlockRoot,
+      prevRandao,
+      builderIndex,
+      feeRecipient,
+      value: 1,
+      payload,
+      inclusionListBits: BitArray.fromBitLen(INCLUSION_LIST_COMMITTEE_SIZE),
+    });
+
+    expect(bid.omissionClaimsRoot).toEqual(ssz.gloas.OmissionClaims.hashTreeRoot(payload.omissionClaims));
+    expect(bid.omissionClaimsRoot).not.toEqual(ssz.gloas.OmissionClaims.hashTreeRoot([]));
   });
 
   it.each([1, INCLUSION_LIST_COMMITTEE_SIZE - 1, INCLUSION_LIST_COMMITTEE_SIZE + 1, 24])(
@@ -254,6 +277,7 @@ function createBuiltPayload<F extends ForkPostGloas>(fork: F): BuiltPayload & {f
     executionPayload,
     executionRequests: forkTypes.ExecutionRequests.defaultValue(),
     blobsBundle: forkTypes.BlobsBundle.defaultValue(),
+    omissionClaims: [],
     executionPayloadValue: 1n,
   };
 }

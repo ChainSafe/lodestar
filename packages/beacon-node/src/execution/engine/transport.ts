@@ -1,5 +1,5 @@
 import {ForkName} from "@lodestar/params";
-import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei, bellatrix} from "@lodestar/types";
+import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei, bellatrix, gloas} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {
   ClientVersion,
@@ -17,6 +17,7 @@ export type GetPayloadResult = {
   executionPayloadValue: Wei;
   blobsBundle?: BlobsBundle;
   executionRequests?: ExecutionRequests;
+  omissionClaims?: gloas.OmissionClaim[];
   shouldOverrideBuilder?: boolean;
 };
 

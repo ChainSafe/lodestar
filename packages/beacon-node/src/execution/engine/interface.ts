@@ -17,6 +17,7 @@ import {
   Wei,
   bellatrix,
   capella,
+  gloas,
 } from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {LodestarError} from "@lodestar/utils";
@@ -220,6 +221,7 @@ export interface IExecutionEngine {
     executionPayloadValue: Wei;
     blobsBundle?: BlobsBundle;
     executionRequests?: ExecutionRequests;
+    omissionClaims?: gloas.OmissionClaim[];
     shouldOverrideBuilder?: boolean;
   }>;
 

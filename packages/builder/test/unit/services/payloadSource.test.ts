@@ -130,6 +130,15 @@ describe("EnginePayloadSource", () => {
     expect(builtPayload.executionPayloadValue).toBe(result.executionPayloadValue);
   });
 
+  it("carries the omission claims returned by the execution client", async () => {
+    const omissionClaims = [{transactionHash: Buffer.alloc(32, 7), evaluationIndex: 3n}];
+    getPayload.mockResolvedValue({...getEnginePayloadResult(), omissionClaims});
+
+    const builtPayload = await source.getPayload(handle, signal);
+
+    expect(builtPayload.omissionClaims).toBe(omissionClaims);
+  });
+
   it("rejects a response without a blobs bundle", async () => {
     getPayload.mockResolvedValue({...getEnginePayloadResult(), blobsBundle: undefined});
 

@@ -6,6 +6,7 @@ import type {
   ExecutionRequests,
   RootHex,
   SSEPayloadAttributes,
+  gloas,
 } from "@lodestar/types";
 import {LodestarError} from "@lodestar/utils";
 
@@ -37,6 +38,7 @@ export type BuiltPayload = {
   executionPayload: ExecutionPayload<ForkPostGloas>;
   executionRequests: ExecutionRequests<ForkPostGloas>;
   blobsBundle: BlobsBundle<ForkPostGloas>;
+  omissionClaims: gloas.OmissionClaim[];
   executionPayloadValue: bigint;
 };
 
@@ -45,6 +47,7 @@ export type EnginePayloadResult = {
   executionPayloadValue: bigint;
   blobsBundle?: BlobsBundle<ForkPostGloas>;
   executionRequests?: ExecutionRequests<ForkPostGloas>;
+  omissionClaims?: gloas.OmissionClaim[];
 };
 
 /** Narrow Engine boundary whose transport owns serialization, retries, and request execution. */
@@ -117,11 +120,8 @@ export class EnginePayloadSource implements PayloadSource {
   }
 
   async getPayload(handle: BuildHandle, signal: AbortSignal): Promise<BuiltPayload> {
-    const {executionPayload, executionPayloadValue, blobsBundle, executionRequests} = await this.engine.getPayload(
-      handle.fork,
-      handle.payloadId,
-      signal
-    );
+    const {executionPayload, executionPayloadValue, blobsBundle, executionRequests, omissionClaims} =
+      await this.engine.getPayload(handle.fork, handle.payloadId, signal);
 
     if (blobsBundle === undefined) {
       throw new PayloadSourceError(
@@ -151,6 +151,7 @@ export class EnginePayloadSource implements PayloadSource {
       executionPayload,
       executionRequests,
       blobsBundle,
+      omissionClaims: omissionClaims ?? [],
       executionPayloadValue,
     };
   }
