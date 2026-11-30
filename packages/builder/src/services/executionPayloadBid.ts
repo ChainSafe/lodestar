@@ -1,7 +1,6 @@
 import {ForkName, type ForkPostGloas, INCLUSION_LIST_COMMITTEE_SIZE, isForkPostHeze} from "@lodestar/params";
 import type {
   BuilderIndex,
-  Bytes32,
   ExecutionAddress,
   ExecutionPayloadBid,
   Root,
@@ -10,15 +9,18 @@ import type {
   gloas,
   heze,
 } from "@lodestar/types";
-import {sszTypesFor} from "@lodestar/types";
+import {ssz, sszTypesFor} from "@lodestar/types";
 import {LodestarError, byteArrayEquals, toRootHex} from "@lodestar/utils";
-import type {BuiltPayload} from "./payloadSource.js";
+import type {BuiltPayload, PayloadAttributes} from "./payloadSource.js";
 
 type CommonBidInput<F extends ForkPostGloas> = {
   slot: Slot;
   parentBlockRoot: Root;
-  /** Expected value from the BN payload attributes used for this build. */
-  prevRandao: Bytes32;
+  /**
+   * Payload attributes of the beacon node used for this build. The bid does not commit to all of them, but an
+   * envelope with a payload that does not match them is rejected on gossip and the bid is paid without a reveal.
+   */
+  payloadAttributes: Pick<PayloadAttributes, "prevRandao" | "timestamp" | "withdrawals">;
   builderIndex: BuilderIndex;
   feeRecipient: ExecutionAddress;
   /** Bid value in gwei */
@@ -41,6 +43,9 @@ export enum ExecutionPayloadBidErrorCode {
   BLOCK_HASH_EQUALS_PARENT = "EXECUTION_PAYLOAD_BID_ERROR_BLOCK_HASH_EQUALS_PARENT",
   INVALID_INCLUSION_LIST_BITS = "EXECUTION_PAYLOAD_BID_ERROR_INVALID_INCLUSION_LIST_BITS",
   PREV_RANDAO_MISMATCH = "EXECUTION_PAYLOAD_BID_ERROR_PREV_RANDAO_MISMATCH",
+  TIMESTAMP_MISMATCH = "EXECUTION_PAYLOAD_BID_ERROR_TIMESTAMP_MISMATCH",
+  WITHDRAWALS_MISMATCH = "EXECUTION_PAYLOAD_BID_ERROR_WITHDRAWALS_MISMATCH",
+  EMPTY_TRANSACTION = "EXECUTION_PAYLOAD_BID_ERROR_EMPTY_TRANSACTION",
 }
 
 export type ExecutionPayloadBidErrorType =
@@ -53,6 +58,9 @@ export type ExecutionPayloadBidErrorType =
       expectedPrevRandao: RootHex;
       payloadPrevRandao: RootHex;
     }
+  | {code: ExecutionPayloadBidErrorCode.TIMESTAMP_MISMATCH; expectedTimestamp: number; payloadTimestamp: number}
+  | {code: ExecutionPayloadBidErrorCode.WITHDRAWALS_MISMATCH}
+  | {code: ExecutionPayloadBidErrorCode.EMPTY_TRANSACTION; index: number}
   | {
       code: ExecutionPayloadBidErrorCode.INVALID_VALUE;
       value: number;
@@ -88,18 +96,34 @@ export function createExecutionPayloadBid(input: ExecutionPayloadBidInput): Exec
   if (byteArrayEquals(executionPayload.blockHash, executionPayload.parentHash)) {
     throw new ExecutionPayloadBidError({code: ExecutionPayloadBidErrorCode.BLOCK_HASH_EQUALS_PARENT});
   }
-  if (!byteArrayEquals(executionPayload.prevRandao, input.prevRandao)) {
+  const {prevRandao, timestamp, withdrawals} = input.payloadAttributes;
+  if (!byteArrayEquals(executionPayload.prevRandao, prevRandao)) {
     throw new ExecutionPayloadBidError({
       code: ExecutionPayloadBidErrorCode.PREV_RANDAO_MISMATCH,
-      expectedPrevRandao: toRootHex(input.prevRandao),
+      expectedPrevRandao: toRootHex(prevRandao),
       payloadPrevRandao: toRootHex(executionPayload.prevRandao),
     });
+  }
+  if (executionPayload.timestamp !== timestamp) {
+    throw new ExecutionPayloadBidError({
+      code: ExecutionPayloadBidErrorCode.TIMESTAMP_MISMATCH,
+      expectedTimestamp: timestamp,
+      payloadTimestamp: executionPayload.timestamp,
+    });
+  }
+  if (!ssz.capella.Withdrawals.equals(executionPayload.withdrawals, withdrawals)) {
+    throw new ExecutionPayloadBidError({code: ExecutionPayloadBidErrorCode.WITHDRAWALS_MISMATCH});
+  }
+  for (let index = 0; index < executionPayload.transactions.length; index++) {
+    if (executionPayload.transactions.getSize(index) === 0) {
+      throw new ExecutionPayloadBidError({code: ExecutionPayloadBidErrorCode.EMPTY_TRANSACTION, index});
+    }
   }
   const bid: gloas.ExecutionPayloadBid = {
     parentBlockHash: executionPayload.parentHash,
     parentBlockRoot: input.parentBlockRoot,
     blockHash: executionPayload.blockHash,
-    prevRandao: input.prevRandao,
+    prevRandao,
     feeRecipient: input.feeRecipient,
     gasLimit: BigInt(executionPayload.gasLimit),
     builderIndex: input.builderIndex,

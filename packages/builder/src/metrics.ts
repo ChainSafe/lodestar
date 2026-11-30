@@ -21,6 +21,7 @@ export enum BidResult {
   inactive = "inactive",
   lowBalance = "low_balance",
   policyDeclined = "policy_declined",
+  superseded = "superseded",
   error = "error",
 }
 

@@ -185,6 +185,14 @@ function validateBiddingArgs(args: IBuilderCliArgs, config: ChainForkConfig): vo
     }
   }
 
+  // A bid received before the payload attestation deadline of the slot before the proposal slot is ignored on gossip
+  const deadlineBps = args["bidding.deadlineBps"];
+  if (deadlineBps < config.PAYLOAD_ATTESTATION_DUE_BPS) {
+    throw new YargsError(
+      `Invalid bidding.deadlineBps=${deadlineBps}, must not be before the payload attestation deadline at ${config.PAYLOAD_ATTESTATION_DUE_BPS}`
+    );
+  }
+
   const getPayloadTimeout = args["bidding.getPayloadTimeout"];
   const slotDurationMs = config.getSlotDurationMs(ForkName.gloas);
   if (!Number.isSafeInteger(getPayloadTimeout) || getPayloadTimeout <= 0 || getPayloadTimeout > slotDurationMs) {
