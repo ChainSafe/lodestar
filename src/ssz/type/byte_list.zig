@@ -18,8 +18,8 @@ pub fn isByteListType(ST: type) bool {
 
 pub fn ByteListType(comptime _limit: comptime_int) type {
     comptime {
-        if (_limit <= 0) {
-            @compileError("limit must be greater than 0");
+        if (_limit < 0) {
+            @compileError("limit must not be negative");
         }
     }
     return struct {

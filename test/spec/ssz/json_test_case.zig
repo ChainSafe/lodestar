@@ -58,9 +58,13 @@ fn parseValue(comptime ST: type, fixture_allocator: Allocator, json: std.json.Va
         .bool => out.* = json.bool,
         .uint => {
             const text = try numberString(json);
-            // A `Byte` shares the uint8 type but is written as hex.
-            const is_byte = ST.Type == u8 and std.mem.startsWith(u8, text, "0x");
-            out.* = if (is_byte) try std.fmt.parseInt(u8, text[2..], 16) else try std.fmt.parseInt(ST.Type, text, 10);
+            if (ST == ssz.ByteType()) {
+                const bytes = try decodeHex(fixture_allocator, text);
+                try std.testing.expect(std.mem.startsWith(u8, text, "0x") and bytes.len == 1);
+                out.* = bytes[0];
+            } else {
+                out.* = try std.fmt.parseInt(ST.Type, text, 10);
+            }
         },
         .container, .progressive_container => {
             inline for (ST.fields) |field| {
@@ -156,7 +160,7 @@ fn treeToValue(comptime ST: type, fixture_allocator: Allocator, pool: *Node.Pool
 }
 
 /// Resource failure must never satisfy an invalid-encoding fixture.
-fn expectInvalid(result: anyerror!void) !void {
+pub fn expectInvalid(result: anyerror!void) !void {
     if (result) |_| return error.ExpectedInvalidSSZ else |err| switch (err) {
         error.OutOfMemory, error.PoolExhausted, error.RefCountOverflow => return err,
         else => {},

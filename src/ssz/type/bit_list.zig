@@ -6,6 +6,7 @@ const hexToBytes = @import("hex").hexToBytes;
 const bytesToHex = @import("hex").bytesToHex;
 const hexByteLen = @import("hex").hexByteLen;
 const hexLenFromBytes = @import("hex").hexLenFromBytes;
+const hasOxPrefix = @import("hex").hasOxPrefix;
 const MerkleAccumulator = @import("hashing").MerkleAccumulator;
 const mixInLength = @import("hashing").mixInLength;
 const maxChunksToDepth = @import("hashing").maxChunksToDepth;
@@ -19,8 +20,8 @@ pub fn isBitListType(ST: type) bool {
 
 pub fn BitListType(comptime _limit: comptime_int) type {
     comptime {
-        if (_limit <= 0) {
-            @compileError("limit must be greater than 0");
+        if (_limit < 0) {
+            @compileError("limit must not be negative");
         }
     }
     return struct {
@@ -383,6 +384,8 @@ pub fn BitListType(comptime _limit: comptime_int) type {
                 .string => |v| v,
                 else => return error.InvalidJson,
             };
+            // The JSON mapping refuses a bitfield written without 0x.
+            if (!hasOxPrefix(hex_bytes)) return error.InvalidJson;
             const bytes = try allocator.alloc(u8, hexByteLen(hex_bytes));
             defer allocator.free(bytes);
             const written = try hexToBytes(bytes, hex_bytes);

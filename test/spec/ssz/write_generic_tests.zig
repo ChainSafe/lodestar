@@ -3,18 +3,71 @@ const options = @import("spec_test_options");
 
 const Value = std.json.Value;
 
-/// Cases declaring a zero limit, which the SSZ spec allows but Zig SSZ list types reject at compile
-/// time. Generation fails when an entry no longer names such a case, so the list cannot go stale.
-const zero_limit_cases = [_][]const u8{
-    "zero_capacity/bitlist0/invalid/one_bit",
-    "zero_capacity/bitlist0/delimiter_only",
-    "zero_capacity/bytelist0/empty",
-    "zero_capacity/uint64_list0/empty",
-    "progressive_limit/uint64_list0/invalid/one_element",
+/// Why a fixture case cannot run against the Zig SSZ library. Each listed case is checked to still
+/// match its reason, so the list cannot go stale.
+const SkipReason = enum {
+    string_position,
+    missing_layout,
+};
+
+const Skip = struct { id: []const u8, reason: SkipReason };
+
+const skipped_cases = [_]Skip{
+    .{ .id = "byte_array_index/refused/string_position_in_a_bit_vector", .reason = .string_position },
+    .{ .id = "byte_array_index/refused/string_selector_in_a_union", .reason = .string_position },
+    .{ .id = "illegal/progressive_container/no_layout", .reason = .missing_layout },
+};
+
+/// A `stricterThanSpec` case refuses an input the spec admits, so it is skipped: a proof of index 1
+/// with an empty branch, or a proof with a 31-byte branch node, both of which merkle-proofs.md
+/// verifies; a progressive list declaring limit 0, though EIP-7916 gives progressive shapes no
+/// capacity; a list position spelled as a string, which `get_generalized_index` reads with `int()`;
+/// an undeclared JSON field, which a parser may ignore; and a descriptor carrying a surplus or
+/// negative capacity, which is a descriptor hygiene rule rather than an SSZ type rule. Each
+/// generated skip quotes the fixture's own note.
+/// The cases below run anyway because the Zig library refuses them too: a declared progressive limit,
+/// which the library enforces, a repeated or nested multiproof index, which the library refuses, and
+/// an empty multiproof request, which a spec-faithful verifier also fails for want of a root. The
+/// count is pinned so a new release's stricter cases get reviewed rather than skipped.
+const stricter_cases_run = [_][]const u8{
+    "progressive_limit/bitlist4/invalid/past_the_bound",
+    "progressive_limit/uint64_list3/invalid/past_the_bound",
+    "progressive_limit/variable_list2/invalid/past_the_bound",
+    "multiproof/container/invalid/empty_request",
+    "multiproof/container/invalid/repeated_index",
+    "multiproof/container/invalid/nested_index",
+};
+const stricter_cases_skipped = 10;
+
+/// Compile-fail cases pass only on the message the Zig library (or, for a layout bit, the
+/// compiler) gives for the fixture's `rejectionReason`, so an unrelated compile error in a
+/// generated case cannot pass as the refusal.
+const compile_errors = [_]struct { []const u8, []const u8 }{
+    .{ "VECTOR_EMPTY", "length must be greater than 0" },
+    .{ "UNION_INCOMPATIBLE", "CompatibleUnion option types are not compatible" },
+    .{ "UNION_EMPTY", "CompatibleUnion must have at least one type option" },
+    .{ "UNION_SELECTOR_RANGE", "CompatibleUnion selectors must be in range 1-127" },
+    .{ "CONTAINER_EMPTY", "Container with no fields is illegal" },
+    .{ "LAYOUT_WIDTH", "active_fields cannot be empty" },
+    .{ "LAYOUT_TRAILING_GAP", "active_fields cannot end in 0" },
+    .{ "LAYOUT_FIELD_COUNT", "count of 1s in active_fields must equal number of fields" },
+    .{ "LAYOUT_TOO_WIDE", "active_fields cannot exceed 256 entries" },
+    .{ "LAYOUT_NOT_BITS", "type 'u1' cannot represent integer value '2'" },
+    .{ "UINT_WIDTH", "bits must be 8, 16, 32, 64, 128, 256" },
+    .{ "NO_SUCH_FIELD", "field does not exist" },
+    .{ "NO_SUCH_POSITION", "path position is out of range" },
+    .{ "NO_SUCH_OPTION", "union has no option with this selector" },
+    .{ "NO_PARTS", "path continues past a basic value" },
+    .{ "NO_PARTS_MIXIN", "path continues past a mixin" },
+    .{ "NO_MIXIN", "path names a mixin the type does not have" },
 };
 
 /// Upstream descriptors nest at most 4 deep; the bound only stops a malformed fixture.
 const max_descriptor_depth = 8;
+
+const compile_fail_dir = "test/spec/ssz/compile_fail";
+
+const Format = enum { ssz, ssz_json, ssz_gindex, proof, multiproof, ssz_type_rejection };
 
 pub fn main(init: std.process.Init) !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -31,7 +84,7 @@ pub fn main(init: std.process.Init) !void {
     var fixtures = try std.Io.Dir.cwd().openDir(io, fixtures_path, .{});
     defer fixtures.close(io);
 
-    // Replace the generated file only after every case has been read, so missing or unsupported
+    // Replace the generated files only after every case has been read, so missing or unsupported
     // fixtures cannot turn the target into zero tests.
     var buffer = std.Io.Writer.Allocating.init(allocator);
     const writer = &buffer.writer;
@@ -40,11 +93,18 @@ pub fn main(init: std.process.Init) !void {
         \\// Do not commit changes by hand.
         \\const std = @import("std");
         \\const ssz = @import("ssz");
+        \\const Gindex = @import("persistent_merkle_tree").Gindex;
         \\const options = @import("spec_test_options");
         \\const types = @import("descriptor_types.zig");
         \\const test_case = @import("json_test_case.zig");
+        \\const json_mapping = @import("json_mapping_test_case.zig");
+        \\const merkle = @import("proof_test_case.zig");
         \\const yaml_types = @import("generic_types.zig");
         \\const yaml_test_case = @import("test_case.zig");
+        \\
+        \\fn fixturePath(path: []const u8) ![]u8 {
+        \\    return std.fs.path.join(std.testing.allocator, &.{ options.spec_test_out_dir, "ssz", options.ssz_spec_test_version, "fixtures", path });
+        \\}
         \\
         \\
     );
@@ -55,86 +115,215 @@ pub fn main(init: std.process.Init) !void {
     const manifest_source = try fixtures.readFileAlloc(io, "manifest.json", allocator, .limited(64 * 1024));
     const manifest = try std.json.parseFromSliceLeaky(Value, allocator, manifest_source, .{ .parse_numbers = false });
     const cases = try getArray(index, "cases");
-    if (cases.len != try getUint(usize, manifest, "caseCount")) return error.IncompleteIndex;
+    const case_count = try getUint(usize, manifest, "caseCount");
+    if (cases.len != case_count) return error.IncompleteIndex;
+    // Every file but index.json and manifest.json is one case.
+    if (try countJsonFiles(allocator, io, fixtures) != case_count + 2) return error.IncompleteIndex;
 
-    var zero_limit_found: [zero_limit_cases.len]bool = @splat(false);
-    var total: usize = 0;
-    // The other fixture formats need runners of their own and are not generated yet.
+    var compile_fail_manifest = std.Io.Writer.Allocating.init(allocator);
+    var compile_fail_files: std.ArrayList(struct { name: []const u8, source: []const u8 }) = .empty;
+    var skip_found: [skipped_cases.len]bool = @splat(false);
+    var stricter_run_found: [stricter_cases_run.len]bool = @splat(false);
+    var stricter_skipped: usize = 0;
+    var runtime_total: usize = 0;
+
     for (cases) |entry| {
         const path = try getString(entry, "path");
-        if (!std.mem.startsWith(u8, path, "ssz/")) continue;
         const id = try getString(entry, "id");
         const valid = try getBool(entry, "valid");
-        try expectCasePath(allocator, path, try getString(entry, "kind"), valid, id);
-        total += 1;
+        const format = std.meta.stringToEnum(Format, path[0 .. std.mem.findScalar(u8, path, '/') orelse 0]) orelse {
+            std.log.err("unknown SSZ fixture format in {s}", .{path});
+            return error.UnknownFormat;
+        };
+        try expectCasePath(allocator, path, format, try getString(entry, "kind"), valid, id);
 
         const source = try fixtures.readFileAlloc(io, path, allocator, .limited(16 * 1024 * 1024));
         const case = try std.json.parseFromSliceLeaky(Value, allocator, source, .{ .parse_numbers = false });
         if (try getBool(case, "valid") != valid) return error.InvalidFixture;
         const descriptor = try get(case, "typeDescriptor");
+        const test_name = try std.fmt.allocPrint(allocator, "{t}/{s}", .{ format, id });
 
-        if (zeroLimitIndex(id)) |i| {
-            if (!try hasZeroLimit(descriptor, 0)) {
-                std.log.err("skipped SSZ case declares no zero limit: {s}", .{id});
+        if (case.object.contains("stricterThanSpec")) {
+            if (indexOf(&stricter_cases_run, id)) |i| {
+                stricter_run_found[i] = true;
+            } else {
+                stricter_skipped += 1;
+                const note = try allocator.dupe(u8, try getString(case, "stricterThanSpec"));
+                std.mem.replaceScalar(u8, note, '\n', ' ');
+                try writeSkip(writer, test_name, try std.fmt.allocPrint(allocator, "stricterThanSpec: {s}", .{note}));
+                continue;
+            }
+        }
+        if (skipIndex(id)) |i| {
+            if (!try skipApplies(skipped_cases[i].reason, case)) {
+                std.log.err("skipped SSZ case no longer matches its reason: {s}", .{id});
                 return error.StaleSkip;
             }
-            zero_limit_found[i] = true;
-            try writer.print(
-                \\test "ssz/{f}" {{
-                \\    // Zig SSZ list types reject a zero limit at compile time, which the SSZ spec allows.
-                \\    return error.SkipZigTest;
-                \\}}
-                \\
-                \\
-            , .{std.zig.fmtString(id)});
+            skip_found[i] = true;
+            try writeSkip(writer, test_name, skipComment(skipped_cases[i].reason));
             continue;
         }
 
-        try writer.print("test \"ssz/{f}\" {{\n    const T = ", .{std.zig.fmtString(id)});
+        const compile_fail = format == .ssz_type_rejection or (format == .ssz_gindex and !valid);
+        if (compile_fail) {
+            const message = compileError(try getString(case, "rejectionReason")) orelse {
+                std.log.err("no Zig compile error known for {s}", .{id});
+                return error.UnknownRejectionReason;
+            };
+            var file = std.Io.Writer.Allocating.init(allocator);
+            try file.writer.print(
+                \\// This file is generated by write_generic_tests.zig from {s}.
+                \\const ssz = @import("ssz");
+                \\const types = @import("descriptor_types");
+                \\
+                \\comptime {{
+                \\    _ = 
+            , .{path});
+            if (format == .ssz_gindex) try file.writer.writeAll("ssz.getPathGindex(");
+            try writeType(&file.writer, descriptor, 0);
+            if (format == .ssz_gindex) {
+                try file.writer.writeAll(", \"");
+                try writeDottedPath(&file.writer, try getArray(case, "path"));
+                try file.writer.writeAll("\")");
+            }
+            try file.writer.writeAll(";\n}\n");
+            const name = try std.fmt.allocPrint(allocator, "case_{d}.zig", .{compile_fail_files.items.len});
+            try compile_fail_files.append(allocator, .{ .name = name, .source = file.written() });
+            try compile_fail_manifest.writer.print("{s}\terror: {s}\n", .{ name, message });
+            continue;
+        }
+
+        runtime_total += 1;
+        try writer.print("test \"{f}\" {{\n    const T = ", .{std.zig.fmtString(test_name)});
         try writeType(writer, descriptor, 0);
         try writer.print(
             \\;
-            \\    const path = try std.fs.path.join(std.testing.allocator, &.{{ options.spec_test_out_dir, "ssz", options.ssz_spec_test_version, "fixtures/{f}" }});
+            \\    const path = try fixturePath("{f}");
             \\    defer std.testing.allocator.free(path);
-            \\    try test_case.run(T, std.testing.allocator, path);
-            \\}}
-            \\
             \\
         , .{std.zig.fmtString(path)});
+        switch (format) {
+            .ssz => try writer.writeAll("    try test_case.run(T, std.testing.allocator, path);\n"),
+            .ssz_json => try writer.writeAll("    try json_mapping.run(T, std.testing.allocator, path);\n"),
+            .ssz_gindex => {
+                try writer.writeAll("    try merkle.runGindex(std.testing.allocator, path, ssz.getPathGindex(T, \"");
+                try writeDottedPath(writer, try getArray(case, "path"));
+                try writer.writeAll("\"));\n");
+            },
+            .proof => {
+                try writer.writeAll("    try merkle.runSingle(T, std.testing.allocator, path, ssz.getPathGindex(T, \"");
+                try writeDottedPath(writer, try getArray(case, "path"));
+                try writer.writeAll("\"));\n");
+            },
+            .multiproof => {
+                try writer.writeAll("    const gindices = [_]Gindex{ ");
+                for (try getArray(case, "paths")) |steps| {
+                    try writer.writeAll("ssz.getPathGindex(T, \"");
+                    if (steps != .array) return error.InvalidFixture;
+                    try writeDottedPath(writer, steps.array.items);
+                    try writer.writeAll("\"), ");
+                }
+                try writer.writeAll("};\n    try merkle.runMulti(T, std.testing.allocator, path, &gindices);\n");
+            },
+            .ssz_type_rejection => unreachable,
+        }
+        try writer.writeAll("}\n\n");
     }
-    if (total == 0) return error.EmptySuite;
-    if (total != try countJsonFiles(allocator, io, fixtures, "ssz")) return error.IncompleteIndex;
-    for (zero_limit_found, zero_limit_cases) |found, id| {
+
+    for (skip_found, skipped_cases) |found, skip| {
         if (!found) {
-            std.log.err("skipped SSZ case not in fixtures: {s}", .{id});
+            std.log.err("skipped SSZ case not in fixtures: {s}", .{skip.id});
             return error.StaleSkip;
         }
     }
+    for (stricter_run_found, stricter_cases_run) |found, id| {
+        if (!found) {
+            std.log.err("stricterThanSpec case to run is not in fixtures or no longer stricter: {s}", .{id});
+            return error.StaleSkip;
+        }
+    }
+    if (stricter_skipped != stricter_cases_skipped) {
+        std.log.err("expected {d} stricterThanSpec cases to skip, found {d}", .{ stricter_cases_skipped, stricter_skipped });
+        return error.StaleSkip;
+    }
+    const compile_fail_total = compile_fail_files.items.len;
+    if (runtime_total + compile_fail_total + skipped_cases.len + stricter_skipped != case_count) return error.IncompleteIndex;
+
+    try std.Io.Dir.cwd().deleteTree(io, compile_fail_dir);
+    var compile_fail = try std.Io.Dir.cwd().createDirPathOpen(io, compile_fail_dir, .{});
+    defer compile_fail.close(io);
+    for (compile_fail_files.items) |file| {
+        try compile_fail.writeFile(io, .{ .sub_path = file.name, .data = file.source });
+    }
+    try compile_fail.writeFile(io, .{ .sub_path = "cases.tsv", .data = compile_fail_manifest.written() });
 
     const out = try std.Io.Dir.cwd().createFile(io, "test/spec/ssz/generic_tests.zig", .{});
     defer out.close(io);
     try out.writeStreamingAll(io, buffer.written());
-    std.log.info("generated {d} YAML cases from {s}, {d} JSON cases ({d} skipped) from {s}", .{
+    std.log.info("generated {d} YAML cases from {s}; from {s}, {d} runtime and {d} compile-fail cases, {d} skipped", .{
         yaml_total,
         options.ssz_generic_spec_test_version,
-        total,
-        zero_limit_cases.len,
         options.ssz_spec_test_version,
+        runtime_total,
+        compile_fail_total,
+        skipped_cases.len + stricter_skipped,
     });
 }
 
-fn zeroLimitIndex(id: []const u8) ?usize {
-    for (zero_limit_cases, 0..) |skipped, i| {
-        if (std.mem.eql(u8, skipped, id)) return i;
+fn writeSkip(writer: *std.Io.Writer, test_name: []const u8, comment: []const u8) !void {
+    try writer.print(
+        \\test "{f}" {{
+        \\    // {s}
+        \\    return error.SkipZigTest;
+        \\}}
+        \\
+        \\
+    , .{ std.zig.fmtString(test_name), comment });
+}
+
+fn indexOf(ids: []const []const u8, id: []const u8) ?usize {
+    for (ids, 0..) |candidate, i| {
+        if (std.mem.eql(u8, candidate, id)) return i;
+    }
+    return null;
+}
+
+fn skipIndex(id: []const u8) ?usize {
+    for (skipped_cases, 0..) |skip, i| {
+        if (std.mem.eql(u8, skip.id, id)) return i;
+    }
+    return null;
+}
+
+fn skipApplies(reason: SkipReason, case: Value) !bool {
+    const descriptor = try get(case, "typeDescriptor");
+    return switch (reason) {
+        .string_position => std.mem.eql(u8, try getString(case, "rejectionReason"), "NOT_A_POSITION"),
+        .missing_layout => std.mem.eql(u8, try getString(descriptor, "kind"), "ProgressiveContainer") and
+            !descriptor.object.contains("activeFields"),
+    };
+}
+
+fn skipComment(reason: SkipReason) []const u8 {
+    return switch (reason) {
+        .string_position => "A dotted Zig path cannot spell a position as a string.",
+        .missing_layout => "The Zig progressive container API requires a field layout.",
+    };
+}
+
+fn compileError(reason: []const u8) ?[]const u8 {
+    for (compile_errors) |entry| {
+        if (std.mem.eql(u8, entry[0], reason)) return entry[1];
     }
     return null;
 }
 
 /// The index path is fixed by the case id, which also keeps it inside the fixture tree.
-fn expectCasePath(allocator: std.mem.Allocator, path: []const u8, kind: []const u8, valid: bool, id: []const u8) !void {
+fn expectCasePath(allocator: std.mem.Allocator, path: []const u8, format: Format, kind: []const u8, valid: bool, id: []const u8) !void {
     const file_name = try allocator.dupe(u8, id);
     std.mem.replaceScalar(u8, file_name, '/', '-');
-    const expected = try std.fmt.allocPrint(allocator, "ssz/{s}/{s}/{s}.json", .{
+    const expected = try std.fmt.allocPrint(allocator, "{t}/{s}/{s}/{s}.json", .{
+        format,
         kind,
         if (valid) "valid" else "invalid",
         file_name,
@@ -145,8 +334,8 @@ fn expectCasePath(allocator: std.mem.Allocator, path: []const u8, kind: []const 
     }
 }
 
-fn countJsonFiles(allocator: std.mem.Allocator, io: std.Io, fixtures: std.Io.Dir, sub_path: []const u8) !usize {
-    var dir = try fixtures.openDir(io, sub_path, .{ .iterate = true });
+fn countJsonFiles(allocator: std.mem.Allocator, io: std.Io, fixtures: std.Io.Dir) !usize {
+    var dir = try fixtures.openDir(io, ".", .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(allocator);
     defer walker.deinit();
@@ -157,29 +346,52 @@ fn countJsonFiles(allocator: std.mem.Allocator, io: std.Io, fixtures: std.Io.Dir
     return count;
 }
 
-fn hasZeroLimit(descriptor: Value, depth: usize) !bool {
-    if (depth == max_descriptor_depth) return error.DescriptorTooDeep;
-    if (descriptor != .object) return error.InvalidFixture;
-    if (descriptor.object.contains("limit") and try getUint(usize, descriptor, "limit") == 0) return true;
-    if (descriptor.object.get("elementType")) |element| {
-        if (try hasZeroLimit(element, depth + 1)) return true;
-    }
-    for ([_][]const u8{ "fields", "options" }) |key| {
-        if (!descriptor.object.contains(key)) continue;
-        for (try getArray(descriptor, key)) |member| {
-            if (try hasZeroLimit(try get(member, "type"), depth + 1)) return true;
+/// Writes a fixture path as the dotted path `ssz.getPathGindex` takes. `ssz_gindex` spells a step
+/// as a string (field), an integer (position or selector) or `{"mixin": <name>}`; the proof formats
+/// spell it as `{"field"}`, `{"position"}` or `{"mixin": <spec name>}`.
+fn writeDottedPath(writer: *std.Io.Writer, steps: []const Value) !void {
+    for (steps, 0..) |step, i| {
+        if (i > 0) try writer.writeByte('.');
+        switch (step) {
+            .string => |field| try writer.print("{f}", .{std.zig.fmtString(field)}),
+            .number_string => |position| try writer.writeAll(position),
+            .object => |object| {
+                if (object.count() != 1) return error.InvalidFixture;
+                var it = object.iterator();
+                const member = it.next().?;
+                const value = member.value_ptr.*;
+                if (std.mem.eql(u8, member.key_ptr.*, "field")) {
+                    if (value != .string) return error.InvalidFixture;
+                    try writer.print("{f}", .{std.zig.fmtString(value.string)});
+                } else if (std.mem.eql(u8, member.key_ptr.*, "position")) {
+                    if (value != .number_string) return error.InvalidFixture;
+                    try writer.writeAll(value.number_string);
+                } else if (std.mem.eql(u8, member.key_ptr.*, "mixin")) {
+                    if (value != .string) return error.InvalidFixture;
+                    try writer.writeAll(try mixinName(value.string));
+                } else return error.InvalidFixture;
+            },
+            else => return error.InvalidFixture,
         }
     }
-    return false;
+}
+
+fn mixinName(name: []const u8) ![]const u8 {
+    const names = [_]struct { []const u8, []const u8 }{
+        .{ "elementCount", "__len__" },
+        .{ "fieldLayout", "__active_fields__" },
+        .{ "typeSelector", "__selector__" },
+        .{ "__len__", "__len__" },
+        .{ "__active_fields__", "__active_fields__" },
+        .{ "__selector__", "__selector__" },
+    };
+    for (names) |entry| {
+        if (std.mem.eql(u8, entry[0], name)) return entry[1];
+    }
+    return error.UnknownMixin;
 }
 
 const Kind = enum {
-    Uint8,
-    Uint16,
-    Uint32,
-    Uint64,
-    Uint128,
-    Uint256,
     Byte,
     Boolean,
     BitVector,
@@ -196,43 +408,46 @@ const Kind = enum {
 };
 
 /// Writes the Zig type a `typeDescriptor` declares. Collections of `Byte` become byte arrays,
-/// which merkleize the same but read their fixture value as one hex string.
+/// which merkleize the same but read their fixture value as one hex string. Numbers are written
+/// as the fixture spells them, so an illegal declaration reaches the library check that refuses it.
 fn writeType(writer: *std.Io.Writer, descriptor: Value, depth: usize) !void {
     if (depth == max_descriptor_depth) return error.DescriptorTooDeep;
-    const kind = std.meta.stringToEnum(Kind, try getString(descriptor, "kind")) orelse return error.UnknownKind;
+    const kind_name = try getString(descriptor, "kind");
+    if (std.mem.startsWith(u8, kind_name, "Uint")) {
+        try writer.print("ssz.UintType({s})", .{try getNumber(descriptor, "bits")});
+        return;
+    }
+    const kind = std.meta.stringToEnum(Kind, kind_name) orelse return error.UnknownKind;
     switch (kind) {
-        .Uint8, .Uint16, .Uint32, .Uint64, .Uint128, .Uint256 => {
-            try writer.print("ssz.UintType({s})", .{@tagName(kind)["Uint".len..]});
-        },
-        .Byte => try writer.writeAll("ssz.UintType(8)"),
+        .Byte => try writer.writeAll("ssz.ByteType()"),
         .Boolean => try writer.writeAll("ssz.BoolType()"),
-        .BitVector => try writer.print("ssz.BitVectorType({d})", .{try getUint(usize, descriptor, "length")}),
-        .BitList => try writer.print("ssz.BitListType({d})", .{try getUint(usize, descriptor, "limit")}),
+        .BitVector => try writer.print("ssz.BitVectorType({s})", .{try getNumber(descriptor, "length")}),
+        .BitList => try writer.print("ssz.BitListType({s})", .{try getNumber(descriptor, "limit")}),
         .ProgressiveBitList => if (descriptor.object.contains("limit")) {
-            try writer.print("ssz.ProgressiveBitListType(.{{ .limit = {d} }})", .{try getUint(usize, descriptor, "limit")});
+            try writer.print("ssz.ProgressiveBitListType(.{{ .limit = {s} }})", .{try getNumber(descriptor, "limit")});
         } else {
             try writer.writeAll("ssz.ProgressiveBitListType(.{})");
         },
-        .ByteVector => try writer.print("ssz.ByteVectorType({d})", .{try getUint(usize, descriptor, "length")}),
-        .ByteList => try writer.print("ssz.ByteListType({d})", .{try getUint(usize, descriptor, "limit")}),
+        .ByteVector => try writer.print("ssz.ByteVectorType({s})", .{try getNumber(descriptor, "length")}),
+        .ByteList => try writer.print("ssz.ByteListType({s})", .{try getNumber(descriptor, "limit")}),
         .Vector, .List => {
-            const capacity = try getUint(usize, descriptor, if (kind == .Vector) "length" else "limit");
+            const capacity = try getNumber(descriptor, if (kind == .Vector) "length" else "limit");
             const element = try get(descriptor, "elementType");
             if (try isByte(element)) {
                 const byte_type = if (kind == .Vector) "ssz.ByteVectorType" else "ssz.ByteListType";
-                try writer.print("{s}({d})", .{ byte_type, capacity });
+                try writer.print("{s}({s})", .{ byte_type, capacity });
                 return;
             }
             try writer.print("types.{t}(", .{kind});
             try writeType(writer, element, depth + 1);
-            try writer.print(", {d})", .{capacity});
+            try writer.print(", {s})", .{capacity});
         },
         .ProgressiveList => {
-            const limit: ?usize = if (descriptor.object.contains("limit")) try getUint(usize, descriptor, "limit") else null;
+            const limit: ?[]const u8 = if (descriptor.object.contains("limit")) try getNumber(descriptor, "limit") else null;
             const element = try get(descriptor, "elementType");
             if (try isByte(element)) {
                 if (limit) |value| {
-                    try writer.print("ssz.ProgressiveByteListType(.{{ .limit = {d} }})", .{value});
+                    try writer.print("ssz.ProgressiveByteListType(.{{ .limit = {s} }})", .{value});
                 } else {
                     try writer.writeAll("ssz.ProgressiveByteListType(.{})");
                 }
@@ -240,7 +455,7 @@ fn writeType(writer: *std.Io.Writer, descriptor: Value, depth: usize) !void {
             }
             try writer.writeAll("types.ProgressiveList(");
             try writeType(writer, element, depth + 1);
-            if (limit) |value| try writer.print(", {d})", .{value}) else try writer.writeAll(", null)");
+            try writer.print(", {s})", .{limit orelse "null"});
         },
         .Container, .ProgressiveContainer => {
             try writer.print("types.{t}(struct {{ ", .{kind});
@@ -253,8 +468,7 @@ fn writeType(writer: *std.Io.Writer, descriptor: Value, depth: usize) !void {
             if (kind == .ProgressiveContainer) {
                 try writer.writeAll(", &.{ ");
                 for (try getArray(descriptor, "activeFields")) |bit| {
-                    if (bit != .number_string) return error.InvalidFixture;
-                    try writer.print("{d}, ", .{try std.fmt.parseInt(u1, bit.number_string, 10)});
+                    try writer.print("{s}, ", .{try numberText(bit)});
                 }
                 try writer.writeAll("}");
             }
@@ -263,7 +477,7 @@ fn writeType(writer: *std.Io.Writer, descriptor: Value, depth: usize) !void {
         .CompatibleUnion => {
             try writer.writeAll("ssz.CompatibleUnionType(.{ ");
             for (try getArray(descriptor, "options")) |option| {
-                try writer.print(".{{ {d}, ", .{try getUint(u8, option, "selector")});
+                try writer.print(".{{ {s}, ", .{try getNumber(option, "selector")});
                 try writeType(writer, try get(option, "type"), depth + 1);
                 try writer.writeAll(" }, ");
             }
@@ -274,6 +488,19 @@ fn writeType(writer: *std.Io.Writer, descriptor: Value, depth: usize) !void {
 
 fn isByte(descriptor: Value) !bool {
     return std.mem.eql(u8, try getString(descriptor, "kind"), "Byte");
+}
+
+/// A fixture number as written: a non-negative decimal, safe to paste into generated source.
+fn numberText(value: Value) ![]const u8 {
+    if (value != .number_string) return error.InvalidFixture;
+    const text = value.number_string;
+    if (text.len == 0) return error.InvalidFixture;
+    for (text) |c| if (!std.ascii.isDigit(c)) return error.InvalidFixture;
+    return text;
+}
+
+fn getNumber(value: Value, key: []const u8) ![]const u8 {
+    return numberText(try get(value, key));
 }
 
 fn get(value: Value, key: []const u8) !Value {

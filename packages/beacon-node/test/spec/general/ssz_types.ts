@@ -23,11 +23,13 @@ import {
   isCompositeType,
 } from "@chainsafe/ssz";
 
-type UintKind = "Uint8" | "Uint16" | "Uint32" | "Uint64" | "Uint128" | "Uint256";
+type UintNumberByteLen = ConstructorParameters<typeof UintNumberType>[0];
+type UintBigintByteLen = ConstructorParameters<typeof UintBigintType>[0];
 
 /** The `typeDescriptor` of an ethereum/ssz-specs fixture: the full declaration of the case's type. */
 export type SszTypeDescriptor =
-  | {kind: UintKind | "Byte"}
+  | {kind: `Uint${number}`; bits: number}
+  | {kind: "Byte"}
   | {kind: "Boolean"}
   | {kind: "BitVector" | "ByteVector"; length: number}
   | {kind: "BitList" | "ByteList"; limit: number}
@@ -36,30 +38,32 @@ export type SszTypeDescriptor =
   | {kind: "List"; limit: number; elementType: SszTypeDescriptor}
   | {kind: "ProgressiveList"; limit?: number; elementType: SszTypeDescriptor}
   | {kind: "Container"; fields: SszFieldDescriptor[]}
-  | {kind: "ProgressiveContainer"; activeFields: number[]; fields: SszFieldDescriptor[]}
+  | {kind: "ProgressiveContainer"; activeFields?: number[]; fields: SszFieldDescriptor[]}
   | {kind: "CompatibleUnion"; options: {selector: number; type: SszTypeDescriptor}[]};
 
 type SszFieldDescriptor = {name: string; type: SszTypeDescriptor};
+
+/**
+ * A descriptor this harness cannot hand to @chainsafe/ssz. A refusal test must not count it as the
+ * library refusing the declaration.
+ */
+export class DescriptorError extends Error {}
 
 /**
  * Builds the type a descriptor declares. Collections of `Byte` become byte arrays, which merkleize
  * the same but read their fixture value as one hex string.
  */
 export function sszTypeFromDescriptor(descriptor: SszTypeDescriptor): Type<unknown> {
+  if (descriptor.kind.startsWith("Uint")) {
+    // The library decides which widths are legal.
+    const {bits} = descriptor as {bits: number};
+    return bits <= 32
+      ? new UintNumberType((bits / 8) as UintNumberByteLen)
+      : new UintBigintType((bits / 8) as UintBigintByteLen);
+  }
   switch (descriptor.kind) {
-    case "Uint8":
     case "Byte":
       return new UintNumberType(1);
-    case "Uint16":
-      return new UintNumberType(2);
-    case "Uint32":
-      return new UintNumberType(4);
-    case "Uint64":
-      return new UintBigintType(8);
-    case "Uint128":
-      return new UintBigintType(16);
-    case "Uint256":
-      return new UintBigintType(32);
     case "Boolean":
       return new BooleanType();
     case "BitVector":
@@ -93,11 +97,16 @@ export function sszTypeFromDescriptor(descriptor: SszTypeDescriptor): Type<unkno
     }
     case "Container":
       return new ContainerType(fieldTypes(descriptor.fields));
-    case "ProgressiveContainer":
+    case "ProgressiveContainer": {
+      const {activeFields} = descriptor;
+      if (activeFields === undefined || activeFields.some((bit) => bit !== 0 && bit !== 1)) {
+        throw new DescriptorError(`Unrepresentable layout ${JSON.stringify(activeFields)}`);
+      }
       return new ProgressiveContainerType(
         fieldTypes(descriptor.fields),
-        descriptor.activeFields.map((bit) => bit === 1)
+        activeFields.map((bit) => bit === 1)
       );
+    }
     case "CompatibleUnion": {
       const options: Record<number, Type<unknown>> = {};
       for (const option of descriptor.options) {
@@ -105,11 +114,13 @@ export function sszTypeFromDescriptor(descriptor: SszTypeDescriptor): Type<unkno
       }
       return new CompatibleUnionType(options);
     }
+    default:
+      throw new DescriptorError(`Unknown kind ${descriptor.kind}`);
   }
 }
 
 function asComposite(type: Type<unknown>): CompositeTypeAny {
-  if (!isCompositeType(type)) throw Error(`Expected a composite element type, got ${type.typeName}`);
+  if (!isCompositeType(type)) throw new DescriptorError(`Expected a composite element type, got ${type.typeName}`);
   return type;
 }
 
@@ -120,7 +131,7 @@ function fieldTypes(fields: SszFieldDescriptor[]): Record<string, Type<unknown>>
   }
   // Integer-like keys would reorder in a JS object, and SSZ field order is part of the type.
   if (Object.keys(types).join() !== fields.map((field) => field.name).join()) {
-    throw Error(`Field order not preserved: ${fields.map((field) => field.name).join()}`);
+    throw new DescriptorError(`Field order not preserved: ${fields.map((field) => field.name).join()}`);
   }
   return types;
 }

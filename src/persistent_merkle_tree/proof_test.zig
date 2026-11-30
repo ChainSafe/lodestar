@@ -683,3 +683,61 @@ test "memory_safety: streamed proof generation cleans up opaque materialization 
         }
     }.run, .{ &pool, root, descriptor });
 }
+
+test "multiproof follows the merkle-proofs.md worked example" {
+    var pool = try Node.Pool.init(.{ .page_allocator = testing.allocator, .allocator = testing.allocator, .pool_size = 64 });
+    defer pool.deinit();
+    var next_value: u8 = 1;
+    const root = try buildFullTree(&pool, 3, &next_value);
+    defer pool.unref(root);
+
+    const gindices = [_]Gindex{ Gindex.fromUint(9), Gindex.fromUint(8), Gindex.fromUint(14) };
+    const helpers = try proof.getHelperIndices(testing.allocator, &gindices);
+    defer testing.allocator.free(helpers);
+    try testing.expectEqualSlices(Gindex, &.{ Gindex.fromUint(15), Gindex.fromUint(6), Gindex.fromUint(5) }, helpers);
+
+    var multi = try proof.createMultiProof(testing.allocator, &pool, root, &gindices);
+    defer multi.deinit(testing.allocator);
+    for (gindices, multi.leaves) |gindex, leaf| {
+        try testing.expectEqualSlices(u8, &(try root.getNode(&pool, gindex)).getRoot(&pool).*, &leaf);
+    }
+    for (helpers, multi.witnesses) |gindex, witness| {
+        try testing.expectEqualSlices(u8, &(try root.getNode(&pool, gindex)).getRoot(&pool).*, &witness);
+    }
+
+    const rebuilt = try proof.createNodeFromMultiProof(testing.allocator, &pool, &gindices, multi.leaves, multi.witnesses);
+    defer pool.unref(rebuilt);
+    try testing.expectEqualSlices(u8, root.getRoot(&pool), rebuilt.getRoot(&pool));
+
+    try testing.expectError(error.InvalidWitnessLength, proof.createNodeFromMultiProof(testing.allocator, &pool, &gindices, multi.leaves[1..], multi.witnesses));
+    try testing.expectError(error.InvalidWitnessLength, proof.createNodeFromMultiProof(testing.allocator, &pool, &gindices, multi.leaves, multi.witnesses[1..]));
+}
+
+test "multiproof refuses an empty, repeated or nested request" {
+    const requests = [_][]const Gindex{
+        &.{},
+        &.{ Gindex.fromUint(4), Gindex.fromUint(4) },
+        &.{ Gindex.fromUint(6), Gindex.fromUint(13) },
+    };
+    for (requests) |request| {
+        try testing.expectError(error.InvalidMultiProofRequest, proof.getHelperIndices(testing.allocator, request));
+    }
+}
+
+test "memory_safety: multiproof creation cleans up every allocation failure" {
+    try testing.checkAllAllocationFailures(testing.allocator, createMultiProofWithAllocator, .{});
+}
+
+fn createMultiProofWithAllocator(allocator: std.mem.Allocator) !void {
+    var pool = try Node.Pool.init(.{ .page_allocator = testing.allocator, .allocator = testing.allocator, .pool_size = 64 });
+    defer pool.deinit();
+    var next_value: u8 = 1;
+    const root = try buildFullTree(&pool, 3, &next_value);
+    defer pool.unref(root);
+
+    const gindices = [_]Gindex{ Gindex.fromUint(8), Gindex.fromUint(14) };
+    var multi = try proof.createMultiProof(allocator, &pool, root, &gindices);
+    defer multi.deinit(allocator);
+    const rebuilt = try proof.createNodeFromMultiProof(allocator, &pool, &gindices, multi.leaves, multi.witnesses);
+    pool.unref(rebuilt);
+}

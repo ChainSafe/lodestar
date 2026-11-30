@@ -10,6 +10,7 @@ pub const isFixedType = types.isFixedType;
 
 pub const BoolType = types.BoolType;
 pub const UintType = types.UintType;
+pub const ByteType = types.ByteType;
 
 pub const BitListType = types.BitListType;
 pub const isBitListType = types.isBitListType;

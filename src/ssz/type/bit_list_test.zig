@@ -334,6 +334,7 @@ test "memory_safety: BitList JSON rejection frees scratch once" {
         .{ "\"0x00\"", error.noPaddingBit },
         .{ "\"0x8002\"", error.tooLarge },
         .{ "\"0x000001\"", error.invalidLength },
+        .{ "\"0d\"", error.InvalidJson },
     };
     inline for (cases) |case| {
         var scanner = std.json.Scanner.initCompleteInput(std.testing.allocator, case[0]);

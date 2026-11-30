@@ -17,6 +17,8 @@ pub const Error = error{
     InvalidWitnessLength,
     /// A proof branch path exceeds the supported tree depth.
     InvalidProofDepth,
+    /// A multiproof request is empty, repeats a gindex, or names one below another.
+    InvalidMultiProofRequest,
 };
 
 pub const ProofType = enum {
@@ -284,6 +286,15 @@ pub const Proof = union(ProofType) {
 /// Compute a packed descriptor from generalized indices.
 pub fn computeDescriptor(allocator: Allocator, gindices: []const Gindex) ![]u8 {
     if (gindices.len == 0) return &.{};
+    const sorted = try sortedProofIndices(allocator, gindices);
+    defer allocator.free(sorted);
+    return encodeDescriptor(allocator, sorted);
+}
+
+/// Every node a proof of `gindices` reads: the targets and their siblings, minus the nodes on
+/// their paths, which the verifier recomputes. Sorted in-order, the order a descriptor walks.
+fn sortedProofIndices(allocator: Allocator, gindices: []const Gindex) ![]GindexUint {
+    std.debug.assert(gindices.len > 0);
     const max_entries = try std.math.mul(usize, gindices.len, @bitSizeOf(GindexUint));
     // Leave capacity headroom for the hash maps' u32 bucket counts.
     if (max_entries > std.math.maxInt(u32) / 4) return error.InvalidLength;
@@ -314,7 +325,7 @@ pub fn computeDescriptor(allocator: Allocator, gindices: []const Gindex) ![]u8 {
     std.debug.assert(proof_indices.count() <= max_entries);
 
     const sorted = try allocator.alloc(GindexUint, proof_indices.count());
-    defer allocator.free(sorted);
+    errdefer allocator.free(sorted);
     var indices = proof_indices.keyIterator();
     for (sorted) |*index| index.* = indices.next().?.*;
     std.debug.assert(indices.next() == null);
@@ -327,7 +338,10 @@ pub fn computeDescriptor(allocator: Allocator, gindices: []const Gindex) ![]u8 {
             return if (a_aligned == b_aligned) a < b else a_aligned < b_aligned;
         }
     }.lessThan);
+    return sorted;
+}
 
+fn encodeDescriptor(allocator: Allocator, sorted: []const GindexUint) ![]u8 {
     var bit_count: usize = 0;
     for (sorted) |index| {
         bit_count = try std.math.add(usize, bit_count, @as(usize, @ctz(index)) + 1);
@@ -344,6 +358,134 @@ pub fn computeDescriptor(allocator: Allocator, gindices: []const Gindex) ![]u8 {
     }
     std.debug.assert(bit_index == bit_count);
     return descriptor;
+}
+
+/// A multiproof as merkle-proofs.md lays it out: one leaf per requested gindex, in request order,
+/// and the helper nodes in `get_helper_indices` order.
+pub const MultiProof = struct {
+    leaves: [][32]u8,
+    witnesses: [][32]u8,
+
+    pub fn deinit(self: *MultiProof, allocator: Allocator) void {
+        allocator.free(self.leaves);
+        allocator.free(self.witnesses);
+        self.* = undefined;
+    }
+};
+
+/// Where each node of a multiproof sits: the compact descriptor and its in-order node list carry
+/// the tree walk, and the spec's helper order is a permutation of the same nodes.
+const MultiProofLayout = struct {
+    descriptor: []u8,
+    /// Every proof node, in descriptor order.
+    nodes: []GindexUint,
+    /// The proof nodes that are not requested leaves, descending.
+    helpers: []GindexUint,
+    positions: std.AutoHashMapUnmanaged(GindexUint, usize),
+
+    /// The spec admits repeated and nested gindices; they are refused here because a repeated
+    /// leaf proves nothing new and a nested one is recomputed from below, never checked.
+    fn init(allocator: Allocator, gindices: []const Gindex) !MultiProofLayout {
+        if (gindices.len == 0) return error.InvalidMultiProofRequest;
+        var requested: std.AutoHashMapUnmanaged(GindexUint, void) = .empty;
+        defer requested.deinit(allocator);
+        for (gindices) |gindex| {
+            if (@intFromEnum(gindex) == 0) return error.InvalidGindex;
+            const entry = try requested.getOrPut(allocator, @intFromEnum(gindex));
+            if (entry.found_existing) return error.InvalidMultiProofRequest;
+        }
+        for (gindices) |gindex| {
+            var ancestor = @intFromEnum(gindex) >> 1;
+            while (ancestor >= root_gindex_value) : (ancestor >>= 1) {
+                if (requested.contains(ancestor)) return error.InvalidMultiProofRequest;
+            }
+        }
+
+        const nodes = try sortedProofIndices(allocator, gindices);
+        errdefer allocator.free(nodes);
+        std.debug.assert(nodes.len >= gindices.len);
+
+        const descriptor = try encodeDescriptor(allocator, nodes);
+        errdefer allocator.free(descriptor);
+
+        var positions: std.AutoHashMapUnmanaged(GindexUint, usize) = .empty;
+        errdefer positions.deinit(allocator);
+        try positions.ensureTotalCapacity(allocator, @intCast(nodes.len));
+        for (nodes, 0..) |node, i| positions.putAssumeCapacityNoClobber(node, i);
+
+        const helpers = try allocator.alloc(GindexUint, nodes.len - gindices.len);
+        errdefer allocator.free(helpers);
+        var helper_count: usize = 0;
+        for (nodes) |node| {
+            if (requested.contains(node)) continue;
+            helpers[helper_count] = node;
+            helper_count += 1;
+        }
+        std.debug.assert(helper_count == helpers.len);
+        std.sort.pdq(GindexUint, helpers, {}, std.sort.desc(GindexUint));
+
+        return .{ .descriptor = descriptor, .nodes = nodes, .helpers = helpers, .positions = positions };
+    }
+
+    fn deinit(self: *MultiProofLayout, allocator: Allocator) void {
+        allocator.free(self.descriptor);
+        allocator.free(self.nodes);
+        allocator.free(self.helpers);
+        self.positions.deinit(allocator);
+        self.* = undefined;
+    }
+
+    fn position(self: *const MultiProofLayout, gindex: GindexUint) usize {
+        return self.positions.get(gindex).?;
+    }
+};
+
+/// The nodes a multiproof of `gindices` carries besides the leaves, in descending order
+/// (`get_helper_indices` in merkle-proofs.md).
+pub fn getHelperIndices(allocator: Allocator, gindices: []const Gindex) ![]Gindex {
+    var layout = try MultiProofLayout.init(allocator, gindices);
+    defer layout.deinit(allocator);
+
+    const helpers = try allocator.alloc(Gindex, layout.helpers.len);
+    for (helpers, layout.helpers) |*helper, index| helper.* = @enumFromInt(index);
+    return helpers;
+}
+
+/// Produces a multiproof for the nodes at `gindices`.
+pub fn createMultiProof(allocator: Allocator, pool: *Node.Pool, root: Node.Id, gindices: []const Gindex) !MultiProof {
+    var layout = try MultiProofLayout.init(allocator, gindices);
+    defer layout.deinit(allocator);
+
+    const nodes = try createCompactMultiProof(allocator, pool, root, layout.descriptor);
+    defer allocator.free(nodes);
+    std.debug.assert(nodes.len == layout.nodes.len);
+
+    const leaves = try allocator.alloc([32]u8, gindices.len);
+    errdefer allocator.free(leaves);
+    for (leaves, gindices) |*leaf, gindex| leaf.* = nodes[layout.position(@intFromEnum(gindex))];
+
+    const witnesses = try allocator.alloc([32]u8, layout.helpers.len);
+    for (witnesses, layout.helpers) |*witness, index| witness.* = nodes[layout.position(index)];
+    return .{ .leaves = leaves, .witnesses = witnesses };
+}
+
+/// Build a fresh node tree from a multiproof (`calculate_multi_merkle_root` in merkle-proofs.md).
+pub fn createNodeFromMultiProof(
+    allocator: Allocator,
+    pool: *Node.Pool,
+    gindices: []const Gindex,
+    leaves: []const [32]u8,
+    witnesses: []const [32]u8,
+) !Node.Id {
+    var layout = try MultiProofLayout.init(allocator, gindices);
+    defer layout.deinit(allocator);
+    if (leaves.len != gindices.len or witnesses.len != layout.helpers.len) return error.InvalidWitnessLength;
+
+    const nodes = try allocator.alloc([32]u8, layout.nodes.len);
+    defer allocator.free(nodes);
+    for (leaves, gindices) |leaf, gindex| nodes[layout.position(@intFromEnum(gindex))] = leaf;
+    for (witnesses, layout.helpers) |witness, index| nodes[layout.position(index)] = witness;
+    return createNodeFromCompactMultiProof(pool, nodes, layout.descriptor);
 }
 
 /// Get a bit from a byte array at the given bit index

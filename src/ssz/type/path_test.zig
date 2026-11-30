@@ -65,10 +65,34 @@ test "getPathGindex should address progressive containers, lists and bitlists" {
     // Element 5 and bit 300 both sit in chunk 1, contents gindex 24, so 40 from the list root.
     try std.testing.expectEqual(@as(Gindex.Uint, 40), @intFromEnum(getPathGindex(Numbers, "5")));
     try std.testing.expectEqual(@as(Gindex.Uint, 40), @intFromEnum(getPathGindex(Bits, "300")));
-    try std.testing.expectEqual(@as(Gindex.Uint, 3), @intFromEnum(getPathGindex(Numbers, "length")));
+    try std.testing.expectEqual(@as(Gindex.Uint, 3), @intFromEnum(getPathGindex(Numbers, "__len__")));
 
     // Composite element 2 is chunk 2: contents gindex 25, so 41 from the list root.
     const Checkpoints = types.FixedProgressiveListType(Checkpoint, .{});
     try std.testing.expectEqual(@as(Gindex.Uint, 41), @intFromEnum(getPathGindex(Checkpoints, "2")));
     try std.testing.expectEqual(@as(Gindex.Uint, 83), @intFromEnum(getPathGindex(Checkpoints, "2.root")));
+}
+
+test "getPathGindex should address bit arrays, unions and mixed-in words" {
+    // A bit array packs 256 bits per chunk.
+    try std.testing.expectEqual(@as(Gindex.Uint, 2), @intFromEnum(getPathGindex(types.BitVectorType(512), "255")));
+    try std.testing.expectEqual(@as(Gindex.Uint, 3), @intFromEnum(getPathGindex(types.BitVectorType(512), "256")));
+    try std.testing.expectEqual(@as(Gindex.Uint, 5), @intFromEnum(getPathGindex(types.BitListType(512), "256")));
+    try std.testing.expectEqual(@as(Gindex.Uint, 3), @intFromEnum(getPathGindex(types.BitListType(512), "__len__")));
+
+    const Checkpoint = types.FixedContainerType(struct {
+        epoch: types.UintType(64),
+        root: types.ByteVectorType(32),
+    });
+    try std.testing.expectEqual(@as(Gindex.Uint, 1), @intFromEnum(getPathGindex(Checkpoint, "")));
+
+    const Union = types.CompatibleUnionType(.{.{ 1, Checkpoint }});
+    try std.testing.expectEqual(@as(Gindex.Uint, 2), @intFromEnum(getPathGindex(Union, "1")));
+    try std.testing.expectEqual(@as(Gindex.Uint, 5), @intFromEnum(getPathGindex(Union, "1.root")));
+    try std.testing.expectEqual(@as(Gindex.Uint, 3), @intFromEnum(getPathGindex(Union, "__selector__")));
+
+    const Progressive = types.FixedProgressiveContainerType(struct {
+        epoch: types.UintType(64),
+    }, &.{1});
+    try std.testing.expectEqual(@as(Gindex.Uint, 3), @intFromEnum(getPathGindex(Progressive, "__active_fields__")));
 }

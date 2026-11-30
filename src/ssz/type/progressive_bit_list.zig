@@ -9,6 +9,7 @@ const hexToBytes = @import("hex").hexToBytes;
 const bytesToHex = @import("hex").bytesToHex;
 const hexByteLen = @import("hex").hexByteLen;
 const hexLenFromBytes = @import("hex").hexLenFromBytes;
+const hasOxPrefix = @import("hex").hasOxPrefix;
 const mixInLength = @import("hashing").mixInLength;
 const Node = @import("persistent_merkle_tree").Node;
 const progressive = @import("progressive.zig");
@@ -315,6 +316,8 @@ pub fn ProgressiveBitListType(comptime opts: TypeOpts) type {
                 .string => |v| v,
                 else => return error.InvalidJson,
             };
+            // The JSON mapping refuses a bitfield written without 0x.
+            if (!hasOxPrefix(hex_bytes)) return error.InvalidJson;
             const bytes = try allocator.alloc(u8, hexByteLen(hex_bytes));
             defer allocator.free(bytes);
             _ = try hexToBytes(bytes, hex_bytes);
