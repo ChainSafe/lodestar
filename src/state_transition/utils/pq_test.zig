@@ -1,7 +1,6 @@
 const std = @import("std");
 const c = @import("constants");
 const pq = @import("pq.zig");
-const Sha256 = std.crypto.hash.sha2.Sha256;
 
 test "leaf ranges do not overlap" {
     try std.testing.expectEqual(c.XMSS_RESERVED_LEAVES, pq.computeXmssAttestationLeafIndex(0));
@@ -23,12 +22,16 @@ test "deposit public keys" {
     try std.testing.expect(!pq.isLegacyPubkey(&named));
     try std.testing.expectEqualSlices(u8, &xmss_pubkey, &pq.computeDepositPubkey(&named));
 
-    var bls_pubkey: [48]u8 = @splat(1);
-    bls_pubkey[0] = 0x80;
+    // Keccak-256 of the BLS public key and a domain byte, from another implementation
+    var bls_pubkey: [48]u8 = undefined;
+    for (&bls_pubkey, 0..) |*byte, i| byte.* = @intCast(i);
+    bls_pubkey[0] = 0x95;
     try std.testing.expect(pq.isLegacyPubkey(&bls_pubkey));
     var expected: [32]u8 = undefined;
-    Sha256.hash(&(bls_pubkey ++ [1]u8{0}), &expected, .{});
+    _ = try std.fmt.hexToBytes(&expected, "c12d9cc1ab4a19df79d85b05f8f5caf9f22b5bd3ccd0b44589430e94f2283f36");
     try std.testing.expectEqualSlices(u8, &expected, &pq.computeDepositPubkey(&bls_pubkey));
+    _ = try std.fmt.hexToBytes(&expected, "d77f30c800f849d86f186fbfdba4f80c67dd4f4cdbe73147bd531f2cbe25db8c");
+    try std.testing.expectEqualSlices(u8, &expected, &pq.computeDepositVrfRoot(&bls_pubkey, &@splat(9)));
 }
 
 test "VRF proof reveals the secret that the leaf of its slot commits to" {

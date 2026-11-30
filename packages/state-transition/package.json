@@ -73,7 +73,8 @@
     "@lodestar/params": "workspace:^",
     "@lodestar/types": "workspace:^",
     "@lodestar/utils": "workspace:^",
-    "@vekexasia/bigint-buffer2": "^1.1.1"
+    "@vekexasia/bigint-buffer2": "^1.1.1",
+    "ethereum-cryptography": "^2.0.0"
   },
   "devDependencies": {
     "@lodestar/test-utils": "workspace:^"

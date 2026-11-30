@@ -799,6 +799,9 @@ importers:
       '@vekexasia/bigint-buffer2':
         specifier: ^1.1.1
         version: 1.1.1
+      ethereum-cryptography:
+        specifier: ^2.0.0
+        version: 2.2.1
     devDependencies:
       '@lodestar/test-utils':
         specifier: workspace:^

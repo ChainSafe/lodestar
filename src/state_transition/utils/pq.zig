@@ -5,7 +5,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const c = @import("constants");
 const leanvm = @import("leanvm");
-const Sha256 = std.crypto.hash.sha2.Sha256;
+const Keccak256 = std.crypto.hash.sha3.Keccak256;
 
 pub const XmssPubkey = [c.XMSS_PUBKEY_SIZE]u8;
 pub const XmssSignature = [c.XMSS_SIGNATURE_SIZE]u8;
@@ -70,7 +70,7 @@ pub fn computeDepositVrfRoot(pubkey: *const [48]u8, signature: *const [96]u8) [3
 
 fn legacyDigest(pubkey: *const [48]u8, domain: u8) [32]u8 {
     var out: [32]u8 = undefined;
-    Sha256.hash(&(pubkey.* ++ [1]u8{domain}), &out, .{});
+    Keccak256.hash(&(pubkey.* ++ [1]u8{domain}), &out, .{});
     return out;
 }
 

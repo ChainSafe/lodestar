@@ -1,3 +1,4 @@
+import {keccak256} from "ethereum-cryptography/keccak.js";
 import {digest} from "@chainsafe/as-sha256";
 import {ChainForkConfig} from "@lodestar/config";
 import {verifyXmssSignature} from "@lodestar/native/leanvm";
@@ -111,7 +112,7 @@ function legacyDigest(pubkey: Uint8Array, domain: number): Uint8Array {
   const input = new Uint8Array(pubkey.length + 1);
   input.set(pubkey);
   input[pubkey.length] = domain;
-  return digest(input);
+  return keccak256(input);
 }
 
 /** The leanXMSS public key that a deposit naming `pubkey` is for */
