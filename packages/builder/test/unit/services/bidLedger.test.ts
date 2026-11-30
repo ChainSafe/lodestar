@@ -282,6 +282,26 @@ describe("BidLedger", () => {
       expect(ledger.getUnsettledValueGwei(0)).toBe(afterState);
     });
 
+    it("settles a bid won up to the slot of the state if the block is observed after the poll", () => {
+      const ledger = new BidLedger();
+      const stateSlot = SLOTS_PER_EPOCH + 2;
+      ledger.settlePayments(stateSlot);
+
+      wonBid(ledger, stateSlot);
+      const afterState = wonBid(ledger, stateSlot + 1);
+
+      expect(ledger.getUnsettledValueGwei(0)).toBe(afterState);
+    });
+
+    it("reserves bids won before the first poll", () => {
+      const ledger = new BidLedger();
+
+      expect(ledger.getUnsettledValueGwei(0)).toBe(0);
+      const won = wonBid(ledger, 0);
+
+      expect(ledger.getUnsettledValueGwei(0)).toBe(won);
+    });
+
     it("lets settled won bids be pruned", () => {
       const ledger = new BidLedger();
       wonBid(ledger, 1);

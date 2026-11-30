@@ -79,6 +79,7 @@ export class Builder {
   private readonly builderStatusTracker: BuilderStatusTracker;
   /** Whether the last poll of the builder failed, balance and pending payments are older than an epoch */
   private builderStatusStale: boolean;
+  private builderStatusPolling = false;
   private readonly controller: AbortController;
   private readonly clock: IClock;
   private readonly index: BuilderIndex;
@@ -264,11 +265,21 @@ export class Builder {
    * the ledger stops reserving the bids won up to the slot of that head.
    */
   private async pollBuilderStatus(epoch: Epoch): Promise<void> {
-    const head = this.headTracker.getHead();
-    const polled = await this.builderStatusTracker.poll(epoch, head?.state);
-    this.builderStatusStale = !polled;
-    if (polled && head !== null) {
-      this.ledger.settlePayments(head.slot);
+    // One poll at a time, a poll completing after a later one would bring back the balance of an older state
+    if (this.builderStatusPolling) {
+      return;
+    }
+
+    this.builderStatusPolling = true;
+    try {
+      const head = this.headTracker.getHead();
+      const polled = await this.builderStatusTracker.poll(epoch, head?.state);
+      this.builderStatusStale = !polled;
+      if (polled && head !== null) {
+        this.ledger.settlePayments(head.slot);
+      }
+    } finally {
+      this.builderStatusPolling = false;
     }
   }
 

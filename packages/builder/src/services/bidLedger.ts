@@ -82,6 +82,8 @@ export class BidLedger {
   private readonly bidsBySlot = new Map<Slot, Map<string, MutableBidLedgerRecord>>();
   private readonly revealedPayloadByBlockRoot = new Map<RootHex, RevealedPayload>();
   private pruneCutoffSlot = 0;
+  /** Slot of the builder state polled last, null before the first poll */
+  private settledSlot: Slot | null = null;
 
   hasSubmitted(slot: Slot, parentBlockHash: RootHex, parentBlockRoot: RootHex): boolean {
     return this.bidsBySlot.get(slot)?.has(tupleKey(parentBlockHash, parentBlockRoot)) ?? false;
@@ -150,6 +152,10 @@ export class BidLedger {
     }
 
     record.wonBlockRoots.add(blockRoot);
+    // The block may be observed after the state it is part of was polled, that state accounts for the payment
+    if (this.settledSlot !== null && identity.slot <= this.settledSlot) {
+      record.paymentSettled = true;
+    }
     return toRecord(record);
   }
 
@@ -222,6 +228,7 @@ export class BidLedger {
    * state, it is settled as well as the block is not expected to become canonical.
    */
   settlePayments(stateSlot: Slot): void {
+    this.settledSlot = stateSlot;
     for (const [bidSlot, bidsForSlot] of this.bidsBySlot) {
       if (bidSlot > stateSlot) {
         continue;

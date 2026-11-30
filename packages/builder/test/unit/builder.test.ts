@@ -402,6 +402,31 @@ describe("Builder", () => {
       });
     });
 
+    it("does not poll the builder while it is polled", async () => {
+      recordWonBid(1, 5);
+      recordWonBid(2, 6);
+      const pendingPayments = await api.beacon.getBuilderPendingPayments({stateId: "head"});
+      const polling = defer<typeof pendingPayments>();
+      // The poll that failed before leaves the builder to be polled in the next slot
+      api.beacon.getBuilderPendingPayments.mockReset().mockRejectedValueOnce(Error("not available"));
+      api.beacon.getBuilderPendingPayments.mockReturnValue(polling.promise);
+      new Builder(modules);
+      const {onEvent} = api.events.eventstream.mock.calls[0][0];
+      announceHead(onEvent, 1);
+      await clock.tickEpochFns(1, controller.signal);
+
+      const epochPoll = clock.tickEpochFns(2, controller.signal);
+      announceHead(onEvent, 2);
+      // Would complete first and be overwritten with the balance of the older state
+      await clock.tickSlotFns(2 * SLOTS_PER_EPOCH + 1, controller.signal);
+      polling.resolve(pendingPayments);
+      await epochPoll;
+
+      expect(api.beacon.getBuilderPendingPayments).toHaveBeenCalledTimes(2);
+      expect(api.beacon.getBuilderPendingPayments).toHaveBeenLastCalledWith({stateId: stateRoot(1)});
+      expect(modules.ledger.getUnsettledValueGwei(2)).toBe(6);
+    });
+
     it("keeps won bids reserved without a known head", async () => {
       recordWonBid(1, 5);
       new Builder(modules);
