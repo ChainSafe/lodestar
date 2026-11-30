@@ -29,6 +29,7 @@ describe("NativeForkChoice getProposerHead", () => {
       finalizedCheckpoint: genesisCheckpoint,
       computeUnrealizedCheckpoints: () => ({justifiedCheckpoint: justified, finalizedCheckpoint: genesisCheckpoint}),
       getBlockRootAtSlot: () => genesisRoot,
+      validatorCount: VALIDATOR_COUNT,
     } as unknown as IBeaconStateView;
   }
 
@@ -86,10 +87,7 @@ describe("NativeForkChoice getProposerHead", () => {
   });
   it("applies votes queued for the previous slot before choosing the proposer head", () => {
     const forkChoice = createForkChoice(genesisSlot + 1);
-    const state = {
-      ...stateWithUnrealizedJustified(genesisCheckpoint),
-      validatorCount: VALIDATOR_COUNT,
-    } as unknown as IBeaconStateView;
+    const state = stateWithUnrealizedJustified(genesisCheckpoint);
     const blockA = gloasBlock(genesisSlot + 1, genesisRoot);
     const blockB = gloasBlock(genesisSlot + 1, genesisRoot);
     blockB.proposerIndex = 1;

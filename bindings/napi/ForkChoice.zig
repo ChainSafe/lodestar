@@ -64,6 +64,8 @@ const Inner = struct {
     fast_confirmation: ?FastConfirmation = null,
     indices: std.ArrayList(ValidatorIndex) = .empty,
     indices_2: std.ArrayList(ValidatorIndex) = .empty,
+    /// The largest `validatorCount` among the anchor and the imported blocks.
+    validator_count: u64,
     /// Set while a provider runs or its result is read, getters included: the store is mid-call.
     in_provider: bool = false,
 };
@@ -99,6 +101,7 @@ pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Val
     errdefer config_rc.unref();
     const beacon_config = &config_rc.instance.config;
     const summary = try blockSummary(beacon_config, anchor.toValue());
+    const validator_count = try summaryValidatorCount(anchor.toValue());
     const genesis = try genesis_time.toSafeInteger();
     var ancestors_buffer: [fork_choice.MAX_ANCHOR_ANCESTORS]fork_choice.AnchorAncestor = undefined;
     const ancestors = if (unfinalized_ancestors) |array| try anchorAncestors(array, &ancestors_buffer) else null;
@@ -112,6 +115,7 @@ pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Val
         .slot_committee_members = slot_committee_members,
         .checkpoint_balance_source = checkpoint_balance_source,
         .pulled_up_balance_source = pulled_up_balance_source,
+        .validator_count = validator_count,
     };
     const state_provider: fork_choice.StateProvider = .{ .ctx = inner, .vtable = &provider_vtable };
     inner.store = if (ancestors) |list|
@@ -312,6 +316,10 @@ fn blockSummary(config: *const @import("config").BeaconConfig, object: napi.Valu
     return summary;
 }
 
+fn summaryValidatorCount(object: napi.Value) !u64 {
+    return toU64(try object.getNamedProperty("validatorCount"));
+}
+
 fn anchorAncestors(array: js.Array, buffer: *[fork_choice.MAX_ANCHOR_ANCESTORS]fork_choice.AnchorAncestor) ![]const fork_choice.AnchorAncestor {
     const len = try array.length();
     if (len > buffer.len) return error.TooManyAnchorAncestors;
@@ -335,14 +343,20 @@ fn toAttestationData(object: napi.Value) !AttestationData {
     };
 }
 
-/// The store keeps per-validator slots up to the largest index, so indices are bounded by
-/// the registry length of the states the attestation could have been verified against.
-fn widenIndices(list: *std.ArrayList(ValidatorIndex), indices: []const u32, validator_count: u64) ![]const ValidatorIndex {
+/// Each epoch transition since finality, one ahead of the clock, adds at most `MAX_PENDING_DEPOSITS_PER_EPOCH` validators.
+fn validatorLimit(inner: *const Inner) u64 {
+    const store = &inner.store;
+    const epochs = @max(1, (store.currentSlot() / preset.SLOTS_PER_EPOCH + 1) -| store.finalized_checkpoint.epoch);
+    return inner.validator_count +| preset.MAX_PENDING_DEPOSITS_PER_EPOCH *| epochs;
+}
+
+/// The store keeps per-validator slots up to the largest index, so indices are bounded.
+fn widenIndices(list: *std.ArrayList(ValidatorIndex), indices: []const u32, limit: u64) ![]const ValidatorIndex {
     if (indices.len > max_attesting_indices) return error.TooManyAttestingIndices;
     list.clearRetainingCapacity();
     try list.ensureTotalCapacity(allocator, indices.len);
     for (indices) |index| {
-        if (index >= validator_count) return error.ValidatorIndexOutOfRange;
+        if (index >= limit) return error.ValidatorIndexOutOfRange;
         list.appendAssumeCapacity(index);
     }
     return list.items;
@@ -395,12 +409,13 @@ pub fn onBlock(self: *ForkChoice, block: js.Value) !js.Number {
     try self.enter();
     const store = &self.inner.store;
     const summary = try blockSummary(store.config, block.toValue());
+    const validator_count = try summaryValidatorCount(block.toValue());
     try store.onBlockSummary(summary);
+    self.inner.validator_count = @max(self.inner.validator_count, validator_count);
     return js.Number.from(store.blockIndex(summary.root).?);
 }
 
-/// Spec `on_attestation` for an attestation verified against its target state, whose
-/// indices are below `validator_count`.
+/// Spec `on_attestation` for an attestation verified against its target state.
 pub fn onAttestation(
     self: *ForkChoice,
     slot: js.Number,
@@ -410,7 +425,6 @@ pub fn onAttestation(
     target_root: js.Uint8Array,
     attesting_indices: js.Uint32Array,
     is_from_block: js.Boolean,
-    validator_count: js.Number,
 ) !void {
     try self.enter();
     const data: AttestationData = .{
@@ -420,27 +434,25 @@ pub fn onAttestation(
         .source = .{ .epoch = 0, .root = constants.ZERO_HASH },
         .target = .{ .epoch = try target_epoch.toSafeInteger(), .root = try rootArg(target_root) },
     };
-    const indices = try widenIndices(&self.inner.indices, try attesting_indices.toSlice(), try validator_count.toSafeInteger());
+    const indices = try widenIndices(&self.inner.indices, try attesting_indices.toSlice(), validatorLimit(self.inner));
     try self.inner.store.onAttestationData(&data, indices, try is_from_block.toBool());
 }
 
 /// Spec `on_attester_slashing` for two attestations verified against the justified
-/// state, each `{slot, index, beaconBlockRoot, source, target}` with its sorted indices
-/// below `validator_count`.
+/// state, each `{slot, index, beaconBlockRoot, source, target}` with its sorted indices.
 pub fn onAttesterSlashing(
     self: *ForkChoice,
     data_1: js.Value,
     indices_1: js.Uint32Array,
     data_2: js.Value,
     indices_2: js.Uint32Array,
-    validator_count: js.Number,
 ) !void {
     try self.enter();
-    const count = try validator_count.toSafeInteger();
+    const limit = validatorLimit(self.inner);
     const attestation_1 = try toAttestationData(data_1.toValue());
     const attestation_2 = try toAttestationData(data_2.toValue());
-    const wide_1 = try widenIndices(&self.inner.indices, try indices_1.toSlice(), count);
-    const wide_2 = try widenIndices(&self.inner.indices_2, try indices_2.toSlice(), count);
+    const wide_1 = try widenIndices(&self.inner.indices, try indices_1.toSlice(), limit);
+    const wide_2 = try widenIndices(&self.inner.indices_2, try indices_2.toSlice(), limit);
     try self.inner.store.onAttesterSlashingData(&attestation_1, wide_1, &attestation_2, wide_2);
 }
 

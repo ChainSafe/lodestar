@@ -11,7 +11,7 @@ import {
   ForkChoice as NativeStore,
   type VerdictResult as NativeVerdictResult,
 } from "@lodestar/native/fork-choice";
-import {MAX_PENDING_DEPOSITS_PER_EPOCH, PTC_SIZE, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {PTC_SIZE, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
   EffectiveBalanceIncrements,
@@ -176,8 +176,6 @@ export class NativeForkChoice implements IForkChoice {
   /** Balances the provider last handed to the store, for the checkpoint they belong to */
   private providedBalances: {checkpoint: CheckpointWithHex; balances: EffectiveBalanceIncrements} | null = null;
   private scores: NativeScores | null = null;
-  /** The largest registry length among the states seen */
-  private validatorCount: number;
 
   private readonly fastConfirmation: boolean;
   private fastConfirmationPaused = false;
@@ -194,7 +192,6 @@ export class NativeForkChoice implements IForkChoice {
       throw Error("The native fork choice always applies proposer boost");
     }
 
-    this.validatorCount = fcStore.justified.balances.length;
     const {block} = anchor;
     const anchorHasPayload = anchor.payloadBlockHash !== null && !ssz.Root.equals(anchor.payloadBlockHash, ZERO_HASH);
     this.store = new NativeStore(
@@ -218,6 +215,7 @@ export class NativeForkChoice implements IForkChoice {
           : isGloasBlock(block)
             ? NativeExecutionStatus.Syncing
             : EXECUTION_STATUS_TO_NATIVE[block.executionStatus],
+        validatorCount: fcStore.justified.balances.length,
       },
       {
         justifiedBalances: (epoch, root) => this.provideJustifiedBalances(epoch, root),
@@ -821,6 +819,7 @@ export class NativeForkChoice implements IForkChoice {
             ? NativeExecutionStatus.Syncing
             : EXECUTION_STATUS_TO_NATIVE[executionStatus],
       arrivalMsIntoSlot: Math.max(0, Math.floor(receiveDelayMs)),
+      validatorCount: state.validatorCount,
     };
 
     let blockIndex: number;
@@ -835,7 +834,6 @@ export class NativeForkChoice implements IForkChoice {
       this.syncCheckpoints();
       this.importingState = null;
     }
-    this.validatorCount = Math.max(this.validatorCount, state.validatorCount);
 
     const [timeliness, ptcTimeliness] = this.store.blockTimeliness(blockIndex);
     const targetSlot = computeStartSlotAtEpoch(blockEpoch);
@@ -917,18 +915,11 @@ export class NativeForkChoice implements IForkChoice {
         data.target.epoch,
         data.target.root,
         Uint32Array.from(attestingIndices),
-        forceImport === true,
-        this.validatorLimit()
+        forceImport === true
       );
     } catch (e) {
       throw this.toInvalidAttestationError(e, data);
     }
-  }
-
-  /** Each epoch transition since finality, one ahead of the clock, adds at most MAX_PENDING_DEPOSITS_PER_EPOCH validators */
-  private validatorLimit(): number {
-    const epochs = computeEpochAtSlot(this.fcStore.currentSlot) + 1 - this.fcStore.finalizedCheckpoint.epoch;
-    return this.validatorCount + MAX_PENDING_DEPOSITS_PER_EPOCH * Math.max(1, epochs);
   }
 
   onAttesterSlashing(slashing: AttesterSlashing): void {
@@ -938,8 +929,7 @@ export class NativeForkChoice implements IForkChoice {
       toNativeAttestationData(attestation1.data),
       Uint32Array.from(attestation1.attestingIndices),
       toNativeAttestationData(attestation2.data),
-      Uint32Array.from(attestation2.attestingIndices),
-      this.validatorLimit()
+      Uint32Array.from(attestation2.attestingIndices)
     );
     for (const validatorIndex of getAttesterSlashableIndices(slashing)) {
       this.fcStore.equivocatingIndices.add(validatorIndex);

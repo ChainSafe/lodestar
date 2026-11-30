@@ -47,6 +47,8 @@ export interface BlockSummary {
   executionStatus: ExecutionStatus;
   /** Milliseconds into the block's slot at which it arrived. Defaults to the store's time */
   arrivalMsIntoSlot?: number;
+  /** Post-state registry length. Attesting indices are bounded by the largest seen, plus the validators epoch transitions since finality may add */
+  validatorCount: number;
 }
 
 /**
@@ -173,11 +175,7 @@ export declare class ForkChoice {
 
   /** Spec `on_block`. Returns the block's index */
   onBlock(block: BlockSummary): number;
-  /**
-   * Spec `on_attestation` for an attestation verified against its target state. Throws if an
-   * index is not below `validatorCount`, a bound on the registry length of the states it may be
-   * verified against
-   */
+  /** Spec `on_attestation` for an attestation verified against its target state */
   onAttestation(
     slot: number,
     index: number,
@@ -185,16 +183,14 @@ export declare class ForkChoice {
     targetEpoch: number,
     targetRoot: Uint8Array,
     attestingIndices: Uint32Array,
-    isFromBlock: boolean,
-    validatorCount: number
+    isFromBlock: boolean
   ): void;
-  /** Spec `on_attester_slashing`; both index lists sorted ascending and below `validatorCount` */
+  /** Spec `on_attester_slashing`; both index lists sorted ascending */
   onAttesterSlashing(
     data1: AttestationData,
     indices1: Uint32Array,
     data2: AttestationData,
-    indices2: Uint32Array,
-    validatorCount: number
+    indices2: Uint32Array
   ): void;
   /** Spec `notify_ptc_messages` for one indexed payload attestation; `positions` are the PTC positions that voted */
   onPtcVotes(
