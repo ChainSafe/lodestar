@@ -352,76 +352,36 @@ describe("Builder", () => {
       });
     }
 
-    /** Pending payment of the builder for a bid won in `slot`, as held by a state in the same epoch */
-    const paymentOf = (slot: number, value: number): [number, number, number] => [
-      modules.index,
-      value,
-      SLOTS_PER_EPOCH + (slot % SLOTS_PER_EPOCH),
-    ];
-
     beforeEach(() => {
       api.beacon.getStateBuilders.mockResolvedValue(mockGetStateBuildersResponse(modules.index));
       mockPendingPayments(api);
     });
 
-    it("releases bids whose payment is pending in the state of the head", async () => {
+    it("releases the bids won up to the head the builder is polled from", async () => {
       recordWonBid(1, 5);
       recordWonBid(2, 6);
+      // The block of slot 3 is not imported yet, the polled state does not account for its payment
       recordWonBid(3, 7);
-      // The block of slot 1 is not part of the state, the block of slot 3 is not imported yet
-      mockPendingPayments(api, {payments: [paymentOf(2, 6), paymentOf(3, 7)]});
       new Builder(modules);
       const {onEvent} = api.events.eventstream.mock.calls[0][0];
       announceHead(onEvent, 2);
 
       await clock.tickEpochFns(1, controller.signal);
 
-      expect(modules.ledger.getUnsettledValueGwei(1)).toBe(5 + 7);
+      expect(modules.ledger.getUnsettledValueGwei(1)).toBe(7);
       const stateId = stateRoot(2);
       expect(api.beacon.getBuilderPendingPayments).toHaveBeenCalledExactlyOnceWith({stateId});
       expect(api.beacon.getBuilderPendingWithdrawals).toHaveBeenCalledExactlyOnceWith({stateId});
       expect(api.beacon.getStateBuilders).toHaveBeenCalledExactlyOnceWith({stateId, builderIds: [modules.index]});
 
       await clock.tickSlotFns(2 + 3 * SLOTS_PER_EPOCH + 1, controller.signal);
-      expect(modules.ledger.getBidsForSlot(1)).toHaveLength(1);
       expect(modules.ledger.getBidsForSlot(2)).toEqual([]);
-    });
-
-    it("does not release a bid for the pending payment of another builder or value", async () => {
-      recordWonBid(1, 5);
-      recordWonBid(2, 6);
-      mockPendingPayments(api, {
-        payments: [
-          [modules.index + 1, 5, SLOTS_PER_EPOCH + 1],
-          [modules.index, 7, SLOTS_PER_EPOCH + 2],
-        ],
-      });
-      new Builder(modules);
-      const {onEvent} = api.events.eventstream.mock.calls[0][0];
-      announceHead(onEvent, 2);
-
-      await clock.tickEpochFns(1, controller.signal);
-
-      expect(modules.ledger.getUnsettledValueGwei(1)).toBe(5 + 6);
-    });
-
-    it("releases a bid won in the epoch before the state", async () => {
-      recordWonBid(1, 5);
-      // Pending payments of the previous epoch are in the first half
-      mockPendingPayments(api, {payments: [[modules.index, 5, 1]]});
-      new Builder(modules);
-      const {onEvent} = api.events.eventstream.mock.calls[0][0];
-      announceHead(onEvent, SLOTS_PER_EPOCH + 1);
-
-      await clock.tickEpochFns(2, controller.signal);
-
-      expect(modules.ledger.getUnsettledValueGwei(2)).toBe(0);
+      expect(modules.ledger.getBidsForSlot(3)).toHaveLength(1);
     });
 
     it("does not release a bid won at a head announced while the builder is polled", async () => {
       recordWonBid(2, 6);
       recordWonBid(3, 7);
-      mockPendingPayments(api, {payments: [paymentOf(2, 6), paymentOf(3, 7)]});
       const pendingPayments = await api.beacon.getBuilderPendingPayments({stateId: "head"});
       const polling = defer<typeof pendingPayments>();
       api.beacon.getBuilderPendingPayments.mockReset().mockReturnValue(polling.promise);
@@ -444,7 +404,6 @@ describe("Builder", () => {
 
     it("keeps won bids reserved without a known head", async () => {
       recordWonBid(1, 5);
-      mockPendingPayments(api, {payments: [paymentOf(1, 5)]});
       new Builder(modules);
 
       await clock.tickEpochFns(1, controller.signal);
@@ -455,7 +414,6 @@ describe("Builder", () => {
 
     it("polls again in the next slot if the pending payments can not be polled", async () => {
       recordWonBid(1, 5);
-      mockPendingPayments(api, {payments: [paymentOf(1, 5)]});
       const pendingPayments = await api.beacon.getBuilderPendingPayments({stateId: "head"});
       api.beacon.getBuilderPendingPayments.mockReset().mockRejectedValueOnce(Error("not available"));
       api.beacon.getBuilderPendingPayments.mockResolvedValue(pendingPayments);

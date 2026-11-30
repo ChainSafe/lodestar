@@ -1,5 +1,4 @@
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
-import {computeEpochAtSlot} from "@lodestar/state-transition";
 import type {Epoch, RootHex, Slot, gloas} from "@lodestar/types";
 import {LodestarError, toRootHex} from "@lodestar/utils";
 
@@ -217,26 +216,19 @@ export class BidLedger {
   }
 
   /**
-   * Marks won bids as settled once their payment is accounted for by a builder state polled from the beacon node.
-   * `hasPendingPayment` tells whether the pending payments of the state at `stateSlot` hold the payment of a bid.
-   * The payment of a bid stays there until the end of the epoch after its slot, a state past that has it as
-   * pending withdrawal or debited from the balance. A bid won in a block that is not part of the state has no
-   * payment in it and stays reserved, the block can still become canonical.
+   * Marks the bids won up to `stateSlot` as settled, the slot of a builder state polled from the beacon node. That
+   * state accounts for the payment of every bid selected in its chain, as pending payment, pending withdrawal,
+   * debited from the balance or dropped. A bid won in a block that is not part of that chain has no payment in the
+   * state, it is settled as well as the block is not expected to become canonical.
    */
-  settlePayments(stateSlot: Slot, hasPendingPayment: (bidSlot: Slot, valueGwei: number) => boolean): void {
-    const stateEpoch = computeEpochAtSlot(stateSlot);
+  settlePayments(stateSlot: Slot): void {
     for (const [bidSlot, bidsForSlot] of this.bidsBySlot) {
       if (bidSlot > stateSlot) {
         continue;
       }
 
-      const pastPendingPayments = stateEpoch - computeEpochAtSlot(bidSlot) > 1;
       for (const record of bidsForSlot.values()) {
-        if (record.wonBlockRoots.size === 0 || record.paymentSettled) {
-          continue;
-        }
-        // A bid without value does not create a payment
-        if (pastPendingPayments || record.valueGwei === 0 || hasPendingPayment(bidSlot, record.valueGwei)) {
+        if (record.wonBlockRoots.size > 0) {
           record.paymentSettled = true;
         }
       }

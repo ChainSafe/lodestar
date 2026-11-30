@@ -1,4 +1,4 @@
-import {describe, expect, it, vi} from "vitest";
+import {describe, expect, it} from "vitest";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import type {RootHex} from "@lodestar/types";
 import {ssz} from "@lodestar/types";
@@ -268,38 +268,18 @@ describe("BidLedger", () => {
       return bid.signedBid.message.value;
     }
 
-    it("settles won bids whose payment is pending in the state", () => {
+    it("settles the bids won up to the slot of the state", () => {
       const ledger = new BidLedger();
       const stateSlot = SLOTS_PER_EPOCH + 2;
-      const lost = submittedBid({slot: stateSlot - 3});
-      ledger.recordBid(lost);
-      const pending = wonBid(ledger, stateSlot - 2);
-      const notInState = wonBid(ledger, stateSlot - 1);
-      const atStateSlot = wonBid(ledger, stateSlot);
+      ledger.recordBid(submittedBid({slot: stateSlot - 3}));
+      wonBid(ledger, stateSlot - 2);
+      wonBid(ledger, stateSlot);
       const afterState = wonBid(ledger, stateSlot + 1);
-      const hasPendingPayment = vi.fn((bidSlot: number) => bidSlot !== stateSlot - 1);
 
-      ledger.settlePayments(stateSlot, hasPendingPayment);
+      ledger.settlePayments(stateSlot);
 
-      expect(ledger.getUnsettledValueGwei(0)).toBe(notInState + afterState);
-      // Only asked for won bids up to the slot of the state
-      expect(hasPendingPayment.mock.calls).toEqual([
-        [stateSlot - 2, pending],
-        [stateSlot - 1, notInState],
-        [stateSlot, atStateSlot],
-      ]);
-    });
-
-    it("settles won bids whose payment is no longer pending in the state", () => {
-      const ledger = new BidLedger();
-      const epoch2Slot = 2 * SLOTS_PER_EPOCH;
-      wonBid(ledger, SLOTS_PER_EPOCH - 1);
-      const previousEpoch = wonBid(ledger, SLOTS_PER_EPOCH);
-
-      ledger.settlePayments(epoch2Slot, () => false);
-
-      // The payment of a bid stays pending until the end of the epoch after its slot
-      expect(ledger.getUnsettledValueGwei(0)).toBe(previousEpoch);
+      // The state does not account for the payment of a bid won after it
+      expect(ledger.getUnsettledValueGwei(0)).toBe(afterState);
     });
 
     it("lets settled won bids be pruned", () => {
@@ -307,7 +287,7 @@ describe("BidLedger", () => {
       wonBid(ledger, 1);
       wonBid(ledger, 2);
 
-      ledger.settlePayments(1, () => true);
+      ledger.settlePayments(1);
 
       expect(ledger.prune(2 + 3 * SLOTS_PER_EPOCH + 1)).toBe(1);
       expect(ledger.getBidsForSlot(2)).toHaveLength(1);

@@ -258,25 +258,18 @@ export class Builder {
 
   /**
    * Reconciles the bid ledger with the polled builder state. The payment of a won bid is part of the state from
-   * the block that selected it, first as pending payment, then as pending withdrawal and finally debited from the
-   * balance. Balance, pending payments and pending withdrawals are read from the state of the head announced
-   * before the poll, the ledger stops reserving the bids whose payment that state accounts for.
+   * the block that selected it. It is a pending payment at first, becomes a pending withdrawal with the next block
+   * built on the payload or at the end of the following epoch, and is then debited from the balance. Balance,
+   * pending payments and pending withdrawals are read from the state of the head announced before the poll, and
+   * the ledger stops reserving the bids won up to the slot of that head.
    */
   private async pollBuilderStatus(epoch: Epoch): Promise<void> {
     const head = this.headTracker.getHead();
-    const pendingPayments = await this.builderStatusTracker.poll(epoch, head?.state);
-    this.builderStatusStale = pendingPayments === null;
-    if (pendingPayments === null || head === null) {
-      return;
+    const polled = await this.builderStatusTracker.poll(epoch, head?.state);
+    this.builderStatusStale = !polled;
+    if (polled && head !== null) {
+      this.ledger.settlePayments(head.slot);
     }
-
-    const headEpoch = computeEpochAtSlot(head.slot);
-    this.ledger.settlePayments(head.slot, (bidSlot, valueGwei) => {
-      // Payments of the epoch of the state are in the second half, payments of the previous epoch in the first half
-      const epochOffset = computeEpochAtSlot(bidSlot) === headEpoch ? SLOTS_PER_EPOCH : 0;
-      const payment = pendingPayments.at(epochOffset + (bidSlot % SLOTS_PER_EPOCH));
-      return payment?.withdrawal.builderIndex === this.index && payment.withdrawal.amount === valueGwei;
-    });
   }
 
   private subscribeToEvents(api: ApiClient): void {

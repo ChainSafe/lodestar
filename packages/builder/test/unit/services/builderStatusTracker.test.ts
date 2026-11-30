@@ -87,9 +87,7 @@ describe("BuilderStatusTracker", () => {
       ],
     });
 
-    const pendingPayments = await builderStatusTracker.poll(epoch);
-
-    expect(pendingPayments?.slice(0, 3).map(({withdrawal}) => withdrawal.amount)).toEqual([3, 100, 4]);
+    await expect(builderStatusTracker.poll(epoch)).resolves.toBe(true);
 
     expect(builderStatusTracker.getStatus()).toEqual({status: "active", balance: 1, pendingPaymentsGwei: 12});
   });
@@ -123,7 +121,7 @@ describe("BuilderStatusTracker", () => {
     );
     api.beacon.getBuilderPendingWithdrawals.mockResolvedValue(await mockApiErrorResponse(500));
 
-    await expect(builderStatusTracker.poll(epoch)).resolves.toBeNull();
+    await expect(builderStatusTracker.poll(epoch)).resolves.toBe(false);
 
     expect(builderStatusTracker.getStatus()).toEqual({status: "exited", balance: 1, pendingPaymentsGwei: 3});
     expect(logger.warn).toHaveBeenCalledWith("Couldn't fetch the builder pending payments", {}, expect.any(Error));
