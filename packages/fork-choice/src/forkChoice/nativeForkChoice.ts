@@ -821,7 +821,7 @@ export class NativeForkChoice implements IForkChoice {
     try {
       blockIndex = this.store.onBlock(summary);
     } catch (e) {
-      throw this.toInvalidBlockError(e, block, parentRootHex, parentHashHex);
+      throw this.toInvalidBlockError(e, block, blockRootHex, payloadBlockHash, parentRootHex, parentHashHex);
     } finally {
       // Checkpoints the store adopted during the call are mirrored while the state is at hand
       this.syncCheckpoints();
@@ -1706,6 +1706,8 @@ export class NativeForkChoice implements IForkChoice {
   private toInvalidBlockError(
     e: unknown,
     block: BeaconBlock,
+    blockRootHex: RootHex,
+    payloadBlockHash: Uint8Array | undefined,
     parentRootHex: RootHex,
     parentHashHex: RootHex | null
   ): unknown {
@@ -1740,6 +1742,24 @@ export class NativeForkChoice implements IForkChoice {
         return new ForkChoiceError({
           code: ForkChoiceErrorCode.INVALID_BLOCK,
           err: {code: InvalidBlockCode.NOT_FINALIZED_DESCENDANT, finalizedRoot: finalized.rootHex},
+        });
+      case "PayloadInvalidToValid":
+        return new ForkChoiceError({
+          code: ForkChoiceErrorCode.INVALID_BLOCK,
+          err: {
+            code: InvalidBlockCode.EXECUTION_INVALID,
+            root: blockRootHex,
+            hash: toRootHex(payloadBlockHash ?? ZERO_HASH),
+          },
+        });
+      case "PayloadParentMismatch":
+        return new ForkChoiceError({
+          code: ForkChoiceErrorCode.INVALID_BLOCK,
+          err: {
+            code: InvalidBlockCode.PAYLOAD_PARENT_MISMATCH,
+            root: blockRootHex,
+            hash: toRootHex(payloadBlockHash ?? ZERO_HASH),
+          },
         });
       default:
         return e;
