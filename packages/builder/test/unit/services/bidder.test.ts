@@ -35,6 +35,7 @@ describe("Bidder", () => {
   let proposerPreferencesTracker: ProposerPreferencesTracker;
   let headTracker: HeadTracker;
   let controller: AbortController;
+  let clock: ClockMock;
 
   beforeEach(() => {
     vi.useFakeTimers({now: 0});
@@ -54,6 +55,7 @@ describe("Bidder", () => {
     proposerPreferencesTracker = new ProposerPreferencesTracker();
     headTracker = new HeadTracker();
     controller = new AbortController();
+    clock = new ClockMock();
   });
 
   afterEach(() => {
@@ -71,7 +73,7 @@ describe("Bidder", () => {
       api,
       config,
       logger,
-      clock: new ClockMock(),
+      clock,
       builderSigner: new BuilderSigner(createBeaconConfig(config, Buffer.alloc(32)), {
         secretKey,
         publicKey: secretKey.toPublicKey(),
@@ -269,6 +271,23 @@ describe("Bidder", () => {
     await Promise.all([first, other]);
 
     expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledTimes(2);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("ignores another parent payload variant emitted after the bid deadline", async () => {
+    addProposerPreferences();
+    const {bidder, ledger} = createBidder();
+
+    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(msToDeadline);
+    await bidding;
+    // The bid deadline is 1800 ms before the proposal slot
+    clock.msToSlot = () => 1800;
+    await bidder.onPayloadAttributes(payloadAttributesEvent({parentBlockRoot, parentBlockHash: Buffer.alloc(32, 10)}));
+
+    expect(payloadSource.prepare).toHaveBeenCalledOnce();
+    expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
+    expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(true);
     expect(logger.error).not.toHaveBeenCalled();
   });
 

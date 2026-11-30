@@ -63,7 +63,7 @@ export class Bidder {
   ) {}
 
   async onPayloadAttributes(event: PayloadAttributesEvent): Promise<void> {
-    const {clock, config, ledger, logger, metrics, orchestrator, proposerPreferencesTracker} = this.modules;
+    const {clock, ledger, logger, metrics, orchestrator, proposerPreferencesTracker} = this.modules;
     if (!isForkPostGloas(event.version)) {
       return;
     }
@@ -81,6 +81,13 @@ export class Bidder {
     // TODO: the beacon node emits payload attributes late in the slot, revisit to start the build earlier
     const buildId = `${slot}:${parentBlockRoot}:${parentBlockHash}`;
     if (this.activeBuilds.has(buildId) || ledger.hasSubmitted(slot, parentBlockHash, parentBlockRoot)) {
+      return;
+    }
+
+    // Payload attributes that are emitted again can arrive after the bid deadline, e.g. on a late PTC quorum
+    if (this.getMsToDeadline(slot) <= 0) {
+      logger.debug("Ignoring payload attributes after bid deadline", logCtx);
+      metrics?.bids.total.inc({result: BidResult.deadlinePassed});
       return;
     }
 
@@ -117,12 +124,7 @@ export class Bidder {
       }
       const {feeRecipient, targetGasLimit} = proposerPreferences.message;
 
-      // The payload is retrieved in the slot before the proposal slot, use the timing of that slot
-      const buildFork = config.getForkName(slot - 1);
-      const msToDeadline =
-        clock.msToSlot(slot) -
-        config.getSlotDurationMs(buildFork) +
-        config.getSlotComponentDurationMs(buildFork, this.opts.deadlineBps);
+      const msToDeadline = this.getMsToDeadline(slot);
       logger.verbose("Preparing payload build", {...logCtx, msToDeadline, targetGasLimit});
 
       const payload = await orchestrator.run({
@@ -213,6 +215,18 @@ export class Bidder {
         this.activeBuilds.delete(buildId);
       }
     }
+  }
+
+  /** Time in milliseconds until the bid deadline of a proposal slot, negative once it has passed */
+  private getMsToDeadline(slot: Slot): number {
+    const {clock, config} = this.modules;
+    // The payload is retrieved in the slot before the proposal slot, use the timing of that slot
+    const buildFork = config.getForkName(slot - 1);
+    return (
+      clock.msToSlot(slot) -
+      config.getSlotDurationMs(buildFork) +
+      config.getSlotComponentDurationMs(buildFork, this.opts.deadlineBps)
+    );
   }
 
   /**
