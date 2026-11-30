@@ -11,6 +11,9 @@ const MAX_PAYLOAD_IDS = SLOTS_PER_EPOCH;
 // Since we do no processing with this id, we have no need to deserialize it
 export type PayloadId = string;
 
+/** Payload id returned by the engine and when the payload was requested from it, monotonic `performance.now()` ms */
+export type PreparedPayloadId = {payloadId: PayloadId; preparedAtMs: number};
+
 export type WithdrawalV1 = {
   index: QUANTITY;
   validatorIndex: QUANTITY;
@@ -28,7 +31,7 @@ type FcuAttributes = {headBlockHash: DATA} & Omit<
 export class PayloadIdCache {
   private readonly payloadIdByFcuAttributes = new Map<
     string,
-    {payloadId: PayloadId; fullKey: string; inclusionLists?: Uint8Array[][]}
+    PreparedPayloadId & {fullKey: string; inclusionLists?: Uint8Array[][]}
   >();
 
   getFullKey({headBlockHash, timestamp, prevRandao, suggestedFeeRecipient}: FcuAttributes): string {
@@ -47,7 +50,12 @@ export class PayloadIdCache {
     const key = this.getKey(fcuAttributes);
     const fullKey = this.getFullKey(fcuAttributes);
     const {inclusionLists} = fcuAttributes;
-    this.payloadIdByFcuAttributes.set(key, {payloadId, fullKey, inclusionLists});
+    this.payloadIdByFcuAttributes.set(key, {
+      payloadId,
+      preparedAtMs: performance.now(),
+      fullKey,
+      inclusionLists,
+    });
   }
 
   prune(): void {
@@ -55,13 +63,13 @@ export class PayloadIdCache {
     pruneSetToMax(this.payloadIdByFcuAttributes, MAX_PAYLOAD_IDS);
   }
 
-  get(fcuAttributes: FcuAttributes): PayloadId | undefined {
+  get(fcuAttributes: FcuAttributes): PreparedPayloadId | undefined {
     const key = this.getKey(fcuAttributes);
     const fullKey = this.getFullKey(fcuAttributes);
     const payloadInfo = this.payloadIdByFcuAttributes.get(key);
     return payloadInfo?.fullKey === fullKey &&
       isSameInclusionLists(payloadInfo.inclusionLists, fcuAttributes.inclusionLists)
-      ? payloadInfo.payloadId
+      ? {payloadId: payloadInfo.payloadId, preparedAtMs: payloadInfo.preparedAtMs}
       : undefined;
   }
 }

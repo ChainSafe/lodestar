@@ -1,4 +1,4 @@
-import {describe, expect, it} from "vitest";
+import {afterEach, describe, expect, it, vi} from "vitest";
 import {INCLUSION_LIST_COMMITTEE_SIZE} from "@lodestar/params";
 import {PayloadIdCache} from "../../../src/execution/engine/payloadIdCache.js";
 
@@ -22,7 +22,7 @@ describe("PayloadIdCache", () => {
     const cache = new PayloadIdCache();
     cache.add({...attributes, inclusionLists: listsAt({0: [0xaa]})}, "0x1234");
 
-    expect(cache.get({...attributes, inclusionLists: listsAt({0: [0xaa]})})).toBe("0x1234");
+    expect(cache.get({...attributes, inclusionLists: listsAt({0: [0xaa]})})).toMatchObject({payloadId: "0x1234"});
     expect(cache.get({...attributes, inclusionLists: listsAt({0: [0xab]})})).toBeUndefined();
     expect(cache.get({...attributes, inclusionLists: listsAt({0: [0xaa, 0xbb]})})).toBeUndefined();
     expect(cache.get(attributes)).toBeUndefined();
@@ -33,5 +33,19 @@ describe("PayloadIdCache", () => {
     cache.add({...attributes, inclusionLists: listsAt({0: [0xaa]})}, "0x1234");
 
     expect(cache.get({...attributes, inclusionLists: listsAt({1: [0xaa]})})).toBeUndefined();
+  });
+
+  it("records when the payload was requested on the monotonic clock", () => {
+    vi.useFakeTimers({toFake: ["performance"]});
+    const cache = new PayloadIdCache();
+    const requestedAtMs = performance.now();
+    cache.add(attributes, "0x1234");
+    vi.advanceTimersByTime(300);
+
+    expect(cache.get(attributes)).toEqual({payloadId: "0x1234", preparedAtMs: requestedAtMs});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 });
