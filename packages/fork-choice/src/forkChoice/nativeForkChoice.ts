@@ -1358,13 +1358,21 @@ export class NativeForkChoice implements IForkChoice {
     return false;
   }
 
+  /**
+   * Consumers may await between steps (regen), and a prune in between renumbers node ids, so each
+   * step resolves the last yielded block again by root. The walk ends if that block was pruned.
+   */
   *iterateAncestorBlocks(blockRoot: RootHex, payloadStatus: PayloadStatus): IterableIterator<ProtoBlock> {
-    let id = this.getNodeId(blockRoot, payloadStatus);
-    while (id !== undefined) {
-      id = this.parentNodes[Math.floor(id / 3)];
-      if (id !== undefined) {
-        yield this.nodes[id] as ProtoBlock;
-      }
+    const startId = this.getNodeId(blockRoot, payloadStatus);
+    if (startId === undefined) return;
+    let node = this.nodes[startId] as ProtoBlock;
+    while (true) {
+      const blockIndex = this.blockIndexByRoot.get(node.blockRoot);
+      if (blockIndex === undefined) return;
+      const parentId = this.parentNodes[blockIndex];
+      if (parentId === undefined) return;
+      node = this.nodes[parentId] as ProtoBlock;
+      yield node;
     }
   }
 
