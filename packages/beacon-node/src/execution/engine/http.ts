@@ -369,7 +369,7 @@ export class ExecutionEngineHttp implements IExecutionEngine {
             {
               headBlockHash,
               ...payloadAttributesRpc,
-              inclusionListTransactions: payloadAttributes.inclusionListTransactions,
+              inclusionLists: payloadAttributes.inclusionLists,
             },
             payloadId
           );

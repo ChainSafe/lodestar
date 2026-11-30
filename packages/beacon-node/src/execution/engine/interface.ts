@@ -129,6 +129,7 @@ export type PayloadAttributes = {
   targetGasLimit?: bigint; // GLOAS (PayloadAttributesV4, execution-apis#796)
   /** Transactions the built payload must include (PayloadAttributesV5, HEZE:EIP-7805) */
   inclusionListTransactions?: bellatrix.Transactions;
+  inclusionLists?: Uint8Array[][];
 };
 
 export type VersionedHashes = Uint8Array[];

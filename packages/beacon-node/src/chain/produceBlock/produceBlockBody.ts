@@ -789,7 +789,7 @@ export async function prepareExecutionPayload(
     timestamp: numToQuantity(timestamp),
     prevRandao: toHex(prevRandao),
     suggestedFeeRecipient,
-    inclusionListTransactions: attributes?.inclusionListTransactions,
+    inclusionLists: attributes?.inclusionLists,
   });
 
   // prepareExecutionPayload will throw error via notifyForkchoiceUpdate if
@@ -1004,17 +1004,16 @@ function preparePayloadAttributes(
       );
     }
     const inclusionListSlot = prepareSlot - 1;
+    const dependentRoot = getShufflingDependentRoot(
+      chain.forkChoice,
+      computeEpochAtSlot(inclusionListSlot),
+      computeEpochAtSlot(parentBlock.slot),
+      parentBlock
+    );
     (payloadAttributes as heze.SSEPayloadAttributes["payloadAttributes"]).inclusionListTransactions =
-      chain.inclusionListStore.getInclusionListTransactions(
-        inclusionListSlot,
-        getShufflingDependentRoot(
-          chain.forkChoice,
-          computeEpochAtSlot(inclusionListSlot),
-          computeEpochAtSlot(parentBlock.slot),
-          parentBlock
-        ),
-        false
-      );
+      chain.inclusionListStore.getInclusionListTransactions(inclusionListSlot, dependentRoot, false);
+    (payloadAttributes as Pick<PayloadAttributes, "inclusionLists">).inclusionLists =
+      chain.inclusionListStore.getInclusionListsByPosition(inclusionListSlot, dependentRoot, false);
   }
 
   return payloadAttributes;

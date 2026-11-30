@@ -1,6 +1,5 @@
 import {byteArrayEquals} from "@chainsafe/ssz";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
-import {bellatrix} from "@lodestar/types";
 import {pruneSetToMax} from "@lodestar/utils";
 import {PayloadAttributesRpc} from "./types.js";
 import {DATA, QUANTITY} from "./utils.js";
@@ -19,14 +18,17 @@ export type WithdrawalV1 = {
   amount: QUANTITY;
 };
 
-type FcuAttributes = {headBlockHash: DATA} & Omit<PayloadAttributesRpc, "withdrawals" | "inclusionListTransactions"> & {
-    inclusionListTransactions?: bellatrix.Transactions;
+type FcuAttributes = {headBlockHash: DATA} & Omit<
+  PayloadAttributesRpc,
+  "withdrawals" | "inclusionListTransactions" | "inclusionLists"
+> & {
+    inclusionLists?: Uint8Array[][];
   };
 
 export class PayloadIdCache {
   private readonly payloadIdByFcuAttributes = new Map<
     string,
-    {payloadId: PayloadId; fullKey: string; inclusionListTransactions?: bellatrix.Transactions}
+    {payloadId: PayloadId; fullKey: string; inclusionLists?: Uint8Array[][]}
   >();
 
   getFullKey({headBlockHash, timestamp, prevRandao, suggestedFeeRecipient}: FcuAttributes): string {
@@ -44,8 +46,8 @@ export class PayloadIdCache {
   add(fcuAttributes: FcuAttributes, payloadId: PayloadId): void {
     const key = this.getKey(fcuAttributes);
     const fullKey = this.getFullKey(fcuAttributes);
-    const {inclusionListTransactions} = fcuAttributes;
-    this.payloadIdByFcuAttributes.set(key, {payloadId, fullKey, inclusionListTransactions});
+    const {inclusionLists} = fcuAttributes;
+    this.payloadIdByFcuAttributes.set(key, {payloadId, fullKey, inclusionLists});
   }
 
   prune(): void {
@@ -58,15 +60,21 @@ export class PayloadIdCache {
     const fullKey = this.getFullKey(fcuAttributes);
     const payloadInfo = this.payloadIdByFcuAttributes.get(key);
     return payloadInfo?.fullKey === fullKey &&
-      isSameInclusionList(payloadInfo.inclusionListTransactions, fcuAttributes.inclusionListTransactions)
+      isSameInclusionLists(payloadInfo.inclusionLists, fcuAttributes.inclusionLists)
       ? payloadInfo.payloadId
       : undefined;
   }
 }
 
-function isSameInclusionList(a?: bellatrix.Transactions, b?: bellatrix.Transactions): boolean {
+function isSameInclusionLists(a?: Uint8Array[][], b?: Uint8Array[][]): boolean {
   if (a === undefined || b === undefined) {
     return a === b;
   }
-  return byteArrayEquals(a.bytes, b.bytes);
+  return (
+    a.length === b.length &&
+    a.every(
+      (list, position) =>
+        list.length === b[position].length && list.every((tx, i) => byteArrayEquals(tx, b[position][i]))
+    )
+  );
 }

@@ -34,7 +34,7 @@ import {
   VersionedHashes,
   isExecutionRequestType,
 } from "./interface.js";
-import {OmissionClaimRpc, listsFromFlat} from "./omissionClaimSideband.js";
+import {OmissionClaimRpc} from "./omissionClaimSideband.js";
 import {WithdrawalV1} from "./payloadIdCache.js";
 import {
   DATA,
@@ -469,9 +469,7 @@ export function serializePayloadAttributes(data: PayloadAttributes): PayloadAttr
     parentBeaconBlockRoot: data.parentBeaconBlockRoot ? bytesToData(data.parentBeaconBlockRoot) : undefined,
     slotNumber: data.slotNumber !== undefined ? numToQuantity(data.slotNumber) : undefined,
     targetGasLimit: data.targetGasLimit !== undefined ? numToQuantity(data.targetGasLimit) : undefined,
-    inclusionLists: data.inclusionListTransactions
-      ? listsFromFlat(data.inclusionListTransactions).map((list) => list.map((tx) => bytesToData(tx)))
-      : undefined,
+    inclusionLists: data.inclusionLists?.map((list) => list.map((tx) => bytesToData(tx))),
   };
 }
 

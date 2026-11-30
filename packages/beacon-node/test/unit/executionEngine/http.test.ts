@@ -1,7 +1,13 @@
 import {fastify} from "fastify";
 import {afterAll, beforeAll, describe, expect, it} from "vitest";
 import {Logger} from "@lodestar/logger";
-import {BYTES_PER_FIELD_ELEMENT, CELLS_PER_EXT_BLOB, FIELD_ELEMENTS_PER_BLOB, ForkName} from "@lodestar/params";
+import {
+  BYTES_PER_FIELD_ELEMENT,
+  CELLS_PER_EXT_BLOB,
+  FIELD_ELEMENTS_PER_BLOB,
+  ForkName,
+  INCLUSION_LIST_COMMITTEE_SIZE,
+} from "@lodestar/params";
 import {toHex} from "@lodestar/utils";
 import {defaultExecutionEngineHttpOpts} from "../../../src/execution/engine/http.js";
 import {
@@ -208,6 +214,40 @@ describe("ExecutionEngine / http", () => {
 
     expect(reqJsonRpcPayload).toMatchObject({method: "engine_forkchoiceUpdatedV5"});
     expect(result.payloadStatus).toMatchObject({status: "VALID", inclusionListSatisfied: false});
+  });
+
+  it("notifyForkchoiceUpdate sends the inclusion lists per committee position", async () => {
+    const hash = "0xb084c10440f05f5a23a55d1d7ebcb1b3892935fb56f23cdc9a7f42c348eed174";
+    returnValue = {
+      jsonrpc: "2.0",
+      id: 67,
+      result: {
+        payloadStatus: {status: "VALID", latestValidHash: hash, validationError: null},
+        payloadId: "0x0102030405060708",
+      },
+    };
+    const inclusionLists: Uint8Array[][] = Array.from({length: INCLUSION_LIST_COMMITTEE_SIZE}, () => []);
+    inclusionLists[0] = [Uint8Array.of(0xaa)];
+    inclusionLists[5] = [Uint8Array.of(0xbb), Uint8Array.of(0xcc)];
+    inclusionLists[15] = [Uint8Array.of(0xdd)];
+
+    await executionEngine.notifyForkchoiceUpdate(ForkName.heze, hash, hash, hash, {
+      timestamp: 1,
+      prevRandao: new Uint8Array(32),
+      suggestedFeeRecipient: "0xccccccccccccccccccccccccccccccccccccccaa",
+      parentBeaconBlockRoot: new Uint8Array(32),
+      slotNumber: 1,
+      targetGasLimit: 30_000_000n,
+      withdrawals: [],
+      inclusionLists,
+    });
+
+    const sent = (reqJsonRpcPayload as {params: [unknown, {inclusionLists: string[][]}]}).params[1].inclusionLists;
+    expect(sent).toHaveLength(INCLUSION_LIST_COMMITTEE_SIZE);
+    expect(sent[0]).toEqual(["0xaa"]);
+    expect(sent[5]).toEqual(["0xbb", "0xcc"]);
+    expect(sent[15]).toEqual(["0xdd"]);
+    expect(sent.filter((list) => list.length === 0)).toHaveLength(INCLUSION_LIST_COMMITTEE_SIZE - 3);
   });
 
   it("getPayloadBodiesByHashV2", async () => {
