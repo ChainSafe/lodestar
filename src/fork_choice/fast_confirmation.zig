@@ -1,7 +1,5 @@
-//! Spec fast confirmation rule: https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.4/specs/phase0/fast-confirmation.md
-//! with the Bellatrix and Gloas modifications, and the exact committee weight of
-//! https://github.com/ethereum/consensus-specs/pull/5670 and
-//! https://github.com/ethereum/consensus-specs/pull/5788.
+//! Spec fast confirmation rule: https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/fast-confirmation.md
+//! with the Bellatrix and Gloas modifications.
 //!
 //! `FastConfirmation` holds the spec `FastConfirmationStore` fields and reads the fork
 //! choice `Store` passed to each call. A run sums each balance source's votes once per
@@ -220,10 +218,8 @@ const Run = struct {
     fn source(self: *Run, kind: SourceKind) !*const Source {
         const slot = &self.sources[@intFromEnum(kind)];
         if (slot.*) |*loaded| return loaded;
-        const other = self.sources[1 - @intFromEnum(kind)];
-        if (other != null and checkpointEql(self.checkpointOf(.previous), self.checkpointOf(.current))) {
-            slot.* = other;
-            return &slot.*.?;
+        if (self.sources[1 - @intFromEnum(kind)]) |*other| {
+            if (checkpointEql(self.checkpointOf(.previous), self.checkpointOf(.current))) return other;
         }
         const balances = try self.store.provider.checkpointBalanceSource(self.allocator, self.checkpointOf(kind));
         slot.* = self.newSource(balances, try self.blockScores(&balances));
@@ -345,13 +341,16 @@ const Run = struct {
     // --- LMD-GHOST helpers ----------------------------------------------------------------
 
     /// Spec `get_node_support_between_slots`.
-    fn nodeSupportBetweenSlots(self: *Run, balances: *const BalanceSource, node: ForkChoiceNode, start_slot: Slot, end_slot: Slot) !u64 {
+    fn nodeSupportBetweenSlots(self: *Run, balances: *const BalanceSource, nodes: []const ForkChoiceNode, start_slot: Slot, end_slot: Slot) !u64 {
         if (start_slot > end_slot) return 0;
-        const node_id = store_mod.nodeId(node);
         const vote_nodes = self.store.distinct_votes.nodes.items;
         var support: u64 = 0;
         for (self.store.latest_votes.items, 0..) |target, validator| {
-            if (target == NO_VOTE or vote_nodes[target] != node_id) continue;
+            if (target == NO_VOTE) continue;
+            const supports = for (nodes) |node| {
+                if (vote_nodes[target] == store_mod.nodeId(node)) break true;
+            } else false;
+            if (!supports) continue;
             if (self.store.isEquivocating(validator)) continue;
             const weight = unslashedWeight(balances, validator);
             if (weight == 0) continue;
@@ -395,8 +394,8 @@ const Run = struct {
         const parent = self.parentOf(block);
         const parent_slot = self.slotOf(parent);
         if (parent_slot + 1 == self.slotOf(block)) return 0;
-        const parent_node = self.store.getAncestor(Store.pendingNode(block), parent_slot);
-        const parent_support = try self.nodeSupportBetweenSlots(&src.balances, parent_node, parent_slot + 1, self.slotOf(block) - 1);
+        const nodes = [_]ForkChoiceNode{ Store.pendingNode(parent), self.store.getAncestor(Store.pendingNode(block), parent_slot) };
+        const parent_support = try self.nodeSupportBetweenSlots(&src.balances, &nodes, parent_slot + 1, self.slotOf(block) - 1);
         const adversarial_weight = try self.computeAdversarialWeight(src, parent_slot + 1, self.slotOf(block) - 1);
         return parent_support -| adversarial_weight;
     }

@@ -220,7 +220,7 @@ at the end of every vector and checks that the head stays put.
 | Proposer boost                      | previous and current boost deltas                           | path marked each pass                                                       | low                             |
 | Prune                               | threshold, slices node array                                | compacts rows, renumbers the distinct vote table                            | low                             |
 | Optimistic sync                     | execution status per node, `validateLatestHash`             | verdict per payload, node status derived                                    | low: 5 sync vectors, unit tests |
-| Fast confirmation                   | in the package                                              | `fast_confirmation.zig`, scores per distinct vote folded up the block array | low: 1431 vectors               |
+| Fast confirmation                   | in the package                                              | `fast_confirmation.zig`, scores per distinct vote folded up the block array | low: 1467 vectors               |
 | `should_override_forkchoice_update` | implemented                                                 | omitted, removed from the spec                                              | low, see Deviations             |
 | Beacon states                       | `stateGetter` inside the store                              | `StateProvider`, balances and committees only                               | low                             |
 | Test coverage                       | vectors, nightly compliance vectors, unit tests, production | 506 minimal + 256 mainnet vectors, 10311 compliance vectors, 11 unit tests  | blocking: no production time    |
@@ -408,11 +408,10 @@ generator's implicit `on_fast_confirmation`, so the runner calls it there first.
 zig build test:spec_tests -Dpreset=minimal "-Dspec_tests.filters=fast_confirmation"
 ```
 
-Results at v1.7.0-beta.4: 1431 pass, 0 fail, 8 skip. The skips are
-`is_one_confirmed_fails_recently_activated_validator_voting_in_empty_slot` and
-`is_one_confirmed_passes_with_new_validator_activated_in_head_state` on electra
-through heze: they are generated with `@never_bls`, so their deposit carries the BLS
-stub signature, which a spec-correct `process_pending_deposits` rejects.
+Results at v1.7.0-beta.5: 1467 pass, 0 fail, 24 skip. The skips are 6 vectors on
+electra through heze, listed in `skipReason` of `test/spec/writer/fast_confirmation.zig`.
+They are generated with `@never_bls` and need a new validator, so their deposit carries
+the BLS stub signature, which a spec-correct `process_pending_deposits` rejects.
 
 On macOS 27 with Zig 0.16 the C++-linking test targets need
 `-Dtarget=aarch64-macos.15.0`; CI on Linux does not.
