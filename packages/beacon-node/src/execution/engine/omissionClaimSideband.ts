@@ -1,4 +1,3 @@
-import {readFileSync} from "node:fs";
 import {INCLUSION_LIST_COMMITTEE_SIZE} from "@lodestar/params";
 import {gloas} from "@lodestar/types";
 import {fromHex, toRootHex} from "@lodestar/utils";
@@ -61,25 +60,4 @@ export function listsFromFlat(transactions: Iterable<Uint8Array>): Uint8Array[][
   const lists = emptyInclusionLists();
   lists[0] = Array.from(transactions);
   return lists;
-}
-
-/**
- * Devnet positive control: raw transactions listed (one hex string per line) in the file named by
- * FOCIL_DEV_EXTRA_IL_TXS are added to committee position 0 at verification time only, so the
- * builder never saw them and the payload omits them.
- */
-export function devExtraInclusionListTxs(): Uint8Array[] {
-  const path = process.env.FOCIL_DEV_EXTRA_IL_TXS;
-  if (!path) return [];
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    return [];
-  }
-  return text
-    .split(/\s+/)
-    .map((line) => line.trim().replace(/^0x/, ""))
-    .filter((hex) => hex.length > 0 && hex.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(hex))
-    .map((hex) => Uint8Array.from(Buffer.from(hex, "hex")));
 }

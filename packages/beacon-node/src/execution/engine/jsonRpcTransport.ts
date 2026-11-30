@@ -14,10 +14,8 @@ import {
 import {IJsonRpcHttpClient, JsonRpcHttpClientEventEmitter, ReqOpts} from "./jsonRpcHttpClient.js";
 import {
   OmissionClaimRpc,
-  devExtraInclusionListTxs,
   getInclusionLists,
   getOmissionClaims,
-  listsFromFlat,
   recordOmissionClaims,
 } from "./omissionClaimSideband.js";
 import {GetPayloadResult, IEngineTransport} from "./transport.js";
@@ -108,12 +106,7 @@ export class JsonRpcEngineTransport implements IEngineTransport {
                 serializedVersionedHashes,
                 serializedParentBeaconBlockRoot,
                 serializeExecutionRequests(fork, executionRequests),
-                (() => {
-                  const lists =
-                    getInclusionLists(serializedExecutionPayload.blockHash) ?? listsFromFlat(inclusionListTransactions);
-                  lists[0] = [...lists[0], ...devExtraInclusionListTxs()];
-                  return lists.map((list) => list.map((tx) => bytesToData(tx)));
-                })(),
+                serializeInclusionListsByPosition(serializedExecutionPayload.blockHash),
                 getOmissionClaims(serializedExecutionPayload.blockHash),
               ],
             },
@@ -290,4 +283,12 @@ export class JsonRpcEngineTransport implements IEngineTransport {
     >({method, params: []}, getInclusionListOpts);
     return deserializeInclusionList(response);
   }
+}
+
+function serializeInclusionListsByPosition(blockHash: string): string[][] {
+  const lists = getInclusionLists(blockHash);
+  if (lists === undefined) {
+    throw Error(`Inclusion lists not recorded for payload blockHash=${blockHash}`);
+  }
+  return lists.map((list) => list.map((tx) => bytesToData(tx)));
 }

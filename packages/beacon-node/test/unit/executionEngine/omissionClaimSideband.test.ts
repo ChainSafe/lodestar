@@ -1,12 +1,8 @@
-import {mkdtempSync, writeFileSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {afterEach, describe, expect, it} from "vitest";
+import {describe, expect, it} from "vitest";
 import {INCLUSION_LIST_COMMITTEE_SIZE} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
 import {
-  devExtraInclusionListTxs,
   emptyInclusionLists,
   getInclusionLists,
   getOmissionClaims,
@@ -20,10 +16,6 @@ import {
 describe("omissionClaimSideband", () => {
   const blockHash = "0xAB" + "00".repeat(31);
   const claim = {transactionHash: "0x" + "11".repeat(32), evaluationIndex: "0x2"};
-
-  afterEach(() => {
-    delete process.env.FOCIL_DEV_EXTRA_IL_TXS;
-  });
 
   it("returns the claims getPayloadV7 recorded for a block hash, case insensitive", () => {
     recordOmissionClaims(blockHash, [claim]);
@@ -90,19 +82,5 @@ describe("omissionClaimSideband", () => {
       recordOmissionClaims("0x" + i.toString(16).padStart(64, "0"), []);
     }
     expect(getOmissionClaims(first)).toEqual([]);
-  });
-
-  it("reads dev extra inclusion list transactions and drops malformed lines", () => {
-    const dir = mkdtempSync(join(tmpdir(), "extra-il-"));
-    const file = join(dir, "extra.txt");
-    writeFileSync(file, "0x02f8aa\nzz\n0x123\n\n01\n");
-    process.env.FOCIL_DEV_EXTRA_IL_TXS = file;
-    expect(devExtraInclusionListTxs()).toEqual([Uint8Array.of(0x02, 0xf8, 0xaa), Uint8Array.of(0x01)]);
-  });
-
-  it("returns no dev extra transactions when the variable is unset or the file is missing", () => {
-    expect(devExtraInclusionListTxs()).toEqual([]);
-    process.env.FOCIL_DEV_EXTRA_IL_TXS = "/nonexistent/extra-il.txt";
-    expect(devExtraInclusionListTxs()).toEqual([]);
   });
 });
