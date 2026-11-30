@@ -25,10 +25,10 @@ const AnyIndexedAttestation = fork_types.AnyIndexedAttestation;
 const AnyAttesterSlashing = fork_types.AnyAttesterSlashing;
 const ForkTypes = fork_types.ForkTypes;
 const head_mod = @import("head.zig");
-const vote_targets_mod = @import("vote_targets.zig");
-const VoteTargets = vote_targets_mod.VoteTargets;
-const TargetId = vote_targets_mod.TargetId;
-const NO_TARGET = vote_targets_mod.NO_TARGET;
+const distinct_votes_mod = @import("distinct_votes.zig");
+const DistinctVotes = distinct_votes_mod.DistinctVotes;
+const VoteId = distinct_votes_mod.VoteId;
+const NO_VOTE = distinct_votes_mod.NO_VOTE;
 
 pub const Slot = ct.primitive.Slot.Type;
 pub const Epoch = ct.primitive.Epoch.Type;
@@ -40,7 +40,6 @@ pub const PayloadAttestationData = ct.gloas.PayloadAttestationData.Type;
 
 pub const BlockIndex = u32;
 pub const NO_BLOCK: BlockIndex = std.math.maxInt(BlockIndex);
-pub const BASIS_POINTS: u64 = 10_000;
 pub const PAYLOAD_TIMELY_THRESHOLD: u64 = preset.PTC_SIZE / 2;
 pub const DATA_AVAILABILITY_TIMELY_THRESHOLD: u64 = preset.PTC_SIZE / 2;
 pub const ATTESTATION_TIMELINESS_INDEX = 0;
@@ -67,7 +66,6 @@ pub const Error = error{
     SameSlotFullVote,
     AttestationPayloadNotVerified,
     AttestationTargetNotInChain,
-    AttestationNotYetPast,
     NotSlashableAttestationData,
     UnknownBlock,
     ValidatorNotInPtc,
@@ -268,11 +266,10 @@ pub const BlockSummary = struct {
     /// client that imports a block later than it received it passes the arrival.
     arrival_ms_into_slot: ?u64 = null,
 
-    /// `execution_status` is the engine's `newPayload` verdict; it is normalized to
-    /// `.pre_merge` for blocks without a payload and `.syncing` for Gloas blocks.
-    pub fn fromBlock(allocator: Allocator, io: std.Io, block: AnyBeaconBlock, post_state: *CachedBeaconState, execution_status: ExecutionStatus) !BlockSummary {
-        var root: Root = undefined;
-        try block.hashTreeRoot(allocator, &root);
+    /// `root` is the block's hash tree root. `execution_status` is the engine's `newPayload`
+    /// verdict; it is normalized to `.pre_merge` for blocks without a payload and `.syncing`
+    /// for Gloas blocks.
+    pub fn fromBlock(allocator: Allocator, io: std.Io, block: AnyBeaconBlock, root: Root, post_state: *CachedBeaconState, execution_status: ExecutionStatus) !BlockSummary {
         const state = post_state.state;
         var justified: Checkpoint = undefined;
         try state.currentJustifiedCheckpoint(&justified);
@@ -452,18 +449,18 @@ pub const Store = struct {
     index_by_root: RootIndexMap,
     /// Parallel to `blocks`; only meaningful for Gloas blocks.
     ptc_votes: std.ArrayList(PtcVotes),
-    /// Dense by validator index: each validator's latest message as an id into `vote_targets`.
-    latest_votes: std.ArrayList(TargetId),
+    /// Dense by validator index: each validator's latest message as an id into `distinct_votes`.
+    latest_votes: std.ArrayList(VoteId),
     /// Votes whose slot is not yet past, one per validator like `latest_votes`; applied
     /// by the tick that makes their slot past. The spec rejects such attestations and
     /// expects the caller to retry; gossip delivers them in their own slot.
-    queued_votes: std.ArrayList(TargetId),
+    queued_votes: std.ArrayList(VoteId),
     /// The validators with a queued vote. Few validators attest per slot, so the tick
     /// visits these instead of every entry of `queued_votes`.
     queued_validators: std.DynamicBitSetUnmanaged,
     /// Set bits in `queued_validators`, so a tick with nothing queued skips scanning it.
     queued_count: usize,
-    vote_targets: VoteTargets,
+    distinct_votes: DistinctVotes,
     justified_balances: JustifiedBalances,
     /// `effective_balance_increments` with inactive and slashed validators zeroed:
     /// the per-validator weight `get_attestation_score` sums.
@@ -497,7 +494,9 @@ pub const Store = struct {
         const state = anchor_state.state;
         const state_root = try state.hashTreeRoot();
         if (!std.mem.eql(u8, state_root, anchor_block.stateRoot())) return error.AnchorStateRootMismatch;
-        var summary = try BlockSummary.fromBlock(allocator, io, anchor_block, anchor_state, execution_status);
+        var anchor_root: Root = undefined;
+        try anchor_block.hashTreeRoot(allocator, &anchor_root);
+        var summary = try BlockSummary.fromBlock(allocator, io, anchor_block, anchor_root, anchor_state, execution_status);
         summary.unrealized_justified_checkpoint = summary.justified_checkpoint;
         summary.unrealized_finalized_checkpoint = summary.finalized_checkpoint;
         return initFromSummary(allocator, config, try state.genesisTime(), summary, provider);
@@ -564,7 +563,7 @@ pub const Store = struct {
     ) !Store {
         if (ancestors.len > MAX_ANCHOR_ANCESTORS) return error.TooManyAnchorAncestors;
         // Owned by `self` from here on: `self.deinit` is the only cleanup.
-        const vote_targets = try VoteTargets.init(allocator);
+        const distinct_votes = try DistinctVotes.init(allocator);
         var self: Store = .{
             .allocator = allocator,
             .config = config,
@@ -584,7 +583,7 @@ pub const Store = struct {
             .queued_votes = .empty,
             .queued_validators = .{},
             .queued_count = 0,
-            .vote_targets = vote_targets,
+            .distinct_votes = distinct_votes,
             .justified_balances = .empty,
             .justified_vote_increments = &.{},
             .justified_total_balance = 0,
@@ -674,7 +673,7 @@ pub const Store = struct {
         self.latest_votes.deinit(self.allocator);
         self.queued_votes.deinit(self.allocator);
         self.queued_validators.deinit(self.allocator);
-        self.vote_targets.deinit(self.allocator);
+        self.distinct_votes.deinit(self.allocator);
         self.ptc_votes.deinit(self.allocator);
         self.index_by_root.deinit(self.allocator);
         self.blocks.deinit(self.allocator);
@@ -702,7 +701,7 @@ pub const Store = struct {
     /// Spec `get_slot_component_duration_ms` for the fork of the current slot.
     pub fn slotComponentDurationMs(self: *const Store, basis_points: u64) u64 {
         const fork = self.config.forkSeq(self.currentSlot());
-        return basis_points * self.config.getSlotDurationMs(fork) / BASIS_POINTS;
+        return self.config.getSlotComponentDurationMs(fork, basis_points);
     }
 
     /// Spec `get_attestation_due_ms`.
@@ -890,13 +889,16 @@ pub const Store = struct {
     /// Spec `update_checkpoints` with the unrealized checkpoints, at an epoch start. Their
     /// balances are held, so the pull-up cannot fail.
     fn pullUpCheckpoints(self: *Store) void {
-        var update: CheckpointUpdate = .{
-            .justified = newerCheckpoint(self.justified_checkpoint, self.unrealized_justified_checkpoint),
-            .finalized = newerCheckpoint(self.finalized_checkpoint, self.unrealized_finalized_checkpoint),
-            .unrealized_justified = self.unrealized_justified_checkpoint,
-            .unrealized_finalized = self.unrealized_finalized_checkpoint,
-        };
-        self.commitCheckpoints(&update);
+        if (self.unrealized_justified_checkpoint.epoch > self.justified_checkpoint.epoch) {
+            const held = self.unrealized_justified_balances.?;
+            std.debug.assert(checkpointEql(held.checkpoint, self.unrealized_justified_checkpoint));
+            self.unrealized_justified_balances = null;
+            self.installJustifiedBalances(held);
+        }
+        if (self.unrealized_finalized_checkpoint.epoch > self.finalized_checkpoint.epoch) {
+            self.finalized_checkpoint = self.unrealized_finalized_checkpoint;
+            self.head_cache.dirty = true;
+        }
     }
 
     fn loadJustifiedBalances(self: *const Store, checkpoint: Checkpoint) !LoadedBalances {
@@ -915,7 +917,7 @@ pub const Store = struct {
 
     /// Takes ownership of `loaded`.
     fn installJustifiedBalances(self: *Store, loaded: LoadedBalances) void {
-        self.head_cache.applyBalanceChange(self.vote_targets.nodes.items, self.justified_vote_increments, loaded.vote_increments);
+        self.head_cache.applyBalanceChange(self.distinct_votes.nodes.items, self.justified_vote_increments, loaded.vote_increments);
         self.justified_balances.deinit(self.allocator);
         self.allocator.free(self.justified_vote_increments);
         self.justified_balances = loaded.balances;
@@ -1023,8 +1025,7 @@ pub const Store = struct {
     pub fn onBlock(self: *Store, io: std.Io, block: AnyBeaconBlock, block_root: Root, post_state: *CachedBeaconState, execution_status: ExecutionStatus) !void {
         if (self.hasBlock(block_root)) return;
         try self.validateBlock(block, block_root);
-        var summary = try BlockSummary.fromBlock(self.allocator, io, block, post_state, execution_status);
-        summary.root = block_root;
+        const summary = try BlockSummary.fromBlock(self.allocator, io, block, block_root, post_state, execution_status);
         var ptc_messages: PtcMessages = .{};
         if (block.forkSeq().gte(.gloas)) try self.indexPtcMessages(block, post_state, &ptc_messages);
         try self.importBlock(&summary, ptc_messages.slice());
@@ -1037,14 +1038,14 @@ pub const Store = struct {
     /// so the same call can be retried.
     pub fn onBlockSummary(self: *Store, summary: BlockSummary) !void {
         if (self.hasBlock(summary.root)) return;
+        try self.validateSummary(&summary);
         try self.importBlock(&summary, &.{});
     }
 
     /// Every check and fallible load runs before the block's row is written, and
     /// `markChainValid` writes nothing when it fails: a failed import leaves the store as
-    /// it was, so a retry is not skipped as a known block.
+    /// it was, so a retry is not skipped as a known block. Callers ran `validateSummary`.
     fn importBlock(self: *Store, summary: *const BlockSummary, ptc_messages: []const PtcMessage) !void {
-        try self.validateSummary(summary);
         try checkExecutionStatus(summary);
         const parent = self.blockIndex(summary.parent_root).?;
 
@@ -1169,15 +1170,9 @@ pub const Store = struct {
 
     // --- on_attestation ---------------------------------------------------------------
 
-    /// Spec `validate_on_attestation`.
-    pub fn validateOnAttestation(self: *const Store, data: *const AttestationData, is_from_block: bool) Error!void {
-        try self.checkAttestationData(data, is_from_block);
-        if (self.currentSlot() < data.slot + 1) return error.AttestationNotYetPast;
-    }
-
-    /// `validate_on_attestation` without its last assertion, the one `onAttestation`
+    /// Spec `validate_on_attestation` without its last assertion, the one `onAttestation`
     /// answers by queueing.
-    fn checkAttestationData(self: *const Store, data: *const AttestationData, is_from_block: bool) Error!void {
+    pub fn validateOnAttestation(self: *const Store, data: *const AttestationData, is_from_block: bool) Error!void {
         const target = data.target;
         if (!is_from_block) {
             const current_epoch = self.currentEpoch();
@@ -1202,8 +1197,7 @@ pub const Store = struct {
 
     /// Spec `on_attestation` for an attestation the caller already indexed and verified
     /// against the target checkpoint state. A vote whose slot is not yet past is queued
-    /// and applied by the tick that makes it past; `validateOnAttestation` keeps the
-    /// spec's rejection for callers that want it.
+    /// and applied by the tick that makes it past.
     pub fn onAttestation(self: *Store, attestation: AnyIndexedAttestation, is_from_block: bool) !void {
         const data = attestation.attestationData();
         return self.onAttestationData(&data, attestation.attestingIndices(), is_from_block);
@@ -1211,7 +1205,7 @@ pub const Store = struct {
 
     /// `onAttestation` from the attestation's data and its attesting indices.
     pub fn onAttestationData(self: *Store, data: *const AttestationData, indices: []const ValidatorIndex, is_from_block: bool) !void {
-        try self.checkAttestationData(data, is_from_block);
+        try self.validateOnAttestation(data, is_from_block);
         const block = self.blockIndex(data.beacon_block_root).?;
         const message: LatestMessage = .{
             .slot = data.slot,
@@ -1224,35 +1218,35 @@ pub const Store = struct {
             try self.ensureValidatorSlots(&self.queued_votes, indices);
             try self.queued_validators.resize(self.allocator, self.queued_votes.items.len, false);
         }
-        const id = try self.internVoteTarget(message);
+        const id = try self.internVote(message);
         if (queue) return self.queueVotes(indices, id, message);
         for (indices) |index| self.applyVote(index, id, message);
     }
 
-    fn ensureValidatorSlots(self: *Store, list: *std.ArrayList(TargetId), attesting_indices: []const ValidatorIndex) !void {
+    fn ensureValidatorSlots(self: *Store, list: *std.ArrayList(VoteId), attesting_indices: []const ValidatorIndex) !void {
         var max_index: usize = 0;
         for (attesting_indices) |index| max_index = @max(max_index, index);
         if (max_index >= list.items.len) {
-            try list.appendNTimes(self.allocator, NO_TARGET, max_index + 1 - list.items.len);
+            try list.appendNTimes(self.allocator, NO_VOTE, max_index + 1 - list.items.len);
         }
     }
 
-    /// The id of `message` in `vote_targets`, compacting the table first when it has grown.
-    fn internVoteTarget(self: *Store, message: LatestMessage) !TargetId {
-        if (self.vote_targets.needsCompaction()) {
-            try self.vote_targets.compact(self.allocator, &.{ self.latest_votes.items, self.queued_votes.items, self.head_cache.applied_votes.items });
+    /// The id of `message` in `distinct_votes`, compacting the table first when it has grown.
+    fn internVote(self: *Store, message: LatestMessage) !VoteId {
+        if (self.distinct_votes.needsCompaction()) {
+            try self.distinct_votes.compact(self.allocator, &.{ self.latest_votes.items, self.queued_votes.items, self.head_cache.applied_votes.items });
         }
-        return self.vote_targets.getOrInsert(self.allocator, message, nodeId(head_mod.supportedNode(self, message)));
+        return self.distinct_votes.getOrInsert(self.allocator, message, nodeId(head_mod.supportedNode(self, message)));
     }
 
     /// The replacement rule of spec `update_latest_messages` for one validator: a later
     /// target epoch before Gloas, a later slot from Gloas on. `message.slot` is in the
-    /// target epoch, which `checkAttestationData` asserted.
-    fn applyVote(self: *Store, index: ValidatorIndex, id: TargetId, message: LatestMessage) void {
+    /// target epoch, which `validateOnAttestation` asserted.
+    fn applyVote(self: *Store, index: ValidatorIndex, id: VoteId, message: LatestMessage) void {
         if (self.isEquivocating(index)) return;
         const current_id = &self.latest_votes.items[index];
-        const current = self.vote_targets.messages.items[current_id.*];
-        const newer = current_id.* == NO_TARGET or
+        const current = self.distinct_votes.messages.items[current_id.*];
+        const newer = current_id.* == NO_VOTE or
             (if (self.config.forkSeq(message.slot).gte(.gloas)) message.slot > current.slot else computeEpochAtSlot(message.slot) > computeEpochAtSlot(current.slot));
         if (newer) {
             current_id.* = id;
@@ -1262,12 +1256,12 @@ pub const Store = struct {
 
     /// Holds a vote until its slot is past. The first vote of a slot wins, as applying
     /// them in order would, and a vote for a later slot replaces an earlier one.
-    fn queueVotes(self: *Store, attesting_indices: []const ValidatorIndex, id: TargetId, message: LatestMessage) void {
-        const messages = self.vote_targets.messages.items;
+    fn queueVotes(self: *Store, attesting_indices: []const ValidatorIndex, id: VoteId, message: LatestMessage) void {
+        const messages = self.distinct_votes.messages.items;
         for (attesting_indices) |index| {
             if (self.isEquivocating(index)) continue;
             const queued = &self.queued_votes.items[index];
-            if (queued.* == NO_TARGET) {
+            if (queued.* == NO_VOTE) {
                 self.queued_validators.set(index);
                 self.queued_count += 1;
                 queued.* = id;
@@ -1286,11 +1280,11 @@ pub const Store = struct {
         for (0..self.queued_count) |_| {
             const index = validators.next().?;
             const id = &queued[index];
-            std.debug.assert(id.* != NO_TARGET);
-            const message = self.vote_targets.messages.items[id.*];
+            std.debug.assert(id.* != NO_VOTE);
+            const message = self.distinct_votes.messages.items[id.*];
             if (message.slot >= current_slot) continue;
             self.applyVote(index, id.*, message);
-            id.* = NO_TARGET;
+            id.* = NO_VOTE;
             self.queued_validators.unset(index);
             self.queued_count -= 1;
         }
@@ -1304,7 +1298,7 @@ pub const Store = struct {
     pub fn latestMessage(self: *const Store, validator_index: ValidatorIndex) ?LatestMessage {
         if (validator_index >= self.latest_votes.items.len) return null;
         const id = self.latest_votes.items[validator_index];
-        return if (id == NO_TARGET) null else self.vote_targets.messages.items[id];
+        return if (id == NO_VOTE) null else self.distinct_votes.messages.items[id];
     }
 
     // --- on_attester_slashing ---------------------------------------------------------
@@ -1739,7 +1733,7 @@ pub const Store = struct {
             if (keep) kept += 1;
         }
         // Votes hold target ids, so renumbering the target table carries every vote over.
-        self.vote_targets.remap(remap);
+        self.distinct_votes.remap(remap);
         self.head_cache.remapVoteWeight(remap, kept);
         if (parents[finalized] != NO_BLOCK) {
             const hung_from: ForkChoiceNode = .{ .block = parents[finalized], .payload_status = self.blocks.items(.parent_payload_status)[finalized] };
@@ -1837,12 +1831,13 @@ pub const SlotTiming = struct {
     pub fn init(config: *const BeaconConfig, genesis_time_ms: u64) SlotTiming {
         const chain = config.chain;
         const heze_active = chain.HEZE_FORK_EPOCH != constants.FAR_FUTURE_EPOCH;
-        const changes = heze_active and chain.SLOT_DURATION_MS_HEZE != chain.SLOT_DURATION_MS;
+        const heze_duration_ms = config.getSlotDurationMs(.heze);
+        const changes = heze_active and heze_duration_ms != chain.SLOT_DURATION_MS;
         return .{
             .genesis_time_ms = genesis_time_ms,
-            .duration_ms = if (changes and chain.HEZE_FORK_EPOCH == 0) chain.SLOT_DURATION_MS_HEZE else chain.SLOT_DURATION_MS,
+            .duration_ms = if (changes and chain.HEZE_FORK_EPOCH == 0) heze_duration_ms else chain.SLOT_DURATION_MS,
             .transition_slot = if (changes and chain.HEZE_FORK_EPOCH != 0) computeStartSlotAtEpoch(chain.HEZE_FORK_EPOCH) else null,
-            .transition_duration_ms = chain.SLOT_DURATION_MS_HEZE,
+            .transition_duration_ms = heze_duration_ms,
         };
     }
 
