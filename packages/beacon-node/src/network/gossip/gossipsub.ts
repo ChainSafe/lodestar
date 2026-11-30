@@ -17,6 +17,7 @@ import {routes} from "@lodestar/api";
 import {BeaconConfig, ChainConfig, ForkBoundary} from "@lodestar/config";
 import {
   ATTESTATION_SUBNET_COUNT,
+  ForkName,
   MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE,
   SLOTS_PER_EPOCH,
   SYNC_COMMITTEE_SUBNET_COUNT,
@@ -28,6 +29,7 @@ import {RegistryMetricCreator} from "../../metrics/index.js";
 import {callAfterIO, callInNextEventLoop} from "../../util/eventLoop.js";
 import {NetworkEvent, NetworkEventBus, NetworkEventData} from "../events.js";
 import {Libp2p} from "../interface.js";
+import {getMaxPayloadSize} from "../maxPayloadSize.js";
 import {NetworkConfig} from "../networkConfig.js";
 import {ClientKind} from "../peers/client.js";
 import {PeersData} from "../peers/peersData.js";
@@ -61,7 +63,7 @@ function maxCompressedLen(n: number): number {
  * https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.0/specs/phase0/p2p-interface.md#max_message_size
  */
 function getMaxInboundDataLength(config: Pick<ChainConfig, "MAX_PAYLOAD_SIZE">): number {
-  return Math.max(maxCompressedLen(config.MAX_PAYLOAD_SIZE) + 1024, 1024 * 1024);
+  return Math.max(maxCompressedLen(getMaxPayloadSize(config, ForkName.heze)) + 1024, 1024 * 1024);
 }
 
 export type Eth2Context = {

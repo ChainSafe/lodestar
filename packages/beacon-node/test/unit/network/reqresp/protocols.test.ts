@@ -3,7 +3,11 @@ import {createBeaconConfig} from "@lodestar/config";
 import {config as chainConfig} from "@lodestar/config/default";
 import {ForkName, NUMBER_OF_COLUMNS, ZERO_HASH} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
-import {DataColumnSidecarsByRange, DataColumnSidecarsByRoot} from "../../../../src/network/reqresp/protocols.js";
+import {
+  DataColumnSidecarsByRange,
+  DataColumnSidecarsByRoot,
+  ExecutionPayloadEnvelopesByRange,
+} from "../../../../src/network/reqresp/protocols.js";
 import {computeMaxGloasDataColumnSidecarSize} from "../../../../src/util/sszBytes.js";
 import {DataColumnSidecarsByRootRequestType} from "../../../../src/util/types.js";
 
@@ -23,6 +27,17 @@ describe("network / reqresp / protocols", () => {
     expect(request.length * NUMBER_OF_COLUMNS).toBeLessThanOrEqual(config.MAX_REQUEST_DATA_COLUMN_SIDECARS);
     expect(serialized.length).toBeGreaterThan(computeMaxGloasDataColumnSidecarSize(config));
     expect(requestSizes?.maxSize).toBeGreaterThanOrEqual(serialized.length);
+  });
+
+  it("allows the Heze payload size allowance for execution payload envelope responses", () => {
+    const allowance = 40 * 4096 + 4;
+
+    expect(ExecutionPayloadEnvelopesByRange(ForkName.gloas, config).responseSizes(ForkName.gloas).maxSize).toBe(
+      config.MAX_PAYLOAD_SIZE
+    );
+    expect(ExecutionPayloadEnvelopesByRange(ForkName.heze, config).responseSizes(ForkName.heze).maxSize).toBe(
+      config.MAX_PAYLOAD_SIZE + allowance
+    );
   });
 
   for (const protocol of [DataColumnSidecarsByRange, DataColumnSidecarsByRoot]) {

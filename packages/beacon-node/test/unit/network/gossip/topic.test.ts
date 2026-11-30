@@ -395,6 +395,23 @@ describe("network / gossip / topic", () => {
     );
   });
 
+  it("should allow the Heze payload size allowance for execution payload envelopes", () => {
+    const allowance = 40 * 4096 + 4;
+    const gloasTopic = {
+      type: GossipType.execution_payload,
+      boundary: {fork: ForkName.gloas, epoch: config.GLOAS_FORK_EPOCH},
+      encoding,
+    } as const;
+    const hezeTopic = {
+      type: GossipType.execution_payload,
+      boundary: {fork: ForkName.heze, epoch: config.HEZE_FORK_EPOCH},
+      encoding,
+    } as const;
+
+    expect(getMaxSize(gloasTopic)).toBe(config.MAX_PAYLOAD_SIZE);
+    expect(getMaxSize(hezeTopic)).toBe(config.MAX_PAYLOAD_SIZE + allowance);
+  });
+
   it("should bound inclusion lists by the preset signed inclusion list size", () => {
     const boundary = {fork: ForkName.heze, epoch: config.HEZE_FORK_EPOCH};
 
