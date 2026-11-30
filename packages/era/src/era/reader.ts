@@ -5,11 +5,12 @@ import {PublicKey, Signature, verify} from "@lodestar/native/blst";
 import {DOMAIN_BEACON_PROPOSER, GENESIS_SLOT, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconState, SignedBeaconBlock, Slot, ssz} from "@lodestar/types";
 import {byteArrayEquals} from "@lodestar/utils";
-import {E2STORE_HEADER_SIZE, EntryType, readEntry, readVersion} from "../e2s.js";
+import {EntryType, readEntry, readVersion} from "../e2s.js";
 import {snappyUncompress} from "../util.js";
 import {
   EraIndices,
   computeEraNumberFromBlockSlot,
+  getEraGroupStart,
   parseEraName,
   readAllEraIndices,
   readSlotFromBeaconStateBytes,
@@ -133,10 +134,7 @@ export class EraReader {
       const index = this.groups[groupIndex];
 
       // validate version entry
-      const start = index.blocksIndex
-        ? index.blocksIndex.recordStart + index.blocksIndex.offsets[0] - E2STORE_HEADER_SIZE
-        : index.stateIndex.recordStart + index.stateIndex.offsets[0] - E2STORE_HEADER_SIZE;
-      await readVersion(this.fh, start);
+      await readVersion(this.fh, getEraGroupStart(index));
 
       // validate state
       // the state is loadable and consistent with the given runtime configuration

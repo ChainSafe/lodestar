@@ -61,6 +61,21 @@ export function parseEraName(filename: string): {configName: string; eraNumber: 
 }
 
 /**
+ * Return the offset of the group's Version entry.
+ */
+export function getEraGroupStart(index: EraIndices): number {
+  if (index.blocksIndex) {
+    for (const offset of index.blocksIndex.offsets) {
+      const entryOffset = index.blocksIndex.recordStart + offset;
+      if (entryOffset !== 0) {
+        return entryOffset - E2STORE_HEADER_SIZE;
+      }
+    }
+  }
+  return index.stateIndex.recordStart + index.stateIndex.offsets[0] - E2STORE_HEADER_SIZE;
+}
+
+/**
  * Read all indices from an era file.
  */
 export async function readAllEraIndices(fh: FileHandle): Promise<EraIndices[]> {
@@ -70,9 +85,7 @@ export async function readAllEraIndices(fh: FileHandle): Promise<EraIndices[]> {
   while (end > E2STORE_HEADER_SIZE) {
     const index = await readEraIndexes(fh, end);
     indices.push(index);
-    end = index.blocksIndex
-      ? index.blocksIndex.recordStart + index.blocksIndex.offsets[0] - E2STORE_HEADER_SIZE
-      : index.stateIndex.recordStart + index.stateIndex.offsets[0] - E2STORE_HEADER_SIZE;
+    end = getEraGroupStart(index);
   }
   return indices;
 }
