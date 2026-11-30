@@ -1,9 +1,15 @@
-import {BitVectorType, ContainerType, ProgressiveContainerType, VectorBasicType} from "@chainsafe/ssz";
+import {
+  BitVectorType,
+  ContainerType,
+  ListCompositeType,
+  ProgressiveContainerType,
+  VectorBasicType,
+} from "@chainsafe/ssz";
 import {INCLUSION_LIST_COMMITTEE_SIZE} from "@lodestar/params";
 import {ssz as gloasSsz} from "../gloas/index.js";
 import {ssz as primitiveSsz} from "../primitive/index.js";
 
-const {Slot, Root, BLSSignature, ValidatorIndex} = primitiveSsz;
+const {Slot, Root, BLSSignature, ValidatorIndex, Bytes32, UintBn64} = primitiveSsz;
 
 function activeFields(count: number, gaps: number[] = []): boolean[] {
   return Array.from({length: count}, (_, index) => !gaps.includes(index));
@@ -40,6 +46,18 @@ export const InclusionListsByIndicesRequest = new ContainerType(
   {typeName: "InclusionListsByIndicesRequest", jsonCase: "eth2"}
 );
 
+export const OmissionClaim = new ContainerType(
+  {
+    transactionHash: Bytes32,
+    evaluationIndex: UintBn64,
+  },
+  {typeName: "OmissionClaim", jsonCase: "eth2"}
+);
+
+const MAX_OMISSION_CLAIMS = 4096;
+
+export const OmissionClaims = new ListCompositeType(OmissionClaim, MAX_OMISSION_CLAIMS);
+
 export const ExecutionPayloadBid = new ProgressiveContainerType(
   {
     ...gloasSsz.ExecutionPayloadBid.fields,
@@ -60,6 +78,50 @@ export const SignedExecutionPayloadBid = new ContainerType(
 
 export const DataColumnSidecar = gloasSsz.DataColumnSidecar;
 export const DataColumnSidecars = gloasSsz.DataColumnSidecars;
+
+export const ExecutionPayloadEnvelope = new ProgressiveContainerType(
+  {
+    ...gloasSsz.ExecutionPayloadEnvelope.fields,
+    omissionClaims: OmissionClaims, // [New in Heze:EIP7805]
+  },
+  activeFields(6),
+  {typeName: "ExecutionPayloadEnvelope", jsonCase: "eth2", cachePermanentRootStruct: true}
+);
+
+export const SignedExecutionPayloadEnvelope = new ContainerType(
+  {
+    message: ExecutionPayloadEnvelope, // [Modified in Heze:EIP7805]
+    signature: BLSSignature,
+  },
+  {typeName: "SignedExecutionPayloadEnvelope", jsonCase: "eth2"}
+);
+
+const {payload: _payload, ...envelopeFieldsWithoutPayload} = ExecutionPayloadEnvelope.fields;
+
+export const ExecutionPayloadHeaderEnvelope = new ProgressiveContainerType(
+  {
+    payloadHeader: gloasSsz.ExecutionPayloadHeaderEnvelope.fields.payloadHeader,
+    ...envelopeFieldsWithoutPayload,
+  },
+  activeFields(6),
+  {typeName: "ExecutionPayloadHeaderEnvelope", jsonCase: "eth2"}
+);
+
+export const SignedExecutionPayloadHeaderEnvelope = new ContainerType(
+  {
+    message: ExecutionPayloadHeaderEnvelope, // [Modified in Heze:EIP7805]
+    signature: BLSSignature,
+  },
+  {typeName: "SignedExecutionPayloadHeaderEnvelope", jsonCase: "eth2"}
+);
+
+export const SignedExecutionPayloadEnvelopeContents = new ContainerType(
+  {
+    ...gloasSsz.SignedExecutionPayloadEnvelopeContents.fields,
+    signedExecutionPayloadEnvelope: SignedExecutionPayloadEnvelope, // [Modified in Heze:EIP7805]
+  },
+  {typeName: "SignedExecutionPayloadEnvelopeContents", jsonCase: "eth2"}
+);
 
 const {
   eth1Data: _eth1Data,
@@ -111,6 +173,7 @@ export const BlockContents = new ContainerType(
   {
     ...gloasSsz.BlockContents.fields,
     block: BeaconBlock,
+    executionPayloadEnvelope: ExecutionPayloadEnvelope, // [Modified in Heze:EIP7805]
   },
   {typeName: "BlockContents", jsonCase: "eth2"}
 );

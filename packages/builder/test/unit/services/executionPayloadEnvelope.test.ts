@@ -30,20 +30,21 @@ describe("createExecutionPayloadEnvelopeContents", () => {
       builderIndex,
       beaconBlockRoot: fromHex(blockRoot),
       parentBeaconBlockRoot: selectedBid.parentBlockRoot,
-      omissionClaims: payload.omissionClaims,
     });
     expect(contents.kzgProofs).toBe(payload.blobsBundle.proofs);
     expect(contents.blobs).toBe(payload.blobsBundle.blobs);
   });
 
-  it("reveals the omission claims retained with the payload", () => {
+  it("reveals the omission claims retained with the payload under a Heze bid", () => {
     const payload = createBuiltPayload();
-    const selectedBid = bidIdentity(payload);
+    const selectedBid = {...ssz.heze.ExecutionPayloadBid.defaultValue(), ...bidIdentity(payload)};
     const storedPayload = retain(payload, selectedBid.parentBlockRoot);
 
     const {envelope} = createExecutionPayloadEnvelopeContents({blockRoot, builderIndex, selectedBid, storedPayload});
 
-    expect(envelope.omissionClaims).toEqual([{transactionHash: Buffer.alloc(32, 9), evaluationIndex: 2n ** 64n - 1n}]);
+    expect(envelope).toMatchObject({
+      omissionClaims: [{transactionHash: Buffer.alloc(32, 9), evaluationIndex: 2n ** 64n - 1n}],
+    });
   });
 
   it("rejects a retained payload for a different slot", () => {

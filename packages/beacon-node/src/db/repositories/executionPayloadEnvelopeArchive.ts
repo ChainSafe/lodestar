@@ -1,7 +1,9 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {BUCKET_LENGTH, BinaryRepository, Db, DbBatch, encodeKey as encodeDbKey} from "@lodestar/db";
-import {Slot, gloas, ssz} from "@lodestar/types";
+import {Slot, gloas, sszTypesFor} from "@lodestar/types";
 import {bytesToInt} from "@lodestar/utils";
+import {getEnvelopeFork} from "../../util/envelopeFork.js";
+import {getForkFromExecutionPayloadEnvelopeSerialized} from "../../util/sszBytes.js";
 import {Bucket, getBucketNameByValue} from "../buckets.js";
 
 /**
@@ -17,13 +19,21 @@ export type ArchivedEnvelope =
   | {headerEnvelope?: undefined; envelopeBytes: Uint8Array};
 
 export function decodeArchivedEnvelope(bytes: Uint8Array): ArchivedEnvelope {
-  return bytes[0] === HEADER_ENVELOPE_PREFIX
-    ? {headerEnvelope: ssz.gloas.SignedExecutionPayloadHeaderEnvelope.deserialize(bytes.subarray(1))}
-    : {envelopeBytes: bytes};
+  if (bytes[0] !== HEADER_ENVELOPE_PREFIX) {
+    return {envelopeBytes: bytes};
+  }
+  const headerBytes = bytes.subarray(1);
+  const fork = getForkFromExecutionPayloadEnvelopeSerialized(headerBytes);
+  if (fork === null) {
+    throw Error("Unrecognized SignedExecutionPayloadHeaderEnvelope layout");
+  }
+  return {headerEnvelope: sszTypesFor(fork).SignedExecutionPayloadHeaderEnvelope.deserialize(headerBytes)};
 }
 
 export function encodeArchivedHeaderEnvelope(headerEnvelope: gloas.SignedExecutionPayloadHeaderEnvelope): Uint8Array {
-  const value = ssz.gloas.SignedExecutionPayloadHeaderEnvelope.serialize(headerEnvelope);
+  const value = sszTypesFor(getEnvelopeFork(headerEnvelope.message)).SignedExecutionPayloadHeaderEnvelope.serialize(
+    headerEnvelope
+  );
   const out = new Uint8Array(1 + value.length);
   out[0] = HEADER_ENVELOPE_PREFIX;
   out.set(value, 1);

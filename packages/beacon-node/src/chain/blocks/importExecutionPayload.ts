@@ -16,7 +16,7 @@ import {
   isStatePostGloas,
   isStatePostHeze,
 } from "@lodestar/state-transition";
-import {RootHex} from "@lodestar/types";
+import {RootHex, heze} from "@lodestar/types";
 import {isErrorAborted, toRootHex} from "@lodestar/utils";
 import {emptyInclusionLists} from "../../execution/engine/omissionClaimSideband.js";
 import {ExecutionPayloadStatus} from "../../execution/index.js";
@@ -208,7 +208,7 @@ export async function importExecutionPayload(
   // block is in fork choice, so a dependent root fork choice cannot resolve (below the anchor after checkpoint sync)
   // keys no stored list
   let inclusionListsByPosition: Uint8Array[][] | undefined;
-  let omissionClaims: typeof envelope.omissionClaims | undefined;
+  let omissionClaims: heze.OmissionClaim[] | undefined;
   if (isStatePostHeze(blockState)) {
     const inclusionListSlot = protoBlock.slot - 1;
     let dependentRoot: RootHex | null = null;
@@ -233,7 +233,7 @@ export async function importExecutionPayload(
       dependentRoot === null
         ? emptyInclusionLists()
         : this.inclusionListStore.getInclusionListsByPosition(inclusionListSlot, dependentRoot, true);
-    omissionClaims = envelope.omissionClaims;
+    omissionClaims = (envelope as heze.ExecutionPayloadEnvelope).omissionClaims;
   }
 
   // 4a. Run EL and signature verification in parallel

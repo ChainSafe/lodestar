@@ -73,7 +73,7 @@ export function upgradeStateToHeze(stateGloas: CachedBeaconStateGloas): CachedBe
   newBid.executionPayment = oldBid.executionPayment;
   newBid.blobKzgCommitments = oldBid.blobKzgCommitments;
   newBid.executionRequestsRoot = oldBid.executionRequestsRoot;
-  newBid.omissionClaimsRoot = ssz.gloas.OmissionClaims.hashTreeRoot([]);
+  newBid.omissionClaimsRoot = ssz.heze.OmissionClaims.hashTreeRoot([]);
   stateHezeView.latestExecutionPayloadBid = newBid;
 
   stateHezeView.payloadExpectedWithdrawals = stateHezeCloned.payloadExpectedWithdrawals;

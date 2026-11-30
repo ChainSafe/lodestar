@@ -1,5 +1,5 @@
 import {INCLUSION_LIST_COMMITTEE_SIZE} from "@lodestar/params";
-import {gloas} from "@lodestar/types";
+import {heze} from "@lodestar/types";
 import {fromHex, toRootHex} from "@lodestar/utils";
 
 /** EIP-8369 omission claim as sent over JSON-RPC: transaction hash plus QUANTITY evaluation index */
@@ -26,18 +26,18 @@ export function getOmissionClaims(blockHash: string): OmissionClaimRpc[] {
   return omissionClaimsByBlockHash.get(blockHash.toLowerCase()) ?? [];
 }
 
-export function parseOmissionClaims(claims: OmissionClaimRpc[]): gloas.OmissionClaim[] {
+export function parseOmissionClaims(claims: OmissionClaimRpc[]): heze.OmissionClaim[] {
   return claims.map((claim) => ({
     transactionHash: fromHex(claim.transactionHash),
     evaluationIndex: BigInt(claim.evaluationIndex),
   }));
 }
 
-export function omissionClaimsForEnvelope(blockHash: string): gloas.OmissionClaim[] {
+export function omissionClaimsForEnvelope(blockHash: string): heze.OmissionClaim[] {
   return parseOmissionClaims(getOmissionClaims(blockHash));
 }
 
-export function serializeOmissionClaims(claims: gloas.OmissionClaim[]): OmissionClaimRpc[] {
+export function serializeOmissionClaims(claims: heze.OmissionClaim[]): OmissionClaimRpc[] {
   return claims.map((claim) => ({
     transactionHash: toRootHex(claim.transactionHash),
     evaluationIndex: `0x${claim.evaluationIndex.toString(16)}`,

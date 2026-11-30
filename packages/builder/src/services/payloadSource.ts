@@ -6,7 +6,7 @@ import type {
   ExecutionRequests,
   RootHex,
   SSEPayloadAttributes,
-  gloas,
+  heze,
 } from "@lodestar/types";
 import {LodestarError} from "@lodestar/utils";
 
@@ -38,7 +38,7 @@ export type BuiltPayload = {
   executionPayload: ExecutionPayload<ForkPostGloas>;
   executionRequests: ExecutionRequests<ForkPostGloas>;
   blobsBundle: BlobsBundle<ForkPostGloas>;
-  omissionClaims: gloas.OmissionClaim[];
+  omissionClaims: heze.OmissionClaim[];
   executionPayloadValue: bigint;
 };
 
@@ -47,7 +47,7 @@ export type EnginePayloadResult = {
   executionPayloadValue: bigint;
   blobsBundle?: BlobsBundle<ForkPostGloas>;
   executionRequests?: ExecutionRequests<ForkPostGloas>;
-  omissionClaims?: gloas.OmissionClaim[];
+  omissionClaims?: heze.OmissionClaim[];
 };
 
 /** Narrow Engine boundary whose transport owns serialization, retries, and request execution. */

@@ -1,16 +1,17 @@
 import {PayloadStatus, ProtoBlock} from "@lodestar/fork-choice";
+import {isForkPostHeze} from "@lodestar/params";
 import {
   computeStartSlotAtEpoch,
   computeTimeAtSlot,
   getExecutionPayloadEnvelopeSignatureSet,
   isStatePostGloas,
 } from "@lodestar/state-transition";
-import {isForkPostHeze} from "@lodestar/params";
 import {gloas, heze, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {computeExecutionBlockHash} from "../../execution/engine/blockHash.js";
 import {
   getBeaconBlockRootFromExecutionPayloadEnvelopeSerialized,
+  getForkFromExecutionPayloadEnvelopeSerialized,
   getSlotFromExecutionPayloadEnvelopeSerialized,
   getTransactionCountFromExecutionPayloadEnvelopeSerialized,
 } from "../../util/sszBytes.js";
@@ -43,9 +44,13 @@ export function validateGossipExecutionPayloadEnvelopeSerialized(
   serializedData: Uint8Array
 ): void {
   const blockRootHex = getBeaconBlockRootFromExecutionPayloadEnvelopeSerialized(serializedData);
-  const slot = getSlotFromExecutionPayloadEnvelopeSerialized(serializedData);
-  const transactionCount = getTransactionCountFromExecutionPayloadEnvelopeSerialized(serializedData);
-  if (blockRootHex === null || slot === null || transactionCount === null) {
+  const fork = getForkFromExecutionPayloadEnvelopeSerialized(serializedData);
+  if (blockRootHex === null || fork === null) {
+    return;
+  }
+  const slot = getSlotFromExecutionPayloadEnvelopeSerialized(serializedData, fork);
+  const transactionCount = getTransactionCountFromExecutionPayloadEnvelopeSerialized(serializedData, fork);
+  if (slot === null || transactionCount === null) {
     return;
   }
 
@@ -202,7 +207,9 @@ async function validateExecutionPayloadEnvelope(
   }
 
   if (isForkPostHeze(chain.config.getForkName(payload.slotNumber))) {
-    const omissionClaimsRoot = ssz.gloas.OmissionClaims.hashTreeRoot(envelope.omissionClaims);
+    const omissionClaimsRoot = ssz.heze.OmissionClaims.hashTreeRoot(
+      (envelope as heze.ExecutionPayloadEnvelope).omissionClaims
+    );
     const bidOmissionClaimsRoot = (bid as heze.ExecutionPayloadBid).omissionClaimsRoot;
     if (!byteArrayEquals(omissionClaimsRoot, bidOmissionClaimsRoot)) {
       throw new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {

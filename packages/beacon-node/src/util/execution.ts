@@ -1,7 +1,14 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {ForkPostFulu} from "@lodestar/params";
-import {DataColumnSidecar, SignedBeaconBlock, Slot, gloas, isGloasDataColumnSidecar, ssz} from "@lodestar/types";
+import {
+  DataColumnSidecar,
+  SignedBeaconBlock,
+  Slot,
+  gloas,
+  isGloasDataColumnSidecar,
+  sszTypesFor,
+} from "@lodestar/types";
 import {Logger, fromHex, toHex, toRootHex} from "@lodestar/utils";
 import {isBlockInputColumns} from "../chain/blocks/blockInput/blockInput.js";
 import {BlockInputSource, IBlockInput} from "../chain/blocks/blockInput/types.js";
@@ -21,6 +28,7 @@ import {
   getDataColumnSidecarsFromColumnSidecar,
   getGloasDataColumnSidecars,
 } from "./dataColumns.js";
+import {getEnvelopeFork} from "./envelopeFork.js";
 import {signedHeaderEnvelopeToFull} from "./headerEnvelope.js";
 
 export enum DataColumnEngineResult {
@@ -251,7 +259,10 @@ async function* reconstructBatch(
         `archived envelope range unservable from slot=${entry.slot}`
       );
     }
-    yield {slot: entry.slot, envelopeBytes: ssz.gloas.SignedExecutionPayloadEnvelope.serialize(result)};
+    yield {
+      slot: entry.slot,
+      envelopeBytes: sszTypesFor(getEnvelopeFork(result.message)).SignedExecutionPayloadEnvelope.serialize(result),
+    };
   }
 }
 

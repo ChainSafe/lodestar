@@ -1,4 +1,4 @@
-import type {BuilderIndex, RootHex, Slot, deneb, gloas} from "@lodestar/types";
+import type {BuilderIndex, RootHex, Slot, deneb, gloas, heze} from "@lodestar/types";
 import {ssz} from "@lodestar/types";
 import {LodestarError, byteArrayEquals, fromHex, toRootHex} from "@lodestar/utils";
 import type {StoredPayload} from "./payloadStore.js";
@@ -11,7 +11,7 @@ export type ExecutionPayloadEnvelopeInput = {
 };
 
 export type ExecutionPayloadEnvelopeContents = {
-  envelope: gloas.ExecutionPayloadEnvelope;
+  envelope: gloas.ExecutionPayloadEnvelope | heze.ExecutionPayloadEnvelope;
   kzgProofs: deneb.KZGProofs;
   blobs: deneb.Blobs;
 };
@@ -142,15 +142,16 @@ export function createExecutionPayloadEnvelopeContents({
     });
   }
 
+  const envelope: gloas.ExecutionPayloadEnvelope = {
+    payload: payload.executionPayload,
+    executionRequests: payload.executionRequests,
+    builderIndex,
+    beaconBlockRoot: fromHex(blockRoot),
+    parentBeaconBlockRoot: selectedBid.parentBlockRoot,
+  };
+
   return {
-    envelope: {
-      payload: payload.executionPayload,
-      executionRequests: payload.executionRequests,
-      builderIndex,
-      beaconBlockRoot: fromHex(blockRoot),
-      parentBeaconBlockRoot: selectedBid.parentBlockRoot,
-      omissionClaims: payload.omissionClaims,
-    },
+    envelope: "omissionClaimsRoot" in selectedBid ? {...envelope, omissionClaims: payload.omissionClaims} : envelope,
     kzgProofs: payload.blobsBundle.proofs,
     blobs: payload.blobsBundle.blobs,
   };

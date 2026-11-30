@@ -1,5 +1,5 @@
 import {ForkName} from "@lodestar/params";
-import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei, bellatrix, gloas} from "@lodestar/types";
+import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei, bellatrix, heze} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {
   ClientVersion,
@@ -17,7 +17,7 @@ export type GetPayloadResult = {
   executionPayloadValue: Wei;
   blobsBundle?: BlobsBundle;
   executionRequests?: ExecutionRequests;
-  omissionClaims?: gloas.OmissionClaim[];
+  omissionClaims?: heze.OmissionClaim[];
   shouldOverrideBuilder?: boolean;
 };
 
@@ -36,7 +36,7 @@ export interface IEngineTransport {
     parentBeaconBlockRoot?: Root,
     executionRequests?: ExecutionRequests,
     inclusionListsByPosition?: Uint8Array[][],
-    omissionClaims?: gloas.OmissionClaim[]
+    omissionClaims?: heze.OmissionClaim[]
   ): Promise<PayloadStatusResult>;
 
   forkchoiceUpdated(

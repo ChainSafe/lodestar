@@ -1,6 +1,13 @@
 import {Type} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
-import {ForkName, ForkPostAltair, ForkPostFulu, isForkPostAltair, isForkPostFulu} from "@lodestar/params";
+import {
+  ForkName,
+  ForkPostAltair,
+  ForkPostFulu,
+  isForkPostAltair,
+  isForkPostFulu,
+  isForkPostGloas,
+} from "@lodestar/params";
 import {Protocol, ProtocolHandler, ReqRespRequest} from "@lodestar/reqresp";
 import {
   DataColumnSidecar,
@@ -132,6 +139,9 @@ const blocksResponseType: ResponseTypeGetter<SignedBeaconBlock> = (fork, version
   return ssz[fork].SignedBeaconBlock;
 };
 
+const signedEnvelopeResponseType: ResponseTypeGetter<gloas.SignedExecutionPayloadEnvelope> = (fork) =>
+  isForkPostGloas(fork) ? sszTypesFor(fork).SignedExecutionPayloadEnvelope : ssz.gloas.SignedExecutionPayloadEnvelope;
+
 export const responseSszTypeByMethod: {[K in ReqRespMethod]: ResponseTypeGetter<ResponseBodyByMethod[K]>} = {
   [ReqRespMethod.Status]: (_, version) => (version === Version.V2 ? ssz.fulu.Status : ssz.phase0.Status),
   [ReqRespMethod.Goodbye]: () => ssz.phase0.Goodbye,
@@ -146,8 +156,8 @@ export const responseSszTypeByMethod: {[K in ReqRespMethod]: ResponseTypeGetter<
   [ReqRespMethod.LightClientFinalityUpdate]: (fork) => sszTypesFor(onlyPostAltairFork(fork)).LightClientFinalityUpdate,
   [ReqRespMethod.DataColumnSidecarsByRange]: (fork) => sszTypesFor(onlyPostFuluFork(fork)).DataColumnSidecar,
   [ReqRespMethod.DataColumnSidecarsByRoot]: (fork) => sszTypesFor(onlyPostFuluFork(fork)).DataColumnSidecar,
-  [ReqRespMethod.ExecutionPayloadEnvelopesByRoot]: () => ssz.gloas.SignedExecutionPayloadEnvelope,
-  [ReqRespMethod.ExecutionPayloadEnvelopesByRange]: () => ssz.gloas.SignedExecutionPayloadEnvelope,
+  [ReqRespMethod.ExecutionPayloadEnvelopesByRoot]: signedEnvelopeResponseType,
+  [ReqRespMethod.ExecutionPayloadEnvelopesByRange]: signedEnvelopeResponseType,
   [ReqRespMethod.LightClientOptimisticUpdate]: (fork) =>
     sszTypesFor(onlyPostAltairFork(fork)).LightClientOptimisticUpdate,
   [ReqRespMethod.InclusionListsByIndices]: () => ssz.heze.SignedInclusionList,

@@ -64,8 +64,8 @@ export function createExtractBlockSlotRootFns(): ExtractSlotRootFns {
       // returning the slot here helps check the earliest permissable slot in the network processor
       return root !== null ? {slot, root} : {slot};
     },
-    [GossipType.execution_payload]: (data: Uint8Array): SlotOptionalRoot | null => {
-      const slot = getSlotFromExecutionPayloadEnvelopeSerialized(data);
+    [GossipType.execution_payload]: (data: Uint8Array, fork: ForkName): SlotOptionalRoot | null => {
+      const slot = getSlotFromExecutionPayloadEnvelopeSerialized(data, fork);
       // Do not extract the root here; the network processor will extract it in the 2nd round to trigger block search without awaiting.
       if (slot === null) {
         return null;

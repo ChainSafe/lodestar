@@ -17,7 +17,7 @@ import {
   Wei,
   bellatrix,
   capella,
-  gloas,
+  heze,
 } from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {LodestarError} from "@lodestar/utils";
@@ -174,7 +174,7 @@ export interface IExecutionEngine {
     parentBeaconBlockRoot?: Root,
     executionRequests?: ExecutionRequests,
     inclusionListsByPosition?: Uint8Array[][],
-    omissionClaims?: gloas.OmissionClaim[]
+    omissionClaims?: heze.OmissionClaim[]
   ): Promise<ExecutePayloadResponse>;
 
   /**
@@ -223,7 +223,7 @@ export interface IExecutionEngine {
     executionPayloadValue: Wei;
     blobsBundle?: BlobsBundle;
     executionRequests?: ExecutionRequests;
-    omissionClaims?: gloas.OmissionClaim[];
+    omissionClaims?: heze.OmissionClaim[];
     shouldOverrideBuilder?: boolean;
   }>;
 

@@ -54,7 +54,6 @@ export type SignedBuilderRequestAuth = ValueOf<typeof ssz.SignedBuilderRequestAu
 export type BuilderPreferences = ValueOf<typeof ssz.BuilderPreferences>;
 export type BuilderPreferencesRequest = ValueOf<typeof ssz.BuilderPreferencesRequest>;
 export type BlockAccessList = ValueOf<typeof ssz.BlockAccessList>;
-export type OmissionClaim = ValueOf<typeof ssz.OmissionClaim>;
 export type ExecutionPayloadEnvelope = ValueOf<typeof ssz.ExecutionPayloadEnvelope>;
 export type SignedExecutionPayloadEnvelope = ValueOf<typeof ssz.SignedExecutionPayloadEnvelope>;
 export type SignedExecutionPayloadEnvelopeContents = ValueOf<typeof ssz.SignedExecutionPayloadEnvelopeContents>;

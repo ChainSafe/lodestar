@@ -720,7 +720,11 @@ export class ValidatorStore {
 
     const signingSlot = envelope.payload.slotNumber;
     const domain = this.config.getDomain(signingSlot, DOMAIN_BEACON_BUILDER);
-    const signingRoot = computeSigningRoot(ssz.gloas.ExecutionPayloadEnvelope, envelope, domain);
+    const signingRoot = computeSigningRoot(
+      this.config.getPostGloasForkTypes(signingSlot).ExecutionPayloadEnvelope,
+      envelope,
+      domain
+    );
 
     logger?.debug("Signing execution payload envelope", {
       slot: signingSlot,

@@ -81,7 +81,7 @@ describe("createExecutionPayloadBid", () => {
       blobKzgCommitments: payload.blobsBundle.commitments,
       executionRequestsRoot: ssz.heze.ExecutionRequests.hashTreeRoot(payload.executionRequests),
       inclusionListBits,
-      omissionClaimsRoot: ssz.gloas.OmissionClaims.hashTreeRoot([]),
+      omissionClaimsRoot: ssz.heze.OmissionClaims.hashTreeRoot([]),
     });
   });
 
@@ -103,8 +103,8 @@ describe("createExecutionPayloadBid", () => {
       inclusionListBits: BitArray.fromBitLen(INCLUSION_LIST_COMMITTEE_SIZE),
     });
 
-    expect(bid.omissionClaimsRoot).toEqual(ssz.gloas.OmissionClaims.hashTreeRoot(payload.omissionClaims));
-    expect(bid.omissionClaimsRoot).not.toEqual(ssz.gloas.OmissionClaims.hashTreeRoot([]));
+    expect(bid.omissionClaimsRoot).toEqual(ssz.heze.OmissionClaims.hashTreeRoot(payload.omissionClaims));
+    expect(bid.omissionClaimsRoot).not.toEqual(ssz.heze.OmissionClaims.hashTreeRoot([]));
   });
 
   it.each([1, INCLUSION_LIST_COMMITTEE_SIZE - 1, INCLUSION_LIST_COMMITTEE_SIZE + 1, 24])(

@@ -51,6 +51,7 @@ import {
   bellatrix,
   getValidatorStatus,
   gloas,
+  heze,
   phase0,
   ssz,
 } from "@lodestar/types";
@@ -96,9 +97,9 @@ import {validateGossipProposerPreferences} from "../../../chain/validation/propo
 import {validateSyncCommitteeGossipContributionAndProof} from "../../../chain/validation/syncCommitteeContributionAndProof.js";
 import {ZERO_HASH} from "../../../constants/index.js";
 import {BuilderApiBid, decodeBuilderUrl} from "../../../execution/builder/apiClient.js";
-import {omissionClaimsForEnvelope} from "../../../execution/engine/omissionClaimSideband.js";
 import {BuilderStatus, NoBidReceived} from "../../../execution/builder/http.js";
 import {getBuilderBidTotalGwei, validateBuilderApiExecutionPayloadBid} from "../../../execution/builder/validateBid.js";
+import {omissionClaimsForEnvelope} from "../../../execution/engine/omissionClaimSideband.js";
 import {validateGossipFnRetryUnknownRoot} from "../../../network/processor/gossipHandlers.js";
 import {CommitteeSubscription} from "../../../network/subnets/index.js";
 import {callInNextEventLoop} from "../../../util/eventLoop.js";
@@ -1329,16 +1330,22 @@ export function getValidatorApi(
         }
         const {executionPayload, executionRequests, blobsBundle, parentBlockRoot} = produceResult as ProduceFullGloas;
 
+        const executionPayloadEnvelope: gloas.ExecutionPayloadEnvelope = {
+          payload: executionPayload,
+          executionRequests,
+          builderIndex: BUILDER_INDEX_SELF_BUILD,
+          beaconBlockRoot: fromHex(blockRoot),
+          parentBeaconBlockRoot: parentBlockRoot,
+        };
+        if (isForkPostHeze(produceResult.fork)) {
+          (executionPayloadEnvelope as heze.ExecutionPayloadEnvelope).omissionClaims = omissionClaimsForEnvelope(
+            toRootHex(executionPayload.blockHash)
+          );
+        }
+
         const blockContents: gloas.BlockContents = {
           block: block as gloas.BeaconBlock,
-          executionPayloadEnvelope: {
-            payload: executionPayload,
-            executionRequests,
-            builderIndex: BUILDER_INDEX_SELF_BUILD,
-            beaconBlockRoot: fromHex(blockRoot),
-            parentBeaconBlockRoot: parentBlockRoot,
-            omissionClaims: omissionClaimsForEnvelope(toRootHex(executionPayload.blockHash)),
-          },
+          executionPayloadEnvelope,
           kzgProofs: blobsBundle.proofs,
           blobs: blobsBundle.blobs,
         };
@@ -2392,8 +2399,12 @@ export function getValidatorApi(
         builderIndex: BUILDER_INDEX_SELF_BUILD,
         beaconBlockRoot,
         parentBeaconBlockRoot: parentBlockRoot,
-        omissionClaims: omissionClaimsForEnvelope(toRootHex(executionPayload.blockHash)),
       };
+      if (isForkPostHeze(fork)) {
+        (envelope as heze.ExecutionPayloadEnvelope).omissionClaims = omissionClaimsForEnvelope(
+          toRootHex(executionPayload.blockHash)
+        );
+      }
 
       logger.info("Produced execution payload envelope", {
         slot,

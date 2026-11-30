@@ -777,7 +777,6 @@ describe("api/validator - produceBlockV4", () => {
       builderIndex: BUILDER_INDEX_SELF_BUILD,
       beaconBlockRoot,
       parentBeaconBlockRoot: produceResult.parentBlockRoot,
-      omissionClaims: [],
     };
 
     const blockResponse = await api.produceBlockV4({

@@ -1,23 +1,23 @@
 import {describe, expect, it} from "vitest";
-import {gloas, ssz} from "@lodestar/types";
+import {heze, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {ExecutionPayloadEnvelopeErrorCode} from "../../../../src/chain/errors/index.js";
 import {IBeaconChain} from "../../../../src/chain/index.js";
 import {validateGossipExecutionPayloadEnvelope} from "../../../../src/chain/validation/executionPayloadEnvelope.js";
 
 describe("chain / validation / executionPayloadEnvelope omission claims root", () => {
-  const claims: gloas.OmissionClaim[] = [{transactionHash: new Uint8Array(32).fill(0x11), evaluationIndex: 1n}];
+  const claims: heze.OmissionClaim[] = [{transactionHash: new Uint8Array(32).fill(0x11), evaluationIndex: 1n}];
 
   async function validationErrorCode(
-    envelopeClaims: gloas.OmissionClaim[],
-    committedClaims: gloas.OmissionClaim[]
+    envelopeClaims: heze.OmissionClaim[],
+    committedClaims: heze.OmissionClaim[]
   ): Promise<string | undefined> {
-    const signedEnvelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
+    const signedEnvelope = ssz.heze.SignedExecutionPayloadEnvelope.defaultValue();
     const envelope = signedEnvelope.message;
     envelope.payload.slotNumber = 5;
     envelope.omissionClaims = envelopeClaims;
     const bid = ssz.heze.ExecutionPayloadBid.defaultValue();
-    bid.omissionClaimsRoot = ssz.gloas.OmissionClaims.hashTreeRoot(committedClaims);
+    bid.omissionClaimsRoot = ssz.heze.OmissionClaims.hashTreeRoot(committedClaims);
     bid.executionRequestsRoot = ssz.gloas.ExecutionRequests.hashTreeRoot(envelope.executionRequests);
     const chain = {
       config: {getForkName: () => "heze"},

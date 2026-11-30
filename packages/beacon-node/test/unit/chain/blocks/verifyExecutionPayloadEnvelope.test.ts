@@ -2,7 +2,7 @@ import {describe, expect, it} from "vitest";
 import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import type {IBeaconStateViewGloas} from "@lodestar/state-transition";
-import {gloas, ssz} from "@lodestar/types";
+import {heze, ssz} from "@lodestar/types";
 import {verifyExecutionPayloadEnvelope} from "../../../../src/chain/blocks/verifyExecutionPayloadEnvelope.js";
 
 describe("chain / blocks / verifyExecutionPayloadEnvelope omission claims root", () => {
@@ -20,16 +20,16 @@ describe("chain / blocks / verifyExecutionPayloadEnvelope omission claims root",
     }),
     new Uint8Array(32)
   );
-  const claims: gloas.OmissionClaim[] = [
+  const claims: heze.OmissionClaim[] = [
     {transactionHash: new Uint8Array(32).fill(0x11), evaluationIndex: 0n},
     {transactionHash: new Uint8Array(32).fill(0x22), evaluationIndex: 3n},
   ];
 
-  function verify(envelopeClaims: gloas.OmissionClaim[], committedClaims: gloas.OmissionClaim[]): void {
+  function verify(envelopeClaims: heze.OmissionClaim[], committedClaims: heze.OmissionClaim[]): void {
     const stateRoot = new Uint8Array(32).fill(0x55);
     const latestBlockHeader = ssz.phase0.BeaconBlockHeader.defaultValue();
     const bid = ssz.heze.ExecutionPayloadBid.defaultValue();
-    bid.omissionClaimsRoot = ssz.gloas.OmissionClaims.hashTreeRoot(committedClaims);
+    bid.omissionClaimsRoot = ssz.heze.OmissionClaims.hashTreeRoot(committedClaims);
     const state = {
       latestBlockHeader,
       hashTreeRoot: () => stateRoot,
@@ -38,7 +38,7 @@ describe("chain / blocks / verifyExecutionPayloadEnvelope omission claims root",
       genesisTime: 0,
       payloadExpectedWithdrawals: [],
     } as unknown as IBeaconStateViewGloas;
-    const envelope = ssz.gloas.ExecutionPayloadEnvelope.defaultValue();
+    const envelope = ssz.heze.ExecutionPayloadEnvelope.defaultValue();
     envelope.beaconBlockRoot = ssz.phase0.BeaconBlockHeader.hashTreeRoot({...latestBlockHeader, stateRoot});
     envelope.omissionClaims = envelopeClaims;
     bid.executionRequestsRoot = ssz.gloas.ExecutionRequests.hashTreeRoot(envelope.executionRequests);

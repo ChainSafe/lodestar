@@ -1,6 +1,6 @@
 import {beforeEach, describe, expect, it, vi} from "vitest";
 import {ForkName, INCLUSION_LIST_COMMITTEE_SIZE} from "@lodestar/params";
-import {gloas, ssz} from "@lodestar/types";
+import {heze, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {IJsonRpcHttpClient, JsonRpcHttpClientEventEmitter} from "../../../src/execution/engine/jsonRpcHttpClient.js";
 import {JsonRpcEngineTransport} from "../../../src/execution/engine/jsonRpcTransport.js";
@@ -22,11 +22,11 @@ describe("ExecutionEngine / JsonRpcEngineTransport newPayload", () => {
     return lists;
   }
 
-  function claimsWith(byte: number, evaluationIndex: bigint): gloas.OmissionClaim[] {
+  function claimsWith(byte: number, evaluationIndex: bigint): heze.OmissionClaim[] {
     return [{transactionHash: new Uint8Array(32).fill(byte), evaluationIndex}];
   }
 
-  function newPayload(lists?: Uint8Array[][], claims?: gloas.OmissionClaim[]): Promise<unknown> {
+  function newPayload(lists?: Uint8Array[][], claims?: heze.OmissionClaim[]): Promise<unknown> {
     return transport.newPayload(
       ForkName.heze,
       payload,

@@ -1,10 +1,10 @@
 import {BeaconConfig} from "@lodestar/config";
+import {isForkPostHeze} from "@lodestar/params";
 import {
   type IBeaconStateViewGloas,
   computeTimeAtSlot,
   getExecutionPayloadEnvelopeSignatureSet,
 } from "@lodestar/state-transition";
-import {isForkPostHeze} from "@lodestar/params";
 import {gloas, heze, ssz} from "@lodestar/types";
 import {byteArrayEquals, toHex, toRootHex} from "@lodestar/utils";
 import {IBlsVerifier} from "../bls/index.js";
@@ -83,7 +83,9 @@ export function verifyExecutionPayloadEnvelope(
   // should not use state.slot, it does not work for skipped slot checkpoint sync
   const blockSlot = state.latestBlockHeader.slot;
   if (isForkPostHeze(config.getForkName(blockSlot))) {
-    const omissionClaimsRoot = ssz.gloas.OmissionClaims.hashTreeRoot(envelope.omissionClaims);
+    const omissionClaimsRoot = ssz.heze.OmissionClaims.hashTreeRoot(
+      (envelope as heze.ExecutionPayloadEnvelope).omissionClaims
+    );
     const bidOmissionClaimsRoot = (bid as heze.ExecutionPayloadBid).omissionClaimsRoot;
     if (!byteArrayEquals(omissionClaimsRoot, bidOmissionClaimsRoot)) {
       throw new Error(

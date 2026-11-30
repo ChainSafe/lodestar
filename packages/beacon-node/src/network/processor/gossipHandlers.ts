@@ -1163,7 +1163,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
 
           if (e.action === GossipAction.REJECT) {
             chain.persistInvalidSszValue(
-              ssz.gloas.SignedExecutionPayloadEnvelope,
+              chain.config.getPostGloasForkTypes(slot).SignedExecutionPayloadEnvelope,
               signedEnvelope,
               `gossip_reject_slot_${slot}`
             );

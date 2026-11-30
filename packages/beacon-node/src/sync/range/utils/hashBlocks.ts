@@ -1,8 +1,9 @@
 import {digest} from "@chainsafe/as-sha256";
-import {RootHex, Slot, ssz} from "@lodestar/types";
+import {RootHex, Slot, sszTypesFor} from "@lodestar/types";
 import {fromHex, toRootHex} from "@lodestar/utils";
 import {IBlockInput} from "../../../chain/blocks/blockInput/types.js";
 import {PayloadEnvelopeInput} from "../../../chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
+import {getEnvelopeFork} from "../../../util/envelopeFork.js";
 
 const ROOT_SIZE = 32;
 const SIGNATURE_SIZE = 96;
@@ -52,7 +53,12 @@ export function hashBlocks(blocks: IBlockInput[], payloadEnvelopes: Map<Slot, Pa
   for (const [, envelope] of envelopes) {
     const signedEnvelope = envelope.getPayloadEnvelope();
     // envelope's root is cached thanks to cachePermanentRootStruct, so this avoids re-hashing
-    buf.set(ssz.gloas.ExecutionPayloadEnvelope.hashTreeRoot(signedEnvelope.message), offset);
+    buf.set(
+      sszTypesFor(getEnvelopeFork(signedEnvelope.message)).ExecutionPayloadEnvelope.hashTreeRoot(
+        signedEnvelope.message
+      ),
+      offset
+    );
     offset += ROOT_SIZE;
     buf.set(signedEnvelope.signature, offset);
     offset += SIGNATURE_SIZE;

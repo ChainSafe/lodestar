@@ -404,7 +404,7 @@ export async function produceBlockBody<T extends BlockType>(
         ),
         false
       );
-      (bid as heze.ExecutionPayloadBid).omissionClaimsRoot = ssz.gloas.OmissionClaims.hashTreeRoot(
+      (bid as heze.ExecutionPayloadBid).omissionClaimsRoot = ssz.heze.OmissionClaims.hashTreeRoot(
         omissionClaimsForEnvelope(toRootHex(executionPayload.blockHash))
       );
     }

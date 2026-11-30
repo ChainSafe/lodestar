@@ -332,6 +332,10 @@ type TypesByFork = {
     SignedAggregateAndProof: gloas.SignedAggregateAndProof;
     ExecutionRequests: gloas.ExecutionRequests;
     ExecutionPayloadBid: gloas.ExecutionPayloadBid;
+    ExecutionPayloadEnvelope: gloas.ExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelope: gloas.SignedExecutionPayloadEnvelope;
+    ExecutionPayloadHeaderEnvelope: gloas.ExecutionPayloadHeaderEnvelope;
+    SignedExecutionPayloadHeaderEnvelope: gloas.SignedExecutionPayloadHeaderEnvelope;
     DataColumnSidecar: gloas.DataColumnSidecar;
     DataColumnSidecars: gloas.DataColumnSidecars;
   };
@@ -374,6 +378,10 @@ type TypesByFork = {
     SignedAggregateAndProof: gloas.SignedAggregateAndProof;
     ExecutionRequests: gloas.ExecutionRequests;
     ExecutionPayloadBid: heze.ExecutionPayloadBid;
+    ExecutionPayloadEnvelope: heze.ExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelope: heze.SignedExecutionPayloadEnvelope;
+    ExecutionPayloadHeaderEnvelope: heze.ExecutionPayloadHeaderEnvelope;
+    SignedExecutionPayloadHeaderEnvelope: heze.SignedExecutionPayloadHeaderEnvelope;
     DataColumnSidecar: gloas.DataColumnSidecar;
     DataColumnSidecars: gloas.DataColumnSidecars;
   };

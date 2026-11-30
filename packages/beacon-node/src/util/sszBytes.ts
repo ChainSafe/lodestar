@@ -570,8 +570,8 @@ export function computeMaxGloasDataColumnSidecarSize(config: ChainForkConfig): n
  *    ├─ 8 bytes: builderIndex          (offset 108-115)
  *    ├─ 32 bytes: beaconBlockRoot      (offset 116-147)
  *    ├─ 32 bytes: parentBeaconBlockRoot (offset 148-179) — new in Gloas alpha.6 (consensus-specs#5152)
- *    ├─ 4 bytes: omissionClaims offset (offset 180-183)
- *    └─ variable: payload data (starts at envelope + 84)
+ *    ├─ 4 bytes: omissionClaims offset (offset 180-183) — Heze only (consensus-specs#5698)
+ *    └─ variable: payload data (starts at envelope + 80 in Gloas, envelope + 84 in Heze)
  *       └─ ExecutionPayload fixed portion includes slotNumber at offset 532
  */
 const SIGNED_EXECUTION_PAYLOAD_ENVELOPE_MESSAGE_OFFSET = 4;
@@ -588,14 +588,22 @@ const BEACON_BLOCK_ROOT_OFFSET_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE =
   EXECUTION_PAYLOAD_ENVELOPE_REQUESTS_OFFSET +
   EXECUTION_PAYLOAD_ENVELOPE_BUILDER_INDEX_SIZE; // 116
 
-// Envelope fixed portion: payload_offset(4) + requests_offset(4) + builderIndex(8) + beaconBlockRoot(32) + parentBeaconBlockRoot(32) + omissionClaims_offset(4) = 84
-const EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE =
+// Gloas envelope fixed portion: payload_offset(4) + requests_offset(4) + builderIndex(8) + beaconBlockRoot(32) + parentBeaconBlockRoot(32) = 80
+const EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE_GLOAS =
   EXECUTION_PAYLOAD_ENVELOPE_PAYLOAD_OFFSET +
   EXECUTION_PAYLOAD_ENVELOPE_REQUESTS_OFFSET +
   EXECUTION_PAYLOAD_ENVELOPE_BUILDER_INDEX_SIZE +
   ROOT_SIZE +
-  ROOT_SIZE +
-  EXECUTION_PAYLOAD_ENVELOPE_OMISSION_CLAIMS_OFFSET; // 84
+  ROOT_SIZE; // 80
+
+const EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE_HEZE =
+  EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE_GLOAS + EXECUTION_PAYLOAD_ENVELOPE_OMISSION_CLAIMS_OFFSET; // 84
+
+function getExecutionPayloadEnvelopeFixedSize(fork: ForkName): number {
+  return isForkPostHeze(fork)
+    ? EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE_HEZE
+    : EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE_GLOAS;
+}
 
 // slotNumber offset within ExecutionPayload fixed portion:
 // parentHash(32) + feeRecipient(20) + stateRoot(32) + receiptsRoot(32) + logsBloom(256) +
@@ -604,19 +612,35 @@ const EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE =
 // withdrawals_offset(4) + blobGasUsed(8) + excessBlobGas(8) + blockAccessList_offset(4) = 532
 const SLOT_NUMBER_OFFSET_IN_EXECUTION_PAYLOAD = 532;
 
-// Payload data starts right after the envelope's fixed portion
 const ENVELOPE_START_IN_SIGNED =
   SIGNED_EXECUTION_PAYLOAD_ENVELOPE_MESSAGE_OFFSET + SIGNED_EXECUTION_PAYLOAD_ENVELOPE_SIGNATURE_SIZE; // 100
 
-const SLOT_OFFSET_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE =
-  ENVELOPE_START_IN_SIGNED + EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE + SLOT_NUMBER_OFFSET_IN_EXECUTION_PAYLOAD; // 100 + 84 + 532 = 716
-
-export function getSlotFromExecutionPayloadEnvelopeSerialized(data: Uint8Array): Slot | null {
-  if (data.length < SLOT_OFFSET_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE + SLOT_SIZE) {
+export function getForkFromExecutionPayloadEnvelopeSerialized(data: Uint8Array): ForkPostGloas | null {
+  if (data.length < ENVELOPE_START_IN_SIGNED + EXECUTION_PAYLOAD_ENVELOPE_PAYLOAD_OFFSET) {
     return null;
   }
 
-  return getSlotFromOffset(data, SLOT_OFFSET_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE);
+  const payloadOffset = new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(
+    ENVELOPE_START_IN_SIGNED,
+    true
+  );
+  if (payloadOffset === EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE_GLOAS) {
+    return ForkName.gloas;
+  }
+  if (payloadOffset === EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE_HEZE) {
+    return ForkName.heze;
+  }
+  return null;
+}
+
+export function getSlotFromExecutionPayloadEnvelopeSerialized(data: Uint8Array, fork: ForkName): Slot | null {
+  const slotOffset =
+    ENVELOPE_START_IN_SIGNED + getExecutionPayloadEnvelopeFixedSize(fork) + SLOT_NUMBER_OFFSET_IN_EXECUTION_PAYLOAD; // 712 Gloas, 716 Heze
+  if (data.length < slotOffset + SLOT_SIZE) {
+    return null;
+  }
+
+  return getSlotFromOffset(data, slotOffset);
 }
 
 export function getBeaconBlockRootFromExecutionPayloadEnvelopeSerialized(data: Uint8Array): RootHex | null {
@@ -633,27 +657,27 @@ export function getBeaconBlockRootFromExecutionPayloadEnvelopeSerialized(data: U
   return "0x" + blockRootBuf.toString("hex");
 }
 
-// transactions offset within ExecutionPayload fixed portion, see SLOT_NUMBER_OFFSET_IN_EXECUTION_PAYLOAD:
-// everything up to and including blockHash(32) = 504, followed by withdrawals_offset(4)
-const PAYLOAD_START_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE =
-  ENVELOPE_START_IN_SIGNED + EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE; // 184
-const TRANSACTIONS_OFFSET_POSITION_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE =
-  PAYLOAD_START_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE + 504; // 688
-const WITHDRAWALS_OFFSET_POSITION_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE =
-  TRANSACTIONS_OFFSET_POSITION_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE + 4; // 692
-
 /**
  * Transaction count of the payload, read from the SSZ offsets without deserializing the envelope.
  * Returns null on malformed offsets, deserialization reports the exact error.
  */
-export function getTransactionCountFromExecutionPayloadEnvelopeSerialized(data: Uint8Array): number | null {
-  if (data.length < WITHDRAWALS_OFFSET_POSITION_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE + 4) {
+export function getTransactionCountFromExecutionPayloadEnvelopeSerialized(
+  data: Uint8Array,
+  fork: ForkName
+): number | null {
+  // transactions offset within ExecutionPayload fixed portion, see SLOT_NUMBER_OFFSET_IN_EXECUTION_PAYLOAD:
+  // everything up to and including blockHash(32) = 504, followed by withdrawals_offset(4)
+  const payloadStart = ENVELOPE_START_IN_SIGNED + getExecutionPayloadEnvelopeFixedSize(fork); // 180 Gloas, 184 Heze
+  const transactionsOffsetPosition = payloadStart + 504;
+  const withdrawalsOffsetPosition = transactionsOffsetPosition + 4;
+
+  if (data.length < withdrawalsOffsetPosition + 4) {
     return null;
   }
 
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  const transactionsOffset = view.getUint32(TRANSACTIONS_OFFSET_POSITION_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE, true);
-  const withdrawalsOffset = view.getUint32(WITHDRAWALS_OFFSET_POSITION_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE, true);
+  const transactionsOffset = view.getUint32(transactionsOffsetPosition, true);
+  const withdrawalsOffset = view.getUint32(withdrawalsOffsetPosition, true);
   if (transactionsOffset > withdrawalsOffset) {
     return null;
   }
@@ -661,7 +685,7 @@ export function getTransactionCountFromExecutionPayloadEnvelopeSerialized(data: 
     return 0;
   }
 
-  const transactionsStart = PAYLOAD_START_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE + transactionsOffset;
+  const transactionsStart = payloadStart + transactionsOffset;
   if (transactionsStart + 4 > data.length) {
     return null;
   }

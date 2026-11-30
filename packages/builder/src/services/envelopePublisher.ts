@@ -1,5 +1,5 @@
 import {type ApiClient, routes} from "@lodestar/api";
-import {type BuilderIndex, type RootHex, type gloas, ssz} from "@lodestar/types";
+import {type BuilderIndex, type RootHex, type gloas, type heze, ssz} from "@lodestar/types";
 import {LodestarError, defer, toRootHex} from "@lodestar/utils";
 import type {BidIdentity, BidLedger} from "./bidLedger.js";
 import type {BuilderSigner} from "./builderSigner.js";
@@ -80,7 +80,11 @@ export class EnvelopePublisher {
       );
     }
 
-    const envelopeRoot = toRootHex(ssz.gloas.ExecutionPayloadEnvelope.hashTreeRoot(envelope));
+    const envelopeRoot = toRootHex(
+      "omissionClaims" in envelope
+        ? ssz.heze.ExecutionPayloadEnvelope.hashTreeRoot(envelope as heze.ExecutionPayloadEnvelope)
+        : ssz.gloas.ExecutionPayloadEnvelope.hashTreeRoot(envelope)
+    );
     ledger.recordReveal(identity.slot, identity.blockRoot, identity.blockHash, envelopeRoot);
     if (ledger.hasPublishedReveal(identity.blockRoot)) {
       return {status: "duplicate"};

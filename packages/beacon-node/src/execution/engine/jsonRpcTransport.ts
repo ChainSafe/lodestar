@@ -1,5 +1,5 @@
 import {ForkName, ForkSeq} from "@lodestar/params";
-import {ExecutionPayload, ExecutionRequests, Root, RootHex, bellatrix, gloas} from "@lodestar/types";
+import {ExecutionPayload, ExecutionRequests, Root, RootHex, bellatrix, heze} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {strip0xPrefix} from "@lodestar/utils";
 import {
@@ -72,7 +72,7 @@ export class JsonRpcEngineTransport implements IEngineTransport {
     parentBeaconBlockRoot?: Root,
     executionRequests?: ExecutionRequests,
     inclusionListsByPosition?: Uint8Array[][],
-    omissionClaims?: gloas.OmissionClaim[]
+    omissionClaims?: heze.OmissionClaim[]
   ): Promise<PayloadStatusResult> {
     const serializedExecutionPayload = serializeExecutionPayload(fork, executionPayload);
 

@@ -1,6 +1,7 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {Db, Repository} from "@lodestar/db";
-import {Root, gloas, ssz} from "@lodestar/types";
+import {Root, gloas, ssz, sszTypesFor} from "@lodestar/types";
+import {getForkFromExecutionPayloadEnvelopeSerialized} from "../../util/sszBytes.js";
 import {Bucket, getBucketNameByValue} from "../buckets.js";
 
 type BlockRoot = Root;
@@ -14,6 +15,20 @@ export class ExecutionPayloadEnvelopeRepository extends Repository<BlockRoot, gl
   constructor(config: ChainForkConfig, db: Db) {
     const bucket = Bucket.gloas_executionPayloadEnvelope;
     super(config, db, bucket, ssz.gloas.SignedExecutionPayloadEnvelope, getBucketNameByValue(bucket));
+  }
+
+  encodeValue(value: gloas.SignedExecutionPayloadEnvelope): Uint8Array {
+    return this.config
+      .getPostGloasForkTypes(value.message.payload.slotNumber)
+      .SignedExecutionPayloadEnvelope.serialize(value);
+  }
+
+  decodeValue(data: Uint8Array): gloas.SignedExecutionPayloadEnvelope {
+    const fork = getForkFromExecutionPayloadEnvelopeSerialized(data);
+    if (fork === null) {
+      throw Error("Unrecognized SignedExecutionPayloadEnvelope layout");
+    }
+    return sszTypesFor(fork).SignedExecutionPayloadEnvelope.deserialize(data);
   }
 
   /**

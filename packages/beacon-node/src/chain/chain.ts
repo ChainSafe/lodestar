@@ -989,7 +989,9 @@ export class BeaconChain implements IBeaconChain {
       const payloadInput = this.seenPayloadEnvelopeInputCache.get(blockRootHex);
       if (payloadInput?.hasPayloadEnvelope()) {
         const envelope = payloadInput.getPayloadEnvelope();
-        out[i] = this.serializedCache.get(envelope) ?? ssz.gloas.SignedExecutionPayloadEnvelope.serialize(envelope);
+        out[i] =
+          this.serializedCache.get(envelope) ??
+          this.config.getPostGloasForkTypes(blockSlot).SignedExecutionPayloadEnvelope.serialize(envelope);
         continue;
       }
 
@@ -1026,7 +1028,9 @@ export class BeaconChain implements IBeaconChain {
           );
           continue;
         }
-        out[headerEnvelopeIdxs[j]] = ssz.gloas.SignedExecutionPayloadEnvelope.serialize(result);
+        out[headerEnvelopeIdxs[j]] = this.config
+          .getPostGloasForkTypes(result.message.payload.slotNumber)
+          .SignedExecutionPayloadEnvelope.serialize(result);
       }
     }
 
@@ -1049,7 +1053,9 @@ export class BeaconChain implements IBeaconChain {
     if (archivedBytes === null) return null;
     const archived = decodeArchivedEnvelope(archivedBytes);
     if (archived.envelopeBytes !== undefined) {
-      return ssz.gloas.SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes);
+      return this.config
+        .getPostGloasForkTypes(blockSlot)
+        .SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes);
     }
     const [result] = await reconstructExecutionPayloadEnvelopes(this.executionEngine, this.metrics, [
       archived.headerEnvelope,
@@ -1081,7 +1087,9 @@ export class BeaconChain implements IBeaconChain {
     }
     const archived = decodeArchivedEnvelope(archivedBytes);
     return archived.envelopeBytes !== undefined
-      ? ssz.gloas.SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes).message.executionRequests
+      ? this.config
+          .getPostGloasForkTypes(parentBlockSlot)
+          .SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes).message.executionRequests
       : archived.headerEnvelope.message.executionRequests;
   }
 
@@ -1619,7 +1627,7 @@ export class BeaconChain implements IBeaconChain {
     const blockRoot = toRootHex(envelope.beaconBlockRoot);
     void this.persistSszObject(
       "ExecutionPayloadEnvelope",
-      ssz.gloas.ExecutionPayloadEnvelope.serialize(envelope),
+      this.config.getPostGloasForkTypes(envelope.payload.slotNumber).ExecutionPayloadEnvelope.serialize(envelope),
       blockRoot,
       "produced_execution_payload_envelope"
     ).catch((e) => {

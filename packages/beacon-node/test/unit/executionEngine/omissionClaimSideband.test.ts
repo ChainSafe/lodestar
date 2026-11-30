@@ -43,11 +43,11 @@ describe("omissionClaimSideband", () => {
     const envelopeClaims = omissionClaimsForEnvelope(blockHash);
     expect(envelopeClaims[0].evaluationIndex).toBe(maxIndex);
 
-    const serialized = ssz.gloas.OmissionClaims.serialize(envelopeClaims);
-    const deserialized = ssz.gloas.OmissionClaims.deserialize(serialized);
+    const serialized = ssz.heze.OmissionClaims.serialize(envelopeClaims);
+    const deserialized = ssz.heze.OmissionClaims.deserialize(serialized);
     expect(deserialized[0].evaluationIndex).toBe(maxIndex);
-    expect(toHex(ssz.gloas.OmissionClaims.hashTreeRoot(deserialized))).toBe(
-      toHex(ssz.gloas.OmissionClaims.hashTreeRoot(envelopeClaims))
+    expect(toHex(ssz.heze.OmissionClaims.hashTreeRoot(deserialized))).toBe(
+      toHex(ssz.heze.OmissionClaims.hashTreeRoot(envelopeClaims))
     );
 
     expect(serializeOmissionClaims(deserialized)).toEqual([hugeClaim]);
