@@ -71,7 +71,6 @@ import {
   toRootHex,
 } from "@lodestar/utils";
 import {ZERO_HASH_HEX} from "../../constants/index.js";
-import {omissionClaimsForEnvelope} from "../../execution/engine/omissionClaimSideband.js";
 import {numToQuantity} from "../../execution/engine/utils.js";
 import {IExecutionBuilder, PayloadAttributes, PayloadId} from "../../execution/index.js";
 import {getShufflingDependentRoot} from "../../util/dependentRoot.js";
@@ -136,6 +135,7 @@ export type ProduceFullGloas = {
   blobsBundle: BlobsBundle<ForkPostGloas>;
   cells: fulu.Cell[][];
   parentBlockRoot: Root;
+  omissionClaims?: heze.OmissionClaim[];
 };
 export type ProduceFullFulu = {
   type: BlockType.Full;
@@ -405,7 +405,7 @@ export async function produceBlockBody<T extends BlockType>(
         false
       );
       (bid as heze.ExecutionPayloadBid).omissionClaimsRoot = ssz.heze.OmissionClaims.hashTreeRoot(
-        omissionClaimsForEnvelope(toRootHex(executionPayload.blockHash))
+        payloadRes.omissionClaims ?? []
       );
     }
     const signedBid: gloas.SignedExecutionPayloadBid = {
@@ -435,6 +435,7 @@ export async function produceBlockBody<T extends BlockType>(
     gloasResult.blobsBundle = blobsBundle;
     gloasResult.cells = cells;
     gloasResult.parentBlockRoot = fromHex(parentBlock.blockRoot);
+    gloasResult.omissionClaims = payloadRes.omissionClaims;
 
     const fetchedTime = Date.now() / 1000 - computeTimeAtSlot(this.config, blockSlot, this.genesisTime);
     this.metrics?.blockPayload.payloadFetchedTime.observe({prepType}, fetchedTime);

@@ -99,7 +99,6 @@ import {ZERO_HASH} from "../../../constants/index.js";
 import {BuilderApiBid, decodeBuilderUrl} from "../../../execution/builder/apiClient.js";
 import {BuilderStatus, NoBidReceived} from "../../../execution/builder/http.js";
 import {getBuilderBidTotalGwei, validateBuilderApiExecutionPayloadBid} from "../../../execution/builder/validateBid.js";
-import {omissionClaimsForEnvelope} from "../../../execution/engine/omissionClaimSideband.js";
 import {validateGossipFnRetryUnknownRoot} from "../../../network/processor/gossipHandlers.js";
 import {CommitteeSubscription} from "../../../network/subnets/index.js";
 import {callInNextEventLoop} from "../../../util/eventLoop.js";
@@ -1328,7 +1327,8 @@ export function getValidatorApi(
         ) {
           throw Error(`Missing cached block production result for produced block slot=${slot} blockRoot=${blockRoot}`);
         }
-        const {executionPayload, executionRequests, blobsBundle, parentBlockRoot} = produceResult as ProduceFullGloas;
+        const {executionPayload, executionRequests, blobsBundle, parentBlockRoot, omissionClaims} =
+          produceResult as ProduceFullGloas;
 
         const executionPayloadEnvelope: gloas.ExecutionPayloadEnvelope = {
           payload: executionPayload,
@@ -1338,9 +1338,7 @@ export function getValidatorApi(
           parentBeaconBlockRoot: parentBlockRoot,
         };
         if (isForkPostHeze(produceResult.fork)) {
-          (executionPayloadEnvelope as heze.ExecutionPayloadEnvelope).omissionClaims = omissionClaimsForEnvelope(
-            toRootHex(executionPayload.blockHash)
-          );
+          (executionPayloadEnvelope as heze.ExecutionPayloadEnvelope).omissionClaims = omissionClaims ?? [];
         }
 
         const blockContents: gloas.BlockContents = {
@@ -2379,7 +2377,7 @@ export function getValidatorApi(
         throw Error("Cached block production result is not full block");
       }
 
-      const {executionPayload, executionRequests, parentBlockRoot} = produceResult as ProduceFullGloas;
+      const {executionPayload, executionRequests, parentBlockRoot, omissionClaims} = produceResult as ProduceFullGloas;
 
       if (executionPayload === undefined) {
         // Blocks committing to a builder bid are cached as full but without payload data
@@ -2401,9 +2399,7 @@ export function getValidatorApi(
         parentBeaconBlockRoot: parentBlockRoot,
       };
       if (isForkPostHeze(fork)) {
-        (envelope as heze.ExecutionPayloadEnvelope).omissionClaims = omissionClaimsForEnvelope(
-          toRootHex(executionPayload.blockHash)
-        );
+        (envelope as heze.ExecutionPayloadEnvelope).omissionClaims = omissionClaims ?? [];
       }
 
       logger.info("Produced execution payload envelope", {

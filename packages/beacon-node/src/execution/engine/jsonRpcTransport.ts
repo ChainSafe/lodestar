@@ -12,12 +12,7 @@ import {
   VersionedHashes,
 } from "./interface.js";
 import {IJsonRpcHttpClient, JsonRpcHttpClientEventEmitter, ReqOpts} from "./jsonRpcHttpClient.js";
-import {
-  OmissionClaimRpc,
-  parseOmissionClaims,
-  recordOmissionClaims,
-  serializeOmissionClaims,
-} from "./omissionClaimSideband.js";
+import {OmissionClaimRpc, parseOmissionClaims, serializeOmissionClaims} from "./omissionClaimSideband.js";
 import {GetPayloadResult, IEngineTransport} from "./transport.js";
 import {
   BLOB_AND_PROOF_V2_RPC_BYTES,
@@ -209,9 +204,6 @@ export class JsonRpcEngineTransport implements IEngineTransport {
       EngineApiRpcParamTypes[typeof method]
     >({method, params: [payloadId]}, {...getPayloadOpts, signal});
     const omissionClaims = (payloadResponse as {omissionClaims?: OmissionClaimRpc[]}).omissionClaims;
-    if (omissionClaims !== undefined && "executionPayload" in payloadResponse) {
-      recordOmissionClaims(payloadResponse.executionPayload.blockHash, omissionClaims);
-    }
     const parsed = parseExecutionPayload(fork, payloadResponse);
     return omissionClaims === undefined ? parsed : {...parsed, omissionClaims: parseOmissionClaims(omissionClaims)};
   }
