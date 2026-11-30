@@ -4,13 +4,10 @@ import {ssz} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
 import {
   emptyInclusionLists,
-  getInclusionLists,
   getOmissionClaims,
-  listsFromFlat,
   omissionClaimsForEnvelope,
-  recordEnvelopeOmissionClaims,
-  recordInclusionLists,
   recordOmissionClaims,
+  serializeOmissionClaims,
 } from "../../../src/execution/engine/omissionClaimSideband.js";
 
 describe("omissionClaimSideband", () => {
@@ -33,9 +30,7 @@ describe("omissionClaimSideband", () => {
       {transactionHash: new Uint8Array(32).fill(0x11), evaluationIndex: 2n},
       {transactionHash: new Uint8Array(32).fill(0x22), evaluationIndex: 0n},
     ]);
-    const otherBlockHash = "0xcd" + "00".repeat(31);
-    recordEnvelopeOmissionClaims(otherBlockHash, envelopeClaims);
-    expect(getOmissionClaims(otherBlockHash)).toEqual([
+    expect(serializeOmissionClaims(envelopeClaims)).toEqual([
       claim,
       {transactionHash: "0x" + "22".repeat(32), evaluationIndex: "0x0"},
     ]);
@@ -55,24 +50,12 @@ describe("omissionClaimSideband", () => {
       toHex(ssz.gloas.OmissionClaims.hashTreeRoot(envelopeClaims))
     );
 
-    const otherBlockHash = "0xef" + "00".repeat(31);
-    recordEnvelopeOmissionClaims(otherBlockHash, deserialized);
-    expect(getOmissionClaims(otherBlockHash)).toEqual([hugeClaim]);
+    expect(serializeOmissionClaims(deserialized)).toEqual([hugeClaim]);
   });
 
   it("keeps one list per committee position", () => {
     expect(emptyInclusionLists()).toHaveLength(INCLUSION_LIST_COMMITTEE_SIZE);
-    const lists = listsFromFlat([Uint8Array.of(1), Uint8Array.of(2)]);
-    expect(lists).toHaveLength(INCLUSION_LIST_COMMITTEE_SIZE);
-    expect(lists[0]).toEqual([Uint8Array.of(1), Uint8Array.of(2)]);
-    expect(lists.slice(1).every((list) => list.length === 0)).toBe(true);
-  });
-
-  it("returns the grouped lists recorded at import", () => {
-    const lists = emptyInclusionLists();
-    lists[3] = [Uint8Array.of(0xaa)];
-    recordInclusionLists(blockHash, lists);
-    expect(getInclusionLists(blockHash)?.[3]).toEqual([Uint8Array.of(0xaa)]);
+    expect(emptyInclusionLists().every((list) => list.length === 0)).toBe(true);
   });
 
   it("evicts the oldest entries past 256 block hashes", () => {

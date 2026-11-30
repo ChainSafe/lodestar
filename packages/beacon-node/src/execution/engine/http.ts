@@ -220,11 +220,17 @@ export class ExecutionEngineHttp implements IExecutionEngine {
     versionedHashes?: VersionedHashes,
     parentBlockRoot?: Root,
     executionRequests?: ExecutionRequests,
-    inclusionListTransactions?: bellatrix.Transactions
+    inclusionListsByPosition?: Uint8Array[][],
+    omissionClaims?: gloas.OmissionClaim[]
   ): Promise<ExecutePayloadResponse> {
     // Validate before queueing, argument errors must not be reported as an unavailable execution client
-    if (ForkSeq[fork] >= ForkSeq.heze && inclusionListTransactions === undefined) {
-      throw Error(`inclusionListTransactions required in notifyNewPayload for fork=${fork}`);
+    if (ForkSeq[fork] >= ForkSeq.heze) {
+      if (inclusionListsByPosition === undefined) {
+        throw Error(`inclusionListsByPosition required in notifyNewPayload for fork=${fork}`);
+      }
+      if (omissionClaims === undefined) {
+        throw Error(`omissionClaims required in notifyNewPayload for fork=${fork}`);
+      }
     }
     if (ForkSeq[fork] >= ForkSeq.deneb) {
       if (versionedHashes === undefined) {
@@ -248,7 +254,8 @@ export class ExecutionEngineHttp implements IExecutionEngine {
             versionedHashes,
             parentBlockRoot,
             executionRequests,
-            inclusionListTransactions
+            inclusionListsByPosition,
+            omissionClaims
           )
         )
       );

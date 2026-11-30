@@ -1,4 +1,3 @@
-import {SerializedList} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
 import {
   ExecutionStatus,
@@ -17,13 +16,9 @@ import {
   isStatePostGloas,
   isStatePostHeze,
 } from "@lodestar/state-transition";
-import {RootHex, bellatrix} from "@lodestar/types";
+import {RootHex} from "@lodestar/types";
 import {isErrorAborted, toRootHex} from "@lodestar/utils";
-import {
-  emptyInclusionLists,
-  recordEnvelopeOmissionClaims,
-  recordInclusionLists,
-} from "../../execution/engine/omissionClaimSideband.js";
+import {emptyInclusionLists} from "../../execution/engine/omissionClaimSideband.js";
 import {ExecutionPayloadStatus} from "../../execution/index.js";
 import {getShufflingDependentRoot} from "../../util/dependentRoot.js";
 import {isQueueErrorAborted} from "../../util/queue/index.js";
@@ -212,8 +207,8 @@ export async function importExecutionPayload(
   // resolved from the parent, which is at or before that slot. Gossip validation only accepts lists whose dependent
   // block is in fork choice, so a dependent root fork choice cannot resolve (below the anchor after checkpoint sync)
   // keys no stored list
-  let inclusionListTransactions: bellatrix.Transactions | undefined;
   let inclusionListsByPosition: Uint8Array[][] | undefined;
+  let omissionClaims: typeof envelope.omissionClaims | undefined;
   if (isStatePostHeze(blockState)) {
     const inclusionListSlot = protoBlock.slot - 1;
     let dependentRoot: RootHex | null = null;
@@ -234,16 +229,11 @@ export async function importExecutionPayload(
         );
       }
     }
-    inclusionListTransactions =
-      dependentRoot === null
-        ? SerializedList.empty()
-        : this.inclusionListStore.getInclusionListTransactions(inclusionListSlot, dependentRoot, true);
     inclusionListsByPosition =
       dependentRoot === null
         ? emptyInclusionLists()
         : this.inclusionListStore.getInclusionListsByPosition(inclusionListSlot, dependentRoot, true);
-    recordInclusionLists(toRootHex(envelope.payload.blockHash), inclusionListsByPosition);
-    recordEnvelopeOmissionClaims(toRootHex(envelope.payload.blockHash), envelope.omissionClaims);
+    omissionClaims = envelope.omissionClaims;
   }
 
   // 4a. Run EL and signature verification in parallel
@@ -257,7 +247,8 @@ export async function importExecutionPayload(
       payloadInput.getVersionedHashes(),
       envelope.parentBeaconBlockRoot,
       envelope.executionRequests,
-      inclusionListTransactions
+      inclusionListsByPosition,
+      omissionClaims
     ),
 
     opts.validSignature === true
@@ -345,7 +336,7 @@ export async function importExecutionPayload(
   // A VALID payload that does not satisfy the inclusion list constraints is still imported, fork choice
   // only records the verdict so should_extend_payload moves the head to the EMPTY variant, which the next
   // proposer builds on.
-  if (inclusionListTransactions !== undefined && inclusionListsByPosition !== undefined) {
+  if (inclusionListsByPosition !== undefined) {
     const verdict = getInclusionListVerdict(execResult);
     const pending = execResult.status !== ExecutionPayloadStatus.VALID;
     if (!pending && verdict === null) {
@@ -365,18 +356,17 @@ export async function importExecutionPayload(
           payloadInput.getVersionedHashes(),
           envelope.parentBeaconBlockRoot,
           envelope.executionRequests,
-          inclusionListTransactions,
+          inclusionListsByPosition,
+          omissionClaims,
         ],
         blockHash: toRootHex(envelope.payload.blockHash),
-        inclusionLists: inclusionListsByPosition,
-        omissionClaims: envelope.omissionClaims,
       });
     } else if (!satisfied) {
       this.logger.verbose("Payload did not satisfy inclusion list constraints", {
         ...logCtx,
         blockHash: blockHashHex,
         status: execResult.status,
-        inclusionListTransactions: inclusionListTransactions.length,
+        inclusionListTransactions: inclusionListsByPosition.reduce((count, list) => count + list.length, 0),
       });
     }
   }

@@ -1,5 +1,5 @@
 import {ForkName, ForkSeq} from "@lodestar/params";
-import {ExecutionPayload, ExecutionRequests, Root, RootHex, bellatrix} from "@lodestar/types";
+import {ExecutionPayload, ExecutionRequests, Root, RootHex, bellatrix, gloas} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {strip0xPrefix} from "@lodestar/utils";
 import {
@@ -14,10 +14,9 @@ import {
 import {IJsonRpcHttpClient, JsonRpcHttpClientEventEmitter, ReqOpts} from "./jsonRpcHttpClient.js";
 import {
   OmissionClaimRpc,
-  getInclusionLists,
-  getOmissionClaims,
   parseOmissionClaims,
   recordOmissionClaims,
+  serializeOmissionClaims,
 } from "./omissionClaimSideband.js";
 import {GetPayloadResult, IEngineTransport} from "./transport.js";
 import {
@@ -72,7 +71,8 @@ export class JsonRpcEngineTransport implements IEngineTransport {
     versionedHashes?: VersionedHashes,
     parentBeaconBlockRoot?: Root,
     executionRequests?: ExecutionRequests,
-    inclusionListTransactions?: bellatrix.Transactions
+    inclusionListsByPosition?: Uint8Array[][],
+    omissionClaims?: gloas.OmissionClaim[]
   ): Promise<PayloadStatusResult> {
     const serializedExecutionPayload = serializeExecutionPayload(fork, executionPayload);
 
@@ -92,8 +92,11 @@ export class JsonRpcEngineTransport implements IEngineTransport {
           throw Error(`executionRequests required in notifyNewPayload for fork=${fork}`);
         }
         if (ForkSeq[fork] >= ForkSeq.heze) {
-          if (inclusionListTransactions === undefined) {
-            throw Error(`inclusionListTransactions required in notifyNewPayload for fork=${fork}`);
+          if (inclusionListsByPosition === undefined) {
+            throw Error(`inclusionListsByPosition required in notifyNewPayload for fork=${fork}`);
+          }
+          if (omissionClaims === undefined) {
+            throw Error(`omissionClaims required in notifyNewPayload for fork=${fork}`);
           }
           const method = "engine_newPayloadV6";
           return this.rpc.fetchWithRetries<
@@ -107,8 +110,8 @@ export class JsonRpcEngineTransport implements IEngineTransport {
                 serializedVersionedHashes,
                 serializedParentBeaconBlockRoot,
                 serializeExecutionRequests(fork, executionRequests),
-                serializeInclusionListsByPosition(serializedExecutionPayload.blockHash),
-                getOmissionClaims(serializedExecutionPayload.blockHash),
+                serializeInclusionListsByPosition(inclusionListsByPosition),
+                serializeOmissionClaims(omissionClaims),
               ],
             },
             notifyNewPayloadOpts
@@ -287,10 +290,6 @@ export class JsonRpcEngineTransport implements IEngineTransport {
   }
 }
 
-function serializeInclusionListsByPosition(blockHash: string): string[][] {
-  const lists = getInclusionLists(blockHash);
-  if (lists === undefined) {
-    throw Error(`Inclusion lists not recorded for payload blockHash=${blockHash}`);
-  }
+function serializeInclusionListsByPosition(lists: Uint8Array[][]): string[][] {
   return lists.map((list) => list.map((tx) => bytesToData(tx)));
 }

@@ -173,7 +173,8 @@ export interface IExecutionEngine {
     versionedHashes?: VersionedHashes,
     parentBeaconBlockRoot?: Root,
     executionRequests?: ExecutionRequests,
-    inclusionListTransactions?: bellatrix.Transactions
+    inclusionListsByPosition?: Uint8Array[][],
+    omissionClaims?: gloas.OmissionClaim[]
   ): Promise<ExecutePayloadResponse>;
 
   /**

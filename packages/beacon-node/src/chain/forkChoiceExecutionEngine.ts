@@ -7,10 +7,9 @@ import {
   LVHVerdictResult,
 } from "@lodestar/fork-choice";
 import {ForkName, ForkPostFulu} from "@lodestar/params";
-import {RootHex, bellatrix, gloas} from "@lodestar/types";
+import {RootHex, bellatrix} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {LogDataBasic, Logger} from "@lodestar/utils";
-import {recordEnvelopeOmissionClaims, recordInclusionLists} from "../execution/engine/omissionClaimSideband.js";
 import {ExecutionPayloadBodyV2} from "../execution/engine/types.js";
 import {DATA} from "../execution/engine/utils.js";
 import {
@@ -41,8 +40,6 @@ const MAX_PENDING_INCLUSION_LIST_VERDICTS = 256;
 export type PendingInclusionListVerdict = {
   newPayloadArgs: Parameters<IExecutionEngine["notifyNewPayload"]>;
   blockHash: RootHex;
-  inclusionLists: Uint8Array[][];
-  omissionClaims: gloas.OmissionClaim[];
 };
 
 export function getInclusionListVerdict(execResult: {
@@ -161,8 +158,6 @@ export class ForkChoiceExecutionEngine {
         this.pendingInclusionListVerdicts.delete(blockRoot);
         continue;
       }
-      recordInclusionLists(pending.blockHash, pending.inclusionLists);
-      recordEnvelopeOmissionClaims(pending.blockHash, pending.omissionClaims);
       let satisfied: boolean | null;
       try {
         const result = await this.engine.notifyNewPayload(...pending.newPayloadArgs);

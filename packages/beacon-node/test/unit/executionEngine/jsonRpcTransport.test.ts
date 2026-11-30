@@ -1,19 +1,14 @@
-import {mkdtempSync, writeFileSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
 import {beforeEach, describe, expect, it, vi} from "vitest";
 import {ForkName, INCLUSION_LIST_COMMITTEE_SIZE} from "@lodestar/params";
-import {ssz} from "@lodestar/types";
+import {gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {IJsonRpcHttpClient, JsonRpcHttpClientEventEmitter} from "../../../src/execution/engine/jsonRpcHttpClient.js";
 import {JsonRpcEngineTransport} from "../../../src/execution/engine/jsonRpcTransport.js";
-import {emptyInclusionLists, recordInclusionLists} from "../../../src/execution/engine/omissionClaimSideband.js";
+import {emptyInclusionLists} from "../../../src/execution/engine/omissionClaimSideband.js";
 
 describe("ExecutionEngine / JsonRpcEngineTransport newPayload", () => {
   const payload = {...ssz.gloas.ExecutionPayload.defaultValue(), blockHash: new Uint8Array(32).fill(0x77)};
   const blockHash = toRootHex(payload.blockHash);
-  const recordedLists = emptyInclusionLists();
-  recordedLists[2] = [Uint8Array.of(0xaa)];
 
   const fetchWithRetries = vi.fn();
   const transport = new JsonRpcEngineTransport({
@@ -21,62 +16,61 @@ describe("ExecutionEngine / JsonRpcEngineTransport newPayload", () => {
     emitter: new JsonRpcHttpClientEventEmitter(),
   } as unknown as IJsonRpcHttpClient);
 
-  async function newPayloadParams(): Promise<unknown[]> {
-    await transport.newPayload(
+  function listsWith(position: number, byte: number): Uint8Array[][] {
+    const lists = emptyInclusionLists();
+    lists[position] = [Uint8Array.of(byte)];
+    return lists;
+  }
+
+  function claimsWith(byte: number, evaluationIndex: bigint): gloas.OmissionClaim[] {
+    return [{transactionHash: new Uint8Array(32).fill(byte), evaluationIndex}];
+  }
+
+  function newPayload(lists?: Uint8Array[][], claims?: gloas.OmissionClaim[]): Promise<unknown> {
+    return transport.newPayload(
       ForkName.heze,
       payload,
       [],
       new Uint8Array(32),
-      ssz.electra.ExecutionRequests.defaultValue(),
-      payload.transactions
+      ssz.gloas.ExecutionRequests.defaultValue(),
+      lists,
+      claims
     );
-    return fetchWithRetries.mock.calls.at(-1)?.[0].params;
   }
 
   beforeEach(() => {
     fetchWithRetries.mockReset();
     fetchWithRetries.mockResolvedValue({status: "VALID", latestValidHash: blockHash, validationError: null});
-    delete process.env.FOCIL_DEV_EXTRA_IL_TXS;
   });
 
-  it("sends the recorded inclusion lists unchanged on every call", async () => {
-    recordInclusionLists(blockHash, recordedLists);
-    process.env.FOCIL_DEV_EXTRA_IL_TXS = "/nonexistent/extra-il.txt";
+  it("sends the lists and claims of each call even when the payload block hash is the same", async () => {
+    await Promise.all([
+      newPayload(listsWith(2, 0xaa), claimsWith(0x11, 1n)),
+      newPayload(listsWith(9, 0xbb), claimsWith(0x22, 2n ** 64n - 1n)),
+    ]);
 
-    const first = await newPayloadParams();
-    const second = await newPayloadParams();
-
+    const [first, second] = fetchWithRetries.mock.calls.map(([request]) => request.params);
     expect(first[4]).toHaveLength(INCLUSION_LIST_COMMITTEE_SIZE);
-    expect((first[4] as string[][])[2]).toEqual(["0xaa"]);
-    expect((first[4] as string[][])[0]).toEqual([]);
-    expect(second[4]).toEqual(first[4]);
-    expect(recordedLists[0]).toEqual([]);
+    expect(first[4][2]).toEqual(["0xaa"]);
+    expect(first[4][9]).toEqual([]);
+    expect(first[5]).toEqual([{transactionHash: `0x${"11".repeat(32)}`, evaluationIndex: "0x1"}]);
+    expect(second[4][9]).toEqual(["0xbb"]);
+    expect(second[4][2]).toEqual([]);
+    expect(second[5]).toEqual([{transactionHash: `0x${"22".repeat(32)}`, evaluationIndex: "0xffffffffffffffff"}]);
   });
 
-  it("does not add the committee position 0 transactions from the dev environment variable", async () => {
-    recordInclusionLists(blockHash, recordedLists);
-    const baseline = (await newPayloadParams())[4];
+  it("does not mutate the lists it is given", async () => {
+    const lists = listsWith(2, 0xaa);
+    await newPayload(lists, []);
+    await newPayload(lists, []);
 
-    const file = join(mkdtempSync(join(tmpdir(), "extra-il-")), "extra.txt");
-    writeFileSync(file, "0x02f8aa\n");
-    process.env.FOCIL_DEV_EXTRA_IL_TXS = file;
-
-    expect((await newPayloadParams())[4]).toEqual(baseline);
+    expect(lists[0]).toEqual([]);
+    expect(lists[2]).toEqual([Uint8Array.of(0xaa)]);
   });
 
-  it("rejects a payload without recorded inclusion lists instead of sending a flat list", async () => {
-    const unknown = {...payload, blockHash: new Uint8Array(32).fill(0x78)};
-
-    await expect(
-      transport.newPayload(
-        ForkName.heze,
-        unknown,
-        [],
-        new Uint8Array(32),
-        ssz.electra.ExecutionRequests.defaultValue(),
-        unknown.transactions
-      )
-    ).rejects.toThrow("Inclusion lists not recorded");
+  it("rejects a Heze payload without inclusion lists or omission claims", async () => {
+    await expect(newPayload(undefined, [])).rejects.toThrow("inclusionListsByPosition required");
+    await expect(newPayload(emptyInclusionLists(), undefined)).rejects.toThrow("omissionClaims required");
     expect(fetchWithRetries).not.toHaveBeenCalled();
   });
 });
