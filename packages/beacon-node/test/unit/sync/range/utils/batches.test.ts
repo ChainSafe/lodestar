@@ -227,10 +227,16 @@ describe("sync / range / batches", () => {
   });
 
   describe("classifyProcessingFault", () => {
-    function fakeBatch(startSlot: Slot, blockSlots: Slot[] = [], payloadSlots: Slot[] = []): Batch {
+    function fakeBatch(
+      startSlot: Slot,
+      blockSlots: Slot[] = [],
+      payloadSlots: Slot[] = [],
+      importedSlots: Slot[] = []
+    ): Batch {
       return {
         startSlot,
         count: SLOTS_PER_EPOCH,
+        hasFullPayload: (slot: Slot) => payloadSlots.includes(slot) || importedSlots.includes(slot),
         getBlocks: () => blockSlots.map((slot) => ({slot}) as IBlockInput),
         getPayloadEnvelopes: () =>
           payloadSlots.length > 0
@@ -255,6 +261,12 @@ describe("sync / range / batches", () => {
     const startSlot = 2 * SLOTS_PER_EPOCH;
     const prevStartSlot = startSlot - SLOTS_PER_EPOCH;
     const batch = fakeBatch(startSlot);
+
+    it("recognizes an imported FULL tail without a downloaded envelope", () => {
+      const err = parentError(BlockErrorCode.PARENT_PAYLOAD_UNKNOWN, startSlot + 1);
+      const previous = fakeBatch(prevStartSlot, [startSlot - 1], [], [startSlot - 1]);
+      expect(classifyProcessingFault(err, batch, previous)).toEqual({kind: ProcessingFaultKind.CurrentBatch});
+    });
 
     it("non-parent BlockError => CurrentBatch", () => {
       const signedBlock = ssz.phase0.SignedBeaconBlock.defaultValue();
@@ -359,6 +371,15 @@ describe("sync / range / batches", () => {
       it("PARENT_BLOCK_UNKNOWN after startSlot, parentBatch missing its tail block => Ambiguous", () => {
         const err = parentError(BlockErrorCode.PARENT_BLOCK_UNKNOWN, startSlot + 1);
         const parentBatch = fakeBatch(parentStartSlot, [parentTailSlot - 2]);
+        expect(classifyProcessingFault(err, batch, parentBatch)).toEqual({
+          kind: ProcessingFaultKind.Ambiguous,
+          parentBatch,
+        });
+      });
+
+      it("an imported FULL parent tail across zero-block batches remains ambiguous", () => {
+        const err = parentError(BlockErrorCode.PARENT_PAYLOAD_UNKNOWN, startSlot + 1);
+        const parentBatch = fakeBatch(parentStartSlot, [parentTailSlot], [], [parentTailSlot]);
         expect(classifyProcessingFault(err, batch, parentBatch)).toEqual({
           kind: ProcessingFaultKind.Ambiguous,
           parentBatch,

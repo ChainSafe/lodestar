@@ -1,6 +1,6 @@
 import {beforeEach, describe, expect, it} from "vitest";
 import {config} from "@lodestar/config/default";
-import {ForkName} from "@lodestar/params";
+import {ForkName, NUMBER_OF_COLUMNS} from "@lodestar/params";
 import {RootHex, gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {
@@ -12,6 +12,7 @@ import {BlockInputSource, IBlockInput} from "../../../../src/chain/blocks/blockI
 import {PayloadEnvelopeInput} from "../../../../src/chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {
   CreateFromBidProps,
+  CreateFromBlockProps,
   PayloadEnvelopeInputSource,
 } from "../../../../src/chain/blocks/payloadEnvelopeInput/types.js";
 import {
@@ -529,6 +530,7 @@ describe("cacheByRangeResponses", () => {
   const block = ssz.gloas.SignedBeaconBlock.defaultValue();
   block.message.slot = 5;
   block.message.body.signedExecutionPayloadBid.message.blockHash = Buffer.alloc(32, 0x11);
+  block.message.body.signedExecutionPayloadBid.message.blobKzgCommitments = [Buffer.alloc(48, 0x11)];
   const blockRoot = ssz.gloas.BeaconBlock.hashTreeRoot(block.message);
   const parentPayload: ParentPayload = {
     blockRoot,
@@ -543,10 +545,29 @@ describe("cacheByRangeResponses", () => {
   envelope.message.payload.slotNumber = block.message.slot;
   envelope.message.payload.blockHash = parentPayload.bid.blockHash;
 
-  function cacheParentEnvelope(entries: Map<RootHex, PayloadEnvelopeInput>): Map<number, PayloadEnvelopeInput> | null {
+  function cacheEnvelope(
+    entries: Map<RootHex, PayloadEnvelopeInput>,
+    {
+      inBatch = false,
+      imported = false,
+      existingInput,
+      columnSidecars = [],
+    }: {
+      inBatch?: boolean;
+      imported?: boolean;
+      existingInput?: PayloadEnvelopeInput;
+      columnSidecars?: gloas.DataColumnSidecar[];
+    } = {}
+  ): Map<number, PayloadEnvelopeInput> | null {
     const seenPayloadEnvelopeInputCache = {
-      add: (): PayloadEnvelopeInput => {
-        throw new Error("Not expected to add a block");
+      get: (root: RootHex) => entries.get(root),
+      add: (props: Omit<CreateFromBlockProps, "daOutOfRange">): PayloadEnvelopeInput => {
+        let entry = entries.get(props.blockRootHex);
+        if (entry === undefined) {
+          entry = PayloadEnvelopeInput.createFromBlock({...props, daOutOfRange: false});
+          entries.set(props.blockRootHex, entry);
+        }
+        return entry;
       },
       addFromBid: (props: Omit<CreateFromBidProps, "daOutOfRange">): PayloadEnvelopeInput => {
         let entry = entries.get(props.blockRootHex);
@@ -557,19 +578,35 @@ describe("cacheByRangeResponses", () => {
         return entry;
       },
     };
+    const child = ssz.gloas.SignedBeaconBlock.defaultValue();
+    child.message.slot = block.message.slot + 1;
+    child.message.parentRoot = blockRoot;
+    child.message.body.signedExecutionPayloadBid.message.parentBlockHash = parentPayload.bid.blockHash;
+    const childInput = BlockInputNoData.createFromBlock({
+      block: child,
+      blockRootHex: toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(child.message)),
+      forkName: ForkName.gloas,
+      source: BlockInputSource.byRange,
+      seenTimestampSec: 0,
+      daOutOfRange: false,
+    });
     return cacheByRangeResponses({
       cache: {
-        getByBlock: () => {
-          throw new Error("Not expected to add a block");
-        },
+        getByBlock: (props) =>
+          BlockInputNoData.createFromBlock({...props, block, forkName: ForkName.gloas, daOutOfRange: false}),
       },
       seenPayloadEnvelopeInputCache,
+      getFullPayloadBlockHash: (root) =>
+        imported && root === parentPayload.blockRootHex ? toRootHex(parentPayload.bid.blockHash) : null,
       peerIdStr: "peer",
-      responses: {},
-      batchBlocks: [],
+      responses: {
+        validatedBlocks: inBatch ? [{block, blockRoot}] : undefined,
+        validatedColumnSidecars: columnSidecars.length > 0 ? [{blockRoot, columnSidecars}] : undefined,
+      },
+      batchBlocks: inBatch ? [] : [childInput],
       downloadedPayloadEnvelopes: new Map([[block.message.slot, envelope]]),
-      existingPayloadEnvelopes: null,
-      parentPayload,
+      existingPayloadEnvelopes: existingInput ? new Map([[block.message.slot, existingInput]]) : null,
+      parentPayload: inBatch ? undefined : parentPayload,
       custodyConfig: {sampledColumns: [], custodyColumns: []},
       seenTimestampSec: 0,
     }).payloadEnvelopes;
@@ -577,7 +614,7 @@ describe("cacheByRangeResponses", () => {
 
   it("recreates the dangling parent entry if it was evicted from the seen cache", () => {
     const entries = new Map<RootHex, PayloadEnvelopeInput>();
-    const payloadEnvelopes = cacheParentEnvelope(entries);
+    const payloadEnvelopes = cacheEnvelope(entries);
     const entry = entries.get(parentPayload.blockRootHex);
     expect(entry?.getPayloadEnvelope()).toBe(envelope);
     expect(payloadEnvelopes?.get(block.message.slot)).toBe(entry);
@@ -593,7 +630,7 @@ describe("cacheByRangeResponses", () => {
       daOutOfRange: false,
     });
     const entries = new Map([[parentPayload.blockRootHex, existing]]);
-    const payloadEnvelopes = cacheParentEnvelope(entries);
+    const payloadEnvelopes = cacheEnvelope(entries);
     expect(entries.size).toBe(1);
     expect(existing.getPayloadEnvelope()).toBe(envelope);
     expect(payloadEnvelopes?.get(block.message.slot)).toBe(existing);
@@ -623,6 +660,7 @@ describe("cacheByRangeResponses", () => {
       return cacheByRangeResponses({
         cache: {getByBlock: () => blockInput},
         seenPayloadEnvelopeInputCache: {
+          get: () => undefined,
           add: () => {
             throw new Error("Not expected to add a payload input");
           },
@@ -630,6 +668,7 @@ describe("cacheByRangeResponses", () => {
             throw new Error("Not expected to add a payload input");
           },
         },
+        getFullPayloadBlockHash: () => null,
         peerIdStr: "peer",
         responses: {
           validatedBlocks: [{block: downloadedBlock, blockRoot: fuluBlockRoot}],
@@ -651,5 +690,150 @@ describe("cacheByRangeResponses", () => {
     columnSidecar.signedBlockHeader.signature = cachedBlock.signature;
     expect(cacheColumns().signatureMismatch).toBeNull();
     expect(blockInput.hasColumn(0)).toBe(true);
+  });
+
+  it.each([
+    {path: "in-batch", inBatch: true},
+    {path: "dangling parent", inBatch: false},
+  ])("does not cache a downloaded $path envelope for an imported FULL block", ({inBatch}) => {
+    const entries = new Map<RootHex, PayloadEnvelopeInput>();
+    const payloadEnvelopes = cacheEnvelope(entries, {inBatch, imported: true});
+
+    expect(entries.size).toBe(1);
+    expect(payloadEnvelopes?.get(block.message.slot)?.hasPayloadEnvelope()).toBe(false);
+  });
+
+  it("keeps a FULL input when finalization removes its fork-choice variant during caching", () => {
+    const entries = new Map<RootHex, PayloadEnvelopeInput>();
+    const first = cacheEnvelope(entries, {inBatch: true, imported: true});
+    const input = first?.get(block.message.slot);
+    expect(input).toBeDefined();
+    expect(input?.hasPayloadEnvelope()).toBe(false);
+    const second = cacheEnvelope(entries, {inBatch: true, imported: false, existingInput: input});
+    expect(second?.get(block.message.slot)).toBe(input);
+    expect(input?.getPayloadEnvelope()).toBe(envelope);
+  });
+
+  it("does not replace an unrelated same-slot block input with the imported parent", () => {
+    const otherBlock = ssz.gloas.SignedBeaconBlock.clone(block);
+    otherBlock.message.proposerIndex++;
+    const otherRoot = ssz.gloas.BeaconBlock.hashTreeRoot(otherBlock.message);
+    const otherInput = PayloadEnvelopeInput.createFromBlock({
+      block: otherBlock,
+      blockRootHex: toRootHex(otherRoot),
+      forkName: ForkName.gloas,
+      sampledColumns: [0],
+      custodyColumns: [0],
+      seenTimestampSec: 0,
+      source: PayloadEnvelopeInputSource.byRange,
+      daOutOfRange: false,
+    });
+    const parentInput = PayloadEnvelopeInput.createFromBid({
+      ...parentPayload,
+      sampledColumns: [0],
+      custodyColumns: [0],
+      seenTimestampSec: 0,
+      source: PayloadEnvelopeInputSource.gossip,
+      daOutOfRange: false,
+    });
+    parentInput.addPayloadEnvelope({envelope, source: PayloadEnvelopeInputSource.gossip, seenTimestampSec: 0});
+    const column = ssz.gloas.DataColumnSidecar.defaultValue();
+    column.slot = block.message.slot;
+    column.beaconBlockRoot = otherRoot;
+    const result = cacheByRangeResponses({
+      cache: {
+        getByBlock: (props) =>
+          BlockInputNoData.createFromBlock({
+            ...props,
+            block: otherBlock,
+            forkName: ForkName.gloas,
+            daOutOfRange: false,
+          }),
+      },
+      seenPayloadEnvelopeInputCache: {
+        get: (root) => (root === parentPayload.blockRootHex ? parentInput : otherInput),
+        add: () => otherInput,
+        addFromBid: () => {
+          throw new Error("Unrelated parent must not be seeded");
+        },
+      },
+      getFullPayloadBlockHash: (root) =>
+        root === parentPayload.blockRootHex ? toRootHex(parentPayload.bid.blockHash) : null,
+      peerIdStr: "peer",
+      responses: {
+        validatedBlocks: [{block: otherBlock, blockRoot: otherRoot}],
+        validatedColumnSidecars: [{blockRoot: otherRoot, columnSidecars: [column]}],
+      },
+      batchBlocks: [],
+      existingPayloadEnvelopes: null,
+      downloadedPayloadEnvelopes: null,
+      parentPayload,
+      custodyConfig: {sampledColumns: [0], custodyColumns: [0]},
+      seenTimestampSec: 0,
+    });
+    expect(result.payloadEnvelopes?.get(block.message.slot)).toBe(otherInput);
+    expect(otherInput.hasColumn(0)).toBe(true);
+    expect(parentInput.hasColumn(0)).toBe(false);
+  });
+
+  it.each([
+    {path: "previous batch download", inBatch: false, inSeenCache: false},
+    {path: "in-batch block", inBatch: true, inSeenCache: true},
+    {path: "dangling parent", inBatch: false, inSeenCache: true},
+    {
+      path: "cached parent before the first column request",
+      inBatch: false,
+      inSeenCache: true,
+      responseHasColumn: false,
+    },
+  ])("completes columns for an imported FULL payload from the $path", (options) => {
+    const {inBatch, inSeenCache, responseHasColumn = true} = options;
+    const reconstructionThreshold = NUMBER_OF_COLUMNS / 2;
+    const sampledColumns = Array.from({length: reconstructionThreshold + 2}, (_, index) => index);
+    const input = PayloadEnvelopeInput.createFromBid({
+      ...parentPayload,
+      sampledColumns,
+      custodyColumns: sampledColumns,
+      seenTimestampSec: 0,
+      source: PayloadEnvelopeInputSource.gossip,
+      daOutOfRange: false,
+    });
+    const importedEnvelope = ssz.gloas.SignedExecutionPayloadEnvelope.clone(envelope);
+    input.addPayloadEnvelope({
+      envelope: importedEnvelope,
+      source: PayloadEnvelopeInputSource.gossip,
+      seenTimestampSec: 0,
+    });
+    const columns = sampledColumns.map((index) => ({
+      ...ssz.gloas.DataColumnSidecar.defaultValue(),
+      index,
+      slot: block.message.slot,
+      beaconBlockRoot: blockRoot,
+    }));
+    for (const columnSidecar of columns.slice(0, reconstructionThreshold)) {
+      input.addColumn({columnSidecar, source: PayloadEnvelopeInputSource.gossip, seenTimestampSec: 0});
+    }
+    expect(input.hasAllData()).toBe(true);
+    expect(input.hasComputedAllData()).toBe(false);
+
+    const entries = new Map<RootHex, PayloadEnvelopeInput>();
+    if (inSeenCache) entries.set(parentPayload.blockRootHex, input);
+    const partial = cacheEnvelope(entries, {
+      inBatch,
+      imported: true,
+      existingInput: inSeenCache ? undefined : input,
+      columnSidecars: responseHasColumn ? [columns[reconstructionThreshold]] : [],
+    });
+    expect(partial?.get(block.message.slot)).toBe(input);
+    expect(input.hasColumn(reconstructionThreshold)).toBe(responseHasColumn);
+    expect(input.hasComputedAllData()).toBe(false);
+
+    cacheEnvelope(entries, {
+      imported: true,
+      existingInput: partial?.get(block.message.slot),
+      columnSidecars: columns.slice(reconstructionThreshold + (responseHasColumn ? 1 : 0)),
+    });
+    expect(input.hasComputedAllData()).toBe(true);
+    expect(input.getPayloadEnvelope()).toBe(importedEnvelope);
   });
 });

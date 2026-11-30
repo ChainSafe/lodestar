@@ -173,7 +173,7 @@ export function classifyProcessingFault(err: Error, batch: Batch, parentBatch: B
   const parentTailSlot = parentBatch.startSlot + parentBatch.count - 1;
   const parentHasFullTail =
     code === BlockErrorCode.PARENT_PAYLOAD_UNKNOWN
-      ? (parentBatch.getPayloadEnvelopes()?.get(parentTailSlot)?.hasPayloadEnvelope() ?? false)
+      ? parentBatch.hasFullPayload(parentTailSlot)
       : parentBatch.getBlocks().some((b) => b.slot === parentTailSlot);
 
   // With 0-block batches in between, it could be a wrong 0-block batch

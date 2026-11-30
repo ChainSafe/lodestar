@@ -179,7 +179,8 @@ export class SyncChain {
     syncType: RangeSyncType,
     fns: SyncChainFns,
     modules: SyncChainModules,
-    parentPayload: ParentPayload | undefined
+    parentPayload: ParentPayload | undefined,
+    private readonly getFullPayloadBlockHash?: (blockRoot: RootHex) => RootHex | null
   ) {
     const {config, clock, custodyConfig, logger, metrics} = modules;
     this.firstBatchEpoch = initialBatchEpoch;
@@ -579,7 +580,8 @@ export class SyncChain {
       this.isFirstBatch,
       // `parentPayload` is only meaningful for the first batch
       this.isFirstBatch ? this.parentPayload : undefined,
-      this.target.slot
+      this.target.slot,
+      this.getFullPayloadBlockHash
     );
     this.isFirstBatch = false;
     this.batches.set(startEpoch, batch);

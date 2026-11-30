@@ -183,7 +183,8 @@ export class Batch {
     custodyConfig: CustodyConfig,
     isFirstBatchInChain: boolean,
     parentPayload: ParentPayload | undefined,
-    targetSlot: Slot
+    targetSlot: Slot,
+    private readonly getFullPayloadBlockHash?: (blockRoot: RootHex) => RootHex | null
   ) {
     this.config = config;
     this.clock = clock;
@@ -199,7 +200,7 @@ export class Batch {
     this.requests = this.getRequests([]);
   }
 
-  private shouldDownloadParentEnvelope(firstBlock?: SignedBeaconBlock): boolean {
+  private needsParentPayload(firstBlock?: SignedBeaconBlock): boolean {
     if (!this.isFirstBatchInChain) return false;
 
     if (this.startSlot === 0 || !isForkPostGloas(this.config.getForkName(this.startSlot - 1))) {
@@ -215,10 +216,14 @@ export class Batch {
     );
   }
 
-  getParentPayload(): ParentPayload {
-    if (this.parentPayload === undefined) {
-      throw new Error("Coding error: getParentPayload called without parentPayload");
-    }
+  private isParentPayloadImported(): boolean {
+    return (
+      this.parentPayload !== undefined &&
+      this.getFullPayloadBlockHash?.(this.parentPayload.blockRootHex) === toRootHex(this.parentPayload.bid.blockHash)
+    );
+  }
+
+  getParentPayload(): ParentPayload | undefined {
     return this.parentPayload;
   }
 
@@ -290,7 +295,7 @@ export class Batch {
       if (isPostGloas) {
         // Post-Gloas: column data lives on PayloadEnvelopeInput, not on BlockInputNoData.
         const payloadInput = envelopesBySlot.get(blockSlot);
-        if (blockInput.hasBlock() && envelopeStartSlot === blockSlot && payloadInput?.hasPayloadEnvelope()) {
+        if (blockInput.hasBlock() && envelopeStartSlot === blockSlot && this.hasFullPayload(blockSlot)) {
           envelopeStartSlot = blockSlot + 1;
         }
         if (payloadInput && !payloadInput.hasComputedAllData()) {
@@ -350,8 +355,7 @@ export class Batch {
     }
 
     // Only the first batch of a SyncChain may need the dangling-parent payload by-root.
-    if (blocks.length > 0 && this.shouldDownloadParentEnvelope(blocks[0].getBlock())) {
-      // shouldDownloadParentEnvelope() = true means there are at least 1 block
+    if (blocks.length > 0 && this.needsParentPayload(blocks[0].getBlock())) {
       const parentRoot = blocks[0].getBlock().message.parentRoot;
       if (!byteArrayEquals(parentRoot, ZERO_HASH)) {
         const parentRootHex = toRootHex(parentRoot);
@@ -365,10 +369,13 @@ export class Batch {
           }
         }
 
-        const needsEnvelope = !parentPayloadInput?.hasPayloadEnvelope();
+        const parentImported = this.isParentPayloadImported();
+        const needsEnvelope = !parentImported && !parentPayloadInput?.hasPayloadEnvelope();
         const missingColumns = parentPayloadInput
           ? parentPayloadInput.getMissingSampledColumnMeta().missing
-          : this.custodyConfig.sampledColumns;
+          : parentImported
+            ? []
+            : this.custodyConfig.sampledColumns;
 
         if (needsEnvelope || missingColumns.length > 0) {
           requests.parentPayloadRequest = {
@@ -507,6 +514,16 @@ export class Batch {
     return this.state.payloadEnvelopes;
   }
 
+  hasFullPayload(slot: Slot): boolean {
+    const payloadInput = this.state.payloadEnvelopes?.get(slot);
+    const blockRoot =
+      payloadInput?.blockRootHex ?? this.state.blocks.find((block) => block.slot === slot)?.blockRootHex;
+    return (
+      (payloadInput?.hasPayloadEnvelope() ?? false) ||
+      (blockRoot !== undefined && this.getFullPayloadBlockHash?.(blockRoot) != null)
+    );
+  }
+
   /**
    * AwaitingDownload -> Downloading
    */
@@ -582,7 +599,11 @@ export class Batch {
         const payloadInput = newPayloadEnvelopes?.get(block.slot);
         // only need to make sure envelope has all columns, not all blocks have payload
         // assertLinearChainSegment() was called before reaching this
-        if (payloadInput?.hasPayloadEnvelope() && !payloadInput.hasComputedAllData()) {
+        if (
+          payloadInput &&
+          (payloadInput.hasPayloadEnvelope() || this.getFullPayloadBlockHash?.(payloadInput.blockRootHex) != null) &&
+          !payloadInput.hasComputedAllData()
+        ) {
           allComplete = false;
           break;
         }
@@ -592,16 +613,17 @@ export class Batch {
     // First batch of a sync chain must additionally have the dangling-parent payload fully
     // present, otherwise `processBlocks` will throw PARENT_PAYLOAD_UNKNOWN. The parent's
     // `PayloadEnvelopeInput` is identified by `blockRootHex` matching `blocks[0].parentRoot`.
-    if (allComplete && blocks.length > 0 && this.shouldDownloadParentEnvelope(blocks[0].getBlock())) {
+    if (allComplete && blocks.length > 0 && this.needsParentPayload(blocks[0].getBlock())) {
       const parentRoot = blocks[0].getBlock().message.parentRoot;
       // Genesis has no parent payload — nothing to wait for.
       if (!byteArrayEquals(parentRoot, ZERO_HASH)) {
         const parentRootHex = toRootHex(parentRoot);
-        let parentPayloadComplete = false;
+        let parentPayloadComplete = this.isParentPayloadImported();
         if (newPayloadEnvelopes) {
           for (const payloadInput of newPayloadEnvelopes.values()) {
             if (payloadInput.blockRootHex === parentRootHex) {
-              parentPayloadComplete = payloadInput.hasPayloadEnvelope() && payloadInput.hasComputedAllData();
+              parentPayloadComplete =
+                (parentPayloadComplete || payloadInput.hasPayloadEnvelope()) && payloadInput.hasComputedAllData();
               break;
             }
           }
