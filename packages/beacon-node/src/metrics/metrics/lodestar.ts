@@ -487,6 +487,29 @@ export function createLodestarMetrics(
       }),
     },
 
+    leanvmAllocator: {
+      liveBytes: register.gauge({
+        name: "lodestar_leanvm_allocator_live_bytes",
+        help: "Bytes of large blocks leanVM has allocated and not freed",
+      }),
+      retainedBytes: register.gauge({
+        name: "lodestar_leanvm_allocator_retained_bytes",
+        help: "Bytes of freed blocks kept for leanVM to reuse, resident until the kernel reclaims them",
+      }),
+      reusedBlocks: register.gauge({
+        name: "lodestar_leanvm_allocator_reused_blocks_total",
+        help: "Total count of leanVM allocations served by a kept block",
+      }),
+      mappedBlocks: register.gauge({
+        name: "lodestar_leanvm_allocator_mapped_blocks_total",
+        help: "Total count of leanVM allocations that mapped a new block",
+      }),
+      unmappedBlocks: register.gauge({
+        name: "lodestar_leanvm_allocator_unmapped_blocks_total",
+        help: "Total count of blocks unmapped on free as too many bytes were already kept",
+      }),
+    },
+
     blsThreadPool: {
       jobsWorkerTime: register.counter<{workerId: number}>({
         name: "lodestar_bls_thread_pool_time_seconds_sum",

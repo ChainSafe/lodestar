@@ -16,7 +16,7 @@ import {
   UpdateHeadOpt,
 } from "@lodestar/fork-choice";
 import {LoggerNode} from "@lodestar/logger/node";
-import {setupXmssAggregation} from "@lodestar/native/leanvm";
+import {leanvmAllocatorStats, setupXmssAggregation} from "@lodestar/native/leanvm";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {
   EFFECTIVE_BALANCE_INCREMENT,
@@ -1964,6 +1964,12 @@ export class BeaconChain implements IBeaconChain {
     metrics.chain.blacklistedBlocks.set(this.blacklistedBlocks.size);
     metrics.bls.pubkeyCacheSize.set(this.pubkeyCache.size);
     metrics.bls.pubkeyCacheCapacity.set(this.pubkeyCache.capacity);
+    const leanvmAllocator = leanvmAllocatorStats();
+    metrics.leanvmAllocator.liveBytes.set(leanvmAllocator.liveBytes);
+    metrics.leanvmAllocator.retainedBytes.set(leanvmAllocator.retainedBytes);
+    metrics.leanvmAllocator.reusedBlocks.set(leanvmAllocator.reusedBlocks);
+    metrics.leanvmAllocator.mappedBlocks.set(leanvmAllocator.mappedBlocks);
+    metrics.leanvmAllocator.unmappedBlocks.set(leanvmAllocator.unmappedBlocks);
 
     const headState = this.getHeadState();
     if (isStatePostElectra(headState)) {

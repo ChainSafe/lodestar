@@ -30,6 +30,28 @@ pub fn isAvailable() js.Boolean {
     return js.Boolean.from(leanvm.cpuSupported());
 }
 
+const AllocatorStats = js.Object(struct {
+    liveBytes: js.Number,
+    retainedBytes: js.Number,
+    reusedBlocks: js.Number,
+    mappedBlocks: js.Number,
+    unmappedBlocks: js.Number,
+});
+
+/// What leanVM's allocator holds, on any build: it calls nothing of the library.
+pub fn allocatorStats() !AllocatorStats {
+    const stats = leanvm.rust_allocator.stats();
+    const result = AllocatorStats{ .val = try js.env().createObject() };
+    try result.set(.{
+        .liveBytes = js.Number.from(stats.live_bytes),
+        .retainedBytes = js.Number.from(stats.retained_bytes),
+        .reusedBlocks = js.Number.from(stats.reused_blocks),
+        .mappedBlocks = js.Number.from(stats.mapped_blocks),
+        .unmappedBlocks = js.Number.from(stats.unmapped_blocks),
+    });
+    return result;
+}
+
 /// Guards every entry: on an unsupported CPU the library may execute an
 /// illegal instruction.
 fn ensureAvailable() !void {

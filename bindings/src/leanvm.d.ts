@@ -62,6 +62,29 @@ export declare class XmssSecretKey {
 }
 
 /**
+ * What the allocator behind leanVM holds. It serves the large buffers of proving from blocks it
+ * keeps after they are freed, so the process stays larger than what is in use.
+ */
+export interface LeanvmAllocatorStats {
+  /** Bytes of blocks in use. */
+  liveBytes: number;
+  /**
+   * Bytes of freed blocks kept for reuse. They count as resident memory, but the operating system
+   * may take them back when memory runs short.
+   */
+  retainedBytes: number;
+  /** Allocations served by a kept block, since the process started. */
+  reusedBlocks: number;
+  /** Allocations that mapped a new block, since the process started. */
+  mappedBlocks: number;
+  /** Blocks returned to the operating system on free, as too much was already kept. */
+  unmappedBlocks: number;
+}
+
+/** Works where `LEANVM_AVAILABLE` is false too, with nothing allocated. */
+export declare function leanvmAllocatorStats(): LeanvmAllocatorStats;
+
+/**
  * The last 16 bytes of the public key of `seed`'s key, which take no tree to derive: enough to find
  * the public key in a list. Throws when `seed` has the wrong length.
  */

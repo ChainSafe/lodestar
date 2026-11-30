@@ -8,6 +8,7 @@ import {
   type XmssAggregate,
   XmssSecretKey,
   aggregateXmssSignatures,
+  leanvmAllocatorStats,
   verifyXmssAggregate,
   verifyXmssSignature,
   xmssPublicParameter,
@@ -122,6 +123,15 @@ describe.skipIf(!LEANVM_AVAILABLE)("leanvm", () => {
       expect(narrowed.claims).toEqual(onA);
       expect(await verifyXmssAggregate(narrowed.proof, onA)).toBe(true);
       expect(await verifyXmssAggregate(narrowed.proof, root.claims)).toBe(false);
+    }, 60_000);
+
+    it("serves a later proof from the blocks an earlier one freed", async () => {
+      const before = leanvmAllocatorStats();
+      expect(before.mappedBlocks).toBeGreaterThan(0);
+      expect(before.retainedBytes).toBeGreaterThan(0);
+
+      await aggregateXmssSignatures([root], new Uint8Array(0), LOG_INV_RATE);
+      expect(leanvmAllocatorStats().reusedBlocks).toBeGreaterThan(before.reusedBlocks);
     }, 60_000);
 
     it("rejects what it cannot prove", async () => {

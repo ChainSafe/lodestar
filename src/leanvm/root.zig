@@ -390,5 +390,6 @@ pub fn aggregate(inputs: Inputs, log_inv_rate: u32) Error!*Proof {
 }
 
 test {
+    _ = @import("allocator.zig");
     _ = @import("root_test.zig");
 }
