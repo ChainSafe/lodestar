@@ -1163,6 +1163,11 @@ export class NativeForkChoice implements IForkChoice {
     return this.store.ptcVotes(blockIndex);
   }
 
+  isProposerEquivocation(block: ProtoBlock): boolean {
+    const blockIndex = this.blockIndexByRoot.get(block.blockRoot);
+    return blockIndex !== undefined && this.store.isProposerEquivocation(blockIndex);
+  }
+
   shouldExtendPayload(blockRoot: RootHex): boolean {
     const blockIndex = this.blockIndexByRoot.get(blockRoot);
     if (blockIndex === undefined || this.nodes[blockIndex * 3 + SPEC_FULL] === undefined) {
