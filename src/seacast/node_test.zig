@@ -79,7 +79,7 @@ fn exercise(w: *World) !void {
     _ = w.node.noteUnwanted(1, support.chunkId(g, 0));
     w.node.penalise(1, .invalid_have_bitmap);
     _ = w.node.popPenalty();
-    w.node.sends.windowRelease(1, g, 0, &w.node.timers);
+    _ = w.node.sends.windowRelease(1, g, 0, &w.node.timers);
 
     _ = w.advance(w.node.config.heartbeat, 64);
     w.node.onLeave(2, object_type);
@@ -173,7 +173,7 @@ test "a closed peer is unreachable at once and its id is taken again only once i
     _ = try w.node.push_out.insert(.{ 2, object_type, 0, 0 });
     _ = try w.node.grafted_in.insert(.{ 1, object_type, 0, 0 });
     _ = try w.node.backoff.put(.{ 1, object_type, 0, 0, true }, w.now + 5);
-    _ = try w.node.unwanted.insert(.{ 1, support.chunkId(g, 0) });
+    _ = try w.node.unwanted.put(.{ 1, support.chunkId(g, 0) }, 3);
     _ = try w.node.offers.put(.init(g, 6), .fromSlice(&.{ 1, 2 }));
     _ = try w.node.offers.put(.init(g, 7), .fromSlice(&.{1}));
     _ = try w.node.named.put(.{ 1, group(9) }, 3);
@@ -204,7 +204,7 @@ test "a closed peer is unreachable at once and its id is taken again only once i
     try testing.expectEqual(@as(usize, 0), w.node.sends.in_flight);
     try testing.expect(w.node.hasPending(2));
     try testing.expect(w.next(2) == .send);
-    w.node.sends.windowRelease(2, g, 0, &w.node.timers);
+    _ = w.node.sends.windowRelease(2, g, 0, &w.node.timers);
     try testing.expect(!w.node.isLinked(1, object_type));
     try testing.expect(w.node.slots.resolve(old_stamp) == null);
     try testing.expectEqual(@as(usize, 0), w.node.deferred_ledger.count);
@@ -678,26 +678,34 @@ test "the node keeps no more buffers than it can hand back" {
     try w.node.keepBuffer();
 }
 
-test "the same seed gives the same node" {
+test "the same seeds give the same node, and each seed is for its own use" {
     var a = try World.init(gpa, support.smallConfig());
     defer a.deinit(gpa);
     var b = try World.init(gpa, support.smallConfig());
     defer b.deinit(gpa);
     var config = support.smallConfig();
-    config.seed += 1;
+    config.hash_seed += 1;
     var c = try World.init(gpa, config);
     defer c.deinit(gpa);
-    var order: [3][24]u8 = undefined;
-    for ([_]*World{ &a, &b, &c }, &order) |w, *seen| {
+    config = support.smallConfig();
+    config.seed += 1;
+    var d = try World.init(gpa, config);
+    defer d.deinit(gpa);
+    var order: [4][24]u8 = undefined;
+    for ([_]*World{ &a, &b, &c, &d }, &order) |w, *seen| {
         for (0..24) |tag| _ = try w.node.held_groups.insert(group(@intCast(tag)));
         var it = w.node.held_groups.iterator();
         var n: usize = 0;
         while (it.next()) |held| : (n += 1) seen[n] = held.key[0];
     }
+    // The tables' order is the hash seed's, and the draws are the seed's.
     try testing.expectEqualSlices(u8, &order[0], &order[1]);
     try testing.expect(!std.mem.eql(u8, &order[0], &order[2]));
-    try testing.expectEqual(a.node.rng.nextU64(), b.node.rng.nextU64());
-    try testing.expect(a.node.rng.nextU64() != c.node.rng.nextU64());
+    try testing.expectEqualSlices(u8, &order[0], &order[3]);
+    const draw = a.node.rng.nextU64();
+    try testing.expectEqual(draw, b.node.rng.nextU64());
+    try testing.expectEqual(draw, c.node.rng.nextU64());
+    try testing.expect(draw != d.node.rng.nextU64());
 }
 
 test "the host's clock does not go back within a call's reach" {

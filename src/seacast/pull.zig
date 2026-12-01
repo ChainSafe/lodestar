@@ -152,6 +152,22 @@ pub fn Methods(comptime Self: type) type {
             _ = .{ self, ask, now, catalog };
         }
 
+        /// `group`'s count `n` is known now: the holdings, offers, asks,
+        /// tries and promises of an index it has not go (seacast-lite.md
+        /// 4.2 `drop_beyond`).
+        pub fn dropBeyond(self: *Self, group: GroupId, n: u32) void {
+            // stage: unimplemented
+            _ = .{ self, group, n };
+        }
+
+        /// Strips the standing requests, route marks and `want_p` bits at
+        /// or past `group`'s count `n` (seacast.md 4.5
+        /// `drop_wants_beyond`).
+        pub fn dropWantsBeyond(self: *Self, group: GroupId, n: u32) void {
+            // stage: unimplemented
+            _ = .{ self, group, n };
+        }
+
         /// Closes the promises of `(group, index)`: every peer's, or all
         /// but `of_peer`'s own (`close_promises`).
         pub fn closePromises(self: *Self, group: GroupId, index: u32, of_peer: ?PeerId) void {

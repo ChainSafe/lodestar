@@ -134,6 +134,10 @@ pub fn assertDomain(comptime Domain: type) void {
 /// - `tiebreak(*const Policy, *const ChunkId, PeerId) u64`
 /// - `nodeId(*const Policy, PeerId) NodeId`
 /// - optional `family(*const Policy, *const GroupId) FamilyId`
+/// - optional `families(*const Policy, TypeId) Families`: every family of the
+///   type, those of `familiesWithDuty` among them. A relation is kept for
+///   these alone, so their number times the type's `M`, over the joined
+///   types, is at most `max_relation_keys`.
 /// - optional `derivedInterest(*const Policy, *const GroupId, ?Shape, PeerId, *const NodeId, *const Join) Bitmap`
 /// - optional `ownInterest(*const Policy, *const GroupId) Bitmap`
 /// - optional `familiesWithDuty(*const Policy, TypeId) Families`
@@ -153,6 +157,7 @@ pub fn assertPolicy(comptime Policy: type) void {
     requireMethod(Policy, "tiebreak", 3, "policy");
     requireMethod(Policy, "nodeId", 2, "policy");
     optionalMethod(Policy, "family", 2, "policy");
+    optionalMethod(Policy, "families", 2, "policy");
     optionalMethod(Policy, "derivedInterest", 6, "policy");
     optionalMethod(Policy, "ownInterest", 2, "policy");
     optionalMethod(Policy, "familiesWithDuty", 2, "policy");
@@ -326,6 +331,12 @@ pub fn Dispatch(comptime Buffer: type, comptime CatalogType: type) type {
             return catalog.policy.family(group);
         }
 
+        pub fn families(catalog: CatalogType, t: TypeId) Families {
+            if (!joined(catalog, t)) return .{};
+            if (!@hasDecl(Policy, "families")) return .singleton(0);
+            return catalog.policy.families(t);
+        }
+
         pub fn derivedInterest(
             catalog: CatalogType,
             group: *const GroupId,
@@ -464,10 +475,12 @@ pub const FrameResult = struct {
 /// What `advance` did. `due`: timers are still due at the same `now`, the
 /// budget having run out. `reclaiming`: tables are still being cleared of
 /// what closed peers and ended groups left; another `advance` goes on.
+/// `upkeep`: the heartbeat's upkeep is not done; another `advance` goes on.
 pub const Advance = struct {
     fired: u32 = 0,
     due: bool = false,
     reclaiming: bool = false,
+    upkeep: bool = false,
 };
 
 test {

@@ -67,6 +67,7 @@ const Pairs = state.Pairs;
 const Peer = state.Peer;
 const PushCand = state.PushCand;
 const RelationKey = state.RelationKey;
+const RelationSet = state.RelationSet;
 const Relations = state.Relations;
 const timers_mod = @import("timers.zig");
 const Token = timers_mod.Token;
@@ -118,6 +119,8 @@ const Sizes = struct {
     grafted_in: usize,
     grafted_out: usize,
     backoff: usize,
+    joins_pending: usize,
+    joins_announcing: usize,
     chunks: usize,
     known_id: usize,
     tombstones: usize,
@@ -192,6 +195,8 @@ const Sizes = struct {
             .grafted_in = cap.max_relation_keys,
             .grafted_out = cap.max_relation_keys,
             .backoff = cap.max_relation_keys,
+            .joins_pending = cap.max_relation_keys,
+            .joins_announcing = cap.max_relation_keys,
             .chunks = cap.max_stored_chunks,
             .known_id = cap.max_stored_chunks,
             .tombstones = try mul(cap.max_groups, 4),
@@ -350,6 +355,11 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// Until when a relation a peer's PRUNE ended is not grafted again;
         /// `true` for our "push me" (`backoff`).
         backoff: PreallocMap(struct { PeerId, TypeId, FamilyId, Colour, bool }, Timestamp),
+        /// The peers that entered a relation we push in since the last
+        /// upkeep, and those the upkeep in progress tells what we hold
+        /// (`join_push`).
+        joins_pending: PeerSets(RelationSet),
+        joins_announcing: PeerSets(RelationSet),
 
         groups: Groups,
         chunks: PreallocMap(GroupIndex, Chunk),
@@ -365,7 +375,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// By node, so that connecting again does not renew what a peer may
         /// be served (rule R11).
         serve_count: PreallocMap(struct { NodeId, ChunkId }, u32),
-        unwanted: PreallocSet(struct { PeerId, ChunkId }),
+        /// The ids a peer does not want, each with the heartbeat it lapses
+        /// at.
+        unwanted: PreallocMap(struct { PeerId, ChunkId }, u32),
         standing: PeerSets(GroupIndex),
         /// The ids answered in the frame `onWant` handles, with each
         /// answer's position: an id is answered once a frame (4.5).
@@ -434,7 +446,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         tied: PreallocMap(PairKey, Bitmap),
         tied_bits: PreallocMap(PairKey, Bitmap),
         /// Groups without a header that a peer has named in HAVEs and
-        /// offers, with the heartbeats each has left.
+        /// offers, with the heartbeat each lapses at.
         named: PreallocMap(PairKey, u32),
         /// Unknown groups a peer has named in WANTs, with the time each
         /// place ends (seacast.md 4.5 `admitted_group`).
@@ -443,6 +455,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         gossip_history: GossipHistory,
         pace_queue: PreallocDeque(PacedGossip),
         pace_timer: ?Token = null,
+        upkeep: gossip.Upkeep = .{},
 
         /// Scratch for a set of peers that is ordered or sampled.
         peer_scratch: PreallocVec(PeerId),
@@ -494,14 +507,15 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             @setEvalBranchQuota(100_000);
             const cap = &config.capacities;
             const sizes = try Sizes.of(&config);
-            const seed = config.seed;
+            const seed = config.hash_seed;
             var self: Self = undefined;
             self.config = config;
             self.clock = 0;
-            self.rng = .init(seed);
+            self.rng = .init(config.seed);
             self.heartbeat_timer = null;
             self.closing_count = 0;
             self.pace_timer = null;
+            self.upkeep = .{};
             self.mark = 0;
             self.penalties_dropped = 0;
             self.buffers_kept = 0;
@@ -581,7 +595,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             self.* = undefined;
         }
 
-        fn tick(self: *Self, now: Timestamp) void {
+        pub fn tick(self: *Self, now: Timestamp) void {
             assert(now >= self.clock);
             self.clock = now;
         }
@@ -744,7 +758,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             assert(peer < self.closing.len);
             var result: host.FrameResult = .{ .offered = offered_before };
             if (!self.slots.contains(peer)) return result;
-            for (rpc.joins.constSlice()) |join| self.onJoin(peer, join, now, catalog);
+            for (rpc.joins.constSlice()) |join| self.onJoin(peer, join, catalog);
             // Chunks and holdings are taken on any link for types this node
             // runs; GRAFT, PRUNE, offers and WANTs require the link to have
             // joined the type (seacast.md 2, 4.1).
@@ -804,8 +818,10 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// Records that `peer` does not want the chunk `id`: an ask of it
         /// by id is then not answered (4.5 `unwanted`). For a binding that
         /// carries such ids, as gossipsub's IDONTWANT. Taken only for a
-        /// group this node has a record of, and goes with it; at most
-        /// `max_unwanted_ids` per peer and heartbeat. Returns whether it
+        /// group this node has a record of, and goes with it, or
+        /// `have_ttl` heartbeats after it was last said; at most
+        /// `max_unwanted_ids` per peer and heartbeat, and a peer's equal
+        /// share of the table at one time (rule R10). Returns whether it
         /// was kept.
         pub fn noteUnwanted(self: *Self, peer: PeerId, id: ChunkId) bool {
             const group = GroupId.ofChunkId(&id);
@@ -813,7 +829,16 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             const slot = self.slots.getMut(peer) orelse return false;
             if (slot.unwanted_ids >= self.config.max_unwanted_ids) return false;
             slot.unwanted_ids += 1;
-            return self.unwanted.insert(.{ peer, id }) catch false;
+            const until = self.upkeep.beat +| @max(1, self.config.have_ttl);
+            if (self.unwanted.getMut(.{ peer, id })) |lapses| {
+                lapses.* = until;
+                return false;
+            }
+            const share = self.unwanted.capacity() / @max(1, self.closing.len);
+            if (slot.unwanted_held >= share or self.unwanted.isFull()) return false;
+            _ = self.unwanted.put(.{ peer, id }, until) catch unreachable;
+            slot.unwanted_held += 1;
+            return true;
         }
 
         /// Sends one combined response per RPC handled (seacast-lite.md 4.1
@@ -836,8 +861,10 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             return self.timers.nextDeadline();
         }
 
-        /// Fires the timers due at `now`, then clears tables, a unit of
-        /// `budget` a timer or a table entry seen.
+        /// Fires the timers due at `now`, then runs the heartbeat's upkeep
+        /// and clears tables, a unit of `budget` a timer or a table entry
+        /// seen. While both have work, each has half of what the timers
+        /// left.
         pub fn advance(self: *Self, now: Timestamp, budget: u32, catalog: Catalog) host.Advance {
             self.tick(now);
             var left = budget;
@@ -848,7 +875,12 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 result.fired += 1;
                 self.onTimer(fired, now, catalog);
             }
+            const given = if (self.reclaim_pass.active) left - left / 2 else left;
+            var for_upkeep = given;
+            self.runUpkeep(&for_upkeep, now, catalog);
+            left -= given - for_upkeep;
             self.reclaim(&left, now);
+            result.upkeep = self.upkeep.active;
             // A writer may wait on a timer's room, not only on the window's.
             self.sends.wakeFront();
             const next = self.timers.nextDeadline();
@@ -883,8 +915,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                     // published, which is acknowledged anyway (seacast.md
                     // 4.11 `window_timeout`).
                     if (!self.sends.windowTimeout(.{ peer, sent.group, sent.index }, fired.token)) return;
-                    if (self.groups.hasBits(&sent.group, .origin)) {
-                        self.originAcked(sent.group, sent.index, now, catalog);
+                    if (sent.index < max_bitmap_bits and self.groups.hasBits(&sent.group, .origin)) {
+                        self.originAcked(sent.group, &.singleton(sent.index), catalog);
                     }
                 },
                 .reconsider => |group| {
@@ -907,7 +939,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                     const armed = self.heartbeat_timer orelse return;
                     if (!armed.eql(fired.token)) return;
                     self.heartbeat_timer = self.timers.arm(now +| self.config.heartbeat, .heartbeat) catch unreachable;
-                    self.onHeartbeat(now, catalog);
+                    self.onHeartbeat();
                 },
             }
         }
@@ -1117,13 +1149,14 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             if (self.hasHeader(group)) return true;
             // As long as the group's own state would live without a chunk.
             const beats = self.namedHeartbeats();
-            if (self.named.getMut(.{ peer, group.* })) |left| {
-                left.* = beats;
+            const until = self.upkeep.beat +| beats;
+            if (self.named.getMut(.{ peer, group.* })) |lapses| {
+                lapses.* = until;
                 return true;
             }
             const slot = self.slots.getMut(peer) orelse return false;
             if (slot.named_count >= self.config.max_pending_groups or self.named.isFull()) return false;
-            _ = self.named.put(.{ peer, group.* }, beats) catch unreachable;
+            _ = self.named.put(.{ peer, group.* }, until) catch unreachable;
             slot.named_count += 1;
             return true;
         }
@@ -1299,6 +1332,11 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 const slot = node.slots.getMut(key[0]) orelse return;
                 slot.wanted_count -|= 1;
             }
+
+            fn unwantedId(node: *Self, key: anytype, _: anytype) void {
+                const slot = node.slots.getMut(key[0]) orelse return;
+                slot.unwanted_held -|= 1;
+            }
         };
 
         const link_tables = [_][]const u8{ "grafted_in", "grafted_out", "backoff" };
@@ -1306,7 +1344,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         const plain_tables = [_][]const u8{
             "known_id",
             "serve_count",
-            "unwanted",
             "asked_at",
             "held_back",
             "held_groups",
@@ -1326,8 +1363,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         };
 
         const set_tables = [_][]const u8{
-            "linked", "holders",      "standing",      "routed_standing",
-            "claims", "asked_parked", "probe_waiting",
+            "linked",           "holders",      "standing",      "routed_standing",
+            "claims",           "asked_parked", "probe_waiting", "joins_pending",
+            "joins_announcing",
         };
 
         const hooked_tables = .{
@@ -1337,6 +1375,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             .{ "tied", Hooks.tie },
             .{ "named", Hooks.name },
             .{ "wanted_groups", Hooks.wanted },
+            .{ "unwanted", Hooks.unwantedId },
         };
 
         const other_steps = [_][]const u8{
@@ -1598,6 +1637,11 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const interestOfPeer = relations_methods.interestOfPeer;
         pub const wantsFromMe = relations_methods.wantsFromMe;
         pub const maintainRelations = relations_methods.maintainRelations;
+        pub const maintainRelation = relations_methods.maintainRelation;
+        pub const keepsRelations = relations_methods.keepsRelations;
+        pub const knownRelation = relations_methods.knownRelation;
+        pub const relationRoom = relations_methods.relationRoom;
+        pub const linkCovers = relations_methods.linkCovers;
         pub const onGraft = relations_methods.onGraft;
         pub const onPrune = relations_methods.onPrune;
         pub const relationAdded = relations_methods.relationAdded;
@@ -1641,6 +1685,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const holdingOf = push_methods.holdingOf;
         pub const haveBits = push_methods.haveBits;
         pub const forward = push_methods.forward;
+        pub const choosePush = push_methods.choosePush;
+        pub const holdingReleases = push_methods.holdingReleases;
         pub const guardFails = push_methods.guardFails;
         pub const notePush = push_methods.notePush;
         pub const announce = push_methods.announce;
@@ -1674,6 +1720,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const lastResort = pull_methods.lastResort;
         pub const askParked = pull_methods.askParked;
         pub const closePromises = pull_methods.closePromises;
+        pub const dropBeyond = pull_methods.dropBeyond;
+        pub const dropWantsBeyond = pull_methods.dropWantsBeyond;
 
         const repair_methods = repair.Methods(Self);
         pub const onHolding = repair_methods.onHolding;
@@ -1694,6 +1742,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
 
         const gossip_methods = gossip.Methods(Self);
         pub const onHeartbeat = gossip_methods.onHeartbeat;
+        pub const runUpkeep = gossip_methods.runUpkeep;
         pub const onPaceTick = gossip_methods.onPaceTick;
         pub const sendGossip = gossip_methods.sendGossip;
         pub const expireHeartbeatTtls = gossip_methods.expireHeartbeatTtls;

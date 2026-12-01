@@ -109,7 +109,7 @@ pub const SendQueues = struct {
 
     pub fn init(allocator: Allocator, config: *const NodeConfig) Allocator.Error!SendQueues {
         const cap = &config.capacities;
-        const seed = tableSeed(config.seed, 0x5e4d);
+        const seed = tableSeed(config.hash_seed, 0x5e4d);
         var queue = try PeerSlab(PeerQueue).init(allocator, cap.max_peers);
         errdefer queue.deinit(allocator);
         var made: usize = 0;
@@ -376,37 +376,43 @@ pub const SendQueues = struct {
         };
     }
 
+    /// Whether two messages are of one relation: one type, family and
+    /// colour, and a direction in common.
+    fn sameRelation(a: *const Control, b: *const Control) bool {
+        const of_a = relationPair(a) orelse return false;
+        if (!collections.deepEql(@as(?@TypeOf(of_a), of_a), relationPair(b))) return false;
+        const d_a = if (a.* == .graft) a.graft.direction else a.prune.direction;
+        const d_b = if (b.* == .graft) b.graft.direction else b.prune.direction;
+        return (d_a.includesIn() and d_b.includesIn()) or (d_a.includesOut() and d_b.includesOut());
+    }
+
     /// Queues a JOIN, GRAFT or PRUNE, or owes it: one a full queue refuses,
     /// and every later one, waits in order (seacast.md 4.1
     /// `send_relation`). A JOIN is always owed: the room for a link's JOINs
-    /// is kept apart. A GRAFT or PRUNE that repeats the last one owed for
-    /// its family and colour is not owed twice. With no room left to owe, a
-    /// GRAFT or PRUNE is dropped, and `false` returned.
+    /// is kept apart. A GRAFT or PRUNE that says what the last one waiting
+    /// for its relation says, queued or owed, is not kept twice: a peer
+    /// that repeats a GRAFT gets one answer per write (rule R10). With no
+    /// room left to owe, a GRAFT or PRUNE is dropped, and `false` returned.
     pub fn sendRelation(self: *SendQueues, peer: PeerId, control: Control) bool {
         assert(control == .join or control == .graft or control == .prune);
         const urgent = control == .join;
-        {
-            const q = self.queue.get(peer) orelse return false;
-            const nothing_owed = q.owed_relations.isEmpty();
-            if (nothing_owed and self.send(peer, .{ .control = control }, urgent)) return true;
-        }
-        const q = self.queue.getMut(peer).?;
-        var is_owed = false;
-        if (urgent) {
-            is_owed = if (q.owed_relations.pushBack(control)) |_| true else |_| false;
-        } else {
-            const pair = relationPair(&control);
+        const q = self.queue.getMut(peer) orelse return false;
+        if (!urgent) {
             var last: ?*const Control = null;
+            for (q.normal.constSlice()) |*waiting| {
+                if (waiting.item != .control) continue;
+                if (sameRelation(&waiting.item.control, &control)) last = &waiting.item.control;
+            }
             var it = q.owed_relations.iterator();
             while (it.next()) |held| {
-                if (collections.deepEql(relationPair(held), pair)) last = held;
+                if (sameRelation(held, &control)) last = held;
             }
-            if (last != null and collections.deepEql(last.?.*, control)) {
-                is_owed = true;
-            } else if (q.owed_relations.len < q.max_entries) {
-                q.owed_relations.pushBack(control) catch unreachable;
-                is_owed = true;
-            }
+            if (last != null and collections.deepEql(last.?.*, control)) return true;
+        }
+        if (q.owed_relations.isEmpty() and self.send(peer, .{ .control = control }, urgent)) return true;
+        var is_owed = false;
+        if (urgent or q.owed_relations.len < q.max_entries) {
+            is_owed = if (q.owed_relations.pushBack(control)) |_| true else |_| false;
         }
         self.wake(peer);
         return is_owed;
@@ -639,12 +645,13 @@ pub const SendQueues = struct {
     }
 
     /// Frees the window bytes of a chunk `peer` reports holding
-    /// (`window_release`).
-    pub fn windowRelease(self: *SendQueues, peer: PeerId, group: GroupId, index: u32, timers: *TimerTable) void {
-        if (!self.queue.contains(peer)) return;
-        const record = self.sent.remove(.{ peer, group, index }) orelse return;
+    /// (`window_release`). Whether a write of it to the peer was tracked.
+    pub fn windowRelease(self: *SendQueues, peer: PeerId, group: GroupId, index: u32, timers: *TimerTable) bool {
+        if (!self.queue.contains(peer)) return false;
+        const record = self.sent.remove(.{ peer, group, index }) orelse return false;
         _ = timers.cancel(record.timer);
         self.freeRoom(peer, record.bytes);
+        return true;
     }
 
     /// Frees the window bytes of a chunk on `WINDOW_TIMEOUT`
@@ -783,7 +790,7 @@ pub fn Methods(comptime Self: type) type {
                     entry.chunk = null;
                 } else if (self.config.project_enabled and !entry.solicited and self.projected(peer, &group)) {
                     entry.chunk = null;
-                    self.unpush(peer, group, index, now, catalog);
+                    self.unpush(peer, group, index, catalog);
                 } else {
                     var sent = self.pairs.sentTo(key) orelse Bitmap.empty;
                     if (sent.setChecked(index)) self.pairs.setSentTo(key, sent) catch {};
@@ -879,7 +886,7 @@ pub fn Methods(comptime Self: type) type {
                     self.sends.trackInFlight(stamp, chunk.group, chunk.index, need, now, &self.timers);
                     if (out.first_of_group) self.pairs.setFirstWritten(.{ peer, chunk.group });
                     if (self.config.source_offers == .publish) {
-                        self.originWritten(chunk.group, chunk.index, now, catalog);
+                        self.originWritten(chunk.group, chunk.index, catalog);
                     }
                 }
                 if (withOffers(self, peer, out)) |final| return .{ .send = final };

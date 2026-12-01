@@ -275,7 +275,9 @@ pub const Peer = struct {
     listed_count: usize = 0,
     ihave_frames: usize = 0,
     ihave_asked: usize = 0,
+    /// Ids the peer said it does not want, this heartbeat, and those kept.
     unwanted_ids: usize = 0,
+    unwanted_held: usize = 0,
     served_now: usize = 0,
     /// Groups the peer has ties on, groups it has named in HAVEs and offers,
     /// and unknown groups it has named in WANTs (`admitted_group`).
@@ -455,6 +457,15 @@ pub const Relations = struct {
             if (self.sets.contains(.{ t, fam, @intCast(c) }, peer)) return true;
         }
         return false;
+    }
+
+    /// Word `w` of the peers in any relation. A walk over the keys.
+    pub fn anyWord(self: *const Relations, w: usize) u64 {
+        assert(w < self.sets.width());
+        var result: u64 = 0;
+        var it = self.sets.rows.iterator();
+        while (it.next()) |entry| result |= self.sets.words[@as(usize, entry.value.*) * self.sets.width() + w];
+        return result;
     }
 
     /// Whether `peer` is in any relation. A walk over the keys.

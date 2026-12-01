@@ -39,6 +39,7 @@ test "a method left out answers as the protocol's default" {
     try testing.expect(D.derivedInterest(catalog, &group, null, 1, &@splat(0), &join).eql(&Bitmap.every_index));
     try testing.expect(D.ownInterest(catalog, &group).eql(&Bitmap.every_index));
     try testing.expectEqualSlices(types.FamilyId, &.{0}, D.familiesWithDuty(catalog, 0).constSlice());
+    try testing.expectEqualSlices(types.FamilyId, &.{0}, D.families(catalog, 0).constSlice());
     try testing.expect(D.wantsFamily(catalog, 0, 9));
     try testing.expect(D.holdsFamily(catalog, 0, 9, 1, &@splat(0), &join));
     try testing.expect(D.highCustody(catalog, 0, &join));
@@ -79,6 +80,7 @@ test "a type the node has not joined reaches no host method" {
     try testing.expectEqual(types.Duty.none, D.dutyFor(catalog, &other));
     try testing.expect(!D.decodeAtK(catalog, &other));
     try testing.expect(D.familiesWithDuty(catalog, 9).isEmpty());
+    try testing.expect(D.families(catalog, 9).isEmpty());
     try testing.expect(!D.wantsFamily(catalog, 9, 0));
     try testing.expect(D.repairTo(catalog, &other).?.isEmpty());
 }

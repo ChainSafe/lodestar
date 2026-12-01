@@ -23,6 +23,11 @@ pub const Timestamp = u64;
 /// Nanoseconds.
 pub const Duration = u64;
 
+/// A secret of the node's. The host draws each one from a CSPRNG when it
+/// boots, and tells it to nobody: a peer that knows one can aim at the
+/// node's draws or at the order of its tables.
+pub const Secret = u64;
+
 pub const ns_per_ms: Duration = std.time.ns_per_ms;
 pub const ns_per_s: Duration = std.time.ns_per_s;
 
@@ -320,8 +325,11 @@ pub const NodeConfig = struct {
     card13_enabled: bool = true,
     merge_holdings: bool = false,
     answers_first: bool = false,
-    /// The node's secret: seeds its draws and the hashing of its tables.
-    seed: u64 = 0,
+    /// Seeds the node's draws.
+    seed: Secret = 0,
+    /// Seeds the hashing of the node's tables. Drawn apart from `seed`, so
+    /// that what the draws show tells nothing of a table's order.
+    hash_seed: Secret = 0,
     capacities: CapacityConfig = .{},
 
     /// `R_NODE` (seacast-lite.md 5.2).

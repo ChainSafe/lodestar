@@ -141,7 +141,7 @@ test "the window line skips a writer mid-write" {
     try testing.expect(!w.node.hasPending(2) and !w.node.hasPending(3));
 
     // Freeing peer 1's room skips peer 2 and wakes peer 3.
-    w.node.sends.windowRelease(1, g, 0, &w.node.timers);
+    _ = w.node.sends.windowRelease(1, g, 0, &w.node.timers);
     try testing.expect(!w.node.hasPending(2) and w.node.hasPending(3));
     try testing.expectEqual(@as(usize, 0), w.node.sends.in_flight);
     try testing.expectEqual(@as(usize, 0), w.node.timers.len());
@@ -154,7 +154,7 @@ test "the window line skips a writer mid-write" {
     // Peer 2 finishes its write and peer 3's room frees: peer 2 is woken.
     w.node.setWriting(2, false);
     try testing.expect(!w.node.hasPending(2));
-    w.node.sends.windowRelease(3, g, 0, &w.node.timers);
+    _ = w.node.sends.windowRelease(3, g, 0, &w.node.timers);
     try testing.expect(w.node.hasPending(2));
 
     // Behind peer 2 in line with room free, peer 3 waits; when peer 2
@@ -192,7 +192,7 @@ test "a write that times out gives its bytes back, and a holding does sooner" {
     try testing.expect(w.node.hasPending(2));
 
     _ = try expectSend(w.next(2));
-    w.node.sends.windowRelease(2, g, 1, &w.node.timers);
+    _ = w.node.sends.windowRelease(2, g, 1, &w.node.timers);
     try testing.expectEqual(@as(?types.Timestamp, null), w.node.nextDeadline());
     try testing.expectEqual(@as(u32, 0), w.advance(config.window_timeout * 2, 8).fired);
     try testing.expectEqual(@as(usize, 0), w.node.sends.in_flight);
@@ -528,7 +528,7 @@ test "a join is owed past the owed relations" {
     defer w.deinit(gpa);
     try w.connect(2);
     for (0..64) |_| {
-        if (!w.node.sends.send(2, .{ .control = prune(0) }, false)) break;
+        if (!w.node.sends.send(2, .{ .control = prune(std.math.maxInt(u16) - 1) }, false)) break;
     }
     const room = w.node.config.capacities.max_queue_entries_per_peer;
     for (0..room) |family| {
@@ -720,7 +720,7 @@ test "the window's bytes are tracked through a run of writes, holdings, timeouts
         switch (rng.nextU64() % 10) {
             0, 1, 2 => _ = w.node.enqueue(peer, chunkItem(g, index, rng.nextU64() % 2 == 0), false),
             3, 4, 5 => _ = w.next(peer),
-            6 => w.node.sends.windowRelease(peer, g, index, &w.node.timers),
+            6 => _ = w.node.sends.windowRelease(peer, g, index, &w.node.timers),
             7 => _ = w.advance(config.window_timeout / 3, 1 + @as(u32, @intCast(rng.nextU64() % 4))),
             8 => w.node.setWriting(peer, rng.nextU64() % 2 == 0),
             else => {

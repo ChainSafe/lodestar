@@ -124,10 +124,13 @@ pub const ValidationResult = types.ValidationResult;
 test {
     _ = bitmap;
     _ = collections;
+    _ = gossip;
     _ = host;
     _ = message;
     _ = node;
+    _ = push;
     _ = queue;
+    _ = relations;
     _ = rng;
     _ = state;
     _ = @import("test_support.zig");
