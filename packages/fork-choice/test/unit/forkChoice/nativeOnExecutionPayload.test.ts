@@ -5,7 +5,14 @@ import {IndexedAttestation, RootHex, Slot, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {ExecutionStatus, NativeForkChoice, PayloadStatus} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
-import {genesisEpoch, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
+import {
+  VALIDATOR_COUNT,
+  genesisEpoch,
+  genesisSlot,
+  gloasConfig,
+  makeStore,
+  toProtoBlock,
+} from "./proposerHeadTestUtils.js";
 
 describe("NativeForkChoice onExecutionPayload head", () => {
   const jSlot = genesisSlot;
@@ -52,6 +59,7 @@ describe("NativeForkChoice onExecutionPayload head", () => {
         currentJustifiedCheckpoint: jCheckpoint,
         finalizedCheckpoint: jCheckpoint,
         getBlockRootAtSlot: () => jRoot,
+        validatorCount: VALIDATOR_COUNT,
       } as unknown as IBeaconStateView;
       return forkChoice.onBlock(
         block,

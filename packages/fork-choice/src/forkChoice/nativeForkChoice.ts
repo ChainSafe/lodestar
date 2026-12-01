@@ -215,6 +215,7 @@ export class NativeForkChoice implements IForkChoice {
           : isGloasBlock(block)
             ? NativeExecutionStatus.Syncing
             : EXECUTION_STATUS_TO_NATIVE[block.executionStatus],
+        validatorCount: fcStore.justified.balances.length,
       },
       {
         justifiedBalances: (epoch, root) => this.provideJustifiedBalances(epoch, root),
@@ -289,6 +290,10 @@ export class NativeForkChoice implements IForkChoice {
     isHeadTimely?: boolean;
     notReorgedReason?: NotReorgedReason;
   } {
+    if (opt.mode === UpdateHeadOpt.GetProposerHead) {
+      // The tick into the proposal slot applies queued votes, which can move the head
+      this.updateTime(opt.slot);
+    }
     const canonicalHeadBlock = opt.mode === UpdateHeadOpt.GetPredictedProposerHead ? this.getHead() : this.updateHead();
     switch (opt.mode) {
       case UpdateHeadOpt.GetPredictedProposerHead:
@@ -321,7 +326,7 @@ export class NativeForkChoice implements IForkChoice {
 
   /**
    * Spec `get_proposer_head`. `msFromSlot` is how far into `slot` the proposer is, which the
-   * store reads from its own clock, so the clock is brought up to that moment first.
+   * store reads from its own clock, so fork choice is first brought up to that moment.
    */
   getProposerHead(
     headBlock: ProtoBlock,
@@ -341,6 +346,7 @@ export class NativeForkChoice implements IForkChoice {
       return {proposerHead: headBlock, isHeadTimely, notReorgedReason: NotReorgedReason.ParentBlockNotAvailable};
     }
 
+    this.updateTime(slot);
     this.store.onTick(this.store.timeAtSlotMs(slot) + Math.max(0, Math.floor(msFromSlot)));
     const decision = this.store.getProposerHead(headNode, slot);
     if (typeof decision === "string") {
@@ -813,6 +819,7 @@ export class NativeForkChoice implements IForkChoice {
             ? NativeExecutionStatus.Syncing
             : EXECUTION_STATUS_TO_NATIVE[executionStatus],
       arrivalMsIntoSlot: Math.max(0, Math.floor(receiveDelayMs)),
+      validatorCount: state.validatorCount,
     };
 
     let blockIndex: number;
@@ -883,7 +890,7 @@ export class NativeForkChoice implements IForkChoice {
 
     this.insertBlock(blockIndex, protoBlock);
     this.refreshExecutionStatuses();
-    return protoBlock;
+    return {...(this.nodes[blockIndex * 3 + SPEC_PENDING] as ProtoBlock)};
   }
 
   onAttestation(attestation: IndexedAttestation, _attDataRoot: string, forceImport?: boolean): void {

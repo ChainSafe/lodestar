@@ -14,7 +14,7 @@ import {
   PayloadStatus,
 } from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
-import {genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
+import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
 
 describe("NativeForkChoice / invalidated parent payload chain", () => {
   const genesisRoot = fromHexString(getBlockRoot(genesisSlot));
@@ -39,6 +39,7 @@ describe("NativeForkChoice / invalidated parent payload chain", () => {
       finalizedCheckpoint: genesisCheckpoint,
       computeUnrealizedCheckpoints: () => ({justifiedCheckpoint: justified, finalizedCheckpoint: genesisCheckpoint}),
       getBlockRootAtSlot: () => genesisRoot,
+      validatorCount: VALIDATOR_COUNT,
     } as unknown as IBeaconStateView;
   }
   const genesisState = stateWithUnrealizedJustified(genesisCheckpoint);
