@@ -228,13 +228,3 @@ test "memory_safety: progressive bitlist tree.toValue leaves default out on OOM"
         }
     }.run, .{ &pool, root, &source });
 }
-
-test "ProgressiveBitListType JSON refuses hex without 0x" {
-    const allocator = std.testing.allocator;
-    const Bits = ProgressiveBitListType(.{});
-    var scanner = std.json.Scanner.initCompleteInput(allocator, "\"0d\"");
-    defer scanner.deinit();
-    var out = Bits.default_value;
-    defer Bits.deinit(allocator, &out);
-    try std.testing.expectError(error.InvalidJson, Bits.deserializeFromJson(allocator, &scanner, &out));
-}

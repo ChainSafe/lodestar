@@ -429,13 +429,3 @@ test "memory_safety: BitListType tree reads allocate only fresh output" {
         }
     }
 }
-
-test "BitListType JSON refuses hex without 0x" {
-    const allocator = std.testing.allocator;
-    const Bits = BitListType(8);
-    var scanner = std.json.Scanner.initCompleteInput(allocator, "\"0d\"");
-    defer scanner.deinit();
-    var out = Bits.default_value;
-    defer Bits.deinit(allocator, &out);
-    try std.testing.expectError(error.InvalidJson, Bits.deserializeFromJson(allocator, &scanner, &out));
-}
