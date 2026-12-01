@@ -52,7 +52,10 @@ const timedOutcome = {
   [TopicValidatorResult.Reject]: "rejected",
 } as const;
 
-/** Records a pq attestation or aggregate and what validation made of it. One that does not decode is not recorded. */
+/**
+ * Records a pq attestation, aggregate or inclusion list and what validation made of it. One that does not
+ * decode is not recorded.
+ */
 function recordPqMessage(
   timing: PqTiming,
   {topic, msg, msgId, seenTimestampSec}: GossipMessageInfo,
@@ -89,6 +92,13 @@ function recordPqMessage(
           signers: aggregate.aggregationBits.getTrueBitIndexes().length,
           dataRoot: ssz.phase0.AttestationData.hashTreeRoot(aggregate.data),
         },
+        seenTimestampSec,
+        timedOutcome[result]
+      );
+    } else if (topic.type === GossipType.inclusion_list) {
+      const {slot, validatorIndex, transactions} = ssz.pq.SignedInclusionList.deserialize(msg.data).message;
+      timing.onInclusionList(
+        {id: msgId, slot, validatorIndex, bytes: msg.data.length, transactions: transactions.length},
         seenTimestampSec,
         timedOutcome[result]
       );

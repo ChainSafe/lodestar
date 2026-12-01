@@ -203,6 +203,38 @@ export class PqTiming {
     this.emit("validation", "validated", {...common, outcome, receipt_to_validation_ns: sinceSeenNs}, now);
   }
 
+  /** An inclusion list from gossip, with what validation made of it */
+  onInclusionList(
+    message: {id: string; slot: Slot; validatorIndex: number; bytes: number; transactions: number},
+    seenTimestampSec: number,
+    outcome: "accepted" | "ignored" | "rejected"
+  ): void {
+    if (this.failed) return;
+    const now = this.now();
+    const seenWallNs = BigInt(Math.round(seenTimestampSec * 1000)) * 1_000_000n;
+    const sinceSeenNs = now.wallNs > seenWallNs ? now.wallNs - seenWallNs : 0n;
+    const common = {
+      message_kind: "inclusion_list",
+      message_id: message.id,
+      source: "network",
+      reference_slot: message.slot,
+      slot: message.slot,
+    };
+    this.emit(
+      "receipt",
+      "message_received",
+      {
+        ...common,
+        validator_index: message.validatorIndex,
+        message_bytes: message.bytes,
+        byte_basis: "decoded_ssz",
+        transaction_count: message.transactions,
+      },
+      {wallNs: seenWallNs, monoNs: now.monoNs - sinceSeenNs}
+    );
+    this.emit("validation", "validated", {...common, outcome, receipt_to_validation_ns: sinceSeenNs}, now);
+  }
+
   /**
    * A proof to make. `slot` is the slot of a committee's attestations, or the slot of the block a
    * merge is for.
