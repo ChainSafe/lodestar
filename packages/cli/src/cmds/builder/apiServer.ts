@@ -15,6 +15,12 @@ export const builderRestApiServerOptsDefault: RestApiServerOpts = {
   stacktraces: false,
 };
 
+/**
+ * Time a caller has to send a whole request. Without it a caller that sends a body slowly keeps its
+ * connection open forever, the 60 seconds limit of Node only covers the headers.
+ */
+const REQUEST_TIMEOUT_MS = 10_000;
+
 const USER_AGENT_HEADER = "user-agent";
 const CF_CONNECTING_IP_HEADER = "cf-connecting-ip";
 const FORWARDED_FOR_HEADER = "x-forwarded-for";
@@ -35,6 +41,8 @@ export class BuilderRestApiServer extends RestApiServer {
     };
 
     super(opts, modules);
+
+    this.server.server.requestTimeout = REQUEST_TIMEOUT_MS;
 
     // Only the routes implemented by the builder are registered, routes of earlier forks are not served
     const routes = getRoutes(modules.config, modules.api as BuilderApiMethods);

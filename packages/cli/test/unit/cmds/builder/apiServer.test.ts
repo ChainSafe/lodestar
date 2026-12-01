@@ -10,6 +10,10 @@ import {testLogger} from "../../../utils.js";
 class TestBuilderRestApiServer extends BuilderRestApiServer {
   inject: BuilderRestApiServer["server"]["inject"] = (...args: Parameters<BuilderRestApiServer["server"]["inject"]>) =>
     this.server.inject(...args);
+
+  get httpServer(): BuilderRestApiServer["server"]["server"] {
+    return this.server.server;
+  }
 }
 
 describe("cmds / builder / api server", () => {
@@ -137,6 +141,10 @@ describe("cmds / builder / api server", () => {
     expect(context.operationId).toBe("getExecutionPayloadBid");
     expect(context.slot).toBeUndefined();
     expect(context.proposer).toBeUndefined();
+  });
+
+  it("limits the time to send a request", () => {
+    expect(getServer().httpServer.requestTimeout).toBe(10_000);
   });
 
   it("returns the status code of a rejected request", async () => {
