@@ -1,11 +1,12 @@
 import {Mock, beforeEach, describe, expect, it, vi} from "vitest";
+import {ApiClient} from "@lodestar/api";
 import {createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {SecretKey} from "@lodestar/native/blst";
 import {DOMAIN_BEACON_PROPOSER, DOMAIN_BUILDER_REQUEST_AUTH, ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {ZERO_HASH, computeDomain, computeSigningRoot} from "@lodestar/state-transition";
 import {gloas, ssz} from "@lodestar/types";
-import {toHex, toRootHex} from "@lodestar/utils";
+import {defer, toHex, toRootHex} from "@lodestar/utils";
 import {BuilderApi, getBuilderApi} from "../../../src/api/impl.js";
 import {BidRequestResult, Metrics} from "../../../src/metrics.js";
 import {BidLedger} from "../../../src/services/bidLedger.js";
@@ -370,6 +371,37 @@ describe("builder api", () => {
 
       expect(response).toEqual({status: 202});
       expect(api.beacon.publishBlockV2).toHaveBeenCalledTimes(2);
+    });
+
+    it("publishes a block once if it is submitted again while it is published", async () => {
+      const publish = defer<Awaited<ReturnType<ApiClient["beacon"]["publishBlockV2"]>>>();
+      api.beacon.publishBlockV2.mockReturnValueOnce(publish.promise);
+      const block = signBlock();
+
+      const submissions = [
+        builderApi.submitSignedBeaconBlock({signedBlock: {data: block}}),
+        builderApi.submitSignedBeaconBlock({signedBlock: {data: block}}),
+      ];
+      publish.resolve(mockApiResponse({}));
+
+      expect(await Promise.all(submissions)).toEqual([{status: 202}, {status: 202}]);
+      expect(api.beacon.publishBlockV2).toHaveBeenCalledOnce();
+      expect(blockSubmissions).toHaveBeenCalledOnce();
+    });
+
+    it("verifies a block with another signature that is submitted while the block is published", async () => {
+      const publish = defer<Awaited<ReturnType<ApiClient["beacon"]["publishBlockV2"]>>>();
+      api.beacon.publishBlockV2.mockReturnValueOnce(publish.promise);
+      const block = signBlock();
+      const submission = builderApi.submitSignedBeaconBlock({signedBlock: {data: block}});
+
+      await expect(
+        builderApi.submitSignedBeaconBlock({signedBlock: {data: signBlock(otherKey)}})
+      ).rejects.toMatchObject({statusCode: 400, message: "Invalid signed beacon block: signature verification failed"});
+
+      publish.resolve(mockApiResponse({}));
+      expect(await submission).toEqual({status: 202});
+      expect(api.beacon.publishBlockV2).toHaveBeenCalledOnce();
     });
 
     it("rejects a block after the attestations of its slot are due", async () => {

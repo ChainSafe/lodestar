@@ -11,7 +11,17 @@ import {
   createSingleSignatureSetFromComponents,
   verifySignatureSet,
 } from "@lodestar/state-transition";
-import {BLSPubkey, BuilderIndex, RootHex, SignedBlockContents, Slot, gloas, ssz, sszTypesFor} from "@lodestar/types";
+import {
+  BLSPubkey,
+  BuilderIndex,
+  RootHex,
+  SignedBeaconBlock,
+  SignedBlockContents,
+  Slot,
+  gloas,
+  ssz,
+  sszTypesFor,
+} from "@lodestar/types";
 import {Logger, byteArrayEquals, prettyGweiToEth, toHex, toPubkeyHex, toRootHex} from "@lodestar/utils";
 import {BidRequestResult, Metrics} from "../metrics.js";
 import {BidLedger} from "../services/bidLedger.js";
@@ -44,6 +54,8 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
   const {api, builderIndex, clock, config, ledger, logger, metrics, proposerDutiesTracker} = modules;
   /** Roots of the blocks that were accepted and published, repeated submissions of them are not processed again */
   const acceptedBlockRootsBySlot = new Map<Slot, Set<RootHex>>();
+  /** Blocks that are being published, the same block submitted meanwhile shares the outcome instead of being published again */
+  const pendingBlocksByRoot = new Map<RootHex, {signature: Uint8Array; submission: Promise<{status: 202}>}>();
 
   /**
    * The bid published for the slot and parent, null if there is none or it is no longer served.
@@ -92,6 +104,47 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
     if (!isValidSignature(proposerPubkey, signingRoot, auth.signature)) {
       throw new ApiError(401, "Invalid SignedBuilderRequestAuth: signature verification failed");
     }
+  }
+
+  /** Publishes a block that was verified to be signed by the proposer of its slot and to commit to our bid */
+  async function publishBlock(
+    block: SignedBeaconBlock<ForkPostGloas>,
+    blockRoot: RootHex,
+    logCtx: Record<string, string | number>
+  ): Promise<{status: 202}> {
+    const {slot} = block.message;
+    logger.info("Received signed beacon block from proposer", {...logCtx, secFromSlot: clock.secFromSlot(slot)});
+
+    // The payload is revealed once the beacon node imported the block and emits its block event
+    const res = await api.beacon.publishBlockV2({
+      signedBlockContents: {signedBlock: block} as SignedBlockContents<ForkPostGloas>,
+      broadcastValidation: routes.beacon.BroadcastValidation.gossip,
+    });
+    const error = res.error();
+    if (error !== null) {
+      if (res.status >= 400 && res.status < 500) {
+        // The beacon node rejected the block, the proposer must be told so instead of getting an internal error
+        throw new ApiError(400, `Invalid signed beacon block: ${error.message}`);
+      }
+      throw error;
+    }
+
+    let acceptedBlockRoots = acceptedBlockRootsBySlot.get(slot);
+    if (acceptedBlockRoots === undefined) {
+      acceptedBlockRoots = new Set();
+      acceptedBlockRootsBySlot.set(slot, acceptedBlockRoots);
+    }
+    acceptedBlockRoots.add(blockRoot);
+    // Only counted once the beacon node accepted the block, the block reaches it over gossip as well
+    // and a failing submission would otherwise go unnoticed
+    metrics?.api.blockSubmissions.inc();
+    for (const acceptedSlot of acceptedBlockRootsBySlot.keys()) {
+      if (acceptedSlot < clock.getCurrentSlot()) {
+        acceptedBlockRootsBySlot.delete(acceptedSlot);
+      }
+    }
+
+    return {status: 202};
   }
 
   return {
@@ -153,6 +206,11 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
       if (acceptedBlockRootsBySlot.get(slot)?.has(blockRoot)) {
         return {status: 202};
       }
+      // Proposers may submit the block via several beacon nodes or again after a timeout
+      const pendingBlock = pendingBlocksByRoot.get(blockRoot);
+      if (pendingBlock !== undefined && byteArrayEquals(pendingBlock.signature, block.signature)) {
+        return pendingBlock.submission;
+      }
 
       if (isPastServeDeadline(slot)) {
         throw new ApiError(
@@ -186,38 +244,9 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
         throw new ApiError(400, "Invalid signed beacon block: signature verification failed");
       }
 
-      logger.info("Received signed beacon block from proposer", {...logCtx, secFromSlot: clock.secFromSlot(slot)});
-
-      // The payload is revealed once the beacon node imported the block and emits its block event
-      const res = await api.beacon.publishBlockV2({
-        signedBlockContents: {signedBlock: block} as SignedBlockContents<ForkPostGloas>,
-        broadcastValidation: routes.beacon.BroadcastValidation.gossip,
-      });
-      const error = res.error();
-      if (error !== null) {
-        if (res.status >= 400 && res.status < 500) {
-          // The beacon node rejected the block, the proposer must be told so instead of getting an internal error
-          throw new ApiError(400, `Invalid signed beacon block: ${error.message}`);
-        }
-        throw error;
-      }
-
-      let acceptedBlockRoots = acceptedBlockRootsBySlot.get(slot);
-      if (acceptedBlockRoots === undefined) {
-        acceptedBlockRoots = new Set();
-        acceptedBlockRootsBySlot.set(slot, acceptedBlockRoots);
-      }
-      acceptedBlockRoots.add(blockRoot);
-      // Only counted once the beacon node accepted the block, the block reaches it over gossip as well
-      // and a failing submission would otherwise go unnoticed
-      metrics?.api.blockSubmissions.inc();
-      for (const acceptedSlot of acceptedBlockRootsBySlot.keys()) {
-        if (acceptedSlot < clock.getCurrentSlot()) {
-          acceptedBlockRootsBySlot.delete(acceptedSlot);
-        }
-      }
-
-      return {status: 202};
+      const submission = publishBlock(block, blockRoot, logCtx).finally(() => pendingBlocksByRoot.delete(blockRoot));
+      pendingBlocksByRoot.set(blockRoot, {signature: block.signature, submission});
+      return submission;
     },
 
     async submitBuilderPreferences({proposerPubkey, request}) {
