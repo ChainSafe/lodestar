@@ -12,7 +12,7 @@ import {
   verifySignatureSet,
 } from "@lodestar/state-transition";
 import {BLSPubkey, BuilderIndex, RootHex, SignedBlockContents, Slot, gloas, ssz, sszTypesFor} from "@lodestar/types";
-import {Logger, byteArrayEquals, prettyGweiToEth, toPubkeyHex, toRootHex} from "@lodestar/utils";
+import {Logger, byteArrayEquals, prettyGweiToEth, toHex, toPubkeyHex, toRootHex} from "@lodestar/utils";
 import {BidRequestResult, Metrics} from "../metrics.js";
 import {BidLedger} from "../services/bidLedger.js";
 import {ProposerDutiesTracker} from "../services/proposerDutiesTracker.js";
@@ -71,13 +71,16 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
     if (!byteArrayEquals(auth.message.data, opts.authData)) {
       throw new ApiError(
         400,
-        "Invalid SignedBuilderRequestAuth: auth.message.data does not match the value agreed with this builder"
+        `Invalid SignedBuilderRequestAuth: auth.message.data does not match the value agreed with this builder, got=${toHex(auth.message.data)} expected=${toHex(opts.authData)}`
       );
     }
 
     const proposer = await proposerDutiesTracker.getProposer(auth.message.slot);
     if (proposer === null || !byteArrayEquals(proposer.pubkey, proposerPubkey)) {
-      throw new ApiError(400, `Invalid request: proposer_pubkey is not the proposer of slot ${auth.message.slot}`);
+      throw new ApiError(
+        400,
+        `Invalid request: proposer_pubkey is not the proposer of slot ${auth.message.slot}, got=${toHex(proposerPubkey)} expected=${proposer !== null ? toHex(proposer.pubkey) : "unknown"}`
+      );
     }
 
     const domain = computeDomain(DOMAIN_BUILDER_REQUEST_AUTH, config.GENESIS_FORK_VERSION, ZERO_HASH);
@@ -97,7 +100,7 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
         if (requestAuth.message.slot !== slot) {
           throw new ApiError(
             400,
-            "Invalid SignedBuilderRequestAuth: auth.message.slot does not match the proposal slot in the request path"
+            `Invalid SignedBuilderRequestAuth: auth.message.slot does not match the proposal slot in the request path, got=${requestAuth.message.slot} expected=${slot}`
           );
         }
         await assertValidRequestAuth(requestAuth, proposerPubkey);

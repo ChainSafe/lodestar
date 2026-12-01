@@ -5,7 +5,7 @@ import {SecretKey} from "@lodestar/native/blst";
 import {DOMAIN_BEACON_PROPOSER, DOMAIN_BUILDER_REQUEST_AUTH, ForkName} from "@lodestar/params";
 import {ZERO_HASH, computeDomain, computeSigningRoot} from "@lodestar/state-transition";
 import {gloas, ssz} from "@lodestar/types";
-import {toRootHex} from "@lodestar/utils";
+import {toHex, toRootHex} from "@lodestar/utils";
 import {BuilderApi, getBuilderApi} from "../../../src/api/impl.js";
 import {BidRequestResult, Metrics} from "../../../src/metrics.js";
 import {BidLedger} from "../../../src/services/bidLedger.js";
@@ -187,6 +187,17 @@ describe("builder api", () => {
 
       await expect(builderApi.getExecutionPayloadBid(bidRequest())).rejects.toThrow("beacon node unavailable");
       expect(bidRequests).not.toHaveBeenCalled();
+    });
+
+    it("reports the received and expected values of a rejected request", async () => {
+      const otherAuthData = new TextEncoder().encode("other.example.com");
+
+      await expect(
+        builderApi.getExecutionPayloadBid(bidRequest({requestAuth: signAuth({data: otherAuthData, slot})}))
+      ).rejects.toThrow(`got=${toHex(otherAuthData)} expected=${toHex(authData)}`);
+      await expect(
+        builderApi.getExecutionPayloadBid(bidRequest({requestAuth: signAuth({data: authData, slot: slot + 1})}))
+      ).rejects.toThrow(`got=${slot + 1} expected=${slot}`);
     });
 
     it("rejects a requester that is not the proposer of the slot", async () => {
