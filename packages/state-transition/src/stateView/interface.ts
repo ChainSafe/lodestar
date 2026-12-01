@@ -347,7 +347,6 @@ export type IBeaconStateViewNative = Omit<
   | "currentSyncCommitteeValidatorIndices"
   | "eth1Data"
   | "executionPayloadAvailability"
-  | "forkSeq"
   | "getBeaconCommittee"
   | "loadOtherState"
   | "pendingConsolidations"

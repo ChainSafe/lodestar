@@ -148,6 +148,11 @@ fn applyPendingDeposit(
     const signature = deposit.signature;
     const is_validator_known = try isValidatorKnown(fork, state, validator_index);
 
+    // Do not create validators with BLS withdrawal credentials, the deposit is skipped without a refund
+    if (comptime fork.gte(.heze)) {
+        if (!is_validator_known and withdrawal_credentials[0] == @import("constants").BLS_WITHDRAWAL_PREFIX) return;
+    }
+
     if (comptime fork == .pq) {
         if (is_validator_known) {
             try increaseBalance(fork, state, validator_index.?, amount);
@@ -177,9 +182,6 @@ fn applyPendingDeposit(
     }
 
     if (!is_validator_known) {
-        if (comptime fork.gte(.heze)) {
-            if (withdrawal_credentials[0] == @import("constants").BLS_WITHDRAWAL_PREFIX) return;
-        }
         // Verify the deposit signature (proof of possession) which is not checked by the deposit contract
         if (validateDepositSignature(config, pubkey, withdrawal_credentials, amount, signature)) {
             try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, amount);

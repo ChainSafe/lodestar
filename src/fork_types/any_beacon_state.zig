@@ -30,8 +30,8 @@ pub const AnyBeaconState = union(ForkSeq) {
     electra: *ct.electra.BeaconState.TreeView,
     fulu: *ct.fulu.BeaconState.TreeView,
     gloas: *ct.gloas.BeaconState.TreeView,
-    pq: *ct.pq.BeaconState.TreeView,
     heze: *ct.heze.BeaconState.TreeView,
+    pq: *ct.pq.BeaconState.TreeView,
 
     pub fn fromValue(allocator: Allocator, pool: *Node.Pool, comptime fork_seq: ForkSeq, value: anytype) !AnyBeaconState {
         return switch (fork_seq) {
@@ -363,28 +363,28 @@ pub const AnyBeaconState = union(ForkSeq) {
 
     pub fn eth1Data(self: *AnyBeaconState) !*ct.phase0.Eth1Data.TreeView {
         return switch (self.*) {
-            .heze => return error.InvalidAtFork,
+            .heze, .pq => return error.InvalidAtFork,
             inline else => |state| try state.get("eth1_data"),
         };
     }
 
     pub fn setEth1Data(self: *AnyBeaconState, eth1_data: *const ct.phase0.Eth1Data.Type) !void {
         switch (self.*) {
-            .heze => return error.InvalidAtFork,
+            .heze, .pq => return error.InvalidAtFork,
             inline else => |state| try state.setValue("eth1_data", eth1_data),
         }
     }
 
     pub fn eth1DataVotes(self: *AnyBeaconState) !*ct.phase0.Eth1DataVotes.TreeView {
         return switch (self.*) {
-            .heze => return error.InvalidAtFork,
+            .heze, .pq => return error.InvalidAtFork,
             inline else => |state| try state.get("eth1_data_votes"),
         };
     }
 
     pub fn setEth1DataVotes(self: *AnyBeaconState, eth1_data_votes: *ct.phase0.Eth1DataVotes.TreeView) !void {
         switch (self.*) {
-            .heze => return error.InvalidAtFork,
+            .heze, .pq => return error.InvalidAtFork,
             inline else => |state| try state.set("eth1_data_votes", eth1_data_votes),
         }
     }
@@ -396,21 +396,21 @@ pub const AnyBeaconState = union(ForkSeq) {
 
     pub fn resetEth1DataVotes(self: *AnyBeaconState) !void {
         switch (self.*) {
-            .heze => return error.InvalidAtFork,
+            .heze, .pq => return error.InvalidAtFork,
             inline else => |state| try state.setValue("eth1_data_votes", &ct.phase0.Eth1DataVotes.default_value),
         }
     }
 
     pub fn eth1DepositIndex(self: *AnyBeaconState) !u64 {
         return switch (self.*) {
-            .heze => return error.InvalidAtFork,
+            .heze, .pq => return error.InvalidAtFork,
             inline else => |state| try state.get("eth1_deposit_index"),
         };
     }
 
     pub fn setEth1DepositIndex(self: *AnyBeaconState, index: u64) !void {
         return switch (self.*) {
-            .heze => return error.InvalidAtFork,
+            .heze, .pq => return error.InvalidAtFork,
             inline else => |state| try state.set("eth1_deposit_index", index),
         };
     }
@@ -810,7 +810,7 @@ pub const AnyBeaconState = union(ForkSeq) {
 
     pub fn depositRequestsStartIndex(self: *AnyBeaconState) !u64 {
         return switch (self.*) {
-            .heze => return error.InvalidAtFork,
+            .heze, .pq => return error.InvalidAtFork,
             .phase0, .altair, .bellatrix, .capella, .deneb => error.InvalidAtFork,
             inline else => |state| try state.get("deposit_requests_start_index"),
         };
@@ -818,7 +818,7 @@ pub const AnyBeaconState = union(ForkSeq) {
 
     pub fn setDepositRequestsStartIndex(self: *AnyBeaconState, index: u64) !void {
         return switch (self.*) {
-            .heze => return error.InvalidAtFork,
+            .heze, .pq => return error.InvalidAtFork,
             .phase0, .altair, .bellatrix, .capella, .deneb => error.InvalidAtFork,
             inline else => |state| try state.set("deposit_requests_start_index", index),
         };

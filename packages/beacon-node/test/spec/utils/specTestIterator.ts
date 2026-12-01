@@ -72,7 +72,8 @@ const coveredTestRunners = [
 // ],
 // ```
 export const defaultSkipOpts: SkipOpts = {
-  skippedForks: [],
+  // The pq vectors build on gloas, here pq builds on heze and its state and block body differ
+  skippedForks: ["pq"],
   skippedTestSuites: [
     // Merge transition tests are skipped because we no longer support performing the merge transition.
     // All networks have already completed the merge, so this code path is no longer needed.

@@ -139,8 +139,8 @@ export enum ForkName {
   electra = "electra",
   fulu = "fulu",
   gloas = "gloas",
-  pq = "pq",
   heze = "heze",
+  pq = "pq",
 }
 
 export enum ForkSeq {
@@ -152,8 +152,8 @@ export enum ForkSeq {
   electra = 5,
   fulu = 6,
   gloas = 7,
-  pq = 8,
-  heze = 9,
+  heze = 8,
+  pq = 9,
 }
 
 interface SyncCommittee {

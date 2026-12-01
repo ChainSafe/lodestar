@@ -18,8 +18,8 @@ const supported_forks = [_]ForkSeq{
     .electra,
     .fulu,
     .gloas,
-    .pq,
     .heze,
+    // No `.pq`: its vectors build on gloas, here pq builds on heze and its state and block body differ.
 };
 
 const supported_test_runners = [_]RunnerKind{

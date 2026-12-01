@@ -112,7 +112,7 @@ pub fn processOperations(
         if (opts.verify_signature) try processStark(fork, allocator, io, config, epoch_cache, body.inner.attestations.items, body.inner.proof.items);
     }
 
-    if (comptime fork.lt(.heze) and fork != .pq) {
+    if (comptime fork.lt(.heze)) {
         const timer = time.start(io);
         for (body.inner.deposits.items) |*deposit| {
             try processDeposit(fork, io, config, epoch_cache, state, deposit);

@@ -3,6 +3,7 @@ const p = @import("primitive.zig");
 const c = @import("constants");
 const preset = @import("preset").preset;
 const gloas = @import("gloas.zig");
+const heze = @import("heze.zig");
 
 pub const Fork = gloas.Fork;
 pub const ForkData = gloas.ForkData;
@@ -71,7 +72,11 @@ pub const BuilderPendingWithdrawal = gloas.BuilderPendingWithdrawal;
 pub const BuilderPendingPayment = gloas.BuilderPendingPayment;
 pub const PayloadAttestationData = gloas.PayloadAttestationData;
 pub const ProposerPreferences = gloas.ProposerPreferences;
-pub const ExecutionPayloadBid = gloas.ExecutionPayloadBid;
+pub const ExecutionPayloadBid = heze.ExecutionPayloadBid;
+pub const InclusionListCommittee = heze.InclusionListCommittee;
+pub const InclusionListBits = heze.InclusionListBits;
+pub const InclusionList = heze.InclusionList;
+pub const InclusionListsByIndicesRequest = heze.InclusionListsByIndicesRequest;
 pub const DataColumnSidecar = gloas.DataColumnSidecar;
 pub const BlobSidecar = gloas.BlobSidecar;
 pub const BuilderPendingPayments = gloas.BuilderPendingPayments;
@@ -164,6 +169,10 @@ pub const SignedExecutionPayloadBid = ssz.VariableContainerType(struct {
     message: ExecutionPayloadBid,
     signature: XMSSSignature,
 });
+pub const SignedInclusionList = ssz.VariableContainerType(struct {
+    message: InclusionList,
+    signature: XMSSSignature,
+});
 
 // The system contracts verify the signature of a preregistration and of a
 // voluntary exit, so their requests carry none.
@@ -234,19 +243,18 @@ pub const SignedExecutionPayloadEnvelope = ssz.VariableContainerType(struct {
     signature: XMSSSignature,
 });
 
-// Removed: voluntary_exits (7), sync_aggregate (8), bls_to_execution_changes (9), payload_attestations (11).
+// Removed: voluntary_exits (7), sync_aggregate (8), bls_to_execution_changes (9), payload_attestations (11),
+// after eth1_data (1) and deposits (6), which heze removed.
 pub const BeaconBlockBody = ssz.VariableProgressiveContainerType(struct {
     randao_reveal: VRFProof,
-    eth1_data: Eth1Data,
     graffiti: p.Bytes32,
     proposer_slashings: ProposerSlashings,
     attester_slashings: AttesterSlashings,
     attestations: Attestations,
-    deposits: Deposits,
     signed_execution_payload_bid: SignedExecutionPayloadBid,
     parent_execution_requests: ExecutionRequests,
     proof: AttestationProof,
-}, &.{ 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 0, 1, 1 });
+}, &.{ 1, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 0, 1, 1 });
 
 pub const BeaconBlock = ssz.VariableContainerType(struct {
     slot: p.Slot,
@@ -260,7 +268,8 @@ pub const SignedBeaconBlock = ssz.VariableContainerType(struct {
     signature: XMSSSignature,
 });
 
-// Removed: the sync committees (22, 23) and the EIP-8483 registrations (46, 47).
+// Removed: the sync committees (22, 23) and the EIP-8483 registrations (46, 47), after the eth1 fields
+// (8, 9, 10) and the deposit requests start index (28), which heze removed.
 pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     genesis_time: p.Uint64,
     genesis_validators_root: p.Root,
@@ -270,9 +279,6 @@ pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     block_roots: HistoricalBlockRoots,
     state_roots: HistoricalStateRoots,
     historical_roots: ssz.FixedListType(p.Root, preset.HISTORICAL_ROOTS_LIMIT, .{}),
-    eth1_data: Eth1Data,
-    eth1_data_votes: Eth1DataVotes,
-    eth1_deposit_index: p.Uint64,
     validators: Validators,
     balances: Balances,
     randao_mixes: ssz.FixedVectorType(p.Bytes32, preset.EPOCHS_PER_HISTORICAL_VECTOR, .{}),
@@ -288,7 +294,6 @@ pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     next_withdrawal_index: p.WithdrawalIndex,
     next_withdrawal_validator_index: p.ValidatorIndex,
     historical_summaries: ssz.FixedListType(HistoricalSummary, preset.HISTORICAL_ROOTS_LIMIT, .{}),
-    deposit_requests_start_index: p.Uint64,
     deposit_balance_to_consume: p.Gwei,
     exit_balance_to_consume: p.Gwei,
     earliest_exit_epoch: p.Epoch,
@@ -309,7 +314,8 @@ pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     validator_preregistrations: ValidatorPreregistrations,
     builder_preregistrations: BuilderPreregistrations,
     aggregation_committee_window: AggregationCommitteeWindow,
-}, &(@as([22]u1, @splat(1)) ++ .{ 0, 0 } ++ @as([22]u1, @splat(1)) ++ .{ 0, 0, 1, 1, 1 }));
+}, &(@as([8]u1, @splat(1)) ++ .{ 0, 0, 0 } ++ @as([11]u1, @splat(1)) ++ .{ 0, 0 } ++ @as([4]u1, @splat(1)) ++ .{0} ++
+    @as([17]u1, @splat(1)) ++ .{ 0, 0, 1, 1, 1 }));
 
 test {
     _ = @import("pq_test.zig");

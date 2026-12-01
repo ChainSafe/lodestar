@@ -654,7 +654,7 @@ pub const AnyBeaconBlockBody = union(enum) {
 
     pub fn eth1Data(self: *const AnyBeaconBlockBody) !*const ct.phase0.Eth1Data.Type {
         return switch (self.*) {
-            .full_heze => error.InvalidAtFork,
+            .full_heze, .full_pq => error.InvalidAtFork,
             inline else => |body| &body.eth1_data,
         };
     }
@@ -692,7 +692,7 @@ pub const AnyBeaconBlockBody = union(enum) {
 
     pub fn deposits(self: *const AnyBeaconBlockBody) ![]Deposit {
         return switch (self.*) {
-            .full_heze => error.InvalidAtFork,
+            .full_heze, .full_pq => error.InvalidAtFork,
             inline else => |body| body.deposits.items,
         };
     }

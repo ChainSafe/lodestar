@@ -343,6 +343,7 @@ pub fn getConfig(config: ChainConfig, fork: ForkSeq, fork_epoch: Epoch) ChainCon
             .ELECTRA_FORK_EPOCH = 0,
             .FULU_FORK_EPOCH = 0,
             .GLOAS_FORK_EPOCH = 0,
+            .HEZE_FORK_EPOCH = 0,
             .PQ_FORK_EPOCH = fork_epoch,
         }),
         .heze => return config.merge(.{

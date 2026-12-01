@@ -68,6 +68,7 @@ import {
 export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   // phase0
   private cachedForkName: ForkName | null = null;
+  private cachedForkSeq: ForkSeq | null = null;
   private cachedSlot: Slot | null = null;
   private cachedFork: Fork | null = null;
   private cachedEpoch: Epoch | null = null;
@@ -199,9 +200,11 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
     return this.cachedForkName;
   }
 
-  // From the name: the native fork enum still has pq before heze, so its numbers are not `ForkSeq`'s
   get forkSeq(): ForkSeq {
-    return ForkSeq[this.forkName];
+    if (this.cachedForkSeq === null) {
+      this.cachedForkSeq = this.binding.forkSeq;
+    }
+    return this.cachedForkSeq;
   }
 
   get slot(): Slot {

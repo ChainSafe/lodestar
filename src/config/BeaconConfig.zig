@@ -141,20 +141,20 @@ pub fn init(chain_config: ChainConfig, genesis_validator_root: Root) BeaconConfi
         .prev_fork_seq = ForkSeq.fulu,
     };
 
-    const pq = ForkInfo{
-        .fork_seq = .pq,
-        .epoch = chain_config.PQ_FORK_EPOCH,
-        .version = chain_config.PQ_FORK_VERSION,
-        .prev_version = chain_config.GLOAS_FORK_VERSION,
-        .prev_fork_seq = .gloas,
-    };
-
     const heze = ForkInfo{
         .fork_seq = .heze,
         .epoch = chain_config.HEZE_FORK_EPOCH,
         .version = chain_config.HEZE_FORK_VERSION,
         .prev_version = chain_config.GLOAS_FORK_VERSION,
         .prev_fork_seq = .gloas,
+    };
+
+    const pq = ForkInfo{
+        .fork_seq = .pq,
+        .epoch = chain_config.PQ_FORK_EPOCH,
+        .version = chain_config.PQ_FORK_VERSION,
+        .prev_version = chain_config.HEZE_FORK_VERSION,
+        .prev_fork_seq = .heze,
     };
 
     const forks_ascending_epoch_order = [ForkSeq.count]ForkInfo{
@@ -166,12 +166,12 @@ pub fn init(chain_config: ChainConfig, genesis_validator_root: Root) BeaconConfi
         electra,
         fulu,
         gloas,
-        pq,
         heze,
+        pq,
     };
     const forks_descending_epoch_order = [ForkSeq.count]ForkInfo{
-        heze,
         pq,
+        heze,
         gloas,
         fulu,
         electra,
