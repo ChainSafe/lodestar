@@ -17,12 +17,6 @@ import {BidRequestResult, Metrics} from "../metrics.js";
 import {BidLedger} from "../services/bidLedger.js";
 import {ProposerDutiesTracker} from "../services/proposerDutiesTracker.js";
 
-/**
- * Bids are served to proposers for this many slots after their slot.
- * The ledger retains them for longer to track their payment.
- */
-const SERVE_BID_SLOTS = 2;
-
 /** Routes of the builder API that apply from Gloas onwards */
 export type BuilderApi = Pick<
   BuilderApiMethods,
@@ -51,13 +45,20 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
   /** Roots of the blocks that were accepted and published, repeated submissions of them are not processed again */
   const acceptedBlockRootsBySlot = new Map<Slot, Set<RootHex>>();
 
-  /** The bid published for the slot and parent, null if there is none or it is no longer served */
+  /**
+   * The bid published for the slot and parent, null if there is none or it is no longer served.
+   * Bids are served until the attestations of their slot are due, a block proposed after that is not attested to.
+   */
   function getServedBid(
     slot: Slot,
     parentBlockHash: RootHex,
     parentBlockRoot: RootHex
   ): gloas.SignedExecutionPayloadBid | null {
-    if (slot + SERVE_BID_SLOTS < clock.getCurrentSlot()) {
+    const currentSlot = clock.getCurrentSlot();
+    if (slot < currentSlot) {
+      return null;
+    }
+    if (slot === currentSlot && clock.msFromSlot(slot) >= config.getAttestationDueMs(config.getForkName(slot))) {
       return null;
     }
     return ledger.getSignedBid(slot, parentBlockHash, parentBlockRoot);
@@ -196,7 +197,7 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
       // and a failing submission would otherwise go unnoticed
       metrics?.api.blockSubmissions.inc();
       for (const acceptedSlot of acceptedBlockRootsBySlot.keys()) {
-        if (acceptedSlot + SERVE_BID_SLOTS < clock.getCurrentSlot()) {
+        if (acceptedSlot < clock.getCurrentSlot()) {
           acceptedBlockRootsBySlot.delete(acceptedSlot);
         }
       }

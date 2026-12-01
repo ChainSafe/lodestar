@@ -131,14 +131,36 @@ describe("builder api", () => {
       expect(bidRequests).toHaveBeenCalledExactlyOnceWith({result: BidRequestResult.noBid});
     });
 
-    it("serves a bid for two slots after its slot", async () => {
-      clock.currentSlot = slot + 2;
+    it("serves a bid ahead of its slot", async () => {
+      clock.currentSlot = slot - 1;
+
+      expect(await builderApi.getExecutionPayloadBid(bidRequest())).toEqual({
+        data: signedBid,
+        meta: {version: ForkName.gloas},
+      });
+    });
+
+    it("does not serve a bid once the attestations of its slot are due", async () => {
+      const attestationDueMs = config.getAttestationDueMs(ForkName.gloas);
+      const msFromSlot = vi.spyOn(clock, "msFromSlot");
+
+      msFromSlot.mockReturnValue(attestationDueMs - 1);
       expect(await builderApi.getExecutionPayloadBid(bidRequest())).toEqual({
         data: signedBid,
         meta: {version: ForkName.gloas},
       });
 
-      clock.currentSlot = slot + 3;
+      msFromSlot.mockReturnValue(attestationDueMs);
+      expect(await builderApi.getExecutionPayloadBid(bidRequest())).toEqual({
+        data: undefined,
+        meta: {version: ForkName.gloas},
+        status: 204,
+      });
+    });
+
+    it("does not serve a bid after its slot", async () => {
+      clock.currentSlot = slot + 1;
+
       expect(await builderApi.getExecutionPayloadBid(bidRequest())).toEqual({
         data: undefined,
         meta: {version: ForkName.gloas},
@@ -311,8 +333,17 @@ describe("builder api", () => {
       expect(api.beacon.publishBlockV2).toHaveBeenCalledTimes(2);
     });
 
-    it("rejects a block that commits to a bid that is no longer served", async () => {
-      clock.currentSlot = slot + 3;
+    it("rejects a block after the attestations of its slot are due", async () => {
+      vi.spyOn(clock, "msFromSlot").mockReturnValue(config.getAttestationDueMs(ForkName.gloas));
+
+      await expect(builderApi.submitSignedBeaconBlock({signedBlock: {data: signBlock()}})).rejects.toMatchObject({
+        statusCode: 400,
+      });
+      expect(api.beacon.publishBlockV2).not.toHaveBeenCalled();
+    });
+
+    it("rejects a block after its slot", async () => {
+      clock.currentSlot = slot + 1;
 
       await expect(builderApi.submitSignedBeaconBlock({signedBlock: {data: signBlock()}})).rejects.toMatchObject({
         statusCode: 400,
