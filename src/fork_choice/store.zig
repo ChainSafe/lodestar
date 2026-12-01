@@ -830,7 +830,7 @@ pub const Store = struct {
         self.index_by_root.putAssumeCapacityNoClobber(block.root, index);
         self.blocks.appendAssumeCapacity(block);
         self.ptc_votes.appendAssumeCapacity(@splat(.{}));
-        self.head_cache.dirty = true;
+        self.head_cache.markChanged(.block_tree);
     }
 
     /// The node a pre-Gloas caller means by "the block": `.pending` for every block.
@@ -931,7 +931,7 @@ pub const Store = struct {
         }
         if (update.finalized.epoch > self.finalized_checkpoint.epoch) {
             self.finalized_checkpoint = update.finalized;
-            self.head_cache.dirty = true;
+            self.head_cache.markChanged(.scoring);
         }
         self.unrealized_justified_checkpoint = update.unrealized_justified;
         self.unrealized_finalized_checkpoint = update.unrealized_finalized;
@@ -962,7 +962,7 @@ pub const Store = struct {
         }
         if (self.unrealized_finalized_checkpoint.epoch > self.finalized_checkpoint.epoch) {
             self.finalized_checkpoint = self.unrealized_finalized_checkpoint;
-            self.head_cache.dirty = true;
+            self.head_cache.markChanged(.scoring);
         }
     }
 
@@ -989,7 +989,7 @@ pub const Store = struct {
         self.justified_vote_increments = loaded.vote_increments;
         self.justified_total_balance = loaded.total_increments * preset.EFFECTIVE_BALANCE_INCREMENT;
         self.justified_checkpoint = loaded.checkpoint;
-        self.head_cache.dirty = true;
+        self.head_cache.markChanged(.scoring);
     }
 
     /// Spec `calculate_committee_fraction` over the justified checkpoint state.
@@ -1021,7 +1021,7 @@ pub const Store = struct {
     fn onTickPerSlot(self: *Store, time_ms: u64) void {
         const previous_slot = self.currentSlot();
         self.time_ms = time_ms;
-        self.head_cache.dirty = true;
+        self.head_cache.markChanged(.scoring);
         const current_slot = self.currentSlot();
         if (current_slot > previous_slot) {
             self.proposer_boost_root = constants.ZERO_HASH;
@@ -1210,7 +1210,7 @@ pub const Store = struct {
             block_dependent_root == null;
         if (is_timely and is_first_block and is_same_dependent_root) {
             self.proposer_boost_root = self.blockRoot(index);
-            self.head_cache.dirty = true;
+            self.head_cache.markChanged(.scoring);
         }
     }
 
@@ -1426,7 +1426,7 @@ pub const Store = struct {
                 j += 1;
             }
         }
-        self.head_cache.dirty = true;
+        self.head_cache.markChanged(.scoring);
     }
 
     pub fn isEquivocating(self: *const Store, validator_index: ValidatorIndex) bool {
@@ -1499,7 +1499,7 @@ pub const Store = struct {
         for (positions) |position| {
             votes[position] = .{ .voted = true, .payload_present = payload_present, .blob_data_available = blob_data_available };
         }
-        self.head_cache.dirty = true;
+        self.head_cache.markChanged(.scoring);
     }
 
     /// Records the engine's inclusion list verdict on the payload of `block` outside
@@ -1510,7 +1510,7 @@ pub const Store = struct {
         const current = &self.blocks.items(.inclusion_list_satisfaction)[block];
         if (current.* == verdict) return false;
         current.* = verdict;
-        self.head_cache.dirty = true;
+        self.head_cache.markChanged(.scoring);
         return true;
     }
 
@@ -1539,7 +1539,7 @@ pub const Store = struct {
         const payload = delivered orelse self.appendPayloadAssumeCapacity(.{ .hash = hash, .parent = parent_payload, .status = execution_status });
         if (execution_status == .valid) self.payloads.items(.status)[payload] = .valid;
         self.blocks.items(.own_payload)[block] = payload;
-        self.head_cache.dirty = true;
+        self.head_cache.markChanged(.block_tree);
     }
 
     // --- optimistic sync --------------------------------------------------------------
@@ -1662,7 +1662,7 @@ pub const Store = struct {
             current = parents[current];
         }
         if (walk.validates_root_base) self.root_base_status = .valid;
-        self.head_cache.dirty = true;
+        self.head_cache.markChanged(.block_tree);
     }
 
     /// Optimistic sync `NOT_VALIDATED -> INVALIDATED` from an engine `INVALID` verdict, the
@@ -1741,7 +1741,7 @@ pub const Store = struct {
             statuses[payload] = .invalid;
             previous = payload;
         }
-        self.head_cache.dirty = true;
+        self.head_cache.markChanged(.block_tree);
         return .applied;
     }
 
@@ -1772,10 +1772,10 @@ pub const Store = struct {
         return status;
     }
 
-    /// The worst engine verdict on the payloads `node` stands on, valid after `getHead`.
+    /// The worst engine verdict on the payloads `node` stands on.
     pub fn executionStatus(self: *Store, node: ForkChoiceNode) !ExecutionStatus {
-        try head_mod.ensureComputed(self);
-        return head_mod.execution(self, node);
+        const statuses = try head_mod.executionStatuses(self);
+        return statuses[nodeId(node)];
     }
 
     /// Spec `is_optimistic`: some payload below `node` is still `NOT_VALIDATED`.
@@ -1923,7 +1923,7 @@ pub const Store = struct {
             if (std.mem.eql(u8, hash, &constants.ZERO_HASH)) continue;
             self.payload_by_hash.putAssumeCapacityNoClobber(hash.*, @intCast(i));
         }
-        self.head_cache.dirty = true;
+        self.head_cache.markChanged(.block_tree);
         return n - kept;
     }
 

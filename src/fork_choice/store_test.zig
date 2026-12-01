@@ -353,19 +353,19 @@ fn expectVoteWeightsMatchRecount(store: *Store) !void {
     _ = try store.getHead();
     try testing.expectEqual(@as(usize, 0), cache.changed_count);
     const vote_changes_total = cache.vote_changes_total;
-    cache.dirty = true;
+    cache.markChanged(.scoring);
     _ = try store.getHead();
     try testing.expectEqual(vote_changes_total, cache.vote_changes_total);
     const weights = try testing.allocator.dupe(u64, cache.vote_weight.items);
     defer testing.allocator.free(weights);
     // A run with no changes leaves the totals as they are.
-    cache.dirty = true;
+    cache.markChanged(.scoring);
     _ = try store.getHead();
     try testing.expectEqualSlices(u64, weights, cache.vote_weight.items);
     const applied = try testing.allocator.dupe(u32, cache.applied_votes.items);
     defer testing.allocator.free(applied);
     cache.rescan_votes = true;
-    cache.dirty = true;
+    cache.markChanged(.scoring);
     _ = try store.getHead();
     try testing.expectEqualSlices(u64, cache.vote_weight.items, weights);
     // A vote on a pruned block may keep its target id where a recount records none;
@@ -1070,7 +1070,7 @@ test "optimistic sync: a zero latest valid hash invalidates through the merge bl
 
     // A justified checkpoint standing on an invalidated payload has no head.
     store.justified_checkpoint.root = tagRoot(0x20);
-    store.head_cache.dirty = true;
+    store.head_cache.markChanged(.scoring);
     try testing.expectError(error.InvalidJustifiedPayload, store.getHead());
 }
 

@@ -49,7 +49,7 @@ const UpdateHeadBench = struct {
             store.head_cache.changed_count = store.head_cache.changed_votes.bit_length;
             self.flip.* = !self.flip.*;
         }
-        store.head_cache.dirty = true;
+        store.head_cache.markChanged(.scoring);
         _ = store.getHead() catch unreachable;
     }
 

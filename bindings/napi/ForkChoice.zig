@@ -634,13 +634,11 @@ pub fn bestChildren(self: *ForkChoice) !js.Uint32Array {
     return js.Uint32Array.from(store.head_cache.best_child.items);
 }
 
-/// The worst engine verdict on the payloads each node id stands on. Still returned when the
-/// justified block stands on an invalidated payload and there is no head.
+/// The worst engine verdict on the payloads each node id stands on.
 pub fn executionStatuses(self: *ForkChoice) !js.Uint8Array {
     try self.enter();
-    const store = &self.inner.store;
-    fork_choice.head.ensureComputed(store) catch |err| if (err != error.InvalidJustifiedPayload) return err;
-    return js.Uint8Array.from(@ptrCast(store.head_cache.execution.items));
+    const statuses = try fork_choice.head.executionStatuses(&self.inner.store);
+    return js.Uint8Array.from(@ptrCast(statuses));
 }
 
 /// Leaves of the filtered block tree as `{root, payloadStatus, weight}`.

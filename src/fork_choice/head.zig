@@ -15,9 +15,9 @@
 //! nodes in place, so neither recounts every vote.
 //!
 //! Optimistic sync: each block points at its own payload's verdict; a node's
-//! status is the worst verdict on the payloads it stands on, derived here in one forward
-//! pass. A node derived invalid is treated as removed: no weight reaches its parent and
-//! it is never viable.
+//! status is the worst verdict on the payloads it stands on, derived in a forward pass of
+//! its own that reruns only when a status input changes. A node derived invalid is treated
+//! as removed: no weight reaches its parent and it is never viable.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -63,13 +63,22 @@ pub const ViableHead = struct {
     weight: u64,
 };
 
+/// Statuses depend only on the tree shape, each block's own payload and
+/// `root_base_status`; votes, balances, the clock, checkpoints and the proposer boost never
+/// change one. Kept apart from the head results so a status read never pays for a head compute.
+const ExecutionStatusCache = struct {
+    /// Set by `Cache.markChanged(.block_tree)`.
+    dirty: bool = true,
+    /// Per node: the worst engine verdict on the payloads the node stands on.
+    statuses: std.ArrayList(ExecutionStatus) = .empty,
+};
+
 pub const Cache = struct {
     dirty: bool = true,
+    execution_statuses: ExecutionStatusCache = .{},
     /// Spec `get_attestation_score` per node, in Gwei.
     weight: std.ArrayList(u64) = .empty,
     flags: std.ArrayList(NodeFlags) = .empty,
-    /// Per node: the worst engine verdict on the payloads the node stands on.
-    execution: std.ArrayList(ExecutionStatus) = .empty,
     best_child: std.ArrayList(u32) = .empty,
     /// Per node: the weight of the latest messages that land on it, kept across runs.
     vote_weight: std.ArrayList(u64) = .empty,
@@ -87,10 +96,29 @@ pub const Cache = struct {
 
     pub const empty: Cache = .{};
 
+    /// What a store mutation changed, so the results derived from it are recomputed on the next read.
+    pub const Change = enum {
+        /// How existing nodes are scored: votes, balances, equivocations, checkpoints, the
+        /// clock, the proposer boost, PTC votes or inclusion-list satisfaction.
+        scoring,
+        /// The block tree: a block row appended, rows renumbered, a block's own payload, a
+        /// payload verdict or `root_base_status`. Execution statuses are derived from it, and
+        /// the head from both.
+        block_tree,
+    };
+
+    pub fn markChanged(self: *Cache, change: Change) void {
+        switch (change) {
+            .scoring => {},
+            .block_tree => self.execution_statuses.dirty = true,
+        }
+        self.dirty = true;
+    }
+
     pub fn deinit(self: *Cache, allocator: Allocator) void {
         self.weight.deinit(allocator);
         self.flags.deinit(allocator);
-        self.execution.deinit(allocator);
+        self.execution_statuses.statuses.deinit(allocator);
         self.best_child.deinit(allocator);
         self.vote_weight.deinit(allocator);
         self.applied_votes.deinit(allocator);
@@ -149,7 +177,7 @@ pub const Cache = struct {
             self.changed_votes.set(validator_index);
             self.changed_count += 1;
         }
-        self.dirty = true;
+        self.markChanged(.scoring);
     }
 };
 
@@ -158,14 +186,49 @@ pub fn ensureComputed(store: *Store) !void {
     try compute(store);
 }
 
+/// Reruns the status pass only after a `markChanged(.block_tree)`: a block row
+/// appended, an envelope delivering a block's payload, payloads marked valid or invalid, or
+/// `prune` renumbering rows. Fails only on allocation, leaving the statuses dirty.
+fn ensureExecutionStatuses(store: *Store) !void {
+    const cache = &store.head_cache.execution_statuses;
+    if (!cache.dirty) return;
+    const n: usize = store.blocks.len;
+    try cache.statuses.resize(store.allocator, n * NODES_PER_BLOCK);
+    const exec = cache.statuses.items;
+    const parents = store.blocks.items(.parent);
+    const parent_statuses = store.blocks.items(.parent_payload_status);
+    const forks = store.blocks.items(.fork);
+    // A parent's index is below its child's, so the node a block hangs from is filled first.
+    for (0..n) |i| {
+        const index: BlockIndex = @intCast(i);
+        const parent = parents[i];
+        const gloas = forks[i].gte(.gloas);
+        // A node stands on the node it hangs from plus, before Gloas and for `.full` nodes,
+        // the block's own payload.
+        const base: ExecutionStatus = if (parent == NO_BLOCK) store.root_base_status else exec[nodeId(.{ .block = parent, .payload_status = parent_statuses[i] })];
+        const with_own = base.worst(store.ownPayloadStatus(index));
+        exec[nodeId(Store.pendingNode(index))] = if (gloas) base else with_own;
+        exec[nodeId(.{ .block = index, .payload_status = .empty })] = if (gloas) base else with_own;
+        exec[nodeId(.{ .block = index, .payload_status = .full })] = with_own;
+    }
+    cache.dirty = false;
+}
+
+/// The worst engine verdict on the payloads each node stands on, indexed by node id.
+pub fn executionStatuses(store: *Store) ![]const ExecutionStatus {
+    try ensureExecutionStatuses(store);
+    return store.head_cache.execution_statuses.statuses.items;
+}
+
 fn compute(store: *Store) !void {
+    // Before any head result is written, so a failure leaves both caches as they were.
+    const exec = try executionStatuses(store);
     const allocator = store.allocator;
     const cache = &store.head_cache;
     const n: usize = store.blocks.len;
     const node_count = n * NODES_PER_BLOCK;
     try cache.weight.resize(allocator, node_count);
     try cache.flags.resize(allocator, node_count);
-    try cache.execution.resize(allocator, node_count);
     try cache.best_child.resize(allocator, node_count);
     try updateVoteWeights(store, node_count);
     @memcpy(cache.weight.items, cache.vote_weight.items);
@@ -179,13 +242,12 @@ fn compute(store: *Store) !void {
     const own_payloads = store.blocks.items(.own_payload);
     const weight_col = cache.weight.items;
     const flags = cache.flags.items;
-    const exec = cache.execution.items;
     const current_epoch = store.currentEpoch();
 
     const finalized_slot = computeStartSlotAtEpoch(store.finalized_checkpoint.epoch);
     const finalized_index = store.blockIndex(store.finalized_checkpoint.root) orelse NO_BLOCK;
     const finalized_at_genesis = store.finalized_checkpoint.epoch == GENESIS_EPOCH;
-    // Each block reads only its own row and its parent's results, so one forward pass fills all three.
+    // Each block reads only its own row and its parent's results, so one forward pass fills both.
     for (0..n) |i| {
         const index: BlockIndex = @intCast(i);
         const parent = parents[i];
@@ -193,14 +255,6 @@ fn compute(store: *Store) !void {
         const pending = nodeId(Store.pendingNode(index));
         const empty = nodeId(.{ .block = index, .payload_status = .empty });
         const full = nodeId(.{ .block = index, .payload_status = .full });
-
-        // A node stands on the node it hangs from plus, before Gloas and for `.full` nodes,
-        // the block's own payload.
-        const base: ExecutionStatus = if (parent == NO_BLOCK) store.root_base_status else exec[nodeId(.{ .block = parent, .payload_status = parent_statuses[i] })];
-        const with_own = base.worst(store.ownPayloadStatus(index));
-        exec[pending] = if (gloas) base else with_own;
-        exec[empty] = if (gloas) base else with_own;
-        exec[full] = with_own;
 
         // The checkpoint block of a block past the finalized slot is its parent's.
         flags[pending].finalized_descendant = if (slots[i] <= finalized_slot or parent == NO_BLOCK)
@@ -287,7 +341,6 @@ fn compute(store: *Store) !void {
 
     const justified = store.blockIndex(store.justified_checkpoint.root) orelse return error.UnknownBlock;
     var head = Store.pendingNode(justified);
-    // `execution` is complete here: callers may still read it after this error.
     if (exec[nodeId(head)] == .invalid) return error.InvalidJustifiedPayload;
     if (forks[justified].gte(.gloas) and !flags[nodeId(head)].viable) {
         head = .{ .block = justified, .payload_status = .empty };
@@ -430,9 +483,12 @@ pub fn attestationScore(store: *const Store, node: ForkChoiceNode) u64 {
     return store.head_cache.weight.items[nodeId(node)];
 }
 
-/// The worst engine verdict on the payloads `node` stands on, valid after `ensureComputed`.
+/// The worst engine verdict on the payloads `node` stands on, valid after `executionStatuses`
+/// or `ensureComputed`.
 pub fn execution(store: *const Store, node: ForkChoiceNode) ExecutionStatus {
-    return store.head_cache.execution.items[nodeId(node)];
+    const cache = &store.head_cache.execution_statuses;
+    std.debug.assert(!cache.dirty);
+    return cache.statuses.items[nodeId(node)];
 }
 
 /// Spec `get_payload_status_tiebreaker`, plus consensus-specs#5769: during its own slot a
