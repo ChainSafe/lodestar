@@ -10,12 +10,41 @@
 //! host owns every buffer it passes in until the node says it kept it
 //! (`FrameResult.chunk_kept`, and the results of the calls that store). A
 //! buffer the node kept comes back exactly once: in a `Delivery`, in an
-//! `Evidence`, or from `popRelease`. A buffer in what `nextToSend` returns,
-//! or in a `DecodeJob`, is lent until the host's next call into the node.
+//! `Evidence`, from `popRelease`, or by `onValidated` answering
+//! `returned`. A buffer in what `nextToSend` returns, in a `DecodeJob` or
+//! in an `Unverified`, is lent: the first two until the host's next call
+//! into the node, the last until its verdict.
+//!
+//! The node keeps one buffer a chunk id, the first it kept of the id,
+//! whatever places the chunk fills and whatever is published or rebuilt
+//! over them. A second handle of an id it stores is not kept, or, where a
+//! call's contract is that the node keeps what it is given (`publish`),
+//! is taken and given straight back by `popRelease`. Handles are told
+//! apart by value: the host gives no two buffers one handle.
+//! `Node.auditBuffers` proves the count in a test.
+//!
+//! Jobs (rule R5). A job handed to the host bears a token no other job
+//! has. Its result is taken once, for that token: a result that comes
+//! again, or under a token the node did not give, is answered as stale,
+//! changes nothing and moves no buffer.
 //!
 //! Chunk identity (rule R6). `ChunkMsg.cached_id` is computed by the
 //! binding from the bytes of the frame, never copied from what a peer
 //! says, and begins with the chunk's group.
+//!
+//! Identities (rule R10). What one node holds of the node's tables is
+//! bounded for its `NodeId`, whatever its connections: `policy.nodeId`
+//! says whose a connection is, and the node takes its word. How many
+//! node ids there are is the host's to bound: by its limit on
+//! connections (`CapacityConfig.max_peers`) and by what it lets a peer
+//! claim as its id. With every share taken the node refuses new work:
+//! it gives up no group in which a chunk was verified for one in which
+//! none was.
+//!
+//! Time. The host calls `advance` when `nextDeadline` is due, and again
+//! while its result says a pass goes on (`Advance`). `nextDeadline` is
+//! the time of the call before while work an arrival left waits: such
+//! work is done by `advance`, in steps, and never waits for a heartbeat.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -33,7 +62,9 @@ const FamilyId = types.FamilyId;
 const GenerationPeerId = types.GenerationPeerId;
 const GroupId = types.GroupId;
 const GroupIndex = types.GroupIndex;
+const DecodeToken = types.DecodeToken;
 const GroupToken = types.GroupToken;
+const JobToken = types.JobToken;
 const Join = message.Join;
 const LinkFloor = types.LinkFloor;
 const NodeId = types.NodeId;
@@ -421,19 +452,30 @@ pub fn Dispatch(comptime Buffer: type, comptime CatalogType: type) type {
 
 /// Level 2 of a group is due. `chunks` are those held, in index order, lent
 /// until the host's next call into the node. The result goes to
-/// `onDecoded` with `token`, once.
+/// `onDecoded` with `token`. A result is taken once, for the job its token
+/// names: one that comes again, or for a group that ended or was decoded
+/// since, is answered `taken == false` and changes nothing. `error.Full`
+/// takes nothing either, and the same token is given again.
 pub fn DecodeJob(comptime Buffer: type) type {
     return struct {
-        token: GroupToken,
+        token: DecodeToken,
         shape: Shape,
         chunks: []const message.ChunkMsg(Buffer),
     };
 }
 
-/// A chunk whose proof the host checks off the chunk path. The verdict goes
-/// to `onValidated` with `peer` and `token`, once.
+/// A chunk whose proof the host checks off the chunk path. The node keeps
+/// the chunk's buffer while the host has the job: `chunk` is lent, and
+/// nothing gives the buffer back before the verdict, whatever becomes of
+/// `peer`'s connection or of the group. The verdict goes to `onValidated`
+/// with `job`, and the answer says whose the buffer is then
+/// (`types.Validated`): `kept`, the node's still; `returned`, the host's
+/// again; `stale`, the token names no job the host has (a second verdict,
+/// or a token the node never gave), nothing changed, and the host does
+/// nothing with the buffer. `peer` and `token` tell what the job is for.
 pub fn Unverified(comptime Buffer: type) type {
     return struct {
+        job: JobToken,
         peer: GenerationPeerId,
         token: GroupToken,
         chunk: message.ChunkMsg(Buffer),
@@ -464,23 +506,85 @@ pub const Unreachable = struct {
 
 pub const Evidence = message.Evidence;
 
-/// What `onFramePart` says of a frame's part. `offered`: this part or an
-/// earlier one bore an offer; passed to the next part. `chunk_kept`: the
-/// node kept the part's chunk, whose buffer is now the node's.
+/// The groups whose indices are kept between the parts of one frame.
+pub const max_frame_groups: usize = 4;
+
+/// Indices of one group that a frame's WANTs named.
+pub const FrameBits = struct {
+    group: GroupId,
+    bits: @import("bitmap.zig").FiniteBitmap,
+};
+
+/// What the WANTs of a frame's parts said so far: the chunks they probed,
+/// and the chunks their sender claimed and asked for without a probe. The
+/// node judges the second by the first only at the frame's last part: the
+/// order of the parts tells nothing. `ambiguous`: more groups than are
+/// kept, and nothing of the frame is held against its sender.
+pub const FrameProbes = struct {
+    probed: InlineVec(FrameBits, max_frame_groups) = .{},
+    suspect: InlineVec(FrameBits, max_frame_groups) = .{},
+    ambiguous: bool = false,
+
+    pub const Which = enum { probed, suspect };
+
+    fn list(self: *FrameProbes, which: Which) *InlineVec(FrameBits, max_frame_groups) {
+        return if (which == .probed) &self.probed else &self.suspect;
+    }
+
+    fn entry(self: *FrameProbes, which: Which, group: *const GroupId) ?*FrameBits {
+        const kept = self.list(which);
+        for (kept.slice()) |*held| {
+            if (held.group.eql(group)) return held;
+        }
+        kept.push(.{ .group = group.*, .bits = .empty }) catch {
+            self.ambiguous = true;
+            return null;
+        };
+        return &kept.slice()[kept.len - 1];
+    }
+
+    pub fn note(self: *FrameProbes, which: Which, group: *const GroupId, bits: *const @import("bitmap.zig").FiniteBitmap) void {
+        const held = self.entry(which, group) orelse return;
+        for (&held.bits.words, bits.words) |*word, more| word.* |= more;
+    }
+
+    pub fn noteIndex(self: *FrameProbes, which: Which, group: *const GroupId, index: u32) void {
+        const held = self.entry(which, group) orelse return;
+        _ = held.bits.setChecked(index);
+    }
+
+    pub fn has(self: *const FrameProbes, which: Which, group: *const GroupId, index: u32) bool {
+        const kept = if (which == .probed) &self.probed else &self.suspect;
+        for (kept.constSlice()) |*held| {
+            if (held.group.eql(group) and held.bits.has(index)) return true;
+        }
+        return false;
+    }
+};
+
+/// What `onFramePart` says of a frame's part, and is given back to it with
+/// the frame's next part. `offered`: this part or an earlier one bore an
+/// offer. `chunk_kept`: the node kept this part's chunk, whose buffer is
+/// now the node's. `probes`: what the frame's WANTs probed and asked so
+/// far; empty after the last part.
 pub const FrameResult = struct {
     offered: bool = false,
     chunk_kept: bool = false,
+    probes: FrameProbes = .{},
 };
 
 /// What `advance` did. `due`: timers are still due at the same `now`, the
 /// budget having run out. `reclaiming`: tables are still being cleared of
 /// what closed peers and ended groups left; another `advance` goes on.
 /// `upkeep`: the heartbeat's upkeep is not done; another `advance` goes on.
+/// `prompt`: work an arrival left waits still (`Node.promptDue`), and
+/// `nextDeadline` is now.
 pub const Advance = struct {
     fired: u32 = 0,
     due: bool = false,
     reclaiming: bool = false,
     upkeep: bool = false,
+    prompt: bool = false,
 };
 
 test {

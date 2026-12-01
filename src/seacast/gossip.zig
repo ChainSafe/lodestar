@@ -62,7 +62,6 @@ pub const Upkeep = struct {
         duties,
         backoff,
         relations,
-        joins,
         gossip,
         gossip_send,
     };
@@ -135,11 +134,11 @@ pub fn Methods(comptime Self: type) type {
                 },
                 .held_back => return retryHeldBack(self, budget, now, catalog),
                 .held_groups => return retryHeldGroups(self, budget, now, catalog),
-                .standing => return self.serveStandingStep(budget, now, catalog),
+                .standing => return self.serveStandingStep(.periodic, budget, now, catalog),
                 .groups => return self.expireGroups(now, budget),
                 .ttls => return self.expireHeartbeatTtls(now, budget, catalog),
                 .ties => return dropStaleTies(self, budget, now, catalog),
-                .duties => return rearmDuties(self, budget, now),
+                .duties => return rearmDuties(self, budget, now, catalog),
                 .backoff => {
                     const Step = struct {
                         fn keep(at: Timestamp, _: *const @FieldType(Self, "backoff").Key, until: *Timestamp) bool {
@@ -149,7 +148,6 @@ pub fn Methods(comptime Self: type) type {
                     return self.backoff.sweep(.periodic, budget, now, Step.keep);
                 },
                 .relations => return maintain(self, budget, now, catalog),
-                .joins => return announceJoins(self, budget, catalog),
                 .gossip => {
                     pickGossip(self, budget, now);
                     return true;
@@ -228,10 +226,11 @@ pub fn Methods(comptime Self: type) type {
                 budget.* -= given - room;
                 pass.left -= take.batch.len;
                 for (take.batch.constSlice()) |group| {
-                    if (self.expired(&group)) continue;
-                    const asks = self.ledger(&group);
-                    for (asks.constSlice()) |ask| self.retryOffer(ask, now, catalog);
-                    charge(budget, 1 + asks.len);
+                    if (self.ended(&group)) continue;
+                    const open = self.ledger(&group);
+                    var asks = open.iterator();
+                    while (asks.next()) |index| self.retryOffer(.init(group, index), now, catalog);
+                    charge(budget, 1 + open.popcount());
                 }
                 if (lapped) return true;
             }
@@ -270,8 +269,7 @@ pub fn Methods(comptime Self: type) type {
                 for (take.batch.constSlice()) |*stale| {
                     const peer = stale.key[0];
                     _ = self.tied_bits.remove(stale.key);
-                    const slot = self.slots.getMut(peer).?;
-                    slot.tie_count -|= 1;
+                    self.accounts.release(peer, .ties);
                     self.dropTie(peer, stale.key[1], &stale.bits, now, catalog);
                 }
                 charge(budget, take.batch.len);
@@ -283,18 +281,21 @@ pub fn Methods(comptime Self: type) type {
         /// A delayed decode duty whose time is on record and whose timer is
         /// not, the timers having had no room when it was armed, is armed
         /// again; and so is the pace of the gossip.
-        fn rearmDuties(self: *Self, budget: *u32, now: Timestamp) bool {
+        /// A group at `K` whose claim had no room is taken up again.
+        fn rearmDuties(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
             const Step = struct {
                 node: *Self,
                 now: Timestamp,
+                catalog: Catalog,
 
                 fn visit(step: @This(), group: *const GroupId, record: *Group) void {
+                    if (record.ready) step.node.checkCompletion(group.*, step.now, step.catalog);
                     const at = record.reconsider_at orelse return;
-                    if (record.reconsider_timer != null) return;
+                    if (record.reconsider_timer != null or record.ended_until != null) return;
                     step.node.armRecord(group.*, record, at, step.now) catch {};
                 }
             };
-            const step: Step = .{ .node = self, .now = now };
+            const step: Step = .{ .node = self, .now = now, .catalog = catalog };
             if (!self.groups.sweep(.periodic, budget, step, Step.visit)) return false;
             armPace(self, now);
             return true;
@@ -349,14 +350,22 @@ pub fn Methods(comptime Self: type) type {
 
         /// Tells the peers that entered a relation since the last pass what
         /// this node holds of the family's groups, in the relation's colour
-        /// (seacast-lite.md 5.4 `on_mesh_join`).
-        fn announceJoins(self: *Self, budget: *u32, catalog: Catalog) bool {
-            const pass = &self.upkeep;
-            if (!pass.entered) {
-                pass.entered = true;
+        /// (seacast-lite.md 5.4 `on_mesh_join`). A pass of its own, which
+        /// `advance` is due at once for and runs in steps: a peer that
+        /// enters is told without waiting for the heartbeat, and those
+        /// that enter while a pass runs are told by the next.
+        pub fn announceJoins(self: *Self, budget: *u32, catalog: Catalog) void {
+            if (budget.* == 0) return;
+            if (!self.joins_pass) {
+                if (self.joins_pending.isEmpty()) return;
                 assert(self.joins_announcing.isEmpty());
                 std.mem.swap(@TypeOf(self.joins_pending), &self.joins_pending, &self.joins_announcing);
+                self.joins_pass = true;
             }
+            if (announceStep(self, budget, catalog)) self.joins_pass = false;
+        }
+
+        fn announceStep(self: *Self, budget: *u32, catalog: Catalog) bool {
             if (self.joins_announcing.isEmpty()) return true;
             const Step = struct {
                 node: *Self,
@@ -393,7 +402,7 @@ pub fn Methods(comptime Self: type) type {
                 }
             };
             const step: Step = .{ .node = self, .budget = budget, .catalog = catalog };
-            if (!self.groups.sweep(.periodic, budget, step, Step.visit)) return false;
+            if (!self.groups.sweep(.prompt, budget, step, Step.visit)) return false;
             const None = struct {
                 fn keep(_: void, _: *const RelationSet) bool {
                     return false;
@@ -524,7 +533,7 @@ pub fn Methods(comptime Self: type) type {
                     const Step = struct {
                         fn keep(ctx: Context, key: *const PairKey, until: *u32) bool {
                             if (until.* > ctx.node.upkeep.beat) return true;
-                            if (ctx.node.slots.getMut(key[0])) |slot| slot.named_count -|= 1;
+                            ctx.node.accounts.release(key[0], .named);
                             return false;
                         }
                     };
@@ -540,7 +549,7 @@ pub fn Methods(comptime Self: type) type {
                             const node = ctx.node;
                             const peer = key[0];
                             const group = key[1];
-                            if (node.slots.getMut(peer)) |slot| slot.wanted_count -|= 1;
+                            node.accounts.release(peer, .wanted);
                             node.pairs.clearWantP(key.*);
                             const indices: u32 = if (D.params(ctx.catalog, group.type_id)) |params|
                                 @min(params.max_indices, max_bitmap_bits)

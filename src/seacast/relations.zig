@@ -338,16 +338,29 @@ pub fn Methods(comptime Self: type) type {
 
         /// A peer's GRAFT (seacast.md 4.1 `on_graft`): each direction is
         /// answered, and one that is the yes to ours, or crossed it, is
-        /// not. One for a type the link has not joined, a relation that is
-        /// not known, or a pair past the link's `MAX_RELATIONS`, leaves
-        /// nothing and gets no answer.
+        /// not. One for a relation that is not known is answered no, and
+        /// leaves nothing. One for a type the link has not joined, or a
+        /// pair past the link's `MAX_RELATIONS`, leaves nothing and gets
+        /// no answer.
         pub fn onGraft(self: *Self, peer: PeerId, asked: Graft, now: Timestamp, catalog: Catalog) void {
             const t = asked.object_type;
             const params = D.params(catalog, t) orelse return;
             if (!self.isLinked(peer, t) or params.host_relations) return;
             const fam = asked.family;
             const colour = asked.colour;
-            if (!self.knownRelation(t, fam, colour, catalog)) return;
+            if (!self.knownRelation(t, fam, colour, catalog)) {
+                // A family or a colour the type does not have here: the
+                // answer is no, each direction named from our side, and
+                // nothing is kept (seacast.md 4.1). One that waits for the
+                // relation already is not said twice (`sendRelation`).
+                const ours: Direction = switch (asked.direction) {
+                    .out => .in,
+                    .in => .out,
+                    .both => .both,
+                };
+                answer(self, peer, &asked, ours, false);
+                return;
+            }
             if (!self.relationRoom(peer, t, fam, colour, now, catalog)) return;
             const key: RelationKey = .{ peer, t, fam, colour };
             const set: state.RelationSet = .{ t, fam, colour };
@@ -489,11 +502,13 @@ pub fn Methods(comptime Self: type) type {
             _ = self.joins_pending.remove(.{ t, fam, colour }, peer);
         }
 
-        /// `peer` entered a relation we push in: the heartbeat's next
-        /// upkeep tells it what this node holds of the family's groups
-        /// (seacast-lite.md 5.4 `on_mesh_join`). Not here, where a peer
-        /// that grafts again and again would have the groups walked each
-        /// time (rule R9).
+        /// `peer` entered a relation we push in: `advance`, which is due
+        /// at once for it, tells it what this node holds of the family's
+        /// groups (seacast-lite.md 5.4 `on_mesh_join`,
+        /// `gossip.announceJoins`). Not here, where a peer that grafts
+        /// again and again would have the groups walked each time (rule
+        /// R9): however many enter, the groups are walked once a pass, in
+        /// steps.
         pub fn onRelationJoin(self: *Self, peer: PeerId, t: TypeId, fam: FamilyId, colour: Colour) void {
             assert(self.push_out.contains(.{ peer, t, fam, colour }));
             self.joins_pending.insert(.{ t, fam, colour }, peer) catch {};

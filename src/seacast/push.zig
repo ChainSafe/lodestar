@@ -10,6 +10,7 @@ const FiniteBitmap = bitmap.FiniteBitmap;
 const max_bitmap_bits = bitmap.max_bitmap_bits;
 const collections = @import("collections.zig");
 const Error = collections.Error;
+const charge = collections.charge;
 const message = @import("message.zig");
 const Have = message.Have;
 const Queued = message.Queued;
@@ -32,6 +33,10 @@ const TypeParams = types.TypeParams;
 /// Peers one chunk of a published group is planned for: its budget `R`,
 /// with room above it.
 pub const max_plan_targets: usize = 8;
+
+/// The peers of a group's scope one call tells our holding before it leaves
+/// the rest to `advance`, which is due at once for them.
+pub const tell_burst: u32 = 16;
 
 /// `error.Ended`: the group has ended and is kept out.
 pub const PublishError = Error || error{Ended};
@@ -101,9 +106,74 @@ pub fn Methods(comptime Self: type) type {
             return .{ .scope = .{ t, D.family(catalog, group), colours } };
         }
 
-        fn tellScope(self: *Self, group: GroupId, catalog: Catalog) void {
-            var scope = self.peersOf(self.suppressionScope(&group, catalog));
-            while (scope.next()) |q| self.sendHave(q, group, catalog);
+        /// Tells the peers that may push us `group`'s family what this
+        /// node holds of it: `tell_burst` of them now, the rest by
+        /// `advance` (`tellStep`). Told again from the first while a
+        /// telling is under way: every peer hears the latest.
+        pub fn tell(self: *Self, group: GroupId, catalog: Catalog) void {
+            const record = self.groups.getMut(&group) orelse return;
+            record.tell_next = 0;
+            var burst: u32 = tell_burst;
+            if (self.tellStep(group, record, &burst, catalog)) return;
+            _ = self.busy.insert(group) catch {
+                var whole: u32 = std.math.maxInt(u32);
+                const done = self.tellStep(group, record, &whole, catalog);
+                assert(done);
+            };
+        }
+
+        /// Tells the peers of `group`'s scope from `record.tell_next` on,
+        /// a unit of `budget` a peer. Returns whether the last was told.
+        pub fn tellStep(self: *Self, group: GroupId, record: *state.Group, budget: *u32, catalog: Catalog) bool {
+            var from = record.tell_next orelse return true;
+            const set = self.suppressionScope(&group, catalog);
+            const peers: u32 = @intCast(self.slots.capacity());
+            const words = self.linked.width();
+            var told: u32 = 0;
+            while (from < peers and from / 64 < words) {
+                const w = from / 64;
+                const left = self.setWord(set, w) & (~@as(u64, 0) << @intCast(from % 64));
+                if (left == 0) {
+                    from = (w + 1) * 64;
+                    continue;
+                }
+                // The first is told whatever is left of the budget: a
+                // call goes forward.
+                if (told > 0 and budget.* == 0) {
+                    record.tell_next = from;
+                    return false;
+                }
+                charge(budget, 1);
+                told += 1;
+                const q: PeerId = w * 64 + @ctz(left);
+                self.sendHave(q, group, catalog);
+                from = @intCast(q + 1);
+            }
+            record.tell_next = null;
+            return true;
+        }
+
+        /// The work arrivals left of the groups of `busy`: their scopes
+        /// are told, and the standing requests past their counts go.
+        pub fn runChores(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) void {
+            _ = now;
+            if (self.busy.isEmpty() or budget.* == 0) return;
+            const Step = struct {
+                node: *Self,
+                budget: *u32,
+                catalog: Catalog,
+
+                fn keep(step: *const @This(), group: *const GroupId) bool {
+                    const node = step.node;
+                    const record = node.groups.getMut(group) orelse return false;
+                    if (node.expired(group)) return false;
+                    const told = node.tellStep(group.*, record, step.budget, step.catalog);
+                    const cleared = node.beyondStep(group.*, record, step.budget);
+                    return !(told and cleared);
+                }
+            };
+            const step: Step = .{ .node = self, .budget = budget, .catalog = catalog };
+            _ = self.busy.sweep(.prompt, budget, &step, Step.keep);
         }
 
         /// Sends a holding of `group` on the urgent lane (`send_have(p,
@@ -460,7 +530,6 @@ pub fn Methods(comptime Self: type) type {
             shards: []const Chunk,
             interest: *const Bitmap,
         ) bool {
-            if (!self.groups.canOpen(group)) return false;
             const record = self.groups.get(group);
             const has_row = if (record) |held| held.wide != null else false;
             const wide = shape.n > 64 or !std.mem.allEqual(u64, interest.words[1..], 0);
@@ -468,12 +537,12 @@ pub fn Methods(comptime Self: type) type {
             return shards.len <= self.releases.capacity() - self.buffers_kept;
         }
 
-        /// Takes a place for every shard's chunk, id and dedup mark, or
-        /// none (rule R7): a table may refuse one key and not another.
-        /// Returns the indices whose chunk is new; null if a place was
-        /// refused, with nothing kept.
+        /// Takes a place for every shard's chunk, id, buffer and dedup
+        /// mark, or none (rule R7): a table may refuse one key and not
+        /// another. Returns the indices whose place is new; null if a
+        /// place was refused, with nothing kept.
         fn reserveShards(self: *Self, group: *const GroupId, shards: []const Chunk) ?Bitmap {
-            var fresh: [3]Bitmap = @splat(.empty);
+            var fresh: [4]Bitmap = @splat(.empty);
             const taken = for (shards) |*shard| {
                 const at: GroupIndex = .{ group.*, shard.index };
                 if (!self.chunks.containsKey(at)) {
@@ -488,6 +557,10 @@ pub fn Methods(comptime Self: type) type {
                     _ = self.seen_ids.insert(shard.cached_id) catch break false;
                     fresh[2].set(shard.index);
                 }
+                if (!self.stored.containsKey(shard.cached_id)) {
+                    _ = self.stored.put(shard.cached_id, .{ .frame = shard.frame, .places = 0 }) catch break false;
+                    fresh[3].set(shard.index);
+                }
             } else true;
             if (taken) return fresh[0];
             for (shards) |*shard| {
@@ -495,8 +568,35 @@ pub fn Methods(comptime Self: type) type {
                 if (fresh[0].has(shard.index)) _ = self.chunks.remove(at);
                 if (fresh[1].has(shard.index)) _ = self.known_id.remove(at);
                 if (fresh[2].has(shard.index)) _ = self.seen_ids.remove(shard.cached_id);
+                if (fresh[3].has(shard.index)) _ = self.stored.remove(shard.cached_id);
             }
             return null;
+        }
+
+        /// Keeps `shard` at its place of `group`, which `reserveShards`
+        /// took. The node keeps the shard's buffer: as the one buffer of
+        /// its id, or, where the id is stored already under another
+        /// handle, to give it straight back (`popRelease`). A chunk of
+        /// another id that held the place goes.
+        fn storeShard(self: *Self, group: GroupId, shard: *const Chunk, fresh: bool) void {
+            const at: GroupIndex = .{ group, shard.index };
+            const held = self.stored.getMut(shard.cached_id).?;
+            const first = held.places == 0 and Self.sameHandle(&held.frame, &shard.frame);
+            if (held.places == 0) assert(first);
+            if (first or !Self.sameHandle(&held.frame, &shard.frame)) {
+                self.keepBuffer() catch unreachable;
+                if (!first) self.releaseBuffer(shard.frame);
+            }
+            var kept = shard.*;
+            kept.frame = held.frame;
+            const before = self.chunks.getMut(at).?;
+            const same = !fresh and std.mem.eql(u8, &before.cached_id, &shard.cached_id);
+            const replaced = before.*;
+            before.* = kept;
+            if (!same) held.places += 1;
+            if (!fresh and !same) self.dropStored(&replaced);
+            _ = self.known_id.put(at, shard.cached_id) catch unreachable;
+            assert(self.stored.get(shard.cached_id).?.places > 0);
         }
 
         /// Publishes a group as its source (seacast.md 4.7 `publish`):
@@ -534,7 +634,7 @@ pub fn Methods(comptime Self: type) type {
             const before = self.groups.get(&group);
             const had_record = before != null;
             const was_open = had_record and before.?.isOpen();
-            self.groups.open(group, t) catch unreachable;
+            if (!was_open) self.openProven(group, catalog) catch return error.Full;
             const fresh = reserveShards(self, &group, shards) orelse {
                 if (!had_record) {
                     _ = self.groups.remove(&group);
@@ -552,19 +652,15 @@ pub fn Methods(comptime Self: type) type {
             record.last_activity = now;
             record.state = .complete;
             record.stop_pull = true;
-            self.releaseWantedGroup(&group);
+            record.ready = false;
+            _ = self.unproven.remove(group);
+            self.releaseWantedGroup(&group, now);
             self.dropBeyond(group, n);
-            self.dropWantsBeyond(group, n);
+            self.dropWantsBeyond(group, record, n);
             self.groups.putBits(group, .interest, interest) catch unreachable;
 
             for (shards) |*shard| {
-                const at: GroupIndex = .{ group, shard.index };
-                self.keepBuffer() catch unreachable;
-                if (!fresh.has(shard.index)) {
-                    const replaced = (self.chunks.put(at, shard.*) catch unreachable).?;
-                    self.dropStored(&replaced);
-                }
-                _ = self.known_id.put(at, shard.cached_id) catch unreachable;
+                storeShard(self, group, shard, fresh.has(shard.index));
                 putGossip(self, group, shard.index, catalog);
             }
             const mine = named.bitOr(&(self.groups.bits(&group, .mine) orelse Bitmap.empty));
@@ -578,7 +674,7 @@ pub fn Methods(comptime Self: type) type {
             const every: Bitmap = .allBits(n);
             if (!params.eager) {
                 self.groups.putBits(group, .origin, every) catch unreachable;
-                tellScope(self, group, catalog);
+                self.tell(group, catalog);
                 offerPools(self, group, &every, .at_publish, catalog);
                 return;
             }
@@ -690,7 +786,7 @@ pub fn Methods(comptime Self: type) type {
             var origin = self.groups.bits(&group, .origin) orelse return;
             if (origin.has(index) or !origin.setChecked(index)) return;
             self.groups.putBits(group, .origin, origin) catch unreachable;
-            tellScope(self, group, catalog);
+            self.tell(group, catalog);
         }
 
         /// Chunks of a group we publish are known to have arrived
@@ -710,7 +806,7 @@ pub fn Methods(comptime Self: type) type {
             if (fresh.isEmpty()) return;
             origin.bitOrAssign(&fresh);
             self.groups.putBits(group, .origin, origin) catch unreachable;
-            tellScope(self, group, catalog);
+            self.tell(group, catalog);
             offerPools(self, group, &fresh, .at_ack, catalog);
         }
 

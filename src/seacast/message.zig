@@ -73,6 +73,9 @@ pub const Want = struct {
     /// Ours only, not sent: an offer-driven pull ask, whose `PROMISE` starts
     /// when it is written (seacast-lite.md 7.2).
     track_promise: bool = false,
+    /// Ours only, not sent: a sampler's ask, which its peer answers for
+    /// once it is written (seacast.md 4.10).
+    sample: bool = false,
 
     /// `ask.index` must be below `max_bitmap_bits`.
     pub fn initPullAsk(ask: Ask) Want {
@@ -203,6 +206,19 @@ pub fn QueueEntry(comptime Buffer: type) type {
 
         pub fn fromChunk(chunk: ChunkMsg(Buffer), solicited: bool) Self {
             return .{ .chunk = chunk, .solicited = solicited };
+        }
+
+        /// Empties the entry where it is: nothing of its size is copied.
+        pub fn clear(self: *Self) void {
+            self.chunk = null;
+            self.solicited = false;
+            self.first_of_group = false;
+            self.joins.len = 0;
+            self.haves.len = 0;
+            self.wants.len = 0;
+            self.grafts.len = 0;
+            self.prunes.len = 0;
+            self.evidence = null;
         }
 
         pub fn fromHave(have: Have) Self {

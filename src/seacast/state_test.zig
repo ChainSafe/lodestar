@@ -361,13 +361,38 @@ test "a peer's queue has room across both lanes" {
     try testing.expect(queue.isEmpty());
 }
 
-fn makePairs(pairs: usize, wide: usize, peers: usize) !Pairs {
-    return Pairs.init(gpa, pairs, wide, 16, peers, 7);
+/// Pairs with the accounts their shares are counted in: a node a peer id.
+const HeldPairs = struct {
+    accounts: Accounts,
+    pairs: Pairs,
+
+    fn deinit(self: *HeldPairs) void {
+        self.pairs.deinit(gpa);
+        self.accounts.deinit(gpa);
+    }
+};
+
+fn pairAccounts(allocator: std.mem.Allocator, peers: usize) !Accounts {
+    const ledger: Ledger.Limits = .{ .count = 1, .bytes = 1, .count_per_peer = 1, .bytes_per_peer = 1 };
+    var accounts = try Accounts.init(allocator, peers, peers, 3, .{ .held = @splat(1), .ledgers = .{ ledger, ledger } });
+    for (0..peers) |peer| {
+        var node_id: types.NodeId = @splat(0);
+        node_id[0] = @intCast(peer + 1);
+        accounts.open(peer, node_id);
+    }
+    return accounts;
+}
+
+fn makePairs(pairs: usize, wide: usize, peers: usize) !HeldPairs {
+    var accounts = try pairAccounts(gpa, peers);
+    errdefer accounts.deinit(gpa);
+    return .{ .accounts = accounts, .pairs = try Pairs.init(gpa, pairs, wide, 16, &accounts, 7) };
 }
 
 test "a pair's bitmaps move to a block at the first index past its record" {
-    var pairs = try makePairs(8, 2, 2);
-    defer pairs.deinit(gpa);
+    var held_pairs = try makePairs(8, 2, 2);
+    defer held_pairs.deinit();
+    const pairs = &held_pairs.pairs;
     const key: state.PairKey = .{ 1, group(1) };
     const narrow = Bitmap.fromIndices(&.{ 0, 127 });
     const wide = Bitmap.fromIndices(&.{ 0, 128, 1000 });
@@ -403,8 +428,9 @@ test "a pair's bitmaps move to a block at the first index past its record" {
 }
 
 test "every peer has its share of the pairs" {
-    var pairs = try makePairs(8, 0, 4);
-    defer pairs.deinit(gpa);
+    var held_pairs = try makePairs(8, 0, 4);
+    defer held_pairs.deinit();
+    const pairs = &held_pairs.pairs;
     try pairs.addServed(.{ 1, group(1) });
     try pairs.addServed(.{ 1, group(2) });
     try testing.expect(!pairs.hasRoom(.{ 1, group(3) }));
@@ -419,8 +445,9 @@ test "every peer has its share of the pairs" {
 }
 
 test "pairs are found by their group, and a pair left with nothing goes" {
-    var pairs = try makePairs(16, 0, 4);
-    defer pairs.deinit(gpa);
+    var held_pairs = try makePairs(16, 0, 4);
+    defer held_pairs.deinit();
+    const pairs = &held_pairs.pairs;
     const g = group(1);
     try pairs.setOffered(.{ 1, g }, .fromIndices(&.{ 1, 2 }));
     try pairs.setOffered(.{ 3, g }, .fromIndices(&.{ 2, 3 }));
@@ -493,8 +520,9 @@ const Beat = struct {
 };
 
 test "a heartbeat counts a pair down once, however many steps it takes" {
-    var pairs = try makePairs(64, 0, 4);
-    defer pairs.deinit(gpa);
+    var held_pairs = try makePairs(64, 0, 4);
+    defer held_pairs.deinit();
+    const pairs = &held_pairs.pairs;
     for (0..12) |tag| {
         const key: state.PairKey = .{ 1, group(@intCast(tag)) };
         try pairs.setPeerHas(key, .{ .bits = .singleton(1), .ttl = 2, .claim_all = true });
@@ -544,7 +572,9 @@ test "a heartbeat counts a pair down once, however many steps it takes" {
 fn initAll(allocator: std.mem.Allocator) !void {
     var groups = try Groups.init(allocator, 4, 2, 0);
     defer groups.deinit(allocator);
-    var pairs = try Pairs.init(allocator, 8, 2, 4, 4, 0);
+    var pair_accounts = try pairAccounts(allocator, 4);
+    defer pair_accounts.deinit(allocator);
+    var pairs = try Pairs.init(allocator, 8, 2, 4, &pair_accounts, 0);
     defer pairs.deinit(allocator);
     var asks = try AskPeers(u64, .tried).init(allocator, 4, 4, 0);
     defer asks.deinit(allocator);
@@ -659,4 +689,41 @@ test "gossip history is cleared of groups where they stand, in steps" {
     history.gossipGroupBits(&batch);
     for (batch.constSlice()) |entry| try testing.expect(entry.group.key[0] % 2 == 0 or entry.group.key[0] >= 40);
     try testing.expect(batch.len >= 3);
+}
+
+test "each joined type keeps its open groups, whatever the others open" {
+    var groups = try Groups.init(gpa, 8, 0, 3);
+    defer groups.deinit(gpa);
+    groups.reserve = 2;
+    const joined = [_]types.TypeId{ 0, 1, 2 };
+    const Of = struct {
+        fn group(t: types.TypeId, tag: u8) GroupId {
+            return .init(t, @splat(tag), 0);
+        }
+    };
+    // One type opens what the others' places leave: four of eight.
+    var opened: usize = 0;
+    for (0..8) |tag| {
+        if (groups.openIn(Of.group(0, @intCast(tag)), &joined)) |_| opened += 1 else |_| {}
+    }
+    try testing.expectEqual(@as(usize, 4), opened);
+    try testing.expect(!groups.typeRoom(0, &joined));
+    // The others have theirs, and what is left over goes to whoever
+    // comes.
+    for (0..2) |tag| try groups.openIn(Of.group(1, @intCast(tag)), &joined);
+    try testing.expect(!groups.typeRoom(1, &joined) and !groups.typeRoom(0, &joined));
+    for (0..2) |tag| try groups.openIn(Of.group(2, @intCast(tag)), &joined);
+    try testing.expectEqual(@as(usize, 8), groups.openCount());
+    try testing.expectError(error.Full, groups.openIn(Of.group(2, 9), &joined));
+    // A place given up by one type is another's only past its reserve.
+    _ = groups.remove(&Of.group(1, 0));
+    try testing.expect(!groups.typeRoom(0, &joined) and groups.typeRoom(1, &joined));
+    // A group that is open stays so.
+    try groups.openIn(Of.group(0, 0), &joined);
+    try testing.expectEqual(@as(u32, 4), groups.open_of[0]);
+    // A type joined alone has every place.
+    var alone = try Groups.init(gpa, 8, 0, 3);
+    defer alone.deinit(gpa);
+    alone.reserve = 2;
+    for (0..8) |tag| try alone.openIn(Of.group(5, @intCast(tag)), &.{5});
 }

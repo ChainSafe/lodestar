@@ -67,8 +67,8 @@ pub fn tableSeed(secret: u64, table: u64) u64 {
 }
 
 /// The passes over a table that stop and resume, each with its own place.
-pub const Pass = enum(u1) { reclaim, periodic };
-const sweep_count: usize = 2;
+pub const Pass = enum(u2) { reclaim, periodic, prompt };
+const sweep_count: usize = 3;
 
 pub fn charge(budget: *u32, cost: usize) void {
     budget.* -|= std.math.cast(u32, cost) orelse std.math.maxInt(u32);
@@ -707,6 +707,14 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
         }
 
         fn add(self: *Self, key: K, value: V) Error!u32 {
+            const slot = try self.addKey(key);
+            self.slots[slot].value = value;
+            return slot;
+        }
+
+        /// A slot for `key`, which the map does not hold, its value not
+        /// yet written.
+        fn addKey(self: *Self, key: K) Error!u32 {
             if (self.count >= self.cap) return error.Full;
             const from = self.home(key);
             const d = self.vacancy(from) orelse return error.Full;
@@ -717,7 +725,7 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             self.index[bucket] = slot;
             self.dist[bucket] = @intCast(d);
             self.reach[from] = @max(self.reach[from], @as(u8, @intCast(d)));
-            self.slots[slot] = .{ .key = key, .value = value };
+            self.slots[slot].key = key;
             self.live[slot] = true;
             self.bucket_of[slot] = @intCast(bucket);
             return slot;
@@ -799,6 +807,15 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
         pub fn getOrPut(self: *Self, key: K, default: V) Error!*V {
             const slot = self.find(key) orelse try self.add(key, default);
             return &self.slots[slot].value;
+        }
+
+        /// The value of `key`, with whether it is new: one that is new is
+        /// not written yet, and the caller writes it where it is. For a
+        /// value too large to pass.
+        pub fn getOrAdd(self: *Self, key: K) Error!struct { value: *V, fresh: bool } {
+            if (self.find(key)) |slot| return .{ .value = &self.slots[slot].value, .fresh = false };
+            const slot = try self.addKey(key);
+            return .{ .value = &self.slots[slot].value, .fresh = true };
         }
 
         pub fn remove(self: *Self, key: K) ?V {

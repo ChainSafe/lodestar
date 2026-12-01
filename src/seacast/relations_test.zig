@@ -717,3 +717,31 @@ test "a link's room for relations counts each pair once, in one pass over what i
     _ = try w.node.grafted_in.insert(.{ 1, object_type, 0, 1 });
     try testing.expect(w.node.relationRoom(1, object_type, 1, 0, w.now, catalog));
 }
+
+test "a graft of a family or a colour the type does not have is answered no, once, and keeps nothing" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    // A family the policy does not name, and a colour past the type's.
+    graft(&w, 1, 7, 0, .out, false);
+    graft(&w, 1, 0, 3, .in, false);
+    graft(&w, 1, 7, 5, .both, false);
+    try testing.expect(w.node.push_in.isEmpty() and w.node.push_out.isEmpty());
+    try testing.expect(w.node.backoff.isEmpty() and w.node.grafted_in.isEmpty() and w.node.grafted_out.isEmpty());
+    const sent = w.take(1);
+    try testing.expectEqual(@as(usize, 3), sent.prunes.len);
+    try testing.expectEqual(@as(usize, 0), sent.grafts.len);
+    // Each direction named from our side.
+    try testing.expect(sent.prunes.constSlice()[0].family == 7 and sent.prunes.constSlice()[0].direction == .in);
+    try testing.expect(sent.prunes.constSlice()[1].colour == 3 and sent.prunes.constSlice()[1].direction == .out);
+    try testing.expect(sent.prunes.constSlice()[2].direction == .both);
+    // Said again and again while the answer waits, it is answered once;
+    // and what a flood of them is owed is bounded by the link's queue.
+    for (0..50) |_| graft(&w, 1, 7, 0, .out, false);
+    try testing.expectEqual(@as(usize, 1), w.take(1).prunes.len);
+    for (0..2000) |family| graft(&w, 1, @intCast(100 + family), 0, .out, false);
+    const q = w.node.sends.queue.get(1).?;
+    try testing.expect(q.len() + q.owed_relations.len <= 2 * q.max_entries);
+    try testing.expectEqual(@as(usize, 0), w.take(2).prunes.len);
+    try testing.expect(w.node.popPenalty() == null);
+}

@@ -484,3 +484,183 @@ test "a sample that comes ends its wait's effect, and one whose wait has no time
     try testing.expect(w.node.sample_armed.isEmpty() and w.node.popUnreachable() == null);
     try testing.expect(!w.node.parked(1, &g, w.now) and !w.node.parked(2, &g, w.now));
 }
+
+test "a probe's verdict takes a whole window from its write: one the group's end cuts short is none" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    const g = group(1);
+    const window = w.policy.type_params.defer_window;
+    const end = w.now + 2 * window + types.millis(200);
+    w.domain.ends_at = end;
+    try later(&w, g, 2);
+    w.holding(2, g, allBits(8), true);
+    const record = w.node.groups.get(&g).?;
+    try testing.expect(record.deferred == true);
+    // The probe is written late: its window ends past the group's end.
+    _ = w.advance(window + window / 2, 256);
+    try testing.expect(probeWritten(&w, 2));
+    try testing.expect(record.probe_sent and record.probe_written_at.? == w.now);
+    // The duty fires at the group's end, the claimant having said
+    // nothing: it had not its whole window, and is not to blame.
+    _ = w.advance(end - w.now, 256);
+    try testing.expectEqual(end, w.now);
+    try testing.expectEqual(@as(?ProbeOutcome, .none), record.probe_ok);
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+    try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
+}
+
+test "a claimant's answer that is refused at its own group is no verdict on the claim" {
+    var config = roomy();
+    config.capacities.max_groups = 2;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    const column = group(1);
+    const row = group(9);
+    w.codec.cross_group = row;
+    w.domain.shaped = row;
+    w.domain.shape = .{ .n = 8, .k = 4 };
+    // The column's cells fill the row too: both are kept for later.
+    try later(&w, column, 2);
+    try testing.expectEqual(types.GroupState.complete, w.node.groupState(&row).?);
+    w.holding(2, row, allBits(8), true);
+    const record = w.node.groups.get(&row).?;
+    try testing.expect(record.deferred == true);
+    const index = record.probe.?;
+    try testing.expect(probeWritten(&w, 2));
+    // The claimant answers with the cell of another column, which this
+    // node has no open place for.
+    try testing.expect(!w.recv(2, labChunk(group(2), index, 0)));
+    try testing.expect(w.node.groups.get(&group(2)) == null and record.probe_inconclusive);
+    try fireDuty(&w, row);
+    try testing.expectEqual(@as(?ProbeOutcome, .none), record.probe_ok);
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+test "a wait on what peers say is not taken out of the time this node's own repair needs" {
+    for ([_]bool{ false, true }) |claims| {
+        var w = try World.init(gpa, roomy());
+        defer w.deinit(gpa);
+        const g = group(1);
+        const window = w.policy.type_params.defer_window;
+        // The group ends a window and a half after the duty's time.
+        w.domain.ends_at = w.now + types.seconds(5) + window + window / 2;
+        try later(&w, g, 2);
+        _ = try w.node.push_in.insert(.{ 2, object_type, 0, 0 });
+        const record = w.node.groups.get(&g).?;
+        const duty_at = record.reconsider_at.?;
+        _ = w.advance(duty_at - w.now - 1, 256);
+        // Everything is said to be held around us, or claimed whole: with
+        // no time for both a wait and a repair, the repair is not put
+        // off.
+        w.holding(2, g, allBits(8), claims);
+        try testing.expect(record.deferred == null);
+        _ = w.advance(1, 256);
+        try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
+        try testing.expect(record.waited == null and record.deferred == null);
+        try testing.expectEqual(@as(usize, 0), w.penalties());
+    }
+}
+
+test "a second-phase sample that ends with its group frees its scope's place, and the next is asked" {
+    var config = roomy();
+    config.sample_outstanding = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    w.policy.interest = .empty;
+    w.policy.declared = true;
+    const scope = group(77);
+    w.domain.scope = scope;
+    // High custody alone serves: every sample goes to the second phase.
+    try w.linkAs(1, .all);
+    try w.linkAs(2, .all);
+    const a = group(1);
+    const b = group(2);
+    w.node.sample(a, .singleton(2), w.now, w.catalog());
+    w.node.sample(b, .singleton(3), w.now, w.catalog());
+    _ = w.advance(w.policy.type_params.sample_retry, 64);
+    try testing.expectEqual(@as(usize, 1), w.node.samples_in_flight.get(scope).?.*);
+    try testing.expectEqual(@as(usize, 1), w.node.held_samples.len);
+    const flying = if (w.node.sample_armed.containsKey(.init(a, 2))) a else b;
+    const held = if (flying.eql(&a)) b else a;
+    const held_index: u32 = if (flying.eql(&a)) 3 else 2;
+
+    // The group of the sample in flight ends: its wait goes with it, and
+    // with it its place among the scope's.
+    try w.node.endGroup(flying, w.now);
+    w.settle();
+    try testing.expect(w.node.sample_armed.containsKey(.init(held, held_index)));
+    try testing.expectEqual(@as(usize, 1), w.node.samples_in_flight.get(scope).?.*);
+    try testing.expect(w.node.held_samples.isEmpty());
+    try testing.expectEqual(@as(usize, 0), w.node.held_vacant);
+    try testing.expect(w.asksOf(1, held).bitOr(&w.asksOf(2, held)).has(held_index));
+}
+
+test "a peer answers for a sample only once the ask is written to it" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    w.policy.interest = .empty;
+    w.policy.declared = true;
+    try w.linkAs(1, .derived);
+    try w.linkAs(2, .derived);
+    const g = group(1);
+    // Peer 1's writer never takes the ask.
+    w.node.sample(g, .singleton(3), w.now, w.catalog());
+    const first: PeerId = if (w.node.sampled_from.containsKey(.{ g, 1 })) 1 else 2;
+    try testing.expect(!w.node.sample_armed.get(.init(g, 3)).?.written);
+    _ = w.advance(w.policy.type_params.sample_retry, 64);
+    try testing.expect(!w.node.parked(first, &g, w.now));
+    // The other is asked in its turn, takes the ask, and answers for it.
+    const second: PeerId = 3 - first;
+    try testing.expect(w.asksOf(second, g).has(3));
+    try testing.expect(w.node.sample_armed.get(.init(g, 3)).?.written);
+    _ = w.advance(w.policy.type_params.sample_retry2, 64);
+    try testing.expect(w.node.parked(second, &g, w.now) and !w.node.parked(first, &g, w.now));
+
+    // A peer whose queue has no room is not asked at all: it is not
+    // marked for the scope, and nothing is held against it.
+    const other = group(2);
+    try w.linkAs(3, .derived);
+    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(2, w.now);
+    w.settle();
+    for (0..4096) |tag| {
+        const holding: @import("message.zig").Have = .initHolding(group(@intCast(100 + tag % 100)), .singleton(1), false, false);
+        if (!w.node.enqueue(3, .fromHave(holding), false)) break;
+    }
+    w.node.sample(other, .singleton(4), w.now, w.catalog());
+    try testing.expect(!w.node.sampled_from.containsKey(.{ other, 3 }));
+    try testing.expect(w.node.sample_armed.get(.init(other, 4)).?.peer == null);
+    _ = w.advance(w.policy.type_params.sample_retry, 64);
+    try testing.expect(!w.node.parked(3, &other, w.now));
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+test "a place the reclaim pass left vacant among the samples held back is used again" {
+    var config = roomy();
+    config.sample_outstanding = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    w.policy.interest = .empty;
+    w.policy.declared = true;
+    const scope = group(77);
+    w.domain.scope = scope;
+    try w.linkAs(1, .all);
+    // The line is full: a sample that waits at its head, and behind it
+    // places the pass struck out.
+    const room = w.node.held_samples.capacity();
+    try w.node.held_samples.pushBack(.{ .scope = group(78), .group = group(50), .index = 0 });
+    for (1..room) |_| try w.node.held_samples.pushBack(null);
+    w.node.held_vacant = room - 1;
+    _ = try w.node.samples_in_flight.put(scope, 1);
+    const g = group(1);
+    w.node.sample(g, .singleton(2), w.now, w.catalog());
+    _ = w.advance(w.policy.type_params.sample_retry, 64);
+    try testing.expect(w.node.popUnreachable() == null);
+    try testing.expectEqual(room - 2, w.node.held_vacant);
+    var found = false;
+    for (0..room) |at| {
+        const item = w.node.held_samples.get(at).?.* orelse continue;
+        found = found or (item.group.eql(&g) and item.index == 2);
+    }
+    try testing.expect(found);
+}

@@ -30,6 +30,38 @@ test "a peer cannot overflow the tables" {
     try w.link(2);
     const limit = config.max_pending_groups;
 
+    // Grafts in both directions for thousands of families, and for
+    // colours the type does not have. The one relation the type has is
+    // kept; every other is answered no, and what is owed of the answers
+    // is bounded by the link's queue.
+    for (0..6000) |family| {
+        var rpc: World.NodeType.Rpc = .{};
+        for ([_]types.Colour{ 0, 1, 7 }) |colour| {
+            try rpc.grafts.push(.{
+                .object_type = object_type,
+                .family = @intCast(family),
+                .colour = colour,
+                .direction = .both,
+            });
+        }
+        _ = w.frame(2, &rpc);
+        if (family % 1000 == 0) _ = w.take(2);
+    }
+    const per_link = w.policy.type_params.max_relations;
+    try testing.expect(w.node.push_in.len() <= per_link and w.node.push_out.len() <= per_link);
+    try testing.expect(w.node.push_in.len() <= 1 and w.node.push_out.len() <= 1);
+    var related = w.node.push_in.keys();
+    while (related.next()) |set| try testing.expect(set[1] == 0 and set[2] == 0);
+    related = w.node.push_out.keys();
+    while (related.next()) |set| try testing.expect(set[1] == 0 and set[2] == 0);
+    try testing.expect(w.node.backoff.isEmpty() and w.node.grafted_in.isEmpty() and w.node.grafted_out.isEmpty());
+    const flooded = w.node.sends.queue.get(2).?;
+    try testing.expect(flooded.len() + flooded.owed_relations.len <= 2 * flooded.max_entries);
+    try testing.expectEqual(@as(usize, 0), w.take(1).prunes.len);
+    _ = w.take(2);
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+    w.node.accounts.assertSound();
+
     // Offers, holdings and asks of every index for hundreds of groups
     // nobody has a header for.
     const every = allBits(400);
@@ -86,6 +118,7 @@ test "a peer cannot overflow the tables" {
     try testing.expect(w.node.named.isEmpty() and w.node.wanted_groups.isEmpty() and w.node.standing.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.node.pairs.countOf(1));
     w.node.accounts.assertSound();
+    w.node.auditBuffers();
 }
 
 test "on a link that has not joined the type, chunks and holdings are taken, offers and WANTs are not" {
@@ -110,6 +143,7 @@ test "on a link that has not joined the type, chunks and holdings are taken, off
     try testing.expect(!w.node.inSet(.{ .claims = g }, 2));
     try testing.expect(w.node.pairs.offered(.{ 2, g }) == null and w.node.asked_at.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.take(2).chunks);
+    w.node.auditBuffers();
 }
 
 test "a group of a type not joined is ignored" {
@@ -139,7 +173,8 @@ test "a tie on a group the domain never tells of expires" {
     try testing.expect(w.node.tied.isEmpty() and w.node.tied_bits.isEmpty());
     try testing.expect(!w.node.tiedToRoot(1, .init(g, 0)));
     try testing.expect(w.node.pending.isEmpty() and w.node.buffers_kept == w.node.releases.len);
-    try testing.expectEqual(@as(usize, 0), w.node.slots.get(1).?.tie_count);
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .ties));
+    w.node.auditBuffers();
 }
 
 test "the chunks that wait are counted once each, for the node that sent them" {
@@ -162,6 +197,7 @@ test "the chunks that wait are counted once each, for the node that sent them" {
     try testing.expect(w.recv(2, labChunk(group(2), 0, 5)));
     try testing.expectEqual(@as(usize, 1), ledger.count);
     w.node.accounts.assertSound();
+    w.node.auditBuffers();
 }
 
 test "a sample's wait on a connection that closed parks nobody, though another has its id" {
@@ -193,6 +229,11 @@ test "every peer that may push a group is told of a chunk of it, past a word of 
     for (2..peers + 1) |peer| _ = try w.node.push_in.insert(.{ peer, object_type, 0, 0 });
     try testing.expectEqual(@as(usize, 149), w.node.countOf(w.node.suppressionScope(&g, w.catalog())));
     try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    // A burst of them at once, and the rest by `advance`, which is due
+    // for them now and not at the heartbeat.
+    try testing.expectEqual(@as(?types.Timestamp, w.now), w.node.nextDeadline());
+    w.settle();
+    try testing.expect(!w.node.promptDue());
     var told: usize = 0;
     for (1..peers + 1) |peer| told += @intFromBool(w.take(peer).held.has(0));
     try testing.expectEqual(@as(usize, 150), told);
@@ -229,4 +270,34 @@ test "a chunk that is not stored is not counted" {
     try testing.expect(w.node.groups.bits(&g, .received).?.eql(&two));
     try testing.expect(w.node.groups.bits(&g, .mine).?.eql(&two));
     try testing.expectEqual(@as(usize, 2), w.node.seen_ids.len());
+    w.node.auditBuffers();
+}
+
+test "the ask records of the node are bounded" {
+    var config = support.smallConfig();
+    config.capacities.max_stored_chunks = 512;
+    config.capacities.max_asks = 512;
+    config.capacities.max_ask_peers = 16;
+    config.capacities.max_wide_pairs = 8;
+    // One node may fill the table: the node's bound is what binds, not a
+    // node's share of it.
+    config.capacities.fill_quorum = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    w.codec.n = 300;
+    w.codec.k = 300;
+    try w.link(1);
+    try w.link(2);
+    for (1..3) |peer| w.offer(peer, group(@intCast(peer)), allBits(300));
+    try testing.expectEqual(@as(usize, 16), w.node.tried.len());
+    try testing.expectEqual(@as(usize, 16), w.node.asked_at.len());
+    try testing.expectEqual(@as(usize, 16), w.node.retry_armed.len());
+    // The asks that could not be recorded were not made: their groups are
+    // the next heartbeat's.
+    const asked = w.asksOf(1, group(1)).popcount() + w.asksOf(2, group(2)).popcount();
+    try testing.expectEqual(@as(u32, 16), asked);
+    try testing.expect(w.node.promises.len() <= 16);
+    try testing.expect(w.node.held_groups.len() > 0);
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+    w.node.accounts.assertSound();
 }

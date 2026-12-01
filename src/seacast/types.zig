@@ -173,6 +173,28 @@ pub const GroupToken = struct {
     generation: u64,
 };
 
+/// One job handed to the host: a place of the node's and the number of the
+/// handing out, which no other job has. A result is taken for the job its
+/// token names, once (rule R5).
+pub const JobToken = struct {
+    slot: u32,
+    generation: u64,
+};
+
+/// A group's level 2, handed to the host: the group's record and the number
+/// of the handing out.
+pub const DecodeToken = struct {
+    group: GroupId,
+    generation: u64,
+    job: u64,
+};
+
+/// What `onValidated` did with a verdict. `kept`: the node keeps the
+/// chunk's buffer. `returned`: the verdict was taken and the buffer is the
+/// host's again. `stale`: the token names no job the host has, as one
+/// answered before; nothing changed, and no buffer changed hands.
+pub const Validated = enum { kept, returned, stale };
+
 pub const LinkFloor = struct {
     family: FamilyId = 0,
     links: usize = 0,
@@ -259,11 +281,27 @@ pub const CapacityConfig = struct {
     /// Null: one for every record that can own a timer, so that the timers
     /// run out no sooner than the records.
     max_timers: ?usize = null,
+    /// The decodes that wait for the host at one time. Null: `max_groups`,
+    /// which every open group's decode has room in.
+    max_decode_jobs: ?usize = null,
+    /// The open groups kept for each joined type, which the groups of the
+    /// other types, in any number, do not take (`Groups.typeRoom`). Null:
+    /// half of `max_groups` shared out evenly over `max_types`, the other
+    /// half going to whichever type needs it.
+    min_groups_per_type: ?usize = null,
 
     pub const JoinedTypes = struct { params: *const TypeParams, count: usize };
 
     pub fn fillQuorum(self: *const CapacityConfig) usize {
         return @max(1, self.fill_quorum orelse self.max_peers / 2 + 1);
+    }
+
+    /// `min_groups_per_type`, and never more than an even share of
+    /// `max_groups`.
+    pub fn minGroupsPerType(self: *const CapacityConfig) usize {
+        const types_joined = @max(1, self.max_types);
+        const even = self.max_groups / types_joined;
+        return @min(even, self.min_groups_per_type orelse even / 2);
     }
 
     /// One node's share of a table of `capacity` that peers fill: it takes
@@ -320,6 +358,17 @@ pub const NodeConfig = struct {
     /// share until `WINDOW_TIMEOUT` and the rest stays for the others. 100
     /// is the specification's rule: the node's window alone.
     window_peer_pct: u8 = 50,
+    /// How long a writer held at its peer's share waits before it may
+    /// borrow what the window has idle (seacast.md 4.11). The rule, with
+    /// `share = window_peer_pct` of `W_BYTES`: a write that takes a peer
+    /// past `share` is made only if it fits the node's window, no other
+    /// peer's writer waits in the line, the write has waited this long at
+    /// the share, and the peer has acknowledged a chunk by a holding
+    /// since the wait began and has had none of its chunks time out since.
+    /// So a recipient that acknowledges what it is sent may hold the whole
+    /// window while nobody else wants it, and one that reports nothing
+    /// holds `share` at most until `WINDOW_TIMEOUT`.
+    window_borrow_after: Duration = millis(50),
     /// The items one call of `nextToSend` looks at before it answers
     /// `again`: what bounds a writer's call when what waits is not
     /// written, as answers to a peer that holds them since.

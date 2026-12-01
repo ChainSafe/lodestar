@@ -321,6 +321,7 @@ test "a push that is not made is owed as an offer to a peer of the relation" {
     try testing.expect(w.take(1).offered.has(1));
     try testing.expect(w.node.plan_refused.isEmpty());
     try testing.expect(w.node.popPenalty() == null);
+    w.node.auditBuffers();
 }
 
 test "an offer leaves out what the peer holds, was pushed or does not want" {
@@ -464,13 +465,16 @@ test "publish keeps every shard or none" {
     try testing.expectError(error.Ended, publish(&w, second, 2));
     try testing.expectEqual(@as(usize, 4), w.node.buffers_kept);
 
-    // A chunk the node held of the group gives its buffer back.
+    // A chunk the node holds already keeps the one buffer of its id: the
+    // shard's own, which the node took, comes straight back.
     const third = group(4);
     try w.store(third, 0, 77);
     try publish(&w, third, 2);
-    try testing.expectEqual(@as(u32, 77), w.node.popRelease().?.size);
+    try testing.expectEqual(@as(u32, 77), w.node.resolveChunk(&third, 0).?.frame.size);
+    try testing.expect(w.node.popRelease().?.size != 77 and w.node.popRelease() == null);
     try testing.expectEqual(@as(usize, 6), w.node.chunks.len());
     try testing.expectEqual(@as(usize, 6), w.node.buffers_kept);
+    w.node.auditBuffers();
     try testing.expect(w.node.popPenalty() == null);
 }
 
@@ -521,6 +525,7 @@ test "a source pushes each chunk to its budget of the links, each led by its hol
         try testing.expect(w.node.pairs.pushedBits(.{ peer, g }).eql(&spread.pushed[peer]));
     }
     try testing.expect(w.node.haveBits(&g).isEmpty());
+    w.node.auditBuffers();
 }
 
 test "a source offers a chunk at its acknowledgement: a holding of a peer it was written to, once" {
@@ -564,6 +569,7 @@ test "a source offers a chunk at its acknowledgement: a holding of a peer it was
     w.node.originAcked(g, &.singleton(0), catalog);
     try testing.expectEqual(@as(usize, 0), Spread.take(&w, 4).offersIn());
     try testing.expect(w.node.popPenalty() == null);
+    w.node.auditBuffers();
 }
 
 test "a source offers a chunk when the room of its copy times out" {
@@ -587,6 +593,7 @@ test "a source offers a chunk when the room of its copy times out" {
     try testing.expect(offered.holdings[1] >= 1 and offered.holdings[2] == 0);
     _ = w.advance(w.node.config.window_timeout, 1 << 20);
     try testing.expectEqual(@as(usize, 0), Spread.take(&w, 4).offersIn());
+    w.node.auditBuffers();
 }
 
 test "the acknowledgements of one holding are offered in one offer a peer" {
@@ -607,6 +614,7 @@ test "the acknowledgements of one holding are offered in one offer a peer" {
         try testing.expect(spread.pushed[peer].bitOr(&offered.offered[peer]).eql(&Bitmap.allBits(2)));
         try testing.expect(spread.pushed[peer].bitAnd(&offered.offered[peer]).isEmpty());
     }
+    w.node.auditBuffers();
 }
 
 test "a push a source planned and could not make is owed, and not offered again" {
@@ -629,6 +637,7 @@ test "a push a source planned and could not make is owed, and not offered again"
     }
     w.node.originAcked(g, &.allBits(2), w.catalog());
     try testing.expectEqual(@as(usize, 0), w.take(1).offers + w.take(2).offers);
+    w.node.auditBuffers();
 }
 
 test "a source may offer at the publish, and its holding grows at the write" {
@@ -652,6 +661,7 @@ test "a source may offer at the publish, and its holding grows at the write" {
     const later = Spread.take(&w, 4);
     try testing.expectEqual(@as(usize, 0), later.offersIn());
     try testing.expect(spread.holdings[4] + later.holdings[4] >= 1);
+    w.node.auditBuffers();
 }
 
 test "a source of a type that is not pushed offers every chunk at the publish" {
@@ -675,6 +685,7 @@ test "a source of a type that is not pushed offers every chunk at the publish" {
         try testing.expectEqual(peer == 1, sent.claim_all);
     }
     try testing.expect(w.node.groups.get(&g).?.claimed_all);
+    w.node.auditBuffers();
 }
 
 test "a source that follows its links pushes every target it notes" {
@@ -691,6 +702,7 @@ test "a source that follows its links pushes every target it notes" {
     for (0..4) |index| try testing.expectEqual(@as(usize, 4), spread.copies(@intCast(index)));
     for (1..7) |peer| try testing.expect(w.node.pairs.pushedBits(.{ peer, g }).eql(&spread.pushed[peer]));
     try testing.expect(4 <= push.max_plan_targets);
+    w.node.auditBuffers();
 }
 
 test "a source that follows its links stripes over those that keep up" {
@@ -727,6 +739,7 @@ test "a source at the stripe uplink deals its chunks over every link" {
     try publish(&w, group(1), 4);
     const spread = Spread.take(&w, 4);
     for (1..5) |peer| try testing.expectEqual(@as(u32, 1), spread.pushed[peer].popcount());
+    w.node.auditBuffers();
 }
 
 test "holdings of a source merge while they wait, where the node merges them" {
@@ -747,6 +760,7 @@ test "holdings of a source merge while they wait, where the node merges them" {
     const sent = w.take(1);
     try testing.expectEqual(@as(usize, 1), sent.holdings);
     try testing.expect(sent.held.eql(&Bitmap.allBits(2)) and sent.claim_all);
+    w.node.auditBuffers();
 }
 
 fn spreadChunks(w: *World) !void {

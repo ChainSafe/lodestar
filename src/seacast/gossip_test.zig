@@ -289,12 +289,12 @@ test "the groups a peer named, and its places for unknown groups it wants, lapse
     try testing.expectEqual(@as(usize, 1), w.node.wanted_groups.len());
     w.beat();
     try testing.expectEqual(@as(usize, 1), w.node.named.len());
-    try testing.expectEqual(@as(usize, 0), w.node.slots.get(1).?.named_count);
-    try testing.expectEqual(@as(usize, 1), w.node.slots.get(2).?.named_count);
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .named));
+    try testing.expectEqual(@as(u32, 1), w.node.accounts.count(2, .named));
     // The place goes with the asker's standing requests, route marks and
     // interest bits for the group, and no other peer's.
     try testing.expect(w.node.wanted_groups.isEmpty());
-    try testing.expectEqual(@as(usize, 0), w.node.slots.get(1).?.wanted_count);
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .wanted));
     try testing.expect(w.node.pairs.wantP(.{ 1, g }) == null);
     try testing.expect(!w.node.standing.contains(.{ g, 2 }, 1) and w.node.standing.contains(.{ g, 2 }, 2));
     try testing.expect(w.node.routed_standing.isEmpty());
@@ -302,7 +302,7 @@ test "the groups a peer named, and its places for unknown groups it wants, lapse
     try testing.expectEqual(@as(u32, 1), w.node.accounts.count(2, .standing));
     for (0..3) |_| w.beat();
     try testing.expect(w.node.named.isEmpty());
-    try testing.expectEqual(@as(usize, 0), w.node.slots.get(2).?.named_count);
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(2, .named));
 }
 
 test "tries, asks, sample asks, parks and backoffs lapse at their times" {
@@ -480,7 +480,7 @@ test "a tie on a group never told of is dropped once its sender names it no more
         _ = try w.node.tied.put(.{ 1, g }, .singleton(1));
         _ = try w.node.tied_bits.put(.{ 1, g }, .singleton(1));
     }
-    w.node.slots.getMut(1).?.tie_count = 2;
+    for (0..2) |_| try w.node.accounts.charge(1, .ties);
     w.beat();
     try testing.expectEqual(@as(usize, 2), w.node.tied.len());
     for (0..2) |_| {
@@ -490,7 +490,7 @@ test "a tie on a group never told of is dropped once its sender names it no more
     // A tie on a group with state goes at the group's expiry.
     try testing.expect(!w.node.tied.containsKey(.{ 1, stale }) and w.node.tied.containsKey(.{ 1, known }));
     try testing.expect(!w.node.tiedToRoot(1, .init(stale, 1)) and w.node.tiedToRoot(1, .init(known, 1)));
-    try testing.expectEqual(@as(usize, 1), w.node.slots.get(1).?.tie_count);
+    try testing.expectEqual(@as(u32, 1), w.node.accounts.count(1, .ties));
 }
 
 test "asks held back are taken up at the heartbeat, as many as waited" {
@@ -525,7 +525,7 @@ test "what lapses is counted once, in passes of any size, while tables are clear
             try testing.expect(w.node.admitWantGroup(peer, &g, w.now));
             try w.node.pairs.setPeerHas(.{ peer, g }, .{ .bits = .singleton(1), .ttl = 1 });
         }
-        try testing.expectEqual(@as(usize, 8), w.node.slots.get(peer).?.named_count);
+        try testing.expectEqual(@as(u32, 8), w.node.accounts.count(peer, .named));
     }
     w.node.start(w.now);
     w.node.disconnectPeer(7, w.now);
@@ -545,9 +545,8 @@ test "what lapses is counted once, in passes of any size, while tables are clear
     try testing.expect(w.node.wanted_groups.isEmpty());
     try testing.expect(w.node.pairs.isEmpty());
     for (1..6) |peer| {
-        const slot = w.node.slots.get(peer).?;
-        try testing.expectEqual(w.node.named.len() * @intFromBool(peer == 1), slot.named_count);
-        try testing.expectEqual(@as(usize, 0), slot.wanted_count);
+        try testing.expectEqual(w.node.named.len() * @intFromBool(peer == 1), w.node.accounts.count(peer, .named));
+        try testing.expectEqual(@as(u32, 0), w.node.accounts.count(peer, .wanted));
     }
     try testing.expect(w.node.named.len() <= 1);
 }
@@ -575,4 +574,30 @@ test "a paced send names its pass's gossip, and is dropped once the batch is ano
     _ = w.advance(config.heartbeat / 16, 1 << 20);
     try testing.expect(w.node.pace_queue.isEmpty());
     try testing.expectEqual(@as(usize, 0), offeredTo(&w, 1, 6));
+}
+
+test "a peer that enters a relation is told what we hold by an advance that is due at once" {
+    var w = try World.init(gpa, roomy(16));
+    defer w.deinit(gpa);
+    w.policy.type_params.d_out = 0;
+    w.policy.type_params.f_lo = 0;
+    try linkAll(&w, 2);
+    for (0..4) |index| try w.store(group(1), @intCast(index), 10);
+    try testing.expect(w.node.nextDeadline() == null);
+    graftIn(&w, 1, 0);
+    try testing.expectEqual(@as(usize, 0), w.take(1).offers);
+    // No heartbeat: the node has not been started.
+    try testing.expectEqual(@as(?types.Timestamp, w.now), w.node.nextDeadline());
+    var steps: usize = 0;
+    for (0..1000) |_| {
+        if (!w.node.promptDue()) break;
+        _ = w.advance(0, 1);
+        steps += 1;
+    }
+    try testing.expect(steps > 1 and !w.node.promptDue());
+    const told = w.take(1);
+    try testing.expectEqual(@as(usize, 1), told.offers);
+    try testing.expect(told.offered.eql(&Bitmap.allBits(4)));
+    try testing.expect(w.node.joins_pending.isEmpty() and w.node.joins_announcing.isEmpty());
+    try testing.expect(w.node.nextDeadline() == null);
 }

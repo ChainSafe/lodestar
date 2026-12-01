@@ -29,16 +29,19 @@ const ChunkId = types.ChunkId;
 const GenerationPeerId = types.GenerationPeerId;
 const GroupId = types.GroupId;
 const GroupIndex = types.GroupIndex;
+const DecodeToken = types.DecodeToken;
 const GroupToken = types.GroupToken;
+const JobToken = types.JobToken;
 const PeerId = types.PeerId;
 const Shape = types.Shape;
 const Timestamp = types.Timestamp;
+const Validated = types.Validated;
 const ValidationResult = types.ValidationResult;
 
-/// What `onDecoded` took of a result. `taken`: it was the group's, and the
-/// first. `object`: the node kept the buffer of `decoded`. `chunks`: the
-/// places of `rebuilt` whose chunk's buffer the node kept. Every other
-/// buffer is the host's still.
+/// What `onDecoded` took of a result. `taken`: it was the result of the job
+/// its token names, and the first. `object`: the node kept the buffer of
+/// `decoded`. `chunks`: the places of `rebuilt` whose chunk's buffer the
+/// node kept. Every other buffer is the host's still.
 pub const Decoded = struct {
     taken: bool = false,
     object: bool = false,
@@ -46,6 +49,35 @@ pub const Decoded = struct {
 };
 
 pub const Places = InlineVec(GroupIndex, collections.max_projected);
+
+/// A group the domain can tell of since `onGroupsAuthenticated`, while its
+/// chunks and ties are taken up: the pass of `runAuth` they are done after,
+/// and where the group's own work is.
+pub const Authing = struct {
+    lap: u64,
+    outside_next: ?u32 = 0,
+    retry_next: ?u32 = 0,
+};
+
+/// The pass that takes up what waited for the domain's word, in steps.
+pub const AuthPass = struct {
+    lap: u64 = 0,
+    step: u8 = 0,
+    active: bool = false,
+    /// A group's own work was cut short in this lap of the last step.
+    unfinished: bool = false,
+
+    pub fn doom(self: *AuthPass) u64 {
+        if (self.active) return self.lap + 2;
+        self.active = true;
+        return self.lap + 1;
+    }
+};
+
+/// The units of work `onGroupsAuthenticated` does before it leaves the rest
+/// to `advance`, and those an unproven group is looked for in.
+pub const auth_burst: u32 = 256;
+const evict_scan: u32 = 16;
 
 const Plan = enum {
     /// The place is not filled, now or later: its group ended or was
@@ -59,7 +91,7 @@ const Plan = enum {
 /// What the group's record was before the place was reserved.
 const Prior = enum { open, named, none };
 
-const Axis = struct {
+pub const Axis = struct {
     group: GroupId,
     index: u32,
     plan: Plan = .skip,
@@ -92,6 +124,7 @@ pub fn Methods(comptime Self: type) type {
         const Catalog = Self.Catalog;
         const Chunk = Self.Chunk;
         const D = Self.D;
+        const Deferred = Self.Deferred;
 
         /// Whether `peer` has a copy of `ask` waiting for the domain's word
         /// on its group (`tied_to_root(p, a)`).
@@ -111,12 +144,14 @@ pub fn Methods(comptime Self: type) type {
 
         /// `arm` for the record of `group`.
         pub fn armRecord(self: *Self, group: GroupId, record: *Group, at: Timestamp, now: Timestamp) Error!void {
+            assert(self.groups.get(&group).? == record);
             if (record.reconsider_timer) |timer| _ = self.timers.cancel(timer);
             record.reconsider_timer = null;
             record.reconsider_at = at;
             var deadline = @max(at, now);
             if (record.deadline) |end| deadline = @min(deadline, @max(end, now));
             record.reconsider_timer = try self.timers.arm(deadline, .{ .reconsider = group });
+            assert(self.timers.isArmed(record.reconsider_timer.?));
         }
 
         /// A chunk from `peer`, of a type the node has joined (seacast.md
@@ -171,14 +206,24 @@ pub fn Methods(comptime Self: type) type {
         /// Level 1 of a chunk and what follows it. Nothing is read of the
         /// tables by the chunk's id, and nothing written under it, until
         /// the codec's check has passed for this frame.
+        ///
+        /// Where the chunk is `peer`'s answer to our probe and this node
+        /// reaches no verdict on it, for a reason that is not the chunk's,
+        /// the probe is noted as answered without one (`noteProbeArrival`,
+        /// rule R10).
         fn takeUp(self: *Self, peer: PeerId, chunk: Chunk, now: Timestamp, catalog: Catalog) bool {
             assert(self.slots.contains(peer));
+            assert(self.clock == now);
             const group = chunk.group;
             if (chunk.index >= max_bitmap_bits or !D.joined(catalog, group.type_id)) return false;
             if (!GroupId.ofChunkId(&chunk.cached_id).eql(&group)) return false;
             // Nothing is done for a group past its lifetime or the domain's
-            // window (rule R5).
-            if (self.ended(&group)) return false;
+            // window (rule R5): but a chunk of it may answer a probe of
+            // another group it fills.
+            if (self.ended(&group)) {
+                if (!self.probe_asks.isEmpty() and D.check(catalog, &chunk)) self.noteProbeArrival(peer, &chunk, catalog);
+                return false;
+            }
             if (!D.check(catalog, &chunk)) {
                 if (authentic(self, &group)) self.penalise(peer, .invalid_chunk_level1);
                 return false;
@@ -187,21 +232,28 @@ pub fn Methods(comptime Self: type) type {
             const id = chunk.cached_id;
             if (self.acceptedId(&id, &group, chunk.index)) {
                 // The claimant's copy passes its probe, a duplicate too
-                // (seacast.md 4.6).
+                // (seacast.md 4.6). A group at `K` whose decode had no
+                // room is taken up by a duplicate as by any chunk.
                 const projected = D.project(catalog, &chunk);
                 for (projected.constSlice()) |place| self.probeAnswer(place[0], place[1], peer);
                 self.sendHave(peer, group, catalog);
+                for (projected.constSlice()) |place| self.checkCompletion(place[0], now, catalog);
                 return false;
             }
-            if (self.pending_ids.contains(id)) {
-                self.tie(peer, group, chunk.index);
+            if (self.pending.get(id)) |waiting| {
+                // One past its time waits for nothing: the upkeep drops it.
+                if (now <= waiting.until) {
+                    self.tie(peer, group, chunk.index);
+                    self.noteProbeArrival(peer, &chunk, catalog);
+                }
                 return false;
             }
             if (self.verifying.containsKey(id)) {
                 noteVerifyingClaimant(self, peer, &chunk, catalog);
+                answered(self, peer, &chunk, catalog);
                 return false;
             }
-            if (self.seen_ids.contains(id)) return false;
+            if (self.seen_ids.contains(id) or self.rejected_ids.contains(id)) return false;
 
             if (!authentic(self, &group)) {
                 const context = D.context(catalog, &chunk);
@@ -212,20 +264,52 @@ pub fn Methods(comptime Self: type) type {
                         self.noteProbeArrival(peer, &chunk, catalog);
                         return self.deferChunk(peer, chunk, now, catalog);
                     },
-                    .reject, .ignore, .pending => return false,
+                    .reject => {
+                        // The domain's no is the sender's (seacast.md 4.2).
+                        // Nothing is kept of the id: the group is not one
+                        // the domain told of (rule R6).
+                        self.penalise(peer, .invalid_chunk_level1);
+                        return false;
+                    },
+                    .ignore, .pending => {
+                        self.noteProbeArrival(peer, &chunk, catalog);
+                        return false;
+                    },
                 }
                 const deadline = D.deadline(catalog, &group, context);
-                if (deadline) |end| {
-                    if (now > end) return false;
-                }
+                const late = if (deadline) |end| now > end else false;
                 // The verdict is kept with the record, which the chunk's
                 // jobs name (rule R5). A group the domain told of has its
                 // place among the open ones: those that peers only name
                 // do not crowd it out.
-                self.groups.open(group, group.type_id) catch return false;
-                const record = self.groups.getMut(&group).?;
-                record.authentic = true;
-                record.deadline = deadline;
+                if (late) {
+                    self.noteProbeArrival(peer, &chunk, catalog);
+                    return false;
+                }
+                if (self.groups.openIn(group, D.joinedTypes(catalog))) |_| {} else |_| {
+                    // The open groups are at their limit. A chunk whose
+                    // proof passes here and now takes the place of a
+                    // group in which nothing was verified (rule R10);
+                    // any other is dropped unseen, and may come again.
+                    switch (D.checkProof(catalog, &chunk)) {
+                        .accept => {},
+                        .reject => {
+                            self.penalise(peer, .invalid_chunk_level1);
+                            return false;
+                        },
+                        .pending, .@"defer", .ignore => {
+                            self.noteProbeArrival(peer, &chunk, catalog);
+                            return false;
+                        },
+                    }
+                    openProven(self, group, catalog) catch {
+                        self.noteProbeArrival(peer, &chunk, catalog);
+                        return false;
+                    };
+                    noteAuthentic(self, group, deadline, now);
+                    return accept(self, peer, chunk, null, now, catalog);
+                }
+                noteAuthentic(self, group, deadline, now);
             }
             assert(authentic(self, &group));
             switch (D.checkProof(catalog, &chunk)) {
@@ -239,13 +323,18 @@ pub fn Methods(comptime Self: type) type {
                     // copy is taken up again, and nobody is to blame.
                     self.noteProbeArrival(peer, &chunk, catalog);
                     const token = self.groups.token(&group).?;
-                    return self.admitUnverified(peer, token, chunk) catch false;
+                    const kept = self.admitUnverified(peer, token, chunk) catch false;
+                    if (kept) answered(self, peer, &chunk, catalog);
+                    return kept;
                 },
                 .@"defer" => {
                     self.noteProbeArrival(peer, &chunk, catalog);
                     return self.deferChunk(peer, chunk, now, catalog);
                 },
-                .ignore => return false,
+                .ignore => {
+                    self.noteProbeArrival(peer, &chunk, catalog);
+                    return false;
+                },
             }
         }
 
@@ -254,13 +343,33 @@ pub fn Methods(comptime Self: type) type {
             return record.authentic;
         }
 
+        /// The domain's yes on `group`, which is open, is kept with its
+        /// record.
+        fn noteAuthentic(self: *Self, group: GroupId, deadline: ?Timestamp, now: Timestamp) void {
+            const record = self.groups.getMut(&group).?;
+            assert(record.isOpen() and !record.authentic);
+            record.authentic = true;
+            record.deadline = deadline;
+            if (record.known_at == null) record.known_at = now;
+            if (record.unproven()) _ = self.unproven.insert(group) catch {};
+        }
+
+        /// `peer`'s copy of `chunk` waits for this node's verdict: its
+        /// promise of the chunk is kept, and is not held against it while
+        /// the verdict is the node's to give (seacast-lite.md 6.1).
+        fn answered(self: *Self, peer: PeerId, chunk: *const Chunk, catalog: Catalog) void {
+            assert(self.verifying.containsKey(chunk.cached_id));
+            const projected = D.project(catalog, chunk);
+            for (projected.constSlice()) |place| self.closePromises(place[0], place[1], peer);
+        }
+
         /// A probed claimant's copy came while another's is being
         /// verified: it answers the probe at the verdict (seacast.md 4.6).
         fn noteVerifyingClaimant(self: *Self, peer: PeerId, chunk: *const Chunk, catalog: Catalog) void {
             const projected = D.project(catalog, chunk);
             const probed = for (projected.constSlice()) |place| {
-                const ask: Ask = .init(place[0], place[1]);
-                if (self.probe_asks.contains(ask) and self.promises.contains(ask, peer)) break true;
+                const claimant = self.probeClaimant(&place[0], place[1]) orelse continue;
+                if (claimant == peer) break true;
             } else false;
             if (!probed) return;
             if (self.verifying_claimant.hasRoom(chunk.cached_id)) {
@@ -275,7 +384,9 @@ pub fn Methods(comptime Self: type) type {
         fn reject(self: *Self, peer: PeerId, chunk: *const Chunk) void {
             assert(authentic(self, &chunk.group));
             assert(GroupId.ofChunkId(&chunk.cached_id).eql(&chunk.group));
-            if (self.seen_ids.hasRoom(chunk.cached_id)) _ = self.seen_ids.insert(chunk.cached_id) catch unreachable;
+            if (self.rejected_ids.hasRoom(chunk.cached_id)) {
+                _ = self.rejected_ids.insert(chunk.cached_id) catch unreachable;
+            }
             self.penalise(peer, .invalid_chunk_level1);
         }
 
@@ -290,6 +401,7 @@ pub fn Methods(comptime Self: type) type {
             catalog: Catalog,
         ) bool {
             assert(authentic(self, &chunk.group));
+            assert(!self.ended(&chunk.group));
             const projected = D.project(catalog, &chunk);
             // A second id for an index received on an axis is acknowledged
             // there and not forwarded; one held only as rebuilt is
@@ -298,7 +410,7 @@ pub fn Methods(comptime Self: type) type {
             for (projected.constSlice()) |place| {
                 if (!self.groups.hasBit(&place[0], .received, place[1])) fresh.push(place) catch unreachable;
             }
-            const admitted = admit(self, &chunk, projected.constSlice(), &.{}, peer, now, catalog);
+            const admitted = admit(self, &chunk, projected.constSlice(), peer, now, catalog);
             if (admitted.refused) {
                 self.noteProbeArrival(peer, &chunk, catalog);
                 return false;
@@ -320,47 +432,48 @@ pub fn Methods(comptime Self: type) type {
             return admitted.kept;
         }
 
-        /// The host's verdict on a chunk `popUnverified` gave, named by the
-        /// connection and the group's record it was given for: taken once,
-        /// and not for a connection that closed or a group that ended since
-        /// (rule R5). Returns whether the node keeps the chunk's buffer:
-        /// `false`, it is the host's again, as it is for a verdict that is
-        /// not taken.
+        /// The host's verdict on the chunk of the job `popUnverified` gave
+        /// under `job`. The token is looked at before anything else: one
+        /// that names no job the host has, as a verdict that comes twice,
+        /// is `stale`, and nothing is changed for it. A verdict that is
+        /// taken ends the job, and is not acted on for a connection that
+        /// closed or a group that ended since (rule R5): the buffer is
+        /// then the host's again, as it is whenever the node does not keep
+        /// the chunk.
         pub fn onValidated(
             self: *Self,
-            peer: GenerationPeerId,
-            token: GroupToken,
-            chunk: Chunk,
+            job: JobToken,
             result: ValidationResult,
             now: Timestamp,
             catalog: Catalog,
-        ) bool {
+        ) Validated {
             self.tick(now);
-            const id = chunk.cached_id;
-            const hold = self.verifying.get(id) orelse return false;
-            if (!hold.out) return false;
-            const settled = self.settleVerified(&id);
-            assert(settled);
-            const claimant_stamp = self.verifying_claimant.remove(id);
+            const slot = self.jobOut(job) orelse return .stale;
+            const held = self.freeJob(slot);
+            assert(self.jobOut(job) == null);
+            const chunk = held.chunk;
+            const claimant_stamp = self.verifying_claimant.remove(chunk.cached_id);
             // The buffer is the caller's for the length of the call.
             assert(self.buffers_kept > self.releases.len);
             self.buffers_kept -= 1;
 
-            const sender = self.slots.resolve(peer) orelse return false;
-            const record = self.groups.resolve(token) orelse return false;
-            if (!token.group.eql(&chunk.group) or !record.authentic or self.ended(&chunk.group)) return false;
-            switch (result) {
-                .accept => {
+            const sender = self.slots.resolve(held.peer) orelse return .returned;
+            const record = self.groups.resolve(held.token) orelse return .returned;
+            assert(held.token.group.eql(&chunk.group));
+            if (!record.authentic or self.ended(&chunk.group)) return .returned;
+            const kept = switch (result) {
+                .accept => taken: {
                     const claimant = if (claimant_stamp) |stamp| self.slots.resolve(stamp) else null;
-                    return accept(self, sender, chunk, claimant, now, catalog);
+                    break :taken accept(self, sender, chunk, claimant, now, catalog);
                 },
-                .reject => {
+                .reject => none: {
                     reject(self, sender, &chunk);
-                    return false;
+                    break :none false;
                 },
-                .@"defer" => return self.deferChunk(sender, chunk, now, catalog),
-                .pending, .ignore => return false,
-            }
+                .@"defer" => self.deferChunk(sender, chunk, now, catalog),
+                .pending, .ignore => false,
+            };
+            return if (kept) .kept else .returned;
         }
 
         /// What `place` is to `chunk` now.
@@ -403,6 +516,56 @@ pub fn Methods(comptime Self: type) type {
             return fresh and !narrow(&D.ownInterest(catalog, &axis.group));
         }
 
+        /// An open place for `group`, a chunk of which has passed its
+        /// proof: where the open groups are at their limit, one that is
+        /// open by the domain's word alone gives way to it (rule R10). A
+        /// group in which nothing was verified never keeps out one in
+        /// which something was.
+        pub fn openProven(self: *Self, group: GroupId, catalog: Catalog) Error!void {
+            const joined = D.joinedTypes(catalog);
+            if (self.groups.openIn(group, joined)) |_| return else |_| {}
+            if (!evictUnproven(self, group.type_id)) return error.Full;
+            return self.groups.openIn(group, joined);
+        }
+
+        /// Takes the open place of one group no chunk of which has passed
+        /// its proof, found within `evict_scan` units. It becomes a group
+        /// peers only name, or goes if it holds nothing: its chunks may
+        /// come again.
+        fn evictUnproven(self: *Self, t: types.TypeId) bool {
+            const Pick = struct {
+                node: *const Self,
+                t: types.TypeId,
+                found: ?GroupId = null,
+
+                fn keep(pick: *@This(), group: *const GroupId) bool {
+                    if (pick.found != null) return true;
+                    const record = pick.node.groups.get(group) orelse return false;
+                    if (!record.unproven()) return false;
+                    const groups = &pick.node.groups;
+                    if (group.type_id != pick.t and groups.open_of[group.type_id] <= groups.reserve) return true;
+                    pick.found = group.*;
+                    return false;
+                }
+            };
+            var pick: Pick = .{ .node = self, .t = t };
+            var budget: u32 = evict_scan;
+            _ = self.unproven.sweep(.periodic, &budget, &pick, Pick.keep);
+            const victim = pick.found orelse return false;
+            const record = self.groups.getMut(&victim).?;
+            assert(record.unproven() and record.hdr == null);
+            if (record.bare()) {
+                _ = self.ready_groups.remove(victim);
+                _ = self.busy.remove(victim);
+                _ = self.groups.remove(&victim);
+            } else {
+                self.groups.unopen(&victim);
+                record.authentic = false;
+                record.deadline = null;
+            }
+            return true;
+        }
+
         fn reserveAxis(self: *Self, axis: *Axis, stored: *const Chunk, catalog: Catalog) bool {
             assert(axis.plan == .store and !axis.placed);
             const group = axis.group;
@@ -410,7 +573,7 @@ pub fn Methods(comptime Self: type) type {
             const row = needsRow(self, axis, catalog);
             const was_open = if (self.groups.get(&group)) |record| record.isOpen() else false;
             if (!was_open) {
-                self.groups.open(group, group.type_id) catch return false;
+                openProven(self, group, catalog) catch return false;
                 axis.opened = true;
             }
             if (row) {
@@ -442,14 +605,15 @@ pub fn Methods(comptime Self: type) type {
 
         /// Keeps `chunk` at each of `places` it fills, with what follows
         /// from each, or at none (rule R7). One buffer is kept of a chunk,
-        /// whatever places hold it: a place of `places` or `also` that
-        /// holds it already lends its own. `sender`: who sent it, if a peer
-        /// did; a chunk a decode rebuilt has none.
+        /// whatever places hold it, and it is the first that was kept of
+        /// its id (`Node.stored`): a chunk whose id is stored already
+        /// lends that buffer to its new places, and its own stays the
+        /// caller's. `sender`: who sent it, if a peer did; a chunk a
+        /// decode rebuilt has none.
         fn admit(
             self: *Self,
             chunk: *const Chunk,
             places: []const GroupIndex,
-            also: []const GroupIndex,
             sender: ?PeerId,
             now: Timestamp,
             catalog: Catalog,
@@ -466,25 +630,20 @@ pub fn Methods(comptime Self: type) type {
                 stores += @intFromBool(axis.plan == .store);
                 axes.push(axis) catch unreachable;
             }
+            const id = chunk.cached_id;
             var stored: Chunk = chunk.*;
-            var lent = false;
-            for ([_][]const GroupIndex{ places, also }) |list| {
-                for (list) |place| {
-                    const held = self.chunks.get(place) orelse continue;
-                    if (!std.mem.eql(u8, &held.cached_id, &chunk.cached_id)) continue;
-                    stored = held.*;
-                    lent = true;
-                }
-            }
+            const lent = if (self.stored.get(id)) |held| lend: {
+                stored.frame = held.frame;
+                break :lend true;
+            } else false;
 
             var admitted: Admitted = .{};
             if (stores > 0) {
-                const id = stored.cached_id;
-                const more: u32 = if (lent) stores else stores - 1;
                 const taken = room: {
-                    if (!lent and self.buffers_kept >= self.releases.capacity()) break :room false;
+                    if (!lent and (self.buffers_kept >= self.releases.capacity() or !self.stored.hasRoom(id))) {
+                        break :room false;
+                    }
                     if (sender != null and !self.seen_ids.hasRoom(id)) break :room false;
-                    if (more > 0 and !self.shared.hasRoom(id)) break :room false;
                     for (axes.slice()) |*axis| {
                         if (axis.plan != .store) continue;
                         if (!reserveAxis(self, axis, &stored, catalog)) break :room false;
@@ -496,12 +655,13 @@ pub fn Methods(comptime Self: type) type {
                     admitted.refused = true;
                     return admitted;
                 }
-                if (!lent) self.keepBuffer() catch unreachable;
-                if (sender != null) _ = self.seen_ids.insert(id) catch unreachable;
-                if (more > 0) {
-                    const held = self.shared.getOrPut(id, 0) catch unreachable;
-                    held.* += more;
+                if (lent) {
+                    self.stored.getMut(id).?.places += stores;
+                } else {
+                    self.keepBuffer() catch unreachable;
+                    _ = self.stored.put(id, .{ .frame = stored.frame, .places = stores }) catch unreachable;
                 }
+                if (sender != null) _ = self.seen_ids.insert(id) catch unreachable;
             }
             for (axes.constSlice()) |*axis| switch (axis.plan) {
                 .skip => {},
@@ -522,9 +682,11 @@ pub fn Methods(comptime Self: type) type {
             const group = axis.group;
             const index = axis.index;
             const record = self.groups.getMut(&group).?;
+            assert(axis.placed and axis.plan == .store);
             assert(record.isOpen() and self.chunks.containsKey(.{ group, index }));
+            assert(self.stored.containsKey(self.known_id.get(.{ group, index }).?.*));
             if (record.hdr == null) {
-                if (axis.shape) |shape| learnShape(self, group, record, shape);
+                if (axis.shape) |shape| learnShape(self, group, record, shape, now);
             }
             if (record.state == null) openGroup(self, group, record, now, catalog);
             record.last_activity = now;
@@ -533,21 +695,18 @@ pub fn Methods(comptime Self: type) type {
             // peer's leaves the probe's promise open (seacast.md 4.6).
             if (sender) |p| self.probeAnswer(group, index, p);
             self.closePromises(group, index, null);
+            // Held before it is served: what this node serves of a group
+            // counts the chunks it holds.
+            const claim = !self.groups.hasBit(&group, .mine, index);
+            self.groups.setBit(group, .mine, index) catch unreachable;
             self.serveStanding(group, index, now, catalog);
             self.serveWaitingProbe(group, index, now, catalog);
 
-            const claim = !self.groups.hasBit(&group, .mine, index);
-            self.groups.setBit(group, .mine, index) catch unreachable;
             const scope = self.suppressionScope(&group, catalog);
-            if (claim) tell(self, group, catalog);
+            if (claim) self.tell(group, catalog);
             if (sender) |p| {
                 if (!claim or !self.inSet(scope, p)) self.sendHave(p, group, catalog);
             }
-        }
-
-        fn tell(self: *Self, group: GroupId, catalog: Catalog) void {
-            var scope = self.peersOf(self.suppressionScope(&group, catalog));
-            while (scope.next()) |q| self.sendHave(q, group, catalog);
         }
 
         /// The first chunk of a group was kept (`open_group`): what was
@@ -555,6 +714,7 @@ pub fn Methods(comptime Self: type) type {
         fn openGroup(self: *Self, group: GroupId, record: *Group, now: Timestamp, catalog: Catalog) void {
             assert(record.isOpen() and record.state == null);
             record.state = .collecting;
+            _ = self.unproven.remove(group);
             if (record.known_at == null) record.known_at = now;
             // What a sampler declared, or an offer recorded, before the
             // group opened is kept.
@@ -571,16 +731,17 @@ pub fn Methods(comptime Self: type) type {
                 }
                 if (entry.claim_all and self.isLinked(p, group.type_id)) self.claims.insert(group, p) catch {};
             }
+            assert(!record.unproven());
         }
 
         /// The group's count is known: what peers said of an index it has
         /// not goes.
-        fn learnShape(self: *Self, group: GroupId, record: *Group, shape: Shape) void {
+        fn learnShape(self: *Self, group: GroupId, record: *Group, shape: Shape, now: Timestamp) void {
             assert(record.hdr == null and shape.n <= max_bitmap_bits);
             record.hdr = shape;
-            self.releaseWantedGroup(&group);
+            self.releaseWantedGroup(&group, now);
             self.dropBeyond(group, shape.n);
-            self.dropWantsBeyond(group, shape.n);
+            self.dropWantsBeyond(group, record, shape.n);
         }
 
         /// Stores a valid chunk at `(group, index)` and acts on it
@@ -599,7 +760,7 @@ pub fn Methods(comptime Self: type) type {
             catalog: Catalog,
         ) Error!bool {
             if (index >= max_bitmap_bits or chunk.index >= max_bitmap_bits) return false;
-            const admitted = admit(self, chunk, &.{.{ group, index }}, &.{}, sender, now, catalog);
+            const admitted = admit(self, chunk, &.{.{ group, index }}, sender, now, catalog);
             if (admitted.refused) return error.Full;
             return admitted.kept;
         }
@@ -623,19 +784,19 @@ pub fn Methods(comptime Self: type) type {
         /// Ties `peer` to the chunk at `(group, index)` it sent, which
         /// waits for the domain's word (`tie`).
         pub fn tie(self: *Self, peer: PeerId, group: GroupId, index: u32) void {
-            if (self.ended(&group)) return;
+            if (self.ended(&group) or !self.slots.contains(peer)) return;
             if (!self.admitGroup(peer, &group) or !self.tieRoom(peer, &group, index)) return;
             const key: PairKey = .{ peer, group };
-            const slot = self.slots.getMut(peer) orelse return;
             if (!self.tied.containsKey(key)) {
                 if (!self.tied.hasRoom(key) or !self.tied_bits.hasRoom(key)) return;
+                self.accounts.charge(peer, .ties) catch return;
                 _ = self.tied.put(key, .empty) catch unreachable;
                 _ = self.tied_bits.put(key, .empty) catch unreachable;
-                slot.tie_count += 1;
             }
             self.tied.getMut(key).?.set(index);
             if (self.tied_bits.getMut(key)) |bits| bits.set(index);
             self.closePromises(group, index, peer);
+            assert(self.tiedToRoot(peer, .init(group, index)));
         }
 
         /// The domain can now tell of `groups` (seacast-lite.md 4.2
@@ -644,49 +805,100 @@ pub fn Methods(comptime Self: type) type {
         /// the senders tied to one it commits become announcers of what
         /// they sent, a tie on one it does not commit is dropped; and what
         /// was offered is asked for.
-        pub fn onGroupsAuthenticated(self: *Self, groups: []const GroupId, now: Timestamp, catalog: Catalog) void {
+        ///
+        /// `auth_burst` units of that are done here and the rest by
+        /// `advance`, which is due at once (rule R9). `error.Full`: too
+        /// many groups are being taken up; none of `groups` was noted, and
+        /// the host calls again after `advance`.
+        pub fn onGroupsAuthenticated(self: *Self, groups: []const GroupId, now: Timestamp, catalog: Catalog) Error!void {
             self.tick(now);
-            // From the last down: one taken out is replaced by one seen.
-            const waiting = self.pending.len;
-            for (0..waiting) |back| {
-                const at = waiting - 1 - back;
-                if (at >= self.pending.len) continue;
-                if (!named(groups, &self.pending.constSlice()[at].chunk.group)) continue;
-                const deferred = self.takeDeferred(at);
-                assert(self.buffers_kept > self.releases.len);
-                self.buffers_kept -= 1;
-                var kept = false;
-                if (self.slots.resolve(deferred.peer)) |sender| {
-                    kept = takeUp(self, sender, deferred.chunk, now, catalog);
-                }
-                if (!kept) {
-                    self.buffers_kept += 1;
-                    self.releaseBuffer(deferred.chunk.frame);
-                }
+            var fresh: usize = 0;
+            for (groups) |group| fresh += @intFromBool(!self.authing.containsKey(group));
+            if (self.authing.capacity() - self.authing.len() < fresh) return error.Full;
+            for (groups) |group| {
+                if (!self.authing.hasRoom(group)) return error.Full;
             }
-            releaseTies(self, groups, now, catalog);
+            if (groups.len == 0) return;
+            const lap = self.auth_pass.doom();
             for (groups) |group| {
                 if (self.ended(&group) or !D.joined(catalog, group.type_id)) continue;
-                self.dropOutside(group, catalog);
-                const asks = self.ledger(&group);
-                for (asks.constSlice()) |ask| self.retryOffer(ask, now, catalog);
+                _ = self.authing.put(group, .{ .lap = lap }) catch unreachable;
+            }
+            var burst: u32 = auth_burst;
+            runAuth(self, &burst, now, catalog);
+        }
+
+        /// The pass that takes up what waited for the domain's word on the
+        /// groups of `authing`: the deferred chunks, the ties, then each
+        /// group's own work, a unit of `budget` an entry seen.
+        pub fn runAuth(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) void {
+            const pass = &self.auth_pass;
+            for (0..4) |_| {
+                if (!pass.active or budget.* == 0) return;
+                assert(pass.step < 3);
+                const done = switch (pass.step) {
+                    0 => replayDeferred(self, budget, now, catalog),
+                    1 => releaseTies(self, budget, now, catalog),
+                    else => authGroups(self, budget, now, catalog),
+                };
+                if (!done) return;
+                pass.step += 1;
+                if (pass.step < 3) continue;
+                pass.step = 0;
+                pass.lap += 1;
+                pass.active = !self.authing.isEmpty();
             }
         }
 
-        fn named(groups: []const GroupId, group: *const GroupId) bool {
-            for (groups) |*of| {
-                if (of.eql(group)) return true;
+        /// The chunks of the groups of `authing` that waited are taken up
+        /// again, each once; one past its time is dropped.
+        fn replayDeferred(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
+            const Batch = InlineVec(Deferred, 8);
+            const Take = struct {
+                node: *Self,
+                batch: Batch = .{},
+
+                fn keep(take: *@This(), _: *const ChunkId, deferred: *Deferred) bool {
+                    if (!take.node.authing.containsKey(deferred.chunk.group)) return true;
+                    take.batch.push(deferred.*) catch return true;
+                    take.node.unchargeDeferred(deferred);
+                    return false;
+                }
+            };
+            const rounds = budget.*;
+            for (0..rounds) |_| {
+                if (budget.* == 0) return false;
+                var take: Take = .{ .node = self };
+                var room: u32 = @intCast(@min(budget.*, Batch.capacity));
+                const given = room;
+                const lapped = self.pending.sweep(.prompt, &room, &take, Take.keep);
+                budget.* -= given - room;
+                for (take.batch.constSlice()) |*deferred| {
+                    assert(self.buffers_kept > self.releases.len);
+                    self.buffers_kept -= 1;
+                    var kept = false;
+                    if (now <= deferred.until) {
+                        if (self.slots.resolve(deferred.peer)) |sender| {
+                            kept = takeUp(self, sender, deferred.chunk, now, catalog);
+                        }
+                    }
+                    if (!kept) {
+                        self.buffers_kept += 1;
+                        self.releaseBuffer(deferred.chunk.frame);
+                    }
+                }
+                charge(budget, take.batch.len);
+                if (lapped) return true;
             }
             return false;
         }
 
-        /// Releases the ties on `groups`: the senders of a group the
-        /// domain commits are unparked and become announcers of what they
-        /// sent; a tie on any other is dropped.
-        fn releaseTies(self: *Self, groups: []const GroupId, now: Timestamp, catalog: Catalog) void {
+        /// Releases the ties on the groups of `authing`: the senders of a
+        /// group the domain commits are unparked and become announcers of
+        /// what they sent; a tie on any other is dropped.
+        fn releaseTies(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
             const Release = struct {
                 node: *Self,
-                groups: []const GroupId,
                 now: Timestamp,
                 catalog: Catalog,
 
@@ -694,11 +906,11 @@ pub fn Methods(comptime Self: type) type {
                     const node = release.node;
                     const peer = key[0];
                     const group = key[1];
-                    if (!named(release.groups, &group)) return true;
+                    if (!node.authing.containsKey(group)) return true;
                     // What a closed peer left is the reclaim pass's.
-                    const slot = node.slots.getMut(peer) orelse return true;
+                    const slot = node.slots.get(peer) orelse return true;
                     _ = node.tied_bits.remove(key.*);
-                    slot.tie_count -|= 1;
+                    node.accounts.release(peer, .ties);
                     if (node.ended(&group) or !D.joined(release.catalog, group.type_id)) return false;
                     if (!D.authenticable(release.catalog, &group)) {
                         node.dropTie(peer, group, bits, release.now, release.catalog);
@@ -717,13 +929,52 @@ pub fn Methods(comptime Self: type) type {
                         if (i >= count) continue;
                         _ = node.asked_parked.remove(.{ group, i }, peer);
                         if (node.groups.hasBit(&group, .mine, i)) continue;
-                        if (node.isLinked(peer, group.type_id)) node.addOffer(.init(group, i), peer, release.now);
+                        if (node.isLinked(peer, group.type_id)) _ = node.addOffer(.init(group, i), peer, release.now);
                     }
                     return false;
                 }
             };
-            const release: Release = .{ .node = self, .groups = groups, .now = now, .catalog = catalog };
-            self.tied.retain(&release, Release.keep);
+            const release: Release = .{ .node = self, .now = now, .catalog = catalog };
+            return self.tied.sweep(.prompt, budget, &release, Release.keep);
+        }
+
+        /// Each group of `authing` whose chunks and ties this pass has
+        /// taken up: the requests that came before its gate opened and
+        /// fall outside what this node serves go, what was offered of it
+        /// is asked for, and it leaves `authing`.
+        fn authGroups(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
+            const Step = struct {
+                node: *Self,
+                budget: *u32,
+                now: Timestamp,
+                catalog: Catalog,
+
+                fn keep(step: *const @This(), group: *const GroupId, work: *Authing) bool {
+                    const node = step.node;
+                    if (work.lap > node.auth_pass.lap + 1) return true;
+                    if (node.ended(group) or !D.joined(step.catalog, group.type_id)) return false;
+                    if (work.outside_next) |*next| {
+                        if (!node.dropOutsideStep(group.*, next, step.budget, step.catalog)) return cut(node);
+                        work.outside_next = null;
+                    }
+                    if (work.retry_next) |*next| {
+                        if (!node.retryLedgerStep(group.*, next, step.budget, step.now, step.catalog)) return cut(node);
+                        work.retry_next = null;
+                    }
+                    return false;
+                }
+
+                fn cut(node: *Self) bool {
+                    node.auth_pass.unfinished = true;
+                    return true;
+                }
+            };
+            const step: Step = .{ .node = self, .budget = budget, .now = now, .catalog = catalog };
+            if (!self.authing.sweep(.prompt, budget, &step, Step.keep)) return false;
+            // A group whose own work the budget cut short is seen again.
+            const done = !self.auth_pass.unfinished;
+            self.auth_pass.unfinished = false;
+            return done;
         }
 
         /// Drops `peer`'s tie on `bits` of `group` (`drop_tie`).
@@ -745,7 +996,9 @@ pub fn Methods(comptime Self: type) type {
         }
 
         /// Starts level 2 of `group` if it has what it takes
-        /// (`check_completion`).
+        /// (`check_completion`). With no room for the job or the claim the
+        /// group stays as it is, and is taken up when there is
+        /// (`retryReady`).
         pub fn checkCompletion(self: *Self, group: GroupId, now: Timestamp, catalog: Catalog) void {
             const record = self.groups.getMut(&group) orelse return;
             if (record.state != .collecting or self.ended(&group)) return;
@@ -754,9 +1007,17 @@ pub fn Methods(comptime Self: type) type {
             const shape = record.hdr.?;
             const at_k = D.decodeAtK(catalog, &group);
             const whole: Bitmap = .allBits(shape.n);
-            // With no room for the job or the claim the group stays as it
-            // is, and its next chunk tries again.
-            if (at_k and (!decodeRoom(self) or !self.groups.canPutBits(&group, &whole))) return;
+            if (at_k and !self.groups.canPutBits(&group, &whole)) {
+                // The upkeep takes it up (`rearmDuties`).
+                record.ready = true;
+                return;
+            }
+            if (at_k and !decodeRoom(self)) {
+                record.ready = true;
+                _ = self.ready_groups.insert(group) catch {};
+                return;
+            }
+            record.ready = false;
             record.stop_pull = true;
             if (at_k) {
                 record.state = .decoding;
@@ -768,9 +1029,38 @@ pub fn Methods(comptime Self: type) type {
                     self.armRecord(group, record, (record.known_at orelse now) +| later, now) catch {};
                 }
             }
-            tell(self, group, catalog);
+            self.tell(group, catalog);
             self.closeGroupPromises(group, shape.n);
             if (at_k) self.startDecode(group) catch unreachable;
+            assert(record.state != .collecting and record.stop_pull.?);
+        }
+
+        /// The groups at `K` whose decode had no room are taken up again,
+        /// while there is room and `budget` lasts.
+        pub fn retryReady(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) void {
+            const Batch = InlineVec(GroupId, 8);
+            const Take = struct {
+                batch: Batch = .{},
+
+                fn keep(take: *@This(), group: *const GroupId) bool {
+                    take.batch.push(group.*) catch return true;
+                    return false;
+                }
+            };
+            const rounds = self.ready_groups.len();
+            for (0..rounds) |_| {
+                if (budget.* == 0 or self.ready_groups.isEmpty() or self.decode_jobs.isFull()) return;
+                var take: Take = .{};
+                var room: u32 = @intCast(@min(budget.*, Batch.capacity));
+                const given = room;
+                _ = self.ready_groups.sweep(.prompt, &room, &take, Take.keep);
+                budget.* -= given - room;
+                for (take.batch.constSlice()) |group| {
+                    if (self.groups.getMut(&group)) |record| record.ready = false;
+                    self.checkCompletion(group, now, catalog);
+                }
+                charge(budget, take.batch.len);
+            }
         }
 
         /// Whether this node holds what it wants of `group`
@@ -808,9 +1098,8 @@ pub fn Methods(comptime Self: type) type {
         fn decodeRoom(self: *Self) bool {
             if (!self.decode_jobs.isFull()) return true;
             const Live = struct {
-                fn keep(node: *Self, token: *GroupToken) bool {
-                    const record = node.groups.resolve(token.*) orelse return false;
-                    return record.state == .decoding and !node.ended(&token.group);
+                fn keep(node: *Self, token: *DecodeToken) bool {
+                    return node.decodingUnder(token.*) != null;
                 }
             };
             self.decode_jobs.retain(self, Live.keep);
@@ -818,25 +1107,37 @@ pub fn Methods(comptime Self: type) type {
         }
 
         /// Queues level 2 of `group` for the host (`start(decode_group,
-        /// g)`). `error.Full`: the job has no room, and the group stays as
-        /// it was.
+        /// g)`), under a number of its own. `error.Full`: the job has no
+        /// room, and the group stays as it was.
         pub fn startDecode(self: *Self, group: GroupId) Error!void {
-            const token = self.groups.token(&group) orelse return error.Full;
+            const record = self.groups.getMut(&group) orelse return error.Full;
             if (!decodeRoom(self)) return error.Full;
+            record.decode_job = self.next_job;
+            self.next_job += 1;
+            const token: DecodeToken = .{ .group = group, .generation = record.generation, .job = record.decode_job };
             self.decode_jobs.pushBack(token) catch unreachable;
         }
 
         /// The result of the level 2 `popDecodeJob` gave under `token`:
-        /// taken once, for a group still decoding under that record (rule
-        /// R5). `decoded` is null if the group is inconsistent; `rebuilt`
-        /// is the chunk at every index, lowest first, each with the id the
-        /// binding computes for it. `error.Full`: the node has no room for
-        /// the result now; nothing was taken, every buffer is the host's,
-        /// and the host calls again once it has drained what the node has
-        /// for it.
+        /// taken once, for the decode the group's record awaits (rule R5).
+        /// The token is looked at before anything else: for one that names
+        /// no decode awaited, as a result that comes twice, nothing is
+        /// changed and every buffer is the host's still. `decoded` is null
+        /// if the group is inconsistent; `rebuilt` is the chunk at every
+        /// index, lowest first, each with the id the binding computes for
+        /// it. `error.Full`: the node has no room for the result now;
+        /// nothing was taken, every buffer is the host's, and the host
+        /// calls again, with the same token, once it has drained what the
+        /// node has for it.
+        ///
+        /// Every place of the group that lacks its chunk is reserved
+        /// before any is acted on, so that all are kept or none (rule R7);
+        /// a place of another group that a rebuilt chunk fills is kept if
+        /// there is room for it, and only the places that were kept are
+        /// offered or pushed.
         pub fn onDecoded(
             self: *Self,
-            token: GroupToken,
+            token: DecodeToken,
             decoded: ?Buffer,
             rebuilt: []const Chunk,
             now: Timestamp,
@@ -846,11 +1147,11 @@ pub fn Methods(comptime Self: type) type {
             assert(rebuilt.len <= max_bitmap_bits);
             var result: Decoded = .{};
             const group = token.group;
-            const record = self.groups.resolve(token) orelse return result;
-            if (record.state != .decoding or self.ended(&group)) return result;
-            const shape = record.hdr orelse return result;
+            const record = self.decodingUnder(token) orelse return result;
+            const shape = record.hdr.?;
             const object = decoded orelse {
                 result.taken = true;
+                record.decode_job = 0;
                 self.dropGroup(group, now);
                 return result;
             };
@@ -858,33 +1159,67 @@ pub fn Methods(comptime Self: type) type {
             // its own index: a chunk of two groups keeps the index of its
             // first (seacast.md 4.6).
             const count: u32 = @intCast(@min(shape.n, rebuilt.len));
-            var lacking: usize = 0;
-            for (0..count) |i| lacking += @intFromBool(!self.chunks.containsKey(.{ group, @intCast(i) }));
-            if (self.deliveries.isFull()) return error.Full;
-            if (self.releases.capacity() - self.buffers_kept < lacking + 1) return error.Full;
-            if (self.chunks.capacity() - self.chunks.len() < lacking) return error.Full;
-            if (self.known_id.capacity() - self.known_id.len() < lacking) return error.Full;
+            if (self.deliveries.isFull() or self.buffers_kept >= self.releases.capacity()) return error.Full;
+
+            const axes = &self.axis_scratch;
+            axes.clear();
+            const reserved = for (rebuilt[0..count], 0..) |*chunk, at| {
+                const place: GroupIndex = .{ group, @intCast(at) };
+                if (chunk.index >= max_bitmap_bits or self.chunks.containsKey(place)) continue;
+                var axis = planAxis(self, chunk, place, catalog);
+                if (axis.plan != .store) continue;
+                var stored: Chunk = chunk.*;
+                const held = self.stored.getMut(chunk.cached_id);
+                if (held) |canonical| stored.frame = canonical.frame;
+                // A buffer of its own leaves room for the object's.
+                const fits = held != null or
+                    (self.buffers_kept + 1 < self.releases.capacity() and self.stored.hasRoom(chunk.cached_id));
+                if (!fits or !reserveAxis(self, &axis, &stored, catalog)) {
+                    unreserveAxis(self, &axis);
+                    break false;
+                }
+                if (held) |canonical| {
+                    canonical.places += 1;
+                } else {
+                    self.keepBuffer() catch unreachable;
+                    _ = self.stored.put(chunk.cached_id, .{ .frame = stored.frame, .places = 1 }) catch unreachable;
+                    result.chunks.set(place[1]);
+                }
+                axes.push(axis) catch unreachable;
+            } else true;
+            if (!reserved) {
+                for (0..axes.len) |back| {
+                    const axis = &axes.slice()[axes.len - 1 - back];
+                    const id = self.known_id.get(.{ axis.group, axis.index }).?.*;
+                    const held = self.stored.getMut(id).?;
+                    held.places -= 1;
+                    if (held.places == 0) {
+                        assert(result.chunks.has(axis.index));
+                        _ = self.stored.remove(id);
+                        self.buffers_kept -= 1;
+                    }
+                    unreserveAxis(self, axis);
+                }
+                axes.clear();
+                return error.Full;
+            }
 
             result.taken = true;
-            var new_indices: InlineVec(u32, max_bitmap_bits) = .{};
-            for (rebuilt[0..count], 0..) |*chunk, at| {
-                const i: u32 = @intCast(at);
-                const place: GroupIndex = .{ group, i };
-                if (chunk.index >= max_bitmap_bits or self.chunks.containsKey(place)) continue;
+            record.decode_job = 0;
+            for (axes.constSlice()) |*axis| commitAxis(self, axis, null, now, catalog);
+            const items = &self.rebuilt_scratch;
+            items.clear();
+            for (axes.constSlice()) |*axis| {
+                const chunk = &rebuilt[axis.index];
+                items.push(.{ .group = group, .index = axis.index, .source = axis.index }) catch unreachable;
                 const projected = D.project(catalog, chunk);
-                const own = admit(self, chunk, &.{place}, projected.constSlice(), null, now, catalog);
-                if (own.stored == 0) {
-                    // A table refused the one key: not held, and not
-                    // claimed.
-                    self.groups.clearBit(group, .mine, i);
-                    continue;
-                }
-                if (own.kept) result.chunks.set(i);
-                new_indices.push(i) catch unreachable;
                 for (projected.constSlice()) |across| {
                     if (across[0].eql(&group)) continue;
-                    const filled = admit(self, chunk, &.{across}, &.{place}, null, now, catalog);
+                    const filled = admit(self, chunk, &.{across}, null, now, catalog);
                     assert(!filled.kept);
+                    if (self.acceptedId(&chunk.cached_id, &across[0], across[1])) {
+                        items.push(.{ .group = across[0], .index = across[1], .source = axis.index }) catch unreachable;
+                    }
                     if (filled.stored > 0) self.checkCompletion(across[0], now, catalog);
                 }
             }
@@ -893,10 +1228,11 @@ pub fn Methods(comptime Self: type) type {
             if (record.reconsider_timer) |timer| _ = self.timers.cancel(timer);
             record.reconsider_timer = null;
             record.reconsider_at = null;
-            self.pushRebuilt(group, new_indices.constSlice(), now, catalog);
+            self.pushRebuilt(group, now, catalog);
             self.keepBuffer() catch unreachable;
             self.deliveries.pushBack(.{ .group = group, .object = object }) catch unreachable;
             result.object = true;
+            assert(self.decodingUnder(token) == null);
             return result;
         }
 
@@ -910,6 +1246,10 @@ pub fn Methods(comptime Self: type) type {
             if (self.expired(&group)) return;
             record.state = .invalid;
             record.stop_pull = true;
+            record.ready = false;
+            record.decode_job = 0;
+            _ = self.unproven.remove(group);
+            _ = self.ready_groups.remove(group);
             if (record.reconsider_timer) |timer| _ = self.timers.cancel(timer);
             record.reconsider_timer = null;
             record.reconsider_at = null;
@@ -920,6 +1260,7 @@ pub fn Methods(comptime Self: type) type {
 
         fn tombstoneEnd(self: *const Self, group: *const GroupId, now: Timestamp) Timestamp {
             if (self.groups.get(group)) |record| {
+                if (record.ended_until) |until| return until;
                 if (record.deadline) |end| return end;
             }
             return now +| self.config.tombstone_ttl;
@@ -934,7 +1275,7 @@ pub fn Methods(comptime Self: type) type {
             self.tick(now);
             if (self.expired(&group)) return;
             try self.retireGroup(group, tombstoneEnd(self, &group, now));
-            assert(self.expired(&group));
+            assert(self.expired(&group) and self.ended(&group));
         }
 
         /// Ends the groups past their lifetime and gives up the tombstones
@@ -965,26 +1306,19 @@ pub fn Methods(comptime Self: type) type {
         }
 
         fn expireDeferred(self: *Self, now: Timestamp, budget: *u32) bool {
-            const pass = &self.upkeep;
-            if (!pass.entered) {
-                pass.entered = true;
-                pass.left = self.pending.len;
-            }
-            // From the last down: an item not yet seen stays where it is
-            // whatever is taken out meanwhile.
-            const rounds = pass.left;
-            for (0..rounds) |_| {
-                pass.left = @min(pass.left, self.pending.len);
-                if (pass.left == 0) break;
-                if (budget.* == 0) return false;
-                budget.* -= 1;
-                pass.left -= 1;
-                if (now <= self.pending.constSlice()[pass.left].until) continue;
-                const deferred = self.takeDeferred(pass.left);
-                self.releaseBuffer(deferred.chunk.frame);
-            }
-            pass.left = 0;
-            return true;
+            const Step = struct {
+                node: *Self,
+                now: Timestamp,
+
+                fn keep(step: @This(), _: *const ChunkId, deferred: *Deferred) bool {
+                    if (step.now <= deferred.until) return true;
+                    step.node.unchargeDeferred(deferred);
+                    step.node.releaseBuffer(deferred.chunk.frame);
+                    return false;
+                }
+            };
+            const step: Step = .{ .node = self, .now = now };
+            return self.pending.sweep(.periodic, budget, step, Step.keep);
         }
 
         fn expireDue(self: *Self, now: Timestamp, budget: *u32) bool {
@@ -999,7 +1333,8 @@ pub fn Methods(comptime Self: type) type {
                     if (record.known_at == null and record.last_activity == null) record.known_at = take.now;
                     const active = record.last_activity orelse record.known_at.?;
                     const late = if (record.deadline) |end| take.now > end else false;
-                    if (late or take.now -| active > take.ttl) take.batch.push(group.*) catch unreachable;
+                    const over = record.ended_until != null or late or take.now -| active > take.ttl;
+                    if (over) take.batch.push(group.*) catch unreachable;
                     return true;
                 }
             };

@@ -132,7 +132,7 @@ test {
     _ = gossip;
     _ = groups;
     _ = host;
-    _ = @import("limits_test.zig");
+    _ = @import("root_test.zig");
     _ = message;
     _ = node;
     _ = pull;
@@ -141,6 +141,7 @@ test {
     _ = relations;
     _ = repair;
     _ = rng;
+    _ = @import("sim.zig");
     _ = state;
     _ = @import("test_support.zig");
     _ = timers;

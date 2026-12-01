@@ -274,11 +274,6 @@ pub const Peer = struct {
     node_id: NodeId = @splat(0),
     join_recv: PreallocMap(TypeId, Join),
     join_sent: PreallocMap(TypeId, Join),
-    /// Groups the peer has ties on, groups it has named in HAVEs and offers,
-    /// and unknown groups it has named in WANTs (`admitted_group`).
-    tie_count: usize = 0,
-    named_count: usize = 0,
-    wanted_count: usize = 0,
     /// The last pass over peers that took this one (`Node.mark`).
     mark: u64 = 0,
     /// The host's word on the link: behind on what it is sent.
@@ -542,6 +537,9 @@ pub const Group = struct {
     reconsider_at: ?Timestamp = null,
     /// The one timer of the delayed decode duty.
     reconsider_timer: ?Token = null,
+    /// The number of the decode the host was last asked for, which its
+    /// result names; zero while none is awaited.
+    decode_job: u64 = 0,
     deferred: ?bool = null,
     waited: ?bool = null,
     probe: ?u32 = null,
@@ -559,9 +557,37 @@ pub const Group = struct {
     duty_at: ?Timestamp = null,
     rsample_step: ?usize = null,
     rsample_final: ?bool = null,
+    /// When the probe's WANT was written: its verdict takes a whole
+    /// `DEFER_WINDOW` from then (seacast.md 4.6).
+    probe_written_at: ?Timestamp = null,
+    /// Ended, with the tables having had no room to clear it: nothing of
+    /// the group is served, stored or sent, and it is kept out until this
+    /// time as by a tombstone, which it is given when there is room.
+    ended_until: ?Timestamp = null,
+    /// At `K` with no room for its decode: taken up when there is.
+    ready: bool = false,
+    /// The next peer of the scope to tell our holding, and the next index
+    /// whose standing requests past the group's count go: work an arrival
+    /// left for `advance` (rule R9).
+    tell_next: ?u32 = null,
+    beyond_next: ?u32 = null,
 
     pub fn isOpen(self: *const Group) bool {
         return self.t_of != null;
+    }
+
+    /// Open by the domain's word alone: no chunk of it has passed its
+    /// proof.
+    pub fn unproven(self: *const Group) bool {
+        return self.t_of != null and self.state == null;
+    }
+
+    /// Whether the record holds nothing but its place.
+    pub fn bare(self: *const Group) bool {
+        for (self.bits) |kept| {
+            if (kept != .unset) return false;
+        }
+        return self.asks_open == 0 and self.wide == null and self.reconsider_timer == null;
     }
 };
 
@@ -581,6 +607,10 @@ pub const Groups = struct {
     free_rows: []u32,
     free_len: usize,
     next_generation: u64 = 1,
+    /// The open groups of each type, and the open places kept for each
+    /// joined type against the others (`CapacityConfig.minGroupsPerType`).
+    open_of: [256]u32 = @splat(0),
+    reserve: usize = 0,
 
     pub fn init(allocator: Allocator, max_groups: usize, max_wide_groups: usize, seed: u64) Allocator.Error!Groups {
         if (max_wide_groups > std.math.maxInt(u32)) return error.OutOfMemory;
@@ -729,7 +759,9 @@ pub const Groups = struct {
             if (record.t_of == null) {
                 if (self.open_count >= self.max_groups) return error.Full;
                 self.open_count += 1;
+                self.open_of[t] += 1;
             }
+            assert(record.t_of == null or record.t_of.? == t);
             record.t_of = t;
             return;
         }
@@ -738,6 +770,7 @@ pub const Groups = struct {
         self.next_generation += 1;
         record.t_of = t;
         self.open_count += 1;
+        self.open_of[t] += 1;
     }
 
     /// Whether `open` of `group` would be taken.
@@ -746,17 +779,53 @@ pub const Groups = struct {
         return self.open_count < self.max_groups and self.recs.hasRoom(group.*);
     }
 
+    /// Whether a group of type `t` may take an open place and leave each
+    /// other type of `joined` the places kept for it: a type below its
+    /// `reserve` always may, and one at or past it only out of what the
+    /// others' shortfalls leave. So no type's groups, in any number, keep
+    /// another type from `reserve` open groups of its own.
+    pub fn typeRoom(self: *const Groups, t: TypeId, joined: []const TypeId) bool {
+        assert(joined.len <= collections.max_joined_types);
+        if (self.open_count >= self.max_groups) return false;
+        if (self.open_of[t] < self.reserve) return true;
+        var kept: usize = 0;
+        for (joined) |other| {
+            if (other != t) kept += self.reserve -| self.open_of[other];
+        }
+        return self.open_count + kept < self.max_groups;
+    }
+
+    /// `canOpen` for a group that is not open yet, within its type's room.
+    pub fn canOpenIn(self: *const Groups, group: *const GroupId, joined: []const TypeId) bool {
+        if (self.recs.get(group.*)) |record| {
+            if (record.t_of != null) return true;
+        }
+        return self.canOpen(group) and self.typeRoom(group.type_id, joined);
+    }
+
+    /// `open` of `group` as its own type, within its type's room.
+    pub fn openIn(self: *Groups, group: GroupId, joined: []const TypeId) Error!void {
+        if (!self.canOpenIn(&group, joined)) return error.Full;
+        return self.open(group, group.type_id);
+    }
+
     /// Takes back the `open` of a group that had a record before it.
     pub fn unopen(self: *Groups, group: *const GroupId) void {
         const record = self.recs.getMut(group.*).?;
         assert(record.t_of != null and self.open_count > 0);
+        assert(self.open_of[record.t_of.?] > 0);
+        self.open_of[record.t_of.?] -= 1;
         record.t_of = null;
         self.open_count -= 1;
     }
 
     pub fn remove(self: *Groups, group: *const GroupId) ?Group {
         const record = self.recs.remove(group.*) orelse return null;
-        if (record.t_of != null) self.open_count -= 1;
+        if (record.t_of) |t| {
+            assert(self.open_count > 0 and self.open_of[t] > 0);
+            self.open_count -= 1;
+            self.open_of[t] -= 1;
+        }
         if (record.wide) |row| {
             assert(self.free_len < self.free_rows.len);
             self.free_rows[self.free_len] = row;
@@ -1137,9 +1206,18 @@ pub const Charge = enum {
     probe_answers,
     offers,
     asked,
+    /// Groups without a header named in HAVEs and offers, unknown groups
+    /// named in WANTs, and groups with ties (`admitted_group`).
+    named,
+    wanted,
+    ties,
 
     pub const count: usize = @typeInfo(Charge).@"enum".fields.len;
 };
+
+/// What one node's account holds of `Pairs`: records, and blocks of wide
+/// bitmaps.
+pub const PairShare = struct { records: u32 = 0, blocks: u32 = 0 };
 
 /// The two ledgers of buffers held for a node.
 pub const Hold = enum { deferred, unverified };
@@ -1186,6 +1264,9 @@ pub const Accounts = struct {
     is_open: []bool,
     limits: [Charge.count]u32,
     ledgers: [2]Ledger,
+    /// What each account holds of `Pairs`, by its slot: `Pairs` counts in
+    /// it, and an account that holds a pair is kept.
+    pair_shares: []PairShare,
 
     pub const none: u32 = std.math.maxInt(u32);
 
@@ -1208,6 +1289,9 @@ pub const Accounts = struct {
         const node_of = try allocator.alloc(NodeId, max_peers);
         errdefer allocator.free(node_of);
         const is_open = try allocator.alloc(bool, max_peers);
+        errdefer allocator.free(is_open);
+        const pair_shares = try allocator.alloc(PairShare, accounts);
+        @memset(pair_shares, .{});
         @memset(of_peer, none);
         @memset(node_of, @splat(0));
         @memset(is_open, false);
@@ -1218,10 +1302,12 @@ pub const Accounts = struct {
             .is_open = is_open,
             .limits = limits.held,
             .ledgers = .{ .{ .limits = limits.ledgers[0] }, .{ .limits = limits.ledgers[1] } },
+            .pair_shares = pair_shares,
         };
     }
 
     pub fn deinit(self: *Accounts, allocator: Allocator) void {
+        allocator.free(self.pair_shares);
         allocator.free(self.is_open);
         allocator.free(self.node_of);
         allocator.free(self.of_peer);
@@ -1301,7 +1387,8 @@ pub const Accounts = struct {
     /// Drops the account in `slot` if nothing holds it, and with it the
     /// binding of every peer id that names it.
     pub fn settle(self: *Accounts, slot: u32) void {
-        if (!self.recs.atSlot(slot).value.idle()) return;
+        if (!self.recs.atSlot(slot).value.idle() or self.pair_shares[slot].records != 0) return;
+        assert(self.pair_shares[slot].blocks == 0);
         self.recs.removeAt(slot);
         for (self.of_peer) |*held| {
             if (held.* == slot) held.* = none;
@@ -1479,13 +1566,15 @@ pub const Pairs = struct {
     wide: [][PairBits.count][bitmap_words]u64,
     free: []u32,
     free_len: usize,
-    per_peer: []Share,
-    share: Share,
+    /// Borrowed from `Accounts`, which outlives the pairs: the account each
+    /// peer id is bound to, and what each account holds here. A share is a
+    /// node's, whatever its connections (rule R10).
+    owner_of: []const u32,
+    per_owner: []PairShare,
+    share: PairShare,
     /// The peers with offers of a group, and those with a holding of it.
     offering_peers: PeerSets(GroupId),
     having_peers: PeerSets(GroupId),
-
-    const Share = struct { records: u32 = 0, blocks: u32 = 0 };
 
     /// `groups`: the groups that may have pairs at one time.
     pub fn init(
@@ -1493,9 +1582,10 @@ pub const Pairs = struct {
         pairs: usize,
         wide_pairs: usize,
         groups: usize,
-        max_peers: usize,
+        accounts: *const Accounts,
         seed: u64,
     ) Allocator.Error!Pairs {
+        const max_peers = accounts.of_peer.len;
         if (wide_pairs >= no_wide) return error.OutOfMemory;
         var recs = try PreallocMap(PairKey, Pair).init(allocator, pairs, tableSeed(seed, 0));
         errdefer recs.deinit(allocator);
@@ -1503,20 +1593,18 @@ pub const Pairs = struct {
         errdefer allocator.free(wide);
         const free = try allocator.alloc(u32, wide_pairs);
         errdefer allocator.free(free);
-        const per_peer = try allocator.alloc(Share, max_peers);
-        errdefer allocator.free(per_peer);
         var offering_peers = try PeerSets(GroupId).init(allocator, groups, max_peers, tableSeed(seed, 1));
         errdefer offering_peers.deinit(allocator);
         const having_peers = try PeerSets(GroupId).init(allocator, groups, max_peers, tableSeed(seed, 2));
         for (free, 0..) |*block, i| block.* = @intCast(wide_pairs - 1 - i);
-        @memset(per_peer, .{});
         const peers = @max(1, max_peers);
         return .{
             .recs = recs,
             .wide = wide,
             .free = free,
             .free_len = wide_pairs,
-            .per_peer = per_peer,
+            .owner_of = accounts.of_peer,
+            .per_owner = accounts.pair_shares,
             .share = .{
                 .records = std.math.cast(u32, pairs / peers) orelse std.math.maxInt(u32),
                 .blocks = std.math.cast(u32, wide_pairs / peers) orelse std.math.maxInt(u32),
@@ -1529,7 +1617,6 @@ pub const Pairs = struct {
     pub fn deinit(self: *Pairs, allocator: Allocator) void {
         self.having_peers.deinit(allocator);
         self.offering_peers.deinit(allocator);
-        allocator.free(self.per_peer);
         allocator.free(self.free);
         allocator.free(self.wide);
         self.recs.deinit(allocator);
@@ -1565,9 +1652,16 @@ pub const Pairs = struct {
         return self.recs.isEmpty();
     }
 
+    /// The pairs of the node `peer`'s id is bound to.
     pub fn countOf(self: *const Pairs, peer: PeerId) usize {
-        assert(peer < self.per_peer.len);
-        return self.per_peer[@intCast(peer)].records;
+        const owner = self.ownerOf(peer) orelse return 0;
+        return self.per_owner[owner].records;
+    }
+
+    fn ownerOf(self: *const Pairs, peer: PeerId) ?u32 {
+        assert(peer < self.owner_of.len);
+        const owner = self.owner_of[@intCast(peer)];
+        return if (owner == Accounts.none) null else owner;
     }
 
     fn load(self: *const Pairs, pair: *const Pair, field: PairBits) Bitmap {
@@ -1589,21 +1683,22 @@ pub const Pairs = struct {
 
     /// Whether the pair has a record or may be given one.
     pub fn hasRoom(self: *const Pairs, key: PairKey) bool {
-        assert(key[0] < self.per_peer.len);
         if (self.recs.containsKey(key)) return true;
-        return self.recs.hasRoom(key) and self.per_peer[@intCast(key[0])].records < self.share.records;
+        const owner = self.ownerOf(key[0]) orelse return false;
+        return self.recs.hasRoom(key) and self.per_owner[owner].records < self.share.records;
     }
 
     fn rec(self: *Pairs, key: PairKey) Error!*Pair {
         if (!self.hasRoom(key)) return error.Full;
         const before = self.recs.len();
         const pair = try self.recs.getOrPut(key, .{});
-        if (self.recs.len() != before) self.per_peer[@intCast(key[0])].records += 1;
+        if (self.recs.len() != before) self.per_owner[self.ownerOf(key[0]).?].records += 1;
         return pair;
     }
 
     fn forget(self: *Pairs, key: PairKey, pair: *const Pair) void {
-        const share = &self.per_peer[@intCast(key[0])];
+        const share = &self.per_owner[self.ownerOf(key[0]).?];
+        assert(share.records > 0);
         share.records -= 1;
         if (pair.wide != no_wide) {
             assert(self.free_len < self.free.len);
@@ -1626,7 +1721,7 @@ pub const Pairs = struct {
         const at = @intFromEnum(field);
         const is_wide = !std.mem.allEqual(u64, value.words[narrow_words..], 0);
         if (!self.hasRoom(key)) return error.Full;
-        const share = &self.per_peer[@intCast(key[0])];
+        const share = &self.per_owner[self.ownerOf(key[0]).?];
         const has_block = if (self.recs.get(key)) |pair| pair.wide != no_wide else false;
         if (is_wide and !has_block and (self.free_len == 0 or share.blocks >= self.share.blocks)) {
             return error.Full;

@@ -306,6 +306,12 @@ pub const LabDomain = struct {
     /// A group whose shape the domain knows, as it knows a row's.
     shaped: ?GroupId = null,
     shape: Shape = .{ .n = 4, .k = 2 },
+    /// The one scope every group's samples are of, if not each its own.
+    scope: ?GroupId = null,
+
+    pub fn sampleScope(self: *const LabDomain, of: *const GroupId) GroupId {
+        return self.scope orelse of.*;
+    }
 
     pub fn shapeByGroup(self: *const LabDomain, of: *const GroupId) ?Shape {
         const known = self.shaped orelse return null;
@@ -617,7 +623,7 @@ pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime P
         /// Null: none waits. Else whether the node kept the buffer.
         pub fn verifyNext(self: *Self, result: ValidationResult) ?bool {
             const job = self.node.popUnverified() orelse return null;
-            return self.node.onValidated(job.peer, job.token, job.chunk, result, self.now, self.catalog());
+            return self.node.onValidated(job.job, result, self.now, self.catalog()) == .kept;
         }
 
         /// The host's level 2 of the next group it was given: with `K`
@@ -653,8 +659,11 @@ pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime P
         /// Stores a chunk of `size` bytes as one received and accepted is.
         pub fn store(self: *Self, of: GroupId, index: u32, size: u32) !void {
             if (self.node.groups.get(&of) == null) try self.open(of);
+            const stored = chunkOf(of, index, size);
             try self.node.keepBuffer();
-            _ = try self.node.chunks.put(.{ of, index }, chunkOf(of, index, size));
+            _ = try self.node.chunks.put(.{ of, index }, stored);
+            _ = try self.node.known_id.put(.{ of, index }, stored.cached_id);
+            _ = try self.node.stored.put(stored.cached_id, .{ .frame = stored.frame, .places = 1 });
             try self.node.groups.setBit(of, .mine, index);
             try self.node.groups.setBit(of, .received, index);
         }
@@ -715,7 +724,7 @@ pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime P
         pub fn settle(self: *Self) void {
             for (0..64) |_| {
                 const more = self.advance(0, 1 << 20);
-                if (!more.reclaiming and !more.upkeep) return;
+                if (!more.reclaiming and !more.upkeep and !more.prompt) return;
             }
             unreachable;
         }

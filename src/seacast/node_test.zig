@@ -176,6 +176,7 @@ test "a closed peer is unreachable at once and its id is taken again only once i
     try testing.expect(w.node.noteUnwanted(1, support.chunkId(g, 0)));
     for ([_]PeerId{ 1, 2 }) |peer| try testing.expect(try w.node.listOffer(.init(g, 6), peer));
     try testing.expect(try w.node.listOffer(.init(g, 7), 1));
+    try w.node.accounts.charge(1, .named);
     _ = try w.node.named.put(.{ 1, group(9) }, 3);
     _ = try w.node.sampled_from.put(.{ g, 1 }, w.now);
     _ = try w.node.rsample_asked.insert(.{ g, 2, 1 });
@@ -239,7 +240,7 @@ test "a closed peer is unreachable at once and its id is taken again only once i
     try testing.expectEqualSlices(PeerId, &.{2}, w.node.offers.get(.init(g, 6)).?.constSlice());
     try testing.expect(!w.node.offers.containsKey(.init(g, 7)));
     try testing.expect(w.node.sampled_from.isEmpty() and w.node.rsample_asked.isEmpty());
-    try testing.expect(w.node.pending.isEmpty() and w.node.pending_ids.isEmpty());
+    try testing.expect(w.node.pending.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.node.accounts.ledger(.deferred).bytes);
     w.node.accounts.assertSound();
     try testing.expect(w.node.popRelease() != null);
@@ -384,7 +385,7 @@ test "an ended group is unsendable at once and cleared in steps" {
     try w.node.arm(dead, w.now + types.seconds(9), w.now);
     _ = try w.node.tied.put(.{ 2, dead }, .singleton(4));
     _ = try w.node.tied_bits.put(.{ 2, dead }, .singleton(4));
-    w.node.slots.getMut(2).?.tie_count = 1;
+    try w.node.accounts.charge(2, .ties);
     try testing.expect(w.node.parked(2, &dead, w.now));
     try testing.expect(w.node.tiedToRoot(2, .init(dead, 4)));
 
@@ -412,7 +413,7 @@ test "an ended group is unsendable at once and cleared in steps" {
     try testing.expect(steps > 5);
     try testing.expectEqual(@as(usize, 0), w.node.sends.queue.get(2).?.normal.len);
     try testing.expectEqual(@as(usize, 1), w.node.chunks.len());
-    try testing.expect(w.node.known_id.isEmpty());
+    try testing.expectEqual(@as(usize, 1), w.node.known_id.len());
     try testing.expectEqual(@as(usize, 1), w.node.seen_ids.len());
     try testing.expect(w.node.serve_count.isEmpty() and w.node.rsamples.isEmpty());
     try testing.expectEqual(@as(usize, 1), w.node.kept_parks.len());
@@ -428,7 +429,7 @@ test "an ended group is unsendable at once and cleared in steps" {
     try testing.expectEqual(@as(usize, 1), w.node.timers.len());
     try testing.expect(w.node.timers.isArmed(w.node.sends.sent.get(.{ 1, kept, 0 }).?.timer));
     try testing.expect(w.node.tied.isEmpty() and w.node.tied_bits.isEmpty());
-    try testing.expectEqual(@as(usize, 0), w.node.slots.get(2).?.tie_count);
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(2, .ties));
     try testing.expect(w.node.expiring.isEmpty() and w.node.sends.cancelled.isEmpty());
 
     var released: usize = 0;
@@ -540,9 +541,9 @@ test "a frame of a type the node has not joined, or of no link, reaches no handl
     var offers: Node.Rpc = .{};
     try offers.haves.push(.initOffer(group(1), .singleton(1)));
     try offers.haves.push(.initOffer(group(2), .singleton(1)));
-    const first = w.node.onFramePart(1, &offers, false, w.now, w.catalog());
+    const first = w.node.onFramePart(1, &offers, &.{}, false, w.now, w.catalog());
     try testing.expect(first.offered);
-    const second = w.node.onFramePart(1, &offers, first.offered, w.now, w.catalog());
+    const second = w.node.onFramePart(1, &offers, &first, true, w.now, w.catalog());
     try testing.expect(second.offered);
     try testing.expectEqual(@as(u32, 1), w.node.accounts.at(w.node.accounts.bound(1).?).ihave_frames);
     try testing.expect(!w.node.onFrame(2, &offers, w.now, w.catalog()).offered);
@@ -568,7 +569,7 @@ test "a peer names a bounded number of groups that have no header" {
     try testing.expect(w.node.admitGroup(1, &group(2)));
     try testing.expect(w.node.admitGroup(2, &group(4)));
     try testing.expect(!w.node.admitGroup(5, &group(4)));
-    try testing.expectEqual(@as(usize, 2), w.node.slots.get(1).?.named_count);
+    try testing.expectEqual(@as(u32, 2), w.node.accounts.count(1, .named));
     const beats = w.node.named.get(.{ 1, group(2) }).?.*;
     try testing.expectEqual(@as(u32, 43), beats);
 
@@ -579,15 +580,15 @@ test "a peer names a bounded number of groups that have no header" {
     try testing.expect(w.node.admitWantGroup(1, &group(5), w.now));
     try testing.expectEqual(@as(?types.Timestamp, w.now + config.group_ttl), w.node.wanted_groups.get(.{ 1, group(5) }).?.*);
     try testing.expect(w.node.admitWantGroup(2, &group(5), w.now));
-    w.node.releaseWantedGroup(&group(5));
-    try testing.expectEqual(@as(usize, 1), w.node.slots.get(1).?.wanted_count);
-    try testing.expectEqual(@as(usize, 0), w.node.slots.get(2).?.wanted_count);
+    w.node.releaseWantedGroup(&group(5), w.now);
+    try testing.expectEqual(@as(u32, 1), w.node.accounts.count(1, .wanted));
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(2, .wanted));
     try testing.expect(w.node.admitWantGroup(1, &group(7), w.now));
 
     try testing.expect(w.node.tieRoom(1, &group(1), 7));
     try testing.expect(!w.node.tieRoom(1, &group(1), 8));
     try testing.expect(!w.node.tieRoom(1, &group(2), bitmap.max_bitmap_bits));
-    w.node.slots.getMut(1).?.tie_count = 2;
+    for (0..2) |_| try w.node.accounts.charge(1, .ties);
     try testing.expect(!w.node.tieRoom(1, &group(2), 0));
 
     try testing.expect(!w.node.noteUnwanted(1, support.chunkId(group(8), 0)));
@@ -621,6 +622,7 @@ test "the queries read a group's record" {
     _ = try w.node.probe_asks.insert(ask);
     try testing.expect(!w.node.gated(ask));
     w.node.groups.getMut(&g).?.probe = 3;
+    w.node.groups.getMut(&g).?.deferred = true;
     w.node.settleProbe(g, .passed);
     try testing.expect(w.node.gated(ask));
 
@@ -722,11 +724,11 @@ test "the host's clock does not go back within a call's reach" {
     try testing.expectEqual(w.now + w.node.config.group_ttl, w.node.capAtExpiry(&group(1), std.math.maxInt(u64), w.now));
 }
 
-test "the node's memory at the default configuration is 45.3 MB, all of it from init" {
+test "the node's memory at the default configuration is 47.0 MB, all of it from init" {
     const config: types.NodeConfig = .{ .seed = 1, .hash_seed = 2 };
     const footprint = try support.memoryFootprint(std.heap.page_allocator, config, 64 << 20);
-    try testing.expect(footprint > 32 << 20);
-    try testing.expect(footprint < 48 << 20);
+    try testing.expect(footprint > 46_000_000);
+    try testing.expect(footprint < 48_000_000);
     // What waits for a peer's gossip pace is three words, not a batch, and
     // the node itself is small enough to be moved.
     try testing.expect(@sizeOf(@import("node.zig").PacedGossip) <= 24);
@@ -825,8 +827,8 @@ test "a buffer's charge stays until the buffer goes, and no job of a closed conn
     // Its charge stays until the verdict, which is taken once.
     w.settle();
     try testing.expectEqual(@as(usize, 100), ledger.bytes);
-    try testing.expect(w.node.settleVerified(&job.chunk.cached_id));
-    try testing.expect(!w.node.settleVerified(&job.chunk.cached_id));
+    try testing.expectEqual(types.Validated.returned, w.node.onValidated(job.job, .ignore, w.now, w.catalog()));
+    try testing.expectEqual(types.Validated.stale, w.node.onValidated(job.job, .ignore, w.now, w.catalog()));
     try testing.expectEqual(@as(usize, 0), ledger.bytes + ledger.count);
     w.node.accounts.assertSound();
 }
@@ -862,11 +864,12 @@ test "the pass disposes of the jobs and the deferred chunks of what ended, an en
         if (!more) break;
     }
     try testing.expectEqual(@as(usize, 2 * share), released);
-    try testing.expectEqual(@as(usize, 1), w.node.pending.len);
+    try testing.expectEqual(@as(usize, 1), w.node.pending.len());
     try testing.expectEqual(@as(usize, 50), w.node.accounts.ledger(.deferred).bytes);
     try testing.expectEqual(@as(usize, 0), w.node.accounts.ledger(.unverified).bytes);
     try testing.expect(w.node.verifying.isEmpty() and w.node.popUnverified() == null);
-    const kept = w.node.takeDeferred(0);
+    var waiting = w.node.pending.iterator();
+    const kept = w.node.takeDeferred(waiting.next().?.key).?;
     w.node.releaseBuffer(kept.chunk.frame);
     try testing.expectEqual(@as(usize, 0), w.node.accounts.ledger(.deferred).bytes);
     w.node.accounts.assertSound();
@@ -910,8 +913,8 @@ test "a timer of a group that has ended does nothing, before the tables are clea
     try testing.expectEqual(@as(u32, 3), fired.fired);
     try testing.expect(w.node.retry_armed.isEmpty() and w.node.last_resort_armed.isEmpty());
     try testing.expect(w.node.popPenalty() == null and w.node.popUnreachable() == null);
-    try testing.expect(w.next(1) == .empty);
     w.now += 5;
+    try testing.expect(w.next(1) == .empty);
     w.settle();
     try testing.expect(w.node.promises.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.node.timers.len());
@@ -1057,11 +1060,12 @@ test "the tables a peer fills are charged to its node, and given back as they ar
 
     // The answers to probes.
     const answers = accounts.limit(.probe_answers);
-    for (0..answers) |index| try testing.expect(try w.node.addProbeAnswer(1, g, @intCast(index)));
-    try testing.expect(!try w.node.addProbeAnswer(1, g, 0));
-    try testing.expectError(error.Full, w.node.addProbeAnswer(1, g, 200));
-    try testing.expect(w.node.takeProbeAnswer(1, g, 0) and !w.node.takeProbeAnswer(1, g, 0));
-    try testing.expect(try w.node.addProbeAnswer(1, g, 200));
+    const claim: types.GroupToken = .{ .group = g, .generation = 1 };
+    for (0..answers) |index| try testing.expect(try w.node.addProbeAnswer(1, g, @intCast(index), claim));
+    try testing.expect(!try w.node.addProbeAnswer(1, g, 0, claim));
+    try testing.expectError(error.Full, w.node.addProbeAnswer(1, g, 200, claim));
+    try testing.expect(w.node.takeProbeAnswer(1, g, 0) != null and w.node.takeProbeAnswer(1, g, 0) == null);
+    try testing.expect(try w.node.addProbeAnswer(1, g, 200, claim));
 
     // The offers a peer is listed for, and the asks sent on them.
     const listed = accounts.limit(.offers);
@@ -1245,6 +1249,7 @@ const Net = struct {
             while (w.node.popRelease()) |_| {}
             net.penalties += w.penalties();
             _ = w.node.advance(net.now, 512, w.catalog());
+            w.node.auditBuffers();
         }
     }
 
@@ -1322,4 +1327,184 @@ test "nothing allocates while nodes publish, receive, verify, decode and expire"
     try testing.expectEqual(allocations, failing.allocations);
     try testing.expectEqual(@as(usize, 0), failing.deallocations);
     try testing.expect(!failing.has_induced_failure);
+}
+
+test "the groups a node names, its ties and its pairs are its node's, whatever its connections" {
+    var config = support.smallConfig();
+    config.max_pending_groups = 2;
+    var w = try support.LabWorld.init(gpa, config);
+    defer w.deinit(gpa);
+    // Peer ids 1 and 5 are connections of one node, 2 of another.
+    w.policy.nodes = 4;
+    for ([_]PeerId{ 1, 5, 2 }) |peer| try w.link(peer);
+    for (0..2) |tag| w.offer(1, group(@intCast(10 + tag)), .singleton(0));
+    try testing.expectEqual(@as(u32, 2), w.node.accounts.count(1, .named));
+    try testing.expectEqual(@as(u32, 2), w.node.accounts.count(5, .named));
+    // The node's other connection names no third group, and another node
+    // has its own.
+    w.offer(5, group(12), .singleton(0));
+    try testing.expect(w.node.groups.get(&group(12)) == null);
+    try testing.expectEqual(@as(usize, 2), w.node.named.len());
+    w.offer(2, group(12), .singleton(0));
+    try testing.expectEqual(@as(usize, 3), w.node.named.len());
+    for (0..3) |tag| w.want(5, .initStanding(group(@intCast(20 + tag)), .singleton(0)));
+    for (0..3) |tag| w.want(1, .initStanding(group(@intCast(30 + tag)), .singleton(0)));
+    try testing.expectEqual(@as(u32, 2), w.node.accounts.count(1, .wanted));
+    try testing.expectEqual(@as(usize, 2), w.node.wanted_groups.len());
+    // Ties: on groups the domain cannot tell of yet.
+    w.domain.installed = @splat(9);
+    try testing.expect(w.recv(1, support.labChunk(group(10), 0, 5)));
+    try testing.expect(w.recv(1, support.labChunk(group(11), 0, 5)));
+    try testing.expectEqual(@as(u32, 2), w.node.accounts.count(5, .ties));
+    try testing.expect(!w.node.tieRoom(1, &group(12), 0) and !w.node.tieRoom(5, &group(10), 0));
+    try testing.expect(w.node.tieRoom(2, &group(12), 0));
+
+    // Pairs: the node's share, over both its connections.
+    const share = w.node.pairs.share.records;
+    for (0..12) |tag| try w.open(group(@intCast(100 + tag)));
+    const before = w.node.pairs.countOf(1);
+    for (0..12) |tag| w.holding(1, group(@intCast(100 + tag)), .singleton(0), false);
+    for (0..12) |tag| w.holding(5, group(@intCast(100 + tag)), .singleton(1), false);
+    try testing.expect(before < share);
+    try testing.expectEqual(@as(usize, share), w.node.pairs.countOf(1));
+    try testing.expectEqual(w.node.pairs.countOf(1), w.node.pairs.countOf(5));
+    w.holding(2, group(100), .singleton(1), false);
+    try testing.expect(w.node.pairs.peerHas(.{ 2, group(100) }) != null);
+
+    // One connection closes: what it held is given back, and the other's
+    // stays charged.
+    w.node.disconnectPeer(5, w.now);
+    w.settle();
+    try testing.expect(w.node.pairs.countOf(1) < share and w.node.pairs.countOf(1) > 0);
+    try testing.expectEqual(@as(u32, 2), w.node.accounts.count(1, .ties));
+    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(2, w.now);
+    w.settle();
+    try testing.expect(w.node.pairs.isEmpty() and w.node.named.isEmpty() and w.node.tied.isEmpty());
+    // The heartbeat's allowances start again, and nothing holds an account.
+    w.beat();
+    try testing.expectEqual(@as(usize, 0), w.node.accounts.len());
+    w.node.accounts.assertSound();
+}
+
+/// The most stack a call into a node may use, from the caller's frame down.
+/// Measured, not derived (`StackProbe`): 101 KiB in Debug, where frames are
+/// largest, and 54 KiB in ReleaseSafe; the largest frame of the node's own
+/// code is `nextToSend`'s, 36 KiB in Debug, which holds the entry it
+/// returns. `init` is not counted: it runs once, on the host's own stack,
+/// and takes some 270 KiB there in Debug.
+const stack_budget: usize = 128 << 10;
+
+/// Measures the stack calls use by what they overwrite: the region below
+/// the measuring frame is filled with a pattern, the calls are made, and
+/// the lowest byte that lost the pattern is the depth they reached.
+const StackProbe = struct {
+    const pattern: u8 = 0xa5;
+    const span: usize = 4 * stack_budget;
+    /// Below a frame's address: clear of its locals and of the red zone.
+    const clear: usize = 2048;
+
+    const Scene = struct {
+        net: *Net,
+        big: *support.LabWorld,
+        rebuilt: []support.Chunk,
+        failed: ?anyerror = null,
+        used: usize = 0,
+    };
+
+    noinline fn paint(base: usize) void {
+        const low = base - span;
+        const high = @min(base, @frameAddress() - clear);
+        const bytes: [*]volatile u8 = @ptrFromInt(low);
+        for (0..high - low) |i| bytes[i] = pattern;
+    }
+
+    noinline fn depth(base: usize) usize {
+        const low = base - span;
+        const bytes: [*]const volatile u8 = @ptrFromInt(low);
+        for (0..span - clear) |i| {
+            if (bytes[i] != pattern) return span - i;
+        }
+        return clear;
+    }
+
+    noinline fn calls(scene: *Scene) !void {
+        const net = scene.net;
+        try net.linkUp();
+        net.drop_pct = 5;
+        try net.publishAndRun(group(1));
+        for (&net.nodes) |*w| try w.node.endGroup(group(1), net.now);
+        for (0..100) |_| net.round();
+
+        // A group of as many indices as a bitmap names: offered whole,
+        // deferred and taken up, decoded and rebuilt whole.
+        const w = scene.big;
+        const g = group(7);
+        w.offer(1, g, support.allBits(bitmap.max_bitmap_bits));
+        _ = w.take(1);
+        w.domain.installed = @splat(9);
+        try testing.expect(w.recv(1, support.labChunk(g, 0, 5)));
+        w.domain.installed = @splat(5);
+        try w.node.onGroupsAuthenticated(&.{g}, w.now, w.catalog());
+        try testing.expect(w.recv(1, support.labChunk(g, 1, 5)));
+        const job = w.node.popDecodeJob().?;
+        const object: support.TestBuffer = .{ .tag = 0xaa, .size = 16 };
+        const decoded = try w.node.onDecoded(job.token, object, scene.rebuilt, w.now, w.catalog());
+        try testing.expect(decoded.object);
+        w.want(1, .initDirect(g, support.allBits(bitmap.max_bitmap_bits)));
+        _ = w.take(1);
+        w.beat();
+        try w.node.endGroup(g, w.now);
+        _ = w.advance(types.seconds(1), 1 << 20);
+        w.settle();
+    }
+
+    noinline fn measure(scene: *Scene) void {
+        const base = @frameAddress();
+        paint(base);
+        calls(scene) catch |err| {
+            scene.failed = err;
+        };
+        scene.used = depth(base);
+    }
+
+    fn run(scene: *Scene) void {
+        measure(scene);
+    }
+};
+
+test "no call into the node uses more stack than its budget" {
+    const arch = @import("builtin").cpu.arch;
+    if (arch != .x86_64 and arch != .aarch64) return error.SkipZigTest;
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+
+    var net = try Net.init(gpa);
+    defer net.deinit(gpa);
+    var config = support.smallConfig();
+    config.capacities.max_stored_chunks = bitmap.max_bitmap_bits + 8;
+    config.capacities.max_seen_ids = bitmap.max_bitmap_bits + 8;
+    config.capacities.max_asks = 2 * bitmap.max_bitmap_bits;
+    config.capacities.max_ask_peers = 2 * bitmap.max_bitmap_bits;
+    config.capacities.max_queue_entries_per_peer = 2 * bitmap.max_bitmap_bits;
+    config.capacities.fill_quorum = 1;
+    const big = try gpa.create(support.LabWorld);
+    defer gpa.destroy(big);
+    big.* = try support.LabWorld.init(gpa, config);
+    defer big.deinit(gpa);
+    big.codec.n = bitmap.max_bitmap_bits;
+    big.codec.k = 2;
+    try big.link(1);
+    _ = try big.node.push_out.insert(.{ 1, object_type, 0, 0 });
+    const rebuilt = try gpa.alloc(support.Chunk, bitmap.max_bitmap_bits);
+    defer gpa.free(rebuilt);
+    for (rebuilt, 0..) |*made, index| made.* = support.labChunk(group(7), @intCast(index), 5);
+
+    var scene: StackProbe.Scene = .{ .net = &net, .big = big, .rebuilt = rebuilt };
+    const thread = try std.Thread.spawn(.{ .stack_size = StackProbe.span + (8 << 20) }, StackProbe.run, .{&scene});
+    thread.join();
+    if (scene.failed) |err| return err;
+    // The calls were made, and none went past what was painted.
+    try testing.expect(scene.used > StackProbe.clear and scene.used < StackProbe.span - StackProbe.clear);
+    if (scene.used >= stack_budget) std.debug.print("stack used: {d} bytes\n", .{scene.used});
+    try testing.expect(scene.used < stack_budget);
 }

@@ -282,7 +282,7 @@ test "a probe is answered past what the peer holds only against a claim sent to 
     try w.store(g, 0, 50);
     try w.node.pairs.setPeerHas(.{ 1, g }, .{ .bits = .singleton(0), .ttl = 3 });
 
-    try testing.expect(try w.node.addProbeAnswer(1, g, 0));
+    try testing.expect(try w.node.addProbeAnswer(1, g, 0, w.node.groups.token(&g).?));
     try testing.expect(w.node.enqueue(1, chunkItem(g, 0, true), false));
     try testing.expectEqual(@as(usize, 0), w.drain(1));
     try testing.expect(w.node.probe_answers.isEmpty());
@@ -290,7 +290,7 @@ test "a probe is answered past what the peer holds only against a claim sent to 
     try testing.expect(w.node.enqueue(1, .fromHave(.initHolding(g, .singleton(0), true, false)), true));
     try testing.expectEqual(@as(usize, 0), w.drain(1));
     try testing.expect(w.node.pairs.claimSent(.{ 1, g }, w.node.groups.get(&g).?.generation));
-    try testing.expect(try w.node.addProbeAnswer(1, g, 0));
+    try testing.expect(try w.node.addProbeAnswer(1, g, 0, w.node.groups.token(&g).?));
     try testing.expect(w.node.enqueue(1, chunkItem(g, 0, true), false));
     try testing.expectEqual(@as(usize, 1), w.drain(1));
     try testing.expect(w.node.probe_answers.isEmpty());
@@ -884,13 +884,13 @@ test "window room is taken with checked arithmetic" {
     var w = try world(config, 2);
     defer w.deinit(gpa);
     const huge = std.math.maxInt(usize) - 5;
-    try testing.expect(w.node.sends.acquireRoom(1, huge, .free));
+    try testing.expect(w.node.sends.acquireRoom(1, huge, .free, w.now));
     // The sum is past `usize`: it fits no window, and nothing wraps.
-    try testing.expect(!w.node.sends.acquireRoom(2, 10, .free));
+    try testing.expect(!w.node.sends.acquireRoom(2, 10, .free, w.now));
     try testing.expect(w.node.sends.inLine(2));
     try testing.expectEqual(huge, w.node.sends.in_flight);
     w.node.sends.freeRoom(1, huge);
-    try testing.expect(w.node.sends.acquireRoom(2, 10, .free));
+    try testing.expect(w.node.sends.acquireRoom(2, 10, .free, w.now));
     w.node.sends.freeRoom(2, 10);
 }
 
@@ -1016,4 +1016,157 @@ test "a write under a later record of its group's id closes the record of the ea
     try testing.expectEqual(@as(usize, 30), w.node.sends.in_flight);
     try testing.expectEqual(@as(usize, 1), w.node.sends.sent_of[1]);
     try expectWindowTracked(&w);
+}
+
+test "a chunk kept at two places is written under its own key, whichever place it was queued at" {
+    var config = support.smallConfig();
+    config.capacities.max_sent_per_peer = 1;
+    var w = try support.LabWorld.init(gpa, config);
+    defer w.deinit(gpa);
+    try w.link(1);
+    try w.link(2);
+    const g = group(1);
+    const row = group(9);
+    w.codec.cross_group = row;
+    w.domain.shaped = row;
+    w.domain.shape = .{ .n = 8, .k = 8 };
+    for (0..2) |index| try testing.expect(w.recv(1, support.labChunk(g, @intCast(index), 0)));
+    _ = w.take(1);
+    _ = w.take(2);
+    // Queued at the row's places: the wire names the chunk's own.
+    for (0..2) |index| try testing.expect(w.node.enqueue(2, chunkItem(row, @intCast(index), false), false));
+    const first = w.next(2).send;
+    try testing.expect(first.chunk.?.group.eql(&g) and first.first_of_group);
+    try testing.expect(w.node.sends.sent.containsKey(.{ 2, g, 0 }) and !w.node.sends.sent.containsKey(.{ 2, row, 0 }));
+    try testing.expectEqual(@as(usize, 100), w.node.sends.in_flight);
+    try testing.expectEqual(@as(usize, 1), w.node.sends.sent_of[2]);
+    // The peer has its one record: the second chunk waits for the key it
+    // will be written under, and trips nothing.
+    try testing.expect(w.next(2) == .wait);
+    try testing.expectEqual(@as(usize, 100), w.node.sends.in_flight);
+    // A holding of the chunk's own group frees the room.
+    w.holding(2, g, .singleton(0), false);
+    const second = w.next(2).send;
+    try testing.expect(second.chunk.?.index == 1 and !second.first_of_group);
+    try testing.expect(w.node.sends.sent.containsKey(.{ 2, g, 1 }));
+    try testing.expectEqual(@as(usize, 100), w.node.sends.in_flight);
+    try testing.expectEqual(w.node.sends.in_flight, w.node.sends.in_flight_of[2]);
+}
+
+test "the writer writes by the time it is given, not the time of the call before" {
+    var w = try world(support.smallConfig(), 1);
+    defer w.deinit(gpa);
+    const g = group(1);
+    try w.store(g, 0, 100);
+    w.node.groups.getMut(&g).?.deadline = w.now + 10;
+    try testing.expect(w.node.enqueue(1, chunkItem(g, 0, true), false));
+    // The group leaves the domain's window between the calls.
+    w.now += 11;
+    try testing.expect(w.next(1) == .empty);
+    try testing.expectEqual(@as(usize, 0), w.node.sends.in_flight);
+    try testing.expectEqual(w.now, w.node.clock);
+}
+
+test "a peer that acknowledges what it is sent borrows the window's idle room after a wait; one that reports nothing does not" {
+    var config = support.smallConfig();
+    config.window_peer_pct = 50;
+    const quarter: u32 = @intCast(config.windowBytes() / 4);
+    const wait = config.window_borrow_after;
+    for ([_]bool{ false, true }) |acks_early| {
+        var w = try world(config, 2);
+        defer w.deinit(gpa);
+        const g = group(1);
+        for (0..2) |index| try w.store(g, @intCast(index), quarter);
+        try w.store(g, 2, 2 * quarter);
+        try w.store(g, 3, quarter);
+        for (0..3) |index| try testing.expect(w.node.enqueue(1, chunkItem(g, @intCast(index), true), false));
+        const began = w.now;
+
+        // Half the window, and no more while the peer says nothing: not
+        // at once, and not once the wait has run.
+        try testing.expect(w.next(1) == .send and w.next(1) == .send);
+        try testing.expect(w.next(1) == .wait);
+        try testing.expect(w.node.sends.borrowDue(w.now) == null);
+        if (acks_early) {
+            // It acknowledges a chunk before the wait has run: the write
+            // is still past its share, and `advance` is due when the wait
+            // ends, to wake the writer.
+            w.holding(1, g, .singleton(0), false);
+            try testing.expect(w.next(1) == .wait);
+            try testing.expectEqual(@as(?types.Timestamp, began + wait), w.node.sends.borrowDue(w.now));
+            try testing.expectEqual(@as(?types.Timestamp, began + wait), w.node.nextDeadline());
+            _ = w.advance(wait, 16);
+            try testing.expect(w.node.hasPending(1));
+        } else {
+            _ = w.advance(wait, 16);
+            try testing.expect(!w.node.hasPending(1));
+            try testing.expectEqual(@as(usize, 2 * quarter), w.node.sends.in_flight_of[1]);
+            // It acknowledges one after: the writer is woken and borrows.
+            w.holding(1, g, .singleton(0), false);
+            try testing.expect(w.node.hasPending(1));
+        }
+        try testing.expect(w.next(1) == .send);
+        try testing.expectEqual(@as(usize, 3 * quarter), w.node.sends.in_flight_of[1]);
+        try expectWindowTracked(&w);
+
+        // Only what is idle: not while another peer's writer waits in the
+        // line.
+        try testing.expect(w.node.enqueue(2, chunkItem(g, 2, true), false));
+        try testing.expect(w.next(2) == .wait and w.node.sends.inLine(2));
+        try testing.expect(w.node.enqueue(1, chunkItem(g, 3, true), false));
+        try testing.expect(w.next(1) == .wait and !w.node.sends.inLine(1));
+        try testing.expectEqual(@as(usize, 3 * quarter), w.node.sends.in_flight);
+        // A chunk that times out ends the borrowing: the peer is silent,
+        // and the other's turn comes.
+        _ = w.advance(config.window_timeout, 64);
+        try testing.expect(w.next(2) == .send);
+        try testing.expectEqual(@as(usize, 0), w.node.sends.acked[0] & 2);
+        try expectWindowTracked(&w);
+    }
+}
+
+test "an ask that waits is not written for a group that ended in place" {
+    var config = support.smallConfig();
+    config.capacities.max_groups = 2;
+    var w = try world(config, 1);
+    defer w.deinit(gpa);
+    const g = group(1);
+    w.offer(1, g, .singleton(0));
+    try testing.expect(w.node.sends.askWaiting(1, .init(g, 0)));
+    for (0..4) |tag| try w.node.retireGroup(group(@intCast(100 + tag)), w.now + 1);
+    try testing.expect(!w.node.canRetire(&g));
+    try w.node.endGroup(g, w.now);
+    try testing.expect(w.node.groups.get(&g).?.ended_until != null);
+    try testing.expectEqual(@as(u32, 0), w.asksOf(1, g).popcount());
+    try testing.expect(w.node.promises.isEmpty());
+}
+
+test "an offer that waits is not written for a group past the domain's window" {
+    var w = try world(support.smallConfig(), 1);
+    defer w.deinit(gpa);
+    const g = group(1);
+    try w.store(g, 0, 100);
+    w.node.groups.getMut(&g).?.deadline = w.now + 10;
+    try testing.expect(w.node.enqueue(1, .fromHave(.initOffer(g, .singleton(0))), false));
+    w.now += 11;
+    try testing.expectEqual(@as(usize, 0), w.take(1).offers);
+}
+
+test "a peer that reports nothing borrows nothing, however long its writer has waited" {
+    var config = support.smallConfig();
+    config.window_peer_pct = 50;
+    const quarter: u32 = @intCast(config.windowBytes() / 4);
+    var w = try world(config, 1);
+    defer w.deinit(gpa);
+    const g = group(1);
+    for (0..4) |index| try w.store(g, @intCast(index), quarter);
+    for (0..3) |index| try testing.expect(w.node.enqueue(1, chunkItem(g, @intCast(index), true), false));
+    try testing.expect(w.next(1) == .send and w.next(1) == .send);
+    try testing.expect(w.next(1) == .wait);
+    _ = w.advance(config.window_borrow_after, 16);
+    // Its writer is woken by another chunk to write, and waits still.
+    try testing.expect(w.node.enqueue(1, chunkItem(g, 3, true), false));
+    try testing.expect(w.node.hasPending(1));
+    try testing.expect(w.next(1) == .wait);
+    try testing.expectEqual(@as(usize, 2 * quarter), w.node.sends.in_flight_of[1]);
 }

@@ -34,6 +34,7 @@ fn expectCounted(w: *World) !void {
         try testing.expect(counted and w.node.groups.hasBit(&of, .mine, index));
         try testing.expect(w.node.known_id.containsKey(entry.key.*));
     }
+    w.node.auditBuffers();
 }
 
 test "a chunk that passes level 1 is stored, told to its sender and forwarded" {
@@ -99,7 +100,8 @@ test "nothing is known of a chunk, by its id or its sender, before the codec's c
     w.codec.proof = .reject;
     const bad = labChunk(g, 2, 0);
     try testing.expect(!w.recv(2, bad));
-    try testing.expect(w.node.seen_ids.contains(bad.cached_id) and !w.node.accepted(&g, 2));
+    try testing.expect(w.node.rejected_ids.contains(bad.cached_id) and !w.node.accepted(&g, 2));
+    try testing.expect(!w.node.seen_ids.contains(bad.cached_id));
     try testing.expectEqual(@as(usize, 1), w.penalties());
     const checked = w.codec.proofs_checked;
     try testing.expect(!w.recv(1, bad));
@@ -118,13 +120,17 @@ test "a failure of level 1 is its sender's only against a group the domain told 
     for (0..40) |tag| try testing.expect(!w.recv(1, labChunk(group(@intCast(tag)), 8, 0)));
     try testing.expect(w.node.seen_ids.isEmpty() and w.node.groups.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.penalties());
-    // The domain's own refusal keeps nothing either.
+    // The domain's own refusal keeps nothing either: its no is the
+    // sender's, with no id kept against a group it did not tell of, and
+    // its "not yet" is nobody's.
     w.domain.rejects = true;
     try testing.expect(!w.recv(1, labChunk(group(1), 0, 0)));
+    try testing.expectEqual(types.PenaltyReason.invalid_chunk_level1, w.node.popPenalty().?.reason);
+    try testing.expectEqual(@as(usize, 0), w.penalties());
     w.domain.rejects = false;
     w.domain.too_early = true;
     try testing.expect(!w.recv(1, labChunk(group(1), 0, 0)));
-    try testing.expect(w.node.seen_ids.isEmpty() and w.node.groups.isEmpty());
+    try testing.expect(w.node.seen_ids.isEmpty() and w.node.rejected_ids.isEmpty() and w.node.groups.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.penalties());
     // And the chunk is taken once the domain takes its group.
     w.domain.too_early = false;
@@ -216,26 +222,32 @@ test "a chunk waits for its verdict, which is taken once" {
     try testing.expect(w.take(1).holdings == 0 and w.take(2).holdings == 0);
     try testing.expectEqual(@as(usize, 2), w.node.buffers_kept);
 
-    // A verdict for a job the host was not given is not taken.
-    const token = w.node.groups.token(&g).?;
-    try testing.expect(!w.node.onValidated(w.node.slots.stamp(1), token, good, .accept, w.now, w.catalog()));
+    // A verdict for a job the host was not given is not taken: one that
+    // still waits in the line, and one the node never made.
+    const queued = w.node.verifying.get(good.cached_id).?.*;
+    const not_out: types.JobToken = .{ .slot = queued, .generation = w.node.verify_jobs.buf[queued].generation };
+    try testing.expectEqual(types.Validated.stale, w.node.onValidated(not_out, .accept, w.now, w.catalog()));
+    try testing.expectEqual(types.Validated.stale, w.node.onValidated(.{ .slot = 999, .generation = 1 }, .accept, w.now, w.catalog()));
     try testing.expect(w.node.chunks.isEmpty());
+    try testing.expectEqual(@as(usize, 2), w.node.buffers_kept);
 
     const first = w.node.popUnverified().?;
     const second = w.node.popUnverified().?;
     try testing.expect(w.node.popUnverified() == null);
     try testing.expect(first.peer.peerId() == 1 and first.chunk.index == 0 and second.chunk.index == 1);
-    try testing.expect(w.node.onValidated(first.peer, first.token, first.chunk, .accept, w.now, w.catalog()));
-    try testing.expect(!w.node.onValidated(second.peer, second.token, second.chunk, .reject, w.now, w.catalog()));
+    try testing.expect(first.job.generation != second.job.generation);
+    try testing.expectEqual(types.Validated.kept, w.node.onValidated(first.job, .accept, w.now, w.catalog()));
+    try testing.expectEqual(types.Validated.returned, w.node.onValidated(second.job, .reject, w.now, w.catalog()));
     try testing.expect(w.node.accepted(&g, 0) and !w.node.accepted(&g, 1));
     try testing.expect(w.node.verifying.isEmpty());
     try testing.expectEqual(@as(usize, 1), w.node.buffers_kept);
     try testing.expectEqual(@as(usize, 1), w.penalties());
     try testing.expectEqual(@as(usize, 0), w.node.accounts.ledger(.unverified).bytes);
 
-    // Delivered twice: no effect, whatever it says.
-    try testing.expect(!w.node.onValidated(first.peer, first.token, first.chunk, .reject, w.now, w.catalog()));
-    try testing.expect(!w.node.onValidated(second.peer, second.token, second.chunk, .accept, w.now, w.catalog()));
+    // Delivered twice: no effect, whatever it says, and no buffer changes
+    // hands.
+    try testing.expectEqual(types.Validated.stale, w.node.onValidated(first.job, .reject, w.now, w.catalog()));
+    try testing.expectEqual(types.Validated.stale, w.node.onValidated(second.job, .accept, w.now, w.catalog()));
     try testing.expect(w.node.accepted(&g, 0) and !w.node.accepted(&g, 1));
     try testing.expectEqual(@as(usize, 1), w.node.buffers_kept);
     try testing.expectEqual(@as(usize, 0), w.penalties());
@@ -292,8 +304,9 @@ test "a verdict for a connection that closed, or a group that ended, has no effe
     w.settle();
     try w.link(1);
     try testing.expect(w.node.slots.resolve(closed.peer) == null);
-    try testing.expect(!w.node.onValidated(closed.peer, closed.token, closed.chunk, .reject, w.now, w.catalog()));
+    try testing.expectEqual(types.Validated.returned, w.node.onValidated(closed.job, .reject, w.now, w.catalog()));
     try testing.expect(!w.node.seen_ids.contains(closed.chunk.cached_id));
+    try testing.expect(!w.node.rejected_ids.contains(closed.chunk.cached_id));
     try testing.expectEqual(@as(usize, 0), w.penalties());
 
     // The group ends while the host has the job: the hold stays for the
@@ -302,7 +315,7 @@ test "a verdict for a connection that closed, or a group that ended, has no effe
     try w.node.endGroup(ended, w.now);
     w.settle();
     try testing.expect(w.node.verifying.containsKey(late.chunk.cached_id));
-    try testing.expect(!w.node.onValidated(late.peer, late.token, late.chunk, .accept, w.now, w.catalog()));
+    try testing.expectEqual(types.Validated.returned, w.node.onValidated(late.job, .accept, w.now, w.catalog()));
     try testing.expect(w.node.expired(&ended) and w.node.groups.get(&ended) == null);
     try testing.expect(w.node.chunks.isEmpty() and w.node.verifying.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.node.buffers_kept);
@@ -317,8 +330,11 @@ test "a verdict for a connection that closed, or a group that ended, has no effe
     try testing.expect(w.recv(2, labChunk(ended, 1, 0)));
     const again = w.node.popUnverified().?;
     try testing.expect(again.token.generation != late.token.generation);
-    try testing.expect(!w.node.onValidated(again.peer, late.token, again.chunk, .accept, w.now, w.catalog()));
+    try testing.expectEqual(types.Validated.stale, w.node.onValidated(late.job, .accept, w.now, w.catalog()));
     try testing.expect(w.node.chunks.isEmpty() and w.node.groupState(&ended) == null);
+    try testing.expectEqual(types.Validated.kept, w.node.onValidated(again.job, .accept, w.now, w.catalog()));
+    try testing.expect(w.node.accepted(&ended, 1));
+    w.node.auditBuffers();
     w.node.accounts.assertSound();
 }
 
@@ -338,7 +354,7 @@ test "nothing is done for a group past the domain's deadline" {
     // A chunk, a verdict and a decode of it: none is taken.
     try testing.expect(!w.recv(1, labChunk(g, 2, 0)));
     try testing.expectEqual(checked, w.codec.proofs_checked);
-    try testing.expect(!w.node.onValidated(job.peer, job.token, job.chunk, .accept, w.now, w.catalog()));
+    try testing.expectEqual(types.Validated.returned, w.node.onValidated(job.job, .accept, w.now, w.catalog()));
     try testing.expect(!w.node.accepted(&g, 1));
     // A group whose deadline has passed when its first chunk comes is not
     // taken up.
@@ -359,7 +375,7 @@ test "a chunk whose group the domain cannot tell of yet waits, within its sender
     for (0..share) |index| try testing.expect(w.recv(1, labChunk(g, @intCast(index), 5)));
     // Past the share nothing is kept, and nobody is to blame.
     try testing.expect(!w.recv(1, labChunk(g, 7, 5)));
-    try testing.expectEqual(share, w.node.pending.len);
+    try testing.expectEqual(share, w.node.pending.len());
     try testing.expectEqual(@as(usize, 0), w.penalties());
     try testing.expect(w.node.tiedToRoot(1, .init(g, 0)) and w.node.chunks.isEmpty());
     // Another sender's copy of one that waits ties it, and is not kept.
@@ -372,11 +388,11 @@ test "a chunk whose group the domain cannot tell of yet waits, within its sender
     w.node.tie(2, g, 6);
     w.domain.installed = null;
     w.domain.gate_open = true;
-    w.node.onGroupsAuthenticated(&.{g}, w.now, w.catalog());
+    try w.node.onGroupsAuthenticated(&.{g}, w.now, w.catalog());
     for (0..share) |index| try testing.expect(w.node.accepted(&g, @intCast(index)));
-    try testing.expect(w.node.pending.isEmpty() and w.node.pending_ids.isEmpty());
+    try testing.expect(w.node.pending.isEmpty());
     try testing.expect(w.node.tied.isEmpty() and w.node.tied_bits.isEmpty());
-    try testing.expectEqual(@as(usize, 0), w.node.slots.get(1).?.tie_count + w.node.slots.get(2).?.tie_count);
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .ties) + w.node.accounts.count(2, .ties));
     try testing.expectEqual(share, w.node.buffers_kept);
     try testing.expectEqual(@as(usize, 0), w.node.accounts.ledger(.deferred).bytes);
     try testing.expect(w.asksOf(2, g).has(6));
@@ -393,12 +409,11 @@ test "a validated header resumes its deferred chunks" {
     w.domain.cells = &.{cell};
     try testing.expect(w.recv(1, labChunk(cell, 0, 5)));
     try testing.expect(w.recv(1, labChunk(other, 0, 5)));
-    try testing.expectEqual(@as(usize, 2), w.node.pending.len);
+    try testing.expectEqual(@as(usize, 2), w.node.pending.len());
     w.domain.header_validated = true;
-    w.node.onGroupsAuthenticated(&.{cell}, w.now, w.catalog());
+    try w.node.onGroupsAuthenticated(&.{cell}, w.now, w.catalog());
     try testing.expect(w.node.accepted(&cell, 0));
-    try testing.expectEqual(@as(usize, 1), w.node.pending.len);
-    try testing.expectEqual(@as(usize, 1), w.node.pending_ids.len());
+    try testing.expectEqual(@as(usize, 1), w.node.pending.len());
     try testing.expect(!w.node.tiedToRoot(1, .init(cell, 0)) and w.node.tiedToRoot(1, .init(other, 0)));
 }
 
@@ -414,7 +429,7 @@ test "a chunk that waited from a peer that left can still come from another" {
     // The domain tells of the group before the tables are cleared: the
     // chunk of the connection that closed is not taken up.
     w.domain.installed = null;
-    w.node.onGroupsAuthenticated(&.{g}, w.now, w.catalog());
+    try w.node.onGroupsAuthenticated(&.{g}, w.now, w.catalog());
     try testing.expect(w.node.chunks.isEmpty() and w.node.pending.isEmpty());
     w.settle();
     try testing.expect(w.node.popRelease() != null and w.node.buffers_kept == 0);
@@ -612,7 +627,8 @@ test "one chunk fills its column and its row, with one buffer between them" {
     }
     try testing.expectEqual(@as(usize, 2), w.node.chunks.len());
     try testing.expectEqual(@as(usize, 1), w.node.buffers_kept);
-    try testing.expectEqual(@as(u32, 1), w.node.shared.get(cell.cached_id).?.*);
+    try testing.expectEqual(@as(u32, 2), w.node.stored.get(cell.cached_id).?.places);
+    w.node.auditBuffers();
     try expectCounted(&w);
     // A cell of another column completes the row, which decodes.
     try testing.expect(w.recv(1, labChunk(group(2), 2, 0)));
@@ -623,7 +639,9 @@ test "one chunk fills its column and its row, with one buffer between them" {
     try w.node.endGroup(column, w.now);
     w.settle();
     try testing.expect(w.node.popRelease() == null);
-    try testing.expect(w.node.resolveChunk(&row, 3) != null and !w.node.shared.containsKey(cell.cached_id));
+    try testing.expect(w.node.resolveChunk(&row, 3) != null);
+    try testing.expectEqual(@as(u32, 1), w.node.stored.get(cell.cached_id).?.places);
+    w.node.auditBuffers();
     try w.node.endGroup(row, w.now);
     w.settle();
     var released: usize = 0;
@@ -732,18 +750,17 @@ test "the domain ends a group and its deferred chunks" {
     try testing.expect(w.recv(1, labChunk(held, 0, 9)));
     try testing.expect(w.recv(1, labChunk(waiting, 0, 5)));
     try testing.expect(w.recv(1, labChunk(other, 0, 5)));
-    try testing.expectEqual(@as(usize, 2), w.node.pending.len);
+    try testing.expectEqual(@as(usize, 2), w.node.pending.len());
     for ([_]GroupId{ held, waiting }) |g| try w.node.endGroup(g, w.now);
     try testing.expect(w.node.groupState(&held) == null);
     try testing.expect(w.node.expired(&held) and w.node.expired(&waiting));
     // Ended, a chunk that waited is not taken up, though the domain now
     // tells of its group.
     w.domain.installed = @splat(5);
-    w.node.onGroupsAuthenticated(&.{waiting}, w.now, w.catalog());
+    try w.node.onGroupsAuthenticated(&.{waiting}, w.now, w.catalog());
     try testing.expect(w.node.chunks.len() <= 1 and !w.node.accepted(&waiting, 0));
     w.settle();
-    try testing.expectEqual(@as(usize, 1), w.node.pending.len);
-    try testing.expectEqual(@as(usize, 1), w.node.pending_ids.len());
+    try testing.expectEqual(@as(usize, 1), w.node.pending.len());
 
     // A chunk waiting for a group nothing ends goes `GROUP_TTL` after it
     // came.
@@ -752,7 +769,7 @@ test "the domain ends a group and its deferred chunks" {
     _ = w.advance(w.node.config.group_ttl + types.seconds(1), 1 << 20);
     w.settle();
     w.beat();
-    try testing.expect(w.node.pending.isEmpty() and w.node.pending_ids.isEmpty());
+    try testing.expect(w.node.pending.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.node.accounts.ledger(.deferred).bytes);
     w.node.accounts.assertSound();
 }
@@ -781,13 +798,13 @@ test "a deadline ends a group and bounds its tombstone" {
     try testing.expect(w.recv(1, labChunk(held, 0, 9)));
     try testing.expect(w.recv(1, labChunk(waiting, 0, 5)));
     try testing.expectEqual(types.GroupState.collecting, w.node.groupState(&held).?);
-    try testing.expectEqual(@as(usize, 1), w.node.pending.len);
+    try testing.expectEqual(@as(usize, 1), w.node.pending.len());
     _ = w.advance(types.seconds(3), 1 << 20);
     w.settle();
     w.beat();
     w.beat();
     try testing.expect(w.node.groupState(&held) == null);
-    try testing.expect(w.node.chunks.isEmpty() and w.node.pending.isEmpty() and w.node.pending_ids.isEmpty());
+    try testing.expect(w.node.chunks.isEmpty() and w.node.pending.isEmpty());
     // Past its deadline a group needs no tombstone: nothing of it is
     // taken.
     try testing.expect(!w.node.expired(&held) and w.node.expired(&ended));
@@ -827,4 +844,435 @@ test "groups end in steps of any budget, and a lap of the pass is finished befor
     while (w.node.popRelease()) |_| released += 1;
     try testing.expectEqual(@as(usize, 15), released);
     try testing.expectEqual(@as(usize, 0), w.node.buffers_kept);
+}
+
+test "one buffer is kept of a chunk's id, whatever places hold it and whatever is published over them" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try w.link(1);
+    const column = group(1);
+    const row = group(9);
+    w.codec.cross_group = row;
+    w.codec.stray_index = 5;
+    w.domain.shaped = row;
+    w.domain.shape = .{ .n = 8, .k = 8 };
+    var cell = labChunk(column, 3, 0);
+    cell.frame.tag = 0xa;
+    try testing.expect(w.recv(1, cell));
+    try testing.expectEqual(@as(usize, 3), w.node.chunks.len());
+    try testing.expectEqual(@as(usize, 1), w.node.buffers_kept);
+    try testing.expectEqual(@as(u32, 3), w.node.stored.get(cell.cached_id).?.places);
+    w.node.auditBuffers();
+
+    // The same chunk published under another handle: the node takes the
+    // handle and gives it straight back, and every place keeps the first.
+    var shard = cell;
+    shard.frame.tag = 0xb;
+    try w.node.publish(column, .{ .n = 8, .k = 8 }, &.{shard}, w.now, w.catalog());
+    w.node.auditBuffers();
+    try testing.expectEqual(@as(u32, 0xb), w.node.popRelease().?.tag);
+    try testing.expect(w.node.popRelease() == null);
+    for ([_]types.GroupIndex{ .{ column, 3 }, .{ column, 5 }, .{ row, 3 } }) |place| {
+        try testing.expectEqual(@as(u32, 0xa), w.node.chunks.get(place).?.frame.tag);
+    }
+    try testing.expectEqual(@as(usize, 1), w.node.buffers_kept);
+
+    // The places go in any order: the buffer comes back once, with the
+    // last of them.
+    try w.node.endGroup(column, w.now);
+    w.settle();
+    w.node.auditBuffers();
+    try testing.expect(w.node.popRelease() == null);
+    try w.node.endGroup(row, w.now);
+    w.settle();
+    try testing.expectEqual(@as(u32, 0xa), w.node.popRelease().?.tag);
+    try testing.expect(w.node.popRelease() == null);
+    try testing.expectEqual(@as(usize, 0), w.node.buffers_kept);
+    w.node.auditBuffers();
+}
+
+test "a verdict is the job's whose token it bears: an old one settles no later job of the same chunk" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    w.codec.proof = .pending;
+    const g = group(1);
+    const chunk = labChunk(g, 0, 0);
+    try testing.expect(w.recv(1, chunk));
+    const first = w.node.popUnverified().?;
+    try testing.expectEqual(types.Validated.returned, w.node.onValidated(first.job, .ignore, w.now, w.catalog()));
+    try testing.expectEqual(@as(usize, 0), w.node.buffers_kept);
+
+    // The chunk comes again, and is handed out again: in the same place,
+    // under another number.
+    try testing.expect(w.recv(2, chunk));
+    const second = w.node.popUnverified().?;
+    try testing.expectEqual(first.job.slot, second.job.slot);
+    try testing.expect(first.job.generation != second.job.generation);
+    try testing.expectEqual(types.Validated.stale, w.node.onValidated(first.job, .accept, w.now, w.catalog()));
+    try testing.expect(w.node.verifying.containsKey(chunk.cached_id) and w.node.chunks.isEmpty());
+    try testing.expectEqual(@as(usize, 1), w.node.buffers_kept);
+    w.node.auditBuffers();
+    try testing.expectEqual(types.Validated.kept, w.node.onValidated(second.job, .accept, w.now, w.catalog()));
+    try testing.expect(w.node.accepted(&g, 0) and w.node.verifying.isEmpty());
+    w.node.auditBuffers();
+}
+
+test "a decode's result is taken under the number of its handing out, and no other" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try w.link(1);
+    w.codec.n = 4;
+    w.codec.k = 2;
+    const g = group(1);
+    for (0..2) |index| try testing.expect(w.recv(1, labChunk(g, @intCast(index), 0)));
+    const job = w.node.popDecodeJob().?;
+    var rebuilt: [4]Chunk = undefined;
+    for (&rebuilt, 0..) |*made, index| made.* = labChunk(g, @intCast(index), 0);
+    const object: support.TestBuffer = .{ .tag = 7, .size = 16 };
+    var other = job.token;
+    other.job += 1;
+    try testing.expect(!(try w.node.onDecoded(other, object, &rebuilt, w.now, w.catalog())).taken);
+    try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
+    try testing.expectEqual(@as(usize, 2), w.node.buffers_kept);
+    try testing.expect((try w.node.onDecoded(job.token, object, &rebuilt, w.now, w.catalog())).object);
+    try testing.expect(!(try w.node.onDecoded(job.token, object, &rebuilt, w.now, w.catalog())).taken);
+    w.node.auditBuffers();
+}
+
+test "the domain is asked once of a group: a copy that names another root is not put to it again" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try w.link(1);
+    w.domain.installed = @splat(1);
+    const g = group(1);
+    try testing.expect(w.recv(1, labChunk(g, 0, 1)));
+    try testing.expectEqual(@as(usize, 1), w.domain.asked);
+    // Another block of the slot commits the same group, and its copies
+    // name that block's root, which the domain has not installed: the
+    // group is authentic by its key already, and the copy is kept.
+    try testing.expect(w.recv(1, labChunk(g, 1, 2)));
+    try testing.expectEqual(@as(usize, 1), w.domain.asked);
+    try testing.expect(w.node.accepted(&g, 1) and w.node.pending.isEmpty());
+    // Of a group not yet authentic such a copy waits for its root.
+    const other = group(2);
+    try testing.expect(w.recv(1, labChunk(other, 0, 2)));
+    try testing.expect(!w.node.accepted(&other, 0) and w.node.pending.len() == 1);
+    try testing.expectEqual(@as(usize, 2), w.domain.asked);
+}
+
+test "a decode keeps every place of its group or none, and offers only the places it kept" {
+    for ([_]usize{ 5, 6 }) |room| {
+        var config = support.smallConfig();
+        config.capacities.max_stored_chunks = room;
+        var w = try World.init(gpa, config);
+        defer w.deinit(gpa);
+        w.policy.type_params.eager = false;
+        try linkAll(&w, 2);
+        try relate(&w, 2);
+        const g = group(1);
+        const row = group(9);
+        w.codec.n = 4;
+        w.codec.k = 2;
+        w.codec.cross_group = row;
+        w.domain.shaped = row;
+        w.domain.shape = .{ .n = 4, .k = 4 };
+        for (0..2) |index| try testing.expect(w.recv(1, labChunk(g, @intCast(index), 0)));
+        try testing.expectEqual(@as(usize, 4), w.node.chunks.len());
+        try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
+        _ = w.take(1);
+        _ = w.take(2);
+        const job = w.node.popDecodeJob().?;
+        var rebuilt: [4]Chunk = undefined;
+        for (&rebuilt, 0..) |*made, index| made.* = labChunk(g, @intCast(index), 0);
+        const object: support.TestBuffer = .{ .tag = 0xaa, .size = 16 };
+        if (room == 5) {
+            // One of the group's two places has no room: none is kept.
+            try testing.expectError(error.Full, w.node.onDecoded(job.token, object, &rebuilt, w.now, w.catalog()));
+            try testing.expectEqual(@as(usize, 4), w.node.chunks.len());
+            try testing.expectEqual(@as(usize, 2), w.node.buffers_kept);
+            try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
+            w.node.auditBuffers();
+            continue;
+        }
+        const decoded = try w.node.onDecoded(job.token, object, &rebuilt, w.now, w.catalog());
+        try testing.expect(decoded.object and decoded.chunks.eql(&Bitmap.fromIndices(&.{ 2, 3 })));
+        // The group's places took the room: the row's found none.
+        try testing.expectEqual(@as(usize, 6), w.node.chunks.len());
+        try testing.expect(!w.node.accepted(&row, 2) and !w.node.accepted(&row, 3));
+        w.node.auditBuffers();
+        var offered_row: Bitmap = .empty;
+        var offered_group: Bitmap = .empty;
+        for (0..64) |_| {
+            const entry = switch (w.next(2)) {
+                .send => |entry| entry,
+                .again => continue,
+                .wait, .empty => break,
+            };
+            for (entry.haves.constSlice()) |*have| {
+                if (!have.offer) continue;
+                const into = if (have.group.eql(&row)) &offered_row else &offered_group;
+                into.bitOrAssign(&have.bits.toBitmap());
+            }
+        }
+        try testing.expect(offered_group.has(2) and offered_group.has(3));
+        try testing.expect(!offered_row.has(2) and !offered_row.has(3));
+    }
+}
+
+test "a group at K whose decode has no room is taken up when there is, by a duplicate or by advance" {
+    var config = support.smallConfig();
+    config.capacities.max_decode_jobs = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try w.link(1);
+    w.codec.n = 4;
+    w.codec.k = 2;
+    const groups = [_]GroupId{ group(1), group(2), group(3) };
+    for (groups) |g| {
+        for (0..2) |index| try testing.expect(w.recv(1, labChunk(g, @intCast(index), 0)));
+    }
+    try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&groups[0]).?);
+    for (groups[1..]) |g| {
+        try testing.expectEqual(types.GroupState.collecting, w.node.groupState(&g).?);
+        try testing.expect(w.node.groups.get(&g).?.ready);
+    }
+    // No room yet: nothing is due, and a duplicate changes nothing.
+    try testing.expect(!w.node.promptDue());
+    try testing.expect(!w.recv(1, labChunk(groups[1], 0, 0)));
+    try testing.expectEqual(types.GroupState.collecting, w.node.groupState(&groups[1]).?);
+
+    // The host takes the job: a duplicate of the second group's chunk
+    // finds the room.
+    try testing.expect(w.node.popDecodeJob().?.token.group.eql(&groups[0]));
+    try testing.expect(!w.recv(1, labChunk(groups[1], 0, 0)));
+    try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&groups[1]).?);
+    try testing.expect(!w.node.promptDue());
+    // And the next time it does, `advance` is due at once for the third.
+    try testing.expect(w.node.popDecodeJob().?.token.group.eql(&groups[1]));
+    try testing.expectEqual(@as(?types.Timestamp, w.now), w.node.nextDeadline());
+    _ = w.advance(0, 64);
+    try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&groups[2]).?);
+    try testing.expect(!w.node.groups.get(&groups[2]).?.ready and !w.node.promptDue());
+}
+
+test "a promise is not held against a peer whose answer waits for this node's verdict" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    const g = group(1);
+    try testing.expect(w.recv(2, labChunk(g, 7, 0)));
+    _ = w.take(2);
+    w.offer(1, g, .singleton(0));
+    try testing.expect(w.asksOf(1, g).has(0));
+    try testing.expect(w.node.promises.contains(.init(g, 0), 1));
+    w.codec.proof = .pending;
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    try testing.expect(!w.node.promises.contains(.init(g, 0), 1));
+    _ = w.advance(w.policy.type_params.promise, 64);
+    try testing.expect(!w.node.parked(1, &g, w.now));
+    try testing.expectEqual(@as(?bool, true), w.verifyNext(.accept));
+    try testing.expect(w.node.accepted(&g, 0));
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+test "a group in which a chunk was verified takes the open place of one in which none was" {
+    var config = support.smallConfig();
+    config.capacities.max_groups = 2;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try w.link(1);
+    w.codec.proof = .pending;
+    const waiting = [_]GroupId{ group(1), group(2) };
+    for (waiting) |g| try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    try testing.expectEqual(@as(usize, 2), w.node.groups.openCount());
+    try testing.expectEqual(@as(usize, 2), w.node.unproven.len());
+    // A third whose proof is still to come finds no place, and is dropped
+    // unseen.
+    const late = group(3);
+    try testing.expect(!w.recv(1, labChunk(late, 0, 0)));
+    try testing.expect(w.node.groups.get(&late) == null);
+    // One whose proof passes takes the place of a group with none.
+    w.codec.proof = .accept;
+    try testing.expect(w.recv(1, labChunk(late, 0, 0)));
+    try testing.expect(w.node.accepted(&late, 0));
+    try testing.expectEqual(@as(usize, 2), w.node.groups.openCount());
+    try testing.expectEqual(@as(usize, 1), w.node.unproven.len());
+    // The other is verified in its turn, and then gives way to nobody.
+    var kept: usize = 0;
+    for (0..2) |_| kept += @intFromBool(w.verifyNext(.accept) orelse false);
+    try testing.expectEqual(@as(usize, 1), kept);
+    try testing.expect(w.node.unproven.isEmpty());
+    try testing.expect(!w.recv(1, labChunk(group(4), 0, 0)));
+    try testing.expectEqual(@as(usize, 2), w.node.chunks.len());
+    while (w.node.popRelease()) |_| {}
+    w.node.auditBuffers();
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+test "ids that failed their proof take no room of the ids that passed" {
+    var config = support.smallConfig();
+    config.capacities.max_seen_ids = 16;
+    config.capacities.max_penalties = 64;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try w.link(1);
+    const g = group(1);
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    w.codec.proof = .reject;
+    for (1..40) |root| try testing.expect(!w.recv(1, labChunk(g, 1, @intCast(root))));
+    try testing.expectEqual(@as(usize, 39), w.penalties());
+    try testing.expect(w.node.rejected_ids.len() <= 2);
+    try testing.expectEqual(@as(usize, 1), w.node.seen_ids.len());
+    w.codec.proof = .accept;
+    for (1..8) |index| try testing.expect(w.recv(1, labChunk(g, @intCast(index), 0)));
+    try testing.expectEqual(@as(usize, 8), w.node.chunks.len());
+}
+
+test "a deferred chunk past its time is not taken up at the domain's word" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try w.link(1);
+    w.domain.installed = @splat(9);
+    const g = group(1);
+    try testing.expect(w.recv(1, labChunk(g, 0, 5)));
+    // Its time runs out, and the upkeep has not run since.
+    w.now += w.node.config.group_ttl + 1;
+    w.node.tick(w.now);
+    w.domain.installed = @splat(5);
+    try w.node.onGroupsAuthenticated(&.{g}, w.now, w.catalog());
+    w.settle();
+    try testing.expect(w.node.chunks.isEmpty() and w.node.pending.isEmpty());
+    try testing.expect(w.node.popRelease() != null);
+    try testing.expectEqual(@as(usize, 0), w.node.buffers_kept);
+    w.node.auditBuffers();
+}
+
+test "a group idle past its lifetime is not brought back by what comes for it" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try w.link(1);
+    const g = group(1);
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    _ = w.take(1);
+    // Its lifetime runs out, and the upkeep has not run since.
+    w.now += w.node.config.group_ttl + 1;
+    w.node.tick(w.now);
+    try testing.expect(w.node.ended(&g) and !w.node.expired(&g));
+    try testing.expect(!w.recv(1, labChunk(g, 1, 0)));
+    try testing.expect(w.node.resolveChunk(&g, 0) == null and !w.node.accepted(&g, 1));
+    w.offer(1, g, support.allBits(8));
+    try testing.expect(w.node.asked_at.isEmpty());
+    try testing.expectEqual(@as(usize, 0), w.take(1).holdings);
+    w.beat();
+    try testing.expect(w.node.expired(&g) and w.node.groups.get(&g) == null);
+}
+
+test "a group that cannot be cleared yet ends in place, and is kept out as by a tombstone" {
+    var config = support.smallConfig();
+    config.capacities.max_groups = 2;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try w.link(1);
+    const g = group(1);
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    _ = w.take(1);
+    // As many groups are being cleared as the tables take.
+    for (0..4) |tag| try w.node.retireGroup(group(@intCast(100 + tag)), w.now + 1);
+    try testing.expect(!w.node.canRetire(&g));
+    try w.node.endGroup(g, w.now);
+    try testing.expect(w.node.expired(&g) and w.node.ended(&g));
+    try testing.expect(w.node.groups.get(&g).?.ended_until != null);
+    // Nothing is stored, served or published of it.
+    try testing.expect(!w.recv(1, labChunk(g, 1, 0)));
+    try testing.expect(w.node.resolveChunk(&g, 0) == null);
+    w.want(1, .initDirect(g, .singleton(0)));
+    try testing.expectEqual(@as(usize, 0), w.take(1).chunks);
+    try testing.expectError(error.Ended, w.node.publish(g, .{ .n = 8, .k = 8 }, &.{labChunk(g, 2, 0)}, w.now, w.catalog()));
+    // With room it is cleared, and its tombstone keeps it out from then.
+    w.settle();
+    w.beat();
+    try testing.expect(w.node.groups.get(&g) == null and w.node.expired(&g));
+    try testing.expect(w.node.chunks.isEmpty());
+    try testing.expect(w.node.popRelease() != null);
+    w.node.auditBuffers();
+}
+
+test "what waited for the domain's word is taken up in steps of any budget" {
+    var config = support.smallConfig();
+    config.capacities.fill_quorum = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try linkAll(&w, 3);
+    w.domain.installed = @splat(9);
+    const g = group(1);
+    for (0..8) |index| try testing.expect(w.recv(1 + @as(PeerId, @intCast(index % 3)), labChunk(g, @intCast(index), 5)));
+    try testing.expectEqual(@as(usize, 8), w.node.pending.len());
+    w.domain.installed = @splat(5);
+    _ = try w.node.authing.put(g, .{ .lap = w.node.auth_pass.doom() });
+    try testing.expectEqual(@as(?types.Timestamp, w.now), w.node.nextDeadline());
+    var calls: usize = 0;
+    for (0..10_000) |_| {
+        if (!w.node.auth_pass.active) break;
+        var two: u32 = 2;
+        w.node.runAuth(&two, w.now, w.catalog());
+        calls += 1;
+    }
+    try testing.expect(calls > 4 and !w.node.auth_pass.active);
+    try testing.expectEqual(@as(usize, 8), w.node.chunks.len());
+    try testing.expect(w.node.pending.isEmpty() and w.node.tied.isEmpty() and w.node.authing.isEmpty());
+    for (1..4) |peer| try testing.expectEqual(@as(u32, 0), w.node.accounts.count(peer, .ties));
+    w.node.auditBuffers();
+}
+
+test "a chunk is forwarded along the places it is held at, and no other" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    try relate(&w, 2);
+    const g = group(1);
+    const row = group(9);
+    w.codec.cross_group = row;
+    w.domain.shaped = row;
+    w.domain.shape = .{ .n = 2, .k = 2 };
+    // The row has no such index: the chunk is kept at its own place alone.
+    try testing.expect(w.recv(1, labChunk(g, 5, 0)));
+    try testing.expect(w.node.accepted(&g, 5) and !w.node.accepted(&row, 5));
+    try testing.expectEqual(@as(usize, 1), w.node.sends.queue.get(2).?.normal.len);
+    try testing.expectEqual(@as(usize, 1), w.take(2).chunks);
+}
+
+test "a chunk a decode rebuilt that another group holds too lends that group its one buffer" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try w.link(1);
+    const g = group(1);
+    const row = group(9);
+    w.codec.n = 4;
+    w.codec.k = 2;
+    w.codec.cross_group = row;
+    w.domain.shaped = row;
+    w.domain.shape = .{ .n = 4, .k = 4 };
+    for (0..2) |index| try testing.expect(w.recv(1, labChunk(g, @intCast(index), 0)));
+    try testing.expect(w.decodeNext().?.object);
+    try testing.expectEqual(@as(usize, 8), w.node.chunks.len());
+    try testing.expect(w.node.popDelivery() != null);
+    try testing.expectEqual(@as(usize, 4), w.node.buffers_kept);
+    try testing.expectEqual(@as(u32, 2), w.node.stored.get(labChunk(g, 3, 0).cached_id).?.places);
+    w.node.auditBuffers();
+}
+
+test "a copy of a chunk that waits past its time ties nobody" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    w.domain.installed = @splat(9);
+    const g = group(1);
+    try testing.expect(w.recv(1, labChunk(g, 0, 5)));
+    try testing.expect(w.node.tiedToRoot(1, .init(g, 0)));
+    w.now += w.node.config.group_ttl + 1;
+    w.node.tick(w.now);
+    try testing.expect(!w.recv(2, labChunk(g, 0, 5)));
+    try testing.expect(!w.node.tiedToRoot(2, .init(g, 0)));
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(2, .ties));
 }
