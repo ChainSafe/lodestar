@@ -22,6 +22,13 @@ describe("BeaconChain pubkey cache metrics", () => {
         blsToExecutionChangePoolSize: {set},
       },
       chain: {blacklistedBlocks: {set}},
+      leanvmAllocator: {
+        liveBytes: {set},
+        retainedBytes: {set},
+        reusedBlocks: {set},
+        mappedBlocks: {set},
+        unmappedBlocks: {set},
+      },
     } as unknown as Metrics;
     const chain = {
       attestationPool: {getAttestationCount: () => 0},
