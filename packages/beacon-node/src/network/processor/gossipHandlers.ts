@@ -374,6 +374,8 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       }
     }
 
+    assertNotRepeatColumnProposal(chain, dataColumnSidecar, blockRootHex);
+
     const verificationTimer = metrics?.peerDas.dataColumnSidecarGossipVerificationTime.startTimer();
 
     const delaySec = chain.clock.secFromSlot(slot, seenTimestampSec);
@@ -382,6 +384,14 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
 
     try {
       await validateGossipFuluDataColumnSidecar(chain, dataColumnSidecar, gossipSubnet, metrics);
+      // Another block root may have been seen for the same tuple while validating
+      assertNotRepeatColumnProposal(chain, dataColumnSidecar, blockRootHex);
+      chain.seenDataColumnSidecars.add(
+        slot,
+        dataColumnBlockHeader.proposerIndex,
+        dataColumnSidecar.index,
+        blockRootHex
+      );
       const blockInput = chain.seenBlockInputCache.getByColumn({
         blockRootHex,
         columnSidecar: dataColumnSidecar,
@@ -1644,4 +1654,26 @@ function getCutoffTimeMs(
     computeTimeAtSlot(chain.config, blockSlot, chain.genesisTime) * 1000 + cutoffMsFromSlotStart - Date.now(),
     0
   );
+}
+
+/**
+ * [IGNORE] The sidecar is the first sidecar for the tuple (block_header.slot, block_header.proposer_index, sidecar.index)
+ * with valid header signature, sidecar inclusion proof, and kzg proof
+ */
+function assertNotRepeatColumnProposal(
+  chain: IBeaconChain,
+  dataColumnSidecar: fulu.DataColumnSidecar,
+  blockRootHex: RootHex
+): void {
+  const {slot, proposerIndex} = dataColumnSidecar.signedBlockHeader.message;
+  const columnIndex = dataColumnSidecar.index;
+  if (chain.seenDataColumnSidecars.isRepeatProposal(slot, proposerIndex, columnIndex, blockRootHex)) {
+    throw new DataColumnSidecarGossipError(GossipAction.IGNORE, {
+      code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL,
+      slot,
+      proposerIndex,
+      columnIndex,
+      root: blockRootHex,
+    });
+  }
 }

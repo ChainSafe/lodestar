@@ -68,6 +68,7 @@ import {
   SeenAttesters,
   SeenBlockProposers,
   SeenContributionAndProof,
+  SeenDataColumnSidecars,
   SeenExecutionPayloadBids,
   SeenPayloadAttesters,
   SeenSyncCommitteeMessages,
@@ -147,6 +148,7 @@ export interface IBeaconChain {
   readonly seenAggregatedAttestations: SeenAggregatedAttestations;
   readonly seenExecutionPayloadBids: SeenExecutionPayloadBids;
   readonly seenBlockProposers: SeenBlockProposers;
+  readonly seenDataColumnSidecars: SeenDataColumnSidecars;
   readonly seenSyncCommitteeMessages: SeenSyncCommitteeMessages;
   readonly seenContributionAndProof: SeenContributionAndProof;
   readonly seenAttestationDatas: SeenAttestationDatas;
