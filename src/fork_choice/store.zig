@@ -563,8 +563,7 @@ pub const Store = struct {
     /// is asked for the justified checkpoint, whose state the caller usually does not have;
     /// the anchor state's balances are the closest substitute. `anchor_state_slot` is as in
     /// `initFromSummary`. The anchor's unrealized checkpoints must equal its realized ones, as
-    /// in `get_forkchoice_store`: the store holds no balances for an unrealized justified
-    /// checkpoint ahead of the justified one.
+    /// in `get_forkchoice_store`.
     pub fn initFromUnfinalizedSummary(
         allocator: Allocator,
         config: *const BeaconConfig,
@@ -574,6 +573,7 @@ pub const Store = struct {
         ancestors: []const AnchorAncestor,
         provider: StateProvider,
     ) !Store {
+        // Init loads no unrealized justified balances, and `pullUpCheckpoints` unwraps them at the epoch start.
         if (!checkpointEql(anchor.unrealized_justified_checkpoint, anchor.justified_checkpoint) or
             !checkpointEql(anchor.unrealized_finalized_checkpoint, anchor.finalized_checkpoint))
         {
