@@ -54,14 +54,18 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
     parentBlockHash: RootHex,
     parentBlockRoot: RootHex
   ): gloas.SignedExecutionPayloadBid | null {
-    const currentSlot = clock.getCurrentSlot();
-    if (slot < currentSlot) {
-      return null;
-    }
-    if (slot === currentSlot && clock.msFromSlot(slot) >= config.getAttestationDueMs(config.getForkName(slot))) {
+    if (isPastServeDeadline(slot)) {
       return null;
     }
     return ledger.getPublishedSignedBid(slot, parentBlockHash, parentBlockRoot);
+  }
+
+  function isPastServeDeadline(slot: Slot): boolean {
+    const currentSlot = clock.getCurrentSlot();
+    return (
+      slot < currentSlot ||
+      (slot === currentSlot && clock.msFromSlot(slot) >= config.getAttestationDueMs(config.getForkName(slot)))
+    );
   }
 
   async function assertValidRequestAuth(
@@ -148,6 +152,13 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
       // Signed blocks are public once broadcast, anyone can submit them again
       if (acceptedBlockRootsBySlot.get(slot)?.has(blockRoot)) {
         return {status: 202};
+      }
+
+      if (isPastServeDeadline(slot)) {
+        throw new ApiError(
+          400,
+          `Invalid signed beacon block: too late, the attestations of slot ${slot} are already due`
+        );
       }
 
       // The block must carry the bid as we signed it, a bid that only keeps our block hash and signature

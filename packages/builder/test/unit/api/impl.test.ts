@@ -377,6 +377,7 @@ describe("builder api", () => {
 
       await expect(builderApi.submitSignedBeaconBlock({signedBlock: {data: signBlock()}})).rejects.toMatchObject({
         statusCode: 400,
+        message: `Invalid signed beacon block: too late, the attestations of slot ${slot} are already due`,
       });
       expect(api.beacon.publishBlockV2).not.toHaveBeenCalled();
     });
