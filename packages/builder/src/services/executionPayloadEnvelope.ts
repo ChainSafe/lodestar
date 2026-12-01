@@ -149,6 +149,8 @@ export function createExecutionPayloadEnvelopeContents({
       builderIndex,
       beaconBlockRoot: fromHex(blockRoot),
       parentBeaconBlockRoot: selectedBid.parentBlockRoot,
+      // From heze the bid commits to the omission claims revealed here
+      ...("omissionClaimsRoot" in selectedBid && {omissionClaims: payload.omissionClaims ?? []}),
     },
     kzgProofs: payload.blobsBundle.proofs,
     blobs: payload.blobsBundle.blobs,

@@ -11,15 +11,11 @@ import {
   getFinalizedExecutionBlockHash,
   getSafeExecutionBlockHash,
 } from "@lodestar/fork-choice";
-import {
-  DataAvailabilityStatus,
-  computeEpochAtSlot,
-  isStatePostGloas,
-  isStatePostHeze,
-} from "@lodestar/state-transition";
-import {RootHex, bellatrix} from "@lodestar/types";
+import {INCLUSION_LIST_COMMITTEE_SIZE, isForkPostHeze} from "@lodestar/params";
+import {DataAvailabilityStatus, computeEpochAtSlot, isStatePostGloas} from "@lodestar/state-transition";
+import {RootHex, heze} from "@lodestar/types";
 import {isErrorAborted, toRootHex} from "@lodestar/utils";
-import {ExecutionPayloadStatus} from "../../execution/index.js";
+import {ExecutionPayloadStatus, IExecutionEngine, InclusionListCheck} from "../../execution/index.js";
 import {getShufflingDependentRoot} from "../../util/dependentRoot.js";
 import {isQueueErrorAborted} from "../../util/queue/index.js";
 import {BeaconChain} from "../chain.js";
@@ -206,8 +202,9 @@ export async function importExecutionPayload(
   // resolved from the parent, which is at or before that slot. Gossip validation only accepts lists whose dependent
   // block is in fork choice, so a dependent root fork choice cannot resolve (below the anchor after checkpoint sync)
   // keys no stored list
-  let inclusionListTransactions: bellatrix.Transactions | undefined;
-  if (isStatePostHeze(blockState)) {
+  // Decided by the fork of the envelope, the state can be past its block's slot and across the heze boundary
+  let inclusionListCheck: InclusionListCheck | undefined;
+  if (isForkPostHeze(fork)) {
     const inclusionListSlot = protoBlock.slot - 1;
     let dependentRoot: RootHex | null = null;
     const parentBlock = this.forkChoice.getBlockHexDefaultStatus(protoBlock.parentRoot);
@@ -227,25 +224,30 @@ export async function importExecutionPayload(
         );
       }
     }
-    inclusionListTransactions =
-      dependentRoot === null
-        ? SerializedList.empty()
-        : this.inclusionListStore.getInclusionListTransactions(inclusionListSlot, dependentRoot, true);
+    inclusionListCheck = {
+      inclusionLists:
+        dependentRoot === null
+          ? Array.from({length: INCLUSION_LIST_COMMITTEE_SIZE}, () => SerializedList.empty())
+          : this.inclusionListStore.getInclusionLists(inclusionListSlot, dependentRoot, true),
+      omissionClaims: (envelope as heze.ExecutionPayloadEnvelope).omissionClaims,
+    };
   }
 
   // 4a. Run EL and signature verification in parallel
   const logCtx = {slot, root: blockRootHex, executionBlock: envelope.payload.blockNumber};
   this.logger.debug("Call engine api newPayload", logCtx);
   const verifyStartSec = Date.now() / 1000;
+  // From heze the engine validates the payload and checks the inclusion list constraints in this one call
+  const newPayloadArgs: Parameters<IExecutionEngine["notifyNewPayload"]> = [
+    fork,
+    envelope.payload,
+    payloadInput.getVersionedHashes(),
+    envelope.parentBeaconBlockRoot,
+    envelope.executionRequests,
+    inclusionListCheck,
+  ];
   const [execResult, signatureValid] = await Promise.all([
-    this.executionEngine.notifyNewPayload(
-      fork,
-      envelope.payload,
-      payloadInput.getVersionedHashes(),
-      envelope.parentBeaconBlockRoot,
-      envelope.executionRequests,
-      inclusionListTransactions
-    ),
+    this.executionEngine.notifyNewPayload(...newPayloadArgs),
 
     opts.validSignature === true
       ? Promise.resolve(true)
@@ -332,25 +334,30 @@ export async function importExecutionPayload(
   // A VALID payload that does not satisfy the inclusion list constraints is still imported, fork choice
   // only records the verdict so should_extend_payload moves the head to the EMPTY variant, which the next
   // proposer builds on.
-  // Recorded before the payload enters fork choice. A VALID response must carry a verdict, an
-  // optimistically imported payload counts as satisfied until the engine validates it, anything else as
-  // unsatisfied. A VALID response without a verdict violates the engine API, it is logged and treated as
-  // satisfied so a non-compliant engine does not orphan every payload
-  if (inclusionListTransactions !== undefined) {
-    if (execResult.status === ExecutionPayloadStatus.VALID && execResult.inclusionListSatisfied == null) {
-      this.logger.warn("Execution engine reported no inclusion list verdict, not enforcing inclusion lists", logCtx);
+  // Recorded before the payload enters fork choice. A VALID response must carry a verdict. For an
+  // optimistically imported payload the verdict stays pending, which does not permit extending the payload,
+  // until the engine validates it. A VALID response without a verdict violates the engine API. Only a
+  // completed verdict counts as satisfaction, so such a payload stays pending and is not extended either
+  if (inclusionListCheck !== undefined) {
+    let satisfied: boolean | null = null;
+    if (execResult.status === ExecutionPayloadStatus.VALID) {
+      if (execResult.inclusionListSatisfied == null) {
+        this.logger.warn(
+          "Execution engine reported VALID without an inclusion list verdict, not extending the payload",
+          logCtx
+        );
+      }
+      satisfied = execResult.inclusionListSatisfied ?? null;
     }
-    const satisfied =
-      execResult.status === ExecutionPayloadStatus.VALID
-        ? (execResult.inclusionListSatisfied ?? true)
-        : execResult.status === ExecutionPayloadStatus.SYNCING || execResult.status === ExecutionPayloadStatus.ACCEPTED;
     this.forkChoice.recordPayloadInclusionListSatisfaction(blockRootHex, satisfied);
-    if (!satisfied) {
-      this.logger.verbose("Payload did not satisfy inclusion list constraints", {
+    if (satisfied !== true) {
+      this.logger.verbose("Payload not recorded as satisfying the inclusion list constraints", {
         ...logCtx,
         blockHash: blockHashHex,
         status: execResult.status,
-        inclusionListTransactions: inclusionListTransactions.length,
+        satisfied,
+        inclusionLists: inclusionListCheck.inclusionLists.filter((list) => list.length > 0).length,
+        omissionClaims: inclusionListCheck.omissionClaims.length,
       });
     }
   }
@@ -384,14 +391,25 @@ export async function importExecutionPayload(
     this.onHeadChanged(prevHead, head);
   }
 
+  if (inclusionListCheck !== undefined) {
+    if (execResult.status === ExecutionPayloadStatus.VALID) {
+      this.executionEngine.retryPendingInclusionListVerdicts().catch((e) => {
+        this.logger.error("Error retrying pending inclusion list verdicts", logCtx, e as Error);
+      });
+    } else {
+      this.executionEngine.retainPendingInclusionListVerdict(blockRootHex, blockHashHex, newPayloadArgs);
+    }
+  }
+
   // 7. Queue notifyForkchoiceUpdate to engine api
   if (
     !this.opts.disableImportExecutionFcU &&
     blockRootHex === head.blockRoot &&
     head.payloadStatus === PayloadStatus.FULL &&
     // Skip a payload that does not satisfy the inclusion list constraints, fork choice keeps the EMPTY
-    // variant as head and the next prepare fcU keeps the engine on the parent payload
-    this.forkChoice.isPayloadInclusionListSatisfied(blockRootHex)
+    // variant as head and the next prepare fcU keeps the engine on the parent payload. A payload with a
+    // pending verdict is still sent, the engine needs it as its sync target
+    this.forkChoice.getPayloadInclusionListSatisfaction(blockRootHex) !== false
   ) {
     const safeBlockHash = getSafeExecutionBlockHash(this.forkChoice, this.logger);
     const finalizedBlockHash = getFinalizedExecutionBlockHash(this.forkChoice);

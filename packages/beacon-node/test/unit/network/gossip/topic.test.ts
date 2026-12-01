@@ -8,6 +8,7 @@ import {
   ForkName,
   GENESIS_EPOCH,
   MAX_ATTESTER_SLASHING_SIZE,
+  MAX_OMISSION_CLAIMS,
   MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE,
   MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE,
   MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE,
@@ -392,6 +393,26 @@ describe("network / gossip / topic", () => {
 
     expect(getMaxSize({type: GossipType.execution_payload_bid, boundary, encoding})).toBe(
       MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE
+    );
+  });
+
+  it("should allow the omission claims on top of the payload size limit post-Heze", () => {
+    const hezeAllowance = 40 * MAX_OMISSION_CLAIMS + 4;
+    const gloasTopic = {
+      type: GossipType.execution_payload,
+      boundary: {fork: ForkName.gloas, epoch: config.GLOAS_FORK_EPOCH},
+      encoding,
+    } as const;
+    const hezeTopic = {
+      type: GossipType.execution_payload,
+      boundary: {fork: ForkName.heze, epoch: config.HEZE_FORK_EPOCH},
+      encoding,
+    } as const;
+
+    expect(getGossipSSZType(hezeTopic)).toBe(ssz.heze.SignedExecutionPayloadEnvelope);
+    expect(getGossipSSZMaxSize(gloasTopic, config, getGossipSSZType(gloasTopic))).toBe(config.MAX_PAYLOAD_SIZE);
+    expect(getGossipSSZMaxSize(hezeTopic, config, getGossipSSZType(hezeTopic))).toBe(
+      config.MAX_PAYLOAD_SIZE + hezeAllowance
     );
   });
 

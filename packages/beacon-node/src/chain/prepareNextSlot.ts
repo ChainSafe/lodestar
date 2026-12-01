@@ -43,6 +43,7 @@ import {
   getPayloadAttributesForSSE,
   getPooledProposerPreferences,
   prepareExecutionPayload,
+  shouldProposerBuildOnFull,
 } from "./produceBlock/produceBlockBody.js";
 import {RegenCaller} from "./regen/index.js";
 
@@ -425,7 +426,7 @@ export class PrepareNextSlotScheduler {
     let stateAfterParentPayload: IBeaconStateViewBellatrix = state;
     if (isStatePostGloas(state)) {
       // Spec: should_build_on_full(store, head, slot) - see produceBlockBody.ts for context.
-      buildOnFull = this.chain.forkChoice.shouldBuildOnFull(head, prepareSlot);
+      buildOnFull = shouldProposerBuildOnFull(this.chain.forkChoice, head, prepareSlot);
       if (buildOnFull) {
         parentBlockHash = state.latestExecutionPayloadBid.blockHash;
         // Skip applying parent payload unless we're proposing the next slot or have to emit payload_attributes events
@@ -642,7 +643,9 @@ export class PrepareNextSlotScheduler {
     const proposerHead = feeRecipient !== undefined || isEpochTransition ? this.chain.predictProposerHead() : headBlock;
     const head = proposerHead.blockRoot !== headBlock.blockRoot ? proposerHead : headBlock;
 
-    const buildOnFull = isForkPostGloas(fork) ? this.chain.forkChoice.shouldBuildOnFull(head, prepareSlot) : null;
+    const buildOnFull = isForkPostGloas(fork)
+      ? shouldProposerBuildOnFull(this.chain.forkChoice, head, prepareSlot)
+      : null;
     const logCtx = {prepareSlot, reason, headRoot: head.blockRoot, buildOnFull};
     if (
       !prepared.failed &&

@@ -23,6 +23,7 @@ import {
   capella,
   deneb,
   gloas,
+  heze,
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
@@ -55,7 +56,14 @@ export type EngineApiRpcParamTypes = {
   engine_newPayloadV3: [ExecutionPayloadRpc, VersionedHashesRpc, DATA];
   engine_newPayloadV4: [ExecutionPayloadRpc, VersionedHashesRpc, DATA, ExecutionRequestsRpc];
   engine_newPayloadV5: [ExecutionPayloadRpc, VersionedHashesRpc, DATA, ExecutionRequestsRpc];
-  engine_newPayloadV6: [ExecutionPayloadRpc, VersionedHashesRpc, DATA, ExecutionRequestsRpc, InclusionListRpc];
+  engine_newPayloadV6: [
+    ExecutionPayloadRpc,
+    VersionedHashesRpc,
+    DATA,
+    ExecutionRequestsRpc,
+    InclusionListsRpc,
+    OmissionClaimRpc[],
+  ];
   /**
    * 1. Object - Payload validity status with respect to the consensus rules:
    *   - blockHash: DATA, 32 Bytes - block hash value of the payload
@@ -90,6 +98,7 @@ export type EngineApiRpcParamTypes = {
   engine_getPayloadV4: [QUANTITY];
   engine_getPayloadV5: [QUANTITY];
   engine_getPayloadV6: [QUANTITY];
+  engine_getPayloadV7: [QUANTITY];
 
   /**
    * 1. Array of DATA - Array of block_hash field values of the ExecutionPayload structure
@@ -154,6 +163,7 @@ export type EngineApiRpcReturnTypes = {
   engine_getPayloadV4: ExecutionPayloadResponse;
   engine_getPayloadV5: ExecutionPayloadResponse;
   engine_getPayloadV6: ExecutionPayloadResponse;
+  engine_getPayloadV7: ExecutionPayloadResponse;
 
   engine_getPayloadBodiesByHashV2: (ExecutionPayloadBodyV2Rpc | null)[];
 
@@ -171,6 +181,8 @@ type ExecutionPayloadRpcWithValue = {
   blobsBundle?: BlobsBundleRpc;
   executionRequests?: ExecutionRequestsRpc;
   shouldOverrideBuilder?: boolean;
+  /** engine_getPayloadV7 (HEZE): omission claims the builder commits to in its bid */
+  omissionClaims?: OmissionClaimRpc[];
 };
 type ExecutionPayloadResponse = ExecutionPayloadRpcWithValue;
 
@@ -271,12 +283,22 @@ export type PayloadAttributesRpc = {
   slotNumber?: QUANTITY;
   /** QUANTITY, 64 Bits - target value for the gasLimit field of the new payload (GLOAS, execution-apis#796) */
   targetGasLimit?: QUANTITY;
-  /** Array of DATA - transactions that the built payload must include (PayloadAttributesV5, HEZE) */
-  inclusionListTransactions?: InclusionListRpc;
+  /** Array of Array of DATA - one transaction list per inclusion list committee position (PayloadAttributesV5, HEZE) */
+  inclusionLists?: InclusionListsRpc;
 };
 
 /** Array of DATA - array of transaction objects */
 export type InclusionListRpc = DATA[];
+
+/** Exactly INCLUSION_LIST_COMMITTEE_SIZE transaction lists in committee position order, empty where no list applies */
+export type InclusionListsRpc = InclusionListRpc[];
+
+export type OmissionClaimRpc = {
+  /** DATA, 32 Bytes - hash of the claimed inclusion list transaction */
+  transactionHash: DATA;
+  /** QUANTITY, 64 Bits - index in the payload transactions at which the omission is evaluated */
+  evaluationIndex: QUANTITY;
+};
 
 export type ClientVersionRpc = {
   /** ClientCode */
@@ -356,12 +378,14 @@ export function parseExecutionPayload(
   blobsBundle?: BlobsBundle;
   executionRequests?: ExecutionRequests;
   shouldOverrideBuilder?: boolean;
+  omissionClaims?: heze.OmissionClaims;
 } {
   let data: ExecutionPayloadRpc;
   let executionPayloadValue: Wei;
   let blobsBundle: BlobsBundle | undefined;
   let executionRequests: ExecutionRequests | undefined;
   let shouldOverrideBuilder: boolean;
+  let omissionClaims: heze.OmissionClaims | undefined;
 
   if (hasPayloadValue(response)) {
     executionPayloadValue = quantityToBigint(response.blockValue);
@@ -371,6 +395,7 @@ export function parseExecutionPayload(
       ? deserializeExecutionRequests(fork, response.executionRequests)
       : undefined;
     shouldOverrideBuilder = response.shouldOverrideBuilder ?? false;
+    omissionClaims = response.omissionClaims ? deserializeOmissionClaims(response.omissionClaims) : undefined;
   } else {
     data = response;
     // Just set it to zero as default
@@ -445,7 +470,14 @@ export function parseExecutionPayload(
     (executionPayload as gloas.ExecutionPayload).slotNumber = quantityToNum(slotNumber);
   }
 
-  return {executionPayload, executionPayloadValue, blobsBundle, executionRequests, shouldOverrideBuilder};
+  return {
+    executionPayload,
+    executionPayloadValue,
+    blobsBundle,
+    executionRequests,
+    shouldOverrideBuilder,
+    omissionClaims,
+  };
 }
 
 export function serializePayloadAttributes(data: PayloadAttributes): PayloadAttributesRpc {
@@ -457,9 +489,7 @@ export function serializePayloadAttributes(data: PayloadAttributes): PayloadAttr
     parentBeaconBlockRoot: data.parentBeaconBlockRoot ? bytesToData(data.parentBeaconBlockRoot) : undefined,
     slotNumber: data.slotNumber !== undefined ? numToQuantity(data.slotNumber) : undefined,
     targetGasLimit: data.targetGasLimit !== undefined ? numToQuantity(data.targetGasLimit) : undefined,
-    inclusionListTransactions: data.inclusionListTransactions
-      ? serializeInclusionList(data.inclusionListTransactions)
-      : undefined,
+    inclusionLists: data.inclusionLists ? serializeInclusionLists(data.inclusionLists) : undefined,
   };
 }
 
@@ -475,6 +505,28 @@ export function deserializeInclusionList(data: InclusionListRpc): bellatrix.Tran
   return SerializedList.fromArray(data.map((transaction) => dataToBytes(transaction, null)));
 }
 
+export function serializeInclusionLists(data: bellatrix.Transactions[]): InclusionListsRpc {
+  return data.map(serializeInclusionList);
+}
+
+export function deserializeInclusionLists(data: InclusionListsRpc): bellatrix.Transactions[] {
+  return data.map(deserializeInclusionList);
+}
+
+export function serializeOmissionClaims(data: heze.OmissionClaims): OmissionClaimRpc[] {
+  return data.map((claim) => ({
+    transactionHash: bytesToData(claim.transactionHash),
+    evaluationIndex: numToQuantity(claim.evaluationIndex),
+  }));
+}
+
+export function deserializeOmissionClaims(data: OmissionClaimRpc[]): heze.OmissionClaims {
+  return data.map((claim) => ({
+    transactionHash: dataToBytes(claim.transactionHash, 32),
+    evaluationIndex: quantityToBigint(claim.evaluationIndex),
+  }));
+}
+
 export function deserializePayloadAttributes(data: PayloadAttributesRpc): PayloadAttributes {
   return {
     timestamp: quantityToNum(data.timestamp),
@@ -486,9 +538,7 @@ export function deserializePayloadAttributes(data: PayloadAttributesRpc): Payloa
     parentBeaconBlockRoot: data.parentBeaconBlockRoot ? dataToBytes(data.parentBeaconBlockRoot, 32) : undefined,
     slotNumber: data.slotNumber !== undefined ? quantityToNum(data.slotNumber) : undefined,
     targetGasLimit: data.targetGasLimit !== undefined ? quantityToBigint(data.targetGasLimit) : undefined,
-    inclusionListTransactions: data.inclusionListTransactions
-      ? deserializeInclusionList(data.inclusionListTransactions)
-      : undefined,
+    inclusionLists: data.inclusionLists ? deserializeInclusionLists(data.inclusionLists) : undefined,
   };
 }
 

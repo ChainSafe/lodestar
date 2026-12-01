@@ -1,7 +1,8 @@
 import {describe, expect, it} from "vitest";
 import {ContainerType, SerializedList, Type} from "@chainsafe/ssz";
+import {createChainForkConfig} from "@lodestar/config";
 import {ForkName, isForkPostGloas} from "@lodestar/params";
-import {gloas, ssz, sszTypesFor} from "@lodestar/types";
+import {gloas, heze, ssz, sszTypesFor} from "@lodestar/types";
 import {EnvelopeReconstructionError, EnvelopeReconstructionErrorCode} from "../../../src/chain/errors/index.js";
 import {decodeArchivedEnvelope, encodeArchivedHeaderEnvelope} from "../../../src/db/repositories/index.js";
 import type {ExecutionPayloadBodies} from "../../../src/util/headerEnvelope.js";
@@ -86,14 +87,55 @@ describe("headerEnvelope", () => {
   });
 
   it("archive framing round-trips: raw full bytes stay full, prefixed header decodes to the header envelope", () => {
-    const full = generateSignedExecutionPayloadEnvelope(8);
+    const config = createChainForkConfig({GLOAS_FORK_EPOCH: 0});
+    const slot = 8;
+    const full = generateSignedExecutionPayloadEnvelope(slot);
     const fullBytes = ssz.gloas.SignedExecutionPayloadEnvelope.serialize(full);
-    expect(decodeArchivedEnvelope(fullBytes).envelopeBytes).toBe(fullBytes);
+    expect(decodeArchivedEnvelope(config, slot, fullBytes).envelopeBytes).toBe(fullBytes);
 
     const headerEnvelope = toSignedHeaderEnvelope(full);
-    const decoded = decodeArchivedEnvelope(encodeArchivedHeaderEnvelope(headerEnvelope)).headerEnvelope;
+    const decoded = decodeArchivedEnvelope(
+      config,
+      slot,
+      encodeArchivedHeaderEnvelope(config, headerEnvelope)
+    ).headerEnvelope;
     if (decoded === undefined) throw Error("expected a header entry");
     expect(ssz.gloas.SignedExecutionPayloadHeaderEnvelope.equals(decoded, headerEnvelope)).toBe(true);
+  });
+
+  it("archive framing keeps the omission claims of a heze envelope", () => {
+    const config = createChainForkConfig({GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 0});
+    const slot = 8;
+    const full: heze.SignedExecutionPayloadEnvelope = {
+      message: {
+        ...generateSignedExecutionPayloadEnvelope(slot).message,
+        omissionClaims: [{transactionHash: new Uint8Array(32).fill(0x11), evaluationIndex: 3n}],
+      },
+      signature: new Uint8Array(96).fill(0x22),
+    };
+
+    const headerEnvelope = toSignedHeaderEnvelope(full) as heze.SignedExecutionPayloadHeaderEnvelope;
+    const decoded = decodeArchivedEnvelope(
+      config,
+      slot,
+      encodeArchivedHeaderEnvelope(config, headerEnvelope)
+    ).headerEnvelope;
+    if (decoded === undefined) throw Error("expected a header entry");
+    expect(
+      ssz.heze.SignedExecutionPayloadHeaderEnvelope.equals(
+        decoded as heze.SignedExecutionPayloadHeaderEnvelope,
+        headerEnvelope
+      )
+    ).toBe(true);
+
+    const rebuilt = signedHeaderEnvelopeToFull(decoded, bodiesOf(full));
+    expect(ssz.heze.SignedExecutionPayloadEnvelope.equals(rebuilt as heze.SignedExecutionPayloadEnvelope, full)).toBe(
+      true
+    );
+    // Same field positions, so the header form hashes to the envelope root
+    expect(ssz.heze.ExecutionPayloadHeaderEnvelope.hashTreeRoot(headerEnvelope.message)).toEqual(
+      ssz.heze.ExecutionPayloadEnvelope.hashTreeRoot(full.message)
+    );
   });
 
   it("header envelope round-trips through bytes", () => {

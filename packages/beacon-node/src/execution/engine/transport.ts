@@ -1,9 +1,10 @@
 import {ForkName} from "@lodestar/params";
-import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei, bellatrix} from "@lodestar/types";
+import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei, bellatrix, heze} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {
   ClientVersion,
   ForkchoiceUpdatedResult,
+  InclusionListCheck,
   PayloadAttributes,
   PayloadId,
   PayloadStatusResult,
@@ -18,6 +19,7 @@ export type GetPayloadResult = {
   blobsBundle?: BlobsBundle;
   executionRequests?: ExecutionRequests;
   shouldOverrideBuilder?: boolean;
+  omissionClaims?: heze.OmissionClaims;
 };
 
 /**
@@ -34,7 +36,7 @@ export interface IEngineTransport {
     versionedHashes?: VersionedHashes,
     parentBeaconBlockRoot?: Root,
     executionRequests?: ExecutionRequests,
-    inclusionListTransactions?: bellatrix.Transactions
+    inclusionListCheck?: InclusionListCheck
   ): Promise<PayloadStatusResult>;
 
   forkchoiceUpdated(

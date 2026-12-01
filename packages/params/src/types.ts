@@ -116,6 +116,7 @@ export type BeaconPreset = {
 
   // HEZE
   INCLUSION_LIST_COMMITTEE_SIZE: number;
+  MAX_OMISSION_CLAIMS: number;
   MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE: number;
   MAX_SIGNED_INCLUSION_LIST_SIZE: number;
 };

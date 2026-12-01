@@ -48,6 +48,7 @@ import {
   Root,
   RootHex,
   SignedBeaconBlock,
+  SignedExecutionPayloadHeaderEnvelope,
   Slot,
   Status,
   UintNum64,
@@ -984,7 +985,7 @@ export class BeaconChain implements IBeaconChain {
     onMiss: ReconstructMissPolicy = "throw"
   ): Promise<(Uint8Array | null)[]> {
     const out: (Uint8Array | null)[] = new Array(requests.length).fill(null);
-    const headerEnvelopes: gloas.SignedExecutionPayloadHeaderEnvelope[] = [];
+    const headerEnvelopes: SignedExecutionPayloadHeaderEnvelope[] = [];
     const headerEnvelopeIdxs: number[] = [];
 
     for (let i = 0; i < requests.length; i++) {
@@ -993,7 +994,9 @@ export class BeaconChain implements IBeaconChain {
       const payloadInput = this.seenPayloadEnvelopeInputCache.get(blockRootHex);
       if (payloadInput?.hasPayloadEnvelope()) {
         const envelope = payloadInput.getPayloadEnvelope();
-        out[i] = this.serializedCache.get(envelope) ?? ssz.gloas.SignedExecutionPayloadEnvelope.serialize(envelope);
+        out[i] =
+          this.serializedCache.get(envelope) ??
+          this.config.getForkTypes<ForkPostGloas>(blockSlot).SignedExecutionPayloadEnvelope.serialize(envelope);
         continue;
       }
 
@@ -1006,7 +1009,7 @@ export class BeaconChain implements IBeaconChain {
       const archivedBytes = await this.db.executionPayloadEnvelopeArchive.getBinary(blockSlot);
       if (archivedBytes === null) continue;
 
-      const archived = decodeArchivedEnvelope(archivedBytes);
+      const archived = decodeArchivedEnvelope(this.config, blockSlot, archivedBytes);
       if (archived.envelopeBytes !== undefined) {
         out[i] = archived.envelopeBytes;
         continue;
@@ -1030,7 +1033,9 @@ export class BeaconChain implements IBeaconChain {
           );
           continue;
         }
-        out[headerEnvelopeIdxs[j]] = ssz.gloas.SignedExecutionPayloadEnvelope.serialize(result);
+        out[headerEnvelopeIdxs[j]] = this.config
+          .getForkTypes<ForkPostGloas>(result.message.payload.slotNumber)
+          .SignedExecutionPayloadEnvelope.serialize(result);
       }
     }
 
@@ -1051,9 +1056,11 @@ export class BeaconChain implements IBeaconChain {
 
     const archivedBytes = await this.db.executionPayloadEnvelopeArchive.getBinary(blockSlot);
     if (archivedBytes === null) return null;
-    const archived = decodeArchivedEnvelope(archivedBytes);
+    const archived = decodeArchivedEnvelope(this.config, blockSlot, archivedBytes);
     if (archived.envelopeBytes !== undefined) {
-      return ssz.gloas.SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes);
+      return this.config
+        .getForkTypes<ForkPostGloas>(blockSlot)
+        .SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes);
     }
     const [result] = await reconstructExecutionPayloadEnvelopes(this.executionEngine, this.metrics, [
       archived.headerEnvelope,
@@ -1083,9 +1090,11 @@ export class BeaconChain implements IBeaconChain {
     if (archivedBytes === null) {
       throw Error(`Parent execution payload envelope not found slot=${parentBlockSlot}, root=${parentBlockRootHex}`);
     }
-    const archived = decodeArchivedEnvelope(archivedBytes);
+    const archived = decodeArchivedEnvelope(this.config, parentBlockSlot, archivedBytes);
     return archived.envelopeBytes !== undefined
-      ? ssz.gloas.SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes).message.executionRequests
+      ? this.config
+          .getForkTypes<ForkPostGloas>(parentBlockSlot)
+          .SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes).message.executionRequests
       : archived.headerEnvelope.message.executionRequests;
   }
 
@@ -1595,7 +1604,7 @@ export class BeaconChain implements IBeaconChain {
     const blockRoot = toRootHex(envelope.beaconBlockRoot);
     void this.persistSszObject(
       "ExecutionPayloadEnvelope",
-      ssz.gloas.ExecutionPayloadEnvelope.serialize(envelope),
+      this.config.getForkTypes<ForkPostGloas>(envelope.payload.slotNumber).ExecutionPayloadEnvelope.serialize(envelope),
       blockRoot,
       "produced_execution_payload_envelope"
     ).catch((e) => {

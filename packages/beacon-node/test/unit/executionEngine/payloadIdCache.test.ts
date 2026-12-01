@@ -10,22 +10,16 @@ describe("PayloadIdCache", () => {
     suggestedFeeRecipient: "0x04",
   };
 
-  it("misses when the inclusion list transactions differ from the prepared payload", () => {
+  it("misses when the inclusion lists differ from the prepared payload", () => {
     const cache = new PayloadIdCache();
-    cache.add({...attributes, inclusionListTransactions: SerializedList.fromArray([Uint8Array.of(0xaa)])}, "0x1234");
+    const list = (...bytes: number[]) => SerializedList.fromArray(bytes.map((byte) => Uint8Array.of(byte)));
+    cache.add({...attributes, inclusionLists: [list(0xaa), list()]}, "0x1234");
 
-    expect(
-      cache.get({...attributes, inclusionListTransactions: SerializedList.fromArray([Uint8Array.of(0xaa)])})
-    ).toMatchObject({payloadId: "0x1234"});
-    expect(
-      cache.get({...attributes, inclusionListTransactions: SerializedList.fromArray([Uint8Array.of(0xab)])})
-    ).toBeUndefined();
-    expect(
-      cache.get({
-        ...attributes,
-        inclusionListTransactions: SerializedList.fromArray([Uint8Array.of(0xaa), Uint8Array.of(0xbb)]),
-      })
-    ).toBeUndefined();
+    expect(cache.get({...attributes, inclusionLists: [list(0xaa), list()]})).toMatchObject({payloadId: "0x1234"});
+    expect(cache.get({...attributes, inclusionLists: [list(0xab), list()]})).toBeUndefined();
+    expect(cache.get({...attributes, inclusionLists: [list(0xaa, 0xbb), list()]})).toBeUndefined();
+    // The same transaction at another committee position is a different set of lists
+    expect(cache.get({...attributes, inclusionLists: [list(), list(0xaa)]})).toBeUndefined();
     expect(cache.get(attributes)).toBeUndefined();
   });
 

@@ -283,12 +283,18 @@ export interface IForkChoice {
   shouldBuildOnFull(head: ProtoBlock, slot: Slot): boolean;
   /** Spec: is_proposer_equivocation(store, root) */
   isProposerEquivocation(block: ProtoBlock): boolean;
-  /** Inclusion list verdict for the payload of `blockRoot`, as reported by the execution engine. True if it changed */
-  recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean): boolean;
-  /** True once the payload is delivered and not recorded unsatisfied */
+  /**
+   * Inclusion list verdict for the payload of `blockRoot`, as reported by the execution engine. `null` records a
+   * pending verdict, the engine has not completed execution validation. True if it changed
+   */
+  recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean | null): boolean;
+  /** True once the payload is delivered and neither recorded unsatisfied nor pending */
   isPayloadInclusionListSatisfied(blockRoot: RootHex): boolean;
-  /** Engine verdict recorded for the payload of `blockRoot`, null when none was recorded */
-  getPayloadInclusionListSatisfaction(blockRoot: RootHex): boolean | null;
+  /**
+   * Engine verdict recorded for the payload of `blockRoot`: `null` while pending, `undefined` when the block is
+   * not subject to inclusion list constraints
+   */
+  getPayloadInclusionListSatisfaction(blockRoot: RootHex): boolean | null | undefined;
   getFinalizedBlock(): ProtoBlock;
   getJustifiedBlock(): ProtoBlock;
   getFinalizedCheckpointSlot(): Slot;

@@ -203,4 +203,152 @@ describe("ForkChoiceExecutionEngine", () => {
       expect(recomputeHeadAfterELInvalidResponse).toHaveBeenCalledOnce();
     });
   });
+
+  describe("pending inclusion list verdicts", () => {
+    const blockRoot = "0x" + "11".repeat(32);
+    const blockHash = "0x" + "22".repeat(32);
+    const newPayloadArgs = [ForkName.heze, {}, [], new Uint8Array(32), {}, {inclusionLists: [], omissionClaims: []}];
+
+    function setupPending(executionStatus: ExecutionStatus | null) {
+      const notifyNewPayload = vi.fn();
+      const notifyForkchoiceUpdate = vi.fn().mockResolvedValue(fcuResult(ExecutionPayloadStatus.VALID));
+      const getBlockHexAndBlockHash = vi
+        .fn()
+        .mockReturnValue(executionStatus === null ? null : ({executionStatus} as ProtoBlock));
+      const validateLatestHash = vi.fn().mockReturnValue({applied: true});
+      const recordPayloadInclusionListSatisfaction = vi.fn().mockReturnValue(true);
+      const recomputeHeadAfterELInvalidResponse = vi.fn();
+      const engine = new ForkChoiceExecutionEngine(
+        {notifyNewPayload, notifyForkchoiceUpdate} as unknown as IExecutionEngine,
+        {
+          forkChoice: {
+            getBlockHexAndBlockHash,
+            validateLatestHash,
+            recordPayloadInclusionListSatisfaction,
+          } as unknown as IForkChoice,
+          recomputeHeadAfterELInvalidResponse,
+          logger,
+          metrics: null,
+        }
+      );
+      engine.retainPendingInclusionListVerdict(
+        blockRoot,
+        blockHash,
+        newPayloadArgs as unknown as Parameters<IExecutionEngine["notifyNewPayload"]>
+      );
+      return {
+        engine,
+        notifyNewPayload,
+        validateLatestHash,
+        recordPayloadInclusionListSatisfaction,
+        recomputeHeadAfterELInvalidResponse,
+      };
+    }
+
+    it("repeats the call with the retained inputs and records the completed verdict", async () => {
+      const t = setupPending(ExecutionStatus.Syncing);
+      t.notifyNewPayload.mockResolvedValue({
+        status: ExecutionPayloadStatus.VALID,
+        latestValidHash: blockHash,
+        validationError: null,
+        inclusionListSatisfied: false,
+      });
+
+      await t.engine.retryPendingInclusionListVerdicts();
+
+      expect(t.notifyNewPayload).toHaveBeenCalledWith(...newPayloadArgs);
+      expect(t.validateLatestHash).toHaveBeenCalledWith({
+        executionStatus: ExecutionStatus.Valid,
+        latestValidExecHash: blockHash,
+        blockRoot,
+      });
+      expect(t.recordPayloadInclusionListSatisfaction).toHaveBeenCalledWith(blockRoot, false);
+      expect(t.recomputeHeadAfterELInvalidResponse).toHaveBeenCalledTimes(1);
+
+      // The verdict is recorded once, the retained inputs are dropped
+      await t.engine.retryPendingInclusionListVerdicts();
+      expect(t.notifyNewPayload).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the inputs while the engine has still not validated the payload", async () => {
+      const t = setupPending(ExecutionStatus.Syncing);
+      t.notifyNewPayload.mockResolvedValue({
+        status: ExecutionPayloadStatus.SYNCING,
+        latestValidHash: null,
+        validationError: null,
+      });
+
+      await t.engine.retryPendingInclusionListVerdicts();
+      expect(t.recordPayloadInclusionListSatisfaction).not.toHaveBeenCalled();
+      expect(t.recomputeHeadAfterELInvalidResponse).not.toHaveBeenCalled();
+
+      await t.engine.retryPendingInclusionListVerdicts();
+      expect(t.notifyNewPayload).toHaveBeenCalledTimes(2);
+    });
+
+    it("leaves the verdict pending when the engine validates the payload without giving a verdict", async () => {
+      const t = setupPending(ExecutionStatus.Syncing);
+      t.notifyNewPayload.mockResolvedValue({
+        status: ExecutionPayloadStatus.VALID,
+        latestValidHash: blockHash,
+        validationError: null,
+        inclusionListSatisfied: null,
+      });
+
+      await t.engine.retryPendingInclusionListVerdicts();
+      expect(t.recordPayloadInclusionListSatisfaction).not.toHaveBeenCalled();
+      expect(t.recomputeHeadAfterELInvalidResponse).not.toHaveBeenCalled();
+
+      // Asking again cannot produce a verdict, the retained inputs are dropped
+      await t.engine.retryPendingInclusionListVerdicts();
+      expect(t.notifyNewPayload).toHaveBeenCalledTimes(1);
+    });
+
+    it("invalidates the optimistically imported payload when the engine answers INVALID", async () => {
+      const t = setupPending(ExecutionStatus.Syncing);
+      t.notifyNewPayload.mockResolvedValue({
+        status: ExecutionPayloadStatus.INVALID,
+        latestValidHash,
+        validationError: "bad payload",
+      });
+
+      await t.engine.retryPendingInclusionListVerdicts();
+
+      expect(t.validateLatestHash).toHaveBeenCalledWith({
+        executionStatus: ExecutionStatus.Invalid,
+        latestValidExecHash: latestValidHash,
+        invalidateFromBlockRoot: blockRoot,
+        invalidateFromBlockHash: blockHash,
+        judged: LVHInvalidJudged.FromBlock,
+      });
+      expect(t.recordPayloadInclusionListSatisfaction).toHaveBeenCalledWith(blockRoot, false);
+      expect(t.recomputeHeadAfterELInvalidResponse).toHaveBeenCalled();
+    });
+
+    it("drops the inputs of a block that left fork choice or was invalidated", async () => {
+      for (const executionStatus of [null, ExecutionStatus.Invalid]) {
+        const t = setupPending(executionStatus);
+
+        await t.engine.retryPendingInclusionListVerdicts();
+        await t.engine.retryPendingInclusionListVerdicts();
+
+        expect(t.notifyNewPayload, `executionStatus=${executionStatus}`).not.toHaveBeenCalled();
+        expect(t.recordPayloadInclusionListSatisfaction, `executionStatus=${executionStatus}`).not.toHaveBeenCalled();
+      }
+    });
+
+    it("retries once the engine reports a VALID forkchoice head", async () => {
+      const t = setupPending(ExecutionStatus.Valid);
+      t.notifyNewPayload.mockResolvedValue({
+        status: ExecutionPayloadStatus.VALID,
+        latestValidHash: blockHash,
+        validationError: null,
+        inclusionListSatisfied: true,
+      });
+
+      await notifyFcu(t.engine);
+      await vi.waitFor(() => expect(t.recordPayloadInclusionListSatisfaction).toHaveBeenCalledWith(blockRoot, true));
+      expect(t.validateLatestHash).not.toHaveBeenCalled();
+    });
+  });
 });

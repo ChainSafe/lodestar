@@ -1,10 +1,11 @@
 import {BeaconConfig} from "@lodestar/config";
+import {isForkPostHeze} from "@lodestar/params";
 import {
   type IBeaconStateViewGloas,
   computeTimeAtSlot,
   getExecutionPayloadEnvelopeSignatureSet,
 } from "@lodestar/state-transition";
-import {gloas, ssz} from "@lodestar/types";
+import {gloas, heze, ssz} from "@lodestar/types";
 import {byteArrayEquals, toHex, toRootHex} from "@lodestar/utils";
 import {IBlsVerifier} from "../bls/index.js";
 
@@ -86,6 +87,20 @@ export function verifyExecutionPayloadEnvelope(
       `Slot mismatch between payload and latest block header payload=${payload.slotNumber} latestBlockHeader=${blockSlot}`
     );
   }
+  // [New in Heze:EIP7805] Verify omission_claims_root matches bid commitment. Decided by the fork of the block,
+  // the state can be past the block's slot and across the heze boundary
+  if (isForkPostHeze(config.getForkName(blockSlot))) {
+    const omissionClaimsRoot = ssz.heze.OmissionClaims.hashTreeRoot(
+      (envelope as heze.ExecutionPayloadEnvelope).omissionClaims
+    );
+    const bidOmissionClaimsRoot = (bid as heze.ExecutionPayloadBid).omissionClaimsRoot;
+    if (!byteArrayEquals(omissionClaimsRoot, bidOmissionClaimsRoot)) {
+      throw new Error(
+        `Omission claims root mismatch envelope=${toRootHex(omissionClaimsRoot)} bid=${toRootHex(bidOmissionClaimsRoot)}`
+      );
+    }
+  }
+
   if (!byteArrayEquals(payload.parentHash, state.latestBlockHash)) {
     throw new Error(
       `Parent hash mismatch between payload and state payload=${toRootHex(payload.parentHash)} state=${toRootHex(state.latestBlockHash)}`

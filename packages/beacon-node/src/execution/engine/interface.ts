@@ -17,6 +17,7 @@ import {
   Wei,
   bellatrix,
   capella,
+  heze,
 } from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {LodestarError} from "@lodestar/utils";
@@ -85,7 +86,7 @@ export type ExecutePayloadResponse =
       status: ExecutionPayloadStatus.VALID;
       latestValidHash: RootHex;
       validationError: null;
-      /** PayloadStatusV2: whether the payload satisfied the inclusion list constraints */
+      /** PayloadStatusV2: the completed inclusion list verdict of `engine_newPayloadV6` */
       inclusionListSatisfied?: boolean | null;
     }
   | {status: ExecutionPayloadStatus.INVALID; latestValidHash: RootHex | null; validationError: string | null}
@@ -102,7 +103,7 @@ export type PayloadStatusResult = {
   status: ExecutionPayloadStatus;
   latestValidHash: RootHex | null;
   validationError: string | null;
-  /** PayloadStatusV2: whether a VALID payload satisfied the inclusion list constraints, null otherwise */
+  /** PayloadStatusV2 of `engine_newPayloadV6`: the completed inclusion list verdict of a VALID payload, null otherwise */
   inclusionListSatisfied?: boolean | null;
 };
 
@@ -126,8 +127,22 @@ export type PayloadAttributes = {
   parentBeaconBlockRoot?: Uint8Array;
   slotNumber?: number; // EIP-7843
   targetGasLimit?: bigint; // GLOAS (PayloadAttributesV4, execution-apis#796)
-  /** Transactions the built payload must include (PayloadAttributesV5, HEZE:EIP-7805) */
-  inclusionListTransactions?: bellatrix.Transactions;
+  /**
+   * One transaction list per inclusion list committee position, empty where no list applies. The built payload
+   * must satisfy the inclusion list constraints with respect to them (PayloadAttributesV5, HEZE:EIP-7805)
+   */
+  inclusionLists?: bellatrix.Transactions[];
+};
+
+/**
+ * Inputs of the inclusion list check that `engine_newPayloadV6` runs with payload validation. `omissionClaims` are the
+ * claims the builder committed to and must be passed unchanged, order and duplicates included.
+ * Spec: https://github.com/ethereum/consensus-specs/pull/5698 heze/fork-choice.md#new-is_inclusion_list_satisfied
+ */
+export type InclusionListCheck = {
+  /** One transaction list per inclusion list committee position, empty where no list applies */
+  inclusionLists: bellatrix.Transactions[];
+  omissionClaims: heze.OmissionClaims;
 };
 
 export type VersionedHashes = Uint8Array[];
@@ -171,7 +186,7 @@ export interface IExecutionEngine {
     versionedHashes?: VersionedHashes,
     parentBeaconBlockRoot?: Root,
     executionRequests?: ExecutionRequests,
-    inclusionListTransactions?: bellatrix.Transactions
+    inclusionListCheck?: InclusionListCheck
   ): Promise<ExecutePayloadResponse>;
 
   /**
@@ -221,6 +236,8 @@ export interface IExecutionEngine {
     blobsBundle?: BlobsBundle;
     executionRequests?: ExecutionRequests;
     shouldOverrideBuilder?: boolean;
+    /** Omission claims of the built payload (engine_getPayloadV7, HEZE:EIP-7805) */
+    omissionClaims?: heze.OmissionClaims;
   }>;
 
   /** Amsterdam: includes the block access list; REST returns null for bodies outside the Amsterdam era. */

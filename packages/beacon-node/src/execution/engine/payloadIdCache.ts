@@ -22,14 +22,14 @@ export type WithdrawalV1 = {
   amount: QUANTITY;
 };
 
-type FcuAttributes = {headBlockHash: DATA} & Omit<PayloadAttributesRpc, "withdrawals" | "inclusionListTransactions"> & {
-    inclusionListTransactions?: bellatrix.Transactions;
+type FcuAttributes = {headBlockHash: DATA} & Omit<PayloadAttributesRpc, "withdrawals" | "inclusionLists"> & {
+    inclusionLists?: bellatrix.Transactions[];
   };
 
 export class PayloadIdCache {
   private readonly payloadIdByFcuAttributes = new Map<
     string,
-    PreparedPayloadId & {fullKey: string; inclusionListTransactions?: bellatrix.Transactions}
+    PreparedPayloadId & {fullKey: string; inclusionLists?: bellatrix.Transactions[]}
   >();
 
   getFullKey({headBlockHash, timestamp, prevRandao, suggestedFeeRecipient}: FcuAttributes): string {
@@ -47,12 +47,12 @@ export class PayloadIdCache {
   add(fcuAttributes: FcuAttributes, payloadId: PayloadId): void {
     const key = this.getKey(fcuAttributes);
     const fullKey = this.getFullKey(fcuAttributes);
-    const {inclusionListTransactions} = fcuAttributes;
+    const {inclusionLists} = fcuAttributes;
     this.payloadIdByFcuAttributes.set(key, {
       payloadId,
       preparedAtMs: performance.now(),
       fullKey,
-      inclusionListTransactions,
+      inclusionLists,
     });
   }
 
@@ -66,15 +66,15 @@ export class PayloadIdCache {
     const fullKey = this.getFullKey(fcuAttributes);
     const payloadInfo = this.payloadIdByFcuAttributes.get(key);
     return payloadInfo?.fullKey === fullKey &&
-      isSameInclusionList(payloadInfo.inclusionListTransactions, fcuAttributes.inclusionListTransactions)
+      isSameInclusionLists(payloadInfo.inclusionLists, fcuAttributes.inclusionLists)
       ? {payloadId: payloadInfo.payloadId, preparedAtMs: payloadInfo.preparedAtMs}
       : undefined;
   }
 }
 
-function isSameInclusionList(a?: bellatrix.Transactions, b?: bellatrix.Transactions): boolean {
+function isSameInclusionLists(a?: bellatrix.Transactions[], b?: bellatrix.Transactions[]): boolean {
   if (a === undefined || b === undefined) {
     return a === b;
   }
-  return byteArrayEquals(a.bytes, b.bytes);
+  return a.length === b.length && a.every((list, i) => byteArrayEquals(list.bytes, b[i].bytes));
 }

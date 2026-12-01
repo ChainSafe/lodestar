@@ -1,7 +1,14 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkPostFulu} from "@lodestar/params";
-import {DataColumnSidecar, SignedBeaconBlock, Slot, gloas, isGloasDataColumnSidecar, ssz} from "@lodestar/types";
+import {ForkPostFulu, ForkPostGloas} from "@lodestar/params";
+import {
+  DataColumnSidecar,
+  SignedBeaconBlock,
+  SignedExecutionPayloadEnvelope,
+  SignedExecutionPayloadHeaderEnvelope,
+  Slot,
+  isGloasDataColumnSidecar,
+} from "@lodestar/types";
 import {Logger, fromHex, toHex, toRootHex} from "@lodestar/utils";
 import {isBlockInputColumns} from "../chain/blocks/blockInput/blockInput.js";
 import {BlockInputSource, IBlockInput} from "../chain/blocks/blockInput/types.js";
@@ -194,6 +201,7 @@ export type RebuildMiss = {slot: Slot; reason: "unavailable" | "mismatch"; error
  * Throws ENGINE_UNAVAILABLE if the EL call fails. Either may surface after envelopes were yielded.
  */
 export async function* reconstructExecutionPayloadEnvelopesByRange(
+  config: ChainForkConfig,
   db: IBeaconDb,
   executionEngine: Pick<IExecutionEngine, "getPayloadBodiesByHashV2">,
   logger: Logger,
@@ -205,14 +213,15 @@ export async function* reconstructExecutionPayloadEnvelopesByRange(
   let batch: RangeEntry[] = [];
 
   for await (const {key, value: bytes} of archive.binaryEntriesStream({gte: startSlot, lt: endSlot})) {
-    batch.push({slot: archive.decodeKey(key), ...decodeArchivedEnvelope(bytes)});
+    const slot = archive.decodeKey(key);
+    batch.push({slot, ...decodeArchivedEnvelope(config, slot, bytes)});
     if (batch.length === MAX_BODIES_PER_REQUEST) {
-      yield* reconstructBatch(executionEngine, logger, metrics, batch);
+      yield* reconstructBatch(config, executionEngine, logger, metrics, batch);
       batch = [];
     }
   }
   if (batch.length > 0) {
-    yield* reconstructBatch(executionEngine, logger, metrics, batch);
+    yield* reconstructBatch(config, executionEngine, logger, metrics, batch);
   }
 }
 
@@ -221,12 +230,13 @@ export async function* reconstructExecutionPayloadEnvelopesByRange(
  * RANGE_UNSERVABLE for it
  */
 async function* reconstructBatch(
+  config: ChainForkConfig,
   executionEngine: Pick<IExecutionEngine, "getPayloadBodiesByHashV2">,
   logger: Logger,
   metrics: Metrics | null,
   batch: RangeEntry[]
 ): AsyncIterable<SlotEnvelopeBytes> {
-  const headerEnvelopes: gloas.SignedExecutionPayloadHeaderEnvelope[] = [];
+  const headerEnvelopes: SignedExecutionPayloadHeaderEnvelope[] = [];
   for (const entry of batch) {
     if (entry.headerEnvelope !== undefined) headerEnvelopes.push(entry.headerEnvelope);
   }
@@ -251,7 +261,10 @@ async function* reconstructBatch(
         `archived envelope range unservable from slot=${entry.slot}`
       );
     }
-    yield {slot: entry.slot, envelopeBytes: ssz.gloas.SignedExecutionPayloadEnvelope.serialize(result)};
+    yield {
+      slot: entry.slot,
+      envelopeBytes: config.getForkTypes<ForkPostGloas>(entry.slot).SignedExecutionPayloadEnvelope.serialize(result),
+    };
   }
 }
 
@@ -263,9 +276,9 @@ async function* reconstructBatch(
 export async function reconstructExecutionPayloadEnvelopes(
   executionEngine: Pick<IExecutionEngine, "getPayloadBodiesByHashV2">,
   metrics: Metrics | null,
-  headerEnvelopes: gloas.SignedExecutionPayloadHeaderEnvelope[]
-): Promise<(gloas.SignedExecutionPayloadEnvelope | RebuildMiss)[]> {
-  const out: (gloas.SignedExecutionPayloadEnvelope | RebuildMiss)[] = [];
+  headerEnvelopes: SignedExecutionPayloadHeaderEnvelope[]
+): Promise<(SignedExecutionPayloadEnvelope | RebuildMiss)[]> {
+  const out: (SignedExecutionPayloadEnvelope | RebuildMiss)[] = [];
   for (let i = 0; i < headerEnvelopes.length; i += MAX_BODIES_PER_REQUEST) {
     out.push(
       ...(await reconstructEnvelopesBatch(
@@ -278,7 +291,7 @@ export async function reconstructExecutionPayloadEnvelopes(
   return out;
 }
 
-export function isRebuildMiss(result: gloas.SignedExecutionPayloadEnvelope | RebuildMiss): result is RebuildMiss {
+export function isRebuildMiss(result: SignedExecutionPayloadEnvelope | RebuildMiss): result is RebuildMiss {
   return "reason" in result;
 }
 
@@ -290,8 +303,8 @@ export function isRebuildMiss(result: gloas.SignedExecutionPayloadEnvelope | Reb
 async function reconstructEnvelopesBatch(
   executionEngine: Pick<IExecutionEngine, "getPayloadBodiesByHashV2">,
   metrics: Metrics | null,
-  headerEnvelopes: gloas.SignedExecutionPayloadHeaderEnvelope[]
-): Promise<(gloas.SignedExecutionPayloadEnvelope | RebuildMiss)[]> {
+  headerEnvelopes: SignedExecutionPayloadHeaderEnvelope[]
+): Promise<(SignedExecutionPayloadEnvelope | RebuildMiss)[]> {
   if (headerEnvelopes.length === 0) return [];
   const hashes = headerEnvelopes.map((headerEnvelope) => toRootHex(headerEnvelope.message.payloadHeader.blockHash));
 

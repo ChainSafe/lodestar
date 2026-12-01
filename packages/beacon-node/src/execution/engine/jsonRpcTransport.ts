@@ -6,6 +6,7 @@ import {
   ClientCode,
   ClientVersion,
   ForkchoiceUpdatedResult,
+  InclusionListCheck,
   PayloadAttributes,
   PayloadId,
   PayloadStatusResult,
@@ -27,7 +28,8 @@ import {
   serializeBeaconBlockRoot,
   serializeExecutionPayload,
   serializeExecutionRequests,
-  serializeInclusionList,
+  serializeInclusionLists,
+  serializeOmissionClaims,
   serializePayloadAttributes,
   serializeVersionedHashes,
 } from "./types.js";
@@ -66,7 +68,7 @@ export class JsonRpcEngineTransport implements IEngineTransport {
     versionedHashes?: VersionedHashes,
     parentBeaconBlockRoot?: Root,
     executionRequests?: ExecutionRequests,
-    inclusionListTransactions?: bellatrix.Transactions
+    inclusionListCheck?: InclusionListCheck
   ): Promise<PayloadStatusResult> {
     const serializedExecutionPayload = serializeExecutionPayload(fork, executionPayload);
 
@@ -86,8 +88,8 @@ export class JsonRpcEngineTransport implements IEngineTransport {
           throw Error(`executionRequests required in notifyNewPayload for fork=${fork}`);
         }
         if (ForkSeq[fork] >= ForkSeq.heze) {
-          if (inclusionListTransactions === undefined) {
-            throw Error(`inclusionListTransactions required in notifyNewPayload for fork=${fork}`);
+          if (inclusionListCheck === undefined) {
+            throw Error(`inclusionListCheck required in notifyNewPayload for fork=${fork}`);
           }
           const method = "engine_newPayloadV6";
           return this.rpc.fetchWithRetries<
@@ -101,7 +103,8 @@ export class JsonRpcEngineTransport implements IEngineTransport {
                 serializedVersionedHashes,
                 serializedParentBeaconBlockRoot,
                 serializeExecutionRequests(fork, executionRequests),
-                serializeInclusionList(inclusionListTransactions),
+                serializeInclusionLists(inclusionListCheck.inclusionLists),
+                serializeOmissionClaims(inclusionListCheck.omissionClaims),
               ],
             },
             notifyNewPayloadOpts
@@ -190,8 +193,11 @@ export class JsonRpcEngineTransport implements IEngineTransport {
       case ForkName.fulu:
         method = "engine_getPayloadV5";
         break;
-      default:
+      case ForkName.gloas:
         method = "engine_getPayloadV6";
+        break;
+      default:
+        method = "engine_getPayloadV7";
         break;
     }
     const payloadResponse = await this.rpc.fetchWithRetries<

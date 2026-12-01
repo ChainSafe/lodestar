@@ -36,6 +36,7 @@ function createNative() {
     latestExecutionPayloadBid: {
       ...gloas.latestExecutionPayloadBid,
       inclusionListBits: ssz.heze.ExecutionPayloadBid.defaultValue().inclusionListBits,
+      omissionClaimsRoot: ssz.heze.OmissionClaims.hashTreeRoot([]),
     },
   };
   value.latestExecutionPayloadBid.inclusionListBits.set(15, true);

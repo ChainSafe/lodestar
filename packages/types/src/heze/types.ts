@@ -6,8 +6,17 @@ export type InclusionList = ValueOf<typeof ssz.InclusionList>;
 export type SignedInclusionList = ValueOf<typeof ssz.SignedInclusionList>;
 export type InclusionListsByIndicesRequest = ValueOf<typeof ssz.InclusionListsByIndicesRequest>;
 
+export type OmissionClaim = ValueOf<typeof ssz.OmissionClaim>;
+export type OmissionClaims = ValueOf<typeof ssz.OmissionClaims>;
+export type InclusionLists = ValueOf<typeof ssz.InclusionLists>;
+
 export type ExecutionPayloadBid = ValueOf<typeof ssz.ExecutionPayloadBid>;
 export type SignedExecutionPayloadBid = ValueOf<typeof ssz.SignedExecutionPayloadBid>;
+export type ExecutionPayloadEnvelope = ValueOf<typeof ssz.ExecutionPayloadEnvelope>;
+export type SignedExecutionPayloadEnvelope = ValueOf<typeof ssz.SignedExecutionPayloadEnvelope>;
+export type ExecutionPayloadHeaderEnvelope = ValueOf<typeof ssz.ExecutionPayloadHeaderEnvelope>;
+export type SignedExecutionPayloadHeaderEnvelope = ValueOf<typeof ssz.SignedExecutionPayloadHeaderEnvelope>;
+export type SignedExecutionPayloadEnvelopeContents = ValueOf<typeof ssz.SignedExecutionPayloadEnvelopeContents>;
 
 export type BeaconState = ValueOf<typeof ssz.BeaconState>;
 export type BeaconBlockBody = ValueOf<typeof ssz.BeaconBlockBody>;

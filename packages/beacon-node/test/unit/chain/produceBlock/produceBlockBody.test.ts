@@ -4,7 +4,7 @@ import {createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {ExecutionStatus, ProtoBlock} from "@lodestar/fork-choice";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkName} from "@lodestar/params";
+import {ForkName, INCLUSION_LIST_COMMITTEE_SIZE} from "@lodestar/params";
 import {BeaconStateView, computeTimeAtSlot, createCachedBeaconState, isStatePostFulu} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {fromHex, toHex, toRootHex} from "@lodestar/utils";
@@ -396,7 +396,10 @@ describe("supported payload attributes", () => {
           expect(result.payloadAttributes).not.toHaveProperty("slotNumber");
         }
         if (fork === ForkName.heze)
-          expect(result.payloadAttributes).toHaveProperty("inclusionListTransactions", SerializedList.empty());
+          expect(result.payloadAttributes).toHaveProperty(
+            "inclusionLists",
+            Array.from({length: INCLUSION_LIST_COMMITTEE_SIZE}, () => SerializedList.empty())
+          );
       });
     }
   }

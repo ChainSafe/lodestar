@@ -125,10 +125,12 @@ export class ProtoArray {
    */
   private ptcAttested = new Map<RootHex, BitArray>();
   /**
-   * Execution engine inclusion list verdict per block, recorded on payload import from heze.
+   * Execution engine inclusion list verdict per block, recorded on payload import from heze. `null` while the
+   * engine has not completed execution validation, a pending verdict does not count as satisfied.
+   * Blocks without an entry are not subject to inclusion list constraints (pre-heze payloads and the anchor).
    * Spec: heze/fork-choice.md#modified-store (payload_inclusion_list_satisfaction)
    */
-  private payloadInclusionListSatisfaction = new Map<RootHex, boolean>();
+  private payloadInclusionListSatisfaction = new Map<RootHex, boolean | null>();
 
   constructor({
     pruneThreshold,
@@ -952,7 +954,7 @@ export class ProtoArray {
   }
 
   /** Spec: heze/fork-choice.md#new-record_payload_inclusion_list_satisfaction. Returns whether the verdict changed */
-  recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean): boolean {
+  recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean | null): boolean {
     const previous = this.payloadInclusionListSatisfaction.get(blockRoot);
     this.payloadInclusionListSatisfaction.set(blockRoot, satisfied);
     return previous !== satisfied;
@@ -961,15 +963,22 @@ export class ProtoArray {
   /**
    * Spec: heze/fork-choice.md#new-is_payload_inclusion_list_satisfied
    *
-   * False until the payload is delivered. A delivered payload without a verdict is pre-heze, where
-   * no inclusion list constraints apply.
+   * False until the payload is delivered, and while the engine verdict is pending. A delivered payload without
+   * an entry is pre-heze, where no inclusion list constraints apply.
    */
   isPayloadInclusionListSatisfied(blockRoot: RootHex): boolean {
-    return this.hasPayload(blockRoot) && this.payloadInclusionListSatisfaction.get(blockRoot) !== false;
+    return this.hasPayload(blockRoot) && this.isInclusionListVerdictSatisfied(blockRoot);
   }
 
-  getPayloadInclusionListSatisfaction(blockRoot: RootHex): boolean | null {
-    return this.payloadInclusionListSatisfaction.get(blockRoot) ?? null;
+  /** A pending verdict (`null`) is not satisfied, a block without an entry has no constraints to satisfy */
+  private isInclusionListVerdictSatisfied(blockRoot: RootHex): boolean {
+    const satisfied = this.payloadInclusionListSatisfaction.get(blockRoot);
+    return satisfied === undefined || satisfied === true;
+  }
+
+  /** Recorded verdict: `null` while pending, `undefined` when the block is not subject to inclusion list constraints */
+  getPayloadInclusionListSatisfaction(blockRoot: RootHex): boolean | null | undefined {
+    return this.payloadInclusionListSatisfaction.get(blockRoot);
   }
 
   /**
@@ -990,7 +999,7 @@ export class ProtoArray {
       return false;
     }
 
-    if (this.payloadInclusionListSatisfaction.get(blockRoot) === false) {
+    if (!this.isInclusionListVerdictSatisfied(blockRoot)) {
       return false;
     }
 

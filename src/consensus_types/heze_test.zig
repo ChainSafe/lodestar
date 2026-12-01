@@ -17,6 +17,9 @@ test "Heze preserves generalized indices across removed fields" {
     inline for (gloas.ExecutionPayloadBid.fields) |field| {
         try std.testing.expectEqual(comptime gloas.ExecutionPayloadBid.getFieldGindex(field.name), comptime heze.ExecutionPayloadBid.getFieldGindex(field.name));
     }
+    inline for (gloas.ExecutionPayloadEnvelope.fields) |field| {
+        try std.testing.expectEqual(comptime gloas.ExecutionPayloadEnvelope.getFieldGindex(field.name), comptime heze.ExecutionPayloadEnvelope.getFieldGindex(field.name));
+    }
 }
 
 test "Heze inclusion list request encodes slot root and committee bits" {

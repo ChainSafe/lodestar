@@ -115,8 +115,6 @@ pub const PayloadAttestationMessage = gloas.PayloadAttestationMessage;
 pub const IndexedPayloadAttestation = gloas.IndexedPayloadAttestation;
 pub const ProposerPreferences = gloas.ProposerPreferences;
 pub const SignedProposerPreferences = gloas.SignedProposerPreferences;
-pub const ExecutionPayloadEnvelope = gloas.ExecutionPayloadEnvelope;
-pub const SignedExecutionPayloadEnvelope = gloas.SignedExecutionPayloadEnvelope;
 pub const DataColumnSidecar = gloas.DataColumnSidecar;
 pub const BlobSidecar = gloas.BlobSidecar;
 pub const Builders = gloas.Builders;
@@ -148,6 +146,13 @@ pub const InclusionListsByIndicesRequest = ssz.FixedContainerType(struct {
     indices: InclusionListBits,
 });
 
+pub const OmissionClaim = ssz.FixedContainerType(struct {
+    transaction_hash: p.Bytes32,
+    evaluation_index: p.Uint64,
+});
+
+pub const OmissionClaims = ssz.FixedListType(OmissionClaim, preset.MAX_OMISSION_CLAIMS, .{});
+
 pub const ExecutionPayloadBid = ssz.VariableProgressiveContainerType(struct {
     parent_block_hash: p.Bytes32,
     parent_block_root: p.Root,
@@ -162,10 +167,25 @@ pub const ExecutionPayloadBid = ssz.VariableProgressiveContainerType(struct {
     blob_kzg_commitments: BlobKzgCommitments,
     execution_requests_root: p.Root,
     inclusion_list_bits: InclusionListBits,
-}, &@as([13]u1, @splat(1)));
+    omission_claims_root: p.Root,
+}, &@as([14]u1, @splat(1)));
 
 pub const SignedExecutionPayloadBid = ssz.VariableContainerType(struct {
     message: ExecutionPayloadBid,
+    signature: p.BLSSignature,
+});
+
+pub const ExecutionPayloadEnvelope = ssz.VariableProgressiveContainerType(struct {
+    payload: ExecutionPayload,
+    execution_requests: ExecutionRequests,
+    builder_index: BuilderIndex,
+    beacon_block_root: p.Root,
+    parent_beacon_block_root: p.Root,
+    omission_claims: OmissionClaims,
+}, &@as([6]u1, @splat(1)));
+
+pub const SignedExecutionPayloadEnvelope = ssz.VariableContainerType(struct {
+    message: ExecutionPayloadEnvelope,
     signature: p.BLSSignature,
 });
 

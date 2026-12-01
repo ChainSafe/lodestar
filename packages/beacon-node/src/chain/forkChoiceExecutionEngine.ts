@@ -9,7 +9,7 @@ import {
 import {ForkName, ForkPostFulu} from "@lodestar/params";
 import {RootHex, bellatrix} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
-import {LogDataBasic, Logger} from "@lodestar/utils";
+import {LogDataBasic, Logger, pruneSetToMax} from "@lodestar/utils";
 import {ExecutionPayloadBodyV2} from "../execution/engine/types.js";
 import {DATA} from "../execution/engine/utils.js";
 import {
@@ -25,6 +25,18 @@ import {
 } from "../execution/index.js";
 import {Metrics} from "../metrics/index.js";
 import {ExecutionInvalidSource} from "./forkChoice/index.js";
+
+/**
+ * A pending verdict only matters while its payload can still be extended or built on, which is decided at the
+ * next slot. Older entries are dropped, their verdict no longer changes fork choice.
+ */
+const MAX_PENDING_INCLUSION_LIST_VERDICTS = 4;
+
+/** `engine_newPayloadV6` call the engine answered without a completed inclusion list verdict */
+type PendingInclusionListVerdict = {
+  blockHash: RootHex;
+  newPayloadArgs: Parameters<IExecutionEngine["notifyNewPayload"]>;
+};
 
 export type ForkChoiceExecutionEngineModules = {
   forkChoice: IForkChoice;
@@ -43,6 +55,13 @@ export class ForkChoiceExecutionEngine {
   private readonly recomputeHeadAfterELInvalidResponse: () => void;
   private readonly logger: Logger;
   private readonly metrics: Metrics | null;
+  /**
+   * Payloads imported while the engine could not complete execution validation, by beacon block root. The exact
+   * call inputs are retained, a retry must not substitute a later inclusion list view.
+   * Spec: https://github.com/ethereum/consensus-specs/pull/5698 heze/optimistic-sync.md#new-how-to-track-inclusion-list-satisfaction
+   */
+  private readonly pendingInclusionListVerdicts = new Map<RootHex, PendingInclusionListVerdict>();
+  private retryingInclusionListVerdicts = false;
 
   constructor(
     private readonly engine: IExecutionEngine,
@@ -70,6 +89,93 @@ export class ForkChoiceExecutionEngine {
     ...args: Parameters<IExecutionEngine["notifyNewPayload"]>
   ): ReturnType<IExecutionEngine["notifyNewPayload"]> {
     return this.engine.notifyNewPayload(...args);
+  }
+
+  /**
+   * Keep the inputs of a heze `notifyNewPayload` call the engine answered SYNCING or ACCEPTED. The call is repeated
+   * with the same inputs once the engine reports a VALID payload, to record the inclusion list verdict of `blockRoot`.
+   */
+  retainPendingInclusionListVerdict(
+    blockRoot: RootHex,
+    blockHash: RootHex,
+    newPayloadArgs: Parameters<IExecutionEngine["notifyNewPayload"]>
+  ): void {
+    this.pendingInclusionListVerdicts.set(blockRoot, {blockHash, newPayloadArgs});
+    pruneSetToMax(this.pendingInclusionListVerdicts, MAX_PENDING_INCLUSION_LIST_VERDICTS);
+  }
+
+  /**
+   * Repeat the retained `engine_newPayloadV6` calls. To be called when the engine reported a VALID payload, which
+   * it could not while the retained calls were made.
+   */
+  async retryPendingInclusionListVerdicts(): Promise<void> {
+    if (this.retryingInclusionListVerdicts || this.pendingInclusionListVerdicts.size === 0) {
+      return;
+    }
+    this.retryingInclusionListVerdicts = true;
+    let verdictChanged = false;
+    try {
+      for (const [blockRoot, {blockHash, newPayloadArgs}] of Array.from(this.pendingInclusionListVerdicts)) {
+        const block = this.forkChoice.getBlockHexAndBlockHash(blockRoot, blockHash);
+        if (block === null || block.executionStatus === ExecutionStatus.Invalid) {
+          this.pendingInclusionListVerdicts.delete(blockRoot);
+          continue;
+        }
+
+        const result = await this.engine.notifyNewPayload(...newPayloadArgs);
+        if (result.status !== ExecutionPayloadStatus.VALID && result.status !== ExecutionPayloadStatus.INVALID) {
+          continue;
+        }
+        this.pendingInclusionListVerdicts.delete(blockRoot);
+
+        let satisfied: boolean | null = false;
+        if (result.status === ExecutionPayloadStatus.INVALID) {
+          // The payload was imported optimistically, the verdict has to reach fork choice like any other INVALID
+          this.invalidateExecutionPayloads(
+            {
+              executionStatus: ExecutionStatus.Invalid,
+              latestValidExecHash: result.latestValidHash,
+              invalidateFromBlockRoot: blockRoot,
+              invalidateFromBlockHash: blockHash,
+              judged: LVHInvalidJudged.FromBlock,
+            },
+            ExecutionInvalidSource.newPayload
+          );
+        } else {
+          satisfied = result.inclusionListSatisfied ?? null;
+          if (block.executionStatus === ExecutionStatus.Syncing) {
+            const validated = this.forkChoice.validateLatestHash({
+              executionStatus: ExecutionStatus.Valid,
+              latestValidExecHash: blockHash,
+              blockRoot,
+            });
+            if (!validated.applied) {
+              this.logNotApplied(validated, {source: ExecutionInvalidSource.newPayload, blockRoot, blockHash});
+            }
+          }
+        }
+        if (satisfied === null) {
+          // The engine validated the payload and still gave no verdict, asking again cannot change that
+          this.logger.warn("Execution engine reported VALID without an inclusion list verdict", {blockRoot, blockHash});
+          continue;
+        }
+        this.logger.verbose("Recorded inclusion list verdict of an optimistically imported payload", {
+          blockRoot,
+          blockHash,
+          status: result.status,
+          satisfied,
+        });
+        if (this.forkChoice.recordPayloadInclusionListSatisfaction(blockRoot, satisfied)) {
+          verdictChanged = true;
+        }
+      }
+    } finally {
+      this.retryingInclusionListVerdicts = false;
+    }
+
+    if (verdictChanged) {
+      this.recomputeHeadAfterELInvalidResponse();
+    }
   }
 
   /**
@@ -208,6 +314,11 @@ export class ForkChoiceExecutionEngine {
         if (!result.applied) {
           this.logNotApplied(result, {source: ExecutionInvalidSource.forkchoiceUpdated, headBlockRoot, headBlockHash});
         }
+      }
+      if (status === ExecutionPayloadStatus.VALID) {
+        this.retryPendingInclusionListVerdicts().catch((e) => {
+          this.logger.error("Error retrying pending inclusion list verdicts", {headBlockRoot, headBlockHash}, e);
+        });
       }
     } catch (e) {
       this.logger.error("Error applying forkchoice update result", {headBlockRoot, headBlockHash, status}, e as Error);

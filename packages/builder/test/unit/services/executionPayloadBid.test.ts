@@ -81,6 +81,7 @@ describe("createExecutionPayloadBid", () => {
       blobKzgCommitments: payload.blobsBundle.commitments,
       executionRequestsRoot: ssz.heze.ExecutionRequests.hashTreeRoot(payload.executionRequests),
       inclusionListBits,
+      omissionClaimsRoot: ssz.heze.OmissionClaims.hashTreeRoot([]),
     });
   });
 

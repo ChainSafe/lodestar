@@ -425,9 +425,9 @@ export class ForkChoice implements IForkChoice {
   }
 
   /** Inclusion list verdict for the payload of `blockRoot`, as reported by the execution engine */
-  recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean): boolean {
+  recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean | null): boolean {
     const changed = this.protoArray.recordPayloadInclusionListSatisfaction(blockRoot, satisfied);
-    if (changed && !satisfied) {
+    if (changed && satisfied === false) {
       this.metrics?.forkChoice.unsatisfiedInclusionListBlocks.inc();
       this.logger?.verbose("Payload does not satisfy the inclusion list constraints, not extending it", {blockRoot});
     }
@@ -438,7 +438,7 @@ export class ForkChoice implements IForkChoice {
     return this.protoArray.isPayloadInclusionListSatisfied(blockRoot);
   }
 
-  getPayloadInclusionListSatisfaction(blockRoot: RootHex): boolean | null {
+  getPayloadInclusionListSatisfaction(blockRoot: RootHex): boolean | null | undefined {
     return this.protoArray.getPayloadInclusionListSatisfaction(blockRoot);
   }
 

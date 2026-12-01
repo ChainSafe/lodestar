@@ -4659,7 +4659,7 @@
     - file: packages/beacon-node/src/chain/forkChoice/index.ts
       search: export function initializeForkChoiceFromFinalizedState(
     - file: packages/fork-choice/src/protoArray/protoArray.ts
-      search: private payloadInclusionListSatisfaction = new Map<RootHex, boolean>();
+      search: private payloadInclusionListSatisfaction = new Map<RootHex, boolean | null>();
   spec: |
     <spec fn="get_forkchoice_store" fork="heze" hash="1cd913e3">
     def get_forkchoice_store(anchor_state: BeaconState, anchor_block: BeaconBlock) -> Store:
@@ -12982,7 +12982,7 @@
 - name: record_payload_inclusion_list_satisfaction#heze
   sources:
     - file: packages/fork-choice/src/protoArray/protoArray.ts
-      search: "recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean): boolean {"
+      search: "recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean | null): boolean {"
   spec: |
     <spec fn="record_payload_inclusion_list_satisfaction" fork="heze" hash="c05f1180">
     def record_payload_inclusion_list_satisfaction(

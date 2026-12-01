@@ -152,6 +152,7 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
       engine_getPayloadV4: this.getPayloadV5.bind(this),
       engine_getPayloadV5: this.getPayloadV5.bind(this),
       engine_getPayloadV6: this.getPayloadV5.bind(this),
+      engine_getPayloadV7: this.getPayloadV7.bind(this),
       engine_getPayloadBodiesByHashV2: this.getPayloadBodiesByHashV2.bind(this),
       engine_getClientVersionV1: this.getClientVersionV1.bind(this),
       engine_getBlobsV2: this.getBlobsV2.bind(this),
@@ -428,7 +429,6 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
           status: ExecutionPayloadStatus.VALID,
           latestValidHash: null,
           validationError: null,
-          inclusionListSatisfied: true,
         },
         payloadId: String(payloadId as number),
       };
@@ -442,7 +442,6 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
         status: ExecutionPayloadStatus.VALID,
         latestValidHash: null,
         validationError: null,
-        inclusionListSatisfied: true,
       },
       payloadId: null,
     };
@@ -492,6 +491,13 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
       blobsBundle: payload.blobsBundle,
       executionRequests: payload.executionRequests,
     };
+  }
+
+  /** The mock builds payloads without regard to inclusion lists, so it has no omission to claim */
+  private getPayloadV7(
+    payloadId: EngineApiRpcParamTypes["engine_getPayloadV7"][0]
+  ): EngineApiRpcReturnTypes["engine_getPayloadV7"] {
+    return {...this.getPayloadV5(payloadId), omissionClaims: []};
   }
 
   private getClientVersionV1(

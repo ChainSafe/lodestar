@@ -58,7 +58,8 @@ export function upgradeStateToHeze(stateGloas: CachedBeaconStateGloas): CachedBe
   stateHezeView.builderPendingPayments = stateHezeCloned.builderPendingPayments;
   stateHezeView.builderPendingWithdrawals = stateHezeCloned.builderPendingWithdrawals;
 
-  // [Modified in Heze:EIP7805] inclusion_list_bits = Bitvector[INCLUSION_LIST_COMMITTEE_SIZE]() (default zero)
+  // [Modified in Heze:EIP7805] inclusion_list_bits = Bitvector[INCLUSION_LIST_COMMITTEE_SIZE]() (default zero),
+  // omission_claims_root = hash_tree_root(OmissionClaims())
   const oldBid = stateHezeCloned.latestExecutionPayloadBid;
   const newBid = ssz.heze.ExecutionPayloadBid.defaultViewDU();
   newBid.parentBlockHash = oldBid.parentBlockHash;
@@ -73,6 +74,7 @@ export function upgradeStateToHeze(stateGloas: CachedBeaconStateGloas): CachedBe
   newBid.executionPayment = oldBid.executionPayment;
   newBid.blobKzgCommitments = oldBid.blobKzgCommitments;
   newBid.executionRequestsRoot = oldBid.executionRequestsRoot;
+  newBid.omissionClaimsRoot = ssz.heze.OmissionClaims.hashTreeRoot(ssz.heze.OmissionClaims.defaultValue());
   stateHezeView.latestExecutionPayloadBid = newBid;
 
   stateHezeView.payloadExpectedWithdrawals = stateHezeCloned.payloadExpectedWithdrawals;

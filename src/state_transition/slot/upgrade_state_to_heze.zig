@@ -23,6 +23,7 @@ pub fn upgradeStateToHeze(allocator: std.mem.Allocator, config: *const BeaconCon
     inline for (ct.gloas.ExecutionPayloadBid.fields) |field| {
         @field(bid, field.name) = @field(old_bid, field.name);
     }
+    try ct.heze.OmissionClaims.hashTreeRoot(allocator, &ct.heze.OmissionClaims.default_value, &bid.omission_claims_root);
     try state.inner.setValue("latest_execution_payload_bid", &bid);
     try state.commit();
 

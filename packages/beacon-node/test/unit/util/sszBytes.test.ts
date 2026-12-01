@@ -568,6 +568,37 @@ describe("SignedExecutionPayloadEnvelope SSZ serialized picking", () => {
     });
   }
 
+  it("picks the slot, block root and transaction count of a heze envelope with omission claims", () => {
+    const envelope = ssz.heze.SignedExecutionPayloadEnvelope.defaultValue();
+    envelope.message.payload.slotNumber = 12345;
+    envelope.message.beaconBlockRoot = new Uint8Array(32).fill(0xab);
+    envelope.message.payload.transactions = SerializedList.fromArray([new Uint8Array(3), new Uint8Array(7)]);
+    envelope.message.omissionClaims = [
+      {transactionHash: new Uint8Array(32).fill(0x11), evaluationIndex: 1n},
+      {transactionHash: new Uint8Array(32).fill(0x22), evaluationIndex: 2n},
+    ];
+    const bytes = ssz.heze.SignedExecutionPayloadEnvelope.serialize(envelope);
+
+    expect(getSlotFromExecutionPayloadEnvelopeSerialized(bytes)).toBe(12345);
+    expect(getBeaconBlockRootFromExecutionPayloadEnvelopeSerialized(bytes)).toBe(`0x${"ab".repeat(32)}`);
+    expect(getTransactionCountFromExecutionPayloadEnvelopeSerialized(bytes)).toBe(2);
+  });
+
+  it("returns null when the payload offset is not the fixed size of a known envelope layout", () => {
+    for (const payloadOffset of [0, 79, 81, 83, 85, 1000]) {
+      const bytes = ssz.gloas.SignedExecutionPayloadEnvelope.serialize(
+        ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue()
+      );
+      new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setUint32(100, payloadOffset, true);
+
+      expect(getSlotFromExecutionPayloadEnvelopeSerialized(bytes), `payloadOffset=${payloadOffset}`).toBeNull();
+      expect(
+        getTransactionCountFromExecutionPayloadEnvelopeSerialized(bytes),
+        `payloadOffset=${payloadOffset}`
+      ).toBeNull();
+    }
+  });
+
   it("getSlotFromExecutionPayloadEnvelopeSerialized - invalid data", () => {
     // slotNumber is at offset 712 within the serialized payload (alpha.6: parentBeaconBlockRoot
     // shifted the envelope fixed portion to 80), need at least 720 bytes

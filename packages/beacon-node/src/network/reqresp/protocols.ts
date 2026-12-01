@@ -2,6 +2,7 @@ import {BeaconConfig} from "@lodestar/config";
 import {ForkName, isForkPostGloas} from "@lodestar/params";
 import {ContextBytesFactory, ContextBytesType, Encoding, TypeSizes} from "@lodestar/reqresp";
 import {computeMaxGloasDataColumnSidecarSize} from "../../util/sszBytes.js";
+import {getMaxPayloadSize} from "../util.js";
 import {rateLimitQuotas} from "./rateLimit.js";
 import {ProtocolNoHandler, ReqRespMethod, Version, requestSszTypeByMethod, responseSszTypeByMethod} from "./types.js";
 
@@ -146,7 +147,7 @@ function toProtocol(protocol: ProtocolSummary) {
       encoding: Encoding.SSZ_SNAPPY,
       contextBytes: toContextBytes(protocol.contextBytesType, config),
       inboundRateLimits: rateLimitQuotas(fork, config)[protocol.method],
-      requestSizes: requestType === null ? null : clampTypeSizes(requestType, config.MAX_PAYLOAD_SIZE),
+      requestSizes: requestType === null ? null : clampTypeSizes(requestType, getMaxPayloadSize(config, fork)),
       responseSizes: (fork) =>
         clampResponseTypeSizes(
           responseSszTypeByMethod[protocol.method](fork, protocol.version),
@@ -164,7 +165,7 @@ function clampResponseTypeSizes(
   fork: ForkName,
   config: BeaconConfig
 ): TypeSizes {
-  let maxPayloadSize = config.MAX_PAYLOAD_SIZE;
+  let maxPayloadSize = getMaxPayloadSize(config, fork);
   if (isForkPostGloas(fork)) {
     switch (method) {
       case ReqRespMethod.DataColumnSidecarsByRange:

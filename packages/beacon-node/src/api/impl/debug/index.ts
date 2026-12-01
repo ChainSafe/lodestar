@@ -116,7 +116,7 @@ export function getDebugApi({
                 unrealizedFinalizedRoot: node.unrealizedFinalizedRoot,
                 inclusionListSatisfied:
                   node.payloadStatus === PayloadStatus.FULL
-                    ? forkChoice.getPayloadInclusionListSatisfaction(node.blockRoot)
+                    ? (forkChoice.getPayloadInclusionListSatisfaction(node.blockRoot) ?? null)
                     : null,
               },
             };

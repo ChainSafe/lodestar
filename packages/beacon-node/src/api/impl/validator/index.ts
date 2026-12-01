@@ -84,7 +84,12 @@ import {
 import {ChainEvent, CommonBlockBody} from "../../../chain/index.js";
 import {PooledExecutionPayloadBid} from "../../../chain/opPools/index.js";
 import {PREPARE_NEXT_SLOT_BPS} from "../../../chain/prepareNextSlot.js";
-import {BlockType, ProduceFullDeneb, ProduceFullGloas} from "../../../chain/produceBlock/index.js";
+import {
+  BlockType,
+  ProduceFullDeneb,
+  ProduceFullGloas,
+  shouldProposerBuildOnFull,
+} from "../../../chain/produceBlock/index.js";
 import {RegenCaller} from "../../../chain/regen/index.js";
 import {CheckpointHex} from "../../../chain/stateCache/types.js";
 import {
@@ -991,7 +996,7 @@ export function getValidatorApi(
         })
       );
 
-      const isBuildingOnFull = chain.forkChoice.shouldBuildOnFull(parentBlock, slot);
+      const isBuildingOnFull = shouldProposerBuildOnFull(chain.forkChoice, parentBlock, slot);
       const bidParentBlockHash = isBuildingOnFull ? parentBlock.executionPayloadBlockHash : parentBlock.parentBlockHash;
       // Post-gloas every proposal parent has an execution payload hash
       if (bidParentBlockHash === null) {
@@ -1374,7 +1379,8 @@ export function getValidatorApi(
         ) {
           throw Error(`Missing cached block production result for produced block slot=${slot} blockRoot=${blockRoot}`);
         }
-        const {executionPayload, executionRequests, blobsBundle, parentBlockRoot} = produceResult as ProduceFullGloas;
+        const {executionPayload, executionRequests, blobsBundle, parentBlockRoot, omissionClaims} =
+          produceResult as ProduceFullGloas;
 
         const blockContents: gloas.BlockContents = {
           block: block as gloas.BeaconBlock,
@@ -1384,6 +1390,7 @@ export function getValidatorApi(
             builderIndex: BUILDER_INDEX_SELF_BUILD,
             beaconBlockRoot: fromHex(blockRoot),
             parentBeaconBlockRoot: parentBlockRoot,
+            ...(isForkPostHeze(fork) && {omissionClaims: omissionClaims ?? []}),
           },
           kzgProofs: blobsBundle.proofs,
           blobs: blobsBundle.blobs,
@@ -2418,7 +2425,7 @@ export function getValidatorApi(
         throw Error("Cached block production result is not full block");
       }
 
-      const {executionPayload, executionRequests, parentBlockRoot} = produceResult as ProduceFullGloas;
+      const {executionPayload, executionRequests, parentBlockRoot, omissionClaims} = produceResult as ProduceFullGloas;
 
       if (executionPayload === undefined) {
         // Blocks committing to a builder bid are cached as full but without payload data
@@ -2438,6 +2445,7 @@ export function getValidatorApi(
         builderIndex: BUILDER_INDEX_SELF_BUILD,
         beaconBlockRoot,
         parentBeaconBlockRoot: parentBlockRoot,
+        ...(isForkPostHeze(produceResult.fork) && {omissionClaims: omissionClaims ?? []}),
       };
 
       logger.info("Produced execution payload envelope", {

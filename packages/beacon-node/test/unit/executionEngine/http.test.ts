@@ -1,7 +1,15 @@
 import {fastify} from "fastify";
 import {afterAll, beforeAll, describe, expect, it} from "vitest";
+import {SerializedList} from "@chainsafe/ssz";
 import {Logger} from "@lodestar/logger";
-import {BYTES_PER_FIELD_ELEMENT, CELLS_PER_EXT_BLOB, FIELD_ELEMENTS_PER_BLOB, ForkName} from "@lodestar/params";
+import {
+  BYTES_PER_FIELD_ELEMENT,
+  CELLS_PER_EXT_BLOB,
+  FIELD_ELEMENTS_PER_BLOB,
+  ForkName,
+  INCLUSION_LIST_COMMITTEE_SIZE,
+} from "@lodestar/params";
+import {ssz} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
 import {defaultExecutionEngineHttpOpts} from "../../../src/execution/engine/http.js";
 import {
@@ -193,21 +201,121 @@ describe("ExecutionEngine / http", () => {
     });
   });
 
-  it("notifyForkchoiceUpdate returns the heze inclusion list verdict", async () => {
+  describe("heze inclusion lists and omission claims", () => {
     const hash = "0xb084c10440f05f5a23a55d1d7ebcb1b3892935fb56f23cdc9a7f42c348eed174";
-    returnValue = {
-      jsonrpc: "2.0",
-      id: 67,
-      result: {
-        payloadStatus: {status: "VALID", latestValidHash: hash, validationError: null, inclusionListSatisfied: false},
-        payloadId: "0x",
-      },
-    };
+    const transaction = Uint8Array.of(0x02, 0xaa, 0xbb);
+    // Committee position 1 holds a list, every other position is empty
+    const inclusionLists = Array.from({length: INCLUSION_LIST_COMMITTEE_SIZE}, (_, i) =>
+      SerializedList.fromArray(i === 1 ? [transaction, transaction] : [])
+    );
+    const inclusionListsRpc = inclusionLists.map((_, i) => (i === 1 ? ["0x02aabb", "0x02aabb"] : []));
+    const omissionClaims = [
+      {transactionHash: new Uint8Array(32).fill(0x11), evaluationIndex: 0n},
+      {transactionHash: new Uint8Array(32).fill(0x11), evaluationIndex: 2n ** 64n - 1n},
+    ];
+    const omissionClaimsRpc = [
+      {transactionHash: `0x${"11".repeat(32)}`, evaluationIndex: "0x0"},
+      {transactionHash: `0x${"11".repeat(32)}`, evaluationIndex: "0xffffffffffffffff"},
+    ];
 
-    const result = await executionEngine.notifyForkchoiceUpdate(ForkName.heze, hash, hash, hash);
+    it("notifyNewPayload sends separate inclusion lists and the claims unchanged, and returns the verdict", async () => {
+      returnValue = {
+        jsonrpc: "2.0",
+        id: 67,
+        result: {status: "VALID", latestValidHash: hash, validationError: null, inclusionListSatisfied: false},
+      };
 
-    expect(reqJsonRpcPayload).toMatchObject({method: "engine_forkchoiceUpdatedV5"});
-    expect(result.payloadStatus).toMatchObject({status: "VALID", inclusionListSatisfied: false});
+      const result = await executionEngine.notifyNewPayload(
+        ForkName.heze,
+        ssz.heze.ExecutionPayload.defaultValue(),
+        [],
+        new Uint8Array(32),
+        ssz.heze.ExecutionRequests.defaultValue(),
+        {inclusionLists, omissionClaims}
+      );
+
+      expect(reqJsonRpcPayload).toMatchObject({method: "engine_newPayloadV6"});
+      const params = (reqJsonRpcPayload as {params: unknown[]}).params;
+      expect(params).toHaveLength(6);
+      expect(params[4]).toEqual(inclusionListsRpc);
+      expect(params[5]).toEqual(omissionClaimsRpc);
+      expect(result).toMatchObject({status: "VALID", inclusionListSatisfied: false});
+    });
+
+    it("notifyNewPayload reports no verdict while the engine is syncing", async () => {
+      returnValue = {
+        jsonrpc: "2.0",
+        id: 67,
+        result: {status: "SYNCING", latestValidHash: null, validationError: null, inclusionListSatisfied: null},
+      };
+
+      const result = await executionEngine.notifyNewPayload(
+        ForkName.heze,
+        ssz.heze.ExecutionPayload.defaultValue(),
+        [],
+        new Uint8Array(32),
+        ssz.heze.ExecutionRequests.defaultValue(),
+        {inclusionLists, omissionClaims: []}
+      );
+
+      expect(result).toEqual({status: "SYNCING", latestValidHash: null, validationError: null});
+    });
+
+    it("notifyNewPayload requires the inclusion list check inputs", async () => {
+      await expect(
+        executionEngine.notifyNewPayload(
+          ForkName.heze,
+          ssz.heze.ExecutionPayload.defaultValue(),
+          [],
+          new Uint8Array(32),
+          ssz.heze.ExecutionRequests.defaultValue()
+        )
+      ).rejects.toThrow("inclusionListCheck required");
+    });
+
+    it("notifyForkchoiceUpdate sends the inclusion lists in the payload attributes", async () => {
+      returnValue = {
+        jsonrpc: "2.0",
+        id: 67,
+        result: {payloadStatus: {status: "VALID", latestValidHash: hash, validationError: null}, payloadId: "0x01"},
+      };
+
+      await executionEngine.notifyForkchoiceUpdate(ForkName.heze, hash, hash, hash, {
+        timestamp: 1,
+        prevRandao: new Uint8Array(32),
+        suggestedFeeRecipient: `0x${"00".repeat(20)}`,
+        withdrawals: [],
+        parentBeaconBlockRoot: new Uint8Array(32),
+        slotNumber: 1,
+        targetGasLimit: 30_000_000n,
+        inclusionLists,
+      });
+
+      expect(reqJsonRpcPayload).toMatchObject({method: "engine_forkchoiceUpdatedV5"});
+      const [, attributes] = (reqJsonRpcPayload as {params: [unknown, {inclusionLists: unknown}]}).params;
+      expect(attributes.inclusionLists).toEqual(inclusionListsRpc);
+      expect(attributes).not.toHaveProperty("inclusionListTransactions");
+    });
+
+    it("getPayload uses engine_getPayloadV7 and returns the omission claims", async () => {
+      returnValue = {
+        jsonrpc: "2.0",
+        id: 67,
+        result: {
+          executionPayload: serializeExecutionPayload(ForkName.heze, ssz.heze.ExecutionPayload.defaultValue()),
+          blockValue: "0x1",
+          blobsBundle: {commitments: [], blobs: [], proofs: []},
+          shouldOverrideBuilder: false,
+          executionRequests: [],
+          omissionClaims: omissionClaimsRpc,
+        },
+      };
+
+      const result = await executionEngine.getPayload(ForkName.heze, "0x01");
+
+      expect(reqJsonRpcPayload).toMatchObject({method: "engine_getPayloadV7", params: ["0x01"]});
+      expect(result.omissionClaims).toEqual(omissionClaims);
+    });
   });
 
   it("getPayloadBodiesByHashV2", async () => {

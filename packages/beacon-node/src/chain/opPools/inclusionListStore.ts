@@ -124,6 +124,24 @@ export class InclusionListStore {
     return SerializedList.fromArray(transactions);
   }
 
+  /**
+   * One transaction list per inclusion list committee position, empty where the member has no valid, non-equivocating
+   * (and timely when required) inclusion list. A validator holding several positions contributes its list at each.
+   * Transaction order and duplicates are preserved, the execution engine evaluates each list on its own.
+   * Spec: https://github.com/ethereum/consensus-specs/pull/5698 heze/inclusion-list.md#new-get_inclusion_lists
+   */
+  getInclusionLists(slot: Slot, dependentRoot: RootHex, onlyTimely = true): bellatrix.Transactions[] {
+    const inclusionLists: bellatrix.Transactions[] = Array.from({length: INCLUSION_LIST_COMMITTEE_SIZE}, () =>
+      SerializedList.empty()
+    );
+    for (const {signedInclusionList, committeeIndices} of this.getEligible(slot, dependentRoot, onlyTimely)) {
+      for (const committeeIndex of committeeIndices) {
+        inclusionLists[committeeIndex] = signedInclusionList.message.transactions;
+      }
+    }
+    return inclusionLists;
+  }
+
   /** Bit `i` is set when committee member `i` submitted a valid, non-equivocating inclusion list */
   getInclusionListBits(slot: Slot, dependentRoot: RootHex, onlyTimely = true): BitArray {
     const bits = BitArray.fromBitLen(INCLUSION_LIST_COMMITTEE_SIZE);

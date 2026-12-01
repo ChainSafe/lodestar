@@ -80,6 +80,57 @@ describe("chain / opPools / InclusionListStore", () => {
     expect(store.getInclusionListTransactions(slot, dependentRootHex).toArray()).toEqual([txA, txB]);
   });
 
+  describe("getInclusionLists", () => {
+    const emptyLists = (): Uint8Array[][] => Array.from({length: INCLUSION_LIST_COMMITTEE_SIZE}, () => []);
+    const getLists = (onlyTimely?: boolean): Uint8Array[][] =>
+      store.getInclusionLists(slot, dependentRootHex, onlyTimely).map((list) => list.toArray());
+
+    it("returns one empty list per committee position when nothing is stored", () => {
+      expect(getLists()).toEqual(emptyLists());
+    });
+
+    it("keeps each list at its committee position with its order and duplicates", () => {
+      process(makeInclusionList(1, [txA, txB, txA]), true);
+      process(makeInclusionList(3, [txB, txA]), true);
+
+      const expected = emptyLists();
+      expected[0] = [txA, txB, txA];
+      expected[2] = [txB, txA];
+      expect(getLists()).toEqual(expected);
+    });
+
+    it("repeats the list of a validator holding several committee positions", () => {
+      store.process(makeInclusionList(1, [txA]), [0, 5, 9], true);
+
+      const expected = emptyLists();
+      for (const position of [0, 5, 9]) expected[position] = [txA];
+      expect(getLists()).toEqual(expected);
+    });
+
+    it("leaves the positions of untimely and equivocating validators empty", () => {
+      process(makeInclusionList(1, [txA]), true);
+      process(makeInclusionList(2, [txB]), false);
+      process(makeInclusionList(3, [txA]), true);
+      process(makeInclusionList(3, [txB]), true);
+
+      const timely = emptyLists();
+      timely[0] = [txA];
+      expect(getLists()).toEqual(timely);
+
+      const all = emptyLists();
+      all[0] = [txA];
+      all[1] = [txB];
+      expect(getLists(false)).toEqual(all);
+    });
+
+    it("does not mix lists of another dependent root or slot", () => {
+      process(makeInclusionList(1, [txA], {dependentRoot: Buffer.alloc(32, 0xbb)}), true);
+      process(makeInclusionList(2, [txB], {slot: slot + 1}), true);
+
+      expect(getLists()).toEqual(emptyLists());
+    });
+  });
+
   it("excludes untimely inclusion lists unless onlyTimely is false", () => {
     process(makeInclusionList(1, [txA]), true);
     process(makeInclusionList(2, [txB]), false);

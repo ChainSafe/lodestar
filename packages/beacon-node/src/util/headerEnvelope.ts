@@ -1,13 +1,5 @@
-import {ssz} from "@lodestar/types";
-import {
-  BlockAccessList,
-  ExecutionPayloadEnvelope,
-  ExecutionPayloadHeaderEnvelope,
-  SignedExecutionPayloadEnvelope,
-  SignedExecutionPayloadHeaderEnvelope,
-  Transactions,
-  Withdrawals,
-} from "@lodestar/types/gloas";
+import {SignedExecutionPayloadEnvelope, SignedExecutionPayloadHeaderEnvelope, ssz} from "@lodestar/types";
+import {BlockAccessList, Transactions, Withdrawals} from "@lodestar/types/gloas";
 import {toRootHex} from "@lodestar/utils";
 import {
   EnvelopeReconstructionError,
@@ -26,7 +18,9 @@ export type ExecutionPayloadBodyField = keyof ExecutionPayloadBodies;
 const {transactions, withdrawals, blockAccessList} = ssz.gloas.ExecutionPayload.fields;
 
 /** Replace the three body lists by their roots; hashes to the same root as the full envelope */
-export function toHeaderEnvelope(envelope: ExecutionPayloadEnvelope): ExecutionPayloadHeaderEnvelope {
+export function toHeaderEnvelope(
+  envelope: SignedExecutionPayloadEnvelope["message"]
+): SignedExecutionPayloadHeaderEnvelope["message"] {
   const {payload, ...envelopeFields} = envelope;
   const {transactions: txs, withdrawals: wds, blockAccessList: bal, ...scalars} = payload;
   return {

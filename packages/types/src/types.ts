@@ -332,6 +332,10 @@ type TypesByFork = {
     SignedAggregateAndProof: gloas.SignedAggregateAndProof;
     ExecutionRequests: gloas.ExecutionRequests;
     ExecutionPayloadBid: gloas.ExecutionPayloadBid;
+    ExecutionPayloadEnvelope: gloas.ExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelope: gloas.SignedExecutionPayloadEnvelope;
+    SignedExecutionPayloadHeaderEnvelope: gloas.SignedExecutionPayloadHeaderEnvelope;
+    SignedExecutionPayloadEnvelopeContents: gloas.SignedExecutionPayloadEnvelopeContents;
     DataColumnSidecar: gloas.DataColumnSidecar;
     DataColumnSidecars: gloas.DataColumnSidecars;
   };
@@ -374,6 +378,10 @@ type TypesByFork = {
     SignedAggregateAndProof: gloas.SignedAggregateAndProof;
     ExecutionRequests: gloas.ExecutionRequests;
     ExecutionPayloadBid: heze.ExecutionPayloadBid;
+    ExecutionPayloadEnvelope: heze.ExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelope: heze.SignedExecutionPayloadEnvelope;
+    SignedExecutionPayloadHeaderEnvelope: heze.SignedExecutionPayloadHeaderEnvelope;
+    SignedExecutionPayloadEnvelopeContents: heze.SignedExecutionPayloadEnvelopeContents;
     DataColumnSidecar: gloas.DataColumnSidecar;
     DataColumnSidecars: gloas.DataColumnSidecars;
   };
@@ -443,3 +451,11 @@ export type AttesterSlashing<F extends ForkName = ForkAll> = TypesByFork[F]["Att
 export type AggregateAndProof<F extends ForkName = ForkAll> = TypesByFork[F]["AggregateAndProof"];
 export type SignedAggregateAndProof<F extends ForkName = ForkAll> = TypesByFork[F]["SignedAggregateAndProof"];
 export type ExecutionPayloadBid<F extends ForkPostGloas = ForkPostGloas> = TypesByFork[F]["ExecutionPayloadBid"];
+export type ExecutionPayloadEnvelope<F extends ForkPostGloas = ForkPostGloas> =
+  TypesByFork[F]["ExecutionPayloadEnvelope"];
+export type SignedExecutionPayloadEnvelope<F extends ForkPostGloas = ForkPostGloas> =
+  TypesByFork[F]["SignedExecutionPayloadEnvelope"];
+export type SignedExecutionPayloadHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas> =
+  TypesByFork[F]["SignedExecutionPayloadHeaderEnvelope"];
+export type SignedExecutionPayloadEnvelopeContents<F extends ForkPostGloas = ForkPostGloas> =
+  TypesByFork[F]["SignedExecutionPayloadEnvelopeContents"];

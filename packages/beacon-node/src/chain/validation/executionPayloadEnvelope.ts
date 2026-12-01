@@ -1,11 +1,12 @@
 import {PayloadStatus, ProtoBlock} from "@lodestar/fork-choice";
+import {isForkPostHeze} from "@lodestar/params";
 import {
   computeStartSlotAtEpoch,
   computeTimeAtSlot,
   getExecutionPayloadEnvelopeSignatureSet,
   isStatePostGloas,
 } from "@lodestar/state-transition";
-import {gloas, ssz} from "@lodestar/types";
+import {gloas, heze, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {computeExecutionBlockHash} from "../../execution/engine/blockHash.js";
 import {
@@ -200,7 +201,25 @@ async function validateExecutionPayloadEnvelope(
     });
   }
 
-  // Execution request and withdrawal count limits are enforced by the SSZ list limits on decode
+  // [New in Heze:EIP7805]
+  // [REJECT] `hash_tree_root(envelope.omission_claims) == bid.omission_claims_root`
+  if (isForkPostHeze(payloadInput.forkName)) {
+    const omissionClaimsRoot = ssz.heze.OmissionClaims.hashTreeRoot(
+      (envelope as heze.ExecutionPayloadEnvelope).omissionClaims
+    );
+    const bidOmissionClaimsRoot = (bid as heze.ExecutionPayloadBid).omissionClaimsRoot;
+    if (!byteArrayEquals(omissionClaimsRoot, bidOmissionClaimsRoot)) {
+      throw new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
+        code: ExecutionPayloadEnvelopeErrorCode.OMISSION_CLAIMS_ROOT_MISMATCH,
+        slot: payload.slotNumber,
+        root: blockRootHex,
+        envelopeOmissionClaimsRoot: toRootHex(omissionClaimsRoot),
+        bidOmissionClaimsRoot: toRootHex(bidOmissionClaimsRoot),
+      });
+    }
+  }
+
+  // Execution request, withdrawal and omission claim count limits are enforced by the SSZ list limits on decode
 
   // [REJECT] The number of transactions is within the limit implied by the parent payload's gas limit,
   // also checked before deserialization in validateGossipExecutionPayloadEnvelopeSerialized

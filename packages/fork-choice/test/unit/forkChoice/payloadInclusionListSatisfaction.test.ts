@@ -47,6 +47,28 @@ describe("ForkChoice payload inclusion list satisfaction", () => {
 
       expect(forkChoice.isPayloadInclusionListSatisfied(headRoot)).toBe(false);
     });
+
+    it("is false while the verdict is pending, and follows the verdict once recorded", () => {
+      const {forkChoice, headRoot} = setup({isGloas: true, config: hezeConfig});
+      deliverPayload(forkChoice, headRoot);
+      forkChoice.recordPayloadInclusionListSatisfaction(headRoot, null);
+
+      expect(forkChoice.getPayloadInclusionListSatisfaction(headRoot)).toBeNull();
+      expect(forkChoice.isPayloadInclusionListSatisfied(headRoot)).toBe(false);
+      expect(forkChoice.shouldExtendPayload(headRoot)).toBe(false);
+
+      expect(forkChoice.recordPayloadInclusionListSatisfaction(headRoot, true)).toBe(true);
+      expect(forkChoice.isPayloadInclusionListSatisfied(headRoot)).toBe(true);
+      expect(forkChoice.shouldExtendPayload(headRoot)).toBe(true);
+    });
+
+    it("reports no verdict for a block that is not subject to inclusion list constraints", () => {
+      const {forkChoice, headRoot} = setup({isGloas: true, config: gloasConfig});
+      deliverPayload(forkChoice, headRoot);
+
+      expect(forkChoice.getPayloadInclusionListSatisfaction(headRoot)).toBeUndefined();
+      expect(forkChoice.isPayloadInclusionListSatisfied(headRoot)).toBe(true);
+    });
   });
 
   describe("unsatisfied inclusion list metric", () => {
@@ -93,6 +115,31 @@ describe("ForkChoice payload inclusion list satisfaction", () => {
 
       const protoArray = (forkChoice as unknown as {protoArray: ProtoArray}).protoArray;
       expect(protoArray.shouldExtendPayload(headRoot, null)).toBe(true);
+    });
+  });
+
+  describe("pending verdict", () => {
+    it("is not counted as an unsatisfied block", () => {
+      const inc = vi.fn();
+      const metrics = {
+        forkChoice: {votes: {addCollect: vi.fn()}, unsatisfiedInclusionListBlocks: {inc}},
+      } as unknown as ForkChoiceMetrics;
+      const {forkChoice, headRoot} = setup({isGloas: true, config: hezeConfig, metrics});
+      deliverPayload(forkChoice, headRoot);
+
+      forkChoice.recordPayloadInclusionListSatisfaction(headRoot, null);
+      expect(inc).not.toHaveBeenCalled();
+    });
+
+    it("keeps the FULL variant as head during the block's own slot", () => {
+      const store = {...makeStore(), currentSlot: headSlot};
+      const {forkChoice, headRoot} = setup({isGloas: true, config: hezeConfig, store});
+      deliverPayload(forkChoice, headRoot);
+      forkChoice.recordPayloadInclusionListSatisfaction(headRoot, null);
+
+      const head = forkChoice.updateHead();
+      expect(head.blockRoot).toBe(headRoot);
+      expect(head.payloadStatus).toBe(PayloadStatus.FULL);
     });
   });
 

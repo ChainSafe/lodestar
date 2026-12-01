@@ -1,6 +1,6 @@
 import {Logger} from "@lodestar/logger";
 import {ForkName, ForkPostFulu, ForkSeq, SLOTS_PER_EPOCH, isForkPostBellatrix} from "@lodestar/params";
-import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei, bellatrix} from "@lodestar/types";
+import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei, bellatrix, heze} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {ErrorAborted, isErrorAborted} from "@lodestar/utils";
 import {Metrics} from "../../metrics/index.js";
@@ -17,6 +17,7 @@ import {
   ExecutionPayloadStatus,
   ForkchoiceUpdatedResult,
   IExecutionEngine,
+  InclusionListCheck,
   PayloadAttributes,
   PayloadId,
   PayloadStatusResult,
@@ -220,11 +221,11 @@ export class ExecutionEngineHttp implements IExecutionEngine {
     versionedHashes?: VersionedHashes,
     parentBlockRoot?: Root,
     executionRequests?: ExecutionRequests,
-    inclusionListTransactions?: bellatrix.Transactions
+    inclusionListCheck?: InclusionListCheck
   ): Promise<ExecutePayloadResponse> {
     // Validate before queueing, argument errors must not be reported as an unavailable execution client
-    if (ForkSeq[fork] >= ForkSeq.heze && inclusionListTransactions === undefined) {
-      throw Error(`inclusionListTransactions required in notifyNewPayload for fork=${fork}`);
+    if (ForkSeq[fork] >= ForkSeq.heze && inclusionListCheck === undefined) {
+      throw Error(`inclusionListCheck required in notifyNewPayload for fork=${fork}`);
     }
     if (ForkSeq[fork] >= ForkSeq.deneb) {
       if (versionedHashes === undefined) {
@@ -248,7 +249,7 @@ export class ExecutionEngineHttp implements IExecutionEngine {
             versionedHashes,
             parentBlockRoot,
             executionRequests,
-            inclusionListTransactions
+            inclusionListCheck
           )
         )
       );
@@ -369,7 +370,7 @@ export class ExecutionEngineHttp implements IExecutionEngine {
             {
               headBlockHash,
               ...payloadAttributesRpc,
-              inclusionListTransactions: payloadAttributes.inclusionListTransactions,
+              inclusionLists: payloadAttributes.inclusionLists,
             },
             payloadId
           );
@@ -409,6 +410,7 @@ export class ExecutionEngineHttp implements IExecutionEngine {
     blobsBundle?: BlobsBundle;
     executionRequests?: ExecutionRequests;
     shouldOverrideBuilder?: boolean;
+    omissionClaims?: heze.OmissionClaims;
   }> {
     return this.withTransport(fork, undefined, (transport) => transport.getPayload(fork, payloadId, signal));
   }

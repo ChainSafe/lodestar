@@ -16,6 +16,7 @@ import {SingleAttestation, ssz, sszTypesFor} from "@lodestar/types";
 import {GossipAction, GossipActionError, GossipErrorCode} from "../../chain/errors/gossipValidation.js";
 import {computeMaxGloasDataColumnSidecarSize} from "../../util/sszBytes.js";
 import {NetworkConfig} from "../networkConfig.js";
+import {getMaxPayloadSize} from "../util.js";
 import {DEFAULT_ENCODING} from "./constants.js";
 import {GossipEncoding, GossipTopic, GossipTopicTypeMap, GossipType, SSZTypeOfGossipTopic} from "./interface.js";
 
@@ -135,7 +136,9 @@ export function getGossipSSZType(topic: GossipTopic) {
     case GossipType.bls_to_execution_change:
       return ssz.capella.SignedBLSToExecutionChange;
     case GossipType.execution_payload:
-      return ssz.gloas.SignedExecutionPayloadEnvelope;
+      return isForkPostGloas(fork)
+        ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
+        : ssz.gloas.SignedExecutionPayloadEnvelope;
     case GossipType.payload_attestation_message:
       return ssz.gloas.PayloadAttestationMessage;
     case GossipType.execution_payload_bid:
@@ -151,7 +154,7 @@ export function getGossipSSZType(topic: GossipTopic) {
  * Return the maximum uncompressed SSZ byte length allowed by the type and configured network bounds.
  */
 export function getGossipSSZMaxSize(topic: GossipTopic, config: ChainForkConfig, sszType: CompositeTypeAny): number {
-  const maxSize = Math.min(sszType.maxSize, config.MAX_PAYLOAD_SIZE);
+  const maxSize = Math.min(sszType.maxSize, getMaxPayloadSize(config, topic.boundary.fork));
   if (topic.type === GossipType.inclusion_list) {
     return Math.min(maxSize, MAX_SIGNED_INCLUSION_LIST_SIZE);
   }

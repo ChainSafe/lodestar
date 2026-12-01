@@ -87,6 +87,21 @@ import {validateBlobsAndKzgCommitments, validateCellsAndKzgCommitments} from "./
 // Time to provide the EL to generate a payload from new payload id
 const PAYLOAD_GENERATION_TIME_MS = 500;
 
+/**
+ * Whether the proposer of `slot` builds on the payload of `head`. From heze a payload without a completed and
+ * satisfied inclusion list verdict is not built on: the proposer uses the empty-payload branch rather than
+ * extend an unchecked payload or delay the proposal waiting for the verdict.
+ * Spec: https://github.com/ethereum/consensus-specs/pull/5698 heze/validator.md#executionpayload
+ */
+export function shouldProposerBuildOnFull(forkChoice: IForkChoice, head: ProtoBlock, slot: Slot): boolean {
+  if (!forkChoice.shouldBuildOnFull(head, slot)) {
+    return false;
+  }
+  // `undefined` when the payload is not subject to inclusion list constraints, `null` while the verdict is pending
+  const satisfied = forkChoice.getPayloadInclusionListSatisfaction(head.blockRoot);
+  return satisfied === undefined || satisfied === true;
+}
+
 export enum PayloadPreparationType {
   Fresh = "Fresh",
   Cached = "Cached",
@@ -142,6 +157,8 @@ export type ProduceFullGloas = {
   blobsBundle: BlobsBundle<ForkPostGloas>;
   cells: fulu.Cell[][];
   parentBlockRoot: Root;
+  /** Omission claims the bid commits to, revealed in the envelope (HEZE:EIP-7805) */
+  omissionClaims?: heze.OmissionClaims;
 };
 export type ProduceFullFulu = {
   type: BlockType.Full;
@@ -331,7 +348,7 @@ export async function produceBlockBody<T extends BlockType>(
 
     endExecutionPayload?.({step: BlockProductionStep.executionPayload});
 
-    const {executionPayload, blobsBundle, executionRequests} = payloadRes;
+    const {executionPayload, blobsBundle, executionRequests, omissionClaims} = payloadRes;
     executionPayloadValue = payloadRes.executionPayloadValue;
     shouldOverrideBuilder = payloadRes.shouldOverrideBuilder;
 
@@ -350,6 +367,9 @@ export async function produceBlockBody<T extends BlockType>(
     }
     if (executionRequests === undefined) {
       throw Error(`Missing executionRequests response from getPayload at fork=${fork}`);
+    }
+    if (ForkSeq[fork] >= ForkSeq.heze && omissionClaims === undefined) {
+      throw Error(`Missing omissionClaims response from getPayload at fork=${fork}`);
     }
 
     const cells = blobsBundle.blobs.map((blob) => kzg.computeCells(blob));
@@ -386,6 +406,7 @@ export async function produceBlockBody<T extends BlockType>(
         ),
         false
       );
+      (bid as heze.ExecutionPayloadBid).omissionClaimsRoot = ssz.heze.OmissionClaims.hashTreeRoot(omissionClaims ?? []);
     }
     const signedBid: gloas.SignedExecutionPayloadBid = {
       message: bid,
@@ -410,6 +431,7 @@ export async function produceBlockBody<T extends BlockType>(
     gloasResult.blobsBundle = blobsBundle;
     gloasResult.cells = cells;
     gloasResult.parentBlockRoot = fromHex(parentBlock.blockRoot);
+    gloasResult.omissionClaims = omissionClaims;
 
     const fetchedTime = Date.now() / 1000 - computeTimeAtSlot(this.config, blockSlot, this.genesisTime);
     this.metrics?.blockPayload.payloadFetchedTime.observe({prepType}, fetchedTime);
@@ -757,7 +779,7 @@ export async function prepareExecutionPayload(
     timestamp: numToQuantity(timestamp),
     prevRandao: toHex(prevRandao),
     suggestedFeeRecipient,
-    inclusionListTransactions: attributes?.inclusionListTransactions,
+    inclusionLists: attributes?.inclusionLists,
   });
 
   // prepareExecutionPayload will throw error via notifyForkchoiceUpdate if
@@ -990,8 +1012,8 @@ function preparePayloadAttributes(
       );
     }
     const inclusionListSlot = prepareSlot - 1;
-    (payloadAttributes as heze.SSEPayloadAttributes["payloadAttributes"]).inclusionListTransactions =
-      chain.inclusionListStore.getInclusionListTransactions(
+    (payloadAttributes as heze.SSEPayloadAttributes["payloadAttributes"]).inclusionLists =
+      chain.inclusionListStore.getInclusionLists(
         inclusionListSlot,
         getShufflingDependentRoot(
           chain.forkChoice,
