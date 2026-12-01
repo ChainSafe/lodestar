@@ -144,7 +144,10 @@ describe("cmds / builder / api server", () => {
   });
 
   it("limits the time to send a request", () => {
-    expect(getServer().httpServer.requestTimeout).toBe(10_000);
+    const {requestTimeout, headersTimeout} = getServer().httpServer;
+
+    expect(requestTimeout).toBe(10_000);
+    expect(headersTimeout).toBe(10_000);
   });
 
   it("returns the status code of a rejected request", async () => {
