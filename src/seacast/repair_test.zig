@@ -1,0 +1,486 @@
+const std = @import("std");
+const testing = std.testing;
+
+const Bitmap = @import("bitmap.zig").Bitmap;
+const state = @import("state.zig");
+const ProbeOutcome = state.ProbeOutcome;
+const support = @import("test_support.zig");
+const World = support.LabWorld;
+const allBits = support.allBits;
+const group = support.group;
+const labChunk = support.labChunk;
+const types = @import("types.zig");
+const Ask = types.Ask;
+const GroupId = types.GroupId;
+const NodeConfig = types.NodeConfig;
+const PeerId = types.PeerId;
+
+const gpa = testing.allocator;
+const object_type = support.object_type;
+
+fn roomy() NodeConfig {
+    var config = support.smallConfig();
+    config.capacities.max_asks = 256;
+    config.capacities.max_ask_peers = 256;
+    config.capacities.max_penalties = 16;
+    config.capacities.fill_quorum = 1;
+    return config;
+}
+
+fn linkAll(w: *World, peers: PeerId) !void {
+    for (1..peers + 1) |peer| try w.link(peer);
+}
+
+/// Advances to the time of `g`'s delayed duty, which fires.
+fn fireDuty(w: *World, g: GroupId) !void {
+    const record = w.node.groups.get(&g).?;
+    const at = record.reconsider_at.?;
+    try testing.expect(record.reconsider_timer != null);
+    _ = w.advance(at -| w.now, 256);
+}
+
+/// A node that keeps its decode of `g` for later, holding chunks 0 to 3 of
+/// 8, with `K` of 4.
+fn later(w: *World, g: GroupId, peers: PeerId) !void {
+    w.codec.n = 8;
+    w.codec.k = 4;
+    w.policy.later = types.seconds(5);
+    try linkAll(w, peers);
+    for (0..4) |index| try testing.expect(w.recv(1, labChunk(g, @intCast(index), 0)));
+    try testing.expectEqual(types.GroupState.complete, w.node.groupState(&g).?);
+    try testing.expect(w.node.groups.get(&g).?.reconsider_timer != null);
+    for (1..peers + 1) |peer| _ = w.take(peer);
+}
+
+/// Whether a probe was written to `peer`.
+fn probeWritten(w: *World, peer: PeerId) bool {
+    var written = false;
+    for (0..256) |_| {
+        const entry = switch (w.next(peer)) {
+            .send => |entry| entry,
+            .again => continue,
+            .wait, .empty => return written,
+        };
+        for (entry.wants.constSlice()) |*want| written = written or want.probe;
+    }
+    unreachable;
+}
+
+test "a holding is kept, names its holders and frees the room of what was written" {
+    var config = roomy();
+    config.cancel_enabled = false;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    try w.connect(3);
+    const g = group(1);
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    _ = w.take(2);
+    const item: @import("message.zig").Queued = .{ .chunk = .{ .group = g, .index = 0, .solicited = true } };
+    try testing.expect(w.node.enqueue(2, item, false));
+    try testing.expectEqual(@as(usize, 1), w.take(2).chunks);
+    try testing.expect(w.node.sends.in_flight > 0);
+    w.holding(2, g, .fromIndices(&.{ 0, 5 }), false);
+    try testing.expectEqual(@as(usize, 0), w.node.sends.in_flight);
+    try testing.expect(w.node.holders.contains(.{ g, 0 }, 2) and w.node.holders.contains(.{ g, 5 }, 2));
+    try testing.expect(w.node.pairs.peerHas(.{ 2, g }).?.ttl == w.node.config.have_ttl);
+    // A bit held already frees the room of a copy written since.
+    try testing.expect(w.node.enqueue(2, item, false));
+    try testing.expectEqual(@as(usize, 1), w.take(2).chunks);
+    try testing.expect(w.node.sends.sent.containsKey(.{ 2, g, 0 }));
+    w.holding(2, g, .singleton(0), false);
+    try testing.expect(!w.node.sends.sent.containsKey(.{ 2, g, 0 }));
+    try testing.expectEqual(@as(usize, 0), w.node.sends.in_flight);
+
+    // A claim of the whole group makes a claimant only of a link that has
+    // joined the type; a bitmap past the count is its sender's fault.
+    w.holding(2, g, allBits(8), true);
+    w.holding(3, g, allBits(8), true);
+    try testing.expect(w.node.inSet(.{ .claims = g }, 2) and !w.node.inSet(.{ .claims = g }, 3));
+    try testing.expect(w.node.pairs.peerHas(.{ 3, g }).?.claim_all);
+    w.holding(2, g, allBits(9), false);
+    try testing.expectEqual(@as(usize, 1), w.penalties());
+    // Nothing is kept of a group that has ended.
+    try w.node.endGroup(g, w.now);
+    w.settle();
+    w.holding(2, g, allBits(8), true);
+    try testing.expect(w.node.pairs.isEmpty() and w.node.claims.isEmpty());
+}
+
+const Case = enum { written, unwritten, closed, verifying, refused };
+
+test "a probe fails only where it was written, its claimant stayed, and its answer could be taken" {
+    for (std.enums.values(Case)) |case| {
+        var config = roomy();
+        if (case == .refused) config.capacities.max_stored_chunks = 4;
+        var w = try World.init(gpa, config);
+        defer w.deinit(gpa);
+        const g = group(1);
+        try later(&w, g, 2);
+        w.holding(2, g, allBits(8), true);
+        const record = w.node.groups.get(&g).?;
+        try testing.expect(record.deferred == true);
+        const ask: Ask = .init(g, record.probe.?);
+        const duty_at = record.duty_at.?;
+        try testing.expect(w.node.probe_asks.contains(ask) and !w.node.gated(ask));
+        try testing.expect(w.node.promises.get(ask, 2) == null);
+        if (case != .unwritten) {
+            try testing.expect(probeWritten(&w, 2));
+            try testing.expect(w.node.promises.get(ask, 2) != null and record.probe_sent);
+        }
+        switch (case) {
+            .closed => {
+                w.node.disconnectPeer(2, w.now);
+                w.settle();
+                try testing.expectEqual(@as(?ProbeOutcome, .none), record.probe_ok);
+                try testing.expectEqual(@as(?types.Timestamp, duty_at), record.reconsider_at);
+                try testing.expect(!w.node.probe_asks.contains(ask));
+            },
+            .verifying => {
+                // The claimant answers, and its answer waits for the
+                // host's verdict when the probe's time is up.
+                w.codec.proof = .pending;
+                try testing.expect(w.recv(2, labChunk(g, ask.index, 0)));
+            },
+            .refused => {
+                // The claimant answers, and this node has no room for it.
+                try testing.expect(!w.recv(2, labChunk(g, ask.index, 0)));
+                try testing.expect(!w.node.accepted(&g, ask.index));
+            },
+            .written, .unwritten => {},
+        }
+        try fireDuty(&w, g);
+        const verdict: ProbeOutcome = if (case == .written) .failed else .none;
+        try testing.expectEqual(@as(?ProbeOutcome, verdict), record.probe_ok);
+        try testing.expectEqual(@as(usize, @intFromBool(case == .written)), w.penalties());
+        try testing.expect(!w.node.probe_asks.contains(ask));
+        if (case != .closed) try testing.expect(!probeWritten(&w, 2));
+        // With no verified answer the repair is this node's.
+        try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
+        try testing.expect(record.reconsider_at == null);
+    }
+}
+
+test "a probe passes only by the claimant's own verified copy, which discharges the duty" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try later(&w, g, 3);
+    w.holding(2, g, allBits(8), true);
+    const record = w.node.groups.get(&g).?;
+    const ask: Ask = .init(g, record.probe.?);
+    try testing.expect(probeWritten(&w, 2));
+
+    // Another peer's copy of the probed chunk is stored, and passes
+    // nothing: the claimant's promise stays open.
+    try testing.expect(w.recv(1, labChunk(g, ask.index, 0)));
+    try testing.expect(w.node.accepted(&g, ask.index) and record.probe_ok == null);
+    try testing.expect(w.node.promises.get(ask, 2) != null);
+    // Nor does a frame of the claimant's that fails the check under the
+    // chunk's id.
+    w.codec.bad_tag = 99;
+    var junk = labChunk(g, ask.index, 0);
+    junk.frame.tag = 99;
+    try testing.expect(!w.recv(2, junk));
+    try testing.expect(record.probe_ok == null);
+    try testing.expectEqual(@as(usize, 1), w.penalties());
+    // Its own copy does, a duplicate too.
+    try testing.expect(!w.recv(2, labChunk(g, ask.index, 0)));
+    try testing.expectEqual(@as(?ProbeOutcome, .passed), record.probe_ok);
+    try testing.expect(w.node.promises.get(ask, 2) == null and w.node.gated(ask));
+
+    try fireDuty(&w, g);
+    try testing.expectEqual(types.GroupState.complete, w.node.groupState(&g).?);
+    try testing.expect(w.node.popDecodeJob() == null and record.reconsider_at == null);
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+test "a probed chunk that came from another peer does not answer for the claimant" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try later(&w, g, 3);
+    w.holding(2, g, allBits(8), true);
+    const record = w.node.groups.get(&g).?;
+    try testing.expect(probeWritten(&w, 2));
+    try testing.expect(w.recv(3, labChunk(g, record.probe.?, 0)));
+    try fireDuty(&w, g);
+    try testing.expectEqual(@as(?ProbeOutcome, .failed), record.probe_ok);
+    try testing.expectEqual(@as(usize, 1), w.penalties());
+    try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
+}
+
+test "what peers say they hold puts a repair off once, and discharges nothing" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try later(&w, g, 2);
+    _ = try w.node.push_in.insert(.{ 2, object_type, 0, 0 });
+    // A relation peer names every index, and claims nothing.
+    w.holding(2, g, allBits(8), false);
+    const record = w.node.groups.get(&g).?;
+    try testing.expectEqual(@as(u32, 8), w.node.knownInScope(&g, w.catalog()).popcount());
+    try testing.expect(record.deferred == null);
+    try fireDuty(&w, g);
+    // Waited for once: the duty stands, with its timer.
+    try testing.expectEqual(types.GroupState.complete, w.node.groupState(&g).?);
+    try testing.expect(record.waited == true and record.reconsider_timer != null);
+    try testing.expect(w.node.popDecodeJob() == null);
+    // The holdings still stand, and nothing came: this node rebuilds.
+    try fireDuty(&w, g);
+    try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
+    try testing.expect(w.node.groups.bits(&g, .mine).?.eql(&Bitmap.allBits(8)));
+    try testing.expect(w.take(2).claim_all);
+    try testing.expect(w.decodeNext().?.object);
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+/// A node as `later`, of a type whose repair is sampled across the other
+/// axis, whose claimant has passed its probe.
+fn sampled(w: *World, g: GroupId, row: GroupId) !void {
+    const Steps = struct {
+        const one: []const types.RepairStep = &.{.{ 2, 0 }};
+    };
+    w.policy.type_params.repair_sample = Steps.one;
+    w.policy.type_params.sample_wait = types.seconds(1);
+    // Of the row, indices the column's chunks fill and one they do not:
+    // it stays open, and nothing the column lacks is owed there.
+    w.policy.other = row;
+    w.policy.other_interest = .fromIndices(&.{ 0, 1, 2, 3, 100 });
+    w.codec.cross_group = row;
+    w.domain.shaped = row;
+    w.domain.shape = .{ .n = 8, .k = 4 };
+    try later(w, g, 3);
+    w.holding(2, g, allBits(8), true);
+    const record = w.node.groups.get(&g).?;
+    try testing.expect(probeWritten(w, 2));
+    try testing.expect(w.recv(2, labChunk(g, record.probe.?, 0)));
+    try testing.expectEqual(@as(?ProbeOutcome, .passed), record.probe_ok);
+    for (1..4) |peer| _ = w.take(peer);
+}
+
+test "a repair is sampled across the other axis, and held done only by the samples that came" {
+    for ([_]bool{ true, false }) |answered| {
+        var w = try World.init(gpa, roomy());
+        defer w.deinit(gpa);
+        const g = group(1);
+        const row = group(9);
+        try sampled(&w, g, row);
+        const record = w.node.groups.get(&g).?;
+        try fireDuty(&w, g);
+        // Two of the indices lacked are asked of custodians of the other
+        // axis, never of the claimant, and the duty waits for them.
+        const asked = w.node.rsamples.get(g).?.*;
+        try testing.expectEqual(@as(usize, 2), asked.len);
+        try testing.expectEqual(@as(u32, 0), w.asksOf(2, row).popcount());
+        const of_others = w.asksOf(1, row).bitOr(&w.asksOf(3, row));
+        for (asked.constSlice()) |index| try testing.expect(of_others.has(index));
+        try testing.expectEqual(types.GroupState.complete, w.node.groupState(&g).?);
+        try testing.expect(record.reconsider_timer != null);
+
+        if (answered) {
+            for (asked.constSlice()) |index| try testing.expect(w.recv(1, labChunk(g, index, 0)));
+        }
+        try fireDuty(&w, g);
+        if (answered) {
+            try testing.expectEqual(types.GroupState.complete, w.node.groupState(&g).?);
+            try testing.expect(w.node.popDecodeJob() == null and record.reconsider_at == null);
+        } else {
+            try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
+        }
+        try testing.expectEqual(@as(usize, 0), w.penalties());
+    }
+}
+
+test "a sample this node has no room for, or nobody to ask, is no evidence of a repair" {
+    const Lack = enum { room, custodian, queue };
+    for (std.enums.values(Lack)) |lack| {
+        var config = roomy();
+        if (lack == .room) config.capacities.max_repair_samples = 0;
+        var w = try World.init(gpa, config);
+        defer w.deinit(gpa);
+        const g = group(1);
+        const row = group(9);
+        try sampled(&w, g, row);
+        switch (lack) {
+            .room => {},
+            .custodian => for ([_]PeerId{ 1, 3 }) |peer| w.node.disconnectPeer(peer, w.now),
+            .queue => for ([_]PeerId{ 1, 3 }) |peer| {
+                for (0..64) |_| {
+                    if (!w.node.enqueue(peer, .fromHave(.initHolding(group(50), .singleton(0), false, false)), false)) break;
+                }
+            },
+        }
+        try testing.expectEqual(types.RepairVerdict.not_repaired, w.node.repairVerdict(g, w.now, w.catalog()));
+        try testing.expect(w.node.rsample_asked.isEmpty());
+        try fireDuty(&w, g);
+        try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
+        try testing.expectEqual(@as(usize, 0), w.penalties());
+    }
+}
+
+test "what peers hold across the other axis counts as known, and what this node owes there as missing" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    const g = group(1);
+    const row = group(9);
+    w.codec.cross_group = row;
+    w.domain.shaped = row;
+    w.domain.shape = .{ .n = 8, .k = 4 };
+    try later(&w, g, 2);
+    _ = try w.node.push_in.insert(.{ 2, object_type, 0, 0 });
+    const catalog = w.catalog();
+    try testing.expectEqual(@as(u32, 4), w.node.knownAcross(&g, catalog).popcount());
+    w.holding(2, row, .fromIndices(&.{ 5, 6 }), false);
+    try testing.expect(w.node.knownAcross(&g, catalog).eql(&Bitmap.fromIndices(&.{ 0, 1, 2, 3, 5, 6 })));
+    try testing.expectEqual(@as(u32, 4), w.node.knownInScope(&g, catalog).popcount());
+    // Every index of the row is in this node's interest: those it lacks
+    // are owed.
+    try testing.expect(w.node.owedMissing(&g, catalog));
+    w.policy.interest = .allBits(4);
+    w.node.groups.putBits(row, .interest, .allBits(4)) catch unreachable;
+    try testing.expect(!w.node.owedMissing(&g, catalog));
+}
+
+test "a rebuilt chunk is pushed to its budget of the peers that lack it, and offered to the rest" {
+    var config = roomy();
+    config.fan_in = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    w.codec.n = 4;
+    w.codec.k = 2;
+    w.policy.type_params.repair_budget = true;
+    try linkAll(&w, 5);
+    const g = group(1);
+    for (0..2) |index| try testing.expect(w.recv(1, labChunk(g, @intCast(index), 0)));
+    for (1..6) |peer| _ = w.take(peer);
+    for (2..6) |peer| _ = try w.node.push_out.insert(.{ peer, object_type, 0, 0 });
+    try testing.expect(w.decodeNext().?.object);
+    var pushed: usize = 0;
+    var offered: usize = 0;
+    for (2..6) |peer| {
+        const sent = w.take(peer);
+        pushed += sent.chunks;
+        offered += sent.offered.popcount();
+    }
+    // Two chunks rebuilt, each pushed to `R_NODE` peers and offered to
+    // the two others.
+    try testing.expectEqual(2 * w.node.config.rNode(), pushed);
+    try testing.expectEqual(@as(usize, 2 * (4 - w.node.config.rNode())), offered);
+}
+
+test "a sampler completes on the indices it declared" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    w.policy.interest = .empty;
+    w.policy.declared = true;
+    try w.linkAs(1, .all);
+    const g = group(1);
+    const wanted: Bitmap = .fromIndices(&.{ 2, 5 });
+    w.node.sample(g, wanted, w.now, w.catalog());
+    try testing.expect(w.recv(1, labChunk(g, 2, 0)));
+    try testing.expectEqual(types.GroupState.collecting, w.node.groupState(&g).?);
+    try testing.expect(w.node.groups.bits(&g, .interest).?.eql(&wanted));
+    try testing.expect(w.recv(1, labChunk(g, 5, 0)));
+    try testing.expectEqual(types.GroupState.complete, w.node.groupState(&g).?);
+    // A sampler rebuilds nothing.
+    try testing.expect(w.node.popDecodeJob() == null);
+}
+
+test "a sampler asks one peer for each sample of a scope, in two phases, with one wait a sample" {
+    var config = roomy();
+    config.sample_outstanding = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    w.policy.interest = .empty;
+    w.policy.declared = true;
+    try w.linkAs(1, .derived);
+    try w.linkAs(2, .derived);
+    try w.linkAs(3, .declared);
+    try w.linkAs(4, .all);
+    const g = group(1);
+    const bits: Bitmap = .fromIndices(&.{ 2, 5, 6, 7 });
+    const catalog = w.catalog();
+    w.node.sample(g, bits, w.now, catalog);
+    // Declared again, nothing more is asked: a sample has one wait.
+    w.node.sample(g, bits, w.now, catalog);
+
+    // The peers that serve the indices get one each; a third goes through
+    // a forwarding link; nothing is asked of high custody in the first
+    // phase.
+    var direct: Bitmap = .empty;
+    for ([_]PeerId{ 1, 2 }) |peer| {
+        const asked = w.asksOf(peer, g);
+        try testing.expectEqual(@as(u32, 1), asked.popcount());
+        direct.bitOrAssign(&asked);
+    }
+    try testing.expectEqual(@as(u32, 2), direct.popcount());
+    var routed: usize = 0;
+    for (0..64) |_| {
+        const entry = switch (w.next(3)) {
+            .send => |entry| entry,
+            .again => continue,
+            .wait, .empty => break,
+        };
+        for (entry.wants.constSlice()) |*want| {
+            routed += 1;
+            try testing.expect(want.standing and want.hops == w.policy.type_params.route_hops);
+        }
+    }
+    try testing.expectEqual(@as(usize, 1), routed);
+    try testing.expectEqual(@as(u32, 0), w.asksOf(4, g).popcount());
+    try testing.expectEqual(@as(usize, 3), w.node.sampled_from.len());
+    try testing.expectEqual(@as(usize, 4), w.node.sample_armed.len());
+    try testing.expect(w.node.samples_in_flight.isEmpty());
+
+    // A timer that is not the sample's fires nothing.
+    const stale: @import("timers.zig").Token = .{ .slot = 0, .generation = 1 << 40 };
+    w.node.resample(g, 2, null, true, stale, w.now, catalog);
+    try testing.expectEqual(@as(usize, 4), w.node.sample_armed.len());
+
+    // The first phase runs out: one sample is asked of high custody, and
+    // the others wait for its place.
+    _ = w.advance(w.policy.type_params.sample_retry, 64);
+    try testing.expectEqual(@as(u32, 1), w.asksOf(4, g).popcount());
+    try testing.expectEqual(@as(usize, 1), w.node.samples_in_flight.len());
+    try testing.expectEqual(@as(usize, 3), w.node.held_samples.len);
+    try testing.expectEqual(@as(usize, 1), w.node.sample_armed.len());
+    try testing.expect(w.node.parked(1, &g, w.now) and w.node.parked(2, &g, w.now));
+
+    // Its wait runs out too: nobody is left to ask, of this sample or of
+    // those held back, and the host is told.
+    _ = w.advance(w.policy.type_params.sample_retry2, 64);
+    try testing.expect(w.node.samples_in_flight.isEmpty() and w.node.held_samples.isEmpty());
+    try testing.expect(w.node.sample_armed.isEmpty());
+    var out_of_reach: Bitmap = .empty;
+    while (w.node.popUnreachable()) |missing| out_of_reach.bitOrAssign(&missing.bits);
+    try testing.expect(out_of_reach.eql(&bits));
+    for (1..5) |peer| try testing.expectEqual(@as(u32, 0), w.asksOf(peer, g).popcount());
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+test "a sample that comes ends its wait's effect, and one whose wait has no timer is told out of reach" {
+    var config = roomy();
+    config.capacities.max_timers = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    w.policy.interest = .empty;
+    w.policy.declared = true;
+    try w.linkAs(1, .derived);
+    try w.linkAs(2, .derived);
+    const g = group(1);
+    w.node.sample(g, .fromIndices(&.{ 2, 5 }), w.now, w.catalog());
+    try testing.expectEqual(@as(usize, 1), w.node.sample_armed.len());
+    try testing.expectEqual(@as(usize, 1), w.node.sampled_from.len());
+    const missing = w.node.popUnreachable().?;
+    try testing.expectEqual(@as(u32, 1), missing.bits.popcount());
+    const asked = w.asksOf(1, g).bitOr(&w.asksOf(2, g));
+    try testing.expectEqual(@as(u32, 1), asked.popcount());
+    try testing.expect(!asked.has(missing.bits.firstIndex().?));
+    // The sample comes: its wait runs out into nothing.
+    const index = asked.firstIndex().?;
+    try testing.expect(w.recv(1, labChunk(g, index, 0)));
+    _ = w.advance(w.policy.type_params.sample_retry, 64);
+    try testing.expect(w.node.sample_armed.isEmpty() and w.node.popUnreachable() == null);
+    try testing.expect(!w.node.parked(1, &g, w.now) and !w.node.parked(2, &g, w.now));
+}

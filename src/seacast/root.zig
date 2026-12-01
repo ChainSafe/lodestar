@@ -130,12 +130,16 @@ test {
     _ = bitmap;
     _ = collections;
     _ = gossip;
+    _ = groups;
     _ = host;
+    _ = @import("limits_test.zig");
     _ = message;
     _ = node;
+    _ = pull;
     _ = push;
     _ = queue;
     _ = relations;
+    _ = repair;
     _ = rng;
     _ = state;
     _ = @import("test_support.zig");

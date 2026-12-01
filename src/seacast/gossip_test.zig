@@ -212,19 +212,17 @@ test "what a peer may send in a heartbeat starts again at the next" {
     defer w.deinit(gpa);
     try linkAll(&w, 2);
     for (1..3) |peer| {
-        const slot = w.node.slots.getMut(peer).?;
-        slot.ihave_frames = 500;
-        slot.ihave_asked = 5000;
         const account = w.node.accounts.at(w.node.accounts.bound(peer).?);
+        account.ihave_frames = 500;
+        account.ihave_asked = 5000;
         account.unwanted_now = 7;
         account.served_now = 9;
     }
     try testing.expect(w.node.overIhaveLimits(1));
     w.beat();
     for (1..3) |peer| {
-        const slot = w.node.slots.get(peer).?;
         const account = w.node.accounts.at(w.node.accounts.bound(peer).?);
-        try testing.expectEqual(@as(usize, 0), slot.ihave_frames + slot.ihave_asked);
+        try testing.expectEqual(@as(u32, 0), account.ihave_frames + account.ihave_asked);
         try testing.expectEqual(@as(u32, 0), account.unwanted_now + account.served_now);
     }
     try testing.expect(!w.node.overIhaveLimits(1));
@@ -485,8 +483,10 @@ test "a tie on a group never told of is dropped once its sender names it no more
     w.node.slots.getMut(1).?.tie_count = 2;
     w.beat();
     try testing.expectEqual(@as(usize, 2), w.node.tied.len());
-    w.beat();
-    w.beat();
+    for (0..2) |_| {
+        w.node.groups.getMut(&known).?.last_activity = w.now;
+        w.beat();
+    }
     // A tie on a group with state goes at the group's expiry.
     try testing.expect(!w.node.tied.containsKey(.{ 1, stale }) and w.node.tied.containsKey(.{ 1, known }));
     try testing.expect(!w.node.tiedToRoot(1, .init(stale, 1)) and w.node.tiedToRoot(1, .init(known, 1)));

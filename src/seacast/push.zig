@@ -380,7 +380,7 @@ pub fn Methods(comptime Self: type) type {
         /// pushed or does not want (seacast.md 4.4 `announce`). Owed where
         /// the queue is full.
         pub fn announce(self: *Self, peer: PeerId, group: GroupId, bits: Bitmap, catalog: Catalog) void {
-            if (self.expired(&group)) return;
+            if (self.expired(&group) or self.dropped(&group)) return;
             const key: PairKey = .{ peer, group };
             const interest = self.interestOfPeer(peer, &group, catalog);
             const wanted = bits.andNot(&self.pairs.pushedBits(key)).andNot(&self.pairs.hasBits(key)).bitAnd(&interest);
@@ -562,7 +562,7 @@ pub fn Methods(comptime Self: type) type {
                 self.keepBuffer() catch unreachable;
                 if (!fresh.has(shard.index)) {
                     const replaced = (self.chunks.put(at, shard.*) catch unreachable).?;
-                    self.releaseBuffer(replaced.frame);
+                    self.dropStored(&replaced);
                 }
                 _ = self.known_id.put(at, shard.cached_id) catch unreachable;
                 putGossip(self, group, shard.index, catalog);

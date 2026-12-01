@@ -124,6 +124,8 @@ pub const Asked = struct {
 pub const VerifyHold = struct {
     account: u32,
     bytes: usize,
+    /// The host has the job: the hold stays until its verdict.
+    out: bool = false,
 };
 
 /// Stale jobs one `popUnverified` disposes of before it answers.
@@ -154,6 +156,7 @@ const Sizes = struct {
     joins_announcing: usize,
     chunks: usize,
     known_id: usize,
+    shared: usize,
     tombstones: usize,
     holders: usize,
     serve_count: usize,
@@ -169,6 +172,7 @@ const Sizes = struct {
     asked_parked: usize,
     last_resort_armed: usize,
     retry_armed: usize,
+    sample_armed: usize,
     held_back: usize,
     held_groups: usize,
     expiring: usize,
@@ -198,6 +202,7 @@ const Sizes = struct {
     shuffle_scratch: usize,
     push_scratch: usize,
     plan_scratch: usize,
+    rebuilt_scratch: usize,
     relation_scratch: usize,
     gossip_batches: usize,
     decode_in_scratch: usize,
@@ -232,6 +237,7 @@ const Sizes = struct {
             .joins_announcing = cap.max_relation_keys,
             .chunks = cap.max_stored_chunks,
             .known_id = cap.max_stored_chunks,
+            .shared = cap.max_stored_chunks / 2,
             .tombstones = try mul(cap.max_groups, 4),
             .holders = cap.max_stored_chunks,
             .serve_count = cap.max_seen_ids,
@@ -247,6 +253,7 @@ const Sizes = struct {
             .asked_parked = cap.max_asks,
             .last_resort_armed = cap.max_asks,
             .retry_armed = cap.max_asks,
+            .sample_armed = cap.max_asks,
             .held_back = cap.max_asks,
             .held_groups = groups2,
             .expiring = groups2,
@@ -276,6 +283,7 @@ const Sizes = struct {
             .shuffle_scratch = cap.max_peers,
             .push_scratch = cap.max_peers,
             .plan_scratch = max_bitmap_bits,
+            .rebuilt_scratch = max_bitmap_bits * collections.max_projected,
             .relation_scratch = cap.max_relation_keys / 64 + 1,
             .gossip_batches = gossip_batch_count,
             .decode_in_scratch = max_bitmap_bits,
@@ -421,6 +429,10 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         groups: Groups,
         chunks: PreallocMap(GroupIndex, Chunk),
         known_id: PreallocMap(GroupIndex, ChunkId),
+        /// The places past its first that a chunk stored at more than one
+        /// holds, by its id: one buffer, given back when the last place
+        /// goes (`dropStored`).
+        shared: PreallocMap(ChunkId, u32),
         /// Until when each ended group is kept out.
         tombstones: PreallocMap(GroupId, Timestamp),
 
@@ -458,6 +470,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// The one timer of each ask's last resort, and of its retry.
         last_resort_armed: PreallocMap(Ask, Token),
         retry_armed: PreallocMap(Ask, Token),
+        /// The one timer of each sample's wait on the peer asked.
+        sample_armed: PreallocMap(Ask, Token),
         held_back: PreallocMap(GroupIndex, Ask),
         /// Groups with offers taken in over the IHAVE limits: their asks
         /// are the next heartbeat's.
@@ -535,6 +549,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         push_scratch: PreallocVec(PushCand),
         /// Scratch for the pushes `publish` plans, an entry an index.
         plan_scratch: PreallocVec(push.Planned),
+        /// Scratch for what the chunks a decode rebuilt fill.
+        rebuilt_scratch: PreallocVec(repair.Rebuilt),
         /// Scratch for a bit a known relation of one type (`relationRoom`).
         relation_scratch: PreallocVec(u64),
         decode_in_scratch: PreallocVec(Chunk),
@@ -921,7 +937,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 if (!have.offer or !self.linkedAndJoined(peer, have.group.type_id, catalog)) continue;
                 if (!result.offered) {
                     result.offered = true;
-                    self.slots.getMut(peer).?.ihave_frames += 1;
+                    if (self.accounts.bind(peer)) |account| self.accounts.at(account).ihave_frames +|= 1;
                 }
                 const offered_asks = self.onOffer(peer, have, now, catalog);
                 for (offered_asks.constSlice()) |ask| {
@@ -1101,7 +1117,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                     self.reconsider(group, now, catalog);
                 },
                 .resample => |due| {
-                    if (self.expired(&due.group)) return;
                     self.resample(due.group, due.index, due.peer, due.first, fired.token, now, catalog);
                 },
                 .pace_tick => {
@@ -1192,7 +1207,12 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             for (0..pop_unverified_bound) |_| {
                 const queued = self.unverified.popFront() orelse return null;
                 const job = queued orelse continue;
-                if (!self.staleJob(&job)) return job;
+                if (!self.staleJob(&job)) {
+                    if (self.verifying.getMut(job.chunk.cached_id)) |hold| {
+                        hold.out = true;
+                        return job;
+                    }
+                }
                 self.disposeUnverified(&job);
             }
             return null;
@@ -1258,6 +1278,18 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub fn releaseBuffer(self: *Self, buffer: Buffer) void {
             assert(self.buffers_kept > self.releases.len);
             self.releases.pushBack(buffer) catch unreachable;
+        }
+
+        /// A place of `chunks` that held `chunk` is gone: its buffer goes
+        /// back to the host with the last place that held it.
+        pub fn dropStored(self: *Self, chunk: *const Chunk) void {
+            if (self.shared.getMut(chunk.cached_id)) |more| {
+                assert(more.* > 0);
+                more.* -= 1;
+                if (more.* == 0) _ = self.shared.remove(chunk.cached_id);
+                return;
+            }
+            self.releaseBuffer(chunk.frame);
         }
 
         // Shared state queries
@@ -1334,9 +1366,12 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         }
 
         pub fn overIhaveLimits(self: *const Self, peer: PeerId) bool {
-            const slot = self.slots.get(peer) orelse return false;
-            return slot.ihave_frames > self.config.max_ihave_messages or
-                slot.ihave_asked >= self.config.max_ihave_length;
+            if (!self.slots.contains(peer)) return false;
+            // With no account nothing is asked on the peer's offers.
+            const slot = self.accounts.bound(peer) orelse return true;
+            const account = &self.accounts.recs.slots[slot].value;
+            return account.ihave_frames > self.config.max_ihave_messages or
+                account.ihave_asked >= self.config.max_ihave_length;
         }
 
         /// Whether a HAVE's bits are within its group's count. The type
@@ -1779,7 +1814,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
 
         const Hooks = struct {
             fn chunk(node: *Self, _: anytype, value: anytype) void {
-                node.releaseBuffer(value.frame);
+                node.dropStored(value);
             }
 
             fn timer(node: *Self, _: anytype, value: anytype) void {
@@ -1816,10 +1851,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             fn asked(node: *Self, _: anytype, value: anytype) void {
                 node.accounts.releaseAt(value.account, .asked);
             }
-
-            fn verifying(node: *Self, _: anytype, value: anytype) void {
-                node.accounts.giveBack(.unverified, value.account, value.bytes);
-            }
         };
 
         const link_tables = [_][]const u8{ "grafted_in", "grafted_out", "backoff" };
@@ -1855,6 +1886,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             .{ "chunks", Hooks.chunk },
             .{ "last_resort_armed", Hooks.timer },
             .{ "retry_armed", Hooks.timer },
+            .{ "sample_armed", Hooks.timer },
             .{ "tied", Hooks.tie },
             .{ "named", Hooks.name },
             .{ "wanted_groups", Hooks.wanted },
@@ -1862,7 +1894,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             .{ "probe_waiting_of", Hooks.probeWaiting },
             .{ "probe_answers", Hooks.probeAnswer },
             .{ "asked_at", Hooks.asked },
-            .{ "verifying", Hooks.verifying },
         };
 
         const other_steps = [_][]const u8{
@@ -1875,6 +1906,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             "promises",
             "held_samples",
             "pending",
+            "verifying",
             "unverified",
             "gossip",
             "batches",
@@ -2000,6 +2032,16 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                     }
                 };
                 return self.pending.sweep(budget, self, Step.keep);
+            } else if (comptime eql(u8, name, "verifying")) {
+                // A hold the host has the job of stays for its verdict.
+                const Step = struct {
+                    fn keep(node: *Self, id: *const ChunkId, hold: *VerifyHold) bool {
+                        if (hold.out or !node.keyGone(id)) return true;
+                        node.accounts.giveBack(.unverified, hold.account, hold.bytes);
+                        return false;
+                    }
+                };
+                return self.verifying.sweep(.reclaim, budget, self, Step.keep);
             } else if (comptime eql(u8, name, "unverified")) {
                 const Step = struct {
                     fn visit(node: *Self, waiting: *?Unverified) void {
@@ -2117,7 +2159,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             const maps = .{
                 &self.push_out,   &self.push_in,         &self.pairs,    &self.kept_parks,
                 &self.offers,     &self.tried,           &self.promises, &self.groups,
-                &self.sends.sent, &self.sends.cancelled, &self.expiring,
+                &self.sends.sent, &self.sends.cancelled, &self.expiring, &self.verifying,
             };
             inline for (maps) |map| {
                 slots += slotsOf(map);
@@ -2210,6 +2252,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const relatedWord = relations_methods.relatedWord;
 
         const groups_methods = groups_mod.Methods(Self);
+        pub const Decoded = groups_mod.Decoded;
         pub const onChunk = groups_methods.onChunk;
         pub const onChunkHead = groups_methods.onChunkHead;
         pub const onValidated = groups_methods.onValidated;
@@ -2271,6 +2314,11 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const lastResort = pull_methods.lastResort;
         pub const askParked = pull_methods.askParked;
         pub const closePromises = pull_methods.closePromises;
+        pub const closeGroupPromises = pull_methods.closeGroupPromises;
+        pub const chooseOne = pull_methods.chooseOne;
+        pub const dropOutside = pull_methods.dropOutside;
+        pub const serveStandingStep = pull_methods.serveStandingStep;
+        pub const servedOf = pull_methods.servedOf;
         pub const dropBeyond = pull_methods.dropBeyond;
         pub const dropWantsBeyond = pull_methods.dropWantsBeyond;
 
@@ -2279,6 +2327,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const probeAnswer = repair_methods.probeAnswer;
         pub const settleProbe = repair_methods.settleProbe;
         pub const probeWaits = repair_methods.probeWaits;
+        pub const probeClaimant = repair_methods.probeClaimant;
+        pub const noteProbeArrival = repair_methods.noteProbeArrival;
         pub const knownInScope = repair_methods.knownInScope;
         pub const knownAcross = repair_methods.knownAcross;
         pub const owedMissing = repair_methods.owedMissing;

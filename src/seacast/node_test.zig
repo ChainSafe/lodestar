@@ -258,8 +258,7 @@ test "a closed peer is unreachable at once and its id is taken again only once i
     try testing.expect(record.probed == null);
     try testing.expectEqual(@as(?@import("state.zig").ProbeOutcome, .none), record.probe_ok);
     try testing.expect(w.node.probe_asks.isEmpty());
-    try testing.expectEqual(@as(?types.Timestamp, w.now), record.reconsider_at);
-    try testing.expect(record.reconsider_timer == null);
+    try testing.expect(record.reconsider_at == null and record.reconsider_timer == null);
 
     // The id's next connection is another: what named the last one names
     // nothing.
@@ -533,7 +532,7 @@ test "a frame of a type the node has not joined, or of no link, reaches no handl
     try rpc.prunes.push(.{ .object_type = 9 });
     const result = w.node.onFrame(1, &rpc, w.now, w.catalog());
     try testing.expect(!result.offered and !result.chunk_kept);
-    try testing.expectEqual(@as(usize, 0), w.node.slots.get(1).?.ihave_frames);
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.at(w.node.accounts.bound(1).?).ihave_frames);
     try testing.expect(w.next(1) == .empty);
 
     // Offers count a frame once across its parts, on a link that has
@@ -545,9 +544,9 @@ test "a frame of a type the node has not joined, or of no link, reaches no handl
     try testing.expect(first.offered);
     const second = w.node.onFramePart(1, &offers, first.offered, w.now, w.catalog());
     try testing.expect(second.offered);
-    try testing.expectEqual(@as(usize, 1), w.node.slots.get(1).?.ihave_frames);
+    try testing.expectEqual(@as(u32, 1), w.node.accounts.at(w.node.accounts.bound(1).?).ihave_frames);
     try testing.expect(!w.node.onFrame(2, &offers, w.now, w.catalog()).offered);
-    try testing.expectEqual(@as(usize, 0), w.node.slots.get(2).?.ihave_frames);
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.at(w.node.accounts.bound(2).?).ihave_frames);
     try testing.expect(!w.node.onFrame(5, &offers, w.now, w.catalog()).offered);
     try testing.expect(!w.node.overIhaveLimits(1));
 }
@@ -723,7 +722,7 @@ test "the host's clock does not go back within a call's reach" {
     try testing.expectEqual(w.now + w.node.config.group_ttl, w.node.capAtExpiry(&group(1), std.math.maxInt(u64), w.now));
 }
 
-test "the node's memory at the default configuration is 44.7 MB, all of it from init" {
+test "the node's memory at the default configuration is 45.3 MB, all of it from init" {
     const config: types.NodeConfig = .{ .seed = 1, .hash_seed = 2 };
     const footprint = try support.memoryFootprint(std.heap.page_allocator, config, 64 << 20);
     try testing.expect(footprint > 32 << 20);
@@ -1138,4 +1137,189 @@ test "ending a group never fails for want of a cancellation's place" {
         }
     }
     try testing.expect(ended > 100 and refused > 100);
+}
+
+/// Three nodes, each linked to the other two, and the carrier between
+/// them: what a node's writers are given is handed to the peer it is for,
+/// and each node's host does the jobs it is given.
+const Net = struct {
+    nodes: [3]support.LabWorld,
+    now: types.Timestamp = 1_000_000_000,
+    rng: @import("rng.zig").SplitMix64 = .init(0x5eed),
+    /// Of a hundred frames, those lost on the way.
+    drop_pct: u8 = 0,
+    /// The chunk frames a node still takes: past them a chunk is lost.
+    chunk_room: [3]?usize = @splat(null),
+    chunk_frames: [3]usize = @splat(0),
+    delivered: [3]usize = @splat(0),
+    penalties: usize = 0,
+    frames: usize = 0,
+    dropped: usize = 0,
+
+    fn init(allocator: std.mem.Allocator) !Net {
+        var net: Net = .{ .nodes = undefined };
+        var made: usize = 0;
+        errdefer for (net.nodes[0..made]) |*w| w.deinit(allocator);
+        for (&net.nodes) |*w| {
+            w.* = try support.LabWorld.init(allocator, support.smallConfig());
+            made += 1;
+        }
+        return net;
+    }
+
+    fn deinit(net: *Net, allocator: std.mem.Allocator) void {
+        for (&net.nodes) |*w| w.deinit(allocator);
+    }
+
+    /// The id node `a` knows node `b` by.
+    fn peerId(a: usize, b: usize) PeerId {
+        std.debug.assert(a != b);
+        return if (b < a) b + 1 else b;
+    }
+
+    fn nodeOf(a: usize, peer: PeerId) usize {
+        const at: usize = @intCast(peer - 1);
+        return if (at < a) at else at + 1;
+    }
+
+    fn linkUp(net: *Net) !void {
+        for (&net.nodes, 0..) |*w, a| {
+            w.codec.n = 8;
+            w.codec.k = 4;
+            w.codec.proof = .pending;
+            w.now = net.now;
+            w.node.start(net.now);
+            for (0..3) |b| {
+                if (a != b) try w.node.connectPeer(peerId(a, b), true, net.now, w.catalog());
+            }
+        }
+        for (0..16) |_| net.round();
+        for (&net.nodes, 0..) |*w, a| {
+            for (0..3) |b| {
+                if (a != b) try testing.expect(w.node.isLinked(peerId(a, b), object_type));
+            }
+        }
+    }
+
+    fn carry(net: *Net, a: usize, peer: PeerId, entry: *const support.LabWorld.NodeType.Entry) void {
+        const b = nodeOf(a, peer);
+        net.frames += 1;
+        if (net.drop_pct > 0 and @import("rng.zig").below(&net.rng, 100) < net.drop_pct) {
+            net.dropped += 1;
+            return;
+        }
+        var rpc = entry.intoRpc();
+        for (rpc.wants.slice()) |*want| want.track_promise = false;
+        if (rpc.chunk != null) {
+            if (net.chunk_room[b]) |*room| {
+                if (room.* == 0) {
+                    rpc.chunk = null;
+                } else room.* -= 1;
+            }
+            net.chunk_frames[b] += @intFromBool(rpc.chunk != null);
+        }
+        const to = &net.nodes[b];
+        _ = to.node.onFrame(peerId(b, a), &rpc, net.now, to.catalog());
+    }
+
+    /// Ten milliseconds: every writer writes what it has, every host does
+    /// its jobs, and every node's timers fire.
+    fn round(net: *Net) void {
+        net.now += types.millis(10);
+        for (&net.nodes, 0..) |*w, a| {
+            w.now = net.now;
+            for (0..256) |_| {
+                const peer = w.node.nextWritablePeer() orelse break;
+                switch (w.node.nextToSend(peer, net.now, w.catalog())) {
+                    .send => |entry| net.carry(a, peer, &entry),
+                    .again, .wait, .empty => {},
+                }
+            }
+            for (0..64) |_| {
+                if (w.verifyNext(.accept) == null) break;
+            }
+            for (0..64) |_| {
+                if (w.decodeNext() == null) break;
+            }
+            while (w.node.popDelivery()) |_| net.delivered[a] += 1;
+            while (w.node.popRelease()) |_| {}
+            net.penalties += w.penalties();
+            _ = w.node.advance(net.now, 512, w.catalog());
+        }
+    }
+
+    /// Node 0 publishes a group of eight chunks, any four of which decode
+    /// it; node 2 takes four chunk frames and no more. Runs until every
+    /// node has the object.
+    fn publishAndRun(net: *Net, g: GroupId) !void {
+        var shards: [8]support.Chunk = undefined;
+        for (&shards, 0..) |*shard, index| shard.* = support.labChunk(g, @intCast(index), 0);
+        const source = &net.nodes[0];
+        net.chunk_room[2] = 4;
+        try source.node.publish(g, .{ .n = 8, .k = 4 }, &shards, net.now, source.catalog());
+        for (0..3000) |_| {
+            net.round();
+            if (net.delivered[1] > 0 and net.delivered[2] > 0) break;
+        }
+        try testing.expectEqualSlices(usize, &.{ 0, 1, 1 }, &net.delivered);
+        for (&net.nodes) |*w| {
+            try testing.expectEqual(types.GroupState.complete, w.node.groupState(&g).?);
+            try testing.expectEqual(@as(usize, 8), w.node.chunks.len());
+            try testing.expect(w.node.verifying.isEmpty() and w.node.pending.isEmpty());
+            w.node.accounts.assertSound();
+        }
+        try testing.expectEqual(@as(usize, 4), net.chunk_frames[2]);
+        const last = &net.nodes[2];
+        try testing.expectEqual(@as(u32, 4), last.node.groups.bits(&g, .received).?.popcount());
+        try testing.expectEqual(@as(u32, 4), last.node.groups.bits(&g, .rebuilt).?.popcount());
+        try testing.expectEqual(@as(usize, 0), net.penalties);
+    }
+};
+
+test "a published coded group completes at every node, one of them taking only K chunks" {
+    var net = try Net.init(gpa);
+    defer net.deinit(gpa);
+    try net.linkUp();
+    try net.publishAndRun(group(1));
+    try testing.expectEqual(@as(usize, 0), net.dropped);
+    // The receivers' hosts verified every chunk they stored as received.
+    try testing.expect(net.nodes[1].codec.proofs_checked >= 4 and net.nodes[2].codec.proofs_checked == 4);
+}
+
+test "a published coded group completes at every node with one frame in twenty lost" {
+    var net = try Net.init(gpa);
+    defer net.deinit(gpa);
+    try net.linkUp();
+    net.drop_pct = 5;
+    for (1..4) |tag| {
+        net.delivered = @splat(0);
+        net.chunk_frames = @splat(0);
+        try net.publishAndRun(group(@intCast(tag)));
+        for (&net.nodes) |*w| {
+            try w.node.endGroup(group(@intCast(tag)), net.now);
+        }
+        for (0..64) |_| net.round();
+        for (&net.nodes) |*w| try testing.expect(w.node.chunks.isEmpty());
+    }
+    try testing.expect(net.dropped > 0);
+}
+
+test "nothing allocates while nodes publish, receive, verify, decode and expire" {
+    var failing = std.testing.FailingAllocator.init(gpa, .{});
+    const allocator = failing.allocator();
+    var net = try Net.init(allocator);
+    defer net.deinit(allocator);
+    const allocations = failing.allocations;
+    failing.fail_index = failing.alloc_index;
+    failing.resize_fail_index = failing.resize_index;
+
+    try net.linkUp();
+    net.drop_pct = 5;
+    try net.publishAndRun(group(1));
+    for (&net.nodes) |*w| try w.node.endGroup(group(1), net.now);
+    for (0..200) |_| net.round();
+
+    try testing.expectEqual(allocations, failing.allocations);
+    try testing.expectEqual(@as(usize, 0), failing.deallocations);
+    try testing.expect(!failing.has_induced_failure);
 }

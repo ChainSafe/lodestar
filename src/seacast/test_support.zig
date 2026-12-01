@@ -7,6 +7,7 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 
 const Bitmap = @import("bitmap.zig").Bitmap;
+const FiniteBitmap = @import("bitmap.zig").FiniteBitmap;
 const InlineVec = @import("collections.zig").InlineVec;
 const host = @import("host.zig");
 const message = @import("message.zig");
@@ -234,8 +235,183 @@ pub const RichPolicy = struct {
     }
 };
 
+/// A codec whose every answer a test sets. A chunk's `memo` is the root it
+/// names: its header id and its context.
+pub const LabCodec = struct {
+    n: u32 = 8,
+    k: u32 = 8,
+    proof: ValidationResult = .accept,
+    proofs_checked: usize = 0,
+    /// A frame of this tag fails the checks that read no data.
+    bad_tag: ?u32 = null,
+    /// A second index every chunk is said to fill, as a faulty `project`
+    /// would.
+    stray_index: ?u32 = null,
+    /// A group every chunk of another also fills, as a cell fills its row
+    /// and its column.
+    cross_group: ?GroupId = null,
+
+    pub fn shape(self: *const LabCodec, _: *const Chunk) ?Shape {
+        return .{ .n = self.n, .k = self.k };
+    }
+
+    pub fn check(self: *const LabCodec, chunk: *const Chunk) bool {
+        if (self.bad_tag) |tag| {
+            if (chunk.frame.tag == tag) return false;
+        }
+        return chunk.index < self.n;
+    }
+
+    pub fn checkProof(self: *LabCodec, _: *const Chunk) ValidationResult {
+        self.proofs_checked += 1;
+        return self.proof;
+    }
+
+    pub fn headerId(_: *const LabCodec, chunk: *const Chunk) Bytes32 {
+        return chunk.memo;
+    }
+
+    pub fn context(_: *const LabCodec, chunk: *const Chunk) []const u8 {
+        return &chunk.memo;
+    }
+
+    pub fn project(self: *const LabCodec, chunk: *const Chunk) host.Projected {
+        var filled: host.Projected = .singleton(.{ chunk.group, chunk.index });
+        if (self.stray_index) |index| filled.push(.{ chunk.group, index }) catch unreachable;
+        if (self.cross_group) |across| {
+            if (!across.eql(&chunk.group)) filled.push(.{ across, chunk.index }) catch unreachable;
+        }
+        return filled;
+    }
+
+    pub fn cross(self: *const LabCodec, of: *const GroupId, index: u32) host.Projected {
+        const across = self.cross_group orelse return .{};
+        if (across.eql(of)) return .{};
+        return .singleton(.{ across, index });
+    }
+};
+
+/// A domain that takes a group whose chunks name the root installed, or
+/// any while none is set.
+pub const LabDomain = struct {
+    installed: ?Bytes32 = null,
+    too_early: bool = false,
+    rejects: bool = false,
+    gate_open: bool = true,
+    ends_at: ?Timestamp = null,
+    /// Groups whose gate is a header, taken once it is validated.
+    cells: []const GroupId = &.{},
+    header_validated: bool = false,
+    asked: usize = 0,
+    /// A group whose shape the domain knows, as it knows a row's.
+    shaped: ?GroupId = null,
+    shape: Shape = .{ .n = 4, .k = 2 },
+
+    pub fn shapeByGroup(self: *const LabDomain, of: *const GroupId) ?Shape {
+        const known = self.shaped orelse return null;
+        return if (known.eql(of)) self.shape else null;
+    }
+
+    pub fn authenticate(self: *LabDomain, of: *const GroupId, _: *const Bytes32, context: []const u8) ValidationResult {
+        self.asked += 1;
+        if (self.too_early) return .ignore;
+        if (self.rejects) return .reject;
+        if (self.header_validated) {
+            for (self.cells) |*cell| {
+                if (cell.eql(of)) return .accept;
+            }
+        }
+        const root = self.installed orelse return .accept;
+        return if (std.mem.eql(u8, &root, context)) .accept else .@"defer";
+    }
+
+    pub fn authenticable(self: *const LabDomain, _: *const GroupId) bool {
+        return self.gate_open;
+    }
+
+    pub fn deadline(self: *const LabDomain, _: *const GroupId, _: []const u8) ?Timestamp {
+        return self.ends_at;
+    }
+};
+
+pub const LabPolicy = struct {
+    type_params: TypeParams = .{},
+    joined: [1]TypeId = .{object_type},
+    interest: Bitmap = .every_index,
+    /// One group the node wants other indices of.
+    other: ?GroupId = null,
+    other_interest: Bitmap = .empty,
+    /// The node joins as a sampler does, and rebuilds nothing.
+    declared: bool = false,
+    derived: bool = false,
+    /// The delay to a decode the node keeps for later, if it does not
+    /// decode at `K`.
+    later: ?types.Duration = null,
+    /// Peer ids this many apart are connections of one node.
+    nodes: u64 = 1 << 32,
+
+    pub fn joinedTypes(self: *const LabPolicy) []const TypeId {
+        return &self.joined;
+    }
+
+    pub fn params(self: *const LabPolicy, t: TypeId) *const TypeParams {
+        assert(t == object_type);
+        return &self.type_params;
+    }
+
+    pub fn ourJoin(self: *const LabPolicy, t: TypeId) Join {
+        assert(t == object_type);
+        return .{
+            .object_type = t,
+            .interest = if (self.declared) .declared else if (self.derived) .derived else .all,
+            .duty = if (self.declared) .none else .forward,
+            .colours = self.type_params.m,
+        };
+    }
+
+    pub fn ownInterest(self: *const LabPolicy, of: *const GroupId) Bitmap {
+        if (self.other) |other| {
+            if (other.eql(of)) return self.other_interest;
+        }
+        return self.interest;
+    }
+
+    pub fn decodeAtK(self: *const LabPolicy, _: *const GroupId) bool {
+        return !self.declared and self.later == null;
+    }
+
+    pub fn decodeLater(self: *LabPolicy, _: *const GroupId, _: u64) ?types.Duration {
+        return self.later;
+    }
+
+    pub fn tiebreak(_: *const LabPolicy, chunk_id: *const ChunkId, peer: PeerId) u64 {
+        return @as(u64, chunk_id[35]) +% peer;
+    }
+
+    pub fn nodeId(self: *const LabPolicy, peer: PeerId) NodeId {
+        var id: NodeId = @splat(0);
+        std.mem.writeInt(u64, id[0..8], peer % self.nodes, .little);
+        id[31] = 1;
+        return id;
+    }
+};
+
+/// A chunk that names the root `root`: its id is the place's and the
+/// root's.
+pub fn labChunk(of: GroupId, index: u32, root: u8) Chunk {
+    var chunk = chunkOf(of, index, 100);
+    chunk.memo = @splat(root);
+    chunk.cached_id[39] = root;
+    return chunk;
+}
+
+pub fn allBits(n: u32) FiniteBitmap {
+    return Bitmap.allBits(n).finite().?;
+}
+
 pub const World = WorldOf(Codec, Policy);
 pub const RichWorld = WorldOf(RichCodec, RichPolicy);
+pub const LabWorld = WorldWith(LabCodec, LabDomain, LabPolicy);
 pub const Catalog = World.CatalogType;
 pub const Node = World.NodeType;
 
@@ -325,16 +501,20 @@ pub fn memoryFootprint(backing: Allocator, config: NodeConfig, limit: usize) !us
 }
 
 pub fn WorldOf(comptime CodecType: type, comptime PolicyType: type) type {
+    return WorldWith(CodecType, Domain, PolicyType);
+}
+
+pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime PolicyType: type) type {
     return struct {
         codec: CodecType = .{},
-        domain: Domain = .{},
+        domain: DomainType = .{},
         policy: PolicyType = .{},
         node: NodeType,
         now: Timestamp = 1_000_000_000,
 
         const Self = @This();
 
-        pub const CatalogType = host.Catalog(CodecType, Domain, PolicyType);
+        pub const CatalogType = host.Catalog(CodecType, DomainType, PolicyType);
         pub const NodeType = node_mod.Node(TestBuffer, CatalogType);
 
         pub fn init(allocator: Allocator, config: NodeConfig) Allocator.Error!Self {
@@ -368,6 +548,97 @@ pub fn WorldOf(comptime CodecType: type, comptime PolicyType: type) type {
             try self.connect(peer);
             try self.join(peer, self.policy.ourJoin(object_type));
             assert(self.node.isLinked(peer, object_type));
+        }
+
+        /// `link` for a peer whose JOIN names `interest`, with duty.
+        pub fn linkAs(self: *Self, peer: PeerId, interest: types.InterestKind) !void {
+            try self.connect(peer);
+            var theirs = self.policy.ourJoin(object_type);
+            theirs.interest = interest;
+            theirs.duty = .forward;
+            try self.join(peer, theirs);
+            assert(self.node.isLinked(peer, object_type));
+        }
+
+        pub fn frame(self: *Self, peer: PeerId, rpc: *const NodeType.Rpc) host.FrameResult {
+            return self.node.onFrame(peer, rpc, self.now, self.catalog());
+        }
+
+        /// A chunk from `peer`. Returns whether the node kept its buffer.
+        pub fn recv(self: *Self, peer: PeerId, sent: Chunk) bool {
+            var rpc: NodeType.Rpc = .{};
+            rpc.chunk = sent;
+            return self.frame(peer, &rpc).chunk_kept;
+        }
+
+        pub fn offer(self: *Self, peer: PeerId, of: GroupId, bits: FiniteBitmap) void {
+            var rpc: NodeType.Rpc = .{};
+            rpc.haves.push(.initOffer(of, bits)) catch unreachable;
+            _ = self.frame(peer, &rpc);
+        }
+
+        pub fn holding(self: *Self, peer: PeerId, of: GroupId, bits: FiniteBitmap, claim_all: bool) void {
+            var rpc: NodeType.Rpc = .{};
+            rpc.haves.push(.initHolding(of, bits, claim_all, false)) catch unreachable;
+            _ = self.frame(peer, &rpc);
+        }
+
+        pub fn want(self: *Self, peer: PeerId, asked: message.Want) void {
+            var rpc: NodeType.Rpc = .{};
+            rpc.wants.push(asked) catch unreachable;
+            _ = self.frame(peer, &rpc);
+        }
+
+        /// The penalties given since the last call.
+        pub fn penalties(self: *Self) usize {
+            var count: usize = 0;
+            while (self.node.popPenalty()) |_| count += 1;
+            return count + @as(usize, @intCast(self.node.penalties_dropped));
+        }
+
+        /// The indices of `of` asked of `peer` in what its writer is given,
+        /// with the chunks written.
+        pub fn asksOf(self: *Self, peer: PeerId, of: GroupId) Bitmap {
+            var bits: Bitmap = .empty;
+            for (0..4096) |_| {
+                const entry = switch (self.next(peer)) {
+                    .send => |entry| entry,
+                    .again => continue,
+                    .wait, .empty => return bits,
+                };
+                for (entry.wants.constSlice()) |*wanted| {
+                    if (wanted.group.eql(&of)) bits.bitOrAssign(&wanted.bits.toBitmap());
+                }
+            }
+            unreachable;
+        }
+
+        /// The host's verdict on the next chunk it was given to verify.
+        /// Null: none waits. Else whether the node kept the buffer.
+        pub fn verifyNext(self: *Self, result: ValidationResult) ?bool {
+            const job = self.node.popUnverified() orelse return null;
+            return self.node.onValidated(job.peer, job.token, job.chunk, result, self.now, self.catalog());
+        }
+
+        /// The host's level 2 of the next group it was given: with `K`
+        /// chunks every chunk is rebuilt, each naming the root the first
+        /// names; with fewer the group is inconsistent.
+        pub fn decodeNext(self: *Self) ?NodeType.Decoded {
+            const job = self.node.popDecodeJob() orelse return null;
+            const token = job.token;
+            const n = job.shape.n;
+            const first = job.chunks[0];
+            if (job.chunks.len < job.shape.k) {
+                return self.node.onDecoded(token, null, &.{}, self.now, self.catalog()) catch unreachable;
+            }
+            var rebuilt: [64]Chunk = undefined;
+            for (rebuilt[0..n], 0..) |*made, i| {
+                made.* = chunkOf(token.group, @intCast(i), 100);
+                made.memo = first.memo;
+                made.cached_id[39] = first.cached_id[39];
+            }
+            const object: TestBuffer = .{ .tag = 0xaa, .size = 16 };
+            return self.node.onDecoded(token, object, rebuilt[0..n], self.now, self.catalog()) catch unreachable;
         }
 
         /// Opens `of` with the codec's shape, as a first chunk does.

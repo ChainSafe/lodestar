@@ -274,8 +274,6 @@ pub const Peer = struct {
     node_id: NodeId = @splat(0),
     join_recv: PreallocMap(TypeId, Join),
     join_sent: PreallocMap(TypeId, Join),
-    ihave_frames: usize = 0,
-    ihave_asked: usize = 0,
     /// Groups the peer has ties on, groups it has named in HAVEs and offers,
     /// and unknown groups it has named in WANTs (`admitted_group`).
     tie_count: usize = 0,
@@ -554,6 +552,9 @@ pub const Group = struct {
     /// Whether the probe's WANT was written: its promise and the verdict's
     /// wait start there (`probe_sent`).
     probe_sent: bool = false,
+    /// The claimant's copy of the probed chunk came and got no verdict
+    /// here, for want of room or of time: the probe gets none (rule R10).
+    probe_inconclusive: bool = false,
     /// The duty's own time when the claim deferred it (`duty_at`).
     duty_at: ?Timestamp = null,
     rsample_step: ?usize = null,
@@ -671,6 +672,16 @@ pub const Groups = struct {
         if (self.free_len == 0) return error.Full;
         const record = try self.rec(group);
         self.takeRow(record);
+    }
+
+    /// Takes back a `reserveWide` no bitmap has been written to since.
+    pub fn unreserveWide(self: *Groups, group: *const GroupId) void {
+        const record = self.recs.getMut(group.*).?;
+        for (record.bits) |kept| assert(kept != .wide);
+        assert(self.free_len < self.free_rows.len);
+        self.free_rows[self.free_len] = record.wide.?;
+        self.free_len += 1;
+        record.wide = null;
     }
 
     /// Sets `index` in one of `group`'s bitmaps, from empty if it is unset.
@@ -1140,13 +1151,17 @@ pub const Account = struct {
     refs: u32 = 0,
     held: [Charge.count]u32 = @splat(0),
     shares: [2]Ledger.Share = @splat(.{}),
-    /// Since the last heartbeat: the answers served to the node, and the
-    /// ids it said it does not want.
+    /// Since the last heartbeat: the answers served to the node, the ids
+    /// it said it does not want, the frames of its that bore an offer and
+    /// the asks made on its offers.
     served_now: u32 = 0,
     unwanted_now: u32 = 0,
+    ihave_frames: u32 = 0,
+    ihave_asked: u32 = 0,
 
     fn idle(self: *const Account) bool {
         if (self.refs != 0 or self.served_now != 0 or self.unwanted_now != 0) return false;
+        if (self.ihave_frames != 0 or self.ihave_asked != 0) return false;
         for (self.shares) |share| {
             if (share.count != 0) return false;
         }
@@ -1361,6 +1376,8 @@ pub const Accounts = struct {
             const account = self.at(slot);
             account.served_now = 0;
             account.unwanted_now = 0;
+            account.ihave_frames = 0;
+            account.ihave_asked = 0;
             self.settle(slot);
         }
     }

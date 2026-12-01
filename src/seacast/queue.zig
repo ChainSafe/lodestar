@@ -856,6 +856,14 @@ pub fn Methods(comptime Self: type) type {
                     if (sent.setChecked(index)) self.pairs.setSentTo(key, sent) catch {};
                 }
             }
+            // Nothing is offered of a group that failed level 2 or 3
+            // since the offer was queued (seacast.md 4.6 `drop_group`).
+            const Offered = struct {
+                fn keep(node: *const Self, have: *const Have) bool {
+                    return !have.offer or !node.dropped(&have.group);
+                }
+            };
+            entry.haves.retain(@as(*const Self, self), Offered.keep);
             for (entry.wants.slice()) |*want| want.bits = self.promiseAsks(peer, want, now, catalog);
             const Asked = struct {
                 fn keep(_: void, want: *const Want) bool {
@@ -1103,7 +1111,7 @@ pub fn Methods(comptime Self: type) type {
                 if (owed_groups.len >= room) break;
                 const lowest = self.sends.owed.lowest(peer) orelse break;
                 const taken = self.sends.owed.take(peer, &lowest[0]).?;
-                if (!self.sends.liveEpoch(&taken.group, taken.epoch)) continue;
+                if (!self.sends.liveEpoch(&taken.group, taken.epoch) or self.dropped(&taken.group)) continue;
                 owed_groups.push(.{ .group = taken.group, .bits = taken.bits }) catch unreachable;
             }
             if (self.sends.queue.getMut(peer)) |q| {

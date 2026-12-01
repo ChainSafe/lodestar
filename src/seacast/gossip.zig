@@ -44,6 +44,9 @@ pub const Upkeep = struct {
     /// The entries the step may still take.
     left: usize = 0,
     ttl_table: usize = 0,
+    /// Where `expireGroups` is: the deferred chunks, the groups, the
+    /// tombstones.
+    groups_phase: u8 = 0,
     type_index: usize = 0,
     family_index: usize = 0,
     colour: Colour = 0,
@@ -52,6 +55,7 @@ pub const Upkeep = struct {
         counters,
         held_back,
         held_groups,
+        standing,
         groups,
         ttls,
         ties,
@@ -122,19 +126,16 @@ pub fn Methods(comptime Self: type) type {
         fn runStep(self: *Self, step: Upkeep.Step, budget: *u32, now: Timestamp, catalog: Catalog) bool {
             switch (step) {
                 .counters => {
-                    charge(budget, 1 + (self.slots.capacity() + self.accounts.recs.capacity()) / 8);
-                    var open = self.slots.iterator();
-                    while (open.next()) |entry| {
-                        entry.slot.ihave_frames = 0;
-                        entry.slot.ihave_asked = 0;
-                    }
-                    // What a node may be served and may say in a heartbeat
-                    // is its account's: a new connection renews neither.
+                    charge(budget, 1 + self.accounts.recs.capacity() / 8);
+                    // What a node may be served, may say and may have
+                    // asked of it in a heartbeat is its account's: a new
+                    // connection renews none of it.
                     self.accounts.resetBeat();
                     return true;
                 },
                 .held_back => return retryHeldBack(self, budget, now, catalog),
                 .held_groups => return retryHeldGroups(self, budget, now, catalog),
+                .standing => return self.serveStandingStep(budget, now, catalog),
                 .groups => return self.expireGroups(now, budget),
                 .ttls => return self.expireHeartbeatTtls(now, budget, catalog),
                 .ties => return dropStaleTies(self, budget, now, catalog),
