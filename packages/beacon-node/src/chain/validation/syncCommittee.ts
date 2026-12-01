@@ -20,6 +20,15 @@ export async function validateGossipSyncCommittee(
   const {slot, validatorIndex, beaconBlockRoot} = syncCommittee;
   const messageRoot = toRootHex(beaconBlockRoot);
 
+  // [IGNORE] The block being signed (sync_committee_message.beacon_block_root) has been seen
+  // (via gossip or non-gossip sources)
+  if (!chain.forkChoice.hasBlockHex(messageRoot)) {
+    throw new SyncCommitteeError(GossipAction.IGNORE, {
+      code: SyncCommitteeErrorCode.UNKNOWN_BEACON_BLOCK_ROOT,
+      beaconBlockRoot,
+    });
+  }
+
   const headState = chain.getHeadState();
   const indicesInSubcommittee = validateGossipSyncCommitteeExceptSig(chain, headState, subnet, syncCommittee);
 
