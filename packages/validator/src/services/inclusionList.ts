@@ -1,5 +1,6 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
+import {ForkName} from "@lodestar/params";
 import {IClock} from "@lodestar/state-transition";
 import {Slot, bellatrix, heze} from "@lodestar/types";
 import {sleep} from "@lodestar/utils";
@@ -49,12 +50,11 @@ export class InclusionListService {
     // Spec: broadcast by get_inclusion_list_due_ms(). Wait until the beacon node imported the slot's payload,
     // emitted once the execution client verified it and the fork choice update was queued, so the list is built
     // from a mempool without that payload's transactions. Fall back to the deadline for empty or late slots.
-    const dueMs = Math.max(
-      0,
-      this.config.getInclusionListDueMs(this.config.getForkName(slot)) - this.clock.msFromSlot(slot)
-    );
-    // Publish ahead of the deadline so the list still counts as timely for peers
-    const beforeDueMs = 1000;
+    const fork = this.config.getForkName(slot);
+    const dueMs = Math.max(0, this.config.getInclusionListDueMs(fork) - this.clock.msFromSlot(slot));
+    // Publish ahead of the deadline so the list still counts as timely for peers. A leanXMSS signature
+    // takes 0.3 s on average and several times that at the tail, so a pq list is started earlier
+    const beforeDueMs = fork === ForkName.pq ? 2000 : 1000;
     let resolvePayloadImported = (): void => {};
     const payloadImported = new Promise<void>((resolve) => {
       resolvePayloadImported = resolve;
