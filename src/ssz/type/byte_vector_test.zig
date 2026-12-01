@@ -305,3 +305,11 @@ test "memory_safety: ByteVector tree.fromValue should reclaim leaves when the po
     // The two leaves must not remain in the pool after parent construction fails.
     try std.testing.expectEqual(baseline, pool.getNodesInUse());
 }
+
+test "ByteVectorType JSON refuses hex without 0x" {
+    const Bytes = ByteVectorType(1);
+    var scanner = std.json.Scanner.initCompleteInput(std.testing.allocator, "\"0d\"");
+    defer scanner.deinit();
+    var out = Bytes.default_value;
+    try std.testing.expectError(error.InvalidJson, Bytes.deserializeFromJson(&scanner, &out));
+}

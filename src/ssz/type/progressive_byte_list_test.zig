@@ -99,7 +99,8 @@ test "ProgressiveByteListType JSON decoding should reject malformed hex and acce
     const allocator = testing.allocator;
     const Bytes = ProgressiveByteListType(.{});
     const cases = [_]struct { text: []const u8, err: anyerror }{
-        .{ .text = "\"0\"", .err = error.InvalidLength },
+        .{ .text = "\"\"", .err = error.InvalidJson },
+        .{ .text = "\"0d\"", .err = error.InvalidJson },
         .{ .text = "\"0x0\"", .err = error.InvalidLength },
         .{ .text = "\"0xgg\"", .err = error.InvalidCharacter },
         .{ .text = "[]", .err = error.InvalidJson },
@@ -113,7 +114,7 @@ test "ProgressiveByteListType JSON decoding should reject malformed hex and acce
 
     var empty = Bytes.default_value;
     defer Bytes.deinit(allocator, &empty);
-    try decode(Bytes, allocator, "\"\"", &empty);
+    try decode(Bytes, allocator, "\"0x\"", &empty);
     try testing.expectEqual(@as(usize, 0), empty.items.len);
 
     var value = Bytes.default_value;

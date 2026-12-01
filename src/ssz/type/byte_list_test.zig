@@ -387,3 +387,13 @@ test "memory_safety: ByteListType tree reads allocate only fresh output" {
         }
     }
 }
+
+test "ByteListType JSON refuses hex without 0x" {
+    const allocator = std.testing.allocator;
+    const Bytes = ByteListType(4);
+    var scanner = std.json.Scanner.initCompleteInput(allocator, "\"0d\"");
+    defer scanner.deinit();
+    var out = Bytes.default_value;
+    defer Bytes.deinit(allocator, &out);
+    try std.testing.expectError(error.InvalidJson, Bytes.deserializeFromJson(allocator, &scanner, &out));
+}

@@ -1,7 +1,7 @@
 const ssz = @import("ssz");
 
 pub const Boolean = ssz.BoolType();
-pub const Byte = ssz.UintType(8);
+pub const Byte = ssz.ByteType();
 pub const Bytes4 = ssz.ByteVectorType(4);
 pub const Bytes8 = ssz.ByteVectorType(8);
 pub const Bytes20 = ssz.ByteVectorType(20);
