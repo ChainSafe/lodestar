@@ -12,16 +12,10 @@ import {
   verifySignatureSet,
 } from "@lodestar/state-transition";
 import {BLSPubkey, BuilderIndex, RootHex, SignedBlockContents, Slot, gloas, ssz, sszTypesFor} from "@lodestar/types";
-import {Logger, byteArrayEquals, prettyGweiToEth, toPubkeyHex, toRootHex} from "@lodestar/utils";
+import {Logger, byteArrayEquals, prettyGweiToEth, toHex, toPubkeyHex, toRootHex} from "@lodestar/utils";
 import {BidRequestResult, Metrics} from "../metrics.js";
 import {BidLedger} from "../services/bidLedger.js";
 import {ProposerDutiesTracker} from "../services/proposerDutiesTracker.js";
-
-/**
- * Bids are served to proposers for this many slots after their slot.
- * The ledger retains them for longer to track their payment.
- */
-const SERVE_BID_SLOTS = 2;
 
 /** Routes of the builder API that apply from Gloas onwards */
 export type BuilderApi = Pick<
@@ -51,16 +45,27 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
   /** Roots of the blocks that were accepted and published, repeated submissions of them are not processed again */
   const acceptedBlockRootsBySlot = new Map<Slot, Set<RootHex>>();
 
-  /** The bid published for the slot and parent, null if there is none or it is no longer served */
+  /**
+   * The bid published for the slot and parent, null if there is none or it is no longer served.
+   * Bids are served until the attestations of their slot are due, a block proposed after that is not attested to.
+   */
   function getServedBid(
     slot: Slot,
     parentBlockHash: RootHex,
     parentBlockRoot: RootHex
   ): gloas.SignedExecutionPayloadBid | null {
-    if (slot + SERVE_BID_SLOTS < clock.getCurrentSlot()) {
+    if (isPastServeDeadline(slot)) {
       return null;
     }
-    return ledger.getSignedBid(slot, parentBlockHash, parentBlockRoot);
+    return ledger.getPublishedSignedBid(slot, parentBlockHash, parentBlockRoot);
+  }
+
+  function isPastServeDeadline(slot: Slot): boolean {
+    const currentSlot = clock.getCurrentSlot();
+    return (
+      slot < currentSlot ||
+      (slot === currentSlot && clock.msFromSlot(slot) >= config.getAttestationDueMs(config.getForkName(slot)))
+    );
   }
 
   async function assertValidRequestAuth(
@@ -70,13 +75,16 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
     if (!byteArrayEquals(auth.message.data, opts.authData)) {
       throw new ApiError(
         400,
-        "Invalid SignedBuilderRequestAuth: auth.message.data does not match the value agreed with this builder"
+        `Invalid SignedBuilderRequestAuth: auth.message.data does not match the value agreed with this builder, got=${toHex(auth.message.data)} expected=${toHex(opts.authData)}`
       );
     }
 
-    const proposer = await proposerDutiesTracker.getProposer(auth.message.slot);
+    const proposer = proposerDutiesTracker.getProposer(auth.message.slot);
     if (proposer === null || !byteArrayEquals(proposer.pubkey, proposerPubkey)) {
-      throw new ApiError(400, `Invalid request: proposer_pubkey is not the proposer of slot ${auth.message.slot}`);
+      throw new ApiError(
+        400,
+        `Invalid request: proposer_pubkey is not the proposer of slot ${auth.message.slot}, got=${toHex(proposerPubkey)} expected=${proposer !== null ? toHex(proposer.pubkey) : "unknown"}`
+      );
     }
 
     const domain = computeDomain(DOMAIN_BUILDER_REQUEST_AUTH, config.GENESIS_FORK_VERSION, ZERO_HASH);
@@ -96,12 +104,13 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
         if (requestAuth.message.slot !== slot) {
           throw new ApiError(
             400,
-            "Invalid SignedBuilderRequestAuth: auth.message.slot does not match the proposal slot in the request path"
+            `Invalid SignedBuilderRequestAuth: auth.message.slot does not match the proposal slot in the request path, got=${requestAuth.message.slot} expected=${slot}`
           );
         }
         await assertValidRequestAuth(requestAuth, proposerPubkey);
       } catch (e) {
-        if (e instanceof ApiError) {
+        // Only the requests the proposer is at fault for, not those the builder is unable to answer
+        if (e instanceof ApiError && e.statusCode < 500) {
           metrics?.api.bidRequests.inc({result: BidRequestResult.rejected});
         }
         throw e;
@@ -145,6 +154,13 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
         return {status: 202};
       }
 
+      if (isPastServeDeadline(slot)) {
+        throw new ApiError(
+          400,
+          `Invalid signed beacon block: too late, the attestations of slot ${slot} are already due`
+        );
+      }
+
       // The block must carry the bid as we signed it, a bid that only keeps our block hash and signature
       // passes gossip validation of the beacon node but the block fails to be imported
       const signedBid = getServedBid(slot, toRootHex(bid.parentBlockHash), toRootHex(bid.parentBlockRoot));
@@ -160,7 +176,7 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
         throw new ApiError(400, "Invalid signed beacon block: does not commit to a bid of this builder");
       }
 
-      const proposer = await proposerDutiesTracker.getProposer(slot);
+      const proposer = proposerDutiesTracker.getProposer(slot);
       if (proposer === null || proposer.validatorIndex !== proposerIndex) {
         throw new ApiError(400, `Invalid signed beacon block: not proposed by the proposer of slot ${slot}`);
       }
@@ -196,7 +212,7 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
       // and a failing submission would otherwise go unnoticed
       metrics?.api.blockSubmissions.inc();
       for (const acceptedSlot of acceptedBlockRootsBySlot.keys()) {
-        if (acceptedSlot + SERVE_BID_SLOTS < clock.getCurrentSlot()) {
+        if (acceptedSlot < clock.getCurrentSlot()) {
           acceptedBlockRootsBySlot.delete(acceptedSlot);
         }
       }

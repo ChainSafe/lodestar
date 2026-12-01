@@ -11,10 +11,17 @@ import {
   getHttpMetricsServer,
   initializeExecutionEngine,
 } from "@lodestar/beacon-node";
-import {Builder, EnginePayloadResult, EnginePayloadSource, ProportionalBidPolicy, getMetrics} from "@lodestar/builder";
+import {
+  Builder,
+  BuilderApi,
+  EnginePayloadResult,
+  EnginePayloadSource,
+  ProportionalBidPolicy,
+  getMetrics,
+} from "@lodestar/builder";
 import {ChainForkConfig} from "@lodestar/config";
 import {getNodeLogger} from "@lodestar/logger/node";
-import {MAX_BUILDER_AUTH_DATA_SIZE, ForkName} from "@lodestar/params";
+import {ForkName, MAX_BUILDER_AUTH_DATA_SIZE} from "@lodestar/params";
 import {fromHex, toPrintableUrl} from "@lodestar/utils";
 import {getBeaconConfigFromArgs} from "../../config/beaconParams.js";
 import {GlobalArgs} from "../../options/index.js";
@@ -28,7 +35,7 @@ import {
   parseLoggerArgs,
 } from "../../util/index.js";
 import {getVersionData} from "../../util/version.js";
-import {BuilderRestApiServer} from "./apiServer.js";
+import {BuilderRestApiServer, getDeferredBuilderApi} from "./apiServer.js";
 import {loadBuilderKeypair} from "./loadKeypair.js";
 import {IBuilderCliArgs, builderMetricsDefaultOptions} from "./options.js";
 
@@ -147,6 +154,19 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
       (await engine.getPayload(fork, payloadId, signal)) as EnginePayloadResult,
   });
 
+  // The builder API is served before the builder is initialized. A port that is already in use then fails
+  // the startup, and clients can reach the status while the builder waits to become part of the registry
+  const builderApiOpts = args.builderApi ? {authData: getBuilderApiAuthData(args)} : undefined;
+  let builderApi: BuilderApi | null = null;
+  if (builderApiOpts !== undefined) {
+    const builderApiServer = new BuilderRestApiServer(
+      {address: args["builderApi.address"], port: args["builderApi.port"]},
+      {config, logger, api: getDeferredBuilderApi(() => builderApi), metrics: null}
+    );
+    onGracefulShutdownCbs.push(() => builderApiServer.close());
+    await builderApiServer.listen();
+  }
+
   const builder = await Builder.init({
     keypair,
     logger,
@@ -166,19 +186,11 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
       minOperatingBalanceGwei: args["bidding.minOperatingBalanceGwei"],
     },
     reveal: {cutoffBps: args["reveal.cutoffBps"], requestTimeout: args.requestTimeout},
-    builderApi: args.builderApi ? {authData: getBuilderApiAuthData(args)} : undefined,
+    builderApi: builderApiOpts,
   });
+  builderApi = builder.builderApi;
 
   onGracefulShutdownCbs.push(() => builder.close());
-
-  if (builder.builderApi !== null) {
-    const builderApiServer = new BuilderRestApiServer(
-      {address: args["builderApi.address"], port: args["builderApi.port"]},
-      {config, logger, api: builder.builderApi, metrics: null}
-    );
-    onGracefulShutdownCbs.push(() => builderApiServer.close());
-    await builderApiServer.listen();
-  }
 }
 
 export function getBuilderApiAuthData(

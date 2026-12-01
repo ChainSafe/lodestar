@@ -4,12 +4,16 @@ import {BuilderApi} from "@lodestar/builder";
 import {config} from "@lodestar/config/default";
 import {ssz} from "@lodestar/types";
 import {LogLevel, toHex} from "@lodestar/utils";
-import {BuilderRestApiServer} from "../../../../src/cmds/builder/apiServer.js";
+import {BuilderRestApiServer, getDeferredBuilderApi} from "../../../../src/cmds/builder/apiServer.js";
 import {testLogger} from "../../../utils.js";
 
 class TestBuilderRestApiServer extends BuilderRestApiServer {
   inject: BuilderRestApiServer["server"]["inject"] = (...args: Parameters<BuilderRestApiServer["server"]["inject"]>) =>
     this.server.inject(...args);
+
+  get httpServer(): BuilderRestApiServer["server"]["server"] {
+    return this.server.server;
+  }
 }
 
 describe("cmds / builder / api server", () => {
@@ -103,9 +107,10 @@ describe("cmds / builder / api server", () => {
     expect(context.transitMs).toBeGreaterThanOrEqual(40);
   });
 
-  it("only logs the fields a request has", async () => {
+  it("does not log a path param that is not valid", async () => {
     const logger = testLogger();
     const info = vi.spyOn(logger, LogLevel.info);
+    const root = toHex(Buffer.alloc(32, 2));
     server = new TestBuilderRestApiServer(
       {},
       {
@@ -115,7 +120,7 @@ describe("cmds / builder / api server", () => {
         api: {
           status: vi.fn(),
           getExecutionPayloadBid: vi.fn(),
-          submitSignedBeaconBlock: vi.fn().mockResolvedValue({status: 202}),
+          submitSignedBeaconBlock: vi.fn(),
           submitBuilderPreferences: vi.fn(),
         },
       }
@@ -123,17 +128,23 @@ describe("cmds / builder / api server", () => {
 
     const res = await server.inject({
       method: "POST",
-      url: "/eth/v1/builder/beacon_blocks",
-      headers: {"Eth-Consensus-Version": "gloas", "User-Agent": "Lodestar/v1.0.0"},
-      payload: ssz.gloas.SignedBeaconBlock.toJson(ssz.gloas.SignedBeaconBlock.defaultValue()) as object,
+      url: `/eth/v1/builder/execution_payload_bid/not-a-slot/${root}/${root}/not-a-pubkey`,
+      headers: {"Eth-Consensus-Version": "gloas"},
+      payload: ssz.gloas.SignedBuilderRequestAuth.toJson(ssz.gloas.SignedBuilderRequestAuth.defaultValue()) as object,
     });
 
-    expect(res.statusCode).toBe(202);
+    expect(res.statusCode).toBe(400);
     const context = info.mock.calls.find(([message]) => message === "Builder API request")?.[1] as Record<
       string,
       unknown
     >;
-    expect(Object.keys(context).sort()).toEqual(["durationMs", "ip", "operationId", "status", "userAgent"]);
+    expect(context.operationId).toBe("getExecutionPayloadBid");
+    expect(context.slot).toBeUndefined();
+    expect(context.proposer).toBeUndefined();
+  });
+
+  it("limits the time to send a request", () => {
+    expect(getServer().httpServer.requestTimeout).toBe(10_000);
   });
 
   it("returns the status code of a rejected request", async () => {
@@ -149,5 +160,41 @@ describe("cmds / builder / api server", () => {
     expect(res.statusCode).toBe(401);
     expect(res.json()).toEqual({code: 401, message: "signature verification failed"});
     expect(submitBuilderPreferences).toHaveBeenCalledOnce();
+  });
+
+  describe("before the builder is initialized", () => {
+    const preferencesRequest = {
+      method: "POST",
+      url: `/eth/v1/builder/builder_preferences/${toHex(Buffer.alloc(48, 1))}`,
+      headers: {"Eth-Consensus-Version": "gloas"},
+      payload: ssz.gloas.BuilderPreferencesRequest.toJson(ssz.gloas.BuilderPreferencesRequest.defaultValue()) as object,
+    } as const;
+
+    it("serves the status and answers other requests with 503", async () => {
+      const deferred = getServer(getDeferredBuilderApi(() => null));
+
+      expect((await deferred.inject({method: "GET", url: "/eth/v1/builder/status"})).statusCode).toBe(200);
+
+      const res = await deferred.inject(preferencesRequest);
+      expect(res.statusCode).toBe(503);
+      expect(res.json()).toEqual({code: 503, message: "Builder is not initialized yet"});
+    });
+
+    it("serves requests once the builder is initialized", async () => {
+      let builderApi: BuilderApi | null = null;
+      const deferred = getServer(getDeferredBuilderApi(() => builderApi));
+      expect((await deferred.inject(preferencesRequest)).statusCode).toBe(503);
+
+      const submitBuilderPreferences = vi.fn().mockResolvedValue({status: 202});
+      builderApi = {
+        status: vi.fn(),
+        getExecutionPayloadBid: vi.fn(),
+        submitSignedBeaconBlock: vi.fn(),
+        submitBuilderPreferences,
+      };
+
+      expect((await deferred.inject(preferencesRequest)).statusCode).toBe(202);
+      expect(submitBuilderPreferences).toHaveBeenCalledOnce();
+    });
   });
 });

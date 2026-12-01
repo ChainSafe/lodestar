@@ -1,17 +1,25 @@
 import {Endpoint} from "@lodestar/api";
 import {BuilderApiMethods, getRoutes} from "@lodestar/api/builder/server";
-import {FastifyRoute} from "@lodestar/api/server";
+import {ApiError, FastifyRoute} from "@lodestar/api/server";
 import {RestApiServer, RestApiServerModules, RestApiServerOpts} from "@lodestar/beacon-node";
 import {BuilderApi} from "@lodestar/builder";
 import {ChainForkConfig} from "@lodestar/config";
+import {isValidatePubkeyHex} from "../../util/index.js";
 
 export const builderRestApiServerOptsDefault: RestApiServerOpts = {
   address: "127.0.0.1",
   port: 18550,
-  // Signed beacon blocks are the largest request body
-  bodyLimit: 10 * 1024 * 1024, // 10MB
+  // Signed beacon blocks are the largest request body, they are ~140KB without slashings. A block with
+  // a slashing close to its maximum size does not fit, the builder still receives such a block via gossip
+  bodyLimit: 1024 * 1024, // 1MB
   stacktraces: false,
 };
+
+/**
+ * Time a caller has to send a whole request. Without it a caller that sends a body slowly keeps its
+ * connection open forever, the 60 seconds limit of Node only covers the headers.
+ */
+const REQUEST_TIMEOUT_MS = 10_000;
 
 const USER_AGENT_HEADER = "user-agent";
 const CF_CONNECTING_IP_HEADER = "cf-connecting-ip";
@@ -34,6 +42,8 @@ export class BuilderRestApiServer extends RestApiServer {
 
     super(opts, modules);
 
+    this.server.server.requestTimeout = REQUEST_TIMEOUT_MS;
+
     // Only the routes implemented by the builder are registered, routes of earlier forks are not served
     const routes = getRoutes(modules.config, modules.api as BuilderApiMethods);
     for (const operationId of Object.keys(modules.api) as (keyof BuilderApi)[]) {
@@ -48,14 +58,15 @@ export class BuilderRestApiServer extends RestApiServer {
         return;
       }
 
-      const {slot, proposer_pubkey: proposer} = (req.params ?? {}) as {slot?: number; proposer_pubkey?: string};
+      // Path params are still as sent by the caller if the request was rejected before they were validated
+      const {slot, proposer_pubkey: proposer} = (req.params ?? {}) as {slot?: unknown; proposer_pubkey?: unknown};
       const dateMs = Number(req.headers[DATE_MILLISECONDS_HEADER]);
-      // Routes without path params or timing headers only log the fields they have
-      const logCtx = removeUndefined({
+      // Routes without path params or timing headers leave the fields they do not have undefined
+      const logCtx = {
         operationId,
         status: res.statusCode,
-        slot,
-        proposer,
+        slot: typeof slot === "number" ? slot : undefined,
+        proposer: typeof proposer === "string" && isValidatePubkeyHex(proposer) ? proposer : undefined,
         userAgent: req.headers[USER_AGENT_HEADER],
         // The proxies in front of the builder API pass on the address of the caller
         ip: firstHeaderValue(req.headers[CF_CONNECTING_IP_HEADER] ?? req.headers[FORWARDED_FOR_HEADER]) ?? req.ip,
@@ -63,7 +74,7 @@ export class BuilderRestApiServer extends RestApiServer {
         // Time the request took to arrive, based on the send time reported by the caller
         transitMs: Number.isFinite(dateMs) ? Math.round(Date.now() - res.elapsedTime - dateMs) : undefined,
         durationMs: Math.round(res.elapsedTime),
-      });
+      };
 
       if (operationId === "getExecutionPayloadBid" || operationId === "submitSignedBeaconBlock") {
         this.logger.info("Builder API request", logCtx);
@@ -86,11 +97,37 @@ export class BuilderRestApiServer extends RestApiServer {
   }
 }
 
+/**
+ * Builder API that is served before the builder is initialized. The builder only initializes once it is
+ * part of the builder registry, which is not before Gloas. Until then the status reports the server as
+ * reachable and all other requests are answered with 503.
+ */
+export function getDeferredBuilderApi(getBuilderApi: () => BuilderApi | null): BuilderApi {
+  function initialized(): BuilderApi {
+    const builderApi = getBuilderApi();
+    if (builderApi === null) {
+      throw new ApiError(503, "Builder is not initialized yet");
+    }
+    return builderApi;
+  }
+
+  return {
+    async status(...args) {
+      return getBuilderApi()?.status(...args);
+    },
+    async getExecutionPayloadBid(...args) {
+      return initialized().getExecutionPayloadBid(...args);
+    },
+    async submitSignedBeaconBlock(...args) {
+      return initialized().submitSignedBeaconBlock(...args);
+    },
+    async submitBuilderPreferences(...args) {
+      return initialized().submitBuilderPreferences(...args);
+    },
+  };
+}
+
 function firstHeaderValue(value: string | string[] | undefined): string | undefined {
   const first = Array.isArray(value) ? value[0] : value;
   return first?.split(",")[0].trim();
-}
-
-function removeUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
-  return Object.fromEntries(Object.entries(obj).filter(([_, value]) => value !== undefined)) as Partial<T>;
 }
