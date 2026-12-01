@@ -1423,6 +1423,15 @@ export class ForkChoice implements IForkChoice {
   prune(finalizedRoot: RootHex): ProtoBlock[] {
     const prunedNodes = this.protoArray.maybePrune(finalizedRoot);
     const prunedCount = prunedNodes.length;
+    if (prunedCount > 0) {
+      for (const byRoot of this.queuedAttestations.values()) {
+        for (const blockRoot of byRoot.keys()) {
+          if (!this.protoArray.hasBlock(blockRoot)) {
+            byRoot.delete(blockRoot);
+          }
+        }
+      }
+    }
     for (let i = 0; i < this.voteNextSlots.length; i++) {
       const currentIndex = this.voteCurrentIndices[i];
 
@@ -2289,8 +2298,6 @@ export class ForkChoice implements IForkChoice {
             this.queuedAttestationsPreviousSlot += validatorVotes.size;
           }
         }
-      } else {
-        break;
       }
     }
   }

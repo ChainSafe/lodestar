@@ -1,0 +1,74 @@
+import {describe, expect, it} from "vitest";
+import {fromHexString} from "@chainsafe/ssz";
+import {config} from "@lodestar/config/default";
+import {IndexedAttestation, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
+import {ForkChoice, ProtoArray} from "../../../src/index.js";
+import {getBlockRoot} from "../../utils/index.js";
+import {VALIDATOR_COUNT, genesisEpoch, genesisSlot, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
+
+const genesisRoot = getBlockRoot(genesisSlot);
+
+function toAttestation(slot: Slot, blockRoot: RootHex, attestingIndices: ValidatorIndex[]): IndexedAttestation {
+  return {
+    attestingIndices,
+    data: {
+      slot,
+      index: 0,
+      beaconBlockRoot: fromHexString(blockRoot),
+      source: {epoch: genesisEpoch, root: fromHexString(genesisRoot)},
+      target: {epoch: genesisEpoch, root: fromHexString(genesisRoot)},
+    },
+    signature: new Uint8Array(96),
+  };
+}
+
+/** Genesis with two children at slots 1 and 2, the store's current slot is 3 */
+function setup(): {
+  forkChoice: ForkChoice;
+  protoArray: ProtoArray;
+  store: ReturnType<typeof makeStore>;
+  root1: RootHex;
+  root2: RootHex;
+} {
+  const protoArray = ProtoArray.initialize(toProtoBlock(genesisSlot, genesisRoot, false), genesisSlot);
+  protoArray.onBlock(toProtoBlock(1, genesisRoot, false, {targetRoot: genesisRoot}), 1, null);
+  protoArray.onBlock(toProtoBlock(2, genesisRoot, false, {targetRoot: genesisRoot}), 2, null);
+  const store = makeStore();
+  const forkChoice = new ForkChoice(config, store, protoArray, VALIDATOR_COUNT, null);
+  return {forkChoice, protoArray, store, root1: getBlockRoot(1), root2: getBlockRoot(2)};
+}
+
+describe("Forkchoice / queued attestations", () => {
+  it("does not throw on the next slot if the block of a queued attestation was pruned", () => {
+    const {forkChoice, protoArray, store, root1, root2} = setup();
+
+    // Attestations for the current slot are queued until the next slot
+    forkChoice.onAttestation(toAttestation(3, root1, [0]), "0xatt1");
+    forkChoice.onAttestation(toAttestation(3, root2, [1]), "0xatt2");
+
+    // Finalizing the block at slot 2 prunes genesis and the competing block at slot 1
+    const checkpoint = {epoch: genesisEpoch, root: fromHexString(root2), rootHex: root2};
+    store.justified = {...store.justified, checkpoint};
+    store.finalizedCheckpoint = checkpoint;
+    forkChoice.setPruneThreshold(0);
+    forkChoice.prune(root2);
+    expect(forkChoice.hasBlockHex(root1)).toBe(false);
+
+    expect(() => forkChoice.updateTime(4)).not.toThrow();
+    expect(forkChoice.updateHead().blockRoot).toBe(root2);
+    expect(protoArray.nodes.find((node) => node.blockRoot === root2)?.weight).toBeGreaterThan(0);
+  });
+
+  it("applies attestations of a past slot queued after attestations of a later slot", () => {
+    const {forkChoice, root1, root2} = setup();
+
+    // Already applied vote for the block at slot 2
+    forkChoice.onAttestation(toAttestation(2, root2, [0]), "0xpast");
+    // Next slot attestation queued first, then the current slot attestations
+    forkChoice.onAttestation(toAttestation(4, root2, [1]), "0xnext");
+    forkChoice.onAttestation(toAttestation(3, root1, [2, 3, 4]), "0xcurrent");
+
+    forkChoice.updateTime(4);
+    expect(forkChoice.updateHead().blockRoot).toBe(root1);
+  });
+});
