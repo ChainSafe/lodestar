@@ -34,6 +34,30 @@ test "relay policy does not cross special address scopes" {
     try std.testing.expect(!address_policy.relayAllowed(mapped_private, private6));
 }
 
+test "LAN diversity classification excludes public invalid and unnormalized endpoints" {
+    const non_lan = [_]@import("types.zig").Address{
+        address4(100, 63, 255, 1, 9000),
+        address4(100, 128, 0, 1, 9000),
+        address4(172, 15, 0, 1, 9000),
+        address4(172, 32, 0, 1, 9000),
+        address4(192, 167, 0, 1, 9000),
+        address4(169, 253, 0, 1, 9000),
+        address4(203, 0, 113, 1, 9000),
+        address4(0, 0, 0, 0, 9000),
+        address4(224, 0, 0, 1, 9000),
+        address4(255, 255, 255, 255, 9000),
+        address4(10, 0, 0, 1, 0),
+        address6(.{ 0x20, 1 } ++ .{0} ** 13 ++ .{1}, 9000),
+        address6(.{0} ** 16, 9000),
+        address6(.{ 0xff, 2 } ++ .{0} ** 13 ++ .{1}, 9000),
+        address6(.{0} ** 12 ++ .{ 10, 0, 0, 1 }, 9000),
+        address6(.{0} ** 10 ++ .{ 0xff, 0xff, 10, 0, 0, 1 }, 9000),
+        address6(.{0} ** 10 ++ .{ 0xff, 0xff, 203, 0, 113, 1 }, 9000),
+        address6(.{0xfd} ++ .{0} ** 14 ++ .{1}, 0),
+    };
+    for (non_lan) |address| try std.testing.expect(!address_policy.isLan(address));
+}
+
 test "endpoint equality and subnet grouping preserve distinct identity policies" {
     var left = support.fakeEndpoint(1, 9000);
     var right = left;
