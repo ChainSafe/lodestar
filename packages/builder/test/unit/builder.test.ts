@@ -303,7 +303,7 @@ describe("Builder", () => {
     });
   });
 
-   it("prefetches proposer duties on epoch ticks if the builder API is served", async () => {
+  it("prefetches proposer duties on epoch ticks if the builder API is served", async () => {
     vi.spyOn(modules.builderStatusTracker, "poll").mockResolvedValue();
     const prefetch = vi.spyOn(modules.proposerDutiesTracker, "prefetch").mockResolvedValue();
     new Builder({...modules, builderApi: {} as BuilderApi});
@@ -322,7 +322,7 @@ describe("Builder", () => {
 
     expect(prefetch).not.toHaveBeenCalled();
   });
-  
+
   it("tracks announced heads", () => {
     const onHead = vi.spyOn(modules.proposerDutiesTracker, "onHead");
     new Builder(modules);

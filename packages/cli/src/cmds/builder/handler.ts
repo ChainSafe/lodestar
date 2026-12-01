@@ -14,7 +14,7 @@ import {
 import {Builder, EnginePayloadResult, EnginePayloadSource, ProportionalBidPolicy, getMetrics} from "@lodestar/builder";
 import {ChainForkConfig} from "@lodestar/config";
 import {getNodeLogger} from "@lodestar/logger/node";
-import {MAX_BUILDER_AUTH_DATA_SIZE, ForkName} from "@lodestar/params";
+import {ForkName, MAX_BUILDER_AUTH_DATA_SIZE} from "@lodestar/params";
 import {fromHex, toPrintableUrl} from "@lodestar/utils";
 import {getBeaconConfigFromArgs} from "../../config/beaconParams.js";
 import {GlobalArgs} from "../../options/index.js";
