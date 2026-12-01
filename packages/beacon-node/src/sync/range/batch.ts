@@ -366,9 +366,13 @@ export class Batch {
         }
 
         const needsEnvelope = !parentPayloadInput?.hasPayloadEnvelope();
+        // The parent precedes the batch, so it can be outside the DA window even when the batch is inside it
+        const parentPayload = this.getParentPayload();
         const missingColumns = parentPayloadInput
           ? parentPayloadInput.getMissingSampledColumnMeta().missing
-          : this.custodyConfig.sampledColumns;
+          : isDaOutOfRange(this.config, parentPayload.forkName, parentPayload.slot, this.clock.currentEpoch)
+            ? []
+            : this.custodyConfig.sampledColumns;
 
         if (needsEnvelope || missingColumns.length > 0) {
           requests.parentPayloadRequest = {
@@ -428,6 +432,19 @@ export class Batch {
    */
   getPeerAttributableAttempts(): FailedAttempt[] {
     return [...this.failedProcessingAttempts, ...this.executionErrorAttempts].filter((a) => a.peerAttributable);
+  }
+
+  /**
+   * How many failed processing/execution attempts each peer took part in, peer-attributable or not
+   */
+  getTriedPeerCounts(): Map<PeerIdStr, number> {
+    const counts = new Map<PeerIdStr, number>();
+    for (const attempt of [...this.failedProcessingAttempts, ...this.executionErrorAttempts]) {
+      for (const peer of attempt.peers) {
+        counts.set(peer, (counts.get(peer) ?? 0) + 1);
+      }
+    }
+    return counts;
   }
 
   /**
