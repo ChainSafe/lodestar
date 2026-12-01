@@ -172,13 +172,13 @@ const Run = struct {
     /// Spec `get_checkpoint_for_block`, compared against `checkpoint`.
     fn isCheckpointOf(self: *const Run, checkpoint: Checkpoint, block: BlockIndex, epoch: Epoch) bool {
         if (checkpoint.epoch != epoch) return false;
-        const checkpoint_block = self.store.getCheckpointBlock(block, epoch);
+        const checkpoint_block = self.store.getCheckpointBlock(block, epoch) orelse return false;
         return std.mem.eql(u8, &self.store.blockRoot(checkpoint_block), &checkpoint.root);
     }
 
-    /// Spec `get_current_target`.
-    fn currentTarget(self: *const Run) Checkpoint {
-        const block = self.store.getCheckpointBlock(self.head, self.current_epoch);
+    /// Spec `get_current_target`, null when the target block is older than the store.
+    fn currentTarget(self: *const Run) ?Checkpoint {
+        const block = self.store.getCheckpointBlock(self.head, self.current_epoch) orelse return null;
         return .{ .epoch = self.current_epoch, .root = self.store.blockRoot(block) };
     }
 
@@ -394,7 +394,9 @@ const Run = struct {
         const parent = self.parentOf(block);
         const parent_slot = self.slotOf(parent);
         if (parent_slot + 1 == self.slotOf(block)) return 0;
-        const nodes = [_]ForkChoiceNode{ Store.pendingNode(parent), self.store.getAncestor(Store.pendingNode(block), parent_slot) };
+        // `is_one_confirmed` rejects a block without a parent, so the walk ends at the parent.
+        const parent_node = self.store.getAncestor(Store.pendingNode(block), parent_slot) orelse unreachable;
+        const nodes = [_]ForkChoiceNode{ Store.pendingNode(parent), parent_node };
         const parent_support = try self.nodeSupportBetweenSlots(&src.balances, &nodes, parent_slot + 1, self.slotOf(block) - 1);
         const adversarial_weight = try self.computeAdversarialWeight(src, parent_slot + 1, self.slotOf(block) - 1);
         return parent_support -| adversarial_weight;
@@ -428,7 +430,7 @@ const Run = struct {
         const start_exclusive = if (observed.epoch + 1 >= self.current_epoch)
             self.store.blockIndex(observed.root) orelse return false
         else start: {
-            const first = self.store.getAncestor(Store.pendingNode(confirmed), computeStartSlotAtEpoch(self.current_epoch - 1)).block;
+            const first = (self.store.getAncestor(Store.pendingNode(confirmed), computeStartSlotAtEpoch(self.current_epoch - 1)) orelse return false).block;
             break :start if (self.epochOf(first) + 1 == self.current_epoch) self.parentOf(first) else first;
         };
         if (start_exclusive == NO_BLOCK) return false;
@@ -444,7 +446,7 @@ const Run = struct {
     /// target, then each target's checkpoint compared once.
     fn currentTargetScore(self: *Run) !u64 {
         const src = try self.pulledUpSource();
-        const target = self.currentTarget();
+        const target = self.currentTarget() orelse return 0;
         const weights = try self.voteWeights(&src.balances);
         var score: u64 = 0;
         for (self.store.distinct_votes.messages.items, weights) |message, weight| {
@@ -471,7 +473,9 @@ const Run = struct {
 
     /// Spec `will_no_conflicting_checkpoint_be_justified`.
     fn willNoConflictingCheckpointBeJustified(self: *Run) !bool {
-        if (checkpointEql(self.currentTarget(), self.store.unrealized_justified_checkpoint)) return true;
+        if (self.currentTarget()) |target| {
+            if (checkpointEql(target, self.store.unrealized_justified_checkpoint)) return true;
+        }
         const src = try self.pulledUpSource();
         return 3 * try self.honestFfgSupport() > src.total_active;
     }

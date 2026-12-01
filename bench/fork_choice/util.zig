@@ -160,7 +160,7 @@ pub fn initStore(allocator: Allocator, opts: Opts) !Bench {
         .unrealized_finalized_checkpoint = genesis,
         .payload_block_hash = if (opts.gloas_boosted) payloadHash(0) else ZERO_HASH,
         .execution_status = if (opts.gloas_boosted) .syncing else .pre_merge,
-    }, state_provider);
+    }, 0, state_provider);
     errdefer store.deinit();
 
     try store.onTick(store.timing.timeAtSlotMs(opts.initial_block_count));

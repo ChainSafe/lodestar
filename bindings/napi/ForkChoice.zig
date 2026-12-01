@@ -73,8 +73,10 @@ const Inner = struct {
 inner: *Inner,
 const ForkChoice = @This();
 
-/// `anchor` is a block summary (see `onBlock`) whose `slot` is the anchor state's slot
-/// and whose checkpoints are that state's. `provider.justifiedBalances(epoch, root)`
+/// `anchor` is a block summary (see `onBlock`) whose `slot` is the anchor block's slot
+/// and whose checkpoints are its state's. Its optional `stateSlot` is the state's slot,
+/// which sets the store's time, the anchor's fork and the finalized anchor's checkpoint
+/// epoch (see `Store.initFromSummary`). `provider.justifiedBalances(epoch, root)`
 /// returns the effective balance increments of the checkpoint state with inactive and
 /// slashed validators zeroed; `provider.slotCommitteeMembers(root, slot)` returns the
 /// members of every beacon committee of `slot` in the state of block `root`.
@@ -100,7 +102,12 @@ pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Val
     const config_rc = config.config_rc.ref();
     errdefer config_rc.unref();
     const beacon_config = &config_rc.instance.config;
-    const summary = try blockSummary(beacon_config, anchor.toValue());
+    var summary = try blockSummary(beacon_config, anchor.toValue());
+    // `stateSlot` defaults to the block's own post-state. The anchor takes its state's fork:
+    // a checkpoint state past a fork boundary carries the new fork's payload fields.
+    const state_slot_value = try anchor.toValue().getNamedProperty("stateSlot");
+    const state_slot = if (try isPresent(state_slot_value)) try toU64(state_slot_value) else summary.slot;
+    summary.fork = beacon_config.forkSeq(state_slot);
     const validator_count = try summaryValidatorCount(anchor.toValue());
     const genesis = try genesis_time.toSafeInteger();
     var ancestors_buffer: [fork_choice.MAX_ANCHOR_ANCESTORS]fork_choice.AnchorAncestor = undefined;
@@ -119,9 +126,9 @@ pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Val
     };
     const state_provider: fork_choice.StateProvider = .{ .ctx = inner, .vtable = &provider_vtable };
     inner.store = if (ancestors) |list|
-        try Store.initFromUnfinalizedSummary(allocator, beacon_config, genesis, summary, list, state_provider)
+        try Store.initFromUnfinalizedSummary(allocator, beacon_config, genesis, summary, state_slot, list, state_provider)
     else
-        try Store.initFromSummary(allocator, beacon_config, genesis, summary, state_provider);
+        try Store.initFromSummary(allocator, beacon_config, genesis, summary, state_slot, state_provider);
     if (fast_confirmation) inner.fast_confirmation = .init(&inner.store);
     return .{ .inner = inner };
 }
@@ -750,17 +757,18 @@ pub fn parentNode(self: *ForkChoice, block: js.Number) !?js.Number {
     return nodeNumber(.{ .block = parent, .payload_status = store.blocks.items(.parent_payload_status)[index] });
 }
 
-/// Spec `get_ancestor` on node ids.
-pub fn getAncestor(self: *ForkChoice, node: js.Number, slot: js.Number) !js.Number {
+/// Spec `get_ancestor` on node ids, null when the ancestor is older than the store.
+pub fn getAncestor(self: *ForkChoice, node: js.Number, slot: js.Number) !?js.Number {
     try self.enter();
-    return nodeNumber(self.inner.store.getAncestor(try self.nodeArg(node), try slot.toSafeInteger()));
+    const ancestor = self.inner.store.getAncestor(try self.nodeArg(node), try slot.toSafeInteger()) orelse return null;
+    return nodeNumber(ancestor);
 }
 
 /// Whether the block descends from, or is, the store's finalized block.
 pub fn isFinalizedDescendant(self: *ForkChoice, block: js.Number) !js.Boolean {
     try self.enter();
     const store = &self.inner.store;
-    const ancestor = store.getCheckpointBlock(try self.blockArg(block), store.finalized_checkpoint.epoch);
+    const ancestor = store.getCheckpointBlock(try self.blockArg(block), store.finalized_checkpoint.epoch) orelse return js.Boolean.from(false);
     return js.Boolean.from(std.mem.eql(u8, &store.blockRoot(ancestor), &store.finalized_checkpoint.root));
 }
 

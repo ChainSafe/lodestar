@@ -61,6 +61,15 @@ export interface AnchorAncestor {
   slot: number;
 }
 
+/** The block a store starts from, and its state's slot */
+export interface AnchorSummary extends BlockSummary {
+  /**
+   * The anchor state's slot, at or after `slot` when the state was advanced through empty slots.
+   * Defaults to `slot`. It sets the store's time and the anchor's fork.
+   */
+  stateSlot?: number;
+}
+
 export interface AttestationData {
   slot: number;
   index: number;
@@ -135,20 +144,21 @@ export type KeepHeadReason =
  */
 export declare class ForkChoice {
   /**
-   * `anchor.slot` is the anchor state's slot and its checkpoints are that state's.
+   * `anchor.slot` is the anchor block's slot and its checkpoints are its state's.
    *
    * Without `unfinalizedAncestors` the anchor is the justified and the finalized checkpoint, as in
-   * spec `get_forkchoice_store`. With them the anchor is not finalized and the store starts at the
-   * anchor's checkpoints instead. The ancestors run oldest first from the finalized block to the
-   * anchor, at most seven, with distinct non-zero roots and ascending slots, and must contain the
-   * justified and the finalized checkpoint blocks unless the anchor is that block itself. They
-   * should also hold the checkpoint blocks of the anchor's epoch and the one before: the head
-   * cannot be computed once the chain justifies a block the store does not hold.
+   * spec `get_forkchoice_store`, at the first epoch starting at or after `anchor.stateSlot`. With
+   * them the anchor is not finalized and the store starts at the anchor's checkpoints instead. The
+   * ancestors run oldest first from the finalized block to the anchor, at most seven, with
+   * distinct non-zero roots and ascending slots, and must contain the justified and the finalized
+   * checkpoint blocks unless the anchor is that block itself. They should also hold the checkpoint
+   * blocks of the anchor's epoch and the one before: the head cannot be computed once the chain
+   * justifies a block the store does not hold.
    */
   constructor(
     config: BeaconConfig,
     genesisTime: number,
-    anchor: BlockSummary,
+    anchor: AnchorSummary,
     provider: StateProvider,
     unfinalizedAncestors?: AnchorAncestor[]
   );
@@ -254,8 +264,8 @@ export declare class ForkChoice {
   blockIndex(root: Uint8Array): number | undefined;
   /** Node id the block's `pending` node hangs from, `undefined` for the root block */
   parentNode(blockIndex: number): number | undefined;
-  /** Spec `get_ancestor` on node ids */
-  getAncestor(node: number, slot: number): number;
+  /** Spec `get_ancestor` on node ids, `undefined` when the ancestor is older than the store */
+  getAncestor(node: number, slot: number): number | undefined;
   isFinalizedDescendant(blockIndex: number): boolean;
   /** Spec `store.block_timeliness[root]` */
   blockTimeliness(blockIndex: number): [proposerTimely: boolean, ptcTimely: boolean];

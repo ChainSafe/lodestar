@@ -41,7 +41,8 @@ describe("native fork choice from an unfinalized state", () => {
       ),
       config
     );
-    const anchorRoot = toRootHex(computeAnchorCheckpoint(config, cachedState).checkpoint.root);
+    const anchorCheckpoint = computeAnchorCheckpoint(config, cachedState).checkpoint;
+    const anchorRoot = toRootHex(anchorCheckpoint.root);
     const forkChoice = initializeForkChoice(
       config,
       new ChainEventEmitter(),
@@ -53,7 +54,7 @@ describe("native fork choice from an unfinalized state", () => {
       () => null,
       null
     );
-    return {forkChoice, anchorRoot};
+    return {forkChoice, anchorRoot, anchorEpoch: anchorCheckpoint.epoch};
   }
 
   it("starts at the state's checkpoints with the anchor as head", () => {
@@ -89,10 +90,14 @@ describe("native fork choice from an unfinalized state", () => {
   });
 
   it("makes a finalized anchor both checkpoints", () => {
-    const {forkChoice, anchorRoot} = initialize(true);
+    const {forkChoice, anchorRoot, anchorEpoch} = initialize(true);
 
     expect(forkChoice.getFinalizedCheckpoint().rootHex).toBe(anchorRoot);
     expect(forkChoice.getJustifiedCheckpoint().rootHex).toBe(anchorRoot);
+    // A state between epoch starts stands for the next epoch's checkpoint state, as computeAnchorCheckpoint has it
+    expect(anchorEpoch).toBe(4);
+    expect(forkChoice.getFinalizedCheckpoint().epoch).toBe(anchorEpoch);
+    expect(forkChoice.getJustifiedCheckpoint().epoch).toBe(anchorEpoch);
     expect(forkChoice.forwarditerateAncestorBlocks().map((block) => block.blockRoot)).toEqual([anchorRoot]);
   });
 });
@@ -252,6 +257,11 @@ describe("native fork choice anchor ancestors", () => {
     expect(ancestors.map((block) => block.blockRoot)).toEqual(
       shape.ancestorSlots.map((slot) => toRootHex(shape.blockRoots[slot]))
     );
+    for (let slot = shape.blockSlot; slot <= shape.stateSlot; slot++) {
+      expect(forkChoice.getAncestor(head.blockRoot, slot).blockRoot, `wrong ancestor at slot ${slot}`).toBe(
+        head.blockRoot
+      );
+    }
 
     const epochStartSlot = head.slot - (head.slot % SLOTS_PER_EPOCH);
     for (const epochDifference of [EpochDifference.current, EpochDifference.previous]) {

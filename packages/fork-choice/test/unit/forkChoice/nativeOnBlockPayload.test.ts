@@ -14,7 +14,7 @@ import {
   NativeForkChoice,
 } from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
-import {genesisSlot, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
+import {VALIDATOR_COUNT, genesisSlot, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
 
 describe("NativeForkChoice / onBlock payload errors", () => {
   const electraConfig = createChainForkConfig({
@@ -34,6 +34,7 @@ describe("NativeForkChoice / onBlock payload errors", () => {
     currentJustifiedCheckpoint: genesisCheckpoint,
     finalizedCheckpoint: genesisCheckpoint,
     getBlockRootAtSlot: () => genesisRoot,
+    validatorCount: VALIDATOR_COUNT,
   } as unknown as IBeaconStateView;
 
   function newForkChoice(): NativeForkChoice {
