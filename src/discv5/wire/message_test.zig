@@ -67,27 +67,49 @@ test "message decoder rejects trailing fields and bytes" {
     );
 }
 
-test "FINDNODE rejects any invalid distance and scratch remains reusable" {
-    var encoded: [64]u8 = undefined;
-    encoded[0] = 0x03;
-    var writer = rlp.Writer.init(encoded[1..]);
-    const outer = try writer.beginList();
-    try writer.writeBytes(&.{0x01});
-    const distances = try writer.beginList();
-    try writer.writeUint(1);
-    try writer.writeUint(257);
-    writer.finishList(distances);
-    writer.finishList(outer);
-    const encoded_length = writer.bytes().len + 1;
+test "FINDNODE skips out-of-range decoded distances and preserves valid values" {
+    var encoded: [128]u8 = undefined;
     var scratch: message.DecodeScratch = .{};
-
-    try std.testing.expectError(
-        error.InvalidMessage,
-        message.Message.decode(encoded[0..encoded_length], &scratch),
-    );
+    for ([_]struct { input: []const u64, expected: []const u16 }{
+        .{ .input = &.{ 257, 0, 65_536, 256, std.math.maxInt(u64), 1, 256 }, .expected = &.{ 0, 256, 1 } },
+        .{ .input = &.{ 257, 65_536, std.math.maxInt(u64) }, .expected = &.{} },
+    }) |case| {
+        encoded[0] = 0x03;
+        var writer = rlp.Writer.init(encoded[1..]);
+        const outer = try writer.beginList();
+        try writer.writeBytes(&.{0x01});
+        const distances = try writer.beginList();
+        for (case.input) |distance| try writer.writeUint(distance);
+        writer.finishList(distances);
+        writer.finishList(outer);
+        const decoded = try message.Message.decode(encoded[0 .. writer.bytes().len + 1], &scratch);
+        try std.testing.expectEqualSlices(u16, case.expected, decoded.find_node.distances);
+    }
     const valid: message.Message = .{ .find_node = .{ .request_id = try .init(&.{1}), .distances = &.{ 2, 3 } } };
     const decoded = try message.Message.decode(try valid.encode(&encoded), &scratch);
     try std.testing.expectEqualSlices(u16, &.{ 2, 3 }, decoded.find_node.distances);
+}
+
+test "FINDNODE still rejects malformed and noncanonical distance encodings" {
+    var scratch: message.DecodeScratch = .{};
+    for ([_][]const u8{
+        &.{ 0x03, 0xc3, 0x01, 0xc1, 0xc0 }, // A list is not an integer.
+        &.{ 0x03, 0xc5, 0x01, 0xc3, 0x82, 0x00, 0x01 }, // Leading zero.
+        &.{ 0x03, 0xc4, 0x01, 0xc2, 0x81, 0x01 }, // Noncanonical short string.
+        &.{ 0x03, 0xc4, 0x01, 0xc2, 0x82, 0x01 }, // Truncated integer.
+        &.{ 0x03, 0xc6, 0x01, 0xc4, 0x82, 0x01, 0x01, 0xc0 }, // 257 then malformed.
+        &.{ 0x03, 0xcc, 0x01, 0xca, 0x89, 0x01, 0, 0, 0, 0, 0, 0, 0, 0 }, // Integer overflow.
+    }) |encoded| try std.testing.expectError(error.InvalidEncoding, message.Message.decode(encoded, &scratch));
+    const oversized = [_]u8{0} ** (constants.ordinary_plaintext_size_max + 1);
+    try std.testing.expectError(error.InvalidMessage, message.Message.decode(&oversized, &scratch));
+}
+
+test "FINDNODE local encoding still rejects out-of-range distances" {
+    var encoded: [64]u8 = undefined;
+    for ([_]u16{ 257, std.math.maxInt(u16) }) |distance| {
+        const outbound: message.Message = .{ .find_node = .{ .request_id = try .init(&.{1}), .distances = &.{ 0, distance } } };
+        try std.testing.expectError(error.InvalidMessage, outbound.encode(&encoded));
+    }
 }
 
 test "NODES enforces the bounded ENR count" {

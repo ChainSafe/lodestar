@@ -77,10 +77,11 @@ pub fn observe(self: *AddressVotes, peer: *const types.Endpoint, handle: CallTab
     } else return null;
     observation.attempt = null;
     if (pong.recipient_port == 0) return null;
-    const observed: types.Address = switch (pong.recipient_ip) {
+    const reported: types.Address = switch (pong.recipient_ip) {
         .ip4 => |ip| .{ .ip4 = .{ .octets = ip, .port = table.policy.fixed_port orelse pong.recipient_port } },
         .ip6 => |ip| .{ .ip6 = .{ .octets = ip, .port = table.policy.fixed_port orelse pong.recipient_port } },
     };
+    const observed = reported.normalized();
     if (index(observed) != index(peer.address) or !observed.isUsable() or !address_policy.relayAllowed(peer.address, observed)) return null;
     if (observed == .ip6 and observed.ip6.octets[0] == 0xfe and observed.ip6.octets[1] & 0xc0 == 0x80) return null;
     observation.observed = observed;
