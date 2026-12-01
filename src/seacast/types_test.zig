@@ -164,15 +164,16 @@ test "have and push entries" {
 test "timer events are keys: equal by value, hashed by value" {
     const group = GroupId.init(1, @splat(9), 2);
     const peer = GenerationPeerId.init(4, 1);
-    const a: TimerEvent = .{ .promise_due = .{ .ask = .init(group, 3), .peer = peer, .at = 100 } };
-    const same: TimerEvent = .{ .promise_due = .{ .ask = .init(group, 3), .peer = peer, .at = 100 } };
-    const later: TimerEvent = .{ .promise_due = .{ .ask = .init(group, 3), .peer = peer, .at = 101 } };
+    const a: TimerEvent = .{ .promise_due = .{ .ask = .init(group, 3), .peer = peer } };
+    const same: TimerEvent = .{ .promise_due = .{ .ask = .init(group, 3), .peer = peer } };
+    const later: TimerEvent = .{ .promise_due = .{ .ask = .init(group, 4), .peer = peer } };
     const other: TimerEvent = .{ .resample = .{ .group = group, .index = 3, .peer = null, .first = true } };
 
     try testing.expect(collections.deepEql(a, same));
     try testing.expect(!collections.deepEql(a, later));
     try testing.expect(!collections.deepEql(a, other));
     try testing.expect(!collections.deepEql(@as(TimerEvent, .heartbeat), @as(TimerEvent, .pace_tick)));
-    try testing.expectEqual(collections.hash(a), collections.hash(same));
-    try testing.expect(collections.hash(a) != collections.hash(later));
+    try testing.expectEqual(collections.hash(7, a), collections.hash(7, same));
+    try testing.expect(collections.hash(7, a) != collections.hash(7, later));
+    try testing.expect(collections.hash(7, a) != collections.hash(8, a));
 }

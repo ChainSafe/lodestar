@@ -1,0 +1,1116 @@
+//! The send path: a bounded two-lane queue a peer and the node-wide byte
+//! window (seacast.md 4.11, 4.12; seacast-lite.md 7). The node owns it
+//! (`Node.sends`); each peer's writer calls `Node.nextToSend`.
+//!
+//! Cancelling a group's sends is one write here, whatever waits (rule R9):
+//! every item is queued with the cancel epoch of its time, and one whose
+//! group was cancelled since is passed over when a lane is read. A lane is
+//! cleared of such items when its peer next writes, or by the node's
+//! reclaim pass.
+//!
+//! Every chunk written holds window bytes under a record with a timer, or
+//! is not written (rule R11).
+
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+
+const bitmap = @import("bitmap.zig");
+const Bitmap = bitmap.Bitmap;
+const FiniteBitmap = bitmap.FiniteBitmap;
+const collections = @import("collections.zig");
+const Error = collections.Error;
+const InlineVec = collections.InlineVec;
+const PeerSlab = collections.PeerSlab;
+const PreallocDeque = collections.PreallocDeque;
+const PreallocMap = collections.PreallocMap;
+const charge = collections.charge;
+const max_entry_control = collections.max_entry_control;
+const tableSeed = collections.tableSeed;
+const message = @import("message.zig");
+const Control = message.Control;
+const Have = message.Have;
+const Queued = message.Queued;
+const Want = message.Want;
+const state = @import("state.zig");
+const GroupBitmap = state.GroupBitmap;
+const Owed = state.Owed;
+const OwedGroup = state.OwedGroup;
+const PeerQueue = state.PeerQueue;
+const Waiting = state.Waiting;
+const timers_mod = @import("timers.zig");
+const Token = timers_mod.Token;
+const types = @import("types.zig");
+const Ask = types.Ask;
+const Colour = types.Colour;
+const FamilyId = types.FamilyId;
+const GenerationPeerId = types.GenerationPeerId;
+const GroupId = types.GroupId;
+const GroupIndex = types.GroupIndex;
+const NodeConfig = types.NodeConfig;
+const PeerId = types.PeerId;
+const TimerEvent = types.TimerEvent;
+const Timestamp = types.Timestamp;
+const TypeId = types.TypeId;
+
+pub const TimerTable = timers_mod.Timers(TimerEvent);
+
+pub const SentKey = struct { PeerId, GroupId, u32 };
+
+/// A chunk written and not yet acknowledged or timed out: its window bytes
+/// and the timer that frees them.
+pub const Sent = struct {
+    timer: Token,
+    bytes: usize,
+};
+
+const Cancel = struct {
+    epoch: u64,
+    /// The reclaim lap after which no lane holds an item this cancelled.
+    clean_lap: u64,
+};
+
+fn bit(peer: PeerId) u64 {
+    return @as(u64, 1) << @intCast(peer % 64);
+}
+
+pub const SendQueues = struct {
+    window_bytes: usize,
+    window_timeout: types.Duration,
+    /// A queue a connection, indexed by `PeerId`.
+    queue: PeerSlab(PeerQueue),
+    /// Bytes of chunks written and not yet acknowledged or timed out, and
+    /// those of each peer.
+    in_flight: usize = 0,
+    in_flight_of: []usize,
+    waiters: PreallocDeque(PeerId),
+    sent: PreallocMap(SentKey, Sent),
+    /// Offers a full queue refused, of groups of more than one chunk: they
+    /// leave with the peer's next RPC (`owed`).
+    owed: Owed,
+    /// Answers a full queue refused, of groups of more than one chunk:
+    /// queued again as the queue empties (`owed_answers`).
+    owed_answers: Owed,
+    /// Answers owed past a peer's share, which are not kept.
+    dropped_answers: u64 = 0,
+    /// The peers whose writer has something to take, and those whose writer
+    /// has an unfinished write on its transport, a bit a peer.
+    ready: []u64,
+    writing: []u64,
+    ready_cursor: usize = 0,
+    /// Counts up with every cancellation: an item is queued in the epoch of
+    /// its time.
+    epoch: u64 = 1,
+    cancel_count: u64 = 0,
+    /// Every item of a group queued in this epoch or before is cancelled:
+    /// raised when a cancellation has no room of its own.
+    cancel_floor: u64 = 0,
+    cancelled: PreallocMap(GroupId, Cancel),
+
+    pub fn init(allocator: Allocator, config: *const NodeConfig) Allocator.Error!SendQueues {
+        const cap = &config.capacities;
+        const seed = tableSeed(config.seed, 0x5e4d);
+        var queue = try PeerSlab(PeerQueue).init(allocator, cap.max_peers);
+        errdefer queue.deinit(allocator);
+        var made: usize = 0;
+        errdefer for (queue.slots[0..made]) |*q| q.deinit(allocator);
+        for (queue.slots) |*q| {
+            q.* = try PeerQueue.init(
+                allocator,
+                cap.max_queue_entries_per_peer,
+                cap.max_owed_single_per_peer,
+                cap.max_types,
+            );
+            made += 1;
+        }
+        const in_flight_of = try allocator.alloc(usize, cap.max_peers);
+        errdefer allocator.free(in_flight_of);
+        var waiters = try PreallocDeque(PeerId).init(allocator, cap.max_peers);
+        errdefer waiters.deinit(allocator);
+        var sent = try PreallocMap(SentKey, Sent).init(allocator, cap.max_sent, tableSeed(seed, 0));
+        errdefer sent.deinit(allocator);
+        var owed = try Owed.init(allocator, cap.max_owed_pairs, cap.max_peers);
+        errdefer owed.deinit(allocator);
+        var owed_answers = try Owed.init(allocator, cap.max_owed_pairs, cap.max_peers);
+        errdefer owed_answers.deinit(allocator);
+        const words = collections.peerWords(cap.max_peers);
+        const ready = try allocator.alloc(u64, words);
+        errdefer allocator.free(ready);
+        const writing = try allocator.alloc(u64, words);
+        errdefer allocator.free(writing);
+        const markers = std.math.mul(usize, cap.max_groups, 2) catch return error.OutOfMemory;
+        const cancelled = try PreallocMap(GroupId, Cancel).init(allocator, markers, tableSeed(seed, 1));
+        @memset(in_flight_of, 0);
+        @memset(ready, 0);
+        @memset(writing, 0);
+        return .{
+            .window_bytes = config.windowBytes(),
+            .window_timeout = config.window_timeout,
+            .queue = queue,
+            .in_flight_of = in_flight_of,
+            .waiters = waiters,
+            .sent = sent,
+            .owed = owed,
+            .owed_answers = owed_answers,
+            .ready = ready,
+            .writing = writing,
+            .cancelled = cancelled,
+        };
+    }
+
+    pub fn deinit(self: *SendQueues, allocator: Allocator) void {
+        self.cancelled.deinit(allocator);
+        allocator.free(self.writing);
+        allocator.free(self.ready);
+        self.owed_answers.deinit(allocator);
+        self.owed.deinit(allocator);
+        self.sent.deinit(allocator);
+        self.waiters.deinit(allocator);
+        allocator.free(self.in_flight_of);
+        for (self.queue.slots) |*q| q.deinit(allocator);
+        self.queue.deinit(allocator);
+        self.* = undefined;
+    }
+
+    pub fn connect(self: *SendQueues, peer: PeerId) void {
+        if (!self.queue.open(peer)) return;
+        const q = self.queue.getMut(peer).?;
+        q.clear();
+        q.cleared = self.cancel_count;
+        assert(self.in_flight_of[@intCast(peer)] == 0);
+    }
+
+    /// Closes `peer`'s queue and frees what was in flight to it. Its records
+    /// in `sent` stay, holding nothing, until `sweepSent` takes them.
+    pub fn disconnect(self: *SendQueues, peer: PeerId) void {
+        const q = self.queue.close(peer) orelse return;
+        q.clear();
+        self.owed.dropPeer(peer);
+        self.owed_answers.dropPeer(peer);
+        self.ready[@intCast(peer / 64)] &= ~bit(peer);
+        self.writing[@intCast(peer / 64)] &= ~bit(peer);
+        if (self.waiters.position(peer)) |at| _ = self.waiters.remove(at);
+        const freed = self.in_flight_of[@intCast(peer)];
+        self.in_flight_of[@intCast(peer)] = 0;
+        assert(self.in_flight >= freed);
+        self.in_flight -= freed;
+        self.wakeFront();
+    }
+
+    /// `peer`'s writer has something to take.
+    pub fn wake(self: *SendQueues, peer: PeerId) void {
+        if (self.queue.contains(peer)) self.ready[@intCast(peer / 64)] |= bit(peer);
+    }
+
+    fn rest(self: *SendQueues, peer: PeerId) void {
+        self.ready[@intCast(peer / 64)] &= ~bit(peer);
+    }
+
+    pub fn hasPending(self: *const SendQueues, peer: PeerId) bool {
+        assert(peer < self.in_flight_of.len);
+        return self.ready[@intCast(peer / 64)] & bit(peer) != 0;
+    }
+
+    pub fn isWriting(self: *const SendQueues, peer: PeerId) bool {
+        assert(peer < self.in_flight_of.len);
+        return self.writing[@intCast(peer / 64)] & bit(peer) != 0;
+    }
+
+    /// A peer with something to take whose writer is free, each in turn.
+    pub fn nextWritablePeer(self: *SendQueues) ?PeerId {
+        const words = self.ready.len;
+        const start = self.ready_cursor;
+        assert(start < words * 64);
+        for (0..words + 1) |step| {
+            const w = (start / 64 + step) % words;
+            var free = self.ready[w] & ~self.writing[w];
+            if (step == 0) free &= ~@as(u64, 0) << @intCast(start % 64);
+            if (step == words) free &= ~(~@as(u64, 0) << @intCast(start % 64));
+            if (free == 0) continue;
+            const peer = w * 64 + @ctz(free);
+            self.ready_cursor = (peer + 1) % (words * 64);
+            return peer;
+        }
+        return null;
+    }
+
+    /// The host's word on `peer`'s writer (seacast-lite.md 7.1
+    /// `writing(p)`): while it has an unfinished write the window's line
+    /// passes the peer over without taking its place (seacast.md 4.11
+    /// `write_waits`).
+    pub fn setWriting(self: *SendQueues, peer: PeerId, is_writing: bool) void {
+        if (!self.queue.contains(peer)) return;
+        if (is_writing) {
+            self.writing[@intCast(peer / 64)] |= bit(peer);
+            if (self.waiters.contains(peer)) self.wakeFront();
+        } else {
+            self.writing[@intCast(peer / 64)] &= ~bit(peer);
+            self.wakeFront();
+        }
+    }
+
+    fn cancelEpoch(self: *const SendQueues, group: *const GroupId) u64 {
+        const marker = self.cancelled.get(group.*) orelse return self.cancel_floor;
+        return @max(self.cancel_floor, marker.epoch);
+    }
+
+    /// Whether what was queued of `group` in `epoch` may still leave.
+    pub fn liveEpoch(self: *const SendQueues, group: *const GroupId, epoch: u64) bool {
+        return epoch > self.cancelEpoch(group);
+    }
+
+    pub fn live(self: *const SendQueues, waiting: *const Waiting) bool {
+        const group = waiting.cancelGroup() orelse return true;
+        return self.liveEpoch(&group, waiting.epoch);
+    }
+
+    /// Cancels the chunks, offers and asks of `group` that wait, and what is
+    /// owed of it: none is written from now on. `clean_lap`: the reclaim lap
+    /// after which the lanes have been cleared of them.
+    pub fn cancelGroup(self: *SendQueues, group: GroupId, clean_lap: u64) void {
+        const marker: Cancel = .{ .epoch = self.epoch, .clean_lap = clean_lap };
+        if (self.cancelled.put(group, marker)) |_| {} else |_| self.cancel_floor = self.epoch;
+        self.epoch += 1;
+        self.cancel_count += 1;
+        assert(!self.liveEpoch(&group, self.epoch - 1));
+    }
+
+    /// Clears `peer`'s lanes, and what it is owed, of what was cancelled
+    /// since they were last cleared.
+    pub fn clearCancelled(self: *SendQueues, peer: PeerId) void {
+        const q = self.queue.getMut(peer) orelse return;
+        if (q.cleared == self.cancel_count) return;
+        const Live = struct {
+            fn waiting(sends: *const SendQueues, item: *Waiting) bool {
+                return sends.live(item);
+            }
+            fn owedGroup(sends: *const SendQueues, item: *OwedGroup) bool {
+                return sends.liveEpoch(&item.group, item.epoch);
+            }
+        };
+        const sends: *const SendQueues = self;
+        q.normal.retain(sends, Live.waiting);
+        q.urgent.retain(sends, Live.waiting);
+        q.owed_single.retain(sends, Live.owedGroup);
+        q.owed_single_answers.retain(sends, Live.owedGroup);
+        for ([_]*Owed{ &self.owed, &self.owed_answers }) |owed| {
+            var at: usize = 0;
+            const bound = owed.count(peer);
+            for (0..bound) |_| {
+                const entry = owed.of(peer)[at];
+                if (self.liveEpoch(&entry.group, entry.epoch)) {
+                    at += 1;
+                } else {
+                    _ = owed.take(peer, &entry.group);
+                }
+            }
+        }
+        q.cleared = self.cancel_count;
+    }
+
+    /// `clearCancelled` for the peers from `cursor` on, in steps. `true`
+    /// once every peer has been seen.
+    pub fn sweepQueues(self: *SendQueues, cursor: *usize, budget: *u32) bool {
+        const peers = self.queue.capacity();
+        while (cursor.* < peers) : (cursor.* += 1) {
+            if (budget.* == 0) return false;
+            const peer: PeerId = cursor.*;
+            const q = self.queue.get(peer) orelse {
+                charge(budget, 1);
+                continue;
+            };
+            charge(budget, 1 + q.len() / 8);
+            self.clearCancelled(peer);
+        }
+        cursor.* = 0;
+        return true;
+    }
+
+    /// Drops the cancellations whose lap is `finished` or before, in steps.
+    pub fn sweepCancelled(self: *SendQueues, budget: *u32, finished: u64) bool {
+        const Done = struct {
+            fn keep(lap: u64, _: *const GroupId, marker: *Cancel) bool {
+                return marker.clean_lap > lap;
+            }
+        };
+        return self.cancelled.sweep(.reclaim, budget, finished, Done.keep);
+    }
+
+    /// Drops the records of chunks written to peers outside `live`, in
+    /// steps. Their bytes went when the peer did.
+    pub fn sweepSent(self: *SendQueues, budget: *u32, live_words: []const u64, timers: *TimerTable) bool {
+        const Step = struct {
+            live_words: []const u64,
+            timers: *TimerTable,
+
+            fn keep(step: *@This(), key: *const SentKey, record: *Sent) bool {
+                if (step.live_words[@intCast(key[0] / 64)] & bit(key[0]) != 0) return true;
+                _ = step.timers.cancel(record.timer);
+                return false;
+            }
+        };
+        var step: Step = .{ .live_words = live_words, .timers = timers };
+        return self.sent.sweep(.reclaim, budget, &step, Step.keep);
+    }
+
+    /// Queues `item` in one of `peer`'s lanes and wakes its writer
+    /// (`enqueue`). `false` if the queue is full or the peer gone.
+    pub fn send(self: *SendQueues, peer: PeerId, item: Queued, urgent: bool) bool {
+        const q = self.queue.getMut(peer) orelse return false;
+        if (!q.hasRoom()) return false;
+        const waiting: Waiting = .{ .item = item, .epoch = self.epoch };
+        if (urgent) {
+            q.urgent.pushBack(waiting) catch unreachable;
+        } else {
+            q.normal.push(waiting) catch unreachable;
+        }
+        self.wake(peer);
+        return true;
+    }
+
+    fn relationPair(control: *const Control) ?struct { TypeId, FamilyId, Colour } {
+        return switch (control.*) {
+            .graft => |graft| .{ graft.object_type, graft.family, graft.colour },
+            .prune => |prune| .{ prune.object_type, prune.family, prune.colour },
+            else => null,
+        };
+    }
+
+    /// Queues a JOIN, GRAFT or PRUNE, or owes it: one a full queue refuses,
+    /// and every later one, waits in order (seacast.md 4.1
+    /// `send_relation`). A JOIN is always owed: the room for a link's JOINs
+    /// is kept apart. A GRAFT or PRUNE that repeats the last one owed for
+    /// its family and colour is not owed twice. With no room left to owe, a
+    /// GRAFT or PRUNE is dropped, and `false` returned.
+    pub fn sendRelation(self: *SendQueues, peer: PeerId, control: Control) bool {
+        assert(control == .join or control == .graft or control == .prune);
+        const urgent = control == .join;
+        {
+            const q = self.queue.get(peer) orelse return false;
+            const nothing_owed = q.owed_relations.isEmpty();
+            if (nothing_owed and self.send(peer, .{ .control = control }, urgent)) return true;
+        }
+        const q = self.queue.getMut(peer).?;
+        var is_owed = false;
+        if (urgent) {
+            is_owed = if (q.owed_relations.pushBack(control)) |_| true else |_| false;
+        } else {
+            const pair = relationPair(&control);
+            var last: ?*const Control = null;
+            var it = q.owed_relations.iterator();
+            while (it.next()) |held| {
+                if (collections.deepEql(relationPair(held), pair)) last = held;
+            }
+            if (last != null and collections.deepEql(last.?.*, control)) {
+                is_owed = true;
+            } else if (q.owed_relations.len < q.max_entries) {
+                q.owed_relations.pushBack(control) catch unreachable;
+                is_owed = true;
+            }
+        }
+        self.wake(peer);
+        return is_owed;
+    }
+
+    /// What is owed of the relation's messages, queued in order while there
+    /// is room: the writer's first step (`queue_owed_relations`). True if a
+    /// JOIN was queued.
+    pub fn queueOwedRelations(self: *SendQueues, peer: PeerId) bool {
+        var joined = false;
+        const q = self.queue.getMut(peer) orelse return false;
+        const bound = q.owed_relations.len;
+        for (0..bound) |_| {
+            if (!q.hasRoom()) break;
+            const control = q.owed_relations.popFront().?;
+            const urgent = control == .join;
+            joined = joined or urgent;
+            const queued = self.send(peer, .{ .control = control }, urgent);
+            assert(queued);
+        }
+        return joined;
+    }
+
+    /// The family and colour of each GRAFT and PRUNE of type `t` owed to
+    /// `peer`, the first of each pair only.
+    pub fn owedPairs(self: *const SendQueues, peer: PeerId, t: TypeId) OwedPairs {
+        return .{ .owed = if (self.queue.get(peer)) |q| &q.owed_relations else null, .type_id = t };
+    }
+
+    pub const OwedPairs = struct {
+        owed: ?*const PreallocDeque(Control),
+        type_id: TypeId,
+        index: usize = 0,
+
+        pub const Pair = struct { FamilyId, Colour };
+
+        fn pairAt(it: *const OwedPairs, at: usize) ?Pair {
+            const pair = relationPair(it.owed.?.get(at).?) orelse return null;
+            return if (pair[0] == it.type_id) .{ pair[1], pair[2] } else null;
+        }
+
+        pub fn next(it: *OwedPairs) ?Pair {
+            const owed = it.owed orelse return null;
+            while (it.index < owed.len) {
+                const at = it.index;
+                it.index += 1;
+                const pair = it.pairAt(at) orelse continue;
+                const repeats = for (0..at) |earlier| {
+                    if (collections.deepEql(it.pairAt(earlier), @as(?Pair, pair))) break true;
+                } else false;
+                if (!repeats) return pair;
+            }
+            return null;
+        }
+    };
+
+    /// Our JOIN for `t` to `peer` is owed, not queued.
+    pub fn joinOwed(self: *const SendQueues, peer: PeerId, t: TypeId) bool {
+        const q = self.queue.get(peer) orelse return false;
+        var it = q.owed_relations.iterator();
+        while (it.next()) |control| {
+            if (control.* == .join and control.join.object_type == t) return true;
+        }
+        return false;
+    }
+
+    fn oweSingle(self: *const SendQueues, owed: *PreallocDeque(OwedGroup), group: GroupId) void {
+        var it = owed.iterator();
+        while (it.next()) |held| {
+            if (held.group.eql(&group) and self.liveEpoch(&held.group, held.epoch)) return;
+        }
+        if (owed.capacity() == 0) return;
+        if (owed.isFull()) _ = owed.popFront();
+        owed.pushBack(.{ .group = group, .epoch = self.epoch }) catch unreachable;
+    }
+
+    fn oweBits(self: *SendQueues, owed: *Owed, peer: PeerId, group: GroupId, bits: *const Bitmap) Error!void {
+        if (owed.get(peer, &group)) |entry| {
+            if (!self.liveEpoch(&group, entry.epoch)) _ = owed.take(peer, &group);
+        }
+        try owed.add(peer, group, bits, self.epoch);
+    }
+
+    /// Marks `bits` of `group` as owed to `peer` for the next write
+    /// (`owe(p, g, bits)`). `single`: the group has one chunk. `error.Full`:
+    /// past the peer's share, and not owed.
+    pub fn owe(self: *SendQueues, peer: PeerId, group: GroupId, bits: Bitmap, single: bool) Error!void {
+        const q = self.queue.getMut(peer) orelse return;
+        defer self.wake(peer);
+        if (single) return self.oweSingle(&q.owed_single, group);
+        try self.oweBits(&self.owed, peer, group, &bits);
+    }
+
+    /// Records an answer a full queue refused, to be queued again as the
+    /// queue empties. `single`: the group has one chunk. `error.Full`: past
+    /// the peer's share; the answer is dropped, and counted.
+    pub fn oweAnswer(self: *SendQueues, peer: PeerId, group: GroupId, index: u32, single: bool) Error!void {
+        const q = self.queue.getMut(peer) orelse return;
+        if (single) return self.oweSingle(&q.owed_single_answers, group);
+        var bits: Bitmap = .empty;
+        if (!bits.setChecked(index)) return;
+        self.oweBits(&self.owed_answers, peer, group, &bits) catch |err| {
+            self.dropped_answers += 1;
+            return err;
+        };
+    }
+
+    /// Merges a holding of `have.group` into a holding still waiting in
+    /// `peer`'s urgent lane (seacast.md 4.2 `merge_waiting`).
+    pub fn mergeWaiting(self: *SendQueues, peer: PeerId, have: *const Have) bool {
+        const q = self.queue.getMut(peer) orelse return false;
+        for (0..q.urgent.len) |at| {
+            const waiting = q.urgent.getMut(at).?;
+            if (waiting.item != .control or waiting.item.control != .have) continue;
+            const existing = &waiting.item.control.have;
+            if (existing.offer or !existing.group.eql(&have.group)) continue;
+            for (&existing.bits.words, have.bits.words) |*word, more| word.* |= more;
+            existing.claim_all = have.claim_all;
+            existing.complete = have.complete;
+            return true;
+        }
+        return false;
+    }
+
+    /// Whether an ask for `ask` waits in `peer`'s queue.
+    pub fn askWaiting(self: *const SendQueues, peer: PeerId, ask: Ask) bool {
+        const q = self.queue.get(peer) orelse return false;
+        for (q.normal.constSlice()) |*waiting| {
+            if (waiting.item != .control or waiting.item.control != .want) continue;
+            const want = &waiting.item.control.want;
+            if (want.group.eql(&ask.group) and want.bits.has(ask.index) and self.live(waiting)) return true;
+        }
+        return false;
+    }
+
+    /// Takes `bits` of `group` out of the asks waiting in `peer`'s queue; a
+    /// standing request is not one.
+    pub fn cancelAsks(self: *SendQueues, peer: PeerId, group: GroupId, bits: *const Bitmap) void {
+        const q = self.queue.getMut(peer) orelse return;
+        const Cut = struct {
+            group: GroupId,
+            bits: *const Bitmap,
+
+            fn keep(cut: *const @This(), waiting: *Waiting) bool {
+                if (waiting.item != .control or waiting.item.control != .want) return true;
+                const want = &waiting.item.control.want;
+                if (!want.track_promise or !want.group.eql(&cut.group)) return true;
+                want.bits = want.bits.toBitmap().andNot(cut.bits).finite().?;
+                return !want.bits.isEmpty();
+            }
+        };
+        const cut: Cut = .{ .group = group, .bits = bits };
+        q.normal.retain(&cut, Cut.keep);
+    }
+
+    /// The first peer in the waiter line whose writer can write
+    /// (seacast-lite.md 7.1 `front`).
+    fn front(self: *const SendQueues) ?PeerId {
+        var it = self.waiters.iterator();
+        while (it.next()) |peer| {
+            if (!self.isWriting(peer.*)) return peer.*;
+        }
+        return null;
+    }
+
+    /// Wakes the first writer in line that can write, if the window has room
+    /// (seacast.md 4.11 `wake_front`).
+    pub fn wakeFront(self: *SendQueues) void {
+        if (self.in_flight >= self.window_bytes) return;
+        if (self.front()) |peer| self.wake(peer);
+    }
+
+    pub fn inLine(self: *const SendQueues, peer: PeerId) bool {
+        return self.waiters.contains(peer);
+    }
+
+    /// Whether a chunk written under `key` can be tracked.
+    pub fn trackable(self: *const SendQueues, key: SentKey, timers: *const TimerTable) bool {
+        return self.sent.containsKey(key) or (!self.sent.isFull() and !timers.isFull());
+    }
+
+    /// Takes `need` bytes of the window for `peer`'s writer (seacast.md
+    /// 4.11 `acquire_room(p, need)`). `false`: the peer is in the line, and
+    /// is woken when its turn comes. `can_track`: the write can be tracked;
+    /// one that cannot waits as one that does not fit (rule R11).
+    pub fn acquireRoom(self: *SendQueues, peer: PeerId, need: usize, can_track: bool) bool {
+        assert(self.queue.contains(peer));
+        const fits = self.in_flight +| need <= self.window_bytes or self.in_flight == 0;
+        const first = self.front();
+        if (can_track and fits and (first == null or first.? == peer)) {
+            if (self.waiters.position(peer)) |at| _ = self.waiters.remove(at);
+            self.in_flight += need;
+            self.in_flight_of[@intCast(peer)] += need;
+            self.wakeFront();
+            return true;
+        }
+        if (!self.waiters.contains(peer)) self.waiters.pushBack(peer) catch unreachable;
+        return false;
+    }
+
+    /// Takes `peer` out of the window's line (`leave_line(p)`).
+    pub fn leaveLine(self: *SendQueues, peer: PeerId) void {
+        const at = self.waiters.position(peer) orelse return;
+        _ = self.waiters.remove(at);
+        self.wakeFront();
+    }
+
+    /// Ties `need` window bytes, acquired, to a chunk as it is written
+    /// (`track_in_flight(p, f, need)`). `trackable` held for the key. A
+    /// second copy in flight adds to the first's record and goes at its
+    /// time.
+    pub fn trackInFlight(
+        self: *SendQueues,
+        stamp: GenerationPeerId,
+        group: GroupId,
+        index: u32,
+        need: usize,
+        now: Timestamp,
+        timers: *TimerTable,
+    ) void {
+        const key: SentKey = .{ stamp.peerId(), group, index };
+        assert(self.trackable(key, timers));
+        if (self.sent.getMut(key)) |record| {
+            record.bytes += need;
+            return;
+        }
+        const event: TimerEvent = .{ .window_timeout = .{ .peer = stamp, .group = group, .index = index } };
+        const timer = timers.arm(now +| self.window_timeout, event) catch unreachable;
+        _ = self.sent.put(key, .{ .timer = timer, .bytes = need }) catch unreachable;
+    }
+
+    /// Frees the window bytes of a chunk `peer` reports holding
+    /// (`window_release`).
+    pub fn windowRelease(self: *SendQueues, peer: PeerId, group: GroupId, index: u32, timers: *TimerTable) void {
+        if (!self.queue.contains(peer)) return;
+        const record = self.sent.remove(.{ peer, group, index }) orelse return;
+        _ = timers.cancel(record.timer);
+        self.freeRoom(peer, record.bytes);
+    }
+
+    /// Frees the window bytes of a chunk on `WINDOW_TIMEOUT`
+    /// (`window_timeout`). True if the room was still held under the timer
+    /// `token`: no holding freed it first.
+    pub fn windowTimeout(self: *SendQueues, key: SentKey, token: Token) bool {
+        if (!self.queue.contains(key[0])) return false;
+        const record = self.sent.get(key) orelse return false;
+        if (!record.timer.eql(token)) return false;
+        const bytes = record.bytes;
+        _ = self.sent.remove(key);
+        self.freeRoom(key[0], bytes);
+        return true;
+    }
+
+    /// Returns `need` bytes `peer` held to the window and wakes the first
+    /// waiting writer that can write (`free_room`).
+    pub fn freeRoom(self: *SendQueues, peer: PeerId, need: usize) void {
+        const held = &self.in_flight_of[@intCast(peer)];
+        assert(held.* >= need and self.in_flight >= need);
+        held.* -= need;
+        self.in_flight -= need;
+        self.wakeFront();
+    }
+
+    pub fn hasOwedOffers(self: *const SendQueues, peer: PeerId) bool {
+        const q = self.queue.get(peer) orelse return false;
+        return self.owed.any(peer) or !q.owed_single.isEmpty();
+    }
+
+    pub fn hasOwedAnswers(self: *const SendQueues, peer: PeerId) bool {
+        const q = self.queue.get(peer) orelse return false;
+        return self.owed_answers.any(peer) or !q.owed_single_answers.isEmpty();
+    }
+
+    pub fn hasQueueRoom(self: *const SendQueues, peer: PeerId) bool {
+        const q = self.queue.get(peer) orelse return false;
+        return q.hasRoom();
+    }
+};
+
+/// The node's part of the send path. `Self` is a `Node`.
+pub fn Methods(comptime Self: type) type {
+    return struct {
+        const Catalog = Self.Catalog;
+        const Chunk = Self.Chunk;
+        const D = Self.D;
+        const Entry = Self.Entry;
+        const Outcome = Self.Outcome;
+
+        /// Queues `item` for `peer` (`enqueue`). `false` if the queue is
+        /// full or the peer gone.
+        pub fn enqueue(self: *Self, peer: PeerId, item: Queued, urgent: bool) bool {
+            return self.sends.send(peer, item, urgent);
+        }
+
+        /// Whether `item` is an unsolicited push of a chunk this node held
+        /// from the start as source (seacast.md 4.12 `own_chunk(e)`).
+        pub fn ownChunk(self: *const Self, item: *const Queued) bool {
+            if (item.* != .chunk or item.chunk.solicited) return false;
+            const group = &item.chunk.group;
+            const index = item.chunk.index;
+            return !self.groups.hasBit(group, .received, index) and !self.groups.hasBit(group, .rebuilt, index);
+        }
+
+        /// The one promise of `ask` to `peer`, with its timer at `deadline`
+        /// or the end of the group's life if that is sooner: taken together
+        /// or not at all. One already open is replaced.
+        pub fn armPromise(self: *Self, ask: Ask, peer: PeerId, deadline: Timestamp, now: Timestamp) Error!void {
+            const held = self.promises.get(ask, peer);
+            if (held == null and (!self.promises.hasRoom(ask, peer) or self.timers.isFull())) return error.Full;
+            if (held) |token| _ = self.timers.cancel(token);
+            const event: TimerEvent = .{ .promise_due = .{ .ask = ask, .peer = self.slots.stamp(peer) } };
+            const token = self.timers.arm(self.capAtExpiry(&ask.group, deadline, now), event) catch unreachable;
+            self.promises.insert(ask, peer, token) catch unreachable;
+        }
+
+        /// The bits of `want` still to be asked of `peer`: not held, gated
+        /// or tied, in a group that has not expired. Each starts its promise
+        /// if the ask tracks one.
+        pub fn promiseAsks(self: *Self, peer: PeerId, want: *const Want, now: Timestamp, catalog: Catalog) FiniteBitmap {
+            const group = want.group;
+            if (self.expired(&group)) return .empty;
+            const params = D.params(catalog, group.type_id) orelse return .empty;
+            // Our probe of the group, settled while queued, is not written
+            // (seacast.md 4.6).
+            if (want.probe) {
+                if (self.groups.get(&group)) |record| {
+                    if (record.probe_ok != null) return .empty;
+                }
+            }
+            var asked: FiniteBitmap = .empty;
+            var it = want.bits.iterator();
+            while (it.next()) |index| {
+                const ask: Ask = .init(group, index);
+                const waits = self.probeWaits(peer, want, index);
+                const is_held = self.held(ask) and !waits;
+                if (is_held or self.gated(ask) or self.tiedToRoot(peer, ask)) continue;
+                const probe_sent = if (self.groups.get(&group)) |record| record.probe_sent else false;
+                if (waits and !probe_sent) {
+                    // Our probe, written now: its promise and the verdict's
+                    // wait start here, both or neither.
+                    if (self.timers.capacity() - self.timers.len() < 2) continue;
+                    self.armPromise(ask, peer, now +| params.defer_window, now) catch continue;
+                    const record = self.groups.getMut(&group).?;
+                    record.probe_sent = true;
+                    const at = @max(record.reconsider_at orelse now, now +| params.defer_window);
+                    self.arm(group, at, now) catch unreachable;
+                } else if (want.track_promise and !self.promises.contains(ask, peer)) {
+                    // An ask whose promise cannot be recorded is not
+                    // written: its retry takes it up.
+                    self.armPromise(ask, peer, now +| params.promise, now) catch continue;
+                }
+                const set = asked.setChecked(index);
+                assert(set);
+            }
+            return asked;
+        }
+
+        /// Filters an entry right before it is written (seacast-lite.md 7.2
+        /// `filter_entry`). An ask starts its promise here and a chunk is
+        /// recorded as sent.
+        pub fn filterEntry(self: *Self, peer: PeerId, entry_in: Entry, now: Timestamp, catalog: Catalog) ?Entry {
+            var entry = entry_in;
+            if (entry.chunk) |*chunk| {
+                const group = chunk.group;
+                const index = chunk.index;
+                const key: state.PairKey = .{ peer, group };
+                const peer_holds = self.pairs.hasBits(key).has(index);
+                // Our answer to the peer's probe: written whatever it
+                // holds, once, and only against a claim it was sent
+                // (seacast.md 4.6; rule R11).
+                const probed = entry.solicited and self.probe_answers.remove(.{ peer, group, index });
+                const exempt = probed and self.pairs.claimSent(key);
+                if (self.config.cancel_enabled and peer_holds and !exempt) {
+                    entry.chunk = null;
+                } else if (self.config.project_enabled and !entry.solicited and self.projected(peer, &group)) {
+                    entry.chunk = null;
+                    self.unpush(peer, group, index, now, catalog);
+                } else {
+                    var sent = self.pairs.sentTo(key) orelse Bitmap.empty;
+                    if (sent.setChecked(index)) self.pairs.setSentTo(key, sent) catch {};
+                }
+            }
+            for (entry.wants.slice()) |*want| want.bits = self.promiseAsks(peer, want, now, catalog);
+            const Asked = struct {
+                fn keep(_: void, want: *const Want) bool {
+                    return !want.bits.isEmpty();
+                }
+            };
+            entry.wants.retain({}, Asked.keep);
+            return if (entry.isEmpty()) null else entry;
+        }
+
+        /// The next entry to write to `peer` (seacast.md 4.11
+        /// `next_to_send`). `wait` and `empty` take the peer out of
+        /// `nextWritablePeer` until it has something to take again.
+        pub fn nextToSend(self: *Self, peer: PeerId, now: Timestamp, catalog: Catalog) Outcome {
+            assert(peer < self.slots.capacity());
+            const stamp = self.slots.stamp(peer);
+            const q = self.sends.queue.getMut(peer) orelse return .empty;
+            assert(self.slots.contains(peer));
+            self.sends.clearCancelled(peer);
+            // Every pass but the last takes an item off a lane or off what
+            // is owed.
+            const bound = 2 * q.max_entries + q.owed_relations.capacity() +
+                2 * (self.sends.owed.share + q.owed_single.capacity()) + 2;
+            for (0..bound) |_| {
+                if (self.sends.queueOwedRelations(peer)) {
+                    // A link counts once our JOIN is queued (seacast.md 4.1
+                    // `links`).
+                    for (D.joinedTypes(catalog)) |t| self.relink(peer, t);
+                }
+                if (self.sends.hasOwedAnswers(peer) and q.hasRoom()) {
+                    if (popOwedAnswer(self, peer)) |answer| {
+                        const item: Queued = .{
+                            .chunk = .{ .group = answer[0], .index = answer[1], .solicited = true },
+                        };
+                        const queued = self.sends.send(peer, item, false);
+                        assert(queued);
+                    }
+                }
+                if (takeHead(self, peer, true)) |urgent_entry| {
+                    if (withOffers(self, peer, urgent_entry)) |out| return .{ .send = out };
+                    continue;
+                }
+                if (q.normal.isEmpty()) {
+                    if (self.sends.hasOwedOffers(peer)) {
+                        if (withOffers(self, peer, .{})) |out| return .{ .send = out };
+                    }
+                    self.sends.leaveLine(peer);
+                    self.sends.rest(peer);
+                    return .empty;
+                }
+
+                const k = self.chooseNormalIndex(peer);
+                const waiting = q.normal.constSlice()[k];
+                var need: usize = 0;
+                var acquired = false;
+                var entry: Entry = undefined;
+                switch (waiting.item) {
+                    .chunk => |queued| {
+                        // Gone since it was queued (its group dropped or
+                        // expired): nothing to send.
+                        const chunk = self.resolveChunk(&queued.group, queued.index) orelse {
+                            _ = q.normal.remove(k);
+                            continue;
+                        };
+                        const first = !queued.solicited and !self.pairs.firstWritten(.{ peer, queued.group });
+                        need = D.wireSize(catalog, &chunk, first);
+                        const key: SentKey = .{ peer, queued.group, queued.index };
+                        const can_track = self.sends.trackable(key, &self.timers);
+                        if (need > 0 or !can_track) {
+                            if (!self.sends.acquireRoom(peer, need, can_track)) {
+                                self.sends.rest(peer);
+                                return .wait;
+                            }
+                            acquired = true;
+                        }
+                        _ = q.normal.remove(k);
+                        entry = .fromChunk(chunk, queued.solicited);
+                        entry.first_of_group = first;
+                    },
+                    // `choose` names a control item only at the head.
+                    .control => entry = takeHead(self, peer, false) orelse continue,
+                }
+                const filtered = self.filterEntry(peer, entry, now, catalog);
+                const has_chunk = filtered != null and filtered.?.chunk != null;
+                if (acquired and !has_chunk) self.sends.freeRoom(peer, need);
+                const out = filtered orelse continue;
+                if (out.chunk) |*chunk| {
+                    self.sends.trackInFlight(stamp, chunk.group, chunk.index, need, now, &self.timers);
+                    if (out.first_of_group) self.pairs.setFirstWritten(.{ peer, chunk.group });
+                    if (self.config.source_offers == .publish) {
+                        self.originWritten(chunk.group, chunk.index, now, catalog);
+                    }
+                }
+                if (withOffers(self, peer, out)) |final| return .{ .send = final };
+            }
+            unreachable;
+        }
+
+        /// `entry` with the offers owed to `peer`, as it is written: cut to
+        /// what a slow link is offered, and recorded. Null: nothing is left
+        /// to write.
+        fn withOffers(self: *Self, peer: PeerId, entry_in: Entry) ?Entry {
+            var entry = self.withOwed(peer, entry_in) orelse return null;
+            trimOffers(self, peer, &entry);
+            if (entry.isEmpty()) return null;
+            noteWritten(self, peer, &entry);
+            return entry;
+        }
+
+        /// A peer on a slow link is offered no more of a coded group than
+        /// it lacks to decode, counting what it holds and what it has been
+        /// pushed, sent and offered. The lowest indices are kept.
+        fn trimOffers(self: *Self, peer: PeerId, entry: *Entry) void {
+            if (!self.linkSlow(peer)) return;
+            for (entry.haves.slice()) |*have| {
+                if (!have.offer) continue;
+                const record = self.groups.get(&have.group) orelse continue;
+                const shape = record.hdr orelse continue;
+                if (shape.k >= shape.n) continue;
+                const key: state.PairKey = .{ peer, have.group };
+                var known = self.pairs.hasBits(key).bitOr(&self.pairs.pushedBits(key));
+                known.bitOrAssign(&(self.pairs.sentTo(key) orelse Bitmap.empty));
+                known.bitOrAssign(&(self.pairs.offeredTo(key) orelse Bitmap.empty));
+                const cap = types.share(shape.n, self.config.slow_offer_pct);
+                const known_count = if (known.isUnbounded()) cap else known.popcount();
+                var room = cap -| known_count;
+                var kept: FiniteBitmap = .empty;
+                var it = have.bits.iterator();
+                while (it.next()) |index| {
+                    if (room == 0) break;
+                    if (known.has(index)) continue;
+                    _ = kept.setChecked(index);
+                    room -= 1;
+                }
+                have.bits = kept;
+            }
+            const Kept = struct {
+                fn keep(_: void, have: *const Have) bool {
+                    return !have.offer or !have.bits.isEmpty();
+                }
+            };
+            entry.haves.retain({}, Kept.keep);
+        }
+
+        /// Records the offers written to `peer`, so that answers to asks on
+        /// them are exempt from `SERVE_BUDGET` (seacast.md 4.5
+        /// `offers_in`), and a claim of a whole group written to it.
+        fn noteWritten(self: *Self, peer: PeerId, entry: *const Entry) void {
+            for (entry.haves.constSlice()) |*have| {
+                const key: state.PairKey = .{ peer, have.group };
+                if (have.offer) {
+                    self.pairs.addOfferedTo(key, &have.bits.toBitmap()) catch {};
+                } else if (have.claim_all) {
+                    self.pairs.setClaimSent(key) catch {};
+                }
+            }
+        }
+
+        /// The index in `peer`'s normal lane to take next (seacast.md 4.12
+        /// `choose(q)`).
+        pub fn chooseNormalIndex(self: *const Self, peer: PeerId) usize {
+            const q = self.sends.queue.get(peer) orelse return 0;
+            const lane = q.normal.constSlice();
+            if (lane.len == 0 or !lane[0].item.isChunk()) return 0;
+            if (pickRarest(self, lane, .own)) |best| return best;
+            if (self.config.answers_first) {
+                if (pickRarest(self, lane, .solicited)) |best| return best;
+            }
+            return if (self.config.rarest_enabled) rarest(self, lane) else 0;
+        }
+
+        const Pick = enum { own, solicited };
+
+        /// The rarest of the chunks of one kind (seacast.md 4.12
+        /// `pick(q, ks)`).
+        fn pickRarest(self: *const Self, lane: []const Waiting, pick: Pick) ?usize {
+            var best: ?usize = null;
+            var best_holders: usize = std.math.maxInt(usize);
+            for (lane, 0..) |*waiting, k| {
+                if (waiting.item != .chunk) continue;
+                const matches = switch (pick) {
+                    .own => self.ownChunk(&waiting.item),
+                    .solicited => waiting.item.chunk.solicited,
+                };
+                if (!matches) continue;
+                if (!self.config.rarest_enabled) return k;
+                const holders = self.holderCount(&waiting.item.chunk.group, waiting.item.chunk.index);
+                if (best == null or holders < best_holders) {
+                    best_holders = holders;
+                    best = k;
+                }
+            }
+            return best;
+        }
+
+        /// The rarest chunk ahead of the first control item
+        /// (seacast-lite.md 7.2 `rarest(q)`).
+        fn rarest(self: *const Self, lane: []const Waiting) usize {
+            var best_holders: usize = std.math.maxInt(usize);
+            var best: usize = 0;
+            for (lane, 0..) |*waiting, i| {
+                if (waiting.item != .chunk) break;
+                const holders = self.holderCount(&waiting.item.chunk.group, waiting.item.chunk.index);
+                if (holders < best_holders) {
+                    best_holders = holders;
+                    best = i;
+                }
+            }
+            return best;
+        }
+
+        /// Attaches the offers owed to `peer` to `entry` (seacast-lite.md
+        /// 7.2 `with_owed`). Only as many groups as the entry has room for
+        /// leave `owed`: the writer takes the rest next.
+        pub fn withOwed(self: *Self, peer: PeerId, entry_in: Entry) ?Entry {
+            var entry = entry_in;
+            const room = max_entry_control - entry.haves.len;
+            var owed_groups: InlineVec(GroupBitmap, max_entry_control) = .{};
+            // The lowest group id first: the order is not the table's.
+            for (0..self.sends.owed.share) |_| {
+                if (owed_groups.len >= room) break;
+                const lowest = self.sends.owed.lowest(peer) orelse break;
+                const taken = self.sends.owed.take(peer, &lowest[0]).?;
+                if (!self.sends.liveEpoch(&taken.group, taken.epoch)) continue;
+                owed_groups.push(.{ .group = taken.group, .bits = taken.bits }) catch unreachable;
+            }
+            if (self.sends.queue.getMut(peer)) |q| {
+                const bound = q.owed_single.len;
+                for (0..bound) |_| {
+                    if (owed_groups.len >= room) break;
+                    const single = q.owed_single.popFront().?;
+                    // Ended since it was owed: nothing of it is offered.
+                    if (!self.sends.liveEpoch(&single.group, single.epoch)) continue;
+                    if (!self.groups.hasBits(&single.group, .mine)) continue;
+                    owed_groups.push(.{ .group = single.group, .bits = .singleton(0) }) catch unreachable;
+                }
+            }
+            for (owed_groups.constSlice()) |*owed| {
+                const key: state.PairKey = .{ peer, owed.group };
+                var bits = owed.bits.andNot(&self.pairs.pushedBits(key)).andNot(&self.pairs.hasBits(key));
+                if (entry.chunk) |*chunk| {
+                    if (chunk.group.eql(&owed.group)) bits.clear(chunk.index);
+                }
+                const finite = bits.finite() orelse continue;
+                if (!finite.isEmpty()) entry.haves.push(.initOffer(owed.group, finite)) catch unreachable;
+            }
+            return if (entry.isEmpty()) null else entry;
+        }
+
+        /// The entry for the head of a lane of `peer`'s queue, taken off
+        /// it: a chunk, or the run of control items there.
+        fn takeHead(self: *Self, peer: PeerId, urgent: bool) ?Entry {
+            const q = self.sends.queue.getMut(peer) orelse return null;
+            const bound = q.len();
+            for (0..bound) |_| {
+                const waiting = if (urgent)
+                    q.urgent.popFront() orelse return null
+                else if (q.normal.isEmpty())
+                    return null
+                else
+                    q.normal.remove(0);
+                if (!self.sends.live(&waiting)) continue;
+                switch (waiting.item) {
+                    .control => |control| {
+                        var entry: Entry = .{};
+                        entry.pushControl(control) catch unreachable;
+                        // The control items behind it leave in the same
+                        // RPC, as far as it has room.
+                        const run = q.len();
+                        for (0..run) |_| {
+                            const next: ?*const Waiting = if (urgent)
+                                q.urgent.front()
+                            else if (q.normal.isEmpty())
+                                null
+                            else
+                                &q.normal.constSlice()[0];
+                            const behind = next orelse break;
+                            if (behind.item != .control) break;
+                            if (self.sends.live(behind)) entry.pushControl(behind.item.control) catch break;
+                            if (urgent) _ = q.urgent.popFront() else _ = q.normal.remove(0);
+                        }
+                        return entry;
+                    },
+                    .chunk => |queued| {
+                        const chunk = self.resolveChunk(&queued.group, queued.index) orelse continue;
+                        return .fromChunk(chunk, queued.solicited);
+                    },
+                }
+            }
+            return null;
+        }
+
+        /// The lowest group id, then its lowest index; then the groups of
+        /// one chunk. An answer whose chunk has gone is passed over.
+        fn popOwedAnswer(self: *Self, peer: PeerId) ?GroupIndex {
+            const q = self.sends.queue.getMut(peer) orelse return null;
+            const answers = &self.sends.owed_answers;
+            const bound = answers.share * bitmap.max_bitmap_bits + q.owed_single_answers.capacity() + 1;
+            for (0..bound) |_| {
+                var answer: GroupIndex = undefined;
+                var epoch: u64 = undefined;
+                if (answers.lowest(peer)) |lowest| {
+                    epoch = answers.get(peer, &lowest[0]).?.epoch;
+                    if (self.sends.liveEpoch(&lowest[0], epoch)) {
+                        answers.takeIndex(peer, &lowest[0], lowest[1]);
+                    } else {
+                        _ = answers.take(peer, &lowest[0]);
+                        continue;
+                    }
+                    answer = lowest;
+                } else {
+                    const single = q.owed_single_answers.popFront() orelse return null;
+                    if (!self.sends.liveEpoch(&single.group, single.epoch)) continue;
+                    answer = .{ single.group, 0 };
+                }
+                if (self.chunks.containsKey(answer)) return answer;
+            }
+            return null;
+        }
+    };
+}
+
+test {
+    _ = @import("queue_test.zig");
+}

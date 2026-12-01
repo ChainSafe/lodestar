@@ -143,16 +143,26 @@ pub const Ask = struct {
 
 pub const GroupIndex = struct { GroupId, u32 };
 
+/// What a timer of the node is for. The state it serves keeps the timer's
+/// token: a timer that fires with another token than the one kept is stale.
 pub const TimerEvent = union(enum) {
     retry_offer: Ask,
-    promise_due: struct { ask: Ask, peer: GenerationPeerId, at: Timestamp },
+    promise_due: struct { ask: Ask, peer: GenerationPeerId },
     ask_parked: Ask,
-    window_timeout: struct { peer: GenerationPeerId, group: GroupId, index: u32, at: Timestamp },
-    reconsider: struct { group: GroupId, at: Timestamp },
+    window_timeout: struct { peer: GenerationPeerId, group: GroupId, index: u32 },
+    reconsider: GroupId,
     /// No peer: nobody could be asked in the first phase.
     resample: struct { group: GroupId, index: u32, peer: ?GenerationPeerId, first: bool },
     pace_tick,
     heartbeat,
+};
+
+/// A group with the generation of its record: what a job handed to the host
+/// names, so that its result is taken for that record and no later one of
+/// the same id.
+pub const GroupToken = struct {
+    group: GroupId,
+    generation: u32,
 };
 
 pub const LinkFloor = struct {
@@ -216,6 +226,22 @@ pub const CapacityConfig = struct {
     max_repair_samples: usize = 256,
     max_kept_parks: usize = 1024,
     max_ask_peers: usize = 4096,
+    /// Chunks written and not yet acknowledged or timed out.
+    max_sent: usize = 64 * 64,
+    max_deferred_per_peer: usize = 256,
+    max_deferred_bytes: usize = 1024 * 12_000,
+    max_deferred_bytes_per_peer: usize = 256 * 12_000,
+    max_unverified_chunks: usize = 1024,
+    max_unverified_per_peer: usize = 64,
+    max_unverified_bytes: usize = 1024 * 12_000,
+    max_unverified_bytes_per_peer: usize = 64 * 12_000,
+    max_deliveries: usize = 64,
+    max_penalties: usize = 256,
+    max_unreachable: usize = 256,
+    max_evidence: usize = 64,
+    /// Null: one for every record that can own a timer, so that the timers
+    /// run out no sooner than the records.
+    max_timers: ?usize = null,
 
     pub const JoinedTypes = struct { params: *const TypeParams, count: usize };
 
@@ -294,6 +320,8 @@ pub const NodeConfig = struct {
     card13_enabled: bool = true,
     merge_holdings: bool = false,
     answers_first: bool = false,
+    /// The node's secret: seeds its draws and the hashing of its tables.
+    seed: u64 = 0,
     capacities: CapacityConfig = .{},
 
     /// `R_NODE` (seacast-lite.md 5.2).

@@ -126,7 +126,7 @@ test "prealloc deque keeps order across the wrap" {
 }
 
 test "map refuses a new key when full and keeps the old ones" {
-    var map = try PreallocMap(u64, u32).init(testing.allocator, 3);
+    var map = try PreallocMap(u64, u32).init(testing.allocator, 3, 0);
     defer map.deinit(testing.allocator);
     try testing.expectEqual(@as(?u32, null), try map.put(1, 10));
     try testing.expectEqual(@as(?u32, null), try map.put(2, 20));
@@ -155,7 +155,7 @@ test "map refuses a new key when full and keeps the old ones" {
 }
 
 test "map of no capacity" {
-    var map = try PreallocMap(u64, u32).init(testing.allocator, 0);
+    var map = try PreallocMap(u64, u32).init(testing.allocator, 0, 0);
     defer map.deinit(testing.allocator);
     try testing.expect(map.isFull());
     try testing.expectError(error.Full, map.put(1, 1));
@@ -238,7 +238,7 @@ fn MapHarness(comptime K: type, comptime keyOf: fn (u64) K, comptime indexOf: fn
         /// Returns a digest of the iteration order after every operation.
         fn run(cap: usize, key_space: usize, ops: usize, seed: u64, churn: bool) !u64 {
             const gpa = testing.allocator;
-            var map = try Map.init(gpa, cap);
+            var map = try Map.init(gpa, cap, 0);
             defer map.deinit(gpa);
             const present = try gpa.alloc(bool, key_space);
             defer gpa.free(present);
@@ -341,11 +341,11 @@ test "map iteration order is a function of the operations alone" {
     const second = try Harness.run(56, 90, 2000, 5, true);
     try testing.expectEqual(first, second);
     try testing.expect(first != try Harness.run(56, 90, 2000, 6, true));
-    try testing.expectEqual(@as(u64, 0xac3608194ddc6751), collections.hash(@as(u64, 1)));
+    try testing.expectEqual(@as(u64, 0xac3608194ddc6751), collections.hash(0, @as(u64, 1)));
 }
 
 test "map iterator can change values" {
-    var map = try PreallocMap(u64, u64).init(testing.allocator, 8);
+    var map = try PreallocMap(u64, u64).init(testing.allocator, 8, 0);
     defer map.deinit(testing.allocator);
     for (0..8) |k| _ = try map.put(k, k);
     var it = map.iteratorMut();
@@ -354,11 +354,11 @@ test "map iterator can change values" {
 }
 
 fn initAll(allocator: Allocator) !void {
-    var map = try PreallocMap(GroupId, u64).init(allocator, 20);
+    var map = try PreallocMap(GroupId, u64).init(allocator, 20, 0);
     defer map.deinit(allocator);
-    var set = try PreallocSet(u64).init(allocator, 20);
+    var set = try PreallocSet(u64).init(allocator, 20, 0);
     defer set.deinit(allocator);
-    var sets = try PeerSets(u64).init(allocator, 20, 100);
+    var sets = try PeerSets(u64).init(allocator, 20, 100, 0);
     defer sets.deinit(allocator);
     var slab = try PeerSlab(u64).initFill(allocator, 20, 0);
     defer slab.deinit(allocator);
@@ -374,10 +374,10 @@ test "a failed allocation at init leaks nothing" {
 
 test "capacities too large to allocate are an error, not an overflow" {
     const huge = std.math.maxInt(usize);
-    try testing.expectError(error.OutOfMemory, PreallocMap(u64, u64).init(testing.allocator, huge));
-    try testing.expectError(error.OutOfMemory, PreallocSet(u64).init(testing.allocator, huge - 1));
-    try testing.expectError(error.OutOfMemory, PeerSets(u64).init(testing.allocator, huge, 64));
-    try testing.expectError(error.OutOfMemory, PeerSets(u64).init(testing.allocator, 1 << 20, huge));
+    try testing.expectError(error.OutOfMemory, PreallocMap(u64, u64).init(testing.allocator, huge, 0));
+    try testing.expectError(error.OutOfMemory, PreallocSet(u64).init(testing.allocator, huge - 1, 0));
+    try testing.expectError(error.OutOfMemory, PeerSets(u64).init(testing.allocator, huge, 64, 0));
+    try testing.expectError(error.OutOfMemory, PeerSets(u64).init(testing.allocator, 1 << 20, huge, 0));
 }
 
 fn notDivisibleBy(divisor: u64, item: *const u64) bool {
@@ -385,7 +385,7 @@ fn notDivisibleBy(divisor: u64, item: *const u64) bool {
 }
 
 test "set" {
-    var set = try PreallocSet(u64).init(testing.allocator, 4);
+    var set = try PreallocSet(u64).init(testing.allocator, 4, 0);
     defer set.deinit(testing.allocator);
     try testing.expect(try set.insert(1));
     try testing.expect(!try set.insert(1));
@@ -456,7 +456,7 @@ test "peer bits ascend across words" {
 }
 
 test "peer sets give a row back when a set empties" {
-    var sets = try PeerSets(u64).init(testing.allocator, 2, 130);
+    var sets = try PeerSets(u64).init(testing.allocator, 2, 130, 0);
     defer sets.deinit(testing.allocator);
     try testing.expectEqual(@as(usize, 3), sets.width());
     try testing.expect(sets.isEmpty());
@@ -501,7 +501,7 @@ fn keyIsEven(_: void, key: *const u64) bool {
 }
 
 test "peer sets sweep a peer and sweep keys" {
-    var sets = try PeerSets(u64).init(testing.allocator, 8, 64);
+    var sets = try PeerSets(u64).init(testing.allocator, 8, 64, 0);
     defer sets.deinit(testing.allocator);
     for (0..8) |key| {
         try sets.insert(key, 7);
@@ -532,7 +532,7 @@ test "peer sets agree with a model" {
     const key_space = 24;
     const max_peers = 70;
     const cap = 14;
-    var sets = try PeerSets(GroupId).init(testing.allocator, cap, max_peers);
+    var sets = try PeerSets(GroupId).init(testing.allocator, cap, max_peers, 0);
     defer sets.deinit(testing.allocator);
     var model: [key_space][max_peers]bool = @splat(@splat(false));
     var rng = SplitMix64.init(77);
@@ -589,4 +589,167 @@ test "peer sets agree with a model" {
 
 fn groupIndexIsEven(_: void, key: *const GroupId) bool {
     return groupIndex(key) % 2 == 0;
+}
+
+fn orderDigest(seed: u64) !u64 {
+    var map = try PreallocMap(GroupId, u64).init(testing.allocator, 40, seed);
+    defer map.deinit(testing.allocator);
+    for (0..40) |k| _ = try map.put(groupOf(k), k);
+    for (0..40) |k| {
+        if (k % 3 == 0) _ = map.remove(groupOf(k));
+    }
+    var digest: u64 = 0;
+    var it = map.iterator();
+    while (it.next()) |entry| digest = digest *% 0x100000001b3 +% entry.value.*;
+    return digest;
+}
+
+test "a table's seed decides its order, and the same seed the same order" {
+    try testing.expectEqual(try orderDigest(11), try orderDigest(11));
+    try testing.expect(try orderDigest(11) != try orderDigest(12));
+    try testing.expect(collections.hash(1, @as(u64, 5)) != collections.hash(2, @as(u64, 5)));
+    try testing.expectEqual(collections.tableSeed(9, 3), collections.tableSeed(9, 3));
+    try testing.expect(collections.tableSeed(9, 3) != collections.tableSeed(9, 4));
+    try testing.expect(collections.tableSeed(9, 3) != collections.tableSeed(8, 3));
+}
+
+const Doomed = struct {
+    seen: usize = 0,
+
+    fn keep(doomed: *Doomed, key: *const u64, _: *u64) bool {
+        doomed.seen += 1;
+        return key.* % 3 != 0;
+    }
+};
+
+test "a sweep in steps misses no entry, whatever is put or removed between the steps" {
+    const gpa = testing.allocator;
+    const caps = [_]usize{ 1, 3, 12, 96, 384 };
+    for (caps, 0..) |cap, round| {
+        var map = try PreallocMap(u64, u64).init(gpa, cap, round);
+        defer map.deinit(gpa);
+        var rng = SplitMix64.init(round + 40);
+        const key_space = cap * 4 + 3;
+        var laps: usize = 0;
+        var doomed: Doomed = .{};
+        var doomed_allowed = true;
+
+        for (0..40_000) |step| {
+            const k = rng.nextU64() % key_space;
+            switch (rng.nextU64() % 8) {
+                0, 1, 2 => {
+                    // A key the sweep takes is put only before a lap begins.
+                    if (k % 3 != 0 or doomed_allowed) _ = map.put(k, step) catch {};
+                },
+                3, 4 => _ = map.remove(k),
+                else => {
+                    doomed_allowed = false;
+                    var budget: u32 = @intCast(1 + rng.nextU64() % 5);
+                    if (!map.sweep(.reclaim, &budget, &doomed, Doomed.keep)) continue;
+                    laps += 1;
+                    var it = map.iterator();
+                    while (it.next()) |entry| try testing.expect(entry.key.* % 3 != 0);
+                    doomed_allowed = true;
+                },
+            }
+        }
+        try testing.expect(laps > 10);
+        try testing.expect(doomed.seen > 0);
+    }
+}
+
+test "two sweeps of one map keep their own places" {
+    var map = try PreallocMap(u64, u64).init(testing.allocator, 64, 3);
+    defer map.deinit(testing.allocator);
+    for (0..64) |k| _ = try map.put(k, 0);
+    const Count = struct {
+        fn keep(count: *usize, _: *const u64, _: *u64) bool {
+            count.* += 1;
+            return true;
+        }
+    };
+    var first: usize = 0;
+    var second: usize = 0;
+    var budget: u32 = 10;
+    try testing.expect(!map.sweep(.reclaim, &budget, &first, Count.keep));
+    try testing.expectEqual(@as(u32, 0), budget);
+    budget = 1 << 20;
+    try testing.expect(map.sweep(.periodic, &budget, &second, Count.keep));
+    try testing.expectEqual(@as(usize, 64), second);
+    budget = 1 << 20;
+    try testing.expect(map.sweep(.reclaim, &budget, &first, Count.keep));
+    try testing.expectEqual(@as(usize, 64), first);
+    var none: u32 = 0;
+    try testing.expect(!map.sweep(.reclaim, &none, &first, Count.keep));
+}
+
+test "a set and peer sets sweep in steps" {
+    const gpa = testing.allocator;
+    var set = try PreallocSet(u64).init(gpa, 16, 1);
+    defer set.deinit(gpa);
+    for (0..16) |k| _ = try set.insert(k);
+    var budget: u32 = 1 << 20;
+    try testing.expect(set.sweep(.reclaim, &budget, {}, isOddKey));
+    try testing.expectEqual(@as(usize, 8), set.len());
+
+    var sets = try PeerSets(u64).init(gpa, 8, 130, 2);
+    defer sets.deinit(gpa);
+    for (0..8) |k| {
+        try sets.insert(k, 3);
+        try sets.insert(k, 129);
+        if (k % 2 == 0) try sets.insert(k, 64);
+    }
+    const Live = struct {
+        fn keep(_: void, key: *const u64, row: []u64) bool {
+            if (key.* == 7) return false;
+            row[0] = 0;
+            row[2] = 0;
+            return true;
+        }
+    };
+    budget = 1 << 20;
+    try testing.expect(sets.sweep(.reclaim, &budget, {}, Live.keep));
+    try testing.expectEqual(@as(usize, 4), sets.len());
+    try testing.expect(sets.contains(4, 64));
+    try testing.expect(!sets.contains(4, 3) and !sets.contains(4, 129));
+    try testing.expect(!sets.containsKey(7) and !sets.containsKey(1));
+    for (0..4) |k| try sets.insert(100 + k, 1);
+    try testing.expectError(error.Full, sets.insert(200, 1));
+}
+
+fn isOddKey(_: void, key: *const u64) bool {
+    return key.* % 2 == 1;
+}
+
+test "a deque keeps what retain accepts, in order, and a vec swaps on removal" {
+    var q = try PreallocDeque(u32).init(testing.allocator, 6);
+    defer q.deinit(testing.allocator);
+    for (0..4) |i| try q.pushBack(@intCast(i));
+    _ = q.popFront();
+    _ = q.popFront();
+    for (4..8) |i| try q.pushBack(@intCast(i));
+    q.retain({}, isOddMut);
+    try testing.expectEqual(@as(usize, 3), q.len);
+    try testing.expectEqual(@as(u32, 3), q.popFront().?);
+    try testing.expectEqual(@as(u32, 5), q.popFront().?);
+    try testing.expectEqual(@as(u32, 7), q.popFront().?);
+
+    var v = try PreallocVec(u32).init(testing.allocator, 4);
+    defer v.deinit(testing.allocator);
+    for (0..4) |i| try v.push(@intCast(i));
+    try testing.expectEqual(@as(u32, 1), v.swapRemove(1));
+    try testing.expectEqualSlices(u32, &.{ 0, 3, 2 }, v.constSlice());
+    try testing.expectEqual(@as(u32, 2), v.swapRemove(2));
+}
+
+test "a slab keeps its live peers as a bitmask" {
+    var slab = try PeerSlab(u8).initFill(testing.allocator, 70, 0);
+    defer slab.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 2), slab.live_words.len);
+    try testing.expect(slab.open(3));
+    try testing.expect(slab.open(69));
+    try testing.expectEqual(@as(u64, 1 << 3), slab.live_words[0]);
+    try testing.expectEqual(@as(u64, 1 << 5), slab.live_words[1]);
+    _ = slab.close(3);
+    try testing.expectEqual(@as(u64, 0), slab.live_words[0]);
 }

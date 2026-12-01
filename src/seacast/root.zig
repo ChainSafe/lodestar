@@ -3,8 +3,19 @@
 
 pub const bitmap = @import("bitmap.zig");
 pub const collections = @import("collections.zig");
+pub const gossip = @import("gossip.zig");
+pub const groups = @import("groups.zig");
+pub const host = @import("host.zig");
 pub const message = @import("message.zig");
+pub const node = @import("node.zig");
+pub const pull = @import("pull.zig");
+pub const push = @import("push.zig");
+pub const queue = @import("queue.zig");
+pub const relations = @import("relations.zig");
+pub const repair = @import("repair.zig");
 pub const rng = @import("rng.zig");
+pub const state = @import("state.zig");
+pub const timers = @import("timers.zig");
 pub const types = @import("types.zig");
 
 pub const Bitmap = bitmap.Bitmap;
@@ -39,7 +50,41 @@ pub const Queued = message.Queued;
 pub const Rpc = message.Rpc;
 pub const Want = message.Want;
 
+pub const Advance = host.Advance;
+pub const Catalog = host.Catalog;
+pub const DecodeJob = host.DecodeJob;
+pub const Delivery = host.Delivery;
+pub const Dispatch = host.Dispatch;
+pub const FrameResult = host.FrameResult;
+pub const Penalty = host.Penalty;
+pub const Unreachable = host.Unreachable;
+pub const Unverified = host.Unverified;
+pub const assertCatalog = host.assertCatalog;
+pub const assertCodec = host.assertCodec;
+pub const assertDomain = host.assertDomain;
+pub const assertPolicy = host.assertPolicy;
+
+pub const Node = node.Node;
+pub const SendQueues = queue.SendQueues;
+
 pub const SplitMix64 = rng.SplitMix64;
+
+pub const AskPeers = state.AskPeers;
+pub const DispatchOutcome = state.DispatchOutcome;
+pub const GossipHistory = state.GossipHistory;
+pub const Group = state.Group;
+pub const GroupBits = state.GroupBits;
+pub const Groups = state.Groups;
+pub const Ledger = state.Ledger;
+pub const Owed = state.Owed;
+pub const Pairs = state.Pairs;
+pub const Peer = state.Peer;
+pub const PeerQueue = state.PeerQueue;
+pub const PeerSet = state.PeerSet;
+pub const Relations = state.Relations;
+
+pub const Timers = timers.Timers;
+pub const TimerToken = timers.Token;
 
 pub const AnnounceWidth = types.AnnounceWidth;
 pub const Ask = types.Ask;
@@ -56,6 +101,7 @@ pub const GenerationPeerId = types.GenerationPeerId;
 pub const GroupId = types.GroupId;
 pub const GroupIndex = types.GroupIndex;
 pub const GroupState = types.GroupState;
+pub const GroupToken = types.GroupToken;
 pub const HaveEntry = types.HaveEntry;
 pub const InterestKind = types.InterestKind;
 pub const LinkFloor = types.LinkFloor;
@@ -78,7 +124,13 @@ pub const ValidationResult = types.ValidationResult;
 test {
     _ = bitmap;
     _ = collections;
+    _ = host;
     _ = message;
+    _ = node;
+    _ = queue;
     _ = rng;
+    _ = state;
+    _ = @import("test_support.zig");
+    _ = timers;
     _ = types;
 }
