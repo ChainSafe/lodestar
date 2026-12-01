@@ -1374,13 +1374,21 @@ export class NativeForkChoice implements IForkChoice {
     return false;
   }
 
+  /**
+   * Consumers may await between steps (regen), and a prune in between renumbers node ids, so each
+   * step resolves the last yielded block again by root. The walk ends if that block was pruned.
+   */
   *iterateAncestorBlocks(blockRoot: RootHex, payloadStatus: PayloadStatus): IterableIterator<ProtoBlock> {
-    let id = this.getNodeId(blockRoot, payloadStatus);
-    while (id !== undefined) {
-      id = this.parentNodes[Math.floor(id / 3)];
-      if (id !== undefined) {
-        yield this.nodes[id] as ProtoBlock;
-      }
+    const startId = this.getNodeId(blockRoot, payloadStatus);
+    if (startId === undefined) return;
+    let node = this.nodes[startId] as ProtoBlock;
+    while (true) {
+      const blockIndex = this.blockIndexByRoot.get(node.blockRoot);
+      if (blockIndex === undefined) return;
+      const parentId = this.parentNodes[blockIndex];
+      if (parentId === undefined) return;
+      node = this.nodes[parentId] as ProtoBlock;
+      yield node;
     }
   }
 
@@ -1511,14 +1519,17 @@ export class NativeForkChoice implements IForkChoice {
     if (startId === undefined) {
       throw new ForkChoiceError({code: ForkChoiceErrorCode.MISSING_PROTO_ARRAY_BLOCK, root: blockRoot});
     }
+    // Collected before the first yield: a prune between steps renumbers node ids
     const rootsInChain = new Set([blockRoot]);
+    const descendants: ProtoBlock[] = [];
     for (const id of this.nodeIds()) {
       const node = this.nodes[id] as ProtoBlock;
       if (Math.floor(id / 3) > Math.floor(startId / 3) && rootsInChain.has(node.parentRoot)) {
         rootsInChain.add(node.blockRoot);
-        yield node;
+        descendants.push(node);
       }
     }
+    yield* descendants;
   }
 
   forwardIterateDescendantsDefaultStatus(blockRoot: RootHex): IterableIterator<ProtoBlock> {
