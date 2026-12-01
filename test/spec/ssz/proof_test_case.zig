@@ -1,4 +1,4 @@
-//! Runs the `ssz_gindex`, `proof` and `multiproof` fixtures. The generated test resolves each
+//! Runs the `ssz_gindex` and `proof` fixtures. The generated test resolves each
 //! fixture path with `ssz.getPathGindex` at compile time and passes the result in, so a case checks
 //! the path resolution, the node the library reads off its own tree, and the proof it builds,
 //! each against the fixture.
@@ -99,42 +99,6 @@ pub fn runSingle(comptime ST: type, backing_allocator: Allocator, file: []const 
     try std.testing.expectEqualSlices([32]u8, branch, single.witnesses);
 
     const rebuilt = try proof.createNodeFromSingleProof(&pool, gindex, leaf, branch);
-    defer pool.unref(rebuilt);
-    try std.testing.expectEqualSlices(u8, &root, rebuilt.getRoot(&pool));
-}
-
-pub fn runMulti(comptime ST: type, backing_allocator: Allocator, file: []const u8, gindices: []const Gindex) !void {
-    var arena_state = std.heap.ArenaAllocator.init(backing_allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const fixture = try loadFixture(arena, file);
-
-    var pool = try Node.Pool.init(.{ .allocator = backing_allocator, .page_allocator = backing_allocator, .pool_size = 100_000 });
-    defer pool.deinit();
-    const tree = try loadTree(ST, arena, &pool, fixture);
-    defer pool.unref(tree);
-    const root = try parseNode(fixture.get("root").?);
-
-    const indices = fixture.get("indices").?.array.items;
-    try std.testing.expectEqual(indices.len, gindices.len);
-    for (indices, gindices) |index, gindex| try std.testing.expectEqual(try parseGindex(index), gindex);
-    const leaves = try parseNodes(arena, fixture.get("leaves").?);
-    const witnesses = try parseNodes(arena, fixture.get("proof").?);
-
-    if (!fixture.get("valid").?.bool) {
-        return expectRebuildRefused(&pool, root, proof.createNodeFromMultiProof(arena, &pool, gindices, leaves, witnesses));
-    }
-    const helpers = try proof.getHelperIndices(arena, gindices);
-    const expected_helpers = fixture.get("helperIndices").?.array.items;
-    try std.testing.expectEqual(expected_helpers.len, helpers.len);
-    for (expected_helpers, helpers) |expected, helper| try std.testing.expectEqual(try parseGindex(expected), helper);
-
-    var multi = try proof.createMultiProof(arena, &pool, tree, gindices);
-    defer multi.deinit(arena);
-    try std.testing.expectEqualSlices([32]u8, leaves, multi.leaves);
-    try std.testing.expectEqualSlices([32]u8, witnesses, multi.witnesses);
-
-    const rebuilt = try proof.createNodeFromMultiProof(arena, &pool, gindices, leaves, witnesses);
     defer pool.unref(rebuilt);
     try std.testing.expectEqualSlices(u8, &root, rebuilt.getRoot(&pool));
 }

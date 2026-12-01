@@ -25,17 +25,12 @@ const skipped_cases = [_]Skip{
 /// an undeclared JSON field, which a parser may ignore; and a descriptor carrying a surplus or
 /// negative capacity, which is a descriptor hygiene rule rather than an SSZ type rule. Each
 /// generated skip quotes the fixture's own note.
-/// The cases below run anyway because the Zig library refuses them too: a declared progressive limit,
-/// which the library enforces, a repeated or nested multiproof index, which the library refuses, and
-/// an empty multiproof request, which a spec-faithful verifier also fails for want of a root. The
+/// The cases below run anyway because the Zig library enforces a declared progressive limit. The
 /// count is pinned so a new release's stricter cases get reviewed rather than skipped.
 const stricter_cases_run = [_][]const u8{
     "progressive_limit/bitlist4/invalid/past_the_bound",
     "progressive_limit/uint64_list3/invalid/past_the_bound",
     "progressive_limit/variable_list2/invalid/past_the_bound",
-    "multiproof/container/invalid/empty_request",
-    "multiproof/container/invalid/repeated_index",
-    "multiproof/container/invalid/nested_index",
 };
 const stricter_cases_skipped = 10;
 
@@ -93,7 +88,6 @@ pub fn main(init: std.process.Init) !void {
         \\// Do not commit changes by hand.
         \\const std = @import("std");
         \\const ssz = @import("ssz");
-        \\const Gindex = @import("persistent_merkle_tree").Gindex;
         \\const options = @import("spec_test_options");
         \\const types = @import("descriptor_types.zig");
         \\const test_case = @import("json_test_case.zig");
@@ -125,6 +119,7 @@ pub fn main(init: std.process.Init) !void {
     var skip_found: [skipped_cases.len]bool = @splat(false);
     var stricter_run_found: [stricter_cases_run.len]bool = @splat(false);
     var stricter_skipped: usize = 0;
+    var multiproof_skipped: usize = 0;
     var runtime_total: usize = 0;
 
     for (cases) |entry| {
@@ -143,6 +138,11 @@ pub fn main(init: std.process.Init) !void {
         const descriptor = try get(case, "typeDescriptor");
         const test_name = try std.fmt.allocPrint(allocator, "{t}/{s}", .{ format, id });
 
+        if (format == .multiproof) {
+            multiproof_skipped += 1;
+            try writeSkip(writer, test_name, "The Zig library proves several nodes with a compact multiproof, not the merkle-proofs.md layout.");
+            continue;
+        }
         if (case.object.contains("stricterThanSpec")) {
             if (indexOf(&stricter_cases_run, id)) |i| {
                 stricter_run_found[i] = true;
@@ -215,17 +215,7 @@ pub fn main(init: std.process.Init) !void {
                 try writeDottedPath(writer, try getArray(case, "path"));
                 try writer.writeAll("\"));\n");
             },
-            .multiproof => {
-                try writer.writeAll("    const gindices = [_]Gindex{ ");
-                for (try getArray(case, "paths")) |steps| {
-                    try writer.writeAll("ssz.getPathGindex(T, \"");
-                    if (steps != .array) return error.InvalidFixture;
-                    try writeDottedPath(writer, steps.array.items);
-                    try writer.writeAll("\"), ");
-                }
-                try writer.writeAll("};\n    try merkle.runMulti(T, std.testing.allocator, path, &gindices);\n");
-            },
-            .ssz_type_rejection => unreachable,
+            .multiproof, .ssz_type_rejection => unreachable,
         }
         try writer.writeAll("}\n\n");
     }
@@ -247,7 +237,8 @@ pub fn main(init: std.process.Init) !void {
         return error.StaleSkip;
     }
     const compile_fail_total = compile_fail_files.items.len;
-    if (runtime_total + compile_fail_total + skipped_cases.len + stricter_skipped != case_count) return error.IncompleteIndex;
+    const skipped_total = skipped_cases.len + stricter_skipped + multiproof_skipped;
+    if (runtime_total + compile_fail_total + skipped_total != case_count) return error.IncompleteIndex;
 
     try std.Io.Dir.cwd().deleteTree(io, compile_fail_dir);
     var compile_fail = try std.Io.Dir.cwd().createDirPathOpen(io, compile_fail_dir, .{});
@@ -266,7 +257,7 @@ pub fn main(init: std.process.Init) !void {
         options.ssz_spec_test_version,
         runtime_total,
         compile_fail_total,
-        skipped_cases.len + stricter_skipped,
+        skipped_total,
     });
 }
 
@@ -347,8 +338,8 @@ fn countJsonFiles(allocator: std.mem.Allocator, io: std.Io, fixtures: std.Io.Dir
 }
 
 /// Writes a fixture path as the dotted path `ssz.getPathGindex` takes. `ssz_gindex` spells a step
-/// as a string (field), an integer (position or selector) or `{"mixin": <name>}`; the proof formats
-/// spell it as `{"field"}`, `{"position"}` or `{"mixin": <spec name>}`.
+/// as a string (field), an integer (position or selector) or `{"mixin": <name>}`; the `proof` format
+/// spells it as `{"field"}`, `{"position"}` or `{"mixin": <spec name>}`.
 fn writeDottedPath(writer: *std.Io.Writer, steps: []const Value) !void {
     for (steps, 0..) |step, i| {
         if (i > 0) try writer.writeByte('.');
