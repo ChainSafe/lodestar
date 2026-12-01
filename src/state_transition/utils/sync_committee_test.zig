@@ -32,6 +32,7 @@ test "getNextSyncCommittee returns the members' pubkeys and their aggregate" {
         epoch_cache.getNextEpochShuffling().active_indices,
         epoch_cache.getEffectiveBalanceIncrements(),
         &info,
+        null,
     );
 
     var validators = try state.validators();
@@ -77,5 +78,6 @@ test "getNextSyncCommittee fails when a member is missing from the pubkey cache"
         epoch_cache.getNextEpochShuffling().active_indices,
         epoch_cache.getEffectiveBalanceIncrements(),
         &info,
+        null,
     ));
 }

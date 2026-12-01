@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const attester_status = @import("../utils/attester_status.zig");
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
@@ -33,16 +34,16 @@ const RewardPenaltyItem = struct {
     finality_delay_penalty: u64,
 };
 
-pub fn getAttestationDeltas(epoch_cache: *const EpochCache, cache: *const EpochTransitionCache, finalized_epoch: u64, rewards: []u64, penalties: []u64) !void {
+pub fn getAttestationDeltas(epoch_cache: *const EpochCache, cache: *const EpochTransitionCache, finalized_epoch: u64, rewards: []u64, penalties: []u64, diag: ?*Diagnostics) !void {
     const flags = cache.flags;
     const proposer_indices = cache.proposer_indices;
     const inclusion_delays = cache.inclusion_delays;
     const validator_count = flags.len;
     if (rewards.len != validator_count) {
-        return error.InvalidRewardsArrayLength;
+        try Diagnostics.fail(diag, error.InvalidRewardsArrayLength, "expected={d} actual={d}", .{ validator_count, rewards.len });
     }
     if (penalties.len != validator_count) {
-        return error.InvalidPenaltiesArrayLength;
+        try Diagnostics.fail(diag, error.InvalidPenaltiesArrayLength, "expected={d} actual={d}", .{ validator_count, penalties.len });
     }
     @memset(rewards, 0);
     @memset(penalties, 0);

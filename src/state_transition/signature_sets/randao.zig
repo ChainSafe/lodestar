@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const types = @import("consensus_types");
 const Slot = types.primitive.Slot.Type;
@@ -17,8 +18,9 @@ pub fn verifyRandaoSignature(
     randao_reveal: *const [96]u8,
     slot: Slot,
     proposer_idx: u64,
+    diag: ?*Diagnostics,
 ) !bool {
-    const signature_set = try randaoRevealSignatureSet(io, config, epoch_cache, randao_reveal, slot, proposer_idx);
+    const signature_set = try randaoRevealSignatureSet(io, config, epoch_cache, randao_reveal, slot, proposer_idx, diag);
     return verifySingleSignatureSet(&signature_set);
 }
 
@@ -29,6 +31,7 @@ pub fn randaoRevealSignatureSet(
     randao_reveal: *const [96]u8,
     slot: Slot,
     proposer_idx: u64,
+    diag: ?*Diagnostics,
 ) !SingleSignatureSet {
     // should not get epoch from epoch_cache
     const epoch = computeEpochAtSlot(slot);
@@ -37,7 +40,7 @@ pub fn randaoRevealSignatureSet(
     try computeSigningRoot(types.primitive.Epoch, &epoch, domain, &signing_root);
     return .{
         .pubkey = epoch_cache.pubkey_cache.getPubkey(io, proposer_idx) orelse
-            return error.PubkeyNotFound,
+            try Diagnostics.fail(diag, error.PubkeyNotFound, "slot={d} proposer_index={d}", .{ slot, proposer_idx }),
         .signing_root = signing_root,
         .signature = randao_reveal.*,
     };

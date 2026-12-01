@@ -369,7 +369,7 @@ test "readLatestSafe accepts a PRCS (last processed slot is boundary - 1)" {
     const got = (try ds.readLatestSafe(io, allocator)).?;
     defer allocator.free(got);
 
-    try testing.expectEqual(slot4, try getStateSlotFromBytes(got));
+    try testing.expectEqual(slot4, try getStateSlotFromBytes(got, null));
 }
 
 test "readLatestSafe returns the highest safe boundary, skipping a fork and an off-boundary state" {
@@ -400,5 +400,5 @@ test "readLatestSafe returns the highest safe boundary, skipping a fork and an o
 
     const got = (try ds.readLatestSafe(io, allocator)).?;
     defer allocator.free(got);
-    try testing.expectEqual(slot5, try getStateSlotFromBytes(got));
+    try testing.expectEqual(slot5, try getStateSlotFromBytes(got, null));
 }

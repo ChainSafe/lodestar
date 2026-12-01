@@ -1,5 +1,6 @@
 const std = @import("std");
 const diagnostics = @import("../diagnostics.zig");
+const Diagnostics = diagnostics.Diagnostics;
 const Allocator = std.mem.Allocator;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const BeaconState = @import("fork_types").BeaconState;
@@ -36,20 +37,26 @@ pub fn processWithdrawals(
     state: *BeaconState(fork),
     expected_withdrawals_result: WithdrawalsResult,
     payload_withdrawals_root: Root,
-    diag: ?*diagnostics.Diagnostics,
+    diag: ?*Diagnostics,
 ) !void {
-    if (comptime fork.gte(.gloas)) return gloas_withdrawals.processWithdrawals(fork, state, &expected_withdrawals_result);
+    if (comptime fork.gte(.gloas)) return gloas_withdrawals.processWithdrawals(fork, state, &expected_withdrawals_result, diag);
 
     // processedPartialWithdrawalsCount is withdrawals coming from EL since electra (EIP-7002)
     const processed_partial_withdrawals_count = expected_withdrawals_result.processed_partial_withdrawals_count;
     const expected_withdrawals = expected_withdrawals_result.withdrawals.items;
     const num_withdrawals = expected_withdrawals.len;
 
+    errdefer |err| Diagnostics.fallback(
+        diag,
+        err,
+        "operation=process_withdrawals fork={s} withdrawals={d}",
+        .{ @tagName(fork), num_withdrawals },
+    );
     var expected_withdrawals_root: [32]u8 = undefined;
     try types.capella.Withdrawals.hashTreeRoot(allocator, &expected_withdrawals_result.withdrawals, &expected_withdrawals_root);
 
     if (!std.mem.eql(u8, &expected_withdrawals_root, &payload_withdrawals_root)) {
-        return diagnostics.withdrawalsRootMismatch(
+        try diagnostics.withdrawalsRootMismatch(
             diag,
             &expected_withdrawals_root,
             &payload_withdrawals_root,
@@ -104,11 +111,20 @@ pub fn getExpectedWithdrawals(
     state: *BeaconState(fork),
     withdrawals_result: *WithdrawalsResult,
     withdrawal_balances: *std.AutoHashMap(ValidatorIndex, usize),
+    diag: ?*Diagnostics,
 ) !void {
-    if (comptime fork.gte(.gloas)) return gloas_withdrawals.getExpectedWithdrawals(fork, epoch_cache, state, withdrawals_result);
+    errdefer |err| Diagnostics.fallback(diag, err, "operation=get_expected_withdrawals fork={s}", .{@tagName(fork)});
+    if (comptime fork.gte(.gloas)) return gloas_withdrawals.getExpectedWithdrawals(fork, epoch_cache, state, withdrawals_result, diag);
 
     std.debug.assert(withdrawals_result.withdrawals.capacity == preset.MAX_WITHDRAWALS_PER_PAYLOAD);
-    if (comptime fork.lt(.capella)) return error.InvalidForkSequence;
+    if (comptime fork.lt(.capella)) {
+        try Diagnostics.fail(
+            diag,
+            error.InvalidForkSequence,
+            "minimum_fork=capella actual={s}",
+            .{@tagName(fork)},
+        );
+    }
 
     const epoch = epoch_cache.epoch;
     var withdrawal_index = try state.nextWithdrawalIndex();
@@ -264,6 +280,7 @@ test "getExpectedWithdrawals counts swept validators without rebuilding validato
             state,
             &withdrawals_result,
             &withdrawal_balances,
+            null,
         );
         try state.commit();
         try std.testing.expectEqual(validators_root_before, validators.getRoot());

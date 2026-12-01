@@ -6,7 +6,7 @@
 
 test "state_transition block" {
     _ = @import("block/initiate_validator_exit.zig");
-    _ = @import("block/is_valid_indexed_attestation.zig");
+    _ = @import("block/validate_indexed_attestation.zig");
     _ = @import("block/process_attestation_altair.zig");
     _ = @import("block/process_attestation_phase0.zig");
     _ = @import("block/process_attestations.zig");

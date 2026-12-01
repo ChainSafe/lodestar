@@ -24,6 +24,7 @@ test "memory_safety: proposer lookahead shuffling belongs to the epoch cache all
             test_state.cached_state.config,
             test_state.cached_state.epoch_cache,
             try test_state.cached_state.state.tryCastToFork(.electra),
+            null,
         );
         test_state.cached_state.state.* = .{ .fulu = fulu_state.inner };
 
@@ -56,6 +57,7 @@ test "memory_safety: proposer lookahead shuffling belongs to the epoch cache all
             test_state.cached_state.epoch_cache,
             test_state.cached_state.state.castToFork(.fulu),
             test_state.epoch_transition_cache,
+            null,
         );
 
         const next_shuffling = test_state.epoch_transition_cache.next_shuffling.?;
@@ -83,6 +85,7 @@ test "memory_safety: proposer lookahead should leave the shuffle job for deinit 
         test_state.cached_state.config,
         test_state.cached_state.epoch_cache,
         try test_state.cached_state.state.tryCastToFork(.electra),
+        null,
     );
     test_state.cached_state.state.* = .{ .fulu = fulu_state.inner };
 
@@ -108,6 +111,7 @@ test "memory_safety: proposer lookahead should leave the shuffle job for deinit 
         epoch_cache,
         fulu,
         test_state.epoch_transition_cache,
+        null,
     ));
 
     try std.testing.expect(test_state.epoch_transition_cache.shuffling_job != null);

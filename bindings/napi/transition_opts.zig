@@ -22,8 +22,8 @@ const st = @import("state_transition");
 /// or `error.InvalidProcessBlockSource` for unknown enum strings.
 ///
 /// TODO(bing): rename `dontTransferCache` → `transferCache` to drop the double negation.
-pub fn parseOptions(options: ?js.Value) !st.TransitionOpts {
-    var transition_opts: st.TransitionOpts = .{};
+pub fn parseOptions(options: ?js.Value, diag: ?*st.Diagnostics) !st.TransitionOpts {
+    var transition_opts: st.TransitionOpts = .{ .diagnostics = diag };
 
     if (options) |value| {
         const raw = value.toValue();
@@ -51,7 +51,12 @@ pub fn parseOptions(options: ?js.Value) !st.TransitionOpts {
                     else if (std.mem.eql(u8, status_str, "preMerge"))
                         .pre_merge
                     else
-                        return error.InvalidExecutionPayloadStatus;
+                        try st.Diagnostics.fail(
+                            diag,
+                            error.InvalidExecutionPayloadStatus,
+                            "executionPayloadStatus expected=valid|invalid|preMerge actual=\"{f}\"",
+                            .{std.zig.fmtString(status_str)},
+                        );
             }
             if (try raw.hasNamedProperty("dataAvailabilityStatus")) {
                 var buf: [16]u8 = undefined;
@@ -66,7 +71,12 @@ pub fn parseOptions(options: ?js.Value) !st.TransitionOpts {
                     else if (std.mem.eql(u8, da_str, "NotRequired"))
                         .not_required
                     else
-                        return error.InvalidDataAvailabilityStatus;
+                        try st.Diagnostics.fail(
+                            diag,
+                            error.InvalidDataAvailabilityStatus,
+                            "dataAvailabilityStatus expected=Available|PreData|OutOfRange|NotRequired actual=\"{f}\"",
+                            .{std.zig.fmtString(da_str)},
+                        );
             }
             if (try raw.hasNamedProperty("source")) {
                 var buf: [32]u8 = undefined;
@@ -79,7 +89,12 @@ pub fn parseOptions(options: ?js.Value) !st.TransitionOpts {
                     else if (std.mem.eql(u8, source_str, "get_historical_state"))
                         .get_historical_state
                     else
-                        return error.InvalidProcessBlockSource;
+                        try st.Diagnostics.fail(
+                            diag,
+                            error.InvalidProcessBlockSource,
+                            "source expected=block|regen|get_historical_state actual=\"{f}\"",
+                            .{std.zig.fmtString(source_str)},
+                        );
             }
         }
     }

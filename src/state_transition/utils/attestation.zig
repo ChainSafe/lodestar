@@ -22,7 +22,7 @@ pub fn isSlashableAttestationData(data1: *const AttestationData, data2: *const A
 
 /// Two-pointer sorted merge membership check for attesting indices to slash without auxiliary allocations.
 ///
-/// Pre-requisite: isValidIndexedAttestation already checks for attesting indices to be sorted and unique.
+/// Pre-requisite: validateIndexedAttestation already checks for attesting indices to be sorted and unique.
 /// Without that check, this would be incorrect.
 pub fn findAttesterSlashableIndices(allocator: Allocator, attester_slashing: *const AttesterSlashing, indices: *std.ArrayList(ValidatorIndex)) !void {
     return findAttesterSlashableIndicesFromSlices(allocator, attester_slashing.attestation_1.attesting_indices.items, attester_slashing.attestation_2.attesting_indices.items, indices);

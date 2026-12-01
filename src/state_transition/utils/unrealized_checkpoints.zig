@@ -38,6 +38,7 @@ pub fn computeUnrealizedCheckpoints(allocator: std.mem.Allocator, io: std.Io, ca
                     fork,
                     cloned_state.state.castToFork(fork),
                     &epoch_transition_cache,
+                    null,
                 );
             },
         }
@@ -88,6 +89,7 @@ pub fn computeUnrealizedCheckpoints(allocator: std.mem.Allocator, io: std.Io, ca
                 total_active_balance,
                 previous_epoch_target_balance,
                 current_epoch_target_balance,
+                null,
             );
         },
     }

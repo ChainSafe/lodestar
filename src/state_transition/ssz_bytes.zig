@@ -1,3 +1,4 @@
+const Diagnostics = @import("diagnostics.zig").Diagnostics;
 const std = @import("std");
 
 const types = @import("consensus_types");
@@ -18,9 +19,14 @@ const Slot = types.primitive.Slot.Type;
 /// ```
 const SLOT_BYTES_POSITION_IN_STATE: usize = 40;
 
-pub fn getStateSlotFromBytes(bytes: []const u8) !Slot {
+pub fn getStateSlotFromBytes(bytes: []const u8, diag: ?*Diagnostics) !Slot {
     const slot_size = types.primitive.Slot.fixed_size;
-    if (bytes.len < SLOT_BYTES_POSITION_IN_STATE + slot_size) return error.InvalidSize;
+    if (bytes.len < SLOT_BYTES_POSITION_IN_STATE + slot_size) try Diagnostics.fail(
+        diag,
+        error.InvalidSize,
+        "field=slot minimum_bytes={d} actual_bytes={d}",
+        .{ SLOT_BYTES_POSITION_IN_STATE + slot_size, bytes.len },
+    );
     return std.mem.readInt(u64, bytes[SLOT_BYTES_POSITION_IN_STATE .. SLOT_BYTES_POSITION_IN_STATE + slot_size], .little);
 }
 
@@ -45,14 +51,19 @@ pub const STATE_SLOTS_PREFIX_LEN: usize =
 
 /// Slot of the state's `latest_block_header` — the slot of the last block processed into the state,
 /// which lags `state.slot` when slots were skipped after that block.
-pub fn getLastProcessedSlotFromStateBytes(bytes: []const u8) !Slot {
+pub fn getLastProcessedSlotFromStateBytes(bytes: []const u8, diag: ?*Diagnostics) !Slot {
     const slot_size = types.primitive.Slot.fixed_size;
-    if (bytes.len < BLOCK_HEADER_SLOT_BYTES_POSITION_IN_STATE + slot_size) return error.InvalidSize;
+    if (bytes.len < BLOCK_HEADER_SLOT_BYTES_POSITION_IN_STATE + slot_size) try Diagnostics.fail(
+        diag,
+        error.InvalidSize,
+        "field=latest_block_header.slot minimum_bytes={d} actual_bytes={d}",
+        .{ BLOCK_HEADER_SLOT_BYTES_POSITION_IN_STATE + slot_size, bytes.len },
+    );
     return std.mem.readInt(u64, bytes[BLOCK_HEADER_SLOT_BYTES_POSITION_IN_STATE .. BLOCK_HEADER_SLOT_BYTES_POSITION_IN_STATE + slot_size], .little);
 }
 
-pub fn getForkFromStateBytes(config: *const BeaconConfig, bytes: []const u8) !ForkSeq {
-    const slot = try getStateSlotFromBytes(bytes);
+pub fn getForkFromStateBytes(config: *const BeaconConfig, bytes: []const u8, diag: ?*Diagnostics) !ForkSeq {
+    const slot = try getStateSlotFromBytes(bytes, diag);
     return config.forkSeq(slot);
 }
 

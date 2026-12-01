@@ -116,8 +116,8 @@ pub const CPStateDatastore = struct {
 /// Whether `state_bytes` is a safe boot state for `epoch`: at epoch boundary and a CRCS or PRCS.
 /// Short or foreign bytes fail the slot reads (treated as unsafe) rather than asserting.
 fn isSafeCheckpointState(state_bytes: []const u8, epoch: Epoch) bool {
-    const state_slot = getStateSlotFromBytes(state_bytes) catch return false;
-    const last_processed = getLastProcessedSlotFromStateBytes(state_bytes) catch return false;
+    const state_slot = getStateSlotFromBytes(state_bytes, null) catch return false;
+    const last_processed = getLastProcessedSlotFromStateBytes(state_bytes, null) catch return false;
     // not CRCS or PRCS, skip. Guard the subtract so a malformed slot-0 state cannot underflow.
     const is_crcs = last_processed == state_slot;
     const is_prcs = state_slot > 0 and last_processed == state_slot - 1;

@@ -140,6 +140,7 @@ pub fn generateElectraState(allocator: Allocator, pool: *Node.Pool, chain_config
         active_validator_indices.items,
         effective_balance_increments,
         &next_sync_committee_indices,
+        null,
     );
 
     var next_sync_committee_pubkeys: [preset.SYNC_COMMITTEE_SIZE]BLSPubkey = undefined;

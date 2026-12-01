@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const BeaconState = @import("fork_types").BeaconState;
@@ -28,16 +29,22 @@ pub fn getNextSyncCommittee(
     active_validator_indices: []const u32,
     effective_balance_increments: EffectiveBalanceIncrements,
     out: *SyncCommitteeInfo,
+    diag: ?*Diagnostics,
 ) !void {
     const indices = &out.indices;
-    try getNextSyncCommitteeIndices(fork, allocator, io, state, active_validator_indices, effective_balance_increments, indices);
+    try getNextSyncCommitteeIndices(fork, allocator, io, state, active_validator_indices, effective_balance_increments, indices, diag);
 
     for (indices, &out.sync_committee.pubkeys) |index, *pubkey| {
-        pubkey.* = pubkey_cache.getPubkeyBytes(io, index) orelse return error.PubkeyNotFound;
+        pubkey.* = pubkey_cache.getPubkeyBytes(io, index) orelse try Diagnostics.fail(
+            diag,
+            error.PubkeyNotFound,
+            "operation=compute_sync_committee validator_index={d}",
+            .{index},
+        );
     }
 
     const aggregate_pubkey = pubkey_cache.aggregate(io, indices) catch |err| switch (err) {
-        error.InvalidIndex => return error.PubkeyNotFound,
+        error.InvalidIndex => try Diagnostics.fail(diag, error.PubkeyNotFound, "operation=aggregate_sync_committee committee_size={d}", .{indices.len}),
         else => return err,
     };
     out.sync_committee.aggregate_pubkey = aggregate_pubkey.compress();

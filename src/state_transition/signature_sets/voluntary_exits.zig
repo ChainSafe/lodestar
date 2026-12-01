@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
@@ -16,12 +17,14 @@ pub fn verifyVoluntaryExitSignature(
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
     signed_voluntary_exit: *const SignedVoluntaryExit,
+    diag: ?*Diagnostics,
 ) !bool {
     const signature_set = try getVoluntaryExitSignatureSet(
         io,
         config,
         epoch_cache,
         signed_voluntary_exit,
+        diag,
     );
     return try verifySingleSignatureSet(&signature_set);
 }
@@ -31,6 +34,7 @@ pub fn getVoluntaryExitSignatureSet(
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
     signed_voluntary_exit: *const SignedVoluntaryExit,
+    diag: ?*Diagnostics,
 ) !SingleSignatureSet {
     const slot = computeStartSlotAtEpoch(signed_voluntary_exit.message.epoch);
     const domain = try config.getDomainForVoluntaryExit(epoch_cache.epoch, slot);
@@ -39,7 +43,12 @@ pub fn getVoluntaryExitSignatureSet(
 
     return .{
         .pubkey = epoch_cache.pubkey_cache.getPubkey(io, signed_voluntary_exit.message.validator_index) orelse
-            return error.PubkeyNotFound,
+            try Diagnostics.fail(
+                diag,
+                error.PubkeyNotFound,
+                "epoch={d} validator_index={d}",
+                .{ signed_voluntary_exit.message.epoch, signed_voluntary_exit.message.validator_index },
+            ),
         .signing_root = signing_root,
         .signature = signed_voluntary_exit.signature,
     };
@@ -59,6 +68,7 @@ pub fn voluntaryExitsSignatureSets(
             config,
             epoch_cache,
             signed_voluntary_exit,
+            null,
         );
         try out.append(allocator, signature_set);
     }

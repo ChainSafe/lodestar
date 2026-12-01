@@ -82,6 +82,7 @@ pub fn SlotsTestCase(comptime fork: ForkSeq) type {
                 self.pre.cached_state,
                 try self.pre.cached_state.state.slot() + self.slots,
                 null,
+                null,
             );
         }
 
@@ -175,7 +176,7 @@ pub fn BlocksTestCase(comptime fork: ForkSeq) type {
             }
         }
 
-        pub fn process(self: *Self) !*state_transition.CachedBeaconState {
+        pub fn process(self: *Self, diag: ?*state_transition.Diagnostics) !*state_transition.CachedBeaconState {
             const verify = self.bls_setting.verify();
             var result: ?*state_transition.CachedBeaconState = null;
             for (self.blocks) |*block| {
@@ -205,6 +206,7 @@ pub fn BlocksTestCase(comptime fork: ForkSeq) type {
                         input_cached_state,
                         signed_block,
                         .{
+                            .diagnostics = diag,
                             .verify_signatures = verify,
                             .verify_proposer = verify,
                         },
@@ -224,15 +226,16 @@ pub fn BlocksTestCase(comptime fork: ForkSeq) type {
 
         pub fn runTest(self: *Self) !void {
             if (self.post) |post| {
-                const actual = try self.process();
+                const actual = try self.process(null);
                 defer {
                     actual.deinit();
                     self.pre.allocator.destroy(actual);
                 }
                 try expectEqualBeaconStates(post, actual.state);
             } else {
-                const unexpected = self.process() catch |err| {
-                    return test_case.expectConsensusInvalid(err);
+                var diagnostics: state_transition.Diagnostics = .{};
+                const unexpected = self.process(&diagnostics) catch |err| {
+                    return test_case.expectConsensusDiagnostic(err, &diagnostics);
                 };
                 defer {
                     unexpected.deinit();

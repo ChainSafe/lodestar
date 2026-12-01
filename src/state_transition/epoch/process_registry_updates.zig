@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
 const BeaconState = @import("fork_types").BeaconState;
@@ -12,6 +13,7 @@ pub fn processRegistryUpdates(
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     cache: *const EpochTransitionCache,
+    diag: ?*Diagnostics,
 ) !void {
     // Get the validators sub tree once for all the loop
     var validators = try state.validators();
@@ -23,7 +25,7 @@ pub fn processRegistryUpdates(
         // set validator exit epoch and withdrawable epoch
         // TODO: Figure out a way to quickly set properties on the validators tree
         const validator = try validators.get(i);
-        try initiateValidatorExit(fork, config, epoch_cache, state, validator);
+        try initiateValidatorExit(fork, config, epoch_cache, state, validator, i, diag);
     }
 
     // set new activation eligibilities

@@ -17,6 +17,13 @@ describe("serialized state transition", () => {
     const block = type.defaultValue();
     block.message.slot = state.slot + 1;
     block.message.proposerIndex = state.getBeaconProposer(block.message.slot);
+    const advanced = state.processSlots(block.message.slot, {dontTransferCache: true});
+    let expectedParentRoot: Uint8Array;
+    try {
+      expectedParentRoot = ssz.phase0.BeaconBlockHeader.hashTreeRoot(advanced.latestBlockHeader);
+    } finally {
+      advanced.release();
+    }
     const before = state.hashTreeRoot();
 
     expect(() =>
@@ -25,8 +32,23 @@ describe("serialized state transition", () => {
         verifySignatures: false,
         verifyStateRoot: false,
       })
-    ).toThrowError(expect.objectContaining({code: "BlockParentRootMismatch", message: "BlockParentRootMismatch"}));
+    ).toThrowError(
+      expect.objectContaining({
+        code: "BlockParentRootMismatch",
+        message: `BlockParentRootMismatch expected=0x${Buffer.from(expectedParentRoot).toString("hex")} actual=0x${"00".repeat(32)}`,
+      })
+    );
     expect(state.hashTreeRoot()).toEqual(before);
+  });
+
+  it("reports the current and requested slots on a backwards transition", () => {
+    const slot = state.slot;
+    expect(() => state.processSlots(slot - 1)).toThrowError(
+      expect.objectContaining({
+        code: "outdatedSlot",
+        message: `outdatedSlot state_slot=${slot} target_slot=${slot - 1}`,
+      })
+    );
   });
 
   it.each([

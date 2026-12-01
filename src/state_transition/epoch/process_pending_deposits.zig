@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const types = @import("consensus_types");
 const Allocator = std.mem.Allocator;
@@ -28,6 +29,7 @@ pub fn processPendingDeposits(
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     cache: *EpochTransitionCache,
+    diag: ?*Diagnostics,
 ) !void {
     const next_epoch = epoch_cache.epoch + 1;
     const deposit_balance_to_consume = try state.depositBalanceToConsume();
@@ -86,7 +88,7 @@ pub fn processPendingDeposits(
 
         if (is_validator_withdrawn) {
             // Deposited balance will never become active. Increase balance but do not consume churn
-            try applyPendingDeposit(fork, io, config, epoch_cache, state, deposit, cache);
+            try applyPendingDeposit(fork, io, config, epoch_cache, state, deposit, cache, diag);
         } else if (is_validator_exited) {
             // Validator is exiting, postpone the deposit until after withdrawable epoch
             try deposits_to_postpone.append(allocator, deposit);
@@ -98,7 +100,7 @@ pub fn processPendingDeposits(
             }
             // Consume churn and apply deposit.
             processed_amount += deposit.amount;
-            try applyPendingDeposit(fork, io, config, epoch_cache, state, deposit, cache);
+            try applyPendingDeposit(fork, io, config, epoch_cache, state, deposit, cache, diag);
         }
 
         // Regardless of how the deposit was handled, we move on in the queue.
@@ -131,6 +133,7 @@ fn applyPendingDeposit(
     state: *BeaconState(fork),
     deposit: PendingDeposit,
     cache: *EpochTransitionCache,
+    diag: ?*Diagnostics,
 ) !void {
     const validator_index = epoch_cache.pubkey_cache.get(io, deposit.pubkey);
     const pubkey = &deposit.pubkey;
@@ -146,7 +149,7 @@ fn applyPendingDeposit(
         }
         // Verify the deposit signature (proof of possession) which is not checked by the deposit contract
         if (validateDepositSignature(config, pubkey, withdrawal_credentials, amount, signature)) {
-            try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, amount);
+            try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, amount, diag);
             cache.appendCompoundingValidatorFlag(hasCompoundingWithdrawalCredential(withdrawal_credentials));
             // set balance, so that the next deposit of same pubkey will increase the balance correctly
             // this is to fix the double deposit issue found in mekong
@@ -167,7 +170,7 @@ fn applyPendingDeposit(
             }
         } else {
             // should not happen since we checked in isValidatorKnown() above
-            return error.UnexpectedNullValidatorIndex;
+            try Diagnostics.fail(diag, error.UnexpectedNullValidatorIndex, "pubkey=0x{x} deposit_slot={d}", .{ pubkey, deposit.slot });
         }
     }
 }
