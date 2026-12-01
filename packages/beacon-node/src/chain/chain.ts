@@ -474,7 +474,7 @@ export class BeaconChain implements IBeaconChain {
     this.forkChoice = forkChoice;
     this.executionEngine = new ForkChoiceExecutionEngine(executionEngine, {
       forkChoice,
-      recomputeHeadAfterELInvalidResponse: () => this.recomputeHeadAfterELInvalidResponse(),
+      recomputeHeadAfterExecutionResponse: (caller) => this.recomputeHeadAfterExecutionResponse(caller),
       logger,
       metrics,
     });
@@ -1462,10 +1462,9 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  private recomputeHeadAfterELInvalidResponse(): void {
-    // validateLatestHash only re-scores proto-array, the cached head is still the old one
+  private recomputeHeadAfterExecutionResponse(caller: ForkchoiceCaller): void {
     const oldHead = this.forkChoice.getHead();
-    const newHead = this.recomputeForkChoiceHead(ForkchoiceCaller.executionInvalid);
+    const newHead = this.recomputeForkChoiceHead(caller);
     if (newHead.blockRoot === oldHead.blockRoot && newHead.payloadStatus === oldHead.payloadStatus) {
       return;
     }

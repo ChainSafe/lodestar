@@ -10,7 +10,7 @@ import {
 } from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {ForkName} from "@lodestar/params";
-import {ExecutionInvalidSource} from "../../../src/chain/forkChoice/index.js";
+import {ExecutionInvalidSource, ForkchoiceCaller} from "../../../src/chain/forkChoice/index.js";
 import {ForkChoiceExecutionEngine} from "../../../src/chain/forkChoiceExecutionEngine.js";
 import {
   ExecutionPayloadStatus,
@@ -21,7 +21,7 @@ import {
 
 describe("ForkChoiceExecutionEngine", () => {
   const logger = testLogger("forkChoiceExecutionEngine");
-  const fork = ForkName.fulu;
+  const fork = ForkName.heze;
   const headBlockRoot = "0x" + "aa".repeat(32);
   const headBlockHash = "0x" + "bb".repeat(32);
   const safeBlockHash = "0x" + "cc".repeat(32);
@@ -36,16 +36,17 @@ describe("ForkChoiceExecutionEngine", () => {
       .fn()
       .mockReturnValue(headExecutionStatus === null ? null : ({executionStatus: headExecutionStatus} as ProtoBlock));
     const validateLatestHash = vi.fn().mockReturnValue({applied: true});
-    const recordPayloadInclusionListSatisfaction = vi.fn();
-    const recomputeHeadAfterELInvalidResponse = vi.fn();
+    const recordPayloadInclusionListSatisfaction = vi.fn().mockReturnValue(true);
+    const recomputeHeadAfterExecutionResponse = vi.fn();
 
     const engine = new ForkChoiceExecutionEngine({notifyForkchoiceUpdate} as unknown as IExecutionEngine, {
       forkChoice: {
+        getTime: () => 10,
         getBlockHexAndBlockHash,
         validateLatestHash,
         recordPayloadInclusionListSatisfaction,
       } as unknown as IForkChoice,
-      recomputeHeadAfterELInvalidResponse,
+      recomputeHeadAfterExecutionResponse,
       logger,
       metrics: null,
     });
@@ -55,7 +56,7 @@ describe("ForkChoiceExecutionEngine", () => {
       getBlockHexAndBlockHash,
       validateLatestHash,
       recordPayloadInclusionListSatisfaction,
-      recomputeHeadAfterELInvalidResponse,
+      recomputeHeadAfterExecutionResponse,
     };
   }
 
@@ -102,7 +103,7 @@ describe("ForkChoiceExecutionEngine", () => {
     });
 
     it("VALID on a syncing head validates it leniently", async () => {
-      const {engine, validateLatestHash, recomputeHeadAfterELInvalidResponse} = setup(
+      const {engine, validateLatestHash, recomputeHeadAfterExecutionResponse} = setup(
         ExecutionStatus.Syncing,
         fcuResult(ExecutionPayloadStatus.VALID)
       );
@@ -113,51 +114,90 @@ describe("ForkChoiceExecutionEngine", () => {
         latestValidExecHash: headBlockHash,
         blockRoot: headBlockRoot,
       });
-      expect(recomputeHeadAfterELInvalidResponse).not.toHaveBeenCalled();
+      expect(recomputeHeadAfterExecutionResponse).not.toHaveBeenCalled();
     });
 
-    it("VALID on a syncing FULL head records the inclusion list verdict on the head", async () => {
-      const {engine, getBlockHexAndBlockHash, recordPayloadInclusionListSatisfaction} = setup(
+    it.each([
+      {slot: 10, satisfied: false, refresh: true},
+      {slot: 9, satisfied: false, refresh: true},
+      {slot: 8, satisfied: false, refresh: false},
+      {slot: 10, satisfied: true, refresh: false},
+    ])(
+      "records the verdict and refreshes head=$refresh for slot=$slot, satisfied=$satisfied",
+      async ({slot, satisfied, refresh}) => {
+        const {
+          engine,
+          getBlockHexAndBlockHash,
+          recordPayloadInclusionListSatisfaction,
+          recomputeHeadAfterExecutionResponse,
+        } = setup(ExecutionStatus.Syncing, fcuResult(ExecutionPayloadStatus.VALID, headBlockHash, satisfied));
+        getBlockHexAndBlockHash.mockReturnValue({
+          blockRoot: headBlockRoot,
+          slot,
+          payloadStatus: PayloadStatus.FULL,
+          executionStatus: ExecutionStatus.Syncing,
+        } as ProtoBlock);
+
+        await notifyFcu(engine);
+        expect(recordPayloadInclusionListSatisfaction).toHaveBeenCalledWith(headBlockRoot, satisfied);
+        if (refresh) {
+          expect(recomputeHeadAfterExecutionResponse).toHaveBeenCalledExactlyOnceWith(ForkchoiceCaller.inclusionList);
+        } else {
+          expect(recomputeHeadAfterExecutionResponse).not.toHaveBeenCalled();
+        }
+      }
+    );
+
+    it.each([ExecutionStatus.Syncing, ExecutionStatus.Valid])(
+      "VALID on an EMPTY head with a %s FULL owner",
+      async (ownerStatus) => {
+        const parentRoot = "0x" + "ff".repeat(32);
+        const {engine, getBlockHexAndBlockHash, recordPayloadInclusionListSatisfaction, validateLatestHash} = setup(
+          ExecutionStatus.Syncing,
+          fcuResult(ExecutionPayloadStatus.VALID, null, false)
+        );
+        getBlockHexAndBlockHash.mockImplementation(
+          (root: string) =>
+            ({
+              [headBlockRoot]: {
+                blockRoot: headBlockRoot,
+                parentRoot,
+                payloadStatus: PayloadStatus.EMPTY,
+                executionStatus: ExecutionStatus.Syncing,
+              },
+              [parentRoot]: {
+                blockRoot: parentRoot,
+                payloadStatus: PayloadStatus.FULL,
+                executionStatus: ownerStatus,
+              },
+            })[root] ?? null
+        );
+
+        await notifyFcu(engine);
+        expect(getBlockHexAndBlockHash).toHaveBeenCalledWith(parentRoot, headBlockHash);
+        if (ownerStatus === ExecutionStatus.Syncing) {
+          expect(recordPayloadInclusionListSatisfaction).toHaveBeenCalledExactlyOnceWith(parentRoot, false);
+        } else {
+          expect(recordPayloadInclusionListSatisfaction).not.toHaveBeenCalled();
+        }
+        expect(validateLatestHash).toHaveBeenCalledOnce();
+      }
+    );
+
+    it("keeps the optimistic verdict if fork choice could not validate the payload", async () => {
+      const {engine, getBlockHexAndBlockHash, validateLatestHash, recordPayloadInclusionListSatisfaction} = setup(
         ExecutionStatus.Syncing,
-        fcuResult(ExecutionPayloadStatus.VALID, null, false)
+        fcuResult(ExecutionPayloadStatus.VALID, headBlockHash, false)
       );
       getBlockHexAndBlockHash.mockReturnValue({
         blockRoot: headBlockRoot,
         payloadStatus: PayloadStatus.FULL,
         executionStatus: ExecutionStatus.Syncing,
       } as ProtoBlock);
+      validateLatestHash.mockReturnValue({applied: false, reason: LVHNotAppliedReason.Contradiction});
 
       await notifyFcu(engine);
-      expect(recordPayloadInclusionListSatisfaction).toHaveBeenCalledWith(headBlockRoot, false);
-    });
-
-    it("VALID on a syncing EMPTY head records the inclusion list verdict on the FULL variant owning the hash", async () => {
-      const parentRoot = "0x" + "ff".repeat(32);
-      const {engine, getBlockHexAndBlockHash, recordPayloadInclusionListSatisfaction, validateLatestHash} = setup(
-        ExecutionStatus.Syncing,
-        fcuResult(ExecutionPayloadStatus.VALID, null, false)
-      );
-      getBlockHexAndBlockHash.mockImplementation(
-        (root: string) =>
-          ({
-            [headBlockRoot]: {
-              blockRoot: headBlockRoot,
-              parentRoot,
-              payloadStatus: PayloadStatus.EMPTY,
-              executionStatus: ExecutionStatus.Syncing,
-            },
-            [parentRoot]: {
-              blockRoot: parentRoot,
-              payloadStatus: PayloadStatus.FULL,
-              executionStatus: ExecutionStatus.Syncing,
-            },
-          })[root] ?? null
-      );
-
-      await notifyFcu(engine);
-      expect(getBlockHexAndBlockHash).toHaveBeenCalledWith(parentRoot, headBlockHash);
-      expect(recordPayloadInclusionListSatisfaction).toHaveBeenCalledWith(parentRoot, false);
-      expect(validateLatestHash).toHaveBeenCalledOnce();
+      expect(recordPayloadInclusionListSatisfaction).not.toHaveBeenCalled();
     });
 
     const noopCases: [string, ExecutionStatus | null, ExecutionPayloadStatus][] = [
@@ -176,36 +216,36 @@ describe("ForkChoiceExecutionEngine", () => {
     }
 
     it("INVALID without payload attributes invalidates, recomputes head and returns null", async () => {
-      const {engine, validateLatestHash, recomputeHeadAfterELInvalidResponse} = setup(
+      const {engine, validateLatestHash, recomputeHeadAfterExecutionResponse} = setup(
         ExecutionStatus.Syncing,
         fcuResult(ExecutionPayloadStatus.INVALID, latestValidHash)
       );
 
       expect(await notifyFcu(engine)).toBeNull();
       expect(validateLatestHash).toHaveBeenCalledWith(invalidLvh);
-      expect(recomputeHeadAfterELInvalidResponse).toHaveBeenCalledOnce();
+      expect(recomputeHeadAfterExecutionResponse).toHaveBeenCalledOnce();
     });
 
     it("INVALID with payload attributes invalidates then throws", async () => {
-      const {engine, validateLatestHash, recomputeHeadAfterELInvalidResponse} = setup(
+      const {engine, validateLatestHash, recomputeHeadAfterExecutionResponse} = setup(
         ExecutionStatus.Syncing,
         fcuResult(ExecutionPayloadStatus.INVALID, latestValidHash)
       );
 
       await expect(notifyFcu(engine, payloadAttributes)).rejects.toThrow("Invalid prepare payload");
       expect(validateLatestHash).toHaveBeenCalledWith(invalidLvh);
-      expect(recomputeHeadAfterELInvalidResponse).toHaveBeenCalledOnce();
+      expect(recomputeHeadAfterExecutionResponse).toHaveBeenCalledOnce();
     });
 
     it("INVALID on an already invalid head is a no-op", async () => {
-      const {engine, validateLatestHash, recomputeHeadAfterELInvalidResponse} = setup(
+      const {engine, validateLatestHash, recomputeHeadAfterExecutionResponse} = setup(
         ExecutionStatus.Invalid,
         fcuResult(ExecutionPayloadStatus.INVALID, latestValidHash)
       );
 
       expect(await notifyFcu(engine)).toBeNull();
       expect(validateLatestHash).not.toHaveBeenCalled();
-      expect(recomputeHeadAfterELInvalidResponse).not.toHaveBeenCalled();
+      expect(recomputeHeadAfterExecutionResponse).not.toHaveBeenCalled();
     });
 
     it("swallows fork choice errors while applying the verdict", async () => {
@@ -221,7 +261,7 @@ describe("ForkChoiceExecutionEngine", () => {
   describe("invalidateExecutionPayloads", () => {
     for (const source of Object.values(ExecutionInvalidSource)) {
       it(`source=${source} applies the verdict and recomputes head`, () => {
-        const {engine, validateLatestHash, recomputeHeadAfterELInvalidResponse} = setup(
+        const {engine, validateLatestHash, recomputeHeadAfterExecutionResponse} = setup(
           ExecutionStatus.Syncing,
           fcuResult(ExecutionPayloadStatus.VALID)
         );
@@ -229,12 +269,12 @@ describe("ForkChoiceExecutionEngine", () => {
         engine.invalidateExecutionPayloads(invalidLvh, source);
 
         expect(validateLatestHash).toHaveBeenCalledWith(invalidLvh);
-        expect(recomputeHeadAfterELInvalidResponse).toHaveBeenCalledOnce();
+        expect(recomputeHeadAfterExecutionResponse).toHaveBeenCalledOnce();
       });
     }
 
     it("does not recompute head when fork choice does not apply the verdict", () => {
-      const {engine, validateLatestHash, recomputeHeadAfterELInvalidResponse} = setup(
+      const {engine, validateLatestHash, recomputeHeadAfterExecutionResponse} = setup(
         ExecutionStatus.Syncing,
         fcuResult(ExecutionPayloadStatus.VALID)
       );
@@ -242,20 +282,20 @@ describe("ForkChoiceExecutionEngine", () => {
 
       engine.invalidateExecutionPayloads(invalidLvh, ExecutionInvalidSource.newPayload);
 
-      expect(recomputeHeadAfterELInvalidResponse).not.toHaveBeenCalled();
+      expect(recomputeHeadAfterExecutionResponse).not.toHaveBeenCalled();
     });
 
     it("swallows head recompute errors", () => {
-      const {engine, recomputeHeadAfterELInvalidResponse} = setup(
+      const {engine, recomputeHeadAfterExecutionResponse} = setup(
         ExecutionStatus.Syncing,
         fcuResult(ExecutionPayloadStatus.VALID)
       );
-      recomputeHeadAfterELInvalidResponse.mockImplementation(() => {
+      recomputeHeadAfterExecutionResponse.mockImplementation(() => {
         throw Error("recompute error");
       });
 
       expect(() => engine.invalidateExecutionPayloads(invalidLvh, ExecutionInvalidSource.newPayload)).not.toThrow();
-      expect(recomputeHeadAfterELInvalidResponse).toHaveBeenCalledOnce();
+      expect(recomputeHeadAfterExecutionResponse).toHaveBeenCalledOnce();
     });
   });
 });

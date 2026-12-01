@@ -35,6 +35,7 @@ export enum ForkchoiceCaller {
   prepareNextSlot = "prepare_next_slot",
   importBlock = "import_block",
   executionInvalid = "execution_invalid",
+  inclusionList = "inclusion_list",
 }
 
 /** Where an execution engine INVALID verdict comes from, a label for logs and metrics */

@@ -26,12 +26,12 @@ import {
   VersionedHashes,
 } from "../execution/index.js";
 import {Metrics} from "../metrics/index.js";
-import {ExecutionInvalidSource} from "./forkChoice/index.js";
+import {ExecutionInvalidSource, ForkchoiceCaller} from "./forkChoice/index.js";
 
 export type ForkChoiceExecutionEngineModules = {
   forkChoice: IForkChoice;
   /** Recompute and switch the chain head, fork choice is already updated when this runs */
-  recomputeHeadAfterELInvalidResponse: () => void;
+  recomputeHeadAfterExecutionResponse: (caller: ForkchoiceCaller) => void;
   logger: Logger;
   metrics: Metrics | null;
 };
@@ -42,7 +42,7 @@ export type ForkChoiceExecutionEngineModules = {
  */
 export class ForkChoiceExecutionEngine {
   private readonly forkChoice: IForkChoice;
-  private readonly recomputeHeadAfterELInvalidResponse: () => void;
+  private readonly recomputeHeadAfterExecutionResponse: (caller: ForkchoiceCaller) => void;
   private readonly logger: Logger;
   private readonly metrics: Metrics | null;
 
@@ -51,7 +51,7 @@ export class ForkChoiceExecutionEngine {
     modules: ForkChoiceExecutionEngineModules
   ) {
     this.forkChoice = modules.forkChoice;
-    this.recomputeHeadAfterELInvalidResponse = modules.recomputeHeadAfterELInvalidResponse;
+    this.recomputeHeadAfterExecutionResponse = modules.recomputeHeadAfterExecutionResponse;
     this.logger = modules.logger;
     this.metrics = modules.metrics;
   }
@@ -153,7 +153,7 @@ export class ForkChoiceExecutionEngine {
     this.logger.warn("Invalidated execution payloads in fork choice", logCtx);
 
     try {
-      this.recomputeHeadAfterELInvalidResponse();
+      this.recomputeHeadAfterExecutionResponse(ForkchoiceCaller.executionInvalid);
     } catch (e) {
       this.logger.error("Error recomputing head after execution payload invalidation", logCtx, e as Error);
     }
@@ -203,17 +203,12 @@ export class ForkChoiceExecutionEngine {
           ExecutionInvalidSource.forkchoiceUpdated
         );
       } else if (status === ExecutionPayloadStatus.VALID && executionStatus === ExecutionStatus.Syncing) {
-        // The verdict replaces the satisfied record of the optimistic import. It belongs to the FULL variant that
-        // owns the block hash, gloas variants of descendants only inherit the hash
-        if (inclusionListSatisfied != null) {
-          let payloadNode: ProtoBlock | null = node;
-          while (payloadNode !== null && payloadNode.payloadStatus !== PayloadStatus.FULL) {
-            payloadNode = this.forkChoice.getBlockHexAndBlockHash(payloadNode.parentRoot, headBlockHash);
-          }
-          if (payloadNode !== null) {
-            this.forkChoice.recordPayloadInclusionListSatisfaction(payloadNode.blockRoot, inclusionListSatisfied);
-          }
+        // EMPTY descendants inherit the execution hash. Only its FULL owner receives the IL verdict.
+        let owner: ProtoBlock | null = inclusionListSatisfied == null ? null : node;
+        while (owner !== null && owner.payloadStatus !== PayloadStatus.FULL) {
+          owner = this.forkChoice.getBlockHexAndBlockHash(owner.parentRoot, headBlockHash);
         }
+        const optimisticOwner = owner?.executionStatus === ExecutionStatus.Syncing ? owner : null;
         const result = this.forkChoice.validateLatestHash({
           executionStatus: ExecutionStatus.Valid,
           latestValidExecHash: headBlockHash,
@@ -221,6 +216,17 @@ export class ForkChoiceExecutionEngine {
         });
         if (!result.applied) {
           this.logNotApplied(result, {source: ExecutionInvalidSource.forkchoiceUpdated, headBlockRoot, headBlockHash});
+          return;
+        }
+        if (optimisticOwner !== null && inclusionListSatisfied != null) {
+          const changed = this.forkChoice.recordPayloadInclusionListSatisfaction(
+            optimisticOwner.blockRoot,
+            inclusionListSatisfied
+          );
+          // The inclusion list only affects the FULL/EMPTY choice in the payload's slot and the next slot.
+          if (changed && !inclusionListSatisfied && optimisticOwner.slot + 1 >= this.forkChoice.getTime()) {
+            this.recomputeHeadAfterExecutionResponse(ForkchoiceCaller.inclusionList);
+          }
         }
       }
     } catch (e) {
