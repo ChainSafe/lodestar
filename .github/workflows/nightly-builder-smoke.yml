@@ -51,17 +51,23 @@ jobs:
             | jq -r .data.finalized.epoch)"
 
           alive() { [ "$(docker inspect -f '{{.State.Running}}' "$BUILDER_CONTAINER" 2>/dev/null)" = "true" ]; }
-          died() { echo "builder $1"; exit 1; }
+          # prints why the container stopped, it is still running if a wait timed out
+          died() {
+            echo "builder $1 ($(docker inspect \
+              -f 'running={{.State.Running}} exit_code={{.State.ExitCode}} oom_killed={{.State.OOMKilled}}' \
+              "$BUILDER_CONTAINER" 2>/dev/null || echo "container not found"))"
+            exit 1
+          }
           export -f alive
 
           # readiness: metrics server up (bounded to ~4 minimal epochs)
-          timeout 240 bash -c "until curl -sf $METRICS_URL >/dev/null; do alive || exit 1; sleep 3; done"
-          alive || died "exited before metrics server came up"
+          timeout 240 bash -c "until curl -sf $METRICS_URL >/dev/null; do alive || exit 1; sleep 3; done" \
+            || died "metrics server did not come up"
 
           # builder reaches active (status gauge is set once per epoch)
           timeout 360 bash -c \
-            "until curl -sf $METRICS_URL | grep -q '^bc_builder_status 1$'; do alive || exit 1; sleep 6; done"
-          alive || died "exited before becoming active"
+            "until curl -sf $METRICS_URL | grep -q '^bc_builder_status 1$'; do alive || exit 1; sleep 6; done" \
+            || died "did not become active"
 
           # soak ~3 epochs
           for _ in $(seq 1 24); do
