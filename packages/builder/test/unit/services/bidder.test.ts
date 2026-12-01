@@ -291,7 +291,11 @@ describe("Bidder", () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it("aborts a build retrieving its payload when superseded after the bid deadline", async () => {
+  it.each([
+    // The bid deadline is 1800 ms before the proposal slot
+    {moment: "the bid deadline", advanceClock: () => (clock.msToSlot = () => 1800)},
+    {moment: "the proposal slot started", advanceClock: () => (clock.currentSlot = slot)},
+  ])("aborts a build retrieving its payload when superseded after $moment", async ({advanceClock}) => {
     addProposerPreferences();
     const {bidder, ledger} = createBidder();
     const pendingPayload = defer<Awaited<ReturnType<typeof payloadSource.getPayload>>>();
@@ -300,8 +304,7 @@ describe("Bidder", () => {
     const superseded = bidder.onPayloadAttributes(payloadAttributesEvent());
     await vi.advanceTimersByTimeAsync(msToDeadline);
     expect(payloadSource.getPayload).toHaveBeenCalledOnce();
-    // The bid deadline is 1800 ms before the proposal slot
-    clock.msToSlot = () => 1800;
+    advanceClock();
     await bidder.onPayloadAttributes(payloadAttributesEvent({parentBlockRoot, parentBlockHash: Buffer.alloc(32, 10)}));
     pendingPayload.resolve({
       ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),

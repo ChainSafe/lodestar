@@ -73,11 +73,6 @@ export class Bidder {
     const parentBlockHash = toRootHex(data.parentBlockHash);
     const logCtx = {slot, parentBlockRoot, parentBlockHash};
 
-    if (slot <= clock.getCurrentSlot()) {
-      logger.debug("Ignoring payload attributes for past slot", logCtx);
-      return;
-    }
-
     // TODO: the beacon node emits payload attributes late in the slot, revisit to start the build earlier
     const buildId = `${slot}:${parentBlockRoot}:${parentBlockHash}`;
     if (this.activeBuilds.has(buildId) || ledger.hasSubmitted(slot, parentBlockHash, parentBlockRoot)) {
@@ -95,8 +90,12 @@ export class Bidder {
       }
     }
 
-    // Payload attributes that are emitted again can arrive after the bid deadline, e.g. on a late PTC quorum.
+    // Payload attributes that are emitted again can arrive too late to bid on, e.g. on a late PTC quorum.
     // Only skipped after aborting the superseded build, it may still be retrieving its payload to bid on.
+    if (slot <= clock.getCurrentSlot()) {
+      logger.debug("Ignoring payload attributes for past slot", logCtx);
+      return;
+    }
     if (this.getMsToDeadline(slot) <= 0) {
       logger.debug("Ignoring payload attributes after bid deadline", logCtx);
       metrics?.bids.total.inc({result: BidResult.deadlinePassed});
