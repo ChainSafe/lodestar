@@ -4,14 +4,14 @@ import {config} from "@lodestar/config/default";
 import {SecretKey, Signature, fastAggregateVerify} from "@lodestar/native/blst";
 import {SYNC_COMMITTEE_SIZE, SYNC_COMMITTEE_SUBNET_COUNT} from "@lodestar/params";
 import {G2_POINT_AT_INFINITY, newFilledArray} from "@lodestar/state-transition";
-import {ssz} from "@lodestar/types";
+import {altair, ssz} from "@lodestar/types";
 import {
   SyncContributionAndProofPool,
   SyncContributionFast,
   aggregate,
   replaceIfBetter,
 } from "../../../../src/chain/opPools/syncContributionAndProofPool.js";
-import {InsertOutcome} from "../../../../src/chain/opPools/types.js";
+import {InsertOutcome, OpPoolErrorCode} from "../../../../src/chain/opPools/types.js";
 import {EMPTY_SIGNATURE} from "../../../../src/constants/index.js";
 import {getMockedClock} from "../../../mocks/clock.js";
 import {renderBitArray} from "../../../utils/render.js";
@@ -54,6 +54,28 @@ describe("chain / opPools / SyncContributionAndProofPool", () => {
     expect(cache.add(newContributionAndProof, syncCommitteeParticipants)).toEqual(InsertOutcome.Late);
     // but a priority ContributionAndProof should work
     expect(cache.add(newContributionAndProof, syncCommitteeParticipants, true)).toEqual(InsertOutcome.NewData);
+  });
+
+  it("should apply the per-slot root limit only to new roots", () => {
+    const contributionAndProofForRoot = (root: Uint8Array): altair.ContributionAndProof => {
+      const newContributionAndProof = ssz.altair.ContributionAndProof.defaultValue();
+      newContributionAndProof.contribution.slot = slot;
+      newContributionAndProof.contribution.beaconBlockRoot = root;
+      return newContributionAndProof;
+    };
+
+    for (let i = 0; i < 511; i++) {
+      const root = Buffer.alloc(32, 0);
+      root.writeUInt16BE(i, 0);
+      cache.add(contributionAndProofForRoot(root), syncCommitteeParticipants);
+    }
+
+    expect(() => cache.add(contributionAndProofForRoot(Buffer.alloc(32, 2)), syncCommitteeParticipants)).toThrow(
+      OpPoolErrorCode.REACHED_MAX_PER_SLOT
+    );
+    expect(cache.add(contributionAndProofForRoot(beaconBlockRoot), syncCommitteeParticipants + 1)).toEqual(
+      InsertOutcome.NewData
+    );
   });
 });
 

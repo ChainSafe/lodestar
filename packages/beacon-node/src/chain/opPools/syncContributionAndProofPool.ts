@@ -99,7 +99,7 @@ export class SyncContributionAndProofPool {
 
     // Limit object per slot
     const bestContributionBySubnetByRoot = this.bestContributionBySubnetRootBySlot.getOrDefault(slot);
-    if (bestContributionBySubnetByRoot.size >= MAX_ITEMS_PER_SLOT) {
+    if (bestContributionBySubnetByRoot.size >= MAX_ITEMS_PER_SLOT && !bestContributionBySubnetByRoot.has(rootHex)) {
       throw new OpPoolError({code: OpPoolErrorCode.REACHED_MAX_PER_SLOT});
     }
 
