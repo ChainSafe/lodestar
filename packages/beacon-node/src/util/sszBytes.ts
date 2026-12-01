@@ -77,12 +77,12 @@ const committeeBitsDataBuf = Buffer.alloc(COMMITTEE_BITS_SIZE);
  * Extract slot from attestation serialized bytes.
  * Return null if data is not long enough to extract slot.
  */
-export function getSlotFromAttestationSerialized(data: Uint8Array, farFutureSlot: Slot | null = null): Slot | null {
+export function getSlotFromAttestationSerialized(data: Uint8Array): Slot | null {
   if (data.length < VARIABLE_FIELD_OFFSET + SLOT_SIZE) {
     return null;
   }
 
-  return getSlotFromOffset(data, VARIABLE_FIELD_OFFSET, farFutureSlot);
+  return getFullSlotFromOffset(data, VARIABLE_FIELD_OFFSET);
 }
 
 /**
@@ -127,14 +127,10 @@ export function getBeaconAttestationGossipIndex(fork: ForkName, data: Uint8Array
 /**
  * Extract slot from `beacon_attestation` gossip message serialized bytes.
  */
-export function getSlotFromBeaconAttestationSerialized(
-  fork: ForkName,
-  data: Uint8Array,
-  farFutureSlot: Slot | null = null
-): Slot | null {
+export function getSlotFromBeaconAttestationSerialized(fork: ForkName, data: Uint8Array): Slot | null {
   return ForkSeq[fork] >= ForkSeq.electra
-    ? getSlotFromSingleAttestationSerialized(data, farFutureSlot)
-    : getSlotFromAttestationSerialized(data, farFutureSlot);
+    ? getSlotFromSingleAttestationSerialized(data)
+    : getSlotFromAttestationSerialized(data);
 }
 
 /**
@@ -180,15 +176,12 @@ export function getSignatureFromAttestationSerialized(data: Uint8Array): BLSSign
  * Extract slot from SingleAttestation serialized bytes.
  * Return null if data is not long enough to extract slot.
  */
-export function getSlotFromSingleAttestationSerialized(
-  data: Uint8Array,
-  farFutureSlot: Slot | null = null
-): Slot | null {
+export function getSlotFromSingleAttestationSerialized(data: Uint8Array): Slot | null {
   if (data.length !== SINGLE_ATTESTATION_SIZE) {
     return null;
   }
 
-  return getSlotFromOffset(data, SINGLE_ATTESTATION_SLOT_OFFSET, farFutureSlot);
+  return getFullSlotFromOffset(data, SINGLE_ATTESTATION_SLOT_OFFSET);
 }
 
 /**
@@ -313,15 +306,12 @@ const SIGNED_AGGREGATE_AND_PROOF_BLOCK_ROOT_OFFSET = SIGNED_AGGREGATE_AND_PROOF_
  * Return null if data is not long enough to extract slot
  * This works for both phase + electra
  */
-export function getSlotFromSignedAggregateAndProofSerialized(
-  data: Uint8Array,
-  farFutureSlot: Slot | null = null
-): Slot | null {
+export function getSlotFromSignedAggregateAndProofSerialized(data: Uint8Array): Slot | null {
   if (data.length < SIGNED_AGGREGATE_AND_PROOF_SLOT_OFFSET + SLOT_SIZE) {
     return null;
   }
 
-  return getSlotFromOffset(data, SIGNED_AGGREGATE_AND_PROOF_SLOT_OFFSET, farFutureSlot);
+  return getFullSlotFromOffset(data, SIGNED_AGGREGATE_AND_PROOF_SLOT_OFFSET);
 }
 
 /**
@@ -425,15 +415,12 @@ const SLOT_BYTES_POSITION_IN_SIGNED_BEACON_BLOCK = VARIABLE_FIELD_OFFSET + SIGNA
 // proposer_index is ValidatorIndex = uint64 = 8 bytes
 const PARENT_ROOT_BYTES_POSITION_IN_SIGNED_BEACON_BLOCK = VARIABLE_FIELD_OFFSET + SIGNATURE_SIZE + SLOT_SIZE + 8;
 
-export function getSlotFromSignedBeaconBlockSerialized(
-  data: Uint8Array,
-  farFutureSlot: Slot | null = null
-): Slot | null {
+export function getSlotFromSignedBeaconBlockSerialized(data: Uint8Array): Slot | null {
   if (data.length < SLOT_BYTES_POSITION_IN_SIGNED_BEACON_BLOCK + SLOT_SIZE) {
     return null;
   }
 
-  return getSlotFromOffset(data, SLOT_BYTES_POSITION_IN_SIGNED_BEACON_BLOCK, farFutureSlot);
+  return getFullSlotFromOffset(data, SLOT_BYTES_POSITION_IN_SIGNED_BEACON_BLOCK);
 }
 
 export function getParentRootFromSignedBeaconBlockSerialized(data: Uint8Array): RootHex | null {
@@ -530,11 +517,7 @@ const SLOT_BYTES_POSITION_IN_SIGNED_DATA_COLUMN_SIDECAR_PRE_GLOAS = 20;
 const SLOT_BYTES_POSITION_IN_SIGNED_DATA_COLUMN_SIDECAR_POST_GLOAS = 16;
 const BEACON_BLOCK_ROOT_POSITION_IN_GLOAS_DATA_COLUMN_SIDECAR = 24;
 
-export function getSlotFromDataColumnSidecarSerialized(
-  data: Uint8Array,
-  fork: ForkName,
-  farFutureSlot: Slot | null = null
-): Slot | null {
+export function getSlotFromDataColumnSidecarSerialized(data: Uint8Array, fork: ForkName): Slot | null {
   const offset = isForkPostGloas(fork)
     ? SLOT_BYTES_POSITION_IN_SIGNED_DATA_COLUMN_SIDECAR_POST_GLOAS
     : SLOT_BYTES_POSITION_IN_SIGNED_DATA_COLUMN_SIDECAR_PRE_GLOAS;
@@ -543,7 +526,7 @@ export function getSlotFromDataColumnSidecarSerialized(
     return null;
   }
 
-  return getSlotFromOffset(data, offset, farFutureSlot);
+  return getFullSlotFromOffset(data, offset);
 }
 
 export function getBeaconBlockRootFromDataColumnSidecarSerialized(data: Uint8Array): RootHex | null {
@@ -625,15 +608,12 @@ const ENVELOPE_START_IN_SIGNED =
 const SLOT_OFFSET_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE =
   ENVELOPE_START_IN_SIGNED + EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE + SLOT_NUMBER_OFFSET_IN_EXECUTION_PAYLOAD; // 100 + 80 + 532 = 712
 
-export function getSlotFromExecutionPayloadEnvelopeSerialized(
-  data: Uint8Array,
-  farFutureSlot: Slot | null = null
-): Slot | null {
+export function getSlotFromExecutionPayloadEnvelopeSerialized(data: Uint8Array): Slot | null {
   if (data.length < SLOT_OFFSET_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE + SLOT_SIZE) {
     return null;
   }
 
-  return getSlotFromOffset(data, SLOT_OFFSET_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE, farFutureSlot);
+  return getFullSlotFromOffset(data, SLOT_OFFSET_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE);
 }
 
 export function getBeaconBlockRootFromExecutionPayloadEnvelopeSerialized(data: Uint8Array): RootHex | null {
@@ -737,14 +717,11 @@ const PAYLOAD_ATTESTATION_MESSAGE_BEACON_BLOCK_ROOT_OFFSET = 8;
 const PAYLOAD_ATTESTATION_MESSAGE_SLOT_OFFSET = 8 + ROOT_SIZE; // 40
 const PAYLOAD_ATTESTATION_MESSAGE_PAYLOAD_PRESENT_OFFSET = PAYLOAD_ATTESTATION_MESSAGE_SLOT_OFFSET + SLOT_SIZE; // 48
 
-export function getSlotFromPayloadAttestationMessageSerialized(
-  data: Uint8Array,
-  farFutureSlot: Slot | null = null
-): Slot | null {
+export function getSlotFromPayloadAttestationMessageSerialized(data: Uint8Array): Slot | null {
   if (data.length < PAYLOAD_ATTESTATION_MESSAGE_SLOT_OFFSET + SLOT_SIZE) {
     return null;
   }
-  return getSlotFromOffset(data, PAYLOAD_ATTESTATION_MESSAGE_SLOT_OFFSET, farFutureSlot);
+  return getFullSlotFromOffset(data, PAYLOAD_ATTESTATION_MESSAGE_SLOT_OFFSET);
 }
 
 export function getPayloadPresentFromPayloadAttestationMessageSerialized(data: Uint8Array): boolean | null {
@@ -788,14 +765,11 @@ const SIGNED_EXECUTION_PAYLOAD_BID_PARENT_BLOCK_ROOT_OFFSET =
 const SIGNED_EXECUTION_PAYLOAD_BID_SLOT_OFFSET =
   VARIABLE_FIELD_OFFSET + SIGNATURE_SIZE + 32 + 32 + 32 + 32 + 20 + 8 + 8; // 264
 
-export function getSlotFromSignedExecutionPayloadBidSerialized(
-  data: Uint8Array,
-  farFutureSlot: Slot | null = null
-): Slot | null {
+export function getSlotFromSignedExecutionPayloadBidSerialized(data: Uint8Array): Slot | null {
   if (data.length < SIGNED_EXECUTION_PAYLOAD_BID_SLOT_OFFSET + SLOT_SIZE) {
     return null;
   }
-  return getSlotFromOffset(data, SIGNED_EXECUTION_PAYLOAD_BID_SLOT_OFFSET, farFutureSlot);
+  return getFullSlotFromOffset(data, SIGNED_EXECUTION_PAYLOAD_BID_SLOT_OFFSET);
 }
 
 export function getParentBlockHashFromSignedExecutionPayloadBidSerialized(data: Uint8Array): RootHex | null {
@@ -825,17 +799,19 @@ export function getParentBlockRootFromSignedExecutionPayloadBidSerialized(data: 
 }
 
 /**
- * Passed as `farFutureSlot` to the slot getters to tell a slot >= 2^32 apart from data too short to contain a slot
- */
-export const FAR_FUTURE_SLOT = Infinity;
-
-/**
  * Read only the first 4 bytes of Slot, max value is 4,294,967,295 will be reached 1634 years after genesis
  *
- * If the high bytes are not zero, return `farFutureSlot`
+ * If the high bytes are not zero, return null
  */
-export function getSlotFromOffset(data: Uint8Array, offset: number, farFutureSlot: Slot | null = null): Slot | null {
-  return checkSlotHighBytes(data, offset) ? getSlotFromOffsetTrusted(data, offset) : farFutureSlot;
+export function getSlotFromOffset(data: Uint8Array, offset: number): Slot | null {
+  return checkSlotHighBytes(data, offset) ? getSlotFromOffsetTrusted(data, offset) : null;
+}
+
+/**
+ * Read a uint64 slot, a slot >= 2^53 loses precision but stays far above the clock slot
+ */
+function getFullSlotFromOffset(data: Uint8Array, offset: number): Slot {
+  return getSlotFromOffsetTrusted(data, offset) + getSlotFromOffsetTrusted(data, offset + 4) * 2 ** 32;
 }
 
 /**

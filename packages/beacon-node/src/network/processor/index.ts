@@ -13,7 +13,6 @@ import {Metrics} from "../../metrics/metrics.js";
 import {ClockEvent} from "../../util/clock.js";
 import {PeerIdStr} from "../../util/peerId.js";
 import {
-  FAR_FUTURE_SLOT,
   getBeaconBlockRootFromExecutionPayloadEnvelopeSerialized,
   getDataIndexFromSignedAggregateAndProofSerialized,
   getDataIndexFromSingleAttestationSerialized,
@@ -485,17 +484,6 @@ export class NetworkProcessor {
         msgId: message.msgId,
         propagationSource,
         acceptance: TopicValidatorResult.Reject,
-      });
-      return;
-    }
-
-    // a slot >= 2^32 is valid SSZ, ignore it as a future slot without penalizing the peer
-    if (slotRoot.slot === FAR_FUTURE_SLOT) {
-      this.metrics?.networkProcessor.gossipValidationError.inc({topic: topicType, error: GossipErrorCode.FUTURE_SLOT});
-      this.events.emit(NetworkEvent.gossipMessageValidationResult, {
-        msgId: message.msgId,
-        propagationSource: message.propagationSource,
-        acceptance: TopicValidatorResult.Ignore,
       });
       return;
     }

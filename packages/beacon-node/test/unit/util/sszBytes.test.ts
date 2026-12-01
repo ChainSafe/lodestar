@@ -21,7 +21,6 @@ import {
 import {fromHex, toHex, toRootHex} from "@lodestar/utils";
 import {kzg} from "../../../src/util/kzg.js";
 import {
-  FAR_FUTURE_SLOT,
   getAggregationBitsFromAttestationSerialized,
   getAttDataFromAttestationSerialized,
   getAttDataFromSignedAggregateAndProofElectra,
@@ -313,7 +312,7 @@ describe("electra SignedAggregateAndProof SSZ serialized picking", () => {
       return ssz.phase0.SignedAggregateAndProof.serialize(s);
     };
     expect(getSlotFromSignedAggregateAndProofSerialized(serialize(0xffffffff))).toBe(0xffffffff);
-    expect(getSlotFromSignedAggregateAndProofSerialized(serialize(0x0100000000))).toBeNull();
+    expect(getSlotFromSignedAggregateAndProofSerialized(serialize(0x0100000000))).toBe(0x0100000000);
   });
 });
 
@@ -816,7 +815,7 @@ describe("slot that does not fit in 32 bits", () => {
   const testCases: {
     name: string;
     serialize: (slot: Slot) => Uint8Array;
-    getSlot: (data: Uint8Array, farFutureSlot?: Slot | null) => Slot | null;
+    getSlot: (data: Uint8Array) => Slot | null;
   }[] = [
     {
       name: "getSlotFromAttestationSerialized",
@@ -835,7 +834,7 @@ describe("slot that does not fit in 32 bits", () => {
     {
       name: "getSlotFromBeaconAttestationSerialized",
       serialize: serializeSingleAttestation,
-      getSlot: (data, farFutureSlot) => getSlotFromBeaconAttestationSerialized(ForkName.electra, data, farFutureSlot),
+      getSlot: (data) => getSlotFromBeaconAttestationSerialized(ForkName.electra, data),
     },
     {
       name: "getSlotFromSignedAggregateAndProofSerialized",
@@ -858,7 +857,7 @@ describe("slot that does not fit in 32 bits", () => {
         sidecar.signedBlockHeader.message.slot = slot;
         return ssz.fulu.DataColumnSidecar.serialize(sidecar);
       },
-      getSlot: (data, farFutureSlot) => getSlotFromDataColumnSidecarSerialized(data, ForkName.fulu, farFutureSlot),
+      getSlot: (data) => getSlotFromDataColumnSidecarSerialized(data, ForkName.fulu),
     },
     {
       name: "getSlotFromDataColumnSidecarSerialized gloas",
@@ -867,7 +866,7 @@ describe("slot that does not fit in 32 bits", () => {
         sidecar.slot = slot;
         return ssz.gloas.DataColumnSidecar.serialize(sidecar);
       },
-      getSlot: (data, farFutureSlot) => getSlotFromDataColumnSidecarSerialized(data, ForkName.gloas, farFutureSlot),
+      getSlot: (data) => getSlotFromDataColumnSidecarSerialized(data, ForkName.gloas),
     },
     {
       name: "getSlotFromExecutionPayloadEnvelopeSerialized",
@@ -895,14 +894,11 @@ describe("slot that does not fit in 32 bits", () => {
   ];
 
   for (const {name, serialize, getSlot} of testCases) {
-    it(`${name} returns farFutureSlot only for a slot >= 2^32`, () => {
-      expect(getSlot(serialize(0xffffffff), FAR_FUTURE_SLOT)).toBe(0xffffffff);
-      for (const slot of [2 ** 32, Number.MAX_SAFE_INTEGER]) {
-        const data = serialize(slot);
-        expect(getSlot(data), `slot ${slot}`).toBeNull();
-        expect(getSlot(data, FAR_FUTURE_SLOT), `slot ${slot}`).toBe(FAR_FUTURE_SLOT);
+    it(`${name} returns a slot >= 2^32`, () => {
+      for (const slot of [0xffffffff, 2 ** 32, 2 ** 32 + 1, Number.MAX_SAFE_INTEGER]) {
+        expect(getSlot(serialize(slot)), `slot ${slot}`).toBe(slot);
       }
-      expect(getSlot(new Uint8Array(0), FAR_FUTURE_SLOT)).toBeNull();
+      expect(getSlot(new Uint8Array(0))).toBeNull();
     });
   }
 });

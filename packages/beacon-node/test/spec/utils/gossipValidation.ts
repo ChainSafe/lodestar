@@ -62,7 +62,6 @@ import {GossipType} from "../../../src/network/gossip/interface.js";
 import {createExtractBlockSlotRootFns} from "../../../src/network/processor/extractSlotRootFns.js";
 import type {IClock} from "../../../src/util/clock.js";
 import {
-  FAR_FUTURE_SLOT,
   getBeaconAttestationGossipIndex,
   getSlotFromBeaconAttestationSerialized,
   isFarFutureSlotAtOffset,
@@ -858,13 +857,14 @@ async function validateMessageForTopic(
 const extractSlotRootFns = createExtractBlockSlotRootFns();
 
 /**
- * Mirror the network processor and gossip handlers, which ignore a slot >= 2^32 before deserializing
+ * Mirror the network processor, which drops a slot >= 2^32 as a future slot, and the gossip handlers, which ignore it,
+ * before deserializing
  */
 function ignoreFarFutureSlot(topic: GossipType, fork: ForkName, bytes: Uint8Array): void {
   const isFarFutureSlot =
     topic === GossipType.sync_committee || topic === GossipType.voluntary_exit
       ? isFarFutureSlotAtOffset(bytes, 0)
-      : extractSlotRootFns[topic]?.(bytes, fork)?.slot === FAR_FUTURE_SLOT;
+      : (extractSlotRootFns[topic]?.(bytes, fork)?.slot ?? 0) >= 2 ** 32;
   if (isFarFutureSlot) {
     throw new GossipActionError(GossipAction.IGNORE, {code: GossipErrorCode.FUTURE_SLOT});
   }
