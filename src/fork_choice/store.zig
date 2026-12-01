@@ -462,6 +462,7 @@ pub const Store = struct {
     config: *const BeaconConfig,
     clock_config: ClockConfig,
     time_ms: u64,
+    genesis_time_ms: u64,
     justified_checkpoint: Checkpoint,
     finalized_checkpoint: Checkpoint,
     unrealized_justified_checkpoint: Checkpoint,
@@ -610,6 +611,7 @@ pub const Store = struct {
             .config = config,
             .clock_config = clock_config,
             .time_ms = 0,
+            .genesis_time_ms = secondsToMilliseconds(genesis_time),
             .justified_checkpoint = checkpoints.justified,
             .finalized_checkpoint = checkpoints.finalized,
             .unrealized_justified_checkpoint = checkpoints.unrealized_justified,
@@ -1016,7 +1018,8 @@ pub const Store = struct {
     /// Spec `on_tick`. Fails only before genesis: the epoch start pulls up balances that
     /// block import loaded when it raised the unrealized justified checkpoint.
     pub fn onTick(self: *Store, time_ms: u64) error{PreGenesisTime}!void {
-        const tick_slot = slot_math.slotAtMs(self.clock_config, time_ms) orelse return error.PreGenesisTime;
+        if (time_ms < self.genesis_time_ms) return error.PreGenesisTime;
+        const tick_slot = slot_math.slotAtMs(self.clock_config, time_ms).?;
         while (self.currentSlot() < tick_slot) {
             const next_slot = self.currentSlot() + 1;
             self.onTickPerSlot(self.slotStartMs(next_slot));

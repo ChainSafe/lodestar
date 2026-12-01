@@ -659,7 +659,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                 try expectEqual(u64, try parseU64(value), self.store.time_ms / 1000, "time");
             }
             if (checks.get("genesis_time")) |value| {
-                try expectEqual(u64, try parseU64(value), self.store.clock_config.genesis_time_sec, "genesis time");
+                try expectEqual(u64, try parseU64(value), self.store.genesis_time_ms / 1000, "genesis time");
             }
             if (checks.get("justified_checkpoint")) |value| {
                 try expectCheckpoint(try parseCheckpoint(value), self.store.justified_checkpoint, "justified checkpoint");
