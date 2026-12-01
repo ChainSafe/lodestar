@@ -432,6 +432,7 @@ pub fn FixedProgressiveListType(comptime ST: type, comptime _opts: TypeOpts) typ
             }
 
             pub fn fromValue(pool: *Node.Pool, value: *const Type) !Node.Id {
+                if (value.items.len > limit) return error.LengthOverLimit;
                 var builder = try initTreeBuilder(pool, chunkCount(value));
                 defer builder.deinit();
                 if (comptime use_chunked_leaf) {
@@ -692,6 +693,7 @@ pub fn VariableProgressiveListType(comptime ST: type, comptime _opts: TypeOpts) 
             }
 
             pub fn fromValue(pool: *Node.Pool, value: *const Type) !Node.Id {
+                if (value.items.len > limit) return error.LengthOverLimit;
                 var builder = try progressive.TreeBuilder.init(pool, value.items.len);
                 defer builder.deinit();
                 for (value.items) |*element| {

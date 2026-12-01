@@ -1116,3 +1116,166 @@ fn expectLimit0Decode(
     try ST.deserializeFromBytes(allocator, serialized, &out);
     try std.testing.expectEqual(@as(usize, 0), out.items.len);
 }
+
+test "progressive tree.fromValue should reject over-limit values before allocating nodes" {
+    const allocator = std.testing.allocator;
+    const Pair = StructContainerType(struct { a: UintType(64), b: UintType(64) });
+    const Basic = FixedProgressiveListType(UintType(64), .{ .limit = 1 });
+    const Chunked = FixedProgressiveListType(UintType(64), .{ .chunked_leaf = true, .limit = 1 });
+    const EmptyOnly = FixedProgressiveListType(UintType(64), .{ .limit = 0 });
+    const Composite = FixedProgressiveListType(Pair, .{ .limit = 1 });
+    const Variable = VariableProgressiveListType(FixedProgressiveListType(UintType(8), .{}), .{ .limit = 1 });
+    const EmptyVariable = VariableProgressiveListType(FixedProgressiveListType(UintType(8), .{}), .{ .limit = 0 });
+
+    // Pool nodes, free bitmap, and chunked slabs are allocated through page_allocator, not
+    // `allocator`, so one wrapper must back both fields: init runs unlimited, then arming the
+    // current indices makes any allocation during a refused build an induced failure while
+    // leaving both counters unchanged.
+    var failing = std.testing.FailingAllocator.init(allocator, .{});
+    var pool = try Node.Pool.init(.{ .page_allocator = failing.allocator(), .allocator = failing.allocator(), .pool_size = 0 });
+    defer pool.deinit();
+    failing.fail_index = failing.alloc_index;
+    failing.resize_fail_index = failing.resize_index;
+    const alloc_before = failing.alloc_index;
+    const resize_before = failing.resize_index;
+    const baseline = pool.getNodesInUse();
+
+    var basic_value = Basic.default_value;
+    defer Basic.deinit(allocator, &basic_value);
+    try basic_value.appendSlice(allocator, &.{ 0, 1 });
+    try std.testing.expectError(error.LengthOverLimit, Basic.tree.fromValue(&pool, &basic_value));
+
+    var chunked_value = Chunked.default_value;
+    defer Chunked.deinit(allocator, &chunked_value);
+    try chunked_value.appendSlice(allocator, &.{ 0, 1 });
+    try std.testing.expectError(error.LengthOverLimit, Chunked.tree.fromValue(&pool, &chunked_value));
+
+    var empty_only_value = EmptyOnly.default_value;
+    defer EmptyOnly.deinit(allocator, &empty_only_value);
+    try empty_only_value.appendSlice(allocator, &.{0});
+    try std.testing.expectError(error.LengthOverLimit, EmptyOnly.tree.fromValue(&pool, &empty_only_value));
+
+    var composite_value = Composite.default_value;
+    defer Composite.deinit(allocator, &composite_value);
+    try composite_value.appendSlice(allocator, &.{ Pair.default_value, Pair.default_value });
+    try std.testing.expectError(error.LengthOverLimit, Composite.tree.fromValue(&pool, &composite_value));
+    // The composite view constructor delegates to the checked tree constructor.
+    try std.testing.expectError(error.LengthOverLimit, Composite.TreeView.fromValue(allocator, &pool, &composite_value));
+
+    var variable_value = Variable.default_value;
+    defer Variable.deinit(allocator, &variable_value);
+    try variable_value.append(allocator, .empty);
+    try variable_value.append(allocator, .empty);
+    try std.testing.expectError(error.LengthOverLimit, Variable.tree.fromValue(&pool, &variable_value));
+
+    var empty_variable_value = EmptyVariable.default_value;
+    defer EmptyVariable.deinit(allocator, &empty_variable_value);
+    try empty_variable_value.append(allocator, .empty);
+    try std.testing.expectError(error.LengthOverLimit, EmptyVariable.tree.fromValue(&pool, &empty_variable_value));
+
+    try std.testing.expect(!failing.has_induced_failure);
+    try std.testing.expectEqual(alloc_before, failing.alloc_index);
+    try std.testing.expectEqual(resize_before, failing.resize_index);
+    try std.testing.expectEqual(baseline, pool.getNodesInUse());
+}
+
+test "progressive tree.fromValue should keep empty and at-limit roots and views valid" {
+    const allocator = std.testing.allocator;
+    const Pair = StructContainerType(struct { a: UintType(64), b: UintType(64) });
+    const EmptyOnly = FixedProgressiveListType(UintType(64), .{ .limit = 0 });
+    const Basic = FixedProgressiveListType(UintType(64), .{ .limit = 1 });
+    const Composite = FixedProgressiveListType(Pair, .{ .limit = 1 });
+    const Variable = VariableProgressiveListType(FixedProgressiveListType(UintType(8), .{}), .{ .limit = 1 });
+    const EmptyVariable = VariableProgressiveListType(FixedProgressiveListType(UintType(8), .{}), .{ .limit = 0 });
+
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 64 });
+    defer pool.deinit();
+
+    // Empty limit0 list: the tree root equals the default root and converts to a view.
+    var empty_root: [32]u8 = undefined;
+    try EmptyOnly.hashTreeRoot(allocator, &EmptyOnly.default_value, &empty_root);
+    try std.testing.expectEqualSlices(u8, &EmptyOnly.default_root, &empty_root);
+    const empty_tree = try EmptyOnly.tree.fromValue(&pool, &EmptyOnly.default_value);
+    defer pool.unref(empty_tree);
+    try std.testing.expectEqualSlices(u8, &empty_root, empty_tree.getRoot(&pool));
+    const empty_view = try EmptyOnly.TreeView.fromValue(allocator, &pool, &EmptyOnly.default_value);
+    defer empty_view.deinit();
+    try std.testing.expectEqualSlices(u8, &empty_root, try empty_view.hashTreeRoot());
+
+    // Empty limit0 variable list: same default-root, tree, and view coverage as the fixed case.
+    var empty_variable_root: [32]u8 = undefined;
+    try EmptyVariable.hashTreeRoot(allocator, &EmptyVariable.default_value, &empty_variable_root);
+    try std.testing.expectEqualSlices(u8, &EmptyVariable.default_root, &empty_variable_root);
+    const empty_variable_tree = try EmptyVariable.tree.fromValue(&pool, &EmptyVariable.default_value);
+    defer pool.unref(empty_variable_tree);
+    try std.testing.expectEqualSlices(u8, &empty_variable_root, empty_variable_tree.getRoot(&pool));
+    const empty_variable_view = try EmptyVariable.TreeView.fromValue(allocator, &pool, &EmptyVariable.default_value);
+    defer empty_variable_view.deinit();
+    try std.testing.expectEqualSlices(u8, &empty_variable_root, try empty_variable_view.hashTreeRoot());
+
+    var basic_value = Basic.default_value;
+    defer Basic.deinit(allocator, &basic_value);
+    try basic_value.appendSlice(allocator, &.{0});
+    var basic_root: [32]u8 = undefined;
+    try Basic.hashTreeRoot(allocator, &basic_value, &basic_root);
+    const basic_tree = try Basic.tree.fromValue(&pool, &basic_value);
+    defer pool.unref(basic_tree);
+    try std.testing.expectEqualSlices(u8, &basic_root, basic_tree.getRoot(&pool));
+    const basic_view = try Basic.TreeView.fromValue(allocator, &pool, &basic_value);
+    defer basic_view.deinit();
+    try std.testing.expectEqualSlices(u8, &basic_root, try basic_view.hashTreeRoot());
+
+    var composite_value = Composite.default_value;
+    defer Composite.deinit(allocator, &composite_value);
+    try composite_value.appendSlice(allocator, &.{Pair.default_value});
+    var composite_root: [32]u8 = undefined;
+    try Composite.hashTreeRoot(allocator, &composite_value, &composite_root);
+    const composite_tree = try Composite.tree.fromValue(&pool, &composite_value);
+    defer pool.unref(composite_tree);
+    try std.testing.expectEqualSlices(u8, &composite_root, composite_tree.getRoot(&pool));
+    const composite_view = try Composite.TreeView.fromValue(allocator, &pool, &composite_value);
+    defer composite_view.deinit();
+    try std.testing.expectEqual(composite_value.items.len, try composite_view.length());
+    try std.testing.expectEqualSlices(u8, &composite_root, try composite_view.hashTreeRoot());
+
+    var variable_value = Variable.default_value;
+    defer Variable.deinit(allocator, &variable_value);
+    try variable_value.append(allocator, .empty);
+    var variable_root: [32]u8 = undefined;
+    try Variable.hashTreeRoot(allocator, &variable_value, &variable_root);
+    const variable_tree = try Variable.tree.fromValue(&pool, &variable_value);
+    defer pool.unref(variable_tree);
+    try std.testing.expectEqualSlices(u8, &variable_root, variable_tree.getRoot(&pool));
+    const variable_view = try Variable.TreeView.fromValue(allocator, &pool, &variable_value);
+    defer variable_view.deinit();
+    try std.testing.expectEqual(variable_value.items.len, try variable_view.length());
+    try std.testing.expectEqualSlices(u8, &variable_root, try variable_view.hashTreeRoot());
+
+    // A pool already holding a live referenced root keeps that root untouched when an
+    // over-limit build is refused: refcount and stored root bytes survive, and the refusal
+    // consumes no allocation. Occupancy alone cannot see a double-release, so the refcount
+    // and root bytes are asserted directly.
+    var failing = std.testing.FailingAllocator.init(allocator, .{});
+    var live_pool = try Node.Pool.init(.{ .page_allocator = failing.allocator(), .allocator = failing.allocator(), .pool_size = 8 });
+    defer live_pool.deinit();
+    var live_value = Composite.default_value;
+    defer Composite.deinit(allocator, &live_value);
+    try live_value.appendSlice(allocator, &.{Pair.default_value});
+    const live = try Composite.tree.fromValue(&live_pool, &live_value);
+    defer live_pool.unref(live);
+    const live_rc = live.getState(&live_pool).refCount();
+    var live_hash: [32]u8 = undefined;
+    @memcpy(&live_hash, live.getRoot(&live_pool));
+
+    failing.fail_index = failing.alloc_index;
+    failing.resize_fail_index = failing.resize_index;
+    const alloc_before = failing.alloc_index;
+    const resize_before = failing.resize_index;
+    try live_value.appendSlice(allocator, &.{Pair.default_value});
+    try std.testing.expectError(error.LengthOverLimit, Composite.tree.fromValue(&live_pool, &live_value));
+    try std.testing.expect(!failing.has_induced_failure);
+    try std.testing.expectEqual(alloc_before, failing.alloc_index);
+    try std.testing.expectEqual(resize_before, failing.resize_index);
+    try std.testing.expectEqual(live_rc, live.getState(&live_pool).refCount());
+    try std.testing.expectEqualSlices(u8, &live_hash, live.getRoot(&live_pool));
+}

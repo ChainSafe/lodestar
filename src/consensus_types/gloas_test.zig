@@ -220,10 +220,17 @@ test "limited aliases should keep bytes and roots identical to unbounded equival
     defer allocator.free(fixed_bytes);
     try std.testing.expectEqual(UnlimitedFixed.serializedSize(&fixed_value), gloas.BuilderExitRequests.serializedSize(&fixed_value));
     _ = gloas.BuilderExitRequests.serializeIntoBytes(&fixed_value, fixed_bytes);
+    const fixed_unbounded_bytes = try allocator.alloc(u8, UnlimitedFixed.serializedSize(&fixed_value));
+    defer allocator.free(fixed_unbounded_bytes);
+    _ = UnlimitedFixed.serializeIntoBytes(&fixed_value, fixed_unbounded_bytes);
+    try std.testing.expectEqualSlices(u8, fixed_unbounded_bytes, fixed_bytes);
     var fixed_decoded = gloas.BuilderExitRequests.default_value;
     defer gloas.BuilderExitRequests.deinit(allocator, &fixed_decoded);
     try gloas.BuilderExitRequests.deserializeFromBytes(allocator, fixed_bytes, &fixed_decoded);
     try std.testing.expect(gloas.BuilderExitRequests.equals(&fixed_value, &fixed_decoded));
+    var fixed_decoded_root: [32]u8 = undefined;
+    try gloas.BuilderExitRequests.hashTreeRoot(allocator, &fixed_decoded, &fixed_decoded_root);
+    try std.testing.expectEqualSlices(u8, &fixed_unbounded_root, &fixed_decoded_root);
 
     // Variable-element list.
     var variable_value: gloas.Attestations.Type = .empty;
@@ -238,10 +245,17 @@ test "limited aliases should keep bytes and roots identical to unbounded equival
     defer allocator.free(variable_bytes);
     try std.testing.expectEqual(UnlimitedVariable.serializedSize(&variable_value), gloas.Attestations.serializedSize(&variable_value));
     _ = gloas.Attestations.serializeIntoBytes(&variable_value, variable_bytes);
+    const variable_unbounded_bytes = try allocator.alloc(u8, UnlimitedVariable.serializedSize(&variable_value));
+    defer allocator.free(variable_unbounded_bytes);
+    _ = UnlimitedVariable.serializeIntoBytes(&variable_value, variable_unbounded_bytes);
+    try std.testing.expectEqualSlices(u8, variable_unbounded_bytes, variable_bytes);
     var variable_decoded = gloas.Attestations.default_value;
     defer gloas.Attestations.deinit(allocator, &variable_decoded);
     try gloas.Attestations.deserializeFromBytes(allocator, variable_bytes, &variable_decoded);
     try std.testing.expect(gloas.Attestations.equals(&variable_value, &variable_decoded));
+    var variable_decoded_root: [32]u8 = undefined;
+    try gloas.Attestations.hashTreeRoot(allocator, &variable_decoded, &variable_decoded_root);
+    try std.testing.expectEqualSlices(u8, &variable_unbounded_root, &variable_decoded_root);
 
     // Byte list: serialized bytes round-trip and roots match.
     var transaction: gloas.Transaction.Type = .empty;
