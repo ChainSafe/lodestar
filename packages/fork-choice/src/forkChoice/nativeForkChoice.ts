@@ -1503,14 +1503,17 @@ export class NativeForkChoice implements IForkChoice {
     if (startId === undefined) {
       throw new ForkChoiceError({code: ForkChoiceErrorCode.MISSING_PROTO_ARRAY_BLOCK, root: blockRoot});
     }
+    // Collected before the first yield: a prune between steps renumbers node ids
     const rootsInChain = new Set([blockRoot]);
+    const descendants: ProtoBlock[] = [];
     for (const id of this.nodeIds()) {
       const node = this.nodes[id] as ProtoBlock;
       if (Math.floor(id / 3) > Math.floor(startId / 3) && rootsInChain.has(node.parentRoot)) {
         rootsInChain.add(node.blockRoot);
-        yield node;
+        descendants.push(node);
       }
     }
+    yield* descendants;
   }
 
   forwardIterateDescendantsDefaultStatus(blockRoot: RootHex): IterableIterator<ProtoBlock> {

@@ -4,7 +4,7 @@ import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {RootHex, Slot, phase0, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
-import {ExecutionStatus, NativeForkChoice, PayloadStatus} from "../../../src/index.js";
+import {ExecutionStatus, NativeForkChoice, PayloadStatus, ProtoBlock} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
 import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
 
@@ -100,5 +100,27 @@ describe("NativeForkChoice iterateAncestorBlocks", () => {
     expect(forkChoice.prune(b2).map((b) => b.blockRoot)).toContain(b1);
 
     expect(iterator.next().done).toBe(true);
+  });
+
+  it("forwardIterateDescendants yields the descendants it started with after a prune between steps", () => {
+    const forkChoice = newForkChoice();
+    forkChoice.setPruneThreshold(0);
+    const genesisRootHex = getBlockRoot(genesisSlot);
+    importBlock(forkChoice, genesisSlot + 1, genesisRootHex);
+    const b1 = importBlock(forkChoice, genesisSlot + 2, genesisRootHex);
+    const b2 = importBlock(forkChoice, genesisSlot + 3, b1);
+    const b3 = importBlock(forkChoice, genesisSlot + 4, b2);
+    importBlock(forkChoice, genesisSlot + 5, b3);
+    const toKey = (b: ProtoBlock): string => `${b.blockRoot}:${b.payloadStatus}`;
+    const expected = Array.from(forkChoice.forwardIterateDescendantsDefaultStatus(b1), toKey);
+
+    const iterator = forkChoice.forwardIterateDescendantsDefaultStatus(b1);
+    const first = iterator.next().value as ProtoBlock;
+
+    const finalized = {epoch: 1, root: fromHexString(b1)};
+    importBlock(forkChoice, 2 * SLOTS_PER_EPOCH, b3, stateWith(finalized, finalized));
+    expect(forkChoice.prune(b1).map((b) => b.blockRoot)).toContain(genesisRootHex);
+
+    expect([toKey(first), ...Array.from(iterator, toKey)]).toEqual(expected);
   });
 });
