@@ -75,7 +75,7 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
       );
     }
 
-    const proposer = await proposerDutiesTracker.getProposer(auth.message.slot);
+    const proposer = proposerDutiesTracker.getProposer(auth.message.slot);
     if (proposer === null || !byteArrayEquals(proposer.pubkey, proposerPubkey)) {
       throw new ApiError(
         400,
@@ -164,7 +164,7 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
         throw new ApiError(400, "Invalid signed beacon block: does not commit to a bid of this builder");
       }
 
-      const proposer = await proposerDutiesTracker.getProposer(slot);
+      const proposer = proposerDutiesTracker.getProposer(slot);
       if (proposer === null || proposer.validatorIndex !== proposerIndex) {
         throw new ApiError(400, `Invalid signed beacon block: not proposed by the proposer of slot ${slot}`);
       }

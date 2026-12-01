@@ -10,11 +10,17 @@ type EpochProposers = {
   bySlot: Map<Slot, routes.validator.ProposerDuty>;
 };
 
-/** Resolves the proposer of a slot from the proposer duties of the beacon node */
+/**
+ * Resolves the proposer of a slot from the proposer duties of the beacon node.
+ *
+ * The duties of the current and next epoch are fetched in the background, once per epoch and whenever
+ * a head reports another dependent root for them. Resolving a proposer only reads the cached duties,
+ * requests of proposers never wait on the beacon node.
+ */
 export class ProposerDutiesTracker {
   private readonly proposersByEpoch = new Map<Epoch, EpochProposers>();
-  /** Fetches in progress, shared by all callers that need the duties of the same epoch */
-  private readonly fetchesByEpoch = new Map<Epoch, Promise<EpochProposers>>();
+  /** Epochs whose duties are being fetched */
+  private readonly fetchingEpochs = new Set<Epoch>();
 
   constructor(
     private readonly api: ApiClient,
@@ -22,103 +28,77 @@ export class ProposerDutiesTracker {
     private readonly logger: Logger
   ) {}
 
-  /**
-   * Fetches the duties of the epoch and the one after it, to be called once the epoch started.
-   * Requests of proposers then find their duties cached and do not have to fetch them.
-   */
+  /** Fetches the duties of the epoch and the one after it if they are not cached, to be called once the epoch started */
   async prefetch(epoch: Epoch): Promise<void> {
     await Promise.all(
-      [epoch, epoch + 1].map(async (fetchEpoch) => {
-        if (this.proposersByEpoch.has(fetchEpoch)) {
-          return;
-        }
-        try {
-          await this.fetchProposers(fetchEpoch);
-        } catch (e) {
-          this.logger.warn("Failed to prefetch proposer duties", {epoch: fetchEpoch}, e as Error);
-        }
-      })
+      [epoch, epoch + 1]
+        .filter((fetchEpoch) => !this.proposersByEpoch.has(fetchEpoch))
+        .map((fetchEpoch) => this.fetchProposers(fetchEpoch))
     );
   }
 
-  /** Returns null for slots outside of the current and next epoch */
-  async getProposer(slot: Slot): Promise<routes.validator.ProposerDuty | null> {
+  /**
+   * Returns null for slots outside of the current and next epoch.
+   * Throws if the duties of the epoch are not cached, e.g. while the beacon node is unavailable.
+   */
+  getProposer(slot: Slot): routes.validator.ProposerDuty | null {
     const epoch = computeEpochAtSlot(slot);
     const currentEpoch = this.clock.getCurrentEpoch();
     if (epoch < currentEpoch || epoch > currentEpoch + 1) {
       return null;
     }
 
-    let proposers = this.proposersByEpoch.get(epoch);
-    const fetch = this.fetchesByEpoch.get(epoch);
-    if (fetch !== undefined) {
-      // The duties are being fetched, e.g. after a reorg changed them. The cached duties are replaced
-      // once the fetch finished and are only used if it fails
-      proposers = await fetch.catch(() => proposers);
+    const proposers = this.proposersByEpoch.get(epoch);
+    if (proposers === undefined) {
+      throw Error(`Proposer duties of epoch ${epoch} are not available`);
     }
-    proposers ??= await this.fetchProposers(epoch);
     return proposers.bySlot.get(slot) ?? null;
   }
 
   /**
-   * Fetches the cached duties of an epoch again if the head reports another dependent root for them,
-   * e.g. after a reorg. This keeps the cache correct without fetching duties for every request.
+   * Fetches the duties of an epoch again if the head reports another dependent root than the cached one,
+   * e.g. after a reorg, or if they are not cached because an earlier fetch failed.
    */
   onHead({slot, currentEpochDependentRoot, nextEpochDependentRoot}: HeadEvent["data"]): void {
     const epoch = computeEpochAtSlot(slot);
-    this.refetchIfChanged(epoch, currentEpochDependentRoot);
-    this.refetchIfChanged(epoch + 1, nextEpochDependentRoot);
+    this.fetchIfChanged(epoch, currentEpochDependentRoot);
+    this.fetchIfChanged(epoch + 1, nextEpochDependentRoot);
   }
 
-  private refetchIfChanged(epoch: Epoch, dependentRoot: RootHex): void {
+  private fetchIfChanged(epoch: Epoch, dependentRoot: RootHex): void {
     // The duties of an epoch that ended are not needed anymore
     if (epoch < this.clock.getCurrentEpoch()) {
       return;
     }
-
-    const fetch = this.fetchesByEpoch.get(epoch);
-    if (fetch !== undefined) {
-      // The response in flight may still be for the dependent root this head replaced,
-      // compare again once it is cached
-      const refetchIfChanged = (): void => this.refetchIfChanged(epoch, dependentRoot);
-      fetch.then(refetchIfChanged, refetchIfChanged);
-      return;
+    if (this.proposersByEpoch.get(epoch)?.dependentRoot !== dependentRoot) {
+      void this.fetchProposers(epoch);
     }
-
-    const proposers = this.proposersByEpoch.get(epoch);
-    if (proposers === undefined || proposers.dependentRoot === dependentRoot) {
-      return;
-    }
-
-    // The cached duties are kept if this fails, the next head triggers another attempt
-    this.fetchProposers(epoch).catch((e) => {
-      this.logger.warn("Failed to refetch proposer duties", {epoch, dependentRoot}, e as Error);
-    });
   }
 
-  private fetchProposers(epoch: Epoch): Promise<EpochProposers> {
-    let fetch = this.fetchesByEpoch.get(epoch);
-    if (fetch === undefined) {
-      fetch = this.fetchAndCacheProposers(epoch).finally(() => this.fetchesByEpoch.delete(epoch));
-      this.fetchesByEpoch.set(epoch, fetch);
+  /** Does not throw, duties already cached are kept if the fetch fails and the next head triggers another attempt */
+  private async fetchProposers(epoch: Epoch): Promise<void> {
+    if (this.fetchingEpochs.has(epoch)) {
+      return;
     }
-    return fetch;
-  }
+    this.fetchingEpochs.add(epoch);
 
-  private async fetchAndCacheProposers(epoch: Epoch): Promise<EpochProposers> {
-    const res = await this.api.validator.getProposerDutiesV2({epoch});
-    const proposers: EpochProposers = {
-      dependentRoot: res.meta().dependentRoot,
-      bySlot: new Map(res.value().map((duty) => [duty.slot, duty])),
-    };
-    this.proposersByEpoch.set(epoch, proposers);
+    try {
+      const res = await this.api.validator.getProposerDutiesV2({epoch});
+      this.proposersByEpoch.set(epoch, {
+        dependentRoot: res.meta().dependentRoot,
+        bySlot: new Map(res.value().map((duty) => [duty.slot, duty])),
+      });
 
-    const currentEpoch = this.clock.getCurrentEpoch();
-    for (const cachedEpoch of this.proposersByEpoch.keys()) {
-      if (cachedEpoch < currentEpoch) {
-        this.proposersByEpoch.delete(cachedEpoch);
+      const currentEpoch = this.clock.getCurrentEpoch();
+      for (const cachedEpoch of this.proposersByEpoch.keys()) {
+        if (cachedEpoch < currentEpoch) {
+          this.proposersByEpoch.delete(cachedEpoch);
+        }
       }
+    } catch (e) {
+      this.logger.warn("Failed to fetch proposer duties", {epoch}, e as Error);
+    } finally {
+      this.fetchingEpochs.delete(epoch);
     }
-    return proposers;
   }
 }

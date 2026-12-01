@@ -2,7 +2,7 @@ import {Mock, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {SecretKey} from "@lodestar/native/blst";
-import {DOMAIN_BEACON_PROPOSER, DOMAIN_BUILDER_REQUEST_AUTH, ForkName} from "@lodestar/params";
+import {DOMAIN_BEACON_PROPOSER, DOMAIN_BUILDER_REQUEST_AUTH, ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {ZERO_HASH, computeDomain, computeSigningRoot} from "@lodestar/state-transition";
 import {gloas, ssz} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
@@ -29,12 +29,13 @@ describe("builder api", () => {
   let api: ReturnType<typeof getApiClientStub>;
   let clock: ClockMock;
   let ledger: BidLedger;
+  let proposerDutiesTracker: ProposerDutiesTracker;
   let builderApi: BuilderApi;
   let signedBid: gloas.SignedExecutionPayloadBid;
   let bidRequests: Mock;
   let blockSubmissions: Mock;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     api = getApiClientStub();
     api.validator.getProposerDutiesV2.mockResolvedValue(
       mockApiResponse({
@@ -51,6 +52,8 @@ describe("builder api", () => {
     clock.currentSlot = slot;
     ledger = new BidLedger();
     const logger = getMockedLogger();
+    proposerDutiesTracker = new ProposerDutiesTracker(api, clock, logger);
+    await proposerDutiesTracker.prefetch(clock.getCurrentEpoch());
     bidRequests = vi.fn();
     blockSubmissions = vi.fn();
     const metrics = {
@@ -63,7 +66,7 @@ describe("builder api", () => {
         clock,
         api,
         ledger,
-        proposerDutiesTracker: new ProposerDutiesTracker(api, clock, logger),
+        proposerDutiesTracker,
         builderIndex,
         metrics,
       },
@@ -201,10 +204,16 @@ describe("builder api", () => {
       expect(bidRequests).toHaveBeenCalledExactlyOnceWith({result: BidRequestResult.rejected});
     });
 
-    it("does not count a request as rejected if the proposer duties cannot be fetched", async () => {
-      api.validator.getProposerDutiesV2.mockRejectedValue(new Error("beacon node unavailable"));
+    it("does not count a request as rejected if the proposer duties are not available", async () => {
+      // The duties of this epoch were not fetched yet
+      const uncachedSlot = 2 * SLOTS_PER_EPOCH;
+      clock.currentSlot = uncachedSlot;
 
-      await expect(builderApi.getExecutionPayloadBid(bidRequest())).rejects.toThrow("beacon node unavailable");
+      await expect(
+        builderApi.getExecutionPayloadBid(
+          bidRequest({slot: uncachedSlot, requestAuth: signAuth({data: authData, slot: uncachedSlot})})
+        )
+      ).rejects.toThrow("Proposer duties of epoch 2 are not available");
       expect(bidRequests).not.toHaveBeenCalled();
     });
 
