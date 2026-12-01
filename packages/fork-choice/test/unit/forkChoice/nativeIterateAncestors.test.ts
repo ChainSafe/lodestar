@@ -6,7 +6,7 @@ import {RootHex, Slot, phase0, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {ExecutionStatus, NativeForkChoice, PayloadStatus} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
-import {genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
+import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
 
 describe("NativeForkChoice iterateAncestorBlocks", () => {
   const genesisRoot = fromHexString(getBlockRoot(genesisSlot));
@@ -19,6 +19,7 @@ describe("NativeForkChoice iterateAncestorBlocks", () => {
       currentJustifiedCheckpoint: justified,
       finalizedCheckpoint: finalized,
       getBlockRootAtSlot: () => genesisRoot,
+      validatorCount: VALIDATOR_COUNT,
     } as unknown as IBeaconStateView;
   }
 
