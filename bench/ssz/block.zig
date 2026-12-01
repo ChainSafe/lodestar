@@ -30,8 +30,8 @@ const config = @import("config");
 const SerializeBlock = struct {
     block: *BeaconBlock.Type,
     pub fn run(self: *SerializeBlock, allocator: std.mem.Allocator) void {
-        const out = allocator.alloc(u8, BeaconBlock.serializedSize(self.block)) catch unreachable;
-        _ = BeaconBlock.serializeIntoBytes(self.block, out);
+        const out = allocator.alloc(u8, BeaconBlock.value.serializedSize(self.block)) catch unreachable;
+        _ = BeaconBlock.value.toBytes(self.block, out);
     }
 };
 
@@ -40,7 +40,7 @@ const SerializeBlockNoAlloc = struct {
     out: []u8,
     pub fn run(self: *SerializeBlockNoAlloc, allocator: std.mem.Allocator) void {
         _ = allocator;
-        _ = BeaconBlock.serializeIntoBytes(self.block, self.out);
+        _ = BeaconBlock.value.toBytes(self.block, self.out);
     }
 };
 
@@ -50,8 +50,8 @@ const DeserializeBlock = struct {
         const out = allocator.create(BeaconBlock.Type) catch unreachable;
         defer allocator.destroy(out);
         out.* = BeaconBlock.default_value;
-        defer BeaconBlock.deinit(allocator, out);
-        BeaconBlock.deserializeFromBytes(allocator, self.bytes, out) catch unreachable;
+        defer BeaconBlock.value.deinit(allocator, out);
+        BeaconBlock.bytes.toValue(allocator, self.bytes, out) catch unreachable;
     }
 };
 
@@ -61,8 +61,8 @@ const DeserializeBlockPreallocatedStruct = struct {
     out: *BeaconBlock.Type,
     pub fn run(self: *DeserializeBlockPreallocatedStruct, allocator: std.mem.Allocator) void {
         self.out.* = BeaconBlock.default_value;
-        defer BeaconBlock.deinit(allocator, self.out);
-        BeaconBlock.deserializeFromBytes(allocator, self.bytes, self.out) catch unreachable;
+        defer BeaconBlock.value.deinit(allocator, self.out);
+        BeaconBlock.bytes.toValue(allocator, self.bytes, self.out) catch unreachable;
     }
 };
 
@@ -70,7 +70,7 @@ const ValidateBlock = struct {
     bytes: []const u8,
     pub fn run(self: *ValidateBlock, allocator: std.mem.Allocator) void {
         _ = allocator;
-        BeaconBlock.serialized.validate(self.bytes) catch unreachable;
+        BeaconBlock.bytes.validate(self.bytes) catch unreachable;
     }
 };
 
@@ -99,7 +99,7 @@ const HashBlockOneshot = struct {
     block: *BeaconBlock.Type,
     pub fn run(self: *HashBlockOneshot, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        BeaconBlock.hashTreeRoot(self.block, &out) catch unreachable;
+        BeaconBlock.value.hashTreeRoot(self.block, &out) catch unreachable;
     }
 };
 
@@ -107,7 +107,7 @@ const HashBlockSerialized = struct {
     bytes: []const u8,
     pub fn run(self: *HashBlockSerialized, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        BeaconBlock.serialized.hashTreeRoot(self.bytes, &out) catch unreachable;
+        BeaconBlock.bytes.hashTreeRoot(self.bytes, &out) catch unreachable;
     }
 };
 
@@ -134,8 +134,8 @@ pub fn main(init: std.process.Init) !void {
     const block = allocator.create(BeaconBlock.Type) catch unreachable;
     defer allocator.destroy(block);
     block.* = BeaconBlock.default_value;
-    defer BeaconBlock.deinit(allocator, block);
-    BeaconBlock.deserializeFromBytes(allocator, block_bytes, block) catch unreachable;
+    defer BeaconBlock.value.deinit(allocator, block);
+    BeaconBlock.bytes.toValue(allocator, block_bytes, block) catch unreachable;
 
     const serialize_block = SerializeBlock{ .block = block };
     try bench.addParam("serialize block", &serialize_block, .{});

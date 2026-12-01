@@ -73,9 +73,9 @@ pub fn BeaconBlockBody(comptime bt: BlockType, comptime f: ForkSeq) type {
 
         pub inline fn hashTreeRoot(self: *const Self, out: *[32]u8) !void {
             if (bt == .full) {
-                return ForkTypes(f).BeaconBlockBody.hashTreeRoot(&self.inner, out);
+                return ForkTypes(f).BeaconBlockBody.value.hashTreeRoot(&self.inner, out);
             }
-            return ForkTypes(f).BlindedBeaconBlockBody.hashTreeRoot(&self.inner, out);
+            return ForkTypes(f).BlindedBeaconBlockBody.value.hashTreeRoot(&self.inner, out);
         }
 
         pub inline fn eth1Data(self: *const Self) *const ForkTypes(f).Eth1Data.Type {

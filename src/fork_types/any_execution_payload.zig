@@ -22,7 +22,7 @@ pub const AnyExecutionPayload = union(enum) {
                     &out.bellatrix,
                 );
                 errdefer out.deinit(allocator);
-                try ct.bellatrix.Transactions.hashTreeRoot(
+                try ct.bellatrix.Transactions.value.hashTreeRoot(
                     &payload.transactions,
                     &out.bellatrix.transactions_root,
                 );
@@ -36,11 +36,11 @@ pub const AnyExecutionPayload = union(enum) {
                     &out.capella,
                 );
                 errdefer out.deinit(allocator);
-                try ct.bellatrix.Transactions.hashTreeRoot(
+                try ct.bellatrix.Transactions.value.hashTreeRoot(
                     &payload.transactions,
                     &out.capella.transactions_root,
                 );
-                try ct.capella.Withdrawals.hashTreeRoot(
+                try ct.capella.Withdrawals.value.hashTreeRoot(
                     &payload.withdrawals,
                     &out.capella.withdrawals_root,
                 );
@@ -54,11 +54,11 @@ pub const AnyExecutionPayload = union(enum) {
                     &out.deneb,
                 );
                 errdefer out.deinit(allocator);
-                try ct.bellatrix.Transactions.hashTreeRoot(
+                try ct.bellatrix.Transactions.value.hashTreeRoot(
                     &payload.transactions,
                     &out.deneb.transactions_root,
                 );
-                try ct.capella.Withdrawals.hashTreeRoot(
+                try ct.capella.Withdrawals.value.hashTreeRoot(
                     &payload.withdrawals,
                     &out.deneb.withdrawals_root,
                 );
@@ -190,22 +190,22 @@ pub const AnyExecutionPayloadHeader = union(enum) {
 
     pub fn deinit(self: *AnyExecutionPayloadHeader, allocator: Allocator) void {
         switch (self.*) {
-            .bellatrix => |*header| ct.bellatrix.ExecutionPayloadHeader.deinit(allocator, header),
-            .capella => |*header| ct.capella.ExecutionPayloadHeader.deinit(allocator, header),
-            .deneb => |*header| ct.deneb.ExecutionPayloadHeader.deinit(allocator, header),
+            .bellatrix => |*header| ct.bellatrix.ExecutionPayloadHeader.value.deinit(allocator, header),
+            .capella => |*header| ct.capella.ExecutionPayloadHeader.value.deinit(allocator, header),
+            .deneb => |*header| ct.deneb.ExecutionPayloadHeader.value.deinit(allocator, header),
         }
     }
 
     pub fn clone(self: *const AnyExecutionPayloadHeader, allocator: Allocator, out: *AnyExecutionPayloadHeader) !void {
         switch (self.*) {
             .bellatrix => |header| {
-                try ct.bellatrix.ExecutionPayloadHeader.clone(allocator, &header, &out.bellatrix);
+                try ct.bellatrix.ExecutionPayloadHeader.value.clone(allocator, &header, &out.bellatrix);
             },
             .capella => |header| {
-                try ct.capella.ExecutionPayloadHeader.clone(allocator, &header, &out.capella);
+                try ct.capella.ExecutionPayloadHeader.value.clone(allocator, &header, &out.capella);
             },
             .deneb => |header| {
-                try ct.deneb.ExecutionPayloadHeader.clone(allocator, &header, &out.deneb);
+                try ct.deneb.ExecutionPayloadHeader.value.clone(allocator, &header, &out.deneb);
             },
         }
     }

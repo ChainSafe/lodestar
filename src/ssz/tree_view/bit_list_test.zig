@@ -36,7 +36,7 @@ test "BitListTreeView get/set roundtrip" {
 
     var expected_root: [32]u8 = undefined;
     var view_root: [32]u8 = undefined;
-    try Bits.hashTreeRoot(&expected, &expected_root);
+    try Bits.value.hashTreeRoot(&expected, &expected_root);
     try view.hashTreeRoot(&view_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
 }
@@ -271,7 +271,7 @@ test "BitListTreeView multi-chunk" {
 
     var expected_root: [32]u8 = undefined;
     var view_root: [32]u8 = undefined;
-    try Bits.hashTreeRoot(&value, &expected_root);
+    try Bits.value.hashTreeRoot(&value, &expected_root);
     try view.hashTreeRoot(&view_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
 }
@@ -294,13 +294,13 @@ test "BitListTreeView padding bit roundtrip" {
             value.setAssumeCapacity(i, i % 2 == 0);
         }
 
-        const serialized = try allocator.alloc(u8, Bits.serializedSize(&value));
+        const serialized = try allocator.alloc(u8, Bits.value.serializedSize(&value));
         defer allocator.free(serialized);
-        _ = Bits.serializeIntoBytes(&value, serialized);
+        _ = Bits.value.toBytes(&value, serialized);
 
         var deserialized: Bits.Type = Bits.Type.empty;
         defer deserialized.deinit(allocator);
-        try Bits.deserializeFromBytes(allocator, serialized, &deserialized);
+        try Bits.bytes.toValue(allocator, serialized, &deserialized);
 
         const root = try Bits.tree.fromValue(&pool, &deserialized);
         var view = try Bits.TreeView.init(allocator, &pool, root);
@@ -350,7 +350,7 @@ test "BitListTreeView remainder edge cases (1 and 255)" {
 
         var expected_root: [32]u8 = undefined;
         var view_root: [32]u8 = undefined;
-        try Bits.hashTreeRoot(&value, &expected_root);
+        try Bits.value.hashTreeRoot(&value, &expected_root);
         try view.hashTreeRoot(&view_root);
         try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
     }
@@ -394,8 +394,33 @@ test "BitListTreeView full-chunk edge cases (remainder=0)" {
 
         var expected_root: [32]u8 = undefined;
         var view_root: [32]u8 = undefined;
-        try Bits.hashTreeRoot(&value, &expected_root);
+        try Bits.value.hashTreeRoot(&value, &expected_root);
         try view.hashTreeRoot(&view_root);
         try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
     }
+}
+
+test "memory_safety: BitListTreeView.fromBytes releases the decoded tree" {
+    const allocator = std.testing.allocator;
+    const View = BitListType(64).TreeView;
+
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 64 });
+    defer pool.deinit();
+    const baseline = pool.getNodesInUse();
+
+    const data = [_]u8{0b101};
+    {
+        const view = try View.fromBytes(allocator, &pool, &data);
+        defer view.deinit();
+        try std.testing.expect(try view.get(0));
+        try std.testing.expect(!try view.get(1));
+    }
+    try std.testing.expectEqual(baseline, pool.getNodesInUse());
+
+    var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
+    try std.testing.expectError(error.OutOfMemory, View.fromBytes(failing.allocator(), &pool, &data));
+    try std.testing.expectEqual(baseline, pool.getNodesInUse());
+
+    try std.testing.expectError(error.noPaddingBit, View.fromBytes(allocator, &pool, &.{0}));
+    try std.testing.expectEqual(baseline, pool.getNodesInUse());
 }

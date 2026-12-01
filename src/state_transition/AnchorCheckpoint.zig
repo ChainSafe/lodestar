@@ -25,7 +25,7 @@ pub fn fromState(state: *AnyBeaconState) !AnchorCheckpoint {
     if (std.mem.eql(u8, &header.state_root, &ZERO_HASH)) {
         header.state_root = (try state.hashTreeRoot()).*;
     }
-    try types.phase0.BeaconBlockHeader.hashTreeRoot(&header, &root);
+    try types.phase0.BeaconBlockHeader.value.hashTreeRoot(&header, &root);
 
     const checkpoint_epoch = computeCheckpointEpochAtStateSlot(slot);
 

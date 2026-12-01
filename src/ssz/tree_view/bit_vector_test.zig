@@ -35,7 +35,7 @@ test "BitVectorTreeView get/set roundtrip" {
 
     var expected_root: [32]u8 = undefined;
     var view_root: [32]u8 = undefined;
-    try Bits.hashTreeRoot(&expected, &expected_root);
+    try Bits.value.hashTreeRoot(&expected, &expected_root);
     try view.hashTreeRoot(&view_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
 }
@@ -258,7 +258,7 @@ test "BitVectorTreeView multi-chunk" {
 
     var expected_root: [32]u8 = undefined;
     var view_root: [32]u8 = undefined;
-    try Bits.hashTreeRoot(&value, &expected_root);
+    try Bits.value.hashTreeRoot(&value, &expected_root);
     try view.hashTreeRoot(&view_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
 }

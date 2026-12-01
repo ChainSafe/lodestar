@@ -49,14 +49,14 @@ fn fuzzBool(data: []const u8) void {
     if (data.len != BoolType.fixed_size) return;
 
     var value: BoolType.Type = undefined;
-    BoolType.deserializeFromBytes(data, &value) catch return;
+    BoolType.bytes.toValue(data, &value) catch return;
 
     // Postcondition: deserialized bool is valid.
     assert(value == true or value == false);
 
     // Round-trip invariant.
     var serialized: [BoolType.fixed_size]u8 = undefined;
-    const written = BoolType.serializeIntoBytes(
+    const written = BoolType.value.toBytes(
         &value,
         &serialized,
     );
@@ -69,11 +69,11 @@ fn fuzzUint(comptime UintT: type, data: []const u8) void {
     if (data.len != UintT.fixed_size) return;
 
     var value: UintT.Type = undefined;
-    UintT.deserializeFromBytes(data, &value) catch return;
+    UintT.bytes.toValue(data, &value) catch return;
 
     // Round-trip invariant.
     var serialized: [UintT.fixed_size]u8 = undefined;
-    const written = UintT.serializeIntoBytes(
+    const written = UintT.value.toBytes(
         &value,
         &serialized,
     );

@@ -60,7 +60,7 @@ pub fn assertValidProposerSlashing(
     }
 
     // verify headers are different
-    if (types.phase0.BeaconBlockHeader.equals(&header_1, &header_2)) {
+    if (types.phase0.BeaconBlockHeader.value.equals(&header_1, &header_2)) {
         return error.InvalidProposerSlashingHeadersEqual;
     }
 

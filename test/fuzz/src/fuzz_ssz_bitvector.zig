@@ -46,11 +46,11 @@ fn fuzzBitVector(
     if (data.len != BitVectorT.fixed_size) return;
 
     var value: BitVectorT.Type = undefined;
-    BitVectorT.deserializeFromBytes(data, &value) catch return;
+    BitVectorT.bytes.toValue(data, &value) catch return;
 
     // Round-trip invariant.
     var serialized: [BitVectorT.fixed_size]u8 = undefined;
-    const written = BitVectorT.serializeIntoBytes(
+    const written = BitVectorT.value.toBytes(
         &value,
         &serialized,
     );

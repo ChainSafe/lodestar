@@ -119,7 +119,7 @@ pub fn sszValueToNapiValue(env: napi.Env, comptime ST: type, value: *const ST.Ty
             return obj;
         },
         .compatible_union => {
-            const selector = ST.getSelector(value);
+            const selector = ST.value.getSelector(value);
             const obj = try env.createObject();
             try obj.setNamedProperty("selector", try env.createInt64(@intCast(selector)));
 

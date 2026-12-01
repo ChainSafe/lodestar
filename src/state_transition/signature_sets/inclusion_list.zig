@@ -24,7 +24,7 @@ test "Heze inclusion list signing root follows the message domain at the fork bo
     const config = BeaconConfig.init(chain, genesis_root);
     const fork_slot = 3 * preset.SLOTS_PER_EPOCH;
     var inclusion_list = ct.heze.InclusionList.default_value;
-    defer ct.heze.InclusionList.deinit(std.testing.allocator, &inclusion_list);
+    defer ct.heze.InclusionList.value.deinit(std.testing.allocator, &inclusion_list);
     inclusion_list.validator_index = 17;
     inclusion_list.dependent_root = @splat(7);
     try inclusion_list.transactions.append(std.testing.allocator, .empty);
@@ -33,7 +33,7 @@ test "Heze inclusion list signing root follows the message domain at the fork bo
     for ([_]u64{ fork_slot - 1, fork_slot, fork_slot + 1 }) |slot| {
         inclusion_list.slot = slot;
         var signing_data: ct.phase0.SigningData.Type = undefined;
-        try ct.heze.InclusionList.hashTreeRoot(&inclusion_list, &signing_data.object_root);
+        try ct.heze.InclusionList.value.hashTreeRoot(&inclusion_list, &signing_data.object_root);
         try computeDomain(
             DOMAIN_INCLUSION_LIST_COMMITTEE,
             if (slot < fork_slot) chain.GLOAS_FORK_VERSION else chain.HEZE_FORK_VERSION,
@@ -41,7 +41,7 @@ test "Heze inclusion list signing root follows the message domain at the fork bo
             &signing_data.domain,
         );
         var expected: [32]u8 = undefined;
-        try ct.phase0.SigningData.hashTreeRoot(&signing_data, &expected);
+        try ct.phase0.SigningData.value.hashTreeRoot(&signing_data, &expected);
         const actual = try getInclusionListSigningRoot(&config, fork_slot, &inclusion_list);
         try std.testing.expectEqualSlices(u8, &expected, &actual);
     }

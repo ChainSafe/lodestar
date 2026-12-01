@@ -30,8 +30,8 @@ const config = @import("config");
 const SerializeState = struct {
     state: *BeaconState.Type,
     pub fn run(self: *SerializeState, allocator: std.mem.Allocator) void {
-        const out = allocator.alloc(u8, BeaconState.serializedSize(self.state)) catch unreachable;
-        _ = BeaconState.serializeIntoBytes(self.state, out);
+        const out = allocator.alloc(u8, BeaconState.value.serializedSize(self.state)) catch unreachable;
+        _ = BeaconState.value.toBytes(self.state, out);
     }
 };
 
@@ -40,7 +40,7 @@ const SerializeStateNoAlloc = struct {
     out: []u8,
     pub fn run(self: *SerializeStateNoAlloc, allocator: std.mem.Allocator) void {
         _ = allocator;
-        _ = BeaconState.serializeIntoBytes(self.state, self.out);
+        _ = BeaconState.value.toBytes(self.state, self.out);
     }
 };
 
@@ -50,8 +50,8 @@ const DeserializeState = struct {
         const out = allocator.create(BeaconState.Type) catch unreachable;
         defer allocator.destroy(out);
         out.* = BeaconState.default_value;
-        defer BeaconState.deinit(allocator, out);
-        BeaconState.deserializeFromBytes(allocator, self.bytes, out) catch unreachable;
+        defer BeaconState.value.deinit(allocator, out);
+        BeaconState.bytes.toValue(allocator, self.bytes, out) catch unreachable;
     }
 };
 
@@ -61,8 +61,8 @@ const DeserializeStatePreallocatedStruct = struct {
     out: *BeaconState.Type,
     pub fn run(self: *DeserializeStatePreallocatedStruct, allocator: std.mem.Allocator) void {
         self.out.* = BeaconState.default_value;
-        defer BeaconState.deinit(allocator, self.out);
-        BeaconState.deserializeFromBytes(allocator, self.bytes, self.out) catch unreachable;
+        defer BeaconState.value.deinit(allocator, self.out);
+        BeaconState.bytes.toValue(allocator, self.bytes, self.out) catch unreachable;
     }
 };
 
@@ -70,7 +70,7 @@ const ValidateState = struct {
     bytes: []const u8,
     pub fn run(self: *ValidateState, allocator: std.mem.Allocator) void {
         _ = allocator;
-        BeaconState.serialized.validate(self.bytes) catch unreachable;
+        BeaconState.bytes.validate(self.bytes) catch unreachable;
     }
 };
 
@@ -99,7 +99,7 @@ const HashStateOneshot = struct {
     state: *BeaconState.Type,
     pub fn run(self: *HashStateOneshot, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        BeaconState.hashTreeRoot(self.state, &out) catch unreachable;
+        BeaconState.value.hashTreeRoot(self.state, &out) catch unreachable;
     }
 };
 
@@ -107,7 +107,7 @@ const HashStateSerialized = struct {
     bytes: []const u8,
     pub fn run(self: *HashStateSerialized, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        BeaconState.serialized.hashTreeRoot(self.bytes, &out) catch unreachable;
+        BeaconState.bytes.hashTreeRoot(self.bytes, &out) catch unreachable;
     }
 };
 
@@ -131,8 +131,8 @@ pub fn main(init: std.process.Init) !void {
     const state = allocator.create(BeaconState.Type) catch unreachable;
     defer allocator.destroy(state);
     state.* = BeaconState.default_value;
-    defer BeaconState.deinit(allocator, state);
-    BeaconState.deserializeFromBytes(allocator, state_bytes, state) catch unreachable;
+    defer BeaconState.value.deinit(allocator, state);
+    BeaconState.bytes.toValue(allocator, state_bytes, state) catch unreachable;
 
     const serialize_state = SerializeState{ .state = state };
     try bench.addParam("serialize state", &serialize_state, .{});

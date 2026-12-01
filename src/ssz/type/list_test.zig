@@ -37,18 +37,18 @@ test "FixedListType - canonical boolean tree deserialization" {
         var data: [byte_count]u8 = undefined;
         for (&data, 0..) |*byte, i| byte.* = @intCast(i % 2);
 
-        const node = try List.tree.deserializeFromBytes(&pool, &data);
+        const node = try List.tree.fromBytes(&pool, &data);
         defer pool.unref(node);
         const root = node.getRoot(&pool).*;
 
         var value = List.default_value;
-        defer List.deinit(allocator, &value);
+        defer List.value.deinit(allocator, &value);
         try List.tree.toValue(allocator, node, &pool, &value);
         try std.testing.expectEqual(byte_count, value.items.len);
         for (value.items, 0..) |item, i| try std.testing.expectEqual(i % 2 == 1, item);
 
         var serialized: [byte_count]u8 = undefined;
-        const written = try List.tree.serializeIntoBytes(node, &pool, &serialized);
+        const written = try List.tree.toBytes(node, &pool, &serialized);
         try std.testing.expectEqual(byte_count, written);
         try std.testing.expectEqualSlices(u8, &data, &serialized);
 
@@ -61,7 +61,7 @@ test "FixedListType - canonical boolean tree deserialization" {
                 data[index] = invalid;
                 try std.testing.expectError(
                     error.invalidBoolean,
-                    List.tree.deserializeFromBytes(&pool, &data),
+                    List.tree.fromBytes(&pool, &data),
                 );
                 try std.testing.expectEqual(nodes_in_use, pool.getNodesInUse());
                 try std.testing.expectEqual(next_free_node, pool.next_free_node);
@@ -92,7 +92,7 @@ test "list hashes match tree roots across batch boundaries" {
         const List = FixedListType(Element, 4096, .{});
         for ([_]usize{ 0, 1, 3, 63, 64, 65, 127, 128, 129, 513 }) |len| {
             var value = List.default_value;
-            defer List.deinit(allocator, &value);
+            defer List.value.deinit(allocator, &value);
             try value.resize(allocator, len);
             for (value.items, 0..) |*item, i| {
                 item.* = switch (Element.kind) {
@@ -111,14 +111,14 @@ test "list hashes match tree roots across batch boundaries" {
             const node = try List.tree.fromValue(&pool, &value);
             defer pool.unref(node);
             const expected = node.getRoot(&pool).*;
-            const bytes = try allocator.alloc(u8, List.serializedSize(&value));
+            const bytes = try allocator.alloc(u8, List.value.serializedSize(&value));
             defer allocator.free(bytes);
-            _ = List.serializeIntoBytes(&value, bytes);
+            _ = List.value.toBytes(&value, bytes);
 
             var actual: [32]u8 = undefined;
-            try List.hashTreeRoot(&value, &actual);
+            try List.value.hashTreeRoot(&value, &actual);
             try std.testing.expectEqualSlices(u8, &expected, &actual);
-            try List.serialized.hashTreeRoot(bytes, &actual);
+            try List.bytes.hashTreeRoot(bytes, &actual);
             try std.testing.expectEqualSlices(u8, &expected, &actual);
         }
     }
@@ -129,7 +129,7 @@ test "nested list hashing streams variable element roots" {
     const Element = FixedListType(UintType(64), 8, .{});
     const List = VariableListType(Element, 256);
     var value = List.default_value;
-    defer List.deinit(allocator, &value);
+    defer List.value.deinit(allocator, &value);
     try value.appendNTimes(allocator, Element.default_value, 129);
     for (value.items, 0..) |*item, i| {
         try item.appendNTimes(allocator, @as(u64, @intCast(i + 1)), i % 9);
@@ -143,17 +143,17 @@ test "nested list hashing streams variable element roots" {
     const node = try List.tree.fromValue(&pool, &value);
     defer pool.unref(node);
     const expected = node.getRoot(&pool).*;
-    const bytes = try allocator.alloc(u8, List.serializedSize(&value));
+    const bytes = try allocator.alloc(u8, List.value.serializedSize(&value));
     defer allocator.free(bytes);
-    _ = List.serializeIntoBytes(&value, bytes);
+    _ = List.value.toBytes(&value, bytes);
 
     var actual: [32]u8 = undefined;
-    try List.hashTreeRoot(&value, &actual);
+    try List.value.hashTreeRoot(&value, &actual);
     try std.testing.expectEqualSlices(u8, &expected, &actual);
-    try List.serialized.hashTreeRoot(bytes, &actual);
+    try List.bytes.hashTreeRoot(bytes, &actual);
     try std.testing.expectEqualSlices(u8, &expected, &actual);
     std.mem.writeInt(u32, bytes[4..8], 0, .little);
-    try std.testing.expectError(error.offsetNotIncreasing, List.serialized.hashTreeRoot(bytes, &actual));
+    try std.testing.expectError(error.offsetNotIncreasing, List.bytes.hashTreeRoot(bytes, &actual));
 }
 
 test "list hashing rejects values beyond the declared limit" {
@@ -161,7 +161,7 @@ test "list hashing rejects values beyond the declared limit" {
         var items: [3]List.Element.Type = @splat(List.Element.default_value);
         const value: List.Type = .{ .items = &items, .capacity = items.len };
         var out: [32]u8 = undefined;
-        try std.testing.expectError(error.gtLimit, List.hashTreeRoot(&value, &out));
+        try std.testing.expectError(error.gtLimit, List.value.hashTreeRoot(&value, &out));
     }
 }
 
@@ -181,7 +181,7 @@ test "memory_safety: fixed list tree reads allocate only fresh output" {
 
                 inline for (.{ 0, 1, 31, 32, 33, pmt.ChunkedLeaf.K * 32 + 1 }) |len| {
                     var value = List.default_value;
-                    defer List.deinit(allocator, &value);
+                    defer List.value.deinit(allocator, &value);
                     try value.resize(allocator, len);
                     for (value.items, 0..) |*item, i| {
                         item.* = switch (Element.kind) {
@@ -199,7 +199,7 @@ test "memory_safety: fixed list tree reads allocate only fresh output" {
 
                     for ([_]Node.Id{ node, zero }, 0..) |input, input_index| {
                         var out = List.default_value;
-                        defer List.deinit(failing.allocator(), &out);
+                        defer List.value.deinit(failing.allocator(), &out);
                         failing.fail_index = failing.alloc_index + @intFromBool(len != 0);
                         failing.resize_fail_index = failing.resize_index;
                         defer {
@@ -210,11 +210,11 @@ test "memory_safety: fixed list tree reads allocate only fresh output" {
                         try List.tree.toValue(failing.allocator(), input, &pool, &out);
                         try std.testing.expectEqual(@as(usize, len), out.items.len);
                         if (input_index == 0) {
-                            try std.testing.expect(List.equals(&value, &out));
+                            try std.testing.expect(List.value.equals(&value, &out));
                             try std.testing.expectEqualSlices(u8, &before, node.getRoot(&pool));
                         } else {
                             for (out.items) |item| {
-                                try std.testing.expect(Element.equals(&Element.default_value, &item));
+                                try std.testing.expect(Element.value.equals(&Element.default_value, &item));
                             }
                         }
                         try std.testing.expect(!failing.has_induced_failure);
@@ -236,20 +236,20 @@ test "memory_safety: variable list tree reads allocate only materialized values"
     });
     defer pool.deinit();
     var value = List.default_value;
-    defer List.deinit(allocator, &value);
+    defer List.value.deinit(allocator, &value);
     try value.appendNTimes(allocator, Element.default_value, 3);
     const node = try List.tree.fromValue(&pool, &value);
     defer pool.unref(node);
 
     var failing = std.testing.FailingAllocator.init(allocator, .{});
     var out = List.default_value;
-    defer List.deinit(failing.allocator(), &out);
+    defer List.value.deinit(failing.allocator(), &out);
     // The output buffer is the only allocation: empty elements own no memory.
     failing.fail_index = failing.alloc_index + 1;
     failing.resize_fail_index = failing.resize_index;
 
     try List.tree.toValue(failing.allocator(), node, &pool, &out);
-    try std.testing.expect(List.equals(&value, &out));
+    try std.testing.expect(List.value.equals(&value, &out));
     try std.testing.expect(!failing.has_induced_failure);
 }
 
@@ -264,7 +264,7 @@ test "memory_safety: variable list tree reads leave partial values deinit-safe" 
     });
     defer pool.deinit();
     var value = List.default_value;
-    defer List.deinit(allocator, &value);
+    defer List.value.deinit(allocator, &value);
     try value.appendNTimes(allocator, Element.default_value, 3);
     for (value.items, 0..) |*item, i| try item.append(allocator, @intCast(i + 1));
     const node = try List.tree.fromValue(&pool, &value);
@@ -274,9 +274,9 @@ test "memory_safety: variable list tree reads leave partial values deinit-safe" 
     try std.testing.checkAllAllocationFailures(allocator, struct {
         fn run(failing: std.mem.Allocator, source: Node.Id, source_pool: *Node.Pool, expected: *const List.Type) !void {
             var out = List.default_value;
-            defer List.deinit(failing, &out);
+            defer List.value.deinit(failing, &out);
             try List.tree.toValue(failing, source, source_pool, &out);
-            try std.testing.expect(List.equals(expected, &out));
+            try std.testing.expect(List.value.equals(expected, &out));
         }
     }.run, .{ node, &pool, &value });
     try std.testing.expectEqualSlices(u8, &before, node.getRoot(&pool));
@@ -290,7 +290,7 @@ test "clone FixedListType" {
     });
     const CheckpointList = FixedListType(Checkpoint, 8, .{});
     var list: CheckpointList.Type = CheckpointList.default_value;
-    defer CheckpointList.deinit(allocator, &list);
+    defer CheckpointList.value.deinit(allocator, &list);
     const cp: Checkpoint.Type = .{
         .epoch = 41,
         .root = [_]u8{1} ** 32,
@@ -298,9 +298,9 @@ test "clone FixedListType" {
     try list.append(allocator, cp);
     var cloned: CheckpointList.Type = CheckpointList.default_value;
     defer cloned.deinit(allocator);
-    try CheckpointList.clone(allocator, &list, &cloned);
+    try CheckpointList.value.clone(allocator, &list, &cloned);
     try std.testing.expect(&list != &cloned);
-    try std.testing.expect(CheckpointList.equals(&list, &cloned));
+    try std.testing.expect(CheckpointList.value.equals(&list, &cloned));
 
     // clone to a list of a different type
     const CheckpointHex = FixedContainerType(struct {
@@ -311,7 +311,7 @@ test "clone FixedListType" {
     const CheckpointHexList = FixedListType(CheckpointHex, 8, .{});
     var list_hex: CheckpointHexList.Type = CheckpointHexList.default_value;
     defer list_hex.deinit(allocator);
-    try CheckpointList.cloneInto(CheckpointHexList, allocator, &list, &list_hex);
+    try CheckpointList.value.cloneInto(CheckpointHexList, allocator, &list, &list_hex);
     try std.testing.expect(list_hex.items.len == 1);
     try std.testing.expect(list_hex.items[0].epoch == cp.epoch);
     try std.testing.expectEqualSlices(u8, &list_hex.items[0].root, &cp.root);
@@ -325,17 +325,17 @@ test "clone VariableListType" {
     });
     const ListFoo = VariableListType(Foo, 8);
     var list = ListFoo.default_value;
-    defer ListFoo.deinit(allocator, &list);
+    defer ListFoo.value.deinit(allocator, &list);
     var fielda = FieldA.default_value;
     try fielda.append(allocator, 100);
     try list.append(allocator, .{ .a = fielda });
 
     var cloned: ListFoo.Type = ListFoo.default_value;
-    defer ListFoo.deinit(allocator, &cloned);
-    try ListFoo.clone(allocator, &list, &cloned);
+    defer ListFoo.value.deinit(allocator, &cloned);
+    try ListFoo.value.clone(allocator, &list, &cloned);
     try std.testing.expect(&list != &cloned);
     try std.testing.expect(cloned.items.len == 1);
-    try std.testing.expect(ListFoo.equals(&list, &cloned));
+    try std.testing.expect(ListFoo.value.equals(&list, &cloned));
 
     // clone to a list of a different type
     const Bar = VariableContainerType(struct {
@@ -344,10 +344,10 @@ test "clone VariableListType" {
     });
     const ListBar = VariableListType(Bar, 8);
     var list_bar: ListBar.Type = ListBar.default_value;
-    defer ListBar.deinit(allocator, &list_bar);
-    try ListFoo.cloneInto(ListBar, allocator, &list, &list_bar);
+    defer ListBar.value.deinit(allocator, &list_bar);
+    try ListFoo.value.cloneInto(ListBar, allocator, &list, &list_bar);
     try std.testing.expect(list_bar.items.len == 1);
-    try std.testing.expect(FieldA.equals(&list_bar.items[0].a, &fielda));
+    try std.testing.expect(FieldA.value.equals(&list_bar.items[0].a, &fielda));
 }
 
 // Tests ported from TypeScript ssz packages/ssz/test/unit/byType/listBasic/valid.test.ts
@@ -387,9 +387,9 @@ test "FixedListType - tree roundtrip (ListBasic uint8)" {
             try value.append(allocator, v);
         }
 
-        const serialized = try allocator.alloc(u8, ListU8.serializedSize(&value));
+        const serialized = try allocator.alloc(u8, ListU8.value.serializedSize(&value));
         defer allocator.free(serialized);
-        _ = ListU8.serializeIntoBytes(&value, serialized);
+        _ = ListU8.value.toBytes(&value, serialized);
 
         const tree_node = try ListU8.tree.fromValue(&pool, &value);
 
@@ -405,11 +405,11 @@ test "FixedListType - tree roundtrip (ListBasic uint8)" {
 
         const tree_serialized = try allocator.alloc(u8, tree_size);
         defer allocator.free(tree_serialized);
-        _ = try ListU8.tree.serializeIntoBytes(tree_node, &pool, tree_serialized);
+        _ = try ListU8.tree.toBytes(tree_node, &pool, tree_serialized);
         try std.testing.expectEqualSlices(u8, serialized, tree_serialized);
 
         var hash_root: [32]u8 = undefined;
-        try ListU8.hashTreeRoot(&value, &hash_root);
+        try ListU8.value.hashTreeRoot(&value, &hash_root);
         try std.testing.expectEqualSlices(u8, &tc.expected_root, &hash_root);
     }
 }
@@ -456,9 +456,9 @@ test "FixedListType - tree roundtrip (ListBasic uint64)" {
             try value.append(allocator, v);
         }
 
-        const serialized = try allocator.alloc(u8, ListU64.serializedSize(&value));
+        const serialized = try allocator.alloc(u8, ListU64.value.serializedSize(&value));
         defer allocator.free(serialized);
-        _ = ListU64.serializeIntoBytes(&value, serialized);
+        _ = ListU64.value.toBytes(&value, serialized);
 
         const tree_node = try ListU64.tree.fromValue(&pool, &value);
 
@@ -472,16 +472,16 @@ test "FixedListType - tree roundtrip (ListBasic uint64)" {
         const tree_size = try ListU64.tree.serializedSize(tree_node, &pool);
         const tree_serialized = try allocator.alloc(u8, tree_size);
         defer allocator.free(tree_serialized);
-        _ = try ListU64.tree.serializeIntoBytes(tree_node, &pool, tree_serialized);
+        _ = try ListU64.tree.toBytes(tree_node, &pool, tree_serialized);
         try std.testing.expectEqualSlices(u8, serialized, tree_serialized);
 
         var hash_root: [32]u8 = undefined;
-        try ListU64.hashTreeRoot(&value, &hash_root);
+        try ListU64.value.hashTreeRoot(&value, &hash_root);
         try std.testing.expectEqualSlices(u8, &tc.expected_root, &hash_root);
     }
 }
 
-test "FixedListType - serializeIntoBytes (ListComposite ByteVector32 - empty)" {
+test "FixedListType - value.toBytes (ListComposite ByteVector32 - empty)" {
     const allocator = std.testing.allocator;
     const ByteVector32 = ByteVectorType(32);
     const ListBV32 = FixedListType(ByteVector32, 128, .{});
@@ -491,16 +491,16 @@ test "FixedListType - serializeIntoBytes (ListComposite ByteVector32 - empty)" {
     const expected_serialized = [_]u8{};
     const expected_root = [_]u8{ 0x96, 0x55, 0x96, 0x74, 0xa7, 0x96, 0x56, 0xe5, 0x40, 0x87, 0x1e, 0x1f, 0x39, 0xc9, 0xb9, 0x1e, 0x15, 0x2a, 0xa8, 0xcd, 0xdb, 0x71, 0x49, 0x3e, 0x75, 0x48, 0x27, 0xc4, 0xcc, 0x80, 0x9d, 0x57 };
 
-    const size = ListBV32.serializedSize(&value);
+    const size = ListBV32.value.serializedSize(&value);
     try std.testing.expectEqual(@as(usize, 0), size);
     const serialized = try allocator.alloc(u8, size);
     defer allocator.free(serialized);
-    const written = ListBV32.serializeIntoBytes(&value, serialized);
+    const written = ListBV32.value.toBytes(&value, serialized);
     try std.testing.expectEqual(@as(usize, 0), written);
     try std.testing.expectEqualSlices(u8, &expected_serialized, serialized);
 
     var root: [32]u8 = undefined;
-    try ListBV32.hashTreeRoot(&value, &root);
+    try ListBV32.value.hashTreeRoot(&value, &root);
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
@@ -510,11 +510,11 @@ test "FixedListType - serializeIntoBytes (ListComposite ByteVector32 - empty)" {
     try std.testing.expectEqual(@as(usize, 0), tree_size);
     const tree_serialized = try allocator.alloc(u8, tree_size);
     defer allocator.free(tree_serialized);
-    _ = try ListBV32.tree.serializeIntoBytes(node, &pool, tree_serialized);
+    _ = try ListBV32.tree.toBytes(node, &pool, tree_serialized);
     try std.testing.expectEqualSlices(u8, &expected_serialized, tree_serialized);
 }
 
-test "FixedListType - serializeIntoBytes (ListComposite ByteVector32 - 2 roots)" {
+test "FixedListType - value.toBytes (ListComposite ByteVector32 - 2 roots)" {
     const allocator = std.testing.allocator;
     const ByteVector32 = ByteVectorType(32);
     const ListBV32 = FixedListType(ByteVector32, 128, .{});
@@ -529,16 +529,16 @@ test "FixedListType - serializeIntoBytes (ListComposite ByteVector32 - 2 roots)"
     const expected_serialized = [_]u8{0xdd} ** 32 ++ [_]u8{0xee} ** 32;
     const expected_root = [_]u8{ 0x0c, 0xb9, 0x47, 0x37, 0x7e, 0x17, 0x7f, 0x77, 0x47, 0x19, 0xea, 0xd8, 0xd2, 0x10, 0xaf, 0x9c, 0x64, 0x61, 0xf4, 0x1b, 0xaf, 0x5b, 0x40, 0x82, 0xf8, 0x6a, 0x39, 0x11, 0x45, 0x48, 0x31, 0xb8 };
 
-    const size = ListBV32.serializedSize(&value);
+    const size = ListBV32.value.serializedSize(&value);
     try std.testing.expectEqual(@as(usize, 64), size);
     const serialized = try allocator.alloc(u8, size);
     defer allocator.free(serialized);
-    const written = ListBV32.serializeIntoBytes(&value, serialized);
+    const written = ListBV32.value.toBytes(&value, serialized);
     try std.testing.expectEqual(@as(usize, 64), written);
     try std.testing.expectEqualSlices(u8, &expected_serialized, serialized);
 
     var root: [32]u8 = undefined;
-    try ListBV32.hashTreeRoot(&value, &root);
+    try ListBV32.value.hashTreeRoot(&value, &root);
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
@@ -548,11 +548,11 @@ test "FixedListType - serializeIntoBytes (ListComposite ByteVector32 - 2 roots)"
     try std.testing.expectEqual(@as(usize, 64), tree_size);
     const tree_serialized = try allocator.alloc(u8, tree_size);
     defer allocator.free(tree_serialized);
-    _ = try ListBV32.tree.serializeIntoBytes(node, &pool, tree_serialized);
+    _ = try ListBV32.tree.toBytes(node, &pool, tree_serialized);
     try std.testing.expectEqualSlices(u8, &expected_serialized, tree_serialized);
 }
 
-test "FixedListType - serializeIntoBytes (ListComposite Container - empty)" {
+test "FixedListType - value.toBytes (ListComposite Container - empty)" {
     const allocator = std.testing.allocator;
     const Container = FixedContainerType(struct {
         a: UintType(64),
@@ -565,16 +565,16 @@ test "FixedListType - serializeIntoBytes (ListComposite Container - empty)" {
     const expected_serialized = [_]u8{};
     const expected_root = [_]u8{ 0x96, 0x55, 0x96, 0x74, 0xa7, 0x96, 0x56, 0xe5, 0x40, 0x87, 0x1e, 0x1f, 0x39, 0xc9, 0xb9, 0x1e, 0x15, 0x2a, 0xa8, 0xcd, 0xdb, 0x71, 0x49, 0x3e, 0x75, 0x48, 0x27, 0xc4, 0xcc, 0x80, 0x9d, 0x57 };
 
-    const size = ListContainer.serializedSize(&value);
+    const size = ListContainer.value.serializedSize(&value);
     try std.testing.expectEqual(@as(usize, 0), size);
     const serialized = try allocator.alloc(u8, size);
     defer allocator.free(serialized);
-    const written = ListContainer.serializeIntoBytes(&value, serialized);
+    const written = ListContainer.value.toBytes(&value, serialized);
     try std.testing.expectEqual(@as(usize, 0), written);
     try std.testing.expectEqualSlices(u8, &expected_serialized, serialized);
 
     var root: [32]u8 = undefined;
-    try ListContainer.hashTreeRoot(&value, &root);
+    try ListContainer.value.hashTreeRoot(&value, &root);
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
@@ -584,11 +584,11 @@ test "FixedListType - serializeIntoBytes (ListComposite Container - empty)" {
     try std.testing.expectEqual(@as(usize, 0), tree_size);
     const tree_serialized = try allocator.alloc(u8, tree_size);
     defer allocator.free(tree_serialized);
-    _ = try ListContainer.tree.serializeIntoBytes(node, &pool, tree_serialized);
+    _ = try ListContainer.tree.toBytes(node, &pool, tree_serialized);
     try std.testing.expectEqualSlices(u8, &expected_serialized, tree_serialized);
 }
 
-test "FixedListType - serializeIntoBytes (ListComposite Container - 2 values)" {
+test "FixedListType - value.toBytes (ListComposite Container - 2 values)" {
     const allocator = std.testing.allocator;
     const Container = FixedContainerType(struct {
         a: UintType(64),
@@ -611,16 +611,16 @@ test "FixedListType - serializeIntoBytes (ListComposite Container - 2 values)" {
     };
     const expected_root = [_]u8{ 0x8f, 0xf9, 0x4c, 0x10, 0xd3, 0x9f, 0xfa, 0x84, 0xaa, 0x93, 0x7e, 0x2a, 0x07, 0x72, 0x39, 0xc2, 0x74, 0x2c, 0xb4, 0x25, 0xa2, 0xa1, 0x61, 0x74, 0x4a, 0x3e, 0x98, 0x76, 0xeb, 0x3c, 0x72, 0x10 };
 
-    const size = ListContainer.serializedSize(&value);
+    const size = ListContainer.value.serializedSize(&value);
     try std.testing.expectEqual(@as(usize, 32), size);
     const serialized = try allocator.alloc(u8, size);
     defer allocator.free(serialized);
-    const written = ListContainer.serializeIntoBytes(&value, serialized);
+    const written = ListContainer.value.toBytes(&value, serialized);
     try std.testing.expectEqual(@as(usize, 32), written);
     try std.testing.expectEqualSlices(u8, &expected_serialized, serialized);
 
     var root: [32]u8 = undefined;
-    try ListContainer.hashTreeRoot(&value, &root);
+    try ListContainer.value.hashTreeRoot(&value, &root);
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
@@ -630,11 +630,11 @@ test "FixedListType - serializeIntoBytes (ListComposite Container - 2 values)" {
     try std.testing.expectEqual(@as(usize, 32), tree_size);
     const tree_serialized = try allocator.alloc(u8, tree_size);
     defer allocator.free(tree_serialized);
-    _ = try ListContainer.tree.serializeIntoBytes(node, &pool, tree_serialized);
+    _ = try ListContainer.tree.toBytes(node, &pool, tree_serialized);
     try std.testing.expectEqualSlices(u8, &expected_serialized, tree_serialized);
 }
 
-test "VariableListType - serializeIntoBytes (List<List<uint16>> - empty)" {
+test "VariableListType - value.toBytes (List<List<uint16>> - empty)" {
     const allocator = std.testing.allocator;
     const InnerList = FixedListType(UintType(16), 2, .{});
     const OuterList = VariableListType(InnerList, 2);
@@ -645,16 +645,16 @@ test "VariableListType - serializeIntoBytes (List<List<uint16>> - empty)" {
     const expected_serialized = [_]u8{};
     const expected_root = [_]u8{ 0x7a, 0x05, 0x01, 0xf5, 0x95, 0x7b, 0xdf, 0x9c, 0xb3, 0xa8, 0xff, 0x49, 0x66, 0xf0, 0x22, 0x65, 0xf9, 0x68, 0x65, 0x8b, 0x7a, 0x9c, 0x62, 0x64, 0x2c, 0xba, 0x11, 0x65, 0xe8, 0x66, 0x42, 0xf5 };
 
-    const size = OuterList.serializedSize(&value);
+    const size = OuterList.value.serializedSize(&value);
     try std.testing.expectEqual(@as(usize, 0), size);
     const serialized = try allocator.alloc(u8, size);
     defer allocator.free(serialized);
-    const written = OuterList.serializeIntoBytes(&value, serialized);
+    const written = OuterList.value.toBytes(&value, serialized);
     try std.testing.expectEqual(@as(usize, 0), written);
     try std.testing.expectEqualSlices(u8, &expected_serialized, serialized);
 
     var root: [32]u8 = undefined;
-    try OuterList.hashTreeRoot(&value, &root);
+    try OuterList.value.hashTreeRoot(&value, &root);
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
@@ -664,17 +664,17 @@ test "VariableListType - serializeIntoBytes (List<List<uint16>> - empty)" {
     try std.testing.expectEqual(@as(usize, 0), tree_size);
     const tree_serialized = try allocator.alloc(u8, tree_size);
     defer allocator.free(tree_serialized);
-    _ = try OuterList.tree.serializeIntoBytes(node, &pool, tree_serialized);
+    _ = try OuterList.tree.toBytes(node, &pool, tree_serialized);
     try std.testing.expectEqualSlices(u8, &expected_serialized, tree_serialized);
 }
 
-test "VariableListType - serializeIntoBytes (List<List<uint16>> - 2 full values)" {
+test "VariableListType - value.toBytes (List<List<uint16>> - 2 full values)" {
     const allocator = std.testing.allocator;
     const InnerList = FixedListType(UintType(16), 2, .{});
     const OuterList = VariableListType(InnerList, 2);
 
     var value: OuterList.Type = OuterList.default_value;
-    defer OuterList.deinit(allocator, &value);
+    defer OuterList.value.deinit(allocator, &value);
     // [[1, 2], [3, 4]]
     var inner1: InnerList.Type = InnerList.default_value;
     try inner1.appendSlice(allocator, &[_]u16{ 1, 2 });
@@ -694,16 +694,16 @@ test "VariableListType - serializeIntoBytes (List<List<uint16>> - 2 full values)
     };
     const expected_root = [_]u8{ 0x58, 0x14, 0x0d, 0x48, 0xf9, 0xc2, 0x45, 0x45, 0xc1, 0xe3, 0xa5, 0x0f, 0x1e, 0xbc, 0xca, 0x85, 0xfd, 0x40, 0x43, 0x3c, 0x98, 0x59, 0xc0, 0xac, 0x34, 0x34, 0x2f, 0xc8, 0xe0, 0xa8, 0x00, 0xb8 };
 
-    const size = OuterList.serializedSize(&value);
+    const size = OuterList.value.serializedSize(&value);
     try std.testing.expectEqual(@as(usize, 16), size);
     const serialized = try allocator.alloc(u8, size);
     defer allocator.free(serialized);
-    const written = OuterList.serializeIntoBytes(&value, serialized);
+    const written = OuterList.value.toBytes(&value, serialized);
     try std.testing.expectEqual(@as(usize, 16), written);
     try std.testing.expectEqualSlices(u8, &expected_serialized, serialized);
 
     var root: [32]u8 = undefined;
-    try OuterList.hashTreeRoot(&value, &root);
+    try OuterList.value.hashTreeRoot(&value, &root);
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
@@ -713,17 +713,17 @@ test "VariableListType - serializeIntoBytes (List<List<uint16>> - 2 full values)
     try std.testing.expectEqual(@as(usize, 16), tree_size);
     const tree_serialized = try allocator.alloc(u8, tree_size);
     defer allocator.free(tree_serialized);
-    _ = try OuterList.tree.serializeIntoBytes(node, &pool, tree_serialized);
+    _ = try OuterList.tree.toBytes(node, &pool, tree_serialized);
     try std.testing.expectEqualSlices(u8, &expected_serialized, tree_serialized);
 }
 
-test "VariableListType - serializeIntoBytes (List<List<uint16>> - 2 empty values)" {
+test "VariableListType - value.toBytes (List<List<uint16>> - 2 empty values)" {
     const allocator = std.testing.allocator;
     const InnerList = FixedListType(UintType(16), 2, .{});
     const OuterList = VariableListType(InnerList, 2);
 
     var value: OuterList.Type = OuterList.default_value;
-    defer OuterList.deinit(allocator, &value);
+    defer OuterList.value.deinit(allocator, &value);
     // [[], []]
     const inner1: InnerList.Type = InnerList.default_value;
     const inner2: InnerList.Type = InnerList.default_value;
@@ -737,16 +737,16 @@ test "VariableListType - serializeIntoBytes (List<List<uint16>> - 2 empty values
     };
     const expected_root = [_]u8{ 0xe8, 0x39, 0xa2, 0x27, 0x14, 0xbd, 0xa0, 0x59, 0x23, 0xb6, 0x11, 0xd0, 0x7b, 0xe9, 0x3b, 0x4d, 0x70, 0x70, 0x27, 0xd2, 0x9f, 0xd9, 0xee, 0xf7, 0xaa, 0x86, 0x4e, 0xd5, 0x87, 0xe4, 0x62, 0xec };
 
-    const size = OuterList.serializedSize(&value);
+    const size = OuterList.value.serializedSize(&value);
     try std.testing.expectEqual(@as(usize, 8), size);
     const serialized = try allocator.alloc(u8, size);
     defer allocator.free(serialized);
-    const written = OuterList.serializeIntoBytes(&value, serialized);
+    const written = OuterList.value.toBytes(&value, serialized);
     try std.testing.expectEqual(@as(usize, 8), written);
     try std.testing.expectEqualSlices(u8, &expected_serialized, serialized);
 
     var root: [32]u8 = undefined;
-    try OuterList.hashTreeRoot(&value, &root);
+    try OuterList.value.hashTreeRoot(&value, &root);
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
@@ -756,11 +756,11 @@ test "VariableListType - serializeIntoBytes (List<List<uint16>> - 2 empty values
     try std.testing.expectEqual(@as(usize, 8), tree_size);
     const tree_serialized = try allocator.alloc(u8, tree_size);
     defer allocator.free(tree_serialized);
-    _ = try OuterList.tree.serializeIntoBytes(node, &pool, tree_serialized);
+    _ = try OuterList.tree.toBytes(node, &pool, tree_serialized);
     try std.testing.expectEqualSlices(u8, &expected_serialized, tree_serialized);
 }
 
-test "FixedListType - tree.deserializeFromBytes (ListBasic uint8)" {
+test "FixedListType - tree.fromBytes (ListBasic uint8)" {
     const allocator = std.testing.allocator;
 
     const ListU8 = FixedListType(UintType(8), 128, .{});
@@ -790,7 +790,7 @@ test "FixedListType - tree.deserializeFromBytes (ListBasic uint8)" {
     defer pool.deinit();
 
     for (test_cases) |tc| {
-        const tree_node = try ListU8.tree.deserializeFromBytes(&pool, tc.serialized);
+        const tree_node = try ListU8.tree.fromBytes(&pool, tc.serialized);
 
         var value_from_tree: ListU8.Type = ListU8.default_value;
         defer value_from_tree.deinit(allocator);
@@ -803,16 +803,16 @@ test "FixedListType - tree.deserializeFromBytes (ListBasic uint8)" {
         try std.testing.expectEqual(tc.serialized.len, tree_size);
         const tree_serialized = try allocator.alloc(u8, tree_size);
         defer allocator.free(tree_serialized);
-        _ = try ListU8.tree.serializeIntoBytes(tree_node, &pool, tree_serialized);
+        _ = try ListU8.tree.toBytes(tree_node, &pool, tree_serialized);
         try std.testing.expectEqualSlices(u8, tc.serialized, tree_serialized);
 
         var hash_root: [32]u8 = undefined;
-        try ListU8.hashTreeRoot(&value_from_tree, &hash_root);
+        try ListU8.value.hashTreeRoot(&value_from_tree, &hash_root);
         try std.testing.expectEqualSlices(u8, &tc.expected_root, &hash_root);
     }
 }
 
-test "FixedListType - tree.deserializeFromBytes (ListBasic uint64)" {
+test "FixedListType - tree.fromBytes (ListBasic uint64)" {
     const allocator = std.testing.allocator;
 
     const ListU64 = FixedListType(UintType(64), 128, .{});
@@ -868,7 +868,7 @@ test "FixedListType - tree.deserializeFromBytes (ListBasic uint64)" {
     defer pool.deinit();
 
     for (test_cases) |tc| {
-        const tree_node = try ListU64.tree.deserializeFromBytes(&pool, tc.serialized);
+        const tree_node = try ListU64.tree.fromBytes(&pool, tc.serialized);
 
         var value_from_tree: ListU64.Type = ListU64.default_value;
         defer value_from_tree.deinit(allocator);
@@ -881,16 +881,16 @@ test "FixedListType - tree.deserializeFromBytes (ListBasic uint64)" {
         try std.testing.expectEqual(tc.serialized.len, tree_size);
         const tree_serialized = try allocator.alloc(u8, tree_size);
         defer allocator.free(tree_serialized);
-        _ = try ListU64.tree.serializeIntoBytes(tree_node, &pool, tree_serialized);
+        _ = try ListU64.tree.toBytes(tree_node, &pool, tree_serialized);
         try std.testing.expectEqualSlices(u8, tc.serialized, tree_serialized);
 
         var hash_root: [32]u8 = undefined;
-        try ListU64.hashTreeRoot(&value_from_tree, &hash_root);
+        try ListU64.value.hashTreeRoot(&value_from_tree, &hash_root);
         try std.testing.expectEqualSlices(u8, &tc.expected_root, &hash_root);
     }
 }
 
-test "FixedListType - tree.deserializeFromBytes (ListComposite ByteVector32)" {
+test "FixedListType - tree.fromBytes (ListComposite ByteVector32)" {
     const allocator = std.testing.allocator;
     const ByteVector32 = ByteVectorType(32);
     const ListBV32 = FixedListType(ByteVector32, 128, .{});
@@ -921,7 +921,7 @@ test "FixedListType - tree.deserializeFromBytes (ListComposite ByteVector32)" {
     defer pool.deinit();
 
     for (test_cases) |tc| {
-        const tree_node = try ListBV32.tree.deserializeFromBytes(&pool, tc.serialized);
+        const tree_node = try ListBV32.tree.fromBytes(&pool, tc.serialized);
 
         var value_from_tree: ListBV32.Type = ListBV32.default_value;
         defer value_from_tree.deinit(allocator);
@@ -933,16 +933,16 @@ test "FixedListType - tree.deserializeFromBytes (ListComposite ByteVector32)" {
         try std.testing.expectEqual(tc.serialized.len, tree_size);
         const tree_serialized = try allocator.alloc(u8, tree_size);
         defer allocator.free(tree_serialized);
-        _ = try ListBV32.tree.serializeIntoBytes(tree_node, &pool, tree_serialized);
+        _ = try ListBV32.tree.toBytes(tree_node, &pool, tree_serialized);
         try std.testing.expectEqualSlices(u8, tc.serialized, tree_serialized);
 
         var hash_root: [32]u8 = undefined;
-        try ListBV32.hashTreeRoot(&value_from_tree, &hash_root);
+        try ListBV32.value.hashTreeRoot(&value_from_tree, &hash_root);
         try std.testing.expectEqualSlices(u8, &tc.expected_root, &hash_root);
     }
 }
 
-test "FixedListType - tree.deserializeFromBytes (ListComposite Container)" {
+test "FixedListType - tree.fromBytes (ListComposite Container)" {
     const allocator = std.testing.allocator;
     const Container = FixedContainerType(struct {
         a: UintType(64),
@@ -987,7 +987,7 @@ test "FixedListType - tree.deserializeFromBytes (ListComposite Container)" {
     defer pool.deinit();
 
     for (test_cases) |tc| {
-        const tree_node = try ListContainer.tree.deserializeFromBytes(&pool, tc.serialized);
+        const tree_node = try ListContainer.tree.fromBytes(&pool, tc.serialized);
 
         var value_from_tree: ListContainer.Type = ListContainer.default_value;
         defer value_from_tree.deinit(allocator);
@@ -1003,16 +1003,16 @@ test "FixedListType - tree.deserializeFromBytes (ListComposite Container)" {
         try std.testing.expectEqual(tc.serialized.len, tree_size);
         const tree_serialized = try allocator.alloc(u8, tree_size);
         defer allocator.free(tree_serialized);
-        _ = try ListContainer.tree.serializeIntoBytes(tree_node, &pool, tree_serialized);
+        _ = try ListContainer.tree.toBytes(tree_node, &pool, tree_serialized);
         try std.testing.expectEqualSlices(u8, tc.serialized, tree_serialized);
 
         var hash_root: [32]u8 = undefined;
-        try ListContainer.hashTreeRoot(&value_from_tree, &hash_root);
+        try ListContainer.value.hashTreeRoot(&value_from_tree, &hash_root);
         try std.testing.expectEqualSlices(u8, &tc.expected_root, &hash_root);
     }
 }
 
-test "VariableListType - tree.deserializeFromBytes (List<List<uint16>>)" {
+test "VariableListType - tree.fromBytes (List<List<uint16>>)" {
     const allocator = std.testing.allocator;
     const InnerList = FixedListType(UintType(16), 2, .{});
     const OuterList = VariableListType(InnerList, 2);
@@ -1060,21 +1060,21 @@ test "VariableListType - tree.deserializeFromBytes (List<List<uint16>>)" {
     defer pool.deinit();
 
     for (test_cases) |tc| {
-        const tree_node = try OuterList.tree.deserializeFromBytes(&pool, tc.serialized);
+        const tree_node = try OuterList.tree.fromBytes(&pool, tc.serialized);
 
         var value_from_tree: OuterList.Type = OuterList.default_value;
-        defer OuterList.deinit(allocator, &value_from_tree);
+        defer OuterList.value.deinit(allocator, &value_from_tree);
         try OuterList.tree.toValue(allocator, tree_node, &pool, &value_from_tree);
 
         const tree_size = try OuterList.tree.serializedSize(tree_node, &pool);
         try std.testing.expectEqual(tc.serialized.len, tree_size);
         const tree_serialized = try allocator.alloc(u8, tree_size);
         defer allocator.free(tree_serialized);
-        _ = try OuterList.tree.serializeIntoBytes(tree_node, &pool, tree_serialized);
+        _ = try OuterList.tree.toBytes(tree_node, &pool, tree_serialized);
         try std.testing.expectEqualSlices(u8, tc.serialized, tree_serialized);
 
         var hash_root: [32]u8 = undefined;
-        try OuterList.hashTreeRoot(&value_from_tree, &hash_root);
+        try OuterList.value.hashTreeRoot(&value_from_tree, &hash_root);
         try std.testing.expectEqualSlices(u8, &tc.expected_root, &hash_root);
     }
 }
@@ -1109,8 +1109,8 @@ test "FixedListType equals" {
     try b.appendSlice(allocator, &[_]u8{ 1, 2, 3 });
     try c.appendSlice(allocator, &[_]u8{ 1, 2 });
 
-    try std.testing.expect(List.equals(&a, &b));
-    try std.testing.expect(!List.equals(&a, &c));
+    try std.testing.expect(List.value.equals(&a, &b));
+    try std.testing.expect(!List.value.equals(&a, &c));
 }
 
 test "ListCompositeType of Root" {
@@ -1209,7 +1209,7 @@ test "FixedListType - default_root" {
     const ListU32 = FixedListType(UintType(32), 16, .{});
     var expected_root: [32]u8 = undefined;
 
-    try ListU32.hashTreeRoot(&ListU32.default_value, &expected_root);
+    try ListU32.value.hashTreeRoot(&ListU32.default_value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &ListU32.default_root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 1024 });
@@ -1224,7 +1224,7 @@ test "VariableListType - default_root" {
     const ListListU32 = VariableListType(ListU32, 16);
     var expected_root: [32]u8 = undefined;
 
-    try ListListU32.hashTreeRoot(&ListListU32.default_value, &expected_root);
+    try ListListU32.value.hashTreeRoot(&ListListU32.default_value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &ListListU32.default_root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 1024 });
@@ -1247,12 +1247,12 @@ test "FixedListType - tree.zeros" {
         defer pool.unref(tree_node);
 
         var value = ListU16.default_value;
-        defer ListU16.deinit(allocator, &value);
+        defer ListU16.value.deinit(allocator, &value);
         try value.resize(allocator, len);
         @memset(value.items, 0);
 
         var expected_root: [32]u8 = undefined;
-        try ListU16.hashTreeRoot(&value, &expected_root);
+        try ListU16.value.hashTreeRoot(&value, &expected_root);
 
         try std.testing.expectEqualSlices(u8, &expected_root, tree_node.getRoot(&pool));
     }
@@ -1272,12 +1272,12 @@ test "VariableListType - tree.zeros" {
         defer pool.unref(tree_node);
 
         var value = ListListU32.default_value;
-        defer ListListU32.deinit(allocator, &value);
+        defer ListListU32.value.deinit(allocator, &value);
         try value.resize(allocator, len);
         @memset(value.items, ListListU32.Element.default_value);
 
         var expected_root: [32]u8 = undefined;
-        try ListListU32.hashTreeRoot(&value, &expected_root);
+        try ListListU32.value.hashTreeRoot(&value, &expected_root);
 
         try std.testing.expectEqualSlices(u8, &expected_root, tree_node.getRoot(&pool));
     }
@@ -1332,10 +1332,10 @@ test "FixedListType opts.chunked_leaf=true: serialize -> deserialize round-trip"
 
     const buf = try allocator.alloc(u8, item_count * @sizeOf(u64));
     defer allocator.free(buf);
-    const written = try ListT.tree.serializeIntoBytes(tree_id, &pool, buf);
+    const written = try ListT.tree.toBytes(tree_id, &pool, buf);
     try std.testing.expectEqual(item_count * @sizeOf(u64), written);
 
-    const round_id = try ListT.tree.deserializeFromBytes(&pool, buf);
+    const round_id = try ListT.tree.fromBytes(&pool, buf);
     defer pool.unref(round_id);
     try std.testing.expectEqualSlices(u8, tree_id.getRoot(&pool), round_id.getRoot(&pool));
 }
@@ -1370,7 +1370,7 @@ test "FixedListType chunked serialization needs no scratch allocation" {
             defer pool.deinit();
 
             var value = List.default_value;
-            defer List.deinit(allocator, &value);
+            defer List.value.deinit(allocator, &value);
             try value.resize(allocator, len);
             for (value.items, 0..) |*item, i| item.* = @as(u64, @intCast(i + 1)) * 0x01020304050607;
 
@@ -1379,9 +1379,9 @@ test "FixedListType chunked serialization needs no scratch allocation" {
             const zero_root = try List.tree.zeros(&pool, len);
             defer pool.unref(zero_root);
 
-            const expected = try allocator.alloc(u8, List.serializedSize(&value));
+            const expected = try allocator.alloc(u8, List.value.serializedSize(&value));
             defer allocator.free(expected);
-            _ = List.serializeIntoBytes(&value, expected);
+            _ = List.value.toBytes(&value, expected);
 
             const out = try allocator.alloc(u8, expected.len + 8);
             defer allocator.free(out);
@@ -1391,7 +1391,7 @@ test "FixedListType chunked serialization needs no scratch allocation" {
             @memset(out, 0xaa);
             try std.testing.expectEqual(
                 expected.len,
-                try List.tree.serializeIntoBytes(root, &pool, out),
+                try List.tree.toBytes(root, &pool, out),
             );
             try std.testing.expectEqualSlices(u8, expected, out[0..expected.len]);
             try std.testing.expect(std.mem.allEqual(u8, out[expected.len..], 0xaa));
@@ -1400,7 +1400,7 @@ test "FixedListType chunked serialization needs no scratch allocation" {
             @memset(out, 0xaa);
             try std.testing.expectEqual(
                 expected.len,
-                try List.tree.serializeIntoBytes(zero_root, &pool, out),
+                try List.tree.toBytes(zero_root, &pool, out),
             );
             try std.testing.expectEqualSlices(u8, expected, out[0..expected.len]);
             try std.testing.expect(std.mem.allEqual(u8, out[expected.len..], 0xaa));
@@ -1425,7 +1425,7 @@ test "FixedListType chunked serialization preserves mixed zero subtrees without 
     for (&expected, 0..) |*byte, i| byte.* = @truncate(i + 1);
     @memset(expected[bytes_per_chunked_leaf..][0..bytes_per_chunked_leaf], 0);
 
-    const root = try List.tree.deserializeFromBytes(&pool, &expected);
+    const root = try List.tree.fromBytes(&pool, &expected);
     defer pool.unref(root);
     const mixed_root = try root.setNodeAtDepth(
         &pool,
@@ -1440,7 +1440,7 @@ test "FixedListType chunked serialization preserves mixed zero subtrees without 
     var out: [expected.len + 8]u8 = @splat(0xaa);
     try std.testing.expectEqual(
         expected.len,
-        try List.tree.serializeIntoBytes(mixed_root, &pool, &out),
+        try List.tree.toBytes(mixed_root, &pool, &out),
     );
     try std.testing.expectEqualSlices(u8, &expected, out[0..expected.len]);
     try std.testing.expect(std.mem.allEqual(u8, out[expected.len..], 0xaa));
@@ -1452,7 +1452,7 @@ test "memory_safety: VariableList clone should keep destination deinit-safe on a
     const ListType = VariableListType(Bytes, 2);
 
     var source = ListType.default_value;
-    defer ListType.deinit(std.testing.allocator, &source);
+    defer ListType.value.deinit(std.testing.allocator, &source);
     try source.append(std.testing.allocator, Bytes.default_value);
     try source.items[0].append(std.testing.allocator, 1);
     try source.append(std.testing.allocator, Bytes.default_value);
@@ -1464,16 +1464,16 @@ test "memory_safety: VariableList clone should keep destination deinit-safe on a
     try std.testing.checkAllAllocationFailures(backing.allocator(), struct {
         fn run(allocator: std.mem.Allocator, input: *const ListType.Type) !void {
             var cloned = ListType.default_value;
-            defer ListType.deinit(allocator, &cloned);
-            try ListType.clone(allocator, input, &cloned);
-            try std.testing.expect(ListType.equals(input, &cloned));
+            defer ListType.value.deinit(allocator, &cloned);
+            try ListType.value.clone(allocator, input, &cloned);
+            try std.testing.expect(ListType.value.equals(input, &cloned));
         }
     }.run, .{&source});
     try std.testing.expect(!backing.double_free);
     try std.testing.expectEqual(@as(usize, 0), backing.live.count());
 }
 
-test "memory_safety: VariableList deserializeFromBytes leaves out deinit-safe on malformed input" {
+test "memory_safety: VariableList bytes.toValue leaves out deinit-safe on malformed input" {
     const List = VariableListType(ByteListType(2), 4);
     const cases = .{
         // Offset 8 declares two elements, so `out` is resized before offset 4 moves backward.
@@ -1483,23 +1483,23 @@ test "memory_safety: VariableList deserializeFromBytes leaves out deinit-safe on
     };
     inline for (cases) |case| {
         var out = List.default_value;
-        defer List.deinit(std.testing.allocator, &out);
+        defer List.value.deinit(std.testing.allocator, &out);
         try std.testing.expectError(
             case[1],
-            List.deserializeFromBytes(std.testing.allocator, case[0], &out),
+            List.bytes.toValue(std.testing.allocator, case[0], &out),
         );
     }
 }
 
-test "memory_safety: VariableList deserializeFromBytes leaves out deinit-safe on OOM" {
+test "memory_safety: VariableList bytes.toValue leaves out deinit-safe on OOM" {
     const List = VariableListType(ByteListType(2), 4);
     const serialized = [_]u8{ 8, 0, 0, 0, 9, 0, 0, 0, 1, 2, 3 };
 
     try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
         fn run(allocator: std.mem.Allocator, bytes: []const u8) !void {
             var out = List.default_value;
-            defer List.deinit(allocator, &out);
-            try List.deserializeFromBytes(allocator, bytes, &out);
+            defer List.value.deinit(allocator, &out);
+            try List.bytes.toValue(allocator, bytes, &out);
             try std.testing.expectEqualSlices(u8, &.{1}, out.items[0].items);
             try std.testing.expectEqualSlices(u8, &.{ 2, 3 }, out.items[1].items);
         }
@@ -1541,16 +1541,16 @@ test "memory_safety: TreeView composite list fromValue - pool exhaustion leaves 
     return error.TestUnexpectedResult;
 }
 
-test "memory_safety: TreeView composite list deserializeFromBytes - pool exhaustion leaves no orphan nodes" {
+test "memory_safety: composite list tree.fromBytes - pool exhaustion leaves no orphan nodes" {
     const ListType = FixedListType(PoolExhaustionCheckpoint, 16, .{});
 
     var list: ListType.Type = .empty;
     defer list.deinit(std.testing.allocator);
     for (0..6) |i| try list.append(std.testing.allocator, .{ .epoch = @intCast(i), .root = [_]u8{@intCast(i)} ** 32 });
 
-    const bytes = try std.testing.allocator.alloc(u8, ListType.serializedSize(&list));
+    const bytes = try std.testing.allocator.alloc(u8, ListType.value.serializedSize(&list));
     defer std.testing.allocator.free(bytes);
-    _ = ListType.serializeIntoBytes(&list, bytes);
+    _ = ListType.value.toBytes(&list, bytes);
 
     var saw_exhaustion = false;
     // Adding one slot per attempt moves the failure through element parsing and then the list
@@ -1564,7 +1564,7 @@ test "memory_safety: TreeView composite list deserializeFromBytes - pool exhaust
         defer pool.deinit();
 
         const baseline = pool.getNodesInUse();
-        const root = ListType.tree.deserializeFromBytes(&pool, bytes) catch |err| switch (err) {
+        const root = ListType.tree.fromBytes(&pool, bytes) catch |err| switch (err) {
             error.PoolExhausted => {
                 saw_exhaustion = true;
                 try std.testing.expectEqual(baseline, pool.getNodesInUse());
@@ -1580,16 +1580,16 @@ test "memory_safety: TreeView composite list deserializeFromBytes - pool exhaust
     return error.TestUnexpectedResult;
 }
 
-test "memory_safety: TreeView composite list deserializeFromBytes - malformed input errors without leaking" {
+test "memory_safety: composite list tree.fromBytes - malformed input errors without leaking" {
     const ListType = FixedListType(PoolExhaustionCheckpoint, 16, .{});
 
     var list: ListType.Type = .empty;
     defer list.deinit(std.testing.allocator);
     for (0..6) |i| try list.append(std.testing.allocator, .{ .epoch = @intCast(i), .root = [_]u8{@intCast(i)} ** 32 });
 
-    const bytes = try std.testing.allocator.alloc(u8, ListType.serializedSize(&list));
+    const bytes = try std.testing.allocator.alloc(u8, ListType.value.serializedSize(&list));
     defer std.testing.allocator.free(bytes);
-    _ = ListType.serializeIntoBytes(&list, bytes);
+    _ = ListType.value.toBytes(&list, bytes);
 
     var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 512 });
     defer pool.deinit();
@@ -1599,7 +1599,7 @@ test "memory_safety: TreeView composite list deserializeFromBytes - malformed in
     // never leak pool nodes either way.
     var len: usize = 0;
     while (len <= bytes.len) : (len += 1) {
-        const root = ListType.tree.deserializeFromBytes(&pool, bytes[0..len]) catch {
+        const root = ListType.tree.fromBytes(&pool, bytes[0..len]) catch {
             try std.testing.expectEqual(baseline, pool.getNodesInUse());
             continue;
         };
@@ -1629,19 +1629,19 @@ test "zero-limit lists hold no element and root at the empty-list root" {
         try std.testing.expectEqualSlices(u8, &empty_root, &L.default_root);
 
         var value = L.default_value;
-        defer L.deinit(allocator, &value);
-        try L.deserializeFromBytes(allocator, case[1], &value);
+        defer L.value.deinit(allocator, &value);
+        try L.bytes.toValue(allocator, case[1], &value);
         var root: [32]u8 = undefined;
-        try L.hashTreeRoot(&value, &root);
+        try L.value.hashTreeRoot(&value, &root);
         try std.testing.expectEqualSlices(u8, &empty_root, &root);
 
-        const node = try L.tree.deserializeFromBytes(&pool, case[1]);
+        const node = try L.tree.fromBytes(&pool, case[1]);
         defer pool.unref(node);
         try std.testing.expectEqualSlices(u8, &empty_root, node.getRoot(&pool));
 
         var one_element = L.default_value;
-        defer L.deinit(allocator, &one_element);
-        try std.testing.expect(std.meta.isError(L.deserializeFromBytes(allocator, case[2], &one_element)));
-        try std.testing.expect(std.meta.isError(L.tree.deserializeFromBytes(&pool, case[2])));
+        defer L.value.deinit(allocator, &one_element);
+        try std.testing.expect(std.meta.isError(L.bytes.toValue(allocator, case[2], &one_element)));
+        try std.testing.expect(std.meta.isError(L.tree.fromBytes(&pool, case[2])));
     }
 }

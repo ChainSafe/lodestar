@@ -303,12 +303,12 @@ pub const SignedBeaconBlock = ssz.VariableContainerType(struct {
 test "blinded block body should have the same root as the full body" {
     const body = BeaconBlockBody.default_value;
     var blinded_body = BlindedBeaconBlockBody.default_value;
-    try bellatrix.Transactions.hashTreeRoot(&body.execution_payload.transactions, &blinded_body.execution_payload_header.transactions_root);
-    try capella.Withdrawals.hashTreeRoot(&body.execution_payload.withdrawals, &blinded_body.execution_payload_header.withdrawals_root);
+    try bellatrix.Transactions.value.hashTreeRoot(&body.execution_payload.transactions, &blinded_body.execution_payload_header.transactions_root);
+    try capella.Withdrawals.value.hashTreeRoot(&body.execution_payload.withdrawals, &blinded_body.execution_payload_header.withdrawals_root);
 
     var full_root: [32]u8 = undefined;
     var blinded_root: [32]u8 = undefined;
-    try BeaconBlockBody.hashTreeRoot(&body, &full_root);
-    try BlindedBeaconBlockBody.hashTreeRoot(&blinded_body, &blinded_root);
+    try BeaconBlockBody.value.hashTreeRoot(&body, &full_root);
+    try BlindedBeaconBlockBody.value.hashTreeRoot(&blinded_body, &blinded_root);
     try std.testing.expectEqualSlices(u8, &full_root, &blinded_root);
 }

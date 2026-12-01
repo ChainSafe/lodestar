@@ -48,14 +48,14 @@ pub fn processAttestationPhase0(
         epoch_pending_attestations = try state.previousEpochPendingAttestations();
     }
 
-    if (!types.phase0.Checkpoint.equals(&data.source, &justified_checkpoint)) {
+    if (!types.phase0.Checkpoint.value.equals(&data.source, &justified_checkpoint)) {
         return error.InvalidAttestationSourceNotEqualToJustifiedCheckpoint;
     }
     try epoch_pending_attestations.pushValue(&pending_attestation);
 
     var indexed_attestation: types.phase0.IndexedAttestation.Type = undefined;
     try epoch_cache.computeIndexedAttestationPhase0(allocator, attestation, &indexed_attestation);
-    defer types.phase0.IndexedAttestation.deinit(allocator, &indexed_attestation);
+    defer types.phase0.IndexedAttestation.value.deinit(allocator, &indexed_attestation);
 
     if (!try isValidIndexedAttestation(
         .phase0,

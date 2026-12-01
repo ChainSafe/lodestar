@@ -16,14 +16,14 @@ test "Hasher should hash ordinary boolean lists as basic lists" {
     const allocator = std.testing.allocator;
 
     var value = BooleanList.default_value;
-    defer BooleanList.deinit(allocator, &value);
+    defer BooleanList.value.deinit(allocator, &value);
     try value.appendSlice(allocator, &.{ true, false, true });
 
     var scratch = try Hasher(BooleanList).init(allocator);
     defer scratch.deinit(allocator);
 
     var expected: [32]u8 = undefined;
-    try BooleanList.hashTreeRoot(&value, &expected);
+    try BooleanList.value.hashTreeRoot(&value, &expected);
 
     var actual: [32]u8 = undefined;
     try Hasher(BooleanList).hash(&scratch, &value, &actual);

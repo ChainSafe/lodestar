@@ -61,7 +61,7 @@ fn fuzzByteList(
     data: []const u8,
 ) void {
     var value: ByteListT.Type = ByteListT.Type.empty;
-    ByteListT.deserializeFromBytes(
+    ByteListT.bytes.toValue(
         allocator,
         data,
         &value,
@@ -70,7 +70,7 @@ fn fuzzByteList(
     // Postcondition: deserialized length within limit.
     assert(value.items.len <= ByteListT.limit);
     // Postcondition: round-trip size must match input.
-    const serialized_size = ByteListT.serializedSize(&value);
+    const serialized_size = ByteListT.value.serializedSize(&value);
     assert(serialized_size == data.len);
 
     // Round-trip invariant.
@@ -78,7 +78,7 @@ fn fuzzByteList(
         u8,
         serialized_size,
     ) catch return;
-    const written = ByteListT.serializeIntoBytes(
+    const written = ByteListT.value.toBytes(
         &value,
         output,
     );

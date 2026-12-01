@@ -577,9 +577,9 @@ pub fn CompositeChunks(
             }
 
             for (nodes, 0..) |node, i| {
-                errdefer if (comptime @hasDecl(ST.Element, "deinit")) {
+                errdefer if (comptime @hasDecl(ST.Element.value, "deinit")) {
                     for (values[0..i]) |*v| {
-                        ST.Element.deinit(allocator, v);
+                        ST.Element.value.deinit(allocator, v);
                     }
                 };
                 if (comptime isFixedType(ST.Element)) {
@@ -588,8 +588,8 @@ pub fn CompositeChunks(
                     // Initialize value before toValue for variable types
                     // (e.g. BitList fields need initialized ArrayList)
                     values[i] = ST.Element.init;
-                    errdefer if (comptime @hasDecl(ST.Element, "deinit")) {
-                        ST.Element.deinit(allocator, &values[i]);
+                    errdefer if (comptime @hasDecl(ST.Element.value, "deinit")) {
+                        ST.Element.value.deinit(allocator, &values[i]);
                     };
 
                     try ST.Element.tree.toValue(allocator, node, self.state.pool, &values[i]);

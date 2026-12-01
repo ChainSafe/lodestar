@@ -19,7 +19,7 @@ test "ArrayCompositeTreeView fromValue should support variable vectors" {
     const VectorType = VariableVectorType(Bytes, 2);
 
     var value = VectorType.default_value;
-    defer VectorType.deinit(allocator, &value);
+    defer VectorType.value.deinit(allocator, &value);
     try value[0].appendSlice(allocator, &[_]u8{ 1, 2 });
     try value[1].appendSlice(allocator, &[_]u8{ 3, 4, 5 });
 
@@ -27,10 +27,10 @@ test "ArrayCompositeTreeView fromValue should support variable vectors" {
     defer view.deinit();
 
     var roundtrip = VectorType.default_value;
-    defer VectorType.deinit(allocator, &roundtrip);
+    defer VectorType.value.deinit(allocator, &roundtrip);
     try view.toValue(allocator, &roundtrip);
 
-    try std.testing.expect(VectorType.equals(&value, &roundtrip));
+    try std.testing.expect(VectorType.value.equals(&value, &roundtrip));
 }
 
 test "TreeView vector composite element set/get/commit" {
@@ -73,7 +73,7 @@ test "TreeView vector composite element set/get/commit" {
 
     var expected: VectorType.Type = .{ v0, replacement };
     var expected_root: [32]u8 = undefined;
-    try VectorType.hashTreeRoot(&expected, &expected_root);
+    try VectorType.value.hashTreeRoot(&expected, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &actual_root);
 
     var roundtrip: VectorType.Type = undefined;
@@ -140,7 +140,7 @@ test "TreeView vector composite clearCache does not break subsequent commits" {
 
     var expected: VectorType.Type = .{ replacement, v1 };
     var expected_root: [32]u8 = undefined;
-    try VectorType.hashTreeRoot(&expected, &expected_root);
+    try VectorType.value.hashTreeRoot(&expected, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &actual_root);
 }
 
@@ -332,7 +332,7 @@ test "ArrayCompositeTreeView - serialize (ByteVector32 vector)" {
     };
 
     var value_serialized: [VecRootsType.fixed_size]u8 = undefined;
-    _ = VecRootsType.serializeIntoBytes(&value, &value_serialized);
+    _ = VecRootsType.value.toBytes(&value, &value_serialized);
 
     const tree_node = try VecRootsType.tree.fromValue(&pool, &value);
     var view = try VecRootsType.TreeView.init(allocator, &pool, tree_node);
@@ -375,7 +375,7 @@ test "ArrayCompositeTreeView - serialize (Container vector)" {
     };
 
     var value_serialized: [VecContainerType.fixed_size]u8 = undefined;
-    _ = VecContainerType.serializeIntoBytes(&value, &value_serialized);
+    _ = VecContainerType.value.toBytes(&value, &value_serialized);
 
     const tree_node = try VecContainerType.tree.fromValue(&pool, &value);
     var view = try VecContainerType.TreeView.init(allocator, &pool, tree_node);
