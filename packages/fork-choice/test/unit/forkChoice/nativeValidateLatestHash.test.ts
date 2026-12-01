@@ -11,7 +11,7 @@ import {
   PayloadStatus,
 } from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
-import {genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
+import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
 
 describe("NativeForkChoice validateLatestHash", () => {
   it("reports why a verdict is not applied instead of failing the node", () => {
@@ -50,6 +50,7 @@ describe("NativeForkChoice validateLatestHash", () => {
       currentJustifiedCheckpoint: genesisCheckpoint,
       finalizedCheckpoint: genesisCheckpoint,
       getBlockRootAtSlot: () => genesisRoot,
+      validatorCount: VALIDATOR_COUNT,
     } as unknown as IBeaconStateView;
     const {blockRoot} = forkChoice.onBlock(
       block,

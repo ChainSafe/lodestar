@@ -216,6 +216,7 @@ export class NativeForkChoice implements IForkChoice {
           : isGloasBlock(block)
             ? NativeExecutionStatus.Syncing
             : EXECUTION_STATUS_TO_NATIVE[block.executionStatus],
+        validatorCount: fcStore.justified.balances.length,
       },
       {
         justifiedBalances: (epoch, root) => this.provideJustifiedBalances(epoch, root),
@@ -290,6 +291,10 @@ export class NativeForkChoice implements IForkChoice {
     isHeadTimely?: boolean;
     notReorgedReason?: NotReorgedReason;
   } {
+    if (opt.mode === UpdateHeadOpt.GetProposerHead) {
+      // The tick into the proposal slot applies queued votes, which can move the head
+      this.updateTime(opt.slot);
+    }
     const canonicalHeadBlock = opt.mode === UpdateHeadOpt.GetPredictedProposerHead ? this.getHead() : this.updateHead();
     switch (opt.mode) {
       case UpdateHeadOpt.GetPredictedProposerHead:
@@ -322,7 +327,7 @@ export class NativeForkChoice implements IForkChoice {
 
   /**
    * Spec `get_proposer_head`. `msFromSlot` is how far into `slot` the proposer is, which the
-   * store reads from its own clock, so the clock is brought up to that moment first.
+   * store reads from its own clock, so fork choice is first brought up to that moment.
    */
   getProposerHead(
     headBlock: ProtoBlock,
@@ -342,6 +347,7 @@ export class NativeForkChoice implements IForkChoice {
       return {proposerHead: headBlock, isHeadTimely, notReorgedReason: NotReorgedReason.ParentBlockNotAvailable};
     }
 
+    this.updateTime(slot);
     this.store.onTick(this.store.timeAtSlotMs(slot) + Math.max(0, Math.floor(msFromSlot)));
     const decision = this.store.getProposerHead(headNode, slot);
     if (typeof decision === "string") {
@@ -814,6 +820,7 @@ export class NativeForkChoice implements IForkChoice {
             ? NativeExecutionStatus.Syncing
             : EXECUTION_STATUS_TO_NATIVE[executionStatus],
       arrivalMsIntoSlot: Math.max(0, Math.floor(receiveDelayMs)),
+      validatorCount: state.validatorCount,
     };
 
     let blockIndex: number;
@@ -822,7 +829,7 @@ export class NativeForkChoice implements IForkChoice {
     try {
       blockIndex = this.store.onBlock(summary);
     } catch (e) {
-      throw this.toInvalidBlockError(e, block, parentRootHex, parentHashHex);
+      throw this.toInvalidBlockError(e, block, blockRootHex, payloadBlockHash, parentRootHex, parentHashHex);
     } finally {
       // Checkpoints the store adopted during the call are mirrored while the state is at hand
       this.syncCheckpoints();
@@ -884,7 +891,7 @@ export class NativeForkChoice implements IForkChoice {
 
     this.insertBlock(blockIndex, protoBlock);
     this.refreshExecutionStatuses();
-    return protoBlock;
+    return {...(this.nodes[blockIndex * 3 + SPEC_PENDING] as ProtoBlock)};
   }
 
   onAttestation(attestation: IndexedAttestation, _attDataRoot: string, forceImport?: boolean): void {
@@ -985,7 +992,11 @@ export class NativeForkChoice implements IForkChoice {
     }
     if (this.nodes[blockIndex * 3 + SPEC_FULL] === undefined) {
       this.mutated();
-      this.store.onExecutionPayload(fromHex(blockRoot), EXECUTION_STATUS_TO_NATIVE[executionStatus]);
+      try {
+        this.store.onExecutionPayload(fromHex(blockRoot), EXECUTION_STATUS_TO_NATIVE[executionStatus]);
+      } catch (e) {
+        throw toPayloadDeliveryError(e, blockRoot, executionPayloadBlockHash);
+      }
       this.nodes[blockIndex * 3 + SPEC_FULL] = {
         ...pendingNode,
         payloadStatus: PayloadStatus.FULL,
@@ -1711,6 +1722,8 @@ export class NativeForkChoice implements IForkChoice {
   private toInvalidBlockError(
     e: unknown,
     block: BeaconBlock,
+    blockRootHex: RootHex,
+    payloadBlockHash: Uint8Array | undefined,
     parentRootHex: RootHex,
     parentHashHex: RootHex | null
   ): unknown {
@@ -1747,7 +1760,7 @@ export class NativeForkChoice implements IForkChoice {
           err: {code: InvalidBlockCode.NOT_FINALIZED_DESCENDANT, finalizedRoot: finalized.rootHex},
         });
       default:
-        return e;
+        return toPayloadDeliveryError(e, blockRootHex, toRootHex(payloadBlockHash ?? ZERO_HASH));
     }
   }
 
@@ -1826,6 +1839,24 @@ function balanceSourceOf(state: IBeaconStateView): BalanceSource {
 /** The Zig error name of a failed native call */
 function nativeErrorCode(e: unknown): string | undefined {
   return (e as {code?: string}).code;
+}
+
+/** Errors of the store rejecting a payload that a block or its envelope delivers */
+function toPayloadDeliveryError(e: unknown, root: RootHex, hash: RootHex): unknown {
+  switch (nativeErrorCode(e)) {
+    case "PayloadInvalidToValid":
+      return new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_BLOCK,
+        err: {code: InvalidBlockCode.EXECUTION_INVALID, root, hash},
+      });
+    case "PayloadParentMismatch":
+      return new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_BLOCK,
+        err: {code: InvalidBlockCode.PAYLOAD_PARENT_MISMATCH, root, hash},
+      });
+    default:
+      return e;
+  }
 }
 
 /** Slashings may carry their attestation data with bigint slots and epochs */

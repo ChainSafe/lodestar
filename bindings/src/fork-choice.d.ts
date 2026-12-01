@@ -47,6 +47,8 @@ export interface BlockSummary {
   executionStatus: ExecutionStatus;
   /** Milliseconds into the block's slot at which it arrived. Defaults to the store's time */
   arrivalMsIntoSlot?: number;
+  /** Post-state registry length. Attesting indices are bounded by the largest seen, plus the validators epoch transitions since finality may add */
+  validatorCount: number;
 }
 
 /**
