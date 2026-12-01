@@ -55,14 +55,14 @@ test "ProgressiveByteListType should match uint8 list roots through its tree vie
             try value.resize(allocator, length);
             for (value.items, 0..) |*byte, i| byte.* = @truncate(i);
             var expected: [32]u8 = undefined;
-            try Numbers.hashTreeRoot(allocator, &value, &expected);
+            try Numbers.hashTreeRoot(&value, &expected);
             const view = try Bytes.TreeView.fromValue(allocator, &pool, &value);
             defer view.deinit();
             try testing.expectEqualSlices(u8, &expected, try view.hashTreeRoot());
             if (length > 0) {
                 try view.set(length - 1, 77);
                 value.items[length - 1] = 77;
-                try Numbers.hashTreeRoot(allocator, &value, &expected);
+                try Numbers.hashTreeRoot(&value, &expected);
                 try testing.expectEqualSlices(u8, &expected, try view.hashTreeRoot());
             }
         }
