@@ -21,7 +21,7 @@ Typescript implementation of the Ethereum Consensus builder client.
 
 ## Limitations
 
-- The value of a won bid is reserved until the builder state is polled, once per epoch, and its payment is assumed to be part of the polled state from then on. If the block that selected the bid is not part of the chain of that state and becomes canonical later, the builder may bid more than it can pay until the next poll. The beacon node rejects such a bid.
+- Won bids stay reserved until the builder state is polled, once per epoch. A win up to the slot of the polled head is then treated as paid in that state. If its block was not in the chain of that head and becomes canonical later, its payment is counted nowhere until the next poll, so the builder may bid more than it can cover. The beacon node rejects such bids.
 
 ## License
 
