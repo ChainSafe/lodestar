@@ -3,7 +3,6 @@ const TypeKind = @import("type_kind.zig").TypeKind;
 const isBasicType = @import("type_kind.zig").isBasicType;
 const isFixedType = @import("type_kind.zig").isFixedType;
 const canMemcpySsz = @import("type_kind.zig").canMemcpySsz;
-const ByteType = @import("uint.zig").ByteType;
 const VariableElementIterator = @import("variable_element_iterator.zig").VariableElementIterator;
 const MerkleAccumulator = @import("hashing").MerkleAccumulator;
 const mixInLength = @import("hashing").mixInLength;
@@ -37,9 +36,6 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
         }
         if (_limit < 0) {
             @compileError("limit must not be negative");
-        }
-        if (ST == ByteType()) {
-            @compileError("use ByteListType: the JSON mapping writes a Byte list as one hex string");
         }
         if (_opts.chunked_leaf and !isBasicType(ST)) {
             @compileError("FixedListType: opts.chunked_leaf=true requires isBasicType(Element)");

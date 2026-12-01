@@ -5,7 +5,6 @@ const expectEqualRoots = @import("test_utils.zig").expectEqualRoots;
 const expectEqualSerialized = @import("test_utils.zig").expectEqualSerialized;
 const Node = @import("persistent_merkle_tree").Node;
 const UintType = @import("uint.zig").UintType;
-const ByteType = @import("uint.zig").ByteType;
 
 fn testFixed(
     allocator: std.mem.Allocator,
@@ -205,45 +204,4 @@ test "UintType - default_root" {
 
     try Uint16.hashTreeRoot(&Uint16.default_value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &Uint16.default_root);
-}
-
-test "ByteType encodes as Uint8 but writes JSON as hex" {
-    const allocator = std.testing.allocator;
-    const Byte = ByteType();
-    const value: u8 = 0xab;
-
-    var serialized: [1]u8 = undefined;
-    _ = Byte.serializeIntoBytes(&value, &serialized);
-    var root: [32]u8 = undefined;
-    try Byte.hashTreeRoot(&value, &root);
-    var uint8_root: [32]u8 = undefined;
-    try UintType(8).hashTreeRoot(&value, &uint8_root);
-    try std.testing.expectEqualSlices(u8, &.{0xab}, &serialized);
-    try std.testing.expectEqualSlices(u8, &uint8_root, &root);
-
-    var output: std.Io.Writer.Allocating = .init(allocator);
-    defer output.deinit();
-    var writer: std.json.Stringify = .{ .writer = &output.writer };
-    try Byte.serializeIntoJson(&writer, &value);
-    try std.testing.expectEqualStrings("\"0xab\"", output.written());
-
-    const cases = .{
-        .{ "\"0x0f\"", @as(anyerror!u8, 0x0f) },
-        .{ "\"0f\"", @as(anyerror!u8, error.invalidJson) },
-        .{ "\"0x0\"", @as(anyerror!u8, error.invalidJson) },
-        .{ "\"0x100\"", @as(anyerror!u8, error.invalidJson) },
-        .{ "\"15\"", @as(anyerror!u8, error.invalidJson) },
-        .{ "\"0x+f\"", @as(anyerror!u8, error.InvalidCharacter) },
-    };
-    inline for (cases) |case| {
-        var scanner = std.json.Scanner.initCompleteInput(allocator, case[0]);
-        defer scanner.deinit();
-        var decoded: u8 = undefined;
-        if (case[1]) |expected| {
-            try Byte.deserializeFromJson(&scanner, &decoded);
-            try std.testing.expectEqual(expected, decoded);
-        } else |err| {
-            try std.testing.expectError(err, Byte.deserializeFromJson(&scanner, &decoded));
-        }
-    }
 }

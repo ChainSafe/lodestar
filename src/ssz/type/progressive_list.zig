@@ -3,7 +3,6 @@ const TypeKind = @import("type_kind.zig").TypeKind;
 const isBasicType = @import("type_kind.zig").isBasicType;
 const isFixedType = @import("type_kind.zig").isFixedType;
 const canMemcpySsz = @import("type_kind.zig").canMemcpySsz;
-const ByteType = @import("uint.zig").ByteType;
 const VariableElementIterator = @import("variable_element_iterator.zig").VariableElementIterator;
 const mixInLength = @import("hashing").mixInLength;
 const maxChunksToDepth = @import("hashing").maxChunksToDepth;
@@ -24,9 +23,6 @@ pub fn FixedProgressiveListType(comptime ST: type, comptime _opts: TypeOpts) typ
     comptime {
         if (!isFixedType(ST)) {
             @compileError("ST must be fixed type");
-        }
-        if (ST == ByteType()) {
-            @compileError("use ProgressiveByteListType: the JSON mapping writes a Byte list as one hex string");
         }
         if (_opts.chunked_leaf and !isBasicType(ST)) {
             @compileError("chunked_leaf requires basic elements");

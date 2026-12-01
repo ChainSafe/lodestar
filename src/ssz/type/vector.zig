@@ -3,7 +3,6 @@ const TypeKind = @import("type_kind.zig").TypeKind;
 const isBasicType = @import("type_kind.zig").isBasicType;
 const isFixedType = @import("type_kind.zig").isFixedType;
 const canMemcpySsz = @import("type_kind.zig").canMemcpySsz;
-const ByteType = @import("uint.zig").ByteType;
 const VariableElementIterator = @import("variable_element_iterator.zig").VariableElementIterator;
 const merkleize = @import("hashing").merkleize;
 const maxChunksToDepth = @import("hashing").maxChunksToDepth;
@@ -23,9 +22,6 @@ pub fn FixedVectorType(comptime ST: type, comptime _length: comptime_int, compti
         }
         if (_length <= 0) {
             @compileError("length must be greater than 0");
-        }
-        if (ST == ByteType()) {
-            @compileError("use ByteVectorType: the JSON mapping writes a Byte vector as one hex string");
         }
         if (_opts.chunked_leaf and !isBasicType(ST)) {
             @compileError("FixedVectorType: opts.chunked_leaf=true requires isBasicType(Element)");
