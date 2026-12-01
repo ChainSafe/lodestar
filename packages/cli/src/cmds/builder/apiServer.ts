@@ -4,6 +4,7 @@ import {ApiError, FastifyRoute} from "@lodestar/api/server";
 import {RestApiServer, RestApiServerModules, RestApiServerOpts} from "@lodestar/beacon-node";
 import {BuilderApi} from "@lodestar/builder";
 import {ChainForkConfig} from "@lodestar/config";
+import {isValidatePubkeyHex} from "../../util/index.js";
 
 export const builderRestApiServerOptsDefault: RestApiServerOpts = {
   address: "127.0.0.1",
@@ -49,14 +50,15 @@ export class BuilderRestApiServer extends RestApiServer {
         return;
       }
 
-      const {slot, proposer_pubkey: proposer} = (req.params ?? {}) as {slot?: number; proposer_pubkey?: string};
+      // Path params are still as sent by the caller if the request was rejected before they were validated
+      const {slot, proposer_pubkey: proposer} = (req.params ?? {}) as {slot?: unknown; proposer_pubkey?: unknown};
       const dateMs = Number(req.headers[DATE_MILLISECONDS_HEADER]);
       // Routes without path params or timing headers leave the fields they do not have undefined
       const logCtx = {
         operationId,
         status: res.statusCode,
-        slot,
-        proposer,
+        slot: typeof slot === "number" ? slot : undefined,
+        proposer: typeof proposer === "string" && isValidatePubkeyHex(proposer) ? proposer : undefined,
         userAgent: req.headers[USER_AGENT_HEADER],
         // The proxies in front of the builder API pass on the address of the caller
         ip: firstHeaderValue(req.headers[CF_CONNECTING_IP_HEADER] ?? req.headers[FORWARDED_FOR_HEADER]) ?? req.ip,

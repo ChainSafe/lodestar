@@ -103,6 +103,42 @@ describe("cmds / builder / api server", () => {
     expect(context.transitMs).toBeGreaterThanOrEqual(40);
   });
 
+  it("does not log a path param that is not valid", async () => {
+    const logger = testLogger();
+    const info = vi.spyOn(logger, LogLevel.info);
+    const root = toHex(Buffer.alloc(32, 2));
+    server = new TestBuilderRestApiServer(
+      {},
+      {
+        config,
+        logger,
+        metrics: null,
+        api: {
+          status: vi.fn(),
+          getExecutionPayloadBid: vi.fn(),
+          submitSignedBeaconBlock: vi.fn(),
+          submitBuilderPreferences: vi.fn(),
+        },
+      }
+    );
+
+    const res = await server.inject({
+      method: "POST",
+      url: `/eth/v1/builder/execution_payload_bid/not-a-slot/${root}/${root}/not-a-pubkey`,
+      headers: {"Eth-Consensus-Version": "gloas"},
+      payload: ssz.gloas.SignedBuilderRequestAuth.toJson(ssz.gloas.SignedBuilderRequestAuth.defaultValue()) as object,
+    });
+
+    expect(res.statusCode).toBe(400);
+    const context = info.mock.calls.find(([message]) => message === "Builder API request")?.[1] as Record<
+      string,
+      unknown
+    >;
+    expect(context.operationId).toBe("getExecutionPayloadBid");
+    expect(context.slot).toBeUndefined();
+    expect(context.proposer).toBeUndefined();
+  });
+
   it("returns the status code of a rejected request", async () => {
     const submitBuilderPreferences = vi.fn().mockRejectedValue(new ApiError(401, "signature verification failed"));
 
