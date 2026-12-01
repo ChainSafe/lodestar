@@ -203,12 +203,12 @@ export class ForkChoiceExecutionEngine {
           ExecutionInvalidSource.forkchoiceUpdated
         );
       } else if (status === ExecutionPayloadStatus.VALID && executionStatus === ExecutionStatus.Syncing) {
-        // EMPTY descendants inherit the execution hash. Only its FULL owner receives the IL verdict.
-        let owner: ProtoBlock | null = inclusionListSatisfied == null ? null : node;
-        while (owner !== null && owner.payloadStatus !== PayloadStatus.FULL) {
-          owner = this.forkChoice.getBlockHexAndBlockHash(owner.parentRoot, headBlockHash);
+        // An EMPTY head inherits its execution hash from a FULL ancestor.
+        let block: ProtoBlock | null = inclusionListSatisfied == null ? null : node;
+        while (block !== null && block.payloadStatus !== PayloadStatus.FULL) {
+          block = this.forkChoice.getBlockHexAndBlockHash(block.parentRoot, headBlockHash);
         }
-        const optimisticOwner = owner?.executionStatus === ExecutionStatus.Syncing ? owner : null;
+        const fullBlock = block?.executionStatus === ExecutionStatus.Syncing ? block : null;
         const result = this.forkChoice.validateLatestHash({
           executionStatus: ExecutionStatus.Valid,
           latestValidExecHash: headBlockHash,
@@ -218,13 +218,13 @@ export class ForkChoiceExecutionEngine {
           this.logNotApplied(result, {source: ExecutionInvalidSource.forkchoiceUpdated, headBlockRoot, headBlockHash});
           return;
         }
-        if (optimisticOwner !== null && inclusionListSatisfied != null) {
+        if (fullBlock !== null && inclusionListSatisfied != null) {
           const changed = this.forkChoice.recordPayloadInclusionListSatisfaction(
-            optimisticOwner.blockRoot,
+            fullBlock.blockRoot,
             inclusionListSatisfied
           );
           // The inclusion list only affects the FULL/EMPTY choice in the payload's slot and the next slot.
-          if (changed && !inclusionListSatisfied && optimisticOwner.slot + 1 >= this.forkChoice.getTime()) {
+          if (changed && !inclusionListSatisfied && fullBlock.slot + 1 >= this.forkChoice.getTime()) {
             this.recomputeHeadAfterExecutionResponse(ForkchoiceCaller.inclusionList);
           }
         }

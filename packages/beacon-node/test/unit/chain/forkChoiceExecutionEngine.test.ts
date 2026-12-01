@@ -149,8 +149,8 @@ describe("ForkChoiceExecutionEngine", () => {
     );
 
     it.each([ExecutionStatus.Syncing, ExecutionStatus.Valid])(
-      "VALID on an EMPTY head with a %s FULL owner",
-      async (ownerStatus) => {
+      "VALID on an EMPTY head whose FULL parent has execution status %s",
+      async (parentExecutionStatus) => {
         const parentRoot = "0x" + "ff".repeat(32);
         const {engine, getBlockHexAndBlockHash, recordPayloadInclusionListSatisfaction, validateLatestHash} = setup(
           ExecutionStatus.Syncing,
@@ -168,14 +168,14 @@ describe("ForkChoiceExecutionEngine", () => {
               [parentRoot]: {
                 blockRoot: parentRoot,
                 payloadStatus: PayloadStatus.FULL,
-                executionStatus: ownerStatus,
+                executionStatus: parentExecutionStatus,
               },
             })[root] ?? null
         );
 
         await notifyFcu(engine);
         expect(getBlockHexAndBlockHash).toHaveBeenCalledWith(parentRoot, headBlockHash);
-        if (ownerStatus === ExecutionStatus.Syncing) {
+        if (parentExecutionStatus === ExecutionStatus.Syncing) {
           expect(recordPayloadInclusionListSatisfaction).toHaveBeenCalledExactlyOnceWith(parentRoot, false);
         } else {
           expect(recordPayloadInclusionListSatisfaction).not.toHaveBeenCalled();
