@@ -607,12 +607,13 @@ describe("SignedExecutionPayloadEnvelope SSZ serialized picking", () => {
   for (const fork of ["gloas", "pq"] as const) {
     for (const count of [0, 1, 3, 1000]) {
       it(`getTransactionCountFromExecutionPayloadEnvelopeSerialized - ${fork} ${count} transactions`, () => {
-        const envelope = ssz[fork].SignedExecutionPayloadEnvelope.defaultValue();
+        const type = ssz[fork].SignedExecutionPayloadEnvelope as typeof ssz.gloas.SignedExecutionPayloadEnvelope;
+        const envelope = type.defaultValue();
         envelope.message.payload.extraData = new Uint8Array(5);
         envelope.message.payload.transactions = SerializedList.fromArray(
           Array.from({length: count}, (_, i) => new Uint8Array(i + 1))
         );
-        const bytes = ssz[fork].SignedExecutionPayloadEnvelope.serialize(envelope);
+        const bytes = type.serialize(envelope);
 
         expect(getTransactionCountFromExecutionPayloadEnvelopeSerialized(bytes)).toBe(count);
       });
