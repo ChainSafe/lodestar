@@ -282,15 +282,15 @@ test "a probe is answered past what the peer holds only against a claim sent to 
     try w.store(g, 0, 50);
     try w.node.pairs.setPeerHas(.{ 1, g }, .{ .bits = .singleton(0), .ttl = 3 });
 
-    _ = try w.node.probe_answers.insert(.{ 1, g, 0 });
+    try testing.expect(try w.node.addProbeAnswer(1, g, 0));
     try testing.expect(w.node.enqueue(1, chunkItem(g, 0, true), false));
     try testing.expectEqual(@as(usize, 0), w.drain(1));
     try testing.expect(w.node.probe_answers.isEmpty());
 
     try testing.expect(w.node.enqueue(1, .fromHave(.initHolding(g, .singleton(0), true, false)), true));
     try testing.expectEqual(@as(usize, 0), w.drain(1));
-    try testing.expect(w.node.pairs.claimSent(.{ 1, g }));
-    _ = try w.node.probe_answers.insert(.{ 1, g, 0 });
+    try testing.expect(w.node.pairs.claimSent(.{ 1, g }, w.node.groups.get(&g).?.generation));
+    try testing.expect(try w.node.addProbeAnswer(1, g, 0));
     try testing.expect(w.node.enqueue(1, chunkItem(g, 0, true), false));
     try testing.expectEqual(@as(usize, 1), w.drain(1));
     try testing.expect(w.node.probe_answers.isEmpty());
@@ -326,7 +326,7 @@ test "an ask starts its promise when it is written, or is not written" {
     const entry = try expectSend(w.next(1));
     // Index 0 is held: it is not asked for.
     try testing.expect(entry.wants.data[0].bits.eql(&FiniteBitmap.fromIndices(&.{ 3, 4 })));
-    try testing.expectEqual(@as(usize, 2), w.node.promises.countOf(1));
+    try testing.expectEqual(@as(u32, 2), w.node.accounts.count(1, .promises));
     try testing.expectEqual(@as(usize, 2), w.node.timers.len());
     const token = w.node.promises.get(.init(g, 3), 1).?;
     try testing.expectEqual(@as(?types.Timestamp, w.now + w.policy.type_params.promise), w.node.timers.deadlineOf(token));
@@ -478,13 +478,11 @@ test "answers owed to one peer leave room for another, and one past the share is
     const pairs = w.node.config.capacities.max_owed_pairs;
     var refused: u64 = 0;
     for (0..pairs + 10) |tag| {
-        w.node.sends.oweAnswer(1, group(@intCast(tag)), 1, false) catch {
-            refused += 1;
-        };
+        if (w.node.sends.oweAnswer(1, group(@intCast(tag)), 1, false)) |_| {} else |_| refused += 1;
     }
     try testing.expectEqual(@as(u64, pairs + 10 - w.node.sends.owed_answers.share), refused);
     try testing.expectEqual(refused, w.node.sends.dropped_answers);
-    try w.node.sends.oweAnswer(2, group(0), 1, false);
+    _ = try w.node.sends.oweAnswer(2, group(0), 1, false);
     try testing.expect(w.node.sends.owed_answers.any(2));
 }
 
@@ -539,13 +537,6 @@ test "a join is owed past the owed relations" {
     const queue = w.node.sends.queue.get(2).?;
     try testing.expectEqual(room, queue.owed_relations.len);
     try testing.expect(!w.node.sends.sendRelation(2, prune(std.math.maxInt(u16))));
-
-    var pairs = w.node.sends.owedPairs(2, support.object_type);
-    var families: usize = 0;
-    while (pairs.next()) |pair| : (families += 1) try testing.expectEqual(@as(types.FamilyId, @intCast(families)), pair[0]);
-    try testing.expectEqual(room, families);
-    var none = w.node.sends.owedPairs(2, 5);
-    try testing.expect(none.next() == null);
 
     // Our JOIN is owed behind them, and the link waits for it.
     try testing.expect(try sendOurJoin(&w, 2));
@@ -602,10 +593,10 @@ test "what waits of a cancelled group is never written, and its holdings still l
     try testing.expect(w.node.enqueue(1, .fromHave(.initOffer(dead, .singleton(1))), true));
     try testing.expect(w.node.enqueue(1, .fromHave(.initHolding(dead, .singleton(0), false, false)), true));
     try w.node.owe(1, dead, .singleton(1));
-    try w.node.sends.oweAnswer(1, dead, 1, false);
+    _ = try w.node.sends.oweAnswer(1, dead, 1, false);
     try testing.expect(w.node.enqueue(2, chunkItem(dead, 0, true), false));
 
-    w.node.sends.cancelGroup(dead, 1);
+    try w.node.sends.cancelGroup(dead, 1);
 
     var chunks: usize = 0;
     var holdings: usize = 0;
@@ -648,7 +639,7 @@ test "what waits of a cancelled group is never written, and its holdings still l
     try testing.expectEqual(@as(usize, 1), entry.haves.len);
 }
 
-test "a cancellation with no room of its own cancels every group's older items" {
+test "a cancellation with no room is refused, and cancels nothing of another group" {
     var config = support.smallConfig();
     config.capacities.max_groups = 1;
     var w = try world(config, 1);
@@ -657,17 +648,18 @@ test "a cancellation with no room of its own cancels every group's older items" 
     try w.store(bystander, 0, 10);
     try testing.expect(w.node.enqueue(1, chunkItem(bystander, 0, true), false));
     try testing.expect(w.node.enqueue(1, .fromPrune(.{}), false));
-    for (1..4) |tag| w.node.sends.cancelGroup(group(@intCast(tag)), 1);
+    for (1..3) |tag| try w.node.sends.cancelGroup(group(@intCast(tag)), 1);
+    try testing.expect(!w.node.sends.canCancel(&group(3)));
+    try testing.expectError(error.Full, w.node.sends.cancelGroup(group(3), 1));
     try testing.expectEqual(@as(usize, 2), w.node.sends.cancelled.len());
-    try testing.expect(w.node.sends.cancel_floor > 0);
-    try testing.expect(!w.node.sends.liveEpoch(&group(3), 1));
+    // The group that was not cancelled is live, and so is the bystander.
+    try testing.expect(w.node.sends.liveEpoch(&group(3), 1));
+    try testing.expect(!w.node.sends.liveEpoch(&group(2), 1));
 
     const entry = try expectSend(w.next(1));
-    try testing.expect(entry.chunk == null);
-    try testing.expectEqual(@as(usize, 1), entry.prunes.len);
+    try testing.expect(entry.chunk.?.group.eql(&bystander));
+    try testing.expectEqual(@as(usize, 1), (try expectSend(w.next(1))).prunes.len);
     try testing.expect(w.next(1) == .empty);
-    try testing.expect(w.node.enqueue(1, chunkItem(bystander, 0, true), false));
-    try testing.expectEqual(@as(usize, 1), w.drain(1));
 }
 
 test "writers take turns" {
@@ -760,4 +752,268 @@ test "the window's bytes are tracked through a run of writes, holdings, timeouts
     } else return error.TestUnexpectedResult;
     try testing.expect(w.node.sends.sent.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.node.sends.waiters.len);
+}
+
+test "a writer's call is bounded: answers the peer holds since are passed over in steps, and none owed is lost" {
+    var w = try world(support.smallConfig(), 1);
+    defer w.deinit(gpa);
+    // More answers owed than one call looks at, all but the last of chunks
+    // the peer has reported holding since.
+    const last = group(8);
+    for (0..8) |tag| {
+        const g = group(@intCast(tag + 1));
+        for (0..10) |index| {
+            try w.store(g, @intCast(index), 10);
+            _ = try w.node.sends.oweAnswer(1, g, @intCast(index), false);
+        }
+        try w.node.pairs.setPeerHas(.{ 1, g }, .{ .bits = .allBits(if (tag == 7) 9 else 64), .ttl = 3 });
+    }
+    try testing.expect(w.node.hasPending(1));
+    var again: usize = 0;
+    var sent: usize = 0;
+    for (0..64) |_| {
+        switch (w.next(1)) {
+            .again => {
+                again += 1;
+                try testing.expect(w.node.hasPending(1) and w.node.sends.hasOwedAnswers(1));
+                try testing.expectEqual(@as(?PeerId, 1), w.node.nextWritablePeer());
+            },
+            .send => |entry| {
+                sent += 1;
+                try testing.expect(entry.chunk.?.group.eql(&last) and entry.chunk.?.index == 9);
+            },
+            .wait => return error.TestUnexpectedResult,
+            .empty => break,
+        }
+    }
+    try testing.expect(again >= 1);
+    try testing.expectEqual(@as(usize, 1), sent);
+    try testing.expect(!w.node.sends.hasOwedAnswers(1) and !w.node.hasPending(1));
+    try testing.expectEqual(@as(u64, 0), w.node.sends.dropped_answers);
+}
+
+test "a writer that looks at one item a call still writes everything" {
+    var config = support.smallConfig();
+    config.writer_steps = 1;
+    var w = try world(config, 1);
+    defer w.deinit(gpa);
+    const g = group(1);
+    for (0..6) |index| {
+        try w.store(g, @intCast(index), 10);
+        try testing.expect(w.node.enqueue(1, chunkItem(g, @intCast(index), true), false));
+    }
+    try w.node.pairs.setPeerHas(.{ 1, g }, .{ .bits = .fromIndices(&.{ 0, 2, 4 }), .ttl = 3 });
+    try w.node.owe(1, g, .singleton(7));
+    const sent = w.take(1);
+    try testing.expectEqual(@as(usize, 3), sent.chunks);
+    try testing.expect(sent.pushed.eql(&Bitmap.fromIndices(&.{ 1, 3, 5 })));
+    try testing.expectEqual(@as(usize, 1), sent.offers);
+    try testing.expect(w.next(1) == .empty and !w.node.hasPending(1));
+}
+
+test "the urgent lane takes control only" {
+    var w = try world(support.smallConfig(), 1);
+    defer w.deinit(gpa);
+    const g = group(1);
+    try w.store(g, 0, 10);
+    // A chunk there would leave with no window room taken and no record.
+    try testing.expect(!w.node.enqueue(1, chunkItem(g, 0, true), true));
+    try testing.expect(w.node.sends.queue.get(1).?.urgent.isEmpty() and !w.node.hasPending(1));
+    try testing.expect(w.node.enqueue(1, chunkItem(g, 0, true), false));
+    try testing.expectEqual(@as(usize, 1), w.drain(1));
+    try testing.expectEqual(@as(usize, 10), w.node.sends.in_flight);
+    try expectWindowTracked(&w);
+}
+
+test "one peer holds its share of the window at most, and holds up no other" {
+    var config = support.smallConfig();
+    config.window_peer_pct = 50;
+    const quarter: u32 = @intCast(config.windowBytes() / 4);
+    var w = try world(config, 2);
+    defer w.deinit(gpa);
+    const g = group(1);
+    for (0..6) |index| try w.store(g, @intCast(index), quarter);
+    for (0..3) |index| try testing.expect(w.node.enqueue(1, chunkItem(g, @intCast(index), true), false));
+    for (3..5) |index| try testing.expect(w.node.enqueue(2, chunkItem(g, @intCast(index), true), false));
+
+    // The peer reports nothing: half the window is the most it holds.
+    try testing.expect(w.next(1) == .send and w.next(1) == .send);
+    try testing.expect(w.next(1) == .wait);
+    try testing.expectEqual(@as(usize, 2 * quarter), w.node.sends.in_flight_of[1]);
+    // It waits on its own share, outside the line the others wait in.
+    try testing.expect(!w.node.sends.inLine(1) and !w.node.hasPending(1));
+    try testing.expect(w.next(2) == .send and w.next(2) == .send);
+    try testing.expect(w.next(2) == .empty);
+    try expectWindowTracked(&w);
+
+    // What frees its own room wakes it: here the timeout of its writes.
+    _ = w.advance(config.window_timeout, 16);
+    try testing.expect(w.node.hasPending(1));
+    try testing.expect(w.next(1) == .send);
+    try testing.expectEqual(@as(usize, quarter), w.node.sends.in_flight);
+    try expectWindowTracked(&w);
+}
+
+test "one peer holds its share of the records of what is in flight at most" {
+    var config = support.smallConfig();
+    config.capacities.max_sent_per_peer = 2;
+    var w = try world(config, 2);
+    defer w.deinit(gpa);
+    const g = group(1);
+    for (0..4) |index| try w.store(g, @intCast(index), 1);
+    for (0..3) |index| try testing.expect(w.node.enqueue(1, chunkItem(g, @intCast(index), true), false));
+    try testing.expect(w.node.enqueue(2, chunkItem(g, 3, true), false));
+    try testing.expect(w.next(1) == .send and w.next(1) == .send);
+    try testing.expect(w.next(1) == .wait);
+    try testing.expectEqual(@as(usize, 2), w.node.sends.sent_of[1]);
+    try testing.expect(!w.node.sends.inLine(1));
+    try testing.expect(w.next(2) == .send);
+    // A holding of the peer's frees a record, and wakes its writer.
+    w.node.holdingReleases(1, g, &.singleton(0), w.catalog());
+    try testing.expect(w.node.hasPending(1));
+    try testing.expect(w.next(1) == .send);
+    try testing.expectEqual(@as(usize, 2), w.node.sends.sent_of[1]);
+    w.node.disconnectPeer(1, w.now);
+    try testing.expectEqual(@as(usize, 0), w.node.sends.sent_of[1]);
+    try expectWindowTracked(&w);
+}
+
+test "window room is taken with checked arithmetic" {
+    var config = support.smallConfig();
+    config.window_enabled = false;
+    var w = try world(config, 2);
+    defer w.deinit(gpa);
+    const huge = std.math.maxInt(usize) - 5;
+    try testing.expect(w.node.sends.acquireRoom(1, huge, .free));
+    // The sum is past `usize`: it fits no window, and nothing wraps.
+    try testing.expect(!w.node.sends.acquireRoom(2, 10, .free));
+    try testing.expect(w.node.sends.inLine(2));
+    try testing.expectEqual(huge, w.node.sends.in_flight);
+    w.node.sends.freeRoom(1, huge);
+    try testing.expect(w.node.sends.acquireRoom(2, 10, .free));
+    w.node.sends.freeRoom(2, 10);
+}
+
+test "a claim of a whole group leaves only with its record, under the group's record of the time" {
+    var w = try world(support.smallConfig(), 1);
+    defer w.deinit(gpa);
+    const g = group(1);
+    try w.store(g, 0, 10);
+    const claim: Queued = .fromHave(.initHolding(g, .singleton(0), true, false));
+
+    // The peer's share of the pairs is full: the claim has no record, and
+    // is not made. The holding leaves without it.
+    const share = w.node.pairs.share.records;
+    for (0..share) |tag| try w.node.pairs.setOfferAt(.{ 1, group(@intCast(100 + tag)) }, w.now);
+    try testing.expect(w.node.enqueue(1, claim, true));
+    var sent = w.take(1);
+    try testing.expect(sent.holdings == 1 and !sent.claim_all);
+    try testing.expectEqual(@as(u64, 1), w.node.claims_unsent);
+    const generation = w.node.groups.get(&g).?.generation;
+    try testing.expect(!w.node.pairs.claimSent(.{ 1, g }, generation));
+
+    _ = w.node.pairs.takeOffered(.{ 1, group(100) });
+    try testing.expect(w.node.enqueue(1, claim, true));
+    sent = w.take(1);
+    try testing.expect(sent.claim_all and w.node.pairs.claimSent(.{ 1, g }, generation));
+
+    // A holding that waits past its group's end still leaves, without the
+    // claim, and leaves no record of one behind the pass that cleared the
+    // pair: a later group of the id has no claim made to the peer.
+    try testing.expect(w.node.enqueue(1, claim, true));
+    try w.node.retireGroup(g, w.now);
+    w.settle();
+    try testing.expect(!w.node.pairs.recs.containsKey(.{ 1, g }));
+    sent = w.take(1);
+    try testing.expect(sent.holdings == 1 and !sent.claim_all);
+    try testing.expect(!w.node.pairs.recs.containsKey(.{ 1, g }));
+    _ = w.node.tombstones.remove(g);
+    try w.store(g, 0, 10);
+    const later = w.node.groups.get(&g).?.generation;
+    try testing.expect(later != generation and !w.node.pairs.claimSent(.{ 1, g }, later));
+}
+
+test "what a full ring of single chunks lets go is counted, and told for an answer" {
+    var w = try world(support.smallConfig(), 1);
+    defer w.deinit(gpa);
+    const ring = w.node.config.capacities.max_owed_single_per_peer;
+    for (0..ring) |tag| {
+        try testing.expectEqual(.kept, try w.node.sends.oweAnswer(1, group(@intCast(tag + 1)), 0, true));
+        try w.node.sends.owe(1, group(@intCast(tag + 1)), .singleton(0), true);
+    }
+    try testing.expectEqual(.kept, try w.node.sends.oweAnswer(1, group(1), 0, true));
+    try testing.expectEqual(.displaced, try w.node.sends.oweAnswer(1, group(90), 0, true));
+    try testing.expectEqual(@as(u64, 1), w.node.sends.dropped_answers);
+    try w.node.sends.owe(1, group(90), .singleton(0), true);
+    try testing.expectEqual(@as(u64, 1), w.node.sends.dropped_offers);
+
+    // An offer past the peer's share of the pairs is refused, and counted.
+    const share = w.node.sends.owed.share;
+    for (0..share) |tag| try w.node.sends.owe(1, group(@intCast(20 + tag)), .singleton(1), false);
+    try testing.expectError(error.Full, w.node.sends.owe(1, group(99), .singleton(1), false));
+    try testing.expectEqual(@as(u64, 2), w.node.sends.dropped_offers);
+}
+
+test "a write frees its bytes whatever became of its group, and acknowledges nothing of a later group of its id" {
+    var config = support.smallConfig();
+    config.window_peer_pct = 100;
+    var w = try world(config, 1);
+    defer w.deinit(gpa);
+    const g = group(1);
+    const catalog = w.catalog();
+    for (0..2) |round| {
+        const reopened = round == 1;
+        for (0..3) |index| try w.store(g, @intCast(index), 10);
+        try w.node.groups.putBits(g, .origin, .empty);
+        for (0..2) |index| try testing.expect(w.node.enqueue(1, chunkItem(g, @intCast(index), false), false));
+        try testing.expectEqual(@as(usize, 2), w.drain(1));
+        const written = w.node.groups.get(&g).?.generation;
+        try testing.expectEqual(written, w.node.sends.sent.get(.{ 1, g, 0 }).?.generation);
+        if (reopened) {
+            // The group ends and its id comes again, as a source's, with
+            // the writes of the first still in flight.
+            try w.node.retireGroup(g, w.now);
+            w.settle();
+            _ = w.node.tombstones.remove(g);
+            for (0..3) |index| try w.store(g, @intCast(index), 10);
+            try w.node.groups.putBits(g, .origin, .empty);
+            try testing.expect(w.node.groups.get(&g).?.generation != written);
+        }
+        try testing.expectEqual(@as(usize, 20), w.node.sends.in_flight);
+        // One write is released by the peer's holding, one by its timeout.
+        w.node.holdingReleases(1, g, &.singleton(0), catalog);
+        try testing.expectEqual(@as(usize, 10), w.node.sends.in_flight);
+        try testing.expectEqual(@as(u32, 1), w.advance(config.window_timeout, 8).fired);
+        try testing.expectEqual(@as(usize, 0), w.node.sends.in_flight);
+        const origin = w.node.groups.bits(&g, .origin).?;
+        if (reopened) {
+            try testing.expect(origin.isEmpty());
+        } else {
+            try testing.expect(origin.eql(&Bitmap.fromIndices(&.{ 0, 1 })));
+        }
+        _ = w.drain(1);
+        w.settle();
+    }
+}
+
+test "a write under a later record of its group's id closes the record of the earlier one" {
+    var w = try world(support.smallConfig(), 1);
+    defer w.deinit(gpa);
+    const g = group(1);
+    try w.store(g, 0, 10);
+    try testing.expect(w.node.enqueue(1, chunkItem(g, 0, true), false));
+    try testing.expectEqual(@as(usize, 1), w.drain(1));
+    const first = w.node.sends.sent.get(.{ 1, g, 0 }).?.*;
+    try w.node.retireGroup(g, w.now);
+    w.settle();
+    _ = w.node.tombstones.remove(g);
+    try w.store(g, 0, 30);
+    try testing.expect(w.node.enqueue(1, chunkItem(g, 0, true), false));
+    try testing.expectEqual(@as(usize, 1), w.drain(1));
+    const second = w.node.sends.sent.get(.{ 1, g, 0 }).?.*;
+    try testing.expect(second.generation != first.generation and !second.timer.eql(first.timer));
+    try testing.expect(!w.node.timers.isArmed(first.timer));
+    try testing.expectEqual(@as(usize, 30), w.node.sends.in_flight);
+    try testing.expectEqual(@as(usize, 1), w.node.sends.sent_of[1]);
+    try expectWindowTracked(&w);
 }

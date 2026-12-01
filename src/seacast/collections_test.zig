@@ -604,9 +604,9 @@ fn orderDigest(seed: u64) !u64 {
     return digest;
 }
 
-test "a table's seed decides its order, and the same seed the same order" {
+test "a table's order is that of what was done to it, whatever its seed" {
     try testing.expectEqual(try orderDigest(11), try orderDigest(11));
-    try testing.expect(try orderDigest(11) != try orderDigest(12));
+    try testing.expectEqual(try orderDigest(11), try orderDigest(12));
     try testing.expect(collections.hash(1, @as(u64, 5)) != collections.hash(2, @as(u64, 5)));
     try testing.expectEqual(collections.tableSeed(9, 3), collections.tableSeed(9, 3));
     try testing.expect(collections.tableSeed(9, 3) != collections.tableSeed(9, 4));
@@ -752,4 +752,195 @@ test "a slab keeps its live peers as a bitmask" {
     try testing.expectEqual(@as(u64, 1 << 5), slab.live_words[1]);
     _ = slab.close(3);
     try testing.expectEqual(@as(u64, 0), slab.live_words[0]);
+}
+
+const KeepAll = struct {
+    seen: []u8,
+
+    fn keep(pass: *KeepAll, key: *const u64, _: *u64) bool {
+        if (key.* < pass.seen.len) pass.seen[@intCast(key.*)] += 1;
+        return true;
+    }
+};
+
+test "a sweep ends within its bound, whatever is put or removed between its steps" {
+    const gpa = testing.allocator;
+    const cap: usize = 96;
+    var map = try PreallocMap(u64, u64).init(gpa, cap, 77);
+    defer map.deinit(gpa);
+    // The first half stay for the whole pass; the adversary churns the
+    // rest between every step, the keys the sweep is about to see first.
+    for (0..cap) |k| _ = try map.put(k, 0);
+    var seen: [48]u8 = @splat(0);
+    var pass: KeepAll = .{ .seen = &seen };
+    var rng = SplitMix64.init(5);
+    const bound = cap + cap / 64 + 1;
+    var steps: usize = 0;
+    while (true) {
+        steps += 1;
+        try testing.expect(steps <= bound);
+        var budget: u32 = 1;
+        if (map.sweep(.reclaim, &budget, &pass, KeepAll.keep)) break;
+        for (0..16) |_| {
+            const k = 48 + rng.nextU64() % 48;
+            if (map.remove(k) != null) _ = try map.put(k + 1000 * steps, 0);
+            _ = map.remove(48 + rng.nextU64() % 100_000);
+            _ = map.put(1_000_000 + rng.nextU64() % 1000, 0) catch {};
+        }
+    }
+    for (seen) |times| try testing.expectEqual(@as(u8, 1), times);
+}
+
+test "keys aimed at one run of a table are refused past the probe bound, and slow no lookup past it" {
+    const gpa = testing.allocator;
+    const seed: u64 = 0x5eed;
+    const Map = PreallocMap(u64, u64);
+    var map = try Map.init(gpa, 4096, seed);
+    defer map.deinit(gpa);
+    const limit = collections.max_probe_len;
+    try testing.expect(map.mask + 1 > limit);
+
+    // An adversary that knows the seed: every key of one home bucket.
+    var aimed: [limit + 8]u64 = undefined;
+    var found: usize = 0;
+    var candidate: u64 = 0;
+    while (found < aimed.len) : (candidate += 1) {
+        if (collections.hash(seed, candidate) & map.mask != 17) continue;
+        aimed[found] = candidate;
+        found += 1;
+    }
+    for (aimed[0..limit]) |key| _ = try map.put(key, key);
+    for (aimed[limit..]) |key| {
+        try testing.expect(!map.hasRoom(key));
+        try testing.expectError(error.Full, map.put(key, key));
+        try testing.expectError(error.Full, map.getOrPut(key, key));
+        try testing.expect(map.get(key) == null);
+    }
+    try testing.expect(!map.isFull());
+    try testing.expectEqual(limit, map.longestProbe());
+    for (aimed[0..limit]) |key| try testing.expectEqual(key, map.get(key).?.*);
+
+    // A key of another home in the run is refused too, or kept within the
+    // bound; every other key is as it was.
+    for (0..2000) |other| _ = map.put(1 << 40 | other, 0) catch {};
+    try testing.expect(map.longestProbe() <= limit);
+
+    // A place freed is a place again, and the reach of the home goes back.
+    try testing.expectEqual(aimed[3], map.remove(aimed[3]).?);
+    try testing.expect(map.hasRoom(aimed[limit]));
+    _ = try map.put(aimed[limit], 1);
+    for (aimed[0 .. limit + 1]) |key| _ = map.remove(key);
+    for (0..2000) |other| _ = map.remove(1 << 40 | other);
+    try testing.expect(map.isEmpty());
+    try testing.expectEqual(@as(usize, 1), map.longestProbe());
+}
+
+test "a small table is never refused a key while it has a slot" {
+    const gpa = testing.allocator;
+    for (0..50) |seed| {
+        var map = try PreallocMap(u8, void).init(gpa, 60, seed);
+        defer map.deinit(gpa);
+        try testing.expect(map.mask + 1 <= collections.max_probe_len);
+        for (0..60) |k| _ = try map.put(@intCast(k), {});
+        try testing.expect(map.isFull());
+    }
+}
+
+test "a swept bag shows each item once a pass, whatever is pushed or removed between its steps" {
+    const gpa = testing.allocator;
+    const Bag = collections.SweptVec(u32);
+    const Seen = struct {
+        counts: [4096]u8 = @splat(0),
+
+        fn keep(seen: *@This(), item: *u32) bool {
+            seen.counts[item.*] += 1;
+            return item.* % 5 != 0;
+        }
+    };
+    var bag = try Bag.init(gpa, 64);
+    defer bag.deinit(gpa);
+    var rng = SplitMix64.init(9);
+    var next_item: u32 = 0;
+    for (0..40) |_| {
+        // What the pass begins with, and what stays to its end.
+        while (bag.len < 40) : (next_item += 1) try bag.push(next_item);
+        var began: [64]u32 = undefined;
+        const at_start = bag.len;
+        @memcpy(began[0..at_start], bag.constSlice());
+        var seen: Seen = .{};
+        var steps: usize = 0;
+        while (true) {
+            steps += 1;
+            try testing.expect(steps <= at_start + 1);
+            var budget: u32 = 1;
+            if (bag.sweep(&budget, &seen, Seen.keep)) break;
+            for (0..3) |_| {
+                if (bag.len > 0 and rng.nextU64() % 2 == 0) {
+                    const gone = bag.remove(@intCast(rng.nextU64() % bag.len));
+                    if (std.mem.indexOfScalar(u32, began[0..at_start], gone)) |i| began[i] = std.math.maxInt(u32);
+                }
+                if (!bag.isFull()) {
+                    try bag.push(next_item);
+                    next_item += 1;
+                }
+            }
+        }
+        for (began[0..at_start]) |item| {
+            if (item == std.math.maxInt(u32)) continue;
+            try testing.expectEqual(@as(u8, 1), seen.counts[item]);
+            const held = std.mem.indexOfScalar(u32, bag.constSlice(), item) != null;
+            try testing.expectEqual(item % 5 != 0, held);
+        }
+        for (seen.counts) |times| try testing.expect(times <= 1);
+        while (bag.len > 20) _ = bag.remove(0);
+        if (next_item > 3500) break;
+    }
+}
+
+test "a deque is swept where it stands, to where it reached when the pass began" {
+    const gpa = testing.allocator;
+    var deque = try PreallocDeque(?u32).init(gpa, 8);
+    defer deque.deinit(gpa);
+    const Strike = struct {
+        fn odd(visits: *usize, item: *?u32) void {
+            visits.* += 1;
+            if (item.*) |value| {
+                if (value % 2 == 1) item.* = null;
+            }
+        }
+    };
+    for (0..6) |i| try deque.pushBack(@intCast(i));
+    var sweep: collections.DequeSweep = .{};
+    var visits: usize = 0;
+    var budget: u32 = 2;
+    try testing.expect(!sweep.step(&deque, &budget, &visits, Strike.odd));
+    // Popped and pushed between the steps: no item moves, the ones that
+    // came since are the next pass's, and the ones gone are passed over.
+    for (0..3) |_| _ = deque.popFront();
+    for (6..11) |i| try deque.pushBack(@intCast(i));
+    budget = 100;
+    try testing.expect(sweep.step(&deque, &budget, &visits, Strike.odd));
+    try testing.expectEqual(@as(usize, 5), visits);
+    try testing.expectEqual(@as(u32, 97), budget);
+    const expected = [_]?u32{ null, 4, null, 6, 7, 8, 9, 10 };
+    for (expected, 0..) |want, i| try testing.expectEqual(want, deque.get(i).?.*);
+    budget = 100;
+    try testing.expect(sweep.step(&deque, &budget, &visits, Strike.odd));
+    try testing.expectEqual(@as(?u32, null), deque.get(4).?.*);
+}
+
+test "a peer id is retired when its generations run out" {
+    const gpa = testing.allocator;
+    var slab = try PeerSlab(u8).initFill(gpa, 2, 0);
+    defer slab.deinit(gpa);
+    slab.generation[1] = std.math.maxInt(u32) - 1;
+    try testing.expect(slab.open(1) and !slab.retired(1));
+    const last = slab.stamp(1);
+    try testing.expectEqual(@as(u32, std.math.maxInt(u32)), last.generation());
+    try testing.expectEqual(@as(?types.PeerId, 1), slab.resolve(last));
+    _ = slab.close(1);
+    // No generation is left to tell another connection from that one.
+    try testing.expect(slab.retired(1) and !slab.open(1));
+    try testing.expect(slab.resolve(last) == null);
+    try testing.expect(slab.open(0) and !slab.retired(0));
 }

@@ -1,6 +1,13 @@
 //! The node's timers (rule R2): a fixed number of slots and a binary heap of
 //! them by deadline. A timer armed at the same deadline as another fires
 //! after it.
+//!
+//! Some slots are reserved: `armReserved` takes one of them and `arm` none,
+//! so that a timer the node cannot do without, as its heartbeat's, has its
+//! slot whatever else is armed.
+//!
+//! A slot's generation and the sequence of armings are 64 bits wide and are
+//! not let wrap: at an arming a nanosecond they last five centuries.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -15,7 +22,7 @@ pub const Error = error{Full};
 /// cancelled matches no timer again, though its slot is armed anew.
 pub const Token = struct {
     slot: u32,
-    generation: u32,
+    generation: u64,
 
     pub fn eql(self: Token, other: Token) bool {
         return self.slot == other.slot and self.generation == other.generation;
@@ -28,6 +35,10 @@ pub fn Timers(comptime Event: type) type {
         heap: []u32,
         free: []u32,
         live: usize = 0,
+        /// Of `live`, the timers in reserved slots, and how many there may
+        /// be.
+        reserved_live: usize = 0,
+        reserved: usize,
         sequence: u64 = 0,
 
         const Self = @This();
@@ -36,8 +47,9 @@ pub fn Timers(comptime Event: type) type {
         const Slot = struct {
             deadline: Timestamp,
             sequence: u64,
-            generation: u32,
+            generation: u64,
             heap_index: u32,
+            reserved: bool,
             event: Event,
         };
 
@@ -47,7 +59,9 @@ pub fn Timers(comptime Event: type) type {
             event: Event,
         };
 
-        pub fn init(allocator: Allocator, cap: usize) Allocator.Error!Self {
+        /// `cap` timers for `arm`, and `reserved` more for `armReserved`.
+        pub fn init(allocator: Allocator, general: usize, reserved: usize) Allocator.Error!Self {
+            const cap = std.math.add(usize, general, reserved) catch return error.OutOfMemory;
             if (cap >= not_armed) return error.OutOfMemory;
             const slots = try allocator.alloc(Slot, cap);
             errdefer allocator.free(slots);
@@ -59,10 +73,11 @@ pub fn Timers(comptime Event: type) type {
                 .sequence = 0,
                 .generation = 0,
                 .heap_index = not_armed,
+                .reserved = false,
                 .event = undefined,
             };
             for (free, 0..) |*free_slot, i| free_slot.* = @intCast(cap - 1 - i);
-            return .{ .slots = slots, .heap = heap, .free = free };
+            return .{ .slots = slots, .heap = heap, .free = free, .reserved = reserved };
         }
 
         pub fn deinit(self: *Self, allocator: Allocator) void {
@@ -72,16 +87,19 @@ pub fn Timers(comptime Event: type) type {
             self.* = undefined;
         }
 
+        /// The timers `arm` may hold at one time.
         pub fn capacity(self: *const Self) usize {
-            return self.slots.len;
+            return self.slots.len - self.reserved;
         }
 
+        /// The timers `arm` holds.
         pub fn len(self: *const Self) usize {
-            return self.live;
+            return self.live - self.reserved_live;
         }
 
+        /// Whether `arm` would refuse.
         pub fn isFull(self: *const Self) bool {
-            return self.live >= self.slots.len;
+            return self.len() >= self.capacity();
         }
 
         fn before(self: *const Self, a: u32, b: u32) bool {
@@ -122,13 +140,26 @@ pub fn Timers(comptime Event: type) type {
         }
 
         pub fn arm(self: *Self, deadline: Timestamp, event: Event) Error!Token {
-            if (self.live >= self.slots.len) return error.Full;
-            assert(self.live + self.freeCount() == self.slots.len);
+            if (self.isFull()) return error.Full;
+            return self.take(deadline, event, false);
+        }
+
+        /// Arms a timer in a reserved slot. The caller holds no more of
+        /// them than were reserved.
+        pub fn armReserved(self: *Self, deadline: Timestamp, event: Event) Token {
+            assert(self.reserved_live < self.reserved);
+            self.reserved_live += 1;
+            return self.take(deadline, event, true);
+        }
+
+        fn take(self: *Self, deadline: Timestamp, event: Event, reserved: bool) Token {
+            assert(self.live < self.slots.len and self.reserved_live <= self.reserved);
             const index = self.free[self.freeCount() - 1];
             const slot = &self.slots[index];
             assert(slot.heap_index == not_armed);
             slot.deadline = deadline;
             slot.sequence = self.sequence;
+            slot.reserved = reserved;
             slot.event = event;
             self.sequence += 1;
             self.live += 1;
@@ -169,7 +200,8 @@ pub fn Timers(comptime Event: type) type {
                 self.siftUp(self.slots[self.heap[at]].heap_index);
             }
             slot.heap_index = not_armed;
-            slot.generation +%= 1;
+            slot.generation += 1;
+            if (slot.reserved) self.reserved_live -= 1;
             self.free[self.freeCount() - 1] = index;
         }
 

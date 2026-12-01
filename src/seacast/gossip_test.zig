@@ -123,10 +123,10 @@ test "paced gossip leaves one peer a tick" {
     try testing.expect(w.node.pace_queue.isEmpty() and w.node.pace_timer == null);
 
     // Gossip a heartbeat old is not sent.
-    const items = w.node.gossip_history.gossipGroupBits();
-    try testing.expect(!items.isEmpty());
+    const beat = w.node.upkeep.beat;
+    try testing.expect(!w.node.gossip_batches.buf[beat % w.node.gossip_batches.len].isEmpty());
     const stamp = w.node.slots.stamp(1);
-    try w.node.pace_queue.pushBack(.{ .peer = stamp, .items = items, .at = w.now - w.node.config.heartbeat });
+    try w.node.pace_queue.pushBack(.{ .peer = stamp, .beat = beat, .at = w.now - w.node.config.heartbeat });
     w.node.onPaceTick(w.now, w.catalog());
     try testing.expect(w.node.pace_queue.isEmpty() and w.node.pace_timer == null);
     try testing.expectEqual(@as(usize, 0), offeredTo(&w, 1, 12));
@@ -215,14 +215,17 @@ test "what a peer may send in a heartbeat starts again at the next" {
         const slot = w.node.slots.getMut(peer).?;
         slot.ihave_frames = 500;
         slot.ihave_asked = 5000;
-        slot.unwanted_ids = 7;
-        slot.served_now = 9;
+        const account = w.node.accounts.at(w.node.accounts.bound(peer).?);
+        account.unwanted_now = 7;
+        account.served_now = 9;
     }
     try testing.expect(w.node.overIhaveLimits(1));
     w.beat();
     for (1..3) |peer| {
         const slot = w.node.slots.get(peer).?;
-        try testing.expectEqual(@as(usize, 0), slot.ihave_frames + slot.ihave_asked + slot.unwanted_ids + slot.served_now);
+        const account = w.node.accounts.at(w.node.accounts.bound(peer).?);
+        try testing.expectEqual(@as(usize, 0), slot.ihave_frames + slot.ihave_asked);
+        try testing.expectEqual(@as(u32, 0), account.unwanted_now + account.served_now);
     }
     try testing.expect(!w.node.overIhaveLimits(1));
 }
@@ -275,9 +278,9 @@ test "the groups a peer named, and its places for unknown groups it wants, lapse
     try testing.expect(w.node.admitGroup(1, &g));
     try testing.expect(w.node.admitGroup(2, &g));
     try testing.expect(w.node.admitWantGroup(1, &g, w.now));
-    try w.node.standing.insert(.{ g, 2 }, 1);
-    try w.node.standing.insert(.{ g, 2 }, 2);
-    try w.node.routed_standing.insert(.{ g, 2 }, 1);
+    try w.node.addStanding(g, 2, 1);
+    try w.node.addStanding(g, 2, 2);
+    try w.node.addRoutedStanding(g, 2, 1);
     try w.node.pairs.setWantP(.{ 1, g }, .singleton(2));
 
     w.beat();
@@ -297,6 +300,8 @@ test "the groups a peer named, and its places for unknown groups it wants, lapse
     try testing.expect(w.node.pairs.wantP(.{ 1, g }) == null);
     try testing.expect(!w.node.standing.contains(.{ g, 2 }, 1) and w.node.standing.contains(.{ g, 2 }, 2));
     try testing.expect(w.node.routed_standing.isEmpty());
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .standing) + w.node.accounts.count(1, .routed_standing));
+    try testing.expectEqual(@as(u32, 1), w.node.accounts.count(2, .standing));
     for (0..3) |_| w.beat();
     try testing.expect(w.node.named.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.node.slots.get(2).?.named_count);
@@ -313,10 +318,10 @@ test "tries, asks, sample asks, parks and backoffs lapse at their times" {
     const g = group(1);
     try w.open(g);
     const ask: Ask = .init(g, 2);
-    try w.node.tried.insert(ask, 1, w.now);
+    try w.node.tried.insert(&w.node.accounts, ask, 1, w.now);
     try w.node.asked_parked.insert(.{ g, 2 }, 1);
-    _ = try w.node.asked_at.put(ask, w.now);
-    w.node.groups.getMut(&g).?.asks_open = 1;
+    try w.node.noteAsked(ask, 1, w.now);
+    try testing.expectEqual(@as(u16, 1), w.node.groups.get(&g).?.asks_open);
     _ = try w.node.sampled_from.put(.{ g, 1 }, w.now + config.heartbeat);
     _ = try w.node.sampled_from.put(.{ g, 2 }, w.now + 10 * config.heartbeat);
     _ = try w.node.kept_parks.put(.{ w.policy.nodeId(1), g }, w.now + config.heartbeat);
@@ -356,14 +361,14 @@ test "an unwanted id lapses, and a peer holds its share of them at most" {
     w.beat();
     try testing.expect(w.node.noteUnwanted(1, support.chunkId(g, 3)));
     try testing.expect(!w.node.noteUnwanted(1, support.chunkId(g, 4)));
-    try testing.expectEqual(@as(usize, 4), w.node.slots.get(1).?.unwanted_held);
+    try testing.expectEqual(@as(u32, 4), w.node.accounts.count(1, .unwanted));
     // Another peer's are its own.
     try testing.expect(w.node.noteUnwanted(2, support.chunkId(g, 4)));
     try testing.expectEqual(@as(usize, 5), w.node.unwanted.len());
 
     w.beat();
     try testing.expectEqual(@as(usize, 2), w.node.unwanted.len());
-    try testing.expectEqual(@as(usize, 1), w.node.slots.get(1).?.unwanted_held);
+    try testing.expectEqual(@as(u32, 1), w.node.accounts.count(1, .unwanted));
     // Said again, an id is kept on.
     try testing.expect(!w.node.noteUnwanted(1, support.chunkId(g, 3)));
     w.beat();
@@ -371,7 +376,7 @@ test "an unwanted id lapses, and a peer holds its share of them at most" {
     try testing.expect(w.node.unwanted.containsKey(.{ 1, support.chunkId(g, 3) }));
     w.beat();
     try testing.expect(w.node.unwanted.isEmpty());
-    try testing.expectEqual(@as(usize, 0), w.node.slots.get(1).?.unwanted_held);
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .unwanted));
 
     // What is left when the connection closes goes with it.
     try testing.expect(w.node.noteUnwanted(2, support.chunkId(g, 5)));
@@ -383,14 +388,16 @@ test "an unwanted id lapses, and a peer holds its share of them at most" {
 
 test "a duty left without a timer is armed again at the heartbeat" {
     var config = roomy(16);
-    config.capacities.max_timers = 2;
+    config.capacities.max_timers = 1;
     var w = try World.init(gpa, config);
     defer w.deinit(gpa);
     w.policy.type_params.d_out = 0;
     w.policy.type_params.f_lo = 0;
     const g = group(1);
     try w.open(g);
+    // The heartbeat has its own slot, whatever the timers hold.
     w.node.start(w.now);
+    try testing.expect(w.node.heartbeat_timer != null);
     // The timers have no room: the duty has its time and no timer.
     const filler = try w.node.timers.arm(w.now + types.seconds(100), .pace_tick);
     try testing.expectError(error.Full, w.node.arm(g, w.now + types.seconds(5), w.now));
@@ -543,4 +550,29 @@ test "what lapses is counted once, in passes of any size, while tables are clear
         try testing.expectEqual(@as(usize, 0), slot.wanted_count);
     }
     try testing.expect(w.node.named.len() <= 1);
+}
+
+test "a paced send names its pass's gossip, and is dropped once the batch is another pass's" {
+    var config = roomy(16);
+    config.d_lazy = 2;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    w.policy.type_params.d_out = 0;
+    w.policy.type_params.f_lo = 0;
+    try linkAll(&w, 6);
+    try gossiped(&w, group(1), 0);
+    w.beat();
+    try testing.expectEqual(@as(usize, 2), w.node.pace_queue.len);
+    const beat = w.node.upkeep.beat;
+    const at = beat % w.node.gossip_batches.len;
+    try testing.expectEqual(beat, w.node.pace_queue.get(0).?.beat);
+    try testing.expectEqual(beat, w.node.gossip_beats[at]);
+    try testing.expectEqual(@as(usize, 1), w.node.gossip_batches.buf[at].len);
+    // The third pass after takes the batch's place: what still waits of
+    // the first is not sent as the later one's.
+    w.node.gossip_beats[at] = beat + 3;
+    _ = w.advance(config.heartbeat / 16, 1 << 20);
+    _ = w.advance(config.heartbeat / 16, 1 << 20);
+    try testing.expect(w.node.pace_queue.isEmpty());
+    try testing.expectEqual(@as(usize, 0), offeredTo(&w, 1, 6));
 }

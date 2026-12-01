@@ -51,6 +51,9 @@ pub fn DispatchOutcome(comptime Buffer: type) type {
         /// In the line for window bytes: the peer is made ready again when
         /// its turn comes.
         wait,
+        /// The call's steps ran out with more to look at (`writer_steps`):
+        /// the peer stays ready and nothing owed to it is lost.
+        again,
         empty,
     };
 }
@@ -271,14 +274,8 @@ pub const Peer = struct {
     node_id: NodeId = @splat(0),
     join_recv: PreallocMap(TypeId, Join),
     join_sent: PreallocMap(TypeId, Join),
-    /// Chunks the peer is listed for across `offers`.
-    listed_count: usize = 0,
     ihave_frames: usize = 0,
     ihave_asked: usize = 0,
-    /// Ids the peer said it does not want, this heartbeat, and those kept.
-    unwanted_ids: usize = 0,
-    unwanted_held: usize = 0,
-    served_now: usize = 0,
     /// Groups the peer has ties on, groups it has named in HAVEs and offers,
     /// and unknown groups it has named in WANTs (`admitted_group`).
     tie_count: usize = 0,
@@ -288,6 +285,12 @@ pub const Peer = struct {
     mark: u64 = 0,
     /// The host's word on the link: behind on what it is sent.
     slow: bool = false,
+    /// The types the peer took its JOIN back for (`onLeave`), a bit a type
+    /// id, whose relations, GRAFTs and backoffs are still being cleared,
+    /// and the reclaim lap they are clean after. Such a link does not count
+    /// again before.
+    leaving: [4]u64 = @splat(0),
+    leaving_lap: u64 = 0,
 
     pub fn init(allocator: Allocator, max_types: usize, seed: u64) Allocator.Error!Peer {
         var join_recv = try PreallocMap(TypeId, Join).init(allocator, max_types, tableSeed(seed, 0));
@@ -397,38 +400,25 @@ pub const Relations = struct {
         return held;
     }
 
-    /// Drops `peer`'s relations of type `t`.
-    pub fn removePeerType(self: *Relations, peer: PeerId, t: TypeId) void {
-        var removed: usize = 0;
-        var it = self.sets.keys();
-        while (it.next()) |key| {
-            if (key[0] == t and self.sets.contains(key.*, peer)) removed += 1;
-        }
-        const OfType = struct {
-            fn accept(wanted: TypeId, key: *const RelationSet) bool {
-                return key[0] == wanted;
-            }
-        };
-        self.sets.removePeerIf(peer, t, OfType.accept);
-        self.count_held -= removed;
-    }
-
-    /// Takes the peers outside `live` out of every relation, in steps.
-    pub fn sweepPeers(self: *Relations, which: Pass, budget: *u32, live: []const u64) bool {
+    /// Takes out of every relation the peers that are not linked for its
+    /// type, in steps: a relation is a link's, and goes with it.
+    pub fn sweepPeers(self: *Relations, which: Pass, budget: *u32, linked: *const PeerSets(TypeId)) bool {
         const Step = struct {
-            live: []const u64,
+            linked: *const PeerSets(TypeId),
             removed: usize = 0,
 
-            fn keep(step: *@This(), _: *const RelationSet, row: []u64) bool {
-                for (row, step.live) |*row_word, mask| {
+            fn keep(step: *@This(), key: *const RelationSet, row: []u64) bool {
+                const links = step.linked.row(key[0]);
+                for (row, 0..) |*row_word, w| {
+                    const mask: u64 = if (links) |words| words[w] else 0;
                     step.removed += @popCount(row_word.* & ~mask);
                     row_word.* &= mask;
                 }
                 return true;
             }
         };
-        assert(live.len == self.sets.width());
-        var step: Step = .{ .live = live };
+        assert(linked.width() == self.sets.width());
+        var step: Step = .{ .linked = linked };
         const done = self.sets.sweep(which, budget, &step, Step.keep);
         self.count_held -= step.removed;
         return done;
@@ -457,15 +447,6 @@ pub const Relations = struct {
             if (self.sets.contains(.{ t, fam, @intCast(c) }, peer)) return true;
         }
         return false;
-    }
-
-    /// Word `w` of the peers in any relation. A walk over the keys.
-    pub fn anyWord(self: *const Relations, w: usize) u64 {
-        assert(w < self.sets.width());
-        var result: u64 = 0;
-        var it = self.sets.rows.iterator();
-        while (it.next()) |entry| result |= self.sets.words[@as(usize, entry.value.*) * self.sets.width() + w];
-        return result;
     }
 
     /// Whether `peer` is in any relation. A walk over the keys.
@@ -541,8 +522,8 @@ pub const ProbeOutcome = enum {
 /// Everything kept of one group. A field is null until it is first written.
 pub const Group = struct {
     /// Of this record among all the node has made: what a job names with
-    /// the group (rule R5).
-    generation: u32,
+    /// the group (rule R5). 64 bits, from one: it does not wrap.
+    generation: u64,
     /// The group's object type: set when the group is opened.
     t_of: ?TypeId = null,
     hdr: ?Shape = null,
@@ -598,7 +579,7 @@ pub const Groups = struct {
     wide: [][GroupBits.count]Bitmap,
     free_rows: []u32,
     free_len: usize,
-    next_generation: u32 = 1,
+    next_generation: u64 = 1,
 
     pub fn init(allocator: Allocator, max_groups: usize, max_wide_groups: usize, seed: u64) Allocator.Error!Groups {
         if (max_wide_groups > std.math.maxInt(u32)) return error.OutOfMemory;
@@ -716,7 +697,8 @@ pub const Groups = struct {
 
     /// Whether `group` has a record or may be given one.
     pub fn canRecord(self: *const Groups, group: *const GroupId) bool {
-        return self.recs.containsKey(group.*) or self.recs.len() - self.open_count < self.max_groups;
+        if (self.recs.containsKey(group.*)) return true;
+        return self.recs.len() - self.open_count < self.max_groups and self.recs.hasRoom(group.*);
     }
 
     /// `group`'s record, made if it has none.
@@ -725,7 +707,7 @@ pub const Groups = struct {
         const fresh: Group = .{ .generation = self.next_generation };
         const before = self.recs.len();
         const record = try self.recs.getOrPut(group, fresh);
-        if (self.recs.len() != before) self.next_generation +%= 1;
+        if (self.recs.len() != before) self.next_generation += 1;
         return record;
     }
 
@@ -742,13 +724,23 @@ pub const Groups = struct {
         }
         if (self.open_count >= self.max_groups) return error.Full;
         const record = try self.recs.getOrPut(group, .{ .generation = self.next_generation });
-        self.next_generation +%= 1;
+        self.next_generation += 1;
         record.t_of = t;
         self.open_count += 1;
     }
 
-    pub fn canOpen(self: *const Groups) bool {
-        return self.open_count < self.max_groups;
+    /// Whether `open` of `group` would be taken.
+    pub fn canOpen(self: *const Groups, group: *const GroupId) bool {
+        if (self.recs.get(group.*)) |record| return record.t_of != null or self.open_count < self.max_groups;
+        return self.open_count < self.max_groups and self.recs.hasRoom(group.*);
+    }
+
+    /// Takes back the `open` of a group that had a record before it.
+    pub fn unopen(self: *Groups, group: *const GroupId) void {
+        const record = self.recs.getMut(group.*).?;
+        assert(record.t_of != null and self.open_count > 0);
+        record.t_of = null;
+        self.open_count -= 1;
     }
 
     pub fn remove(self: *Groups, group: *const GroupId) ?Group {
@@ -813,13 +805,12 @@ pub const Groups = struct {
 
 /// A value per ask and peer. `peers` holds who has a value for an ask, so an
 /// arriving chunk closes its records without a scan. Bounded twice: the
-/// records of the node, and those of one peer.
-pub fn AskPeers(comptime V: type) type {
+/// records of the node, and those charged to one node's account as `kind`
+/// (rule R10), which every call that adds or drops a record is given.
+pub fn AskPeers(comptime V: type, comptime kind: Charge) type {
     return struct {
         values: Values,
         peers: PeerSets(Ask),
-        per_peer: []u32,
-        max_per_peer: u32,
 
         const Self = @This();
         const Key = struct { Ask, PeerId };
@@ -827,29 +818,14 @@ pub fn AskPeers(comptime V: type) type {
 
         pub const Value = V;
 
-        pub fn init(
-            allocator: Allocator,
-            records: usize,
-            max_per_peer: usize,
-            max_peers: usize,
-            seed: u64,
-        ) Allocator.Error!Self {
+        pub fn init(allocator: Allocator, records: usize, max_peers: usize, seed: u64) Allocator.Error!Self {
             var values = try Values.init(allocator, records, tableSeed(seed, 0));
             errdefer values.deinit(allocator);
-            var peers = try PeerSets(Ask).init(allocator, records, max_peers, tableSeed(seed, 1));
-            errdefer peers.deinit(allocator);
-            const per_peer = try allocator.alloc(u32, max_peers);
-            @memset(per_peer, 0);
-            return .{
-                .values = values,
-                .peers = peers,
-                .per_peer = per_peer,
-                .max_per_peer = std.math.cast(u32, max_per_peer) orelse std.math.maxInt(u32),
-            };
+            const peers = try PeerSets(Ask).init(allocator, records, max_peers, tableSeed(seed, 1));
+            return .{ .values = values, .peers = peers };
         }
 
         pub fn deinit(self: *Self, allocator: Allocator) void {
-            allocator.free(self.per_peer);
             self.peers.deinit(allocator);
             self.values.deinit(allocator);
             self.* = undefined;
@@ -865,28 +841,29 @@ pub fn AskPeers(comptime V: type) type {
         }
 
         /// Whether `insert` would take a value for `ask` and `peer`.
-        pub fn hasRoom(self: *const Self, ask: Ask, peer: PeerId) bool {
-            assert(peer < self.per_peer.len);
+        pub fn hasRoom(self: *const Self, accounts: *const Accounts, ask: Ask, peer: PeerId) bool {
             if (self.contains(ask, peer)) return true;
-            return !self.values.isFull() and self.per_peer[@intCast(peer)] < self.max_per_peer;
+            return self.values.hasRoom(.{ ask, peer }) and self.peers.hasRoom(ask) and
+                accounts.hasRoom(peer, kind);
         }
 
         /// `error.Full` if the record is new and over a bound.
-        pub fn insert(self: *Self, ask: Ask, peer: PeerId, value: V) Error!void {
-            if (!self.hasRoom(ask, peer)) return error.Full;
-            const before = self.values.len();
-            _ = try self.values.put(.{ ask, peer }, value);
-            if (self.values.len() == before) return;
-            // A row an ask: there are no more asks than records.
+        pub fn insert(self: *Self, accounts: *Accounts, ask: Ask, peer: PeerId, value: V) Error!void {
+            if (self.values.getMut(.{ ask, peer })) |held| {
+                held.* = value;
+                return;
+            }
+            if (!self.values.hasRoom(.{ ask, peer }) or !self.peers.hasRoom(ask)) return error.Full;
+            try accounts.charge(peer, kind);
+            _ = self.values.put(.{ ask, peer }, value) catch unreachable;
             self.peers.insert(ask, peer) catch unreachable;
-            self.per_peer[@intCast(peer)] += 1;
         }
 
-        pub fn remove(self: *Self, ask: Ask, peer: PeerId) ?V {
+        pub fn remove(self: *Self, accounts: *Accounts, ask: Ask, peer: PeerId) ?V {
             const value = self.values.remove(.{ ask, peer }) orelse return null;
             const was = self.peers.remove(ask, peer);
             assert(was);
-            self.per_peer[@intCast(peer)] -= 1;
+            accounts.release(peer, kind);
             return value;
         }
 
@@ -898,6 +875,7 @@ pub fn AskPeers(comptime V: type) type {
         /// Drops every peer's value for `ask`. `dropped` sees each.
         pub fn removeAsk(
             self: *Self,
+            accounts: *Accounts,
             ask: Ask,
             context: anytype,
             comptime dropped: fn (@TypeOf(context), PeerId, V) void,
@@ -905,7 +883,7 @@ pub fn AskPeers(comptime V: type) type {
             var it = self.peers.iterator(ask);
             while (it.next()) |peer| {
                 const value = self.values.remove(.{ ask, peer }).?;
-                self.per_peer[@intCast(peer)] -= 1;
+                accounts.release(peer, kind);
                 dropped(context, peer, value);
             }
             self.peers.removeKey(ask);
@@ -914,12 +892,13 @@ pub fn AskPeers(comptime V: type) type {
         fn Keeper(comptime Context: type, comptime keep: fn (Context, Ask, PeerId, *V) bool) type {
             return struct {
                 owner: *Self,
+                accounts: *Accounts,
                 context: Context,
 
                 fn call(keeper: *@This(), key: *const Key, value: *V) bool {
                     if (keep(keeper.context, key[0], key[1], value)) return true;
                     _ = keeper.owner.peers.remove(key[0], key[1]);
-                    keeper.owner.per_peer[@intCast(key[1])] -= 1;
+                    keeper.accounts.release(key[1], kind);
                     return false;
                 }
             };
@@ -927,36 +906,32 @@ pub fn AskPeers(comptime V: type) type {
 
         pub fn retain(
             self: *Self,
+            accounts: *Accounts,
             context: anytype,
             comptime keep: fn (@TypeOf(context), Ask, PeerId, *V) bool,
         ) void {
             const K = Keeper(@TypeOf(context), keep);
-            var keeper: K = .{ .owner = self, .context = context };
+            var keeper: K = .{ .owner = self, .accounts = accounts, .context = context };
             self.values.retain(&keeper, K.call);
         }
 
         /// `retain` in steps (`PreallocMap.sweep`).
         pub fn sweep(
             self: *Self,
+            accounts: *Accounts,
             which: Pass,
             budget: *u32,
             context: anytype,
             comptime keep: fn (@TypeOf(context), Ask, PeerId, *V) bool,
         ) bool {
             const K = Keeper(@TypeOf(context), keep);
-            var keeper: K = .{ .owner = self, .context = context };
+            var keeper: K = .{ .owner = self, .accounts = accounts, .context = context };
             return self.values.sweep(which, budget, &keeper, K.call);
         }
 
         /// The number of (ask, peer) pairs.
         pub fn len(self: *const Self) usize {
             return self.values.len();
-        }
-
-        /// The number of asks `peer` has a value for.
-        pub fn countOf(self: *const Self, peer: PeerId) usize {
-            assert(peer < self.per_peer.len);
-            return self.per_peer[@intCast(peer)];
         }
 
         pub fn isEmpty(self: *const Self) bool {
@@ -1024,12 +999,14 @@ pub const GossipHistory = struct {
         self.windows[self.head].clear();
     }
 
-    /// The chunks of the newest `gossip_windows` heartbeats, by group.
-    pub fn gossipGroupBits(self: *const GossipHistory) GossipBatch {
-        var out: GossipBatch = .{};
+    /// The chunks of the newest `gossip_windows` heartbeats, by group, into
+    /// `out`.
+    pub fn gossipGroupBits(self: *const GossipHistory, out: *GossipBatch) void {
+        out.clear();
         for (0..self.gossip_windows) |offset| {
             const window = &self.windows[(self.head + offset) % self.windows.len];
             for (window.constSlice()) |*entry| {
+                if (entry.bits.isEmpty()) continue;
                 const held = for (out.slice()) |*existing| {
                     if (existing.group.eql(&entry.group)) break existing;
                 } else null;
@@ -1040,47 +1017,67 @@ pub const GossipHistory = struct {
                 }
             }
         }
-        return out;
     }
 
+    /// Strikes `group` out of every window: its place stays, empty, until
+    /// its window is shifted out.
     pub fn removeGroup(self: *GossipHistory, group: *const GroupId) void {
-        const NotOf = struct {
-            fn keep(of: *const GroupId, entry: *GroupBitmap) bool {
-                return !entry.group.eql(of);
+        for (self.windows) |*window| {
+            for (window.slice()) |*entry| {
+                if (entry.group.eql(group)) entry.bits = .empty;
             }
-        };
-        for (self.windows) |*window| window.retain(group, NotOf.keep);
+        }
     }
 
     /// The groups held, over every window, counted once a window.
     pub fn len(self: *const GossipHistory) usize {
         var total: usize = 0;
-        for (self.windows) |*window| total += window.len;
+        for (self.windows) |*window| {
+            for (window.constSlice()) |*entry| total += @intFromBool(!entry.bits.isEmpty());
+        }
         return total;
     }
 
-    /// Keeps the groups `keep` accepts.
-    pub fn retainGroups(
+    /// The place of a pass over the windows.
+    pub const Cursor = struct { window: usize = 0, index: usize = 0 };
+
+    /// Strikes out the groups `keep` refuses, in steps, an entry a unit of
+    /// `budget`. `true` once every window was seen. No entry moves, so a
+    /// pass ends within the windows' room whatever is put between its
+    /// steps.
+    pub fn sweep(
         self: *GossipHistory,
+        cursor: *Cursor,
+        budget: *u32,
         context: anytype,
         comptime keep: fn (@TypeOf(context), *const GroupId) bool,
-    ) void {
-        const Adapter = struct {
-            fn call(ctx: @TypeOf(context), entry: *GroupBitmap) bool {
-                return keep(ctx, &entry.group);
+    ) bool {
+        while (cursor.window < self.windows.len) {
+            const window = self.windows[cursor.window].slice();
+            if (cursor.index >= window.len) {
+                cursor.window += 1;
+                cursor.index = 0;
+                continue;
             }
-        };
-        for (self.windows) |*window| window.retain(context, Adapter.call);
+            if (budget.* == 0) return false;
+            budget.* -= 1;
+            const entry = &window[cursor.index];
+            if (!entry.bits.isEmpty() and !keep(context, &entry.group)) entry.bits = .empty;
+            cursor.index += 1;
+        }
+        cursor.* = .{};
+        return true;
     }
 };
 
-/// A count and a number of bytes held for peers, each bounded for the node
-/// and for one peer (rule R10): the chunks waiting for the domain's word,
-/// and those waiting for the host's verdict.
+/// A count and a number of bytes held for nodes, each bounded for the node
+/// that holds them and for one node's share (rule R10): the chunks waiting
+/// for the domain's word, and those waiting for the host's verdict. A share
+/// is its node's account's, and what was reserved stays reserved until the
+/// buffer it was for is given back, whatever becomes of the connection.
 pub const Ledger = struct {
     count: usize = 0,
     bytes: usize = 0,
-    per_peer: []Share,
     limits: Limits,
 
     pub const Limits = struct {
@@ -1090,41 +1087,25 @@ pub const Ledger = struct {
         bytes_per_peer: usize,
     };
 
-    const Share = struct { count: usize = 0, bytes: usize = 0 };
+    pub const Share = struct { count: usize = 0, bytes: usize = 0 };
 
-    pub fn init(allocator: Allocator, max_peers: usize, limits: Limits) Allocator.Error!Ledger {
-        const per_peer = try allocator.alloc(Share, max_peers);
-        @memset(per_peer, .{});
-        return .{ .per_peer = per_peer, .limits = limits };
-    }
-
-    pub fn deinit(self: *Ledger, allocator: Allocator) void {
-        allocator.free(self.per_peer);
-        self.* = undefined;
-    }
-
-    pub fn hasRoom(self: *const Ledger, peer: PeerId, bytes: usize) bool {
-        assert(peer < self.per_peer.len);
-        const share = &self.per_peer[@intCast(peer)];
+    pub fn hasRoom(self: *const Ledger, share: *const Share, bytes: usize) bool {
         return self.count < self.limits.count and
             share.count < self.limits.count_per_peer and
             bytes <= self.limits.bytes -| self.bytes and
             bytes <= self.limits.bytes_per_peer -| share.bytes;
     }
 
-    pub fn reserve(self: *Ledger, peer: PeerId, bytes: usize) Error!void {
-        if (!self.hasRoom(peer, bytes)) return error.Full;
-        const share = &self.per_peer[@intCast(peer)];
+    pub fn reserve(self: *Ledger, share: *Share, bytes: usize) Error!void {
+        if (!self.hasRoom(share, bytes)) return error.Full;
         share.count += 1;
         share.bytes += bytes;
         self.count += 1;
         self.bytes += bytes;
     }
 
-    /// Gives back what `reserve` took for `peer` with the same `bytes`.
-    pub fn release(self: *Ledger, peer: PeerId, bytes: usize) void {
-        assert(peer < self.per_peer.len);
-        const share = &self.per_peer[@intCast(peer)];
+    /// Gives back what `reserve` took for `share` with the same `bytes`.
+    pub fn release(self: *Ledger, share: *Share, bytes: usize) void {
         assert(share.count > 0 and share.bytes >= bytes);
         assert(self.count > 0 and self.bytes >= bytes);
         share.count -= 1;
@@ -1132,21 +1113,270 @@ pub const Ledger = struct {
         self.count -= 1;
         self.bytes -= bytes;
     }
+};
 
-    /// Gives back everything held for `peer`, whose connection closed. What
-    /// was reserved for it is not released again.
-    pub fn dropPeer(self: *Ledger, peer: PeerId) void {
-        assert(peer < self.per_peer.len);
-        const share = &self.per_peer[@intCast(peer)];
-        assert(self.count >= share.count and self.bytes >= share.bytes);
-        self.count -= share.count;
-        self.bytes -= share.bytes;
-        share.* = .{};
+/// What a node is charged for a record of, in a table its connections fill.
+pub const Charge = enum {
+    unwanted,
+    promises,
+    tried,
+    standing,
+    routed_standing,
+    probe_waiting,
+    probe_answers,
+    offers,
+    asked,
+
+    pub const count: usize = @typeInfo(Charge).@"enum".fields.len;
+};
+
+/// The two ledgers of buffers held for a node.
+pub const Hold = enum { deferred, unverified };
+
+/// What one node holds of the tables its connections fill, and what it has
+/// used of a heartbeat's allowances.
+pub const Account = struct {
+    /// The node's open connections.
+    refs: u32 = 0,
+    held: [Charge.count]u32 = @splat(0),
+    shares: [2]Ledger.Share = @splat(.{}),
+    /// Since the last heartbeat: the answers served to the node, and the
+    /// ids it said it does not want.
+    served_now: u32 = 0,
+    unwanted_now: u32 = 0,
+
+    fn idle(self: *const Account) bool {
+        if (self.refs != 0 or self.served_now != 0 or self.unwanted_now != 0) return false;
+        for (self.shares) |share| {
+            if (share.count != 0) return false;
+        }
+        return std.mem.allEqual(u32, &self.held, 0);
+    }
+};
+
+/// The accounts of the nodes, by node id and not by connection: connecting
+/// again finds what the node held and used, and renews nothing (rules R10,
+/// R11). An account lasts while a connection of its node is open, a record
+/// or a buffer is charged to it, or it has used some of the heartbeat's
+/// allowance.
+///
+/// A peer id is bound to the account of its latest connection, also after
+/// that closed: what the reclaim pass drops of the connection is given back
+/// through it. With no account free a connection has none, and nothing is
+/// kept for it that is charged, until one is free.
+pub const Accounts = struct {
+    recs: PreallocMap(NodeId, Account),
+    of_peer: []u32,
+    node_of: []NodeId,
+    is_open: []bool,
+    limits: [Charge.count]u32,
+    ledgers: [2]Ledger,
+
+    pub const none: u32 = std.math.maxInt(u32);
+
+    pub const Limits = struct {
+        held: [Charge.count]u32,
+        ledgers: [2]Ledger.Limits,
+    };
+
+    pub fn init(
+        allocator: Allocator,
+        accounts: usize,
+        max_peers: usize,
+        seed: u64,
+        limits: Limits,
+    ) Allocator.Error!Accounts {
+        var recs = try PreallocMap(NodeId, Account).init(allocator, accounts, seed);
+        errdefer recs.deinit(allocator);
+        const of_peer = try allocator.alloc(u32, max_peers);
+        errdefer allocator.free(of_peer);
+        const node_of = try allocator.alloc(NodeId, max_peers);
+        errdefer allocator.free(node_of);
+        const is_open = try allocator.alloc(bool, max_peers);
+        @memset(of_peer, none);
+        @memset(node_of, @splat(0));
+        @memset(is_open, false);
+        return .{
+            .recs = recs,
+            .of_peer = of_peer,
+            .node_of = node_of,
+            .is_open = is_open,
+            .limits = limits.held,
+            .ledgers = .{ .{ .limits = limits.ledgers[0] }, .{ .limits = limits.ledgers[1] } },
+        };
     }
 
-    pub fn countOf(self: *const Ledger, peer: PeerId) usize {
-        assert(peer < self.per_peer.len);
-        return self.per_peer[@intCast(peer)].count;
+    pub fn deinit(self: *Accounts, allocator: Allocator) void {
+        allocator.free(self.is_open);
+        allocator.free(self.node_of);
+        allocator.free(self.of_peer);
+        self.recs.deinit(allocator);
+        self.* = undefined;
+    }
+
+    pub fn len(self: *const Accounts) usize {
+        return self.recs.len();
+    }
+
+    pub fn limit(self: *const Accounts, kind: Charge) u32 {
+        return self.limits[@intFromEnum(kind)];
+    }
+
+    pub fn ledger(self: *const Accounts, hold: Hold) *const Ledger {
+        return &self.ledgers[@intFromEnum(hold)];
+    }
+
+    fn indexOf(self: *const Accounts, peer: PeerId) usize {
+        assert(peer < self.of_peer.len);
+        return @intCast(peer);
+    }
+
+    /// A connection of node `node_id` opened under `peer`'s id, which
+    /// nothing is charged through any more.
+    pub fn open(self: *Accounts, peer: PeerId, node_id: NodeId) void {
+        const p = self.indexOf(peer);
+        assert(!self.is_open[p]);
+        self.of_peer[p] = none;
+        self.node_of[p] = node_id;
+        self.is_open[p] = true;
+        _ = self.bind(peer);
+    }
+
+    /// The connection under `peer`'s id closed. What is charged through
+    /// the id stays charged.
+    pub fn close(self: *Accounts, peer: PeerId) void {
+        const p = self.indexOf(peer);
+        assert(self.is_open[p]);
+        self.is_open[p] = false;
+        const slot = self.of_peer[p];
+        if (slot == none) return;
+        const account = &self.recs.atSlot(slot).value;
+        assert(account.refs > 0);
+        account.refs -= 1;
+        self.settle(slot);
+    }
+
+    /// The account `peer`'s id is bound to, bound now if it had none and
+    /// its connection is open.
+    pub fn bind(self: *Accounts, peer: PeerId) ?u32 {
+        const p = self.indexOf(peer);
+        if (self.of_peer[p] != none) return self.of_peer[p];
+        if (!self.is_open[p]) return null;
+        const account = self.recs.getOrPut(self.node_of[p], .{}) catch return null;
+        account.refs += 1;
+        self.of_peer[p] = self.recs.slotOf(self.node_of[p]).?;
+        return self.of_peer[p];
+    }
+
+    pub fn bound(self: *const Accounts, peer: PeerId) ?u32 {
+        const slot = self.of_peer[self.indexOf(peer)];
+        return if (slot == none) null else slot;
+    }
+
+    pub fn at(self: *Accounts, slot: u32) *Account {
+        return &self.recs.atSlot(slot).value;
+    }
+
+    fn peek(self: *const Accounts, peer: PeerId) ?*const Account {
+        const slot = self.bound(peer) orelse return null;
+        assert(self.recs.live[slot]);
+        return &self.recs.slots[slot].value;
+    }
+
+    /// Drops the account in `slot` if nothing holds it, and with it the
+    /// binding of every peer id that names it.
+    pub fn settle(self: *Accounts, slot: u32) void {
+        if (!self.recs.atSlot(slot).value.idle()) return;
+        self.recs.removeAt(slot);
+        for (self.of_peer) |*held| {
+            if (held.* == slot) held.* = none;
+        }
+    }
+
+    pub fn count(self: *const Accounts, peer: PeerId, kind: Charge) u32 {
+        const account = self.peek(peer) orelse return 0;
+        return account.held[@intFromEnum(kind)];
+    }
+
+    /// Whether `charge` would be taken.
+    pub fn hasRoom(self: *const Accounts, peer: PeerId, kind: Charge) bool {
+        if (self.peek(peer)) |account| return account.held[@intFromEnum(kind)] < self.limit(kind);
+        const p = self.indexOf(peer);
+        return self.is_open[p] and self.limit(kind) > 0 and self.recs.hasRoom(self.node_of[p]);
+    }
+
+    /// Charges a record of `kind` to the node of `peer`. `error.Full`: the
+    /// node has its share, or no account.
+    pub fn charge(self: *Accounts, peer: PeerId, kind: Charge) Error!void {
+        const slot = self.bind(peer) orelse return error.Full;
+        const held = &self.at(slot).held[@intFromEnum(kind)];
+        if (held.* >= self.limit(kind)) return error.Full;
+        held.* += 1;
+    }
+
+    /// Gives back a `charge` made through `peer`'s id.
+    pub fn release(self: *Accounts, peer: PeerId, kind: Charge) void {
+        self.releaseAt(self.bound(peer).?, kind);
+    }
+
+    /// Gives back a `charge` to the account in `slot`.
+    pub fn releaseAt(self: *Accounts, slot: u32, kind: Charge) void {
+        const held = &self.at(slot).held[@intFromEnum(kind)];
+        assert(held.* > 0);
+        held.* -= 1;
+        self.settle(slot);
+    }
+
+    /// Reserves `bytes` of a buffer kept for the node of `peer`. Returns
+    /// its account's slot, which `giveBack` takes: the buffer may outlive
+    /// the peer id's binding.
+    pub fn reserve(self: *Accounts, hold: Hold, peer: PeerId, bytes: usize) Error!u32 {
+        const slot = self.bind(peer) orelse return error.Full;
+        const h = @intFromEnum(hold);
+        try self.ledgers[h].reserve(&self.at(slot).shares[h], bytes);
+        return slot;
+    }
+
+    pub fn canReserve(self: *const Accounts, hold: Hold, peer: PeerId, bytes: usize) bool {
+        const h = @intFromEnum(hold);
+        if (self.peek(peer)) |account| return self.ledgers[h].hasRoom(&account.shares[h], bytes);
+        const p = self.indexOf(peer);
+        const fresh: Ledger.Share = .{};
+        return self.is_open[p] and self.recs.hasRoom(self.node_of[p]) and self.ledgers[h].hasRoom(&fresh, bytes);
+    }
+
+    /// Gives back what `reserve` took for the account in `slot` with the
+    /// same `bytes`: the buffer is the node's no more.
+    pub fn giveBack(self: *Accounts, hold: Hold, slot: u32, bytes: usize) void {
+        const h = @intFromEnum(hold);
+        self.ledgers[h].release(&self.at(slot).shares[h], bytes);
+        self.settle(slot);
+    }
+
+    /// A heartbeat: every node's allowances start again.
+    pub fn resetBeat(self: *Accounts) void {
+        for (0..self.recs.capacity()) |at_slot| {
+            if (!self.recs.live[at_slot]) continue;
+            const slot: u32 = @intCast(at_slot);
+            const account = self.at(slot);
+            account.served_now = 0;
+            account.unwanted_now = 0;
+            self.settle(slot);
+        }
+    }
+
+    /// Every charge is within its limit and every share adds up.
+    pub fn assertSound(self: *const Accounts) void {
+        var totals: [2]Ledger.Share = @splat(.{});
+        for (self.recs.slots, self.recs.live) |*entry, live| {
+            if (!live) continue;
+            for (entry.value.held, self.limits) |held, most| assert(held <= most);
+            for (&totals, entry.value.shares) |*total, share| {
+                total.count += share.count;
+                total.bytes += share.bytes;
+            }
+        }
+        for (totals, self.ledgers) |total, held| assert(total.count == held.count and total.bytes == held.bytes);
     }
 };
 
@@ -1180,10 +1410,7 @@ const Flags = packed struct(u8) {
     /// An unsolicited chunk of the group has been written to the peer. Not
     /// kept alone: a pair that holds nothing else goes.
     first_written: bool = false,
-    /// A holding of the group with `claim_all` has been written to the
-    /// peer: only then is its probe answered past what it holds (rule R11).
-    claim_sent: bool = false,
-    _: u1 = 0,
+    _: u2 = 0,
 };
 
 const Pair = struct {
@@ -1199,6 +1426,10 @@ const Pair = struct {
     beat: u32 = 0,
     first_push: Timestamp = 0,
     offer_at: Timestamp = 0,
+    /// The generation of the group's record a holding with `claim_all` was
+    /// written to the peer under, or zero: only against that claim is the
+    /// peer's probe answered past what it holds (rule R11).
+    claim: u64 = 0,
 
     fn has(self: *const Pair, field: PairBits) bool {
         return self.present & field.mask() != 0;
@@ -1210,7 +1441,7 @@ const Pair = struct {
 
     fn isEmpty(self: *const Pair) bool {
         return self.present == 0 and self.served == 0 and
-            !self.flags.offer_at and !self.flags.probe_served and !self.flags.claim_sent;
+            !self.flags.offer_at and !self.flags.probe_served and self.claim == 0;
     }
 };
 
@@ -1343,7 +1574,7 @@ pub const Pairs = struct {
     pub fn hasRoom(self: *const Pairs, key: PairKey) bool {
         assert(key[0] < self.per_peer.len);
         if (self.recs.containsKey(key)) return true;
-        return !self.recs.isFull() and self.per_peer[@intCast(key[0])].records < self.share.records;
+        return self.recs.hasRoom(key) and self.per_peer[@intCast(key[0])].records < self.share.records;
     }
 
     fn rec(self: *Pairs, key: PairKey) Error!*Pair {
@@ -1595,15 +1826,19 @@ pub const Pairs = struct {
     }
 
     /// Whether a holding of the group with `claim_all` was written to the
-    /// peer.
-    pub fn claimSent(self: *const Pairs, key: PairKey) bool {
+    /// peer under the record of `generation`.
+    pub fn claimSent(self: *const Pairs, key: PairKey, generation: u64) bool {
+        assert(generation != 0);
         const pair = self.recs.get(key) orelse return false;
-        return pair.flags.claim_sent;
+        return pair.claim == generation;
     }
 
-    pub fn setClaimSent(self: *Pairs, key: PairKey) Error!void {
+    /// Before the claim is written: one that cannot be recorded is not
+    /// made.
+    pub fn setClaimSent(self: *Pairs, key: PairKey, generation: u64) Error!void {
+        assert(generation != 0);
         const pair = try self.rec(key);
-        pair.flags.claim_sent = true;
+        pair.claim = generation;
     }
 
     fn Keeper(comptime Context: type, comptime keep: fn (Context, *const PairKey) bool) type {

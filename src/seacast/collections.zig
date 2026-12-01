@@ -293,8 +293,13 @@ pub fn PreallocDeque(comptime T: type) type {
         slots: []T,
         head: usize = 0,
         len: usize = 0,
+        /// The items taken off the front since `init`: an item's place in
+        /// the count of all that were pushed is `popped` and its index.
+        popped: u64 = 0,
 
         const Self = @This();
+
+        pub const Item = T;
 
         pub fn init(allocator: Allocator, cap: usize) Allocator.Error!Self {
             return .{ .slots = try allocator.alloc(T, cap) };
@@ -318,6 +323,7 @@ pub fn PreallocDeque(comptime T: type) type {
         }
 
         pub fn clear(self: *Self) void {
+            self.popped += self.len;
             self.head = 0;
             self.len = 0;
         }
@@ -339,6 +345,7 @@ pub fn PreallocDeque(comptime T: type) type {
             const item = self.slots[self.head];
             self.head = if (self.head + 1 == self.slots.len) 0 else self.head + 1;
             self.len -= 1;
+            self.popped += 1;
             return item;
         }
 
@@ -411,44 +418,236 @@ pub fn PreallocDeque(comptime T: type) type {
     };
 }
 
-/// A map of a capacity fixed at `init`: open addressing with linear probing
-/// and backward-shift removal, so there are no tombstones and a probe is
-/// bounded by the bucket count. A full map refuses a new key with
-/// `error.Full`: what a peer sends decides how many keys are asked for, so
-/// running out is a limit reached, not a broken invariant.
+/// The place of a pass over a `PreallocDeque` that is pushed at the back
+/// and popped at the front and no other way, so that no item moves. A pass
+/// shows each item that waited when it began, a unit of the budget each,
+/// and ends within that many units whatever is pushed or popped between its
+/// steps.
+pub const DequeSweep = struct {
+    next: u64 = 0,
+    end: u64 = 0,
+    running: bool = false,
+
+    /// `visit` may change the item in place. `true` once the pass is done.
+    pub fn step(
+        self: *DequeSweep,
+        deque: anytype,
+        budget: *u32,
+        context: anytype,
+        comptime visit: fn (@TypeOf(context), *@TypeOf(deque.*).Item) void,
+    ) bool {
+        if (!self.running) {
+            self.running = true;
+            self.next = deque.popped;
+            self.end = deque.popped + deque.len;
+        }
+        assert(self.end <= deque.popped + deque.len);
+        self.next = @max(self.next, deque.popped);
+        while (self.next < self.end) : (self.next += 1) {
+            if (budget.* == 0) return false;
+            budget.* -= 1;
+            visit(context, deque.getMut(@intCast(self.next - deque.popped)).?);
+        }
+        self.running = false;
+        return true;
+    }
+};
+
+/// A bag of a capacity fixed at `init`, in no order, that is cleared in
+/// steps. A pass of `sweep` shows each item that was held when it began and
+/// is held still, once, a unit of the budget each, and ends within that
+/// many units whatever is pushed or removed between its steps.
+pub fn SweptVec(comptime T: type) type {
+    return struct {
+        buf: []T,
+        len: usize = 0,
+        /// The items before `seen` were shown by the pass in progress; the
+        /// `todo` after them are those it has still to show; the rest came
+        /// since it began.
+        seen: usize = 0,
+        todo: usize = 0,
+        running: bool = false,
+
+        const Self = @This();
+
+        pub fn init(allocator: Allocator, cap: usize) Allocator.Error!Self {
+            return .{ .buf = try allocator.alloc(T, cap) };
+        }
+
+        pub fn deinit(self: *Self, allocator: Allocator) void {
+            allocator.free(self.buf);
+            self.* = undefined;
+        }
+
+        pub fn capacity(self: *const Self) usize {
+            return self.buf.len;
+        }
+
+        pub fn isEmpty(self: *const Self) bool {
+            return self.len == 0;
+        }
+
+        pub fn isFull(self: *const Self) bool {
+            return self.len >= self.buf.len;
+        }
+
+        pub fn slice(self: *Self) []T {
+            return self.buf[0..self.len];
+        }
+
+        pub fn constSlice(self: *const Self) []const T {
+            return self.buf[0..self.len];
+        }
+
+        pub fn push(self: *Self, item: T) Error!void {
+            if (self.len >= self.buf.len) return error.Full;
+            self.buf[self.len] = item;
+            self.len += 1;
+        }
+
+        /// Takes out the item at `index`, which must be below `len`. Others
+        /// take its place, each staying on its side of the pass.
+        pub fn remove(self: *Self, index: usize) T {
+            assert(index < self.len and self.seen + self.todo <= self.len);
+            const item = self.buf[index];
+            var hole = index;
+            if (index < self.seen) {
+                self.seen -= 1;
+                self.buf[index] = self.buf[self.seen];
+                self.buf[self.seen] = self.buf[self.seen + self.todo];
+                hole = self.seen + self.todo;
+            } else if (index < self.seen + self.todo) {
+                self.todo -= 1;
+                self.buf[index] = self.buf[self.seen + self.todo];
+                hole = self.seen + self.todo;
+            }
+            self.len -= 1;
+            self.buf[hole] = self.buf[self.len];
+            return item;
+        }
+
+        /// Keeps the items `keep` accepts, in steps. `true` once the pass
+        /// is done; the next call starts another. `keep` must not touch the
+        /// bag.
+        pub fn sweep(
+            self: *Self,
+            budget: *u32,
+            context: anytype,
+            comptime keep: fn (@TypeOf(context), *T) bool,
+        ) bool {
+            if (!self.running) {
+                self.running = true;
+                self.seen = 0;
+                self.todo = self.len;
+            }
+            while (self.todo > 0) {
+                if (budget.* == 0) return false;
+                budget.* -= 1;
+                if (keep(context, &self.buf[self.seen])) {
+                    self.seen += 1;
+                    self.todo -= 1;
+                } else {
+                    _ = self.remove(self.seen);
+                }
+            }
+            self.running = false;
+            self.seen = 0;
+            return true;
+        }
+    };
+}
+
+/// The furthest from its home bucket a key is kept, and so the most buckets
+/// a lookup, an insertion or a removal reads.
+pub const max_probe_len: usize = 128;
+
+/// A map of a capacity fixed at `init`. The entries are in slots that never
+/// move; a table of buckets, at most half full, finds a key's slot by linear
+/// probing from its home bucket.
 ///
-/// Iteration is in bucket order: no key order, but the same for the same
-/// sequence of operations.
+/// Every operation reads `max_probe_len` buckets at most, whatever the keys
+/// (rule R9): a key is kept no further than that from its home, each home
+/// knows how far its keys reach, and a removal moves nothing. A new key is
+/// refused with `error.Full` when the map is full or, in a table of more
+/// buckets than `max_probe_len`, when the run from its home has no bucket
+/// free: with a secret seed that takes a run no honest load makes, so
+/// `hasRoom` of the key, not `isFull`, tells whether `put` will take it.
+///
+/// Iteration and `sweep` go in slot order: the order of the operations
+/// alone, whatever the seed.
 pub fn PreallocMap(comptime K: type, comptime V: type) type {
     return struct {
         cap: usize,
         count: usize = 0,
         mask: usize,
         seed: u64,
+        probe_len: usize,
         cursors: [sweep_count]usize = @splat(0),
-        occupied: []bool,
+        /// By bucket: the slot of its entry, and how far that entry is from
+        /// its home.
+        index: []u32,
+        dist: []u8,
+        /// By home bucket: the furthest any entry of that home is from it.
+        reach: []u8,
         slots: []Slot,
+        live: []bool,
+        bucket_of: []u32,
+        /// The free slots, the next to take last.
+        free: []u32,
 
         const Self = @This();
+        const no_slot = std.math.maxInt(u32);
 
         pub const Key = K;
         pub const Value = V;
         pub const Slot = struct { key: K, value: V };
 
+        comptime {
+            assert(max_probe_len <= 256);
+        }
+
         pub fn init(allocator: Allocator, cap: usize, seed: u64) Allocator.Error!Self {
-            // At most three quarters full, and always one bucket empty.
-            const wanted = std.math.add(usize, cap, cap / 3 + 1) catch return error.OutOfMemory;
+            if (cap >= no_slot) return error.OutOfMemory;
+            const wanted = std.math.mul(usize, @max(cap, 1), 2) catch return error.OutOfMemory;
             const buckets = std.math.ceilPowerOfTwo(usize, wanted) catch return error.OutOfMemory;
-            const occupied = try allocator.alloc(bool, buckets);
-            errdefer allocator.free(occupied);
-            const slots = try allocator.alloc(Slot, buckets);
-            @memset(occupied, false);
-            return .{ .cap = cap, .mask = buckets - 1, .seed = seed, .occupied = occupied, .slots = slots };
+            const index = try allocator.alloc(u32, buckets);
+            errdefer allocator.free(index);
+            const dist = try allocator.alloc(u8, buckets);
+            errdefer allocator.free(dist);
+            const reach = try allocator.alloc(u8, buckets);
+            errdefer allocator.free(reach);
+            const slots = try allocator.alloc(Slot, cap);
+            errdefer allocator.free(slots);
+            const live = try allocator.alloc(bool, cap);
+            errdefer allocator.free(live);
+            const bucket_of = try allocator.alloc(u32, cap);
+            errdefer allocator.free(bucket_of);
+            const free = try allocator.alloc(u32, cap);
+            var self: Self = .{
+                .cap = cap,
+                .mask = buckets - 1,
+                .seed = seed,
+                .probe_len = @min(buckets, max_probe_len),
+                .index = index,
+                .dist = dist,
+                .reach = reach,
+                .slots = slots,
+                .live = live,
+                .bucket_of = bucket_of,
+                .free = free,
+            };
+            self.clear();
+            return self;
         }
 
         pub fn deinit(self: *Self, allocator: Allocator) void {
+            allocator.free(self.free);
+            allocator.free(self.bucket_of);
+            allocator.free(self.live);
             allocator.free(self.slots);
-            allocator.free(self.occupied);
+            allocator.free(self.reach);
+            allocator.free(self.dist);
+            allocator.free(self.index);
             self.* = undefined;
         }
 
@@ -469,7 +668,11 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
         }
 
         pub fn clear(self: *Self) void {
-            @memset(self.occupied, false);
+            @memset(self.index, no_slot);
+            @memset(self.dist, 0);
+            @memset(self.reach, 0);
+            @memset(self.live, false);
+            for (self.free, 0..) |*slot, i| slot.* = @intCast(self.cap - 1 - i);
             self.count = 0;
             self.cursors = @splat(0);
         }
@@ -478,92 +681,131 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             return @as(usize, @truncate(hash(self.seed, key))) & self.mask;
         }
 
-        const Probe = struct { index: usize, found: bool };
-
-        /// The bucket of `key`, or the empty one its probe ends at.
-        fn probe(self: *const Self, key: K) Probe {
-            assert(self.count <= self.cap and self.cap <= self.mask);
-            var index = self.home(key);
-            for (0..self.mask + 1) |_| {
-                if (!self.occupied[index]) return .{ .index = index, .found = false };
-                if (deepEql(self.slots[index].key, key)) return .{ .index = index, .found = true };
-                index = (index + 1) & self.mask;
+        /// The slot of `key`.
+        fn find(self: *const Self, key: K) ?u32 {
+            assert(self.count <= self.cap);
+            const from = self.home(key);
+            const far: usize = self.reach[from];
+            assert(far < self.probe_len);
+            for (0..far + 1) |d| {
+                const bucket = (from + d) & self.mask;
+                const slot = self.index[bucket];
+                // Of this home only: an entry of another is at another
+                // distance from its own.
+                if (slot == no_slot or self.dist[bucket] != d) continue;
+                if (deepEql(self.slots[slot].key, key)) return slot;
             }
-            unreachable;
+            return null;
+        }
+
+        /// How far from `from` the first free bucket is, within reach.
+        fn vacancy(self: *const Self, from: usize) ?usize {
+            for (0..self.probe_len) |d| {
+                if (self.index[(from + d) & self.mask] == no_slot) return d;
+            }
+            return null;
+        }
+
+        fn add(self: *Self, key: K, value: V) Error!u32 {
+            if (self.count >= self.cap) return error.Full;
+            const from = self.home(key);
+            const d = self.vacancy(from) orelse return error.Full;
+            const bucket = (from + d) & self.mask;
+            const slot = self.free[self.cap - self.count - 1];
+            assert(!self.live[slot]);
+            self.count += 1;
+            self.index[bucket] = slot;
+            self.dist[bucket] = @intCast(d);
+            self.reach[from] = @max(self.reach[from], @as(u8, @intCast(d)));
+            self.slots[slot] = .{ .key = key, .value = value };
+            self.live[slot] = true;
+            self.bucket_of[slot] = @intCast(bucket);
+            return slot;
+        }
+
+        fn removeSlot(self: *Self, slot: u32) void {
+            assert(self.live[slot] and self.count > 0);
+            const bucket: usize = self.bucket_of[slot];
+            assert(self.index[bucket] == slot);
+            const d: usize = self.dist[bucket];
+            const from = (bucket -% d) & self.mask;
+            self.index[bucket] = no_slot;
+            self.live[slot] = false;
+            self.free[self.cap - self.count] = slot;
+            self.count -= 1;
+            if (d < self.reach[from]) return;
+            // The home's furthest entry went: its reach is the next one's.
+            var far = d;
+            while (far > 0) : (far -= 1) {
+                const at = (from + far) & self.mask;
+                if (self.index[at] != no_slot and self.dist[at] == far) break;
+            }
+            self.reach[from] = @intCast(far);
+        }
+
+        /// The most buckets a lookup reads now: one more than the furthest
+        /// any key is from its home.
+        pub fn longestProbe(self: *const Self) usize {
+            return @as(usize, std.mem.max(u8, self.reach)) + 1;
         }
 
         pub fn containsKey(self: *const Self, key: K) bool {
-            return self.probe(key).found;
+            return self.find(key) != null;
+        }
+
+        /// The slot of `key`: its own while the key is in the map.
+        pub fn slotOf(self: *const Self, key: K) ?u32 {
+            return self.find(key);
+        }
+
+        /// The entry in `slot`, which holds one.
+        pub fn atSlot(self: *Self, slot: u32) *Slot {
+            assert(self.live[slot]);
+            return &self.slots[slot];
+        }
+
+        pub fn removeAt(self: *Self, slot: u32) void {
+            self.removeSlot(slot);
         }
 
         pub fn get(self: *const Self, key: K) ?*const V {
-            const at = self.probe(key);
-            return if (at.found) &self.slots[at.index].value else null;
+            const slot = self.find(key) orelse return null;
+            return &self.slots[slot].value;
         }
 
         pub fn getMut(self: *Self, key: K) ?*V {
-            const at = self.probe(key);
-            return if (at.found) &self.slots[at.index].value else null;
+            const slot = self.find(key) orelse return null;
+            return &self.slots[slot].value;
         }
 
         /// Whether `put` of `key` would be taken.
         pub fn hasRoom(self: *const Self, key: K) bool {
-            return !self.isFull() or self.containsKey(key);
+            if (self.find(key) != null) return true;
+            return self.count < self.cap and self.vacancy(self.home(key)) != null;
         }
 
         /// Returns the value `key` had.
         pub fn put(self: *Self, key: K, value: V) Error!?V {
-            const at = self.probe(key);
-            if (at.found) {
-                const previous = self.slots[at.index].value;
-                self.slots[at.index].value = value;
+            if (self.find(key)) |slot| {
+                const previous = self.slots[slot].value;
+                self.slots[slot].value = value;
                 return previous;
             }
-            if (self.isFull()) return error.Full;
-            self.occupied[at.index] = true;
-            self.slots[at.index] = .{ .key = key, .value = value };
-            self.count += 1;
+            _ = try self.add(key, value);
             return null;
         }
 
         /// The value of `key`, which is `default` if it had none.
         pub fn getOrPut(self: *Self, key: K, default: V) Error!*V {
-            const at = self.probe(key);
-            if (!at.found) {
-                if (self.isFull()) return error.Full;
-                self.occupied[at.index] = true;
-                self.slots[at.index] = .{ .key = key, .value = default };
-                self.count += 1;
-            }
-            return &self.slots[at.index].value;
+            const slot = self.find(key) orelse try self.add(key, default);
+            return &self.slots[slot].value;
         }
 
         pub fn remove(self: *Self, key: K) ?V {
-            const at = self.probe(key);
-            if (!at.found) return null;
-            const value = self.slots[at.index].value;
-            self.removeAt(at.index);
+            const slot = self.find(key) orelse return null;
+            const value = self.slots[slot].value;
+            self.removeSlot(slot);
             return value;
-        }
-
-        fn removeAt(self: *Self, index: usize) void {
-            var hole = index;
-            var next = index;
-            for (0..self.mask + 1) |_| {
-                next = (next + 1) & self.mask;
-                if (!self.occupied[next]) break;
-                const wants = self.home(self.slots[next].key);
-                // An entry moves back only if the hole is on its probe path.
-                if (((next -% wants) & self.mask) < ((next -% hole) & self.mask)) continue;
-                self.slots[hole] = self.slots[next];
-                // An entry a sweep has not seen must not move behind it.
-                for (&self.cursors) |*cursor| {
-                    if (hole < cursor.* and cursor.* <= next) cursor.* = hole;
-                }
-                hole = next;
-            } else unreachable;
-            self.occupied[hole] = false;
-            self.count -= 1;
         }
 
         /// Keeps the entries `keep` accepts. `keep` sees each entry once and
@@ -573,39 +815,23 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             context: anytype,
             comptime keep: fn (@TypeOf(context), *const K, *V) bool,
         ) void {
-            if (self.count == 0) return;
-            // From just past an empty bucket no run of entries wraps, so a
-            // removal only ever shifts entries not yet seen.
-            const start = (std.mem.indexOfScalar(bool, self.occupied, false).? + 1) & self.mask;
-            var seen: usize = 0;
-            var offset: usize = 0;
-            const total = self.count;
-            while (offset <= self.mask and seen < total) {
-                const index = (start + offset) & self.mask;
-                if (!self.occupied[index]) {
-                    offset += 1;
-                    continue;
-                }
-                seen += 1;
-                const slot = &self.slots[index];
-                if (keep(context, &slot.key, &slot.value)) {
-                    offset += 1;
-                } else {
-                    self.removeAt(index);
-                }
+            for (0..self.cap) |at| {
+                if (!self.live[at]) continue;
+                const slot = &self.slots[at];
+                if (!keep(context, &slot.key, &slot.value)) self.removeSlot(@intCast(at));
             }
-            assert(seen == total);
         }
 
         /// `retain` in steps: takes up pass `which` where it stopped and
-        /// goes on while `budget` lasts, an entry or 64 empty buckets a
-        /// unit. `true` once the pass has seen every entry; the next call
-        /// starts another.
+        /// goes on while `budget` lasts, an entry or 64 free slots a unit.
+        /// `true` once the pass has seen every slot; the next call starts
+        /// another.
         ///
-        /// An entry that was in the map when the pass began and is still in
-        /// it is seen at least once, whatever is put or removed between the
-        /// steps; one may be seen twice, so `keep` is idempotent. `keep`
-        /// must not touch the map.
+        /// A pass ends within `capacity + capacity / 64 + 1` units,
+        /// whatever is put or removed between its steps: its place only
+        /// goes forward, and no entry changes slot. An entry that was in
+        /// the map when the pass began and is still in it is seen once; one
+        /// put since may be seen or not. `keep` must not touch the map.
         pub fn sweep(
             self: *Self,
             which: Pass,
@@ -614,25 +840,22 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             comptime keep: fn (@TypeOf(context), *const K, *V) bool,
         ) bool {
             const cursor = &self.cursors[@intFromEnum(which)];
-            assert(cursor.* <= self.mask + 1);
-            while (cursor.* <= self.mask) {
+            assert(cursor.* <= self.cap);
+            while (cursor.* < self.cap) {
                 if (budget.* == 0) return false;
-                const index = cursor.*;
-                if (!self.occupied[index]) {
-                    const reach = @min(self.mask + 1, index +| @as(usize, budget.*) *| 64);
-                    const next = std.mem.indexOfScalarPos(bool, self.occupied[0..reach], index, true) orelse reach;
-                    charge(budget, 1 + (next - index) / 64);
+                const at = cursor.*;
+                if (!self.live[at]) {
+                    const reach_end = @min(self.cap, at +| @as(usize, budget.*) *| 64);
+                    const next = std.mem.indexOfScalarPos(bool, self.live[0..reach_end], at, true) orelse reach_end;
+                    assert(next > at);
+                    charge(budget, 1 + (next - at) / 64);
                     cursor.* = next;
                     continue;
                 }
                 budget.* -= 1;
-                const slot = &self.slots[index];
-                if (keep(context, &slot.key, &slot.value)) {
-                    cursor.* = index + 1;
-                } else {
-                    self.removeAt(index);
-                    assert(cursor.* == index);
-                }
+                cursor.* = at + 1;
+                const slot = &self.slots[at];
+                if (!keep(context, &slot.key, &slot.value)) self.removeSlot(@intCast(at));
             }
             cursor.* = 0;
             return true;
@@ -650,7 +873,7 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
         pub const EntryMut = struct { key: *const K, value: *V };
 
         fn nextOccupied(self: *const Self, from: usize) ?usize {
-            return std.mem.indexOfScalarPos(bool, self.occupied, from, true);
+            return std.mem.indexOfScalarPos(bool, self.live, from, true);
         }
 
         pub const Iterator = struct {
@@ -847,13 +1070,21 @@ pub fn PeerSlab(comptime T: type) type {
             return if (self.live[i]) &self.slots[i] else null;
         }
 
-        /// Opens `peer`'s slot. `false` if it was open.
+        /// Whether `peer`'s id has had every connection its generations
+        /// can tell apart, `maxInt(u32)` of them: it is opened no more, so
+        /// that no stamp is ever given out twice.
+        pub fn retired(self: *const Self, peer: PeerId) bool {
+            const i = self.indexOf(peer);
+            return !self.live[i] and self.generation[i] == std.math.maxInt(u32);
+        }
+
+        /// Opens `peer`'s slot. `false` if it was open, or is retired.
         pub fn open(self: *Self, peer: PeerId) bool {
             const i = self.indexOf(peer);
-            if (self.live[i]) return false;
+            if (self.live[i] or self.generation[i] == std.math.maxInt(u32)) return false;
             self.live[i] = true;
             self.live_words[i / 64] |= @as(u64, 1) << @intCast(i % 64);
-            self.generation[i] +%= 1;
+            self.generation[i] += 1;
             return true;
         }
 
@@ -1022,7 +1253,7 @@ pub fn PeerSets(comptime K: type) type {
 
         /// Whether `insert` would take a peer under `key`.
         pub fn hasRoom(self: *const Self, key: K) bool {
-            return self.rows.containsKey(key) or self.free_len > 0;
+            return self.rows.containsKey(key) or (self.free_len > 0 and self.rows.hasRoom(key));
         }
 
         pub fn keys(self: *const Self) KeyIterator {

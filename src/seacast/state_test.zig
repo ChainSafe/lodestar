@@ -2,7 +2,9 @@ const std = @import("std");
 const testing = std.testing;
 
 const Bitmap = @import("bitmap.zig").Bitmap;
+const collections = @import("collections.zig");
 const state = @import("state.zig");
+const Accounts = state.Accounts;
 const AskPeers = state.AskPeers;
 const GossipHistory = state.GossipHistory;
 const Groups = state.Groups;
@@ -78,7 +80,7 @@ test "open groups and named groups have each their own limit" {
 
     try groups.open(group(10), 0);
     try groups.open(group(1), 0);
-    try testing.expect(!groups.canOpen());
+    try testing.expect(!groups.canOpen(&group(11)) and !groups.canOpen(&group(2)) and groups.canOpen(&group(1)));
     try testing.expectError(error.Full, groups.open(group(11), 0));
     try testing.expectError(error.Full, groups.open(group(2), 0));
     try testing.expectEqual(@as(usize, 2), groups.openCount());
@@ -164,7 +166,7 @@ test "what is owed to one peer takes no room of another's" {
     try testing.expect(owed.lowest(2) == null);
 }
 
-test "relations count, read by word, and drop a peer's type" {
+test "relations count and are read by word" {
     var relations = try Relations.init(gpa, 8, 130, 0);
     defer relations.deinit(gpa);
     try testing.expect(try relations.insert(.{ 1, 0, 0, 0 }));
@@ -188,7 +190,7 @@ test "relations count, read by word, and drop a peer's type" {
     while (it.next()) |set| : (of_type += 1) try testing.expectEqual(@as(types.TypeId, 0), set[0]);
     try testing.expectEqual(@as(usize, 2), of_type);
 
-    relations.removePeerType(1, 0);
+    try testing.expect(relations.remove(.{ 1, 0, 0, 0 }) and relations.remove(.{ 1, 0, 0, 1 }));
     try testing.expectEqual(@as(usize, 2), relations.len());
     try testing.expect(relations.contains(.{ 1, 1, 0, 0 }));
     try testing.expect(relations.remove(.{ 1, 1, 0, 0 }));
@@ -196,42 +198,64 @@ test "relations count, read by word, and drop a peer's type" {
     try testing.expectEqual(@as(usize, 1), relations.len());
 }
 
-test "relations lose the peers that are gone, in steps" {
+test "relations lose the peers that are linked no more, in steps" {
     var relations = try Relations.init(gpa, 16, 70, 0);
     defer relations.deinit(gpa);
+    var linked = try collections.PeerSets(types.TypeId).init(gpa, 2, 70, 0);
+    defer linked.deinit(gpa);
     for (0..10) |fam| {
         _ = try relations.insert(.{ 3, 0, @intCast(fam), 0 });
         _ = try relations.insert(.{ 69, 0, @intCast(fam), 0 });
     }
-    var live = [_]u64{ ~@as(u64, 0), ~@as(u64, 0) };
-    live[0] &= ~@as(u64, 1 << 3);
+    _ = try relations.insert(.{ 69, 1, 0, 0 });
+    try linked.insert(0, 69);
     var steps: usize = 0;
     for (0..100) |_| {
         var budget: u32 = 3;
         steps += 1;
-        if (relations.sweepPeers(.reclaim, &budget, &live)) break;
+        if (relations.sweepPeers(.reclaim, &budget, &linked)) break;
     }
     try testing.expect(steps > 1);
+    // Peer 3 is linked for no type, and peer 69 not for type 1.
     try testing.expectEqual(@as(usize, 10), relations.len());
     try testing.expect(!relations.related(3) and relations.related(69));
+    try testing.expect(!relations.contains(.{ 69, 1, 0, 0 }));
 }
 
-test "ask records are bounded for the node and for one peer" {
-    var asks = try AskPeers(u64).init(gpa, 4, 2, 8, 0);
+fn testAccounts(share: u32) !Accounts {
+    var accounts = try Accounts.init(gpa, 16, 8, 3, .{
+        .held = @splat(share),
+        .ledgers = @splat(.{ .count = 3, .bytes = 100, .count_per_peer = 2, .bytes_per_peer = 60 }),
+    });
+    for (1..6) |peer| accounts.open(peer, nodeOf(peer));
+    return accounts;
+}
+
+fn nodeOf(peer: PeerId) types.NodeId {
+    var id: types.NodeId = @splat(0);
+    id[0] = @intCast(peer);
+    return id;
+}
+
+test "ask records are bounded for the node and for one node's account" {
+    var asks = try AskPeers(u64, .promises).init(gpa, 4, 8, 0);
     defer asks.deinit(gpa);
+    var accounts = try testAccounts(2);
+    defer accounts.deinit(gpa);
+    const acc = &accounts;
     const a: Ask = .init(group(1), 0);
     const b: Ask = .init(group(1), 1);
     const c: Ask = .init(group(2), 0);
-    try asks.insert(a, 1, 10);
-    try asks.insert(b, 1, 11);
-    try testing.expect(!asks.hasRoom(c, 1));
-    try testing.expectError(error.Full, asks.insert(c, 1, 12));
-    try asks.insert(a, 1, 20);
+    try asks.insert(acc, a, 1, 10);
+    try asks.insert(acc, b, 1, 11);
+    try testing.expect(!asks.hasRoom(acc, c, 1));
+    try testing.expectError(error.Full, asks.insert(acc, c, 1, 12));
+    try asks.insert(acc, a, 1, 20);
     try testing.expectEqual(@as(?u64, 20), asks.get(a, 1));
-    try testing.expectEqual(@as(usize, 2), asks.countOf(1));
-    try asks.insert(a, 2, 30);
-    try asks.insert(c, 3, 31);
-    try testing.expectError(error.Full, asks.insert(c, 4, 32));
+    try testing.expectEqual(@as(u32, 2), accounts.count(1, .promises));
+    try asks.insert(acc, a, 2, 30);
+    try asks.insert(acc, c, 3, 31);
+    try testing.expectError(error.Full, asks.insert(acc, c, 4, 32));
     try testing.expectEqual(@as(usize, 4), asks.len());
 
     var peers: [2]PeerId = undefined;
@@ -246,26 +270,28 @@ test "ask records are bounded for the node and for one peer" {
         }
     };
     var total: u64 = 0;
-    asks.removeAsk(a, &total, Sum.dropped);
+    asks.removeAsk(acc, a, &total, Sum.dropped);
     try testing.expectEqual(@as(u64, 50), total);
-    try testing.expectEqual(@as(usize, 1), asks.countOf(1));
-    try testing.expectEqual(@as(usize, 0), asks.countOf(2));
-    try testing.expectEqual(@as(?u64, 11), asks.remove(b, 1));
-    try testing.expectEqual(@as(?u64, null), asks.remove(b, 1));
+    try testing.expectEqual(@as(u32, 1), accounts.count(1, .promises));
+    try testing.expectEqual(@as(u32, 0), accounts.count(2, .promises));
+    try testing.expectEqual(@as(?u64, 11), asks.remove(acc, b, 1));
+    try testing.expectEqual(@as(?u64, null), asks.remove(acc, b, 1));
 
-    try asks.insert(a, 5, 1);
-    try asks.insert(b, 5, 2);
+    try asks.insert(acc, a, 5, 1);
+    try asks.insert(acc, b, 5, 2);
     const NotPeer = struct {
         fn keep(gone: PeerId, _: Ask, peer: PeerId, _: *u64) bool {
             return peer != gone;
         }
     };
     var budget: u32 = 1 << 20;
-    try testing.expect(asks.sweep(.reclaim, &budget, @as(PeerId, 5), NotPeer.keep));
-    try testing.expectEqual(@as(usize, 0), asks.countOf(5));
+    try testing.expect(asks.sweep(acc, .reclaim, &budget, @as(PeerId, 5), NotPeer.keep));
+    try testing.expectEqual(@as(u32, 0), accounts.count(5, .promises));
     try testing.expect(!asks.contains(a, 5));
-    asks.retain(@as(PeerId, 3), NotPeer.keep);
+    asks.retain(acc, @as(PeerId, 3), NotPeer.keep);
     try testing.expect(asks.isEmpty());
+    for (1..6) |peer| accounts.close(peer);
+    try testing.expectEqual(@as(usize, 0), accounts.len());
 }
 
 test "gossip history slides a window a heartbeat" {
@@ -277,7 +303,8 @@ test "gossip history slides a window a heartbeat" {
     history.put(group(2), 1 << 20);
     history.shift();
     history.put(group(1), 9);
-    var batch = history.gossipGroupBits();
+    var batch: state.GossipBatch = .{};
+    history.gossipGroupBits(&batch);
     try testing.expectEqual(@as(usize, 2), batch.len);
     for (batch.constSlice()) |entry| {
         if (entry.group.eql(&group(1))) {
@@ -287,32 +314,31 @@ test "gossip history slides a window a heartbeat" {
         }
     }
     history.shift();
-    batch = history.gossipGroupBits();
+    history.gossipGroupBits(&batch);
     try testing.expectEqual(@as(usize, 1), batch.len);
     try testing.expect(batch.data[0].bits.eql(&Bitmap.singleton(9)));
     try testing.expectEqual(@as(usize, 3), history.len());
     history.removeGroup(&group(1));
     try testing.expectEqual(@as(usize, 1), history.len());
-    try testing.expect(history.gossipGroupBits().isEmpty());
+    history.gossipGroupBits(&batch);
+    try testing.expect(batch.isEmpty());
 }
 
-test "a ledger bounds the node and one peer, in count and in bytes" {
-    var ledger = try Ledger.init(gpa, 4, .{ .count = 3, .bytes = 100, .count_per_peer = 2, .bytes_per_peer = 60 });
-    defer ledger.deinit(gpa);
-    try ledger.reserve(1, 30);
-    try testing.expectError(error.Full, ledger.reserve(1, 31));
-    try ledger.reserve(1, 30);
-    try testing.expectError(error.Full, ledger.reserve(1, 0));
-    try testing.expectError(error.Full, ledger.reserve(2, 41));
-    try ledger.reserve(2, 40);
-    try testing.expectError(error.Full, ledger.reserve(3, 0));
-    ledger.release(1, 30);
-    try testing.expectEqual(@as(usize, 1), ledger.countOf(1));
-    try ledger.reserve(3, 30);
-    ledger.dropPeer(1);
-    try testing.expectEqual(@as(usize, 2), ledger.count);
-    try testing.expectEqual(@as(usize, 70), ledger.bytes);
-    try testing.expectEqual(@as(usize, 0), ledger.countOf(1));
+test "a ledger bounds the node and one node's share, in count and in bytes" {
+    var ledger: Ledger = .{ .limits = .{ .count = 3, .bytes = 100, .count_per_peer = 2, .bytes_per_peer = 60 } };
+    var shares: [4]Ledger.Share = @splat(.{});
+    try ledger.reserve(&shares[1], 30);
+    try testing.expectError(error.Full, ledger.reserve(&shares[1], 31));
+    try ledger.reserve(&shares[1], 30);
+    try testing.expectError(error.Full, ledger.reserve(&shares[1], 0));
+    try testing.expectError(error.Full, ledger.reserve(&shares[2], 41));
+    try ledger.reserve(&shares[2], 40);
+    try testing.expectError(error.Full, ledger.reserve(&shares[3], 0));
+    ledger.release(&shares[1], 30);
+    try testing.expectEqual(@as(usize, 1), shares[1].count);
+    try ledger.reserve(&shares[3], 30);
+    try testing.expectEqual(@as(usize, 3), ledger.count);
+    try testing.expectEqual(@as(usize, 100), ledger.bytes);
 }
 
 test "a peer's queue has room across both lanes" {
@@ -440,9 +466,11 @@ test "pairs are found by their group, and a pair left with nothing goes" {
     pairs.setFirstWritten(.{ 2, g });
     pairs.setFirstWritten(.{ 0, g });
     try testing.expect(pairs.firstWritten(.{ 2, g }) and !pairs.firstWritten(.{ 0, g }));
-    try testing.expect(!pairs.claimSent(.{ 2, g }));
-    try pairs.setClaimSent(.{ 2, g });
-    try testing.expect(pairs.claimSent(.{ 2, g }) and !pairs.probeServed(.{ 2, g }));
+    try testing.expect(!pairs.claimSent(.{ 2, g }, 7));
+    try pairs.setClaimSent(.{ 2, g }, 7);
+    try testing.expect(pairs.claimSent(.{ 2, g }, 7) and !pairs.probeServed(.{ 2, g }));
+    // A claim is of one record of the group, and of no later one.
+    try testing.expect(!pairs.claimSent(.{ 2, g }, 8));
 }
 
 const Beat = struct {
@@ -518,7 +546,7 @@ fn initAll(allocator: std.mem.Allocator) !void {
     defer groups.deinit(allocator);
     var pairs = try Pairs.init(allocator, 8, 2, 4, 4, 0);
     defer pairs.deinit(allocator);
-    var asks = try AskPeers(u64).init(allocator, 4, 2, 4, 0);
+    var asks = try AskPeers(u64, .tried).init(allocator, 4, 4, 0);
     defer asks.deinit(allocator);
     var history = try GossipHistory.init(allocator, 3, 2, 4);
     defer history.deinit(allocator);
@@ -528,12 +556,107 @@ fn initAll(allocator: std.mem.Allocator) !void {
     defer owed.deinit(allocator);
     var relations = try Relations.init(allocator, 4, 4, 0);
     defer relations.deinit(allocator);
-    var ledger = try Ledger.init(allocator, 4, .{ .count = 1, .bytes = 1, .count_per_peer = 1, .bytes_per_peer = 1 });
-    defer ledger.deinit(allocator);
+    var accounts = try Accounts.init(allocator, 4, 4, 0, .{
+        .held = @splat(1),
+        .ledgers = @splat(.{ .count = 1, .bytes = 1, .count_per_peer = 1, .bytes_per_peer = 1 }),
+    });
+    defer accounts.deinit(allocator);
     var peer = try state.Peer.init(allocator, 2, 0);
     defer peer.deinit(allocator);
 }
 
 test "a failed allocation at init leaks nothing" {
     try testing.checkAllAllocationFailures(gpa, initAll, .{});
+}
+
+test "an account is its node's: another connection finds what the first holds, and renews nothing" {
+    var accounts = try Accounts.init(gpa, 4, 8, 3, .{
+        .held = @splat(2),
+        .ledgers = @splat(.{ .count = 4, .bytes = 100, .count_per_peer = 2, .bytes_per_peer = 60 }),
+    });
+    defer accounts.deinit(gpa);
+    accounts.open(1, nodeOf(7));
+    try accounts.charge(1, .standing);
+    try accounts.charge(1, .standing);
+    try testing.expectError(error.Full, accounts.charge(1, .standing));
+    const slot = try accounts.reserve(.deferred, 1, 50);
+    accounts.at(slot).served_now = 3;
+
+    // The node connects again under another peer id, and under the first
+    // one's while the first connection's records are still held.
+    accounts.open(2, nodeOf(7));
+    try testing.expectEqual(@as(usize, 1), accounts.len());
+    try testing.expect(!accounts.hasRoom(2, .standing) and accounts.hasRoom(2, .offers));
+    try testing.expectError(error.Full, accounts.charge(2, .standing));
+    try testing.expect(!accounts.canReserve(.deferred, 2, 11) and accounts.canReserve(.deferred, 2, 10));
+    try testing.expectEqual(@as(u32, 3), accounts.at(accounts.bound(2).?).served_now);
+    accounts.close(1);
+    accounts.close(2);
+    try testing.expectEqual(@as(u32, 2), accounts.count(1, .standing));
+    try testing.expectEqual(@as(usize, 50), accounts.ledger(.deferred).bytes);
+
+    // What the closed connection held is given back as it is dropped, and
+    // the buffer's charge when the buffer goes: only then is the account
+    // done with, the heartbeat's allowance having started again.
+    accounts.release(1, .standing);
+    accounts.release(1, .standing);
+    accounts.resetBeat();
+    try testing.expectEqual(@as(usize, 1), accounts.len());
+    accounts.giveBack(.deferred, slot, 50);
+    try testing.expectEqual(@as(usize, 0), accounts.len());
+    try testing.expect(accounts.bound(1) == null and accounts.bound(2) == null);
+    try testing.expectEqual(@as(usize, 0), accounts.ledger(.deferred).count);
+    accounts.assertSound();
+}
+
+test "with no account free nothing charged is kept, until one is" {
+    var accounts = try Accounts.init(gpa, 2, 8, 3, .{
+        .held = @splat(2),
+        .ledgers = @splat(.{ .count = 4, .bytes = 100, .count_per_peer = 2, .bytes_per_peer = 60 }),
+    });
+    defer accounts.deinit(gpa);
+    for (1..4) |peer| accounts.open(peer, nodeOf(peer));
+    try testing.expectEqual(@as(usize, 2), accounts.len());
+    try testing.expect(accounts.bound(3) == null and !accounts.hasRoom(3, .offers));
+    try testing.expectError(error.Full, accounts.charge(3, .offers));
+    try testing.expectError(error.Full, accounts.reserve(.unverified, 3, 1));
+    accounts.close(1);
+    try testing.expect(accounts.hasRoom(3, .offers));
+    try accounts.charge(3, .offers);
+    accounts.release(3, .offers);
+    accounts.close(3);
+    accounts.close(2);
+    try testing.expectEqual(@as(usize, 0), accounts.len());
+}
+
+test "gossip history is cleared of groups where they stand, in steps" {
+    var history = try GossipHistory.init(gpa, 3, 3, 8);
+    defer history.deinit(gpa);
+    for (0..3) |window| {
+        for (0..6) |tag| history.put(group(@intCast(tag)), @intCast(window));
+        if (window < 2) history.shift();
+    }
+    const Odd = struct {
+        fn keep(_: void, of: *const GroupId) bool {
+            return of.key[0] % 2 == 0;
+        }
+    };
+    var cursor: GossipHistory.Cursor = .{};
+    var steps: usize = 0;
+    var spent: usize = 0;
+    while (true) {
+        steps += 1;
+        var budget: u32 = 4;
+        const done = history.sweep(&cursor, &budget, {}, Odd.keep);
+        spent += 4 - budget;
+        // What is put between the steps moves nothing.
+        history.put(group(40 + @as(u8, @intCast(steps % 2))), 1);
+        if (done) break;
+        try testing.expectEqual(@as(u32, 0), budget);
+    }
+    try testing.expect(steps >= 5 and spent <= 3 * 8);
+    var batch: state.GossipBatch = .{};
+    history.gossipGroupBits(&batch);
+    for (batch.constSlice()) |entry| try testing.expect(entry.group.key[0] % 2 == 0 or entry.group.key[0] >= 40);
+    try testing.expect(batch.len >= 3);
 }

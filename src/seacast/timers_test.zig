@@ -7,7 +7,7 @@ const Timers = timers.Timers;
 const Token = timers.Token;
 
 test "timers fire in deadline order, ties in arming order" {
-    var t = try Timers(u32).init(testing.allocator, 8);
+    var t = try Timers(u32).init(testing.allocator, 8, 0);
     defer t.deinit(testing.allocator);
     try testing.expectEqual(@as(?u64, null), t.nextDeadline());
 
@@ -31,7 +31,7 @@ test "timers fire in deadline order, ties in arming order" {
 }
 
 test "a full table refuses and a stale token does nothing" {
-    var t = try Timers(u8).init(testing.allocator, 2);
+    var t = try Timers(u8).init(testing.allocator, 2, 0);
     defer t.deinit(testing.allocator);
     const a = try t.arm(5, 'a');
     const b = try t.arm(6, 'b');
@@ -57,7 +57,7 @@ test "a full table refuses and a stale token does nothing" {
 }
 
 test "no capacity" {
-    var t = try Timers(u8).init(testing.allocator, 0);
+    var t = try Timers(u8).init(testing.allocator, 0, 0);
     defer t.deinit(testing.allocator);
     try testing.expectError(error.Full, t.arm(1, 0));
     try testing.expect(t.popDue(100) == null);
@@ -87,7 +87,7 @@ const Model = struct {
 test "timers agree with a model" {
     const gpa = testing.allocator;
     const cap = 48;
-    var t = try Timers(u64).init(gpa, cap);
+    var t = try Timers(u64).init(gpa, cap, 0);
     defer t.deinit(gpa);
     var model: Model = .{};
     defer model.entries.deinit(gpa);
@@ -154,9 +154,37 @@ test "timers agree with a model" {
 test "a failed allocation at init leaks nothing" {
     const Init = struct {
         fn run(allocator: std.mem.Allocator) !void {
-            var t = try Timers(u64).init(allocator, 16);
+            var t = try Timers(u64).init(allocator, 16, 0);
             t.deinit(allocator);
         }
     };
     try testing.checkAllAllocationFailures(testing.allocator, Init.run, .{});
+}
+
+test "a reserved slot is armed whatever else is, and no token is given out twice" {
+    var t = try Timers(u8).init(testing.allocator, 1, 1);
+    defer t.deinit(testing.allocator);
+    const general = try t.arm(5, 1);
+    try testing.expect(t.isFull());
+    try testing.expectError(error.Full, t.arm(6, 2));
+    const reserved = t.armReserved(3, 9);
+    try testing.expectEqual(@as(usize, 1), t.len());
+    try testing.expectEqual(@as(usize, 1), t.capacity());
+    try testing.expectEqual(@as(u8, 9), t.popDue(3).?.event);
+    // The reserved slot is free again for the reserved, and for no other.
+    try testing.expectError(error.Full, t.arm(6, 2));
+    _ = t.armReserved(7, 9);
+    try testing.expect(t.cancel(general) and !t.cancel(reserved));
+
+    // A generation past 32 bits goes on: it does not come round to a
+    // token given out before.
+    for (t.slots) |*slot| slot.generation += std.math.maxInt(u32) - 1;
+    const before = try t.arm(1, 1);
+    try testing.expect(t.cancel(before));
+    const wide = try t.arm(1, 1);
+    try testing.expect(t.cancel(wide));
+    const after = try t.arm(1, 1);
+    try testing.expectEqual(before.slot, after.slot);
+    try testing.expect(after.generation > std.math.maxInt(u32));
+    try testing.expect(!t.cancel(before) and !t.cancel(wide) and t.isArmed(after));
 }

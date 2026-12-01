@@ -19,6 +19,17 @@
 //! tables are then cleared by a pass that `advance` runs in steps
 //! (`reclaim`). A peer id is taken again, and a tombstone given up, only
 //! once a whole pass has run since.
+//!
+//! The pass ends, whatever peers do meanwhile. Every table it clears is
+//! walked by a place that only goes forward over slots that do not move
+//! (`PreallocMap.sweep`, `SweptVec`, `DequeSweep`, `GossipHistory.sweep`),
+//! so a lap costs no more than `reclaimLapCost` units; and `advance` keeps
+//! a part of every call's budget for it that no timer takes.
+//!
+//! What a peer has a table hold is charged to its node's account before it
+//! is kept (rule R10; `state.Accounts`): `addStanding`, `listOffer`,
+//! `noteAsked`, `admitDeferred` and the like are the only way into those
+//! tables.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -56,12 +67,13 @@ const relations = @import("relations.zig");
 const repair = @import("repair.zig");
 const SplitMix64 = @import("rng.zig").SplitMix64;
 const state = @import("state.zig");
+const Accounts = state.Accounts;
 const AskPeers = state.AskPeers;
+const Charge = state.Charge;
 const GossipBatch = state.GossipBatch;
 const GossipHistory = state.GossipHistory;
 const Group = state.Group;
 const Groups = state.Groups;
-const Ledger = state.Ledger;
 const PairKey = state.PairKey;
 const Pairs = state.Pairs;
 const Peer = state.Peer;
@@ -89,13 +101,33 @@ const TimerEvent = types.TimerEvent;
 const Timestamp = types.Timestamp;
 const TypeId = types.TypeId;
 
-/// A paced gossip send: the peer, the groups and indices, and when it was
-/// queued.
+/// A paced gossip send: the peer, the upkeep pass whose gossip it is told
+/// (`Node.gossip_batches`), and when it was queued.
 pub const PacedGossip = struct {
     peer: GenerationPeerId,
-    items: GossipBatch,
+    beat: u32,
     at: Timestamp,
 };
+
+/// The gossip of the latest passes of the upkeep, a batch a pass. Three: a
+/// send is dropped a heartbeat after it was queued, and the third pass
+/// after its own begins no sooner.
+pub const gossip_batch_count: usize = 3;
+
+/// When an ask was last sent, and the account it is charged to.
+pub const Asked = struct {
+    at: Timestamp,
+    account: u32,
+};
+
+/// What is reserved for a chunk whose verdict is awaited.
+pub const VerifyHold = struct {
+    account: u32,
+    bytes: usize,
+};
+
+/// Stale jobs one `popUnverified` disposes of before it answers.
+pub const pop_unverified_bound: usize = 32;
 
 /// A sample held back by `SAMPLE_OUTSTANDING` (`held_samples`).
 pub const HeldSample = struct {
@@ -106,12 +138,11 @@ pub const HeldSample = struct {
 
 pub const Announcers = InlineVec(PeerId, max_inline_offers);
 pub const SampleIndices = InlineVec(u32, max_bitmap_bits);
-pub const ConnectError = error{PeerClosing};
+pub const ConnectError = error{ PeerClosing, PeerRetired };
 
 /// The capacity of each table that is made with nothing but a capacity.
 const Sizes = struct {
     peers: usize,
-    leaving: usize,
     kept_parks: usize,
     push_out: usize,
     push_in: usize,
@@ -166,6 +197,9 @@ const Sizes = struct {
     peer_scratch: usize,
     shuffle_scratch: usize,
     push_scratch: usize,
+    plan_scratch: usize,
+    relation_scratch: usize,
+    gossip_batches: usize,
     decode_in_scratch: usize,
     decode_jobs: usize,
     deliveries: usize,
@@ -187,7 +221,6 @@ const Sizes = struct {
         });
         return .{
             .peers = cap.max_peers,
-            .leaving = try mul(cap.max_peers, cap.max_types),
             .kept_parks = cap.max_kept_parks,
             .push_out = cap.max_relation_keys,
             .push_in = cap.max_relation_keys,
@@ -242,6 +275,9 @@ const Sizes = struct {
             .peer_scratch = cap.max_peers,
             .shuffle_scratch = cap.max_peers,
             .push_scratch = cap.max_peers,
+            .plan_scratch = max_bitmap_bits,
+            .relation_scratch = cap.max_relation_keys / 64 + 1,
+            .gossip_batches = gossip_batch_count,
             .decode_in_scratch = max_bitmap_bits,
             .decode_jobs = cap.max_groups,
             .deliveries = cap.max_deliveries,
@@ -290,7 +326,6 @@ fn initTable(
         2 => T.init(allocator, size),
         3 => T.init(allocator, size, seed),
         4 => T.init(allocator, size, max_peers, seed),
-        5 => T.init(allocator, size, config.max_asks_per_peer, max_peers, seed),
         else => @compileError("no way to make a " ++ @typeName(T)),
     };
 }
@@ -303,6 +338,27 @@ const Reclaim = struct {
     step: usize = 0,
     active: bool = false,
     queue_cursor: usize = 0,
+    batch_cursor: usize = 0,
+    gossip_cursor: GossipHistory.Cursor = .{},
+    unverified: collections.DequeSweep = .{},
+    held_samples: collections.DequeSweep = .{},
+    /// Budget put by for a step that is done whole or not at all.
+    credit: u32 = 0,
+
+    /// Pays `cost` for such a step out of `credit` and `budget`. `false`:
+    /// not yet, and the budget is put by.
+    fn afford(self: *Reclaim, budget: *u32, cost: u32) bool {
+        const have = self.credit +| budget.*;
+        if (have < cost) {
+            self.credit = have;
+            budget.* = 0;
+            return false;
+        }
+        const from_credit = @min(self.credit, cost);
+        budget.* -= cost - from_credit;
+        self.credit = 0;
+        return true;
+    }
 
     fn doom(self: *Reclaim) u64 {
         if (self.active) return self.lap + 2;
@@ -333,11 +389,12 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// that may connect.
         closing: []u64,
         closing_count: usize = 0,
-        /// The links and types a peer took its JOIN back for (`onLeave`)
-        /// whose GRAFTs and backoffs are still being cleared, with the
-        /// reclaim lap each is clean after. Such a link does not count
-        /// again before.
-        leaving: PreallocMap(LinkType, u64),
+        /// The open peers with a type they took their JOIN back for whose
+        /// relations are still being cleared (`Peer.leaving`).
+        leaving_count: usize = 0,
+        /// What each node holds of the tables its connections fill, and
+        /// the ledgers of the buffers kept for it (rule R10).
+        accounts: Accounts,
         /// The parks, by node and not by connection: one outlives the
         /// connection it was made on (seacast-lite.md 8.1), and connecting
         /// again does not lift it.
@@ -376,23 +433,27 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// be served (rule R11).
         serve_count: PreallocMap(struct { NodeId, ChunkId }, u32),
         /// The ids a peer does not want, each with the heartbeat it lapses
-        /// at.
+        /// at. Charged: `noteUnwanted`.
         unwanted: PreallocMap(struct { PeerId, ChunkId }, u32),
+        /// Charged: `addStanding`, `removeStanding`.
         standing: PeerSets(GroupIndex),
         /// The ids answered in the frame `onWant` handles, with each
         /// answer's position: an id is answered once a frame (4.5).
         frame_ids: PreallocMap(ChunkId, usize),
         /// Peers whose standing request for a chunk was routed (seacast.md
-        /// 4.5 `routed_standing`).
+        /// 4.5 `routed_standing`). Charged: `addRoutedStanding`,
+        /// `removeRoutedStanding`.
         routed_standing: PeerSets(GroupIndex),
         /// The peers that claim each group whole (`claims`).
         claims: PeerSets(GroupId),
 
+        /// Charged: `listOffer`, `unlistOffer`, `dropOfferList`.
         offers: PreallocMap(Ask, Announcers),
-        tried: AskPeers(Timestamp),
-        asked_at: PreallocMap(Ask, Timestamp),
+        tried: AskPeers(Timestamp, .tried),
+        /// Charged: `noteAsked`, `dropAsked`.
+        asked_at: PreallocMap(Ask, Asked),
         /// The timer of each open promise.
-        promises: AskPeers(Token),
+        promises: AskPeers(Token, .promises),
         asked_parked: PeerSets(GroupIndex),
         /// The one timer of each ask's last resort, and of its retry.
         last_resort_armed: PreallocMap(Ask, Token),
@@ -408,18 +469,22 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         probe_asks: PreallocSet(Ask),
         /// As a claimant still decoding: the first marked ask per asker and
         /// group of an index we claim and have not stored (seacast.md 4.6
-        /// `probe_waiting`). By chunk, and by asker and group.
+        /// `probe_waiting`). By chunk, and by asker and group. Charged:
+        /// `addProbeWaiting`, `takeProbeWaiting`.
         probe_waiting: PeerSets(GroupIndex),
         probe_waiting_of: PreallocMap(PairKey, u32),
         /// As a claimant: answers to probes until they are written
-        /// (seacast.md 4.6 `probe_answers`).
+        /// (seacast.md 4.6 `probe_answers`). Charged: `addProbeAnswer`,
+        /// `takeProbeAnswer`.
         probe_answers: PreallocSet(queue.SentKey),
         /// The peers asked for a sample, by the sample's scope, one each,
         /// until the time kept (seacast.md 4.10 `sampled_from`).
         sampled_from: PreallocMap(struct { GroupId, PeerId }, Timestamp),
         /// Second-phase sample asks waiting, by scope.
         samples_in_flight: PreallocMap(GroupId, usize),
-        held_samples: PreallocDeque(HeldSample),
+        /// Pushed and popped only; null where the reclaim pass struck out
+        /// a sample of an ended group.
+        held_samples: PreallocDeque(?HeldSample),
         /// Routed requests of a node passed on per type since `resetPeriod`
         /// (seacast.md 4.5 `forwarded`).
         forwarded: PreallocMap(struct { NodeId, TypeId }, usize),
@@ -431,15 +496,16 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         rsamples: PreallocMap(GroupId, SampleIndices),
 
         seen_ids: PreallocSet(ChunkId),
-        /// Chunks waiting for the domain's word on their group.
-        pending: PreallocVec(Deferred),
+        /// Chunks waiting for the domain's word on their group, in no
+        /// order. Charged: `admitDeferred`, `takeDeferred`.
+        pending: collections.SweptVec(Deferred),
         pending_ids: PreallocSet(ChunkId),
-        deferred_ledger: Ledger,
         /// Chunks that passed the inline checks, for the host to verify,
-        /// and their ids until the verdict is in.
-        unverified: PreallocDeque(Unverified),
-        verifying: PreallocSet(ChunkId),
-        verify_ledger: Ledger,
+        /// null where the reclaim pass disposed of one; and what is
+        /// reserved for each id until the verdict is in. Charged:
+        /// `admitUnverified`, `settleVerified`.
+        unverified: PreallocDeque(?Unverified),
+        verifying: PreallocMap(ChunkId, VerifyHold),
         /// A probed claimant whose copy came while another's was being
         /// verified: it answers the probe at the verdict.
         verifying_claimant: PreallocMap(ChunkId, GenerationPeerId),
@@ -453,6 +519,10 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         wanted_groups: PreallocMap(PairKey, Timestamp),
 
         gossip_history: GossipHistory,
+        /// The gossip of the pass `beat`, at `beat % gossip_batch_count`,
+        /// and the pass each was taken for.
+        gossip_batches: PreallocVec(GossipBatch),
+        gossip_beats: [gossip_batch_count]u32 = @splat(0),
         pace_queue: PreallocDeque(PacedGossip),
         pace_timer: ?Token = null,
         upkeep: gossip.Upkeep = .{},
@@ -463,12 +533,19 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// The mark of the pass in progress over peers (`Peer.mark`).
         mark: u64 = 0,
         push_scratch: PreallocVec(PushCand),
+        /// Scratch for the pushes `publish` plans, an entry an index.
+        plan_scratch: PreallocVec(push.Planned),
+        /// Scratch for a bit a known relation of one type (`relationRoom`).
+        relation_scratch: PreallocVec(u64),
         decode_in_scratch: PreallocVec(Chunk),
 
         decode_jobs: PreallocDeque(GroupToken),
         deliveries: PreallocDeque(Delivery),
         penalties: PreallocDeque(host.Penalty),
         penalties_dropped: u64 = 0,
+        /// Holdings written without the claim of the whole group they
+        /// were queued with, its record having had no room.
+        claims_unsent: u64 = 0,
         unreachables: PreallocDeque(host.Unreachable),
         evidence: PreallocDeque(Evidence),
         /// Buffers the node kept and holds no more, for the host to take
@@ -477,6 +554,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         buffers_kept: usize = 0,
 
         reclaim_pass: Reclaim = .{},
+        /// The calls of `advance`: whose turn an odd unit of budget is.
+        advances: u64 = 0,
 
         const Self = @This();
 
@@ -493,18 +572,24 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const Evidence = message.Evidence(Buffer);
         pub const Asks = pull.Asks;
         pub const Answers = pull.Answers;
-        pub const LinkType = struct { PeerId, TypeId };
-
-        /// A chunk waiting for the domain's word, with when it is dropped
-        /// and the connection it came from.
+        /// A chunk waiting for the domain's word, with when it is dropped,
+        /// the connection it came from and the account it is charged to.
         pub const Deferred = struct {
             until: Timestamp,
             peer: GenerationPeerId,
+            account: u32,
             chunk: Chunk,
         };
 
+        /// The node's own timers, each in a reserved slot: the heartbeat's
+        /// and the gossip pace's.
+        const reserved_timers: usize = 2;
+
+        /// `config.hash_seed` is the host's secret, and not zero.
         pub fn init(allocator: Allocator, config: NodeConfig) Allocator.Error!Self {
             @setEvalBranchQuota(100_000);
+            assert(config.hash_seed != 0);
+            assert(config.writer_steps > 0);
             const cap = &config.capacities;
             const sizes = try Sizes.of(&config);
             const seed = config.hash_seed;
@@ -514,12 +599,16 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             self.rng = .init(config.seed);
             self.heartbeat_timer = null;
             self.closing_count = 0;
+            self.leaving_count = 0;
             self.pace_timer = null;
             self.upkeep = .{};
+            self.gossip_beats = @splat(0);
             self.mark = 0;
             self.penalties_dropped = 0;
+            self.claims_unsent = 0;
             self.buffers_kept = 0;
             self.reclaim_pass = .{};
+            self.advances = 0;
 
             var made: usize = 0;
             errdefer {
@@ -533,10 +622,16 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 made += 1;
             }
 
-            self.timers = try queue.TimerTable.init(allocator, try Sizes.timers(&config));
+            for (self.gossip_batches.buf) |*batch| batch.* = .{};
+            self.gossip_batches.len = gossip_batch_count;
+
+            self.timers = try queue.TimerTable.init(allocator, try Sizes.timers(&config), reserved_timers);
             errdefer self.timers.deinit(allocator);
             self.sends = try SendQueues.init(allocator, &config);
             errdefer self.sends.deinit(allocator);
+            // A group that may end has room for its cancellation: both are
+            // cleared in one lap (`retireGroup`).
+            assert(self.sends.cancelled.capacity() >= self.expiring.capacity());
 
             self.slots = try PeerSlab(Peer).init(allocator, cap.max_peers);
             errdefer self.slots.deinit(allocator);
@@ -564,25 +659,62 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             errdefer self.pairs.deinit(allocator);
             self.gossip_history = try GossipHistory.init(allocator, 6, 3, cap.max_groups);
             errdefer self.gossip_history.deinit(allocator);
-            self.deferred_ledger = try Ledger.init(allocator, cap.max_peers, .{
-                .count = cap.max_deferred_chunks,
-                .bytes = cap.max_deferred_bytes,
-                .count_per_peer = cap.max_deferred_per_peer,
-                .bytes_per_peer = cap.max_deferred_bytes_per_peer,
-            });
-            errdefer self.deferred_ledger.deinit(allocator);
-            self.verify_ledger = try Ledger.init(allocator, cap.max_peers, .{
-                .count = cap.max_unverified_chunks,
-                .bytes = cap.max_unverified_bytes,
-                .count_per_peer = cap.max_unverified_per_peer,
-                .bytes_per_peer = cap.max_unverified_bytes_per_peer,
-            });
+            const accounts = std.math.mul(usize, cap.max_peers, 4) catch return error.OutOfMemory;
+            self.accounts = try Accounts.init(
+                allocator,
+                accounts,
+                cap.max_peers,
+                tableSeed(seed, 0x2002),
+                accountLimits(&config),
+            );
             return self;
         }
 
+        /// A node's share of each table its connections fill: no more than
+        /// `peerShare` of the table, so that it takes `fill_quorum` nodes
+        /// to fill one, and no more than the limit the configuration names
+        /// for it.
+        pub fn accountLimits(config: *const NodeConfig) Accounts.Limits {
+            const cap = &config.capacities;
+            const Fit = struct {
+                fn of(share: usize, named: usize) u32 {
+                    return std.math.cast(u32, @min(share, named)) orelse std.math.maxInt(u32);
+                }
+            };
+            const any = std.math.maxInt(usize);
+            const asks = Fit.of(cap.peerShare(cap.max_ask_peers), config.max_asks_per_peer);
+            var limits: [Charge.count]u32 = undefined;
+            const equal = cap.max_seen_ids / @max(1, cap.max_peers);
+            limits[@intFromEnum(Charge.unwanted)] = Fit.of(cap.peerShare(cap.max_seen_ids), equal);
+            limits[@intFromEnum(Charge.promises)] = asks;
+            limits[@intFromEnum(Charge.tried)] = asks;
+            limits[@intFromEnum(Charge.standing)] = Fit.of(cap.peerShare(cap.max_asks), any);
+            limits[@intFromEnum(Charge.routed_standing)] = Fit.of(cap.peerShare(cap.max_asks), any);
+            limits[@intFromEnum(Charge.probe_waiting)] = Fit.of(cap.peerShare(cap.max_groups), any);
+            limits[@intFromEnum(Charge.probe_answers)] = Fit.of(cap.peerShare(cap.max_groups), any);
+            limits[@intFromEnum(Charge.offers)] = Fit.of(cap.peerShare(cap.max_asks), config.max_listed_per_peer);
+            limits[@intFromEnum(Charge.asked)] = Fit.of(cap.peerShare(cap.max_asks), any);
+            return .{
+                .held = limits,
+                .ledgers = .{
+                    .{
+                        .count = cap.max_deferred_chunks,
+                        .bytes = cap.max_deferred_bytes,
+                        .count_per_peer = @min(cap.max_deferred_per_peer, cap.peerShare(cap.max_deferred_chunks)),
+                        .bytes_per_peer = @min(cap.max_deferred_bytes_per_peer, cap.peerShare(cap.max_deferred_bytes)),
+                    },
+                    .{
+                        .count = cap.max_unverified_chunks,
+                        .bytes = cap.max_unverified_bytes,
+                        .count_per_peer = @min(cap.max_unverified_per_peer, cap.peerShare(cap.max_unverified_chunks)),
+                        .bytes_per_peer = @min(cap.max_unverified_bytes_per_peer, cap.peerShare(cap.max_unverified_bytes)),
+                    },
+                },
+            };
+        }
+
         pub fn deinit(self: *Self, allocator: Allocator) void {
-            self.verify_ledger.deinit(allocator);
-            self.deferred_ledger.deinit(allocator);
+            self.accounts.deinit(allocator);
             self.gossip_history.deinit(allocator);
             self.pairs.deinit(allocator);
             self.groups.deinit(allocator);
@@ -604,7 +736,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub fn start(self: *Self, now: Timestamp) void {
             assert(self.heartbeat_timer == null);
             self.tick(now);
-            self.heartbeat_timer = self.timers.arm(now +| self.config.heartbeat, .heartbeat) catch null;
+            self.heartbeat_timer = self.timers.armReserved(now +| self.config.heartbeat, .heartbeat);
         }
 
         // Connections and links (seacast.md 1.3, 4.1; seacast-lite.md 8.1)
@@ -613,14 +745,16 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// last connection left has been cleared.
         pub fn peerFree(self: *const Self, peer: PeerId) bool {
             assert(peer < self.closing.len);
-            return !self.slots.contains(peer) and self.closing[@intCast(peer)] == 0;
+            return !self.slots.contains(peer) and self.closing[@intCast(peer)] == 0 and !self.slots.retired(peer);
         }
 
         /// Registers a connected peer and, with `send_joins`, sends our
         /// JOIN for every type. `peer` is below `max_peers`.
         /// `error.PeerClosing`: the last connection with this id is still
         /// being cleared; the host retries after `advance`, or takes
-        /// another id. A peer already connected is left as it is.
+        /// another id. `error.PeerRetired`: the id has had every connection
+        /// its generations tell apart (`PeerSlab.retired`), and the host
+        /// takes another. A peer already connected is left as it is.
         pub fn connectPeer(
             self: *Self,
             peer: PeerId,
@@ -631,10 +765,14 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             self.tick(now);
             assert(peer < self.closing.len);
             if (self.closing[@intCast(peer)] != 0) return error.PeerClosing;
-            if (!self.slots.open(peer)) return;
+            if (self.slots.contains(peer)) return;
+            if (self.slots.retired(peer)) return error.PeerRetired;
+            const opened = self.slots.open(peer);
+            assert(opened);
             const slot = self.slots.getMut(peer).?;
             slot.reset();
             slot.node_id = D.nodeId(catalog, peer);
+            self.accounts.open(peer, slot.node_id);
             self.peers.push(peer) catch unreachable;
             self.sends.connect(peer);
             assert(self.slots.stamp(peer).generation() == self.sends.queue.stamp(peer).generation());
@@ -645,7 +783,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 // Once a link and type; owed if the queue is full
                 // (seacast.md 4.1 `send_join`).
                 const join = D.ourJoin(catalog, t).?;
-                _ = slot.join_sent.put(t, join) catch unreachable;
+                // With no place for it the JOIN is not sent, and the type
+                // not linked.
+                _ = slot.join_sent.put(t, join) catch continue;
                 const owed = self.sends.sendRelation(peer, .{ .join = join });
                 assert(owed);
                 self.relink(peer, t);
@@ -659,12 +799,14 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             self.tick(now);
             assert(peer < self.closing.len);
             const slot = self.slots.close(peer) orelse return;
+            if (slot.leaving_lap != 0) self.leaving_count -= 1;
             slot.reset();
             const at = std.mem.indexOfScalar(PeerId, self.peers.constSlice(), peer).?;
             _ = self.peers.remove(at);
             self.sends.disconnect(peer);
-            self.deferred_ledger.dropPeer(peer);
-            self.verify_ledger.dropPeer(peer);
+            // What is charged to the peer's node stays charged until the
+            // tables are cleared of it: nothing is refunded here.
+            self.accounts.close(peer);
             assert(self.closing[@intCast(peer)] == 0);
             self.closing[@intCast(peer)] = self.reclaim_pass.doom();
             self.closing_count += 1;
@@ -680,7 +822,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// Counts `peer` as linked for `t` once both JOINs are recorded and
         /// ours is queued, not owed (seacast.md 4.1 `links`).
         pub fn relink(self: *Self, peer: PeerId, t: TypeId) void {
-            if (self.leaving.containsKey(.{ peer, t })) return;
+            const slot = self.slots.get(peer) orelse return;
+            if (slot.leaving[t / 64] & (@as(u64, 1) << @intCast(t % 64)) != 0) return;
             self.relinkNow(peer, t);
         }
 
@@ -697,14 +840,18 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// the type end. Our JOIN stands: a later JOIN of the peer's links
         /// the type again, once our GRAFTs and backoffs of the link have
         /// been cleared.
+        ///
+        /// Nothing is walked here (rule R9): a relation counts only on a
+        /// link (`setWord`), so those of the type are gone with the link,
+        /// and the reclaim pass takes them out of the tables.
         pub fn onLeave(self: *Self, peer: PeerId, t: TypeId) void {
             const slot = self.slots.getMut(peer) orelse return;
             if (slot.join_recv.remove(t) == null) return;
             _ = self.linked.remove(t, peer);
-            self.push_in.removePeerType(peer, t);
-            self.push_out.removePeerType(peer, t);
-            // A place a link and type whose JOIN was recorded.
-            _ = self.leaving.put(.{ peer, t }, self.reclaim_pass.doom()) catch unreachable;
+            slot.leaving[t / 64] |= @as(u64, 1) << @intCast(t % 64);
+            if (slot.leaving_lap == 0) self.leaving_count += 1;
+            slot.leaving_lap = self.reclaim_pass.doom();
+            assert(!self.isLinked(peer, t));
         }
 
         pub fn joinRecv(self: *const Self, peer: PeerId, t: TypeId) ?*const Join {
@@ -820,24 +967,24 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// carries such ids, as gossipsub's IDONTWANT. Taken only for a
         /// group this node has a record of, and goes with it, or
         /// `have_ttl` heartbeats after it was last said; at most
-        /// `max_unwanted_ids` per peer and heartbeat, and a peer's equal
-        /// share of the table at one time (rule R10). Returns whether it
-        /// was kept.
+        /// `max_unwanted_ids` per node and heartbeat, and a node's share of
+        /// the table at one time, whatever its connections (rule R10).
+        /// Returns whether it was kept.
         pub fn noteUnwanted(self: *Self, peer: PeerId, id: ChunkId) bool {
             const group = GroupId.ofChunkId(&id);
             if (self.groups.get(&group) == null or self.expired(&group)) return false;
-            const slot = self.slots.getMut(peer) orelse return false;
-            if (slot.unwanted_ids >= self.config.max_unwanted_ids) return false;
-            slot.unwanted_ids += 1;
+            if (!self.slots.contains(peer)) return false;
+            const account = self.accounts.at(self.accounts.bind(peer) orelse return false);
+            if (account.unwanted_now >= self.config.max_unwanted_ids) return false;
+            account.unwanted_now += 1;
             const until = self.upkeep.beat +| @max(1, self.config.have_ttl);
             if (self.unwanted.getMut(.{ peer, id })) |lapses| {
                 lapses.* = until;
                 return false;
             }
-            const share = self.unwanted.capacity() / @max(1, self.closing.len);
-            if (slot.unwanted_held >= share or self.unwanted.isFull()) return false;
+            if (!self.unwanted.hasRoom(.{ peer, id })) return false;
+            self.accounts.charge(peer, .unwanted) catch return false;
             _ = self.unwanted.put(.{ peer, id }, until) catch unreachable;
-            slot.unwanted_held += 1;
             return true;
         }
 
@@ -851,7 +998,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 if (self.resolveChunk(&group, index) == null) continue;
                 const item: Queued = .{ .chunk = .{ .group = group, .index = index, .solicited = true } };
                 if (self.enqueue(peer, item, false)) continue;
-                self.sends.oweAnswer(peer, group, index, self.singleChunk(&group)) catch {};
+                // One not owed is counted (`dropped_answers`).
+                if (self.sends.oweAnswer(peer, group, index, self.singleChunk(&group))) |_| {} else |_| {}
             }
         }
 
@@ -863,19 +1011,34 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
 
         /// Fires the timers due at `now`, then runs the heartbeat's upkeep
         /// and clears tables, a unit of `budget` a timer or a table entry
-        /// seen. While both have work, each has half of what the timers
-        /// left.
+        /// seen.
+        ///
+        /// While the upkeep or the reclaim pass has work, a quarter of the
+        /// budget is kept from the timers for them, and they share what
+        /// the timers leave, each half while both have work. A budget too
+        /// small to part goes to each in turn. So a pass in progress gets
+        /// at least an eighth of every budget of eight or more, and of
+        /// any budget a unit in four calls: timers that are always due do
+        /// not hold it up.
         pub fn advance(self: *Self, now: Timestamp, budget: u32, catalog: Catalog) host.Advance {
             self.tick(now);
-            var left = budget;
+            self.advances +%= 1;
             var result: host.Advance = .{};
+            var kept: u32 = 0;
+            if (self.reclaim_pass.active or self.upkeep.active) {
+                kept = budget / 4;
+                if (kept == 0 and budget > 0 and self.advances % 2 == 0) kept = 1;
+            }
+            var left = budget - kept;
             while (left > 0) {
                 const fired = self.timers.popDue(now) orelse break;
                 left -= 1;
                 result.fired += 1;
                 self.onTimer(fired, now, catalog);
             }
-            const given = if (self.reclaim_pass.active) left - left / 2 else left;
+            left += kept;
+            const odd = if (self.advances % 4 < 2) left % 2 else 0;
+            const given = if (self.reclaim_pass.active) left / 2 + odd else left;
             var for_upkeep = given;
             self.runUpkeep(&for_upkeep, now, catalog);
             left -= given - for_upkeep;
@@ -889,33 +1052,43 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             return result;
         }
 
+        /// A timer of a group that has ended does nothing, whether or not
+        /// the tables have been cleared of the group yet.
         fn onTimer(self: *Self, fired: queue.TimerTable.Fired, now: Timestamp, catalog: Catalog) void {
             switch (fired.event) {
                 .retry_offer => |ask| {
                     const armed = self.retry_armed.get(ask) orelse return;
                     if (!armed.eql(fired.token)) return;
                     _ = self.retry_armed.remove(ask);
+                    if (self.expired(&ask.group)) return;
                     self.retryOffer(ask, now, catalog);
                 },
                 .promise_due => |due| {
                     const peer = self.slots.resolve(due.peer) orelse return;
                     const armed = self.promises.get(due.ask, peer) orelse return;
                     if (!armed.eql(fired.token)) return;
+                    if (self.expired(&due.ask.group)) return;
                     self.promiseDue(due.ask, peer, now, catalog);
                 },
                 .ask_parked => |ask| {
                     const armed = self.last_resort_armed.get(ask) orelse return;
                     if (!armed.eql(fired.token)) return;
                     _ = self.last_resort_armed.remove(ask);
+                    if (self.expired(&ask.group)) return;
                     self.askParked(ask, now, catalog);
                 },
                 .window_timeout => |sent| {
                     const peer = self.slots.resolve(sent.peer) orelse return;
-                    // No holding came in time for a chunk this node
+                    // The bytes are free whatever became of the group. No
+                    // holding came in time for a chunk this node
                     // published, which is acknowledged anyway (seacast.md
-                    // 4.11 `window_timeout`).
-                    if (!self.sends.windowTimeout(.{ peer, sent.group, sent.index }, fired.token)) return;
-                    if (sent.index < max_bitmap_bits and self.groups.hasBits(&sent.group, .origin)) {
+                    // 4.11 `window_timeout`): under the record it was
+                    // written under, and no later one of the group's id.
+                    const key: queue.SentKey = .{ peer, sent.group, sent.index };
+                    const generation = self.sends.windowTimeout(key, fired.token) orelse return;
+                    assert(generation == sent.generation);
+                    if (!self.writtenUnder(&sent.group, generation) or sent.index >= max_bitmap_bits) return;
+                    if (self.groups.hasBits(&sent.group, .origin)) {
                         self.originAcked(sent.group, &.singleton(sent.index), catalog);
                     }
                 },
@@ -924,9 +1097,11 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                     const armed = record.reconsider_timer orelse return;
                     if (!armed.eql(fired.token)) return;
                     record.reconsider_timer = null;
+                    if (self.expired(&group)) return;
                     self.reconsider(group, now, catalog);
                 },
                 .resample => |due| {
+                    if (self.expired(&due.group)) return;
                     self.resample(due.group, due.index, due.peer, due.first, fired.token, now, catalog);
                 },
                 .pace_tick => {
@@ -938,10 +1113,18 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 .heartbeat => {
                     const armed = self.heartbeat_timer orelse return;
                     if (!armed.eql(fired.token)) return;
-                    self.heartbeat_timer = self.timers.arm(now +| self.config.heartbeat, .heartbeat) catch unreachable;
+                    self.heartbeat_timer = self.timers.armReserved(now +| self.config.heartbeat, .heartbeat);
                     self.onHeartbeat();
                 },
             }
+        }
+
+        /// Whether `group` has a record, of `generation`, and has not
+        /// ended: what a write tracked under that generation may still
+        /// have an effect on.
+        pub fn writtenUnder(self: *const Self, group: *const GroupId, generation: u64) bool {
+            const record = self.groups.get(group) orelse return false;
+            return record.generation == generation and !self.expired(group);
         }
 
         /// `deadline`, or the end of `group`'s life if that is sooner: no
@@ -968,7 +1151,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                     if (armed_at <= at) return;
                     _ = self.timers.cancel(existing.*);
                 } else if (self.timers.isFull()) return error.Full;
-            } else if (armed.isFull() or self.timers.isFull()) return error.Full;
+            } else if (!armed.hasRoom(ask) or self.timers.isFull()) return error.Full;
             _ = armed.put(ask, self.timers.arm(at, event) catch unreachable) catch unreachable;
         }
 
@@ -999,9 +1182,30 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             return null;
         }
 
-        /// The next chunk whose proof the host is to check.
+        /// The next chunk whose proof the host is to check: of a
+        /// connection that is open and a group's record that is its still
+        /// (rule R5). A job that is neither is disposed of, its buffer
+        /// released and its charge given back, `pop_unverified_bound` of
+        /// them a call: null with jobs left (`unverified.len`), the host
+        /// calls again.
         pub fn popUnverified(self: *Self) ?Unverified {
-            return self.unverified.popFront();
+            for (0..pop_unverified_bound) |_| {
+                const queued = self.unverified.popFront() orelse return null;
+                const job = queued orelse continue;
+                if (!self.staleJob(&job)) return job;
+                self.disposeUnverified(&job);
+            }
+            return null;
+        }
+
+        fn staleJob(self: *Self, job: *const Unverified) bool {
+            if (self.slots.resolve(job.peer) == null) return true;
+            return self.groups.resolve(job.token) == null or self.expired(&job.token.group);
+        }
+
+        fn disposeUnverified(self: *Self, job: *const Unverified) void {
+            _ = self.settleVerified(&job.chunk.cached_id);
+            self.releaseBuffer(job.chunk.frame);
         }
 
         pub fn popDelivery(self: *Self) ?Delivery {
@@ -1058,14 +1262,16 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
 
         // Shared state queries
 
+        /// Whether a chunk is stored at `(group, index)`: not of a group
+        /// that was dropped or has ended, though the tables still hold it.
         pub fn accepted(self: *const Self, group: *const GroupId, index: u32) bool {
-            return !self.dropped(group) and self.chunks.containsKey(.{ group.*, index });
+            return !self.dropped(group) and !self.ended(group) and self.chunks.containsKey(.{ group.*, index });
         }
 
         /// Whether the chunk stored at `(group, index)` is the one with id
         /// `id` (`accepted(mid)`).
         pub fn acceptedId(self: *const Self, id: *const ChunkId, group: *const GroupId, index: u32) bool {
-            if (self.dropped(group)) return false;
+            if (self.dropped(group) or self.ended(group)) return false;
             const known = self.known_id.get(.{ group.*, index }) orelse return false;
             return std.mem.eql(u8, known, id);
         }
@@ -1073,7 +1279,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// The chunk stored at `(group, index)`, lent: not of a group that
         /// was dropped or has ended.
         pub fn resolveChunk(self: *const Self, group: *const GroupId, index: u32) ?Chunk {
-            if (self.dropped(group) or self.expired(group)) return null;
+            if (self.dropped(group) or self.ended(group)) return null;
             const chunk = self.chunks.get(.{ group.*, index }) orelse return null;
             return chunk.*;
         }
@@ -1081,13 +1287,14 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// Whether `group` is open with one chunk: what is owed of it is
         /// kept in a peer's ring.
         pub fn singleChunk(self: *const Self, group: *const GroupId) bool {
+            if (self.expired(group)) return false;
             const record = self.groups.get(group) orelse return false;
             const shape = record.hdr orelse return false;
             return shape.n == 1;
         }
 
         pub fn held(self: *const Self, ask: Ask) bool {
-            return self.groups.hasBit(&ask.group, .mine, ask.index);
+            return !self.expired(&ask.group) and self.groups.hasBit(&ask.group, .mine, ask.index);
         }
 
         pub fn gated(self: *const Self, ask: Ask) bool {
@@ -1098,6 +1305,16 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// Whether `group` has ended and is kept out.
         pub fn expired(self: *const Self, group: *const GroupId) bool {
             return self.tombstones.containsKey(group.*);
+        }
+
+        /// Whether `group` has ended, or has left the domain's window as of
+        /// the latest call and ends at the next upkeep: nothing of it is
+        /// served.
+        pub fn ended(self: *const Self, group: *const GroupId) bool {
+            if (self.expired(group)) return true;
+            const record = self.groups.get(group) orelse return false;
+            const deadline = record.deadline orelse return false;
+            return self.clock > deadline;
         }
 
         /// Whether `group` failed level 2 or 3 (`drop_group`): its chunks
@@ -1155,7 +1372,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 return true;
             }
             const slot = self.slots.getMut(peer) orelse return false;
-            if (slot.named_count >= self.config.max_pending_groups or self.named.isFull()) return false;
+            if (slot.named_count >= self.config.max_pending_groups) return false;
+            if (!self.named.hasRoom(.{ peer, group.* })) return false;
             _ = self.named.put(.{ peer, group.* }, until) catch unreachable;
             slot.named_count += 1;
             return true;
@@ -1168,7 +1386,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub fn admitWantGroup(self: *Self, peer: PeerId, group: *const GroupId, now: Timestamp) bool {
             if (self.hasHeader(group) or self.wanted_groups.containsKey(.{ peer, group.* })) return true;
             const slot = self.slots.getMut(peer) orelse return false;
-            if (slot.wanted_count >= self.config.max_pending_groups or self.wanted_groups.isFull()) return false;
+            if (slot.wanted_count >= self.config.max_pending_groups) return false;
+            if (!self.wanted_groups.hasRoom(.{ peer, group.* })) return false;
             _ = self.wanted_groups.put(.{ peer, group.* }, now +| self.config.group_ttl) catch unreachable;
             slot.wanted_count += 1;
             return true;
@@ -1200,7 +1419,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
 
         /// Whether `retireGroup` would take `group`.
         pub fn canRetire(self: *const Self, group: *const GroupId) bool {
-            return self.expiring.hasRoom(group.*) and self.tombstones.hasRoom(group.*);
+            return self.expiring.hasRoom(group.*) and self.tombstones.hasRoom(group.*) and
+                self.sends.canCancel(group);
         }
 
         /// Ends `group`: its record goes, a tombstone keeps it out until
@@ -1215,7 +1435,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             const clean_lap = self.reclaim_pass.doom();
             _ = self.tombstones.put(group, until) catch unreachable;
             _ = self.expiring.put(group, clean_lap) catch unreachable;
-            self.sends.cancelGroup(group, clean_lap);
+            self.sends.cancelGroup(group, clean_lap) catch unreachable;
             assert(self.expired(&group));
         }
 
@@ -1223,6 +1443,236 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// time has passed and nothing is left of its group in the tables.
         pub fn tombstoneDone(self: *const Self, group: *const GroupId, until: Timestamp, now: Timestamp) bool {
             return now > until and !self.expiring.containsKey(group.*);
+        }
+
+        // Charged tables (rule R10)
+
+        fn addCharged(
+            self: *Self,
+            comptime name: []const u8,
+            comptime kind: Charge,
+            group: GroupId,
+            index: u32,
+            peer: PeerId,
+        ) Error!void {
+            const sets = &@field(self, name);
+            const key: GroupIndex = .{ group, index };
+            if (sets.contains(key, peer)) return;
+            if (!self.slots.contains(peer) or !sets.hasRoom(key)) return error.Full;
+            try self.accounts.charge(peer, kind);
+            sets.insert(key, peer) catch unreachable;
+        }
+
+        fn removeCharged(
+            self: *Self,
+            comptime name: []const u8,
+            comptime kind: Charge,
+            group: GroupId,
+            index: u32,
+            peer: PeerId,
+        ) bool {
+            if (!@field(self, name).remove(.{ group, index }, peer)) return false;
+            self.accounts.release(peer, kind);
+            return true;
+        }
+
+        /// Records `peer`'s standing request for `(group, index)`, charged
+        /// to its node. `error.Full`: the table or the node's share is
+        /// full, and nothing is kept.
+        pub fn addStanding(self: *Self, group: GroupId, index: u32, peer: PeerId) Error!void {
+            return self.addCharged("standing", .standing, group, index, peer);
+        }
+
+        /// Whether the request was on record.
+        pub fn removeStanding(self: *Self, group: GroupId, index: u32, peer: PeerId) bool {
+            return self.removeCharged("standing", .standing, group, index, peer);
+        }
+
+        /// Records that `peer`'s standing request for `(group, index)` was
+        /// routed, charged to its node.
+        pub fn addRoutedStanding(self: *Self, group: GroupId, index: u32, peer: PeerId) Error!void {
+            return self.addCharged("routed_standing", .routed_standing, group, index, peer);
+        }
+
+        pub fn removeRoutedStanding(self: *Self, group: GroupId, index: u32, peer: PeerId) bool {
+            return self.removeCharged("routed_standing", .routed_standing, group, index, peer);
+        }
+
+        /// As a claimant: `peer`'s probe of `(group, index)` waits for the
+        /// chunk, charged to its node. `false`: the asker has one waiting
+        /// for the group already, and this one is not kept.
+        pub fn addProbeWaiting(self: *Self, peer: PeerId, group: GroupId, index: u32) Error!bool {
+            const pair: PairKey = .{ peer, group };
+            if (self.probe_waiting_of.containsKey(pair)) return false;
+            if (!self.slots.contains(peer)) return error.Full;
+            if (!self.probe_waiting_of.hasRoom(pair)) return error.Full;
+            if (!self.probe_waiting.hasRoom(.{ group, index })) return error.Full;
+            try self.accounts.charge(peer, .probe_waiting);
+            _ = self.probe_waiting_of.put(pair, index) catch unreachable;
+            self.probe_waiting.insert(.{ group, index }, peer) catch unreachable;
+            return true;
+        }
+
+        /// The index `peer`'s probe of `group` waited for, taken off the
+        /// record.
+        pub fn takeProbeWaiting(self: *Self, peer: PeerId, group: GroupId) ?u32 {
+            const index = self.probe_waiting_of.remove(.{ peer, group }) orelse return null;
+            _ = self.probe_waiting.remove(.{ group, index }, peer);
+            self.accounts.release(peer, .probe_waiting);
+            return index;
+        }
+
+        /// As a claimant: the answer to `peer`'s probe of `(group, index)`
+        /// is queued, charged to its node. `false`: it was on record.
+        pub fn addProbeAnswer(self: *Self, peer: PeerId, group: GroupId, index: u32) Error!bool {
+            const key: queue.SentKey = .{ peer, group, index };
+            if (self.probe_answers.contains(key)) return false;
+            if (!self.slots.contains(peer) or !self.probe_answers.hasRoom(key)) return error.Full;
+            try self.accounts.charge(peer, .probe_answers);
+            _ = self.probe_answers.insert(key) catch unreachable;
+            return true;
+        }
+
+        /// Whether an answer to `peer`'s probe was on record, which it is
+        /// no more.
+        pub fn takeProbeAnswer(self: *Self, peer: PeerId, group: GroupId, index: u32) bool {
+            if (!self.probe_answers.remove(.{ peer, group, index })) return false;
+            self.accounts.release(peer, .probe_answers);
+            return true;
+        }
+
+        /// Lists `peer` as an announcer of `ask`, charged to its node.
+        /// `false`: it was listed. `error.Full`: the ask has
+        /// `max_offers_per_ask` announcers, or the table or the node's
+        /// share is full.
+        pub fn listOffer(self: *Self, ask: Ask, peer: PeerId) Error!bool {
+            const most = @min(Announcers.capacity, self.config.max_offers_per_ask);
+            if (self.offers.getMut(ask)) |announcers| {
+                if (announcers.contains(peer)) return false;
+                if (announcers.len >= most or !self.slots.contains(peer)) return error.Full;
+                try self.accounts.charge(peer, .offers);
+                announcers.push(peer) catch unreachable;
+                return true;
+            }
+            if (most == 0 or !self.slots.contains(peer) or !self.offers.hasRoom(ask)) return error.Full;
+            try self.accounts.charge(peer, .offers);
+            _ = self.offers.put(ask, .singleton(peer)) catch unreachable;
+            return true;
+        }
+
+        /// Whether `peer` was listed for `ask`.
+        pub fn unlistOffer(self: *Self, ask: Ask, peer: PeerId) bool {
+            const announcers = self.offers.getMut(ask) orelse return false;
+            if (!announcers.removeItem(peer)) return false;
+            self.accounts.release(peer, .offers);
+            if (announcers.isEmpty()) _ = self.offers.remove(ask);
+            return true;
+        }
+
+        /// Drops every announcer of `ask`.
+        pub fn dropOfferList(self: *Self, ask: Ask) void {
+            const announcers = self.offers.remove(ask) orelse return;
+            for (announcers.constSlice()) |peer| self.accounts.release(peer, .offers);
+        }
+
+        /// Records that `ask` was sent at `now`, on `peer`'s offer: charged
+        /// to its node when the ask has no time on record, and counted in
+        /// its group's `asks_open`.
+        pub fn noteAsked(self: *Self, ask: Ask, peer: PeerId, now: Timestamp) Error!void {
+            if (self.asked_at.getMut(ask)) |asked| {
+                asked.at = now;
+                return;
+            }
+            if (!self.slots.contains(peer) or !self.asked_at.hasRoom(ask)) return error.Full;
+            try self.accounts.charge(peer, .asked);
+            const account = self.accounts.bound(peer).?;
+            _ = self.asked_at.put(ask, .{ .at = now, .account = account }) catch unreachable;
+            if (self.groups.getMut(&ask.group)) |record| record.asks_open +|= 1;
+        }
+
+        /// Whether `ask` had a time on record.
+        pub fn dropAsked(self: *Self, ask: Ask) bool {
+            const asked = self.asked_at.remove(ask) orelse return false;
+            self.accounts.releaseAt(asked.account, .asked);
+            if (self.groups.getMut(&ask.group)) |record| record.asks_open -|= 1;
+            return true;
+        }
+
+        /// The answers served to `peer`'s node since the heartbeat.
+        pub fn servedNow(self: *const Self, peer: PeerId) u32 {
+            const slot = self.accounts.bound(peer) orelse return 0;
+            return self.accounts.recs.slots[slot].value.served_now;
+        }
+
+        /// Counts an answer to `peer` against what its node may be served
+        /// in a heartbeat (`max_served_per_heartbeat`), whatever its
+        /// connections (rule R11). `false`: the node has had it, and the
+        /// answer is not served.
+        pub fn noteServed(self: *Self, peer: PeerId) bool {
+            if (!self.slots.contains(peer)) return false;
+            const account = self.accounts.at(self.accounts.bind(peer) orelse return false);
+            if (account.served_now >= self.config.max_served_per_heartbeat) return false;
+            account.served_now += 1;
+            return true;
+        }
+
+        /// Keeps `chunk`, from `peer`, until the domain can tell of its
+        /// group or `until`: its buffer, its id and the bytes charged to
+        /// the peer's node, together or not at all (rule R7). `false`: the
+        /// id waits already, and nothing is kept. `error.Full`: nothing is
+        /// kept, and nobody is to blame.
+        pub fn admitDeferred(self: *Self, peer: PeerId, chunk: Chunk, until: Timestamp) Error!bool {
+            const id = chunk.cached_id;
+            if (self.pending_ids.contains(id)) return false;
+            const size = host.bufferLen(Buffer, &chunk.frame);
+            if (!self.slots.contains(peer) or self.pending.isFull() or !self.pending_ids.hasRoom(id)) return error.Full;
+            if (!self.accounts.canReserve(.deferred, peer, size)) return error.Full;
+            try self.keepBuffer();
+            const account = self.accounts.reserve(.deferred, peer, size) catch unreachable;
+            _ = self.pending_ids.insert(id) catch unreachable;
+            const stamp = self.slots.stamp(peer);
+            const deferred: Deferred = .{ .until = until, .peer = stamp, .account = account, .chunk = chunk };
+            self.pending.push(deferred) catch unreachable;
+            return true;
+        }
+
+        /// Takes the chunk at `at` of `pending` off it, its id and its
+        /// charge with it. Its buffer is still the node's: the caller
+        /// stores the chunk or releases the buffer.
+        pub fn takeDeferred(self: *Self, at: usize) Deferred {
+            const deferred = self.pending.remove(at);
+            _ = self.pending_ids.remove(deferred.chunk.cached_id);
+            self.accounts.giveBack(.deferred, deferred.account, host.bufferLen(Buffer, &deferred.chunk.frame));
+            return deferred;
+        }
+
+        /// Queues `chunk`, from `peer`, for the host to verify under
+        /// `token`: its buffer, its id and the bytes charged to the peer's
+        /// node, together or not at all. `false`: the id is being verified
+        /// already. The charge stays until `settleVerified`, at the
+        /// verdict or when the job is disposed of.
+        pub fn admitUnverified(self: *Self, peer: PeerId, token: GroupToken, chunk: Chunk) Error!bool {
+            const id = chunk.cached_id;
+            if (self.verifying.containsKey(id)) return false;
+            const size = host.bufferLen(Buffer, &chunk.frame);
+            if (!self.slots.contains(peer) or self.unverified.isFull()) return error.Full;
+            if (!self.verifying.hasRoom(id)) return error.Full;
+            if (!self.accounts.canReserve(.unverified, peer, size)) return error.Full;
+            try self.keepBuffer();
+            const account = self.accounts.reserve(.unverified, peer, size) catch unreachable;
+            _ = self.verifying.put(id, .{ .account = account, .bytes = size }) catch unreachable;
+            const job: Unverified = .{ .peer = self.slots.stamp(peer), .token = token, .chunk = chunk };
+            self.unverified.pushBack(job) catch unreachable;
+            return true;
+        }
+
+        /// The verdict on the chunk `id` is in, or its job was disposed
+        /// of: what was reserved for it is given back. `false`: nothing
+        /// was, and a verdict is one that came twice or too late.
+        pub fn settleVerified(self: *Self, id: *const ChunkId) bool {
+            const hold = self.verifying.remove(id.*) orelse return false;
+            self.accounts.giveBack(.unverified, hold.account, hold.bytes);
+            return true;
         }
 
         // Reclaim (rule R9)
@@ -1283,6 +1733,24 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             return @field(self, name).sweep(.reclaim, budget, self, Step.keep);
         }
 
+        /// `sweepSets` for sets whose peers are charged: each peer taken
+        /// out is given its charge back.
+        fn sweepChargedSets(self: *Self, comptime name: []const u8, comptime kind: Charge, budget: *u32) bool {
+            const Sets = @FieldType(Self, name);
+            const Step = struct {
+                fn keep(node: *Self, key: *const Sets.Key, row: []u64) bool {
+                    const gone = node.keyGone(key);
+                    for (row, node.slots.live_words, 0..) |*word, live, w| {
+                        var lost = collections.wordBits(w, if (gone) word.* else word.* & ~live);
+                        while (lost.next()) |peer| node.accounts.release(peer, kind);
+                        word.* &= live;
+                    }
+                    return !gone;
+                }
+            };
+            return @field(self, name).sweep(.reclaim, budget, self, Step.keep);
+        }
+
         fn sweepAskPeers(self: *Self, comptime name: []const u8, budget: *u32, comptime timed: bool) bool {
             const Table = @FieldType(Self, name);
             const Step = struct {
@@ -1292,18 +1760,18 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                     return false;
                 }
             };
-            return @field(self, name).sweep(.reclaim, budget, self, Step.keep);
+            return @field(self, name).sweep(&self.accounts, .reclaim, budget, self, Step.keep);
         }
 
-        /// A GRAFT or backoff of a link and type that left, or of a closed
-        /// peer.
+        /// A GRAFT or backoff of a link that is one no more: its peer
+        /// closed, or took its JOIN for the type back.
         fn sweepLinks(self: *Self, comptime name: []const u8, budget: *u32) bool {
             const table = &@field(self, name);
             const map = if (@hasField(@TypeOf(table.*), "map")) &table.map else table;
             const Map = @TypeOf(map.*);
             const Step = struct {
                 fn keep(node: *Self, key: *const Map.Key, _: *Map.Value) bool {
-                    return !node.peerGone(key[0]) and !node.leaving.containsKey(.{ key[0], key[1] });
+                    return !node.peerGone(key[0]) and node.linked.contains(key[1], key[0]);
                 }
             };
             return map.sweep(.reclaim, budget, self, Step.keep);
@@ -1334,8 +1802,23 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             }
 
             fn unwantedId(node: *Self, key: anytype, _: anytype) void {
-                const slot = node.slots.getMut(key[0]) orelse return;
-                slot.unwanted_held -|= 1;
+                node.accounts.release(key[0], .unwanted);
+            }
+
+            fn probeWaiting(node: *Self, key: anytype, _: anytype) void {
+                node.accounts.release(key[0], .probe_waiting);
+            }
+
+            fn probeAnswer(node: *Self, key: anytype, _: anytype) void {
+                node.accounts.release(key[0], .probe_answers);
+            }
+
+            fn asked(node: *Self, _: anytype, value: anytype) void {
+                node.accounts.releaseAt(value.account, .asked);
+            }
+
+            fn verifying(node: *Self, _: anytype, value: anytype) void {
+                node.accounts.giveBack(.unverified, value.account, value.bytes);
             }
         };
 
@@ -1344,12 +1827,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         const plain_tables = [_][]const u8{
             "known_id",
             "serve_count",
-            "asked_at",
             "held_back",
             "held_groups",
             "probe_asks",
-            "probe_waiting_of",
-            "probe_answers",
             "sampled_from",
             "samples_in_flight",
             "plan_refused",
@@ -1357,15 +1837,18 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             "rsamples",
             "seen_ids",
             "pending_ids",
-            "verifying",
             "verifying_claimant",
             "tied_bits",
         };
 
         const set_tables = [_][]const u8{
-            "linked",           "holders",      "standing",      "routed_standing",
-            "claims",           "asked_parked", "probe_waiting", "joins_pending",
-            "joins_announcing",
+            "linked",        "holders",       "claims",           "asked_parked",
+            "probe_waiting", "joins_pending", "joins_announcing",
+        };
+
+        const charged_sets = .{
+            .{ "standing", Charge.standing },
+            .{ "routed_standing", Charge.routed_standing },
         };
 
         const hooked_tables = .{
@@ -1376,10 +1859,13 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             .{ "named", Hooks.name },
             .{ "wanted_groups", Hooks.wanted },
             .{ "unwanted", Hooks.unwantedId },
+            .{ "probe_waiting_of", Hooks.probeWaiting },
+            .{ "probe_answers", Hooks.probeAnswer },
+            .{ "asked_at", Hooks.asked },
+            .{ "verifying", Hooks.verifying },
         };
 
         const other_steps = [_][]const u8{
-            "leaving",
             "relations_out",
             "relations_in",
             "pairs",
@@ -1391,7 +1877,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             "pending",
             "unverified",
             "gossip",
-            "paced",
+            "batches",
             "groups",
             "sent",
             "queues",
@@ -1399,8 +1885,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             "expiring",
         };
 
-        const step_count = link_tables.len + plain_tables.len + set_tables.len + hooked_tables.len +
-            other_steps.len;
+        const step_count = link_tables.len + plain_tables.len + set_tables.len + charged_sets.len +
+            hooked_tables.len + other_steps.len;
 
         /// One step of the pass, by its place in the lap. `true` when the
         /// step's table has been seen whole.
@@ -1418,6 +1904,10 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 if (step == at) return self.sweepSets(name, budget);
                 at += 1;
             }
+            inline for (charged_sets) |charged| {
+                if (step == at) return self.sweepChargedSets(charged[0], charged[1], budget);
+                at += 1;
+            }
             inline for (hooked_tables) |hooked| {
                 if (step == at) return self.sweepKeys(hooked[0], budget, hooked[1]);
                 at += 1;
@@ -1429,22 +1919,26 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             unreachable;
         }
 
+        /// The most a step that is done whole or not at all costs: a
+        /// gossip batch, or one peer's lanes and what it is owed.
+        fn batchCost() u32 {
+            return 1 + state.max_gossip_groups / 8;
+        }
+
+        fn queueCost(self: *const Self, peer: PeerId) u32 {
+            const q = self.sends.queue.get(peer) orelse return 1;
+            const items = q.len() + q.owed_single.len + q.owed_single_answers.len +
+                self.sends.owed.count(peer) + self.sends.owed_answers.count(peer);
+            return @intCast(1 + items / 8);
+        }
+
         fn reclaimOther(self: *Self, comptime name: []const u8, budget: *u32, now: Timestamp) bool {
             const eql = std.mem.eql;
-            if (comptime eql(u8, name, "leaving")) {
-                const Step = struct {
-                    fn keep(node: *Self, link: *const LinkType, clean_lap: *u64) bool {
-                        if (node.peerGone(link[0])) return false;
-                        if (clean_lap.* > node.reclaim_pass.lap + 1) return true;
-                        node.relinkNow(link[0], link[1]);
-                        return false;
-                    }
-                };
-                return self.leaving.sweep(.reclaim, budget, self, Step.keep);
-            } else if (comptime eql(u8, name, "relations_out")) {
-                return self.push_out.sweepPeers(.reclaim, budget, self.slots.live_words);
+            const pass = &self.reclaim_pass;
+            if (comptime eql(u8, name, "relations_out")) {
+                return self.push_out.sweepPeers(.reclaim, budget, &self.linked);
             } else if (comptime eql(u8, name, "relations_in")) {
-                return self.push_in.sweepPeers(.reclaim, budget, self.slots.live_words);
+                return self.push_in.sweepPeers(.reclaim, budget, &self.linked);
             } else if (comptime eql(u8, name, "pairs")) {
                 const Step = struct {
                     fn keep(node: *Self, key: *const PairKey) bool {
@@ -1469,9 +1963,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                         const gone = node.groupGone(&ask.group);
                         var write: usize = 0;
                         for (announcers.constSlice()) |peer| {
-                            const slot = node.slots.getMut(peer) orelse continue;
-                            if (gone) {
-                                slot.listed_count -|= 1;
+                            if (gone or node.peerGone(peer)) {
+                                node.accounts.release(peer, .offers);
                                 continue;
                             }
                             announcers.data[write] = peer;
@@ -1488,68 +1981,53 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 return self.sweepAskPeers("promises", budget, true);
             } else if (comptime eql(u8, name, "held_samples")) {
                 const Step = struct {
-                    fn keep(node: *Self, waiting: *HeldSample) bool {
-                        return !node.groupGone(&waiting.group) and !node.groupGone(&waiting.scope);
+                    fn visit(node: *Self, waiting: *?HeldSample) void {
+                        const held_sample = waiting.* orelse return;
+                        if (node.groupGone(&held_sample.group) or node.groupGone(&held_sample.scope)) waiting.* = null;
                     }
                 };
-                charge(budget, 1 + self.held_samples.len / 8);
-                self.held_samples.retain(self, Step.keep);
-                return true;
+                return pass.held_samples.step(&self.held_samples, budget, self, Step.visit);
             } else if (comptime eql(u8, name, "pending")) {
-                charge(budget, 1 + self.pending.len / 8);
-                var at: usize = 0;
-                const bound = self.pending.len;
-                for (0..bound) |_| {
-                    const deferred = &self.pending.slice()[at];
-                    const peer = self.slots.resolve(deferred.peer);
-                    if (peer != null and !self.groupGone(&deferred.chunk.group)) {
-                        at += 1;
-                        continue;
-                    }
-                    const size = host.bufferLen(Buffer, &deferred.chunk.frame);
-                    if (peer) |live| self.deferred_ledger.release(live, size);
-                    _ = self.pending_ids.remove(deferred.chunk.cached_id);
-                    self.releaseBuffer(deferred.chunk.frame);
-                    _ = self.pending.swapRemove(at);
-                }
-                return true;
-            } else if (comptime eql(u8, name, "unverified")) {
                 const Step = struct {
-                    fn keep(node: *Self, waiting: *Unverified) bool {
-                        const peer = node.slots.resolve(waiting.peer);
-                        if (peer != null and node.groups.resolve(waiting.token) != null) return true;
-                        const size = host.bufferLen(Buffer, &waiting.chunk.frame);
-                        if (peer) |live| node.verify_ledger.release(live, size);
-                        _ = node.verifying.remove(waiting.chunk.cached_id);
-                        node.releaseBuffer(waiting.chunk.frame);
+                    fn keep(node: *Self, deferred: *Deferred) bool {
+                        const open = node.slots.resolve(deferred.peer) != null;
+                        if (open and !node.groupGone(&deferred.chunk.group)) return true;
+                        const size = host.bufferLen(Buffer, &deferred.chunk.frame);
+                        node.accounts.giveBack(.deferred, deferred.account, size);
+                        _ = node.pending_ids.remove(deferred.chunk.cached_id);
+                        node.releaseBuffer(deferred.chunk.frame);
                         return false;
                     }
                 };
-                charge(budget, 1 + self.unverified.len / 8);
-                self.unverified.retain(self, Step.keep);
-                return true;
+                return self.pending.sweep(budget, self, Step.keep);
+            } else if (comptime eql(u8, name, "unverified")) {
+                const Step = struct {
+                    fn visit(node: *Self, waiting: *?Unverified) void {
+                        const job = waiting.* orelse return;
+                        if (!node.staleJob(&job)) return;
+                        node.disposeUnverified(&job);
+                        waiting.* = null;
+                    }
+                };
+                return pass.unverified.step(&self.unverified, budget, self, Step.visit);
             } else if (comptime eql(u8, name, "gossip")) {
                 const Step = struct {
                     fn keep(node: *Self, group: *const GroupId) bool {
                         return !node.groupGone(group);
                     }
                 };
-                charge(budget, 1 + self.gossip_history.len() / 8);
-                self.gossip_history.retainGroups(self, Step.keep);
-                return true;
-            } else if (comptime eql(u8, name, "paced")) {
+                return self.gossip_history.sweep(&pass.gossip_cursor, budget, self, Step.keep);
+            } else if (comptime eql(u8, name, "batches")) {
                 const Step = struct {
-                    fn item(node: *Self, entry: *const state.GroupBitmap) bool {
+                    fn keep(node: *Self, entry: *const state.GroupBitmap) bool {
                         return !node.groupGone(&entry.group);
                     }
-                    fn keep(node: *Self, paced: *PacedGossip) bool {
-                        if (node.slots.resolve(paced.peer) == null) return false;
-                        paced.items.retain(node, item);
-                        return !paced.items.isEmpty();
-                    }
                 };
-                charge(budget, 1 + self.pace_queue.len);
-                self.pace_queue.retain(self, Step.keep);
+                while (pass.batch_cursor < gossip_batch_count) : (pass.batch_cursor += 1) {
+                    if (!pass.afford(budget, batchCost())) return false;
+                    self.gossip_batches.buf[pass.batch_cursor].retain(self, Step.keep);
+                }
+                pass.batch_cursor = 0;
                 return true;
             } else if (comptime eql(u8, name, "groups")) {
                 const Step = struct {
@@ -1567,33 +2045,42 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             } else if (comptime eql(u8, name, "sent")) {
                 return self.sends.sweepSent(budget, self.slots.live_words, &self.timers);
             } else if (comptime eql(u8, name, "queues")) {
-                return self.sends.sweepQueues(&self.reclaim_pass.queue_cursor, budget);
+                const peers = self.sends.queue.capacity();
+                while (pass.queue_cursor < peers) : (pass.queue_cursor += 1) {
+                    const peer: PeerId = pass.queue_cursor;
+                    if (!pass.afford(budget, self.queueCost(peer))) return false;
+                    self.sends.clearCancelled(peer);
+                }
+                pass.queue_cursor = 0;
+                return true;
             } else if (comptime eql(u8, name, "cancelled")) {
-                return self.sends.sweepCancelled(budget, self.reclaim_pass.lap + 1);
+                return self.sends.sweepCancelled(budget, pass.lap + 1);
             } else if (comptime eql(u8, name, "expiring")) {
                 const Step = struct {
                     fn keep(finished: u64, _: *const GroupId, clean_lap: *u64) bool {
                         return clean_lap.* > finished;
                     }
                 };
-                return self.expiring.sweep(.reclaim, budget, self.reclaim_pass.lap + 1, Step.keep);
+                return self.expiring.sweep(.reclaim, budget, pass.lap + 1, Step.keep);
             } else @compileError("no reclaim step " ++ name);
         }
 
         /// A claim is a connection's: a gone claimant is neither probed nor
         /// counted. Our probe of it, not yet judged, gets no verdict, and
         /// our own repair is reconsidered at the duty's own time, at once
-        /// if that has passed (seacast.md 4.6 `claims_close`).
+        /// if that has passed (seacast.md 4.6 `claims_close`). With no
+        /// timer free the duty keeps its time, and the heartbeat's upkeep
+        /// arms it (`rearmDuties`).
         fn claimantClosed(self: *Self, group: GroupId, record: *Group, now: Timestamp) void {
             record.probed = null;
             if (record.deferred != true or record.probe_ok != null) return;
             record.probe_ok = .none;
             if (record.probe) |index| _ = self.probe_asks.remove(.init(group, index));
             self.armRecord(group, record, @max(now, record.duty_at orelse now), now) catch {};
+            assert(record.reconsider_at != null);
         }
 
-        /// Runs the pass while `budget` lasts. A table of a few thousand
-        /// entries at most that is not a map is seen whole in one step.
+        /// Runs the pass while `budget` lasts.
         fn reclaim(self: *Self, budget: *u32, now: Timestamp) void {
             const pass = &self.reclaim_pass;
             const bound = step_count + 1;
@@ -1609,6 +2096,53 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             }
         }
 
+        /// The most units of budget a lap of the reclaim pass takes,
+        /// whatever is put in the tables or taken out of them while it
+        /// runs: every step goes forward over a table of a fixed size.
+        pub fn reclaimLapCost(self: *const Self) u64 {
+            var slots: u64 = 0;
+            var steps: u64 = 0;
+            inline for (link_tables ++ plain_tables ++ set_tables) |name| {
+                slots += slotsOf(&@field(self, name));
+                steps += 1;
+            }
+            inline for (charged_sets) |charged| {
+                slots += slotsOf(&@field(self, charged[0]));
+                steps += 1;
+            }
+            inline for (hooked_tables) |hooked| {
+                slots += slotsOf(&@field(self, hooked[0]));
+                steps += 1;
+            }
+            const maps = .{
+                &self.push_out,   &self.push_in,         &self.pairs,    &self.kept_parks,
+                &self.offers,     &self.tried,           &self.promises, &self.groups,
+                &self.sends.sent, &self.sends.cancelled, &self.expiring,
+            };
+            inline for (maps) |map| {
+                slots += slotsOf(map);
+                steps += 1;
+            }
+            var cost = slots + slots / 64 + steps;
+            cost += self.held_samples.capacity() + self.pending.capacity() + self.unverified.capacity();
+            cost += self.gossip_history.windows.len * self.gossip_history.windows[0].capacity();
+            cost += gossip_batch_count * batchCost();
+            const q = &self.sends.queue.slots[0];
+            const owed = 2 * (self.sends.owed.share + q.owed_single.capacity());
+            cost += self.sends.queue.capacity() * (2 + (q.urgent.capacity() + q.normal.capacity() + owed) / 8);
+            return cost;
+        }
+
+        fn slotsOf(table: anytype) u64 {
+            const T = @TypeOf(table.*);
+            if (@hasField(T, "map")) return table.map.cap;
+            if (@hasField(T, "rows")) return table.rows.cap;
+            if (@hasField(T, "values")) return table.values.cap;
+            if (@hasField(T, "recs")) return table.recs.cap;
+            if (@hasField(T, "sets")) return table.sets.rows.cap;
+            return table.cap;
+        }
+
         fn finishLap(self: *Self) void {
             const pass = &self.reclaim_pass;
             if (self.closing_count > 0) {
@@ -1618,8 +2152,24 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                     self.closing_count -= 1;
                 }
             }
+            if (self.leaving_count > 0) {
+                var open = self.slots.iterator();
+                while (open.next()) |entry| {
+                    const slot = entry.slot;
+                    if (slot.leaving_lap == 0 or slot.leaving_lap > pass.lap) continue;
+                    const left = slot.leaving;
+                    slot.leaving = @splat(0);
+                    slot.leaving_lap = 0;
+                    self.leaving_count -= 1;
+                    // A JOIN that came meanwhile links the type again now.
+                    for (left, 0..) |word, w| {
+                        var types_left = collections.wordBits(w, word);
+                        while (types_left.next()) |t| self.relinkNow(entry.peer, @intCast(t));
+                    }
+                }
+            }
             pass.active = self.closing_count > 0 or !self.expiring.isEmpty() or
-                !self.sends.cancelled.isEmpty() or !self.leaving.isEmpty();
+                !self.sends.cancelled.isEmpty() or self.leaving_count > 0;
         }
 
         const queue_methods = queue.Methods(Self);
@@ -1657,6 +2207,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const inSet = relations_methods.inSet;
         pub const isLinked = relations_methods.isLinked;
         pub const isRelated = relations_methods.isRelated;
+        pub const relatedWord = relations_methods.relatedWord;
 
         const groups_methods = groups_mod.Methods(Self);
         pub const onChunk = groups_methods.onChunk;

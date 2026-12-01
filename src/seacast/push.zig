@@ -36,6 +36,12 @@ pub const max_plan_targets: usize = 8;
 /// `error.Ended`: the group has ended and is kept out.
 pub const PublishError = Error || error{Ended};
 
+/// The peers one chunk of a published group is pushed to.
+pub const Planned = struct {
+    peers: [max_plan_targets]u32 = undefined,
+    len: u8 = 0,
+};
+
 fn colourOf(params: *const TypeParams, index: u32) Colour {
     return @intCast(index % @max(1, params.m));
 }
@@ -445,9 +451,8 @@ pub fn Methods(comptime Self: type) type {
             self.gossip_history.put(group, index);
         }
 
-        /// Whether `publish` would take `shards` of `group`: its record,
-        /// its bitmaps, and for every shard a chunk, an id and a buffer
-        /// (rule R7).
+        /// Whether `publish` would take `group`: its record, its bitmaps
+        /// and a buffer for every shard.
         fn publishRoom(
             self: *const Self,
             group: *const GroupId,
@@ -455,24 +460,43 @@ pub fn Methods(comptime Self: type) type {
             shards: []const Chunk,
             interest: *const Bitmap,
         ) bool {
+            if (!self.groups.canOpen(group)) return false;
             const record = self.groups.get(group);
-            const is_open = if (record) |held| held.isOpen() else false;
-            if (!is_open and !self.groups.canOpen()) return false;
             const has_row = if (record) |held| held.wide != null else false;
             const wide = shape.n > 64 or !std.mem.allEqual(u64, interest.words[1..], 0);
             if (wide and !has_row and self.groups.free_len == 0) return false;
-            var chunks: usize = 0;
-            var known: usize = 0;
-            var seen: usize = 0;
-            for (shards) |*shard| {
-                chunks += @intFromBool(!self.chunks.containsKey(.{ group.*, shard.index }));
-                known += @intFromBool(!self.known_id.containsKey(.{ group.*, shard.index }));
-                seen += @intFromBool(!self.seen_ids.contains(shard.cached_id));
-            }
-            if (chunks > self.chunks.capacity() - self.chunks.len()) return false;
-            if (known > self.known_id.capacity() - self.known_id.len()) return false;
-            if (seen > self.seen_ids.capacity() - self.seen_ids.len()) return false;
             return shards.len <= self.releases.capacity() - self.buffers_kept;
+        }
+
+        /// Takes a place for every shard's chunk, id and dedup mark, or
+        /// none (rule R7): a table may refuse one key and not another.
+        /// Returns the indices whose chunk is new; null if a place was
+        /// refused, with nothing kept.
+        fn reserveShards(self: *Self, group: *const GroupId, shards: []const Chunk) ?Bitmap {
+            var fresh: [3]Bitmap = @splat(.empty);
+            const taken = for (shards) |*shard| {
+                const at: GroupIndex = .{ group.*, shard.index };
+                if (!self.chunks.containsKey(at)) {
+                    _ = self.chunks.put(at, shard.*) catch break false;
+                    fresh[0].set(shard.index);
+                }
+                if (!self.known_id.containsKey(at)) {
+                    _ = self.known_id.put(at, shard.cached_id) catch break false;
+                    fresh[1].set(shard.index);
+                }
+                if (!self.seen_ids.contains(shard.cached_id)) {
+                    _ = self.seen_ids.insert(shard.cached_id) catch break false;
+                    fresh[2].set(shard.index);
+                }
+            } else true;
+            if (taken) return fresh[0];
+            for (shards) |*shard| {
+                const at: GroupIndex = .{ group.*, shard.index };
+                if (fresh[0].has(shard.index)) _ = self.chunks.remove(at);
+                if (fresh[1].has(shard.index)) _ = self.known_id.remove(at);
+                if (fresh[2].has(shard.index)) _ = self.seen_ids.remove(shard.cached_id);
+            }
+            return null;
         }
 
         /// Publishes a group as its source (seacast.md 4.7 `publish`):
@@ -507,7 +531,18 @@ pub fn Methods(comptime Self: type) type {
             const interest = D.ownInterest(catalog, &group);
             if (!publishRoom(self, &group, shape, shards, &interest)) return error.Full;
 
+            const before = self.groups.get(&group);
+            const had_record = before != null;
+            const was_open = had_record and before.?.isOpen();
             self.groups.open(group, t) catch unreachable;
+            const fresh = reserveShards(self, &group, shards) orelse {
+                if (!had_record) {
+                    _ = self.groups.remove(&group);
+                } else if (!was_open) {
+                    self.groups.unopen(&group);
+                }
+                return error.Full;
+            };
             if (n > 64) self.groups.reserveWide(group) catch unreachable;
             const record = self.groups.getMut(&group).?;
             record.hdr = shape;
@@ -525,9 +560,11 @@ pub fn Methods(comptime Self: type) type {
             for (shards) |*shard| {
                 const at: GroupIndex = .{ group, shard.index };
                 self.keepBuffer() catch unreachable;
-                if (self.chunks.put(at, shard.*) catch unreachable) |replaced| self.releaseBuffer(replaced.frame);
+                if (!fresh.has(shard.index)) {
+                    const replaced = (self.chunks.put(at, shard.*) catch unreachable).?;
+                    self.releaseBuffer(replaced.frame);
+                }
                 _ = self.known_id.put(at, shard.cached_id) catch unreachable;
-                _ = self.seen_ids.insert(shard.cached_id) catch unreachable;
                 putGossip(self, group, shard.index, catalog);
             }
             const mine = named.bitOr(&(self.groups.bits(&group, .mine) orelse Bitmap.empty));
@@ -550,16 +587,12 @@ pub fn Methods(comptime Self: type) type {
             if (self.config.source_offers == .publish) offerPools(self, group, &every, .at_publish, catalog);
         }
 
-        const Planned = struct {
-            peers: [max_plan_targets]u32 = undefined,
-            len: u8 = 0,
-        };
-
         /// Plans each chunk's pushes, then queues them a copy of every
         /// chunk at a time, so that the first copy of each leaves before
         /// the second of any. A peer's first is led by our holding.
         fn pushPlanned(self: *Self, group: GroupId, n: u32, now: Timestamp, catalog: Catalog) void {
-            var plan: [max_bitmap_bits]Planned = undefined;
+            assert(n <= self.plan_scratch.capacity());
+            const plan = self.plan_scratch.buf[0..n];
             var copies: usize = 0;
             for (0..n) |i| {
                 const index: u32 = @intCast(i);
@@ -696,7 +729,10 @@ pub fn Methods(comptime Self: type) type {
             var acked: Bitmap = .empty;
             var named = bits.iterator();
             while (named.next()) |index| {
-                if (self.sends.windowRelease(peer, group, index, &self.timers)) acked.set(index);
+                // The bytes are free whatever became of the group; only a
+                // write under the group's record of now acknowledges.
+                const generation = self.sends.windowRelease(peer, group, index, &self.timers) orelse continue;
+                if (self.writtenUnder(&group, generation)) acked.set(index);
             }
             if (acked.isEmpty() or !self.groups.hasBits(&group, .origin)) return;
             self.originAcked(group, &acked, catalog);

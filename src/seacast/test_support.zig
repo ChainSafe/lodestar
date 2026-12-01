@@ -312,6 +312,18 @@ pub const Sent = struct {
     prunes: InlineVec(message.Prune, 64) = .{},
 };
 
+/// The bytes `Node.init` allocates with `config`, with what their
+/// alignment costs: all the node ever allocates.
+pub fn memoryFootprint(backing: Allocator, config: NodeConfig, limit: usize) !usize {
+    const arena = try backing.alloc(u8, limit);
+    defer backing.free(arena);
+    var fixed = std.heap.FixedBufferAllocator.init(arena);
+    var made = try Node.init(fixed.allocator(), config);
+    const footprint = fixed.end_index;
+    made.deinit(fixed.allocator());
+    return footprint;
+}
+
 pub fn WorldOf(comptime CodecType: type, comptime PolicyType: type) type {
     return struct {
         codec: CodecType = .{},
@@ -386,6 +398,7 @@ pub fn WorldOf(comptime CodecType: type, comptime PolicyType: type) type {
             for (0..4096) |_| {
                 switch (self.next(peer)) {
                     .send => |entry| chunks += @intFromBool(entry.chunk != null),
+                    .again => {},
                     .wait, .empty => return chunks,
                 }
             }
@@ -398,6 +411,7 @@ pub fn WorldOf(comptime CodecType: type, comptime PolicyType: type) type {
             for (0..4096) |_| {
                 const entry = switch (self.next(peer)) {
                     .send => |entry| entry,
+                    .again => continue,
                     .wait, .empty => return sent,
                 };
                 sent.joins += entry.joins.len;

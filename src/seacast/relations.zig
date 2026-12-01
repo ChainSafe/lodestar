@@ -12,6 +12,7 @@ const assert = std.debug.assert;
 const Bitmap = @import("bitmap.zig").Bitmap;
 const collections = @import("collections.zig");
 const message = @import("message.zig");
+const queue = @import("queue.zig");
 const Graft = message.Graft;
 const Join = message.Join;
 const Prune = message.Prune;
@@ -76,14 +77,16 @@ pub fn Methods(comptime Self: type) type {
         }
 
         /// Word `w` of `set`. Of the peers connected: one that closed is in
-        /// no set, though the tables still hold it.
+        /// no set, though the tables still hold it. And a relation counts
+        /// on a link only: one of a type its peer took its JOIN back for is
+        /// in no set from then on (`onLeave`).
         pub fn setWord(self: *const Self, set: PeerSet, w: usize) u64 {
             assert(w < self.linked.width());
             return self.slots.live_words[w] & switch (set) {
                 .links => |t| self.linked.word(t, w),
-                .in => |of| self.push_in.word(of, w),
-                .out => |of| self.push_out.word(of, w),
-                .one_way => |of| self.push_in.word(of, w) ^ self.push_out.word(of, w),
+                .in => |of| self.linked.word(of[0], w) & self.push_in.word(of, w),
+                .out => |of| self.linked.word(of[0], w) & self.push_out.word(of, w),
+                .one_way => |of| self.linked.word(of[0], w) & (self.push_in.word(of, w) ^ self.push_out.word(of, w)),
                 .scope => |of| self.linked.word(of[0], w) & self.push_in.familyWord(of[0], of[1], of[2], w),
                 .unrelated => |of| self.linked.word(of[0], w) &
                     ~(self.push_in.familyWord(of[0], of[1], of[2], w) |
@@ -114,9 +117,23 @@ pub fn Methods(comptime Self: type) type {
             return self.inSet(.{ .links = t }, peer);
         }
 
-        /// Whether `peer` is in any push relation, either way.
+        /// Whether `peer` is in any push relation, either way. A walk over
+        /// the relations' keys.
         pub fn isRelated(self: *const Self, peer: PeerId) bool {
-            return self.push_in.related(peer) or self.push_out.related(peer);
+            const w: usize = @intCast(peer / 64);
+            if (w >= self.linked.width()) return false;
+            return self.relatedWord(w) & (@as(u64, 1) << @intCast(peer % 64)) != 0;
+        }
+
+        /// Word `w` of the peers in any push relation, either way. A walk
+        /// over the relations' keys.
+        pub fn relatedWord(self: *const Self, w: usize) u64 {
+            var result: u64 = 0;
+            inline for (.{ &self.push_in, &self.push_out }) |relations_of| {
+                var keys = relations_of.keys();
+                while (keys.next()) |key| result |= relations_of.word(key.*, w) & self.linked.word(key[0], w);
+            }
+            return result & self.slots.live_words[w];
         }
 
         /// A peer's JOIN for a type (seacast.md 4.1 `on_join`). One for a
@@ -130,6 +147,8 @@ pub fn Methods(comptime Self: type) type {
             if (!std.mem.eql(u8, &join.fork_digest, &ours.fork_digest)) return;
             const slot = self.slots.getMut(peer) orelse return;
             assert(D.joinedTypes(catalog).len <= self.config.capacities.max_types);
+            // With no place for a JOIN the type is not linked.
+            if (!slot.join_recv.hasRoom(t) or !slot.join_sent.hasRoom(t)) return;
             _ = slot.join_recv.put(t, join) catch unreachable;
             if (!slot.join_sent.containsKey(t)) {
                 // The answer, unless ours went first (`send_join`).
@@ -502,7 +521,7 @@ pub fn Methods(comptime Self: type) type {
         /// ours for it unanswered and none refused within the backoff, with
         /// `both` in neither direction (`candidates`).
         fn relationCandidate(
-            self: *const Self,
+            self: *Self,
             q: PeerId,
             t: TypeId,
             fam: FamilyId,
@@ -539,9 +558,11 @@ pub fn Methods(comptime Self: type) type {
         /// relations, our GRAFTs not yet answered, backoffs not run out,
         /// and our GRAFTs and PRUNEs still owed (seacast.md 4.1
         /// `relation_room`). The pairs are counted over the known relations
-        /// of the type, and only where those are more than the limit.
+        /// of the type, and only where those are more than the limit: one
+        /// pass over them and one over what is owed, each pair marked in
+        /// the node's scratch so that it counts once.
         pub fn relationRoom(
-            self: *const Self,
+            self: *Self,
             peer: PeerId,
             t: TypeId,
             fam: FamilyId,
@@ -551,16 +572,36 @@ pub fn Methods(comptime Self: type) type {
         ) bool {
             const params = D.params(catalog, t) orelse return false;
             const families = D.families(catalog, t);
-            if (families.len *| @as(usize, params.m) <= params.max_relations) return true;
+            const m: usize = params.m;
+            const known = families.len *| m;
+            if (known <= params.max_relations) return true;
             if (pairKept(self, .{ peer, t, fam, colour }, now)) return true;
+            // The host keeps the known relations within the table
+            // (`assertRelationKeys`).
+            assert(known <= self.config.capacities.max_relation_keys);
+            const counted = self.relation_scratch.buf[0 .. known / 64 + 1];
+            @memset(counted, 0);
             var held: usize = 0;
-            for (families.constSlice()) |f| {
-                for (0..params.m) |k| held += @intFromBool(pairKept(self, .{ peer, t, f, @intCast(k) }, now));
+            for (families.constSlice(), 0..) |f, family_index| {
+                for (0..m) |k| {
+                    if (!pairKept(self, .{ peer, t, f, @intCast(k) }, now)) continue;
+                    const at = family_index * m + k;
+                    counted[at / 64] |= @as(u64, 1) << @intCast(at % 64);
+                    held += 1;
+                }
             }
-            var owed = self.sends.owedPairs(peer, t);
-            while (owed.next()) |pair| {
-                if (pair[0] == fam and pair[1] == colour) return true;
-                held += @intFromBool(!pairKept(self, .{ peer, t, pair[0], pair[1] }, now));
+            const q = self.sends.queue.get(peer) orelse return held < params.max_relations;
+            var owed = q.owed_relations.iterator();
+            while (owed.next()) |control| {
+                const pair = queue.relationPair(control) orelse continue;
+                if (pair[0] != t) continue;
+                if (pair[1] == fam and pair[2] == colour) return true;
+                const family_index = std.mem.indexOfScalar(FamilyId, families.constSlice(), pair[1]) orelse continue;
+                if (pair[2] >= m) continue;
+                const at = family_index * m + pair[2];
+                const mark = @as(u64, 1) << @intCast(at % 64);
+                held += @intFromBool(counted[at / 64] & mark == 0);
+                counted[at / 64] |= mark;
             }
             return held < params.max_relations;
         }

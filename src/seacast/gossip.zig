@@ -17,7 +17,6 @@ const InlineVec = collections.InlineVec;
 const charge = collections.charge;
 const rng_mod = @import("rng.zig");
 const state = @import("state.zig");
-const GossipBatch = state.GossipBatch;
 const Group = state.Group;
 const GroupBitmap = state.GroupBitmap;
 const PairKey = state.PairKey;
@@ -48,8 +47,6 @@ pub const Upkeep = struct {
     type_index: usize = 0,
     family_index: usize = 0,
     colour: Colour = 0,
-    /// The heartbeat's gossip, taken when the pass began.
-    gossip: GossipBatch = .{},
 
     pub const Step = enum {
         counters,
@@ -95,7 +92,11 @@ pub fn Methods(comptime Self: type) type {
             pass.due = false;
             pass.step = .counters;
             pass.entered = false;
-            pass.gossip = self.gossip_history.gossipGroupBits();
+            // The heartbeat's gossip, taken as the pass begins, in the
+            // place of the pass three before.
+            const at = pass.beat % self.gossip_batches.len;
+            self.gossip_history.gossipGroupBits(&self.gossip_batches.buf[at]);
+            self.gossip_beats[at] = pass.beat;
             self.gossip_history.shift();
         }
 
@@ -121,14 +122,15 @@ pub fn Methods(comptime Self: type) type {
         fn runStep(self: *Self, step: Upkeep.Step, budget: *u32, now: Timestamp, catalog: Catalog) bool {
             switch (step) {
                 .counters => {
-                    charge(budget, 1 + self.slots.capacity() / 8);
+                    charge(budget, 1 + (self.slots.capacity() + self.accounts.recs.capacity()) / 8);
                     var open = self.slots.iterator();
                     while (open.next()) |entry| {
                         entry.slot.ihave_frames = 0;
                         entry.slot.ihave_asked = 0;
-                        entry.slot.unwanted_ids = 0;
-                        entry.slot.served_now = 0;
                     }
+                    // What a node may be served and may say in a heartbeat
+                    // is its account's: a new connection renews neither.
+                    self.accounts.resetBeat();
                     return true;
                 },
                 .held_back => return retryHeldBack(self, budget, now, catalog),
@@ -406,13 +408,13 @@ pub fn Methods(comptime Self: type) type {
         fn pickGossip(self: *Self, budget: *u32, now: Timestamp) void {
             const pass = &self.upkeep;
             charge(budget, 1 + self.slots.capacity() / 8);
-            if (pass.gossip.isEmpty()) return;
+            if (self.gossip_batches.buf[pass.beat % self.gossip_batches.len].isEmpty()) return;
             self.peer_scratch.clear();
             for (0..self.linked.width()) |w| {
                 var joined: u64 = 0;
                 var types_linked = self.linked.keys();
                 while (types_linked.next()) |t| joined |= self.linked.word(t.*, w);
-                const related = self.push_in.anyWord(w) | self.push_out.anyWord(w);
+                const related = self.relatedWord(w);
                 var eligible = collections.wordBits(w, joined & ~related & self.slots.live_words[w]);
                 while (eligible.next()) |q| self.peer_scratch.push(q) catch unreachable;
             }
@@ -422,7 +424,7 @@ pub fn Methods(comptime Self: type) type {
             rng_mod.sampleInPlace(&self.rng, PeerId, eligible, told);
             for (eligible[0..told]) |q| {
                 const stamp = self.slots.stamp(q);
-                self.pace_queue.pushBack(.{ .peer = stamp, .items = pass.gossip, .at = now }) catch break;
+                self.pace_queue.pushBack(.{ .peer = stamp, .beat = pass.beat, .at = now }) catch break;
             }
             if (self.config.paced_gossip) armPace(self, now);
         }
@@ -440,19 +442,21 @@ pub fn Methods(comptime Self: type) type {
         }
 
         /// Sends the gossip of the peer at the head of the line, if its
-        /// connection is still open and the gossip no older than a
-        /// heartbeat. Returns whether it was sent.
+        /// connection is still open, the gossip no older than a heartbeat
+        /// and its pass's batch still kept. Returns whether it was sent.
         fn sendNext(self: *Self, now: Timestamp, catalog: Catalog) bool {
             const paced = self.pace_queue.popFront() orelse return false;
             const peer = self.slots.resolve(paced.peer) orelse return false;
             if (now -| paced.at >= self.config.heartbeat) return false;
-            self.sendGossip(peer, paced.items.constSlice(), catalog);
+            const at = paced.beat % self.gossip_batches.len;
+            if (self.gossip_beats[at] != paced.beat) return false;
+            self.sendGossip(peer, self.gossip_batches.buf[at].constSlice(), catalog);
             return true;
         }
 
         fn armPace(self: *Self, now: Timestamp) void {
             if (!self.config.paced_gossip or self.pace_queue.isEmpty() or self.pace_timer != null) return;
-            self.pace_timer = self.timers.arm(now +| self.config.heartbeat / 16, .pace_tick) catch null;
+            self.pace_timer = self.timers.armReserved(now +| self.config.heartbeat / 16, .pace_tick);
         }
 
         /// Sends one peer's paced gossip (seacast-lite.md 6.4
@@ -542,8 +546,8 @@ pub fn Methods(comptime Self: type) type {
                             else
                                 max_bitmap_bits;
                             for (0..indices) |index| {
-                                _ = node.standing.remove(.{ group, @intCast(index) }, peer);
-                                _ = node.routed_standing.remove(.{ group, @intCast(index) }, peer);
+                                _ = node.removeStanding(group, @intCast(index), peer);
+                                _ = node.removeRoutedStanding(group, @intCast(index), peer);
                             }
                             charge(ctx.budget, indices / 8);
                             return false;
@@ -561,13 +565,14 @@ pub fn Methods(comptime Self: type) type {
                             return false;
                         }
                     };
-                    return self.tried.sweep(.periodic, budget, context, Step.keep);
+                    return self.tried.sweep(&self.accounts, .periodic, budget, context, Step.keep);
                 },
                 5 => {
                     // An ask's time lives its window.
                     const Step = struct {
-                        fn keep(ctx: Context, ask: *const Ask, at: *Timestamp) bool {
-                            if (ctx.now -| at.* < ctx.node.config.scaledIwantWindow()) return true;
+                        fn keep(ctx: Context, ask: *const Ask, asked: *@FieldType(Self, "asked_at").Value) bool {
+                            if (ctx.now -| asked.at < ctx.node.config.scaledIwantWindow()) return true;
+                            ctx.node.accounts.releaseAt(asked.account, .asked);
                             if (ctx.node.groups.getMut(&ask.group)) |record| record.asks_open -|= 1;
                             return false;
                         }
@@ -586,7 +591,7 @@ pub fn Methods(comptime Self: type) type {
                     const Step = struct {
                         fn keep(ctx: Context, key: *const @FieldType(Self, "unwanted").Key, until: *u32) bool {
                             if (until.* > ctx.node.upkeep.beat) return true;
-                            if (ctx.node.slots.getMut(key[0])) |slot| slot.unwanted_held -|= 1;
+                            ctx.node.accounts.release(key[0], .unwanted);
                             return false;
                         }
                     };

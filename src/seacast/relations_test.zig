@@ -617,8 +617,10 @@ test "a join taken back ends the link and its relations" {
     try testing.expect(w.node.push_in.contains(relation) and w.node.push_out.contains(relation));
     w.node.onLeave(1, object_type);
     try testing.expect(!w.node.isLinked(1, object_type) and w.node.isLinked(2, object_type));
-    try testing.expectEqual(@as(usize, 0), w.node.push_in.len());
-    try testing.expectEqual(@as(usize, 1), w.node.push_out.len());
+    // Its relations count no more, before the tables are cleared of them.
+    try testing.expectEqual(@as(usize, 0), w.node.countOf(w.node.inPushers(object_type, 0, 0)));
+    try testing.expectEqual(@as(usize, 1), w.node.countOf(w.node.outPushees(object_type, 0, 0)));
+    try testing.expect(!w.node.isRelated(1) and w.node.isRelated(2));
 
     // Nothing is pushed to it, and its GRAFT is not taken.
     const g = group(1);
@@ -632,6 +634,8 @@ test "a join taken back ends the link and its relations" {
     // A later JOIN links it again, and ours is not sent twice.
     try w.join(1, w.policy.ourJoin(object_type));
     w.settle();
+    try testing.expectEqual(@as(usize, 0), w.node.push_in.len());
+    try testing.expectEqual(@as(usize, 1), w.node.push_out.len());
     try testing.expect(w.node.isLinked(1, object_type));
     try testing.expectEqual(@as(usize, 0), w.take(1).joins);
 }
@@ -681,4 +685,35 @@ test "a set of peers is read of the connections that are open" {
     try testing.expect(!w.node.grafted_in.contains(.{ 2, object_type, 0, 0 }));
     w.settle();
     try testing.expectEqual(@as(usize, 2), w.node.push_in.len());
+}
+
+test "a link's room for relations counts each pair once, in one pass over what is owed" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    w.policy.known_families = &.{ 0, 1, 2 };
+    w.policy.duty_families = &.{ 0, 1, 2 };
+    w.policy.type_params.m = 2;
+    w.policy.type_params.max_relations = 2;
+    try linkAll(&w, 1);
+    const catalog = w.catalog();
+    // Six known relations and two a link: the pairs are counted. With the
+    // lane full every GRAFT and PRUNE of ours is owed.
+    for (0..64) |_| {
+        if (!w.node.sends.send(1, .{ .control = .{ .prune = .{ .family = 9 } } }, false)) break;
+    }
+    const graft_of: message.Graft = .{ .family = 0, .colour = 1, .direction = .in };
+    try testing.expect(w.node.sends.sendRelation(1, .{ .graft = graft_of }));
+    try testing.expect(w.node.sends.sendRelation(1, .{ .prune = .{ .family = 0, .colour = 1, .direction = .in } }));
+    try testing.expect(w.node.sends.sendRelation(1, .{ .graft = graft_of }));
+    // One pair, owed three times over: a second pair has room.
+    try testing.expect(w.node.relationRoom(1, object_type, 1, 0, w.now, catalog));
+    _ = try w.node.grafted_out.insert(.{ 1, object_type, 2, 0 });
+    try testing.expect(!w.node.relationRoom(1, object_type, 1, 0, w.now, catalog));
+    // A pair that has state already has room, kept or owed.
+    try testing.expect(w.node.relationRoom(1, object_type, 0, 1, w.now, catalog));
+    try testing.expect(w.node.relationRoom(1, object_type, 2, 0, w.now, catalog));
+    // A relation that is kept and owed counts once.
+    _ = w.node.grafted_out.remove(.{ 1, object_type, 2, 0 });
+    _ = try w.node.grafted_in.insert(.{ 1, object_type, 0, 1 });
+    try testing.expect(w.node.relationRoom(1, object_type, 1, 0, w.now, catalog));
 }

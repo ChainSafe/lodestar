@@ -31,6 +31,9 @@ pub const PreallocDeque = collections.PreallocDeque;
 pub const PreallocMap = collections.PreallocMap;
 pub const PreallocSet = collections.PreallocSet;
 pub const PreallocVec = collections.PreallocVec;
+pub const SweptVec = collections.SweptVec;
+pub const DequeSweep = collections.DequeSweep;
+pub const max_probe_len = collections.max_probe_len;
 pub const max_chunks = collections.max_chunks;
 pub const max_entry_control = collections.max_entry_control;
 pub const max_inline_offers = collections.max_inline_offers;
@@ -69,7 +72,9 @@ pub const SendQueues = queue.SendQueues;
 
 pub const SplitMix64 = rng.SplitMix64;
 
+pub const Accounts = state.Accounts;
 pub const AskPeers = state.AskPeers;
+pub const Charge = state.Charge;
 pub const DispatchOutcome = state.DispatchOutcome;
 pub const GossipHistory = state.GossipHistory;
 pub const Group = state.Group;

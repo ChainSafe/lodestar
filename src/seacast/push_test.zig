@@ -414,7 +414,7 @@ test "a holding says what we hold, and whether that is all" {
     w.node.sendHave(1, g, catalog);
     sent = w.take(1);
     try testing.expect(sent.claim_all and w.node.groups.get(&g).?.claimed_all);
-    try testing.expect(w.node.pairs.claimSent(.{ 1, g }));
+    try testing.expect(w.node.pairs.claimSent(.{ 1, g }, w.node.groups.get(&g).?.generation));
 
     // Nothing of a group that has ended.
     try w.node.retireGroup(g, w.now + 100);

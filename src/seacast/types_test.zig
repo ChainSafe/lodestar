@@ -75,7 +75,7 @@ test "durations" {
 }
 
 test "default node config" {
-    const config: NodeConfig = .{};
+    const config: NodeConfig = .{ .hash_seed = 1 };
     try testing.expectEqual(@as(usize, 2), config.rNode());
     try testing.expectEqual(types.UplinkClass.home, config.uplinkClass());
     try testing.expectEqual(types.millis(200), config.scaledIwantWindow());
@@ -85,7 +85,7 @@ test "default node config" {
 }
 
 test "fast uplink class needs its card" {
-    var config: NodeConfig = .{ .uplink_bps = 500_000_000 };
+    var config: NodeConfig = .{ .hash_seed = 1, .uplink_bps = 500_000_000 };
     try testing.expectEqual(@as(usize, 6), config.rNode());
     try testing.expectEqual(types.UplinkClass.fast, config.uplinkClass());
     config.card17_enabled = false;
@@ -94,7 +94,7 @@ test "fast uplink class needs its card" {
 }
 
 test "ask window stretches only below the ask uplink" {
-    var config: NodeConfig = .{ .uplink_bps = 20_000_000 };
+    var config: NodeConfig = .{ .hash_seed = 1, .uplink_bps = 20_000_000 };
     try testing.expectEqual(types.millis(500), config.scaledIwantWindow());
     config.uplink_bps = 900_000_000;
     try testing.expectEqual(types.millis(200), config.scaledIwantWindow());
@@ -103,16 +103,17 @@ test "ask window stretches only below the ask uplink" {
 }
 
 test "window edge configurations" {
-    var config: NodeConfig = .{ .window_enabled = false };
+    var config: NodeConfig = .{ .hash_seed = 1, .window_enabled = false };
     try testing.expectEqual(@as(usize, std.math.maxInt(usize)), config.windowSlots());
     try testing.expectEqual(@as(usize, std.math.maxInt(usize)), config.windowBytes());
 
-    config = .{ .uplink_bps = 0 };
+    config = .{ .hash_seed = 1, .uplink_bps = 0 };
     try testing.expectEqual(@as(usize, 1), config.windowSlots());
-    config = .{ .chunk_bytes = 0 };
+    config = .{ .hash_seed = 1, .chunk_bytes = 0 };
     try testing.expectEqual(@as(usize, std.math.maxInt(usize)), config.windowSlots());
     try testing.expectEqual(@as(usize, 0), config.windowBytes());
     config = .{
+        .hash_seed = 1,
         .uplink_bps = std.math.maxInt(u64),
         .window_scale_percent = std.math.maxInt(u32),
         .rtt_ref = std.math.maxInt(u64),
@@ -120,7 +121,7 @@ test "window edge configurations" {
     };
     try testing.expectEqual(@as(usize, std.math.maxInt(usize)), config.windowSlots());
     try testing.expectEqual(@as(usize, std.math.maxInt(usize)), config.windowBytes());
-    config = .{ .window_scale_percent = 200 };
+    config = .{ .hash_seed = 1, .window_scale_percent = 200 };
     try testing.expectEqual(@as(usize, 138), config.windowSlots());
 }
 

@@ -72,6 +72,8 @@ pub const GroupId = struct {
 /// A `PeerId` with the generation of its connection in the high 32 bits. The
 /// node gives it out with what comes back to it later, and takes nothing back
 /// for a connection that has closed since, though another has its peer id.
+/// A peer id has `maxInt(u32)` generations and is then retired
+/// (`PeerSlab.retired`): no stamp names two connections.
 pub const GenerationPeerId = struct {
     value: u64,
 
@@ -154,7 +156,8 @@ pub const TimerEvent = union(enum) {
     retry_offer: Ask,
     promise_due: struct { ask: Ask, peer: GenerationPeerId },
     ask_parked: Ask,
-    window_timeout: struct { peer: GenerationPeerId, group: GroupId, index: u32 },
+    /// `generation`: of the group's record when the chunk was written.
+    window_timeout: struct { peer: GenerationPeerId, group: GroupId, index: u32, generation: u64 },
     reconsider: GroupId,
     /// No peer: nobody could be asked in the first phase.
     resample: struct { group: GroupId, index: u32, peer: ?GenerationPeerId, first: bool },
@@ -167,7 +170,7 @@ pub const TimerEvent = union(enum) {
 /// the same id.
 pub const GroupToken = struct {
     group: GroupId,
-    generation: u32,
+    generation: u64,
 };
 
 pub const LinkFloor = struct {
@@ -233,13 +236,22 @@ pub const CapacityConfig = struct {
     max_ask_peers: usize = 4096,
     /// Chunks written and not yet acknowledged or timed out.
     max_sent: usize = 64 * 64,
-    max_deferred_per_peer: usize = 256,
+    /// Of `max_sent`, those written to one peer. Null: `peerShare` of it.
+    max_sent_per_peer: ?usize = null,
+    /// What one node may hold of the chunks waiting for the domain's word,
+    /// and of those waiting for the host's verdict. Each is cut to
+    /// `peerShare` of the node's limit.
+    max_deferred_per_peer: usize = 31,
     max_deferred_bytes: usize = 1024 * 12_000,
-    max_deferred_bytes_per_peer: usize = 256 * 12_000,
+    max_deferred_bytes_per_peer: usize = 31 * 12_000,
     max_unverified_chunks: usize = 1024,
-    max_unverified_per_peer: usize = 64,
+    max_unverified_per_peer: usize = 31,
     max_unverified_bytes: usize = 1024 * 12_000,
-    max_unverified_bytes_per_peer: usize = 64 * 12_000,
+    max_unverified_bytes_per_peer: usize = 31 * 12_000,
+    /// How many nodes it takes to fill a table that peers fill, each at
+    /// its share (rule R10). Null: a majority of `max_peers`, so that fewer
+    /// colluding peers leave room for the rest.
+    fill_quorum: ?usize = null,
     max_deliveries: usize = 64,
     max_penalties: usize = 256,
     max_unreachable: usize = 256,
@@ -249,6 +261,17 @@ pub const CapacityConfig = struct {
     max_timers: ?usize = null,
 
     pub const JoinedTypes = struct { params: *const TypeParams, count: usize };
+
+    pub fn fillQuorum(self: *const CapacityConfig) usize {
+        return @max(1, self.fill_quorum orelse self.max_peers / 2 + 1);
+    }
+
+    /// One node's share of a table of `capacity` that peers fill: it takes
+    /// `fillQuorum` nodes at their shares to fill it. At least one, so a
+    /// table smaller than the quorum is filled by fewer.
+    pub fn peerShare(self: *const CapacityConfig, capacity: usize) usize {
+        return @max(1, capacity / self.fillQuorum());
+    }
 
     /// Sizes the tables that grow with the groups: `joined` gives each
     /// type's parameters with the number of types joined that have them, and
@@ -291,6 +314,16 @@ pub const NodeConfig = struct {
     target_delay: Duration = millis(20),
     chunk_bytes: usize = 12_000,
     window_timeout: Duration = millis(500),
+    /// The share of `W_BYTES` one peer may hold in flight, in percent; a
+    /// peer that holds nothing always takes one chunk, as the window does
+    /// (seacast.md 4.11). A recipient that reports no holding keeps its
+    /// share until `WINDOW_TIMEOUT` and the rest stays for the others. 100
+    /// is the specification's rule: the node's window alone.
+    window_peer_pct: u8 = 50,
+    /// The items one call of `nextToSend` looks at before it answers
+    /// `again`: what bounds a writer's call when what waits is not
+    /// written, as answers to a peer that holds them since.
+    writer_steps: u32 = 64,
     heartbeat: Duration = millis(700),
     order_key: Bytes32 = @splat(0),
     d_lazy: usize = 6,
@@ -327,9 +360,10 @@ pub const NodeConfig = struct {
     answers_first: bool = false,
     /// Seeds the node's draws.
     seed: Secret = 0,
-    /// Seeds the hashing of the node's tables. Drawn apart from `seed`, so
-    /// that what the draws show tells nothing of a table's order.
-    hash_seed: Secret = 0,
+    /// Seeds the hashing of the node's tables: with it a peer could aim
+    /// keys at one run of a table. Drawn from a CSPRNG apart from `seed`,
+    /// and not zero: there is no default.
+    hash_seed: Secret,
     capacities: CapacityConfig = .{},
 
     /// `R_NODE` (seacast-lite.md 5.2).
@@ -367,6 +401,14 @@ pub const NodeConfig = struct {
     pub fn windowBytes(self: *const NodeConfig) usize {
         if (!self.window_enabled) return std.math.maxInt(usize);
         return self.windowSlots() *| self.chunk_bytes;
+    }
+
+    /// One peer's share of `W_BYTES` (`window_peer_pct`).
+    pub fn peerWindowBytes(self: *const NodeConfig) usize {
+        const window = self.windowBytes();
+        if (!self.window_enabled or self.window_peer_pct >= 100) return window;
+        const scaled = @as(u128, window) * self.window_peer_pct / 100;
+        return @intCast(scaled);
     }
 };
 
