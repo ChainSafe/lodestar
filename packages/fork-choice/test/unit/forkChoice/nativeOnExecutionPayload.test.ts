@@ -3,7 +3,15 @@ import {fromHexString} from "@chainsafe/ssz";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {IndexedAttestation, RootHex, Slot, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
-import {ExecutionStatus, NativeForkChoice, PayloadStatus} from "../../../src/index.js";
+import {
+  ExecutionStatus,
+  ForkChoiceError,
+  ForkChoiceErrorCode,
+  InvalidBlockCode,
+  LVHInvalidJudged,
+  NativeForkChoice,
+  PayloadStatus,
+} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
 import {genesisEpoch, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
 
@@ -19,7 +27,11 @@ describe("NativeForkChoice onExecutionPayload head", () => {
 
   // B and C carry the anchor's bid parent hash, so B hangs from J.EMPTY and C from B.EMPTY. They arrive a slot
   // late, so neither takes the proposer boost, as in the proto-array version of these tests
-  function build(currentSlot: Slot, withC: boolean): {forkChoice: NativeForkChoice; bRoot: RootHex; cRoot: RootHex} {
+  function build(
+    currentSlot: Slot,
+    withC: boolean,
+    cPayload = new Uint8Array(32).fill(0x12)
+  ): {forkChoice: NativeForkChoice; bRoot: RootHex; cRoot: RootHex} {
     const store = makeStore();
     store.currentSlot = currentSlot;
     const forkChoice = new NativeForkChoice(
@@ -64,7 +76,7 @@ describe("NativeForkChoice onExecutionPayload head", () => {
       ).blockRoot;
     };
     const bRoot = importBlock(bSlot, jRoot, bPayload);
-    const cRoot = withC ? importBlock(cSlot, fromHexString(bRoot), new Uint8Array(32).fill(0x12)) : "";
+    const cRoot = withC ? importBlock(cSlot, fromHexString(bRoot), cPayload) : "";
     return {forkChoice, bRoot, cRoot};
   }
 
@@ -124,5 +136,45 @@ describe("NativeForkChoice onExecutionPayload head", () => {
     forkChoice.updateTime(cSlot + 1);
 
     expect(importPayloadB(forkChoice, bRoot)).toEqual({root: cRoot, payloadStatus: PayloadStatus.EMPTY});
+  });
+
+  it("rejects an envelope delivering a payload invalidated through another block with EXECUTION_INVALID", () => {
+    const {forkChoice, bRoot, cRoot} = build(cSlot, true, bPayload);
+    forkChoice.onExecutionPayload(
+      bRoot,
+      toRootHex(bPayload),
+      bSlot,
+      30_000_000,
+      ExecutionStatus.Syncing,
+      DataAvailabilityStatus.Available
+    );
+    expect(
+      forkChoice.validateLatestHash({
+        executionStatus: ExecutionStatus.Invalid,
+        latestValidExecHash: null,
+        invalidateFromBlockRoot: bRoot,
+        invalidateFromBlockHash: toRootHex(bPayload),
+        judged: LVHInvalidJudged.FromBlock,
+      })
+    ).toEqual({applied: true});
+
+    let error: unknown;
+    try {
+      forkChoice.onExecutionPayload(
+        cRoot,
+        toRootHex(bPayload),
+        cSlot,
+        30_000_000,
+        ExecutionStatus.Syncing,
+        DataAvailabilityStatus.Available
+      );
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(ForkChoiceError);
+    expect((error as ForkChoiceError).type).toMatchObject({
+      code: ForkChoiceErrorCode.INVALID_BLOCK,
+      err: {code: InvalidBlockCode.EXECUTION_INVALID, root: cRoot, hash: toRootHex(bPayload)},
+    });
   });
 });
