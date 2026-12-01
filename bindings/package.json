@@ -1,6 +1,6 @@
 {
   "name": "@lodestar/native",
-  "version": "1.50.1",
+  "version": "2.0.0",
   "description": "Native consensus modules for Lodestar",
   "files": [
     "src/"
@@ -46,6 +46,10 @@
     "./execution-proof-verifier": {
       "types": "./src/execution-proof-verifier.d.ts",
       "import": "./src/execution-proof-verifier.js"
+    },
+    "./execution-block-hash": {
+      "types": "./src/execution-block-hash.d.ts",
+      "import": "./src/execution-block-hash.js"
     }
   },
   "scripts": {
