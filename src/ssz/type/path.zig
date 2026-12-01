@@ -39,7 +39,7 @@ pub fn getPathItem(comptime ST: type, comptime path_str_item: []const u8) PathIt
             };
         },
         .list => {
-            if (std.mem.eql(u8, path_str_item, "__len__")) {
+            if (std.mem.eql(u8, path_str_item, "length")) {
                 return .{
                     .ST = ST,
                     .item_type = .length,
@@ -62,7 +62,7 @@ pub fn getPathItem(comptime ST: type, comptime path_str_item: []const u8) PathIt
             };
         },
         .progressive_list, .progressive_bit_list => {
-            if (std.mem.eql(u8, path_str_item, "__len__")) {
+            if (std.mem.eql(u8, path_str_item, "length")) {
                 return .{
                     .ST = ST,
                     .item_type = .length,

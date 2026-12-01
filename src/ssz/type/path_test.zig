@@ -65,7 +65,7 @@ test "getPathGindex should address progressive containers, lists and bitlists" {
     // Element 5 and bit 300 both sit in chunk 1, contents gindex 24, so 40 from the list root.
     try std.testing.expectEqual(@as(Gindex.Uint, 40), @intFromEnum(getPathGindex(Numbers, "5")));
     try std.testing.expectEqual(@as(Gindex.Uint, 40), @intFromEnum(getPathGindex(Bits, "300")));
-    try std.testing.expectEqual(@as(Gindex.Uint, 3), @intFromEnum(getPathGindex(Numbers, "__len__")));
+    try std.testing.expectEqual(@as(Gindex.Uint, 3), @intFromEnum(getPathGindex(Numbers, "length")));
 
     // Composite element 2 is chunk 2: contents gindex 25, so 41 from the list root.
     const Checkpoints = types.FixedProgressiveListType(Checkpoint, .{});
@@ -90,10 +90,10 @@ test "getPathGindex packs 256 bits per bitfield chunk" {
     try std.testing.expectEqual(@as(Gindex.Uint, 3), @intFromEnum(getPathGindex(Booleans, "32")));
 }
 
-test "getPathGindex names the length mix-in __len__ and the root with an empty path" {
+test "getPathGindex types the length mix-in as Uint64 and names the root with an empty path" {
     const Numbers = types.FixedListType(types.UintType(64), 8, .{});
-    try std.testing.expectEqual(@as(Gindex.Uint, 3), @intFromEnum(getPathGindex(Numbers, "__len__")));
-    try std.testing.expect(PathType(Numbers, "__len__") == types.UintType(64));
+    try std.testing.expectEqual(@as(Gindex.Uint, 3), @intFromEnum(getPathGindex(Numbers, "length")));
+    try std.testing.expect(PathType(Numbers, "length") == types.UintType(64));
 
     try std.testing.expectEqual(@as(Gindex.Uint, 1), @intFromEnum(getPathGindex(Numbers, "")));
     try std.testing.expect(PathType(Numbers, "") == Numbers);
