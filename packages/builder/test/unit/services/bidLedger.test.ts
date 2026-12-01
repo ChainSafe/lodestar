@@ -36,6 +36,19 @@ describe("BidLedger", () => {
     expect(ledger.getSignedBid(bid.slot, bid.parentBlockHash, bid.parentBlockRoot)).toBeNull();
   });
 
+  it("returns the signed bid as published once the beacon node accepted it", () => {
+    const ledger = new BidLedger();
+    const bid = submittedBid();
+    ledger.recordBid(bid);
+    expect(ledger.getPublishedSignedBid(bid.slot, bid.parentBlockHash, bid.parentBlockRoot)).toBeNull();
+
+    ledger.recordBidPublished(bid.slot, bid.parentBlockHash, root(9));
+    expect(ledger.getPublishedSignedBid(bid.slot, bid.parentBlockHash, bid.parentBlockRoot)).toBeNull();
+
+    ledger.recordBidPublished(bid.slot, bid.parentBlockHash, bid.parentBlockRoot);
+    expect(ledger.getPublishedSignedBid(bid.slot, bid.parentBlockHash, bid.parentBlockRoot)).toBe(bid.signedBid);
+  });
+
   it("rejects a second bid for the same tuple with a structured error", () => {
     const ledger = new BidLedger();
     const bid = submittedBid();

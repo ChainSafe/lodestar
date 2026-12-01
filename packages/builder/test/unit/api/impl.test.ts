@@ -81,6 +81,7 @@ describe("builder api", () => {
       signedBid,
       signedBidRoot: toRootHex(ssz.gloas.SignedExecutionPayloadBid.hashTreeRoot(signedBid)),
     });
+    ledger.recordBidPublished(slot, toRootHex(parentHash), toRootHex(parentRoot));
   });
 
   function signAuth(
@@ -105,11 +106,15 @@ describe("builder api", () => {
     };
   }
 
-  function signBlock(secretKey = proposerKey, blockProposerIndex = proposerIndex): gloas.SignedBeaconBlock {
+  function signBlock(
+    secretKey = proposerKey,
+    blockProposerIndex = proposerIndex,
+    blockSignedBid = signedBid
+  ): gloas.SignedBeaconBlock {
     const block = ssz.gloas.SignedBeaconBlock.defaultValue();
     block.message.slot = slot;
     block.message.proposerIndex = blockProposerIndex;
-    block.message.body.signedExecutionPayloadBid = signedBid;
+    block.message.body.signedExecutionPayloadBid = blockSignedBid;
     const domain = config.getDomain(slot, DOMAIN_BEACON_PROPOSER);
     const signingRoot = computeSigningRoot(ssz.gloas.BeaconBlock, block.message, domain);
     block.signature = secretKey.sign(signingRoot).toBytes();
@@ -129,6 +134,20 @@ describe("builder api", () => {
 
       expect(response).toEqual({data: undefined, meta: {version: ForkName.gloas}, status: 204});
       expect(bidRequests).toHaveBeenCalledExactlyOnceWith({result: BidRequestResult.noBid});
+    });
+
+    it("does not serve a bid the beacon node did not accept for publishing", async () => {
+      const unpublishedParent = Buffer.alloc(32, 7);
+      const unpublished = ssz.gloas.SignedExecutionPayloadBid.clone(signedBid);
+      unpublished.message.parentBlockHash = unpublishedParent;
+      ledger.recordBid({
+        signedBid: unpublished,
+        signedBidRoot: toRootHex(ssz.gloas.SignedExecutionPayloadBid.hashTreeRoot(unpublished)),
+      });
+
+      const response = await builderApi.getExecutionPayloadBid(bidRequest({parentHash: unpublishedParent}));
+
+      expect(response).toEqual({data: undefined, meta: {version: ForkName.gloas}, status: 204});
     });
 
     it("serves a bid ahead of its slot", async () => {
@@ -350,6 +369,20 @@ describe("builder api", () => {
       await expect(builderApi.submitSignedBeaconBlock({signedBlock: {data: signBlock()}})).rejects.toMatchObject({
         statusCode: 400,
       });
+      expect(api.beacon.publishBlockV2).not.toHaveBeenCalled();
+    });
+
+    it("rejects a block that commits to a bid the beacon node did not accept for publishing", async () => {
+      const unpublished = ssz.gloas.SignedExecutionPayloadBid.clone(signedBid);
+      unpublished.message.parentBlockHash = Buffer.alloc(32, 7);
+      ledger.recordBid({
+        signedBid: unpublished,
+        signedBidRoot: toRootHex(ssz.gloas.SignedExecutionPayloadBid.hashTreeRoot(unpublished)),
+      });
+
+      await expect(
+        builderApi.submitSignedBeaconBlock({signedBlock: {data: signBlock(proposerKey, proposerIndex, unpublished)}})
+      ).rejects.toMatchObject({statusCode: 400});
       expect(api.beacon.publishBlockV2).not.toHaveBeenCalled();
     });
 

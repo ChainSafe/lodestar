@@ -90,6 +90,7 @@ export class BidPublisher {
 
     const response = await api.beacon.publishExecutionPayloadBid({signedExecutionPayloadBid}, {signal});
     response.assertOk();
+    ledger.recordBidPublished(identity.slot, identity.parentBlockHash, identity.parentBlockRoot);
     return signedExecutionPayloadBid;
   }
 }

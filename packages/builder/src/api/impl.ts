@@ -61,7 +61,7 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
     if (slot === currentSlot && clock.msFromSlot(slot) >= config.getAttestationDueMs(config.getForkName(slot))) {
       return null;
     }
-    return ledger.getSignedBid(slot, parentBlockHash, parentBlockRoot);
+    return ledger.getPublishedSignedBid(slot, parentBlockHash, parentBlockRoot);
   }
 
   async function assertValidRequestAuth(
