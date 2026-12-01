@@ -339,7 +339,7 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
     });
   });
 
-  describe("messages whose slot does not fit in 32 bits", () => {
+  describe("messages too short to contain a slot or whose slot does not fit in 32 bits", () => {
     let validationResultSpy: Mock<(data: unknown) => void>;
 
     beforeEach(() => {
@@ -350,18 +350,26 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       );
     });
 
-    it("rejects a block before any processing", () => {
-      const data = ssz.phase0.SignedBeaconBlock.serialize(ssz.phase0.SignedBeaconBlock.defaultValue());
-      // slot is at byte 100 (4-byte message offset + 96-byte signature), set one of its high 4 bytes
-      data[100 + 4] = 1;
-      emit(GossipType.beacon_block, ForkName.phase0, data);
+    it("rejects a block too short to contain its slot", () => {
+      emit(GossipType.beacon_block, ForkName.phase0, new Uint8Array(100 + 7));
       expect(validationResultSpy).toHaveBeenCalledWith(
         expect.objectContaining({propagationSource: peerIdStr, acceptance: TopicValidatorResult.Reject})
       );
       expect(reportPeerSpy).toHaveBeenCalledWith(peerIdStr, PeerAction.LowToleranceError, GossipErrorCode.INVALID_SLOT);
     });
 
-    it("rejects an aggregate without looking up its unknown block", () => {
+    it("ignores a block before any processing without penalizing the peer", () => {
+      const data = ssz.phase0.SignedBeaconBlock.serialize(ssz.phase0.SignedBeaconBlock.defaultValue());
+      // slot is at byte 100 (4-byte message offset + 96-byte signature), set one of its high 4 bytes
+      data[100 + 4] = 1;
+      emit(GossipType.beacon_block, ForkName.phase0, data);
+      expect(validationResultSpy).toHaveBeenCalledWith(
+        expect.objectContaining({propagationSource: peerIdStr, acceptance: TopicValidatorResult.Ignore})
+      );
+      expect(reportPeerSpy).not.toHaveBeenCalled();
+    });
+
+    it("ignores an aggregate without looking up its unknown block", () => {
       const signedAggregateAndProof = ssz.phase0.SignedAggregateAndProof.defaultValue();
       signedAggregateAndProof.message.aggregate.data.slot = 2 ** 32;
       signedAggregateAndProof.message.aggregate.data.beaconBlockRoot = Buffer.alloc(32, 0xab);
@@ -371,11 +379,108 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
         ssz.phase0.SignedAggregateAndProof.serialize(signedAggregateAndProof)
       );
       expect(validationResultSpy).toHaveBeenCalledWith(
-        expect.objectContaining({acceptance: TopicValidatorResult.Reject})
+        expect.objectContaining({acceptance: TopicValidatorResult.Ignore})
       );
+      expect(reportPeerSpy).not.toHaveBeenCalled();
       expect(unknownBlockRootSpy).not.toHaveBeenCalled();
       expect(bufferedBlockCount()).toBe(0);
     });
+
+    const slot = 2 ** 32;
+    const testCases: {topic: GossipType; fork: ForkName; serialize: () => Uint8Array}[] = [
+      {
+        topic: GossipType.beacon_attestation,
+        fork: ForkName.phase0,
+        serialize: () => {
+          const attestation = ssz.phase0.Attestation.defaultValue();
+          attestation.data.slot = slot;
+          return ssz.phase0.Attestation.serialize(attestation);
+        },
+      },
+      {
+        topic: GossipType.beacon_attestation,
+        fork: ForkName.electra,
+        serialize: () => {
+          const attestation = ssz.electra.SingleAttestation.defaultValue();
+          attestation.data.slot = slot;
+          return ssz.electra.SingleAttestation.serialize(attestation);
+        },
+      },
+      {
+        topic: GossipType.beacon_aggregate_and_proof,
+        fork: ForkName.electra,
+        serialize: () => {
+          const aggregate = ssz.electra.SignedAggregateAndProof.defaultValue();
+          aggregate.message.aggregate.data.slot = slot;
+          return ssz.electra.SignedAggregateAndProof.serialize(aggregate);
+        },
+      },
+      {
+        topic: GossipType.beacon_block,
+        fork: ForkName.gloas,
+        serialize: () => {
+          const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+          block.message.slot = slot;
+          return ssz.gloas.SignedBeaconBlock.serialize(block);
+        },
+      },
+      {
+        topic: GossipType.data_column_sidecar,
+        fork: ForkName.fulu,
+        serialize: () => {
+          const sidecar = ssz.fulu.DataColumnSidecar.defaultValue();
+          sidecar.signedBlockHeader.message.slot = slot;
+          return ssz.fulu.DataColumnSidecar.serialize(sidecar);
+        },
+      },
+      {
+        topic: GossipType.data_column_sidecar,
+        fork: ForkName.gloas,
+        serialize: () => {
+          const sidecar = ssz.gloas.DataColumnSidecar.defaultValue();
+          sidecar.slot = slot;
+          return ssz.gloas.DataColumnSidecar.serialize(sidecar);
+        },
+      },
+      {
+        topic: GossipType.execution_payload,
+        fork: ForkName.gloas,
+        serialize: () => {
+          const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
+          envelope.message.payload.slotNumber = slot;
+          return ssz.gloas.SignedExecutionPayloadEnvelope.serialize(envelope);
+        },
+      },
+      {
+        topic: GossipType.payload_attestation_message,
+        fork: ForkName.gloas,
+        serialize: () => {
+          const message = ssz.gloas.PayloadAttestationMessage.defaultValue();
+          message.data.slot = slot;
+          return ssz.gloas.PayloadAttestationMessage.serialize(message);
+        },
+      },
+      {
+        topic: GossipType.execution_payload_bid,
+        fork: ForkName.gloas,
+        serialize: () => {
+          const bid = ssz.gloas.SignedExecutionPayloadBid.defaultValue();
+          bid.message.slot = slot;
+          return ssz.gloas.SignedExecutionPayloadBid.serialize(bid);
+        },
+      },
+    ];
+
+    for (const {topic, fork, serialize} of testCases) {
+      it(`ignores ${topic} ${fork} without penalizing the peer`, () => {
+        emit(topic, fork, serialize());
+        expect(validationResultSpy, `${topic} ${fork}`).toHaveBeenCalledWith(
+          expect.objectContaining({propagationSource: peerIdStr, acceptance: TopicValidatorResult.Ignore})
+        );
+        expect(reportPeerSpy, `${topic} ${fork}`).not.toHaveBeenCalled();
+        expect(unknownBlockRootSpy, `${topic} ${fork}`).not.toHaveBeenCalled();
+      });
+    }
   });
 
   describe("expiring old unknown blocks", () => {

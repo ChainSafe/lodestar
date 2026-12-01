@@ -18,6 +18,7 @@ import {
   ExecutionPayloadEnvelopeError,
   ExecutionPayloadEnvelopeErrorCode,
   GossipAction,
+  GossipErrorCode,
 } from "../../../../src/chain/errors/index.js";
 import {ChainEvent, ChainEventEmitter, IBeaconChain} from "../../../../src/chain/index.js";
 import {SeenBlockProposers} from "../../../../src/chain/seenCache/seenBlockProposers.js";
@@ -868,6 +869,81 @@ async function runBeaconBlockRepeatProposal(
 
   return {processBlock, threw, getByBlock, getBlockHexAndBlockHash};
 }
+
+describe("gossip handlers for a slot or epoch that does not fit in 32 bits", () => {
+  const peerIdStr = "16Uiu2HAmTestGossipPeer" as PeerIdStr;
+  const handlers = getGossipHandlers(
+    {
+      chain: {} as IBeaconChain,
+      config: createBeaconConfig(defaultConfig, Buffer.alloc(32, 0)),
+      logger: testLogger(),
+      metrics: null,
+      core: {reportPeer: vi.fn()} as unknown as INetworkCore,
+      events: new NetworkEventBus(),
+      aggregatorTracker: {} as AggregatorTracker,
+    },
+    {}
+  );
+  const syncCommitteeHandler = handlers[
+    GossipType.sync_committee
+  ] as SequentialGossipHandler<GossipType.sync_committee>;
+  const voluntaryExitHandler = handlers[
+    GossipType.voluntary_exit
+  ] as SequentialGossipHandler<GossipType.voluntary_exit>;
+
+  function sendSyncCommitteeMessage(serializedData: Uint8Array): Promise<void> {
+    return syncCommitteeHandler({
+      gossipData: {serializedData},
+      topic: {boundary: {fork: ForkName.altair, epoch: 0}, type: GossipType.sync_committee, subnet: 0},
+      peerIdStr,
+      seenTimestampSec: 0,
+    });
+  }
+
+  function sendVoluntaryExit(serializedData: Uint8Array): Promise<void> {
+    return voluntaryExitHandler({
+      gossipData: {serializedData},
+      topic: {boundary: {fork: ForkName.phase0, epoch: 0}, type: GossipType.voluntary_exit},
+      peerIdStr,
+      seenTimestampSec: 0,
+    });
+  }
+
+  // slot 2^32 still deserializes, all bytes set is above Number.MAX_SAFE_INTEGER
+  const setFarFuture: {name: string; set: (data: Uint8Array) => void}[] = [
+    {name: "2^32", set: (data) => data.set([0, 0, 0, 0, 1], 0)},
+    {name: "2^64 - 1", set: (data) => data.fill(0xff, 0, 8)},
+  ];
+
+  it("ignores a sync committee message before deserializing", async () => {
+    for (const {name, set} of setFarFuture) {
+      const data = ssz.altair.SyncCommitteeMessage.serialize(ssz.altair.SyncCommitteeMessage.defaultValue());
+      set(data);
+      await expect(sendSyncCommitteeMessage(data), name).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: GossipErrorCode.FUTURE_SLOT},
+      });
+    }
+  });
+
+  it("ignores a voluntary exit before deserializing", async () => {
+    for (const {name, set} of setFarFuture) {
+      const data = ssz.phase0.SignedVoluntaryExit.serialize(ssz.phase0.SignedVoluntaryExit.defaultValue());
+      set(data);
+      await expect(sendVoluntaryExit(data), name).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: GossipErrorCode.FUTURE_SLOT},
+      });
+    }
+  });
+
+  it("rejects messages too short to contain the slot or epoch", async () => {
+    const data = new Uint8Array(7).fill(0xff);
+    const rejected = {action: GossipAction.REJECT, type: {code: GossipErrorCode.INVALID_SERIALIZED_BYTES_ERROR_CODE}};
+    await expect(sendSyncCommitteeMessage(data)).rejects.toMatchObject(rejected);
+    await expect(sendVoluntaryExit(data)).rejects.toMatchObject(rejected);
+  });
+});
 
 function getExecutionBlockError(
   signedBlock: SignedBeaconBlock<typeof ForkName.deneb>,
