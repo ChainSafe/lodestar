@@ -4,7 +4,7 @@ import {BuilderApi} from "@lodestar/builder";
 import {config} from "@lodestar/config/default";
 import {ssz} from "@lodestar/types";
 import {LogLevel, toHex} from "@lodestar/utils";
-import {BuilderRestApiServer} from "../../../../src/cmds/builder/apiServer.js";
+import {BuilderRestApiServer, getDeferredBuilderApi} from "../../../../src/cmds/builder/apiServer.js";
 import {testLogger} from "../../../utils.js";
 
 class TestBuilderRestApiServer extends BuilderRestApiServer {
@@ -116,5 +116,41 @@ describe("cmds / builder / api server", () => {
     expect(res.statusCode).toBe(401);
     expect(res.json()).toEqual({code: 401, message: "signature verification failed"});
     expect(submitBuilderPreferences).toHaveBeenCalledOnce();
+  });
+
+  describe("before the builder is initialized", () => {
+    const preferencesRequest = {
+      method: "POST",
+      url: `/eth/v1/builder/builder_preferences/${toHex(Buffer.alloc(48, 1))}`,
+      headers: {"Eth-Consensus-Version": "gloas"},
+      payload: ssz.gloas.BuilderPreferencesRequest.toJson(ssz.gloas.BuilderPreferencesRequest.defaultValue()) as object,
+    } as const;
+
+    it("serves the status and answers other requests with 503", async () => {
+      const deferred = getServer(getDeferredBuilderApi(() => null));
+
+      expect((await deferred.inject({method: "GET", url: "/eth/v1/builder/status"})).statusCode).toBe(200);
+
+      const res = await deferred.inject(preferencesRequest);
+      expect(res.statusCode).toBe(503);
+      expect(res.json()).toEqual({code: 503, message: "Builder is not initialized yet"});
+    });
+
+    it("serves requests once the builder is initialized", async () => {
+      let builderApi: BuilderApi | null = null;
+      const deferred = getServer(getDeferredBuilderApi(() => builderApi));
+      expect((await deferred.inject(preferencesRequest)).statusCode).toBe(503);
+
+      const submitBuilderPreferences = vi.fn().mockResolvedValue({status: 202});
+      builderApi = {
+        status: vi.fn(),
+        getExecutionPayloadBid: vi.fn(),
+        submitSignedBeaconBlock: vi.fn(),
+        submitBuilderPreferences,
+      };
+
+      expect((await deferred.inject(preferencesRequest)).statusCode).toBe(202);
+      expect(submitBuilderPreferences).toHaveBeenCalledOnce();
+    });
   });
 });

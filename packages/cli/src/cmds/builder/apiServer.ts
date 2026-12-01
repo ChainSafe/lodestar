@@ -1,6 +1,6 @@
 import {Endpoint} from "@lodestar/api";
 import {BuilderApiMethods, getRoutes} from "@lodestar/api/builder/server";
-import {FastifyRoute} from "@lodestar/api/server";
+import {ApiError, FastifyRoute} from "@lodestar/api/server";
 import {RestApiServer, RestApiServerModules, RestApiServerOpts} from "@lodestar/beacon-node";
 import {BuilderApi} from "@lodestar/builder";
 import {ChainForkConfig} from "@lodestar/config";
@@ -85,6 +85,36 @@ export class BuilderRestApiServer extends RestApiServer {
       throw e;
     }
   }
+}
+
+/**
+ * Builder API that is served before the builder is initialized. The builder only initializes once it is
+ * part of the builder registry, which is not before Gloas. Until then the status reports the server as
+ * reachable and all other requests are answered with 503.
+ */
+export function getDeferredBuilderApi(getBuilderApi: () => BuilderApi | null): BuilderApi {
+  function initialized(): BuilderApi {
+    const builderApi = getBuilderApi();
+    if (builderApi === null) {
+      throw new ApiError(503, "Builder is not initialized yet");
+    }
+    return builderApi;
+  }
+
+  return {
+    async status(...args) {
+      return getBuilderApi()?.status(...args);
+    },
+    async getExecutionPayloadBid(...args) {
+      return initialized().getExecutionPayloadBid(...args);
+    },
+    async submitSignedBeaconBlock(...args) {
+      return initialized().submitSignedBeaconBlock(...args);
+    },
+    async submitBuilderPreferences(...args) {
+      return initialized().submitBuilderPreferences(...args);
+    },
+  };
 }
 
 function firstHeaderValue(value: string | string[] | undefined): string | undefined {
