@@ -1,5 +1,11 @@
-import {assert, describe, it} from "vitest";
+import {mkdtemp, rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {afterEach, assert, beforeEach, describe, expect, it} from "vitest";
+import {config} from "@lodestar/config/default";
+import {SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {E2STORE_HEADER_SIZE, EntryType, parseEntryHeader} from "../../src/e2s.js";
+import {EraReader, EraWriter, computeStartBlockSlotFromEraNumber} from "../../src/era/index.js";
 
 function header(type: EntryType, dataLen: number): Uint8Array {
   const h = new Uint8Array(8);
@@ -48,5 +54,45 @@ describe("e2Store utilities (unit)", () => {
     assert.equal(entries[0].length, 0);
     assert.equal(entries[1].type, EntryType.Empty);
     assert.equal(entries[2].type, EntryType.Empty);
+  });
+});
+
+describe("EraReader (unit)", () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "lodestar-era-"));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, {recursive: true, force: true});
+  });
+
+  it("should read each group of a multi-group era file by era number", async () => {
+    const firstEra = 2;
+    const eras = [firstEra, firstEra + 1, firstEra + 2];
+
+    const writer = await EraWriter.create(config, join(tmpDir, "out.era"), firstEra);
+    for (const era of eras) {
+      await writer.writeVersion();
+      await writer.writeCompressedBlock(computeStartBlockSlotFromEraNumber(era), Uint8Array.of(era));
+      await writer.writeCompressedState(era * SLOTS_PER_HISTORICAL_ROOT, "00000000", Uint8Array.of(era));
+    }
+    const reader = await EraReader.open(config, await writer.finish());
+
+    try {
+      for (const era of eras) {
+        assert.deepEqual(await reader.readCompressedState(era), Uint8Array.of(era), `wrong state for era ${era}`);
+        assert.deepEqual(
+          await reader.readCompressedBlock(computeStartBlockSlotFromEraNumber(era)),
+          Uint8Array.of(era),
+          `wrong block for era ${era}`
+        );
+      }
+      assert.deepEqual(await reader.readCompressedState(), Uint8Array.of(firstEra));
+      await expect(reader.readCompressedState(firstEra - 1)).rejects.toThrow();
+    } finally {
+      await reader.close();
+    }
   });
 });

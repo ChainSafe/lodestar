@@ -1,7 +1,7 @@
 import {type FileHandle, open} from "node:fs/promises";
 import {basename} from "node:path";
-import {PublicKey, Signature, verify} from "@chainsafe/lodestar-z/blst";
 import {ChainForkConfig, createCachedGenesis} from "@lodestar/config";
+import {PublicKey, Signature, verify} from "@lodestar/native/blst";
 import {DOMAIN_BEACON_PROPOSER, GENESIS_SLOT, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconState, SignedBeaconBlock, Slot, ssz} from "@lodestar/types";
 import {byteArrayEquals} from "@lodestar/utils";
@@ -61,7 +61,7 @@ export class EraReader {
 
   async readCompressedState(eraNumber?: number): Promise<Uint8Array> {
     eraNumber = eraNumber ?? this.eraNumber;
-    const index = this.groups.at(eraNumber - this.eraNumber);
+    const index = this.groups[eraNumber - this.eraNumber];
     if (!index) {
       throw new Error(`No index found for era number ${eraNumber}`);
     }
@@ -87,7 +87,7 @@ export class EraReader {
 
   async readCompressedBlock(slot: Slot): Promise<Uint8Array | null> {
     const slotEra = computeEraNumberFromBlockSlot(slot);
-    const index = this.groups.at(slotEra - this.eraNumber);
+    const index = this.groups[slotEra - this.eraNumber];
     if (!index) {
       throw new Error(`Slot ${slot} is out of range`);
     }

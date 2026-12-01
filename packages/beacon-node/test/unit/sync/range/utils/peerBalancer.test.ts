@@ -10,6 +10,7 @@ import {BlockInputSource} from "../../../../../src/chain/blocks/blockInput/types
 import {Batch, BatchStatus} from "../../../../../src/sync/range/batch.js";
 import {ChainTarget} from "../../../../../src/sync/range/chain.js";
 import {ChainPeersBalancer, PeerSyncInfo} from "../../../../../src/sync/range/utils/peerBalancer.js";
+import {ParentPayload} from "../../../../../src/sync/utils/downloadByRange.js";
 import {RangeSyncType} from "../../../../../src/sync/utils/remoteSyncType.js";
 import {CustodyConfig} from "../../../../../src/util/dataColumns.js";
 import {PeerIdStr} from "../../../../../src/util/peerId.js";
@@ -246,6 +247,30 @@ describe("sync / range / peerBalancer", () => {
       expect(peerBalancer.bestPeerToRetryBatch(batch0)?.peerId).toBe(peer2.peerId);
     });
 
+    it("should prefer a peer not tried for the batch over a peer with fewer active requests", () => {
+      const config = createChainForkConfig(chainConfig);
+      const batch0 = new Batch(1, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
+      batch0.startDownloading(peer1);
+      batch0.downloadingSuccess(peer1.peerId, [], null);
+      batch0.startProcessing();
+      // not peer-attributable, peer1 stays eligible
+      batch0.processingError(new Error("PARENT_BLOCK_UNKNOWN in a later batch"));
+      expect(batch0.state.status).toBe(BatchStatus.AwaitingDownload);
+      expect(batch0.getFailedPeers()).not.toContain(peer1.peerId);
+
+      const batch1 = new Batch(2, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
+      batch1.startDownloading(peer2);
+
+      const peerInfos: PeerSyncInfo[] = [peer1, peer2].map((p) => ({
+        ...p,
+        target: {slot: computeStartSlotAtEpoch(3), root: ZERO_HASH},
+        earliestAvailableSlot: 0,
+      }));
+      const peerBalancer = new ChainPeersBalancer(peerInfos, [batch0, batch1], custodyConfig, RangeSyncType.Finalized);
+
+      expect(peerBalancer.bestPeerToRetryBatch(batch0)?.peerId).toBe(peer2.peerId);
+    });
+
     it("should not retry a peer when by_range narrows to an envelope-only request (#9357)", async () => {
       const config = createChainForkConfig({...chainConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
       const batch0 = new Batch(1, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
@@ -287,17 +312,26 @@ describe("sync / range / peerBalancer", () => {
 
     it("should retry a successful peer when the batch request changes to parent payload", async () => {
       const config = createChainForkConfig({...chainConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
-      const latestBid = ssz.gloas.ExecutionPayloadBid.defaultValue();
-      latestBid.blockHash = Buffer.alloc(32, 0x22);
-      latestBid.blobKzgCommitments = [ssz.gloas.KZGCommitment.defaultValue()];
-      const batch0 = new Batch(1, config, clock, custodyConfig, true, latestBid, Number.MAX_SAFE_INTEGER);
+      const parentBid = ssz.gloas.ExecutionPayloadBid.defaultValue();
+      parentBid.blockHash = Buffer.alloc(32, 0x22);
+      parentBid.blobKzgCommitments = [ssz.gloas.KZGCommitment.defaultValue()];
+      const parentRoot = Buffer.alloc(32, 0x11);
+      const parentPayload: ParentPayload = {
+        blockRoot: parentRoot,
+        blockRootHex: toRootHex(parentRoot),
+        slot: computeStartSlotAtEpoch(1) - 1,
+        proposerIndex: 0,
+        forkName: ForkName.gloas,
+        bid: parentBid,
+      };
+      const batch0 = new Batch(1, config, clock, custodyConfig, true, parentPayload, Number.MAX_SAFE_INTEGER);
       const blocksRequest = batch0.requests.blocksRequest as {startSlot: number; count: number};
 
       batch0.startDownloading(peer1);
       const block = ssz.gloas.SignedBeaconBlock.defaultValue();
       block.message.slot = blocksRequest.startSlot;
-      block.message.parentRoot = Buffer.alloc(32, 0x11);
-      block.message.body.signedExecutionPayloadBid.message.parentBlockHash = latestBid.blockHash;
+      block.message.parentRoot = parentRoot;
+      block.message.body.signedExecutionPayloadBid.message.parentBlockHash = parentBid.blockHash;
       const blockRootHex = toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block.message));
       const blockInput = BlockInputNoData.createFromBlock({
         block: block as SignedBeaconBlock<typeof ForkName.gloas>,
