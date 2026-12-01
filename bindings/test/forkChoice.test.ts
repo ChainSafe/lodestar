@@ -129,6 +129,10 @@ describe("ForkChoice", () => {
     expect(() => new ForkChoice(config, 0, anchor, provider, [...ancestors, ...ancestors, ...ancestors])).toThrow(
       "TooManyAnchorAncestors"
     );
+    const unrealizedAhead = {...anchor, unrealizedJustifiedCheckpoint: {epoch: 3, root: root(0x0b)}};
+    expect(() => new ForkChoice(config, 0, unrealizedAhead, provider, ancestors)).toThrow(
+      "AnchorUnrealizedCheckpointMismatch"
+    );
   });
 
   it("asks the provider for the anchor's justified balances", () => {

@@ -148,12 +148,13 @@ export declare class ForkChoice {
    *
    * Without `unfinalizedAncestors` the anchor is the justified and the finalized checkpoint, as in
    * spec `get_forkchoice_store`, at the first epoch starting at or after `anchor.stateSlot`. With
-   * them the anchor is not finalized and the store starts at the anchor's checkpoints instead, whose
-   * unrealized checkpoints must equal the realized ones. The ancestors run oldest first from the
-   * finalized block to the anchor, at most seven, with distinct non-zero roots and ascending slots,
-   * and must contain the justified and the finalized checkpoint blocks unless the anchor is that
-   * block itself. They should also hold the checkpoint blocks of the anchor's epoch and the one
-   * before: the head cannot be computed once the chain justifies a block the store does not hold.
+   * them the anchor is not finalized and the store starts at the anchor's checkpoints instead. The
+   * anchor's unrealized checkpoints must equal its realized ones. The ancestors run oldest first
+   * from the finalized block to the anchor, at most seven, with distinct non-zero roots and
+   * ascending slots, and must contain the justified and the finalized checkpoint blocks unless the
+   * anchor is that block itself. They should also hold the checkpoint blocks of the anchor's epoch
+   * and the one before: the head cannot be computed once the chain justifies a block the store
+   * does not hold.
    */
   constructor(
     config: BeaconConfig,
