@@ -1,9 +1,10 @@
 import {ProtoBlock} from "@lodestar/fork-choice";
-import {GENESIS_SLOT, MIN_SEED_LOOKAHEAD, isForkPostHeze} from "@lodestar/params";
+import {GENESIS_SLOT, LEAF_OFFSET_INCLUSION_LIST, MIN_SEED_LOOKAHEAD, isForkPostHeze} from "@lodestar/params";
 import {
   EpochShuffling,
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
+  computeXmssLeafIndex,
   getInclusionListCommittee,
   getInclusionListSignatureSet,
 } from "@lodestar/state-transition";
@@ -12,6 +13,7 @@ import {toRootHex} from "@lodestar/utils";
 import {InclusionListError, InclusionListErrorCode} from "../errors/inclusionList.js";
 import {GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../interface.js";
+import {verifySignatureSetsAtLeaves} from "../pq/index.js";
 import {RegenCaller} from "../regen/index.js";
 import {isValidDependentRoot} from "./proposerPreferences.js";
 
@@ -148,7 +150,15 @@ export async function validateGossipInclusionList(
   const signatureSet = getInclusionListSignatureSet(chain.config, slot, signedInclusionList);
   // With only 16 inclusion list committee members per slot, batching can delay gossip by 100ms.
   // Verify without batching so inclusion lists can be forwarded sooner.
-  if (!(await chain.bls.verifySignatureSets([signatureSet], {batchable: false}))) {
+  if (
+    !(await verifySignatureSetsAtLeaves(
+      chain,
+      chain.config.getForkName(slot),
+      [signatureSet],
+      [computeXmssLeafIndex(slot, LEAF_OFFSET_INCLUSION_LIST)],
+      {batchable: false}
+    ))
+  ) {
     throw new InclusionListError(GossipAction.REJECT, {code: InclusionListErrorCode.INVALID_SIGNATURE});
   }
 

@@ -1,4 +1,5 @@
 import {PeerId} from "@libp2p/interface";
+import {ForkName} from "@lodestar/params";
 import {ResponseOutgoing} from "@lodestar/reqresp";
 import {computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {heze, ssz} from "@lodestar/types";
@@ -35,9 +36,10 @@ export async function* onInclusionListsByIndices(
   const signedInclusionLists = chain.inclusionListStore.getByIndices(slot, toRootHex(dependentRoot), indices);
 
   const boundary = chain.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot));
+  const sszType = boundary.fork === ForkName.pq ? ssz.pq.SignedInclusionList : ssz.heze.SignedInclusionList;
   for (const signedInclusionList of signedInclusionLists.slice(0, chain.config.MAX_REQUEST_INCLUSION_LIST)) {
     yield {
-      data: ssz.heze.SignedInclusionList.serialize(signedInclusionList),
+      data: sszType.serialize(signedInclusionList),
       boundary,
     };
   }

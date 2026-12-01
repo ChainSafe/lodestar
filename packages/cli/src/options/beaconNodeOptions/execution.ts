@@ -10,6 +10,7 @@ export type ExecutionEngineArgs = {
   "execution.retryDelay": number;
   "execution.engineApi"?: EngineApiMode;
   "execution.engineMock"?: boolean;
+  "execution.engineMockInclusionListBytes"?: number;
   jwtSecret?: string;
   jwtId?: string;
 };
@@ -19,6 +20,7 @@ export function parseArgs(args: ExecutionEngineArgs): IBeaconNodeOptions["execut
     // mock EL options will be provided later by Beacon.init() entry point
     return {
       mode: "mock",
+      inclusionListBytes: args["execution.engineMockInclusionListBytes"],
     };
   }
 
@@ -84,6 +86,14 @@ export const options: CliCommandOptions<ExecutionEngineArgs> = {
     description: "Set the execution engine to mock mode (development only)",
     type: "boolean",
     hidden: false,
+    group: "execution",
+  },
+
+  "execution.engineMockInclusionListBytes": {
+    description:
+      "Total size in bytes of the dummy transactions the mock execution engine returns as its inclusion list",
+    type: "number",
+    hidden: true,
     group: "execution",
   },
 

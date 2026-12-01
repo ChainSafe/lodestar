@@ -107,7 +107,7 @@ Closed: from 12:03 UTC on 24 November to 06:49 UTC on 25 November both validator
 ```sh
 pnpm build
 ./lodestar dev --genesisValidators 8 --startValidators 0..7 --reset \
-  --params.GLOAS_FORK_EPOCH 0 --params.PQ_FORK_EPOCH 0
+  --params.GLOAS_FORK_EPOCH 0 --params.HEZE_FORK_EPOCH 0 --params.PQ_FORK_EPOCH 0
 ```
 
 `dev` uses the minimal preset and a mock execution engine. For more nodes give each the same `--genesisValidators` and `--genesisTime`, its own `--startValidators` range, `--dataDir` and ports, and the first node's ENR as `--bootnodes` with `--network.connectToDiscv5Bootnodes`, as `docs/pages/contribution/advanced-topics/setting-up-a-testnet.md` describes. With `PQ_FORK_EPOCH` 0 it builds a PQ genesis state (`initDevStatePq`) whose validators are the interop leanXMSS keys the validator client derives from each index. Interop VRF trees hold secrets for the first 2^20 slots only. Every signature and every proof is real: there is no switch to turn verification off.

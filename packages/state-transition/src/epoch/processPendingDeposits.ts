@@ -132,6 +132,15 @@ function applyPendingDeposit(
   const {pubkey, withdrawalCredentials, amount, signature} = deposit;
   const cachedBalances = cache.balances;
 
+  // Do not create validators with BLS withdrawal credentials, the deposit is skipped without a refund
+  if (
+    fork >= ForkSeq.heze &&
+    !isValidatorKnown(state, validatorIndex) &&
+    withdrawalCredentials[0] === BLS_WITHDRAWAL_PREFIX
+  ) {
+    return;
+  }
+
   // From pq a deposit carries no signature to check
   if (fork === ForkSeq.pq && !isValidatorKnown(state, validatorIndex)) {
     const vrfRoot = computeDepositVrfRoot(pubkey, signature);
@@ -151,10 +160,6 @@ function applyPendingDeposit(
   }
 
   if (!isValidatorKnown(state, validatorIndex)) {
-    // Do not create validators with BLS withdrawal credentials, the deposit is skipped without a refund
-    if (fork >= ForkSeq.heze && withdrawalCredentials[0] === BLS_WITHDRAWAL_PREFIX) {
-      return;
-    }
     // Verify the deposit signature (proof of possession) which is not checked by the deposit contract
     if (isValidDepositSignature(state.config, pubkey, withdrawalCredentials, amount, signature)) {
       addValidatorToRegistry(ForkSeq.electra, state, pubkey, withdrawalCredentials, amount);

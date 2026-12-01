@@ -171,7 +171,7 @@ describe("AttestationService", () => {
   it("Should publish each pq attestation once it is signed, without waiting for the others", async () => {
     const slot = 0;
     const clock = new ClockMock();
-    const config = createChainForkConfig({...defaultConfig, GLOAS_FORK_EPOCH: 0, PQ_FORK_EPOCH: 0});
+    const config = createChainForkConfig({...defaultConfig, GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 0, PQ_FORK_EPOCH: 0});
     expect(config.getForkName(slot)).toBe(ForkName.pq);
     const attestationService = new AttestationService(
       loggerVc,
@@ -245,7 +245,7 @@ describe("AttestationService", () => {
 
   describe("pq aggregation", () => {
     const slot = 0;
-    const config = createChainForkConfig({...defaultConfig, GLOAS_FORK_EPOCH: 0, PQ_FORK_EPOCH: 0});
+    const config = createChainForkConfig({...defaultConfig, GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 0, PQ_FORK_EPOCH: 0});
     const attestation = ssz.electra.SingleAttestation.defaultValue();
     const aggregate = ssz.pq.AggregatedAttestation.defaultValue();
     const signedAggregateAndProof = ssz.pq.SignedAggregateAndProof.defaultValue();

@@ -350,17 +350,17 @@ export function upgradeLightClientHeader(
       if (ForkSeq[targetFork] <= ForkSeq.gloas) break;
 
     // biome-ignore lint/suspicious/noFallthroughSwitchClause: We need fall-through behavior here
-    case ForkName.pq:
-      // No changes to LightClientHeader in pq
-
-      // Break if no further upgrades is required else fall through
-      if (ForkSeq[targetFork] <= ForkSeq.pq) break;
-
     case ForkName.heze:
       // No changes to LightClientHeader in Heze
 
       // Break if no further upgrades is required else fall through
       if (ForkSeq[targetFork] <= ForkSeq.heze) break;
+
+    case ForkName.pq:
+      // No changes to LightClientHeader in pq
+
+      // Break if no further upgrades is required else fall through
+      if (ForkSeq[targetFork] <= ForkSeq.pq) break;
   }
   return upgradedHeader;
 }

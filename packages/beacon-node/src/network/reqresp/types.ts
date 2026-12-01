@@ -152,7 +152,8 @@ export const responseSszTypeByMethod: {[K in ReqRespMethod]: ResponseTypeGetter<
     fork === ForkName.pq ? ssz.pq.SignedExecutionPayloadEnvelope : ssz.gloas.SignedExecutionPayloadEnvelope,
   [ReqRespMethod.LightClientOptimisticUpdate]: (fork) =>
     sszTypesFor(onlyPostAltairFork(fork)).LightClientOptimisticUpdate,
-  [ReqRespMethod.InclusionListsByIndices]: () => ssz.heze.SignedInclusionList,
+  [ReqRespMethod.InclusionListsByIndices]: (fork) =>
+    fork === ForkName.pq ? ssz.pq.SignedInclusionList : ssz.heze.SignedInclusionList,
 };
 
 function onlyPostAltairFork(fork: ForkName): ForkPostAltair {

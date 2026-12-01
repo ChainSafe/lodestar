@@ -5,6 +5,7 @@ import {
   LEAF_OFFSET_AGGREGATE_AND_PROOF,
   LEAF_OFFSET_BEACON_PROPOSER,
   LEAF_OFFSET_EXECUTION_PAYLOAD_ENVELOPE,
+  LEAF_OFFSET_INCLUSION_LIST,
   LEAF_OFFSET_PROPOSER_PREFERENCES,
   LEAF_OFFSET_PTC_ATTESTER,
 } from "@lodestar/params";
@@ -43,6 +44,8 @@ export function getXmssSigningTarget(signableMessage: SignableMessage, signingSl
       };
     case SignableMessageType.EXECUTION_PAYLOAD_ENVELOPE:
       return {leafIndex: computeXmssLeafIndex(signingSlot, LEAF_OFFSET_EXECUTION_PAYLOAD_ENVELOPE)};
+    case SignableMessageType.INCLUSION_LIST:
+      return {leafIndex: computeXmssLeafIndex(signableMessage.data.slot, LEAF_OFFSET_INCLUSION_LIST)};
     default:
       throw Error(`A pq validator does not sign ${signableMessage.type}`);
   }

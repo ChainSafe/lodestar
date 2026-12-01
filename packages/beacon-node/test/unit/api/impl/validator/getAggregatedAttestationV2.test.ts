@@ -10,7 +10,12 @@ import {SyncState} from "../../../../../src/sync/interface.js";
 import {ApiTestModules, getApiTestModules} from "../../../../utils/api.js";
 
 describe("api/validator - getAggregatedAttestationV2 from pq", () => {
-  const config = createChainForkConfig({...defaultChainConfig, GLOAS_FORK_EPOCH: 0, PQ_FORK_EPOCH: 0});
+  const config = createChainForkConfig({
+    ...defaultChainConfig,
+    GLOAS_FORK_EPOCH: 0,
+    HEZE_FORK_EPOCH: 0,
+    PQ_FORK_EPOCH: 0,
+  });
   const slot = 0;
   const committeeIndex = 1;
   const data = ssz.phase0.AttestationData.defaultValue();

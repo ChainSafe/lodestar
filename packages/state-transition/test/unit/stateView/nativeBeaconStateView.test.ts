@@ -109,7 +109,7 @@ describe("NativeBeaconStateView", () => {
   it("caches forwarded properties so the binding is hit once", () => {
     let forkAccessCount = 0;
     let latestBlockHeaderAccessCount = 0;
-    let forkSeqAccessCount = 0;
+    let forkNameAccessCount = 0;
     const fakeFork = {previousVersion: new Uint8Array(4), currentVersion: new Uint8Array(4), epoch: 0};
     const fakeHeader = {
       slot: 0,
@@ -128,9 +128,9 @@ describe("NativeBeaconStateView", () => {
         latestBlockHeaderAccessCount++;
         return fakeHeader;
       },
-      get forkSeq() {
-        forkSeqAccessCount++;
-        return ForkSeq.electra;
+      get forkName() {
+        forkNameAccessCount++;
+        return ForkName.electra;
       },
     } as unknown as IBeaconStateViewNative;
 
@@ -143,7 +143,7 @@ describe("NativeBeaconStateView", () => {
     expect(view.forkSeq).toBe(ForkSeq.electra);
     expect(forkAccessCount).toBe(1);
     expect(latestBlockHeaderAccessCount).toBe(1);
-    expect(forkSeqAccessCount).toBe(1);
+    expect(forkNameAccessCount).toBe(1);
   });
 
   it("releases the native binding", () => {

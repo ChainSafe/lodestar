@@ -5,7 +5,7 @@ import {
   PAYLOAD_BUILDER_VERSION,
   SLOTS_PER_EPOCH,
 } from "@lodestar/params";
-import {gloas, heze, ssz} from "@lodestar/types";
+import {gloas, heze, pq, ssz} from "@lodestar/types";
 import {byteArrayEquals, toHex, toRootHex} from "@lodestar/utils";
 import {G2_POINT_AT_INFINITY} from "../constants/constants.js";
 import {getExecutionPayloadBidSigningRoot} from "../signatureSets/executionPayloadBid.js";
@@ -66,7 +66,13 @@ export function processExecutionPayloadBid(
     const isValid =
       !verifySignature ||
       (isPq
-        ? verifyXmssSignatureSet(getXmssExecutionPayloadBidSignatureSet(state.config, builder.pubkey, signedBid))
+        ? verifyXmssSignatureSet(
+            getXmssExecutionPayloadBidSignatureSet(
+              state.config,
+              builder.pubkey,
+              signedBid as pq.SignedExecutionPayloadBid
+            )
+          )
         : verifyExecutionPayloadBidSignature(state, builder.pubkey, signedBid));
     if (!isValid) {
       throw Error(`Invalid execution payload bid: invalid signature for builder ${builderIndex}`);

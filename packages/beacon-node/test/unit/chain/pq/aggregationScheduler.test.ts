@@ -9,7 +9,7 @@ import {ClockEvent} from "../../../../src/util/clock.js";
 import {getMockedLogger} from "../../../mocks/loggerMock.js";
 
 describe("PqAggregationScheduler", () => {
-  const config = createChainForkConfig({...defaultConfig, GLOAS_FORK_EPOCH: 0, PQ_FORK_EPOCH: 0});
+  const config = createChainForkConfig({...defaultConfig, GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 0, PQ_FORK_EPOCH: 0});
   const slot = 10;
   const committeeIndex = 1;
   const aggregationCommittee = [50, 51, 52, 53];

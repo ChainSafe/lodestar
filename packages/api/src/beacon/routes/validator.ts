@@ -300,10 +300,15 @@ function signedProposerPreferencesListType(fork: ForkName): Type<SignedProposerP
     fork === ForkName.pq ? SignedProposerPreferencesListPqType : SignedProposerPreferencesListType
   ) as Type<SignedProposerPreferencesList>;
 }
+
+/** From pq an inclusion list carries a leanXMSS signature */
+function signedInclusionListType(fork: ForkName): typeof ssz.heze.SignedInclusionList {
+  return fork === ForkName.pq ? ssz.pq.SignedInclusionList : ssz.heze.SignedInclusionList;
+}
 export const InclusionListDutyType = new ContainerType(
   {
     /** The validator's public key, uniquely identifying them */
-    pubkey: ssz.BLSPubkey,
+    pubkey: ApiPubkey,
     /** Index of validator in validator registry */
     validatorIndex: ssz.ValidatorIndex,
     /** The slot at which the validator must produce the inclusion list */
@@ -1583,16 +1588,28 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
       url: "/eth/v1/validator/inclusion_list",
       method: "POST",
       req: {
-        writeReqJson: ({signedInclusionList}) => ({
-          body: ssz.heze.SignedInclusionList.toJson(signedInclusionList),
-          headers: {[MetaHeader.Version]: config.getForkName(signedInclusionList.message.slot)},
-        }),
-        parseReqJson: ({body}) => ({signedInclusionList: ssz.heze.SignedInclusionList.fromJson(body)}),
-        writeReqSsz: ({signedInclusionList}) => ({
-          body: ssz.heze.SignedInclusionList.serialize(signedInclusionList),
-          headers: {[MetaHeader.Version]: config.getForkName(signedInclusionList.message.slot)},
-        }),
-        parseReqSsz: ({body}) => ({signedInclusionList: ssz.heze.SignedInclusionList.deserialize(body)}),
+        writeReqJson: ({signedInclusionList}) => {
+          const fork = config.getForkName(signedInclusionList.message.slot);
+          return {
+            body: signedInclusionListType(fork).toJson(signedInclusionList),
+            headers: {[MetaHeader.Version]: fork},
+          };
+        },
+        parseReqJson: ({body, headers}) => {
+          const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
+          return {signedInclusionList: signedInclusionListType(fork).fromJson(body)};
+        },
+        writeReqSsz: ({signedInclusionList}) => {
+          const fork = config.getForkName(signedInclusionList.message.slot);
+          return {
+            body: signedInclusionListType(fork).serialize(signedInclusionList),
+            headers: {[MetaHeader.Version]: fork},
+          };
+        },
+        parseReqSsz: ({body, headers}) => {
+          const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
+          return {signedInclusionList: signedInclusionListType(fork).deserialize(body)};
+        },
         schema: {
           body: Schema.Object,
           headers: {[MetaHeader.Version]: Schema.String},

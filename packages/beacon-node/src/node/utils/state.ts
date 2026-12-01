@@ -54,20 +54,13 @@ export function initDevStatePq(
   const state = ssz.pq.BeaconState.defaultViewDU();
   state.genesisTime = genesisTime;
   state.fork = ssz.phase0.Fork.toViewDU({
-    previousVersion: config.GLOAS_FORK_VERSION,
+    previousVersion: config.HEZE_FORK_VERSION,
     currentVersion: config.PQ_FORK_VERSION,
     epoch: GENESIS_EPOCH,
   });
   state.randaoMixes = ssz.phase0.RandaoMixes.toViewDU(
     Array.from({length: EPOCHS_PER_HISTORICAL_VECTOR}, () => eth1BlockHash)
   );
-  state.eth1Data = ssz.phase0.Eth1Data.toViewDU({
-    depositRoot: new Uint8Array(32),
-    depositCount: BigInt(validators.length),
-    blockHash: eth1BlockHash,
-  });
-  state.eth1DepositIndex = validators.length;
-  state.depositRequestsStartIndex = BigInt(validators.length);
 
   const withdrawalCredentials = new Uint8Array(32);
   withdrawalCredentials[0] = 0x01;

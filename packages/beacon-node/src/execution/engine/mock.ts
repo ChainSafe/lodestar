@@ -34,10 +34,12 @@ import {
   serializeExecutionPayload,
   serializeExecutionRequests,
 } from "./types.js";
-import {JsonRpcBackend, quantityToNum} from "./utils.js";
+import {JsonRpcBackend, bytesToData, quantityToNum} from "./utils.js";
 
 const INTEROP_GAS_LIMIT = 30e6;
 const PRUNE_PAYLOAD_ID_AFTER_MS = 5000;
+
+const MOCK_INCLUSION_LIST_TX_BYTES = 1024;
 
 export type ExecutionEngineMockOpts = {
   genesisBlockHash?: string;
@@ -45,6 +47,8 @@ export type ExecutionEngineMockOpts = {
   onlyPredefinedResponses?: boolean;
   genesisTime?: number;
   config?: ChainConfig;
+  /** Total size of the transactions `engine_getInclusionListV1` returns, none if unset */
+  inclusionListBytes?: number;
 };
 
 type ExecutionBlock = {
@@ -507,7 +511,11 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
   }
 
   private getInclusionList(): EngineApiRpcReturnTypes["engine_getInclusionListV1"] {
-    return [];
+    const transactions: string[] = [];
+    for (let bytesLeft = this.opts.inclusionListBytes ?? 0; bytesLeft > 0; bytesLeft -= MOCK_INCLUSION_LIST_TX_BYTES) {
+      transactions.push(bytesToData(crypto.randomBytes(Math.min(bytesLeft, MOCK_INCLUSION_LIST_TX_BYTES))));
+    }
+    return transactions;
   }
 
   private timestampToFork(timestamp: number): ForkPostBellatrix {

@@ -5,6 +5,7 @@ import {
   ForkName,
   ForkSeq,
   MAX_SIGNED_INCLUSION_LIST_SIZE,
+  MAX_SIGNED_INCLUSION_LIST_SIZE_PQ,
   SYNC_COMMITTEE_SUBNET_COUNT,
   isForkPostAltair,
   isForkPostElectra,
@@ -145,7 +146,7 @@ export function getGossipSSZType(topic: GossipTopic) {
     case GossipType.proposer_preferences:
       return isForkPostGloas(fork) ? sszTypesFor(fork).SignedProposerPreferences : ssz.gloas.SignedProposerPreferences;
     case GossipType.inclusion_list:
-      return ssz.heze.SignedInclusionList;
+      return fork === ForkName.pq ? ssz.pq.SignedInclusionList : ssz.heze.SignedInclusionList;
   }
 }
 
@@ -155,7 +156,10 @@ export function getGossipSSZType(topic: GossipTopic) {
 export function getGossipSSZMaxSize(topic: GossipTopic, config: ChainForkConfig, sszType: CompositeTypeAny): number {
   const maxSize = Math.min(sszType.maxSize, config.MAX_PAYLOAD_SIZE);
   if (topic.type === GossipType.inclusion_list) {
-    return Math.min(maxSize, MAX_SIGNED_INCLUSION_LIST_SIZE);
+    return Math.min(
+      maxSize,
+      topic.boundary.fork === ForkName.pq ? MAX_SIGNED_INCLUSION_LIST_SIZE_PQ : MAX_SIGNED_INCLUSION_LIST_SIZE
+    );
   }
   if (isForkPostGloas(topic.boundary.fork) && topic.type === GossipType.data_column_sidecar) {
     return Math.min(maxSize, computeMaxGloasDataColumnSidecarSize(config));

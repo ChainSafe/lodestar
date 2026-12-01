@@ -1,7 +1,7 @@
 /**
  * Fork code name in order of occurrence
  *
- * `pq` is the exception: it builds on gloas, not heze, so heze is not a post-pq fork.
+ * `pq` builds on heze: no spec does yet, the pq feature of consensus-specs builds on gloas.
  */
 export enum ForkName {
   phase0 = "phase0",
@@ -12,8 +12,8 @@ export enum ForkName {
   electra = "electra",
   fulu = "fulu",
   gloas = "gloas",
-  pq = "pq",
   heze = "heze",
+  pq = "pq",
 }
 
 /**
@@ -28,8 +28,8 @@ export enum ForkSeq {
   electra = 5,
   fulu = 6,
   gloas = 7,
-  pq = 8,
-  heze = 9,
+  heze = 8,
+  pq = 9,
 }
 
 function exclude<T extends ForkName, U extends T>(coll: T[], val: U[]): Exclude<T, U>[] {
@@ -135,7 +135,7 @@ export function isForkPostGloas(fork: ForkName): fork is ForkPostGloas {
   return isForkPostFulu(fork) && fork !== ForkName.fulu;
 }
 
-export type ForkPreHeze = ForkPreGloas | ForkName.gloas | ForkName.pq;
+export type ForkPreHeze = ForkPreGloas | ForkName.gloas;
 export type ForkPostHeze = Exclude<ForkName, ForkPreHeze>;
 export const forkPostHeze = exclude(forkAll, [
   ForkName.phase0,
@@ -146,8 +146,7 @@ export const forkPostHeze = exclude(forkAll, [
   ForkName.electra,
   ForkName.fulu,
   ForkName.gloas,
-  ForkName.pq,
 ]);
 export function isForkPostHeze(fork: ForkName): fork is ForkPostHeze {
-  return isForkPostGloas(fork) && fork !== ForkName.gloas && fork !== ForkName.pq;
+  return isForkPostGloas(fork) && fork !== ForkName.gloas;
 }

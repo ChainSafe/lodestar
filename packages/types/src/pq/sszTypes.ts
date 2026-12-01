@@ -27,6 +27,7 @@ import {
 import {ssz as denebSsz} from "../deneb/index.js";
 import {ssz as fuluSsz} from "../fulu/index.js";
 import {ssz as gloasSsz} from "../gloas/index.js";
+import {ssz as hezeSsz} from "../heze/index.js";
 import {ssz as phase0Ssz} from "../phase0/index.js";
 import {ssz as primitiveSsz} from "../primitive/index.js";
 
@@ -235,10 +236,18 @@ export const SignedProposerPreferences = new ContainerType(
 
 export const SignedExecutionPayloadBid = new ContainerType(
   {
-    message: gloasSsz.ExecutionPayloadBid,
+    message: hezeSsz.ExecutionPayloadBid,
     signature: XMSSSignature,
   },
   {typeName: "SignedExecutionPayloadBid", jsonCase: "eth2"}
+);
+
+export const SignedInclusionList = new ContainerType(
+  {
+    message: hezeSsz.InclusionList,
+    signature: XMSSSignature,
+  },
+  {typeName: "SignedInclusionList", jsonCase: "eth2"}
 );
 
 // The system contracts verify the signature of a preregistration and of a voluntary exit, so
@@ -399,9 +408,10 @@ const {
   blsToExecutionChanges: _blsToExecutionChanges,
   payloadAttestations: _payloadAttestations,
   ...bodyFields
-} = gloasSsz.BeaconBlockBody.fields;
+} = hezeSsz.BeaconBlockBody.fields;
 
-// Removed: voluntaryExits (7), syncAggregate (8), blsToExecutionChanges (9), payloadAttestations (11)
+// Removed: voluntaryExits (7), syncAggregate (8), blsToExecutionChanges (9), payloadAttestations (11),
+// after eth1Data (1) and deposits (6), which heze removed
 export const BeaconBlockBody = new ProgressiveContainerType(
   {
     ...bodyFields,
@@ -413,7 +423,7 @@ export const BeaconBlockBody = new ProgressiveContainerType(
     parentExecutionRequests: ExecutionRequests,
     proof: AttestationProof,
   },
-  activeFields(14, [7, 8, 9, 11]),
+  activeFields(14, [1, 6, 7, 8, 9, 11]),
   {typeName: "BeaconBlockBody", jsonCase: "eth2", cachePermanentRootStruct: true}
 );
 
@@ -447,9 +457,10 @@ const {
   currentSyncCommittee: _currentSyncCommittee,
   nextSyncCommittee: _nextSyncCommittee,
   ...stateFields
-} = gloasSsz.BeaconState.fields;
+} = hezeSsz.BeaconState.fields;
 
-// Removed: the sync committees (22, 23) and the EIP-8483 registrations (46, 47)
+// Removed: the sync committees (22, 23) and the EIP-8483 registrations (46, 47), after the eth1 fields
+// (8, 9, 10) and the deposit requests start index (28), which heze removed
 export const BeaconState = new ProgressiveContainerType(
   {
     ...stateFields,
@@ -459,6 +470,6 @@ export const BeaconState = new ProgressiveContainerType(
     builderPreregistrations: BuilderPreregistrations,
     aggregationCommitteeWindow: AggregationCommitteeWindow,
   },
-  activeFields(51, [22, 23, 46, 47]),
+  activeFields(51, [8, 9, 10, 22, 23, 28, 46, 47]),
   {typeName: "BeaconState", jsonCase: "eth2"}
 );

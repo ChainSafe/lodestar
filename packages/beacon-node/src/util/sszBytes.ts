@@ -500,10 +500,10 @@ const HEZE_SIGNED_BID_OFFSET_POINTER_IN_BODY = GLOAS_SIGNED_BID_OFFSET_POINTER_I
 // Within SignedExecutionPayloadBid, parentBlockHash is at byte 100 (msg_offset:4 + sig:96)
 const PARENT_BLOCK_HASH_OFFSET_IN_SIGNED_BID = VARIABLE_FIELD_OFFSET + SIGNATURE_SIZE; // = 100
 
-// A pq body opens with a VRF proof where the RANDAO reveal was and has no voluntary exits, no sync
-// aggregate and no BLS to execution changes: randaoReveal + eth1Data(72) + graffiti(32) + four list
-// offsets
-const PQ_SIGNED_BID_OFFSET_POINTER_IN_BODY = (VRF_TREE_DEPTH + 1) * ROOT_SIZE + 72 + 32 + 4 * VARIABLE_FIELD_OFFSET;
+// A pq body opens with a VRF proof where the RANDAO reveal was and, on top of heze's removals, has
+// no voluntary exits, no sync aggregate and no BLS to execution changes: randaoReveal + graffiti(32)
+// + three list offsets
+const PQ_SIGNED_BID_OFFSET_POINTER_IN_BODY = (VRF_TREE_DEPTH + 1) * ROOT_SIZE + 32 + 3 * VARIABLE_FIELD_OFFSET;
 
 // CAUTION: update offsets if BeaconBlockBody fixed fields change after Heze
 export function getParentBlockHashFromGloasSignedBeaconBlockSerialized(

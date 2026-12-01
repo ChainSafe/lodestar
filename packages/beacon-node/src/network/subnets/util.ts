@@ -26,7 +26,7 @@ export function computeSubscribedSubnetByIndex(
   index: number
 ): number {
   // From pq there are fewer subnets, so the prefix that picks one is shorter
-  const isPq = epoch >= config.PQ_FORK_EPOCH && epoch < config.HEZE_FORK_EPOCH;
+  const isPq = epoch >= config.PQ_FORK_EPOCH;
   const subnetCount = isPq ? config.ATTESTATION_SUBNET_COUNT_PQ : ATTESTATION_SUBNET_COUNT;
   const prefixBits = ATTESTATION_SUBNET_PREFIX_BITS - Math.log2(ATTESTATION_SUBNET_COUNT / subnetCount);
   const nodeIdPrefix = getNodeIdPrefix(nodeId, prefixBits);

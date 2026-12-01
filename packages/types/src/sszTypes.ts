@@ -16,7 +16,7 @@ export * from "./primitive/sszTypes.js";
 
 // Each fork is a superset of the previous one, with the types it changes overridden,
 // so a fork's subdirectory only declares the types that change in it.
-// `pq` and `heze` both build on gloas.
+// `pq` builds on heze.
 export const phase0 = {...phase0Ssz};
 export const altair = {...phase0Ssz, ...altairSsz};
 export const bellatrix = {...phase0Ssz, ...altairSsz, ...bellatrixSsz};
@@ -42,8 +42,8 @@ export const gloas = {
   ...fuluSsz,
   ...gloasSsz,
 };
-export const pq = {...gloas, ...pqSsz};
 export const heze = {...gloas, ...hezeSsz};
+export const pq = {...heze, ...pqSsz};
 
 /**
  * Index the ssz types that differ by fork
@@ -59,8 +59,8 @@ const typesByFork: {
   [ForkName.electra]: typeof electra;
   [ForkName.fulu]: typeof fulu;
   [ForkName.gloas]: typeof gloas;
-  [ForkName.pq]: typeof pq;
   [ForkName.heze]: typeof heze;
+  [ForkName.pq]: typeof pq;
 } = {
   [ForkName.phase0]: phase0,
   [ForkName.altair]: altair,
@@ -70,8 +70,8 @@ const typesByFork: {
   [ForkName.electra]: electra,
   [ForkName.fulu]: fulu,
   [ForkName.gloas]: gloas,
-  [ForkName.pq]: pq,
   [ForkName.heze]: heze,
+  [ForkName.pq]: pq,
 };
 
 export const eip8025 = eip8025Ssz;

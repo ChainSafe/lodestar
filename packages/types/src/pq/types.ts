@@ -21,6 +21,7 @@ export type Builder = ValueOf<typeof ssz.Builder>;
 export type PayloadAttestationMessage = ValueOf<typeof ssz.PayloadAttestationMessage>;
 export type SignedProposerPreferences = ValueOf<typeof ssz.SignedProposerPreferences>;
 export type SignedExecutionPayloadBid = ValueOf<typeof ssz.SignedExecutionPayloadBid>;
+export type SignedInclusionList = ValueOf<typeof ssz.SignedInclusionList>;
 export type ValidatorPreregistration = ValueOf<typeof ssz.ValidatorPreregistration>;
 export type ValidatorPreregistrationRequest = ValueOf<typeof ssz.ValidatorPreregistrationRequest>;
 export type BuilderPreregistration = ValueOf<typeof ssz.BuilderPreregistration>;

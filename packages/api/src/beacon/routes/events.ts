@@ -475,7 +475,9 @@ export function getTypeByEvent(config: ChainForkConfig): {[K in EventType]: Type
     [EventType.executionPayloadBid]: WithVersion((fork) => getPostGloasForkTypes(fork).SignedExecutionPayloadBid),
     [EventType.proposerPreferences]: WithVersion((fork) => getPostGloasForkTypes(fork).SignedProposerPreferences),
     [EventType.payloadAttestationMessage]: WithVersion((fork) => getPostGloasForkTypes(fork).PayloadAttestationMessage),
-    [EventType.inclusionList]: WithVersion(() => ssz.heze.SignedInclusionList),
+    [EventType.inclusionList]: WithVersion((fork) =>
+      fork === ForkName.pq ? ssz.pq.SignedInclusionList : ssz.heze.SignedInclusionList
+    ),
     [EventType.fastConfirmation]: new ContainerType(
       {
         block: stringType,
