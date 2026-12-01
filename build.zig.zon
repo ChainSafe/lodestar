@@ -276,6 +276,7 @@
         },
         .seacast = .{
             .root_source_file = "src/seacast/root.zig",
+            .imports = .{.snappy},
         },
         .ere_verifier = .{
             .root_source_file = "src/ere_verifier/root.zig",

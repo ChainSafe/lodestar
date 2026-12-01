@@ -2,7 +2,9 @@
 //! A sans-io state machine with every table allocated once.
 
 pub const bitmap = @import("bitmap.zig");
+pub const codec = @import("codec/root.zig");
 pub const collections = @import("collections.zig");
+pub const eth = @import("eth/root.zig");
 pub const gossip = @import("gossip.zig");
 pub const groups = @import("groups.zig");
 pub const host = @import("host.zig");
@@ -128,7 +130,9 @@ pub const ValidationResult = types.ValidationResult;
 
 test {
     _ = bitmap;
+    _ = codec;
     _ = collections;
+    _ = eth;
     _ = gossip;
     _ = groups;
     _ = host;
