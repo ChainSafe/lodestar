@@ -295,6 +295,9 @@ jobs:
       - name: Spec tests ${{ matrix.preset }}
         run: LODESTAR_NATIVE_STATE_TRANSITION=true NODE_OPTIONS='--max-old-space-size=4096' pnpm test:spec:${{ matrix.preset }}
         working-directory: packages/beacon-node
+      - name: Fork choice spec tests ${{ matrix.preset }} (native fork choice)
+        run: LODESTAR_NATIVE_FORK_CHOICE=true NODE_OPTIONS='--max-old-space-size=4096' pnpm vitest run --project spec-${{ matrix.preset }} test/spec/presets/fork_choice.test.ts test/spec/presets/fast_confirmation.test.ts
+        working-directory: packages/beacon-node
 
   bindings-test:
     name: Native bindings tests
