@@ -99,7 +99,7 @@ fn setupCompactBench(allocator: std.mem.Allocator, compacts: bool) !CompactBench
             .index = 0,
             .beacon_block_root = store.blockRoot(head.block),
             .source = .{ .epoch = 0, .root = @splat(0) },
-            .target = .{ .epoch = target_epoch, .root = store.blockRoot(store.getCheckpointBlock(head.block, target_epoch)) },
+            .target = .{ .epoch = target_epoch, .root = store.blockRoot(store.getCheckpointBlock(head.block, target_epoch).?) },
         },
         .signature = @splat(0),
     };
@@ -115,7 +115,7 @@ fn setupBench(allocator: std.mem.Allocator) !OnAttestationBench {
     const head = try bench.store.getHead();
     const att_slot: u64 = block_count - 1;
     const target_epoch = att_slot / preset.SLOTS_PER_EPOCH;
-    const target_root = bench.store.blockRoot(bench.store.getCheckpointBlock(head.block, target_epoch));
+    const target_root = bench.store.blockRoot(bench.store.getCheckpointBlock(head.block, target_epoch).?);
     const data: consensus_types.phase0.AttestationData.Type = .{
         .slot = att_slot,
         .index = 0,

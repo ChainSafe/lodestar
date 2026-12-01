@@ -223,7 +223,6 @@ export function initializeNativeForkChoice(
 ): NativeForkChoice {
   const {blockHeader, checkpoint} = state.computeAnchorCheckpoint();
   const anchorRoot = toRootHex(checkpoint.root);
-  const anchorCheckpoint = {epoch: computeEpochAtSlot(state.slot), root: checkpoint.root};
   const isPostGloas = isStatePostGloas(state);
   const bid = isPostGloas ? state.latestExecutionPayloadBid : null;
   const hasPayload = isStatePostBellatrix(state) && state.isExecutionStateType && state.isMergeTransitionComplete;
@@ -241,8 +240,8 @@ export function initializeNativeForkChoice(
     }
     return {epoch: cp.epoch, root: state.getBlockRootAtSlot(GENESIS_SLOT)};
   };
-  const justifiedCheckpoint = isFinalizedState ? anchorCheckpoint : withGenesisRoot(state.currentJustifiedCheckpoint);
-  const finalizedCheckpoint = isFinalizedState ? anchorCheckpoint : withGenesisRoot(state.finalizedCheckpoint);
+  const justifiedCheckpoint = isFinalizedState ? checkpoint : withGenesisRoot(state.currentJustifiedCheckpoint);
+  const finalizedCheckpoint = isFinalizedState ? checkpoint : withGenesisRoot(state.finalizedCheckpoint);
   const justifiedRoot = toRootHex(justifiedCheckpoint.root);
   const finalizedRoot = toRootHex(finalizedCheckpoint.root);
 

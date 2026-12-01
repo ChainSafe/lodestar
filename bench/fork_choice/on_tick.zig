@@ -60,7 +60,7 @@ const State = struct {
             .index = 0,
             .beacon_block_root = store.blockRoot(self.head_block),
             .source = .{ .epoch = 0, .root = @splat(0) },
-            .target = .{ .epoch = epoch, .root = store.blockRoot(store.getCheckpointBlock(self.head_block, epoch)) },
+            .target = .{ .epoch = epoch, .root = store.blockRoot(store.getCheckpointBlock(self.head_block, epoch).?) },
         };
         if (self.cursor + VOTES_PER_SLOT > self.voters.len) self.cursor = 0;
         store.onAttestationData(&data, self.voters[self.cursor..][0..VOTES_PER_SLOT], false) catch unreachable;

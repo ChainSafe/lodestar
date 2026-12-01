@@ -1,5 +1,5 @@
 import {mainnetChainConfig, minimalChainConfig} from "@lodestar/config/configs";
-import {ACTIVE_PRESET, PresetName, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ACTIVE_PRESET, MAX_PENDING_DEPOSITS_PER_EPOCH, PresetName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {describe, expect, it} from "vitest";
 import {
   type BalanceSource,
@@ -38,6 +38,7 @@ function summary(tag: number, parent: Uint8Array, slot: number, extra?: Partial<
     stateRoot: root(0xf0 + tag),
     unrealizedFinalizedCheckpoint: anchorCheckpoint,
     unrealizedJustifiedCheckpoint: anchorCheckpoint,
+    validatorCount: VALIDATOR_COUNT,
     ...extra,
   };
 }
@@ -67,6 +68,25 @@ describe("ForkChoice", () => {
     const {justified, finalized} = forkChoice.checkpoints();
     expect(justified).toEqual(anchorCheckpoint);
     expect(finalized).toEqual(anchorCheckpoint);
+  });
+
+  it("starts from an anchor state past its block", () => {
+    const blockSlot = 2 * SLOTS_PER_EPOCH - 1;
+    const stateSlot = 2 * SLOTS_PER_EPOCH + 1;
+    const config = new bindings.BeaconConfig(chainConfig, new Uint8Array(32));
+    const provider: StateProvider = {
+      justifiedBalances: () => new Uint16Array(VALIDATOR_COUNT).fill(32),
+      slotCommitteeMembers: () => new Uint32Array(0),
+    };
+    const forkChoice = new ForkChoice(config, 0, {...summary(1, root(0), blockSlot), stateSlot}, provider);
+
+    expect(forkChoice.currentSlot).toBe(stateSlot);
+    expect(forkChoice.checkpoints().finalized).toEqual({epoch: 3, root: ANCHOR});
+    expect(forkChoice.getAncestor(pendingNode(0), blockSlot)).toBe(pendingNode(0));
+    expect(forkChoice.getAncestor(pendingNode(0), blockSlot - 1)).toBeUndefined();
+    expect(
+      () => new ForkChoice(config, 0, {...summary(1, root(0), blockSlot), stateSlot: blockSlot - 1}, provider)
+    ).toThrow("AnchorStateBeforeBlock");
   });
 
   it("starts from an unfinalized anchor at its own checkpoints", () => {
@@ -209,6 +229,35 @@ describe("ForkChoice", () => {
     ).toThrow("NotSlashableAttestationData");
   });
 
+  it("rejects a provider re-entering the store", () => {
+    let reentry: unknown;
+    const forkChoice: ForkChoice = createForkChoice({
+      slotCommitteeMembers: () => {
+        try {
+          forkChoice.prune();
+        } catch (e) {
+          reentry = e;
+        }
+        return new Uint32Array(0);
+      },
+    });
+    forkChoice.onTick(forkChoice.timeAtSlotMs(1));
+    forkChoice.onBlock(summary(0x0a, ANCHOR, 1));
+    forkChoice.onBlock(summary(0x0b, ANCHOR, 1));
+    const data = {index: 0, slot: 1, source: anchorCheckpoint, target: anchorCheckpoint};
+    forkChoice.onAttesterSlashing(
+      {...data, beaconBlockRoot: root(0x0a)},
+      Uint32Array.from([0]),
+      {...data, beaconBlockRoot: root(0x0b)},
+      Uint32Array.from([0])
+    );
+    forkChoice.getHead();
+
+    forkChoice.isHeadWeak(1);
+    expect(String(reentry)).toContain("ReentrantCall");
+    expect(forkChoice.isHeadWeak(1)).toBe(true);
+  });
+
   it("reports why the head is kept for a proposal", () => {
     const forkChoice = createForkChoice();
     forkChoice.onTick(forkChoice.timeAtSlotMs(1));
@@ -257,6 +306,17 @@ describe("ForkChoice", () => {
   it("validates JavaScript-controlled arguments", () => {
     const forkChoice = createForkChoice();
     expect(() => forkChoice.parentNode(1)).toThrow("InvalidBlockIndex");
+    expect(() =>
+      forkChoice.onAttestation(
+        0,
+        0,
+        ANCHOR,
+        0,
+        ANCHOR,
+        Uint32Array.from([VALIDATOR_COUNT + MAX_PENDING_DEPOSITS_PER_EPOCH]),
+        false
+      )
+    ).toThrow("ValidatorIndexOutOfRange");
     expect(() => forkChoice.getAncestor(3, 0)).toThrow("InvalidNodeId");
     expect(() => forkChoice.blockIndex(new Uint8Array(31))).toThrow("InvalidRootLength");
     expect(() => forkChoice.onBlock(summary(0x0a, new Uint8Array(4), 0))).toThrow("InvalidRootLength");
@@ -310,6 +370,29 @@ describe("ForkChoice", () => {
       expect(store.previousSlotHead).toEqual(ANCHOR);
       expect(forkChoice.confirmedRoot).toEqual(root(2));
       expect(checkpoints).toEqual([anchorCheckpoint]);
+    });
+
+    it("rejects a getter on a balance source re-entering the store", () => {
+      const reentries: unknown[] = [];
+      let forkChoice: ForkChoice | undefined;
+      const source = (): BalanceSource => ({
+        ...balanceSource(),
+        get activeIndices() {
+          try {
+            forkChoice?.checkpoints();
+          } catch (e) {
+            reentries.push(e);
+          }
+          return Uint32Array.from({length: VALIDATOR_COUNT}, (_, i) => i);
+        },
+      });
+      forkChoice = createForkChoice({checkpointBalanceSource: source, pulledUpBalanceSource: source});
+      forkChoice.onTick(forkChoice.timeAtSlotMs(1));
+      forkChoice.onBlock(summary(2, ANCHOR, 1));
+      forkChoice.onTick(forkChoice.timeAtSlotMs(2));
+      forkChoice.onFastConfirmation();
+      expect(reentries.length).toBeGreaterThan(0);
+      expect(reentries.map(String).every((e) => e.includes("ReentrantCall"))).toBe(true);
     });
 
     it("rejects a balance source with an active index past the validators", () => {

@@ -32,7 +32,13 @@ Blocks live in one `std.MultiArrayList(Block)` ordered by insertion. Because
 child's, which lets `head.zig` run bottom-up passes over the array instead of
 recursing or keeping child lists. Columns hold what the spec reads from a block and
 its post-state: slot, parent, proposer, realized and unrealized checkpoints,
-timeliness bits, Gloas bid hashes, payload flags.
+timeliness bits, Gloas bid hashes, and an index into the payload table.
+
+Delivered execution payloads live in a second `std.MultiArrayList(Payload)`, one row
+per payload: its hash, the payload its `parent_hash` names, and the engine's verdict.
+From Gloas on a block and its payload are no longer one to one: a block may never get
+its envelope, and several blocks can deliver the same payload. Each block points at the
+row of the payload it delivered, so blocks delivering the same payload share one verdict.
 
 Latest messages are a dense array indexed by validator holding 4-byte ids into
 `distinct_votes.zig`, a table of the distinct `LatestMessage`s. Hundreds of thousands
@@ -86,13 +92,16 @@ compared, never during accumulation.
 
 ### Optimistic sync
 
-The `optimistic-sync.md` rules are facts plus one derivation. Each block row stores
-the engine's verdict on the block's own payload (`pre_merge`, `syncing`, `valid`,
-`invalid`) and that payload's block hash. A node's status is never stored: a forward
-pass in `head.zig` takes the status of the node a block hangs from and, before Gloas
-or for a `full` node, folds in the block's own payload; the worst verdict wins. A
-Gloas `pending` or `empty` node therefore inherits the status of the parent payload
-the bid names, and the fork transition needs no special case.
+The `optimistic-sync.md` rules are facts plus one derivation. Each payload row stores
+the engine's verdict on that payload (`syncing`, `valid`, `invalid`); a block before the
+merge points at no row and reads `pre_merge`. Before Gloas a block delivers its payload
+itself; from Gloas on, its envelope does. A Gloas block that only bids for a hash
+delivers nothing, and no verdict on that hash reaches it. A zero hash names no payload,
+so a payload delivered under it gets a row of its own. A node's status is never stored:
+a forward pass in `head.zig` takes the status of the node a block hangs from and, before
+Gloas or for a `full` node, folds in the block's own payload; the worst verdict wins. A
+Gloas `pending` or `empty` node therefore inherits the status of the parent payload the
+bid names, and the fork transition needs no special case.
 
 A node derived `invalid` is treated as removed: it is never viable, its weight never
 reaches its parent, a proposer boost on it is dropped, and a justified checkpoint on
@@ -111,16 +120,22 @@ to exit there and proto-array does the same. Two entry points change the facts:
   envelope). A zero hash stops at the merge boundary. A null or unknown hash
   invalidates only the from node's own payload for `.from_block` and drops a
   `.child_payload` verdict. Descendants need no walk, the derivation covers them.
-  Unlike proto-array, which reads only the nodes on the walk, a `valid` or `pre_merge`
-  copy of a walked payload in another block makes the verdict `.contradiction`: the
-  same hash is the same payload, so the engine contradicted itself.
 
 Both walks follow the payload chain: `full` nodes and pre-Gloas blocks contribute
-their own payload, `empty` links skip the parent's. Both check the whole walk, in
-every block carrying the payload, before writing. A verdict never flips a payload the
-engine already resolved, and an invalid walk never reaches the payloads the justified
-block stands on; both return a `VerdictResult` that says why nothing changed.
-`onBlock` and `onExecutionPayloadEnvelope` fail with `error.PayloadInvalidToValid` instead.
+their own payload, `empty` links skip the parent's; the valid walk follows the payload
+rows' parent links, which name the same payloads. Both check the whole walk before
+writing. A write to a row reaches every block delivering the payload, where proto-array
+keeps a status per node. A verdict never flips a payload the engine already resolved,
+and an invalid walk never reaches the payloads the justified block stands on; both
+return a `VerdictResult` that says why nothing changed. `onBlock` and
+`onExecutionPayloadEnvelope` fail with `error.PayloadInvalidToValid` instead. A block
+or envelope delivering a payload the store already holds shares its status, and fails
+the same way if it is `invalid`.
+
+Inputs the spec never produces are rejected before any write. A block hash commits to
+its parent hash, so a block delivering a payload that another block delivers on a
+different parent payload fails with `error.PayloadParentMismatch`. An envelope for a
+pre-Gloas block fails with `error.PreGloasBlock`.
 
 The root block hangs from nothing, so the store keeps the status of the node it hung
 from in `root_base_status`: `pre_merge` for an anchor, whose ancestors count as
@@ -191,8 +206,12 @@ derived data in an arena:
 - `get_current_target_score` sums the pulled-up head state's balances per distinct
   vote too and computes each target's checkpoint once, not once per validator.
 - Committee membership is one byte per validator per epoch (the slot it attests
-  in), built from the head state's shuffling only when a range query needs it:
-  empty slots before a block or equivocators in the range.
+  in), built from the head state's shuffling for the epochs a range query reaches.
+- `compute_committee_weight_between_slots` is one pass over a balance source's active
+  validators per range end slot. It buckets each balance by the validator's latest
+  committee slot at or before the end and prefix-sums the buckets, so every start slot
+  is one lookup and a validator assigned in both epochs of a range counts once. Queries
+  share few end slots, mostly `current_slot - 1`.
 - Loads are lazy: the previous balance source is only read at an epoch start, for
   reconfirmation, and the pulled-up head state only when an FFG check runs.
 
@@ -202,24 +221,26 @@ The spec never drops blocks. `prune` drops everything that is not the finalized 
 or one of its descendants and compacts the block table. Votes hold vote ids, so it
 renumbers the blocks in the distinct vote table and the per-node vote totals, and never
 touches a validator's vote. A distinct vote on a dropped block keeps its slot, so the spec's
-replacement rule still holds, and stops counting. The spec runner calls `prune` once
+replacement rule still holds, and stops counting. Payload rows no kept block delivers
+are dropped, the rest are renumbered, and a row whose parent payload was dropped stands
+on `root_base_status`. The spec runner calls `prune` once
 at the end of every vector and checks that the head stays put.
 
 ## Comparison with the TypeScript proto-array
 
-| Aspect                              | TypeScript                                                  | Zig                                                                        | Risk when switching             |
-| ----------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------- |
-| Vote storage                        | current + next node index, next slot                        | 4-byte id into a table of distinct (slot, block, payload flag) targets     | low: same replacement rule      |
-| Future-slot attestations            | queued in fork choice, applied on tick                      | queued per validator, applied on tick                                      | low: same rule, unit tests      |
-| Head weights                        | cached per node, deltas from a scan of every vote           | vote totals per node updated for changed votes only; tree passes per call  | low: 506 vectors agree          |
-| Equivocators                        | sorted array walked in `computeDeltas`                      | bitset check skips the vote                                                | low                             |
-| Proposer boost                      | previous and current boost deltas                           | path marked each pass                                                      | low                             |
-| Prune                               | threshold, slices node array                                | compacts rows, renumbers the distinct vote table                             | low                             |
-| Optimistic sync                     | execution status per node, `validateLatestHash`             | verdict per payload, node status derived                                   | low: 5 sync vectors, unit tests |
-| Fast confirmation                   | in the package                                              | `fast_confirmation.zig`, scores per distinct vote folded up the block array  | low: 1431 vectors               |
-| `should_override_forkchoice_update` | implemented                                                 | omitted, removed from the spec                                             | low, see Deviations             |
-| Beacon states                       | `stateGetter` inside the store                              | `StateProvider`, balances and committees only                              | low                             |
-| Test coverage                       | vectors, nightly compliance vectors, unit tests, production | 506 minimal + 256 mainnet vectors, 10311 compliance vectors, 11 unit tests | blocking: no production time    |
+| Aspect                              | TypeScript                                                  | Zig                                                                         | Risk when switching             |
+| ----------------------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------- |
+| Vote storage                        | current + next node index, next slot                        | 4-byte id into a table of distinct (slot, block, payload flag) targets      | low: same replacement rule      |
+| Future-slot attestations            | queued in fork choice, applied on tick                      | queued per validator, applied on tick                                       | low: same rule, unit tests      |
+| Head weights                        | cached per node, deltas from a scan of every vote           | vote totals per node updated for changed votes only; tree passes per call   | low: 506 vectors agree          |
+| Equivocators                        | sorted array walked in `computeDeltas`                      | bitset check skips the vote                                                 | low                             |
+| Proposer boost                      | previous and current boost deltas                           | path marked each pass                                                       | low                             |
+| Prune                               | threshold, slices node array                                | compacts rows, renumbers the distinct vote table                            | low                             |
+| Optimistic sync                     | execution status per node, `validateLatestHash`             | verdict per payload, node status derived                                    | low: 5 sync vectors, unit tests |
+| Fast confirmation                   | in the package                                              | `fast_confirmation.zig`, scores per distinct vote folded up the block array | low: 1467 vectors               |
+| `should_override_forkchoice_update` | implemented                                                 | omitted, removed from the spec                                              | low, see Deviations             |
+| Beacon states                       | `stateGetter` inside the store                              | `StateProvider`, balances and committees only                               | low                             |
+| Test coverage                       | vectors, nightly compliance vectors, unit tests, production | 506 minimal + 256 mainnet vectors, 10311 compliance vectors, 11 unit tests  | blocking: no production time    |
 
 ## Benchmarks
 
@@ -344,8 +365,14 @@ Behaviour that differs from proto-array under the flag:
   execution layer that predates #786 is a beacon node policy decision, not a fork
   choice rule.
 
-- `getAncestor` stops at the parentless anchor instead of failing as the spec's dict
-  lookup would. Harmless for anchors at epoch boundaries.
+- `getAncestor` returns null where the spec's dict lookup would fail, below the
+  store's first block. Callers reject or answer false there, except
+  `update_proposer_boost_root`, which counts two missing dependent roots as the same
+  block, one every chain shares.
+- A finalized anchor's checkpoint is the first epoch starting at or after the anchor
+  state's slot, as in Lodestar's `computeAnchorCheckpoint`. The spec takes the state's
+  own epoch; the two agree for the spec's anchors, a block at an epoch's first slot
+  with its post-state.
 - The spec store never prunes, so the runner prunes only after the last step of a
   vector, where the head must not move. Pruning mid-vector rejected block attestations
   for dropped branches that the spec still accepts.
@@ -404,11 +431,10 @@ generator's implicit `on_fast_confirmation`, so the runner calls it there first.
 zig build test:spec_tests -Dpreset=minimal "-Dspec_tests.filters=fast_confirmation"
 ```
 
-Results at v1.7.0-beta.4: 1431 pass, 0 fail, 8 skip. The skips are
-`is_one_confirmed_fails_recently_activated_validator_voting_in_empty_slot` and
-`is_one_confirmed_passes_with_new_validator_activated_in_head_state` on electra
-through heze: they are generated with `@never_bls`, so their deposit carries the BLS
-stub signature, which a spec-correct `process_pending_deposits` rejects.
+Results at v1.7.0-beta.5: 1467 pass, 0 fail, 24 skip. The skips are 6 vectors on
+electra through heze, listed in `skipReason` of `test/spec/writer/fast_confirmation.zig`.
+They are generated with `@never_bls` and need a new validator, so their deposit carries
+the BLS stub signature, which a spec-correct `process_pending_deposits` rejects.
 
 On macOS 27 with Zig 0.16 the C++-linking test targets need
 `-Dtarget=aarch64-macos.15.0`; CI on Linux does not.
