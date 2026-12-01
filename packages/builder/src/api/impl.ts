@@ -105,7 +105,8 @@ export function getBuilderApi(modules: BuilderApiModules, opts: BuilderApiOption
         }
         await assertValidRequestAuth(requestAuth, proposerPubkey);
       } catch (e) {
-        if (e instanceof ApiError) {
+        // Only the requests the proposer is at fault for, not those the builder is unable to answer
+        if (e instanceof ApiError && e.statusCode < 500) {
           metrics?.api.bidRequests.inc({result: BidRequestResult.rejected});
         }
         throw e;

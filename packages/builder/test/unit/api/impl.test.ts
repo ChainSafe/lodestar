@@ -213,7 +213,7 @@ describe("builder api", () => {
         builderApi.getExecutionPayloadBid(
           bidRequest({slot: uncachedSlot, requestAuth: signAuth({data: authData, slot: uncachedSlot})})
         )
-      ).rejects.toThrow("Proposer duties of epoch 2 are not available");
+      ).rejects.toMatchObject({statusCode: 503, message: "Proposer duties of epoch 2 are not available"});
       expect(bidRequests).not.toHaveBeenCalled();
     });
 

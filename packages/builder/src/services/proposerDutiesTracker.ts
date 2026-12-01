@@ -1,4 +1,5 @@
 import {ApiClient, routes} from "@lodestar/api";
+import {ApiError} from "@lodestar/api/server";
 import {IClock, computeEpochAtSlot} from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot} from "@lodestar/types";
 import {Logger} from "@lodestar/utils";
@@ -39,7 +40,8 @@ export class ProposerDutiesTracker {
 
   /**
    * Returns null for slots outside of the current and next epoch.
-   * Throws if the duties of the epoch are not cached, e.g. while the beacon node is unavailable.
+   * Throws a 503 if the duties of the epoch are not cached, e.g. while the beacon node is unavailable.
+   * The caller did nothing wrong and an internal error would be logged with a stack trace for every request.
    */
   getProposer(slot: Slot): routes.validator.ProposerDuty | null {
     const epoch = computeEpochAtSlot(slot);
@@ -50,7 +52,7 @@ export class ProposerDutiesTracker {
 
     const proposers = this.proposersByEpoch.get(epoch);
     if (proposers === undefined) {
-      throw Error(`Proposer duties of epoch ${epoch} are not available`);
+      throw new ApiError(503, `Proposer duties of epoch ${epoch} are not available`);
     }
     return proposers.bySlot.get(slot) ?? null;
   }
