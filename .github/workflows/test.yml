@@ -466,6 +466,7 @@ jobs:
         run: |
           zig build test:fault_io
           zig build test:udp
+          zig build test:seacast
 
       - name: Build benchmarks
         run: |
