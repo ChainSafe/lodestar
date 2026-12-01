@@ -328,7 +328,10 @@ describe("Revealer", () => {
     const msFromSlot = vi.spyOn(clock, "msFromSlot").mockReturnValue(cutoffMs - 250);
     api.beacon.publishExecutionPayloadEnvelope.mockResolvedValue(await mockApiErrorResponse(503));
 
-    const result = expect(revealer.onBlock(observed)).rejects.toThrow("Reveal retry cutoff passed");
+    // The failure that caused the retry is kept in the error
+    const result = expect(revealer.onBlock(observed)).rejects.toThrow(
+      /Reveal retry cutoff passed, lastError=.*status 503/
+    );
     await vi.advanceTimersByTimeAsync(0);
     expect(api.beacon.publishExecutionPayloadEnvelope).toHaveBeenCalledOnce();
     msFromSlot.mockReturnValue(cutoffMs + 1);

@@ -109,11 +109,12 @@ export class Revealer {
       const attemptTimeout = Math.min(this.opts.requestTimeout ?? REVEAL_ATTEMPT_TIMEOUT, REVEAL_ATTEMPT_TIMEOUT);
       // No other request can be sent once this one timed out, use the request timeout of the api client
       const isLastAttempt = (): boolean => clock.msFromSlot(slot) + attemptTimeout + REVEAL_RETRY_DELAY > cutoffMs;
+      let lastError: Error | undefined;
       const publish = (attempt: number): ReturnType<EnvelopePublisher["publish"]> => {
         // The retry timer may run late, a reveal in flight can finish after the cutoff but no further attempt
         // may start then
         if (attempt > 1 && clock.msFromSlot(slot) > cutoffMs) {
-          throw new TimeoutError("Reveal retry cutoff passed");
+          throw new TimeoutError(`Reveal retry cutoff passed, lastError=${lastError?.message}`);
         }
         return envelopePublisher.publish(contents, this.modules.signal, isLastAttempt() ? undefined : attemptTimeout);
       };
@@ -124,6 +125,7 @@ export class Revealer {
         shouldRetry: (error) =>
           isRetryableRevealError(error) && clock.msFromSlot(slot) + REVEAL_RETRY_DELAY <= cutoffMs,
         onRetry: (error, attempt) => {
+          lastError = error;
           logger.debug("Retrying execution payload reveal", {
             ...logCtx,
             attempt,
