@@ -1145,7 +1145,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                     const armed = self.promises.get(due.ask, peer) orelse return;
                     if (!armed.eql(fired.token)) return;
                     if (self.expired(&due.ask.group)) return;
-                    self.promiseDue(due.ask, peer, due.due, now, catalog);
+                    self.promiseDue(due.ask, peer, due.due, now);
                 },
                 .ask_parked => |ask| {
                     const armed = self.last_resort_armed.get(ask) orelse return;
@@ -2833,12 +2833,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const retryLedgerStep = pull_methods.retryLedgerStep;
         pub const serveStanding = pull_methods.serveStanding;
         pub const serveWaitingProbe = pull_methods.serveWaitingProbe;
-        pub const mayBeAsked = pull_methods.mayBeAsked;
-        pub const mayAsk = pull_methods.mayAsk;
         pub const retryOffer = pull_methods.retryOffer;
         pub const outstanding = pull_methods.outstanding;
         pub const addOffer = pull_methods.addOffer;
-        pub const dropOffer = pull_methods.dropOffer;
         pub const dropOffers = pull_methods.dropOffers;
         pub const ledger = pull_methods.ledger;
         pub const promiseDue = pull_methods.promiseDue;
@@ -2848,13 +2845,11 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const retryGroup = pull_methods.retryGroup;
         pub const noteProven = pull_methods.noteProven;
         pub const parked = pull_methods.parked;
-        pub const lastResort = pull_methods.lastResort;
         pub const askParked = pull_methods.askParked;
         pub const closePromises = pull_methods.closePromises;
         pub const closeGroupPromises = pull_methods.closeGroupPromises;
         pub const chooseOne = pull_methods.chooseOne;
         pub const serveStandingStep = pull_methods.serveStandingStep;
-        pub const servedOf = pull_methods.servedOf;
         pub const dropBeyond = pull_methods.dropBeyond;
         pub const dropWantsBeyond = pull_methods.dropWantsBeyond;
         pub const unreliable = pull_methods.unreliable;

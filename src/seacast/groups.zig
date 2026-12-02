@@ -1223,7 +1223,7 @@ pub fn Methods(comptime Self: type) type {
                 const ask: Ask = .init(group, i);
                 if (self.tiedToRoot(peer, ask)) continue;
                 if (!offer) {
-                    self.dropOffer(group, i, peer);
+                    self.dropOffers(group, &.singleton(i), peer);
                     if (auth) self.retryOffer(ask, now, catalog);
                     continue;
                 }

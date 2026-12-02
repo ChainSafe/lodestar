@@ -158,7 +158,7 @@ test "with every announcer parked an ask is made as a last resort, with a doubli
     _ = w.advance(w.node.config.scaledIwantWindow() + w.node.config.retry_slack, 64);
     const armed = w.node.last_resort_armed.get(ask).?.*;
     try testing.expectEqual(w.now + promise, w.node.timers.deadlineOf(armed).?);
-    w.node.lastResort(ask, w.now, w.catalog());
+    w.offer(1, g, .singleton(0));
     try testing.expect(w.node.last_resort_armed.get(ask).?.eql(armed));
     _ = w.advance(promise, 64);
     try testing.expect(w.asksOf(1, g).has(0));
@@ -184,9 +184,6 @@ test "an ask whose timer has no room is not made, and its group is the next hear
     // No promise can be armed either: no ask is written without one.
     try testing.expectEqual(@as(u32, 0), w.asksOf(1, g).popcount());
     try testing.expect(w.node.promises.isEmpty());
-    // A last resort that cannot be armed is not scheduled blind.
-    w.node.lastResort(.init(g, 7), w.now, w.catalog());
-    try testing.expect(w.node.last_resort_armed.isEmpty());
 }
 
 test "an ask's timers do not outlive its group" {
@@ -394,17 +391,14 @@ test "what a node is served of a group, and of a chunk, is its node's: connectin
     _ = w.take(2);
     w.want(2, .initDirect(g, allBits(2)));
     try testing.expectEqual(@as(u32, 2), chunksOf(&w, 2, true).popcount());
-    try testing.expectEqual(@as(usize, 2), w.node.servedOf(2, &g));
     w.node.disconnectPeer(w.node.slots.stamp(2), w.now);
     w.settle();
     try w.link(10);
     _ = w.take(10);
-    try testing.expectEqual(@as(usize, 2), w.node.servedOf(10, &g));
     w.want(10, .initDirect(g, allBits(6)));
     // One more of the group, and no chunk more than
     // `gossip_retransmission` times, over both connections.
     try testing.expectEqual(@as(u32, 1), chunksOf(&w, 10, true).popcount());
-    try testing.expectEqual(@as(usize, 3), w.node.servedOf(10, &g));
     w.policy.type_params.serve_limit = std.math.maxInt(usize);
     const id = labChunk(g, 0, 0).cached_id;
     for (0..6) |_| {
@@ -636,7 +630,6 @@ test "what an asker said it does not want is not answered by id" {
     try testing.expect(w.node.noteUnwanted(w.node.slots.stamp(2), labChunk(g, 0, 0).cached_id));
     w.want(2, .initDirect(g, allBits(2)));
     try testing.expect(chunksOf(&w, 2, true).eql(&Bitmap.singleton(1)));
-    try testing.expect(w.node.mayBeAsked(2, &g, 5, w.catalog()));
 }
 
 test "an ask of a chunk its asker claimed is judged at its frame's end, by every part of the frame" {

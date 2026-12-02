@@ -285,7 +285,7 @@ pub fn Methods(comptime Self: type) type {
                 if (self.gated(ask) or !auth) continue;
                 if (self.tiedToRoot(peer, ask)) continue;
                 if (self.parked(peer, &g, now)) {
-                    self.lastResort(ask, now, catalog);
+                    lastResort(self, ask, now, catalog);
                     continue;
                 }
                 if (self.outstanding(peer, ask)) {
@@ -314,7 +314,7 @@ pub fn Methods(comptime Self: type) type {
                     // next to offer.
                     record.asks_kept = true;
                     retryLater(self, ask, now +| self.config.scaledIwantWindow() +| self.config.retry_slack, now);
-                } else if (self.mayAsk(ask, peer, now, catalog)) {
+                } else if (mayAsk(self, ask, peer, now, catalog)) {
                     asks.push(ask) catch unreachable;
                     if (self.accounts.bound(peer)) |account| self.accounts.at(account).ihave_asked +|= 1;
                 }
@@ -537,7 +537,7 @@ pub fn Methods(comptime Self: type) type {
 
         /// The answers served to `peer`'s node of `group`, whatever its
         /// connections (rule R11).
-        pub fn servedOf(self: *const Self, peer: PeerId, group: *const GroupId) usize {
+        fn servedOf(self: *const Self, peer: PeerId, group: *const GroupId) usize {
             const slot = self.slots.get(peer) orelse return 0;
             const served = self.serve_count.get(.{ slot.node_id, groupServeKey(group) }) orelse return 0;
             return served.*;
@@ -647,7 +647,7 @@ pub fn Methods(comptime Self: type) type {
                         probes.noteIndex(.suspect, &g, idx);
                         continue;
                     }
-                    if (limited and self.servedOf(peer, &g) >= params.serve_limit) continue;
+                    if (limited and servedOf(self, peer, &g) >= params.serve_limit) continue;
 
                     const place: GroupIndex = .{ g, idx };
                     const chunk = self.chunks.get(place) orelse {
@@ -829,7 +829,7 @@ pub fn Methods(comptime Self: type) type {
             const serving = servingOf(self, peer, &group, catalog);
             if (outside(self, &serving, &group, index, routed)) return null;
             const limited = params.serve_limit != std.math.maxInt(usize);
-            if (limited and self.servedOf(peer, &group) >= params.serve_limit) return null;
+            if (limited and servedOf(self, peer, &group) >= params.serve_limit) return null;
             const counted = !(self.pairs.offeredTo(pair) orelse Bitmap.empty).has(index);
             if (counted and self.servedNow(peer) >= self.config.max_served_per_heartbeat) return null;
             const group_key = .{ slot.node_id, groupServeKey(&group) };
@@ -998,7 +998,7 @@ pub fn Methods(comptime Self: type) type {
             const slot = self.slots.get(q) orelse return;
             if (self.pairs.probeServed(pair) or !self.pairs.claimSent(pair, record.generation)) return;
             const limited = params.serve_limit != std.math.maxInt(usize);
-            if (limited and self.servedOf(q, &group) >= params.serve_limit) return;
+            if (limited and servedOf(self, q, &group) >= params.serve_limit) return;
             if (!self.pairs.hasRoom(pair)) return;
             const group_key = .{ slot.node_id, groupServeKey(&group) };
             const per_group: ?Count = if (limited) countOf(self, group_key) orelse return else null;
@@ -1048,16 +1048,6 @@ pub fn Methods(comptime Self: type) type {
             };
             const step: Step = .{ .node = self, .budget = budget, .now = now, .catalog = catalog };
             return self.probe_waiting.sweep(.prompt, budget, step, Step.keep);
-        }
-
-        /// Whether `peer` may ask this node for `(group, index)`
-        /// (`may_be_asked`).
-        pub fn mayBeAsked(self: *const Self, peer: PeerId, group: *const GroupId, index: u32, catalog: Catalog) bool {
-            const key: PairKey = .{ peer, group.* };
-            if ((self.pairs.offered(key) orelse Bitmap.empty).has(index)) return true;
-            if (self.interestOfPeer(peer, group, catalog).has(index)) return true;
-            const entry = self.pairs.peerHas(key) orelse return false;
-            return entry.claim_all;
         }
 
         /// The bytes kept free for the answer to an ask of type `t`: the
@@ -1123,7 +1113,7 @@ pub fn Methods(comptime Self: type) type {
         /// whatever peer. An ask that cannot be reserved, or whose retry
         /// has no timer, is not made: nothing would stop its repeat. The
         /// next heartbeat takes its group up again.
-        pub fn mayAsk(self: *Self, ask: Ask, peer: PeerId, now: Timestamp, catalog: Catalog) bool {
+        fn mayAsk(self: *Self, ask: Ask, peer: PeerId, now: Timestamp, catalog: Catalog) bool {
             if (!self.slots.contains(peer) or self.ended(&ask.group)) return false;
             if (askOut(self, ask, now, catalog) != null) return false;
             const window = self.config.scaledIwantWindow();
@@ -1635,14 +1625,14 @@ pub fn Methods(comptime Self: type) type {
             // An announcer that an unwritten ask of ours is stuck with
             // keeps no parked one waiting.
             if (!anyFree(self, ask, .live, now)) {
-                self.lastResort(ask, now, catalog);
+                lastResort(self, ask, now, catalog);
                 if (!anyFree(self, ask, .unparked, now)) return;
             }
             const pick = pickAnnouncer(self, ask, .unparked, now, catalog) orelse {
                 retryLater(self, ask, now +| again, now);
                 return;
             };
-            if (!self.mayAsk(ask, pick, now, catalog)) return;
+            if (!mayAsk(self, ask, pick, now, catalog)) return;
             if (!self.enqueue(pick, .fromWant(.initPullAsk(ask)), false)) unask(self, ask, pick, now);
         }
 
@@ -1661,11 +1651,6 @@ pub fn Methods(comptime Self: type) type {
             assert(self.pairs.offered(key).?.has(ask.index));
             assert(self.offers.get(ask).?.contains(peer));
             return true;
-        }
-
-        pub fn dropOffer(self: *Self, group: GroupId, index: u32, peer: PeerId) void {
-            if (index >= max_bitmap_bits) return;
-            self.dropOffers(group, &.singleton(index), peer);
         }
 
         /// Drops `peer`'s offers and its queued and promised asks of
@@ -1741,8 +1726,7 @@ pub fn Methods(comptime Self: type) type {
         /// write, which ends at `due`, within the group's life: a timer
         /// the group's end cut short parks nobody, whether it is served
         /// before `due` or, late, after it (`Node.ended`).
-        pub fn promiseDue(self: *Self, ask: Ask, peer: PeerId, due: Timestamp, now: Timestamp, catalog: Catalog) void {
-            _ = catalog;
+        pub fn promiseDue(self: *Self, ask: Ask, peer: PeerId, due: Timestamp, now: Timestamp) void {
             const slot = self.slots.get(peer) orelse return;
             assert(!self.expired(&ask.group));
             if (self.promises.remove(&self.accounts, ask, peer) == null) return;
@@ -1769,7 +1753,7 @@ pub fn Methods(comptime Self: type) type {
         /// Arms a doubling backoff retry when every announcer of `ask` is
         /// parked, or stuck with an ask of ours it has not been written
         /// (`last_resort(a)`).
-        pub fn lastResort(self: *Self, ask: Ask, now: Timestamp, catalog: Catalog) void {
+        fn lastResort(self: *Self, ask: Ask, now: Timestamp, catalog: Catalog) void {
             if (self.last_resort_armed.containsKey(ask) or anyFree(self, ask, .live, now)) return;
             if (!anyFree(self, ask, .unasked, now)) return parkWake(self, ask, now);
             const params = D.params(catalog, ask.group.type_id) orelse return;
@@ -1813,7 +1797,7 @@ pub fn Methods(comptime Self: type) type {
                 self.armLastResort(ask, again, now) catch holdGroup(self, ask.group);
                 return;
             };
-            if (!self.mayAsk(ask, pick, now, catalog)) return;
+            if (!mayAsk(self, ask, pick, now, catalog)) return;
             if (!self.enqueue(pick, .fromWant(.initPullAsk(ask)), false)) return unask(self, ask, pick, now);
             if (self.parked(pick, &ask.group, now)) {
                 self.asked_parked.insert(.{ ask.group, ask.index }, pick) catch {};
@@ -1958,14 +1942,6 @@ pub fn Methods(comptime Self: type) type {
             } else if (!kept.eql(&wanted)) {
                 self.pairs.setWantP(pair, kept) catch {};
             }
-        }
-
-        /// `dropOutsideStep` to its end.
-        pub fn dropOutside(self: *Self, group: GroupId, catalog: Catalog) void {
-            var next: u32 = 0;
-            var whole: u32 = std.math.maxInt(u32);
-            const done = self.dropOutsideStep(group, &next, &whole, catalog);
-            assert(done);
         }
 
         /// Closes the promises of `(group, index)`: every peer's, or all
