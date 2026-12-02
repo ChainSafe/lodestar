@@ -74,8 +74,8 @@ pub const Cell = struct {
     /// order, never replacement age or the absolute deadline.
     order: u64 = 0,
     handle: native.Gossipsub.ValidationHandle = undefined,
-    /// Set for a message decoded from SEACAST chunks: it has no `source`, `handle` names
-    /// nothing, and its completion goes to the binding under this token.
+    /// Set for a message decoded from SEACAST chunks: it has no `source`, `handle` is
+    /// `ValidationHandle.none`, and its completion goes to the binding under this token.
     body: ?native.Gossipsub.BodyToken = null,
     identity: PeerId = undefined,
     source: ?Source = null,
@@ -107,7 +107,7 @@ pub const Cell = struct {
     completion: Completion = .cancelled,
 
     pub fn replaceable(self: *const Cell) bool {
-        if (self.executing or self.retired) return false;
+        if (self.executing or self.retired or self.body != null) return false;
         return switch (self.state) {
             .queued, .needs_check, .checking, .waiting => true,
             else => false,

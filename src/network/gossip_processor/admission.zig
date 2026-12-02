@@ -40,8 +40,9 @@ pub fn admit(table: *processor.GossipProcessor, candidate: *gossip.Gossipsub.Mes
 }
 
 /// Takes a message decoded from SEACAST chunks as one of its topic, within the kind's
-/// limits and with no source: nothing is replaced for it. `identity` and `connection`
-/// stand where a sender's would, and name no peer.
+/// limits and with no source: nothing is replaced for it, nor it for anything. `identity`
+/// and `connection` stand where a sender's would, and name no peer; its `handle` names no
+/// validation.
 pub fn admitDecoded(table: *processor.GossipProcessor, decoded: *const gossip.Gossipsub.DecodedMessage, identity: *const PeerId, received_at: u64, slot: u64) gossip.Gossipsub.Delivered {
     if (table.closed or decoded.admitted_ms >= decoded.deadline or table.order == std.math.maxInt(u64)) return .ignored;
     if (decoded.bytes.len > processor.GossipProcessor.payload_max or decoded.topic.len > processor.GossipProcessor.topic_max) return .ignored;
@@ -62,7 +63,7 @@ pub fn admitDecoded(table: *processor.GossipProcessor, decoded: *const gossip.Go
         return .full;
     }
     const message: gossip.Gossipsub.MessageEvent = .{
-        .handle = undefined,
+        .handle = .none,
         .id = decoded.id,
         .peer = .{ .index = 0, .generation = 0 },
         .topic = decoded.topic,

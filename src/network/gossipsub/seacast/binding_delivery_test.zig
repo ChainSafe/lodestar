@@ -90,7 +90,13 @@ const Consumer = struct {
             const cell = self.table.get(token).?;
             try testing.expectEqual(processor.limits.Kind.execution_payload, cell.kind);
             try testing.expectEqualStrings(payload_topic, cell.topic[0..cell.topic_len]);
-            if (cell.body != null) try testing.expect(cell.source == null);
+            if (cell.body != null) {
+                // No sender and no validation: its handle is stale to every call, and it is no victim.
+                try testing.expect(cell.source == null and !cell.replaceable());
+                try testing.expectEqual(Gossipsub.ValidationHandle.none, cell.handle);
+                try testing.expectEqual(Gossipsub.ReportOutcome.stale_handle, g.report(cell.handle, verdict, now));
+                try testing.expect(!g.cancel(cell.handle, now));
+            }
         }
         self.table.finish(&batch);
         for (batch.tokens[0..batch.len]) |token| try testing.expect(self.table.report(token, verdict, now.millis()));

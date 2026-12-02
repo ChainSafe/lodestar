@@ -11,7 +11,13 @@ const gossip_limits = @import("../gossip_limits.zig");
 const constants = @import("constants.zig");
 const topic_policy = @import("topic_policy.zig");
 
-pub const Handle = struct { index: u32, generation: u64 };
+pub const Handle = struct {
+    index: u32,
+    generation: u64,
+
+    /// Names no validation, for a message that has none: every call answers it as stale.
+    pub const none: Handle = .{ .index = std.math.maxInt(u32), .generation = 0 };
+};
 const Peers = @import("peer_book.zig").PeerBook;
 pub const PeerRef = @import("peer_book.zig").Ref;
 pub const Verdict = enum { accept, reject, ignore };
@@ -239,6 +245,7 @@ pub const Validation = struct {
     }
 
     pub fn inspect(self: *Validation, store: *storage.Store, peers: *Peers, h: Handle, now: u64) ?Outcome {
+        comptime assert(Handle.none.index > 65535 and Handle.none.generation == 0);
         if (h.index >= self.entries.len) return .stale_handle;
         const e = &self.entries[h.index];
         if (e.generation != h.generation) return .stale_handle;
