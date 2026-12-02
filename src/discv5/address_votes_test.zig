@@ -35,6 +35,32 @@ test "address votes need ten prefixes and a strict supermajority without unsolic
     try std.testing.expectEqual(@as(usize, 0), votes.count(0, Votes.lifetime_ms + 2));
 }
 
+test "mapped IPv4 observations contribute exactly one native IPv4 vote" {
+    for ([_]?u16{ null, 9443 }) |fixed_port| {
+        var votes: Votes = .{};
+        votes.init(.{ .{ .enabled = true, .fixed_port = fixed_port }, .{ .enabled = true } });
+        const native = pong(443);
+        var mapped = native;
+        mapped.recipient_ip = .{ .ip6 = .{0} ** 10 ++ .{ 0xff, 0xff } ++ native.recipient_ip.ip4 };
+        const expected: types.Address = .{ .ip4 = .{ .octets = native.recipient_ip.ip4, .port = fixed_port orelse native.recipient_port } };
+        for (0..Votes.quorum) |i| {
+            const source = peer(@intCast(i));
+            const report = if (i % 2 == 0) &mapped else &native;
+            const result = sample(&votes, &source, report, 0);
+            try std.testing.expectEqual(i + 1, votes.count(0, 0));
+            try std.testing.expectEqual(@as(usize, 0), votes.count(1, 0));
+            if (i + 1 == Votes.quorum) {
+                try std.testing.expectEqualDeep(@as(?types.Address, expected), result);
+            } else {
+                try std.testing.expect(result == null);
+            }
+            // The alternate encoding cannot cast a second vote for the same probe.
+            try std.testing.expect(votes.observe(&source, handle, if (i % 2 == 0) &native else &mapped, 1) == null);
+            try std.testing.expectEqual(i + 1, votes.count(0, 1));
+        }
+    }
+}
+
 test "node movement and multiple identities in one subnet cannot multiply votes" {
     var votes: Votes = .{};
     votes.init(.{ .{ .enabled = true }, .{} });
@@ -51,6 +77,25 @@ test "node movement and multiple identities in one subnet cannot multiply votes"
     try std.testing.expect(!votes.canProbe(&other, 2));
     try std.testing.expect(votes.observe(&other, handle, &pong(1), 2) == null);
     try std.testing.expectEqual(@as(usize, 2), votes.count(0, 2));
+}
+
+test "LAN address inference still requires distinct source subnets" {
+    var votes: Votes = .{};
+    votes.init(.{ .{ .enabled = true }, .{} });
+    var first = peer(0);
+    first.address.ip4.octets = .{ 10, 0, 0, 1 };
+    var report = pong(443);
+    report.recipient_ip = .{ .ip4 = .{ 10, 0, 0, 100 } };
+    // Same-scope local observations are allowed, but one LAN is only one vote.
+    try std.testing.expect(sample(&votes, &first, &report, 0) == null);
+    try std.testing.expectEqual(@as(usize, 1), votes.count(0, 0));
+    for (1..20) |i| {
+        var other = peer(@intCast(i));
+        other.address.ip4.octets = .{ 10, 0, 0, @intCast(i + 1) };
+        try std.testing.expect(!votes.canProbe(&other, 1));
+        try std.testing.expect(votes.observe(&other, handle, &report, 1) == null);
+        try std.testing.expectEqual(@as(usize, 1), votes.count(0, 1));
+    }
 }
 
 test "observations require the selected peer endpoint and call generation exactly once" {
@@ -108,6 +153,64 @@ test "invalid observations consume the probe without voting" {
     report.recipient_ip = .{ .ip6 = .{ 0x20, 1 } ++ .{0} ** 13 ++ .{1} };
     try std.testing.expect(sample(&votes, &peer(3), &report, 0) == null);
     try std.testing.expectEqual(@as(usize, 0), votes.count(0, 1));
+}
+
+test "mapped observations preserve native rejection of private and invalid IPv4 endpoints" {
+    const rejected_ips = [_][4]u8{
+        .{ 0, 0, 0, 0 },
+        .{ 0, 1, 2, 3 },
+        .{ 10, 0, 0, 1 },
+        .{ 100, 64, 0, 1 },
+        .{ 172, 16, 0, 1 },
+        .{ 192, 168, 0, 1 },
+        .{ 127, 0, 0, 1 },
+        .{ 169, 254, 0, 1 },
+        .{ 224, 0, 0, 1 },
+        .{ 255, 255, 255, 255 },
+    };
+    for ([_]bool{ false, true }) |mapped| {
+        for (rejected_ips) |ip| {
+            var votes: Votes = .{};
+            votes.init(.{ .{ .enabled = true }, .{ .enabled = true } });
+            var report = pong(443);
+            report.recipient_ip = if (mapped) .{ .ip6 = .{0} ** 10 ++ .{ 0xff, 0xff } ++ ip } else .{ .ip4 = ip };
+            try std.testing.expect(sample(&votes, &peer(1), &report, 0) == null);
+            try std.testing.expectEqual(@as(usize, 0), votes.count(0, 0));
+            try std.testing.expectEqual(@as(usize, 0), votes.count(1, 0));
+            try std.testing.expect(votes.observe(&peer(1), handle, &pong(443), 1) == null);
+            try std.testing.expectEqual(@as(usize, 0), votes.count(0, 1));
+        }
+        // A configured port cannot make a zero-port PONG eligible.
+        var votes: Votes = .{};
+        votes.init(.{ .{ .enabled = true, .fixed_port = 9443 }, .{} });
+        var report = pong(0);
+        const ip = report.recipient_ip.ip4;
+        if (mapped) report.recipient_ip = .{ .ip6 = .{0} ** 10 ++ .{ 0xff, 0xff } ++ ip };
+        try std.testing.expect(sample(&votes, &peer(1), &report, 0) == null);
+        try std.testing.expectEqual(@as(usize, 0), votes.count(0, 0));
+    }
+}
+
+test "normalization preserves genuine address family mismatches" {
+    var source6 = peer(1);
+    source6.address = .{ .ip6 = .{ .octets = .{ 0x20, 1 } ++ .{0} ** 13 ++ .{1}, .port = 9000 } };
+    const native4 = pong(443);
+    var mapped4 = native4;
+    mapped4.recipient_ip = .{ .ip6 = .{0} ** 10 ++ .{ 0xff, 0xff } ++ native4.recipient_ip.ip4 };
+    var native6 = native4;
+    native6.recipient_ip = .{ .ip6 = source6.address.ip6.octets };
+    const cases = .{
+        .{ peer(1), native6 },
+        .{ source6, native4 },
+        .{ source6, mapped4 },
+    };
+    inline for (cases) |case| {
+        var votes: Votes = .{};
+        votes.init(.{ .{ .enabled = true }, .{ .enabled = true } });
+        try std.testing.expect(sample(&votes, &case[0], &case[1], 0) == null);
+        try std.testing.expectEqual(@as(usize, 0), votes.count(0, 0));
+        try std.testing.expectEqual(@as(usize, 0), votes.count(1, 0));
+    }
 }
 
 test "IPv6 observations require distinct /48 sources" {
