@@ -40,6 +40,10 @@ const Stage = struct {
 
     /// `count` nodes, every pair connected, meshed on the segment topic and frozen.
     fn init(self: *Stage, count: usize, options: Gossipsub.Options, whole: bool, seed: u64) !void {
+        return self.initBody(count, options, whole, seed, 40_000);
+    }
+
+    fn initBody(self: *Stage, count: usize, options: Gossipsub.Options, whole: bool, seed: u64, transaction: usize) !void {
         self.* = .{};
         try self.net.init(count, options, slot, 100);
         errdefer self.net.deinit();
@@ -49,9 +53,9 @@ const Stage = struct {
             for (a + 1..count) |b| try self.net.connect(a, b);
         }
         try self.net.settleMesh();
-        self.body = try envelope_test.serialized(testing.allocator, slot, root, 40_000, seed);
+        self.body = try envelope_test.serialized(testing.allocator, slot, root, transaction, seed);
         errdefer testing.allocator.free(self.body);
-        self.encoded = try fixture.Encoded.init(testing.allocator, self.body, slot, root);
+        self.encoded = try fixture.Encoded.initWith(testing.allocator, self.body, slot, root, .{ .data_bytes = 2 * self.body.len + (1 << 20), .parity_bytes = 1 << 22 });
         self.net.freeze();
     }
 

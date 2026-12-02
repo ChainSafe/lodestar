@@ -1,6 +1,16 @@
 //! The buffers the SEACAST node holds (`seacast.host` "Buffers"): one slab,
-//! allocated once, cut into frame slots of one decompressed chunk frame each
-//! and a few body slots of one whole object each.
+//! allocated once, cut into slots of three sizes.
+//!
+//! - `frame`: one decompressed chunk frame of a chunk no longer than the unit a
+//!   publisher cuts a body at (`standard_frame_bytes`): every frame of a plain
+//!   group cut at the unit, and of a coded group whose segmented bytes are no
+//!   longer than its body.
+//! - `large`: one frame of any length a `Chunk` has: a coded group's whose
+//!   compression grew its body, and another publisher's with longer segments.
+//! - `body`: one whole object.
+//!
+//! A frame that fits the `frame` class takes a `large` slot when no `frame`
+//! slot is free, so the two classes together hold what either alone would.
 //!
 //! A `Buffer` is a handle by value. The node copies it, compares it by value
 //! and never reads it; the codec reads it through `bytes`. A handle names one
@@ -17,8 +27,19 @@ const seacast = @import("seacast");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const payload = seacast.eth.payload;
+const segment = seacast.codec.segment;
 
-pub const Class = enum(u8) { frame, body };
+pub const Class = enum(u8) { frame, large, body };
+const class_count = @typeInfo(Class).@"enum".fields.len;
+
+/// The longest frame of a chunk of `segment.unit` bytes: the fixed part, the deepest
+/// proof and the chunk.
+pub const standard_frame_bytes: u32 = payload.chunk_fixed + 32 * seacast.codec.merkle.max_proof_depth + segment.unit;
+pub const large_frame_bytes: u32 = payload.max_frame_bytes;
+
+comptime {
+    assert(standard_frame_bytes == 16_967 and standard_frame_bytes < large_frame_bytes);
+}
 
 const State = enum(u8) { free, held, released };
 
@@ -63,13 +84,15 @@ fn headerOf(base: [*]u8) *Header {
 
 pub const Config = struct {
     frame_slots: u32,
-    frame_bytes: u32 = payload.max_frame_bytes,
+    large_slots: u32,
     body_slots: u32,
     body_bytes: u32,
 
     pub fn validate(self: *const Config) error{InvalidLimits}!void {
-        if (self.frame_slots == 0 or self.frame_slots >= none or self.body_slots == 0 or self.body_slots >= none) return error.InvalidLimits;
-        if (self.frame_bytes < payload.max_frame_bytes or self.body_bytes == 0) return error.InvalidLimits;
+        for ([_]u32{ self.frame_slots, self.large_slots, self.body_slots }) |slots| {
+            if (slots == 0 or slots >= none) return error.InvalidLimits;
+        }
+        if (self.body_bytes == 0) return error.InvalidLimits;
         _ = slabBytes(self) catch return error.InvalidLimits;
     }
 
@@ -77,17 +100,30 @@ pub const Config = struct {
         return std.mem.alignForward(usize, header_bytes + @as(usize, capacity), slot_align);
     }
 
+    fn capacities(self: *const Config) [class_count]u32 {
+        return .{ standard_frame_bytes, large_frame_bytes, self.body_bytes };
+    }
+
+    fn counts(self: *const Config) [class_count]u32 {
+        return .{ self.frame_slots, self.large_slots, self.body_slots };
+    }
+
     /// The bytes `init` allocates, exactly.
     pub fn slabBytes(self: *const Config) error{Overflow}!usize {
-        const frames = try std.math.mul(usize, self.frame_slots, stride(self.frame_bytes));
-        const bodies = try std.math.mul(usize, self.body_slots, stride(self.body_bytes));
-        return std.math.add(usize, frames, bodies);
+        var total: usize = 0;
+        for (self.capacities(), self.counts()) |capacity, count| {
+            total = try std.math.add(usize, total, try std.math.mul(usize, count, stride(capacity)));
+        }
+        return total;
     }
 };
 
 pub const Accounting = struct {
+    /// Slots of the `frame` and the `large` class together.
     frames_free: u32 = 0,
     frames_held: u32 = 0,
+    /// Of `frames_held`, the `large` slots.
+    large_held: u32 = 0,
     bodies_free: u32 = 0,
     bodies_held: u32 = 0,
     pinned: u32 = 0,
@@ -109,18 +145,17 @@ const Slots = struct {
 
 pub const FramePool = struct {
     slab: []align(slot_align) u8,
-    classes: [2]Slots,
+    classes: [class_count]Slots,
 
     pub fn init(allocator: Allocator, config: Config) (Allocator.Error || error{InvalidLimits})!FramePool {
         try config.validate();
         const total = config.slabBytes() catch unreachable;
         const slab = try allocator.alignedAlloc(u8, .fromByteUnits(slot_align), total);
-        const frame_stride = Config.stride(config.frame_bytes);
-        var self: FramePool = .{ .slab = slab, .classes = .{
-            .{ .start = 0, .stride = frame_stride, .capacity = config.frame_bytes, .count = config.frame_slots },
-            .{ .start = frame_stride * config.frame_slots, .stride = Config.stride(config.body_bytes), .capacity = config.body_bytes, .count = config.body_slots },
-        } };
-        for (&self.classes, 0..) |*slots, class| {
+        var self: FramePool = .{ .slab = slab, .classes = undefined };
+        var start: usize = 0;
+        for (&self.classes, config.capacities(), config.counts(), 0..) |*slots, capacity_of, count, class| {
+            slots.* = .{ .start = start, .stride = Config.stride(capacity_of), .capacity = capacity_of, .count = count };
+            start += slots.stride * count;
             for (0..slots.count) |position| {
                 const index: u32 = @intCast(slots.count - 1 - position);
                 self.headerAt(slots, index).* = .{ .generation = 1, .next = slots.free_head, .len = 0, .pins = 0, .state = .free, .class = @enumFromInt(class) };
@@ -128,7 +163,7 @@ pub const FramePool = struct {
             }
             slots.free_count = slots.count;
         }
-        assert(self.classes[1].start + self.classes[1].stride * self.classes[1].count == slab.len);
+        assert(start == slab.len);
         return self;
     }
 
@@ -204,9 +239,26 @@ pub const FramePool = struct {
         return .{ .base = self.baseAt(slots, index), .length = header.len, .generation = header.generation };
     }
 
-    /// A frame slot of `length` bytes.
+    /// A slot for a frame of `length` bytes: of the `frame` class where it fits and one
+    /// is free, else of the `large` class.
     pub fn acquireFrame(self: *FramePool, length: usize) ?Buffer {
-        return self.acquire(.frame, length);
+        if (length <= standard_frame_bytes) {
+            if (self.acquire(.frame, length)) |buffer| return buffer;
+        }
+        return self.acquire(.large, length);
+    }
+
+    /// Every slot, of every class.
+    pub fn slotTotal(self: *const FramePool) usize {
+        var total: usize = 0;
+        for (&self.classes) |*slots| total += slots.count;
+        return total;
+    }
+
+    pub fn freeTotal(self: *const FramePool) usize {
+        var total: usize = 0;
+        for (&self.classes) |*slots| total += slots.free_count;
+        return total;
     }
 
     pub fn writable(self: *FramePool, buffer: *const Buffer) []u8 {
@@ -285,12 +337,16 @@ pub const FramePool = struct {
             }
             assert(next == none and listed == free_slots and free_slots == slots.free_count);
             assert(free_slots + held_slots == slots.count);
-            if (class == 0) {
-                result.frames_free = free_slots;
-                result.frames_held = held_slots;
-            } else {
-                result.bodies_free = free_slots;
-                result.bodies_held = held_slots;
+            switch (@as(Class, @enumFromInt(class))) {
+                .frame, .large => {
+                    result.frames_free += free_slots;
+                    result.frames_held += held_slots;
+                    if (class == @intFromEnum(Class.large)) result.large_held = held_slots;
+                },
+                .body => {
+                    result.bodies_free = free_slots;
+                    result.bodies_held = held_slots;
+                },
             }
         }
         return result;

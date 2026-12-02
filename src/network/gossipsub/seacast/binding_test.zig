@@ -56,26 +56,48 @@ test "the node, the mirror and the slab are sized from the payload's maxima" {
         .{ 16 * 1024, 2 },
         .{ 16 * 1024 + 1, 4 },
         .{ 128 * 16 * 1024, 256 },
-        .{ 128 * 16 * 1024 + 1, 129 },
-        .{ 10 * 1024 * 1024, 640 },
+        // Past the code's bodies a group is plain: the compression's chunks, and never
+        // fewer than the widest coded group a shorter body has.
+        .{ 128 * 16 * 1024 + 1, 256 },
+        .{ 4 * 1024 * 1024, 299 },
+        .{ 10 * 1024 * 1024, 747 },
         .{ std.math.maxInt(u32), 1024 },
     }) |case| try testing.expectEqual(case[1], binding_mod.maxIndices(case[0]));
+    var last: u32 = 0;
+    for (0..2_048) |step| {
+        const indices = binding_mod.maxIndices(@intCast(1 + step * 8_192));
+        try testing.expect(indices >= last);
+        last = indices;
+    }
 
     var mainnet = params(256);
     mainnet.body_bytes = 10 * 1024 * 1024;
     const defaults: config_mod.Config = .{ .uplink_bps = 50_000_000, .clock = small.clock };
     const sizes = try binding_mod.Sizes.of(&defaults, &mainnet);
+    const cap = &sizes.node.capacities;
     try testing.expectEqual(@as(u32, 512), sizes.core_ids);
-    try testing.expectEqual(@as(usize, 512), sizes.node.capacities.max_peers);
-    try testing.expectEqual(@as(usize, 129), sizes.node.capacities.fillQuorum());
-    try testing.expectEqual(@as(usize, 6), sizes.node.capacities.max_groups);
-    try testing.expectEqual(@as(usize, 6 * 640), sizes.node.capacities.max_stored_chunks);
-    try testing.expectEqual(@as(u32, 6 * 640 + 256 + 32 + 2), sizes.pool.frame_slots);
-    try testing.expectEqual(@as(usize, 4130 * 33_408 + 4 * 10_485_824), try sizes.pool.slabBytes());
-    try testing.expectEqual(@as(usize, 179_918_336), try sizes.pool.slabBytes());
+    try testing.expectEqual(@as(usize, 512), cap.max_peers);
+    try testing.expectEqual(@as(usize, 129), cap.fillQuorum());
+    try testing.expectEqual(@as(usize, 6), cap.max_groups);
+    try testing.expectEqual(@as(usize, 6 * 747), cap.max_stored_chunks);
+    try testing.expectEqual(@as(usize, 512 * 6), cap.max_pairs);
+    try testing.expectEqual(cap.max_pairs, cap.max_wide_pairs);
+    try testing.expectEqual(cap.max_pairs, cap.max_owed_pairs);
+    try testing.expectEqual(@as(usize, 1), cap.max_relation_keys);
+    try testing.expectEqual(@as(usize, 256 + 64), cap.max_queue_entries_per_peer);
+    try testing.expectEqual(@as(usize, 6), cap.max_owed_single_per_peer);
+    try testing.expectEqual(@as(usize, 6 * 747), cap.max_asks);
+    try testing.expectEqual(@as(usize, 12), sizes.node.max_pending_groups);
+    try testing.expectEqual(@as(usize, 3), cap.max_deliveries);
+    // 4,772 frames may be resident: 4,482 stored, 256 deferred, 32 unverified and two in
+    // flight. 747 slots hold a group of any shape; the rest are of the unit's size.
+    try testing.expectEqual(@as(u32, 747), sizes.pool.large_slots);
+    try testing.expectEqual(@as(u32, 6 * 747 + 256 + 32 + 2 - 747), sizes.pool.frame_slots);
+    try testing.expectEqual(@as(usize, 4025 * 17_024 + 747 * 33_408 + 3 * 10_485_824), try sizes.pool.slabBytes());
+    try testing.expectEqual(@as(usize, 124_934_848), try sizes.pool.slabBytes());
     try testing.expectEqual(@as(u64, 50_000_000), sizes.node.uplink_bps);
     try testing.expect(sizes.node.hash_seed != 0 and sizes.node.hash_seed != sizes.node.seed);
-    try testing.expect(sizes.type_params.host_relations and sizes.type_params.max_indices == 640 and sizes.type_params.max_groups_per_slot == 2);
+    try testing.expect(sizes.type_params.host_relations and sizes.type_params.max_indices == 747 and sizes.type_params.max_groups_per_slot == 2);
 
     var invalid = params(0);
     try testing.expectError(error.InvalidLimits, binding_mod.Sizes.of(&small, &invalid));
@@ -254,4 +276,29 @@ test "create frees what it took when any allocation fails" {
         break;
     }
     try testing.expect(succeeded);
+}
+
+test "at mainnet sizes the binding allocates what its parts account for, under 288 MiB" {
+    var mainnet = params(256);
+    mainnet.body_bytes = 10 * 1024 * 1024;
+    const defaults: config_mod.Config = .{ .uplink_bps = 50_000_000, .clock = small.clock };
+    const sizes = try binding_mod.Sizes.of(&defaults, &mainnet);
+    var counting: CountingAllocator = .{ .backing = std.heap.page_allocator };
+    var node = try binding_mod.Node.init(counting.allocator(), sizes.node);
+    const node_bytes = counting.bytes;
+    node.deinit(counting.allocator());
+    try testing.expectEqual(@as(usize, 0), counting.bytes);
+
+    const binding = try Binding.create(counting.allocator(), &defaults, mainnet);
+    defer binding.destroy(counting.allocator());
+    try testing.expectEqual(counting.bytes, binding.allocated_bytes);
+    const slab = try sizes.pool.slabBytes();
+    const workspace = @import("jobs.zig").Bench.sizedBytes(747);
+    try testing.expectEqual(@as(usize, 747 * 32_768 + 128 * 32_768), workspace - 747 * (2 * @sizeOf(binding_mod.PayloadCodec.Chunk) + @sizeOf(@import("jobs.zig").Output)));
+    // The slab, the node, the job workspace, and under 4 MiB of tables by session and by
+    // core peer id with the group's tree and scratch.
+    const rest = binding.allocated_bytes - slab - node_bytes - workspace;
+    try testing.expect(rest < 4 * 1024 * 1024);
+    try testing.expect(node_bytes < 128 * 1024 * 1024);
+    try testing.expect(binding.allocated_bytes < 288 * 1024 * 1024);
 }

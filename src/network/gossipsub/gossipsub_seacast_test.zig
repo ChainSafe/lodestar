@@ -804,3 +804,21 @@ test "over QUIC streams a payload published at one node is decoded from its segm
         for (g.seacast.?.counters.penalties) |count| try testing.expectEqual(@as(u64, 0), count);
     }
 }
+
+test "the memory plan counts what the SEACAST binding allocated" {
+    const CountingAllocator = @import("../counting_allocator.zig").CountingAllocator;
+    var counting: CountingAllocator = .{ .backing = testing.allocator };
+    var off = try test_support.init(counting.allocator(), .{ .random_seed = 1, .connected_capacity = 4 });
+    try testing.expectEqual(@as(usize, 0), off.memoryPlan().seacast_bytes);
+    try testing.expectEqual(counting.bytes, off.memoryPlan().total_bytes - @sizeOf(Gossipsub));
+    off.deinit();
+    try testing.expectEqual(@as(usize, 0), counting.bytes);
+
+    var on = try Gossipsub.init(counting.allocator(), enabledOptions());
+    defer on.deinit();
+    const plan = on.memoryPlan();
+    try testing.expectEqual(on.seacast.?.allocated_bytes, plan.seacast_bytes);
+    try testing.expect(plan.seacast_bytes > 0);
+    try testing.expectEqual(counting.bytes, plan.total_bytes - @sizeOf(Gossipsub));
+    try testing.expectEqual(plan.total_bytes, plan.retained_bytes + plan.frame_bytes + plan.compression_bytes + plan.peer_buffer_bytes + plan.metadata_bytes + plan.seacast_bytes);
+}

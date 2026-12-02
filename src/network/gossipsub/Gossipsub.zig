@@ -178,7 +178,7 @@ pub fn receiveTimeouts(self: *const Gossipsub) []const ReceiveTimeout {
 pub fn init(allocator: Allocator, options: Options) InitError!Gossipsub {
     try options.validate();
     const layout = Layout.init(&options);
-    const memory = layout.plan();
+    var memory = layout.plan();
     const sessions = try allocator.create(Sessions);
     errdefer allocator.destroy(sessions);
     sessions.* = try Sessions.init(allocator, &options, &layout);
@@ -205,6 +205,10 @@ pub fn init(allocator: Allocator, options: Options) InitError!Gossipsub {
     recovery.seed = options.random_seed.? ^ 5;
     const seacast = if (options.seacast) |*config| try seacast_binding.Binding.create(allocator, config, try seacastParams(&options, overlay)) else null;
     errdefer if (seacast) |binding| binding.destroy(allocator);
+    if (seacast) |binding| {
+        memory.seacast_bytes = binding.allocated_bytes;
+        memory.total_bytes += binding.allocated_bytes;
+    }
 
     var result: Gossipsub = .{
         .allocator = allocator,

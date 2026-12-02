@@ -12,7 +12,7 @@ const payload = seacast.eth.payload;
 const topic = "/eth2/00000000/execution_payload_segment/ssz_snappy";
 
 fn pool(frames: u32) !frame_pool.FramePool {
-    return frame_pool.FramePool.init(testing.allocator, .{ .frame_slots = frames, .body_slots = 1, .body_bytes = 64 });
+    return frame_pool.FramePool.init(testing.allocator, .{ .frame_slots = frames - 1, .large_slots = 1, .body_slots = 1, .body_bytes = 64 });
 }
 
 /// `varint(value)`, written apart from the code under test.
@@ -38,7 +38,8 @@ test "a segment message is decompressed into a slot only once its declared lengt
     for ([_]usize{ payload.chunk_fixed, 17_000, payload.max_frame_bytes }) |len| {
         const result = wire.decompress(&frames, fixture.compress(plain[0..len], &data));
         try testing.expectEqualSlices(u8, plain[0..len], result.frame.bytes());
-        try testing.expectEqual(@as(u32, 1), frames.freeCount(.frame));
+        try testing.expectEqual(@as(u32, 1), frames.accounting().frames_free);
+        try testing.expectEqual(@as(u32, @intFromBool(len > frame_pool.standard_frame_bytes)), frames.accounting().large_held);
         frames.release(result.frame);
     }
 
@@ -67,12 +68,21 @@ test "a segment message is decompressed into a slot only once its declared lengt
     var corrupt = data;
     corrupt[0] += 1;
     try testing.expect(wire.decompress(&frames, corrupt[0..whole.len]) == .malformed);
-    try testing.expectEqual(@as(u32, 2), frames.freeCount(.frame));
+    try testing.expectEqual(@as(u32, 2), frames.accounting().frames_free);
 
-    const first = wire.decompress(&frames, whole).frame;
-    const second = wire.decompress(&frames, whole).frame;
-    try testing.expect(wire.decompress(&frames, whole) == .exhausted);
+    // A frame of the unit's size takes the large slot when its own class has none; a
+    // longer one takes no other.
+    const unit = fixture.compress(plain[0..16_000], &data);
+    const first = wire.decompress(&frames, unit).frame;
+    try testing.expectEqual(@as(u32, 0), frames.accounting().large_held);
+    const second = wire.decompress(&frames, unit).frame;
+    try testing.expectEqual(@as(u32, 1), frames.accounting().large_held);
+    try testing.expect(wire.decompress(&frames, unit) == .exhausted);
+    var longest_data: fixture.Data = undefined;
+    const longest = fixture.compress(plain[0..payload.max_frame_bytes], &longest_data);
+    try testing.expect(wire.decompress(&frames, longest) == .exhausted);
     frames.release(first);
+    try testing.expect(wire.decompress(&frames, longest) == .exhausted);
     frames.release(second);
     _ = frames.accounting();
 }

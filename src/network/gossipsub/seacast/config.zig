@@ -21,7 +21,16 @@ pub const Config = struct {
     groups_per_slot: u8 = 2,
     deferred_chunks: u16 = 256,
     unverified_chunks: u16 = 32,
-    body_slots: u8 = 4,
+    /// What waits for one peer at one time (`CapacityConfig.max_queue_entries_per_peer`),
+    /// in each of the node's two lanes. The default holds the widest coded group whole,
+    /// whatever the mesh, and what a peer of a mesh of six is pushed of the widest plain
+    /// group at `R = 2`, with 64 control items. A push past it is offered instead, once:
+    /// the chunk then takes an ask to arrive, and does not arrive from this peer if its
+    /// receiver could not yet tell of the group when the offer came.
+    queue_entries: u16 = 320,
+    /// Whole bodies held at one time: one being published, one being decoded and one
+    /// with the application.
+    body_slots: u8 = 3,
     /// The node's work in one gossipsub turn (`Node.advance`).
     advance_budget: u32 = 256,
     /// Where proofs, level 2 and a publisher's encoding run. `stepped`: on the network
@@ -44,5 +53,6 @@ pub const Config = struct {
         if (self.deferred_chunks == 0 or self.unverified_chunks == 0 or self.body_slots == 0) return error.InvalidLimits;
         if (self.advance_budget < 16 or self.advance_budget > 65_536) return error.InvalidLimits;
         if (self.write_timeout_ms == 0 or self.job_steps == 0 or self.job_poll_ms == 0) return error.InvalidLimits;
+        if (self.queue_entries < 64 or self.queue_entries > 4096) return error.InvalidLimits;
     }
 };

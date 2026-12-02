@@ -8,16 +8,18 @@ const FramePool = frame_pool.FramePool;
 const Buffer = frame_pool.Buffer;
 const payload = seacast.eth.payload;
 
-const small: frame_pool.Config = .{ .frame_slots = 4, .body_slots = 2, .body_bytes = 1000 };
+const small: frame_pool.Config = .{ .frame_slots = 4, .large_slots = 2, .body_slots = 2, .body_bytes = 1000 };
 
 test "the slab is one allocation of exactly the accounted bytes" {
     var counting: CountingAllocator = .{ .backing = testing.allocator };
     var pool = try FramePool.init(counting.allocator(), small);
-    const expected = 4 * 33_408 + 2 * 1024;
+    const expected = 4 * 17_024 + 2 * 33_408 + 2 * 1024;
     try testing.expectEqual(@as(usize, expected), try small.slabBytes());
     try testing.expectEqual(@as(usize, expected), counting.bytes);
-    try testing.expectEqual(payload.max_frame_bytes, pool.capacity(.frame));
+    try testing.expectEqual(@as(u32, 16_967), pool.capacity(.frame));
+    try testing.expectEqual(payload.max_frame_bytes, pool.capacity(.large));
     try testing.expectEqual(@as(u32, 1000), pool.capacity(.body));
+    try testing.expectEqual(@as(usize, 8), pool.slotTotal());
 
     var held: [4]Buffer = undefined;
     for (&held, 0..) |*buffer, i| {
@@ -32,20 +34,43 @@ test "the slab is one allocation of exactly the accounted bytes" {
         for (buffer.bytes()) |byte| try testing.expectEqual(@as(u8, @intCast(i)), byte);
     }
     try testing.expectEqual(expected, counting.bytes);
-    try testing.expectEqual(frame_pool.Accounting{ .frames_held = 4, .bodies_free = 1, .bodies_held = 1 }, pool.accounting());
+    try testing.expectEqual(frame_pool.Accounting{ .frames_free = 2, .frames_held = 4, .bodies_free = 1, .bodies_held = 1 }, pool.accounting());
+    try testing.expectEqual(@as(usize, 3), pool.freeTotal());
     for (held) |buffer| pool.release(buffer);
     pool.release(body);
-    try testing.expectEqual(frame_pool.Accounting{ .frames_free = 4, .bodies_free = 2 }, pool.accounting());
+    try testing.expectEqual(frame_pool.Accounting{ .frames_free = 6, .bodies_free = 2 }, pool.accounting());
     pool.deinit(counting.allocator());
     try testing.expectEqual(@as(usize, 0), counting.bytes);
+}
+
+test "a frame takes a slot of the unit's class where it fits and one is free, else a large one" {
+    var pool = try FramePool.init(testing.allocator, small);
+    defer pool.deinit(testing.allocator);
+    var held: [6]Buffer = undefined;
+    for (held[0..4]) |*buffer| buffer.* = pool.acquireFrame(frame_pool.standard_frame_bytes).?;
+    try testing.expectEqual(@as(u32, 0), pool.accounting().large_held);
+    held[4] = pool.acquireFrame(frame_pool.standard_frame_bytes).?;
+    try testing.expectEqual(@as(u32, 1), pool.accounting().large_held);
+    held[5] = pool.acquireFrame(frame_pool.standard_frame_bytes + 1).?;
+    try testing.expectEqual(@as(u32, 2), pool.accounting().large_held);
+    try testing.expectEqual(frame_pool.standard_frame_bytes + 1, pool.writable(&held[5]).len);
+    try testing.expect(pool.acquireFrame(1) == null and pool.acquireFrame(payload.max_frame_bytes) == null);
+    pool.release(held[0]);
+    try testing.expect(pool.acquireFrame(frame_pool.standard_frame_bytes + 1) == null);
+    held[0] = pool.acquireFrame(0).?;
+    try testing.expectEqual(@as(u32, 2), pool.accounting().large_held);
+    try testing.expect(pool.acquireFrame(payload.max_frame_bytes + 1) == null);
+    for (held) |buffer| pool.release(buffer);
+    try testing.expectEqual(frame_pool.Accounting{ .frames_free = 6, .bodies_free = 2 }, pool.accounting());
 }
 
 test "a length over the slot, an exhausted class and invalid sizes are refused" {
     var pool = try FramePool.init(testing.allocator, small);
     defer pool.deinit(testing.allocator);
-    try testing.expect(pool.acquire(.frame, payload.max_frame_bytes + 1) == null);
+    try testing.expect(pool.acquire(.frame, frame_pool.standard_frame_bytes + 1) == null);
+    try testing.expect(pool.acquire(.large, payload.max_frame_bytes + 1) == null);
     try testing.expect(pool.acquire(.body, 1001) == null);
-    const whole = pool.acquire(.frame, payload.max_frame_bytes).?;
+    const whole = pool.acquire(.large, payload.max_frame_bytes).?;
     try testing.expectEqual(payload.max_frame_bytes, pool.writable(&whole).len);
     const empty = pool.acquire(.frame, 0).?;
     try testing.expectEqual(@as(usize, 0), empty.bytes().len);
@@ -54,12 +79,12 @@ test "a length over the slot, an exhausted class and invalid sizes are refused" 
     try testing.expectEqual(@as(u32, 4), pool.freeCount(.frame));
 
     for ([_]frame_pool.Config{
-        .{ .frame_slots = 0, .body_slots = 1, .body_bytes = 1 },
-        .{ .frame_slots = 1, .body_slots = 0, .body_bytes = 1 },
-        .{ .frame_slots = 1, .body_slots = 1, .body_bytes = 0 },
-        .{ .frame_slots = 1, .frame_bytes = payload.max_frame_bytes - 1, .body_slots = 1, .body_bytes = 1 },
-        .{ .frame_slots = std.math.maxInt(u32), .body_slots = 1, .body_bytes = 1 },
-        .{ .frame_slots = std.math.maxInt(u32) - 1, .frame_bytes = std.math.maxInt(u32), .body_slots = std.math.maxInt(u32) - 1, .body_bytes = std.math.maxInt(u32) },
+        .{ .frame_slots = 0, .large_slots = 1, .body_slots = 1, .body_bytes = 1 },
+        .{ .frame_slots = 1, .large_slots = 0, .body_slots = 1, .body_bytes = 1 },
+        .{ .frame_slots = 1, .large_slots = 1, .body_slots = 0, .body_bytes = 1 },
+        .{ .frame_slots = 1, .large_slots = 1, .body_slots = 1, .body_bytes = 0 },
+        .{ .frame_slots = std.math.maxInt(u32), .large_slots = 1, .body_slots = 1, .body_bytes = 1 },
+        .{ .frame_slots = std.math.maxInt(u32) - 1, .large_slots = std.math.maxInt(u32) - 1, .body_slots = std.math.maxInt(u32) - 1, .body_bytes = std.math.maxInt(u32) },
     }) |config| try testing.expectError(error.InvalidLimits, FramePool.init(testing.failing_allocator, config));
     try testing.expectError(error.OutOfMemory, FramePool.init(testing.failing_allocator, small));
 }
@@ -96,7 +121,7 @@ test "a pinned slot outlives its release until the last unpin" {
     try testing.expect(pool.isLive(&buffer));
     pool.unpin(&buffer);
     try testing.expect(!pool.isLive(&buffer));
-    try testing.expectEqual(frame_pool.Accounting{ .frames_free = 4, .bodies_free = 2 }, pool.accounting());
+    try testing.expectEqual(frame_pool.Accounting{ .frames_free = 6, .bodies_free = 2 }, pool.accounting());
 
     const kept = pool.acquire(.body, 1).?;
     pool.pin(&kept);
@@ -107,7 +132,7 @@ test "a pinned slot outlives its release until the last unpin" {
 
 test "random acquire, pin and release keep the accounting exact with no allocation" {
     var counting: CountingAllocator = .{ .backing = testing.allocator };
-    var pool = try FramePool.init(counting.allocator(), .{ .frame_slots = 16, .body_slots = 3, .body_bytes = 4096 });
+    var pool = try FramePool.init(counting.allocator(), .{ .frame_slots = 12, .large_slots = 4, .body_slots = 3, .body_bytes = 4096 });
     defer pool.deinit(counting.allocator());
     const allocated = counting.bytes;
     counting.byte_limit = allocated;
@@ -119,7 +144,11 @@ test "random acquire, pin and release keep the accounting exact with no allocati
     for (0..20_000) |step| {
         const choice = random.uintLessThan(u8, 4);
         if (choice == 0 or count == 0) {
-            const class: frame_pool.Class = if (random.uintLessThan(u8, 5) == 0) .body else .frame;
+            const class: frame_pool.Class = switch (random.uintLessThan(u8, 6)) {
+                0 => .body,
+                1 => .large,
+                else => .frame,
+            };
             const length = random.uintLessThan(usize, pool.capacity(class) + 1);
             if (pool.acquire(class, length)) |buffer| {
                 const fill: u8 = @truncate(step);

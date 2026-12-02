@@ -46,6 +46,7 @@ const frame_pool = @import("frame_pool.zig");
 const jobs = @import("jobs.zig");
 const wire = @import("wire.zig");
 const PeerRef = @import("../peer_book.zig").Ref;
+const CountingAllocator = @import("../../counting_allocator.zig").CountingAllocator;
 const topic_mod = @import("../topic.zig");
 const active_send = @import("../active_send.zig");
 const DevnetFirstSeenDomain = @import("devnet_domain.zig").DevnetFirstSeenDomain;
@@ -360,12 +361,18 @@ const Slot = struct {
     }
 };
 
-/// The most plain or coded chunks a body of `body_bytes` is cut into
-/// (seacast-lite.md 1): `K` data chunks of `unit`, doubled where a code holds them.
+/// The most chunks of a group whose body is at most `body_bytes` (seacast-lite.md 1).
+/// A body the code holds, of at most `max_chunks / 2` units, is `K` data chunks and as
+/// many of parity. A longer one is cut plain: its compression at the unit, which snappy
+/// grows by a sixth at most, or the body itself where that is more than a group names.
 pub fn maxIndices(body_bytes: u32) u32 {
-    const data: u32 = @intCast(@max(1, std.math.divCeil(usize, body_bytes, segment.unit) catch unreachable));
-    const coded = data <= segment.max_chunks / 2;
-    return @min(if (coded) 2 * data else data, segment.max_plain_chunks);
+    const units: usize = @max(1, std.math.divCeil(usize, body_bytes, segment.unit) catch unreachable);
+    const coded_units: usize = segment.max_chunks / 2;
+    const coded: usize = 2 * @as(usize, @min(units, coded_units));
+    if (units <= coded_units) return @intCast(coded);
+    const compressed = seacast.codec.snappy.maxCompressedLen(body_bytes);
+    const plain: usize = @min(std.math.divCeil(usize, compressed, segment.unit) catch unreachable, segment.max_plain_chunks);
+    return @intCast(@max(coded, plain));
 }
 
 pub const Sizes = struct {
@@ -399,17 +406,43 @@ pub const Sizes = struct {
             .instance = std.hash.Wyhash.hash(params.seed, "seacast instance"),
             .uplink_bps = config.uplink_bps,
         };
+        // The node's tables for this deployment: one type of one family and one colour,
+        // `groups` live groups of `max_indices` chunks, `core_ids` peers.
         const cap = &node.capacities;
         cap.max_peers = core_ids;
         cap.fill_quorum = @as(usize, params.sessions) / 2 + 1;
         cap.sizeFor(&.{.{ .params = &type_params, .count = 1 }}, mirror.trackedSlots());
+        const groups = cap.max_groups;
+        const pairs = std.math.mul(usize, core_ids, groups) catch return error.InvalidLimits;
+        // A peer and a group: every peer on every live group, and no more.
+        cap.max_pairs = pairs;
+        cap.max_wide_pairs = pairs;
+        cap.max_owed_pairs = pairs;
+        // The one relation the type has (`Policy.families` times `m`).
+        cap.max_relation_keys = type_params.m;
+        cap.max_queue_entries_per_peer = config.queue_entries;
+        // A group of one chunk is owed in a ring: one place a live group.
+        cap.max_owed_single_per_peer = groups;
+        cap.max_asks = @max(cap.max_asks, cap.max_stored_chunks);
+        // A peer names the live groups, and as many again it is ahead on.
+        node.max_pending_groups = 2 * groups;
         cap.max_deferred_chunks = config.deferred_chunks;
         cap.max_unverified_chunks = config.unverified_chunks;
         cap.max_deliveries = config.body_slots;
         cap.max_evidence = 1;
 
-        const frames = std.math.cast(u32, cap.max_stored_chunks + cap.max_deferred_chunks + cap.max_unverified_chunks + frames_in_flight) orelse return error.InvalidLimits;
-        const pool: frame_pool.Config = .{ .frame_slots = frames, .body_slots = config.body_slots, .body_bytes = params.body_bytes };
+        // A slot for every frame the node may keep, and one a frame being received and
+        // one a job writes. `large` holds one group of any shape whole; the rest are of
+        // the unit's size, and a unit's frame takes a large slot when none is free.
+        const resident = cap.max_stored_chunks + cap.max_deferred_chunks + cap.max_unverified_chunks + frames_in_flight;
+        const large: usize = type_params.max_indices;
+        if (resident <= large) return error.InvalidLimits;
+        const pool: frame_pool.Config = .{
+            .frame_slots = std.math.cast(u32, resident - large) orelse return error.InvalidLimits,
+            .large_slots = std.math.cast(u32, large) orelse return error.InvalidLimits,
+            .body_slots = config.body_slots,
+            .body_bytes = params.body_bytes,
+        };
         try pool.validate();
         return .{ .core_ids = core_ids, .node = node, .type_params = type_params, .mirror = mirror, .pool = pool };
     }
@@ -461,6 +494,8 @@ pub const Binding = struct {
     bodies_len: usize = 0,
     chores: [chores_max]Chore = undefined,
     chores_len: usize = 0,
+    /// What `create` took of its allocator, the worker's stack apart.
+    allocated_bytes: usize = 0,
     clock_ns: Timestamp = 0,
     started: bool = false,
     /// `advance` left work of the node's for the next turn.
@@ -469,8 +504,10 @@ pub const Binding = struct {
     unsettled: bool = false,
     counters: Counters = .{},
 
-    pub fn create(allocator: Allocator, config: *const config_mod.Config, params: Params) (Allocator.Error || error{InvalidLimits})!*Binding {
+    pub fn create(backing: Allocator, config: *const config_mod.Config, params: Params) (Allocator.Error || error{InvalidLimits})!*Binding {
         const sizes = try Sizes.of(config, &params);
+        var counting: CountingAllocator = .{ .backing = backing };
+        const allocator = counting.allocator();
         const self = try allocator.create(Binding);
         errdefer allocator.destroy(self);
         self.config = config.*;
@@ -548,6 +585,7 @@ pub const Binding = struct {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.InvalidLimits,
         };
+        self.allocated_bytes = counting.bytes;
         return self;
     }
 
@@ -566,13 +604,11 @@ pub const Binding = struct {
         self.releaseJob();
         for (self.publishes[0..self.publishes_len]) |*waiting| self.pool.release(waiting.body);
         for (self.bodies[0..self.bodies_len]) |*body| self.pool.release(body.buffer);
-        const buffers = self.pool.slotCount(.frame) + self.pool.slotCount(.body);
-        for (0..@as(usize, buffers) + 1) |_| {
+        for (0..self.pool.slotTotal() + 1) |_| {
             const buffer = self.node.drainBuffer() orelse break;
             self.pool.release(buffer);
         } else unreachable;
-        assert(self.pool.freeCount(.frame) == self.pool.slotCount(.frame));
-        assert(self.pool.freeCount(.body) == self.pool.slotCount(.body));
+        assert(self.pool.freeTotal() == self.pool.slotTotal());
         self.bench.deinit(allocator);
         self.node.deinit(allocator);
         allocator.free(self.bodies);
@@ -1467,8 +1503,7 @@ pub const Binding = struct {
             self.bodies[self.bodies_len] = .{ .token = delivery.token, .buffer = delivery.object, .id = id };
             self.bodies_len += 1;
         } else unreachable;
-        const buffers = @as(usize, self.pool.slotCount(.frame)) + self.pool.slotCount(.body);
-        for (0..buffers + 1) |_| {
+        for (0..self.pool.slotTotal() + 1) |_| {
             const buffer = self.node.popRelease() orelse break;
             _ = self.forgetDecoded(&buffer);
             self.pool.release(buffer);

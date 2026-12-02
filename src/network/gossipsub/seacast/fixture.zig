@@ -31,7 +31,11 @@ pub const Encoded = struct {
     pub const limits: segment.Limits = .{ .data_bytes = 1 << 20, .parity_bytes = 1 << 20 };
 
     pub fn init(allocator: Allocator, body: []const u8, slot: u64, root: [32]u8) !Encoded {
-        var group = try segment.Group.init(allocator, limits);
+        return initWith(allocator, body, slot, root, limits);
+    }
+
+    pub fn initWith(allocator: Allocator, body: []const u8, slot: u64, root: [32]u8, room: segment.Limits) !Encoded {
+        var group = try segment.Group.init(allocator, room);
         errdefer group.deinit(allocator);
         try group.beginEncode(body);
         if (group.run() != .complete) return error.Unsegmentable;

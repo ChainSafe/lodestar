@@ -29,7 +29,7 @@ const Rig = struct {
     fn init(self: *Rig, stepped: ?u32) !void {
         self.counting = .{ .backing = testing.allocator };
         const allocator = self.counting.allocator();
-        self.pool = try frame_pool.FramePool.init(allocator, .{ .frame_slots = 2 * max_indices, .body_slots = 2, .body_bytes = body_bytes });
+        self.pool = try frame_pool.FramePool.init(allocator, .{ .frame_slots = 2 * max_indices, .large_slots = max_indices, .body_slots = 2, .body_bytes = body_bytes });
         self.mirror = try chain_mirror.ChainMirror.init(allocator, mirror_test.config);
         self.codec = .init(&self.mirror, segment_topic);
         self.whole = .init(&self.mirror, payload_topic);

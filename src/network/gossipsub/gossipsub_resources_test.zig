@@ -281,5 +281,6 @@ fn testStartup(a: std.mem.Allocator) !void {
     const plan = g.memoryPlan();
     try std.testing.expectEqual(@as(usize, 4096), plan.page_bytes);
     try std.testing.expectEqual(g.messages.store.bytes.len, plan.retained_bytes);
-    try std.testing.expectEqual(plan.total_bytes, plan.retained_bytes + plan.frame_bytes + plan.compression_bytes + plan.peer_buffer_bytes + plan.metadata_bytes);
+    try std.testing.expectEqual(plan.total_bytes, plan.retained_bytes + plan.frame_bytes + plan.compression_bytes + plan.peer_buffer_bytes + plan.metadata_bytes + plan.seacast_bytes);
+    try std.testing.expectEqual(@as(usize, 0), plan.seacast_bytes);
 }
