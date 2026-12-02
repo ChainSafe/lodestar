@@ -7,10 +7,12 @@ const TestCachedBeaconState = @import("../test_utils/root.zig").TestCachedBeacon
 const SyncCommitteeCache = @import("sync_committee_cache.zig").SyncCommitteeCache;
 const EpochCache = @import("epoch_cache.zig").EpochCache;
 const SyncCommitteeCacheRc = @import("sync_committee_cache.zig").SyncCommitteeCacheRc;
+const SyncCommitteeValidatorIndices = @import("sync_committee_cache.zig").SyncCommitteeValidatorIndices;
 const EffectiveBalanceIncrementsRc = @import("effective_balance_increments.zig").EffectiveBalanceIncrementsRc;
 const effectiveBalanceIncrementsInit = @import("effective_balance_increments.zig").effectiveBalanceIncrementsInit;
 const SLOTS_PER_EPOCH = @import("preset").preset.SLOTS_PER_EPOCH;
 const TARGET_COMMITTEE_SIZE = @import("preset").preset.TARGET_COMMITTEE_SIZE;
+const SYNC_COMMITTEE_SIZE = @import("preset").preset.SYNC_COMMITTEE_SIZE;
 const BeaconConfig = @import("config").BeaconConfig;
 const upgradeStateToFulu = @import("../slot/upgrade_state_to_fulu.zig").upgradeStateToFulu;
 
@@ -108,7 +110,7 @@ test "memory_safety: createFromState releases shuffling inputs on every allocati
 test "memory_safety: setSyncCommitteesIndexed should release each cache once on allocation failure" {
     const allocator = std.testing.allocator;
     const ValidatorIndex = ct.primitive.ValidatorIndex.Type;
-    const indices = [_]ValidatorIndex{ 0, 0, 2 };
+    const indices = [_]ValidatorIndex{ 0, 0, 2 } ++ [_]ValidatorIndex{0} ** (SYNC_COMMITTEE_SIZE - 3);
     var counting_allocator = std.testing.FailingAllocator.init(allocator, .{});
     var cache = try SyncCommitteeCache.initValidatorIndices(counting_allocator.allocator(), &indices);
     const cache_allocations = counting_allocator.alloc_index;
@@ -143,13 +145,13 @@ test "memory_safety: setSyncCommitteesIndexed should release each cache once on 
 
 test "memory_safety: setSyncCommitteesIndexed should preserve caches on every OOM" {
     const ValidatorIndex = ct.primitive.ValidatorIndex.Type;
-    const indices = [_]ValidatorIndex{ 0, 0, 2 };
+    const indices = [_]ValidatorIndex{ 0, 0, 2 } ++ [_]ValidatorIndex{0} ** (SYNC_COMMITTEE_SIZE - 3);
     var accounting = std.testing.FailingAllocator.init(std.testing.allocator, .{});
 
     try std.testing.checkAllAllocationFailures(accounting.allocator(), struct {
         fn run(
             allocator: std.mem.Allocator,
-            input: []const ValidatorIndex,
+            input: *const SyncCommitteeValidatorIndices,
             counter: *const std.testing.FailingAllocator,
         ) !void {
             var epoch_cache: EpochCache = undefined;
@@ -195,7 +197,7 @@ test "memory_safety: setSyncCommitteesIndexed should preserve caches on every OO
 test "memory_safety: rotateSyncCommitteeIndexed should preserve shared caches on allocation failure" {
     const allocator = std.testing.allocator;
     const ValidatorIndex = ct.primitive.ValidatorIndex.Type;
-    const indices = [_]ValidatorIndex{ 0, 0, 2 };
+    const indices = [_]ValidatorIndex{ 0, 0, 2 } ++ [_]ValidatorIndex{0} ** (SYNC_COMMITTEE_SIZE - 3);
     var counting_allocator = std.testing.FailingAllocator.init(allocator, .{});
     var cache = try SyncCommitteeCache.initValidatorIndices(counting_allocator.allocator(), &indices);
     const cache_allocations = counting_allocator.alloc_index;
