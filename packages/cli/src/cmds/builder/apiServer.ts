@@ -10,8 +10,8 @@ export const builderRestApiServerOptsDefault: RestApiServerOpts = {
   address: "127.0.0.1",
   port: 18550,
   // Signed beacon blocks are the largest request body. A block on mainnet is 40-50KB and at most ~140KB
-  // without slashings, its maximum size with an attester slashing is ~2.5MB as SSZ and about twice that as JSON
-  bodyLimit: 5 * 1024 * 1024, // 5MB
+  // without slashings.
+  bodyLimit: 1024 * 1024, // 1MB
   stacktraces: false,
 };
 
