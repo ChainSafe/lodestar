@@ -59,6 +59,8 @@ export type ChainConfig = {
   AGGREGATION_CUTOFF_BPS: number;
   AGGREGATE_DUE_BPS_PQ: number;
   AGGREGATOR_DELAY_BPS: number;
+  X_MAX_COMMITTEE_COUNT_PER_SLOT: number;
+  X_COMMITTEE_COUNTS: number[];
   // HEZE
   HEZE_FORK_VERSION: Uint8Array;
   HEZE_FORK_EPOCH: number;
@@ -205,6 +207,8 @@ export const chainConfigTypes: SpecTypes<ChainConfig> = {
   AGGREGATION_CUTOFF_BPS: "number",
   AGGREGATE_DUE_BPS_PQ: "number",
   AGGREGATOR_DELAY_BPS: "number",
+  X_MAX_COMMITTEE_COUNT_PER_SLOT: "number",
+  X_COMMITTEE_COUNTS: "number_list",
   // HEZE
   HEZE_FORK_VERSION: "bytes",
   HEZE_FORK_EPOCH: "number",
@@ -345,8 +349,12 @@ export function isGasLimitSchedule(value: unknown): value is GasLimitSchedule {
   );
 }
 
+export function isNumberList(value: unknown): value is number[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "number");
+}
+
 /** Allows values in a Spec file */
-export type SpecValue = number | bigint | Uint8Array | string | BlobSchedule | GasLimitSchedule;
+export type SpecValue = number | bigint | Uint8Array | string | number[] | BlobSchedule | GasLimitSchedule;
 
 /** Type value name of each spec field. Numbers are ignored since they are the most common */
 export type SpecValueType<V extends SpecValue> = V extends number
@@ -357,11 +365,13 @@ export type SpecValueType<V extends SpecValue> = V extends number
       ? "bytes"
       : V extends string
         ? "string"
-        : V extends BlobSchedule
-          ? "blob_schedule"
-          : V extends GasLimitSchedule
-            ? "gas_limit_schedule"
-            : never;
+        : V extends number[]
+          ? "number_list"
+          : V extends BlobSchedule
+            ? "blob_schedule"
+            : V extends GasLimitSchedule
+              ? "gas_limit_schedule"
+              : never;
 
 /** All possible type names for a SpecValue */
 export type SpecValueTypeName = SpecValueType<SpecValue>;
@@ -370,4 +380,4 @@ export type SpecTypes<Spec extends Record<string, SpecValue>> = {
   [K in keyof Spec]: SpecValueType<Spec[K]>;
 };
 
-export type SpecJson = Record<string, string | Record<string, string>[]>;
+export type SpecJson = Record<string, string | string[] | Record<string, string>[]>;

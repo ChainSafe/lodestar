@@ -7,7 +7,8 @@ import {computeAggregationCommitteesForEpoch} from "../util/pq.js";
 /** Shifts the window of aggregation committees by an epoch and fills in the last one */
 export function processAggregationCommitteeWindow(state: CachedBeaconStatePq, cache: EpochTransitionCache): void {
   const nextEpoch = state.epochCtx.epoch + MIN_SEED_LOOKAHEAD + 1;
-  const shuffling = cache.nextShuffling ?? computeEpochShuffling(state, cache.nextShufflingActiveIndices, nextEpoch);
+  const shuffling =
+    cache.nextShuffling ?? computeEpochShuffling(state.config, state, cache.nextShufflingActiveIndices, nextEpoch);
   cache.nextShuffling = shuffling;
   const committees = computeAggregationCommitteesForEpoch(
     state,

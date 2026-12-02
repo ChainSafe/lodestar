@@ -13,6 +13,7 @@ import {
   chainConfigTypes,
   isBlobSchedule,
   isGasLimitSchedule,
+  isNumberList,
 } from "./types.js";
 
 const MAX_UINT64_JSON = "18446744073709551615";
@@ -61,13 +62,14 @@ export function toSpecValueTypeName(value: SpecValue): SpecValueTypeName {
   if (typeof value === "string") return "string";
   if (isBlobSchedule(value)) return "blob_schedule";
   if (isGasLimitSchedule(value)) return "gas_limit_schedule";
+  if (isNumberList(value)) return "number_list";
   throw Error(`Unknown value type ${value}`);
 }
 
 export function serializeSpecValue(
   value: SpecValue,
   typeName: SpecValueTypeName
-): string | Record<keyof BlobScheduleEntry, string>[] | Record<keyof GasLimitScheduleEntry, string>[] {
+): string | string[] | Record<keyof BlobScheduleEntry, string>[] | Record<keyof GasLimitScheduleEntry, string>[] {
   switch (typeName) {
     case "number":
       if (typeof value !== "number") {
@@ -95,6 +97,12 @@ export function serializeSpecValue(
         throw Error(`Invalid value ${value.toString()} expected string`);
       }
       return value;
+
+    case "number_list":
+      if (!isNumberList(value)) {
+        throw Error(`Invalid value ${value.toString()} expected number[]`);
+      }
+      return value.map((item) => item.toString(10));
 
     case "blob_schedule":
       if (!isBlobSchedule(value)) {
@@ -125,6 +133,9 @@ export function deserializeSpecValue(valueStr: unknown, typeName: SpecValueTypeN
   if (typeName === "gas_limit_schedule") {
     return deserializeGasLimitSchedule(valueStr);
   }
+  if (typeName === "number_list") {
+    return deserializeNumberList(valueStr, keyName);
+  }
 
   if (typeof valueStr !== "string") {
     throw Error(`Invalid ${keyName} value ${valueStr} expected string`);
@@ -146,6 +157,24 @@ export function deserializeSpecValue(valueStr: unknown, typeName: SpecValueTypeN
     case "string":
       return valueStr;
   }
+}
+
+/** A list is an array of decimal strings, which is also what an inline YAML list of integers is read as */
+function deserializeNumberList(input: unknown, keyName: string): number[] {
+  if (!Array.isArray(input)) {
+    throw Error(`Invalid ${keyName} value ${input} expected array`);
+  }
+
+  return input.map((item, i) => {
+    if (typeof item !== "string" || !/^(0|[1-9][0-9]*)$/.test(item)) {
+      throw Error(`Invalid ${keyName}[${i}] value ${item} expected decimal string`);
+    }
+    const parsed = parseInt(item, 10);
+    if (!Number.isSafeInteger(parsed)) {
+      throw Error(`Invalid ${keyName}[${i}] value ${item} expected safe integer`);
+    }
+    return parsed;
+  });
 }
 
 export function deserializeBlobSchedule(input: unknown): BlobSchedule {

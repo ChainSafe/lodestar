@@ -192,6 +192,14 @@ fn parseSpecTestConfig(allocator: Allocator, contents: []const u8) !SpecTestConf
                     };
                 }
                 @field(overrides, field.name) = schedule;
+            } else if (comptime std.mem.eql(u8, field.name, "X_COMMITTEE_COUNTS")) {
+                const entries = try value.asList();
+                if (entries.len > 1024) return error.InvalidCommitteeCounts;
+                const counts = try a.alloc(u64, entries.len);
+                for (entries, counts) |entry, *out| {
+                    out.* = try std.fmt.parseInt(u64, try entry.asScalar(), 0);
+                }
+                @field(overrides, field.name) = counts;
             } else {
                 const scalar = try value.asScalar();
                 @field(overrides, field.name) = switch (@typeInfo(field.type)) {
@@ -254,6 +262,7 @@ test "spec metadata and negative fixtures reject malformed data and resource fai
         \\    MAX_BLOBS_PER_BLOCK: 9
         \\  - EPOCH: 7
         \\    MAX_BLOBS_PER_BLOCK: 12
+        \\X_COMMITTEE_COUNTS: [4, 2, 1]
         \\IGNORED_NETWORK_FIELD: {future: true}
         ;
     var parsed = try parseSpecTestConfig(allocator, fixture);
@@ -266,6 +275,7 @@ test "spec metadata and negative fixtures reject malformed data and resource fai
     try std.testing.expectEqual(@as(usize, 2), parsed.overrides.BLOB_SCHEDULE.?.len);
     try std.testing.expectEqual(@as(u64, 7), parsed.overrides.BLOB_SCHEDULE.?[1].EPOCH);
     try std.testing.expectEqual(@as(u64, 12), parsed.overrides.BLOB_SCHEDULE.?[1].MAX_BLOBS_PER_BLOCK);
+    try std.testing.expectEqualSlices(u64, &.{ 4, 2, 1 }, parsed.overrides.X_COMMITTEE_COUNTS.?);
     try std.testing.expectEqual(@as(?u64, null), parsed.overrides.ALTAIR_FORK_EPOCH);
 
     var empty_schedule = try parseSpecTestConfig(allocator, "BLOB_SCHEDULE: []\n");
@@ -275,6 +285,8 @@ test "spec metadata and negative fixtures reject malformed data and resource fai
     try std.testing.expectError(error.Overflow, parseSpecTestConfig(allocator, "GLOAS_FORK_EPOCH: 18446744073709551616\n"));
     try std.testing.expectError(error.TypeMismatch, parseSpecTestConfig(allocator, "MIN_BUILDER_WITHDRAWABILITY_DELAY: []\n"));
     try std.testing.expectError(error.InvalidBlobSchedule, parseSpecTestConfig(allocator, "BLOB_SCHEDULE: [{EPOCH: 1}]\n"));
+    try std.testing.expectError(error.TypeMismatch, parseSpecTestConfig(allocator, "X_COMMITTEE_COUNTS: 4\n"));
+    try std.testing.expectError(error.InvalidCharacter, parseSpecTestConfig(allocator, "X_COMMITTEE_COUNTS: [four]\n"));
     try std.testing.expectError(error.DuplicateMapKey, parseSpecTestConfig(allocator, "GLOAS_FORK_EPOCH: 1\nGLOAS_FORK_EPOCH: 2\n"));
 
     const other_preset = if (active_preset == .minimal) "mainnet" else "minimal";

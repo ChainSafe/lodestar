@@ -23,7 +23,7 @@ export function processProposerLookahead(
   // Fill in the last epoch with new proposer indices
   const epoch = state.epochCtx.epoch + MIN_SEED_LOOKAHEAD + 1;
 
-  const shuffling = computeEpochShuffling(state, cache.nextShufflingActiveIndices, epoch);
+  const shuffling = computeEpochShuffling(state.config, state, cache.nextShufflingActiveIndices, epoch);
   // Save shuffling to cache so afterProcessEpoch can reuse it instead of recomputing
   cache.nextShuffling = shuffling;
 

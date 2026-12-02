@@ -1,9 +1,15 @@
 import {beforeAll, describe, expect, it} from "vitest";
-import {ForkName} from "@lodestar/params";
+import {
+  ForkName,
+  MAX_COMMITTEES_PER_SLOT_PQ,
+  MAX_VALIDATORS_PER_COMMITTEE,
+  SLOTS_PER_EPOCH,
+  TARGET_COMMITTEE_SIZE,
+} from "@lodestar/params";
 import {chainConfig as mainnetChainConfig} from "../../src/chainConfig/configs/mainnet.js";
 import {chainConfig as minimalChainConfig} from "../../src/chainConfig/configs/minimal.js";
 import {chainConfig} from "../../src/default.js";
-import {ChainConfig, createChainConfig, createForkConfig} from "../../src/index.js";
+import {ChainConfig, createChainConfig, createForkConfig, validateCommitteeCountsAtGenesis} from "../../src/index.js";
 
 describe("createChainConfig", () => {
   it("rejects gas limit schedule entries before Gloas", () => {
@@ -13,6 +19,57 @@ describe("createChainConfig", () => {
         GAS_LIMIT_SCHEDULE: [{EPOCH: 9, GAS_LIMIT: 60_000_000}],
       })
     ).toThrow("must be greater than or equal to GLOAS_FORK_EPOCH 10");
+  });
+
+  it("takes committee counts that are distinct powers of two up to the cap, on a pq genesis", () => {
+    const rotating = {PQ_FORK_EPOCH: 0, X_MAX_COMMITTEE_COUNT_PER_SLOT: 4};
+    expect(createChainConfig({...rotating, X_COMMITTEE_COUNTS: [4, 2, 1]}).X_COMMITTEE_COUNTS).toEqual([4, 2, 1]);
+    expect(createChainConfig({...rotating, X_COMMITTEE_COUNTS: [1, 4]}).X_COMMITTEE_COUNTS).toEqual([1, 4]);
+    expect(createChainConfig({}).X_COMMITTEE_COUNTS).toEqual([]);
+
+    for (const [counts, error] of [
+      [[0], "between 1 and X_MAX_COMMITTEE_COUNT_PER_SLOT 4"],
+      [[1.5], "between 1 and X_MAX_COMMITTEE_COUNT_PER_SLOT 4"],
+      [[2, 8], "between 1 and X_MAX_COMMITTEE_COUNT_PER_SLOT 4"],
+      [[3], "must be a power of two"],
+      [[2, 1, 2], "is repeated"],
+    ] as const) {
+      expect(() => createChainConfig({...rotating, X_COMMITTEE_COUNTS: [...counts]}), `counts ${counts}`).toThrow(
+        error
+      );
+    }
+    expect(() => createChainConfig({...rotating, PQ_FORK_EPOCH: 1, X_COMMITTEE_COUNTS: [2, 1]})).toThrow(
+      "needs PQ_FORK_EPOCH 0"
+    );
+    for (const maxCount of [0, MAX_COMMITTEES_PER_SLOT_PQ + 1]) {
+      expect(() => createChainConfig({X_MAX_COMMITTEE_COUNT_PER_SLOT: maxCount}), `cap ${maxCount}`).toThrow(
+        "Invalid X_MAX_COMMITTEE_COUNT_PER_SLOT"
+      );
+    }
+  });
+
+  it("holds committee counts to what the validators of genesis fill", () => {
+    const rotating = createChainConfig({
+      PQ_FORK_EPOCH: 0,
+      X_MAX_COMMITTEE_COUNT_PER_SLOT: 4,
+      X_COMMITTEE_COUNTS: [4, 2, 1],
+    });
+    const fillsFourCommittees = 4 * SLOTS_PER_EPOCH * TARGET_COMMITTEE_SIZE;
+    validateCommitteeCountsAtGenesis(rotating, fillsFourCommittees);
+    expect(() => validateCommitteeCountsAtGenesis(rotating, fillsFourCommittees - 1)).toThrow(
+      "Invalid X_COMMITTEE_COUNTS[0] value 4"
+    );
+
+    const single = createChainConfig({PQ_FORK_EPOCH: 0, X_COMMITTEE_COUNTS: [1]});
+    const fillsOneCommittee = SLOTS_PER_EPOCH * MAX_VALIDATORS_PER_COMMITTEE;
+    validateCommitteeCountsAtGenesis(single, fillsOneCommittee);
+    validateCommitteeCountsAtGenesis(single, SLOTS_PER_EPOCH);
+    expect(() => validateCommitteeCountsAtGenesis(single, fillsOneCommittee + 1)).toThrow(
+      "exceed MAX_VALIDATORS_PER_COMMITTEE"
+    );
+    expect(() => validateCommitteeCountsAtGenesis(single, SLOTS_PER_EPOCH - 1)).toThrow(
+      "Invalid X_COMMITTEE_COUNTS[0] value 1"
+    );
   });
 });
 

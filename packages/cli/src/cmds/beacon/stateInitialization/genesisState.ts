@@ -12,7 +12,7 @@ import {defaultNetwork} from "../../../options/globalOptions.js";
 import {downloadOrLoadFile} from "../../../util/index.js";
 import {StateInitializationError, StateInitializationErrorCode} from "./errors.js";
 import {StateInitialization, StateInitializationOptions, StatePreparationContext} from "./types.js";
-import {assertAnchorStateForkMatchesConfig} from "./validation.js";
+import {assertAnchorStateForkMatchesConfig, assertCommitteeCountsFitGenesis} from "./validation.js";
 
 export async function prepareGenesisInitialization(
   options: Pick<StateInitializationOptions, "genesisStateFile" | "network">,
@@ -58,6 +58,7 @@ export async function prepareGenesisInitialization(
         );
       }
       assertAnchorStateForkMatchesConfig(config, state);
+      assertCommitteeCountsFitGenesis(config, state);
       const passedValidation = isWithinWeakSubjectivityPeriodFromSummary(config, weakSubjectivity);
       const logData = {
         slot: state.slot,

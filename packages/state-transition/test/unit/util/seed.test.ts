@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import {describe, expect, it} from "vitest";
 import {digest} from "@chainsafe/as-sha256";
 import {toHexString} from "@chainsafe/ssz";
+import {config} from "@lodestar/config/default";
 import {DOMAIN_PTC_ATTESTER, ForkSeq, GENESIS_EPOCH, GENESIS_SLOT, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {bytesToInt} from "@lodestar/utils";
 import {generateState} from "../../../src/testUtils/state.js";
@@ -106,7 +107,7 @@ describe("computePayloadTimelinessCommitteeIndices", () => {
     const epochEffectiveBalanceIncrements = new Uint16Array(epochValidatorCount).fill(32);
     const state = generateState();
     const epoch = 1;
-    const shuffling = computeEpochShuffling(state, epochIndices, epoch);
+    const shuffling = computeEpochShuffling(config, state, epochIndices, epoch);
     const epochSeed = getSeed(state, epoch, DOMAIN_PTC_ATTESTER);
     const slotSeedInput = new Uint8Array(epochSeed.length + 8);
     slotSeedInput.set(epochSeed);

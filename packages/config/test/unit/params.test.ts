@@ -35,6 +35,19 @@ describe("utils / params / assertEqualParams", () => {
     expect(() => assertEqualParams(localConfig, otherConfig)).toThrow(NotEqualParamsError);
   });
 
+  it("compares committee counts in order", () => {
+    const localConfig: typeof chainConfig = {...chainConfig, PQ_FORK_EPOCH: 0, X_COMMITTEE_COUNTS: [2, 1]};
+    const chainConfigJson = chainConfigToJson(localConfig);
+    assertEqualParams(localConfig, chainConfigJson);
+
+    for (const counts of [[], ["1", "2"], ["2"]]) {
+      expect(
+        () => assertEqualParams(localConfig, {...chainConfigJson, X_COMMITTEE_COUNTS: counts}),
+        `counts ${counts}`
+      ).toThrow("X_COMMITTEE_COUNTS different value");
+    }
+  });
+
   it("should fill missing remote values with default and be equal", () => {
     const chainConfigJson = chainConfigToJson(chainConfig);
     delete chainConfigJson["DEPOSIT_CONTRACT_ADDRESS"];

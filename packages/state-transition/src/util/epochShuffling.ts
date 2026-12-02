@@ -1,10 +1,9 @@
-import {BeaconConfig} from "@lodestar/config";
+import {BeaconConfig, ChainConfig} from "@lodestar/config";
 import {unshuffleList} from "@lodestar/native/shuffle";
 import {
   DOMAIN_BEACON_ATTESTER,
   GENESIS_SLOT,
   MAX_COMMITTEES_PER_SLOT,
-  MAX_COMMITTEES_PER_SLOT_PQ,
   SHUFFLE_ROUND_COUNT,
   SLOTS_PER_EPOCH,
   TARGET_COMMITTEE_SIZE,
@@ -71,9 +70,29 @@ export function computeCommitteeCount(
   return Math.max(1, Math.min(maxCommitteesPerSlot, committeesPerSlot));
 }
 
-function buildCommitteesFromShuffling(shuffling: Uint32Array, maxCommitteesPerSlot: number): Uint32Array[][] {
+/** A pq devnet that rotates its committee counts holds each of them for this many epochs */
+const X_COMMITTEE_COUNT_EPOCHS = 8;
+
+/**
+ * The number of committees of each slot of the pq epoch `epoch`, which has `activeValidatorCount` active
+ * validators. A devnet that rotates its committee counts takes it from the epoch alone.
+ *
+ * https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/_features/pq/beacon-chain.md#modified-get_committee_count_per_slot
+ */
+export function computeCommitteeCountPq(
+  config: Pick<ChainConfig, "X_MAX_COMMITTEE_COUNT_PER_SLOT" | "X_COMMITTEE_COUNTS">,
+  epoch: Epoch,
+  activeValidatorCount: number
+): number {
+  const counts = config.X_COMMITTEE_COUNTS;
+  if (counts.length > 0) {
+    return counts[intDiv(epoch, X_COMMITTEE_COUNT_EPOCHS) % counts.length];
+  }
+  return computeCommitteeCount(activeValidatorCount, config.X_MAX_COMMITTEE_COUNT_PER_SLOT);
+}
+
+function buildCommitteesFromShuffling(shuffling: Uint32Array, committeesPerSlot: number): Uint32Array[][] {
   const activeValidatorCount = shuffling.length;
-  const committeesPerSlot = computeCommitteeCount(activeValidatorCount, maxCommitteesPerSlot);
   const committeeCount = committeesPerSlot * SLOTS_PER_EPOCH;
 
   const committees = new Array<Uint32Array[]>(SLOTS_PER_EPOCH);
@@ -97,6 +116,7 @@ function buildCommitteesFromShuffling(shuffling: Uint32Array, maxCommitteesPerSl
 }
 
 export function computeEpochShuffling(
+  config: ChainConfig,
   // TODO: (@matthewkeil) remove state/epoch and pass in seed to clean this up
   state: BeaconStateAllForks,
   activeIndices: Uint32Array,
@@ -108,7 +128,7 @@ export function computeEpochShuffling(
   const isPq = (state.type as unknown) === ssz.pq.BeaconState;
   const committees = buildCommitteesFromShuffling(
     shuffling,
-    isPq ? MAX_COMMITTEES_PER_SLOT_PQ : MAX_COMMITTEES_PER_SLOT
+    isPq ? computeCommitteeCountPq(config, epoch, shuffling.length) : computeCommitteeCount(shuffling.length)
   );
   return {
     epoch,

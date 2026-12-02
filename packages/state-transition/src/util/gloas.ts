@@ -209,7 +209,7 @@ export function initializePtcWindow(state: CachedBeaconStateFulu): Uint32Array[]
     const epoch = currentEpoch + epochOffset;
     const shuffling =
       state.epochCtx.getShufflingAtEpochOrNull(epoch) ??
-      computeEpochShuffling(state, getActiveValidatorIndices(state, epoch), epoch);
+      computeEpochShuffling(state.config, state, getActiveValidatorIndices(state, epoch), epoch);
 
     ptcWindow.push(
       ...computePayloadTimelinessCommitteesForEpoch(

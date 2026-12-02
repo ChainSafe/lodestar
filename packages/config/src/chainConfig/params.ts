@@ -155,6 +155,8 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     AGGREGATION_CUTOFF_BPS: pqForkRelevant,
     AGGREGATE_DUE_BPS_PQ: pqForkRelevant,
     AGGREGATOR_DELAY_BPS: pqForkRelevant,
+    X_MAX_COMMITTEE_COUNT_PER_SLOT: pqForkRelevant,
+    X_COMMITTEE_COUNTS: pqForkRelevant,
     // heze
     HEZE_FORK_VERSION: hezeForkRelevant,
     HEZE_FORK_EPOCH: hezeForkRelevant,

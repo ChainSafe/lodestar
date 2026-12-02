@@ -106,4 +106,29 @@ describe("chainConfig JSON", () => {
 
     expect(() => chainConfigFromJson(json)).toThrow("expected non-negative safe integer");
   });
+
+  it("Committee counts are an array of decimal strings", () => {
+    const rotating = {...chainConfig, PQ_FORK_EPOCH: 0, X_COMMITTEE_COUNTS: [4, 2, 1]};
+
+    const json = chainConfigToJson(rotating);
+
+    expect(json.X_COMMITTEE_COUNTS).toEqual(["4", "2", "1"]);
+    expect(chainConfigToJson(chainConfig).X_COMMITTEE_COUNTS).toEqual([]);
+    expect(chainConfigFromJson(json)).toEqual(rotating);
+  });
+
+  it.each([
+    ["a scalar", "4"],
+    ["a number entry", [4, 2]],
+    ["a negative entry", ["-1"]],
+    ["a hex entry", ["0x4"]],
+    ["a padded entry", ["04"]],
+    ["a fractional entry", ["2.0"]],
+    ["an entry above max safe integer", ["18446744073709551615"]],
+  ])("Committee counts reject %s", (_name, counts) => {
+    const json: Record<string, unknown> = chainConfigToJson(chainConfig);
+    json.X_COMMITTEE_COUNTS = counts;
+
+    expect(() => chainConfigFromJson(json)).toThrow("Invalid X_COMMITTEE_COUNTS");
+  });
 });

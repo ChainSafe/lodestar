@@ -197,7 +197,7 @@ export function initializeAggregationCommitteeWindow(state: CachedBeaconStateAll
     const epoch = state.epochCtx.epoch + epochOffset;
     const shuffling =
       state.epochCtx.getShufflingAtEpochOrNull(epoch) ??
-      computeEpochShuffling(state, getActiveValidatorIndices(state, epoch), epoch);
+      computeEpochShuffling(state.config, state, getActiveValidatorIndices(state, epoch), epoch);
     window.push(
       ...computeAggregationCommitteesForEpoch(
         state,

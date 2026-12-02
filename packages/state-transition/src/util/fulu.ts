@@ -33,7 +33,7 @@ export function initializeProposerLookahead(state: CachedBeaconStateElectra): Va
         activeIndices = getActiveValidatorIndices(state, epoch);
       }
 
-      shuffling = computeEpochShuffling(state, activeIndices, epoch);
+      shuffling = computeEpochShuffling(state.config, state, activeIndices, epoch);
     }
 
     lookahead.push(...computeProposerIndices(ForkSeq.fulu, state, shuffling, epoch));
