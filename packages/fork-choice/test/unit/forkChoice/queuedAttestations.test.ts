@@ -104,7 +104,7 @@ describe("Forkchoice / queued attestations", () => {
     expect(() => forkChoice.updateTime(4)).not.toThrow();
   });
 
-  it("applies attestations of a past slot queued after attestations of a later slot", () => {
+  it("counts eligible votes even when a later slot is first in the queue", () => {
     const {forkChoice, root1, root2} = setup();
 
     // Already applied vote for the block at slot 2

@@ -2228,8 +2228,10 @@ export class ForkChoice implements IForkChoice {
    * Add a validator's latest message to the tracked votes.
    * Keep voteCurrentIndices and voteNextIndices the same length, as required by computeDeltas().
    *
-   * A queued vote whose root was pruned can still supersede an older vote.
-   * Passing null lets computeDeltas remove the old weight without adding weight to another node.
+   * Callers pass the attestation slot on every fork. Before Gloas, votes are compared by epoch
+   * and the caller passes FULL (Fulu embeds the payload in the block). From Gloas, votes are
+   * compared by slot and the caller passes the payload status supported by the attestation.
+   * https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/gloas/fork-choice.md#modified-update_latest_messages
    */
   private addLatestMessage(
     validatorIndex: ValidatorIndex,
@@ -2237,9 +2239,12 @@ export class ForkChoice implements IForkChoice {
     nextRoot: RootHex | null,
     nextPayloadStatus: PayloadStatus
   ): void {
+    // A null root means the queued vote's block was pruned after validation. If the vote is newer,
+    // NULL_VOTE_INDEX lets computeDeltas remove the previous vote's weight without crediting a new block.
     const nextIndex =
       nextRoot === null ? NULL_VOTE_INDEX : this.protoArray.getNodeIndexByRootAndStatus(nextRoot, nextPayloadStatus);
     if (nextIndex === undefined) {
+      // A supplied root must resolve to the node for the attestation's payload status.
       throw new Error(`Could not find proto index for nextRoot ${nextRoot} with payloadStatus ${nextPayloadStatus}`);
     }
 
