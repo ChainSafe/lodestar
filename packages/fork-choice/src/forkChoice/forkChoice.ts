@@ -1423,15 +1423,6 @@ export class ForkChoice implements IForkChoice {
   prune(finalizedRoot: RootHex): ProtoBlock[] {
     const prunedNodes = this.protoArray.maybePrune(finalizedRoot);
     const prunedCount = prunedNodes.length;
-    if (prunedCount > 0) {
-      for (const byRoot of this.queuedAttestations.values()) {
-        for (const blockRoot of byRoot.keys()) {
-          if (!this.protoArray.hasBlock(blockRoot)) {
-            byRoot.delete(blockRoot);
-          }
-        }
-      }
-    }
     for (let i = 0; i < this.voteNextSlots.length; i++) {
       const currentIndex = this.voteCurrentIndices[i];
 
@@ -2289,6 +2280,10 @@ export class ForkChoice implements IForkChoice {
         this.queuedAttestations.delete(slot);
         for (const [blockRoot, validatorVotes] of byRoot.entries()) {
           const blockRootHex = blockRoot;
+          // The block may have been pruned by finalization since the attestations were queued
+          if (!this.protoArray.hasBlock(blockRootHex)) {
+            continue;
+          }
           for (const [validatorIndex, payloadStatus] of validatorVotes.entries()) {
             // equivocatingIndices was checked in onAttestation
             this.addLatestMessage(validatorIndex, slot, blockRootHex, payloadStatus);

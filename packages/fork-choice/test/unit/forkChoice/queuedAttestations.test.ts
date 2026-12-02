@@ -59,6 +59,23 @@ describe("Forkchoice / queued attestations", () => {
     expect(protoArray.nodes.find((node) => node.blockRoot === root2)?.weight).toBeGreaterThan(0);
   });
 
+  it("does not throw on the next slot if an attestation with already validated data is queued after pruning", () => {
+    const {forkChoice, store, root1, root2} = setup();
+
+    forkChoice.onAttestation(toAttestation(3, root1, [0]), "0xatt");
+
+    const checkpoint = {epoch: genesisEpoch, root: fromHexString(root2), rootHex: root2};
+    store.justified = {...store.justified, checkpoint};
+    store.finalizedCheckpoint = checkpoint;
+    forkChoice.setPruneThreshold(0);
+    forkChoice.prune(root2);
+
+    // Same attestation data as above, validation is skipped and the attestation is queued again
+    forkChoice.onAttestation(toAttestation(3, root1, [1]), "0xatt");
+
+    expect(() => forkChoice.updateTime(4)).not.toThrow();
+  });
+
   it("applies attestations of a past slot queued after attestations of a later slot", () => {
     const {forkChoice, root1, root2} = setup();
 
