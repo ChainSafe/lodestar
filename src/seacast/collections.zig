@@ -15,9 +15,6 @@ pub const max_chunks: usize = 256;
 
 pub const Error = error{Full};
 
-/// Field-wise equality that honours a type's own
-/// `eql(*const T, *const T) bool`, so that a container with unused storage
-/// (`InlineVec`) compares by its contents.
 pub fn deepEql(a: anytype, b: @TypeOf(a)) bool {
     const T = @TypeOf(a);
     switch (@typeInfo(T)) {
@@ -49,23 +46,19 @@ pub fn deepEql(a: anytype, b: @TypeOf(a)) bool {
     }
 }
 
-/// The same for every run with the same `seed`: no address. A peer chooses
-/// the bytes of group keys and chunk ids, so a table's seed is the node's
-/// secret: without it a probe run cannot be aimed.
+/// Seeded with the node's secret: peers choose the bytes of keys.
 pub fn hash(seed: u64, key: anytype) u64 {
     var hasher = std.hash.Wyhash.init(seed);
     std.hash.autoHash(&hasher, key);
     return hasher.final();
 }
 
-/// The seed of table `table` of a node whose secret is `secret`.
 pub fn tableSeed(secret: u64, table: u64) u64 {
     var hasher = std.hash.Wyhash.init(secret);
     hasher.update(std.mem.asBytes(&std.mem.nativeToLittle(u64, table)));
     return hasher.final();
 }
 
-/// The passes over a table that stop and resume, each with its own place.
 pub const Pass = enum(u2) { reclaim, periodic, prompt };
 const sweep_count: usize = 3;
 
@@ -73,7 +66,6 @@ pub fn charge(budget: *u32, cost: usize) void {
     budget.* -|= std.math.cast(u32, cost) orelse std.math.maxInt(u32);
 }
 
-/// A fixed-capacity list held in place.
 pub fn InlineVec(comptime T: type, comptime cap: usize) type {
     return struct {
         len: usize = 0,
@@ -179,7 +171,6 @@ pub fn InlineVec(comptime T: type, comptime cap: usize) type {
     };
 }
 
-/// A list of a capacity fixed at `init`.
 pub fn PreallocVec(comptime T: type) type {
     return struct {
         buf: []T,
@@ -263,14 +254,11 @@ pub fn PreallocVec(comptime T: type) type {
     };
 }
 
-/// A FIFO ring of a capacity fixed at `init`.
 pub fn PreallocDeque(comptime T: type) type {
     return struct {
         slots: []T,
         head: usize = 0,
         len: usize = 0,
-        /// The items taken off the front since `init`: an item's place in
-        /// the count of all that were pushed is `popped` and its index.
         popped: u64 = 0,
 
         const Self = @This();
@@ -339,7 +327,6 @@ pub fn PreallocDeque(comptime T: type) type {
             return &self.slots[self.physical(index)];
         }
 
-        /// Takes out the item at `index`, keeping the order of the rest.
         pub fn remove(self: *Self, index: usize) ?T {
             if (index >= self.len) return null;
             const removed = self.slots[self.physical(index)];
@@ -350,7 +337,6 @@ pub fn PreallocDeque(comptime T: type) type {
             return removed;
         }
 
-        /// Keeps the items `keep` accepts, in order.
         pub fn retain(
             self: *Self,
             context: anytype,
@@ -394,17 +380,13 @@ pub fn PreallocDeque(comptime T: type) type {
     };
 }
 
-/// The place of a pass over a `PreallocDeque` that is pushed at the back
-/// and popped at the front and no other way, so that no item moves. A pass
-/// shows each item that waited when it began, a unit of the budget each,
-/// and ends within that many units whatever is pushed or popped between its
-/// steps.
+/// A pass over a deque that is only pushed at the back and popped at the front, so no item moves.
+/// It ends within the items that waited when it began, whatever is pushed or popped between steps.
 pub const DequeSweep = struct {
     next: u64 = 0,
     end: u64 = 0,
     running: bool = false,
 
-    /// `visit` may change the item in place. `true` once the pass is done.
     pub fn step(
         self: *DequeSweep,
         deque: anytype,
@@ -429,24 +411,14 @@ pub const DequeSweep = struct {
     }
 };
 
-/// The furthest from its home bucket a key is kept, and so the most buckets
-/// a lookup, an insertion or a removal reads.
 pub const max_probe_len: usize = 128;
 
-/// A map of a capacity fixed at `init`. The entries are in slots that never
-/// move; a table of buckets, at most half full, finds a key's slot by linear
-/// probing from its home bucket.
+/// A map of fixed capacity. Entries sit in slots that never move; buckets, at most half full, are
+/// probed linearly from the key's home.
 ///
-/// Every operation reads `max_probe_len` buckets at most, whatever the keys
-/// (rule R9): a key is kept no further than that from its home, each home
-/// knows how far its keys reach, and a removal moves nothing. A new key is
-/// refused with `error.Full` when the map is full or, in a table of more
-/// buckets than `max_probe_len`, when the run from its home has no bucket
-/// free: with a secret seed that takes a run no honest load makes, so
-/// `hasRoom` of the key, not `isFull`, tells whether `put` will take it.
-///
-/// Iteration and `sweep` go in slot order: the order of the operations
-/// alone, whatever the seed.
+/// Every operation reads at most `max_probe_len` buckets whatever the keys. A new key is refused with
+/// `error.Full` when the map is full or the run from its home has no free bucket, so `hasRoom(key)`,
+/// not `isFull`, tells whether `put` will take it. Iteration and `sweep` go in slot order.
 pub fn PreallocMap(comptime K: type, comptime V: type) type {
     return struct {
         cap: usize,
@@ -454,16 +426,12 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
         mask: usize,
         seed: u64,
         cursors: [sweep_count]usize = @splat(0),
-        /// By bucket: the slot of its entry, and how far that entry is from
-        /// its home.
         index: []u32,
         dist: []u8,
-        /// By home bucket: the furthest any entry of that home is from it.
         reach: []u8,
         slots: []Slot,
         live: []bool,
         bucket_of: []u32,
-        /// The free slots, the next to take last.
         free: []u32,
 
         const Self = @This();
@@ -555,7 +523,6 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             return @as(usize, @truncate(hash(self.seed, key))) & self.mask;
         }
 
-        /// The slot of `key`.
         fn find(self: *const Self, key: K) ?u32 {
             assert(self.count <= self.cap);
             const from = self.home(key);
@@ -564,15 +531,12 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             for (0..far + 1) |d| {
                 const bucket = (from + d) & self.mask;
                 const slot = self.index[bucket];
-                // Of this home only: an entry of another is at another
-                // distance from its own.
                 if (slot == no_slot or self.dist[bucket] != d) continue;
                 if (deepEql(self.slots[slot].key, key)) return slot;
             }
             return null;
         }
 
-        /// How far from `from` the first free bucket is, within reach.
         fn vacancy(self: *const Self, from: usize) ?usize {
             for (0..self.probeLen()) |d| {
                 if (self.index[(from + d) & self.mask] == no_slot) return d;
@@ -586,8 +550,6 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             return slot;
         }
 
-        /// A slot for `key`, which the map does not hold, its value not
-        /// yet written.
         fn addKey(self: *Self, key: K) Error!u32 {
             if (self.count >= self.cap) return error.Full;
             const from = self.home(key);
@@ -616,7 +578,6 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             self.free[self.cap - self.count] = slot;
             self.count -= 1;
             if (d < self.reach[from]) return;
-            // The home's furthest entry went: its reach is the next one's.
             var far = d;
             while (far > 0) : (far -= 1) {
                 const at = (from + far) & self.mask;
@@ -625,8 +586,6 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             self.reach[from] = @intCast(far);
         }
 
-        /// The most buckets a lookup reads now: one more than the furthest
-        /// any key is from its home.
         pub fn longestProbe(self: *const Self) usize {
             return @as(usize, std.mem.max(u8, self.reach)) + 1;
         }
@@ -635,12 +594,10 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             return self.find(key) != null;
         }
 
-        /// The slot of `key`: its own while the key is in the map.
         pub fn slotOf(self: *const Self, key: K) ?u32 {
             return self.find(key);
         }
 
-        /// The entry in `slot`, which holds one.
         pub fn atSlot(self: *Self, slot: u32) *Slot {
             assert(self.live[slot]);
             return &self.slots[slot];
@@ -660,13 +617,11 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             return &self.slots[slot].value;
         }
 
-        /// Whether `put` of `key` would be taken.
         pub fn hasRoom(self: *const Self, key: K) bool {
             if (self.find(key) != null) return true;
             return self.count < self.cap and self.vacancy(self.home(key)) != null;
         }
 
-        /// Returns the value `key` had.
         pub fn put(self: *Self, key: K, value: V) Error!?V {
             if (self.find(key)) |slot| {
                 const previous = self.slots[slot].value;
@@ -677,15 +632,12 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             return null;
         }
 
-        /// The value of `key`, which is `default` if it had none.
         pub fn getOrPut(self: *Self, key: K, default: V) Error!*V {
             const slot = self.find(key) orelse try self.add(key, default);
             return &self.slots[slot].value;
         }
 
-        /// The value of `key`, with whether it is new: one that is new is
-        /// not written yet, and the caller writes it where it is. For a
-        /// value too large to pass.
+        /// A new value is not written yet: the caller writes it in place.
         pub fn getOrAdd(self: *Self, key: K) Error!struct { value: *V, fresh: bool } {
             if (self.find(key)) |slot| return .{ .value = &self.slots[slot].value, .fresh = false };
             const slot = try self.addKey(key);
@@ -699,8 +651,7 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             return value;
         }
 
-        /// Keeps the entries `keep` accepts. `keep` sees each entry once and
-        /// must not touch the map.
+        /// `keep` must not touch the map.
         pub fn retain(
             self: *Self,
             context: anytype,
@@ -713,16 +664,9 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             }
         }
 
-        /// `retain` in steps: takes up pass `which` where it stopped and
-        /// goes on while `budget` lasts, an entry or 64 free slots a unit.
-        /// `true` once the pass has seen every slot; the next call starts
-        /// another.
-        ///
-        /// A pass ends within `capacity + capacity / 64 + 1` units,
-        /// whatever is put or removed between its steps: its place only
-        /// goes forward, and no entry changes slot. An entry that was in
-        /// the map when the pass began and is still in it is seen once; one
-        /// put since may be seen or not. `keep` must not touch the map.
+        /// `retain` in steps of `budget`, an entry or 64 free slots a unit, resuming pass `which`. `true` once
+        /// every slot was seen. A pass ends within `capacity + capacity / 64 + 1` units whatever is put or
+        /// removed between steps. `keep` must not touch the map.
         pub fn sweep(
             self: *Self,
             which: Pass,
@@ -792,7 +736,6 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
     };
 }
 
-/// A set of a capacity fixed at `init`: as `PreallocMap`.
 pub fn PreallocSet(comptime T: type) type {
     return struct {
         map: Map,
@@ -839,7 +782,6 @@ pub fn PreallocSet(comptime T: type) type {
             return self.map.hasRoom(item);
         }
 
-        /// `true` if added, `false` if it was there.
         pub fn insert(self: *Self, item: T) Error!bool {
             return (try self.map.put(item, {})) == null;
         }
@@ -861,7 +803,6 @@ pub fn PreallocSet(comptime T: type) type {
             self.map.retain(context, Adapter.call);
         }
 
-        /// As `PreallocMap.sweep`.
         pub fn sweep(
             self: *Self,
             which: Pass,
@@ -892,17 +833,11 @@ pub fn PreallocSet(comptime T: type) type {
     };
 }
 
-/// One record a connection, indexed by `PeerId`. Every slot exists from
-/// `init`; a closed slot stays for the next connection with its id.
-///
-/// The host keeps every `PeerId` below the capacity: a method taking one
-/// asserts it.
+/// One record a connection, indexed by `PeerId`, which the host keeps below the capacity.
 pub fn PeerSlab(comptime T: type) type {
     return struct {
         slots: []T,
         live: []bool,
-        /// `live` as a bitmask, a bit a peer: what a row of `PeerSets` is
-        /// masked with.
         live_words: []u64,
         generation: []u32,
 
@@ -961,15 +896,12 @@ pub fn PeerSlab(comptime T: type) type {
             return if (self.live[i]) &self.slots[i] else null;
         }
 
-        /// Whether `peer`'s id has had every connection its generations
-        /// can tell apart, `maxInt(u32)` of them: it is opened no more, so
-        /// that no stamp is ever given out twice.
+        /// A peer id that used all `maxInt(u32)` generations is never opened again: no stamp names two connections.
         pub fn retired(self: *const Self, peer: PeerId) bool {
             const i = self.indexOf(peer);
             return !self.live[i] and self.generation[i] == std.math.maxInt(u32);
         }
 
-        /// Opens `peer`'s slot. `false` if it was open, or is retired.
         pub fn open(self: *Self, peer: PeerId) bool {
             const i = self.indexOf(peer);
             if (self.live[i] or self.generation[i] == std.math.maxInt(u32)) return false;
@@ -983,8 +915,7 @@ pub fn PeerSlab(comptime T: type) type {
             return .init(peer, self.generation[self.indexOf(peer)]);
         }
 
-        /// The peer of `id`, if the connection `id` was stamped for is open.
-        /// Total: an id may come back from outside the node.
+        /// Total: `id` may be any value.
         pub fn resolve(self: *const Self, id: GenerationPeerId) ?PeerId {
             const peer = id.peerId();
             if (peer >= self.slots.len) return null;
@@ -992,7 +923,6 @@ pub fn PeerSlab(comptime T: type) type {
             return if (self.live[i] and self.generation[i] == id.generation()) peer else null;
         }
 
-        /// Closes `peer`'s slot and returns it, for the caller to reset.
         pub fn close(self: *Self, peer: PeerId) ?*T {
             const i = self.indexOf(peer);
             if (!self.live[i]) return null;
@@ -1001,7 +931,6 @@ pub fn PeerSlab(comptime T: type) type {
             return &self.slots[i];
         }
 
-        /// The open slots, in peer id order.
         pub fn iterator(self: *Self) Iterator {
             return .{ .slab = self };
         }
@@ -1021,12 +950,10 @@ pub fn PeerSlab(comptime T: type) type {
     };
 }
 
-/// Words of a bitmask of `max_peers` bits, at least one.
 pub fn peerWords(max_peers: usize) usize {
     return @max(1, std.math.divCeil(usize, max_peers, 64) catch unreachable);
 }
 
-/// The peers of word `w` of a bitmask row, in peer id order.
 pub const WordBits = struct {
     w: usize,
     left: u64,
@@ -1043,7 +970,6 @@ pub fn wordBits(w: usize, word: u64) WordBits {
     return .{ .w = w, .left = word };
 }
 
-/// The peers of a bitmask row, in peer id order.
 pub const PeerBits = struct {
     row: []const u64,
     w: usize = 0,
@@ -1071,12 +997,8 @@ pub fn peerBits(row: []const u64) PeerBits {
     return .{ .row = row };
 }
 
-/// Sets of peers by key: a bitmask of `max_peers` bits a key, all in one
-/// block. A key holds a row while its set is not empty. With no row free a
-/// new key is refused with `error.Full`.
-///
-/// The host keeps every `PeerId` below `max_peers`: a method taking one
-/// asserts it.
+/// Sets of peers by key, a bitmask row a key. A key holds a row while its set is not empty; with no
+/// row free a new key is refused with `error.Full`. `PeerId` is below `max_peers`.
 pub fn PeerSets(comptime K: type) type {
     return struct {
         rows: Rows,
@@ -1124,7 +1046,6 @@ pub fn PeerSets(comptime K: type) type {
             self.* = undefined;
         }
 
-        /// Words a row.
         pub fn width(self: *const Self) usize {
             return self.row_width;
         }
@@ -1133,7 +1054,6 @@ pub fn PeerSets(comptime K: type) type {
             return self.rows.isEmpty();
         }
 
-        /// The keys with a set.
         pub fn len(self: *const Self) usize {
             return self.rows.len();
         }
@@ -1142,7 +1062,6 @@ pub fn PeerSets(comptime K: type) type {
             return self.rows.containsKey(key);
         }
 
-        /// Whether `insert` would take a peer under `key`.
         pub fn hasRoom(self: *const Self, key: K) bool {
             return self.rows.containsKey(key) or (self.free_len > 0 and self.rows.hasRoom(key));
         }
@@ -1179,7 +1098,6 @@ pub fn PeerSets(comptime K: type) type {
             return @as(u64, 1) << @intCast(peer % 64);
         }
 
-        /// Drops the set of `key`.
         pub fn removeKey(self: *Self, key: K) void {
             const row_index = self.rows.remove(key) orelse return;
             @memset(self.rowWords(row_index), 0);
@@ -1204,7 +1122,6 @@ pub fn PeerSets(comptime K: type) type {
             return words[w];
         }
 
-        /// The peers of `key`, in peer id order.
         pub fn iterator(self: *const Self, key: K) PeerBits {
             return peerBits(self.row(key) orelse &.{});
         }
@@ -1228,7 +1145,6 @@ pub fn PeerSets(comptime K: type) type {
             self.rowWords(row_index)[w] |= bitOf(peer);
         }
 
-        /// Takes `peer` out of the set of `key`. Returns whether it was in it.
         pub fn remove(self: *Self, key: K, peer: PeerId) bool {
             const w = self.wordOf(peer);
             const row_index = (self.rows.get(key) orelse return false).*;
@@ -1242,7 +1158,6 @@ pub fn PeerSets(comptime K: type) type {
             return was;
         }
 
-        /// Takes `peer` out of every set.
         pub fn removePeer(self: *Self, peer: PeerId) void {
             const All = struct {
                 fn of(_: void, _: *const K) bool {
@@ -1252,7 +1167,6 @@ pub fn PeerSets(comptime K: type) type {
             self.removePeerIf(peer, {}, All.of);
         }
 
-        /// Takes `peer` out of the sets of the keys `of` accepts.
         pub fn removePeerIf(
             self: *Self,
             peer: PeerId,
@@ -1278,8 +1192,7 @@ pub fn PeerSets(comptime K: type) type {
             self.rows.retain(&pass, Sweep.keep);
         }
 
-        /// As `PreallocMap.sweep`, over the sets: `keep` may clear bits of a
-        /// set's `row`. A set it refuses, or leaves empty, goes.
+        /// As `PreallocMap.sweep`. `keep` may clear bits of `row`; a set it refuses or leaves empty goes.
         pub fn sweep(
             self: *Self,
             which: Pass,
@@ -1303,7 +1216,6 @@ pub fn PeerSets(comptime K: type) type {
             return self.rows.sweep(which, budget, &step, Step.keepRow);
         }
 
-        /// Keeps the sets of the keys `keep` accepts.
         pub fn retainKeys(
             self: *Self,
             context: anytype,

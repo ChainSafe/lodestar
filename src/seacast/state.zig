@@ -1,6 +1,3 @@
-//! The records the node's tables are made of (seacast.md 3,
-//! seacast-lite.md 8.1).
-
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -44,28 +41,23 @@ const TypeId = types.TypeId;
 pub const max_gossip_groups: usize = 64;
 pub const max_gossip_windows: usize = 8;
 
-/// What `nextToSend` gives a peer's writer (seacast.md 4.11).
 pub fn DispatchOutcome(comptime Buffer: type) type {
     return union(enum) {
         send: message.QueueEntry(Buffer),
-        /// In the line for window bytes: the peer is made ready again when
-        /// its turn comes.
+        /// In the line for window bytes; made ready again at its turn.
         wait,
-        /// The call's steps ran out with more to look at (`writer_steps`):
-        /// the peer stays ready and nothing owed to it is lost.
+        /// `writer_steps` ran out; the peer stays ready and nothing owed is lost.
         again,
         empty,
     };
 }
 
-/// What waits in a lane, with the cancel epoch it was queued in: one whose
-/// group was cancelled in that epoch or a later one is never written.
+/// An item is never written once its group is cancelled in or after `epoch`.
 pub const Waiting = struct {
     item: Queued,
     epoch: u64,
 
-    /// The group whose cancelling takes the item with it. A holding still
-    /// leaves (seacast-lite.md 8.1).
+    /// A holding is not cancelled with its group (seacast-lite.md 8.1).
     pub fn cancelGroup(self: *const Waiting) ?GroupId {
         return switch (self.item) {
             .chunk => |chunk| chunk.group,
@@ -81,27 +73,18 @@ pub const Waiting = struct {
 pub const OwedGroup = struct {
     group: GroupId,
     epoch: u64,
-    /// Of an answer: what it was counted for (`message.ServeCredit`).
     credit: message.ServeCredit = .{},
-    /// Of an answer: its index. An answer that was counted for something
-    /// is owed here whatever its group's size, so that what it was
-    /// counted for stays with it (rule R11). Below `max_bitmap_bits`.
+    /// Below `max_bitmap_bits`. An answer counted for something keeps its `credit` here (rule R11).
     index: u16 = 0,
 };
 
-/// The two-lane send queue of one peer (seacast-lite.md 7, 8.2).
 pub const PeerQueue = struct {
     urgent: PreallocDeque(Waiting),
     normal: PreallocVec(Waiting),
     max_entries: usize,
-    /// The offers and the answers a full queue refused, of the groups of one
-    /// chunk, oldest first. Full, the oldest goes.
     owed_single: PreallocDeque(OwedGroup),
     owed_single_answers: PreallocDeque(OwedGroup),
-    /// JOINs, GRAFTs and PRUNEs a full queue refused, and those handed over
-    /// since, in order.
     owed_relations: PreallocDeque(Control),
-    /// The cancellations the lanes were last cleared of.
     cleared: u64 = 0,
 
     pub fn init(
@@ -162,9 +145,7 @@ pub const PeerQueue = struct {
     }
 };
 
-/// Indices of groups of more than one chunk owed to peers. Every peer has
-/// its own equal share of the pairs, so what is owed to one takes no room
-/// of another's, and a peer's lowest pair is found in its share alone.
+/// Every peer has an equal share of the entries, so what one is owed takes no room of another's.
 pub const Owed = struct {
     entries: []Entry,
     counts: []u32,
@@ -192,7 +173,6 @@ pub const Owed = struct {
         self.* = undefined;
     }
 
-    /// What `peer` is owed, in no order.
     pub fn of(self: *const Owed, peer: PeerId) []Entry {
         assert(peer < self.counts.len);
         const p: usize = @intCast(peer);
@@ -220,8 +200,7 @@ pub const Owed = struct {
         return &self.of(peer)[at];
     }
 
-    /// `error.Full`: the pair is past the peer's share, and nothing is owed
-    /// of it.
+    /// `error.Full`: past the peer's share.
     pub fn add(self: *Owed, peer: PeerId, group: GroupId, bits: *const Bitmap, epoch: u64) Error!void {
         if (bits.isEmpty()) return;
         if (self.get(peer, &group)) |entry| {
@@ -235,7 +214,6 @@ pub const Owed = struct {
         self.counts[p] += 1;
     }
 
-    /// The lowest group id owed to `peer` and the lowest index owed of it.
     pub fn lowest(self: *const Owed, peer: PeerId) ?GroupIndex {
         var best: ?GroupIndex = null;
         for (self.of(peer)) |*entry| {
@@ -266,32 +244,18 @@ pub const Owed = struct {
     }
 };
 
-/// Everything kept of one connection by the peer alone, or by peer and type
-/// (seacast.md 3). Reset when the connection closes.
 pub const Peer = struct {
-    /// The connection's node, taken at `connectPeer`.
     node_id: NodeId = @splat(0),
     join_recv: PreallocMap(TypeId, Join),
     join_sent: PreallocMap(TypeId, Join),
-    /// The last pass over peers that took this one (`Node.mark`).
     mark: u64 = 0,
-    /// What this node holds was not all told the peer when it entered a
-    /// relation, its queue and what it is owed having had no room
-    /// (`Node.joins_unserved`); its writer has taken everything since;
-    /// and the pass under way tells it the rest.
     joins_unserved: bool = false,
     joins_drained: bool = false,
     joins_retold: bool = false,
-    /// A table of the join announcements had no room for the peer: the
-    /// relations it is in are looked through for it again, a heartbeat on
-    /// (`gossip.rescanJoins`), and `joins_refused` says the tables had
-    /// none then either.
     joins_dirty: bool = false,
     joins_refused: bool = false,
-    /// The types the peer took its JOIN back for (`onLeave`), a bit a type
-    /// id, whose relations, GRAFTs and backoffs are still being cleared,
-    /// and the reclaim lap they are clean after. Such a link does not count
-    /// again before.
+    /// The types the peer left, a bit a type id, whose relations are still being cleared, and the
+    /// reclaim lap they are clean after. Such a link does not count again before.
     leaving: [4]u64 = @splat(0),
     leaving_lap: u64 = 0,
 
@@ -315,31 +279,19 @@ pub const Peer = struct {
     }
 };
 
-/// A set of peers, named by how it is read from the node's bitmasks, a word
-/// at a time: nothing is copied out of the node.
 pub const PeerSet = union(enum) {
-    /// The links of a type (`links(T)`).
     links: TypeId,
-    /// The peers that push us a type, family and colour (`in_pushers`).
     in: RelationSet,
-    /// The peers we push a type, family and colour (`out_pushees`).
     out: RelationSet,
-    /// The peers in one direction only of a type, family and colour.
     one_way: RelationSet,
-    /// The links that push us a family in any of the type's colours
-    /// (`suppression_scope`); the last field is the number of colours.
+    /// `scope` and `unrelated`: the last field is the number of colours.
     scope: RelationSet,
-    /// The links in no relation of a family, in any of the type's colours.
     unrelated: RelationSet,
-    /// The peers with a standing request for a chunk.
     standing: GroupIndex,
-    /// The peers that claim a whole group.
     claims: GroupId,
-    /// The askers whose probe of our claim waits for a chunk not yet stored.
     probe_waiting: GroupIndex,
 };
 
-/// A candidate of a push, with what `choosePush` orders it by.
 pub const PushCand = struct {
     unproven: bool,
     known: u32,
@@ -347,14 +299,10 @@ pub const PushCand = struct {
     peer: PeerId,
 };
 
-/// A type, family and colour.
 pub const RelationSet = struct { TypeId, FamilyId, Colour };
 
-/// A push relation: peer, type, family, colour.
 pub const RelationKey = struct { PeerId, TypeId, FamilyId, Colour };
 
-/// One direction of the push relations (`push_in` or `push_out`,
-/// seacast.md 3): the peers of each type, family and colour as a bitmask.
 pub const Relations = struct {
     sets: PeerSets(RelationSet),
     count_held: usize = 0,
@@ -380,12 +328,10 @@ pub const Relations = struct {
         return self.sets.contains(.{ key[1], key[2], key[3] }, key[0]);
     }
 
-    /// Whether `insert` would keep the relation: admission, before a yes.
     pub fn hasRoom(self: *const Relations, key: RelationKey) bool {
         return self.sets.hasRoom(.{ key[1], key[2], key[3] });
     }
 
-    /// `true` if added, `false` if it was held.
     pub fn insert(self: *Relations, key: RelationKey) Error!bool {
         const set: RelationSet = .{ key[1], key[2], key[3] };
         if (self.sets.contains(set, key[0])) return false;
@@ -394,15 +340,12 @@ pub const Relations = struct {
         return true;
     }
 
-    /// Whether the relation was held.
     pub fn remove(self: *Relations, key: RelationKey) bool {
         const held = self.sets.remove(.{ key[1], key[2], key[3] }, key[0]);
         if (held) self.count_held -= 1;
         return held;
     }
 
-    /// Takes out of every relation the peers that are not linked for its
-    /// type, in steps: a relation is a link's, and goes with it.
     pub fn sweepPeers(self: *Relations, which: Pass, budget: *u32, linked: *const PeerSets(TypeId)) bool {
         const Step = struct {
             linked: *const PeerSets(TypeId),
@@ -425,12 +368,10 @@ pub const Relations = struct {
         return done;
     }
 
-    /// Word `w` of the peers of a type, family and colour.
     pub fn word(self: *const Relations, set: RelationSet, w: usize) u64 {
         return self.sets.word(set, w);
     }
 
-    /// Word `w` of the peers of a type and family in any of its `m` colours.
     pub fn familyWord(self: *const Relations, t: TypeId, fam: FamilyId, m: Colour, w: usize) u64 {
         var result: u64 = 0;
         for (0..m) |c| result |= self.sets.word(.{ t, fam, @intCast(c) }, w);
@@ -441,7 +382,6 @@ pub const Relations = struct {
         return self.sets.count(set);
     }
 
-    /// Whether `peer` is in any relation. A walk over the keys.
     pub fn related(self: *const Relations, peer: PeerId) bool {
         var it = self.sets.keys();
         while (it.next()) |key| {
@@ -450,8 +390,6 @@ pub const Relations = struct {
         return false;
     }
 
-    /// The relations of `peer`, of type `t` only if one is given, by a walk
-    /// over the keys.
     pub fn of(self: *const Relations, peer: PeerId, t: ?TypeId) OfPeer {
         return .{ .relations = self, .keys = self.sets.keys(), .peer = peer, .type_id = t };
     }
@@ -477,27 +415,23 @@ pub const Relations = struct {
         return self.sets.keys();
     }
 
-    /// The peers of a type, family and colour, in peer id order.
     pub fn peers(self: *const Relations, set: RelationSet) PeerBits {
         return self.sets.iterator(set);
     }
 };
 
-/// The bitmaps of a group's record. Each is unset until it is first written.
 pub const GroupBits = enum(u3) {
     received,
     rebuilt,
     mine,
     interest,
-    /// As a source: the indices acknowledged.
     origin,
 
     const count: usize = 5;
 };
 
-/// How our probe of a claimant ended (`settle_probe`).
+/// `none`: the probe was not written in time, or the claimant left.
 pub const ProbeOutcome = enum {
-    /// No verdict: the probe was not written in time, or the claimant left.
     none,
     passed,
     failed,
@@ -505,9 +439,6 @@ pub const ProbeOutcome = enum {
 
 pub const max_ask_spread: usize = 4;
 
-/// A node the asks of a group are given to: its account, the connection
-/// last asked, the asks given it in this run and the time of the last: when
-/// it was queued, and from its write when it was written.
 pub const AskSpread = struct {
     account: u32 = Accounts.none,
     peer: PeerId = 0,
@@ -515,24 +446,15 @@ pub const AskSpread = struct {
     at: Timestamp = 0,
 };
 
-/// How a node did with the asks of a group, until `until`
-/// (`Node.kept_parks`).
 pub const Provider = struct {
     state: enum { asked, proven, parked },
     until: Timestamp,
 };
 
-/// The one ask of a `(group, index)` that is out, and what is kept for its
-/// answer (rule R10). `queued`: it waits unwritten with `peer`, and is
-/// taken back before another is made. `promised`: it was written and its
-/// promise is open. `written`: it was written and its promise closed with
-/// the place still empty; the answer may come until `deadline`. Until
-/// `deadline`, or while the promise is open, no other peer is asked for
-/// the index. `verifying`: a copy of the chunk waits for the host's verdict;
-/// `deadline` is then the number of that copy's job, and the index is kept
-/// until the job is done with, whatever the time (`pull.zig`
-/// `holdVerifying`). `account` is charged for it and `bytes` are kept free
-/// for its answer; both go with the record.
+/// The one ask of a `(group, index)` that is out (rule R10). `queued`: unwritten with `peer`.
+/// `promised`: written, promise open. `written`: promise closed, the answer may come until `deadline`.
+/// `verifying`: a copy waits for the host's verdict and `deadline` is that job's number. `account` is
+/// charged and `bytes` are kept free for the answer.
 pub const Reservation = struct {
     peer: GenerationPeerId,
     deadline: Timestamp,
@@ -544,32 +466,23 @@ pub const Reservation = struct {
     pub const max_bytes: usize = std.math.maxInt(u30);
 };
 
-/// Everything kept of one group. A field is null until it is first written.
 pub const Group = struct {
-    /// Of this record among all the node has made: what a job names with
-    /// the group (rule R5). 64 bits, from one: it does not wrap.
+    /// What a job names with the group (rule R5). From one; never wraps.
     generation: u64,
-    /// The group's object type: set when the group is opened.
     t_of: ?TypeId = null,
     hdr: ?Shape = null,
-    /// Whether the domain has authenticated the group: asked once.
     authentic: bool = false,
-    /// When the group leaves the domain's window (`deadline`).
     deadline: ?Timestamp = null,
     state: ?GroupState = null,
     bits: [GroupBits.count]?Bitmap = @splat(null),
     stop_pull: ?bool = null,
-    /// The indices asked for whose ask is out (`Node.reserved`).
     asks_open: u16 = 0,
-    /// Whether a holding of this group has gone out with `claim_all`.
     claimed_all: bool = false,
     known_at: ?Timestamp = null,
     last_activity: ?Timestamp = null,
     reconsider_at: ?Timestamp = null,
-    /// The one timer of the delayed decode duty.
     reconsider_timer: ?Token = null,
-    /// The number of the decode the host was last asked for, which its
-    /// result names; zero while none is awaited.
+    /// The decode job awaited; zero for none.
     decode_job: u64 = 0,
     deferred: ?bool = null,
     waited: ?bool = null,
@@ -578,63 +491,27 @@ pub const Group = struct {
     /// taken for the next with its id.
     probed: ?GenerationPeerId = null,
     probe_ok: ?ProbeOutcome = null,
-    /// Whether the probe's WANT was written: its promise and the verdict's
-    /// wait start there (`probe_sent`).
     probe_sent: bool = false,
-    /// The claimant's copy of the probed chunk came and got no verdict
-    /// here, for want of room or of time: the probe gets none (rule R10).
     probe_inconclusive: bool = false,
-    /// The duty's own time when the claim deferred it (`duty_at`).
     duty_at: ?Timestamp = null,
     rsample_step: ?usize = null,
     rsample_final: ?bool = null,
-    /// When the probe's WANT was written: its verdict takes a whole
-    /// `DEFER_WINDOW` from then (seacast.md 4.6).
     probe_written_at: ?Timestamp = null,
-    /// Ended, with the tables having had no room to clear it: nothing of
-    /// the group is served, stored or sent, and it is kept out until this
-    /// time as by a tombstone, which it is given when there is room.
+    /// Ended with no room for a tombstone: kept out until this time.
     ended_until: ?Timestamp = null,
-    /// At `K` with no room for its decode: taken up when there is.
     ready: bool = false,
-    /// The object rebuilt under this record is with the host, and no
-    /// level 3 verdict on it was taken (`popDelivery`, `dropDelivered`).
     delivery_out: bool = false,
-    /// The next peer of the scope to tell our holding, and the next index
-    /// whose standing requests past the group's count go: work an arrival
-    /// left for `advance` (rule R9).
     tell_next: ?u32 = null,
     beyond_next: ?u32 = null,
-    /// The one timer of the asks that had no room when they were due, and
-    /// the next index of the group's ledger to ask for when it has fired:
-    /// such an ask is on no record of its own (rule R10).
     asks_timer: ?Token = null,
     asks_next: ?u32 = null,
-    /// The group's asks fell due again while the walk from `asks_next` was
-    /// under way: it goes on from where it is, and another follows it.
     asks_again: bool = false,
-    /// The group's asks are due and no table had room to say so: the
-    /// heartbeat's pass over the groups takes them up.
     asks_held: bool = false,
-    /// An ask of the group was kept from nodes that had proved nothing,
-    /// past their share (`pull.unprovenShare`): the first chunk of the
-    /// group that passes its proof has the group's asks taken up.
     asks_kept: bool = false,
-    /// An offer of the group was put on record while nothing could be
-    /// asked for, the domain not telling of the group yet: its asks are
-    /// made when the domain does (`groups.zig` `offersDue`).
     asks_gated: bool = false,
-    /// The next peer to count among the holders of the group, which
-    /// opened with what peers said of it on record, and where its count
-    /// is: zero before its claim, then one past the last index counted.
-    /// Work an arrival left for `advance` (rule R9).
     import_next: ?u32 = null,
     import_index: u32 = 0,
-    /// The nodes the group's asks were last given to, each with how many
-    /// since it was first given one and when it was last (`ask_spread`).
     spread: [max_ask_spread]AskSpread = @splat(.{}),
-    /// The node whose chunk of the group last passed its proof: a
-    /// provider, whether or not `Node.kept_parks` had room to say so.
     provider: ?NodeId = null,
 
     pub fn isOpen(self: *const Group) bool {
@@ -642,20 +519,13 @@ pub const Group = struct {
     }
 };
 
-/// The groups a node keeps anything of, a record each (seacast.md 3,
-/// seacast-lite.md 8.1).
-///
-/// Two limits, each `max_groups`: on the groups that are open, and on those
-/// that are not, which peers name before any chunk of them is accepted.
-/// Neither kind can take the other's room. A write past a limit is refused
-/// with `error.Full` and changes nothing.
+/// Two limits of `max_groups` each: open groups, and groups peers named before any chunk was
+/// accepted. Neither takes the other's room.
 pub const Groups = struct {
     recs: PreallocMap(GroupId, Group),
     open_count: usize = 0,
     max_groups: usize,
     next_generation: u64 = 1,
-    /// The open groups of each type, and the open places kept for each
-    /// joined type against the others (`CapacityConfig.minGroupsPerType`).
     open_of: [256]u32 = @splat(0),
     reserve: usize = 0,
 
@@ -679,20 +549,16 @@ pub const Groups = struct {
         return record.bits[@intFromEnum(field)] != null;
     }
 
-    /// Whether `field` of `group` is set and holds `index`.
     pub fn hasBit(self: *const Groups, group: *const GroupId, field: GroupBits, index: u32) bool {
         const held = self.bits(group, field) orelse return false;
         return held.has(index);
     }
 
-    /// Writes one of `group`'s bitmaps, its record made if it has none.
     pub fn putBits(self: *Groups, group: GroupId, field: GroupBits, value: Bitmap) Error!void {
         const record = try self.rec(group);
         record.bits[@intFromEnum(field)] = value;
     }
 
-    /// Sets `index` in one of `group`'s bitmaps, from empty if it is unset.
-    /// `index` must be below `max_bitmap_bits`.
     pub fn setBit(self: *Groups, group: GroupId, field: GroupBits, index: u32) Error!void {
         var value = self.bits(&group, field) orelse Bitmap.empty;
         value.set(index);
@@ -713,13 +579,11 @@ pub const Groups = struct {
         return self.recs.getMut(group.*);
     }
 
-    /// Whether `group` has a record or may be given one.
     pub fn canRecord(self: *const Groups, group: *const GroupId) bool {
         if (self.recs.containsKey(group.*)) return true;
         return self.recs.len() - self.open_count < self.max_groups and self.recs.hasRoom(group.*);
     }
 
-    /// `group`'s record, made if it has none.
     pub fn rec(self: *Groups, group: GroupId) Error!*Group {
         if (!self.canRecord(&group)) return error.Full;
         const fresh: Group = .{ .generation = self.next_generation };
@@ -729,24 +593,19 @@ pub const Groups = struct {
         return record;
     }
 
-    /// A generation no record has: for a group kept outside the records
-    /// until it is opened, which its record then takes (`adopt`).
+    /// A generation for a group kept outside the records until `adopt`.
     pub fn takeGeneration(self: *Groups) u64 {
         const generation = self.next_generation;
         self.next_generation += 1;
         return generation;
     }
 
-    /// Gives `group`'s record the generation `takeGeneration` gave: what
-    /// was handed out under it is the record's from now on.
     pub fn adopt(self: *Groups, group: *const GroupId, generation: u64) void {
         const record = self.recs.getMut(group.*).?;
         assert(generation != 0 and generation < self.next_generation);
         record.generation = generation;
     }
 
-    /// Opens `group` as an object of type `t`. `error.Full`, with nothing
-    /// changed, at the limit on open groups.
     pub fn open(self: *Groups, group: GroupId, t: TypeId) Error!void {
         if (self.recs.getMut(group)) |record| {
             if (record.t_of == null) {
@@ -766,17 +625,13 @@ pub const Groups = struct {
         self.open_of[t] += 1;
     }
 
-    /// Whether `open` of `group` would be taken.
     pub fn canOpen(self: *const Groups, group: *const GroupId) bool {
         if (self.recs.get(group.*)) |record| return record.t_of != null or self.open_count < self.max_groups;
         return self.open_count < self.max_groups and self.recs.hasRoom(group.*);
     }
 
-    /// Whether a group of type `t` may take an open place and leave each
-    /// other type of `joined` the places kept for it: a type below its
-    /// `reserve` always may, and one at or past it only out of what the
-    /// others' shortfalls leave. So no type's groups, in any number, keep
-    /// another type from `reserve` open groups of its own.
+    /// A type below its `reserve` may always open a group; one at or past it only out of what the other
+    /// joined types' shortfalls leave.
     pub fn typeRoom(self: *const Groups, t: TypeId, joined: []const TypeId) bool {
         assert(joined.len <= collections.max_joined_types);
         if (self.open_count >= self.max_groups) return false;
@@ -788,7 +643,6 @@ pub const Groups = struct {
         return self.open_count + kept < self.max_groups;
     }
 
-    /// `canOpen` for a group that is not open yet, within its type's room.
     pub fn canOpenIn(self: *const Groups, group: *const GroupId, joined: []const TypeId) bool {
         if (self.recs.get(group.*)) |record| {
             if (record.t_of != null) return true;
@@ -796,13 +650,11 @@ pub const Groups = struct {
         return self.canOpen(group) and self.typeRoom(group.type_id, joined);
     }
 
-    /// `open` of `group` as its own type, within its type's room.
     pub fn openIn(self: *Groups, group: GroupId, joined: []const TypeId) Error!void {
         if (!self.canOpenIn(&group, joined)) return error.Full;
         return self.open(group, group.type_id);
     }
 
-    /// Takes back the `open` of a group that had a record before it.
     pub fn unopen(self: *Groups, group: *const GroupId) void {
         const record = self.recs.getMut(group.*).?;
         assert(record.t_of != null and self.open_count > 0);
@@ -839,7 +691,6 @@ pub const Groups = struct {
         return .{ .group = group.*, .generation = record.generation };
     }
 
-    /// The record `group_token` was made for, if it is still the group's.
     pub fn resolve(self: *Groups, group_token: GroupToken) ?*Group {
         const record = self.recs.getMut(group_token.group) orelse return null;
         return if (record.generation == group_token.generation) record else null;
@@ -853,7 +704,6 @@ pub const Groups = struct {
         return self.recs.iteratorMut();
     }
 
-    /// Shows every record to `visit`, in steps (`PreallocMap.sweep`).
     pub fn sweep(
         self: *Groups,
         which: Pass,
@@ -871,10 +721,7 @@ pub const Groups = struct {
     }
 };
 
-/// A value per ask and peer. `peers` holds who has a value for an ask, so an
-/// arriving chunk closes its records without a scan. Bounded twice: the
-/// records of the node, and those charged to one node's account as `kind`
-/// (rule R10), which every call that adds or drops a record is given.
+/// A value per ask and peer, charged to the peer's node as `kind` (rule R10).
 pub fn AskPeers(comptime V: type, comptime kind: Charge) type {
     return struct {
         values: Values,
@@ -908,14 +755,12 @@ pub fn AskPeers(comptime V: type, comptime kind: Charge) type {
             return self.values.containsKey(.{ ask, peer });
         }
 
-        /// Whether `insert` would take a value for `ask` and `peer`.
         pub fn hasRoom(self: *const Self, accounts: *const Accounts, ask: Ask, peer: PeerId) bool {
             if (self.contains(ask, peer)) return true;
             return self.values.hasRoom(.{ ask, peer }) and self.peers.hasRoom(ask) and
                 accounts.hasRoom(peer, kind);
         }
 
-        /// `error.Full` if the record is new and over a bound.
         pub fn insert(self: *Self, accounts: *Accounts, ask: Ask, peer: PeerId, value: V) Error!void {
             if (self.values.getMut(.{ ask, peer })) |held| {
                 held.* = value;
@@ -935,12 +780,10 @@ pub fn AskPeers(comptime V: type, comptime kind: Charge) type {
             return value;
         }
 
-        /// The peers with a value for `ask`, in peer id order.
         pub fn peersOf(self: *const Self, ask: Ask) PeerBits {
             return self.peers.iterator(ask);
         }
 
-        /// Drops every peer's value for `ask`. `dropped` sees each.
         pub fn removeAsk(
             self: *Self,
             accounts: *Accounts,
@@ -983,7 +826,6 @@ pub fn AskPeers(comptime V: type, comptime kind: Charge) type {
             self.values.retain(&keeper, K.call);
         }
 
-        /// `retain` in steps (`PreallocMap.sweep`).
         pub fn sweep(
             self: *Self,
             accounts: *Accounts,
@@ -997,7 +839,6 @@ pub fn AskPeers(comptime V: type, comptime kind: Charge) type {
             return self.values.sweep(which, budget, &keeper, K.call);
         }
 
-        /// The number of (ask, peer) pairs.
         pub fn len(self: *const Self) usize {
             return self.values.len();
         }
@@ -1015,8 +856,6 @@ pub const GroupBitmap = struct {
 
 pub const GossipBatch = InlineVec(GroupBitmap, max_gossip_groups);
 
-/// Sliding heartbeat message cache for heartbeat gossip (seacast-lite.md
-/// 6.4, seacast.md 4.8).
 pub const GossipHistory = struct {
     windows: []PreallocVec(GroupBitmap),
     head: usize = 0,
@@ -1046,9 +885,6 @@ pub const GossipHistory = struct {
         self.* = undefined;
     }
 
-    /// Adds a published or forwarded chunk to the current heartbeat's
-    /// window. An index no bitmap can name is not kept, nor a group past
-    /// the window's room.
     pub fn put(self: *GossipHistory, group: GroupId, index: u32) void {
         const front = &self.windows[self.head];
         for (front.slice()) |*entry| {
@@ -1067,8 +903,6 @@ pub const GossipHistory = struct {
         self.windows[self.head].clear();
     }
 
-    /// The chunks of the newest `gossip_windows` heartbeats, by group, into
-    /// `out`.
     pub fn gossipGroupBits(self: *const GossipHistory, out: *GossipBatch) void {
         out.clear();
         for (0..self.gossip_windows) |offset| {
@@ -1087,8 +921,7 @@ pub const GossipHistory = struct {
         }
     }
 
-    /// Strikes `group` out of every window: its place stays, empty, until
-    /// its window is shifted out.
+    /// The entry's place stays, empty, until its window shifts out.
     pub fn removeGroup(self: *GossipHistory, group: *const GroupId) void {
         for (self.windows) |*window| {
             for (window.slice()) |*entry| {
@@ -1097,7 +930,6 @@ pub const GossipHistory = struct {
         }
     }
 
-    /// The groups held, over every window, counted once a window.
     pub fn len(self: *const GossipHistory) usize {
         var total: usize = 0;
         for (self.windows) |*window| {
@@ -1106,13 +938,9 @@ pub const GossipHistory = struct {
         return total;
     }
 
-    /// The place of a pass over the windows.
     pub const Cursor = struct { window: usize = 0, index: usize = 0 };
 
-    /// Strikes out the groups `keep` refuses, in steps, an entry a unit of
-    /// `budget`. `true` once every window was seen. No entry moves, so a
-    /// pass ends within the windows' room whatever is put between its
-    /// steps.
+    /// No entry moves, so a pass ends within the windows' room.
     pub fn sweep(
         self: *GossipHistory,
         cursor: *Cursor,
@@ -1138,11 +966,8 @@ pub const GossipHistory = struct {
     }
 };
 
-/// A count and a number of bytes held for nodes, each bounded for the node
-/// that holds them and for one node's share (rule R10): the chunks waiting
-/// for the domain's word, and those waiting for the host's verdict. A share
-/// is its node's account's, and what was reserved stays reserved until the
-/// buffer it was for is given back, whatever becomes of the connection.
+/// Buffers held for nodes, bounded for the node and for one node's share (rule R10). A reservation
+/// lasts until its buffer is given back, whatever becomes of the connection.
 pub const Ledger = struct {
     count: usize = 0,
     bytes: usize = 0,
@@ -1183,7 +1008,6 @@ pub const Ledger = struct {
     }
 };
 
-/// What a node is charged for a record of, in a table its connections fill.
 pub const Charge = enum {
     unwanted,
     promises,
@@ -1194,53 +1018,30 @@ pub const Charge = enum {
     probe_answers,
     offers,
     asked,
-    /// Groups without a header named in HAVEs and offers, unknown groups
-    /// named in WANTs, and groups with ties (`admitted_group`).
     named,
     wanted,
     ties,
-    /// Groups whose first chunk is with the host for its proof
-    /// (`Node.provisional`).
     provisional,
-    /// Ids whose proof failed (`Node.rejected_ids`).
     rejected,
-    /// The counts of the answers served to the node, a chunk id and a
-    /// group each (`Node.serve_count`).
     served,
-    /// What is kept of how the node did with the asks of a group
-    /// (`Node.kept_parks`).
     parks,
 
     pub const count: usize = @typeInfo(Charge).@"enum".fields.len;
 };
 
-/// What one node's account holds of `Pairs`.
 pub const PairShare = struct { records: u32 = 0 };
 
-/// The two ledgers of buffers held for a node.
 pub const Hold = enum { deferred, unverified };
 
-/// What one node holds of the tables its connections fill, and what it has
-/// used of a heartbeat's allowances.
 pub const Account = struct {
-    /// The node's open connections.
     refs: u32 = 0,
     held: [Charge.count]u32 = @splat(0),
     shares: [2]Ledger.Share = @splat(.{}),
-    /// The bytes kept free for the answers to the asks charged to the node
-    /// (`Charge.asked`, `Node.reserved`).
     asked_bytes: usize = 0,
-    /// Since the last heartbeat: the answers served to the node, the ids
-    /// it said it does not want, the frames of its that bore an offer and
-    /// the asks made on its offers.
     served_now: u32 = 0,
     unwanted_now: u32 = 0,
     ihave_frames: u32 = 0,
     ihave_asked: u32 = 0,
-    /// The times the node was parked for a group, as of `strikes_at`
-    /// (`NodeConfig.unreliable_strikes`). It keeps no account alive: a
-    /// node's record goes with its account, once it has no connection
-    /// and nothing is charged to it, its parks among that.
     strikes: u8 = 0,
     strikes_at: Timestamp = 0,
 
@@ -1251,8 +1052,6 @@ pub const Account = struct {
         return self.strikes -| (std.math.cast(u8, lapsed) orelse std.math.maxInt(u8));
     }
 
-    /// One strike more at `now`, `most` at most. None with no `decay`:
-    /// no record is kept.
     pub fn strike(self: *Account, now: Timestamp, decay: types.Duration, most: u8) void {
         if (decay == 0) return;
         const left = self.strikesAt(now, decay);
@@ -1278,16 +1077,10 @@ pub const Account = struct {
     }
 };
 
-/// The accounts of the nodes, by node id and not by connection: connecting
-/// again finds what the node held and used, and renews nothing (rules R10,
-/// R11). An account lasts while a connection of its node is open, a record
-/// or a buffer is charged to it, or it has used some of the heartbeat's
-/// allowance.
-///
-/// A peer id is bound to the account of its latest connection, also after
-/// that closed: what the reclaim pass drops of the connection is given back
-/// through it. With no account free a connection has none, and nothing is
-/// kept for it that is charged, until one is free.
+/// Accounts by node id, not connection: reconnecting renews nothing (rules R10, R11). An account lasts
+/// while a connection of its node is open, something is charged to it, or it has used some of the
+/// heartbeat's allowance. A peer id stays bound to the account of its latest connection after it
+/// closes, so that what reclaim drops is given back through it.
 pub const Accounts = struct {
     recs: PreallocMap(NodeId, Account),
     of_peer: []u32,
@@ -1295,8 +1088,6 @@ pub const Accounts = struct {
     is_open: []bool,
     limits: [Charge.count]u32,
     ledgers: [2]Ledger,
-    /// What each account holds of `Pairs`, by its slot: `Pairs` counts in
-    /// it, and an account that holds a pair is kept.
     pair_shares: []PairShare,
 
     pub const none: u32 = std.math.maxInt(u32);
@@ -1363,8 +1154,6 @@ pub const Accounts = struct {
         return @intCast(peer);
     }
 
-    /// A connection of node `node_id` opened under `peer`'s id, which
-    /// nothing is charged through any more.
     pub fn open(self: *Accounts, peer: PeerId, node_id: NodeId) void {
         const p = self.indexOf(peer);
         assert(!self.is_open[p]);
@@ -1374,8 +1163,6 @@ pub const Accounts = struct {
         _ = self.bind(peer);
     }
 
-    /// The connection under `peer`'s id closed. What is charged through
-    /// the id stays charged.
     pub fn close(self: *Accounts, peer: PeerId) void {
         const p = self.indexOf(peer);
         assert(self.is_open[p]);
@@ -1388,8 +1175,6 @@ pub const Accounts = struct {
         self.settle(slot);
     }
 
-    /// The account `peer`'s id is bound to, bound now if it had none and
-    /// its connection is open.
     pub fn bind(self: *Accounts, peer: PeerId) ?u32 {
         const p = self.indexOf(peer);
         if (self.of_peer[p] != none) return self.of_peer[p];
@@ -1415,8 +1200,6 @@ pub const Accounts = struct {
         return &self.recs.slots[slot].value;
     }
 
-    /// The account a charge through `peer`'s id would be made to: the one
-    /// it is bound to, or its node's, which `bind` would find.
     fn payer(self: *const Accounts, peer: PeerId) ?*const Account {
         if (self.peek(peer)) |account| return account;
         const p = self.indexOf(peer);
@@ -1439,15 +1222,12 @@ pub const Accounts = struct {
         return account.held[@intFromEnum(kind)];
     }
 
-    /// Whether `charge` would be taken.
     pub fn hasRoom(self: *const Accounts, peer: PeerId, kind: Charge) bool {
         if (self.payer(peer)) |account| return account.held[@intFromEnum(kind)] < self.limit(kind);
         const p = self.indexOf(peer);
         return self.is_open[p] and self.limit(kind) > 0 and self.recs.hasRoom(self.node_of[p]);
     }
 
-    /// Charges a record of `kind` to the node of `peer`. `error.Full`: the
-    /// node has its share, or no account.
     pub fn charge(self: *Accounts, peer: PeerId, kind: Charge) Error!void {
         const slot = self.bind(peer) orelse return error.Full;
         const held = &self.at(slot).held[@intFromEnum(kind)];
@@ -1455,9 +1235,6 @@ pub const Accounts = struct {
         held.* += 1;
     }
 
-    /// Charges a record of `kind` to the node `node_id`, which has an
-    /// account: a connection open, or something held. `error.Full`: the
-    /// node has its share, or no account.
     pub fn chargeNode(self: *Accounts, node_id: NodeId, kind: Charge) Error!void {
         const slot = self.recs.slotOf(node_id) orelse return error.Full;
         const held = &self.at(slot).held[@intFromEnum(kind)];
@@ -1465,7 +1242,6 @@ pub const Accounts = struct {
         held.* += 1;
     }
 
-    /// Gives back a `chargeNode`.
     pub fn releaseNode(self: *Accounts, node_id: NodeId, kind: Charge) void {
         self.releaseAt(self.recs.slotOf(node_id).?, kind);
     }
@@ -1475,12 +1251,10 @@ pub const Accounts = struct {
         return account.held[@intFromEnum(kind)];
     }
 
-    /// Gives back a `charge` made through `peer`'s id.
     pub fn release(self: *Accounts, peer: PeerId, kind: Charge) void {
         self.releaseAt(self.bound(peer).?, kind);
     }
 
-    /// Gives back a `charge` to the account in `slot`.
     pub fn releaseAt(self: *Accounts, slot: u32, kind: Charge) void {
         const held = &self.at(slot).held[@intFromEnum(kind)];
         assert(held.* > 0);
@@ -1488,9 +1262,7 @@ pub const Accounts = struct {
         self.settle(slot);
     }
 
-    /// Reserves `bytes` of a buffer kept for the node of `peer`. Returns
-    /// its account's slot, which `giveBack` takes: the buffer may outlive
-    /// the peer id's binding.
+    /// Returns the account's slot for `giveBack`: the buffer may outlive the peer id's binding.
     pub fn reserve(self: *Accounts, hold: Hold, peer: PeerId, bytes: usize) Error!u32 {
         const slot = self.bind(peer) orelse return error.Full;
         const h = @intFromEnum(hold);
@@ -1498,10 +1270,8 @@ pub const Accounts = struct {
         return slot;
     }
 
-    /// Whether an answer of `bytes` from `peer`'s node would have room to
-    /// wait for its verdict beside what waits there now and `kept`, what
-    /// is kept free for the answers to every ask that is out: of the
-    /// node's share, what its own asks keep.
+    /// Whether an answer of `bytes` has room to wait for its verdict beside what waits now and `kept`,
+    /// the room kept free for every ask that is out.
     pub fn answerRoom(self: *const Accounts, peer: PeerId, bytes: usize, kept: Ledger.Share) bool {
         const h = @intFromEnum(Hold.unverified);
         const limits = &self.ledgers[h].limits;
@@ -1523,15 +1293,12 @@ pub const Accounts = struct {
         return self.is_open[p] and self.recs.hasRoom(self.node_of[p]) and self.ledgers[h].hasRoom(&fresh, bytes);
     }
 
-    /// Gives back what `reserve` took for the account in `slot` with the
-    /// same `bytes`: the buffer is the node's no more.
     pub fn giveBack(self: *Accounts, hold: Hold, slot: u32, bytes: usize) void {
         const h = @intFromEnum(hold);
         self.ledgers[h].release(&self.at(slot).shares[h], bytes);
         self.settle(slot);
     }
 
-    /// A heartbeat: every node's allowances start again.
     pub fn resetBeat(self: *Accounts) void {
         for (0..self.recs.capacity()) |at_slot| {
             if (!self.recs.live[at_slot]) continue;
@@ -1545,7 +1312,6 @@ pub const Accounts = struct {
         }
     }
 
-    /// Every charge is within its limit and every share adds up.
     pub fn assertSound(self: *const Accounts) void {
         var totals: [2]Ledger.Share = @splat(.{});
         for (self.recs.slots, self.recs.live) |*entry, live| {
@@ -1584,10 +1350,8 @@ const Flags = packed struct(u8) {
     complete: bool = false,
     first_push: bool = false,
     offer_at: bool = false,
-    /// As a claimant: the peer's probe of the group has been answered.
     probe_served: bool = false,
-    /// An unsolicited chunk of the group has been written to the peer. Not
-    /// kept alone: a pair that holds nothing else goes.
+    /// Not kept alone: a pair that holds nothing else goes.
     first_written: bool = false,
     _: u2 = 0,
 };
@@ -1599,13 +1363,11 @@ const Pair = struct {
     flags: Flags = .{},
     have_ttl: u32 = 0,
     push_ttl: u32 = 0,
-    /// The heartbeat that last counted this pair down.
     beat: u32 = 0,
     first_push: Timestamp = 0,
     offer_at: Timestamp = 0,
-    /// The generation of the group's record a holding with `claim_all` was
-    /// written to the peer under, or zero: only against that claim is the
-    /// peer's probe answered past what it holds (rule R11).
+    /// The generation of the group's record a `claim_all` holding was written under, or zero. Only
+    /// against that claim is the peer's probe answered past what it holds (rule R11).
     claim: u64 = 0,
 
     fn has(self: *const Pair, field: PairBits) bool {
@@ -1623,29 +1385,17 @@ const Pair = struct {
 
 pub const PairKey = struct { PeerId, GroupId };
 
-/// Everything kept per peer and group (`peer_has`, `pushed`, `sent_to`,
-/// `served`, `want_p`, `offered` and its time in seacast.md 3), one record
-/// a pair. A park is the node's, not the connection's: `Node.kept_parks`.
-///
-/// A record holds its bitmaps narrow. The first index past them moves the
-/// pair's bitmaps to a block of the pool.
-///
-/// Every peer has an equal share of the records and of the blocks (rule
-/// R10). A write past a share, or with the table full, is refused with
-/// `error.Full` and changes nothing.
+/// Everything kept per peer and group. Every node has an equal share of the records (rule R10); a
+/// write past it is refused with `error.Full` and changes nothing.
 pub const Pairs = struct {
     recs: PreallocMap(PairKey, Pair),
-    /// Borrowed from `Accounts`, which outlives the pairs: the account each
-    /// peer id is bound to, and what each account holds here. A share is a
-    /// node's, whatever its connections (rule R10).
+    /// Borrowed from `Accounts`, which outlives the pairs.
     owner_of: []const u32,
     per_owner: []PairShare,
     share: PairShare,
-    /// The peers with offers of a group, and those with a holding of it.
     offering_peers: PeerSets(GroupId),
     having_peers: PeerSets(GroupId),
 
-    /// `groups`: the groups that may have pairs at one time.
     pub fn init(
         allocator: Allocator,
         pairs: usize,
@@ -1677,17 +1427,14 @@ pub const Pairs = struct {
         self.* = undefined;
     }
 
-    /// The peers with offers of `group`, in peer id order.
     pub fn offering(self: *const Pairs, group: *const GroupId) PeerBits {
         return self.offering_peers.iterator(group.*);
     }
 
-    /// The peers with a holding of `group`, in peer id order.
     pub fn having(self: *const Pairs, group: *const GroupId) PeerBits {
         return self.having_peers.iterator(group.*);
     }
 
-    /// Takes `index` out of every peer's offers of `group`.
     pub fn clearOffered(self: *Pairs, group: *const GroupId, index: u32) void {
         var it = self.offering_peers.iterator(group.*);
         while (it.next()) |peer| {
@@ -1706,7 +1453,6 @@ pub const Pairs = struct {
         return self.recs.isEmpty();
     }
 
-    /// The pairs of the node `peer`'s id is bound to.
     pub fn countOf(self: *const Pairs, peer: PeerId) usize {
         const owner = self.ownerOf(peer) orelse return 0;
         return self.per_owner[owner].records;
@@ -1728,7 +1474,6 @@ pub const Pairs = struct {
         return self.load(pair, field);
     }
 
-    /// Whether the pair has a record or may be given one.
     pub fn hasRoom(self: *const Pairs, key: PairKey) bool {
         if (self.recs.containsKey(key)) return true;
         const owner = self.ownerOf(key[0]) orelse return false;
@@ -1801,7 +1546,6 @@ pub const Pairs = struct {
         };
     }
 
-    /// What the peer holds of the group, empty if it has claimed nothing.
     pub fn hasBits(self: *const Pairs, key: PairKey) Bitmap {
         return self.bits(key, .has) orelse .empty;
     }
@@ -1823,7 +1567,6 @@ pub const Pairs = struct {
         };
     }
 
-    /// What was pushed to the peer of the group, empty if nothing.
     pub fn pushedBits(self: *const Pairs, key: PairKey) Bitmap {
         return self.bits(key, .pushed) orelse .empty;
     }
@@ -1855,8 +1598,6 @@ pub const Pairs = struct {
         self.clearField(key, .want);
     }
 
-    /// Masks `want_p` of `group` for each of `peers`, keeping the indices
-    /// `keep` accepts.
     pub fn retainWantP(
         self: *Pairs,
         group: *const GroupId,
@@ -1889,8 +1630,6 @@ pub const Pairs = struct {
         _ = try self.put(key, .offered, &value);
     }
 
-    /// Removes the peer's offers of the group with their time, and returns
-    /// them.
     pub fn takeOffered(self: *Pairs, key: PairKey) ?Bitmap {
         const value = self.bits(key, .offered);
         if (self.recs.getMut(key)) |pair| {
@@ -1918,8 +1657,6 @@ pub const Pairs = struct {
         pair.offer_at = at;
     }
 
-    /// Whether an unsolicited chunk of the group has been written to the
-    /// peer (`QueueEntry.first_of_group`).
     pub fn firstWritten(self: *const Pairs, key: PairKey) bool {
         const pair = self.recs.get(key) orelse return false;
         return pair.flags.first_written;
@@ -1931,8 +1668,6 @@ pub const Pairs = struct {
         pair.flags.first_written = true;
     }
 
-    /// As a claimant: whether the peer's probe of the group was answered
-    /// (seacast.md 4.6 `probe_served`).
     pub fn probeServed(self: *const Pairs, key: PairKey) bool {
         const pair = self.recs.get(key) orelse return false;
         return pair.flags.probe_served;
@@ -1943,16 +1678,12 @@ pub const Pairs = struct {
         pair.flags.probe_served = true;
     }
 
-    /// The answer to the peer's probe was not written: its exemption is
-    /// open again.
     pub fn clearProbeServed(self: *Pairs, key: PairKey) void {
         const pair = self.recs.getMut(key) orelse return;
         pair.flags.probe_served = false;
         self.dropIfEmpty(key);
     }
 
-    /// Whether a holding of the group with `claim_all` was written to the
-    /// peer under the record of `generation`.
     pub fn claimSent(self: *const Pairs, key: PairKey, generation: u64) bool {
         assert(generation != 0);
         const pair = self.recs.get(key) orelse return false;
@@ -1980,7 +1711,6 @@ pub const Pairs = struct {
         };
     }
 
-    /// Keeps the pairs `keep` accepts.
     pub fn retain(
         self: *Pairs,
         context: anytype,
@@ -1991,7 +1721,6 @@ pub const Pairs = struct {
         self.recs.retain(&keeper, K.call);
     }
 
-    /// `retain` in steps (`PreallocMap.sweep`).
     pub fn sweep(
         self: *Pairs,
         which: Pass,
@@ -2004,21 +1733,13 @@ pub const Pairs = struct {
         return self.recs.sweep(which, budget, &keeper, K.call);
     }
 
-    /// What one heartbeat's pass tells of a pair.
     pub const Expired = union(enum) {
-        /// The holding ran out: these were its bits.
         holding: Bitmap,
-        /// The peer's last offer of the group is older than the cutoff:
-        /// these were its offers.
         offers: Bitmap,
     };
 
-    /// One heartbeat, in steps (`PreallocMap.sweep`, pass `periodic`):
-    /// `HAVE_TTL` and `PUSH_TTL` count down, once a pair for one `beat`. A
-    /// holding that expires goes with what was sent to the peer; offers
-    /// last offered before `offer_cutoff` go. Each is given to `expired`. A
-    /// pair left with nothing is removed. `beat` differs from the last
-    /// heartbeat's.
+    /// One heartbeat, in steps. TTLs count down once a pair per `beat`, which differs from the last
+    /// heartbeat's. A pair left with nothing is removed.
     pub fn heartbeat(
         self: *Pairs,
         beat: u32,

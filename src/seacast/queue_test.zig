@@ -912,7 +912,6 @@ test "a claim of a whole group leaves only with its record, under the group's re
     try testing.expect(w.node.enqueue(1, claim, true));
     var sent = w.take(1);
     try testing.expect(sent.holdings == 1 and !sent.claim_all);
-    try testing.expectEqual(@as(u64, 1), w.node.claims_unsent);
     const generation = w.node.groups.get(&g).?.generation;
     try testing.expect(!w.node.pairs.claimSent(.{ 1, g }, generation));
 

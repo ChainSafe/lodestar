@@ -494,7 +494,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         deliveries: PreallocDeque(Rebuilt),
         penalties: PreallocDeque(host.Penalty),
         penalties_dropped: u64 = 0,
-        claims_unsent: u64 = 0,
         unreachables: PreallocDeque(host.Unreachable),
         /// Buffers for the host to take back, and the count the node is answerable for.
         releases: PreallocDeque(Buffer),
@@ -2744,11 +2743,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const enqueue = queue_methods.enqueue;
         pub const ownChunk = queue_methods.ownChunk;
         pub const armPromise = queue_methods.armPromise;
-        pub const promiseAsks = queue_methods.promiseAsks;
-        pub const filterEntry = queue_methods.filterEntry;
         pub const nextToSend = queue_methods.nextToSend;
         pub const chooseNormalIndex = queue_methods.chooseNormalIndex;
-        pub const withOwed = queue_methods.withOwed;
 
         const relations_methods = relations.Methods(Self);
         pub const onJoin = relations_methods.onJoin;

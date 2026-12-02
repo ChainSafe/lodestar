@@ -1,15 +1,8 @@
-//! The send path: a bounded two-lane queue a peer and the node-wide byte
-//! window (seacast.md 4.11, 4.12; seacast-lite.md 7). The node owns it
-//! (`Node.sends`); each peer's writer calls `Node.nextToSend`.
+//! The send path: a two-lane queue a peer and the node-wide byte window (seacast.md 4.11, 4.12).
 //!
-//! Cancelling a group's sends is one write here, whatever waits (rule R9):
-//! every item is queued with the cancel epoch of its time, and one whose
-//! group was cancelled since is passed over when a lane is read. A lane is
-//! cleared of such items when its peer next writes, or by the node's
-//! reclaim pass.
-//!
-//! Every chunk written holds window bytes under a record with a timer, or
-//! is not written (rule R11).
+//! Cancelling a group's sends is O(1) (rule R9): items carry the cancel epoch they were queued in and
+//! are passed over once their group is cancelled. Every chunk written holds window bytes under a
+//! record with a timer, or is not written (rule R11).
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -58,29 +51,18 @@ pub const TimerTable = timers_mod.Timers(TimerEvent);
 
 pub const SentKey = struct { PeerId, GroupId, u32 };
 
-/// A chunk written and not yet acknowledged or timed out: its window bytes
-/// and the timer that frees them.
 pub const Sent = struct {
     timer: Token,
     bytes: usize,
-    /// Of the group's record when the chunk was written, zero for none:
-    /// the bytes are freed whatever became of the group, and nothing else
-    /// is done for a record that is not the one written under.
+    /// Generation of the group's record at the write, zero for none.
     generation: u64,
 };
 
-/// Whether a chunk written under a key can be tracked: `peer_full`, the
-/// peer has its share of the records; `node_full`, no record or timer is
-/// free.
+/// `peer_full`: the node has its share of the records. `node_full`: no record or timer is free.
 pub const TrackRoom = enum { free, peer_full, node_full };
 
-/// What became of an answer owed: `displaced`, it is kept and the oldest in
-/// the peer's ring of single chunks went for it, counted as dropped.
 pub const Owing = enum { kept, displaced };
 
-/// What became of an answer owed with what it was counted for: `merged`,
-/// it was owed already and is owed once; `displaced`, it is kept and this
-/// one, the oldest in the peer's ring of single chunks, went for it.
 pub const OwedAnswer = union(enum) {
     kept,
     merged,
@@ -97,7 +79,6 @@ fn bit(peer: PeerId) u64 {
     return @as(u64, 1) << @intCast(peer % 64);
 }
 
-/// The type, family and colour a GRAFT or PRUNE is of.
 pub fn relationPair(control: *const Control) ?struct { TypeId, FamilyId, Colour } {
     return switch (control.*) {
         .graft => |graft| .{ graft.object_type, graft.family, graft.colour },
@@ -108,63 +89,39 @@ pub fn relationPair(control: *const Control) ?struct { TypeId, FamilyId, Colour 
 
 pub const SendQueues = struct {
     window_bytes: usize,
-    /// What one node may hold of the window (`window_peer_pct`), and of
-    /// the records of `sent`, whatever its connections.
     peer_window_bytes: usize,
     sent_share: usize,
     /// The room a borrower leaves for a writer of another node ahead of it
     /// in the line: one frame (`chunk_bytes`).
     max_frame: usize,
-    /// The most a node's borrow credit grows to: what can be borrowed.
     max_credit: usize,
     window_timeout: types.Duration,
-    /// A queue a connection, indexed by `PeerId`.
     queue: PeerSlab(PeerQueue),
-    /// Bytes of chunks written and not yet acknowledged or timed out, and
-    /// those of each peer.
     in_flight: usize = 0,
     in_flight_of: []usize,
     sent_of: []usize,
-    /// The node of each open connection, as a place of the arrays below:
-    /// the connections of one node have one place, and one share.
     ident_of: []u32,
     ident_node: []NodeId,
     ident_refs: []u32,
     in_flight_id: []usize,
     sent_id: []usize,
-    /// The peers whose writer waits on its node's own share. They keep
-    /// their place in the line and hold up nobody in it (`front`), and
-    /// are woken when the node frees room.
+    /// Writers waiting on their node's own share: they keep their place in line and hold up nobody.
     blocked: []u64,
-    /// For a node held at its share: when the wait began, zero for none
-    /// (`window_borrow_after`).
     held_since: []Timestamp,
-    /// The bytes each node has acknowledged by a holding and not borrowed
-    /// against since, none of its chunks having timed out.
+    /// Bytes each node acknowledged and has not borrowed against since; zeroed by a timeout.
     credit: []usize,
-    /// What the last `acquireRoom` took of its node's credit: given back
-    /// if the write it was for is not made (`returnRoom`).
+    /// What the last `acquireRoom` borrowed, for `returnRoom`.
     borrow_debit: usize = 0,
     borrow_after: types.Duration,
     waiters: PreallocDeque(PeerId),
     sent: PreallocMap(SentKey, Sent),
-    /// Offers a full queue refused, of groups of more than one chunk: they
-    /// leave with the peer's next RPC (`owed`).
     owed: Owed,
-    /// Answers a full queue refused, of groups of more than one chunk:
-    /// queued again as the queue empties (`owed_answers`).
     owed_answers: Owed,
-    /// Answers owed past a peer's share, which are not kept, and those the
-    /// ring of single chunks let go; and the same of offers.
     dropped_answers: u64 = 0,
     dropped_offers: u64 = 0,
-    /// The peers whose writer has something to take, and those whose writer
-    /// has an unfinished write on its transport, a bit a peer.
     ready: []u64,
     writing: []u64,
     ready_cursor: usize = 0,
-    /// Counts up with every cancellation: an item is queued in the epoch of
-    /// its time.
     epoch: u64 = 1,
     cancel_count: u64 = 0,
     cancelled: PreallocMap(GroupId, Cancel),
@@ -284,7 +241,6 @@ pub const SendQueues = struct {
         self.* = undefined;
     }
 
-    /// Opens `peer`'s queue, as a connection of the node `node_id`.
     pub fn connect(self: *SendQueues, peer: PeerId, node_id: NodeId) void {
         if (!self.queue.open(peer)) return;
         const q = self.queue.getMut(peer).?;
@@ -316,8 +272,7 @@ pub const SendQueues = struct {
         return id;
     }
 
-    /// Closes `peer`'s queue and frees what was in flight to it. Its records
-    /// in `sent` stay, holding nothing, until `sweepSent` takes them.
+    /// Its records in `sent` stay, holding nothing, until `sweepSent`.
     pub fn disconnect(self: *SendQueues, peer: PeerId) void {
         const q = self.queue.close(peer) orelse return;
         q.clear();
@@ -347,7 +302,6 @@ pub const SendQueues = struct {
         self.wakeFront();
     }
 
-    /// `peer`'s writer has something to take.
     pub fn wake(self: *SendQueues, peer: PeerId) void {
         if (self.queue.contains(peer)) self.ready[@intCast(peer / 64)] |= bit(peer);
     }
@@ -366,7 +320,6 @@ pub const SendQueues = struct {
         return self.writing[@intCast(peer / 64)] & bit(peer) != 0;
     }
 
-    /// A peer with something to take whose writer is free, each in turn.
     pub fn nextWritablePeer(self: *SendQueues) ?PeerId {
         const words = self.ready.len;
         const start = self.ready_cursor;
@@ -384,10 +337,7 @@ pub const SendQueues = struct {
         return null;
     }
 
-    /// The host's word on `peer`'s writer (seacast-lite.md 7.1
-    /// `writing(p)`): while it has an unfinished write the window's line
-    /// passes the peer over without taking its place (seacast.md 4.11
-    /// `write_waits`).
+    /// While `peer` has an unfinished write the window's line passes it over without taking its place.
     pub fn setWriting(self: *SendQueues, peer: PeerId, is_writing: bool) void {
         if (!self.queue.contains(peer)) return;
         if (is_writing) {
@@ -404,7 +354,6 @@ pub const SendQueues = struct {
         return marker.epoch;
     }
 
-    /// Whether what was queued of `group` in `epoch` may still leave.
     pub fn liveEpoch(self: *const SendQueues, group: *const GroupId, epoch: u64) bool {
         return epoch > self.cancelEpoch(group);
     }
@@ -414,16 +363,11 @@ pub const SendQueues = struct {
         return self.liveEpoch(&group, waiting.epoch);
     }
 
-    /// Whether `cancelGroup` of `group` would be taken.
     pub fn canCancel(self: *const SendQueues, group: *const GroupId) bool {
         return self.cancelled.hasRoom(group.*);
     }
 
-    /// Cancels the chunks, offers and asks of `group` that wait, and what is
-    /// owed of it: none is written from now on. `clean_lap`: the reclaim lap
-    /// after which the lanes have been cleared of them. `error.Full`, with
-    /// nothing cancelled, while too many cancellations are being cleared:
-    /// no other group's sends are touched for it.
+    /// `error.Full`, with nothing cancelled, while too many cancellations are being cleared.
     pub fn cancelGroup(self: *SendQueues, group: GroupId, clean_lap: u64) Error!void {
         const marker: Cancel = .{ .epoch = self.epoch, .clean_lap = clean_lap };
         _ = try self.cancelled.put(group, marker);
@@ -432,8 +376,6 @@ pub const SendQueues = struct {
         assert(!self.liveEpoch(&group, self.epoch - 1));
     }
 
-    /// Clears `peer`'s lanes, and what it is owed, of what was cancelled
-    /// since they were last cleared.
     pub fn clearCancelled(self: *SendQueues, peer: PeerId) void {
         const q = self.queue.getMut(peer) orelse return;
         if (q.cleared == self.cancel_count) return;
@@ -465,7 +407,6 @@ pub const SendQueues = struct {
         q.cleared = self.cancel_count;
     }
 
-    /// Drops the cancellations whose lap is `finished` or before, in steps.
     pub fn sweepCancelled(self: *SendQueues, budget: *u32, finished: u64) bool {
         const Done = struct {
             fn keep(lap: u64, _: *const GroupId, marker: *Cancel) bool {
@@ -475,8 +416,6 @@ pub const SendQueues = struct {
         return self.cancelled.sweep(.reclaim, budget, finished, Done.keep);
     }
 
-    /// Drops the records of chunks written to peers outside `live`, in
-    /// steps. Their bytes went when the peer did.
     pub fn sweepSent(self: *SendQueues, budget: *u32, live_words: []const u64, timers: *TimerTable) bool {
         const Step = struct {
             live_words: []const u64,
@@ -492,10 +431,7 @@ pub const SendQueues = struct {
         return self.sent.sweep(.reclaim, budget, &step, Step.keep);
     }
 
-    /// Queues `item` in one of `peer`'s lanes and wakes its writer
-    /// (`enqueue`). `false` if the queue is full or the peer gone. The
-    /// urgent lane takes control items only, and a chunk is refused there:
-    /// its writer takes no window room.
+    /// The urgent lane refuses chunks: its writer takes no window room.
     pub fn send(self: *SendQueues, peer: PeerId, item: Queued, urgent: bool) bool {
         const q = self.queue.getMut(peer) orelse return false;
         if (!q.hasRoom() or (urgent and item == .chunk)) return false;
@@ -509,8 +445,6 @@ pub const SendQueues = struct {
         return true;
     }
 
-    /// Whether two messages are of one relation: one type, family and
-    /// colour, and a direction in common.
     fn sameRelation(a: *const Control, b: *const Control) bool {
         const of_a = relationPair(a) orelse return false;
         const of_b = relationPair(b) orelse return false;
@@ -520,7 +454,6 @@ pub const SendQueues = struct {
         return (d_a.includesIn() and d_b.includesIn()) or (d_a.includesOut() and d_b.includesOut());
     }
 
-    /// Whether two GRAFTs or two PRUNEs say the same.
     fn sameMessage(a: *const Control, b: *const Control) bool {
         return switch (a.*) {
             .graft => |graft| b.* == .graft and std.meta.eql(graft, b.graft),
@@ -529,13 +462,9 @@ pub const SendQueues = struct {
         };
     }
 
-    /// Queues a JOIN, GRAFT or PRUNE, or owes it: one a full queue refuses,
-    /// and every later one, waits in order (seacast.md 4.1
-    /// `send_relation`). A JOIN is always owed: the room for a link's JOINs
-    /// is kept apart. A GRAFT or PRUNE that says what the last one waiting
-    /// for its relation says, queued or owed, is not kept twice: a peer
-    /// that repeats a GRAFT gets one answer per write (rule R10). With no
-    /// room left to owe, a GRAFT or PRUNE is dropped, and `false` returned.
+    /// Queues a JOIN, GRAFT or PRUNE, or owes it in order (seacast.md 4.1 `send_relation`). A JOIN is
+    /// always owed. A GRAFT or PRUNE equal to the last one waiting for its relation is not kept twice
+    /// (rule R10). `false`: no room to owe it, dropped.
     pub fn sendRelation(self: *SendQueues, peer: PeerId, control: Control) bool {
         assert(control == .join or control == .graft or control == .prune);
         const urgent = control == .join;
@@ -563,9 +492,6 @@ pub const SendQueues = struct {
         return is_owed;
     }
 
-    /// What is owed of the relation's messages, queued in order while there
-    /// is room: the writer's first step (`queue_owed_relations`). True if a
-    /// JOIN was queued.
     pub fn queueOwedRelations(self: *SendQueues, peer: PeerId) bool {
         var joined = false;
         const q = self.queue.getMut(peer) orelse return false;
@@ -581,7 +507,6 @@ pub const SendQueues = struct {
         return joined;
     }
 
-    /// Our JOIN for `t` to `peer` is owed, not queued.
     pub fn joinOwed(self: *const SendQueues, peer: PeerId, t: TypeId) bool {
         const q = self.queue.get(peer) orelse return false;
         var it = q.owed_relations.iterator();
@@ -624,11 +549,6 @@ pub const SendQueues = struct {
         try owed.add(peer, group, bits, self.epoch);
     }
 
-    /// Marks `bits` of `group` as owed to `peer` for the next write
-    /// (`owe(p, g, bits)`). `single`: the group has one chunk. `error.Full`:
-    /// past the peer's share, and not owed. An offer not owed, or let go by
-    /// the ring of single chunks for this one, is counted in
-    /// `dropped_offers`.
     pub fn owe(self: *SendQueues, peer: PeerId, group: GroupId, bits: Bitmap, single: bool) Error!void {
         const q = self.queue.getMut(peer) orelse return;
         defer self.wake(peer);
@@ -640,11 +560,6 @@ pub const SendQueues = struct {
         try self.oweBits(&self.owed, peer, group, &bits);
     }
 
-    /// Records an answer a full queue refused, to be queued again as the
-    /// queue empties. `single`: the group has one chunk. `error.Full`: past
-    /// the peer's share; the answer is dropped. `displaced`: the ring of
-    /// single chunks let its oldest go for this one. Either loss is counted
-    /// in `dropped_answers`.
     pub fn oweAnswer(self: *SendQueues, peer: PeerId, group: GroupId, index: u32, single: bool) Error!Owing {
         return switch (try self.oweAnswerFor(peer, group, index, single, .{})) {
             .kept, .merged => .kept,
@@ -652,11 +567,8 @@ pub const SendQueues = struct {
         };
     }
 
-    /// `oweAnswer` for an answer counted for `credit`, which a place in
-    /// the ring keeps, index by index: an answer that was counted for
-    /// something is owed there, whatever its group's size, and what is
-    /// displaced comes back with its own, for the caller to give back
-    /// (rule R11).
+    /// An answer counted for `credit` is owed in the ring, whatever its group's size; a displaced one
+    /// comes back for the caller to give its credit back (rule R11).
     pub fn oweAnswerFor(
         self: *SendQueues,
         peer: PeerId,
@@ -691,7 +603,6 @@ pub const SendQueues = struct {
         return .kept;
     }
 
-    /// Whether an ask for `ask` waits in `peer`'s queue.
     pub fn askWaiting(self: *const SendQueues, peer: PeerId, ask: Ask) bool {
         const q = self.queue.get(peer) orelse return false;
         for (q.normal.constSlice()) |*waiting| {
@@ -702,8 +613,7 @@ pub const SendQueues = struct {
         return false;
     }
 
-    /// Takes `bits` of `group` out of the asks waiting in `peer`'s queue; a
-    /// standing request is not one.
+    /// Standing requests are left.
     pub fn cancelAsks(self: *SendQueues, peer: PeerId, group: GroupId, bits: *const Bitmap) void {
         const q = self.queue.getMut(peer) orelse return;
         const Cut = struct {
@@ -722,8 +632,6 @@ pub const SendQueues = struct {
         q.normal.retain(&cut, Cut.keep);
     }
 
-    /// Takes every ask of `group` that tracks a promise out of `peer`'s
-    /// queue, unwritten, and returns their indices.
     pub fn takeAsks(self: *SendQueues, peer: PeerId, group: GroupId) FiniteBitmap {
         var taken: FiniteBitmap = .empty;
         const q = self.queue.getMut(peer) orelse return taken;
@@ -746,8 +654,6 @@ pub const SendQueues = struct {
         return taken;
     }
 
-    /// The first peer in the waiter line whose writer can write and does
-    /// not wait on its node's own share (seacast-lite.md 7.1 `front`).
     fn front(self: *const SendQueues) ?PeerId {
         var it = self.waiters.iterator();
         while (it.next()) |peer| {
@@ -756,8 +662,6 @@ pub const SendQueues = struct {
         return null;
     }
 
-    /// Whether a writer of another node than `peer`'s is ahead of it in
-    /// the line.
     fn otherAhead(self: *const SendQueues, peer: PeerId) bool {
         const id = self.identOf(peer);
         var it = self.waiters.iterator();
@@ -768,7 +672,6 @@ pub const SendQueues = struct {
         return false;
     }
 
-    /// Wakes the writers of the node at `id` that wait on its share.
     fn wakeNode(self: *SendQueues, id: usize) void {
         for (self.blocked, 0..) |*word, w| {
             var held = collections.wordBits(w, word.*);
@@ -780,8 +683,6 @@ pub const SendQueues = struct {
         }
     }
 
-    /// Wakes the writers held at their node's share that have credit to
-    /// borrow against: the line or the window's room has changed.
     fn wakeCredited(self: *SendQueues) void {
         for (self.blocked, 0..) |word, w| {
             var held = collections.wordBits(w, word);
@@ -791,43 +692,29 @@ pub const SendQueues = struct {
         }
     }
 
-    /// Wakes the first writer in line that can write, if the window has room
-    /// (seacast.md 4.11 `wake_front`).
     pub fn wakeFront(self: *SendQueues) void {
         if (self.in_flight >= self.window_bytes) return;
         if (self.front()) |peer| self.wake(peer);
     }
 
-    /// Whether `peer`'s writer waits in the line for the window's room:
-    /// not one that waits on its node's own share.
     pub fn inLine(self: *const SendQueues, peer: PeerId) bool {
         return self.waiters.contains(peer) and !self.isBlocked(peer);
     }
 
-    /// Whether a chunk written under `key` can be tracked.
     pub fn trackRoom(self: *const SendQueues, key: SentKey, timers: *const TimerTable) TrackRoom {
         if (self.sent.containsKey(key)) return .free;
         if (self.sent_id[self.identOf(key[0])] >= self.sent_share) return .peer_full;
         return if (self.sent.hasRoom(key) and !timers.isFull()) .free else .node_full;
     }
 
-    pub fn trackable(self: *const SendQueues, key: SentKey, timers: *const TimerTable) bool {
-        return self.trackRoom(key, timers) == .free;
-    }
-
     fn isBlocked(self: *const SendQueues, peer: PeerId) bool {
         return self.blocked[@intCast(peer / 64)] & bit(peer) != 0;
     }
 
-    /// Takes `need` bytes of the window for `peer`'s writer (seacast.md
-    /// 4.11 `acquire_room(p, need)`). `false`: the writer waits, and is
-    /// woken when it may try again. A write that fits the window waits in
-    /// the line for its turn, as does one no record or timer is free for
-    /// (rule R11). One past its node's share of the records or of the
-    /// window keeps its place in the line and holds up nobody in it,
-    /// until the node frees room or the write may borrow
-    /// (`NodeConfig.window_borrow_after`): a node that reports nothing
-    /// holds up no other. A share is a node's, whatever its connections.
+    /// `acquire_room` (seacast.md 4.11). `false`: the writer waits and is woken to try again. A write
+    /// past its node's share of the records or the window keeps its place in line and holds up nobody,
+    /// until the node frees room or may borrow (`window_borrow_after`). A share is a node's, whatever its
+    /// connections.
     pub fn acquireRoom(self: *SendQueues, peer: PeerId, need: usize, room: TrackRoom, now: Timestamp) bool {
         const p: usize = @intCast(peer);
         const id = self.identOf(peer);
@@ -883,9 +770,6 @@ pub const SendQueues = struct {
         return since +| self.borrow_after;
     }
 
-    /// When a writer held at its node's share may next borrow: the end of
-    /// the soonest wait still running after `clock`, of a node that has
-    /// credit.
     pub fn borrowDue(self: *const SendQueues, clock: Timestamp) ?Timestamp {
         var soonest: ?Timestamp = null;
         for (self.blocked, 0..) |blocked, w| {
@@ -898,8 +782,6 @@ pub const SendQueues = struct {
         return soonest;
     }
 
-    /// Wakes the writers held at their node's share whose wait has run
-    /// and whose node has credit: each tries to borrow.
     pub fn wakeBorrowers(self: *SendQueues, now: Timestamp) void {
         for (self.blocked, 0..) |blocked, w| {
             var held = collections.wordBits(w, blocked);
@@ -910,7 +792,6 @@ pub const SendQueues = struct {
         }
     }
 
-    /// Takes `peer` out of the window's line (`leave_line(p)`).
     pub fn leaveLine(self: *SendQueues, peer: PeerId) void {
         const at = self.waiters.position(peer) orelse return;
         _ = self.waiters.remove(at);
@@ -919,11 +800,7 @@ pub const SendQueues = struct {
         self.wakeCredited();
     }
 
-    /// Ties `need` window bytes, acquired, to a chunk as it is written
-    /// (`track_in_flight(p, f, need)`). `trackRoom` was free for the key.
-    /// A second copy in flight adds to the first's record and goes at its
-    /// time. `generation`: of the group's record, zero for none; a record
-    /// left of an earlier one is closed first.
+    /// `trackRoom` was free for the key. A second copy in flight adds to the first's record.
     pub fn trackInFlight(
         self: *SendQueues,
         stamp: GenerationPeerId,
@@ -959,10 +836,6 @@ pub const SendQueues = struct {
         self.sent_id[self.identOf(peer)] += 1;
     }
 
-    /// Frees the window bytes of a chunk `peer` reports holding
-    /// (`window_release`), which its node may borrow as many against. The
-    /// generation of the group's record a write of it to the peer was
-    /// tracked under, null if none was.
     pub fn windowRelease(self: *SendQueues, peer: PeerId, group: GroupId, index: u32, timers: *TimerTable) ?u64 {
         if (!self.queue.contains(peer)) return null;
         const record = self.sent.remove(.{ peer, group, index }) orelse return null;
@@ -975,10 +848,6 @@ pub const SendQueues = struct {
         return record.generation;
     }
 
-    /// Frees the window bytes of a chunk on `WINDOW_TIMEOUT`
-    /// (`window_timeout`). The generation the write was tracked under if
-    /// the room was still held under the timer `token`, no holding having
-    /// freed it first; else null.
     pub fn windowTimeout(self: *SendQueues, key: SentKey, token: Token) ?u64 {
         if (!self.queue.contains(key[0])) return null;
         const record = self.sent.get(key) orelse return null;
@@ -996,9 +865,7 @@ pub const SendQueues = struct {
         return held.generation;
     }
 
-    /// The write the last `acquireRoom` took `need` bytes for, `peer`'s,
-    /// is not made: the bytes are free, and what the room took of the
-    /// node's credit is the node's again, to the byte (rule R11).
+    /// The write the last `acquireRoom` was for is not made: its borrow is returned to the byte (rule R11).
     pub fn returnRoom(self: *SendQueues, peer: PeerId, need: usize) void {
         const id = self.identOf(peer);
         self.credit[id] = @min(self.max_credit, self.credit[id] +| self.borrow_debit);
@@ -1006,9 +873,6 @@ pub const SendQueues = struct {
         self.freeRoom(peer, need);
     }
 
-    /// Returns `need` bytes `peer` held to the window, and wakes the
-    /// writers that waited on its node's own share, the first waiting
-    /// writer that can write, and those that may borrow (`free_room`).
     pub fn freeRoom(self: *SendQueues, peer: PeerId, need: usize) void {
         const held = &self.in_flight_of[@intCast(peer)];
         const id = self.identOf(peer);
@@ -1038,7 +902,6 @@ pub const SendQueues = struct {
     }
 };
 
-/// The node's part of the send path. `Self` is a `Node`.
 pub fn Methods(comptime Self: type) type {
     return struct {
         const Catalog = Self.Catalog;
@@ -1047,14 +910,10 @@ pub fn Methods(comptime Self: type) type {
         const Entry = Self.Entry;
         const Outcome = Self.Outcome;
 
-        /// Queues `item` for `peer` (`enqueue`). `false` if the queue is
-        /// full or the peer gone.
         pub fn enqueue(self: *Self, peer: PeerId, item: Queued, urgent: bool) bool {
             return self.sends.send(peer, item, urgent);
         }
 
-        /// Whether `item` is an unsolicited push of a chunk this node held
-        /// from the start as source (seacast.md 4.12 `own_chunk(e)`).
         pub fn ownChunk(self: *const Self, item: *const Queued) bool {
             if (item.* != .chunk or item.chunk.solicited) return false;
             const group = &item.chunk.group;
@@ -1062,9 +921,6 @@ pub fn Methods(comptime Self: type) type {
             return !self.groups.hasBit(group, .received, index) and !self.groups.hasBit(group, .rebuilt, index);
         }
 
-        /// The one promise of `ask` to `peer`, with its timer at `deadline`
-        /// or the end of the group's life if that is sooner: taken together
-        /// or not at all. One already open is replaced.
         pub fn armPromise(self: *Self, ask: Ask, peer: PeerId, deadline: Timestamp, now: Timestamp) Error!void {
             const held = self.promises.get(ask, peer);
             if (held == null) {
@@ -1078,10 +934,7 @@ pub fn Methods(comptime Self: type) type {
             self.promises.insert(&self.accounts, ask, peer, token) catch unreachable;
         }
 
-        /// The bits of `want` still to be asked of `peer`: not held, gated
-        /// or tied, in a group that has not expired. Each starts its promise
-        /// if the ask tracks one.
-        pub fn promiseAsks(self: *Self, peer: PeerId, want: *const Want, now: Timestamp, catalog: Catalog) FiniteBitmap {
+        fn promiseAsks(self: *Self, peer: PeerId, want: *const Want, now: Timestamp, catalog: Catalog) FiniteBitmap {
             const group = want.group;
             if (self.ended(&group)) return .empty;
             const params = D.params(catalog, group.type_id) orelse return .empty;
@@ -1125,11 +978,7 @@ pub fn Methods(comptime Self: type) type {
             return asked;
         }
 
-        /// Filters an entry right before it is written (seacast-lite.md 7.2
-        /// `filter_entry`), where it is. An ask starts its promise here and
-        /// a chunk is recorded as sent. Returns whether anything is left
-        /// to write.
-        pub fn filterEntry(self: *Self, peer: PeerId, entry: *Entry, now: Timestamp, catalog: Catalog) bool {
+        fn filterEntry(self: *Self, peer: PeerId, entry: *Entry, now: Timestamp, catalog: Catalog) bool {
             if (entry.chunk) |*chunk| {
                 const group = chunk.group;
                 const index = chunk.index;
@@ -1144,12 +993,8 @@ pub fn Methods(comptime Self: type) type {
                     }
                     break :held false;
                 };
-                // Our answer to the peer's probe: written whatever it
-                // holds, once, and only against a claim it was sent
-                // (seacast.md 4.6; rule R11). The exemption is the
-                // claim's: of the group the peer probed and the record
-                // the claim was written under, which may be another than
-                // the chunk's own.
+                // Our answer to the peer's probe is written whatever it holds, once, and only against a claim it
+                // was sent (seacast.md 4.6; rule R11).
                 const claim = if (entry.solicited) self.takeProbeAnswer(peer, group, index) else null;
                 const exempt = if (claim) |probed| under: {
                     const record = self.groups.get(&probed.group) orelse break :under false;
@@ -1175,7 +1020,7 @@ pub fn Methods(comptime Self: type) type {
                 }
             };
             entry.haves.retain(@as(*const Self, self), Offered.keep);
-            for (entry.wants.slice()) |*want| want.bits = self.promiseAsks(peer, want, now, catalog);
+            for (entry.wants.slice()) |*want| want.bits = promiseAsks(self, peer, want, now, catalog);
             const Asked = struct {
                 fn keep(_: void, want: *const Want) bool {
                     return !want.bits.isEmpty();
@@ -1185,26 +1030,10 @@ pub fn Methods(comptime Self: type) type {
             return !entry.isEmpty();
         }
 
-        /// The next entry to write to the connection `stamp` names
-        /// (seacast.md 4.11 `next_to_send`). `empty` for a connection
-        /// that closed since. The entry's chunk is lent until the host's
-        /// next call into the node: the writer copies or encodes it
-        /// before then (`host.zig`, Buffers). `wait` and `empty` take the peer out of
-        /// `nextWritablePeer` until it has something to take again. A call
-        /// looks at `writer_steps` items at most: with more to look at it
-        /// answers `again`, the peer still ready and what is owed to it
-        /// still owed.
-        ///
-        /// An entry returned is committed (`host.zig`, Writes): the
-        /// binding writes it whole to a reliable, ordered stream or
-        /// calls `disconnectPeer`.
-        ///
-        /// The entry is made in one place, the result's, and every step
-        /// works on it there: an entry is a few kilobytes, and no step
-        /// copies one.
+        /// An entry returned is committed: the binding writes it whole or disconnects. Its chunk is lent
+        /// until the host's next call into the node. `wait` and `empty` take the peer out of
+        /// `nextWritablePeer` until it has something to take.
         pub fn nextToSend(self: *Self, stamp: GenerationPeerId, now: Timestamp, catalog: Catalog) Outcome {
-            // What is written is what may be written at `now`, not at the
-            // time of the call before.
             self.tick(now);
             const peer = self.slots.resolve(stamp) orelse return .empty;
             const q = self.sends.queue.getMut(peer) orelse return .empty;
@@ -1213,8 +1042,6 @@ pub fn Methods(comptime Self: type) type {
             self.sends.clearCancelled(peer);
             var out: Outcome = .{ .send = .{} };
             const entry = &out.send;
-            // Every step takes an item off a lane or off what is owed, or
-            // returns.
             for (0..self.config.writer_steps) |_| {
                 if (self.sends.queueOwedRelations(peer)) {
                     // A link counts once our JOIN is queued (seacast.md 4.1
@@ -1264,8 +1091,6 @@ pub fn Methods(comptime Self: type) type {
                 var wire: SentKey = undefined;
                 switch (item) {
                     .chunk => |queued| {
-                        // Gone since it was queued (its group dropped or
-                        // expired): nothing to send.
                         const chunk = self.resolveChunk(&queued.group, queued.index) orelse {
                             _ = q.normal.remove(k);
                             self.refundAnswer(peer, queued.group, queued.index, queued.credit, false);
@@ -1292,13 +1117,12 @@ pub fn Methods(comptime Self: type) type {
                         entry.solicited = queued.solicited;
                         entry.first_of_group = first;
                     },
-                    // `choose` names a control item only at the head.
                     .control => switch (takeHead(self, peer, false, entry)) {
                         .entry => {},
                         .passed, .none => continue,
                     },
                 }
-                const kept = self.filterEntry(peer, entry, now, catalog);
+                const kept = filterEntry(self, peer, entry, now, catalog);
                 const has_chunk = kept and entry.chunk != null;
                 if (acquired and !has_chunk) self.sends.returnRoom(peer, need);
                 // An answer cut at the write gives back what it was
@@ -1309,7 +1133,7 @@ pub fn Methods(comptime Self: type) type {
                 if (!kept) continue;
                 if (entry.chunk) |*chunk| {
                     assert(wire[0] == peer and wire[1].eql(&chunk.group) and wire[2] == chunk.index);
-                    assert(self.sends.trackable(wire, &self.timers));
+                    assert(self.sends.trackRoom(wire, &self.timers) == .free);
                     const generation = if (self.groups.get(&chunk.group)) |record| record.generation else 0;
                     self.sends.trackInFlight(stamp, chunk.group, chunk.index, need, generation, now, &self.timers);
                     if (entry.first_of_group) self.pairs.setFirstWritten(.{ peer, chunk.group });
@@ -1320,23 +1144,16 @@ pub fn Methods(comptime Self: type) type {
             return .again;
         }
 
-        /// `entry` with the offers owed to `peer`, as it is written: cut to
-        /// what a slow link is offered, and recorded. `false`: nothing is
-        /// left to write.
         fn withOffers(self: *Self, peer: PeerId, entry: *Entry) bool {
-            if (!self.withOwed(peer, entry)) return false;
+            if (!withOwed(self, peer, entry)) return false;
             if (entry.isEmpty()) return false;
             noteWritten(self, peer, entry);
             assert(!entry.isEmpty());
             return true;
         }
 
-        /// Records the offers written to `peer`, so that answers to asks on
-        /// them are exempt from `SERVE_BUDGET` (seacast.md 4.5
-        /// `offers_in`), and a claim of a whole group as it is written to
-        /// it: under the group's record, before it leaves. A claim that
-        /// cannot be recorded, or is of a group with no record, is not
-        /// made: the holding leaves without it (rule R11).
+        /// Records the offers written, so that answers to asks on them are exempt from `SERVE_BUDGET`
+        /// (seacast.md 4.5 `offers_in`).
         fn noteWritten(self: *Self, peer: PeerId, entry: *Entry) void {
             for (entry.haves.slice()) |*have| {
                 const key: state.PairKey = .{ peer, have.group };
@@ -1347,16 +1164,11 @@ pub fn Methods(comptime Self: type) type {
                     const live = record != null and !self.expired(&have.group);
                     const reserved = live and
                         if (self.pairs.setClaimSent(key, record.?.generation)) |_| true else |_| false;
-                    if (!reserved) {
-                        have.claim_all = false;
-                        self.claims_unsent += 1;
-                    }
+                    if (!reserved) have.claim_all = false;
                 }
             }
         }
 
-        /// The index in `peer`'s normal lane to take next (seacast.md 4.12
-        /// `choose(q)`).
         pub fn chooseNormalIndex(self: *const Self, peer: PeerId) usize {
             const q = self.sends.queue.get(peer) orelse return 0;
             const lane = q.normal.constSlice();
@@ -1364,8 +1176,6 @@ pub fn Methods(comptime Self: type) type {
             return rarestOwn(self, lane) orelse rarest(self, lane);
         }
 
-        /// The rarest of the chunks the node is the source of (seacast.md
-        /// 4.12 `pick(q, ks)`).
         fn rarestOwn(self: *const Self, lane: []const Waiting) ?usize {
             var best: ?usize = null;
             var best_holders: usize = std.math.maxInt(usize);
@@ -1381,8 +1191,6 @@ pub fn Methods(comptime Self: type) type {
             return best;
         }
 
-        /// The rarest chunk ahead of the first control item
-        /// (seacast-lite.md 7.2 `rarest(q)`).
         fn rarest(self: *const Self, lane: []const Waiting) usize {
             var best_holders: usize = std.math.maxInt(usize);
             var best: usize = 0;
@@ -1397,11 +1205,7 @@ pub fn Methods(comptime Self: type) type {
             return best;
         }
 
-        /// Attaches the offers owed to `peer` to `entry` (seacast-lite.md
-        /// 7.2 `with_owed`). Only as many groups as the entry has room for
-        /// leave `owed`: the writer takes the rest next. Returns whether
-        /// the entry has anything to write.
-        pub fn withOwed(self: *Self, peer: PeerId, entry: *Entry) bool {
+        fn withOwed(self: *Self, peer: PeerId, entry: *Entry) bool {
             const room = max_entry_control - entry.haves.len;
             var owed_groups: InlineVec(GroupBitmap, max_entry_control) = .{};
             // The lowest group id first: the order is not the table's.
@@ -1418,7 +1222,6 @@ pub fn Methods(comptime Self: type) type {
                 for (0..bound) |_| {
                     if (owed_groups.len >= room) break;
                     const single = q.owed_single.popFront().?;
-                    // Ended since it was owed: nothing of it is offered.
                     if (!self.sends.liveEpoch(&single.group, single.epoch)) continue;
                     if (self.dropped(&single.group) or self.ended(&single.group)) continue;
                     if (!self.groups.hasBits(&single.group, .mine)) continue;
@@ -1438,17 +1241,11 @@ pub fn Methods(comptime Self: type) type {
         }
 
         const Head = enum {
-            /// The lane is empty.
             none,
-            /// An item that is not written was taken off.
             passed,
-            /// The entry to write is in place.
             entry,
         };
 
-        /// Takes the head of a lane of `peer`'s queue off it: a chunk, or
-        /// the run of control items there, into `entry` as the entry to
-        /// write.
         fn takeHead(self: *Self, peer: PeerId, urgent: bool, entry: *Entry) Head {
             const q = self.sends.queue.getMut(peer) orelse return .none;
             const waiting = if (urgent)
@@ -1462,8 +1259,6 @@ pub fn Methods(comptime Self: type) type {
                 .control => |control| {
                     entry.clear();
                     entry.pushControl(control) catch unreachable;
-                    // The control items behind it leave in the same RPC,
-                    // as far as it has room.
                     const run = q.len();
                     for (0..run) |_| {
                         const next: ?*const Waiting = if (urgent)
@@ -1491,10 +1286,8 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
-        /// Takes one answer off what is owed to `peer`: the lowest group
-        /// id, then its lowest index; then the groups of one chunk. Null
-        /// with answers still owed: the one taken was of a chunk that has
-        /// gone.
+        /// Lowest group id, then lowest index, then the single-chunk ring. Null with answers still owed:
+        /// the one taken was of a group that ended.
         const OwedPlace = struct { place: GroupIndex, credit: message.ServeCredit };
 
         fn popOwedAnswer(self: *Self, peer: PeerId) ?OwedPlace {
