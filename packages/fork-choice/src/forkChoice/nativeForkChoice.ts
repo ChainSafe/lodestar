@@ -150,12 +150,15 @@ type NativeScores = {weights: BigUint64Array; attestationScores: BigUint64Array;
  * and the checkpoints mirrored into `fcStore` so its events fire. Beacon states never cross into
  * the store; it asks for justified balances and committees through the provider callbacks.
  *
- * Differences from `ForkChoice`, all following the spec the store is written against:
+ * Behaviour that follows the spec the store is written against:
  * - a finalized anchor is both the justified and the finalized checkpoint
- * - `should_override_forkchoice_update` is gone from the spec, so `shouldOverrideForkChoiceUpdate`
- *   never overrides and `predictProposerHead` is the head
- * - `prune` drops every block that does not descend from the finalized block, not only the ones
- *   before it
+ * - `prune` drops every block that does not descend from the finalized block
+ * - the store always applies the proposer boost, so `proposerBoost: false` is rejected
+ * - an unfinalized anchor's ancestors are stand-ins known by root and slot only, with no payload:
+ *   the safe and finalized block hashes stay zero until the store has imported those blocks
+ * - justified balances arrive with inactive and slashed validators zeroed, so `is_head_weak` adds
+ *   nothing back for such an equivocator where the spec adds its effective balance
+ * - the native fast confirmation rule reports no reasons, so its `reorgs` and `restarts` metrics stay zero
  */
 export class NativeForkChoice implements IForkChoice {
   private readonly store: NativeStore;
@@ -399,8 +402,8 @@ export class NativeForkChoice implements IForkChoice {
   }
 
   /**
-   * Spec `get_proposer_head`. `msFromSlot` is how far into `slot` the proposer is, which the
-   * store reads from its own clock, so fork choice is first brought up to that moment.
+   * Spec `get_proposer_head`. `msFromSlot` is how far into `slot` the proposer is; the store takes
+   * it as an argument rather than a tick, so its clock and head cache stay where they are.
    */
   getProposerHead(
     headBlock: ProtoBlock,
@@ -421,8 +424,15 @@ export class NativeForkChoice implements IForkChoice {
     }
 
     this.updateTime(slot);
-    this.store.onTick(this.store.timeAtSlotMs(slot) + Math.max(0, Math.floor(msFromSlot)));
-    const decision = this.store.getProposerHead(headNode, slot);
+    let decision: number | KeepHeadReason;
+    try {
+      decision = this.store.getProposerHead(headNode, slot, Math.max(0, Math.floor(msFromSlot)));
+    } catch (e) {
+      // `is_head_weak` reads the head state's committees once an equivocator is known; without it, propose on the head
+      if (!(e instanceof ForkChoiceError && e.type.code === ForkChoiceErrorCode.BEACON_STATE_ERROR)) throw e;
+      this.logger?.warn("Proposer reorg check skipped, head state not available", {slot, head: headBlock.blockRoot}, e);
+      return {proposerHead: headBlock, isHeadTimely, notReorgedReason: NotReorgedReason.HeadStateNotAvailable};
+    }
     if (typeof decision === "string") {
       return {proposerHead: headBlock, isHeadTimely, notReorgedReason: KEEP_HEAD_REASONS[decision]};
     }
@@ -1377,6 +1387,7 @@ export class NativeForkChoice implements IForkChoice {
     return block;
   }
 
+  /** Counts blocks, where `ForkChoice` counts every node and so up to three per Gloas block */
   getSlotsPresent(windowStart: number): number {
     let count = 0;
     for (const blockIndex of this.blockIndexByRoot.values()) {
@@ -1824,6 +1835,14 @@ export class NativeForkChoice implements IForkChoice {
           code: ForkChoiceErrorCode.INVALID_BLOCK,
           err: {code: InvalidBlockCode.PARENT_EXECUTION_INVALID, root: parentRootHex, hash: parentHashHex},
         });
+      case "InvalidJustifiedPayload": {
+        const justified = this.fcStore.justified.checkpoint;
+        return new ForkChoiceError({
+          code: ForkChoiceErrorCode.INVALID_JUSTIFIED_EXECUTION_STATUS,
+          epoch: justified.epoch,
+          root: justified.rootHex,
+        });
+      }
       case "FutureBlock":
         return new ForkChoiceError({
           code: ForkChoiceErrorCode.INVALID_BLOCK,

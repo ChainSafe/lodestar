@@ -4,6 +4,7 @@ import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {Slot, phase0, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
+import {NotReorgedReason} from "../../../src/forkChoice/interface.js";
 import {ExecutionStatus, NativeForkChoice, PayloadStatus, UpdateHeadOpt} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
 import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
@@ -84,6 +85,43 @@ describe("NativeForkChoice getProposerHead", () => {
       root: fromHexString(justifiedRoot),
       rootHex: justifiedRoot,
     });
+  });
+  it("judges a proposal a slot late as late, without ticking the store into the next slot", () => {
+    const forkChoice = createForkChoice(genesisSlot + 1);
+    const head = forkChoice.onBlock(
+      gloasBlock(genesisSlot + 1, genesisRoot),
+      stateWithUnrealizedJustified(genesisCheckpoint),
+      gloasConfig.SLOT_DURATION_MS - 1,
+      0,
+      genesisSlot + 1,
+      ExecutionStatus.Syncing,
+      DataAvailabilityStatus.Available
+    );
+    const proposalSlot = genesisSlot + 2;
+
+    const {notReorgedReason} = forkChoice.getProposerHead(head, gloasConfig.SLOT_DURATION_MS, proposalSlot);
+    expect(notReorgedReason).toBe(NotReorgedReason.NotProposingOnTime);
+  });
+  it("keeps the head when an equivocator is known and the head state is gone", () => {
+    const forkChoice = createForkChoice(genesisSlot + 1);
+    const head = forkChoice.onBlock(
+      gloasBlock(genesisSlot + 1, genesisRoot),
+      stateWithUnrealizedJustified(genesisCheckpoint),
+      gloasConfig.SLOT_DURATION_MS - 1,
+      0,
+      genesisSlot + 1,
+      ExecutionStatus.Syncing,
+      DataAvailabilityStatus.Available
+    );
+    const slashing = ssz.phase0.AttesterSlashing.defaultValue();
+    slashing.attestation1.attestingIndices = [0];
+    slashing.attestation2.attestingIndices = [0];
+    slashing.attestation2.data.beaconBlockRoot = new Uint8Array(32).fill(1);
+    forkChoice.onAttesterSlashing(slashing);
+
+    const {proposerHead, notReorgedReason} = forkChoice.getProposerHead(head, 0, genesisSlot + 2);
+    expect(proposerHead.blockRoot).toBe(head.blockRoot);
+    expect(notReorgedReason).toBe(NotReorgedReason.HeadStateNotAvailable);
   });
   it("applies votes queued for the previous slot before choosing the proposer head", () => {
     const forkChoice = createForkChoice(genesisSlot + 1);

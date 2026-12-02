@@ -236,8 +236,11 @@ export declare class ForkChoice {
 
   /** Spec `get_head` as a node id */
   getHead(): number;
-  /** Spec `get_proposer_head`: the node id to build on when the head is reorged out, else why it is kept */
-  getProposerHead(headNode: number, slot: number): number | KeepHeadReason;
+  /**
+   * Spec `get_proposer_head`, proposing `msIntoSlot` into the current slot: the node id to build on
+   * when the head is reorged out, else why it is kept
+   */
+  getProposerHead(headNode: number, slot: number, msIntoSlot: number): number | KeepHeadReason;
   isHeadWeak(blockIndex: number): boolean;
   /** Spec `is_parent_strong` for the parent of the block */
   isParentStrong(blockIndex: number): boolean;

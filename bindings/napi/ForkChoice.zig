@@ -568,12 +568,13 @@ pub fn getHead(self: *ForkChoice) !js.Number {
     return nodeNumber(try self.inner.store.getHead());
 }
 
-/// Spec `get_proposer_head` for the head node `head` and proposal `slot`: the node id to
-/// build on when the head is reorged out, otherwise the reason it is kept.
-pub fn getProposerHead(self: *ForkChoice, head: js.Number, slot: js.Number) !js.Value {
+/// Spec `get_proposer_head` for the head node `head` and proposal `slot`, proposing
+/// `ms_into_slot` into the current slot: the node id to build on when the head is reorged
+/// out, otherwise the reason it is kept.
+pub fn getProposerHead(self: *ForkChoice, head: js.Number, slot: js.Number, ms_into_slot: js.Number) !js.Value {
     try self.enter();
     const env = js.env();
-    const decision = try fork_choice.proposer_head.decide(&self.inner.store, try self.nodeArg(head), try slot.toSafeInteger());
+    const decision = try fork_choice.proposer_head.decide(&self.inner.store, try self.nodeArg(head), try slot.toSafeInteger(), try toU64(ms_into_slot.toValue()));
     return switch (decision) {
         .reorg => |node| js_types.wrap(js.Value, nodeNumber(node).toValue()),
         .keep => |reason| js_types.wrap(js.Value, try env.createStringUtf8(@tagName(reason))),

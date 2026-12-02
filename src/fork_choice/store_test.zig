@@ -1072,6 +1072,8 @@ test "optimistic sync: a zero latest valid hash invalidates through the merge bl
     store.justified_checkpoint.root = tagRoot(0x20);
     store.head_cache.dirty = true;
     try testing.expectError(error.InvalidJustifiedPayload, store.getHead());
+    // A block on an invalidated payload is rejected for its parent before the head fails.
+    try testing.expectError(error.ParentPayloadInvalid, store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x30, .slot = 3 })));
 }
 
 test "optimistic sync: Gloas empty links skip the parent's own payload" {

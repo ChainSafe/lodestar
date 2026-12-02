@@ -267,7 +267,7 @@ describe("ForkChoice", () => {
     forkChoice.onTick(forkChoice.timeAtSlotMs(1));
     forkChoice.onBlock(summary(0x0a, ANCHOR, 1, {arrivalMsIntoSlot: 0}));
     forkChoice.onTick(forkChoice.timeAtSlotMs(2));
-    expect(forkChoice.getProposerHead(forkChoice.getHead(), 2)).toBe("head_timely");
+    expect(forkChoice.getProposerHead(forkChoice.getHead(), 2, 0)).toBe("head_timely");
   });
 
   it("prunes to the finalized block and reports where blocks moved", () => {
