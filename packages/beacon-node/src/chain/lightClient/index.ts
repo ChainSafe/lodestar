@@ -989,7 +989,10 @@ function isSameServedUpdate(
 ): boolean {
   return (
     stored.signatureSlot === signatureData.signatureSlot &&
-    ssz.phase0.BeaconBlockHeader.equals(stored.attestedHeader.beacon, attestedData.attestedHeader.beacon)
+    ssz.phase0.BeaconBlockHeader.equals(stored.attestedHeader.beacon, attestedData.attestedHeader.beacon) &&
+    // The stored update has no signing block root, so sibling signing blocks at the same slot with the
+    // same parent are only told apart by their aggregate
+    ssz.altair.SyncAggregate.equals(stored.syncAggregate, signatureData.syncAggregate)
   );
 }
 

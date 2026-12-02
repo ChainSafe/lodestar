@@ -584,6 +584,30 @@ describe("LightClientServer.updateHead", () => {
     ]);
   });
 
+  it("replaces the served update with a sibling signing block's aggregate", async () => {
+    const attestedSlot = SLOTS_PER_EPOCH + 4;
+    const chain = chainOf([attestedSlot]);
+    const [first, second] = siblingSigningBlocks(blockAt(chain, attestedSlot), attestedSlot + 1);
+    const {server, putBestUpdate} = createServer(null);
+    let served: LightClientUpdate | null = null;
+    const db = server["db"].bestLightClientUpdate as unknown as {get: unknown};
+    db.get = vi.fn(async () => served);
+    putBestUpdate.mockImplementation(async (_period: number, update: LightClientUpdate) => {
+      served = update;
+    });
+    setBlockData(server, chain);
+    setBlockData(server, new Map([first, second].map((data) => [toRootHex(data.blockRoot), data])));
+
+    await server.updateHead(first.blockRoot, finalizedCheckpoint);
+    await server.updateHead(second.blockRoot, finalizedCheckpoint);
+
+    expect(putBestUpdate).toHaveBeenCalledTimes(2);
+    if (!served) throw Error("Expected a served update");
+    expect(ssz.altair.SyncAggregate.equals((served as LightClientUpdate).syncAggregate, second.syncAggregate)).toBe(
+      true
+    );
+  });
+
   it("bounds the cache on import, without updateHead", async () => {
     const {server} = createServer(null);
     const blockSlot = gloasSlot + MAX_CACHED_SLOTS + 16;
