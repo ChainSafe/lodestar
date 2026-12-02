@@ -115,7 +115,6 @@ pub const Provisional = struct {
 /// when it lapses, and the account of the node that sent it, which is
 /// charged for it.
 pub const Rejected = struct {
-    owner: u64,
     until: Timestamp,
     account: u32,
 };
@@ -166,15 +165,13 @@ const Plan = enum {
     store,
 };
 
-/// What the group's record was before the place was reserved.
-const Prior = enum { open, named, none };
-
 pub const Axis = struct {
     group: GroupId,
     index: u32,
     plan: Plan = .skip,
     shape: ?Shape = null,
-    prior: Prior = .open,
+    /// The group had a record before the place was reserved.
+    recorded: bool = true,
     opened: bool = false,
     placed: bool = false,
 };
@@ -387,7 +384,7 @@ pub fn Methods(comptime Self: type) type {
                     return false;
                 }
             }
-            if (self.seen_ids.contains(id) or rejected(self, &id, &group, now)) return false;
+            if (self.seen_ids.contains(id) or rejected(self, &id, now)) return false;
             // A copy is decided by the authority it names, whatever is
             // known of its group (seacast-lite.md 4.2).
             switch (checked) {
@@ -597,21 +594,12 @@ pub fn Methods(comptime Self: type) type {
         /// Whether `id` failed its proof and is still kept out: under the
         /// record or the provisional place its group has now, or under
         /// none, and within its time. One that is not is forgotten.
-        fn rejected(self: *Self, id: *const ChunkId, group: *const GroupId, now: Timestamp) bool {
+        fn rejected(self: *Self, id: *const ChunkId, now: Timestamp) bool {
             const entry = self.rejected_ids.get(id.*) orelse return false;
-            const valid = now <= entry.until and owned: {
-                if (entry.owner == 0) break :owned true;
-                if (provisionalLive(self, group)) |place| {
-                    if (place.generation == entry.owner) break :owned true;
-                }
-                const record = self.groups.get(group) orelse break :owned false;
-                break :owned record.generation == entry.owner;
-            };
-            if (!valid) {
-                self.accounts.releaseAt(entry.account, .rejected);
-                _ = self.rejected_ids.remove(id.*);
-            }
-            return valid;
+            if (now <= entry.until) return true;
+            self.accounts.releaseAt(entry.account, .rejected);
+            _ = self.rejected_ids.remove(id.*);
+            return false;
         }
 
         /// `peer`'s copy of `chunk` waits for this node's verdict: its
@@ -655,13 +643,10 @@ pub fn Methods(comptime Self: type) type {
             const group = chunk.group;
             assert(auth != null or authentic(self, &group));
             assert(GroupId.ofChunkId(&chunk.cached_id).eql(&group));
-            var owner: u64 = 0;
             var deadline: ?Timestamp = if (auth) |told| told.deadline else null;
             if (provisionalLive(self, &group)) |place| {
-                owner = place.generation;
                 deadline = place.deadline;
             } else if (self.groups.get(&group)) |record| {
-                owner = record.generation;
                 if (record.authentic) deadline = record.deadline;
             }
             var until = now +| self.config.group_ttl;
@@ -669,7 +654,7 @@ pub fn Methods(comptime Self: type) type {
             self.penalise(peer, .invalid_chunk_level1);
             if (self.rejected_ids.containsKey(chunk.cached_id) or !self.rejected_ids.hasRoom(chunk.cached_id)) return;
             self.accounts.charge(peer, .rejected) catch return;
-            const kept: Rejected = .{ .owner = owner, .until = until, .account = self.accounts.bound(peer).? };
+            const kept: Rejected = .{ .until = until, .account = self.accounts.bound(peer).? };
             _ = self.rejected_ids.put(chunk.cached_id, kept) catch unreachable;
         }
 
@@ -785,11 +770,9 @@ pub fn Methods(comptime Self: type) type {
             var axis: Axis = .{ .group = group, .index = index };
             if (index >= max_bitmap_bits or !D.joined(catalog, group.type_id)) return axis;
             if (self.ended(&group) or self.dropped(&group)) return axis;
-            const record = self.groups.get(&group);
-            if (record) |held| {
-                axis.prior = if (held.isOpen()) .open else .named;
+            if (self.groups.get(&group)) |held| {
                 axis.shape = held.hdr;
-            } else axis.prior = .none;
+            } else axis.recorded = false;
             if (axis.shape == null) axis.shape = D.shapeByGroup(catalog, &group);
             if (axis.shape == null and chunk.group.eql(&group)) axis.shape = D.shape(catalog, chunk);
             if (axis.shape) |shape| {
@@ -831,10 +814,9 @@ pub fn Methods(comptime Self: type) type {
                 _ = self.chunks.remove(key);
                 _ = self.known_id.remove(key);
             }
-            if (axis.opened) switch (axis.prior) {
-                .none => _ = self.groups.remove(&axis.group),
-                .named, .open => self.groups.unopen(&axis.group),
-            };
+            if (axis.opened) {
+                if (axis.recorded) self.groups.unopen(&axis.group) else _ = self.groups.remove(&axis.group);
+            }
             axis.placed = false;
             axis.opened = false;
         }
@@ -1126,30 +1108,16 @@ pub fn Methods(comptime Self: type) type {
             runAuth(self, &burst, now, catalog);
         }
 
-        /// Whether a chunk that waits for `authority`, or with none for
-        /// the domain's word, is taken up again: the host said its
-        /// authority is installed, or that the domain can tell of its
-        /// group, whatever it waits for.
-        fn released(self: *const Self, group: *const GroupId, authority: ?Authority) bool {
+        /// Whether what a chunk or a tie waits for, `authority` or the
+        /// domain's word on `group`, was noted by `lap` at the latest.
+        fn waitOver(self: *const Self, group: *const GroupId, authority: ?Authority, lap: u64) bool {
             if (authority) |named| {
-                if (self.authing.containsKey(.{ .authority = named })) return true;
+                if (self.authing.get(.{ .authority = named })) |work| {
+                    if (work.lap <= lap) return true;
+                }
             }
-            return self.authing.containsKey(.{ .group = group.* });
-        }
-
-        fn dueNow(self: *const Self, waited: Waited) bool {
-            const work = self.authing.get(waited) orelse return false;
-            return work.lap <= self.auth_pass.lap + 1;
-        }
-
-        /// Whether a tie is released in this pass of `runAuth`: what it
-        /// waits for was noted before the pass began, so that every copy
-        /// that waited with it was taken up first.
-        fn tieDue(self: *const Self, group: *const GroupId, authority: ?Authority) bool {
-            if (authority) |named| {
-                if (dueNow(self, .{ .authority = named })) return true;
-            }
-            return dueNow(self, .{ .group = group.* });
+            const work = self.authing.get(.{ .group = group.* }) orelse return false;
+            return work.lap <= lap;
         }
 
         /// The domain can now tell of `groups` (seacast-lite.md 4.2
@@ -1226,7 +1194,7 @@ pub fn Methods(comptime Self: type) type {
                 batch: Batch = .{},
 
                 fn keep(take: *@This(), _: *const ChunkId, deferred: *Deferred) bool {
-                    if (!released(take.node, &deferred.chunk.group, deferred.authority)) return true;
+                    if (!waitOver(take.node, &deferred.chunk.group, deferred.authority, std.math.maxInt(u64))) return true;
                     take.batch.push(deferred.*) catch return true;
                     take.node.unchargeDeferred(deferred);
                     return false;
@@ -1296,7 +1264,9 @@ pub fn Methods(comptime Self: type) type {
                     const node = release.node;
                     const peer = key[0];
                     const group = key[1];
-                    if (!tieDue(node, &group, key[2])) return true;
+                    // Noted before this pass began: every copy that waited
+                    // with the tie was taken up first.
+                    if (!waitOver(node, &group, key[2], node.auth_pass.lap + 1)) return true;
                     // What a closed peer left is the reclaim pass's.
                     const slot = node.slots.get(peer) orelse return true;
                     const proven = key[2] == null or held.proven;
@@ -1669,15 +1639,8 @@ pub fn Methods(comptime Self: type) type {
             const group = token.group;
             const record = self.decodingUnder(token) orelse return result;
             const shape = record.hdr.?;
-            const object = decoded orelse {
-                result.taken = true;
-                record.decode_job = 0;
-                self.dropGroup(group, now);
-                return result;
-            };
-            if (!wellFormed(&group, shape, rebuilt, catalog)) return error.Malformed;
-            assert(rebuilt.len <= max_bitmap_bits);
-            if (!coversGroup(self, &group, shape, rebuilt)) {
+            if (decoded != null and !wellFormed(&group, shape, rebuilt, catalog)) return error.Malformed;
+            if (decoded == null or !coversGroup(self, &group, shape, rebuilt)) {
                 result.taken = true;
                 record.decode_job = 0;
                 self.dropGroup(group, now);
@@ -1759,7 +1722,7 @@ pub fn Methods(comptime Self: type) type {
             self.pushRebuilt(group, now, catalog);
             self.keepBuffer() catch unreachable;
             const delivered: GroupToken = .{ .group = group, .generation = record.generation };
-            self.deliveries.pushBack(.{ .token = delivered, .object = object }) catch unreachable;
+            self.deliveries.pushBack(.{ .token = delivered, .object = decoded.? }) catch unreachable;
             result.object = true;
             assert(self.decodingUnder(token) == null);
             return result;

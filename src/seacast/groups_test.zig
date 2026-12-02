@@ -1482,18 +1482,12 @@ test "an id that failed its proof under a provisional place is kept out under th
     try testing.expect(w.recv(1, bad));
     const good_job = w.node.popUnverified().job;
     try testing.expect(!w.verifyNext(.reject).?);
-    try testing.expectEqual(good_job.token.generation, w.node.rejected_ids.get(bad.cached_id).?.owner);
     try testing.expectEqual(types.Validated.kept, w.node.onValidated(good_job.job, .accept, w.now, w.catalog()));
     const checked = w.codec.proofs_checked;
     try testing.expect(!w.recv(1, bad));
     try testing.expectEqual(checked, w.codec.proofs_checked);
     try testing.expect(w.node.verifying.isEmpty());
-    // Under another record of the group's id it is forgotten.
-    w.node.groups.getMut(&g).?.generation += 1000;
-    try testing.expect(w.recv(1, bad));
-    try testing.expect(w.node.verifying.containsKey(bad.cached_id));
-    try testing.expect(!w.verifyNext(.reject).?);
-    try testing.expectEqual(@as(usize, 2), w.penalties());
+    try testing.expectEqual(@as(usize, 1), w.penalties());
 }
 
 test "a chunk that finds no room for its buffer leaves nothing charged" {
@@ -2185,7 +2179,7 @@ test "nothing is kept of a group outside the domain's window, whether or not the
     try testing.expectEqual(@as(usize, 0), w.penalties() + w.node.buffers_kept);
 }
 
-test "an id that failed its proof is charged to the node that sent it, and is held only against the place it failed under" {
+test "an id that failed its proof is charged to the node that sent it, and is kept out for its time" {
     var w = try World.init(gpa, support.smallConfig());
     defer w.deinit(gpa);
     try linkAll(&w, 2);
@@ -2207,9 +2201,8 @@ test "an id that failed its proof is charged to the node that sent it, and is he
     try testing.expect(w.node.rejected_ids.isEmpty());
     try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .rejected) + w.node.accounts.count(2, .rejected));
 
-    // An id that failed under a provisional place goes with that place: a
-    // later place of the group, with another generation, does not answer
-    // for it.
+    // An id that failed under a provisional place is kept out under a
+    // later place of the group too.
     _ = w.penalties();
     w.codec.proof = .pending;
     const bad = labChunk(g, 0, 0);
@@ -2219,9 +2212,9 @@ test "an id that failed its proof is charged to the node that sent it, and is he
     try testing.expect(w.recv(1, labChunk(g, 1, 0)));
     try testing.expectEqual(@as(usize, 1), w.node.provisional.len());
     const checked = w.codec.proofs_checked;
-    try testing.expect(w.recv(1, bad));
-    try testing.expectEqual(checked + 1, w.codec.proofs_checked);
-    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .rejected));
+    try testing.expect(!w.recv(1, bad));
+    try testing.expectEqual(checked, w.codec.proofs_checked);
+    try testing.expectEqual(@as(u32, 1), w.node.accounts.count(1, .rejected));
     w.node.accounts.assertSound();
 }
 
