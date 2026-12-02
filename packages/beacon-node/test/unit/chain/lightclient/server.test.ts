@@ -624,6 +624,20 @@ describe("LightClientServer.updateHead", () => {
     expect(highestSlot.set).toHaveBeenCalledWith({item: "best_nonfinalized_update"}, SLOTS_PER_EPOCH + 4);
   });
 
+  it("serves latest updates when the attested block is in the previous period", async () => {
+    const periodSlots = EPOCHS_PER_SYNC_COMMITTEE_PERIOD * SLOTS_PER_EPOCH;
+    // Attested at the last slot of period 1, signed at the first slot of period 2
+    const chain = chainOf([2 * periodSlots - 1, 2 * periodSlots]);
+    const {server} = createServer(null);
+    setBlockData(server, chain);
+
+    await server.updateHead(blockAt(chain, 2 * periodSlots).blockRoot, finalizedCheckpoint);
+
+    expect(server.getOptimisticUpdate()?.attestedHeader.beacon.slot).toBe(2 * periodSlots - 1);
+    expect(server.getOptimisticUpdate()?.signatureSlot).toBe(2 * periodSlots);
+    expect(server.getFinalityUpdate()?.signatureSlot).toBe(2 * periodSlots);
+  });
+
   it("bounds non-finalized data to four sync periods below the head", async () => {
     const {server} = createServer(null);
     const headSlot = gloasSlot + MAX_CACHED_SLOTS + 16;
