@@ -55,7 +55,9 @@ fn chunksOf(w: *World, peer: PeerId, solicited: bool) Bitmap {
 }
 
 test "every ask of an offer is sent, each with one promise from its write and one retry" {
-    var w = try World.init(gpa, roomy());
+    var config = roomy();
+    config.max_ask_bytes_per_group = 300 * config.chunk_bytes;
+    var w = try World.init(gpa, config);
     defer w.deinit(gpa);
     try w.link(1);
     w.codec.n = 300;
@@ -421,23 +423,25 @@ test "a probe of a claim is answered once, whatever the asker holds, and only ag
     try testing.expectEqual(@as(u32, 1), chunksOf(&w, 2, true).popcount());
     try testing.expect(w.node.probe_answers.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.penalties());
-    // Once for the group: a second probe is an ask like any other, not
-    // written past what the asker holds, and no probe is its asker's
-    // fault. An ask of a chunk it holds that no probe marks is.
+    // Once for the group: a second probe is an ask like any other
+    // (seacast.md 4.6 `probe_of_claim`), not written past what the asker
+    // holds, and of a chunk it claimed its fault, as one no probe marks.
     w.want(2, .initProbe(g, .singleton(0)));
     try testing.expectEqual(@as(u32, 0), chunksOf(&w, 2, true).popcount());
-    try testing.expectEqual(@as(usize, 0), w.penalties());
+    try testing.expectEqual(types.PenaltyReason.asked_for_claimed_chunk, w.node.popPenalty().?.reason);
     w.want(2, .initDirect(g, .singleton(0)));
     try testing.expectEqual(@as(u32, 0), chunksOf(&w, 2, true).popcount());
     try testing.expectEqual(types.PenaltyReason.asked_for_claimed_chunk, w.node.popPenalty().?.reason);
+    try testing.expectEqual(@as(usize, 0), w.penalties());
 
-    // Peer 3 was sent no claim: its probe is served as an ask like any
-    // other, is not written past what it holds, and is never held
-    // against it.
+    // Peer 3 was sent no claim: its probe is an ask like any other. A
+    // probe's mark excuses nothing where no exemption is open to it: of
+    // a chunk the peer claimed it is the peer's fault, and of one it did
+    // not it is served within what the peer holds.
     w.holding(3, g, .singleton(1), false);
     w.want(3, .initProbe(g, .singleton(1)));
     try testing.expectEqual(@as(u32, 0), chunksOf(&w, 3, true).popcount());
-    try testing.expectEqual(@as(usize, 0), w.penalties());
+    try testing.expectEqual(types.PenaltyReason.asked_for_claimed_chunk, w.node.popPenalty().?.reason);
     w.want(3, .initProbe(g, .singleton(2)));
     try testing.expect(w.node.probe_answers.isEmpty() and !w.node.pairs.probeServed(.{ 3, g }));
     try testing.expectEqual(@as(u32, 1), chunksOf(&w, 3, true).popcount());
@@ -673,19 +677,23 @@ test "an ask of a chunk its asker claimed is judged at its frame's end, by every
     try testing.expectEqual(@as(usize, 0), w.penalties());
     try testing.expectEqual(@as(u32, 0), chunksOf(&w, 3, true).popcount());
 
-    // More groups than are kept between the parts: nothing of the frame
-    // is held against its sender.
+    // More groups than are kept between the parts: the asks of those
+    // that are kept are their sender's fault as any, and only the group
+    // past them is let go.
     var many: World.NodeType.Rpc = .{};
-    for (0..@import("host.zig").max_frame_groups + 1) |tag| {
+    const kept_groups = @import("host.zig").max_frame_groups;
+    for (0..kept_groups + 1) |tag| {
         const other = group(@intCast(50 + tag));
         w.holding(3, other, .singleton(0), false);
         try many.wants.push(.initDirect(other, .singleton(0)));
         try w.store(other, 0, 10);
     }
     const crowded = w.node.onFramePart(3, &many, &.{}, false, w.now, w.catalog());
-    try testing.expect(crowded.probes.ambiguous);
-    _ = w.node.onFramePart(3, &none, &crowded, true, w.now, w.catalog());
+    try testing.expectEqual(kept_groups, crowded.probes.suspect.len);
     try testing.expectEqual(@as(usize, 0), w.penalties());
+    _ = w.node.onFramePart(3, &none, &crowded, true, w.now, w.catalog());
+    try testing.expectEqual(kept_groups, w.penalties());
+    try testing.expectEqual(@as(u32, 0), chunksOf(&w, 3, true).popcount());
 }
 
 test "a probe's answer is exempt against the claim it probes, though the chunk is another group's" {
@@ -910,4 +918,688 @@ test "a standing request whose place has run out is not answered when its group'
     try testing.expect(w.node.wanted_groups.isEmpty());
     try testing.expectEqual(@as(u32, 0), w.node.accounts.count(2, .wanted) + w.node.accounts.count(2, .standing));
     try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+test "a promise the group's end cuts short parks nobody" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    const g = group(1);
+    try testing.expect(w.recv(2, labChunk(g, 0, 0)));
+    const end = w.now + types.millis(50);
+    w.node.groups.getMut(&g).?.deadline = end;
+    w.offer(1, g, .singleton(3));
+    try testing.expect(w.asksOf(1, g).has(3));
+    const ask: Ask = .init(g, 3);
+    try testing.expectEqual(end, w.node.timers.deadlineOf(w.node.promises.get(ask, 1).?).?);
+    // The promise's timer fires at the group's last instant, less than a
+    // whole wait after the write.
+    _ = w.advance(end - w.now, 64);
+    try testing.expect(!w.node.ended(&g));
+    try testing.expect(!w.node.promises.contains(ask, 1));
+    try testing.expect(!w.node.parked(1, &g, w.now));
+}
+
+test "a retry with no time left in its group's life is declined, and the timers do not stay due" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    const g = group(1);
+    try testing.expect(w.recv(2, labChunk(g, 0, 0)));
+    const end = w.now + types.millis(50);
+    w.node.groups.getMut(&g).?.deadline = end;
+    w.offer(1, g, .singleton(3));
+    try testing.expect(w.asksOf(1, g).has(3));
+    const ask: Ask = .init(g, 3);
+    // At the group's last instant the retry would follow its ask to a
+    // time past the end: there is none left to wait in.
+    const fired = w.advance(end - w.now, 64);
+    try testing.expect(!w.node.ended(&g));
+    try testing.expect(fired.fired <= 2 and !fired.due);
+    try testing.expect(!w.node.retry_armed.containsKey(ask));
+    try testing.expect(w.node.held_groups.contains(g));
+    try testing.expectError(error.Full, w.node.armRetry(ask, w.now + 1, w.now));
+    try testing.expectError(error.Full, w.node.armLastResort(ask, w.now + 1, w.now));
+}
+
+test "a group's end is one time for its timers and its lifetime: the idle time counts from its last chunk" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try w.link(1);
+    const g = group(1);
+    const ttl = w.node.config.group_ttl;
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    const active = w.now;
+    _ = w.advance(ttl / 3, 4);
+    const far = std.math.maxInt(u64);
+    try testing.expectEqual(active + ttl, w.node.capAtExpiry(&g, far, w.now));
+    try testing.expectEqual(@as(?types.Timestamp, active + ttl), w.node.expiryOf(w.node.groups.get(&g).?));
+    _ = w.advance(ttl - ttl / 3, 4);
+    try testing.expect(!w.node.ended(&g) and w.node.noTimeLeft(&g, w.now + 1, w.now));
+    _ = w.advance(1, 4);
+    try testing.expect(w.node.ended(&g));
+    // The domain's deadline, if sooner.
+    const other = group(2);
+    try testing.expect(w.recv(1, labChunk(other, 0, 0)));
+    w.node.groups.getMut(&other).?.deadline = w.now + 7;
+    try testing.expectEqual(w.now + 7, w.node.capAtExpiry(&other, far, w.now));
+}
+
+test "an answer to an ask that this node has no room for closes its promise, and parks nobody" {
+    var config = roomy();
+    config.capacities.max_stored_chunks = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    const g = group(1);
+    try testing.expect(w.recv(2, labChunk(g, 0, 0)));
+    w.offer(1, g, .singleton(1));
+    try testing.expect(w.asksOf(1, g).has(1));
+    const ask: Ask = .init(g, 1);
+    try testing.expect(w.node.promises.contains(ask, 1));
+    try testing.expect(!w.recv(1, labChunk(g, 1, 0)));
+    try testing.expect(!w.node.accepted(&g, 1) and !w.node.promises.contains(ask, 1));
+    _ = w.advance(w.policy.type_params.promise, 64);
+    try testing.expect(!w.node.parked(1, &g, w.now));
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+test "an offer is taken at the time of its call" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    const g = group(1);
+    try testing.expect(w.recv(2, labChunk(g, 0, 0)));
+    w.node.groups.getMut(&g).?.deadline = w.now + 2;
+    const at = w.now + 5;
+    const have: @import("message.zig").Have = .initOffer(g, .singleton(3));
+    const asks = w.node.onOffer(1, &have, at, w.catalog());
+    w.now = at;
+    try testing.expectEqual(at, w.node.clock);
+    try testing.expectEqual(@as(usize, 0), asks.len);
+    try testing.expect(w.node.offers.isEmpty());
+}
+
+test "a budget of one, given again and again, gets through whatever the node has to do" {
+    var config = roomy();
+    config.sample_outstanding = 1;
+    config.capacities.max_decode_jobs = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    w.node.start(w.now);
+    try linkAll(&w, 15);
+    w.codec.n = 4;
+    w.codec.k = 2;
+
+    // Standing requests and kept probes past what an arrival answers.
+    const g = group(1);
+    for (2..14) |peer| w.want(peer, .initStanding(g, .singleton(0)));
+    for (2..14) |peer| try testing.expect(try w.node.addProbeWaiting(peer, g, 1));
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    try testing.expect(w.node.standing.containsKey(.{ g, 0 }));
+    // Two groups at K, with room for the decode of one.
+    const ready = [_]GroupId{ group(2), group(3) };
+    for (ready) |of| {
+        for (0..2) |index| try testing.expect(w.recv(1, labChunk(of, @intCast(index), 0)));
+    }
+    try testing.expect(w.node.groups.get(&ready[1]).?.ready);
+    try testing.expect(w.recv(1, labChunk(g, 1, 0)));
+    try testing.expect(w.node.probe_waiting.containsKey(.{ g, 1 }));
+    // Chunks that wait for the domain's word, which it now gives.
+    w.domain.installed = @splat(9);
+    const late = group(4);
+    for (0..2) |index| try testing.expect(w.recv(2, labChunk(late, @intCast(index), 5)));
+    w.domain.installed = @splat(5);
+    _ = try w.node.authing.put(late, .{ .lap = w.node.auth_pass.doom() });
+    // Samples held back: the first has no room in its scope, the second has.
+    const stuck = group(50);
+    const free = group(51);
+    _ = try w.node.samples_in_flight.put(stuck, 1);
+    try w.node.held_samples.pushBack(.{ .scope = stuck, .group = stuck, .index = 0 });
+    try w.node.held_samples.pushBack(.{ .scope = free, .group = free, .index = 0 });
+    w.node.samples_wake = true;
+    // Timers that fire into nothing, a heartbeat, a peer and a group to
+    // clear.
+    for (0..24) |index| try w.node.armLastResort(.init(group(60), @intCast(index)), w.now, w.now);
+    w.node.disconnectPeer(15, w.now);
+    try w.node.endGroup(group(3), w.now);
+    w.now += w.node.config.heartbeat;
+
+    const lap = w.node.reclaimLapCost();
+    const bound = 4 * (w.node.timers.len() + 16 * lap);
+    var calls: u64 = 0;
+    while (calls < bound) : (calls += 1) {
+        // The host takes the decodes as they come.
+        _ = w.node.popDecodeJob();
+        const more = w.advance(0, 1);
+        if (!more.due and !more.reclaiming and !more.upkeep and !more.prompt) break;
+    }
+    try testing.expect(calls < bound);
+    try testing.expect(!w.node.standing.containsKey(.{ g, 0 }));
+    try testing.expect(w.node.probe_waiting.isEmpty() and w.node.probe_waiting_of.isEmpty());
+    try testing.expect(w.node.pending.isEmpty() and w.node.authing.isEmpty());
+    try testing.expectEqual(@as(usize, 2), w.node.chunks.len() - 2 - 2);
+    try testing.expectEqual(@as(usize, 1), w.node.held_samples.len - w.node.held_vacant);
+    try testing.expect(w.node.held_samples.front().?.*.?.group.eql(&stuck));
+    try testing.expect(w.node.sample_armed.containsKey(.init(free, 0)));
+    try testing.expect(w.node.ready_groups.isEmpty());
+    try testing.expect(w.node.peerFree(15) and w.node.expiring.isEmpty());
+    try testing.expect(w.node.last_resort_armed.isEmpty());
+    for (2..14) |peer| {
+        try testing.expectEqual(@as(u32, 0), w.node.accounts.count(peer, .standing));
+        try testing.expectEqual(@as(u32, 0), w.node.accounts.count(peer, .probe_waiting));
+    }
+    w.node.auditBuffers();
+}
+
+/// Standing requests of `peers`, from peer 2 on, for a chunk the node
+/// holds, left for `advance` as an arrival leaves them.
+fn leaveStanding(w: *World, g: GroupId, index: u32, peers: PeerId) !void {
+    for (2..2 + peers) |peer| try w.node.addStanding(g, index, peer);
+    w.node.standing_due +%= 1;
+}
+
+test "timers that are always due keep neither the arrivals' work nor a pass from a budget of one" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    w.node.start(w.now);
+    try linkAll(&w, 14);
+    const g = group(1);
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    try leaveStanding(&w, g, 0, 4);
+    for (0..300) |index| try w.node.armLastResort(.init(group(60), @intCast(index)), w.now, w.now);
+    w.node.disconnectPeer(14, w.now);
+    w.node.onHeartbeat();
+    try testing.expect(w.node.reclaim_pass.active);
+    try testing.expect(w.node.upkeep.active);
+    try testing.expect(w.node.promptDue());
+
+    // A unit each in turn: the requests are answered while timers are
+    // still due.
+    var fired: u32 = 0;
+    var calls: u32 = 0;
+    while (calls < 1000 and w.node.promptDue()) : (calls += 1) fired += w.advance(0, 1).fired;
+    try testing.expect(calls < 1000 and fired < 300 and fired >= calls / 4);
+    try testing.expect(!w.node.standing.containsKey(.{ g, 0 }));
+    try testing.expect(w.node.reclaim_pass.step > 0);
+    try testing.expect(w.node.upkeep.step != .counters or !w.node.upkeep.active);
+}
+
+test "a budget of sixteen or more is parted between the timers, the arrivals' work and the passes" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    w.node.start(w.now);
+    try linkAll(&w, 14);
+    const g = group(1);
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    w.settle();
+    for (0..200) |index| try w.node.armLastResort(.init(group(60), @intCast(index)), w.now, w.now);
+
+    // Nothing but timers: they have the whole budget.
+    try testing.expectEqual(@as(u32, 16), w.advance(0, 16).fired);
+    // With the arrivals' work besides, a quarter is kept from the timers,
+    // and what the work leaves of it goes back to them.
+    try leaveStanding(&w, g, 0, 4);
+    const prompt_only = w.advance(0, 64);
+    try testing.expect(prompt_only.fired >= 48 and prompt_only.fired < 64);
+    try testing.expect(!w.node.standing.containsKey(.{ g, 0 }));
+
+    // With both passes at work too: twelve of sixteen to the timers, two
+    // to the arrivals' work, one to each pass.
+    try leaveStanding(&w, g, 0, 4);
+    w.node.disconnectPeer(14, w.now);
+    w.node.onHeartbeat();
+    const standing_at = w.node.standing.rows.cursors[@intFromEnum(@import("collections.zig").Pass.prompt)];
+    const parted = w.advance(0, 16);
+    try testing.expectEqual(@as(u32, 12), parted.fired);
+    try testing.expect(parted.due and parted.prompt and parted.upkeep and parted.reclaiming);
+    try testing.expect(w.node.standing.rows.cursors[@intFromEnum(@import("collections.zig").Pass.prompt)] != standing_at);
+    try testing.expect(w.node.upkeep.step != .counters);
+    try testing.expect(w.node.reclaim_pass.step > 0);
+}
+
+test "none of the arrivals' work keeps a small budget from the rest" {
+    var config = roomy();
+    config.capacities.max_deferred_chunks = 256;
+    config.capacities.max_deferred_per_peer = 256;
+    config.capacities.max_deferred_bytes_per_peer = 256 * 12_000;
+    config.max_pending_groups = 256;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try linkAll(&w, 6);
+    w.codec.n = 64;
+    w.codec.k = 64;
+    const g = group(1);
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    // A long pass over what waited for the domain's word.
+    w.domain.installed = @splat(9);
+    const late = [_]GroupId{ group(4), group(5) };
+    for (late) |of| {
+        for (0..60) |index| try testing.expect(w.recv(1, labChunk(of, @intCast(index), 5)));
+    }
+    try testing.expectEqual(@as(usize, 120), w.node.pending.len());
+    w.domain.installed = @splat(5);
+    const lap = w.node.auth_pass.doom();
+    for (late) |of| _ = try w.node.authing.put(of, .{ .lap = lap });
+    try leaveStanding(&w, g, 0, 3);
+
+    var calls: usize = 0;
+    while (calls < 256 and w.node.standing.containsKey(.{ g, 0 })) : (calls += 1) _ = w.advance(0, 1);
+    try testing.expect(calls < 256);
+    try testing.expect(w.node.auth_pass.active and !w.node.pending.isEmpty());
+}
+
+test "one visit of a chunk's standing requests, or of its kept probes, answers no more than the budget" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 14);
+    const g = group(1);
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    try leaveStanding(&w, g, 0, 12);
+    const due = w.node.standing_due;
+    var budget: u32 = 0;
+    var answered: usize = 0;
+    for (0..4096) |_| {
+        budget = 3;
+        _ = w.node.serveStandingStep(.prompt, &budget, w.now, w.catalog());
+        const left = w.node.standing.count(.{ g, 0 });
+        try testing.expect(12 - left - answered <= 3);
+        answered = 12 - left;
+        if (left == 0) break;
+    }
+    try testing.expectEqual(@as(usize, 12), answered);
+    // A row left with requests is another pass's.
+    try testing.expect(w.node.standing_due != due);
+    w.settle();
+
+    for (2..14) |peer| try testing.expect(try w.node.addProbeWaiting(peer, g, 0));
+    w.node.standing_due +%= 1;
+    var kept: usize = 12;
+    for (0..4096) |_| {
+        _ = w.advance(0, 3);
+        const left = w.node.probe_waiting.count(.{ g, 0 });
+        try testing.expect(kept - left <= 3);
+        kept = left;
+        if (left == 0) break;
+    }
+    try testing.expectEqual(@as(usize, 0), kept);
+    w.settle();
+    try testing.expect(!w.node.promptDue());
+}
+
+/// Fills `peer`'s lanes, and with `owed` what it may be owed of answers.
+fn crowd(w: *World, peer: PeerId, owed: bool) void {
+    for (0..4096) |tag| {
+        const holding: @import("message.zig").Have = .initHolding(group(@intCast(100 + tag % 100)), .singleton(1), false, false);
+        if (!w.node.enqueue(peer, .fromHave(holding), false)) break;
+    }
+    if (!owed) return;
+    for (0..4096) |tag| {
+        if (w.node.sends.oweAnswer(peer, group(@intCast(100 + tag % 100)), 1, false)) |_| {} else |_| break;
+    }
+}
+
+test "an answer no queue takes costs its asker nothing, and leaves its probe's exemption open" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try claimant(&w, g);
+    w.holding(2, g, .singleton(0), false);
+    crowd(&w, 2, true);
+    crowd(&w, 3, true);
+
+    w.want(2, .initProbe(g, .singleton(0)));
+    w.want(3, .initDirect(g, .singleton(2)));
+    try testing.expect(w.node.serve_count.isEmpty());
+    try testing.expect(w.node.probe_answers.isEmpty() and !w.node.pairs.probeServed(.{ 2, g }));
+    try testing.expectEqual(@as(u32, 0), w.node.servedNow(2) + w.node.servedNow(3));
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(2, .probe_answers));
+
+    // With room again the same probe is answered, with its exemption.
+    _ = chunksOf(&w, 2, true);
+    _ = chunksOf(&w, 3, true);
+    w.want(2, .initProbe(g, .singleton(0)));
+    w.want(3, .initDirect(g, .singleton(2)));
+    try testing.expect(w.node.pairs.probeServed(.{ 2, g }));
+    try testing.expect(chunksOf(&w, 2, true).has(0) and chunksOf(&w, 3, true).has(2));
+    try testing.expectEqual(@as(usize, 2), w.node.serve_count.len());
+    try testing.expectEqual(@as(u32, 1), w.node.servedNow(3));
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+test "an answer the ring of single chunks lets go, or the write cuts, gives back what it was counted for" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 3);
+    w.codec.n = 1;
+    w.codec.k = 1;
+    const ring = w.node.sends.queue.get(2).?.owed_single_answers.capacity();
+    for (0..ring + 1) |tag| try testing.expect(w.recv(1, labChunk(group(@intCast(10 + tag)), 0, 0)));
+    for (1..4) |peer| _ = w.take(peer);
+    crowd(&w, 2, false);
+    for (0..ring + 1) |tag| w.want(2, .initDirect(group(@intCast(10 + tag)), .singleton(0)));
+    // The oldest went for the newest: its count is given back, and it
+    // may be asked for again.
+    const node_id = w.policy.nodeId(2);
+    try testing.expectEqual(ring, w.node.serve_count.len());
+    try testing.expect(!w.node.serve_count.containsKey(.{ node_id, labChunk(group(10), 0, 0).cached_id }));
+    try testing.expect(w.node.serve_count.containsKey(.{ node_id, labChunk(group(11), 0, 0).cached_id }));
+
+    // An answer queued, which its asker says it holds before the write.
+    const late = group(11);
+    w.want(3, .initDirect(late, .singleton(0)));
+    const key = .{ w.policy.nodeId(3), labChunk(late, 0, 0).cached_id };
+    try testing.expectEqual(@as(u32, 1), w.node.serve_count.get(key).?.*);
+    w.holding(3, late, .singleton(0), false);
+    try testing.expectEqual(@as(u32, 0), chunksOf(&w, 3, true).popcount());
+    try testing.expect(!w.node.serve_count.containsKey(key));
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+test "a chunk asked for in two parts of a frame, by either of its places, is answered and counted once" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    const g = group(1);
+    const row = group(9);
+    w.codec.cross_group = row;
+    w.domain.shaped = row;
+    w.domain.shape = .{ .n = 8, .k = 8 };
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    _ = w.take(1);
+    _ = w.take(2);
+    var own: World.NodeType.Rpc = .{};
+    try own.wants.push(.initDirect(g, .singleton(0)));
+    var across: World.NodeType.Rpc = .{};
+    try across.wants.push(.initDirect(row, .singleton(0)));
+
+    const first = w.node.onFramePart(2, &own, &.{}, false, w.now, w.catalog());
+    const second = w.node.onFramePart(2, &own, &first, false, w.now, w.catalog());
+    _ = w.node.onFramePart(2, &across, &second, true, w.now, w.catalog());
+    const key = .{ w.policy.nodeId(2), labChunk(g, 0, 0).cached_id };
+    try testing.expectEqual(@as(u32, 1), w.node.serve_count.get(key).?.*);
+    try testing.expectEqual(@as(u32, 1), w.node.servedNow(2));
+    var written: usize = 0;
+    for (0..64) |_| {
+        switch (w.next(2)) {
+            .send => |entry| written += @intFromBool(entry.chunk != null),
+            .again => {},
+            .wait, .empty => break,
+        }
+    }
+    try testing.expectEqual(@as(usize, 1), written);
+    // The next frame's ask is another.
+    w.want(2, .initDirect(g, .singleton(0)));
+    try testing.expectEqual(@as(u32, 2), w.node.serve_count.get(key).?.*);
+}
+
+test "a probe's mark excuses an ask of a claimed chunk only where its exemption is open, whatever the order of the parts" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try claimant(&w, g);
+    w.holding(3, g, .singleton(1), false);
+    var plain: World.NodeType.Rpc = .{};
+    try plain.wants.push(.initDirect(g, .singleton(1)));
+    var probe: World.NodeType.Rpc = .{};
+    try probe.wants.push(.initProbe(g, .singleton(1)));
+    // Peer 3 was sent no claim: its probe is open to no exemption.
+    const first = w.node.onFramePart(3, &plain, &.{}, false, w.now, w.catalog());
+    const last = w.node.onFramePart(3, &probe, &first, false, w.now, w.catalog());
+    try testing.expect(last.probes.probed.isEmpty());
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+    _ = w.node.onFramePart(3, &.{}, &last, true, w.now, w.catalog());
+    try testing.expectEqual(types.PenaltyReason.asked_for_claimed_chunk, w.node.popPenalty().?.reason);
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+
+    // A group whose probes could not be kept is let go, alone.
+    var probes: @import("host.zig").FrameProbes = .{};
+    const kept_groups = @import("host.zig").max_frame_groups;
+    probes.noteIndex(.suspect, &group(70), 0);
+    probes.noteIndex(.suspect, &group(71), 0);
+    for (0..kept_groups) |tag| probes.noteIndex(.probed, &group(@intCast(80 + tag)), 0);
+    probes.noteIndex(.probed, &group(70), 0);
+    try testing.expect(!probes.has(.probed, &group(70), 0));
+    w.node.settleFrameProbes(3, &probes);
+    try testing.expectEqual(@as(usize, 1), w.penalties());
+}
+
+test "an answer owed already is owed once, and counted once" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try claimant(&w, g);
+    crowd(&w, 3, false);
+    w.want(3, .initDirect(g, .singleton(2)));
+    w.want(3, .initDirect(g, .singleton(2)));
+    const key = .{ w.policy.nodeId(3), labChunk(g, 2, 0).cached_id };
+    try testing.expectEqual(@as(u32, 1), w.node.serve_count.get(key).?.*);
+    try testing.expectEqual(@as(u32, 1), w.node.servedNow(3));
+    try testing.expectEqual(@as(u32, 1), chunksOf(&w, 3, true).popcount());
+}
+
+test "a standing request is answered only within what this node serves when it answers" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    w.policy.derived = true;
+    w.policy.interest = .allBits(4);
+    try w.linkAs(1, .declared);
+    try w.linkAs(2, .declared);
+    const g = group(1);
+    // Before the group's gate opens nothing is outside: both requests are
+    // kept.
+    w.domain.gate_open = false;
+    w.want(1, .initPullAsk(.init(g, 6)));
+    w.want(2, .initPullAsk(.init(g, 2)));
+    try testing.expect(w.node.standing.contains(.{ g, 6 }, 1) and w.node.standing.contains(.{ g, 2 }, 2));
+    w.domain.gate_open = true;
+    // A chunk held at a place this node has not claimed, past its
+    // interest: the request is looked at again as it is answered.
+    for ([_]u32{ 2, 6 }) |index| {
+        const stored = labChunk(g, index, 0);
+        try w.node.keepBuffer();
+        _ = try w.node.chunks.put(.{ g, index }, stored);
+        _ = try w.node.known_id.put(.{ g, index }, stored.cached_id);
+        _ = try w.node.stored.put(stored.cached_id, .{ .frame = stored.frame, .places = 1 });
+    }
+    w.node.serveStanding(g, 6, w.now, w.catalog());
+    w.node.serveStanding(g, 2, w.now, w.catalog());
+    try testing.expect(!w.node.standing.containsKey(.{ g, 6 }) and !w.node.standing.containsKey(.{ g, 2 }));
+    try testing.expectEqual(@as(u32, 0), chunksOf(&w, 1, true).popcount());
+    try testing.expect(chunksOf(&w, 2, true).has(2));
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+fn askedOfEach(w: *World, g: GroupId, comptime peers: usize) [peers]u32 {
+    var counts: [peers]u32 = undefined;
+    for (&counts, 1..) |*count, peer| count.* = w.asksOf(peer, g).popcount();
+    return counts;
+}
+
+test "the asks of a group are retried over four nodes at a time, no index of two" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 6);
+    const g = group(1);
+    for (1..7) |peer| w.offer(peer, g, allBits(8));
+    try testing.expectEqual([6]u32{ 8, 0, 0, 0, 0, 0 }, askedOfEach(&w, g, 6));
+
+    const window = w.node.config.scaledIwantWindow() + w.node.config.retry_slack;
+    _ = w.advance(window, 64);
+    var asked: Bitmap = .empty;
+    var nodes: usize = 0;
+    var total: u32 = 0;
+    for (1..7) |peer| {
+        const bits = w.asksOf(peer, g);
+        try testing.expect(bits.bitAnd(&asked).isEmpty());
+        asked.bitOrAssign(&bits);
+        total += bits.popcount();
+        if (bits.isEmpty()) continue;
+        nodes += 1;
+        try testing.expectEqual(@as(u32, 2), bits.popcount());
+    }
+    try testing.expectEqual(@as(usize, 4), nodes);
+    try testing.expectEqual(@as(u32, 8), total);
+    try testing.expectEqual(@as(u32, 0), w.asksOf(1, g).popcount());
+}
+
+test "a node whose chunk of a group passed is asked ahead of the others, and one written an ask ahead of none" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 4);
+    const g = group(1);
+    const key = .{ w.policy.nodeId(4), g };
+    for (1..5) |peer| w.offer(peer, g, allBits(8));
+    try testing.expectEqual([4]u32{ 8, 0, 0, 0 }, askedOfEach(&w, g, 4));
+    try testing.expect(w.node.kept_parks.get(.{ w.policy.nodeId(1), g }).?.state == .asked);
+    try testing.expect(w.node.kept_parks.get(key) == null);
+
+    // The last announcer sends a chunk nobody asked it for.
+    try testing.expect(w.recv(4, labChunk(g, 0, 0)));
+    try testing.expect(w.node.kept_parks.get(key).?.state == .proven);
+    try testing.expect(std.mem.eql(u8, &w.node.groups.get(&g).?.provider.?, &w.policy.nodeId(4)));
+    // What was written to the first is not asked of another within its
+    // window.
+    try testing.expectEqual([4]u32{ 0, 0, 0, 0 }, askedOfEach(&w, g, 4));
+
+    // The first answers one of its asks: a provider too, on its record,
+    // while the group names the latest.
+    try testing.expect(w.recv(1, labChunk(g, 1, 0)));
+    try testing.expect(w.node.kept_parks.get(.{ w.policy.nodeId(1), g }).?.state == .proven);
+    try testing.expect(std.mem.eql(u8, &w.node.groups.get(&g).?.provider.?, &w.policy.nodeId(1)));
+
+    // The rest wait with the first still; at their retry they are asked
+    // of the other provider, and of no node that has proved nothing.
+    const window = w.node.config.scaledIwantWindow() + w.node.config.retry_slack;
+    _ = w.advance(window, 64);
+    try testing.expectEqual([4]u32{ 0, 0, 0, 6 }, askedOfEach(&w, g, 4));
+
+    // A provider whose promise runs out is one no more.
+    _ = w.advance(w.policy.type_params.promise, 64);
+    try testing.expect(w.node.parked(4, &g, w.now));
+    try testing.expect(w.node.groups.get(&g).?.provider == null);
+    try testing.expect(w.node.kept_parks.get(key).?.state == .parked);
+}
+
+test "asks that wait unwritten with another node are made of a group's provider at its first chunk" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    const g = group(1);
+    w.offer(1, g, allBits(8));
+    w.offer(2, g, allBits(8));
+    try testing.expectEqual(@as(usize, 8), w.node.asked_at.len());
+    try testing.expect(w.node.sends.askWaiting(1, .init(g, 3)));
+
+    try testing.expect(w.recv(2, labChunk(g, 0, 0)));
+    try testing.expect(!w.node.sends.askWaiting(1, .init(g, 3)));
+    try testing.expectEqual(@as(usize, 7), w.node.asked_at.len());
+    try testing.expect(w.node.tried.get(.init(g, 3), 1) == null and w.node.tried.get(.init(g, 3), 2) != null);
+    try testing.expectEqual([2]u32{ 0, 7 }, askedOfEach(&w, g, 2));
+    // Its later chunks move nothing: there is nothing unwritten to move.
+    try testing.expect(w.recv(2, labChunk(g, 1, 0)));
+    try testing.expectEqual([2]u32{ 0, 0 }, askedOfEach(&w, g, 2));
+}
+
+test "the asks outstanding of a group, and of all, stay within their bytes" {
+    var config = roomy();
+    config.max_ask_bytes_per_group = 4 * config.chunk_bytes;
+    config.max_ask_bytes = 6 * config.chunk_bytes;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    const g = group(1);
+    const other = group(2);
+    w.offer(1, g, allBits(8));
+    try testing.expectEqual(@as(u16, 4), w.node.groups.get(&g).?.asks_open);
+    // The asks that had no room wait on their group's one timer.
+    try testing.expectEqual(@as(usize, 4), w.node.retry_armed.len());
+    try testing.expect(w.node.groups.get(&g).?.asks_timer != null);
+    w.offer(1, other, allBits(8));
+    try testing.expectEqual(@as(u16, 2), w.node.groups.get(&other).?.asks_open);
+    try testing.expectEqual(@as(usize, 6), w.node.asked_at.len());
+    // A retry of its own is an ask's that is on record, and no other's.
+    try testing.expectEqual(w.node.asked_at.len(), w.node.retry_armed.len());
+    const asked = w.asksOf(1, g);
+    try testing.expectEqual(@as(u32, 4), asked.popcount());
+
+    // An answer makes room for one more, at its retry.
+    try testing.expect(w.recv(1, labChunk(g, asked.firstIndex().?, 0)));
+    try testing.expectEqual(@as(u16, 3), w.node.groups.get(&g).?.asks_open);
+    const window = w.node.config.scaledIwantWindow() + w.node.config.retry_slack;
+    _ = w.advance(window, 256);
+    try testing.expectEqual(@as(u16, 4), w.node.groups.get(&g).?.asks_open);
+    try testing.expectEqual(@as(usize, 6), w.node.asked_at.len());
+}
+
+test "an answer still waiting when its asker's connection closes gives back what it was counted for" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    w.codec.n = 1;
+    w.codec.k = 1;
+    w.policy.type_params.serve_limit = 2;
+    const ring = w.node.sends.queue.get(2).?.owed_single_answers.capacity();
+    try testing.expect(ring >= 2);
+    for (0..3) |tag| try testing.expect(w.recv(1, labChunk(group(@intCast(10 + tag)), 0, 0)));
+    for (1..3) |peer| _ = w.take(peer);
+    const node_id = w.policy.nodeId(2);
+    const flaps = w.node.config.gossip_retransmission + 1;
+    for (0..flaps) |_| {
+        // One answer in the lane, and with the lane full two in the ring
+        // of single chunks.
+        w.want(2, .initDirect(group(10), .singleton(0)));
+        crowd(&w, 2, false);
+        w.want(2, .initDirect(group(11), .singleton(0)));
+        w.want(2, .initDirect(group(12), .singleton(0)));
+        try testing.expectEqual(@as(usize, 2), w.node.sends.queue.get(2).?.owed_single_answers.len);
+        for (0..3) |tag| {
+            const id = labChunk(group(@intCast(10 + tag)), 0, 0).cached_id;
+            try testing.expectEqual(@as(u32, 1), w.node.serve_count.get(.{ node_id, id }).?.*);
+        }
+        // The connection closes with none of them written: the node was
+        // served nothing, and asks again on its next connection.
+        w.node.disconnectPeer(2, w.now);
+        try testing.expectEqual(@as(usize, 0), w.node.serve_count.len());
+        w.settle();
+        try w.link(2);
+        _ = w.take(2);
+    }
+    w.want(2, .initDirect(group(10), .singleton(0)));
+    try testing.expectEqual(@as(usize, 1), w.take(2).chunks);
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+test "where proofs are left to the host, a node is asked for no more than its answers have room to wait in" {
+    var config = roomy();
+    config.capacities.max_unverified_per_peer = 3;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    const g = group(1);
+    const most = w.node.accounts.ledger(.unverified).limits.count_per_peer;
+    try testing.expectEqual(@as(usize, 3), most);
+
+    // With proofs checked on the chunk path every index offered is asked.
+    w.offer(1, group(2), allBits(8));
+    try testing.expectEqual(@as(u16, 8), w.node.groups.get(&group(2)).?.asks_open);
+
+    w.codec.proof = .pending;
+    try testing.expect(w.recv(2, labChunk(group(3), 0, 0)));
+    const first = w.node.popUnverified().job;
+    try testing.expectEqual(types.Validated.kept, w.node.onValidated(first.job, .accept, w.now, w.catalog()));
+
+    w.offer(2, g, allBits(8));
+    try testing.expectEqual(@as(usize, most), w.node.accounts.count(2, .asked));
+    const asked = w.asksOf(2, g);
+    try testing.expectEqual(@as(usize, most), asked.popcount());
+    // An ask that had no room has its retry, and is made once an answer
+    // has passed.
+    try testing.expect(w.recv(2, labChunk(g, asked.firstIndex().?, 0)));
+    const job = w.node.popUnverified().job;
+    try testing.expectEqual(types.Validated.kept, w.node.onValidated(job.job, .accept, w.now, w.catalog()));
+    try testing.expectEqual(@as(usize, most - 1), w.node.accounts.count(2, .asked));
+    const window = w.node.config.scaledIwantWindow() + w.node.config.retry_slack;
+    _ = w.advance(window, 256);
+    try testing.expectEqual(@as(usize, most), w.node.accounts.count(2, .asked));
 }

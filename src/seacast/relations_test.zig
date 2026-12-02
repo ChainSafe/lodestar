@@ -415,9 +415,11 @@ test "a graft the tables cannot keep is answered no" {
     config.capacities.max_relation_keys = 1;
     var w = try World.init(gpa, config);
     defer w.deinit(gpa);
+    try linkAll(&w, 1);
+    // More relations than the tables hold, which a host does not have
+    // (`assertRelationKeys`): told here after the link is up.
     w.policy.known_families = &.{ 0, 1 };
     w.policy.duty_families = &.{ 0, 1 };
-    try linkAll(&w, 1);
     graft(&w, 1, 0, 0, .both, false);
     try testing.expect(w.node.push_in.contains(relation) and w.node.push_out.contains(relation));
     try testing.expectEqual(@as(usize, 2), w.take(1).grafts.len);
@@ -743,5 +745,28 @@ test "a graft of a family or a colour the type does not have is answered no, onc
     const q = w.node.sends.queue.get(1).?;
     try testing.expect(q.len() + q.owed_relations.len <= 2 * q.max_entries);
     try testing.expectEqual(@as(usize, 0), w.take(2).prunes.len);
+    try testing.expect(w.node.popPenalty() == null);
+}
+
+test "the noes owed to grafts of relations the type does not have are within the link's limit of relations" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    w.policy.type_params.max_relations = 2;
+    try linkAll(&w, 1);
+    fillQueue(&w, 1);
+    for (0..10) |family| graft(&w, 1, @intCast(100 + family), 0, .out, false);
+    try testing.expectEqual(@as(usize, 2), owed(&w, 1));
+    // One owed already is said again in another direction, and a
+    // relation the type has is answered as before.
+    graft(&w, 1, 100, 0, .in, false);
+    try testing.expectEqual(@as(usize, 3), owed(&w, 1));
+    graft(&w, 1, 0, 0, .out, false);
+    try testing.expectEqual(@as(usize, 4), owed(&w, 1));
+    try testing.expect(w.node.push_in.contains(relation));
+    const sent = w.take(1);
+    try testing.expectEqual(@as(usize, 3), sent.prunes.len);
+    // What was owed is written: the link has room again.
+    graft(&w, 1, 109, 0, .out, false);
+    try testing.expectEqual(@as(usize, 1), w.take(1).prunes.len);
     try testing.expect(w.node.popPenalty() == null);
 }

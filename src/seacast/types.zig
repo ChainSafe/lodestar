@@ -154,11 +154,15 @@ pub const GroupIndex = struct { GroupId, u32 };
 /// token: a timer that fires with another token than the one kept is stale.
 pub const TimerEvent = union(enum) {
     retry_offer: Ask,
-    promise_due: struct { ask: Ask, peer: GenerationPeerId },
+    /// `due`: when the promise's whole wait from its write is over. A
+    /// timer the group's end cut short fires before it.
+    promise_due: struct { ask: Ask, peer: GenerationPeerId, due: Timestamp },
     ask_parked: Ask,
     /// `generation`: of the group's record when the chunk was written.
     window_timeout: struct { peer: GenerationPeerId, group: GroupId, index: u32, generation: u64 },
     reconsider: GroupId,
+    /// The asks of a group that had no room when they were due.
+    retry_group: GroupId,
     /// No peer: nobody could be asked in the first phase.
     resample: struct { group: GroupId, index: u32, peer: ?GenerationPeerId, first: bool },
     pace_tick,
@@ -175,15 +179,18 @@ pub const GroupToken = struct {
 
 /// One job handed to the host: a place of the node's and the number of the
 /// handing out, which no other job has. A result is taken for the job its
-/// token names, once (rule R5).
+/// token names, once (rule R5). `node`: the node that handed it out
+/// (`NodeConfig.instance`); no other takes its result.
 pub const JobToken = struct {
+    node: u64,
     slot: u32,
     generation: u64,
 };
 
 /// A group's level 2, handed to the host: the group's record and the number
-/// of the handing out.
+/// of the handing out. `node`: as in `JobToken`.
 pub const DecodeToken = struct {
+    node: u64,
     group: GroupId,
     generation: u64,
     job: u64,
@@ -352,22 +359,27 @@ pub const NodeConfig = struct {
     target_delay: Duration = millis(20),
     chunk_bytes: usize = 12_000,
     window_timeout: Duration = millis(500),
-    /// The share of `W_BYTES` one peer may hold in flight, in percent; a
-    /// peer that holds nothing always takes one chunk, as the window does
-    /// (seacast.md 4.11). A recipient that reports no holding keeps its
-    /// share until `WINDOW_TIMEOUT` and the rest stays for the others. 100
-    /// is the specification's rule: the node's window alone.
+    /// The share of `W_BYTES` one node may hold in flight over all its
+    /// connections, in percent; a node that holds nothing always takes one
+    /// chunk, as the window does (seacast.md 4.11). A recipient that
+    /// reports no holding keeps its share until `WINDOW_TIMEOUT` and the
+    /// rest stays for the others. 100 is the specification's rule: the
+    /// node's window alone.
     window_peer_pct: u8 = 50,
-    /// How long a writer held at its peer's share waits before it may
+    /// How long a writer held at its node's share waits before it may
     /// borrow what the window has idle (seacast.md 4.11). The rule, with
-    /// `share = window_peer_pct` of `W_BYTES`: a write that takes a peer
-    /// past `share` is made only if it fits the node's window, no other
-    /// peer's writer waits in the line, the write has waited this long at
-    /// the share, and the peer has acknowledged a chunk by a holding
-    /// since the wait began and has had none of its chunks time out since.
-    /// So a recipient that acknowledges what it is sent may hold the whole
-    /// window while nobody else wants it, and one that reports nothing
-    /// holds `share` at most until `WINDOW_TIMEOUT`.
+    /// `share = window_peer_pct` of `W_BYTES`: a holding that acknowledges
+    /// a chunk gives the node credit for the chunk's bytes, and a chunk
+    /// of its that times out takes all its credit. A write that takes a
+    /// node past `share` is made only if it fits the node's window, no
+    /// writer waits in the line for the window's room, the write has
+    /// waited this long at the share, the node has credit for the bytes
+    /// past `share`, which the write uses up, and, where a writer of
+    /// another node waits ahead of it at that node's share, a frame of
+    /// `chunk_bytes` is left free. So a recipient that acknowledges what
+    /// it is sent may come to hold the whole window while nobody else
+    /// wants it, and one that reports nothing holds `share` at most until
+    /// `WINDOW_TIMEOUT`.
     window_borrow_after: Duration = millis(50),
     /// The items one call of `nextToSend` looks at before it answers
     /// `again`: what bounds a writer's call when what waits is not
@@ -390,6 +402,14 @@ pub const NodeConfig = struct {
     max_pending_groups: usize = 64,
     max_asks_per_peer: usize = bitmap.max_bitmap_bits,
     max_offers_per_ask: usize = 16,
+    /// The nodes the asks of one group are spread over at one time: a
+    /// node past them is asked once one of them has had its window.
+    ask_spread: usize = 4,
+    /// What the answers to the asks outstanding of one group, and of all,
+    /// may come to, each counted as `chunk_bytes`: an ask past either is
+    /// made when an answer or a window's end has made room.
+    max_ask_bytes_per_group: usize = 256 * 12_000,
+    max_ask_bytes: usize = 2048 * 12_000,
     max_listed_per_peer: usize = 256,
     cancel_enabled: bool = true,
     rarest_enabled: bool = true,
@@ -409,6 +429,10 @@ pub const NodeConfig = struct {
     answers_first: bool = false,
     /// Seeds the node's draws.
     seed: Secret = 0,
+    /// Tells this node from every other the host makes with the same
+    /// seeds, as one that replaces it: the tokens of its jobs bear it with
+    /// `hash_seed`, and a result under a token of another node is stale.
+    instance: u64 = 0,
     /// Seeds the hashing of the node's tables: with it a peer could aim
     /// keys at one run of a table. Drawn from a CSPRNG apart from `seed`,
     /// and not zero: there is no default.

@@ -154,8 +154,27 @@ pub const Control = union(enum) {
 /// What waits in a peer's queue (seacast-lite.md 7): a chunk, named by the
 /// key it is stored under, or one control message. The entry that leaves is
 /// built from it when it is sent, so a queue holds no chunk.
+/// What an answer was counted for when it was taken up, which goes with
+/// it into the queue: given back if the answer is not written (seacast.md
+/// 4.5, rule R11). `chunk`: against what the asker's node is served of the
+/// chunk. `group`: against its `SERVE_LIMIT` of the group. `probe`: it
+/// took the one exemption of the asker's probe. `beat`: against what the
+/// node is served in a heartbeat, given back only where no queue took the
+/// answer.
+pub const ServeCredit = packed struct(u8) {
+    chunk: bool = false,
+    group: bool = false,
+    probe: bool = false,
+    beat: bool = false,
+    _: u4 = 0,
+
+    pub fn any(self: ServeCredit) bool {
+        return self.chunk or self.group or self.probe or self.beat;
+    }
+};
+
 pub const Queued = union(enum) {
-    chunk: struct { group: GroupId, index: u32, solicited: bool },
+    chunk: struct { group: GroupId, index: u32, solicited: bool, credit: ServeCredit = .{} },
     control: Control,
 
     pub fn fromChunk(chunk: anytype, solicited: bool) Queued {

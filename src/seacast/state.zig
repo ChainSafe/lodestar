@@ -81,6 +81,8 @@ pub const Waiting = struct {
 pub const OwedGroup = struct {
     group: GroupId,
     epoch: u64,
+    /// Of an answer: what it was counted for (`message.ServeCredit`).
+    credit: message.ServeCredit = .{},
 };
 
 /// The two-lane send queue of one peer (seacast-lite.md 7, 8.2).
@@ -278,6 +280,13 @@ pub const Peer = struct {
     mark: u64 = 0,
     /// The host's word on the link: behind on what it is sent.
     slow: bool = false,
+    /// What this node holds was not all told the peer when it entered a
+    /// relation, its queue and what it is owed having had no room
+    /// (`Node.joins_unserved`); its writer has taken everything since;
+    /// and the pass under way tells it the rest.
+    joins_unserved: bool = false,
+    joins_drained: bool = false,
+    joins_retold: bool = false,
     /// The types the peer took its JOIN back for (`onLeave`), a bit a type
     /// id, whose relations, GRAFTs and backoffs are still being cleared,
     /// and the reclaim lap they are clean after. Such a link does not count
@@ -512,6 +521,24 @@ pub const ProbeOutcome = enum {
     failed,
 };
 
+pub const max_ask_spread: usize = 4;
+
+/// A node the asks of a group are given to: its account, the connection
+/// last asked, the asks given it in this run and the time of the last.
+pub const AskSpread = struct {
+    account: u32 = Accounts.none,
+    peer: PeerId = 0,
+    count: u16 = 0,
+    at: Timestamp = 0,
+};
+
+/// How a node did with the asks of a group, until `until`
+/// (`Node.kept_parks`).
+pub const Provider = struct {
+    state: enum { asked, proven, parked },
+    until: Timestamp,
+};
+
 /// Everything kept of one group. A field is null until it is first written.
 pub const Group = struct {
     /// Of this record among all the node has made: what a job names with
@@ -571,23 +598,20 @@ pub const Group = struct {
     /// left for `advance` (rule R9).
     tell_next: ?u32 = null,
     beyond_next: ?u32 = null,
+    /// The one timer of the asks that had no room when they were due, and
+    /// the next index of the group's ledger to ask for when it has fired:
+    /// such an ask is on no record of its own (rule R10).
+    asks_timer: ?Token = null,
+    asks_next: ?u32 = null,
+    /// The nodes the group's asks were last given to, each with how many
+    /// since it was first given one and when it was last (`ask_spread`).
+    spread: [max_ask_spread]AskSpread = @splat(.{}),
+    /// The node whose chunk of the group last passed its proof: a
+    /// provider, whether or not `Node.kept_parks` had room to say so.
+    provider: ?NodeId = null,
 
     pub fn isOpen(self: *const Group) bool {
         return self.t_of != null;
-    }
-
-    /// Open by the domain's word alone: no chunk of it has passed its
-    /// proof.
-    pub fn unproven(self: *const Group) bool {
-        return self.t_of != null and self.state == null;
-    }
-
-    /// Whether the record holds nothing but its place.
-    pub fn bare(self: *const Group) bool {
-        for (self.bits) |kept| {
-            if (kept != .unset) return false;
-        }
-        return self.asks_open == 0 and self.wide == null and self.reconsider_timer == null;
     }
 };
 
@@ -750,6 +774,22 @@ pub const Groups = struct {
         const record = try self.recs.getOrPut(group, fresh);
         if (self.recs.len() != before) self.next_generation += 1;
         return record;
+    }
+
+    /// A generation no record has: for a group kept outside the records
+    /// until it is opened, which its record then takes (`adopt`).
+    pub fn takeGeneration(self: *Groups) u64 {
+        const generation = self.next_generation;
+        self.next_generation += 1;
+        return generation;
+    }
+
+    /// Gives `group`'s record the generation `takeGeneration` gave: what
+    /// was handed out under it is the record's from now on.
+    pub fn adopt(self: *Groups, group: *const GroupId, generation: u64) void {
+        const record = self.recs.getMut(group.*).?;
+        assert(generation != 0 and generation < self.next_generation);
+        record.generation = generation;
     }
 
     /// Opens `group` as an object of type `t`. `error.Full`, with nothing
@@ -1211,6 +1251,9 @@ pub const Charge = enum {
     named,
     wanted,
     ties,
+    /// Groups whose first chunk is with the host for its proof
+    /// (`Node.provisional`).
+    provisional,
 
     pub const count: usize = @typeInfo(Charge).@"enum".fields.len;
 };
@@ -1384,6 +1427,15 @@ pub const Accounts = struct {
         return &self.recs.slots[slot].value;
     }
 
+    /// The account a charge through `peer`'s id would be made to: the one
+    /// it is bound to, or its node's, which `bind` would find.
+    fn payer(self: *const Accounts, peer: PeerId) ?*const Account {
+        if (self.peek(peer)) |account| return account;
+        const p = self.indexOf(peer);
+        if (!self.is_open[p]) return null;
+        return self.recs.get(self.node_of[p]);
+    }
+
     /// Drops the account in `slot` if nothing holds it, and with it the
     /// binding of every peer id that names it.
     pub fn settle(self: *Accounts, slot: u32) void {
@@ -1402,7 +1454,7 @@ pub const Accounts = struct {
 
     /// Whether `charge` would be taken.
     pub fn hasRoom(self: *const Accounts, peer: PeerId, kind: Charge) bool {
-        if (self.peek(peer)) |account| return account.held[@intFromEnum(kind)] < self.limit(kind);
+        if (self.payer(peer)) |account| return account.held[@intFromEnum(kind)] < self.limit(kind);
         const p = self.indexOf(peer);
         return self.is_open[p] and self.limit(kind) > 0 and self.recs.hasRoom(self.node_of[p]);
     }
@@ -1441,7 +1493,7 @@ pub const Accounts = struct {
 
     pub fn canReserve(self: *const Accounts, hold: Hold, peer: PeerId, bytes: usize) bool {
         const h = @intFromEnum(hold);
-        if (self.peek(peer)) |account| return self.ledgers[h].hasRoom(&account.shares[h], bytes);
+        if (self.payer(peer)) |account| return self.ledgers[h].hasRoom(&account.shares[h], bytes);
         const p = self.indexOf(peer);
         const fresh: Ledger.Share = .{};
         return self.is_open[p] and self.recs.hasRoom(self.node_of[p]) and self.ledgers[h].hasRoom(&fresh, bytes);
@@ -1935,6 +1987,14 @@ pub const Pairs = struct {
     pub fn setProbeServed(self: *Pairs, key: PairKey) Error!void {
         const pair = try self.rec(key);
         pair.flags.probe_served = true;
+    }
+
+    /// The answer to the peer's probe was not written: its exemption is
+    /// open again.
+    pub fn clearProbeServed(self: *Pairs, key: PairKey) void {
+        const pair = self.recs.getMut(key) orelse return;
+        pair.flags.probe_served = false;
+        self.dropIfEmpty(key);
     }
 
     /// Whether a holding of the group with `claim_all` was written to the

@@ -154,13 +154,14 @@ pub fn Methods(comptime Self: type) type {
         }
 
         /// The work arrivals left of the groups of `busy`: their scopes
-        /// are told, and the standing requests past their counts go.
+        /// are told, the standing requests past their counts go, and the
+        /// asks that had no room when they were due are made.
         pub fn runChores(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) void {
-            _ = now;
             if (self.busy.isEmpty() or budget.* == 0) return;
             const Step = struct {
                 node: *Self,
                 budget: *u32,
+                now: Timestamp,
                 catalog: Catalog,
 
                 fn keep(step: *const @This(), group: *const GroupId) bool {
@@ -169,10 +170,16 @@ pub fn Methods(comptime Self: type) type {
                     if (node.expired(group)) return false;
                     const told = node.tellStep(group.*, record, step.budget, step.catalog);
                     const cleared = node.beyondStep(group.*, record, step.budget);
-                    return !(told and cleared);
+                    var asked = true;
+                    if (record.asks_next) |from| {
+                        var next = from;
+                        asked = node.retryLedgerStep(group.*, &next, step.budget, step.now, step.catalog);
+                        record.asks_next = if (asked) null else next;
+                    }
+                    return !(told and cleared and asked);
                 }
             };
-            const step: Step = .{ .node = self, .budget = budget, .catalog = catalog };
+            const step: Step = .{ .node = self, .budget = budget, .now = now, .catalog = catalog };
             _ = self.busy.sweep(.prompt, budget, &step, Step.keep);
         }
 
@@ -450,14 +457,21 @@ pub fn Methods(comptime Self: type) type {
         /// pushed or does not want (seacast.md 4.4 `announce`). Owed where
         /// the queue is full.
         pub fn announce(self: *Self, peer: PeerId, group: GroupId, bits: Bitmap, catalog: Catalog) void {
-            if (self.expired(&group) or self.dropped(&group)) return;
+            _ = self.announceServed(peer, group, bits, catalog);
+        }
+
+        /// `announce`. `false`: there was something to offer, and neither
+        /// the queue nor what is owed had room for it.
+        pub fn announceServed(self: *Self, peer: PeerId, group: GroupId, bits: Bitmap, catalog: Catalog) bool {
+            if (self.expired(&group) or self.dropped(&group)) return true;
             const key: PairKey = .{ peer, group };
             const interest = self.interestOfPeer(peer, &group, catalog);
             const wanted = bits.andNot(&self.pairs.pushedBits(key)).andNot(&self.pairs.hasBits(key)).bitAnd(&interest);
-            const offer = wanted.finite() orelse return;
-            if (offer.isEmpty()) return;
-            if (self.enqueue(peer, .fromHave(.initOffer(group, offer)), false)) return;
-            self.owe(peer, group, wanted) catch {};
+            const offer = wanted.finite() orelse return true;
+            if (offer.isEmpty()) return true;
+            if (self.enqueue(peer, .fromHave(.initOffer(group, offer)), false)) return true;
+            self.owe(peer, group, wanted) catch return false;
+            return true;
         }
 
         /// Offers `(group, index)` to the links outside the relation, where
@@ -581,8 +595,8 @@ pub fn Methods(comptime Self: type) type {
         fn storeShard(self: *Self, group: GroupId, shard: *const Chunk, fresh: bool) void {
             const at: GroupIndex = .{ group, shard.index };
             const held = self.stored.getMut(shard.cached_id).?;
-            const first = held.places == 0 and Self.sameHandle(&held.frame, &shard.frame);
-            if (held.places == 0) assert(first);
+            const first = held.places == 0 and held.leases == 0 and Self.sameHandle(&held.frame, &shard.frame);
+            if (held.places == 0) assert(first or held.leases > 0);
             if (first or !Self.sameHandle(&held.frame, &shard.frame)) {
                 self.keepBuffer() catch unreachable;
                 if (!first) self.releaseBuffer(shard.frame);
@@ -604,6 +618,10 @@ pub fn Methods(comptime Self: type) type {
         /// pool is offered it once a copy is known to have arrived, or now
         /// (`source_offers`). `shards` are of `group`, each at its own
         /// index below `shape.n`, of a type the node has joined.
+        ///
+        /// With fewer shards than the group has indices, only the indices
+        /// the node holds a chunk at are told, offered and pushed: none it
+        /// could not serve.
         ///
         /// `error.Full` or `error.Ended`: nothing was kept, and every
         /// buffer is still the host's. Otherwise the node keeps the buffer
@@ -627,7 +645,7 @@ pub fn Methods(comptime Self: type) type {
                 assert(GroupId.ofChunkId(&shard.cached_id).eql(&group));
                 named.set(shard.index);
             }
-            if (self.expired(&group)) return error.Ended;
+            if (self.ended(&group)) return error.Ended;
             const interest = D.ownInterest(catalog, &group);
             if (!publishRoom(self, &group, shape, shards, &interest)) return error.Full;
 
@@ -653,7 +671,6 @@ pub fn Methods(comptime Self: type) type {
             record.state = .complete;
             record.stop_pull = true;
             record.ready = false;
-            _ = self.unproven.remove(group);
             self.releaseWantedGroup(&group, now);
             self.dropBeyond(group, n);
             self.dropWantsBeyond(group, record, n);
@@ -671,7 +688,11 @@ pub fn Methods(comptime Self: type) type {
 
             // A type that is not pushed gets no acknowledgement: its
             // holding names every chunk, and every chunk is offered now.
-            const every: Bitmap = .allBits(n);
+            var every: Bitmap = .empty;
+            for (0..n) |i| {
+                const index: u32 = @intCast(i);
+                if (self.chunks.containsKey(.{ group, index })) every.set(index);
+            }
             if (!params.eager) {
                 self.groups.putBits(group, .origin, every) catch unreachable;
                 self.tell(group, catalog);
