@@ -5,7 +5,8 @@
 //! network whose bids commit descriptors: there `payload.Domain` decides.
 //!
 //! A group is admitted before its first chunk's proof is checked, so a peer
-//! can spend a slot's admissions on groups that carry nothing.
+//! can spend a slot's admissions on groups that carry nothing. Until a slot's
+//! admissions are spent any group may be asked for, as an offer names it.
 
 const std = @import("std");
 const seacast = @import("seacast");
@@ -36,9 +37,12 @@ pub const DevnetFirstSeenDomain = struct {
         };
     }
 
+    /// A group not seen yet may be asked for while the wall slot has room for one: an
+    /// offer is all a peer outside the push relation, or one a push had no room for,
+    /// gets of a group before it asks.
     pub fn authenticable(self: *const DevnetFirstSeenDomain, group: *const GroupId) bool {
         if (group.type_id != self.object_type or group.index != 0) return false;
-        return self.chain.admitted(&group.key);
+        return self.chain.admitted(&group.key) or self.chain.admits();
     }
 
     pub fn deadline(self: *const DevnetFirstSeenDomain, group: *const GroupId, group_context: []const u8) seacast.host.Deadline {

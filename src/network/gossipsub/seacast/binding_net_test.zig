@@ -380,3 +380,37 @@ test "a body that is no envelope, or one too many, is not published as chunks an
     try testing.expect(publisher.counters.published >= 1);
     publisher.audit();
 }
+
+test "a plain group wider than a peer's queue reaches its peer by pushes and asks, in the unit's slots" {
+    const topic_fixture = @import("../topic_fixture.zig");
+    const topic_policy = @import("../topic_policy.zig");
+    var boundary = topic_fixture.segments(.{ 1, 2, 3, 4 });
+    boundary.rules[@intFromEnum(topic_policy.Kind.execution_payload)].ssz_max = 4 * 1024 * 1024;
+    const policy = [_]topic_policy.Boundary{boundary};
+    var options = steppedOptions(.devnet_first_seen);
+    options.topic_policy = &policy;
+    options.seacast.?.job_steps = 64;
+    options.seacast.?.queue_entries = 64;
+    var stage: Stage = .{};
+    try stage.initBody(2, options, false, 13, 2_500_000);
+    defer stage.deinit();
+    const publisher = stage.binding(0);
+    const receiver = stage.binding(1);
+    try testing.expectEqual(@as(u32, 299), publisher.policy.type_params.max_indices);
+    try testing.expect(stage.encoded.n() == stage.encoded.k() and stage.encoded.n() > publisher.config.queue_entries);
+    var back: Inspector = .{};
+    stage.net.link(1, 0).tap = back.tap();
+
+    try stage.publish(0);
+    try stage.expectBody(1, 10_000);
+    try stage.quiet();
+    try testing.expect(back.wants > 0);
+    try testing.expectEqual(@as(usize, 0), back.invalid);
+    for (0..stage.encoded.n()) |index| try testing.expect(receiver.node.accepted(&stage.encoded.id(), @intCast(index)));
+    // Every frame is of the unit's size: none took a large slot.
+    inline for (.{ publisher, receiver }) |binding| {
+        const accounting = binding.pool.accounting();
+        try testing.expectEqual(stage.encoded.n(), accounting.frames_held);
+        try testing.expectEqual(@as(u32, 0), accounting.large_held);
+    }
+}
