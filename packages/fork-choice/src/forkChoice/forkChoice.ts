@@ -73,7 +73,6 @@ import {CheckpointWithHex, IForkChoiceStore, JustifiedBalances, toCheckpointWith
 export type ForkChoiceOpts = {
   proposerBoost?: boolean;
   proposerBoostReorg?: boolean;
-  computeUnrealized?: boolean;
   fastConfirmation?: boolean;
 };
 
@@ -882,33 +881,28 @@ export class ForkChoice implements IForkChoice {
     // performing optimally.
     let unrealizedJustifiedCheckpoint: CheckpointWithHex;
     let unrealizedFinalizedCheckpoint: CheckpointWithHex;
-    if (this.opts?.computeUnrealized) {
-      if (
-        block.body.proposerSlashings.length === 0 &&
-        block.body.attesterSlashings.length === 0 &&
-        parentBlock.unrealizedJustifiedEpoch === blockEpoch &&
-        parentBlock.unrealizedFinalizedEpoch + 1 >= blockEpoch
-      ) {
-        // reuse from parent, happens at 1/3 last blocks of epoch as monitored in mainnet
-        unrealizedJustifiedCheckpoint = {
-          epoch: parentBlock.unrealizedJustifiedEpoch,
-          root: fromHex(parentBlock.unrealizedJustifiedRoot),
-          rootHex: parentBlock.unrealizedJustifiedRoot,
-        };
-        unrealizedFinalizedCheckpoint = {
-          epoch: parentBlock.unrealizedFinalizedEpoch,
-          root: fromHex(parentBlock.unrealizedFinalizedRoot),
-          rootHex: parentBlock.unrealizedFinalizedRoot,
-        };
-      } else {
-        // compute new, happens 2/3 first blocks of epoch as monitored in mainnet
-        const unrealized = state.computeUnrealizedCheckpoints();
-        unrealizedJustifiedCheckpoint = toCheckpointWithHex(unrealized.justifiedCheckpoint);
-        unrealizedFinalizedCheckpoint = toCheckpointWithHex(unrealized.finalizedCheckpoint);
-      }
+    if (
+      block.body.proposerSlashings.length === 0 &&
+      block.body.attesterSlashings.length === 0 &&
+      parentBlock.unrealizedJustifiedEpoch === blockEpoch &&
+      parentBlock.unrealizedFinalizedEpoch + 1 >= blockEpoch
+    ) {
+      // reuse from parent, happens at 1/3 last blocks of epoch as monitored in mainnet
+      unrealizedJustifiedCheckpoint = {
+        epoch: parentBlock.unrealizedJustifiedEpoch,
+        root: fromHex(parentBlock.unrealizedJustifiedRoot),
+        rootHex: parentBlock.unrealizedJustifiedRoot,
+      };
+      unrealizedFinalizedCheckpoint = {
+        epoch: parentBlock.unrealizedFinalizedEpoch,
+        root: fromHex(parentBlock.unrealizedFinalizedRoot),
+        rootHex: parentBlock.unrealizedFinalizedRoot,
+      };
     } else {
-      unrealizedJustifiedCheckpoint = justifiedCheckpoint;
-      unrealizedFinalizedCheckpoint = finalizedCheckpoint;
+      // compute new, happens 2/3 first blocks of epoch as monitored in mainnet
+      const unrealized = state.computeUnrealizedCheckpoints();
+      unrealizedJustifiedCheckpoint = toCheckpointWithHex(unrealized.justifiedCheckpoint);
+      unrealizedFinalizedCheckpoint = toCheckpointWithHex(unrealized.finalizedCheckpoint);
     }
 
     const targetSlot = computeStartSlotAtEpoch(blockEpoch);
