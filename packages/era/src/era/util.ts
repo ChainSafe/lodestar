@@ -60,15 +60,20 @@ export function parseEraName(filename: string): {configName: string; eraNumber: 
   };
 }
 
+/** Empty block slots store zero or a relative offset pointing to byte zero. */
+export function isEmptyBlockOffset(offset: number, recordStart: number): boolean {
+  return offset === 0 || offset === -recordStart;
+}
+
 /**
  * Return the offset of the group's Version entry.
  */
 export function getEraGroupStart(index: EraIndices): number {
   if (index.blocksIndex) {
-    for (const offset of index.blocksIndex.offsets) {
-      const entryOffset = index.blocksIndex.recordStart + offset;
-      if (entryOffset !== 0) {
-        return entryOffset - E2STORE_HEADER_SIZE;
+    const {offsets, recordStart} = index.blocksIndex;
+    for (const offset of offsets) {
+      if (!isEmptyBlockOffset(offset, recordStart)) {
+        return recordStart + offset - E2STORE_HEADER_SIZE;
       }
     }
   }

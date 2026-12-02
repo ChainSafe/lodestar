@@ -120,10 +120,11 @@ pub fn readCompressedBlock(self: Reader, allocator: std.mem.Allocator, slot: u64
 
     // Calculate offset within the index
     const slot_offset = try std.math.sub(u64, slot, blocks_index.start_slot);
-    const offset: u64 = @intCast(try std.math.add(i64, @intCast(blocks_index.record_start), blocks_index.offsets[slot_offset]));
-    if (offset == 0) {
-        return null; // Empty slot
-    }
+    const relative_offset = blocks_index.offsets[slot_offset];
+    if (blocks_index.isEmptyBlockOffset(relative_offset)) return null;
+
+    const position = try std.math.add(i64, @intCast(blocks_index.record_start), relative_offset);
+    const offset = std.math.cast(u64, position) orelse return error.InvalidBlockIndex;
     const entry = try e2s.readEntry(allocator, self.io, self.file, offset);
     errdefer allocator.free(entry.data);
     if (entry.entry_type != .CompressedSignedBeaconBlock) {
@@ -158,14 +159,7 @@ pub fn validate(self: Reader, allocator: std.mem.Allocator) !void {
         const era_number = self.era_number + group_index;
 
         // validate version entry
-        const start: i64 = if (index.blocks_index) |bi|
-            @as(i64, @intCast(bi.record_start)) + bi.offsets[0] - e2s.header_size
-        else
-            @as(i64, @intCast(index.state_index.record_start)) + index.state_index.offsets[0] - e2s.header_size;
-        if (start < 0) {
-            return error.InvalidGroupStartIndex;
-        }
-        try e2s.readVersion(self.io, self.file, @intCast(start));
+        try e2s.readVersion(self.io, self.file, try index.startOffset());
 
         // Genesis era cannot have a block index
         if (era_number == 0 and index.blocks_index != null) {
