@@ -1407,9 +1407,10 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             return next <= now;
         }
 
-        fn fireTimers(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog, result: *host.Advance) void {
+        fn fireTimers(self: *Self, budget: *u32, due: Timestamp, now: Timestamp, catalog: Catalog, result: *host.Advance) void {
+            assert(due <= now);
             while (budget.* > 0) {
-                const fired = self.timers.popDue(now) orelse break;
+                const fired = self.timers.popDue(due) orelse break;
                 budget.* -= 1;
                 result.fired += 1;
                 self.onTimer(fired, now, catalog);
@@ -1421,11 +1422,11 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// that has work. The turn is kept between calls: with a budget
         /// of one, each of them that has work gets a unit in every four
         /// calls.
-        fn shareSmall(self: *Self, now: Timestamp, budget: u32) [turn_count]u32 {
+        fn shareSmall(self: *Self, due: Timestamp, budget: u32) [turn_count]u32 {
             assert(budget < small_budget and self.turn < turn_count);
             var grants: [turn_count]u32 = @splat(0);
             const runnable: [turn_count]bool = .{
-                self.timersDue(now),
+                self.timersDue(due),
                 self.promptDue(),
                 self.upkeep.active,
                 self.reclaim_pass.active,
@@ -1446,10 +1447,10 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             return grants;
         }
 
-        fn advanceSmall(self: *Self, now: Timestamp, budget: u32, catalog: Catalog, result: *host.Advance) void {
-            const grants = self.shareSmall(now, budget);
+        fn advanceSmall(self: *Self, now: Timestamp, due: Timestamp, budget: u32, catalog: Catalog, result: *host.Advance) void {
+            const grants = self.shareSmall(due, budget);
             var left = grants[@intFromEnum(Turn.timers)];
-            self.fireTimers(&left, now, catalog, result);
+            self.fireTimers(&left, due, now, catalog, result);
             left += grants[@intFromEnum(Turn.prompt)];
             self.runPrompt(&left, now, catalog);
             left += grants[@intFromEnum(Turn.upkeep)];
@@ -1457,7 +1458,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             left += grants[@intFromEnum(Turn.reclaim)];
             self.reclaim(&left, now);
             // What its owner had no use for goes to the timers still due.
-            self.fireTimers(&left, now, catalog, result);
+            self.fireTimers(&left, due, now, catalog, result);
         }
 
         /// Fires the timers due at `now`, then runs the heartbeat's upkeep
@@ -1479,16 +1480,25 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// neither timers that are always due nor a peer that keeps the
         /// node's own work coming holds any of it up.
         pub fn advance(self: *Self, now: Timestamp, budget: u32, catalog: Catalog) host.Advance {
+            return self.advanceHeld(now, now, budget, catalog);
+        }
+
+        /// As `advance`, firing only the timers due at `timers_at`, which is
+        /// no later than `now`: the time by which the host had handed over
+        /// every frame that had arrived (`seacast.host` "Time"). `due` is
+        /// then of the timers held too.
+        pub fn advanceHeld(self: *Self, now: Timestamp, timers_at: Timestamp, budget: u32, catalog: Catalog) host.Advance {
+            assert(timers_at <= now);
             self.tick(now);
             self.advances +%= 1;
             var result: host.Advance = .{};
             if (budget < small_budget) {
-                self.advanceSmall(now, budget, catalog, &result);
+                self.advanceSmall(now, timers_at, budget, catalog, &result);
             } else {
                 var kept: u32 = 0;
                 if (self.reclaim_pass.active or self.upkeep.active or self.promptDue()) kept = budget / 4;
                 var left = budget - kept;
-                self.fireTimers(&left, now, catalog, &result);
+                self.fireTimers(&left, timers_at, now, catalog, &result);
                 left += kept;
                 const passes = self.reclaim_pass.active or self.upkeep.active;
                 var for_prompt = if (passes) left / 2 + (left % 2) * @as(u32, @intCast(self.advances % 2)) else left;

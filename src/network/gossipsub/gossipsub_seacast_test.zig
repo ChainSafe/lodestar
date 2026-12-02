@@ -657,8 +657,12 @@ const QuicScene = struct {
     source: u16 = 0,
 
     fn init(self: *QuicScene, stream_window: ?u64, seed: u64) !void {
+        try self.initClient(quicOptions(), stream_window, seed);
+    }
+
+    fn initClient(self: *QuicScene, client_options: Gossipsub.Options, stream_window: ?u64, seed: u64) !void {
         self.* = .{};
-        try self.pair.initWindow(quicOptions(), quicOptions(), stream_window);
+        try self.pair.initWindow(client_options, quicOptions(), stream_window);
         errdefer self.pair.deinit();
         const client = self.pair.shared.client.gossipsub;
         const server = self.pair.shared.server.gossipsub;
@@ -880,4 +884,109 @@ test "the memory plan counts what the SEACAST binding allocated" {
     try testing.expect(plan.seacast_bytes > 0);
     try testing.expectEqual(counting.bytes, plan.total_bytes - @sizeOf(Gossipsub));
     try testing.expectEqual(plan.total_bytes, plan.retained_bytes + plan.frame_bytes + plan.compression_bytes + plan.peer_buffer_bytes + plan.metadata_bytes + plan.seacast_bytes);
+}
+
+const seacast_binding = @import("seacast/binding.zig");
+
+const Stalled = struct { strikes: u32, accepted: bool, wants: u64, sent: u64, holds: u64 };
+
+/// The client asks the server for chunk 1 on an offer and the server writes it. The client's
+/// host is then held up `stall_ms` with the answer unread in its transport, and runs again
+/// reading `input_per_peer` bytes of a session in a turn.
+fn answerAfterStall(stall_ms: u64, input_per_peer: usize) !Stalled {
+    var options = quicOptions();
+    options.input_per_peer = input_per_peer;
+    var scene: QuicScene = .{};
+    try scene.initClient(options, null, 3);
+    defer scene.deinit();
+    const shared = &scene.pair.shared;
+    const cb = shared.client.gossipsub.seacast.?;
+    const sb = shared.server.gossipsub.seacast.?;
+    const group = scene.encoded.id();
+    try scene.chunk(0);
+    for (0..40) |_| {
+        try pumpMany(&scene.pair, 1);
+        shared.pair.advance(1);
+    }
+    try testing.expect(sb.node.accepted(&group, 0));
+
+    var part: seacast_binding.Node.Rpc = .{};
+    var string: [seacast_control.string_max]u8 = undefined;
+    cb.frameBegin(scene.to_server, cb.clock_ns);
+    cb.offer(scene.to_server, &part, seacast_control.writeOffer(&.initOffer(group, .singleton(1)), &string), cb.clock_ns);
+    cb.takePart(scene.to_server, &part, cb.clock_ns);
+    cb.frameEnd(scene.to_server, cb.clock_ns);
+    for (0..10) |_| {
+        try pumpMany(&scene.pair, 1);
+        shared.pair.advance(1);
+    }
+    const wants = cb.counters.wants_sent;
+
+    // The server comes to hold chunk 1, from a peer the test speaks for, and writes it.
+    const far: u16 = if (scene.to_client == 0) 1 else 0;
+    const identity: [39]u8 = @splat(0xdd);
+    sb.peerOpened(far, &identity, .{ .index = 0, .generation = std.math.maxInt(u64) }, sb.clock_ns);
+    defer sb.peerClosed(far, sb.clock_ns);
+    var data: seacast_fixture.Data = undefined;
+    try testing.expect(sb.chunk(far, scene.encoded.message(1, &data), sb.clock_ns) == .kept);
+    sb.frameEnd(far, sb.clock_ns);
+    const before = sb.counters.chunks_sent;
+    for (0..6) |_| {
+        try shared.pair.pump();
+        _ = shared.processServer(.{});
+        try shared.pair.pump();
+        shared.pair.advance(1);
+    }
+    const sent = sb.counters.chunks_sent - before;
+
+    shared.pair.advance(stall_ms);
+    const holds = cb.counters.timer_holds;
+    for (0..40) |_| {
+        try shared.pair.pump();
+        _ = shared.processClient(.{});
+        try shared.pair.pump();
+        shared.pair.advance(1);
+    }
+    return .{ .strikes = cb.strikes().strikes, .accepted = cb.node.accepted(&group, 1), .wants = wants, .sent = sent, .holds = cb.counters.timer_holds - holds };
+}
+
+test "an answer that waited unread while the host was held up past its promise costs its peer no strike" {
+    const promise_ms = seacast.eth.payload.payloadParams().promise / std.time.ns_per_ms;
+    for ([_]u64{ 20, promise_ms + 200 }) |stall_ms| {
+        const told = try answerAfterStall(stall_ms, 128 * 1024);
+        try testing.expect(told.wants >= 1 and told.sent >= 1 and told.accepted);
+        try testing.expectEqual(@as(u32, 0), told.strikes);
+        try testing.expectEqual(@as(u64, 0), told.holds);
+    }
+}
+
+test "a session's input left unread by a turn holds the node's timers until it is read" {
+    const promise_ms = seacast.eth.payload.payloadParams().promise / std.time.ns_per_ms;
+    const told = try answerAfterStall(promise_ms + 200, 2048);
+    try testing.expect(told.wants >= 1 and told.sent >= 1 and told.accepted);
+    try testing.expectEqual(@as(u32, 0), told.strikes);
+    try testing.expect(told.holds >= 2);
+}
+
+test "the node's timers are held for unread input no longer than the hold, and never go back" {
+    var g = try Gossipsub.init(testing.allocator, devnetOptions());
+    defer g.deinit();
+    const binding = g.seacast.?;
+    const hold_ns = @as(u64, binding.config.timer_hold_ms) * std.time.ns_per_ms;
+    const start = inSlot(10, 100);
+    binding.advance(start);
+    try testing.expectEqual(start.nanos(), binding.timers_ns);
+    binding.turnEnded(inSlot(10, 150), true);
+    try testing.expectEqual(start.nanos(), binding.timers_ns);
+    binding.turnEnded(inSlot(10, 150 + binding.config.timer_hold_ms - 1), true);
+    try testing.expectEqual(start.nanos(), binding.timers_ns);
+    try testing.expectEqual(@as(u64, 2), binding.counters.timer_holds);
+    const late = inSlot(10, 150 + binding.config.timer_hold_ms);
+    binding.turnEnded(late, true);
+    try testing.expectEqual(late.nanos(), binding.timers_ns);
+    try testing.expect(binding.timers_ns - start.nanos() >= hold_ns);
+    binding.turnEnded(inSlot(10, 400), true);
+    try testing.expectEqual(late.nanos(), binding.timers_ns);
+    binding.turnEnded(inSlot(10, 401), false);
+    try testing.expectEqual(inSlot(10, 401).nanos(), binding.timers_ns);
 }

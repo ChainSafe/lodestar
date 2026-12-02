@@ -733,7 +733,7 @@ pub fn runTurn(self: *Gossipsub, router: *Router, engine: *Engine, turn: *Turn) 
     self.expireSessions(router, engine, turn);
     const heartbeat_due = self.tick(now);
     if (self.seacast) |binding| {
-        binding.advance(now);
+        binding.turnBegan(now);
         seacast_inbound.resync(self, binding, now.millis());
         seacast_writer.wake(self, binding);
     }
@@ -761,6 +761,7 @@ pub fn runTurn(self: *Gossipsub, router: *Router, engine: *Engine, turn: *Turn) 
         }
     }
     if (self.seacast) |binding| {
+        binding.turnEnded(now, self.inputUnread());
         seacast_writer.wake(self, binding);
         seacast_inbound.drain(self, binding);
     }
@@ -768,6 +769,15 @@ pub fn runTurn(self: *Gossipsub, router: *Router, engine: *Engine, turn: *Turn) 
     // Received messages and local refusals can forgive promises before this heartbeat's sweep.
     if (heartbeat_due) self.expirePromises(now.millis());
     if (@import("builtin").is_test or @import("builtin").fuzz) self.checkScheduling();
+}
+
+/// Whether a session has input the turn did not read to its end: one not serviced, or one
+/// whose credits ran out.
+fn inputUnread(self: *const Gossipsub) bool {
+    for (self.sessions.rows) |*row| {
+        if (row.active and row.in_stream != null and row.io.rx_ready) return true;
+    }
+    return false;
 }
 
 /// Pops the sessions whose earliest deadline passed. Handling an expiry clears it or retires the

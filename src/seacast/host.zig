@@ -128,7 +128,10 @@
 //! hands the node the frames that arrived meanwhile before it calls
 //! `advance` with the time it now is: the timers of the promises those
 //! frames answer are due at that time, and a peer whose answer waits
-//! unread in the host is parked for it otherwise.
+//! unread in the host is parked for it otherwise. A host that cannot hand
+//! every such frame over before the call holds the timers at the time by
+//! which it last had (`Node.advanceHeld`), for no longer than it can
+//! afford the node's timers to be late.
 
 const std = @import("std");
 const assert = std.debug.assert;

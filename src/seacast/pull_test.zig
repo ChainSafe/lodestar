@@ -2453,3 +2453,29 @@ test "a node that keeps its promises is not kept waiting by the places of unreli
     w.offer(5, g, allBits(8));
     try testing.expectEqual(@as(u32, 4), w.asksOf(5, g).popcount());
 }
+
+test "a promise whose answer the host had not handed over when it ran out parks nobody while the timers are held" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    w.node.start(w.now);
+    const promise = w.policy.type_params.promise;
+
+    w.offer(1, group(1), allBits(8));
+    const asked = w.asksOf(1, group(1)).finite().?;
+    try testing.expectEqual(@as(u32, 8), asked.popcount());
+    const read_until = w.now;
+    w.now += promise + types.millis(1);
+    const held = w.node.advanceHeld(w.now, read_until, 1 << 20, w.catalog());
+    try testing.expectEqual(@as(u32, 0), held.fired);
+    try testing.expect(!held.due);
+    try testing.expect(w.node.nextDeadline().? <= w.now);
+    try testing.expect(!w.node.parked(1, &group(1), w.now));
+
+    var answers = asked.iterator();
+    while (answers.next()) |index| try testing.expect(w.recv(1, labChunk(group(1), index, 0)));
+    const after = w.advance(0, 1 << 20);
+    try testing.expect(after.fired > 0);
+    try testing.expect(!w.node.parked(1, &group(1), w.now));
+    try testing.expectEqual(@as(u8, 0), strikesOf(&w, 1));
+}

@@ -46,6 +46,10 @@ pub const Config = struct {
     /// type's `promise` at most. The stream and the session stay: the stock active-send
     /// timeout alone ends a stream that takes no writes.
     write_timeout_ms: u16 = 200,
+    /// The longest the node's timers wait for sessions whose input a turn left unread: an
+    /// answer among it may be due (`seacast.host` "Time"). Half the payload type's
+    /// `promise` at most; zero holds nothing.
+    timer_hold_ms: u16 = 100,
 
     pub fn validate(self: *const Config) error{InvalidLimits}!void {
         if (self.uplink_bps < uplink_bps_min or self.uplink_bps > uplink_bps_max) return error.InvalidLimits;

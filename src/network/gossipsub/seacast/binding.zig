@@ -292,6 +292,8 @@ pub const Counters = struct {
     /// Times the application had no room for a decoded body, which waits.
     bodies_deferred: u64 = 0,
     topic_switches: u64 = 0,
+    /// Turns that left a session's input unread and held the node's timers for it.
+    timer_holds: u64 = 0,
 };
 
 /// What became of a segment message.
@@ -452,6 +454,7 @@ pub const Sizes = struct {
         type_params.max_indices = maxIndices(params.body_bytes);
         type_params.max_groups_per_slot = config.groups_per_slot;
         if (@as(u64, config.write_timeout_ms) * std.time.ns_per_ms > type_params.promise / 2) return error.InvalidLimits;
+        if (@as(u64, config.timer_hold_ms) * std.time.ns_per_ms > type_params.promise / 2) return error.InvalidLimits;
         const mirror: chain_mirror.Config = .{
             .clock = config.clock,
             .mode = config.domain,
@@ -570,6 +573,10 @@ pub const Binding = struct {
     /// What `create` took of its allocator, the worker's stack apart.
     allocated_bytes: usize = 0,
     clock_ns: Timestamp = 0,
+    /// The time the node's timers were last fired to.
+    timers_ns: Timestamp = 0,
+    /// When the turns that left input unread began to hold the timers.
+    held_since_ns: ?Timestamp = null,
     started: bool = false,
     /// `advance` left work of the node's for the next turn.
     more: bool = false,
@@ -586,6 +593,8 @@ pub const Binding = struct {
         self.config = config.*;
         self.topic = params.topic;
         self.clock_ns = 0;
+        self.timers_ns = 0;
+        self.held_since_ns = null;
         self.started = false;
         self.more = false;
         self.unsettled = false;
@@ -1594,17 +1603,45 @@ pub const Binding = struct {
         self.chores_len = kept;
     }
 
-    /// The node's timers and the work its calls left, within the turn's
-    /// budget, and the sessions whose state the node would not yet take.
-    pub fn advance(self: *Binding, now: time.Now) void {
+    /// The turn's clock, before anything of the turn is read: the wall slot, and the
+    /// topic of a boundary that began.
+    pub fn turnBegan(self: *Binding, now: time.Now) void {
         const now_ns = self.stamp(now.nanos());
         self.mirror.setNow(now);
         if (!self.started) {
             self.node.start(now_ns);
             self.started = true;
+            self.timers_ns = now_ns;
         }
         self.followFork(now_ns);
-        const result = self.node.advance(now_ns, self.config.advance_budget, self.catalog());
+    }
+
+    /// A turn with nothing left unread.
+    pub fn advance(self: *Binding, now: time.Now) void {
+        self.turnBegan(now);
+        self.turnEnded(now, false);
+    }
+
+    /// The node's timers and the work its calls left, within the turn's
+    /// budget, and the sessions whose state the node would not yet take. Called once the
+    /// turn has read what it will (`seacast.host` "Time"). `unread`: a session's input waits
+    /// for a later turn, and may answer a promise: the timers stay where they were, for
+    /// `Config.timer_hold_ms` at most.
+    pub fn turnEnded(self: *Binding, now: time.Now, unread: bool) void {
+        assert(self.started);
+        const now_ns = self.stamp(now.nanos());
+        var timers_at = now_ns;
+        if (unread) {
+            const since = self.held_since_ns orelse now_ns;
+            if (now_ns - since < @as(u64, self.config.timer_hold_ms) * std.time.ns_per_ms) {
+                self.held_since_ns = since;
+                timers_at = self.timers_ns;
+                self.counters.timer_holds +|= 1;
+            } else self.held_since_ns = null;
+        } else self.held_since_ns = null;
+        assert(self.timers_ns <= timers_at and timers_at <= now_ns);
+        self.timers_ns = timers_at;
+        const result = self.node.advanceHeld(now_ns, timers_at, self.config.advance_budget, self.catalog());
         self.more = result.due or result.reclaiming or result.upkeep or result.prompt or result.cancels or result.installs;
         if (result.refused) self.runChores();
         self.runJobs();
