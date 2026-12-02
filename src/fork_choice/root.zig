@@ -1,5 +1,5 @@
 //! Beacon chain fork choice (LMD-GHOST with Casper FFG filtering), written against
-//! consensus-specs v1.7.0-beta.4 `specs/*/fork-choice.md`, plus the fast confirmation
+//! consensus-specs v1.7.0-beta.5 `specs/*/fork-choice.md`, plus the fast confirmation
 //! rule from `specs/*/fast-confirmation.md`.
 //!
 //! `Store` mirrors the spec `Store` minus the beacon states: states stay with the

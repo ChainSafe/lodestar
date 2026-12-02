@@ -1,4 +1,4 @@
-//! Spec `Store` and handlers: https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.4/specs/phase0/fork-choice.md
+//! Spec `Store` and handlers: https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/fork-choice.md
 //! with the Gloas (ePBS) and Heze (FOCIL) modifications.
 //!
 //! Blocks live in a struct-of-arrays list ordered by insertion. Because `onBlock`
@@ -6,8 +6,20 @@
 //! relies on that to run bottom-up passes over the array instead of recursing.
 //! Block indices are stable until `prune` compacts the array.
 //!
-//! Gloas fork choice nodes are `(block, payload_status)` pairs. Pre-Gloas blocks
-//! only ever use `.pending`, which plays the role of the spec's one node per block.
+//! Gloas fork choice nodes are `(block, payload_status)` pairs, node id
+//! `block * 3 + payload_status` with the spec's values. Pre-Gloas blocks only ever use
+//! `.pending`, which plays the role of the spec's one node per block. A child block hangs
+//! from its parent's `.empty` or `.full` node by `get_parent_payload_status`.
+//!
+//! Optimistic sync keeps facts, not answers. Delivered payloads live in their own table,
+//! one row per payload with its parent payload and the engine's verdict. From Gloas on a
+//! block may never get its envelope and several blocks can deliver one payload, so each
+//! block points at a row and blocks delivering the same payload share its verdict. A
+//! node's status is never stored: `head.zig` derives it from the payloads the node stands
+//! on. A verdict never flips a payload the engine already resolved, and an invalid walk
+//! never reaches the payloads the justified block stands on. Unlike the spec,
+//! `validate_merge_block` is not rerun when a merge block turns valid, and
+//! `on_merge_block` is not implemented.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

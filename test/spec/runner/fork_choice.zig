@@ -1,12 +1,13 @@
-//! Runner for https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.4/tests/formats/fork_choice/README.md
+//! Runner for https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/tests/formats/fork_choice/README.md
+//! and the `sync`, `fork_choice_compliance` and `fast_confirmation` vectors in the same format.
 //!
 //! The runner plays the part of the spec `Store` fields the Zig store does not hold:
 //! `block_states` and `checkpoint_states`. It runs `state_transition`, indexes
 //! attestations against checkpoint states and verifies envelopes, then hands the
 //! results to `fork_choice.Store`.
 //!
-//! Not covered: `on_merge_block` (needs `get_pow_block`), KZG proof verification
-//! (no KZG binding yet), and the `sync` runner (optimistic sync).
+//! Not covered: `on_merge_block` (needs `get_pow_block`) and KZG proof verification
+//! (no KZG binding yet).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -347,7 +348,8 @@ pub fn TestCase(comptime fork: ForkSeq) type {
 
         /// The engine mock's verdict on the block's payload. Vectors without one assume
         /// `VALID`; Gloas payloads arrive with their envelope. `INVALID` rejects the block
-        /// and invalidates its ancestors down to `latest_valid_hash`, as block import does.
+        /// and invalidates its ancestors down to `latest_valid_hash`, as block import does;
+        /// pyspec keeps the block and filters it at head time, which gives the same head.
         fn executionStatus(self: *Self, block: AnyBeaconBlock) !fork_choice.ExecutionStatus {
             if (comptime fork.lt(.bellatrix)) return .valid;
             if (comptime fork.gte(.gloas)) return .syncing;
