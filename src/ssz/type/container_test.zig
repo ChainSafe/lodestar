@@ -2,7 +2,7 @@
 
 const std = @import("std");
 const test_utils = @import("test_utils.zig");
-const expectEqualRootsAlloc = test_utils.expectEqualRootsAlloc;
+const expectEqualRoots = test_utils.expectEqualRoots;
 const expectEqualSerializedAlloc = test_utils.expectEqualSerializedAlloc;
 const pmt = @import("persistent_merkle_tree");
 const Node = pmt.Node;
@@ -41,12 +41,12 @@ test "memory_safety: variable container serialized hashing should reject invalid
 
     for (0..encoded.len) |length| {
         try std.testing.expectError(error.InvalidSize, ST.readFieldRanges(encoded[0..length]));
-        try std.testing.expectError(error.InvalidSize, ST.serialized.hashTreeRoot(std.testing.allocator, encoded[0..length], &root));
+        try std.testing.expectError(error.InvalidSize, ST.serialized.hashTreeRoot(encoded[0..length], &root));
     }
     const oversized = encoded ++ [_]u8{0} ** 33;
     try std.testing.expectError(error.InvalidSize, ST.readFieldRanges(&oversized));
-    try std.testing.expectError(error.InvalidSize, ST.serialized.hashTreeRoot(std.testing.allocator, &oversized, &root));
-    try ST.serialized.hashTreeRoot(std.testing.allocator, &encoded, &root);
+    try std.testing.expectError(error.InvalidSize, ST.serialized.hashTreeRoot(&oversized, &root));
+    try ST.serialized.hashTreeRoot(&encoded, &root);
 }
 
 test "clone FixedContainerType" {
@@ -93,7 +93,7 @@ test "clone VariableContainerType" {
     try Foo.clone(allocator, &f, &cloned_f);
     try std.testing.expect(&cloned_f != &f);
 
-    try expectEqualRootsAlloc(Foo, allocator, f, cloned_f);
+    try expectEqualRoots(Foo, f, cloned_f);
     try expectEqualSerializedAlloc(Foo, allocator, f, cloned_f);
     try std.testing.expect(Foo.equals(&cloned_f, &f));
 
@@ -255,7 +255,7 @@ test "VariableContainerType - serializeIntoBytes (zero)" {
     try std.testing.expectEqualSlices(u8, &expected_serialized, serialized);
 
     var root: [32]u8 = undefined;
-    try Container.hashTreeRoot(allocator, &value, &root);
+    try Container.hashTreeRoot(&value, &root);
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 64 });
@@ -304,7 +304,7 @@ test "VariableContainerType - serializeIntoBytes (some value)" {
     try std.testing.expectEqualSlices(u8, &expected_serialized, serialized);
 
     var root: [32]u8 = undefined;
-    try Container.hashTreeRoot(allocator, &value, &root);
+    try Container.hashTreeRoot(&value, &root);
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 128 });
@@ -520,7 +520,7 @@ test "VariableContainerType - default_root" {
         b: UintType(64),
     });
 
-    try Container.hashTreeRoot(std.testing.allocator, &Container.default_value, &expected_root);
+    try Container.hashTreeRoot(&Container.default_value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &Container.default_root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 1024 });
