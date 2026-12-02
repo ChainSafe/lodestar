@@ -505,6 +505,7 @@ test "gossip transmit never interleaves control into partial data" {
         if (io.advance(1)) |done| switch (done) {
             .control => |receipt| try std.testing.expectEqual(token, receipt.token),
             .data => try std.testing.expectEqual(@as(usize, 1), store.used_entries),
+            .seacast => unreachable,
         };
     }
     try std.testing.expect(!io.pending());
