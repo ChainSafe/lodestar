@@ -149,4 +149,16 @@ pub fn drain(g: *Gossipsub, binding: *Binding) void {
         }
     } else unreachable;
     binding.drain();
+    // A payload that came whole on its own topic is not delivered again, and one
+    // delivered here is known there from now on (seacast-bindings.md 4).
+    const now_ms = g.last_now_ms;
+    for (0..binding.bodies.len + 1) |_| {
+        const body = binding.freshBody() orelse break;
+        if (g.messages.known(body.id, now_ms)) {
+            _ = binding.bodyDone(body.token, .duplicate, binding.clock_ns);
+            continue;
+        }
+        _ = g.messages.seen.add(body.id, now_ms);
+        body.ready = true;
+    } else unreachable;
 }

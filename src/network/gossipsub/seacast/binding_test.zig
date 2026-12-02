@@ -28,6 +28,8 @@ pub fn params(sessions: u16) binding_mod.Params {
         .topic_name = "/eth2/01020304/execution_payload_segment/ssz_snappy",
         .fork_digest = .{ 1, 2, 3, 4 },
         .body_bytes = 64 * 1024,
+        .payload_topic = topic + 1,
+        .payload_topic_name = "/eth2/01020304/execution_payload/ssz_snappy",
         .seed = 0x5eed,
     };
 }
@@ -150,7 +152,7 @@ test "a session is a core peer, its subscription a JOIN and its mesh membership 
     binding.sessionChanged(topic, 0, true, true, ns(now_ms));
     try testing.expect(binding.coreId(0) == null and !binding.related(0));
     try testing.expect(binding.related(2));
-    try testing.expectEqual(@as(u64, 0), binding.counters.deliveries_unhandled + binding.counters.buffers_released);
+    try testing.expectEqual(@as(u64, 0), binding.counters.buffers_released);
 }
 
 test "a closed session's core id is reused only once the node has cleared it" {

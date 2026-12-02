@@ -23,6 +23,13 @@
 //!   before its deadline or its peer is disconnected from the node
 //!   (`writeAborted`).
 //!
+//! - Proofs the codec defers, level 2 and the encoding of a body this node
+//!   publishes are jobs (`jobs.zig`), one at a time. The network thread starts
+//!   a job, takes the slots its result needs from the pool, and gives the
+//!   result to the node; the executor runs the steps between. A job the node
+//!   cancels is acknowledged once its phase has stopped. A decoded body leaves
+//!   by `nextBody` and is the binding's until `bodyDone`.
+//!
 //! Everything is allocated in `create`. The binding keeps no allocator.
 //!
 //! The node's clock is the binding's: every call into the node bears the
@@ -34,7 +41,9 @@ const seacast = @import("seacast");
 const chain_mirror = @import("chain_mirror.zig");
 const config_mod = @import("config.zig");
 const control = @import("control.zig");
+const envelope = @import("envelope.zig");
 const frame_pool = @import("frame_pool.zig");
+const jobs = @import("jobs.zig");
 const wire = @import("wire.zig");
 const PeerRef = @import("../peer_book.zig").Ref;
 const topic_mod = @import("../topic.zig");
@@ -136,6 +145,11 @@ pub const frame_holdings: usize = 8;
 /// Blocks installed or removed that the node had no room to take up yet.
 const chores_max: usize = 8;
 
+/// Bodies this node publishes that wait for the job before them.
+const publishes_max: usize = 2;
+/// Turns a publisher's encoded group waits for frame slots before it is given up.
+const encode_tries_max: u32 = 4096;
+
 /// The session's frame buffer an entry is encoded into.
 pub const write_bytes: usize = active_send.small_frame_bytes;
 pub const WriteBuffer = [write_bytes]u8;
@@ -161,8 +175,14 @@ pub const Params = struct {
     fork_digest: seacast.ForkDigest,
     /// The longest execution payload envelope of the topic's fork.
     body_bytes: u32,
+    /// The whole payload's topic of the same fork, which a decoded body is a message of.
+    payload_topic: u16,
+    payload_topic_name: []const u8,
     /// Host entropy, told to nobody.
     seed: u64,
+    /// Called from the job worker's thread when a result waits. Null: the network thread
+    /// polls (`Config.job_poll_ms`).
+    waker: ?jobs.Waker = null,
 };
 
 pub const Counters = struct {
@@ -178,7 +198,6 @@ pub const Counters = struct {
     relations_refused: u64 = 0,
     /// Penalties the node raised, by reason.
     penalties: [@typeInfo(seacast.PenaltyReason).@"enum".fields.len]u64 = @splat(0),
-    deliveries_unhandled: u64 = 0,
     unreachable_reports: u64 = 0,
     buffers_released: u64 = 0,
     chunks_received: u64 = 0,
@@ -213,6 +232,24 @@ pub const Counters = struct {
     holdings_unsent: u64 = 0,
     /// Entries committed and not written whole: their peer was disconnected from the node.
     writes_aborted: u64 = 0,
+    proofs_checked: u64 = 0,
+    decodes_started: u64 = 0,
+    /// Groups that passed level 2 and whose body the node took.
+    decodes_taken: u64 = 0,
+    /// Groups that failed level 2, or whose body is none this node takes.
+    decodes_failed: u64 = 0,
+    decodes_stale: u64 = 0,
+    jobs_cancelled: u64 = 0,
+    /// Turns a job waited for slots or for room in the node.
+    job_waits: u64 = 0,
+    publishes_queued: u64 = 0,
+    /// Bodies not published as chunks: no envelope, no slot, or the node had no room.
+    publishes_refused: u64 = 0,
+    published: u64 = 0,
+    bodies_delivered: u64 = 0,
+    /// Decoded bodies that had come whole on the payload's topic before.
+    bodies_duplicate: u64 = 0,
+    bodies_rejected: u64 = 0,
 };
 
 /// What became of a segment message.
@@ -263,6 +300,42 @@ pub const Begun = union(enum) {
     again,
     /// Nothing waits for the peer, or it waits for the window.
     idle,
+};
+
+const JobStage = enum {
+    idle,
+    /// The executor runs a phase.
+    running,
+    /// The solve phase is done and the result's slots are not all taken yet.
+    slots,
+    /// The node had no room for the result.
+    answering,
+};
+
+const Publish = struct {
+    body: Buffer,
+    named: payload.Context,
+};
+
+/// A decoded body, level 2 passed, for the application's level 3.
+pub const Body = struct {
+    token: seacast.types.DeliveryToken,
+    buffer: Buffer,
+    /// Its message ID on the whole payload's topic.
+    id: [payload.content_id_bytes]u8,
+    /// Not known to have come whole before: shown by `nextBody`.
+    ready: bool = false,
+
+    pub fn bytes(self: *const Body) []const u8 {
+        return self.buffer.bytes();
+    }
+};
+
+pub const BodyVerdict = enum { accepted, rejected, duplicate };
+
+const DecodedId = struct {
+    buffer: Buffer,
+    id: [payload.content_id_bytes]u8,
 };
 
 const Chore = union(enum) {
@@ -368,6 +441,28 @@ pub const Binding = struct {
     writes: []Write,
     topic_name: [topic_mod.topic_max_len]u8 = undefined,
     topic_len: u8 = 0,
+    payload_topic: u16,
+    /// Hashes a body as a message of the whole payload's topic.
+    whole: PayloadCodec,
+    bench: jobs.Bench,
+    job_stage: JobStage = .idle,
+    /// The node awaits the job at hand no more.
+    job_cancel: bool = false,
+    job_ack: ?seacast.Cancelled = null,
+    /// Proofs of the batch at hand the node cancelled.
+    proof_acks: [jobs.verify_batch]seacast.types.JobToken = undefined,
+    proof_acks_len: usize = 0,
+    /// A decode's body slot, or the body an encode reads: the binding's.
+    job_body: ?Buffer = null,
+    job_pinned: u32 = 0,
+    job_tries: u32 = 0,
+    publishes: [publishes_max]Publish = undefined,
+    publishes_len: usize = 0,
+    /// Bodies the node holds for delivery, with the ID their decode computed.
+    decoded: []DecodedId,
+    decoded_len: usize = 0,
+    bodies: []Body,
+    bodies_len: usize = 0,
     chores: [chores_max]Chore = undefined,
     chores_len: usize = 0,
     clock_ns: Timestamp = 0,
@@ -390,6 +485,17 @@ pub const Binding = struct {
         self.unsettled = false;
         self.counters = .{};
         self.chores_len = 0;
+        self.payload_topic = params.payload_topic;
+        self.job_stage = .idle;
+        self.job_cancel = false;
+        self.job_ack = null;
+        self.proof_acks_len = 0;
+        self.job_body = null;
+        self.job_pinned = 0;
+        self.job_tries = 0;
+        self.publishes_len = 0;
+        self.decoded_len = 0;
+        self.bodies_len = 0;
 
         self.pool = try FramePool.init(allocator, sizes.pool);
         errdefer self.pool.deinit(allocator);
@@ -422,7 +528,14 @@ pub const Binding = struct {
         self.topic_len = @intCast(params.topic_name.len);
         @memcpy(self.topic_name[0..self.topic_len], params.topic_name);
 
+        self.decoded = try allocator.alloc(DecodedId, sizes.node.capacities.max_deliveries);
+        errdefer allocator.free(self.decoded);
+        self.bodies = try allocator.alloc(Body, config.body_slots);
+        errdefer allocator.free(self.bodies);
+
         self.codec = .{ .inner = .init(&self.mirror, params.topic_name), .awaits_blocks = config.domain == .committed };
+        self.codec.inner.proofs_deferred = config.defer_proofs;
+        self.whole = .init(&self.mirror, params.payload_topic_name);
         self.policy = .init(&self.mirror, params.fork_digest);
         self.policy.type_params = sizes.type_params;
         self.domain = switch (config.domain) {
@@ -430,11 +543,33 @@ pub const Binding = struct {
             .devnet_first_seen => .{ .devnet_first_seen = .{ .chain = &self.mirror } },
         };
         self.node = try Node.init(allocator, sizes.node);
+        errdefer self.node.deinit(allocator);
+        self.bench.init(allocator, .{
+            .max_indices = sizes.type_params.max_indices,
+            .stepped = if (config.executor == .stepped) config.job_steps else null,
+            .waker = params.waker,
+        }, &self.codec.inner, &self.whole) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.InvalidLimits,
+        };
         return self;
     }
 
-    /// Takes back every buffer the node holds, then frees everything.
+    /// Shuts down in the node's order (`seacast.host` "Shutdown"): the worker stops, the
+    /// jobs the node cancelled are acknowledged, and every buffer is taken back. Then
+    /// everything is freed.
     pub fn destroy(self: *Binding, allocator: Allocator) void {
+        self.bench.stop();
+        const cap = &self.node.config.capacities;
+        for (0..cap.max_unverified_chunks + cap.max_groups + 2) |_| {
+            const cancelled = self.node.popCancelled() orelse break;
+            _ = self.node.onCancelled(cancelled);
+        } else unreachable;
+        if (self.job_ack) |cancelled| _ = self.node.onCancelled(cancelled);
+        for (self.proof_acks[0..self.proof_acks_len]) |token| _ = self.node.onCancelled(.{ .verify = token });
+        self.releaseJob();
+        for (self.publishes[0..self.publishes_len]) |*waiting| self.pool.release(waiting.body);
+        for (self.bodies[0..self.bodies_len]) |*body| self.pool.release(body.buffer);
         const buffers = self.pool.slotCount(.frame) + self.pool.slotCount(.body);
         for (0..@as(usize, buffers) + 1) |_| {
             const buffer = self.node.drainBuffer() orelse break;
@@ -442,7 +577,10 @@ pub const Binding = struct {
         } else unreachable;
         assert(self.pool.freeCount(.frame) == self.pool.slotCount(.frame));
         assert(self.pool.freeCount(.body) == self.pool.slotCount(.body));
+        self.bench.deinit(allocator);
         self.node.deinit(allocator);
+        allocator.free(self.bodies);
+        allocator.free(self.decoded);
         allocator.free(self.writes);
         allocator.free(self.frames);
         allocator.free(self.refs);
@@ -900,6 +1038,341 @@ pub const Binding = struct {
         self.reconcile(session, now);
     }
 
+    // Jobs (`seacast.host` "Jobs", "Cancellation")
+
+    fn jobContext(self: *Binding) jobs.Context {
+        return .{ .group = &self.bench.group, .codec = &self.codec.inner, .whole = &self.whole };
+    }
+
+    /// Whether a job is with the executor or waits on the network thread.
+    pub fn jobBusy(self: *const Binding) bool {
+        return self.job_stage != .idle;
+    }
+
+    /// One turn of the job at hand, and the next job where none is.
+    fn runJobs(self: *Binding) void {
+        self.takeCancelled();
+        switch (self.job_stage) {
+            .idle => {},
+            .running => {
+                const context = self.jobContext();
+                if (!self.bench.executor.poll(&self.bench.job, &context, self.job_cancel)) return;
+                self.phaseEnded();
+            },
+            .slots => self.takeSlots(),
+            .answering => self.answerDecode(),
+        }
+        if (self.job_stage == .idle) self.startJob();
+    }
+
+    /// The jobs the node awaits no more. One the executor has is stopped first, and
+    /// acknowledged when its phase has ended; any other is acknowledged at once.
+    fn takeCancelled(self: *Binding) void {
+        const cap = &self.node.config.capacities;
+        for (0..cap.max_unverified_chunks + cap.max_groups + 2) |_| {
+            const cancelled = self.node.popCancelled() orelse break;
+            self.counters.jobs_cancelled +|= 1;
+            if (self.holdsJob(&cancelled)) continue;
+            _ = self.node.onCancelled(cancelled);
+        } else unreachable;
+    }
+
+    fn holdsJob(self: *Binding, cancelled: *const seacast.Cancelled) bool {
+        if (self.job_stage == .idle) return false;
+        const job = &self.bench.job;
+        switch (cancelled.*) {
+            .decode => |token| {
+                if (job.kind != .decode or job.token.job != token.job or job.token.generation != token.generation) return false;
+                if (!job.token.group.eql(&token.group)) return false;
+                assert(self.job_ack == null);
+                self.job_cancel = true;
+                self.job_ack = cancelled.*;
+                return true;
+            },
+            .verify => |token| {
+                if (job.kind != .verify) return false;
+                for (job.proofs[0..job.proofs_len]) |*proof| {
+                    if (proof.token.slot != token.slot or proof.token.generation != token.generation) continue;
+                    assert(self.proof_acks_len < jobs.verify_batch);
+                    self.proof_acks[self.proof_acks_len] = token;
+                    self.proof_acks_len += 1;
+                    return true;
+                }
+                return false;
+            },
+        }
+    }
+
+    fn startJob(self: *Binding) void {
+        assert(self.job_stage == .idle and self.job_pinned == 0 and self.job_body == null);
+        const job = &self.bench.job;
+        job.* = .{ .outputs = self.bench.outputs, .rebuilt = self.bench.rebuilt, .body_cap = self.pool.capacity(.body) };
+        self.job_tries = 0;
+        if (self.codec.inner.proofs_deferred) {
+            const rounds = self.node.config.capacities.max_unverified_chunks / seacast.node.pop_unverified_bound + jobs.verify_batch + 2;
+            for (0..rounds) |_| {
+                if (job.proofs_len == jobs.verify_batch) break;
+                switch (self.node.popUnverified()) {
+                    .job => |unverified| {
+                        job.proofs[job.proofs_len] = .{ .token = unverified.job, .chunk = unverified.chunk };
+                        job.proofs_len += 1;
+                    },
+                    .again => {},
+                    .empty => break,
+                }
+            }
+            if (job.proofs_len > 0) {
+                job.kind = .verify;
+                return self.startPhase();
+            }
+        }
+        if (self.node.popDecodeJob(self.bench.inputs)) |decode| {
+            for (decode.chunks) |*lent| self.pool.pin(&lent.frame);
+            self.job_pinned = @intCast(decode.chunks.len);
+            job.kind = .decode;
+            job.token = decode.token;
+            job.inputs = decode.chunks;
+            self.counters.decodes_started +|= 1;
+            return self.startPhase();
+        }
+        if (self.publishes_len == 0) return;
+        const waiting = self.publishes[0];
+        self.publishes_len -= 1;
+        std.mem.copyForwards(Publish, self.publishes[0..self.publishes_len], self.publishes[1 .. self.publishes_len + 1]);
+        self.job_body = waiting.body;
+        job.kind = .encode;
+        job.body = waiting.body.bytes();
+        job.named = waiting.named;
+        self.startPhase();
+    }
+
+    fn startPhase(self: *Binding) void {
+        self.bench.executor.start();
+        self.job_stage = .running;
+    }
+
+    fn phaseEnded(self: *Binding) void {
+        const job = &self.bench.job;
+        if (job.kind == .verify) return self.answerProofs();
+        if (self.job_cancel) return self.endJob();
+        if (job.failed) {
+            if (job.kind == .decode) return self.answerDecode();
+            self.counters.publishes_refused +|= 1;
+            return self.endJob();
+        }
+        if (job.phase == .solve) {
+            self.job_stage = .slots;
+            return self.takeSlots();
+        }
+        if (job.kind == .decode) return self.answerDecode();
+        self.publishEncoded();
+    }
+
+    /// Takes the frame slots, and a decode's body slot, the write phase fills: all or none.
+    fn takeSlots(self: *Binding) void {
+        if (self.job_cancel) return self.endJob();
+        const job = &self.bench.job;
+        const group = &self.bench.group;
+        assert(job.phase == .solve and job.n > 0 and job.n <= job.outputs.len);
+        var taken = true;
+        for (job.outputs[0..job.n], 0..) |*output, at| {
+            const index: u32 = @intCast(at);
+            if (job.kind == .decode and group.wasGiven(index)) continue;
+            const buffer = self.pool.acquireFrame(payload.frameLen(group, index)) orelse {
+                taken = false;
+                break;
+            };
+            output.* = .{ .buffer = buffer, .bytes = self.pool.writable(&buffer) };
+        }
+        if (taken and job.kind == .decode) {
+            if (self.pool.acquire(.body, job.body_len)) |buffer| {
+                self.job_body = buffer;
+                job.body_out = self.pool.writable(&buffer);
+            } else taken = false;
+        }
+        if (!taken) {
+            self.releaseOutputs();
+            self.counters.job_waits +|= 1;
+            self.job_tries += 1;
+            if (job.kind == .encode and self.job_tries > encode_tries_max) {
+                self.counters.publishes_refused +|= 1;
+                self.endJob();
+            }
+            return;
+        }
+        job.phase = .write;
+        job.cursor = 0;
+        job.input_at = 0;
+        self.startPhase();
+    }
+
+    fn releaseOutputs(self: *Binding) void {
+        const job = &self.bench.job;
+        for (job.outputs) |*output| {
+            if (output.buffer) |buffer| self.pool.release(buffer);
+            output.* = .{};
+        }
+        if (job.kind == .decode) {
+            if (self.job_body) |buffer| self.pool.release(buffer);
+            self.job_body = null;
+            job.body_out = &.{};
+        }
+    }
+
+    /// Gives the proofs' verdicts to the node. A buffer the node does not keep is the pool's.
+    fn answerProofs(self: *Binding) void {
+        const job = &self.bench.job;
+        const now_ns = self.clock_ns;
+        for (job.proofs[0..job.proofs_len]) |*proof| {
+            self.counters.proofs_checked +|= 1;
+            switch (self.node.onValidated(proof.token, proof.verdict, now_ns, self.catalog())) {
+                .kept, .stale => {},
+                .returned => self.pool.release(proof.chunk.frame),
+            }
+        }
+        for (self.proof_acks[0..self.proof_acks_len]) |token| _ = self.node.onCancelled(.{ .verify = token });
+        self.proof_acks_len = 0;
+        self.endJob();
+    }
+
+    /// Gives level 2's result to the node. What the node takes of the slots written is
+    /// its own from here; the rest goes back to the pool.
+    fn answerDecode(self: *Binding) void {
+        if (self.job_cancel) return self.endJob();
+        const job = &self.bench.job;
+        const body: ?Buffer = if (job.failed) null else self.job_body.?;
+        const rebuilt: []const jobs.Chunk = if (job.failed) &.{} else job.rebuilt[0..job.n];
+        const result = self.node.onDecoded(job.token, body, rebuilt, self.clock_ns, self.catalog()) catch |err| {
+            // A result no decode gives would be this binding's fault: the group is answered as failed.
+            if (err == error.Malformed) job.failed = true;
+            self.job_stage = .answering;
+            self.counters.job_waits +|= 1;
+            return;
+        };
+        if (!result.taken) self.counters.decodes_stale +|= 1;
+        if (job.failed) {
+            self.counters.decodes_failed +|= @intFromBool(result.taken);
+            return self.endJob();
+        }
+        for (job.outputs[0..job.n], 0..) |*output, index| {
+            const buffer = output.buffer orelse continue;
+            if (!(result.taken and result.chunks.has(@intCast(index)))) self.pool.release(buffer);
+            output.* = .{};
+        }
+        if (result.taken and result.object) {
+            assert(self.decoded_len < self.decoded.len);
+            self.decoded[self.decoded_len] = .{ .buffer = body.?, .id = job.body_id };
+            self.decoded_len += 1;
+            self.counters.decodes_taken +|= 1;
+        } else self.pool.release(body.?);
+        self.job_body = null;
+        self.endJob();
+    }
+
+    /// Hands the group encoded to the node as its source. The node keeps every frame, or none.
+    fn publishEncoded(self: *Binding) void {
+        const job = &self.bench.job;
+        const group = job.rebuilt[0].group;
+        if (self.config.domain == .devnet_first_seen) self.mirror.admitOwn(group.key, job.named.slot);
+        if (self.node.publish(group, .{ .n = job.n, .k = job.k }, job.rebuilt[0..job.n], self.clock_ns, self.catalog())) {
+            for (job.outputs[0..job.n]) |*output| output.* = .{};
+            self.counters.published +|= 1;
+        } else |_| {
+            self.counters.publishes_refused +|= 1;
+        }
+        self.endJob();
+    }
+
+    /// Gives back what the job at hand holds of the pool.
+    fn releaseJob(self: *Binding) void {
+        const job = &self.bench.job;
+        for (job.inputs[0..self.job_pinned]) |*lent| self.pool.unpin(&lent.frame);
+        self.job_pinned = 0;
+        for (self.bench.outputs) |*output| {
+            if (output.buffer) |buffer| self.pool.release(buffer);
+            output.* = .{};
+        }
+        if (self.job_body) |buffer| self.pool.release(buffer);
+        self.job_body = null;
+    }
+
+    /// The job at hand is over: its executor runs no step of it, so what it read and
+    /// wrote is free, and a cancelled job is acknowledged.
+    fn endJob(self: *Binding) void {
+        self.releaseJob();
+        if (self.job_ack) |cancelled| _ = self.node.onCancelled(cancelled);
+        self.job_ack = null;
+        self.job_cancel = false;
+        self.job_stage = .idle;
+        self.bench.job = .{};
+    }
+
+    /// A body this node publishes on the whole payload's topic, to go out as chunks too.
+    /// Copied: `ssz` is the caller's. False: it is not published as chunks.
+    pub fn publish(self: *Binding, ssz: []const u8, now_ns: Timestamp) bool {
+        _ = self.stamp(now_ns);
+        const named = envelope.context(ssz);
+        const buffer = if (named != null and self.publishes_len < publishes_max) self.pool.acquire(.body, ssz.len) else null;
+        const body = buffer orelse {
+            self.counters.publishes_refused +|= 1;
+            return false;
+        };
+        @memcpy(self.pool.writable(&body), ssz);
+        self.publishes[self.publishes_len] = .{ .body = body, .named = named.? };
+        self.publishes_len += 1;
+        self.counters.publishes_queued +|= 1;
+        return true;
+    }
+
+    fn forgetDecoded(self: *Binding, buffer: *const Buffer) ?[payload.content_id_bytes]u8 {
+        for (self.decoded[0..self.decoded_len], 0..) |*held, at| {
+            if (!Node.sameHandle(&held.buffer, buffer)) continue;
+            const id = held.id;
+            self.decoded_len -= 1;
+            self.decoded[at] = self.decoded[self.decoded_len];
+            return id;
+        }
+        return null;
+    }
+
+    /// A body not yet held against the whole payload's topic: the caller marks it
+    /// `ready`, or ends it as a duplicate.
+    pub fn freshBody(self: *Binding) ?*Body {
+        for (self.bodies[0..self.bodies_len]) |*body| {
+            if (!body.ready) return body;
+        }
+        return null;
+    }
+
+    /// The oldest decoded body the application has not answered for.
+    pub fn nextBody(self: *const Binding) ?*const Body {
+        for (self.bodies[0..self.bodies_len]) |*body| {
+            if (body.ready) return body;
+        }
+        return null;
+    }
+
+    /// The application's word on the body delivered under `token`, which is the pool's
+    /// again. `rejected`: level 3 failed, and the group is dropped. False: no such body.
+    pub fn bodyDone(self: *Binding, token: seacast.types.DeliveryToken, verdict: BodyVerdict, now_ns: Timestamp) bool {
+        for (self.bodies[0..self.bodies_len], 0..) |*body, at| {
+            if (body.token.generation != token.generation or !body.token.group.eql(&token.group)) continue;
+            self.pool.release(body.buffer);
+            self.bodies_len -= 1;
+            std.mem.copyForwards(Body, self.bodies[at..self.bodies_len], self.bodies[at + 1 .. self.bodies_len + 1]);
+            switch (verdict) {
+                .accepted => self.counters.bodies_delivered +|= 1,
+                .duplicate => self.counters.bodies_duplicate +|= 1,
+                .rejected => {
+                    self.counters.bodies_rejected +|= 1;
+                    _ = self.node.dropDelivered(token, self.stamp(now_ns));
+                },
+            }
+            return true;
+        }
+        return false;
+    }
+
     // The chain (seacast-lite.md 4.2)
 
     /// The host validated and applied the block `root` of `slot`, whose bid commits the
@@ -967,29 +1440,35 @@ pub const Binding = struct {
         self.more = result.due or result.reclaiming or result.upkeep or result.prompt;
         self.runChores();
         self.more = self.more or self.chores_len > 0;
+        self.runJobs();
         if (!self.unsettled) return;
         self.unsettled = false;
         for (0..self.slots.len) |session| self.reconcile(@intCast(session), now_ns);
     }
 
-    /// What the node hands back, each queue to its end: buffers to the pool,
-    /// and what later stages route, counted.
+    /// What the node hands back, each queue to its end: buffers to the pool, decoded
+    /// bodies to the line `nextBody` reads, while it has room. A job whose work the
+    /// turn made is started.
     pub fn drain(self: *Binding) void {
         const cap = &self.node.config.capacities;
         for (0..cap.max_penalties + 1) |_| {
             _ = self.popPenalty() orelse break;
         } else unreachable;
+        for (0..cap.max_deliveries + 1) |_| {
+            if (self.bodies_len == self.bodies.len) break;
+            const delivery = self.node.popDelivery() orelse break;
+            const id = self.forgetDecoded(&delivery.object).?;
+            self.bodies[self.bodies_len] = .{ .token = delivery.token, .buffer = delivery.object, .id = id };
+            self.bodies_len += 1;
+        } else unreachable;
         const buffers = @as(usize, self.pool.slotCount(.frame)) + self.pool.slotCount(.body);
         for (0..buffers + 1) |_| {
             const buffer = self.node.popRelease() orelse break;
+            _ = self.forgetDecoded(&buffer);
             self.pool.release(buffer);
             self.counters.buffers_released +|= 1;
         } else unreachable;
-        for (0..cap.max_deliveries + 1) |_| {
-            const delivery = self.node.popDelivery() orelse break;
-            self.pool.release(delivery.object);
-            self.counters.deliveries_unhandled +|= 1;
-        } else unreachable;
+        self.runJobs();
         for (0..cap.max_unreachable + 1) |_| {
             _ = self.node.popUnreachable() orelse break;
             self.counters.unreachable_reports +|= 1;
@@ -999,11 +1478,17 @@ pub const Binding = struct {
     /// When the node next wants `advance`.
     pub fn schedule(self: *const Binding) Schedule {
         if (!self.started) return .{ .runnable = true };
-        const deadline = self.node.nextDeadline() orelse return .{ .runnable = self.more };
-        return .{
-            .runnable = self.more or deadline <= self.clock_ns,
-            .deadline = .{ .clock = .awake, .raw = .fromNanoseconds(deadline) },
-        };
+        var result: Schedule = .{ .runnable = self.more or (self.job_stage == .idle and self.publishes_len > 0) };
+        if (self.node.nextDeadline()) |deadline| {
+            result.runnable = result.runnable or deadline <= self.clock_ns;
+            result.deadline = .{ .clock = .awake, .raw = .fromNanoseconds(deadline) };
+        }
+        // A phase the network thread runs is its own next turn's work; one a worker runs,
+        // and a job that waits for room, are looked at again shortly.
+        if (self.job_stage == .idle) return result;
+        if (self.job_stage == .running and self.bench.executor == .stepped) result.runnable = true;
+        const poll = self.clock_ns +| @as(u64, self.config.job_poll_ms) * std.time.ns_per_ms;
+        return result.merge(.{ .deadline = .{ .clock = .awake, .raw = .fromNanoseconds(poll) } });
     }
 
     pub fn coreId(self: *const Binding, session: u16) ?PeerId {
@@ -1024,8 +1509,11 @@ pub const Binding = struct {
     pub fn audit(self: *Binding) void {
         self.node.auditBuffers();
         const accounting = self.pool.accounting();
-        assert(accounting.held() == self.node.buffers_kept);
-        assert(accounting.pinned == 0 and accounting.released_pinned == 0);
+        var own: usize = self.publishes_len + self.bodies_len + @intFromBool(self.job_body != null);
+        for (self.bench.outputs) |*output| own += @intFromBool(output.buffer != null);
+        assert(accounting.held() == self.node.buffers_kept + own);
+        assert(accounting.pinned == self.job_pinned and accounting.released_pinned == 0);
+        if (self.job_stage == .idle) assert(self.job_pinned == 0 and self.job_body == null and self.job_ack == null and self.proof_acks_len == 0);
         var open: usize = 0;
         for (self.slots, 0..) |*slot, session| {
             if (slot.core) |core| {
@@ -1041,6 +1529,7 @@ pub const Binding = struct {
 };
 
 test {
+    _ = @import("binding_net_test.zig");
     _ = @import("binding_receive_test.zig");
     _ = @import("binding_test.zig");
 }

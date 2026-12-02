@@ -24,6 +24,14 @@ pub const Config = struct {
     body_slots: u8 = 4,
     /// The node's work in one gossipsub turn (`Node.advance`).
     advance_budget: u32 = 256,
+    /// Where proofs, level 2 and a publisher's encoding run. `stepped`: on the network
+    /// thread, `job_steps` bounded steps a turn, for tests.
+    executor: enum { worker, stepped } = .worker,
+    job_steps: u16 = 16,
+    /// How often the network thread looks for a worker's result.
+    job_poll_ms: u16 = 1,
+    /// A chunk's proof is checked as a job, off the chunk path.
+    defer_proofs: bool = false,
     /// The longest an entry the node gave may take to be whole on the wire before its
     /// stream is reset and its peer disconnected (`seacast.host` "Writes"): half the
     /// payload type's `promise` at most.
@@ -35,6 +43,6 @@ pub const Config = struct {
         if (self.live_slots == 0 or self.live_slots > 8 or self.groups_per_slot == 0 or self.groups_per_slot > 8) return error.InvalidLimits;
         if (self.deferred_chunks == 0 or self.unverified_chunks == 0 or self.body_slots == 0) return error.InvalidLimits;
         if (self.advance_budget < 16 or self.advance_budget > 65_536) return error.InvalidLimits;
-        if (self.write_timeout_ms == 0) return error.InvalidLimits;
+        if (self.write_timeout_ms == 0 or self.job_steps == 0 or self.job_poll_ms == 0) return error.InvalidLimits;
     }
 };

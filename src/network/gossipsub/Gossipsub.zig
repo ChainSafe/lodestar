@@ -247,6 +247,8 @@ fn seacastParams(options: *const Options, overlay: *const overlay_mod.Overlay) e
         .topic_name = overlay.topicString(topic),
         .fork_digest = boundaries[index].digest,
         .body_bytes = boundaries[index].rules[@intFromEnum(topic_mod.Kind.execution_payload)].ssz_max,
+        .payload_topic = overlay.namespace.offsets[index][@intFromEnum(topic_mod.Kind.execution_payload)],
+        .payload_topic_name = overlay.topicString(overlay.namespace.offsets[index][@intFromEnum(topic_mod.Kind.execution_payload)]),
         .seed = options.random_seed.? ^ 6,
     };
 }
@@ -361,6 +363,9 @@ pub fn publishWithOptions(self: *Gossipsub, topic_str: []const u8, ssz: []const 
         return error.Duplicate;
     }
     const topic = match.ordinal;
+    if (self.seacast) |binding| if (topic == binding.payload_topic) {
+        _ = binding.publish(ssz, now.nanos());
+    };
     const context = self.overlayContext(now_ms);
     self.overlay.activateTopic(&context, topic);
     const recipients = self.overlay.publicationRecipients(&context, topic, options.flood);

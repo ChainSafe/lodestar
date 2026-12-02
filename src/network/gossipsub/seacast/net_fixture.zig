@@ -15,6 +15,7 @@ const inbound = @import("inbound.zig");
 const writer = @import("writer.zig");
 const mirror_test = @import("chain_mirror_test.zig");
 const Now = @import("../../types.zig").Now;
+const CountingAllocator = @import("../../counting_allocator.zig").CountingAllocator;
 
 const testing = std.testing;
 const Credits = turn_mod.Credits;
@@ -69,6 +70,8 @@ pub const Link = struct {
 };
 
 pub const Net = struct {
+    /// What the nodes allocate through: `freeze` proves they allocate nothing more.
+    counting: CountingAllocator = .{ .backing = testing.allocator },
     count: usize = 0,
     nodes: [nodes_max]Gossipsub = undefined,
     inboxes: [nodes_max]test_support.Inbox = undefined,
@@ -96,7 +99,7 @@ pub const Net = struct {
             var own = options;
             own.random_seed = options.random_seed.? + at * 7919;
             own.connected_capacity = sessions_max;
-            net.nodes[at] = try Gossipsub.init(testing.allocator, own);
+            net.nodes[at] = try Gossipsub.init(net.counting.allocator(), own);
             net.inboxes[at] = .{};
             net.inboxes[at].attach(&net.nodes[at]);
             net.nodes[at].last_now_ms = net.now().millis();
@@ -106,10 +109,23 @@ pub const Net = struct {
 
     pub fn deinit(net: *Net) void {
         for (&net.out) |*row| for (row) |*queue| testing.allocator.free(queue.bytes);
+        const allocated = net.counting.bytes;
         for (0..net.count) |at| {
             net.nodes[at].deinit();
             net.inboxes[at].deinit();
         }
+        std.debug.assert(net.counting.byte_limit == null or net.counting.byte_limit.? == allocated);
+        std.debug.assert(net.counting.bytes == 0);
+    }
+
+    /// From here on a node that allocates fails.
+    pub fn freeze(net: *Net) void {
+        net.counting.byte_limit = net.counting.bytes;
+    }
+
+    /// One turn of every node with the clock held: for work a thread does in its own time.
+    pub fn pumpStill(net: *Net) !void {
+        for (0..net.count) |a| try net.turnOf(a);
     }
 
     pub fn now(net: *const Net) Now {

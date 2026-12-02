@@ -225,6 +225,14 @@ pub const ChainMirror = struct {
         self.next_group = (self.next_group + 1) % self.groups.len;
         return .admitted;
     }
+
+    /// Admits the group of a body this node publishes, whatever its slot holds.
+    pub fn admitOwn(self: *ChainMirror, key: Bytes32, slot: u64) void {
+        assert(slot != unset_slot);
+        if (self.admitted(&key)) return;
+        self.groups[self.next_group] = .{ .key = key, .slot = slot };
+        self.next_group = (self.next_group + 1) % self.groups.len;
+    }
 };
 
 comptime {
