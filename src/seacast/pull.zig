@@ -273,6 +273,13 @@ pub fn Methods(comptime Self: type) type {
             our_interest: Bitmap,
         };
 
+        /// `index_bound` (seacast.md 4.5): the group's count once known, else the most its type has.
+        fn indexBound(self: *const Self, group: *const GroupId, params: *const TypeParams) u32 {
+            const record = self.groups.get(group) orelse return @min(params.max_indices, max_bitmap_bits);
+            const shape = record.hdr orelse return @min(params.max_indices, max_bitmap_bits);
+            return @min(shape.n, max_bitmap_bits);
+        }
+
         fn servingOf(self: *const Self, peer: PeerId, group: *const GroupId, catalog: Catalog) Serving {
             const sent = self.joinSent(peer, group.type_id);
             return .{
@@ -490,11 +497,7 @@ pub fn Methods(comptime Self: type) type {
                     break :fresh &taken.slice()[taken.len - 1];
                 };
                 const declared = if (self.joinRecv(peer, t)) |join| join.interest == .declared else false;
-                const count: ?u32 = if (self.groups.get(&g)) |record|
-                    if (record.hdr) |shape| shape.n else null
-                else
-                    null;
-                const max_index = @min(count orelse params.max_indices, max_bitmap_bits);
+                const max_index = indexBound(self, &g, params);
                 const serving = servingOf(self, peer, &g, catalog);
                 // Routed only through a node whose duty towards the asker is to forward, within
                 // `route_hops` (rule R8).
@@ -1619,11 +1622,7 @@ pub fn Methods(comptime Self: type) type {
         /// serves.
         pub fn dropOutsideStep(self: *Self, group: GroupId, next: *u32, budget: *u32, catalog: Catalog) bool {
             const params = D.params(catalog, group.type_id) orelse return true;
-            const count: ?u32 = if (self.groups.get(&group)) |record|
-                if (record.hdr) |shape| shape.n else null
-            else
-                null;
-            const indices = @min(count orelse params.max_indices, max_bitmap_bits);
+            const indices = indexBound(self, &group, params);
             if (next.* == 0) {
                 charge(budget, 1 + self.peers.len / 8);
                 for (self.peers.constSlice()) |q| dropOutsideWants(self, q, group, indices, catalog);
