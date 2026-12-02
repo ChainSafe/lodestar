@@ -17,6 +17,7 @@ import {
   CachedBeaconStatePhase0,
 } from "../cache/stateCache.js";
 import {getAttesterSlashableIndices} from "../util/attestation.js";
+import {isSlashableValidator} from "../util/validator.js";
 
 type SubRewardValue = number; // All reward values should be integer
 
@@ -64,8 +65,10 @@ export async function computeBlockRewards(
     syncAggregateReward = computeSyncAggregateReward(block as altair.BeaconBlock, preState as CachedBeaconStateAltair);
   }
 
-  const blockProposerSlashingReward = computeBlockProposerSlashingReward(fork, block, preState);
-  const blockAttesterSlashingReward = computeBlockAttesterSlashingReward(fork, block, preState);
+  // Validators that an earlier slashing of this block slashes are not slashable again
+  const slashedIndices = new Set<number>();
+  const blockProposerSlashingReward = computeBlockProposerSlashingReward(fork, block, preState, slashedIndices);
+  const blockAttesterSlashingReward = computeBlockAttesterSlashingReward(fork, block, preState, slashedIndices);
 
   const total =
     blockAttestationReward + syncAggregateReward + blockProposerSlashingReward + blockAttesterSlashingReward;
@@ -126,7 +129,8 @@ function computeSyncAggregateReward(block: altair.BeaconBlock, preState: CachedB
 function computeBlockProposerSlashingReward(
   fork: ForkName,
   block: BeaconBlock,
-  state: CachedBeaconStateAllForks
+  state: CachedBeaconStateAllForks,
+  slashedIndices: Set<number>
 ): SubRewardValue {
   let proposerSlashingReward = 0;
 
@@ -138,6 +142,7 @@ function computeBlockProposerSlashingReward(
       : WHISTLEBLOWER_REWARD_QUOTIENT;
 
     proposerSlashingReward += Math.floor(offendingProposerBalance / whistleblowerRewardQuotient);
+    slashedIndices.add(offendingProposerIndex);
   }
 
   return proposerSlashingReward;
@@ -150,13 +155,21 @@ function computeBlockProposerSlashingReward(
 function computeBlockAttesterSlashingReward(
   fork: ForkName,
   block: BeaconBlock,
-  preState: CachedBeaconStateAllForks
+  preState: CachedBeaconStateAllForks,
+  slashedIndices: Set<number>
 ): SubRewardValue {
   let attesterSlashingReward = 0;
+  const epoch = preState.epochCtx.epoch;
 
   for (const attesterSlashing of block.body.attesterSlashings) {
     for (const offendingAttesterIndex of getAttesterSlashableIndices(attesterSlashing)) {
-      const offendingAttesterBalance = preState.validators.getReadonly(offendingAttesterIndex).effectiveBalance;
+      // Only validators that `process_attester_slashing` slashes earn the proposer a reward
+      const offendingAttester = preState.validators.getReadonly(offendingAttesterIndex);
+      if (slashedIndices.has(offendingAttesterIndex) || !isSlashableValidator(offendingAttester, epoch)) {
+        continue;
+      }
+      slashedIndices.add(offendingAttesterIndex);
+      const offendingAttesterBalance = offendingAttester.effectiveBalance;
       const whistleblowerRewardQuotient = isForkPostElectra(fork)
         ? WHISTLEBLOWER_REWARD_QUOTIENT_ELECTRA
         : WHISTLEBLOWER_REWARD_QUOTIENT;
