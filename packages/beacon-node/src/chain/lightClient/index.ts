@@ -785,6 +785,19 @@ export class LightClientServer {
       const stored = await this.db.bestLightClientUpdate.get(period);
       const storedSummary = stored ? toLightClientUpdateSummary(stored) : null;
 
+      // The walk only reaches a block of an earlier period through cached parents, so no block of
+      // this branch is in `period` and it has no update. This intentionally departs from the spec
+      // helper, which would store the earlier period's best here: `LightClientUpdatesByRange`
+      // assigns updates to the period of their attested header. The proof of emptiness is the walk
+      // itself, so it does not depend on `hasCompleteHistory`, which describes the earlier period.
+      // The ancestor is kept for the periods below.
+      if (computeSyncPeriodAtSlot(ancestor.attestedHeader.beacon.slot) < period) {
+        if (stored) {
+          await this.db.bestLightClientUpdate.delete(period);
+        }
+        continue;
+      }
+
       if (ancestor.bestUpdateRoot === null) {
         if (stored && ancestor.hasCompleteHistory) {
           await this.db.bestLightClientUpdate.delete(period);

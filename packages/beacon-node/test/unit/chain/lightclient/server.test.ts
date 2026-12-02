@@ -548,6 +548,23 @@ describe("LightClientServer.updateHead", () => {
     expect(server["blockData"].get(toRootHex(mid))?.hasCompleteHistory).toBe(false);
   });
 
+  it("removes the update of a period without any block on the canonical branch", async () => {
+    const periodSlots = EPOCHS_PER_SYNC_COMMITTEE_PERIOD * SLOTS_PER_EPOCH;
+    // A block in period 1, then the next block in period 3: period 2 has no block
+    // An incomplete history must not keep the earlier period's update in the empty period
+    const chain = chainOf([periodSlots + 5, 3 * periodSlots + 5], {withBestUpdate: false, hasCompleteHistory: false});
+    const {server, putBestUpdate, deleteBestUpdate} = createServer(null);
+    const stored = new Map<number, LightClientUpdate>([[2, ssz.altair.LightClientUpdate.defaultValue()]]);
+    const db = server["db"].bestLightClientUpdate as unknown as {get: unknown};
+    db.get = vi.fn(async (period: number) => stored.get(period) ?? null);
+    setBlockData(server, chain);
+
+    await server.updateHead(blockAt(chain, 3 * periodSlots + 5).blockRoot, {epoch: 0, root: new Uint8Array(32)});
+
+    expect(deleteBestUpdate.mock.calls.map((call) => call[0])).toEqual([2]);
+    expect(putBestUpdate).not.toHaveBeenCalled();
+  });
+
   it("bounds the cache on import, without updateHead", async () => {
     const {server} = createServer(null);
     const blockSlot = gloasSlot + MAX_CACHED_SLOTS + 16;
