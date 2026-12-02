@@ -71,21 +71,6 @@ type DependentRootHex = RootHex;
 type BlockRooHex = RootHex;
 type LightClientZeroFinality = Pick<LightClientUpdate, "finalityBranch" | "finalizedHeader">;
 
-export type SyncAttestedData = {
-  attestedHeader: LightClientHeader;
-  /** Precomputed root to prevent re-hashing */
-  blockRoot: Uint8Array;
-} & (
-  | {
-      isFinalized: true;
-      finalityBranch: Uint8Array[];
-      finalizedCheckpoint: phase0.Checkpoint;
-    }
-  | {
-      isFinalized: false;
-    }
-);
-
 type LightClientServerModules = {
   config: ChainForkConfig;
   clock: IClock;
@@ -112,8 +97,8 @@ export type BlockLightClientCache = {
   bestUpdateSummary: LightClientUpdateSummary | null;
   /** Latest slot signed by at least `MIN_SYNC_COMMITTEE_PARTICIPANTS` along this branch */
   latestSignatureSlot: Slot;
-  finalizedCheckpoint: phase0.Checkpoint | null;
-  finalityBranch: Uint8Array[] | null;
+  finalizedCheckpoint: phase0.Checkpoint;
+  finalityBranch: Uint8Array[];
   /**
    * Whether every ancestor down to the anchor was collected. Without it, the best update along this
    * branch only covers part of the period and must not replace or remove what is served.
@@ -595,6 +580,37 @@ export class LightClientServer {
   }
 
   /**
+   * Finality of an update attesting to `attestedData`, shared by every update built here so that best,
+   * finality and optimistic updates agree. Finality is indicated whenever it can be proven:
+   * - the finalized checkpoint is genesis: the branch alone proves that `finalized_root` is zero, so
+   *   the header stays empty
+   * - the finalized header is available locally: both the header and the branch are served
+   * - otherwise neither is served, and `hasFinality` is false
+   */
+  private async resolveFinality(
+    attestedData: BlockLightClientCache
+  ): Promise<{finalizedHeader: LightClientHeader; finalityBranch: Uint8Array[]; hasFinality: boolean}> {
+    const attestedSlot = attestedData.attestedHeader.beacon.slot;
+    const attestedFork = this.config.getForkName(attestedSlot);
+    const zeroFinality = this.getZeroFinality(attestedFork, attestedSlot);
+    const {finalizedCheckpoint, finalityBranch} = attestedData;
+
+    if (finalizedCheckpoint.epoch === GENESIS_EPOCH) {
+      return {finalizedHeader: zeroFinality.finalizedHeader, finalityBranch, hasFinality: true};
+    }
+
+    let finalizedHeader = await this.getFinalizedHeader(finalizedCheckpoint.root);
+    if (!finalizedHeader) {
+      return {...zeroFinality, hasFinality: false};
+    }
+    // Fork of LightClientUpdate is based off on attested header's fork
+    if (this.config.getForkName(finalizedHeader.beacon.slot) !== attestedFork) {
+      finalizedHeader = upgradeLightClientHeader(this.config, attestedFork, finalizedHeader);
+    }
+    return {finalizedHeader, finalityBranch, hasFinality: true};
+  }
+
+  /**
    * Build the full update for `syncAggregate` attesting to `attestedData`.
    *
    * Returns `null` if the referenced sync committee is not available locally.
@@ -635,32 +651,7 @@ export class LightClientServer {
     }
     const nextSyncCommitteeBranch = getNextSyncCommitteeBranch(syncCommitteeWitness);
 
-    const zeroFinality = this.getZeroFinality(attestedFork, attestedHeader.beacon.slot);
-    const finalizedCheckpoint = attestedData.finalizedCheckpoint;
-    let finalityBranch = zeroFinality.finalityBranch;
-    let finalizedHeader = zeroFinality.finalizedHeader;
-    let hasFinality = false;
-
-    // Finality is indicated in three cases: genesis serves the branch with an empty header, an
-    // available finalized header is served together with the branch, and when neither is available
-    // nothing is served.
-    if (finalizedCheckpoint && attestedData.finalityBranch) {
-      if (finalizedCheckpoint.epoch === GENESIS_EPOCH) {
-        finalityBranch = attestedData.finalityBranch;
-        hasFinality = true;
-      } else {
-        const finalizedHeaderAttested = await this.getFinalizedHeader(finalizedCheckpoint.root);
-        if (finalizedHeaderAttested) {
-          finalityBranch = attestedData.finalityBranch;
-          finalizedHeader = finalizedHeaderAttested;
-          hasFinality = true;
-          // Fork of LightClientUpdate is based off on attested header's fork
-          if (this.config.getForkName(finalizedHeader.beacon.slot) !== attestedFork) {
-            finalizedHeader = upgradeLightClientHeader(this.config, attestedFork, finalizedHeader);
-          }
-        }
-      }
-    }
+    const {finalizedHeader, finalityBranch, hasFinality} = await this.resolveFinality(attestedData);
 
     const update = {
       attestedHeader,
@@ -766,42 +757,29 @@ export class LightClientServer {
     }
 
     const signatureData = this.getAncestorAtSlot(headData, signatureSlot);
-    const attestedData = signatureData
-      ? this.blockData.get(toRootHex(signatureData.attestedHeader.beacon.parentRoot))
-      : undefined;
-    if (attestedData && attestedData.attestedHeader.beacon.slot < finalizedSlot) {
+    const attestedData =
+      signatureData?.attestedHeader.beacon.slot === signatureSlot
+        ? this.blockData.get(toRootHex(signatureData.attestedHeader.beacon.parentRoot))
+        : undefined;
+    // The update cannot be derived on this branch, whether it is below finality or no longer cached,
+    // so nothing from a previous branch may stay served
+    if (!signatureData || !attestedData || attestedData.attestedHeader.beacon.slot < finalizedSlot) {
       this.latestHeadUpdate = null;
       this.finalized = null;
       return;
     }
-    // The signing block or its parent was pruned, keep what is served
-    if (!signatureData || signatureData.attestedHeader.beacon.slot !== signatureSlot || !attestedData) {
-      return;
-    }
 
-    const update = await this.buildUpdate(signatureData.syncAggregate, signatureSlot, attestedData);
-    if (!update) {
-      return;
-    }
-
-    const {update: fullUpdate} = update;
-    const attestedFork = this.config.getForkName(fullUpdate.attestedHeader.beacon.slot);
+    // Neither update carries the next sync committee, so they do not need the witness or the committee
+    const {attestedHeader} = attestedData;
+    const {syncAggregate} = signatureData;
+    const attestedFork = this.config.getForkName(attestedHeader.beacon.slot);
     const prevHeadUpdate = this.latestHeadUpdate;
     const prevFinalized = this.finalized;
+    const {finalizedHeader, finalityBranch, hasFinality} = await this.resolveFinality(attestedData);
 
-    this.latestHeadUpdate = {
-      attestedHeader: fullUpdate.attestedHeader,
-      syncAggregate: fullUpdate.syncAggregate,
-      signatureSlot: fullUpdate.signatureSlot,
-    };
-    this.finalized = update.hasFinality
-      ? {
-          attestedHeader: fullUpdate.attestedHeader,
-          finalizedHeader: fullUpdate.finalizedHeader,
-          finalityBranch: fullUpdate.finalityBranch,
-          syncAggregate: fullUpdate.syncAggregate,
-          signatureSlot: fullUpdate.signatureSlot,
-        }
+    this.latestHeadUpdate = {attestedHeader, syncAggregate, signatureSlot};
+    this.finalized = hasFinality
+      ? {attestedHeader, finalizedHeader, finalityBranch, syncAggregate, signatureSlot}
       : null;
 
     // Check if node is syncing / too far behind to avoid emitting stale light client updates

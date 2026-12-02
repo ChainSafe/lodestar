@@ -239,8 +239,8 @@ describe("Gloas light client server", () => {
       bestUpdateRoot: null,
       bestUpdateSummary: null,
       latestSignatureSlot: gloasSlot,
-      finalizedCheckpoint: null,
-      finalityBranch: null,
+      finalizedCheckpoint: {epoch: 0, root: new Uint8Array(32)},
+      finalityBranch: zeroBranch(FINALIZED_ROOT_DEPTH_GLOAS),
       hasCompleteHistory: true,
     };
 
@@ -526,7 +526,7 @@ describe("LightClientServer.updateHead", () => {
     expect(deleteBestUpdate).not.toHaveBeenCalled();
   });
 
-  it("only pushes the optimistic update when it changes", async () => {
+  it("only pushes the latest updates when they change", async () => {
     const emit = vi.fn();
     const {server: dbServer} = createServerForFinalityTest();
     const server = new LightClientServer(
@@ -550,8 +550,43 @@ describe("LightClientServer.updateHead", () => {
     await server.updateHead(blockAt(chain, gloasSlot + 1).blockRoot, finalizedCheckpoint);
     await server.updateHead(blockAt(chain, gloasSlot + 2).blockRoot, finalizedCheckpoint);
 
-    expect(emit).toHaveBeenCalledTimes(1);
-    expect(emit.mock.calls[0][0]).toBe(routes.events.EventType.lightClientOptimisticUpdate);
+    // Genesis finality is provable, so the first head pushes both updates and the second pushes nothing
+    expect(emit.mock.calls.map((call) => call[0])).toEqual([
+      routes.events.EventType.lightClientOptimisticUpdate,
+      routes.events.EventType.lightClientFinalityUpdate,
+    ]);
+  });
+
+  it("serves the optimistic update without the next sync committee", async () => {
+    const chain = chainOf([gloasSlot, gloasSlot + 1]);
+    const {server} = createServer(null);
+    const db = server["db"] as unknown as {syncCommittee: {get: unknown}; syncCommitteeWitness: {get: unknown}};
+    db.syncCommittee.get = vi.fn(async () => null);
+    db.syncCommitteeWitness.get = vi.fn(async () => null);
+    setBlockData(server, chain);
+
+    await server.updateHead(blockAt(chain, gloasSlot + 1).blockRoot, finalizedCheckpoint);
+
+    expect(server.getOptimisticUpdate()?.attestedHeader.beacon.slot).toBe(gloasSlot);
+    expect(server.getOptimisticUpdate()?.signatureSlot).toBe(gloasSlot + 1);
+  });
+
+  it("clears the latest updates when the new head cannot derive them", async () => {
+    const served = chainOf([gloasSlot, gloasSlot + 1], {tag: 1});
+    const {server} = createServer(null);
+    setBlockData(server, served);
+    await server.updateHead(blockAt(served, gloasSlot + 1).blockRoot, finalizedCheckpoint);
+    expect(server.getOptimisticUpdate()).not.toBeNull();
+
+    // A head whose signing block is cached but whose attested parent is not
+    const orphan = createBlockData(gloasSlot + 5);
+    orphan.attestedHeader.beacon.parentRoot = new Uint8Array(32).fill(0x77);
+    orphan.blockRoot = ssz.phase0.BeaconBlockHeader.hashTreeRoot(orphan.attestedHeader.beacon);
+    orphan.latestSignatureSlot = gloasSlot + 5;
+    server["blockData"].set(toRootHex(orphan.blockRoot), orphan);
+    await server.updateHead(orphan.blockRoot, finalizedCheckpoint);
+
+    expect(server.getOptimisticUpdate()).toBeNull();
     expect(server.getFinalityUpdate()).toBeNull();
   });
 
@@ -608,8 +643,8 @@ function createBlockData(slot: number): BlockLightClientCache {
     bestUpdateRoot: null,
     bestUpdateSummary: null,
     latestSignatureSlot: slot,
-    finalizedCheckpoint: null,
-    finalityBranch: null,
+    finalizedCheckpoint: {epoch: 0, root: new Uint8Array(32)},
+    finalityBranch: zeroBranch(FINALIZED_ROOT_DEPTH_GLOAS),
     hasCompleteHistory: true,
   };
 }
