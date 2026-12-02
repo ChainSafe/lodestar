@@ -493,6 +493,47 @@ describe("Gloas Fork Choice", () => {
     });
   });
 
+  describe("findHead()", () => {
+    it("returns the justified EMPTY node, not PENDING, when no node is viable", () => {
+      const protoArray = new ProtoArray({
+        pruneThreshold: 0,
+        justifiedEpoch: genesisEpoch,
+        justifiedRoot: genesisRoot,
+        finalizedEpoch: genesisEpoch,
+        finalizedRoot: genesisRoot,
+      });
+      const justifiedRoot = "0x02";
+      protoArray.onBlock(createTestBlock(gloasForkSlot, justifiedRoot, genesisRoot, genesisRoot), gloasForkSlot, null);
+      protoArray.onExecutionPayload(
+        justifiedRoot,
+        gloasForkSlot,
+        justifiedRoot,
+        gloasForkSlot,
+        30000000,
+        null,
+        ExecutionStatus.Valid,
+        DataAvailabilityStatus.Available
+      );
+
+      // The justified block's own voting source is older than the store's justified checkpoint
+      // and more than two epochs back, so neither its EMPTY nor its FULL node is viable
+      const currentSlot = computeStartSlotAtEpoch(gloasForkEpoch + 3);
+      protoArray.applyScoreChanges({
+        attestationDeltas: new Array<number>(protoArray.nodes.length).fill(0),
+        proposerBoost: null,
+        justifiedEpoch: gloasForkEpoch,
+        justifiedRoot,
+        finalizedEpoch: genesisEpoch,
+        finalizedRoot: genesisRoot,
+        currentSlot,
+      });
+
+      const head = protoArray.findHead(justifiedRoot, currentSlot);
+      expect(head.blockRoot).toBe(justifiedRoot);
+      expect(head.payloadStatus).toBe(PayloadStatus.EMPTY);
+    });
+  });
+
   describe("onExecutionPayload()", () => {
     let protoArray: ProtoArray;
 
