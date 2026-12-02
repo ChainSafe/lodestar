@@ -458,6 +458,8 @@ export class LightClientServer {
     postState: IBeaconStateViewAltair,
     parentBlockSlot: Slot
   ): Promise<void> {
+    this.metrics?.lightclientServer.onSyncAggregate.inc({event: "processed"});
+
     const blockSlot = block.slot;
     const fork = this.config.getForkName(blockSlot);
     const header = blockToLightClientHeader(fork, block);
@@ -518,6 +520,8 @@ export class LightClientServer {
     if (built && (bestUpdateSummary === null || isBetterUpdate(built.summary, bestUpdateSummary))) {
       bestUpdateRoot = blockRootHex;
       bestUpdateSummary = built.summary;
+    } else if (built) {
+      this.metrics?.lightclientServer.updateNotBetter.inc();
     }
 
     this.blockData.set(blockRootHex, {
@@ -736,9 +740,21 @@ export class LightClientServer {
         continue;
       }
       if (!ancestor.hasCompleteHistory && storedSummary && !isBetterUpdate(update.summary, storedSummary)) {
+        this.metrics?.lightclientServer.updateNotBetter.inc();
         continue;
       }
       await this.db.bestLightClientUpdate.put(period, update.update);
+
+      // Count total persisted updates per type. DB metrics don't diff between each type.
+      // The frequency of finalized vs non-finalized is critical to debug if finalizedHeader is not available
+      const isFinalized = update.summary.isFinalityUpdate;
+      this.metrics?.lightclientServer.onSyncAggregate.inc({
+        event: isFinalized ? "store_finalized_update" : "store_nonfinalized_update",
+      });
+      this.metrics?.lightclientServer.highestSlot.set(
+        {item: isFinalized ? "best_finalized_update" : "best_nonfinalized_update"},
+        update.update.attestedHeader.beacon.slot
+      );
     }
 
     await this.updateLatestOnHead(headData, finalizedSlot);

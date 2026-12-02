@@ -590,6 +590,40 @@ describe("LightClientServer.updateHead", () => {
     expect(server.getFinalityUpdate()).toBeNull();
   });
 
+  it("reports stored best updates in metrics", async () => {
+    const chain = chainOf([SLOTS_PER_EPOCH + 4, SLOTS_PER_EPOCH + 5]);
+    const onSyncAggregate = {inc: vi.fn()};
+    const highestSlot = {set: vi.fn(), addCollect: vi.fn()};
+    const metrics = {
+      lightclientServer: {
+        onSyncAggregate,
+        highestSlot,
+        updateNotBetter: {inc: vi.fn()},
+        staleLightClientUpdates: {inc: vi.fn()},
+      },
+    };
+    const {server: dbServer} = createServer(null);
+    const server = new LightClientServer(
+      {},
+      {
+        config,
+        db: dbServer["db"],
+        clock: {} as never,
+        metrics: metrics as never,
+        emitter: {emit: vi.fn()} as never,
+        logger: {debug: vi.fn(), error: vi.fn()} as never,
+        signal: new AbortController().signal,
+      }
+    );
+    setBlockData(server, chain);
+
+    await server.updateHead(blockAt(chain, SLOTS_PER_EPOCH + 5).blockRoot, finalizedCheckpoint);
+
+    // The fixtures carry a zero finality branch, which `is_better_update` treats as no finality
+    expect(onSyncAggregate.inc).toHaveBeenCalledWith({event: "store_nonfinalized_update"});
+    expect(highestSlot.set).toHaveBeenCalledWith({item: "best_nonfinalized_update"}, SLOTS_PER_EPOCH + 4);
+  });
+
   it("bounds non-finalized data to four sync periods below the head", async () => {
     const {server} = createServer(null);
     const headSlot = gloasSlot + MAX_CACHED_SLOTS + 16;
