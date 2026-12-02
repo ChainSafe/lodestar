@@ -40,7 +40,7 @@
             .hash = "zig_yaml-0.1.0-C1161hNUAwCH7fuqpc-mOZhSC8bjWO3zbj-BxSy2-wam",
         },
         .zapi = .{
-            .url = "git+https://github.com/ChainSafe/zapi.git#80a12eb36f815796c742f3cc4280f1f6c00d72a2",
+            .url = "git+https://github.com/ChainSafe/zapi.git#273678d832ff02a426221f2d99db1e3ec730aa18",
             .hash = "zapi-4.5.0-rIqzUeo-BQDyFg6_INRPUTv02kLpMD_-Vu1knZ_EZ_x5",
         },
         .zbench = .{
