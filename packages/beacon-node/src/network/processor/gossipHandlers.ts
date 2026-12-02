@@ -183,7 +183,8 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
     blockRootHex: RootHex,
     fork: ForkName,
     peerIdStr: string,
-    seenTimestampSec: number
+    seenTimestampSec: number,
+    opts?: {unvalidated?: boolean}
   ): BlockInput {
     const blockInput = chain.seenBlockInputCache.getByBlock({
       block: signedBlock,
@@ -196,15 +197,18 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
     // Also seed the payload-envelope cache, so we have PayloadEnvelopeInput even through "PARENT_BLOCK_UNKNOWN" error
     // see https://github.com/ChainSafe/lodestar/issues/9475
     if (isForkPostGloas(fork)) {
-      chain.seenPayloadEnvelopeInputCache.add({
-        blockRootHex,
-        block: signedBlock as SignedBeaconBlock<ForkPostGloas>,
-        forkName: fork,
-        sampledColumns: chain.custodyConfig.sampledColumns,
-        custodyColumns: chain.custodyConfig.custodyColumns,
-        seenTimestampSec,
-        source: PayloadEnvelopeInputSource.gossip,
-      });
+      chain.seenPayloadEnvelopeInputCache.add(
+        {
+          blockRootHex,
+          block: signedBlock as SignedBeaconBlock<ForkPostGloas>,
+          forkName: fork,
+          sampledColumns: chain.custodyConfig.sampledColumns,
+          custodyColumns: chain.custodyConfig.custodyColumns,
+          seenTimestampSec,
+          source: PayloadEnvelopeInputSource.gossip,
+        },
+        opts
+      );
     }
 
     return blockInput;
@@ -300,7 +304,9 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
           }
           chain.seenBlockProposers.add(slot, proposerIndex, blockRootHex);
 
-          const blockInput = cacheSignatureVerifiedBlock(signedBlock, blockRootHex, fork, peerIdStr, seenTimestampSec);
+          const blockInput = cacheSignatureVerifiedBlock(signedBlock, blockRootHex, fork, peerIdStr, seenTimestampSec, {
+            unvalidated: true,
+          });
           chain.emitter.emit(ChainEvent.blockUnknownParent, {
             blockInput,
             peer: peerIdStr,

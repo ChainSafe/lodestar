@@ -60,17 +60,20 @@ describe("SeenPayloadEnvelopeInput", () => {
     });
   });
 
-  function addPayloadInput(slot: number): string {
+  function addPayloadInput(slot: number, opts?: {unvalidated?: boolean}): string {
     const {block, rootHex} = generateBlock({forkName: ForkName.gloas, slot});
-    cache.add({
-      blockRootHex: rootHex,
-      block,
-      forkName: ForkName.gloas,
-      sampledColumns: [],
-      custodyColumns: [],
-      seenTimestampSec: Date.now() / 1000,
-      source: PayloadEnvelopeInputSource.gossip,
-    });
+    cache.add(
+      {
+        blockRootHex: rootHex,
+        block,
+        forkName: ForkName.gloas,
+        sampledColumns: [],
+        custodyColumns: [],
+        seenTimestampSec: Date.now() / 1000,
+        source: PayloadEnvelopeInputSource.gossip,
+      },
+      opts
+    );
     return rootHex;
   }
 
@@ -366,6 +369,37 @@ describe("SeenPayloadEnvelopeInput", () => {
       // Anti-thrash: the reloaded old-slot entry survives; the oldest-INSERTED entry was evicted instead.
       expect(cache.get(rootHex)).toBe(reloaded);
       expect(cache.get(firstInserted)).toBeUndefined();
+    });
+
+    it("evicts unvalidated entries before other entries", () => {
+      const validated = addPayloadInput(GLOAS_SLOT + MAX);
+      const unvalidatedRoots: string[] = [];
+      for (let i = 0; i < MAX; i++) {
+        unvalidatedRoots.push(addPayloadInput(GLOAS_SLOT + i, {unvalidated: true}));
+      }
+
+      expect(cache.size()).toBe(MAX);
+      expect(cache.get(validated)).toBeDefined();
+      expect(cache.get(unvalidatedRoots[0])).toBeUndefined();
+      expect(cache.get(unvalidatedRoots.at(-1) as string)).toBeDefined();
+    });
+
+    it("evicts an unvalidated entry by insertion order once its block is imported", () => {
+      const imported = addPayloadInput(GLOAS_SLOT, {unvalidated: true});
+      const pending = addPayloadInput(GLOAS_SLOT + 1, {unvalidated: true});
+      vi.mocked(forkChoice.hasBlockHex).mockImplementation((rootHex) => rootHex === imported);
+      for (let i = 2; i < MAX; i++) {
+        addPayloadInput(GLOAS_SLOT + i);
+      }
+      expect(cache.size()).toBe(MAX);
+
+      addPayloadInput(GLOAS_SLOT + MAX);
+      expect(cache.get(pending)).toBeUndefined();
+      expect(cache.get(imported)).toBeDefined();
+
+      addPayloadInput(GLOAS_SLOT + MAX + 1);
+      expect(cache.get(imported)).toBeUndefined();
+      expect(cache.size()).toBe(MAX);
     });
 
     it("increments pruned{reason:cap} on a cap eviction", () => {
