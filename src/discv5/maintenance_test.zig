@@ -898,11 +898,11 @@ test "observation family rotation survives intervening routing probes" {
     try std.testing.expect(ipv6.peer.address == .ip6);
 }
 
-test "maintenance abandons replacement probing when incumbent moves before first expiry" {
+test "maintenance replaces a silent incumbent that moves before first expiry" {
     try expectReplacementEndpointMove(false);
 }
 
-test "maintenance abandons replacement probing when incumbent moves before second expiry" {
+test "maintenance replaces a silent incumbent that moves before second expiry" {
     try expectReplacementEndpointMove(true);
 }
 
@@ -933,7 +933,7 @@ fn expectReplacementEndpointMove(retry_first: bool) !void {
         expiry_ms = retry_ms + 1;
     }
 
-    // A newer authenticated inbound contact changes the endpoint, not liveness.
+    // A newer authenticated inbound contact changes the endpoint and clears liveness.
     const key = try test_support.keyPair(0x22);
     var moved_address = first.peer.address;
     moved_address.ip4.port = 9_003;
@@ -942,23 +942,93 @@ fn expectReplacementEndpointMove(retry_first: bool) !void {
     try std.testing.expect(!first.peer.eql(&moved_peer));
     try std.testing.expectEqual(RoutingTable.PutResult.updated, try core.routing.upsertContact(&moved_peer, &moved));
     try std.testing.expectEqual(moved_peer, core.peerRecord(&moved.node_id).?.peer);
-    try std.testing.expectEqual(@as(?u64, 0), core.peerRecord(&moved.node_id).?.last_verified_ms);
+    try std.testing.expectEqual(@as(?u64, null), core.peerRecord(&moved.node_id).?.last_verified_ms);
     try std.testing.expectEqual(@as(usize, 1), core.routing.pendingCount());
     try std.testing.expectEqual(first.peer, controller.pending.?.entry.peer);
 
-    try std.testing.expectEqual(@as(usize, 1), core.expire(expiry_ms, &expired).calls);
-    try std.testing.expect(controller.onFailure(core, expired[0].handle, expiry_ms, .expired));
-    const retained = core.peerRecord(&moved.node_id);
-    try std.testing.expectEqual(true, retained != null);
-    try std.testing.expectEqual(moved_peer, retained.?.peer);
-    try std.testing.expectEqual(@as(u64, 2), retained.?.record.sequence);
-    try std.testing.expectEqual(@as(?u64, 0), retained.?.last_verified_ms);
-    try std.testing.expect(!core.routing.contains(&pair.candidate_id));
+    var probes: u8 = if (retry_first) 2 else 1;
+    for (0..Maintenance.probe_attempts_max + 1) |_| {
+        try std.testing.expectEqual(@as(usize, 1), core.expire(expiry_ms, &expired).calls);
+        try std.testing.expect(controller.onFailure(core, expired[0].handle, expiry_ms, .expired));
+        if (controller.pending == null) break;
+        try std.testing.expectEqual(@as(usize, 1), core.routing.pendingCount());
+        const retry_ms = controller.next_start_ms.?;
+        const retry = (try start(&controller, core, &out, 3 + probes, retry_ms)).?;
+        try std.testing.expectEqual(moved_peer, retry.peer);
+        probes += 1;
+        expiry_ms = retry_ms + 1;
+    }
+    try std.testing.expectEqual(Maintenance.probe_attempts_max + 1, probes);
+    try std.testing.expect(!core.routing.contains(&moved.node_id));
+    try std.testing.expect(core.routing.contains(&pair.candidate_id));
     try std.testing.expectEqual(RoutingTable.bucket_size, core.peerCount());
     try std.testing.expectEqual(@as(usize, 0), core.routing.pendingCount());
     try std.testing.expect(controller.pending == null);
-    try std.testing.expect((try start(&controller, core, &out, 3, expiry_ms + controller.config.retry_interval_ms)) == null);
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+}
+
+test "a peer that moves on every probe and never answers is unresponsive within three probes" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const key = try test_support.keyPair(2);
+    var remote = try record(2, 1);
+    _ = try core.confirmPeer(&test_support.endpoint(&remote), &remote, 0);
+    var controller: Maintenance = undefined;
+    try controller.init(0, testConfig(), .dual);
+    defer controller.cancel(&core);
+    var out: [1_280]u8 = undefined;
+    var now_ms: u64 = 10;
+    var probes: u8 = 0;
+    for (0..2 * Maintenance.probe_attempts_max) |_| {
+        const probe = (try start(&controller, &core, &out, probes + 1, now_ms)) orelse break;
+        probes += 1;
+        try std.testing.expectEqual(test_support.endpoint(&remote), probe.peer);
+        remote = try enr.Record.create(&key, remote.sequence + 1, test_support.address4(203, 2, 1, 1, 9_100 + @as(u16, probes)));
+        _ = try core.routing.upsertContact(&test_support.endpoint(&remote), &remote);
+        try std.testing.expectEqual(@as(?u64, null), core.peerRecord(&remote.node_id).?.last_verified_ms);
+        try std.testing.expect(controller.onFailure(&core, probe.call.handle, now_ms + 100, .expired));
+        now_ms = controller.next_start_ms.?;
+    }
+    try std.testing.expectEqual(Maintenance.probe_attempts_max + 1, probes);
+    const failed = core.peerRecord(&remote.node_id).?;
+    try std.testing.expectEqual(@as(?u64, null), failed.last_verified_ms);
+    try std.testing.expectEqual(now_ms + controller.config.reprobe_interval_ms, failed.probe_after_ms);
+    remote = try enr.Record.create(&key, remote.sequence + 1, test_support.address4(203, 2, 1, 1, 9_200));
+    _ = try core.routing.upsertContact(&test_support.endpoint(&remote), &remote);
+    try std.testing.expectEqual(failed.probe_after_ms, core.peerRecord(&remote.node_id).?.probe_after_ms);
+    try std.testing.expect((try start(&controller, &core, &out, 9, now_ms + 1_000)) == null);
+}
+
+test "a peer that moves during a probe and answers at its new endpoint stays verified" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const old = try record(2, 1);
+    _ = try core.confirmPeer(&test_support.endpoint(&old), &old, 0);
+    var controller: Maintenance = undefined;
+    try controller.init(0, testConfig(), .dual);
+    defer controller.cancel(&core);
+    var out: [1_280]u8 = undefined;
+    const first = (try start(&controller, &core, &out, 1, 10)).?;
+    const moved = try enr.Record.create(&try test_support.keyPair(2), 2, test_support.address4(203, 2, 1, 1, 9_100));
+    const moved_peer = test_support.endpoint(&moved);
+    _ = try core.routing.upsertContact(&moved_peer, &moved);
+    test_support.installSession(&core, moved_peer, 0x55);
+    try std.testing.expect(controller.onFailure(&core, first.call.handle, 110, .expired));
+    try std.testing.expectEqual(@as(?u64, 110 + testConfig().retry_interval_ms), controller.next_start_ms);
+    const ping_id = try message.RequestId.init(&.{2});
+    const retry = (try controller.startNext(&core, &out, ping_id, 115, &sealEntropy(2))).?;
+    try std.testing.expectEqual(moved_peer, retry.peer);
+    const pong = message.Message{ .pong = .{
+        .request_id = ping_id,
+        .enr_sequence = 2,
+        .recipient_ip = .{ .ip4 = .{ 203, 1, 1, 1 } },
+        .recipient_port = 9_001,
+    } };
+    try respond(&core, &controller, &moved, &pong, 116, 20);
+    const kept = core.peerRecord(&moved.node_id).?;
+    try std.testing.expectEqual(moved_peer, kept.peer);
+    try std.testing.expectEqual(@as(?u64, 116), kept.last_verified_ms);
+    try std.testing.expect(controller.pending == null);
 }
 
 test "maintenance replaces an expired incumbent but preserves later authenticated liveness" {
