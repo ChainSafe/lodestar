@@ -233,9 +233,7 @@ pub const CapacityConfig = struct {
     max_peers: usize = 64,
     max_types: usize = 8,
     max_groups: usize = 256,
-    max_wide_groups: usize = 256,
     max_pairs: usize = 64 * 256,
-    max_wide_pairs: usize = 64 * 16,
     max_stored_chunks: usize = 4096,
     max_relation_keys: usize = 4096,
     max_asks: usize = 4096,
@@ -296,18 +294,15 @@ pub const CapacityConfig = struct {
     pub fn sizeFor(self: *CapacityConfig, joined: []const JoinedTypes, slots: usize) void {
         var types: usize = 0;
         var groups: usize = 0;
-        var wide: usize = 0;
         var chunks: usize = 0;
         for (joined) |entry| {
             const of_type = entry.count *| entry.params.max_groups_per_slot *| slots;
             types +|= entry.count;
             groups +|= of_type;
             chunks +|= of_type *| entry.params.max_indices;
-            if (entry.params.max_indices > 64) wide +|= of_type;
         }
         self.max_types = types;
         self.max_groups = groups;
-        self.max_wide_groups = wide;
         self.max_stored_chunks = chunks;
     }
 };

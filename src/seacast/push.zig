@@ -494,22 +494,6 @@ pub fn Methods(comptime Self: type) type {
             self.gossip_history.put(group, index);
         }
 
-        /// Whether `publish` would take `group`: its record, its bitmaps
-        /// and a buffer for every shard.
-        fn publishRoom(
-            self: *const Self,
-            group: *const GroupId,
-            shape: Shape,
-            shards: []const Chunk,
-            interest: *const Bitmap,
-        ) bool {
-            const record = self.groups.get(group);
-            const has_row = if (record) |held| held.wide != null else false;
-            const wide = shape.n > 64 or !std.mem.allEqual(u64, interest.words[1..], 0);
-            if (wide and !has_row and self.groups.free_len == 0) return false;
-            return shards.len <= self.releases.capacity() - self.buffers_kept;
-        }
-
         /// Takes a place for every shard's chunk, id, buffer and dedup
         /// mark, or none (rule R7): a table may refuse one key and not
         /// another. Returns the indices whose place is new; null if a
@@ -610,7 +594,7 @@ pub fn Methods(comptime Self: type) type {
                 return error.Ended;
             }
             const interest = D.ownInterest(catalog, &group);
-            if (!publishRoom(self, &group, shape, shards, &interest)) return error.Full;
+            if (shards.len > self.releases.capacity() - self.buffers_kept) return error.Full;
 
             const before = self.groups.get(&group);
             const had_record = before != null;
@@ -624,7 +608,6 @@ pub fn Methods(comptime Self: type) type {
                 }
                 return error.Full;
             };
-            if (n > 64) self.groups.reserveWide(group) catch unreachable;
             const record = self.groups.getMut(&group).?;
             record.hdr = shape;
             record.authentic = true;

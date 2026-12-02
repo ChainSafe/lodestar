@@ -630,7 +630,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             errdefer allocator.free(self.closing);
             @memset(self.closing, 0);
 
-            self.groups = try Groups.init(allocator, cap.max_groups, cap.max_wide_groups, tableSeed(seed, 0x2000));
+            self.groups = try Groups.init(allocator, cap.max_groups, tableSeed(seed, 0x2000));
             errdefer self.groups.deinit(allocator);
             self.groups.reserve = cap.minGroupsPerType();
             self.gossip_history = try GossipHistory.init(allocator, 6, 3, cap.max_groups);
@@ -648,7 +648,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             self.pairs = try Pairs.init(
                 allocator,
                 cap.max_pairs,
-                cap.max_wide_pairs,
                 pair_groups,
                 &self.accounts,
                 tableSeed(seed, 0x2001),

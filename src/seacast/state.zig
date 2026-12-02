@@ -495,14 +495,6 @@ pub const GroupBits = enum(u3) {
     const count: usize = 5;
 };
 
-/// Where one of a record's bitmaps is: in the record while it names no index
-/// past 63, else in the record's row of `Groups.wide`.
-const KeptBits = union(enum) {
-    unset,
-    narrow: struct { inverted: bool, word: u64 },
-    wide,
-};
-
 /// How our probe of a claimant ended (`settle_probe`).
 pub const ProbeOutcome = enum {
     /// No verdict: the probe was not written in time, or the claimant left.
@@ -565,8 +557,7 @@ pub const Group = struct {
     /// When the group leaves the domain's window (`deadline`).
     deadline: ?Timestamp = null,
     state: ?GroupState = null,
-    bits: [GroupBits.count]KeptBits = @splat(.unset),
-    wide: ?u32 = null,
+    bits: [GroupBits.count]?Bitmap = @splat(null),
     stop_pull: ?bool = null,
     /// The indices asked for whose ask is out (`Node.reserved`).
     asks_open: u16 = 0,
@@ -662,57 +653,30 @@ pub const Groups = struct {
     recs: PreallocMap(GroupId, Group),
     open_count: usize = 0,
     max_groups: usize,
-    /// The bitmaps that name an index past 63, a row a group that has one.
-    wide: [][GroupBits.count]Bitmap,
-    free_rows: []u32,
-    free_len: usize,
     next_generation: u64 = 1,
     /// The open groups of each type, and the open places kept for each
     /// joined type against the others (`CapacityConfig.minGroupsPerType`).
     open_of: [256]u32 = @splat(0),
     reserve: usize = 0,
 
-    pub fn init(allocator: Allocator, max_groups: usize, max_wide_groups: usize, seed: u64) Allocator.Error!Groups {
-        if (max_wide_groups > std.math.maxInt(u32)) return error.OutOfMemory;
+    pub fn init(allocator: Allocator, max_groups: usize, seed: u64) Allocator.Error!Groups {
         const records = std.math.mul(usize, max_groups, 2) catch return error.OutOfMemory;
-        var recs = try PreallocMap(GroupId, Group).init(allocator, records, seed);
-        errdefer recs.deinit(allocator);
-        const wide = try allocator.alloc([GroupBits.count]Bitmap, max_wide_groups);
-        errdefer allocator.free(wide);
-        const free_rows = try allocator.alloc(u32, max_wide_groups);
-        for (free_rows, 0..) |*row, i| row.* = @intCast(max_wide_groups - 1 - i);
-        return .{
-            .recs = recs,
-            .max_groups = max_groups,
-            .wide = wide,
-            .free_rows = free_rows,
-            .free_len = max_wide_groups,
-        };
+        return .{ .recs = try PreallocMap(GroupId, Group).init(allocator, records, seed), .max_groups = max_groups };
     }
 
     pub fn deinit(self: *Groups, allocator: Allocator) void {
-        allocator.free(self.free_rows);
-        allocator.free(self.wide);
         self.recs.deinit(allocator);
         self.* = undefined;
     }
 
     pub fn bits(self: *const Groups, group: *const GroupId, field: GroupBits) ?Bitmap {
         const record = self.recs.get(group.*) orelse return null;
-        switch (record.bits[@intFromEnum(field)]) {
-            .unset => return null,
-            .narrow => |narrow| {
-                var words: [bitmap_words]u64 = @splat(0);
-                words[0] = narrow.word;
-                return .fromRaw(narrow.inverted, words);
-            },
-            .wide => return self.wide[record.wide.?][@intFromEnum(field)],
-        }
+        return record.bits[@intFromEnum(field)];
     }
 
     pub fn hasBits(self: *const Groups, group: *const GroupId, field: GroupBits) bool {
         const record = self.recs.get(group.*) orelse return false;
-        return record.bits[@intFromEnum(field)] != .unset;
+        return record.bits[@intFromEnum(field)] != null;
     }
 
     /// Whether `field` of `group` is set and holds `index`.
@@ -721,57 +685,10 @@ pub const Groups = struct {
         return held.has(index);
     }
 
-    fn isNarrow(value: *const Bitmap) bool {
-        return std.mem.allEqual(u64, value.words[1..], 0);
-    }
-
-    /// Whether `putBits` of `value` would be kept: admission, before
-    /// anything that goes with it is written (rule R7).
-    pub fn canPutBits(self: *const Groups, group: *const GroupId, value: *const Bitmap) bool {
-        const record = self.recs.get(group.*) orelse {
-            return self.canRecord(group) and (isNarrow(value) or self.free_len > 0);
-        };
-        return isNarrow(value) or record.wide != null or self.free_len > 0;
-    }
-
     /// Writes one of `group`'s bitmaps, its record made if it has none.
     pub fn putBits(self: *Groups, group: GroupId, field: GroupBits, value: Bitmap) Error!void {
-        if (!self.canPutBits(&group, &value)) return error.Full;
         const record = try self.rec(group);
-        const at = @intFromEnum(field);
-        if (isNarrow(&value)) {
-            record.bits[at] = .{ .narrow = .{ .inverted = value.inverted, .word = value.words[0] } };
-            return;
-        }
-        if (record.wide == null) self.takeRow(record);
-        self.wide[record.wide.?][at] = value;
-        record.bits[at] = .wide;
-    }
-
-    fn takeRow(self: *Groups, record: *Group) void {
-        assert(record.wide == null and self.free_len > 0);
-        self.free_len -= 1;
-        record.wide = self.free_rows[self.free_len];
-    }
-
-    /// Gives `group`'s record its row for bitmaps past index 63 now, so that
-    /// no later write of one is refused (rule R7).
-    pub fn reserveWide(self: *Groups, group: GroupId) Error!void {
-        const has_row = if (self.recs.get(group)) |record| record.wide != null else false;
-        if (has_row) return;
-        if (self.free_len == 0) return error.Full;
-        const record = try self.rec(group);
-        self.takeRow(record);
-    }
-
-    /// Takes back a `reserveWide` no bitmap has been written to since.
-    pub fn unreserveWide(self: *Groups, group: *const GroupId) void {
-        const record = self.recs.getMut(group.*).?;
-        for (record.bits) |kept| assert(kept != .wide);
-        assert(self.free_len < self.free_rows.len);
-        self.free_rows[self.free_len] = record.wide.?;
-        self.free_len += 1;
-        record.wide = null;
+        record.bits[@intFromEnum(field)] = value;
     }
 
     /// Sets `index` in one of `group`'s bitmaps, from empty if it is unset.
@@ -901,11 +818,6 @@ pub const Groups = struct {
             assert(self.open_count > 0 and self.open_of[t] > 0);
             self.open_count -= 1;
             self.open_of[t] -= 1;
-        }
-        if (record.wide) |row| {
-            assert(self.free_len < self.free_rows.len);
-            self.free_rows[self.free_len] = row;
-            self.free_len += 1;
         }
         return record;
     }
@@ -1302,9 +1214,8 @@ pub const Charge = enum {
     pub const count: usize = @typeInfo(Charge).@"enum".fields.len;
 };
 
-/// What one node's account holds of `Pairs`: records, and blocks of wide
-/// bitmaps.
-pub const PairShare = struct { records: u32 = 0, blocks: u32 = 0 };
+/// What one node's account holds of `Pairs`.
+pub const PairShare = struct { records: u32 = 0 };
 
 /// The two ledgers of buffers held for a node.
 pub const Hold = enum { deferred, unverified };
@@ -1517,7 +1428,6 @@ pub const Accounts = struct {
     /// binding of every peer id that names it.
     pub fn settle(self: *Accounts, slot: u32) void {
         if (!self.recs.atSlot(slot).value.idle() or self.pair_shares[slot].records != 0) return;
-        assert(self.pair_shares[slot].blocks == 0);
         self.recs.removeAt(slot);
         for (self.of_peer) |*held| {
             if (held.* == slot) held.* = none;
@@ -1669,11 +1579,6 @@ const PairBits = enum(u3) {
     }
 };
 
-/// Words of a bitmap kept in the record itself. A group with more indices
-/// than these hold takes a block of full bitmaps from the pool.
-const narrow_words: usize = 2;
-const no_wide: u32 = std.math.maxInt(u32);
-
 const Flags = packed struct(u8) {
     claim_all: bool = false,
     complete: bool = false,
@@ -1688,11 +1593,10 @@ const Flags = packed struct(u8) {
 };
 
 const Pair = struct {
-    narrow: [PairBits.count][narrow_words]u64 = @splat(@splat(0)),
+    words: [PairBits.count][bitmap_words]u64 = @splat(@splat(0)),
     present: u8 = 0,
     inverted: u8 = 0,
     flags: Flags = .{},
-    wide: u32 = no_wide,
     have_ttl: u32 = 0,
     push_ttl: u32 = 0,
     /// The heartbeat that last counted this pair down.
@@ -1731,9 +1635,6 @@ pub const PairKey = struct { PeerId, GroupId };
 /// `error.Full` and changes nothing.
 pub const Pairs = struct {
     recs: PreallocMap(PairKey, Pair),
-    wide: [][PairBits.count][bitmap_words]u64,
-    free: []u32,
-    free_len: usize,
     /// Borrowed from `Accounts`, which outlives the pairs: the account each
     /// peer id is bound to, and what each account holds here. A share is a
     /// node's, whatever its connections (rule R10).
@@ -1748,35 +1649,22 @@ pub const Pairs = struct {
     pub fn init(
         allocator: Allocator,
         pairs: usize,
-        wide_pairs: usize,
         groups: usize,
         accounts: *const Accounts,
         seed: u64,
     ) Allocator.Error!Pairs {
         const max_peers = accounts.of_peer.len;
-        if (wide_pairs >= no_wide) return error.OutOfMemory;
         var recs = try PreallocMap(PairKey, Pair).init(allocator, pairs, tableSeed(seed, 0));
         errdefer recs.deinit(allocator);
-        const wide = try allocator.alloc([PairBits.count][bitmap_words]u64, wide_pairs);
-        errdefer allocator.free(wide);
-        const free = try allocator.alloc(u32, wide_pairs);
-        errdefer allocator.free(free);
         var offering_peers = try PeerSets(GroupId).init(allocator, groups, max_peers, tableSeed(seed, 1));
         errdefer offering_peers.deinit(allocator);
         const having_peers = try PeerSets(GroupId).init(allocator, groups, max_peers, tableSeed(seed, 2));
-        for (free, 0..) |*block, i| block.* = @intCast(wide_pairs - 1 - i);
         const peers = @max(1, max_peers);
         return .{
             .recs = recs,
-            .wide = wide,
-            .free = free,
-            .free_len = wide_pairs,
             .owner_of = accounts.of_peer,
             .per_owner = accounts.pair_shares,
-            .share = .{
-                .records = std.math.cast(u32, pairs / peers) orelse std.math.maxInt(u32),
-                .blocks = std.math.cast(u32, wide_pairs / peers) orelse std.math.maxInt(u32),
-            },
+            .share = .{ .records = std.math.cast(u32, pairs / peers) orelse std.math.maxInt(u32) },
             .offering_peers = offering_peers,
             .having_peers = having_peers,
         };
@@ -1785,8 +1673,6 @@ pub const Pairs = struct {
     pub fn deinit(self: *Pairs, allocator: Allocator) void {
         self.having_peers.deinit(allocator);
         self.offering_peers.deinit(allocator);
-        allocator.free(self.free);
-        allocator.free(self.wide);
         self.recs.deinit(allocator);
         self.* = undefined;
     }
@@ -1832,15 +1718,8 @@ pub const Pairs = struct {
         return if (owner == Accounts.none) null else owner;
     }
 
-    fn load(self: *const Pairs, pair: *const Pair, field: PairBits) Bitmap {
-        const at = @intFromEnum(field);
-        var words: [bitmap_words]u64 = @splat(0);
-        if (pair.wide == no_wide) {
-            words[0..narrow_words].* = pair.narrow[at];
-        } else {
-            words = self.wide[pair.wide][at];
-        }
-        return .fromRaw(pair.inverted & field.mask() != 0, words);
+    fn load(_: *const Pairs, pair: *const Pair, field: PairBits) Bitmap {
+        return .fromRaw(pair.inverted & field.mask() != 0, pair.words[@intFromEnum(field)]);
     }
 
     fn bits(self: *const Pairs, key: PairKey, field: PairBits) ?Bitmap {
@@ -1864,16 +1743,10 @@ pub const Pairs = struct {
         return pair;
     }
 
-    fn forget(self: *Pairs, key: PairKey, pair: *const Pair) void {
+    fn forget(self: *Pairs, key: PairKey) void {
         const share = &self.per_owner[self.ownerOf(key[0]).?];
         assert(share.records > 0);
         share.records -= 1;
-        if (pair.wide != no_wide) {
-            assert(self.free_len < self.free.len);
-            self.free[self.free_len] = pair.wide;
-            self.free_len += 1;
-            share.blocks -= 1;
-        }
         _ = self.offering_peers.remove(key[1], key[0]);
         _ = self.having_peers.remove(key[1], key[0]);
     }
@@ -1881,19 +1754,12 @@ pub const Pairs = struct {
     fn dropIfEmpty(self: *Pairs, key: PairKey) void {
         const pair = self.recs.get(key) orelse return;
         if (!pair.isEmpty()) return;
-        self.forget(key, pair);
+        self.forget(key);
         _ = self.recs.remove(key);
     }
 
     fn put(self: *Pairs, key: PairKey, field: PairBits, value: *const Bitmap) Error!*Pair {
-        const at = @intFromEnum(field);
-        const is_wide = !std.mem.allEqual(u64, value.words[narrow_words..], 0);
         if (!self.hasRoom(key)) return error.Full;
-        const share = &self.per_owner[self.ownerOf(key[0]).?];
-        const has_block = if (self.recs.get(key)) |pair| pair.wide != no_wide else false;
-        if (is_wide and !has_block and (self.free_len == 0 or share.blocks >= self.share.blocks)) {
-            return error.Full;
-        }
         // Not kept where the index has no room: a pair the index lacks is
         // not found.
         switch (field) {
@@ -1907,20 +1773,7 @@ pub const Pairs = struct {
             .has => self.having_peers.insert(key[1], key[0]) catch unreachable,
             else => {},
         }
-        if (is_wide and pair.wide == no_wide) {
-            self.free_len -= 1;
-            const block = self.free[self.free_len];
-            share.blocks += 1;
-            const moved = &self.wide[block];
-            moved.* = @splat(@splat(0));
-            for (moved, &pair.narrow) |*to, *from| to[0..narrow_words].* = from.*;
-            pair.wide = block;
-        }
-        if (pair.wide == no_wide) {
-            pair.narrow[at] = value.words[0..narrow_words].*;
-        } else {
-            self.wide[pair.wide][at] = value.words;
-        }
+        pair.words[@intFromEnum(field)] = value.words;
         pair.present |= field.mask();
         pair.inverted = (pair.inverted & ~field.mask()) | (if (value.inverted) field.mask() else 0);
         return pair;
@@ -2119,9 +1972,9 @@ pub const Pairs = struct {
             owner: *Pairs,
             context: Context,
 
-            fn call(keeper: *@This(), key: *const PairKey, pair: *Pair) bool {
+            fn call(keeper: *@This(), key: *const PairKey, _: *Pair) bool {
                 if (keep(keeper.context, key)) return true;
-                keeper.owner.forget(key.*, pair);
+                keeper.owner.forget(key.*);
                 return false;
             }
         };
@@ -2214,7 +2067,7 @@ pub const Pairs = struct {
                     _ = owner.offering_peers.remove(key[1], key[0]);
                 }
                 if (!pair.isEmpty()) return true;
-                owner.forget(key.*, pair);
+                owner.forget(key.*);
                 return false;
             }
         };

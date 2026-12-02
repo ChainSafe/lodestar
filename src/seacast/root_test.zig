@@ -23,7 +23,6 @@ const object_type = support.object_type;
 test "a peer cannot overflow the tables" {
     var config = support.smallConfig();
     config.max_pending_groups = 8;
-    config.capacities.max_wide_pairs = 64;
     var w = try World.init(gpa, config);
     defer w.deinit(gpa);
     w.codec.n = 400;
@@ -262,7 +261,6 @@ test "the ask records of the node are bounded" {
     config.capacities.max_stored_chunks = 512;
     config.capacities.max_asks = 512;
     config.capacities.max_ask_peers = 16;
-    config.capacities.max_wide_pairs = 8;
     // One node may fill the table: the node's bound is what binds, not a
     // node's share of it.
     config.capacities.fill_quorum = 1;

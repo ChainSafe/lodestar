@@ -174,32 +174,6 @@ test "a chunk a full table refuses is kept nowhere, told to nobody, and taken wh
     try expectCounted(&w);
 }
 
-test "a chunk past index 63 is kept with its row for receipt bits, or not at all" {
-    var config = support.smallConfig();
-    config.capacities.max_wide_groups = 1;
-    var w = try World.init(gpa, config);
-    defer w.deinit(gpa);
-    try w.link(1);
-    w.codec.n = 100;
-    w.codec.k = 100;
-    const first = group(1);
-    const second = group(2);
-    try testing.expect(w.recv(1, labChunk(first, 70, 0)));
-    try testing.expect(w.node.groups.hasBit(&first, .received, 70));
-    // The one row is taken: a chunk of another group has no receipt bit
-    // to be counted with, and is not stored.
-    const waiting = labChunk(second, 70, 0);
-    try testing.expect(!w.recv(1, waiting));
-    try testing.expect(!w.node.accepted(&second, 70) and !w.node.seen_ids.contains(waiting.cached_id));
-    try testing.expect(w.node.groupState(&second) == null);
-    try expectCounted(&w);
-    try w.node.endGroup(first, w.now);
-    w.settle();
-    try testing.expect(w.recv(1, waiting));
-    try testing.expect(w.node.groups.hasBit(&second, .received, 70) and w.node.held(.init(second, 70)));
-    try expectCounted(&w);
-}
-
 test "a chunk waits for its verdict, which is taken once" {
     var w = try World.init(gpa, support.smallConfig());
     defer w.deinit(gpa);

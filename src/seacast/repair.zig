@@ -463,7 +463,7 @@ pub fn Methods(comptime Self: type) type {
             // by the next upkeep: it does not wait out a heartbeat past
             // the cutoff.
             const whole: Bitmap = .allBits(n);
-            if (!self.groups.canPutBits(&group, &whole)) {
+            if (!self.groups.canRecord(&group)) {
                 record.reconsider_at = now;
                 return;
             }

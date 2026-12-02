@@ -81,7 +81,6 @@ test "the node, the mirror and the slab are sized from the payload's maxima" {
     try testing.expectEqual(@as(usize, 6), cap.max_groups);
     try testing.expectEqual(@as(usize, 6 * 747), cap.max_stored_chunks);
     try testing.expectEqual(@as(usize, 512 * 6), cap.max_pairs);
-    try testing.expectEqual(cap.max_pairs, cap.max_wide_pairs);
     try testing.expectEqual(cap.max_pairs, cap.max_owed_pairs);
     try testing.expectEqual(@as(usize, 1), cap.max_relation_keys);
     try testing.expectEqual(@as(usize, 256 + 64), cap.max_queue_entries_per_peer);

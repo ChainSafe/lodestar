@@ -537,7 +537,6 @@ pub const Sizes = struct {
         const pairs = std.math.mul(usize, core_ids, groups) catch return error.InvalidLimits;
         // A peer and a group: every peer on every live group, and no more.
         cap.max_pairs = pairs;
-        cap.max_wide_pairs = pairs;
         cap.max_owed_pairs = pairs;
         // The one relation the type has (`Policy.families` times `m`).
         cap.max_relation_keys = type_params.m;

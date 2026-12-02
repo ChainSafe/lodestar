@@ -742,11 +742,11 @@ test "the host's clock does not go back within a call's reach" {
     try testing.expectEqual(w.now + w.node.config.group_ttl, w.node.capAtExpiry(&group(1), std.math.maxInt(u64), w.now));
 }
 
-test "the node's memory at the default configuration is 47.8 MB, all of it from init" {
+test "the node's memory at the default configuration is 57.9 MB, all of it from init" {
     const config: types.NodeConfig = .{ .seed = 1, .hash_seed = 2, .instance = 1 };
     const footprint = try support.memoryFootprint(std.heap.page_allocator, config, 64 << 20);
-    try testing.expect(footprint > 46_000_000);
-    try testing.expect(footprint < 48_000_000);
+    try testing.expect(footprint > 56_000_000);
+    try testing.expect(footprint < 59_000_000);
     // What waits for a peer's gossip pace is three words, not a batch, and
     // the node itself is small enough to be moved.
     try testing.expect(@sizeOf(@import("node.zig").PacedGossip) <= 24);

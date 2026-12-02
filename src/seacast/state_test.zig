@@ -30,7 +30,7 @@ fn expectBits(expected: Bitmap, actual: ?Bitmap) !void {
 }
 
 test "a wide bitmap takes a row, which its group's end frees" {
-    var groups = try Groups.init(gpa, 4, 1, 0);
+    var groups = try Groups.init(gpa, 4, 0);
     defer groups.deinit(gpa);
     const a = group(1);
     const b = group(2);
@@ -43,33 +43,19 @@ test "a wide bitmap takes a row, which its group's end frees" {
     try expectBits(.every_index, groups.bits(&a, .interest));
     try testing.expect(groups.bits(&a, .received) == null);
     try testing.expect(!groups.hasBits(&a, .received));
-    try testing.expectEqual(@as(usize, 1), groups.free_len);
 
     try groups.putBits(a, .mine, wide);
     try groups.setBit(a, .received, 700);
     try expectBits(wide, groups.bits(&a, .mine));
     try expectBits(.singleton(700), groups.bits(&a, .received));
     try testing.expect(groups.hasBit(&a, .received, 700));
-    try testing.expectEqual(@as(usize, 0), groups.free_len);
-
-    // With no row left the write is refused, and the bitmap stays as it was.
-    try groups.putBits(b, .mine, narrow);
-    try testing.expect(!groups.canPutBits(&b, &wide));
-    try testing.expectError(error.Full, groups.putBits(b, .mine, wide));
-    try testing.expectError(error.Full, groups.setBit(b, .mine, 64));
-    try testing.expectError(error.Full, groups.reserveWide(b));
-    try expectBits(narrow, groups.bits(&b, .mine));
-
-    _ = groups.remove(&a).?;
-    try groups.reserveWide(b);
     try groups.putBits(b, .mine, wide);
-    try expectBits(wide, groups.bits(&b, .mine));
     groups.clearBit(b, .mine, 1023);
     try testing.expect(!groups.hasBit(&b, .mine, 1023));
 }
 
 test "open groups and named groups have each their own limit" {
-    var groups = try Groups.init(gpa, 2, 0, 0);
+    var groups = try Groups.init(gpa, 2, 0);
     defer groups.deinit(gpa);
     _ = try groups.rec(group(1));
     _ = try groups.rec(group(2));
@@ -94,7 +80,7 @@ test "open groups and named groups have each their own limit" {
 }
 
 test "a record's generation names it and no later record of its group" {
-    var groups = try Groups.init(gpa, 4, 0, 0);
+    var groups = try Groups.init(gpa, 4, 0);
     defer groups.deinit(gpa);
     const g = group(5);
     try groups.open(g, 0);
@@ -114,7 +100,7 @@ test "a record's generation names it and no later record of its group" {
 }
 
 test "groups are shown to a sweep in steps" {
-    var groups = try Groups.init(gpa, 8, 0, 3);
+    var groups = try Groups.init(gpa, 8, 3);
     defer groups.deinit(gpa);
     for (0..8) |tag| try groups.open(group(@intCast(tag)), 0);
     const Mark = struct {
@@ -381,38 +367,29 @@ fn pairAccounts(allocator: std.mem.Allocator, peers: usize) !Accounts {
     return accounts;
 }
 
-fn makePairs(pairs: usize, wide: usize, peers: usize) !HeldPairs {
+fn makePairs(pairs: usize, peers: usize) !HeldPairs {
     var accounts = try pairAccounts(gpa, peers);
     errdefer accounts.deinit(gpa);
-    return .{ .accounts = accounts, .pairs = try Pairs.init(gpa, pairs, wide, 16, &accounts, 7) };
+    return .{ .accounts = accounts, .pairs = try Pairs.init(gpa, pairs, 16, &accounts, 7) };
 }
 
-test "a pair's bitmaps move to a block at the first index past its record" {
-    var held_pairs = try makePairs(8, 2, 2);
+test "a pair keeps each of its bitmaps whole" {
+    var held_pairs = try makePairs(8, 2);
     defer held_pairs.deinit();
     const pairs = &held_pairs.pairs;
     const key: state.PairKey = .{ 1, group(1) };
-    const narrow = Bitmap.fromIndices(&.{ 0, 127 });
-    const wide = Bitmap.fromIndices(&.{ 0, 128, 1000 });
-    try pairs.setSentTo(key, narrow);
+    const low = Bitmap.fromIndices(&.{ 0, 127 });
+    const high = Bitmap.fromIndices(&.{ 0, 128, 1000 });
+    try pairs.setSentTo(key, low);
     try pairs.setWantP(key, .every_index);
-    try testing.expectEqual(@as(usize, 2), pairs.free_len);
-    try pairs.setPeerHas(key, .{ .bits = wide, .ttl = 3, .claim_all = true });
-    try testing.expectEqual(@as(usize, 1), pairs.free_len);
-    try expectBits(narrow, pairs.sentTo(key));
+    try pairs.setPeerHas(key, .{ .bits = high, .ttl = 3, .claim_all = true });
+    try expectBits(low, pairs.sentTo(key));
     try expectBits(.every_index, pairs.wantP(key));
     const has = pairs.peerHas(key).?;
-    try testing.expect(has.bits.eql(&wide) and has.claim_all and !has.complete);
+    try testing.expect(has.bits.eql(&high) and has.claim_all and !has.complete);
     try testing.expectEqual(@as(u32, 3), has.ttl);
     try testing.expect(pairs.hasBits(key).has(1000));
     try testing.expect(pairs.hasBits(.{ 0, group(1) }).isEmpty());
-
-    // One block a peer here: a second wide pair of the peer is refused.
-    const other: state.PairKey = .{ 1, group(2) };
-    try testing.expectError(error.Full, pairs.setSentTo(other, wide));
-    try testing.expect(pairs.sentTo(other) == null);
-    try pairs.setSentTo(.{ 0, group(2) }, wide);
-    try testing.expectEqual(@as(usize, 0), pairs.free_len);
 
     const All = struct {
         fn keepNone(_: void, _: *const state.PairKey) bool {
@@ -421,12 +398,11 @@ test "a pair's bitmaps move to a block at the first index past its record" {
     };
     pairs.retain({}, All.keepNone);
     try testing.expect(pairs.isEmpty());
-    try testing.expectEqual(@as(usize, 2), pairs.free_len);
     try testing.expectEqual(@as(usize, 0), pairs.countOf(1));
 }
 
 test "every peer has its share of the pairs" {
-    var held_pairs = try makePairs(8, 0, 4);
+    var held_pairs = try makePairs(8, 4);
     defer held_pairs.deinit();
     const pairs = &held_pairs.pairs;
     try pairs.setOfferAt(.{ 1, group(1) }, 5);
@@ -441,7 +417,7 @@ test "every peer has its share of the pairs" {
 }
 
 test "pairs are found by their group, and a pair left with nothing goes" {
-    var held_pairs = try makePairs(16, 0, 4);
+    var held_pairs = try makePairs(16, 4);
     defer held_pairs.deinit();
     const pairs = &held_pairs.pairs;
     const g = group(1);
@@ -515,7 +491,7 @@ const Beat = struct {
 };
 
 test "a heartbeat counts a pair down once, however many steps it takes" {
-    var held_pairs = try makePairs(64, 0, 4);
+    var held_pairs = try makePairs(64, 4);
     defer held_pairs.deinit();
     const pairs = &held_pairs.pairs;
     for (0..12) |tag| {
@@ -565,11 +541,11 @@ test "a heartbeat counts a pair down once, however many steps it takes" {
 }
 
 fn initAll(allocator: std.mem.Allocator) !void {
-    var groups = try Groups.init(allocator, 4, 2, 0);
+    var groups = try Groups.init(allocator, 4, 0);
     defer groups.deinit(allocator);
     var pair_accounts = try pairAccounts(allocator, 4);
     defer pair_accounts.deinit(allocator);
-    var pairs = try Pairs.init(allocator, 8, 2, 4, &pair_accounts, 0);
+    var pairs = try Pairs.init(allocator, 8, 4, &pair_accounts, 0);
     defer pairs.deinit(allocator);
     var asks = try AskPeers(u64, .tried).init(allocator, 4, 4, 0);
     defer asks.deinit(allocator);
@@ -687,7 +663,7 @@ test "gossip history is cleared of groups where they stand, in steps" {
 }
 
 test "each joined type keeps its open groups, whatever the others open" {
-    var groups = try Groups.init(gpa, 8, 0, 3);
+    var groups = try Groups.init(gpa, 8, 3);
     defer groups.deinit(gpa);
     groups.reserve = 2;
     const joined = [_]types.TypeId{ 0, 1, 2 };
@@ -717,7 +693,7 @@ test "each joined type keeps its open groups, whatever the others open" {
     try groups.openIn(Of.group(0, 0), &joined);
     try testing.expectEqual(@as(u32, 4), groups.open_of[0]);
     // A type joined alone has every place.
-    var alone = try Groups.init(gpa, 8, 0, 3);
+    var alone = try Groups.init(gpa, 8, 3);
     defer alone.deinit(gpa);
     alone.reserve = 2;
     for (0..8) |tag| try alone.openIn(Of.group(5, @intCast(tag)), &.{5});

@@ -222,7 +222,6 @@ pub fn config(peers: usize) NodeConfig {
     made.capacities.max_peers = peers;
     made.capacities.max_pairs = peers * 32;
     made.capacities.max_kept_parks = peers * 4;
-    made.capacities.max_wide_pairs = peers * 2;
     made.capacities.max_stored_chunks = 256;
     made.capacities.max_asks = 512;
     made.capacities.max_ask_peers = 512;

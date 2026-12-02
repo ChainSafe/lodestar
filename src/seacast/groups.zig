@@ -183,7 +183,6 @@ pub const Axis = struct {
     shape: ?Shape = null,
     prior: Prior = .open,
     opened: bool = false,
-    took_row: bool = false,
     placed: bool = false,
 };
 
@@ -815,23 +814,6 @@ pub fn Methods(comptime Self: type) type {
             return axis;
         }
 
-        /// Whether the place's group needs its row for bitmaps past index
-        /// 63 before the place is kept.
-        fn needsRow(self: *const Self, axis: *const Axis, catalog: Catalog) bool {
-            var fresh = true;
-            if (self.groups.get(&axis.group)) |record| {
-                if (record.wide != null) return false;
-                fresh = record.state == null;
-            }
-            if (axis.index >= 64) return true;
-            if (axis.shape) |shape| {
-                if (shape.n > 64) return true;
-            }
-            // Our own interest is written when the group's first chunk is
-            // kept.
-            return fresh and !narrow(&D.ownInterest(catalog, &axis.group));
-        }
-
         /// An open place for `group`, a chunk of which has passed its
         /// proof or which this node publishes, within its type's room. No
         /// group has one before (rule R10), so none gives way for it:
@@ -844,15 +826,10 @@ pub fn Methods(comptime Self: type) type {
             assert(axis.plan == .store and !axis.placed);
             const group = axis.group;
             const key: GroupIndex = .{ group, axis.index };
-            const row = needsRow(self, axis, catalog);
             const was_open = if (self.groups.get(&group)) |record| record.isOpen() else false;
             if (!was_open) {
                 openProven(self, group, catalog) catch return false;
                 axis.opened = true;
-            }
-            if (row) {
-                self.groups.reserveWide(group) catch return false;
-                axis.took_row = true;
             }
             if (!self.chunks.hasRoom(key) or !self.known_id.hasRoom(key)) return false;
             _ = self.chunks.put(key, stored.*) catch unreachable;
@@ -867,13 +844,11 @@ pub fn Methods(comptime Self: type) type {
                 _ = self.chunks.remove(key);
                 _ = self.known_id.remove(key);
             }
-            if (axis.took_row) self.groups.unreserveWide(&axis.group);
             if (axis.opened) switch (axis.prior) {
                 .none => _ = self.groups.remove(&axis.group),
                 .named, .open => self.groups.unopen(&axis.group),
             };
             axis.placed = false;
-            axis.took_row = false;
             axis.opened = false;
         }
 
@@ -1569,7 +1544,7 @@ pub fn Methods(comptime Self: type) type {
             const shape = record.hdr.?;
             const at_k = D.decodeAtK(catalog, &group);
             const whole: Bitmap = .allBits(shape.n);
-            if (at_k and !self.groups.canPutBits(&group, &whole)) {
+            if (at_k and !self.groups.canRecord(&group)) {
                 // The upkeep takes it up (`rearmDuties`).
                 record.ready = true;
                 return;

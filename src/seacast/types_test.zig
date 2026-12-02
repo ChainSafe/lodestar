@@ -118,7 +118,6 @@ test "capacities sized for the joined types" {
     }, 2);
     try testing.expectEqual(@as(usize, 7), capacities.max_types);
     try testing.expectEqual(@as(usize, 20), capacities.max_groups);
-    try testing.expectEqual(@as(usize, 8), capacities.max_wide_groups);
     try testing.expectEqual(@as(usize, 12 * 64 + 8 * 128), capacities.max_stored_chunks);
     try testing.expectEqual(@as(usize, 64), capacities.max_peers);
 

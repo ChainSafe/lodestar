@@ -345,7 +345,6 @@ test "a holding says what we hold, and whether that is all" {
 test "publish keeps every shard or none" {
     var config = roomy(16);
     config.capacities.max_stored_chunks = 6;
-    config.capacities.max_wide_groups = 0;
     var w = try World.init(gpa, config);
     defer w.deinit(gpa);
     try linkAll(&w, 4);
@@ -374,11 +373,6 @@ test "publish keeps every shard or none" {
     try testing.expectEqual(@as(usize, 4), w.node.chunks.len());
     try testing.expectEqual(@as(usize, 4), w.node.buffers_kept);
     try testing.expectEqual(@as(usize, 4), w.node.seen_ids.len());
-    // No row for a group of more than 64 indices.
-    const wide = group(3);
-    var shard = [_]Chunk{chunkOf(wide, 70, 10)};
-    try testing.expectError(error.Full, w.node.publish(wide, .{ .n = 100, .k = 50 }, &shard, w.now, w.catalog()));
-    try testing.expect(w.node.groups.get(&wide) == null);
     // A group that has ended is kept out.
     try w.node.retireGroup(second, w.now + 100);
     try testing.expectError(error.Ended, publish(&w, second, 2));

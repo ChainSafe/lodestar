@@ -28,7 +28,6 @@ fn roomy() NodeConfig {
     config.capacities.max_stored_chunks = 512;
     config.capacities.max_seen_ids = 1024;
     config.capacities.max_pairs = 16 * 32;
-    config.capacities.max_wide_pairs = 16 * 8;
     config.capacities.max_sent = 512;
     config.capacities.max_penalties = 64;
     config.capacities.fill_quorum = 1;
