@@ -1,6 +1,5 @@
 const std = @import("std");
 const diagnostics = @import("../diagnostics.zig");
-const Allocator = std.mem.Allocator;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const BeaconState = @import("fork_types").BeaconState;
 const types = @import("consensus_types");
@@ -32,7 +31,6 @@ pub const WithdrawalsResult = struct {
 /// refer to https://github.com/ethereum/consensus-specs/blob/dev/specs/electra/beacon-chain.md#modified-process_withdrawals
 pub fn processWithdrawals(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     state: *BeaconState(fork),
     expected_withdrawals_result: WithdrawalsResult,
     payload_withdrawals_root: Root,
@@ -46,7 +44,7 @@ pub fn processWithdrawals(
     const num_withdrawals = expected_withdrawals.len;
 
     var expected_withdrawals_root: [32]u8 = undefined;
-    try types.capella.Withdrawals.hashTreeRoot(allocator, &expected_withdrawals_result.withdrawals, &expected_withdrawals_root);
+    try types.capella.Withdrawals.hashTreeRoot(&expected_withdrawals_result.withdrawals, &expected_withdrawals_root);
 
     if (!std.mem.eql(u8, &expected_withdrawals_root, &payload_withdrawals_root)) {
         return diagnostics.withdrawalsRootMismatch(
@@ -279,7 +277,7 @@ test "getExpectedWithdrawals counts swept validators without rebuilding validato
         }
 
         var root: Root = undefined;
-        try types.capella.Withdrawals.hashTreeRoot(allocator, &withdrawals_result.withdrawals, &root);
-        try processWithdrawals(.electra, allocator, state, withdrawals_result, root, null);
+        try types.capella.Withdrawals.hashTreeRoot(&withdrawals_result.withdrawals, &root);
+        try processWithdrawals(.electra, state, withdrawals_result, root, null);
     }
 }
