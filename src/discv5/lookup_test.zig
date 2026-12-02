@@ -753,3 +753,57 @@ test "lookup ignores stale events and releases owned calls on failure" {
         try std.testing.expect(!operation.onFailure(&core, started.call.handle));
     }
 }
+
+test "lookup keeps one candidate for a record returned by two peers" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const seeds = [_]RoutingTable.Entry{ fakeEntry(1), fakeEntry(2), fakeEntry(3) };
+    for (seeds) |seed| installSession(&core, seed.peer, 0x55);
+    var candidates: Lookup.Candidates = undefined;
+    var operation: Lookup = undefined;
+    try operation.init(&candidates, core.localRecord().node_id, [_]u8{0} ** 32, &seeds, .dual);
+    defer operation.cancel(&core);
+    var output: [1_280]u8 = undefined;
+    const shared = fakeRecord(nodeId(0x50), address4(23, 55, 1, 50, 9_050), 1);
+    for (0..2) |index| {
+        const request_id = try message.RequestId.init(&.{@intCast(index + 1)});
+        const started = (try operation.startNext(&core, &output, request_id, @intCast(2 * index + 1), &sealEntropy(@intCast(index + 1)))).?;
+        try std.testing.expectEqualDeep(seeds[index].peer, started.peer);
+        try completeNodes(&core, &operation, started, request_id, &.{shared}, @intCast(2 * index + 2));
+    }
+    try std.testing.expectEqual(seeds.len + 1, operation.candidateCount());
+    var copies: usize = 0;
+    for (candidates[0..operation.candidateCount()]) |candidate| {
+        copies += @intFromBool(std.mem.eql(u8, &candidate.peer.node_id, &shared.node_id));
+    }
+    try std.testing.expectEqual(@as(usize, 1), copies);
+}
+
+test "lookup ignores a signed NODES record without an IP address" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const seed = fakeEntry(1);
+    installSession(&core, seed.peer, 0x55);
+    var candidates: Lookup.Candidates = undefined;
+    var operation: Lookup = undefined;
+    try operation.init(&candidates, core.localRecord().node_id, [_]u8{0} ** 32, &.{seed}, .dual);
+    defer operation.cancel(&core);
+    const key = try keyPair(0x44);
+    const public_key = crypto.compressedPublicKey(&key);
+    const unaddressed = try enr.Record.createFields(&key, 1, &.{
+        .{ .key = "id", .value = .{ .bytes = "v4" } },
+        .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
+        .{ .key = "udp", .value = .{ .uint = 9_000 } },
+        .{ .key = "udp6", .value = .{ .uint = 9_000 } },
+    });
+    try std.testing.expect(unaddressed.endpoints()[0] == null and unaddressed.endpoints()[1] == null);
+    const addressed = fakeRecord(nodeId(0x51), address4(23, 55, 1, 51, 9_051), 1);
+    var output: [1_280]u8 = undefined;
+    const request_id = try message.RequestId.init(&.{1});
+    const started = (try operation.startNext(&core, &output, request_id, 1, &sealEntropy(1))).?;
+    try completeNodes(&core, &operation, started, request_id, &.{ unaddressed, addressed }, 2);
+    try std.testing.expectEqual(@as(usize, 2), operation.candidateCount());
+    for (candidates[0..operation.candidateCount()]) |candidate| {
+        try std.testing.expect(!std.mem.eql(u8, &candidate.peer.node_id, &unaddressed.node_id));
+    }
+}
