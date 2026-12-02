@@ -7,6 +7,7 @@ import {BuilderStatus, ssz} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
 import {Bidder, PayloadAttributesEvent} from "../../../src/services/bidder.js";
 import {BidLedger} from "../../../src/services/bidLedger.js";
+import {ProportionalBidPolicy} from "../../../src/services/bidPolicy.js";
 import {BuilderSigner} from "../../../src/services/builderSigner.js";
 import {HeadTracker} from "../../../src/services/headTracker.js";
 import {PayloadStore} from "../../../src/services/payloadStore.js";
@@ -150,6 +151,19 @@ describe("Bidder", () => {
     expect(payloadStore.has(blockHash)).toBe(true);
     expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(true);
     expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("passes the proposal slot to the bid policy", async () => {
+    addProposerPreferences();
+    const computeValue = vi.spyOn(ProportionalBidPolicy.prototype, "computeValue");
+    const {bidder} = createBidder();
+
+    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(msToDeadline);
+    await bidding;
+
+    expect(computeValue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({slot}));
+    computeValue.mockRestore();
   });
 
   it("takes the dependent root from the tracked parent head instead of fetching proposer duties", async () => {

@@ -182,3 +182,33 @@ test "next deadline chooses pending work and saturates at the clock limit" {
     try std.testing.expectEqual(@as(usize, 1), table.expireSessions(last, 100));
     try std.testing.expect(table.nextDeadlineMs(20, 100) == null);
 }
+
+test "a full session table evicts the least recently touched session" {
+    var table: SessionStore = undefined;
+    try table.init(std.testing.allocator, 2, 1);
+    defer table.deinit(std.testing.allocator);
+    const active = SessionStore.Session{ .read_key = [_]u8{0x11} ** 16, .write_key = [_]u8{0x22} ** 16 };
+    table.install(fakeEndpoint(1, 9_001), &active, 1);
+    table.install(fakeEndpoint(2, 9_002), &active, 2);
+    try std.testing.expect(table.touch(fakeEndpoint(1, 9_001), 3));
+    table.install(fakeEndpoint(3, 9_003), &active, 4);
+    try std.testing.expectEqual(@as(usize, 2), table.sessionCount());
+    try std.testing.expect(table.hasSession(fakeEndpoint(1, 9_001)));
+    try std.testing.expect(!table.hasSession(fakeEndpoint(2, 9_002)));
+    try std.testing.expect(table.hasSession(fakeEndpoint(3, 9_003)));
+}
+
+test "reading a session key does not protect it from eviction" {
+    var table: SessionStore = undefined;
+    try table.init(std.testing.allocator, 2, 1);
+    defer table.deinit(std.testing.allocator);
+    const active = SessionStore.Session{ .read_key = [_]u8{0x11} ** 16, .write_key = [_]u8{0x22} ** 16 };
+    table.install(fakeEndpoint(1, 9_001), &active, 1);
+    table.install(fakeEndpoint(2, 9_002), &active, 2);
+    try std.testing.expectEqual(active.read_key, table.readKey(fakeEndpoint(1, 9_001)).?);
+    table.install(fakeEndpoint(3, 9_003), &active, 3);
+    try std.testing.expectEqual(@as(usize, 2), table.sessionCount());
+    try std.testing.expect(!table.hasSession(fakeEndpoint(1, 9_001)));
+    try std.testing.expect(table.hasSession(fakeEndpoint(2, 9_002)));
+    try std.testing.expect(table.hasSession(fakeEndpoint(3, 9_003)));
+}

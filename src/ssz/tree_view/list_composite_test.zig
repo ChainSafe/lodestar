@@ -692,7 +692,7 @@ test "TreeView composite list sliceTo matches incremental snapshots" {
         }
 
         var expected_root: [32]u8 = undefined;
-        try ListType.hashTreeRoot(allocator, &expected, &expected_root);
+        try ListType.hashTreeRoot(&expected, &expected_root);
 
         var actual_root: [32]u8 = undefined;
         try sliced.hashTreeRootInto(&actual_root);

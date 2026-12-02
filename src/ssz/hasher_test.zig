@@ -23,7 +23,7 @@ test "Hasher should hash ordinary boolean lists as basic lists" {
     defer scratch.deinit(allocator);
 
     var expected: [32]u8 = undefined;
-    try BooleanList.hashTreeRoot(allocator, &value, &expected);
+    try BooleanList.hashTreeRoot(&value, &expected);
 
     var actual: [32]u8 = undefined;
     try Hasher(BooleanList).hash(&scratch, &value, &actual);
