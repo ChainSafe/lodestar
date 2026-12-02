@@ -52,7 +52,6 @@ import {
   ExecutionPayloadEnvelopeErrorCode,
   GossipAction,
   GossipActionError,
-  GossipErrorCode,
   PayloadAttestationError,
   PayloadAttestationErrorCode,
   SyncCommitteeError,
@@ -91,7 +90,6 @@ import {OpSource} from "../../chain/validatorMonitor.js";
 import {Metrics} from "../../metrics/index.js";
 import {getBlobKzgCommitments, getDataColumnSidecarSlot} from "../../util/dataColumns.js";
 import {callAfterIO, callInNextEventLoop} from "../../util/eventLoop.js";
-import {isFarFutureSlotAtOffset} from "../../util/sszBytes.js";
 import {INetworkCore} from "../core/index.js";
 import {NetworkEventBus} from "../events.js";
 import {
@@ -1009,10 +1007,6 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
 
     [GossipType.voluntary_exit]: async ({gossipData, topic}: GossipHandlerParamGeneric<GossipType.voluntary_exit>) => {
       const {serializedData} = gossipData;
-      // message.epoch is the first field
-      if (isFarFutureSlotAtOffset(serializedData, 0)) {
-        throw new GossipActionError(GossipAction.IGNORE, {code: GossipErrorCode.FUTURE_SLOT});
-      }
       const voluntaryExit = sszDeserialize(topic, serializedData);
       await validateGossipVoluntaryExit(chain, voluntaryExit);
 
@@ -1075,10 +1069,6 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
 
     [GossipType.sync_committee]: async ({gossipData, topic}: GossipHandlerParamGeneric<GossipType.sync_committee>) => {
       const {serializedData} = gossipData;
-      // slot is the first field
-      if (isFarFutureSlotAtOffset(serializedData, 0)) {
-        throw new GossipActionError(GossipAction.IGNORE, {code: GossipErrorCode.FUTURE_SLOT});
-      }
       const syncCommittee = sszDeserialize(topic, serializedData);
       const {subnet} = topic;
       let indicesInSubcommittee: number[] = [0];

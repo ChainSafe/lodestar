@@ -41,7 +41,7 @@ import {
 } from "../../../src/chain/blocks/blockInput/index.js";
 import {PayloadEnvelopeInputSource} from "../../../src/chain/blocks/payloadEnvelopeInput/index.js";
 import {AttestationImportOpt} from "../../../src/chain/blocks/types.js";
-import {GossipAction, GossipActionError, GossipErrorCode} from "../../../src/chain/errors/gossipValidation.js";
+import {GossipAction, GossipActionError} from "../../../src/chain/errors/gossipValidation.js";
 import {BeaconChain, ChainEvent} from "../../../src/chain/index.js";
 import {defaultChainOptions} from "../../../src/chain/options.js";
 import {validateGossipAggregateAndProof} from "../../../src/chain/validation/aggregateAndProof.js";
@@ -59,13 +59,8 @@ import {ZERO_HASH_HEX} from "../../../src/constants/constants.js";
 import {ExecutionEngineMockBackend} from "../../../src/execution/engine/mock.js";
 import {getExecutionEngineFromBackend} from "../../../src/execution/index.js";
 import {GossipType} from "../../../src/network/gossip/interface.js";
-import {createExtractBlockSlotRootFns} from "../../../src/network/processor/extractSlotRootFns.js";
 import type {IClock} from "../../../src/util/clock.js";
-import {
-  getBeaconAttestationGossipIndex,
-  getSlotFromBeaconAttestationSerialized,
-  isFarFutureSlotAtOffset,
-} from "../../../src/util/sszBytes.js";
+import {getBeaconAttestationGossipIndex, getSlotFromBeaconAttestationSerialized} from "../../../src/util/sszBytes.js";
 import {getMockedBeaconDb} from "../../mocks/mockedBeaconDb.js";
 import {loadSpecTestConfig} from "./loadSpecTestConfig.js";
 
@@ -680,7 +675,6 @@ async function validateMessageForTopic(
 
   switch (topic) {
     case GossipType.beacon_block: {
-      ignoreFarFutureSlot(topic, fork, bytes);
       const signedBlock = rejectOnInvalidSerializedBytes(() => sszTypesFor(fork).SignedBeaconBlock.deserialize(bytes));
       const parentRootHex = toRootHex(signedBlock.message.parentRoot);
 
@@ -705,7 +699,6 @@ async function validateMessageForTopic(
     }
 
     case GossipType.beacon_aggregate_and_proof: {
-      ignoreFarFutureSlot(topic, fork, bytes);
       const aggregate = rejectOnInvalidSerializedBytes(() =>
         sszTypesFor(fork).SignedAggregateAndProof.deserialize(bytes)
       );
@@ -783,7 +776,6 @@ async function validateMessageForTopic(
     }
 
     case GossipType.voluntary_exit: {
-      ignoreFarFutureSlot(topic, fork, bytes);
       const exit = rejectOnInvalidSerializedBytes(() => sszTypesFor(fork).SignedVoluntaryExit.deserialize(bytes));
       await validateGossipVoluntaryExit(chain, exit);
       // Mirror gossip handler: insert into opPool so duplicate detection works
@@ -792,7 +784,6 @@ async function validateMessageForTopic(
     }
 
     case GossipType.sync_committee: {
-      ignoreFarFutureSlot(topic, fork, bytes);
       const syncCommitteeMessage = rejectOnInvalidSerializedBytes(() =>
         ssz.altair.SyncCommitteeMessage.deserialize(bytes)
       );
@@ -851,22 +842,6 @@ async function validateMessageForTopic(
 
     default:
       throw new Error(`Unknown gossip topic: ${topic}`);
-  }
-}
-
-const extractSlotRootFns = createExtractBlockSlotRootFns();
-
-/**
- * Mirror the network processor, which drops a slot >= 2^32 as a future slot, and the gossip handlers, which ignore it,
- * before deserializing
- */
-function ignoreFarFutureSlot(topic: GossipType, fork: ForkName, bytes: Uint8Array): void {
-  const isFarFutureSlot =
-    topic === GossipType.sync_committee || topic === GossipType.voluntary_exit
-      ? isFarFutureSlotAtOffset(bytes, 0)
-      : (extractSlotRootFns[topic]?.(bytes, fork)?.slot ?? 0) >= 2 ** 32;
-  if (isFarFutureSlot) {
-    throw new GossipActionError(GossipAction.IGNORE, {code: GossipErrorCode.FUTURE_SLOT});
   }
 }
 

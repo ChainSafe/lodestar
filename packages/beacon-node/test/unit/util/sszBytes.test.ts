@@ -47,7 +47,6 @@ import {
   getSignatureFromAttestationSerialized,
   getSignatureFromSingleAttestationSerialized,
   getSlotFromAttestationSerialized,
-  getSlotFromBeaconAttestationSerialized,
   getSlotFromBeaconStateSerialized,
   getSlotFromDataColumnSidecarSerialized,
   getSlotFromExecutionPayloadEnvelopeSerialized,
@@ -57,7 +56,6 @@ import {
   getSlotFromSignedExecutionPayloadBidSerialized,
   getSlotFromSingleAttestationSerialized,
   getTransactionCountFromExecutionPayloadEnvelopeSerialized,
-  isFarFutureSlotAtOffset,
 } from "../../../src/util/sszBytes.js";
 import {generateRandomBlob} from "../../utils/kzg.js";
 
@@ -312,7 +310,7 @@ describe("electra SignedAggregateAndProof SSZ serialized picking", () => {
       return ssz.phase0.SignedAggregateAndProof.serialize(s);
     };
     expect(getSlotFromSignedAggregateAndProofSerialized(serialize(0xffffffff))).toBe(0xffffffff);
-    expect(getSlotFromSignedAggregateAndProofSerialized(serialize(0x0100000000))).toBe(0x0100000000);
+    expect(getSlotFromSignedAggregateAndProofSerialized(serialize(0x0100000000))).toBeNull();
   });
 });
 
@@ -787,118 +785,3 @@ function signedExecutionPayloadBidFromValues(slot: Slot): gloas.SignedExecutionP
   bid.message.parentBlockRoot = Buffer.alloc(32, 0xbb);
   return bid;
 }
-
-describe("slot that does not fit in 32 bits", () => {
-  const serializeSingleAttestation = (slot: Slot): Uint8Array => {
-    const attestation = ssz.electra.SingleAttestation.defaultValue();
-    attestation.data.slot = slot;
-    return ssz.electra.SingleAttestation.serialize(attestation);
-  };
-
-  it("isFarFutureSlotAtOffset", () => {
-    const offset = 4;
-    const data = new Uint8Array(offset + 8);
-    expect(isFarFutureSlotAtOffset(data, offset)).toBe(false);
-    data.fill(0xff, offset, offset + 4);
-    expect(isFarFutureSlotAtOffset(data, offset)).toBe(false);
-
-    for (let i = 4; i < 8; i++) {
-      const highByteSet = Uint8Array.from(data);
-      highByteSet[offset + i] = 1;
-      expect(isFarFutureSlotAtOffset(highByteSet, offset), `high byte ${i}`).toBe(true);
-      expect(isFarFutureSlotAtOffset(highByteSet.subarray(0, offset + 7), offset), `high byte ${i} too short`).toBe(
-        false
-      );
-    }
-  });
-
-  const testCases: {
-    name: string;
-    serialize: (slot: Slot) => Uint8Array;
-    getSlot: (data: Uint8Array) => Slot | null;
-  }[] = [
-    {
-      name: "getSlotFromAttestationSerialized",
-      serialize: (slot) => {
-        const attestation = ssz.phase0.Attestation.defaultValue();
-        attestation.data.slot = slot;
-        return ssz.phase0.Attestation.serialize(attestation);
-      },
-      getSlot: getSlotFromAttestationSerialized,
-    },
-    {
-      name: "getSlotFromSingleAttestationSerialized",
-      serialize: serializeSingleAttestation,
-      getSlot: getSlotFromSingleAttestationSerialized,
-    },
-    {
-      name: "getSlotFromBeaconAttestationSerialized",
-      serialize: serializeSingleAttestation,
-      getSlot: (data) => getSlotFromBeaconAttestationSerialized(ForkName.electra, data),
-    },
-    {
-      name: "getSlotFromSignedAggregateAndProofSerialized",
-      serialize: (slot) => {
-        const aggregate = ssz.phase0.SignedAggregateAndProof.defaultValue();
-        aggregate.message.aggregate.data.slot = slot;
-        return ssz.phase0.SignedAggregateAndProof.serialize(aggregate);
-      },
-      getSlot: getSlotFromSignedAggregateAndProofSerialized,
-    },
-    {
-      name: "getSlotFromSignedBeaconBlockSerialized",
-      serialize: (slot) => ssz.phase0.SignedBeaconBlock.serialize(signedBeaconBlockFromValues(slot)),
-      getSlot: getSlotFromSignedBeaconBlockSerialized,
-    },
-    {
-      name: "getSlotFromDataColumnSidecarSerialized fulu",
-      serialize: (slot) => {
-        const sidecar = ssz.fulu.DataColumnSidecar.defaultValue();
-        sidecar.signedBlockHeader.message.slot = slot;
-        return ssz.fulu.DataColumnSidecar.serialize(sidecar);
-      },
-      getSlot: (data) => getSlotFromDataColumnSidecarSerialized(data, ForkName.fulu),
-    },
-    {
-      name: "getSlotFromDataColumnSidecarSerialized gloas",
-      serialize: (slot) => {
-        const sidecar = ssz.gloas.DataColumnSidecar.defaultValue();
-        sidecar.slot = slot;
-        return ssz.gloas.DataColumnSidecar.serialize(sidecar);
-      },
-      getSlot: (data) => getSlotFromDataColumnSidecarSerialized(data, ForkName.gloas),
-    },
-    {
-      name: "getSlotFromExecutionPayloadEnvelopeSerialized",
-      serialize: (slot) => {
-        const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
-        envelope.message.payload.slotNumber = slot;
-        return ssz.gloas.SignedExecutionPayloadEnvelope.serialize(envelope);
-      },
-      getSlot: getSlotFromExecutionPayloadEnvelopeSerialized,
-    },
-    {
-      name: "getSlotFromPayloadAttestationMessageSerialized",
-      serialize: (slot) => {
-        const message = ssz.gloas.PayloadAttestationMessage.defaultValue();
-        message.data.slot = slot;
-        return ssz.gloas.PayloadAttestationMessage.serialize(message);
-      },
-      getSlot: getSlotFromPayloadAttestationMessageSerialized,
-    },
-    {
-      name: "getSlotFromSignedExecutionPayloadBidSerialized",
-      serialize: (slot) => ssz.gloas.SignedExecutionPayloadBid.serialize(signedExecutionPayloadBidFromValues(slot)),
-      getSlot: getSlotFromSignedExecutionPayloadBidSerialized,
-    },
-  ];
-
-  for (const {name, serialize, getSlot} of testCases) {
-    it(`${name} returns a slot >= 2^32`, () => {
-      for (const slot of [0xffffffff, 2 ** 32, 2 ** 32 + 1, Number.MAX_SAFE_INTEGER]) {
-        expect(getSlot(serialize(slot)), `slot ${slot}`).toBe(slot);
-      }
-      expect(getSlot(new Uint8Array(0))).toBeNull();
-    });
-  }
-});

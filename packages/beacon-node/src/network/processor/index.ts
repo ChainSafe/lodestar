@@ -467,7 +467,7 @@ export class NetworkProcessor {
     // proactively search for it + queue the message
     const slotRoot = extractBlockSlotRootFn(message.msg.data, message.topic.boundary.fork);
     if (slotRoot === null) {
-      // DOS protection: null means malformed bytes, which are not forwarded by honest peers.
+      // DOS protection: null means malformed bytes or slot >= 2^32, neither is forwarded by honest peers.
       const {propagationSource, clientAgent, clientVersion} = message;
       const code = GossipErrorCode.INVALID_SLOT;
       const peerAction = rejectPeerAction(topicType, code);
