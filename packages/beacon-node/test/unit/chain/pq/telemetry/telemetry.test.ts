@@ -24,7 +24,7 @@ import {msgIdFn, msgIdToStrFn} from "../../../../../src/network/gossip/encoding.
 import {GossipType} from "../../../../../src/network/gossip/interface.js";
 import {GossipTopicCache, stringifyGossipTopic} from "../../../../../src/network/gossip/topic.js";
 
-// The schema of ethDreamer/pq-measurement-spec at fd8882275626cbcf743ec0fd12d4529c0964b516
+// The schema of ethDreamer/pq-measurement-spec at 2e1e2be6d7f1afe32c5259a969d5e5c791d57f9f
 const schemaPath = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../../../fixtures/pqTelemetry/schema.json"
@@ -335,8 +335,6 @@ describe("PqTelemetry", () => {
       slot: 10,
       outcome: "published",
       reason: "none",
-      // Slot 10 of a chain whose genesis is in the future has not begun
-      late: false,
       available_signers: 3,
       selected_signers: 3,
       publication: first.publication,
@@ -359,8 +357,8 @@ describe("PqTelemetry", () => {
 
     expectValid();
     expect(dataOf(PqEvent.dutyCompleted)).toMatchObject([
-      {outcome: "no_inputs", reason: "no_inputs", late: false, collection_closed: {missing: "not_reached"}},
-      {outcome: "suppressed", reason: "already_covered", late: false, selected_signers: 3},
+      {outcome: "no_inputs", reason: "no_inputs", collection_closed: {missing: "not_reached"}},
+      {outcome: "suppressed", reason: "already_covered", selected_signers: 3},
     ]);
     // An aggregate with zero recipients, of a publish with no duty of this node
     const {signed, bytes} = getAggregate();
@@ -409,21 +407,20 @@ describe("PqTelemetry", () => {
     expect(telemetry.proposalPublication(24)).toBeUndefined();
 
     expectValid();
-    const [empty, late, published, failed] = dataOf(PqEvent.dutyCompleted);
+    const [empty, unavailable, published, failed] = dataOf(PqEvent.dutyCompleted);
     const operation = dataOf(PqEvent.operationCompleted)[0].operation;
     expect(empty).toMatchObject({
       kind: "proposal",
       slot: 20,
       outcome: "empty",
       reason: "no_inputs",
-      late: false,
       parent_root: parentRoot,
       selected_operations: [],
       reused_messages: [],
       attestation_records: 0,
       claims_by_slot: [],
     });
-    expect(late).toMatchObject({slot: 21, outcome: "unavailable", reason: "deadline", late: true});
+    expect(unavailable).toMatchObject({slot: 21, outcome: "unavailable", reason: "deadline"});
     expect(published).toMatchObject({
       slot: 22,
       outcome: "published",
@@ -494,7 +491,7 @@ describe("PqTelemetry", () => {
 
   it("maps a record to log attributes without flattening its structures", () => {
     const attributes = toLogAttributes(records[0]);
-    expect(attributes["eth.telemetry.schema_version"]).toBe("eth.telemetry/0.3");
+    expect(attributes["eth.telemetry.schema_version"]).toBe("eth.telemetry/0.4");
     expect(attributes["eth.telemetry.event_seq"]).toBe(0);
     expect(attributes["pq.network"]).toBe(config.CONFIG_NAME);
     expect(attributes["pq.proof_parameters"]).toEqual({log_inverse_rate: 2});

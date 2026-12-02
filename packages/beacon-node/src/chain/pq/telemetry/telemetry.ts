@@ -53,8 +53,6 @@ const TRAFFIC_TX_SCOPE = {
 type Duty = {
   kind: "committee" | "proposal";
   slot: Slot;
-  /** When its aggregate or its block is due */
-  dueUnixNs: string;
   completed: boolean;
   /** What is known of it for the record of how it ends */
   fields: RecordData;
@@ -187,19 +185,18 @@ export class PqTelemetry {
     const id = committeeDutyId(slot, committeeIndex);
     if (!this.duties.has(id)) {
       const slotStartMs = computeTimeAtSlot(this.config, slot, this.opts.genesisTime) * 1000;
-      const broadcastUnixNs = msToNs(slotStartMs + this.config.getAggregateDueMs(ForkName.pq, position ?? 0));
+      const scheduledPublishUnixNs = msToNs(slotStartMs + this.config.getAggregateDueMs(ForkName.pq, position ?? 0));
       this.schedule(
         id,
         {
           kind: "committee",
           slot,
-          dueUnixNs: broadcastUnixNs,
           completed: false,
           fields: {collection_closed: NOT_REACHED},
         },
         {
           collection_unix_ns: msToNs(slotStartMs + this.config.getAggregationCutoffMs(ForkName.pq, position ?? 0)),
-          broadcast_unix_ns: broadcastUnixNs,
+          scheduled_publish_unix_ns: scheduledPublishUnixNs,
           committee_index: committeeIndex,
           committee_members: committeeMembers,
           committees_per_slot: this.opts.getCommitteesPerSlot(slot),
@@ -214,11 +211,11 @@ export class PqTelemetry {
   proposalDuty(slot: Slot): Ref {
     const id = proposalDutyId(slot);
     if (!this.duties.has(id)) {
-      const proposalUnixNs = msToNs(computeTimeAtSlot(this.config, slot, this.opts.genesisTime) * 1000);
+      const scheduledPublishUnixNs = msToNs(computeTimeAtSlot(this.config, slot, this.opts.genesisTime) * 1000);
       this.schedule(
         id,
-        {kind: "proposal", slot, dueUnixNs: proposalUnixNs, completed: false, fields: {}},
-        {proposal_unix_ns: proposalUnixNs}
+        {kind: "proposal", slot, completed: false, fields: {}},
+        {scheduled_publish_unix_ns: scheduledPublishUnixNs}
       );
     }
     return this.ref(id);
@@ -244,7 +241,7 @@ export class PqTelemetry {
   endCommitteeDuty(slot: Slot, committeeIndex: CommitteeIndex, outcome: "no_inputs" | "suppressed"): void {
     const id = committeeDutyId(slot, committeeIndex);
     const duty = this.duties.get(id);
-    if (duty) this.completeDuty(id, duty, outcome, outcome === "no_inputs" ? "no_inputs" : "already_covered", false);
+    if (duty) this.completeDuty(id, duty, outcome, outcome === "no_inputs" ? "no_inputs" : "already_covered");
   }
 
   /**
@@ -274,9 +271,9 @@ export class PqTelemetry {
       ),
     };
     if (source === "empty") {
-      this.completeDuty(id, duty, "empty", "no_inputs", false, selectionTime);
+      this.completeDuty(id, duty, "empty", "no_inputs", selectionTime);
     } else if (source === "late") {
-      this.completeDuty(id, duty, "unavailable", "deadline", true, selectionTime);
+      this.completeDuty(id, duty, "unavailable", "deadline", selectionTime);
     }
   }
 
@@ -296,9 +293,9 @@ export class PqTelemetry {
       },
       returned: () => {
         const at = requested ?? this.now();
-        this.completeDuty(id, duty, "published", "none", isAfter(at, duty.dueUnixNs), this.now(), {published_at: at});
+        this.completeDuty(id, duty, "published", "none", this.now(), {published_at: at});
       },
-      failed: () => this.completeDuty(id, duty, "failed", "other", false),
+      failed: () => this.completeDuty(id, duty, "failed", "other"),
     };
   }
 
@@ -336,12 +333,12 @@ export class PqTelemetry {
       );
       if (dutyId === null || !duty) return;
       if (outcome === "accepted") {
-        this.completeDuty(dutyId, duty, "published", reason, isAfter(requested, duty.dueUnixNs), returned, {
+        this.completeDuty(dutyId, duty, "published", reason, returned, {
           publication,
           published_at: requested,
         });
       } else {
-        this.completeDuty(dutyId, duty, "failed", reason, false, returned, {publication});
+        this.completeDuty(dutyId, duty, "failed", reason, returned, {publication});
       }
     };
 
@@ -482,7 +479,6 @@ export class PqTelemetry {
     duty: Duty,
     outcome: DutyOutcome,
     reason: Reason,
-    late: boolean,
     terminal: TimePoint = this.now(),
     fields: RecordData = {}
   ): void {
@@ -498,7 +494,6 @@ export class PqTelemetry {
         terminal,
         outcome,
         reason,
-        late,
         ...duty.fields,
         ...fields,
       },
@@ -606,10 +601,6 @@ function committeeDutyId(slot: Slot, committeeIndex: CommitteeIndex): string {
 
 function proposalDutyId(slot: Slot): string {
   return `proposal:${slot}`;
-}
-
-function isAfter(at: TimePoint, unixNs: string): boolean {
-  return BigInt(at.unix_ns) > BigInt(unixNs);
 }
 
 function msToNs(ms: number): string {

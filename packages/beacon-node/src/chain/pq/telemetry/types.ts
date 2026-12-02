@@ -1,9 +1,9 @@
 /**
  * The records of the `pq.*` measurement events, in the normalized form of the contract:
- * https://github.com/ethDreamer/pq-measurement-spec/blob/fd8882275626cbcf743ec0fd12d4529c0964b516/README.md
+ * https://github.com/ethDreamer/pq-measurement-spec/blob/2e1e2be6d7f1afe32c5259a969d5e5c791d57f9f/spec/pq.md
  */
 
-export const SCHEMA_VERSION = "eth.telemetry/0.3";
+export const SCHEMA_VERSION = "eth.telemetry/0.4";
 
 export enum PqEvent {
   context = "pq.context",
