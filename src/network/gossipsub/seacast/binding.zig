@@ -23,6 +23,11 @@
 //!   before its deadline or its peer is disconnected from the node
 //!   (`writeAborted`), which is all a missed deadline costs the peer.
 //!
+//! - Offers leave in few RPCs: a peer asks on the offers of so many RPCs a
+//!   heartbeat and holds back the rest (`offer_rpcs_per_heartbeat`). The
+//!   offers of an entry past that many wait, a group's as one, and go out
+//!   together after the next heartbeat (`heartbeat`, `Offers`).
+//!
 //! - Proofs the codec defers, level 2 and the encoding of a body this node
 //!   publishes are jobs (`jobs.zig`), one at a time. The network thread starts
 //!   a job, takes the slots its result needs from the pool, and gives the
@@ -178,7 +183,16 @@ pub const WriteBuffer = [write_bytes]u8;
 /// A run of whole RPC frames in a session's frame buffer.
 pub const Segment = struct { start: u32, end: u32 };
 
-const ihave_rpc_max: usize = 32 + 2 + topic_mod.topic_max_len + seacast.max_entry_control * (3 + control.string_max);
+/// The IHAVE RPCs with offers written to one peer between two heartbeats of this node.
+/// A peer counts them by its own heartbeat, which spans two of ours at most, and asks
+/// on the offers of the first ten: go-libp2p-pubsub `GossipSubMaxIHaveMessages` = 10 as
+/// Prysm runs it (`MaxIHaveMessages` of its SEACAST node, at a 700 ms heartbeat), and
+/// seacast-rs `max_ihave_messages` = 128. What it gets past them it holds back a heartbeat.
+pub const offer_rpcs_per_heartbeat: u8 = 5;
+/// The groups whose offers wait for the next heartbeat at one time.
+pub const offers_held_max: usize = frame_holdings;
+
+const ihave_rpc_max: usize = 32 + 2 + topic_mod.topic_max_len + (seacast.max_entry_control + offers_held_max) * (3 + control.string_max);
 const idontwant_rpc_max: usize = 32 + seacast.max_entry_control * (3 + control.string_max);
 
 comptime {
@@ -269,6 +283,8 @@ pub const Counters = struct {
     chunks_sent: u64 = 0,
     chunk_bytes_sent: u64 = 0,
     offers_sent: u64 = 0,
+    /// Offers that waited for a heartbeat: counted again in `offers_sent` once written.
+    offers_held: u64 = 0,
     wants_sent: u64 = 0,
     holdings_sent: u64 = 0,
     holdings_unsent: u64 = 0,
@@ -335,6 +351,31 @@ pub const Write = struct {
     /// The asks not yet encoded: the indices still set.
     wants: seacast.InlineVec(seacast.Want, seacast.max_entry_control) = .{},
     deadline_ms: u64 = 0,
+};
+
+/// What a session was offered since the last heartbeat, and the offers that wait for the next.
+pub const Offers = struct {
+    rpcs: u8 = 0,
+    held: [offers_held_max]seacast.Have = undefined,
+    held_len: u8 = 0,
+
+    fn budget(self: *const Offers) bool {
+        return self.rpcs < offer_rpcs_per_heartbeat;
+    }
+
+    /// Keeps `have` with what is held of its group. False: no room for another group.
+    fn hold(self: *Offers, have: *const seacast.Have) bool {
+        assert(have.offer);
+        for (self.held[0..self.held_len]) |*held| {
+            if (!held.group.eql(&have.group)) continue;
+            for (&held.bits.words, have.bits.words) |*word, told| word.* |= told;
+            return true;
+        }
+        if (self.held_len == offers_held_max) return false;
+        self.held[self.held_len] = have.*;
+        self.held_len += 1;
+        return true;
+    }
 };
 
 pub const Begun = union(enum) {
@@ -548,6 +589,7 @@ pub const Binding = struct {
     refs: []PeerRef,
     frames: []Frame,
     writes: []Write,
+    offers: []Offers,
     topic_name: [topic_mod.topic_max_len]u8 = undefined,
     topic_len: u8 = 0,
     payload_topic: u16,
@@ -660,6 +702,9 @@ pub const Binding = struct {
         self.writes = try allocator.alloc(Write, params.sessions);
         errdefer allocator.free(self.writes);
         @memset(self.writes, .{});
+        self.offers = try allocator.alloc(Offers, params.sessions);
+        errdefer allocator.free(self.offers);
+        @memset(self.offers, .{});
         self.topic_len = @intCast(params.topic_name.len);
         @memcpy(self.topic_name[0..self.topic_len], params.topic_name);
         self.later = try allocator.alloc(Topic, params.later.len);
@@ -725,6 +770,7 @@ pub const Binding = struct {
         allocator.free(self.bodies);
         allocator.free(self.decoded);
         allocator.free(self.later);
+        allocator.free(self.offers);
         allocator.free(self.writes);
         allocator.free(self.frames);
         allocator.free(self.refs);
@@ -827,6 +873,7 @@ pub const Binding = struct {
         slot.* = .{ .open = true, .ref = ref };
         self.frames[session] = .{};
         self.writes[session] = .{};
+        self.offers[session] = .{};
         std.crypto.hash.sha2.Sha256.hash(identity, &slot.node_id, .{});
         self.counters.peers_opened +|= 1;
         self.reconcile(session, self.stamp(now_ns));
@@ -844,6 +891,7 @@ pub const Binding = struct {
         slot.* = .{};
         self.frames[session] = .{};
         self.writes[session] = .{};
+        self.offers[session] = .{};
         self.counters.peers_closed +|= 1;
     }
 
@@ -1062,11 +1110,11 @@ pub const Binding = struct {
         const entry = switch (outcome) {
             .send => |*entry| entry,
             .again => return .again,
-            .wait, .empty => return .idle,
+            .wait, .empty => return self.heldOffers(session, out),
         };
         self.counters.entries_taken +|= 1;
         write.* = .{ .active = true, .wants = entry.wants, .deadline_ms = deadline_ms };
-        const encoded = self.encodeEntry(entry, write, out, holdings) orelse {
+        const encoded = self.encodeEntry(entry, write, &self.offers[session], out, holdings) orelse {
             self.writeAborted(session, now_ns);
             return .idle;
         };
@@ -1096,9 +1144,10 @@ pub const Binding = struct {
     /// the chunk's first, so that its receiver knows the group before what is said of it,
     /// then the offers, the holdings where the session `holdings` an IDONTWANT, and of
     /// `write.wants`, the entry's asks, as many as fit, which are cleared as they are
-    /// written. A JOIN writes nothing: the subscription said it. Null: the chunk could
-    /// not be compressed.
-    pub fn encodeEntry(self: *Binding, entry: *const Node.Entry, write: *Write, out: *WriteBuffer, holdings: bool) ?EncodedEntry {
+    /// written. The offers go with those `pending` holds while the session's heartbeat has
+    /// an RPC of them left, and are held with them otherwise. A JOIN writes nothing: the
+    /// subscription said it. Null: the chunk could not be compressed.
+    pub fn encodeEntry(self: *Binding, entry: *const Node.Entry, write: *Write, pending: *Offers, out: *WriteBuffer, holdings: bool) ?EncodedEntry {
         var start: usize = 0;
         var at: usize = 0;
         if (entry.chunk) |*lent| {
@@ -1112,13 +1161,23 @@ pub const Binding = struct {
 
         var string: [control.string_max]u8 = undefined;
         var offers = wire.ControlFrame.begin(out[at..], wire.field_ihave, self.topicName()).?;
+        const now = pending.budget();
+        if (now) self.addHeld(&offers, pending);
         for (entry.haves.constSlice()) |*have| {
             if (!have.offer) continue;
+            // Past the heartbeat's RPCs an offer waits, unless too many groups wait already.
+            if (!now and pending.hold(have)) {
+                self.counters.offers_held +|= 1;
+                continue;
+            }
             const added = offers.add(control.writeOffer(have, &string));
             assert(added);
             self.counters.offers_sent +|= 1;
         }
-        if (offers.finish()) |frame| at += frame.len;
+        if (offers.finish()) |frame| {
+            at += frame.len;
+            pending.rpcs +|= 1;
+        }
         var told = wire.ControlFrame.begin(out[at..], wire.field_idontwant, null).?;
         for (entry.haves.constSlice()) |*have| {
             if (have.offer) continue;
@@ -1133,6 +1192,39 @@ pub const Binding = struct {
         if (told.finish()) |frame| at += frame.len;
         at = self.fillWants(write, out, at);
         return .{ .start = @intCast(start), .end = @intCast(at), .chunk_len = @intCast(chunk_len) };
+    }
+
+    fn addHeld(self: *Binding, offers: *wire.ControlFrame, pending: *Offers) void {
+        var string: [control.string_max]u8 = undefined;
+        for (pending.held[0..pending.held_len]) |*have| {
+            const added = offers.add(control.writeOffer(have, &string));
+            assert(added);
+            self.counters.offers_sent +|= 1;
+        }
+        pending.held_len = 0;
+    }
+
+    /// With no entry to write: the offers held for `session`, as one RPC, once its
+    /// heartbeat has one left.
+    fn heldOffers(self: *Binding, session: u16, out: *WriteBuffer) Begun {
+        const pending = &self.offers[session];
+        if (pending.held_len == 0 or !pending.budget()) return .idle;
+        var offers = wire.ControlFrame.begin(out, wire.field_ihave, self.topicName()).?;
+        self.addHeld(&offers, pending);
+        const frame = offers.finish().?;
+        pending.rpcs +|= 1;
+        return .{ .segment = .{ .start = 0, .end = @intCast(frame.len) } };
+    }
+
+    /// Whether offers held for `session` can be written now.
+    pub fn offersDue(self: *const Binding, session: u16) bool {
+        const pending = &self.offers[session];
+        return self.slots[session].core != null and pending.held_len > 0 and pending.budget();
+    }
+
+    /// Gossipsub's heartbeat: every session has its RPCs of offers again.
+    pub fn heartbeat(self: *Binding) void {
+        for (self.offers) |*pending| pending.rpcs = 0;
     }
 
     /// Encodes the asks still set into frames from `out[from..]`, while frames fit,
@@ -1194,6 +1286,7 @@ pub const Binding = struct {
         slot.related = false;
         slot.blocked = false;
         self.frames[session] = .{};
+        self.offers[session].held_len = 0;
         self.reconcile(session, now);
     }
 

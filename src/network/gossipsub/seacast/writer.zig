@@ -40,8 +40,12 @@ fn takesEntry(g: *const Gossipsub, index: u16) bool {
 pub fn wake(g: *Gossipsub, binding: *Binding) void {
     for (g.sessions.rows, 0..) |*row, position| {
         const index: u16 = @intCast(position);
-        if (!row.active or !binding.blocked(index)) continue;
-        if (takesEntry(g, index)) binding.setBlocked(index, false);
+        if (!row.active or !takesEntry(g, index)) continue;
+        if (binding.blocked(index)) binding.setBlocked(index, false);
+        if (binding.offersDue(index) and !row.io.tx.seacast_pending) {
+            row.io.tx.seacast_pending = true;
+            g.settle(index);
+        }
     }
     // The node names its ready peers in turn: the first to come round again ends the walk.
     var first: ?u16 = null;
@@ -83,7 +87,8 @@ pub fn prepare(g: *Gossipsub, binding: *Binding, index: u16, turn: *Turn, peer: 
             .segment => |segment| {
                 tx.active = .{ .seacast = .{ .start = segment.start, .end = segment.end } };
                 tx.active_deadline_ms = now.millis() +| tx.active_send_timeout_ms;
-                tx.seacast_deadline_ms = binding.writeDeadline(index);
+                // Offers that waited for the heartbeat are no entry of the node's.
+                tx.seacast_deadline_ms = if (binding.writing(index)) binding.writeDeadline(index) else null;
                 return;
             },
             .silent, .again => {},

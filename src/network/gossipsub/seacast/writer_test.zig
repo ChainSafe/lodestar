@@ -88,10 +88,11 @@ pub const Inspector = struct {
                 },
                 .iwant => |list| {
                     var ids = list.ids();
+                    // An ask goes out with no hops: a routed WANT is none of the payload's, and Prysm takes none.
                     while (try ids.next()) |id| {
                         if (id.len == 20) {
                             others += 1;
-                        } else if (control.readWant(object_type, id, 255) != null and id.len == control.want_bytes) {
+                        } else if (control.readWant(object_type, id, 0) != null and id.len == control.want_bytes) {
                             self.wants += 1;
                             ours += 1;
                         } else return error.NotAWant;
@@ -469,7 +470,9 @@ test "an entry is encoded chunk first, then offers, holdings and asks, as whole 
         var guarded: [binding_mod.write_bytes + 64]u8 = @splat(0x5a);
         const out: *binding_mod.WriteBuffer = guarded[0..binding_mod.write_bytes];
         var write: binding_mod.Write = .{ .active = true, .wants = entry.wants };
-        const encoded = sender.encodeEntry(&entry, &write, out, holdings).?;
+        var pending: binding_mod.Offers = .{};
+        const encoded = sender.encodeEntry(&entry, &write, &pending, out, holdings).?;
+        try testing.expectEqual(@as(u8, 1), pending.rpcs);
         try testing.expect(write.wants.isEmpty());
         try testing.expect(std.mem.allEqual(u8, guarded[binding_mod.write_bytes..], 0x5a));
 
@@ -501,6 +504,57 @@ test "an entry is encoded chunk first, then offers, holdings and asks, as whole 
     silent.joins.push(sender.policy.join) catch unreachable;
     var out: binding_mod.WriteBuffer = undefined;
     var write: binding_mod.Write = .{ .active = true };
-    const nothing = sender.encodeEntry(&silent, &write, &out, true).?;
+    var pending: binding_mod.Offers = .{};
+    const nothing = sender.encodeEntry(&silent, &write, &pending, &out, true).?;
     try testing.expect(nothing.start == nothing.end and nothing.chunk_len == 0);
+    try testing.expectEqual(@as(u8, 0), pending.rpcs);
+}
+
+test "the offers of entries past a heartbeat's RPCs wait, a group's as one, and go out in one RPC after the heartbeat" {
+    var scene: Scene = .{};
+    try scene.init(2, gossip_test.devnetOptions(), 8);
+    defer scene.deinit();
+    const net = &scene.net;
+    const g = &net.nodes[0];
+    const sender = scene.binding(0);
+    const to_peer = net.session(0, 1).?;
+    var seen: Inspector = .{};
+    net.link(0, 1).tap = seen.tap();
+    try net.pumpFor(4);
+    const frames = seen.frames;
+    const pending = &sender.offers[to_peer];
+    pending.* = .{};
+    const limit = binding_mod.offer_rpcs_per_heartbeat;
+
+    // Entries of one offer each, of two groups, more than the heartbeat has RPCs for.
+    const groups = [_]seacast.GroupId{ payload.topicGroup(object_type, @splat(7)), payload.topicGroup(object_type, @splat(8)) };
+    var out: binding_mod.WriteBuffer = undefined;
+    var write: binding_mod.Write = .{ .active = true };
+    const count: usize = limit + 6;
+    for (0..count) |at| {
+        var entry: binding_mod.Node.Entry = .{};
+        entry.haves.push(.initOffer(groups[at % 2], .singleton(@intCast(at)))) catch unreachable;
+        const encoded = sender.encodeEntry(&entry, &write, pending, &out, true).?;
+        try testing.expectEqual(at < limit, encoded.end > encoded.start);
+    }
+    try testing.expectEqual(limit, pending.rpcs);
+    try testing.expectEqual(@as(u8, 2), pending.held_len);
+    try testing.expectEqual(@as(u64, 6), sender.counters.offers_held);
+    try testing.expect(!sender.offersDue(to_peer));
+
+    // Nothing more of them is written before the heartbeat.
+    try net.pumpFor(4);
+    try testing.expectEqual(@as(usize, 0), seen.offers);
+    net.advance(g.options.heartbeat_interval_ms);
+    try net.pumpFor(4);
+    try testing.expectEqual(@as(usize, 2), seen.offers);
+    try testing.expectEqual(@as(u8, 0), pending.held_len);
+    try testing.expectEqual(@as(u8, 1), pending.rpcs);
+    try testing.expectEqual(@as(usize, 0), seen.invalid);
+    try testing.expectEqual(@as(usize, 0), g.sessions.ready.len);
+    try testing.expect(seen.frames > frames);
+    // The receiver has every index that waited, each group's in its one string.
+    const receiver = scene.binding(1);
+    try testing.expectEqual(@as(u64, 2), receiver.counters.offers_received);
+    sender.audit();
 }
