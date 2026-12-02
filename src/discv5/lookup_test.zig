@@ -621,6 +621,35 @@ test "dual lookup retries the alternate signed seed endpoint and confirms its ex
     }
 }
 
+test "a local failure requeues the candidate on the same endpoint within the query limit" {
+    const record = try dualRecord(.{ 203, 0, 113, 9 }, .{ 0x26, 6, 0x47, 0 } ++ .{0} ** 11 ++ .{9}, 9000);
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const seed: RoutingTable.Entry = .{
+        .peer = .{ .node_id = record.node_id, .address = record.endpointFor(.ip4).? },
+        .record = record,
+        .last_verified_ms = 0,
+        .direction = .outgoing,
+    };
+    var candidates: Lookup.Candidates = undefined;
+    var lookup: Lookup = undefined;
+    try lookup.init(&candidates, core.localRecord().node_id, record.node_id, &.{seed}, .dual);
+    defer lookup.cancel(&core);
+    lookup.query_limit = 2;
+    var out: [1280]u8 = undefined;
+    const id = try message.RequestId.init(&.{1});
+    for (1..3) |attempt| {
+        const started = (try lookup.startNext(&core, &out, id, attempt, &sealEntropy(@intCast(attempt)))).?;
+        try std.testing.expectEqualDeep(seed.peer, started.peer);
+        try std.testing.expect(lookup.onLocalFailure(&core, started.call.handle));
+        try std.testing.expect(!lookup.onLocalFailure(&core, started.call.handle));
+        try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+        try std.testing.expectEqual(@as(usize, 0), lookup.waitingCount());
+    }
+    try std.testing.expect((try lookup.startNext(&core, &out, id, 3, &sealEntropy(3))) == null);
+    try std.testing.expectEqual(Lookup.FinishReason.budget_exhausted, lookup.finishReason().?);
+}
+
 test "discovered alternate retry preserves family relay port and total query limits" {
     const global6: [16]u8 = .{ 0x26, 6, 0x47, 0 } ++ .{0} ** 11 ++ .{9};
     const cases = [_]struct { mode: types.Mode = .dual, ip6: [16]u8 = global6, port6: u16 = 9000, budget: u16 = 3, retries: bool = false }{
