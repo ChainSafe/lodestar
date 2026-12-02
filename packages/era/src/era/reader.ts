@@ -62,7 +62,7 @@ export class EraReader {
 
   async readCompressedState(eraNumber?: number): Promise<Uint8Array> {
     eraNumber = eraNumber ?? this.eraNumber;
-    const index = this.groups.at(eraNumber - this.eraNumber);
+    const index = this.groups[eraNumber - this.eraNumber];
     if (!index) {
       throw new Error(`No index found for era number ${eraNumber}`);
     }
@@ -88,7 +88,7 @@ export class EraReader {
 
   async readCompressedBlock(slot: Slot): Promise<Uint8Array | null> {
     const slotEra = computeEraNumberFromBlockSlot(slot);
-    const index = this.groups.at(slotEra - this.eraNumber);
+    const index = this.groups[slotEra - this.eraNumber];
     if (!index) {
       throw new Error(`Slot ${slot} is out of range`);
     }

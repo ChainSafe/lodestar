@@ -76,7 +76,7 @@ export function getEraGroupStart(index: EraIndices): number {
 }
 
 /**
- * Read all indices from an era file.
+ * Read all indices from an era file, ordered oldest group first.
  */
 export async function readAllEraIndices(fh: FileHandle): Promise<EraIndices[]> {
   let end = (await fh.stat()).size;
@@ -87,7 +87,7 @@ export async function readAllEraIndices(fh: FileHandle): Promise<EraIndices[]> {
     indices.push(index);
     end = getEraGroupStart(index);
   }
-  return indices;
+  return indices.reverse();
 }
 
 /**
