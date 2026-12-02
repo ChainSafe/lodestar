@@ -118,7 +118,10 @@ pub fn startNext(
             };
             pending.handle = call.handle;
             pending.attempts += 1;
-            if (pending.kind == .enr) core.routing.deferEnrRefresh(&pending.entry.peer, now_ms +| self.config.reprobe_interval_ms);
+            switch (pending.kind) {
+                .ping => core.routing.notePing(&pending.entry.peer, now_ms),
+                .enr => core.routing.deferEnrRefresh(&pending.entry.peer, now_ms +| self.config.reprobe_interval_ms),
+            }
             if (pending.origin == .observation and pending.kind == .ping) {
                 self.observations.?.attempted(&pending.entry.peer, call.handle, now_ms);
                 self.observation_due_ms = now_ms +| AddressVotes.probe_interval_ms;
