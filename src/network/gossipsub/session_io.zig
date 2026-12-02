@@ -395,6 +395,7 @@ pub fn serviceSession(self: *Gossipsub, router: *Router, engine: *Engine, index:
     if (write_first and io.tx.ready) flush(self, engine, index, io, turn, &peer);
     if (session.in_stream != null and io.rx_ready) readPeer(self, engine, index, io, turn, &peer);
     if (!write_first and io.tx.ready) flush(self, engine, index, io, turn, &peer);
+    if (self.seacast) |binding| seacast_writer.flushed(self, binding, index, now);
     logSendPressure(session, &self.peers.rows[session.logical.index].identity, now.millis());
     if (session.active and session.outbound == .closing) retirePeer(self, router, engine, index);
 }
@@ -463,7 +464,7 @@ pub fn expireSession(self: *Gossipsub, router: *Router, engine: *Engine, index: 
         g.sessions.setOutbound(index, if (g.peers.rows[peer.logical.index].direct) .pending else .none);
     }
     const io = &peer.io;
-    for (0..3) |_| {
+    for (0..4) |_| {
         const reason = io.deadlines(&g.options).expired(now_ms) orelse break;
         logIoTimeout(peer, &self.peers.rows[peer.logical.index].identity, @tagName(reason), now_ms);
         switch (reason) {
@@ -503,6 +504,7 @@ pub fn expireSession(self: *Gossipsub, router: *Router, engine: *Engine, index: 
                 self.sessions.setOutbound(index, .send_timeout);
                 break;
             },
+            .seacast_entry => seacast_writer.due(self, self.seacast.?, index, turn.now),
             .send_queue => {
                 const retry_direct = peer.outbound == .live and g.peers.rows[peer.logical.index].direct;
                 resetOutbound(self, engine, index);

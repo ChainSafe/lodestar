@@ -152,6 +152,8 @@ pub const Outbox = struct {
     seacast_last: bool = false,
     small_frame: [active_send.small_frame_bytes]u8 = undefined,
     active_deadline_ms: ?u64 = null,
+    /// When the SEACAST node gives up the entry being written, unless it is whole by then.
+    seacast_deadline_ms: ?u64 = null,
     active_send_timeout_ms: u64 = 6_000,
     queue_timeout_ms: u64 = 30_000,
     control_burst: u8 = 0,
@@ -441,6 +443,7 @@ pub const Outbox = struct {
     pub fn cancelStream(self: *Outbox) void {
         if (self.active == .data) self.active.data.deinit();
         self.active_deadline_ms = null;
+        self.seacast_deadline_ms = null;
         self.subscription_dirty.setRangeValue(.{ .start = 0, .end = self.subscription_dirty.bit_length }, false);
         self.subscription_since = null;
         self.subscription_cursor = 0;

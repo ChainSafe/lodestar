@@ -194,16 +194,16 @@ pub const Net = struct {
         const tx = &row.io.tx;
         const wire = &net.out[a][index];
         const now_ms = turn.now.millis();
-        if (row.io.deadlines(&g.options).expired(now_ms)) |reason| if (reason == .active_send) {
+        if (tx.active_deadline_ms) |deadline| if (now_ms >= deadline) {
             g.cancelWrites(g.sessions.ref(index));
             g.sessions.setOutbound(index, .send_timeout);
             net.send_timeouts[a] += 1;
             return;
         };
-        if (!tx.ready) {
-            if (wire.free() == 0) return;
-            tx.writable();
-        }
+        if (!tx.ready and wire.free() > 0) tx.writable();
+        if (tx.seacast_deadline_ms) |deadline| if (now_ms >= deadline) writer.due(g, g.seacast.?, index, turn.now);
+        if (!tx.ready) return;
+        defer if (g.seacast) |binding| writer.flushed(g, binding, index, turn.now);
         var peer = Credits.peer(&g.options);
         for (0..g.options.calls_per_peer) |_| {
             if (peer.output == 0 or turn.budget.output == 0) break;

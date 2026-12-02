@@ -837,4 +837,5 @@ test {
     _ = @import("network_core_source_test.zig");
     _ = @import("network_core_control_test.zig");
     _ = @import("network_core_coverage_test.zig");
+    _ = @import("network_core_seacast_test.zig");
 }

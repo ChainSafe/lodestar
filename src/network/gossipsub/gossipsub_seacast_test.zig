@@ -723,13 +723,14 @@ test "over QUIC streams a chunk leaves by the outbox lane and is read into its p
     }
 }
 
-test "over QUIC streams a peer that stops reading has its entry's stream reset at the entry's deadline" {
+test "over QUIC streams a peer that stops reading is taken out of the node at its entry's deadline and meets the stock timeout after" {
     var scene: QuicScene = .{};
     try scene.init(4096, 2);
     defer scene.deinit();
     const shared = &scene.pair.shared;
     const client = shared.client.gossipsub;
     const binding = client.seacast.?;
+    const tx = &client.sessions.rows[scene.to_server].io.tx;
     const before = binding.coreId(scene.to_server).?;
     for (0..scene.encoded.k()) |index| try scene.chunk(@intCast(index));
     // Only the client runs: the server reads nothing, and its stream credit runs out.
@@ -741,7 +742,7 @@ test "over QUIC streams a peer that stops reading has its entry's stream reset a
         shared.pair.advance(1);
     }
     try testing.expect(binding.writing(scene.to_server));
-    try testing.expect(client.sessions.rows[scene.to_server].io.tx.active == .seacast);
+    try testing.expect(tx.active == .seacast);
     try testing.expectEqual(@as(u64, 0), binding.counters.writes_aborted);
     try testing.expectEqual(@as(u64, 1), binding.counters.entries_taken - binding.counters.entries_silent - binding.counters.entries_written);
 
@@ -753,18 +754,76 @@ test "over QUIC streams a peer that stops reading has its entry's stream reset a
         binding.audit();
     }
     try testing.expectEqual(@as(u64, 1), binding.counters.writes_aborted);
-    try testing.expect(client.sessions.rows[scene.to_server].outbound == .send_timeout);
-    try testing.expect(client.deliveryStatus(shared.handles.client) == .send_timeout);
+    try testing.expect(client.sessions.rows[scene.to_server].outbound == .live);
+    try testing.expect(client.deliveryStatus(shared.handles.client) == .available);
     try testing.expect(binding.coreId(scene.to_server).? != before);
     try testing.expect(!binding.writing(scene.to_server));
+    try testing.expect(tx.active == .seacast and tx.active_deadline_ms != null and tx.seacast_deadline_ms == null);
+    try noScore(client);
+
+    shared.pair.advance(client.options.active_send_timeout_ms);
     for (0..20) |_| {
         try shared.pair.pump();
         _ = shared.processClient(.{});
         shared.pair.advance(5);
         binding.audit();
     }
+    try testing.expect(client.sessions.rows[scene.to_server].outbound == .send_timeout);
+    try testing.expect(client.deliveryStatus(shared.handles.client) == .send_timeout);
     try testing.expectEqual(@as(u64, 1), binding.counters.writes_aborted);
     try testing.expectEqual(@as(usize, 0), client.sessions.ready.len);
+}
+
+const Late = struct { aborted: u64, status: Gossipsub.Delivery, delivered: bool };
+
+/// An entry is held up by the server's stream credit of `window` bytes. The server then
+/// reads, at once or after `unread_ms`, and the client's host is held up `stall_ms` before
+/// it sees the stream take writes again.
+fn entryPastDeadline(window: u64, unread_ms: u64, stall_ms: u64) !Late {
+    var scene: QuicScene = .{};
+    try scene.init(window, 2);
+    defer scene.deinit();
+    const shared = &scene.pair.shared;
+    const client = shared.client.gossipsub;
+    const binding = client.seacast.?;
+    const group = scene.encoded.id();
+    try scene.chunk(0);
+    for (0..unread_ms + 8) |_| {
+        try shared.pair.pump();
+        _ = shared.processClient(.{});
+        try shared.pair.pump();
+        binding.audit();
+        shared.pair.advance(1);
+    }
+    try testing.expect(client.sessions.rows[scene.to_server].io.tx.active == .seacast);
+    for (0..4) |_| {
+        _ = shared.processServer(.{});
+        try shared.pair.pump();
+    }
+    shared.pair.advance(stall_ms);
+    for (0..40) |_| {
+        try pumpMany(&scene.pair, 1);
+        shared.pair.advance(1);
+    }
+    try noScore(client);
+    try testing.expect(client.sessions.rows[scene.to_server].outbound == .live);
+    try testing.expect(client.sessions.rows[scene.to_server].io.tx.active == .none);
+    return .{ .aborted = binding.counters.writes_aborted, .status = client.deliveryStatus(shared.handles.client), .delivered = shared.server.gossipsub.seacast.?.node.accepted(&group, 0) };
+}
+
+test "over QUIC streams a reading peer's entry is finished though the host was held up past the entry's deadline" {
+    // What the entry lacks fits the credit the server's read gave back: one flush ends it.
+    for ([_]u64{ 20, 250 }) |stall_ms| {
+        const told = try entryPastDeadline(12_000, 0, stall_ms);
+        try testing.expectEqual(@as(u64, 0), told.aborted);
+        try testing.expect(told.status == .available and told.delivered);
+    }
+}
+
+test "over QUIC streams a transport stall past an entry's deadline takes the peer out of the node and keeps its stream" {
+    const told = try entryPastDeadline(4096, 250, 0);
+    try testing.expectEqual(@as(u64, 1), told.aborted);
+    try testing.expect(told.status == .available and told.delivered);
 }
 
 const envelope_test = @import("seacast/envelope_test.zig");

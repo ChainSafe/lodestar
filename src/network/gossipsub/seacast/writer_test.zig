@@ -213,7 +213,7 @@ test "what a node pushes on is written by the outbox lane, parses with the stock
     try testing.expect(stored.wire_len > stored.frame.len());
 }
 
-test "an entry is whole on the wire or its peer is disconnected from the node" {
+test "an entry not whole on the wire by its deadline disconnects its peer from the node and leaves the stream to the stock timeout" {
     var scene: Scene = .{};
     try scene.init(3, gossip_test.devnetOptions(), 2);
     defer scene.deinit();
@@ -242,19 +242,23 @@ test "an entry is whole on the wire or its peer is disconnected from the node" {
     try testing.expectEqual(quiet, net.link(0, 1).written);
     try testing.expectEqual(@as(u64, 0), sender.counters.writes_aborted);
 
+    const begun = net.now().millis();
     net.advance(sender.config.write_timeout_ms);
     try net.pumpFor(4);
     try testing.expectEqual(@as(u64, 1), sender.counters.writes_aborted);
-    try testing.expectEqual(@as(usize, 1), net.send_timeouts[0]);
-    try testing.expect(g.sessions.rows[to_slow].outbound == .send_timeout);
-    try testing.expect(tx.active == .none and !tx.seacast_pending);
+    try testing.expectEqual(@as(usize, 0), net.send_timeouts[0]);
+    try testing.expect(g.sessions.rows[to_slow].outbound == .live);
+    try testing.expect(tx.active == .seacast and tx.seacast_deadline_ms == null);
+    try testing.expect(tx.active_deadline_ms.? >= begun -| 8 +| tx.active_send_timeout_ms);
     try testing.expect(!sender.writing(to_slow));
     const again = sender.handleOf(to_slow).?;
     try testing.expect(again.peerId() != slow_core);
     try testing.expect(!sender.node.isLinked(slow_core, object_type));
     try testing.expectEqual(@as(usize, 0), seen.chunks);
+    for (g.peers.scores.penalties) |count| try testing.expectEqual(@as(u64, 0), count);
 
-    // With no out stream the node is told the writer is busy, and takes no entry for it.
+    // The stream is held by the frame begun: the node is told the writer is busy, and
+    // takes no entry for the peer it now is.
     const taken = sender.counters.entries_taken;
     try scene.chunk(2);
     try net.pumpFor(20);
@@ -264,6 +268,50 @@ test "an entry is whole on the wire or its peer is disconnected from the node" {
     try testing.expectEqual(@as(u64, 1), sender.counters.writes_aborted);
     try testing.expectEqual(quiet, net.link(0, 1).written);
     try testing.expectEqual(@as(usize, 0), g.sessions.ready.len);
+
+    // A peer that takes nothing still meets the stock timeout of an active frame.
+    net.advance(tx.active_send_timeout_ms);
+    try net.pumpFor(4);
+    try testing.expectEqual(@as(usize, 1), net.send_timeouts[0]);
+    try testing.expect(g.sessions.rows[to_slow].outbound == .send_timeout);
+    try testing.expect(tx.active == .none and !tx.seacast_pending);
+    try testing.expectEqual(@as(u64, 1), sender.counters.writes_aborted);
+}
+
+test "a peer that reads again after its entry's deadline gets the frame begun whole and the entries after it" {
+    var scene: Scene = .{};
+    try scene.init(2, gossip_test.devnetOptions(), 6);
+    defer scene.deinit();
+    const net = &scene.net;
+    const g = &net.nodes[0];
+    const sender = scene.binding(0);
+    const to_peer = net.session(0, 1).?;
+    var seen: Inspector = .{};
+    net.link(0, 1).tap = seen.tap();
+
+    net.link(0, 1).credit = 5_000;
+    try scene.chunk(0);
+    try net.pumpFor(4);
+    try testing.expect(sender.writing(to_peer));
+    net.advance(sender.config.write_timeout_ms + 50);
+    try net.pumpFor(2);
+    try testing.expectEqual(@as(u64, 1), sender.counters.writes_aborted);
+    try testing.expect(g.sessions.rows[to_peer].io.tx.active == .seacast);
+
+    net.link(0, 1).credit = null;
+    try net.pumpFor(20);
+    try testing.expectEqual(@as(usize, 1), seen.chunks);
+    try testing.expectEqual(@as(usize, 0), seen.invalid);
+    try testing.expect(scene.accepted(1, 0));
+    try testing.expect(g.sessions.rows[to_peer].io.tx.active == .none);
+    try testing.expect(g.sessions.rows[to_peer].outbound == .live);
+    try testing.expectEqual(@as(usize, 0), net.send_timeouts[0]);
+
+    try scene.chunk(1);
+    try net.pumpFor(20);
+    try testing.expect(scene.accepted(1, 1));
+    try testing.expectEqual(@as(u64, 1), sender.counters.writes_aborted);
+    for (g.peers.scores.penalties) |count| try testing.expectEqual(@as(u64, 0), count);
 }
 
 test "an entry a blocked stream holds up is finished when the stream takes writes again" {

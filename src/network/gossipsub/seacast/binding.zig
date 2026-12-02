@@ -21,7 +21,7 @@
 //!   (`seacast.host` "Writes"): it is encoded at once into the session's frame
 //!   buffer, its asks kept where they do not all fit, and is on the wire whole
 //!   before its deadline or its peer is disconnected from the node
-//!   (`writeAborted`).
+//!   (`writeAborted`), which is all a missed deadline costs the peer.
 //!
 //! - Proofs the codec defers, level 2 and the encoding of a body this node
 //!   publishes are jobs (`jobs.zig`), one at a time. The network thread starts
@@ -1150,9 +1150,9 @@ pub const Binding = struct {
         return null;
     }
 
-    /// `session`'s out stream was reset or closed. An entry that was not whole on the wire
-    /// can be neither handed back nor written in part: its peer is disconnected from the
-    /// node, and connected again as a new one.
+    /// `session`'s out stream was reset or closed, or its entry's deadline passed. An entry
+    /// that was not whole on the wire in time can be neither handed back nor written in
+    /// part: its peer is disconnected from the node, and connected again as a new one.
     pub fn writeAborted(self: *Binding, session: u16, now_ns: Timestamp) void {
         const slot = &self.slots[session];
         if (!self.writes[session].active) return;

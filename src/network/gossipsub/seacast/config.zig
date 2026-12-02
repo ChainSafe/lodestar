@@ -42,8 +42,9 @@ pub const Config = struct {
     /// A chunk's proof is checked as a job, off the chunk path.
     defer_proofs: bool = false,
     /// The longest an entry the node gave may take to be whole on the wire before its
-    /// stream is reset and its peer disconnected (`seacast.host` "Writes"): half the
-    /// payload type's `promise` at most.
+    /// peer is disconnected from the node (`seacast.host` "Writes"): half the payload
+    /// type's `promise` at most. The stream and the session stay: the stock active-send
+    /// timeout alone ends a stream that takes no writes.
     write_timeout_ms: u16 = 200,
 
     pub fn validate(self: *const Config) error{InvalidLimits}!void {

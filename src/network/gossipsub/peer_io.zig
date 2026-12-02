@@ -8,7 +8,7 @@ const Outbox = @import("outbox.zig").Outbox;
 const options_mod = @import("options.zig");
 const delivery = @import("delivery.zig");
 
-pub const TimeoutReason = enum { active_send, subscriptions, receive_frame, send_queue };
+pub const TimeoutReason = enum { active_send, subscriptions, receive_frame, send_queue, seacast_entry };
 
 pub const ActiveRpc = struct {
     completed_ms: ?u64 = null,
@@ -153,6 +153,7 @@ pub const PeerIo = struct {
             result.values[@intFromEnum(TimeoutReason.send_queue)] = since +| options.tx_timeout_ms;
         }
         result.values[@intFromEnum(TimeoutReason.active_send)] = self.tx.active_deadline_ms;
+        result.values[@intFromEnum(TimeoutReason.seacast_entry)] = self.tx.seacast_deadline_ms;
         return result;
     }
 };
