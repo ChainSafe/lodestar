@@ -326,7 +326,7 @@ test "peer owner qualification expires without Status even below the peer target
     try std.testing.expectEqual(t.DisconnectReason.count_pruning, closed[0].reason);
 }
 
-test "peer owner remote stream credit starvation becomes a health failure" {
+test "peer owner exhausted stream credit closes the connection without a health failure" {
     var fixture: Fixture = .{};
     try fixture.init();
     defer fixture.deinit();
@@ -335,20 +335,32 @@ test "peer owner remote stream credit starvation becomes a health failure" {
     try qualify(&fixture, at(10));
     const row = &manager.control.connections[peer.index];
     try exhaustStreams(&fixture, row.conn);
-    var now = row.ping_due_ms;
-    for (0..manager.control.options.health_failures_max) |failure| {
-        try fixture.io.maintain(&manager.control, &manager.catalog, &manager.local, at(now));
-        try std.testing.expect(row.request == null);
-        try std.testing.expectEqual(@as(u16, 0), fixture.io.pair.shared.client.control_reqresp.pendingCounts().outbound);
-        now += manager.control.options.probe_start_timeout_ms;
-        try receiveStatus(&fixture, row.conn, at(now - 1));
-        try fixture.io.maintain(&manager.control, &manager.catalog, &manager.local, at(now - 1));
-        try std.testing.expectEqual(failure, manager.control.counters.health_failures[@intFromEnum(Control.HealthProbe.ping)]);
-        try fixture.io.maintain(&manager.control, &manager.catalog, &manager.local, at(now));
-        try std.testing.expectEqual(failure + 1, manager.control.counters.health_failures[@intFromEnum(Control.HealthProbe.ping)]);
-        now += manager.control.options.failure_retry_ms;
-    }
-    try std.testing.expectEqual(t.DisconnectReason.health_timeout, manager.catalog.get(peer).?.disconnect_reason.?);
+    const blocked = row.ping_due_ms;
+    const deadline = blocked + manager.control.options.probe_start_timeout_ms;
+    try fixture.io.maintain(&manager.control, &manager.catalog, &manager.local, at(blocked));
+    try std.testing.expect(row.request == null);
+    try std.testing.expectEqual(@as(u16, 0), fixture.io.pair.shared.client.control_reqresp.pendingCounts().outbound);
+    try std.testing.expectEqual(blocked, row.stream_blocked_since_ms.?);
+    try receiveStatus(&fixture, row.conn, at(deadline - 1));
+    try fixture.io.maintain(&manager.control, &manager.catalog, &manager.local, at(deadline - 1));
+    try std.testing.expect(manager.catalog.get(peer).?.disconnect_reason == null);
+    try std.testing.expectEqual(deadline, schedule_test_support.wakeupMilliseconds(manager.control.schedule(&manager.catalog, at(deadline - 1)), deadline - 1).?);
+    try fixture.io.maintain(&manager.control, &manager.catalog, &manager.local, at(deadline));
+    try std.testing.expectEqual(t.DisconnectReason.stream_credit_exhausted, manager.catalog.get(peer).?.disconnect_reason.?);
+    try std.testing.expectEqualSlices(u64, &.{ 0, 0, 0 }, &manager.control.counters.health_failures);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0 }, &row.health_failures);
+
+    const conn = row.conn;
+    const closing = row.closing.?.deadline_ms;
+    var closes: [4]Control.Close = undefined;
+    const closed = manager.control.maintain(&manager.catalog, &manager.local, &fixture.io.controlIo(), &fixture.io.handler, at(closing), &closes);
+    try std.testing.expectEqual(@as(usize, 1), closed.len);
+    try std.testing.expectEqual(t.DisconnectReason.stream_credit_exhausted, closed[0].reason);
+    try std.testing.expect(manager.retireConnection(peer, conn, closed[0].reason, at(closing)) != null);
+    try std.testing.expectEqual(@as(u64, 1), manager.control.counters.closed[@intFromEnum(t.DisconnectReason.stream_credit_exhausted)]);
+    const key = manager.catalog.history.endpointKey(&identity, endpoint);
+    try std.testing.expectEqual(@as(u8, 0), manager.catalog.history.strikesFor(key, 0, closing));
+    try std.testing.expect(!manager.catalog.history.blocked(key, 0, closing));
 }
 
 test "peer owner local request slot pressure does not count as remote probe failure" {
