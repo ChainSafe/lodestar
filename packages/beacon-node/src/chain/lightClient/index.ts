@@ -402,17 +402,22 @@ export class LightClientServer {
       await this.db.syncCommitteeWitness.put(blockRoot, syncCommitteeWitness);
       await this.db.checkpointHeader.put(blockRoot, header);
 
+      const anchorSlot = header.beacon.slot;
       this.blockData.set(toRootHex(blockRoot), {
         attestedHeader: header,
         blockRoot,
         syncAggregate: ssz.altair.SyncAggregate.defaultValue(),
-        signatureSlot: header.beacon.slot,
+        signatureSlot: anchorSlot,
         bestUpdateRoot: null,
         bestUpdateSummary: null,
         latestSignatureSlot: 0,
         finalizedCheckpoint,
         finalityBranch,
-        hasCompleteHistory: true,
+        // Same rule as for imported blocks: only an anchor that opens its period has collected the whole
+        // period so far. One partway through a period, as on a restart, does not know the earlier blocks
+        hasCompleteHistory:
+          anchorSlot ===
+          computeStartSlotAtEpoch(computeSyncPeriodAtSlot(anchorSlot) * EPOCHS_PER_SYNC_COMMITTEE_PERIOD),
       });
       this.storedCurrentSyncCommittee = true;
     });

@@ -608,6 +608,84 @@ describe("LightClientServer.updateHead", () => {
     );
   });
 
+  describe("anchor partway through a period", () => {
+    const periodSlots = EPOCHS_PER_SYNC_COMMITTEE_PERIOD * SLOTS_PER_EPOCH;
+    const anchorSlot = periodSlots + 100;
+
+    /** A supermajority update of the anchor's period, as served before a restart */
+    function servedSupermajorityUpdate(): LightClientUpdate {
+      const update = ssz.gloas.LightClientUpdate.defaultValue();
+      update.attestedHeader.beacon.slot = anchorSlot - 10;
+      update.signatureSlot = anchorSlot - 9;
+      for (let i = 0; i < update.syncAggregate.syncCommitteeBits.bitLen; i++) {
+        update.syncAggregate.syncCommitteeBits.set(i, true);
+      }
+      update.nextSyncCommitteeBranch = update.nextSyncCommitteeBranch.map(() => new Uint8Array(32).fill(1));
+      return update;
+    }
+
+    async function restartAt(participants: number): Promise<{
+      server: LightClientServer;
+      putBestUpdate: ReturnType<typeof vi.fn>;
+      deleteBestUpdate: ReturnType<typeof vi.fn>;
+      head: Uint8Array;
+    }> {
+      const {server, putBestUpdate, deleteBestUpdate} = createServer(servedSupermajorityUpdate());
+      const anchorRoot = await initAnchorAt(server, anchorSlot);
+      const block = createStubBlock(anchorSlot + 1);
+      block.parentRoot = anchorRoot;
+      for (let i = 0; i < participants; i++) block.body.syncAggregate.syncCommitteeBits.set(i, true);
+      await server.onImportBlock(block, createStubState(), anchorSlot);
+      const head = ssz.phase0.BeaconBlockHeader.hashTreeRoot(blockToLightClientHeader(ForkName.gloas, block).beacon);
+      return {server, putBestUpdate, deleteBestUpdate, head};
+    }
+
+    it("keeps the served update when the first block after a restart has no candidate", async () => {
+      const {server, putBestUpdate, deleteBestUpdate, head} = await restartAt(0);
+
+      await server.updateHead(head, finalizedCheckpoint);
+
+      expect(deleteBestUpdate).not.toHaveBeenCalled();
+      expect(putBestUpdate).not.toHaveBeenCalled();
+    });
+
+    it("keeps the served update when the first block after a restart is a worse candidate", async () => {
+      const {server, putBestUpdate, deleteBestUpdate, head} = await restartAt(1);
+      expect(server["blockData"].get(toRootHex(head))?.bestUpdateRoot).toBe(toRootHex(head));
+
+      await server.updateHead(head, finalizedCheckpoint);
+
+      expect(deleteBestUpdate).not.toHaveBeenCalled();
+      expect(putBestUpdate).not.toHaveBeenCalled();
+    });
+
+    it("still stores the first update of the period when nothing is served yet", async () => {
+      const {server, putBestUpdate} = createServer(null);
+      const anchorRoot = await initAnchorAt(server, anchorSlot);
+      const block = createStubBlock(anchorSlot + 1);
+      block.parentRoot = anchorRoot;
+      block.body.syncAggregate.syncCommitteeBits.set(0, true);
+      await server.onImportBlock(block, createStubState(), anchorSlot);
+      const head = ssz.phase0.BeaconBlockHeader.hashTreeRoot(blockToLightClientHeader(ForkName.gloas, block).beacon);
+      expect(server["blockData"].get(toRootHex(head))?.hasCompleteHistory).toBe(false);
+
+      await server.updateHead(head, finalizedCheckpoint);
+
+      expect(putBestUpdate.mock.calls.map((call) => call[0])).toEqual([1]);
+    });
+
+    it("treats an anchor that opens its period as complete", async () => {
+      const {server} = createServer(null);
+      const genesisRoot = await initAnchorAt(server, 0);
+      const periodStartRoot = await initAnchorAt(server, periodSlots);
+      const midPeriodRoot = await initAnchorAt(server, anchorSlot);
+
+      expect(server["blockData"].get(toRootHex(genesisRoot))?.hasCompleteHistory).toBe(true);
+      expect(server["blockData"].get(toRootHex(periodStartRoot))?.hasCompleteHistory).toBe(true);
+      expect(server["blockData"].get(toRootHex(midPeriodRoot))?.hasCompleteHistory).toBe(false);
+    });
+  });
+
   it("bounds the cache on import, without updateHead", async () => {
     const {server} = createServer(null);
     const blockSlot = gloasSlot + MAX_CACHED_SLOTS + 16;
@@ -809,6 +887,14 @@ function siblingSigningBlocks(parent: BlockLightClientCache, slot: number): Bloc
     data.latestSignatureSlot = slot;
     return data;
   });
+}
+
+/** Register an anchor at `slot` through `initAnchor` and return its block root. */
+async function initAnchorAt(server: LightClientServer, slot: number): Promise<Uint8Array> {
+  const header = createBlockData(slot).attestedHeader;
+  const root = ssz.phase0.BeaconBlockHeader.hashTreeRoot(header.beacon);
+  await server.initAnchor(root, header, createStubState());
+  return root;
 }
 
 /**
