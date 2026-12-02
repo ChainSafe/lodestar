@@ -993,10 +993,15 @@ function isSameServedUpdate(
   );
 }
 
+/**
+ * Whether two latest updates are the same. Sibling signing blocks at the same slot with the same
+ * parent only differ by their aggregate, so it is compared too.
+ */
 function isSameUpdate(a: LightClientOptimisticUpdate, b: LightClientOptimisticUpdate): boolean {
   return (
     a.signatureSlot === b.signatureSlot &&
-    ssz.phase0.BeaconBlockHeader.equals(a.attestedHeader.beacon, b.attestedHeader.beacon)
+    ssz.phase0.BeaconBlockHeader.equals(a.attestedHeader.beacon, b.attestedHeader.beacon) &&
+    ssz.altair.SyncAggregate.equals(a.syncAggregate, b.syncAggregate)
   );
 }
 

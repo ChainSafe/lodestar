@@ -565,6 +565,25 @@ describe("LightClientServer.updateHead", () => {
     expect(putBestUpdate).not.toHaveBeenCalled();
   });
 
+  it("pushes the latest updates again for a sibling signing block with another aggregate", async () => {
+    const attestedSlot = SLOTS_PER_EPOCH + 4;
+    const chain = chainOf([attestedSlot]);
+    const [first, second] = siblingSigningBlocks(blockAt(chain, attestedSlot), attestedSlot + 1);
+    const {server} = createServer(null);
+    const emit = server["emitter"].emit as ReturnType<typeof vi.fn>;
+    setBlockData(server, chain);
+    setBlockData(server, new Map([first, second].map((data) => [toRootHex(data.blockRoot), data])));
+
+    await server.updateHead(first.blockRoot, finalizedCheckpoint);
+    emit.mockClear();
+    await server.updateHead(second.blockRoot, finalizedCheckpoint);
+
+    expect(emit.mock.calls.map((call) => call[0])).toEqual([
+      routes.events.EventType.lightClientOptimisticUpdate,
+      routes.events.EventType.lightClientFinalityUpdate,
+    ]);
+  });
+
   it("bounds the cache on import, without updateHead", async () => {
     const {server} = createServer(null);
     const blockSlot = gloasSlot + MAX_CACHED_SLOTS + 16;
@@ -749,6 +768,24 @@ describe("LightClientServer.updateHead", () => {
     expect(remaining.sort((a, b) => a - b)).toEqual([headSlot - MAX_CACHED_SLOTS, headSlot]);
   });
 });
+
+/**
+ * Two signing blocks at `slot` with `parent` as parent, differing only by their aggregate, each the
+ * best update candidate of its own branch.
+ */
+function siblingSigningBlocks(parent: BlockLightClientCache, slot: number): BlockLightClientCache[] {
+  return [0, 1].map((participant) => {
+    const data = createBlockData(slot);
+    data.attestedHeader.beacon.parentRoot = parent.blockRoot;
+    data.attestedHeader.beacon.proposerIndex = participant + 1;
+    data.syncAggregate = ssz.altair.SyncAggregate.defaultValue();
+    data.syncAggregate.syncCommitteeBits.set(participant, true);
+    data.blockRoot = ssz.phase0.BeaconBlockHeader.hashTreeRoot(data.attestedHeader.beacon);
+    data.bestUpdateRoot = toRootHex(data.blockRoot);
+    data.latestSignatureSlot = slot;
+    return data;
+  });
+}
 
 /**
  * Import a chain of stub blocks through `onImportBlock`. Each block's parent is the previous one,
