@@ -25,6 +25,7 @@ const logging = @import("../logging.zig");
 const delivery = @import("delivery.zig");
 const trace = @import("trace.zig");
 const PeerId = @import("../wire/peer_id.zig").PeerId;
+const seacast_binding = @import("seacast/binding.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -47,6 +48,8 @@ cycle: heartbeat_cycle.Cycle,
 clock: std.Io = std.Io.Threaded.global_single_threaded.io(),
 retired_queue_drops: [outbox_mod.drop_reason_count]u64 = @splat(0),
 overlay: *overlay_mod.Overlay,
+/// Null unless the options enable SEACAST.
+seacast: ?*seacast_binding.Binding = null,
 heartbeat_at: u64 = 0,
 opportunistic_at: u64 = 0,
 last_now_ms: u64 = 0,
@@ -199,6 +202,8 @@ pub fn init(allocator: Allocator, options: Options) InitError!Gossipsub {
     var recovery = try Recovery.init(allocator);
     errdefer recovery.deinit(allocator, &peers);
     recovery.seed = options.random_seed.? ^ 5;
+    const seacast = if (options.seacast) |*config| try seacast_binding.Binding.create(allocator, config, try seacastParams(&options, overlay)) else null;
+    errdefer if (seacast) |binding| binding.destroy(allocator);
 
     var result: Gossipsub = .{
         .allocator = allocator,
@@ -211,14 +216,43 @@ pub fn init(allocator: Allocator, options: Options) InitError!Gossipsub {
         .msg_scratch = msg_scratch,
         .recovery = recovery,
         .overlay = overlay,
+        .seacast = seacast,
     };
     result.options.ip_allowlist = &.{};
     result.options.topic_policy = &.{};
     return result;
 }
 
+/// The segment topic SEACAST runs on: of the boundaries that have one, the latest that began by
+/// the initial slot, else the earliest to come.
+fn seacastParams(options: *const Options, overlay: *const overlay_mod.Overlay) error{InvalidLimits}!seacast_binding.Params {
+    const segment = @intFromEnum(topic_mod.Kind.execution_payload_segment);
+    const slots_per_epoch = @import("preset").preset.SLOTS_PER_EPOCH;
+    const boundaries = overlay.namespace.boundaries;
+    var chosen: ?usize = null;
+    for (boundaries, 0..) |*boundary, index| {
+        if (boundary.rules[segment].count == 0) continue;
+        const current = &boundaries[chosen orelse index];
+        const began = boundary.epoch *| slots_per_epoch <= options.initial_slot;
+        const current_began = current.epoch *| slots_per_epoch <= options.initial_slot;
+        const later = if (began != current_began) began else if (began) boundary.epoch > current.epoch else boundary.epoch < current.epoch;
+        if (chosen == null or later) chosen = index;
+    }
+    const index = chosen orelse return error.InvalidLimits;
+    const topic = overlay.namespace.offsets[index][segment];
+    return .{
+        .sessions = options.connected_capacity,
+        .topic = topic,
+        .topic_name = overlay.topicString(topic),
+        .fork_digest = boundaries[index].digest,
+        .body_bytes = boundaries[index].rules[@intFromEnum(topic_mod.Kind.execution_payload)].ssz_max,
+        .seed = options.random_seed.? ^ 6,
+    };
+}
+
 pub fn deinit(self: *Gossipsub) void {
     for (self.sessions.rows) |*peer| if (peer.active) self.connectionClosed(peer.conn);
+    if (self.seacast) |binding| binding.destroy(self.allocator);
     self.recovery.deinit(self.allocator, &self.peers);
     self.allocator.free(self.msg_scratch);
     self.messages.deinit(self.allocator, &self.peers);
@@ -263,6 +297,7 @@ pub fn addPeer(self: *Gossipsub, conn: Handle, metadata: *const peers_mod.Metada
     }
     const ref = admission_result.admitted.peer;
     self.sessions.rows[handle.index].logical = ref;
+    if (self.seacast) |binding| binding.peerOpened(handle.index, &metadata.identity.bytes, now.nanos());
     self.sessions.rows[handle.index].io.tx.data.trace_connection = if (self.trace_gossip) conn else null;
     return .{ .admitted = handle };
 }
@@ -277,6 +312,7 @@ pub fn connectionClosed(self: *Gossipsub, conn: Handle) void {
     _ = self.sessions.resetRx(index);
     self.cancelWrites(self.sessions.ref(index));
     const ref = self.logical(index);
+    if (self.seacast) |binding| binding.peerClosed(index, self.last_now_ms *| std.time.ns_per_ms);
     self.peers.disconnect(ref, self.last_now_ms);
     const context = self.overlayContext(self.last_now_ms);
     self.overlay.peerDisconnected(&context, index);
@@ -402,7 +438,7 @@ fn deliver(self: *Gossipsub, peers: *const sessions_mod.PeerSet, h: storage.Hand
 }
 
 pub fn overlayContext(self: *Gossipsub, now_ms: u64) overlay_mod.Context {
-    return .{ .sessions = self.sessions, .peers = &self.peers, .now = now_ms, .options = &self.options };
+    return .{ .sessions = self.sessions, .peers = &self.peers, .now = now_ms, .options = &self.options, .seacast = self.seacast };
 }
 
 // Pump -------------------------------------------------------------------
@@ -621,6 +657,7 @@ pub fn schedule(self: *const Gossipsub) types.Schedule {
         .deadline = time.optionalMilliseconds(self.heartbeat_at),
     };
     if (self.sessions.deadlines.peek()) |top| result = result.merge(.{ .deadline = time.optionalMilliseconds(top.deadline) });
+    if (self.seacast) |binding| result = result.merge(binding.schedule());
     return result.merge(.{ .deadline = time.optionalMilliseconds(self.messages.nextDeadline()) });
 }
 
@@ -643,6 +680,7 @@ pub fn runTurn(self: *Gossipsub, router: *Router, engine: *Engine, turn: *Turn) 
     const now = turn.now;
     self.expireSessions(router, engine, turn);
     const heartbeat_due = self.tick(now);
+    if (self.seacast) |binding| binding.advance(now);
     const marked = @min(self.sessions.ready.len, self.options.peers_per_pump);
     var openings: usize = 0;
     for (0..marked) |_| {
@@ -666,6 +704,7 @@ pub fn runTurn(self: *Gossipsub, router: *Router, engine: *Engine, turn: *Turn) 
             if (row.outStream() != null and row.io.tx.ready and row.io.tx.pending()) row.io.write_budget_deferred +|= 1;
         }
     }
+    if (self.seacast) |binding| binding.drain();
     self.finishPump(now);
     // Received messages and local refusals can forgive promises before this heartbeat's sweep.
     if (heartbeat_due) self.expirePromises(now.millis());

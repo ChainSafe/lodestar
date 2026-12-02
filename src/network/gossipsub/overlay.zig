@@ -12,6 +12,7 @@ const PeerBook = @import("peer_book.zig").PeerBook;
 const options_mod = @import("options.zig");
 const heartbeat_cycle = @import("heartbeat_cycle.zig");
 const outbox_mod = @import("outbox.zig");
+const seacast_binding = @import("seacast/binding.zig");
 
 const c = constants;
 const Set = PeerSet;
@@ -22,6 +23,7 @@ pub const Context = struct {
     options: *const options_mod.Options,
     now: u64,
     snapshot: ?*const heartbeat_cycle.Scores = null,
+    seacast: ?*seacast_binding.Binding = null,
 };
 
 pub const Row = struct {
@@ -258,6 +260,12 @@ pub const Overlay = struct {
             self.leaveMesh(context, topic, peer, leave);
             self.rows[topic].fanout.unset(peer);
         }
+        self.seacastChanged(context, topic, peer);
+    }
+
+    fn seacastChanged(self: *const Overlay, context: *const Context, topic: u16, peer: u16) void {
+        const binding = context.seacast orelse return;
+        binding.sessionChanged(topic, peer, self.rows[topic].subscribers.isSet(peer), self.rows[topic].mesh.isSet(peer), context.now *| std.time.ns_per_ms);
     }
 
     pub fn subscribers(self: *const Overlay, topic: u16) *const PeerSet {
@@ -397,6 +405,7 @@ pub const Overlay = struct {
         members.set(peer);
         self.mesh_changes.record(self.rows[topic].kind, reason);
         context.peers.scores.graft(context.sessions.rows[peer].logical.index, topic, context.now);
+        self.seacastChanged(context, topic, peer);
         self.logChange(context, topic, peer, "mesh_graft_queued", 0);
         return true;
     }
@@ -433,6 +442,7 @@ pub const Overlay = struct {
         self.rows[topic].mesh.set(peer);
         self.mesh_changes.record(self.rows[topic].kind, .remote_graft);
         context.peers.scores.graft(row.logical.index, topic, context.now);
+        self.seacastChanged(context, topic, peer);
         self.logChange(context, topic, peer, "mesh_graft_received", 0);
     }
 
@@ -586,6 +596,7 @@ pub const Overlay = struct {
         context.peers.scores.prune(context.sessions.rows[peer].logical.index, topic, context.now);
         self.rows[topic].mesh.unset(peer);
         self.mesh_changes.record(self.rows[topic].kind, reason);
+        self.seacastChanged(context, topic, peer);
     }
 
     pub fn peerDisconnected(self: *Overlay, context: *const Context, peer: u16) void {

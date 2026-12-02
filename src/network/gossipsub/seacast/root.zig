@@ -1,3 +1,4 @@
+pub const binding = @import("binding.zig");
 pub const chain_mirror = @import("chain_mirror.zig");
 pub const config = @import("config.zig");
 pub const control = @import("control.zig");

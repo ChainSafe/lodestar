@@ -134,3 +134,116 @@ test "a control string is a schema error unless SEACAST is enabled" {
         try testing.expectEqual(on, io.seacast_ids);
     }
 }
+
+const Pair = @import("test_pair.zig").Pair;
+const object_type = @import("seacast").eth.payload.payload_type;
+
+fn pumpMany(pair: *Pair, count: usize) !void {
+    for (0..count) |_| {
+        try pair.pumpOnce();
+        inline for (.{ pair.shared.client.gossipsub, pair.shared.server.gossipsub }) |g| {
+            if (g.seacast) |binding| binding.audit();
+        }
+    }
+}
+
+test "with the option off no SEACAST state exists" {
+    var pair: Pair = .{};
+    try pair.init();
+    defer pair.deinit();
+    try pair.connectMesh();
+    inline for (.{ pair.shared.client.gossipsub, pair.shared.server.gossipsub }) |g| {
+        try testing.expect(g.seacast == null);
+        try testing.expect(g.overlayContext(0).seacast == null);
+        try testing.expect(g.options.seacast == null);
+        try testing.expect(g.overlay.namespace.lookup(segment_topic) == null);
+        try testing.expectEqual(@as(u64, 0), g.counters.seacast_chunks_unhandled);
+    }
+}
+
+test "a segment topic mesh change is the node's relation on both ends and its end removes it" {
+    var pair: Pair = .{};
+    try pair.initOpts(enabledOptions(), enabledOptions());
+    defer pair.deinit();
+    const client = pair.shared.client.gossipsub;
+    const server = pair.shared.server.gossipsub;
+    const client_binding = client.seacast.?;
+    const server_binding = server.seacast.?;
+    defer {
+        client_binding.audit();
+        server_binding.audit();
+    }
+    const to_server = client.sessions.find(pair.shared.handles.client).?;
+    const to_client = server.sessions.find(pair.shared.handles.server).?;
+    const topic = client.overlay.namespace.lookup(segment_topic).?.ordinal;
+    try testing.expectEqual(topic, client_binding.topic);
+    const server_core = client_binding.coreId(to_server).?;
+    const client_core = server_binding.coreId(to_client).?;
+    var expected: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(&server.peers.rows[server.logical(to_client).index].identity.bytes, &expected, .{});
+    try testing.expectEqualSlices(u8, &expected, &server_binding.mirror.nodeId(client_core));
+
+    try test_support.subscribe(client, payload_topic);
+    try test_support.subscribe(server, payload_topic);
+    try pumpMany(&pair, 20);
+    pair.shared.pair.advance(constants.heartbeat_interval_ms + 1);
+    try pumpMany(&pair, 20);
+    try testing.expect(client.overlay.inMesh(client.overlay.findTopic(payload_topic).?, to_server));
+    try testing.expect(!client_binding.node.isLinked(server_core, object_type) and !client_binding.related(to_server));
+
+    try test_support.subscribe(client, segment_topic);
+    try test_support.subscribe(server, segment_topic);
+    try pumpMany(&pair, 20);
+    try testing.expect(client_binding.node.isLinked(server_core, object_type));
+    try testing.expect(server_binding.node.isLinked(client_core, object_type));
+    pair.shared.pair.advance(constants.heartbeat_interval_ms + 1);
+    try pumpMany(&pair, 20);
+    try testing.expect(client.overlay.inMesh(topic, to_server) and server.overlay.inMesh(topic, to_client));
+    try testing.expect(client_binding.related(to_server) and server_binding.related(to_client));
+    try testing.expectEqual(@as(u64, 1), client_binding.counters.relations_added);
+    try testing.expectEqual(@as(u64, 1), server_binding.counters.joins);
+
+    try test_support.unsubscribe(client, segment_topic);
+    try pumpMany(&pair, 20);
+    try testing.expect(!client.overlay.inMesh(topic, to_server) and !server.overlay.inMesh(topic, to_client));
+    try testing.expect(!client_binding.related(to_server) and !server_binding.related(to_client));
+    try testing.expect(!server_binding.node.isLinked(client_core, object_type));
+    try testing.expect(client_binding.node.isLinked(server_core, object_type));
+    try testing.expectEqual(@as(u64, 1), server_binding.counters.leaves);
+    try testing.expectEqual(@as(u64, 1), server_binding.counters.relations_removed);
+
+    server.connectionClosed(pair.shared.handles.server);
+    try testing.expect(server_binding.coreId(to_client) == null);
+    try testing.expectEqual(@as(u64, 1), server_binding.counters.peers_closed);
+    try testing.expectEqual(@as(u64, 0), client_binding.counters.deliveries_unhandled + server_binding.counters.deliveries_unhandled);
+}
+
+test "an idle pair with SEACAST enabled waits for its timers" {
+    var pair: Pair = .{};
+    try pair.initOpts(enabledOptions(), enabledOptions());
+    defer pair.deinit();
+    const client = pair.shared.client.gossipsub;
+    const server = pair.shared.server.gossipsub;
+    try test_support.subscribe(client, segment_topic);
+    try test_support.subscribe(server, segment_topic);
+    try pumpMany(&pair, 20);
+    var waited: usize = 0;
+    for (0..400) |_| {
+        try pumpMany(&pair, 1);
+        const now = pair.shared.pair.now.monotonic;
+        var next = client.seacast.?.schedule().merge(server.seacast.?.schedule());
+        if (next.runnable) continue;
+        try testing.expect(next.deadline.?.compare(.gt, now));
+        next = next.merge(client.schedule()).merge(server.schedule());
+        if (next.runnable) continue;
+        const wait_ms: u64 = @intCast(@divTrunc(now.durationTo(next.deadline.?).raw.nanoseconds + std.time.ns_per_ms - 1, std.time.ns_per_ms));
+        try testing.expect(wait_ms > 0);
+        pair.shared.pair.advance(wait_ms);
+        waited += 1;
+    }
+    try testing.expect(waited >= 80);
+    try testing.expect(pair.shared.pair.now.millis() >= 1_000 + 80 * constants.heartbeat_interval_ms / 2);
+    const to_server = client.sessions.find(pair.shared.handles.client).?;
+    try testing.expectEqual(client.overlay.inMesh(client.seacast.?.topic, to_server), client.seacast.?.related(to_server));
+    try testing.expectEqual(client.seacast.?.counters.relations_added, client.seacast.?.counters.relations_removed + @intFromBool(client.seacast.?.related(to_server)));
+}

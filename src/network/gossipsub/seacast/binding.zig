@@ -1,0 +1,457 @@
+//! SEACAST on gossipsub's wires (seacast-bindings.md, "Lite"): owns the core
+//! node, the buffers it holds and the chain's mirror, and tells the node what
+//! gossipsub knows of each session.
+//!
+//! - A session is a core peer, under a core peer id of the binding's own: the
+//!   node clears a closed peer's id over later `advance` calls, so there are
+//!   twice as many ids as sessions and an id is reused oldest first.
+//! - A peer's subscription to the segment topic is its JOIN, its unsubscription
+//!   its leave (seacast-bindings.md 0).
+//! - The relation of the payload type with a peer is the topic's mesh: the peer
+//!   is meshed and subscribed (`TypeParams.host_relations`).
+//!
+//! Everything is allocated in `create`. The binding keeps no allocator.
+//!
+//! The node's clock is the binding's: every call into the node bears the
+//! latest time any caller gave, so a hook that knows the time only to the
+//! millisecond never turns the node's clock back.
+
+const std = @import("std");
+const seacast = @import("seacast");
+const chain_mirror = @import("chain_mirror.zig");
+const config_mod = @import("config.zig");
+const frame_pool = @import("frame_pool.zig");
+const DevnetFirstSeenDomain = @import("devnet_domain.zig").DevnetFirstSeenDomain;
+const time = @import("../../time.zig");
+const Schedule = @import("../../schedule.zig").Schedule;
+
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const ChainMirror = chain_mirror.ChainMirror;
+const FramePool = frame_pool.FramePool;
+const NodeId = seacast.NodeId;
+const PeerId = seacast.PeerId;
+const Timestamp = seacast.Timestamp;
+const payload = seacast.eth.payload;
+const segment = seacast.codec.segment;
+
+pub const Buffer = frame_pool.Buffer;
+pub const Codec = payload.Codec(Buffer, ChainMirror);
+pub const Policy = payload.Policy(ChainMirror);
+
+/// The payload's domain, by the operator's choice.
+pub const Domain = union(config_mod.Domain) {
+    committed: payload.Domain(ChainMirror),
+    devnet_first_seen: DevnetFirstSeenDomain,
+
+    pub fn authenticate(self: *Domain, group: *const seacast.GroupId, header_id: *const seacast.Bytes32, group_context: []const u8) seacast.ValidationResult {
+        return switch (self.*) {
+            inline else => |*domain| domain.authenticate(group, header_id, group_context),
+        };
+    }
+
+    pub fn authenticable(self: *const Domain, group: *const seacast.GroupId) bool {
+        return switch (self.*) {
+            inline else => |*domain| domain.authenticable(group),
+        };
+    }
+
+    pub fn deadline(self: *const Domain, group: *const seacast.GroupId, group_context: []const u8) ?Timestamp {
+        return switch (self.*) {
+            inline else => |*domain| domain.deadline(group, group_context),
+        };
+    }
+};
+
+pub const Catalog = seacast.Catalog(Codec, Domain, Policy);
+pub const Node = seacast.Node(Buffer, Catalog);
+
+const object_type = payload.payload_type;
+const family: seacast.FamilyId = 0;
+const colour: seacast.Colour = 0;
+const no_session: u16 = std.math.maxInt(u16);
+/// Frame slots beyond what the node keeps: a frame being received and one being published.
+const frames_in_flight: u32 = 2;
+
+pub const Params = struct {
+    /// Gossipsub's session rows.
+    sessions: u16,
+    /// The segment topic's ordinal and name.
+    topic: u16,
+    topic_name: []const u8,
+    fork_digest: seacast.ForkDigest,
+    /// The longest execution payload envelope of the topic's fork.
+    body_bytes: u32,
+    /// Host entropy, told to nobody.
+    seed: u64,
+};
+
+pub const Counters = struct {
+    peers_opened: u64 = 0,
+    peers_closed: u64 = 0,
+    /// Sessions that waited for a core peer id.
+    peers_deferred: u64 = 0,
+    ids_retired: u64 = 0,
+    joins: u64 = 0,
+    leaves: u64 = 0,
+    relations_added: u64 = 0,
+    relations_removed: u64 = 0,
+    relations_refused: u64 = 0,
+    /// Penalties the node raised, by reason, taken and not yet applied to a score.
+    penalties_unmapped: [@typeInfo(seacast.PenaltyReason).@"enum".fields.len]u64 = @splat(0),
+    deliveries_unhandled: u64 = 0,
+    unreachable_reports: u64 = 0,
+    buffers_released: u64 = 0,
+};
+
+const Slot = struct {
+    open: bool = false,
+    core: ?PeerId = null,
+    node_id: NodeId = @splat(0),
+    want_joined: bool = false,
+    want_meshed: bool = false,
+    joined: bool = false,
+    related: bool = false,
+
+    fn settled(self: *const Slot) bool {
+        if (!self.open) return self.core == null;
+        if (self.core == null or self.joined != self.want_joined) return false;
+        return self.related == (self.want_joined and self.want_meshed);
+    }
+};
+
+/// The most plain or coded chunks a body of `body_bytes` is cut into
+/// (seacast-lite.md 1): `K` data chunks of `unit`, doubled where a code holds them.
+pub fn maxIndices(body_bytes: u32) u32 {
+    const data: u32 = @intCast(@max(1, std.math.divCeil(usize, body_bytes, segment.unit) catch unreachable));
+    const coded = data <= segment.max_chunks / 2;
+    return @min(if (coded) 2 * data else data, segment.max_plain_chunks);
+}
+
+pub const Sizes = struct {
+    core_ids: u32,
+    node: seacast.NodeConfig,
+    type_params: seacast.TypeParams,
+    mirror: chain_mirror.Config,
+    pool: frame_pool.Config,
+
+    pub fn of(config: *const config_mod.Config, params: *const Params) error{InvalidLimits}!Sizes {
+        try config.validate();
+        if (params.sessions == 0 or params.body_bytes == 0 or params.topic_name.len == 0) return error.InvalidLimits;
+        const core_ids = 2 * @as(u32, params.sessions);
+        var type_params = payload.payloadParams();
+        type_params.max_indices = maxIndices(params.body_bytes);
+        type_params.max_groups_per_slot = config.groups_per_slot;
+        const mirror: chain_mirror.Config = .{
+            .clock = config.clock,
+            .mode = config.domain,
+            .peers = core_ids,
+            .live_slots = config.live_slots,
+            .groups_per_slot = config.groups_per_slot,
+        };
+        try mirror.validate();
+
+        const hash_seed = std.hash.Wyhash.hash(params.seed, "seacast tables");
+        var node: seacast.NodeConfig = .{
+            .hash_seed = if (hash_seed == 0) 1 else hash_seed,
+            .seed = std.hash.Wyhash.hash(params.seed, "seacast draws"),
+            .instance = std.hash.Wyhash.hash(params.seed, "seacast instance"),
+            .uplink_bps = config.uplink_bps,
+        };
+        const cap = &node.capacities;
+        cap.max_peers = core_ids;
+        cap.fill_quorum = @as(usize, params.sessions) / 2 + 1;
+        cap.sizeFor(&.{.{ .params = &type_params, .count = 1 }}, mirror.trackedSlots());
+        cap.max_deferred_chunks = config.deferred_chunks;
+        cap.max_unverified_chunks = config.unverified_chunks;
+        cap.max_deliveries = config.body_slots;
+        cap.max_evidence = 1;
+
+        const frames = std.math.cast(u32, cap.max_stored_chunks + cap.max_deferred_chunks + cap.max_unverified_chunks + frames_in_flight) orelse return error.InvalidLimits;
+        const pool: frame_pool.Config = .{ .frame_slots = frames, .body_slots = config.body_slots, .body_bytes = params.body_bytes };
+        try pool.validate();
+        return .{ .core_ids = core_ids, .node = node, .type_params = type_params, .mirror = mirror, .pool = pool };
+    }
+};
+
+pub const Binding = struct {
+    config: config_mod.Config,
+    topic: u16,
+    node: Node,
+    pool: FramePool,
+    mirror: ChainMirror,
+    codec: Codec,
+    domain: Domain,
+    policy: Policy,
+    slots: []Slot,
+    /// The core peer ids no session has, oldest released first.
+    free_ids: []PeerId,
+    free_head: usize = 0,
+    free_len: usize,
+    session_of: []u16,
+    clock_ns: Timestamp = 0,
+    started: bool = false,
+    /// `advance` left work of the node's for the next turn.
+    more: bool = false,
+    /// A session's state is not yet the node's: `advance` tries again.
+    unsettled: bool = false,
+    counters: Counters = .{},
+
+    pub fn create(allocator: Allocator, config: *const config_mod.Config, params: Params) (Allocator.Error || error{InvalidLimits})!*Binding {
+        const sizes = try Sizes.of(config, &params);
+        const self = try allocator.create(Binding);
+        errdefer allocator.destroy(self);
+        self.config = config.*;
+        self.topic = params.topic;
+        self.clock_ns = 0;
+        self.started = false;
+        self.more = false;
+        self.unsettled = false;
+        self.counters = .{};
+
+        self.pool = try FramePool.init(allocator, sizes.pool);
+        errdefer self.pool.deinit(allocator);
+        self.mirror = try ChainMirror.init(allocator, sizes.mirror);
+        errdefer self.mirror.deinit(allocator);
+        self.slots = try allocator.alloc(Slot, params.sessions);
+        errdefer allocator.free(self.slots);
+        @memset(self.slots, .{});
+        self.free_ids = try allocator.alloc(PeerId, sizes.core_ids);
+        errdefer allocator.free(self.free_ids);
+        for (self.free_ids, 0..) |*id, index| id.* = index;
+        self.free_head = 0;
+        self.free_len = sizes.core_ids;
+        self.session_of = try allocator.alloc(u16, sizes.core_ids);
+        errdefer allocator.free(self.session_of);
+        @memset(self.session_of, no_session);
+
+        self.codec = .init(&self.mirror, params.topic_name);
+        self.policy = .init(&self.mirror, params.fork_digest);
+        self.policy.type_params = sizes.type_params;
+        self.domain = switch (config.domain) {
+            .committed => .{ .committed = .{ .chain = &self.mirror } },
+            .devnet_first_seen => .{ .devnet_first_seen = .{ .chain = &self.mirror } },
+        };
+        self.node = try Node.init(allocator, sizes.node);
+        return self;
+    }
+
+    /// Takes back every buffer the node holds, then frees everything.
+    pub fn destroy(self: *Binding, allocator: Allocator) void {
+        const buffers = self.pool.slotCount(.frame) + self.pool.slotCount(.body);
+        for (0..@as(usize, buffers) + 1) |_| {
+            const buffer = self.node.drainBuffer() orelse break;
+            self.pool.release(buffer);
+        } else unreachable;
+        assert(self.pool.freeCount(.frame) == self.pool.slotCount(.frame));
+        assert(self.pool.freeCount(.body) == self.pool.slotCount(.body));
+        self.node.deinit(allocator);
+        allocator.free(self.session_of);
+        allocator.free(self.free_ids);
+        allocator.free(self.slots);
+        self.mirror.deinit(allocator);
+        self.pool.deinit(allocator);
+        allocator.destroy(self);
+    }
+
+    pub fn catalog(self: *Binding) Catalog {
+        return .{ .codec = &self.codec, .domain = &self.domain, .policy = &self.policy };
+    }
+
+    fn stamp(self: *Binding, now_ns: Timestamp) Timestamp {
+        self.clock_ns = @max(self.clock_ns, now_ns);
+        return self.clock_ns;
+    }
+
+    fn popFreeId(self: *Binding) ?PeerId {
+        if (self.free_len == 0) return null;
+        const id = self.free_ids[self.free_head];
+        self.free_head = (self.free_head + 1) % self.free_ids.len;
+        self.free_len -= 1;
+        return id;
+    }
+
+    fn pushFreeId(self: *Binding, id: PeerId) void {
+        assert(self.free_len < self.free_ids.len and id < self.session_of.len);
+        self.free_ids[(self.free_head + self.free_len) % self.free_ids.len] = id;
+        self.free_len += 1;
+    }
+
+    /// A core peer id the node takes a connection under. An id the node is
+    /// still clearing goes to the back of the line; one that has had every
+    /// connection its generations tell apart is never offered again.
+    fn connect(self: *Binding, slot: *Slot, session: u16, now_ns: Timestamp) bool {
+        assert(slot.open and slot.core == null);
+        for (0..self.free_len) |_| {
+            const id = self.popFreeId().?;
+            assert(self.session_of[@intCast(id)] == no_session);
+            self.mirror.setNodeId(id, slot.node_id);
+            self.node.connectPeer(id, true, now_ns, self.catalog()) catch |err| switch (err) {
+                error.PeerClosing => {
+                    self.pushFreeId(id);
+                    continue;
+                },
+                error.PeerRetired => {
+                    self.counters.ids_retired +|= 1;
+                    continue;
+                },
+            };
+            slot.core = id;
+            self.session_of[@intCast(id)] = session;
+            return true;
+        }
+        return false;
+    }
+
+    fn reconcile(self: *Binding, session: u16, now_ns: Timestamp) void {
+        const slot = &self.slots[session];
+        if (!slot.open) return;
+        defer self.unsettled = self.unsettled or !slot.settled();
+        if (slot.core == null and !self.connect(slot, session, now_ns)) return;
+        const core = slot.core.?;
+        const want_related = slot.want_joined and slot.want_meshed;
+        if (slot.related and !want_related) {
+            self.node.relationRemoved(core, object_type, family, colour);
+            slot.related = false;
+            self.counters.relations_removed +|= 1;
+        }
+        if (slot.joined and !slot.want_joined) {
+            self.node.onLeave(core, object_type);
+            slot.joined = false;
+            self.counters.leaves +|= 1;
+        }
+        if (!slot.joined and slot.want_joined) {
+            var rpc: Node.Rpc = .{};
+            rpc.joins.push(self.policy.join) catch unreachable;
+            _ = self.node.onFrame(core, &rpc, now_ns, self.catalog());
+            slot.joined = self.node.joinRecv(core, object_type) != null;
+            self.counters.joins +|= @intFromBool(slot.joined);
+        }
+        if (!slot.related and want_related and slot.joined) {
+            slot.related = self.node.relationAdded(core, object_type, family, colour, now_ns, self.catalog());
+            if (slot.related) self.counters.relations_added +|= 1 else self.counters.relations_refused +|= 1;
+        }
+    }
+
+    /// A session opened for the peer whose libp2p peer id is `identity`.
+    pub fn peerOpened(self: *Binding, session: u16, identity: []const u8, now_ns: Timestamp) void {
+        const slot = &self.slots[session];
+        assert(!slot.open and slot.core == null);
+        slot.* = .{ .open = true };
+        std.crypto.hash.sha2.Sha256.hash(identity, &slot.node_id, .{});
+        self.counters.peers_opened +|= 1;
+        self.reconcile(session, self.stamp(now_ns));
+        if (slot.core == null) self.counters.peers_deferred +|= 1;
+    }
+
+    pub fn peerClosed(self: *Binding, session: u16, now_ns: Timestamp) void {
+        const slot = &self.slots[session];
+        if (!slot.open) return;
+        if (slot.core) |core| {
+            self.node.disconnectPeer(core, self.stamp(now_ns));
+            self.session_of[@intCast(core)] = no_session;
+            self.pushFreeId(core);
+        }
+        slot.* = .{};
+        self.counters.peers_closed +|= 1;
+    }
+
+    /// What gossipsub now holds of `session` on `topic`: whether the peer is
+    /// subscribed and whether it is in the mesh.
+    pub fn sessionChanged(self: *Binding, topic: u16, session: u16, subscribed: bool, meshed: bool, now_ns: Timestamp) void {
+        if (topic != self.topic) return;
+        const slot = &self.slots[session];
+        if (!slot.open) return;
+        slot.want_joined = subscribed;
+        slot.want_meshed = meshed;
+        self.reconcile(session, self.stamp(now_ns));
+    }
+
+    /// The node's timers and the work its calls left, within the turn's
+    /// budget, and the sessions whose state the node would not yet take.
+    pub fn advance(self: *Binding, now: time.Now) void {
+        const now_ns = self.stamp(now.nanos());
+        self.mirror.setNow(now);
+        if (!self.started) {
+            self.node.start(now_ns);
+            self.started = true;
+        }
+        const result = self.node.advance(now_ns, self.config.advance_budget, self.catalog());
+        self.more = result.due or result.reclaiming or result.upkeep or result.prompt;
+        if (!self.unsettled) return;
+        self.unsettled = false;
+        for (0..self.slots.len) |session| self.reconcile(@intCast(session), now_ns);
+    }
+
+    /// What the node hands back, each queue to its end: buffers to the pool,
+    /// and what later stages route, counted.
+    pub fn drain(self: *Binding) void {
+        const cap = &self.node.config.capacities;
+        for (0..cap.max_penalties + 1) |_| {
+            const penalty = self.node.popPenalty() orelse break;
+            self.counters.penalties_unmapped[@intFromEnum(penalty.reason)] +|= 1;
+        } else unreachable;
+        const buffers = @as(usize, self.pool.slotCount(.frame)) + self.pool.slotCount(.body);
+        for (0..buffers + 1) |_| {
+            const buffer = self.node.popRelease() orelse break;
+            self.pool.release(buffer);
+            self.counters.buffers_released +|= 1;
+        } else unreachable;
+        for (0..cap.max_deliveries + 1) |_| {
+            const delivery = self.node.popDelivery() orelse break;
+            self.pool.release(delivery.object);
+            self.counters.deliveries_unhandled +|= 1;
+        } else unreachable;
+        for (0..cap.max_unreachable + 1) |_| {
+            _ = self.node.popUnreachable() orelse break;
+            self.counters.unreachable_reports +|= 1;
+        } else unreachable;
+    }
+
+    /// When the node next wants `advance`.
+    pub fn schedule(self: *const Binding) Schedule {
+        if (!self.started) return .{ .runnable = true };
+        const deadline = self.node.nextDeadline() orelse return .{ .runnable = self.more };
+        return .{
+            .runnable = self.more or deadline <= self.clock_ns,
+            .deadline = .{ .clock = .awake, .raw = .fromNanoseconds(deadline) },
+        };
+    }
+
+    pub fn coreId(self: *const Binding, session: u16) ?PeerId {
+        return self.slots[session].core;
+    }
+
+    /// Whether the node holds the relation of the payload type with `session`'s peer.
+    pub fn related(self: *const Binding, session: u16) bool {
+        const slot = &self.slots[session];
+        const core = slot.core orelse return false;
+        const pushing = self.node.inSet(self.node.outPushees(object_type, family, colour), core);
+        assert(pushing == slot.related or !self.node.isLinked(core, object_type));
+        return pushing;
+    }
+
+    /// Proves the node's count of the buffers it keeps and that the pool
+    /// holds exactly those. Walks every table: for tests.
+    pub fn audit(self: *Binding) void {
+        self.node.auditBuffers();
+        const accounting = self.pool.accounting();
+        assert(accounting.held() == self.node.buffers_kept);
+        assert(accounting.pinned == 0 and accounting.released_pinned == 0);
+        var open: usize = 0;
+        for (self.slots, 0..) |*slot, session| {
+            if (slot.core) |core| {
+                assert(slot.open and self.session_of[@intCast(core)] == session);
+                open += 1;
+            } else assert(!slot.joined and !slot.related);
+        }
+        var owned: usize = 0;
+        for (self.session_of) |session| owned += @intFromBool(session != no_session);
+        assert(open == owned);
+        assert(self.free_len + open + self.counters.ids_retired == self.free_ids.len);
+    }
+};
+
+test {
+    _ = @import("binding_test.zig");
+}
