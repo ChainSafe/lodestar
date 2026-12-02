@@ -252,6 +252,7 @@ pub fn stateTransition(
 
     metrics.state_transition.pre_state_cloned_count.observe(cached_state.cloned_count);
 
+    step = "processSlots";
     try processSlots(
         allocator,
         io,
@@ -287,6 +288,7 @@ pub fn stateTransition(
         );
     }
     // Note: time only on success
+    step = "processBlock";
     const process_block_timer = time.start(io);
     switch (post_state.forkSeq()) {
         inline else => |f| {

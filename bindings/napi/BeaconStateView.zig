@@ -1472,12 +1472,12 @@ pub fn processSlots(self: *BeaconStateView, slot_arg: js.Number, options: ?js.Va
     const allocator = cached_state.allocator;
     const slot_value = slot_arg.toSafeInteger() catch {
         const supplied: ?f64 = slot_arg.toF64() catch null;
-        st.Diagnostics.fail(
+        return throwStfValidationError(
             &diagnostics,
             error.InvalidSlot,
             "expected=nonnegative_safe_integer actual={?d}",
             .{supplied},
-        ) catch |err| return throwStfError(&diagnostics, err);
+        );
     };
 
     var transfer_cache = true;
@@ -1546,21 +1546,21 @@ pub fn stateTransition(
 
     // SignedBeaconBlock has a four-byte message offset followed by a 96-byte signature.
     if (bytes.len < 108) {
-        st.Diagnostics.fail(
+        return throwStfValidationError(
             &diagnostics,
             error.InvalidSignedBlockBytes,
             "minimum_length=108 actual={d}",
             .{bytes.len},
-        ) catch |err| return throwStfError(&diagnostics, err);
+        );
     }
     const offset = std.mem.readInt(u32, bytes[0..4], .little);
     if (offset != 100) {
-        st.Diagnostics.fail(
+        return throwStfValidationError(
             &diagnostics,
             error.InvalidSignedBlockBytes,
             "expected_message_offset=100 actual={d}",
             .{offset},
-        ) catch |err| return throwStfError(&diagnostics, err);
+        );
     }
     const block_slot = std.mem.readInt(u64, bytes[offset..][0..8], .little);
     const block_epoch = st.computeEpochAtSlot(block_slot);
@@ -1791,12 +1791,12 @@ pub fn getInclusionListCommittee(self: *BeaconStateView, slot_arg: js.Number) !j
     defer self.finishState();
     const slot_value = slot_arg.toSafeInteger() catch return error.InvalidSlot;
     const shuffling = cached_state.epoch_cache.getShufflingAtEpochOrNull(st.computeEpochAtSlot(slot_value)) orelse {
-        st.Diagnostics.fail(
+        return throwStfValidationError(
             &diagnostics,
             error.ShufflingNotAvailable,
             "slot={d} epoch={d}",
             .{ slot_value, st.computeEpochAtSlot(slot_value) },
-        ) catch |err| return throwStfError(&diagnostics, err);
+        );
     };
     const committee = st.getInclusionListCommittee(shuffling, slot_value, &diagnostics) catch |err| return throwStfError(&diagnostics, err);
     return js_types.wrap(js.Uint32Array, try numberSliceToNapiValue(js.env(), u64, &committee, .{ .typed_array = .uint32 }));
@@ -1852,12 +1852,12 @@ pub fn withParentPayloadApplied(self: *BeaconStateView, execution_requests_bytes
     const cached_state = try self.acquireState();
     defer self.finishState();
     if (cached_state.state.forkSeq().lt(.gloas)) {
-        st.Diagnostics.fail(
+        return throwStfValidationError(
             &diagnostics,
             error.InvalidAtFork,
             "operation=applyParentExecutionPayload fork={s}",
             .{@tagName(cached_state.state.forkSeq())},
-        ) catch |err| return throwStfError(&diagnostics, err);
+        );
     }
     const allocator = cached_state.allocator;
     var requests = ct.gloas.ExecutionRequests.default_value;
@@ -1947,7 +1947,7 @@ pub fn computeAttestationsRewards(self: *BeaconStateView, validator_ids: ?js.Val
     defer self.finishState();
     const allocator = cached_state.allocator;
     if (cached_state.state.forkSeq() == .phase0) {
-        st.Diagnostics.fail(&diagnostics, error.AttestationsRewardsUnsupportedFork, "fork=phase0", .{}) catch |err| return throwStfError(&diagnostics, err);
+        return throwStfValidationError(&diagnostics, error.AttestationsRewardsUnsupportedFork, "fork=phase0", .{});
     }
     const filters = try parseAttestationRewardFilters(allocator, validator_ids);
     defer if (filters) |indices| allocator.free(indices);
@@ -2039,12 +2039,12 @@ pub fn computeSyncCommitteeRewards(self: *BeaconStateView, block: js.Value, vali
         return err;
     };
     if (cached_state.config.forkSeq(block_slot) == .phase0) {
-        st.Diagnostics.fail(
+        return throwStfValidationError(
             &diagnostics,
             error.SyncCommitteeRewardsUnsupportedFork,
             "fork=phase0 slot={d}",
             .{block_slot},
-        ) catch |err| return throwStfError(&diagnostics, err);
+        );
     }
     const body = try block.val.getNamedProperty("body");
     const aggregate = try body.getNamedProperty("syncAggregate");
@@ -2230,6 +2230,15 @@ fn jsNull() !js.Value {
 
 fn jsNullAs(comptime T: type) !T {
     return js_types.wrap(T, try js.env().getNull());
+}
+
+fn throwStfValidationError(
+    diagnostics: *st.Diagnostics,
+    comptime err: anyerror,
+    comptime fmt: []const u8,
+    args: anytype,
+) anyerror {
+    st.Diagnostics.fail(diagnostics, err, fmt, args) catch |failure| return throwStfError(diagnostics, failure);
 }
 
 fn throwStfError(diagnostics: *const st.Diagnostics, err: anyerror) anyerror {
