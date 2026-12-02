@@ -68,6 +68,8 @@ export type BlockProcessOpts = {
   disablePrepareNextSlot?: boolean;
   /** Record when pq attestations arrive and how long their proofs take, in runs under `output` */
   pqTiming?: {output: string; observer: boolean; version: string};
+  /** Export the `pq.*` measurement events over OTLP, as the `OTEL_*` variables configure */
+  pqTelemetry?: {version: string};
   /**
    * Used to connect beacon in follow mode to an EL,
    * will still issue fcU for block proposal

@@ -1,0 +1,95 @@
+/**
+ * The records of the `pq.*` measurement events, in the normalized form of the contract:
+ * https://github.com/ethDreamer/pq-measurement-spec/blob/fd8882275626cbcf743ec0fd12d4529c0964b516/README.md
+ */
+
+export const SCHEMA_VERSION = "eth.telemetry/0.3";
+
+export enum PqEvent {
+  context = "pq.context",
+  aggregateReceived = "pq.aggregate_received",
+  aggregateProcessed = "pq.aggregate_processed",
+  aggregatePublished = "pq.aggregate_published",
+  operationAdmitted = "pq.operation_admitted",
+  operationCompleted = "pq.operation_completed",
+  dutyScheduled = "pq.duty_scheduled",
+  dutyCompleted = "pq.duty_completed",
+}
+
+/** Why a record this process made is not delivered */
+export type DropReason = "queue_full" | "export_failed" | "shutdown";
+
+export type TimePoint = {process_id: string; unix_ns: string; mono_ns: string};
+export type Missing<R extends string> = {missing: R};
+export type Point = TimePoint | Missing<"not_reached" | "not_exposed" | "not_applicable">;
+export type Ref = {process_id: string; id: string};
+
+export type Reason =
+  | "none"
+  | "invalid"
+  | "duplicate"
+  | "already_covered"
+  | "missing_state"
+  | "no_inputs"
+  | "deadline"
+  | "reorg"
+  | "shutdown"
+  | "backend_error"
+  | "queue_full"
+  | "other"
+  | "decode_error"
+  | "early_gate"
+  | "dependency_timeout"
+  | "pool_error"
+  | "duplicate_suppressed"
+  | "accepted_zero_recipients";
+
+export type CommitteeWorkload = {
+  kind: "committee";
+  purpose: "committee_duty";
+  vote_slot: number;
+  committee_index: number;
+  committees_per_slot: number;
+  committee_members: number;
+  signatures: number;
+};
+
+export type MergeWorkload = {
+  kind: "merge";
+  purpose: "proposal_preparation";
+  proposal_slot: number;
+  vote_slots: number[];
+  input_proofs: number;
+  raw_signatures: number;
+  input_messages: number;
+  sequence: Ref;
+  attempt_index: number;
+  plan: Ref;
+  plan_call_index: number;
+};
+
+export type Workload = CommitteeWorkload | MergeWorkload;
+
+export type OperationOutcome = "success" | "failed" | "expired" | "cancelled" | "discarded_late";
+export type ReadyKind = "committee" | "intermediate" | "proposal" | "reusable";
+
+export type RecordData = Record<string, unknown>;
+
+export type TelemetryRecord = {
+  schema_version: typeof SCHEMA_VERSION;
+  event_name: PqEvent;
+  node_id: string;
+  service_name: string;
+  process_id: string;
+  event_seq: number;
+  context_id: string;
+  timestamp_unix_ns: string;
+  mode: "production";
+  data: RecordData;
+};
+
+/** Takes the records of a process to their collector. It never blocks or throws. */
+export interface PqTelemetryExporter {
+  export(record: TelemetryRecord): void;
+  close(): Promise<void>;
+}

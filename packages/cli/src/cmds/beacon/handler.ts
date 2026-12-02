@@ -20,6 +20,7 @@ import {getNetworkBootnodes, isKnownNetworkName, readBootnodes} from "../../netw
 import {GlobalArgs, parseBeaconNodeArgs} from "../../options/index.js";
 import {LogArgs} from "../../options/logOptions.js";
 import {
+  YargsError,
   cleanOldLogFiles,
   mkdir,
   onGracefulShutdown,
@@ -206,6 +207,12 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
         },
       },
     });
+  }
+  if (args.telemetryEvents !== undefined) {
+    for (const family of args.telemetryEvents.split(",")) {
+      if (family !== "pq") throw new YargsError(`Unknown telemetry event family '${family}': only pq is supported`);
+    }
+    beaconNodeOptions.set({chain: {pqTelemetry: {version}}});
   }
   // Add metrics metadata to show versioning + network info in Prometheus + Grafana
   beaconNodeOptions.set({metrics: {metadata: {version, commit, network}}});

@@ -73,6 +73,12 @@ export class PqAggregationScheduler {
       .getAggregationCommittee(slot, committeeIndex)
       .findIndex((validatorIndex) => validatorIndices.has(validatorIndex));
     if (position === -1) return;
+    this.chain.pqTelemetry?.committeeDuty(
+      slot,
+      committeeIndex,
+      state.getBeaconCommittee(slot, committeeIndex).length,
+      position
+    );
 
     const cutoffMs =
       computeTimeAtSlot(this.config, slot, this.chain.genesisTime) * 1000 +

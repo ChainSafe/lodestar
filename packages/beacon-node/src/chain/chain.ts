@@ -123,6 +123,7 @@ import {PqAggregationScheduler} from "./pq/aggregationScheduler.js";
 import {PqBlockPreparer, getPrepareStartMs} from "./pq/blockPreparer.js";
 import {IPqVerifier, PqVerifier} from "./pq/index.js";
 import {PqObserver} from "./pq/observer.js";
+import {OtlpPqTelemetryExporter, PqTelemetry, readOtlpEnv} from "./pq/telemetry/index.js";
 import {PqTiming} from "./pq/timing.js";
 import {PrepareNextSlotScheduler} from "./prepareNextSlot.js";
 import {computeNewStateRoot} from "./produceBlock/computeNewStateRoot.js";
@@ -225,6 +226,7 @@ export class BeaconChain implements IBeaconChain {
    */
   private localProposalsKey: string | null = null;
   readonly pqTiming: PqTiming | null = null;
+  readonly pqTelemetry: PqTelemetry | null = null;
   readonly pqAttestationPool: PqAttestationPool;
   readonly pqAggregationScheduler: PqAggregationScheduler;
   readonly syncCommitteeMessagePool: SyncCommitteeMessagePool;
@@ -363,7 +365,26 @@ export class BeaconChain implements IBeaconChain {
         schedule: pqSchedule,
       });
     }
-    this.pqAttestationPool = new PqAttestationPool(this.pqTiming, metrics);
+    if (opts.pqTelemetry && config.PQ_FORK_EPOCH !== Infinity) {
+      const otlpEnv = readOtlpEnv();
+      const telemetryMetrics = metrics?.pqTelemetry ?? null;
+      this.pqTelemetry = new PqTelemetry(
+        config,
+        {
+          nodeId: otlpEnv.nodeId,
+          serviceName: otlpEnv.serviceName,
+          clientCommit: opts.pqTelemetry.version,
+          proverLogInvRate: PROOF_LOG_INV_RATE,
+          genesisTime: this.genesisTime,
+          getCommitteesPerSlot: (slot) =>
+            this.getHeadState().getShufflingAtEpoch(computeEpochAtSlot(slot)).committeesPerSlot,
+        },
+        (processId) => new OtlpPqTelemetryExporter(otlpEnv, processId, telemetryMetrics, logger),
+        telemetryMetrics
+      );
+      logger.info("Exporting pq telemetry events", {nodeId: otlpEnv.nodeId, protocol: otlpEnv.protocol});
+    }
+    this.pqAttestationPool = new PqAttestationPool(this.pqTiming, metrics, this.pqTelemetry);
     this.anchorStateLatestBlockSlot = anchorState.latestBlockHeader.slot;
     this.genesisValidatorsRoot = anchorState.genesisValidatorsRoot;
     this.executionBuilder = executionBuilder;

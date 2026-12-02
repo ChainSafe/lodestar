@@ -31,6 +31,7 @@ allowBuilds:
   electron: true
   esbuild: true
   nx: true
+  protobufjs: false
   ssh2: true
 
 overrides:

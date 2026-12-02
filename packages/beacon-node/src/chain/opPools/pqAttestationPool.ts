@@ -15,6 +15,7 @@ import {IBeaconStateView, IBeaconStateViewAltair, computeEpochAtSlot} from "@lod
 import {CommitteeIndex, Epoch, RootHex, Slot, phase0, pq} from "@lodestar/types";
 import {MapDef, byteArrayEquals, sleep} from "@lodestar/utils";
 import {Metrics} from "../../metrics/metrics.js";
+import {PqMergePlan, PqOperation, PqTelemetry} from "../pq/telemetry/index.js";
 import {PqExperiment, PqTiming, PqTimingFields, PqTimingJob, proofId} from "../pq/timing.js";
 import {canonicalClaims} from "../pq/verifier.js";
 import {InsertOutcome} from "./types.js";
@@ -83,6 +84,9 @@ type Selection = {
   children: XmssAggregate[];
   signed: Uint8Array[];
   committees: SelectedCommittee[];
+  /** For each of `children`, then each of `signed`: which of `attestations` it is of */
+  childMessages: number[];
+  signedMessages: number[];
 };
 
 /** The attestations merged for a block, and their proof */
@@ -124,7 +128,8 @@ export class PqAttestationPool {
 
   constructor(
     private readonly timing: PqTiming | null = null,
-    private readonly metrics: Metrics | null = null
+    private readonly metrics: Metrics | null = null,
+    private readonly telemetry: PqTelemetry | null = null
   ) {}
 
   /**
@@ -223,8 +228,14 @@ export class PqAttestationPool {
     if (proven) return proven;
 
     const job = this.timing?.job("committee", slot, 0);
+    const operation = this.telemetry?.committeeOperation(
+      slot,
+      committeeIndex,
+      committee.committeeSize,
+      committee.signed.size
+    );
     const aggregate = await this.observe("committee", 0, committee.signed.size, () =>
-      proveSigned(committee, job, {committee: committeeIndex})
+      proveSigned(committee, job, {committee: committeeIndex}, operation)
     );
     job?.emit("candidate_ready", "ready", {committee: committeeIndex, proof_id: proofId(aggregate.aggregate.proof)});
     committee.aggregates.push(aggregate);
@@ -287,7 +298,8 @@ export class PqAttestationPool {
       const {proof} = isReuse
         ? selection.children[0]
         : await this.observe("prepare", selection.children.length, selection.signed.length, () =>
-            timed(job, fields, () => merge(selection.children, selection.signed))
+            // What an observer merges is no duty of this node
+            timed(job, fields, () => merge(selection, experiment ? undefined : this.mergePlan(blockSlot, selection)))
           );
       if (isReuse) {
         job?.emit("job_outcome", "reused", {proof_id: proofId(proof)});
@@ -373,7 +385,8 @@ export class PqAttestationPool {
     if (prepared) return {attestations: prepared.attestations, proof: prepared.proof, source: "prepared"};
     if (isPreparing) return {attestations: [], proof: new Uint8Array(0), source: "late"};
 
-    const {attestations, children, signed, committees} = this.select(blockSlot, filters);
+    const selection = this.select(blockSlot, filters);
+    const {attestations, children, signed, committees} = selection;
     if (attestations.length === 0) return {attestations, proof: new Uint8Array(0), source: "empty"};
 
     const job = this.timing?.job("fallback", blockSlot, 1);
@@ -383,7 +396,7 @@ export class PqAttestationPool {
       participation: countNew(committees, filters),
     };
     const merging = this.observe("fallback", children.length, signed.length, () =>
-      timed(job, fields, () => merge(children, signed))
+      timed(job, fields, () => merge(selection, this.mergePlan(blockSlot, selection)))
     );
     // Once given up, its failure is no one's to handle
     merging.catch(() => {});
@@ -409,6 +422,13 @@ export class PqAttestationPool {
     }
   }
 
+  private mergePlan(blockSlot: Slot, {attestations}: Selection): PqMergePlan | undefined {
+    return this.telemetry?.mergePlan(
+      blockSlot,
+      attestations.map(({data}) => data.slot)
+    );
+  }
+
   /** What was merged for a block at `blockSlot`, if the state accepts every attestation of it */
   private getPrepared(blockSlot: Slot, {isIncludable}: PqAttestationFilters): PqPreparedBlock | null {
     const prepared = this.preparedBySlot.get(blockSlot);
@@ -424,6 +444,8 @@ export class PqAttestationPool {
     const children: XmssAggregate[] = [];
     const signed: Uint8Array[] = [];
     const committees: SelectedCommittee[] = [];
+    const childMessages: number[] = [];
+    const signedMessages: number[] = [];
 
     // Newest first: recent attestations earn the proposer more
     const slots = Array.from(this.byRootBySlot.keys())
@@ -453,8 +475,12 @@ export class PqAttestationPool {
           const positions = committeeBitsArr.getTrueBitIndexes();
           if (positions.every(isOnChain(data, committeeIndex))) continue;
 
-          if (best) children.push(best.aggregate);
+          if (best) {
+            children.push(best.aggregate);
+            childMessages.push(attestations.length);
+          }
           signed.push(...lacking);
+          for (let i = 0; i < lacking.length; i++) signedMessages.push(attestations.length);
           bits.push(...committeeBitsArr.toBoolArray());
           committeeBits.set(committeeIndex, true);
           committees.push({data, committeeIndex, positions});
@@ -464,7 +490,7 @@ export class PqAttestationPool {
       }
     }
 
-    return {attestations, children, signed, committees};
+    return {attestations, children, signed, committees, childMessages, signedMessages};
   }
 
   /** Every aggregate held, for the API */
@@ -563,13 +589,16 @@ function signedBits(committee: CommitteeAttestations): BitArray {
 async function proveSigned(
   committee: CommitteeAttestations,
   job?: PqTimingJob,
-  fields?: PqTimingFields
+  fields?: PqTimingFields,
+  operation?: PqOperation
 ): Promise<PqAggregate> {
   const aggregationBits = signedBits(committee);
+  const prove = (): Promise<XmssAggregate> =>
+    aggregateXmssSignatures([], Buffer.concat(Array.from(committee.signed.values())), PROOF_LOG_INV_RATE);
   const aggregate = await timed(
     job,
     {...fields, signature_count: committee.signed.size, committee_size: committee.committeeSize},
-    () => aggregateXmssSignatures([], Buffer.concat(Array.from(committee.signed.values())), PROOF_LOG_INV_RATE)
+    () => (operation ? operation.run("committee", prove) : prove())
   );
   return {aggregationBits, aggregate};
 }
@@ -611,24 +640,44 @@ function isSuperset(a: BitArray, b: BitArray): boolean {
  * One proof of everything `children` and `signed` claim. leanVM merges a bounded number of
  * children at once, so more are merged in rounds.
  */
-async function merge(children: XmssAggregate[], signed: Uint8Array[]): Promise<XmssAggregate> {
+async function merge(
+  {children, signed, childMessages, signedMessages}: Selection,
+  plan?: PqMergePlan
+): Promise<XmssAggregate> {
   if (children.length === 1 && signed.length === 0) return children[0];
 
-  let level = children;
-  let raw = Buffer.concat(signed);
+  type Proven = {aggregate: XmssAggregate; messages: Set<number>};
+  // One call into the prover, and the attestation data its inputs are of
+  const call = async (group: Proven[], raw: Uint8Array, rawMessages: number[], isLast: boolean): Promise<Proven> => {
+    const messages = new Set(rawMessages);
+    for (const proven of group) {
+      for (const message of proven.messages) messages.add(message);
+    }
+    const prove = (): Promise<XmssAggregate> =>
+      aggregateXmssSignatures(
+        group.map(({aggregate}) => aggregate),
+        raw,
+        PROOF_LOG_INV_RATE
+      );
+    const aggregate = await (plan
+      ? plan.call(group.length, rawMessages.length, messages.size).run(isLast ? "proposal" : "intermediate", prove)
+      : prove());
+    return {aggregate, messages};
+  };
+
+  let level: Proven[] = children.map((aggregate, i) => ({aggregate, messages: new Set([childMessages[i]])}));
+  let raw: Uint8Array = Buffer.concat(signed);
+  let rawMessages = signedMessages;
   while (level.length > XMSS_AGGREGATE_MAX_CHILDREN) {
-    const next: XmssAggregate[] = [];
+    const next: Proven[] = [];
     for (let i = 0; i < level.length; i += XMSS_AGGREGATE_MAX_CHILDREN) {
       const group = level.slice(i, i + XMSS_AGGREGATE_MAX_CHILDREN);
       // The single attestations ride with the first group
-      next.push(
-        group.length === 1 && raw.length === 0
-          ? group[0]
-          : await aggregateXmssSignatures(group, raw, PROOF_LOG_INV_RATE)
-      );
+      next.push(group.length === 1 && raw.length === 0 ? group[0] : await call(group, raw, rawMessages, false));
       raw = Buffer.alloc(0);
+      rawMessages = [];
     }
     level = next;
   }
-  return aggregateXmssSignatures(level, raw, PROOF_LOG_INV_RATE);
+  return (await call(level, raw, rawMessages, true)).aggregate;
 }

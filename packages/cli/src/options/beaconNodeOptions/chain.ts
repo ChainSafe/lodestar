@@ -32,6 +32,7 @@ export type ChainArgs = {
   emitPayloadAttributes?: boolean;
   pqTimingOutput?: string;
   pqMeasurement?: boolean;
+  telemetryEvents?: string;
   "chain.minSameMessageSignatureSetsToBatch"?: number;
   "chain.maxShufflingCacheEpochs"?: number;
   "chain.archiveStateEpochFrequency": number;
@@ -114,6 +115,13 @@ export const options: CliCommandOptions<ChainArgs> = {
     type: "boolean",
     description:
       "Observe a pq network: subscribe to every attestation subnet and, every three slots, prove and merge what arrived as an aggregator and a proposer would, publishing nothing. For a node without validators. Records as `pqTimingOutput` does, by default in the data directory",
+    group: "chain",
+  },
+
+  telemetryEvents: {
+    type: "string",
+    description:
+      "Export measurement events over OTLP logs, to where the standard `OTEL_*` variables say. A comma-separated list of event families: `pq`, the events of pq aggregates, proofs and duties. Needs `eth.node.id` in `OTEL_RESOURCE_ATTRIBUTES`",
     group: "chain",
   },
 
