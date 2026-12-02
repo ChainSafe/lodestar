@@ -10,7 +10,7 @@ const Binding = binding_mod.Binding;
 const payload = seacast.eth.payload;
 const ns_per_ms = std.time.ns_per_ms;
 
-const topic: u16 = 7;
+pub const topic: u16 = 7;
 const object_type = payload.payload_type;
 
 pub const small: config_mod.Config = .{
@@ -21,7 +21,7 @@ pub const small: config_mod.Config = .{
     .body_slots = 2,
 };
 
-fn params(sessions: u16) binding_mod.Params {
+pub fn params(sessions: u16) binding_mod.Params {
     return .{
         .sessions = sessions,
         .topic = topic,
@@ -32,15 +32,19 @@ fn params(sessions: u16) binding_mod.Params {
     };
 }
 
-fn identity(byte: u8) [39]u8 {
+pub fn identity(byte: u8) [39]u8 {
     return @splat(byte);
 }
 
-fn at(ms: u64) @import("../../time.zig").Now {
+pub fn ref(session: u16) @import("../peer_book.zig").Ref {
+    return .{ .index = session, .generation = 1 };
+}
+
+pub fn at(ms: u64) @import("../../time.zig").Now {
     return mirror_test.inSlot(10, ms);
 }
 
-fn ns(ms: u64) u64 {
+pub fn ns(ms: u64) u64 {
     return at(ms).nanos();
 }
 
@@ -94,8 +98,8 @@ test "a session is a core peer, its subscription a JOIN and its mesh membership 
     }
     try testing.expect(binding.domain == .committed);
 
-    binding.peerOpened(0, &identity(1), ns(0));
-    binding.peerOpened(2, &identity(2), ns(0));
+    binding.peerOpened(0, &identity(1), ref(0), ns(0));
+    binding.peerOpened(2, &identity(2), ref(2), ns(0));
     const first = binding.coreId(0).?;
     const second = binding.coreId(2).?;
     try testing.expect(first != second and binding.coreId(1) == null);
@@ -158,7 +162,7 @@ test "a closed session's core id is reused only once the node has cleared it" {
     var now_ms: u64 = 0;
     var seen = std.StaticBitSet(4).empty;
     for (0..4) |_| {
-        binding.peerOpened(0, &identity(1), ns(now_ms));
+        binding.peerOpened(0, &identity(1), ref(0), ns(now_ms));
         seen.set(@intCast(binding.coreId(0).?));
         binding.sessionChanged(topic, 0, true, true, ns(now_ms));
         try testing.expect(binding.related(0));
@@ -167,7 +171,7 @@ test "a closed session's core id is reused only once the node has cleared it" {
     }
     try testing.expectEqual(@as(usize, 4), seen.count());
 
-    binding.peerOpened(0, &identity(1), ns(now_ms));
+    binding.peerOpened(0, &identity(1), ref(0), ns(now_ms));
     binding.sessionChanged(topic, 0, true, true, ns(now_ms));
     try testing.expect(binding.coreId(0) == null and !binding.related(0));
     try testing.expectEqual(@as(u64, 1), binding.counters.peers_deferred);
@@ -184,7 +188,7 @@ test "a closed session's core id is reused only once the node has cleared it" {
 
     for (0..200) |round| {
         binding.peerClosed(0, ns(now_ms));
-        binding.peerOpened(0, &identity(@intCast(round % 7)), ns(now_ms));
+        binding.peerOpened(0, &identity(@intCast(round % 7)), ref(0), ns(now_ms));
         binding.sessionChanged(topic, 0, true, round % 2 == 0, ns(now_ms));
         now_ms += 20;
         binding.advance(at(now_ms));
@@ -198,7 +202,7 @@ test "an idle node asks for its next timer and for no more immediate turns than 
     const binding = try Binding.create(testing.allocator, &small, params(2));
     defer binding.destroy(testing.allocator);
     try testing.expect(binding.schedule().runnable);
-    binding.peerOpened(1, &identity(3), ns(0));
+    binding.peerOpened(1, &identity(3), ref(1), ns(0));
     binding.sessionChanged(topic, 1, true, true, ns(0));
 
     var now = at(0);

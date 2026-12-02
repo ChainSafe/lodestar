@@ -26,6 +26,7 @@ const delivery = @import("delivery.zig");
 const trace = @import("trace.zig");
 const PeerId = @import("../wire/peer_id.zig").PeerId;
 const seacast_binding = @import("seacast/binding.zig");
+const seacast_inbound = @import("seacast/inbound.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -166,7 +167,6 @@ pub const Counters = struct {
     local_pressure_resets: u64 = 0,
     malformed_rpcs: u64 = 0,
     negotiation_started: u64 = 0,
-    seacast_chunks_unhandled: u64 = 0,
 };
 
 /// Borrowed until the next pump. Consume once after the protocol pass.
@@ -297,7 +297,7 @@ pub fn addPeer(self: *Gossipsub, conn: Handle, metadata: *const peers_mod.Metada
     }
     const ref = admission_result.admitted.peer;
     self.sessions.rows[handle.index].logical = ref;
-    if (self.seacast) |binding| binding.peerOpened(handle.index, &metadata.identity.bytes, now.nanos());
+    if (self.seacast) |binding| binding.peerOpened(handle.index, &metadata.identity.bytes, ref, now.nanos());
     self.sessions.rows[handle.index].io.tx.data.trace_connection = if (self.trace_gossip) conn else null;
     return .{ .admitted = handle };
 }
@@ -704,7 +704,7 @@ pub fn runTurn(self: *Gossipsub, router: *Router, engine: *Engine, turn: *Turn) 
             if (row.outStream() != null and row.io.tx.ready and row.io.tx.pending()) row.io.write_budget_deferred +|= 1;
         }
     }
-    if (self.seacast) |binding| binding.drain();
+    if (self.seacast) |binding| seacast_inbound.drain(self, binding);
     self.finishPump(now);
     // Received messages and local refusals can forgive promises before this heartbeat's sweep.
     if (heartbeat_due) self.expirePromises(now.millis());

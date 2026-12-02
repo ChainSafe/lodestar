@@ -89,18 +89,25 @@ test "a segment message never enters stock validation, history or the sink" {
     const n = try @import("snappy").raw.compress(&frame, &compressed);
     try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(&g, peer.index, .{ .data = compressed[0..n], .topic = segment_topic }, nowAt(10)));
     try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(&g, peer.index, .{ .data = "not snappy", .topic = segment_topic }, nowAt(10)));
-    try testing.expectEqual(@as(u64, 2), g.counters.seacast_chunks_unhandled);
+    const binding = g.seacast.?;
+    defer binding.audit();
+    try testing.expectEqual(@as(u64, 2), binding.counters.chunks_received);
+    try testing.expectEqual(@as(u64, 2), binding.counters.chunks_malformed);
     try testing.expectEqual(@as(usize, 0), inbox.count);
     try testing.expectEqual(before.store_entries, g.resourceSnapshot().store_entries);
     try testing.expectEqual(before.pending_validations, g.resourceSnapshot().pending_validations);
-    try testing.expectEqual(@as(f64, 0), test_support.invalidDeliveries(&g));
+    try testing.expectEqual(@as(f64, 2), test_support.invalidDeliveries(&g));
+    try testing.expectEqual(@as(f64, 2), g.peers.scores.topics[@as(usize, g.logical(peer.index).index) * g.peers.scores.topic_params.len + binding.topic].invalid);
+    for ([_][20]u8{ topic_mod.validMessageId(segment_topic, &frame, g.options.message_id_policy), topic_mod.invalidMessageId(segment_topic, "not snappy", g.options.message_id_policy) }) |id| {
+        try testing.expect(!g.messages.known(id, 10));
+    }
     try testing.expectError(error.UnknownTopic, g.publish(segment_topic, &frame, nowAt(11)));
     try testing.expectEqual(before.store_entries, g.resourceSnapshot().store_entries);
 
     frame[0] = 1;
     const m = try @import("snappy").raw.compress(&frame, &compressed);
     try testing.expectEqual(@as(?usize, 1), test_support.receiveMessage(&g, peer.index, .{ .data = compressed[0..m], .topic = payload_topic }, nowAt(12)));
-    try testing.expectEqual(@as(u64, 2), g.counters.seacast_chunks_unhandled);
+    try testing.expectEqual(@as(u64, 2), binding.counters.chunks_received);
 }
 
 test "a control string is a schema error unless SEACAST is enabled" {
@@ -157,7 +164,6 @@ test "with the option off no SEACAST state exists" {
         try testing.expect(g.overlayContext(0).seacast == null);
         try testing.expect(g.options.seacast == null);
         try testing.expect(g.overlay.namespace.lookup(segment_topic) == null);
-        try testing.expectEqual(@as(u64, 0), g.counters.seacast_chunks_unhandled);
     }
 }
 
@@ -246,4 +252,374 @@ test "an idle pair with SEACAST enabled waits for its timers" {
     const to_server = client.sessions.find(pair.shared.handles.client).?;
     try testing.expectEqual(client.overlay.inMesh(client.seacast.?.topic, to_server), client.seacast.?.related(to_server));
     try testing.expectEqual(client.seacast.?.counters.relations_added, client.seacast.?.counters.relations_removed + @intFromBool(client.seacast.?.related(to_server)));
+}
+
+const seacast = @import("seacast");
+const seacast_fixture = @import("seacast/fixture.zig");
+const seacast_inbound = @import("seacast/inbound.zig");
+const mirror_test = @import("seacast/chain_mirror_test.zig");
+const score_mod = @import("score.zig");
+const PenaltyReason = seacast.PenaltyReason;
+
+/// The sample `ms` into `slot` of the fixture's clock.
+pub fn inSlot(slot: u64, ms: u64) Now {
+    const clock = enabled.clock;
+    const unix_ms = clock.genesis_time_sec * 1000 + slot * clock.slot_duration_ms + ms;
+    return mirror_test.nowAt(50_000 + slot * clock.slot_duration_ms + ms, unix_ms);
+}
+
+pub fn devnetOptions() Gossipsub.Options {
+    var options = enabledOptions();
+    options.seacast.?.domain = .devnet_first_seen;
+    return options;
+}
+
+/// One RPC in the making, in any order of its parts.
+pub const RpcBuilder = struct {
+    rpc: std.ArrayList(u8) = .empty,
+    control: std.ArrayList(u8) = .empty,
+    scratch: std.ArrayList(u8) = .empty,
+
+    pub fn deinit(self: *RpcBuilder) void {
+        self.rpc.deinit(testing.allocator);
+        self.control.deinit(testing.allocator);
+        self.scratch.deinit(testing.allocator);
+    }
+
+    fn varint(out: *std.ArrayList(u8), value: usize) !void {
+        var rest = value;
+        while (rest >= 0x80) : (rest >>= 7) try out.append(testing.allocator, @intCast(rest & 0x7f | 0x80));
+        try out.append(testing.allocator, @intCast(rest));
+    }
+
+    fn field(out: *std.ArrayList(u8), number: u8, value: []const u8) !void {
+        try out.append(testing.allocator, number << 3 | 2);
+        try varint(out, value.len);
+        try out.appendSlice(testing.allocator, value);
+    }
+
+    pub fn publish(self: *RpcBuilder, topic: []const u8, data: []const u8) !void {
+        self.scratch.clearRetainingCapacity();
+        try field(&self.scratch, 2, data);
+        try field(&self.scratch, 4, topic);
+        try field(&self.rpc, 2, self.scratch.items);
+    }
+
+    /// An IHAVE (1) with its topic, an IWANT (2) or an IDONTWANT (5).
+    pub fn list(self: *RpcBuilder, number: u8, topic: ?[]const u8, ids: []const []const u8) !void {
+        self.scratch.clearRetainingCapacity();
+        if (topic) |name| try field(&self.scratch, 1, name);
+        for (ids) |id| try field(&self.scratch, if (topic != null) 2 else 1, id);
+        try field(&self.control, number, self.scratch.items);
+    }
+
+    /// The control parts so far become one control message of the RPC.
+    pub fn bytes(self: *RpcBuilder) ![]const u8 {
+        if (self.control.items.len > 0) try field(&self.rpc, 3, self.control.items);
+        self.control.clearRetainingCapacity();
+        return self.rpc.items;
+    }
+
+    pub fn reset(self: *RpcBuilder) void {
+        self.rpc.clearRetainingCapacity();
+        self.control.clearRetainingCapacity();
+    }
+};
+
+/// Hands `bytes` to `index`'s session as one whole RPC, as the read path does.
+pub fn receiveRpc(g: *Gossipsub, index: u16, rpc: []const u8, now: Now) !void {
+    const io = &g.sessions.rows[index].io;
+    io.startRpc(rpc);
+    defer io.rpc = null;
+    var count: usize = 0;
+    for (0..4096) |_| {
+        var items: usize = g.options.items_per_peer;
+        if (try test_support.processRpc(g, index, now, &count, &items)) break;
+    } else return error.RpcNotFinished;
+    if (g.seacast) |binding| seacast_inbound.frameEnd(g, binding, index, now.nanos());
+}
+
+fn joinSegment(g: *Gossipsub, index: u16) void {
+    _ = g.overlay.peerSubscription(&g.overlayContext(g.last_now_ms), index, segment_topic, true);
+}
+
+fn noScore(g: *Gossipsub) !void {
+    for (g.peers.scores.penalties) |count| try testing.expectEqual(@as(u64, 0), count);
+    try testing.expectEqual(@as(f64, 0), test_support.invalidDeliveries(g));
+    try testing.expectEqual(@as(u64, 0), g.counters.malformed_rpcs);
+}
+
+const Fixture = struct {
+    g: Gossipsub,
+    encoded: seacast_fixture.Encoded,
+    now: Now,
+    peers: [3]u16,
+
+    fn init(self: *Fixture, seed: u64) !void {
+        self.g = try Gossipsub.init(testing.allocator, devnetOptions());
+        errdefer self.g.deinit();
+        try test_support.subscribe(&self.g, segment_topic);
+        try test_support.subscribe(&self.g, payload_topic);
+        self.now = inSlot(10, 100);
+        self.g.last_now_ms = self.now.millis();
+        self.g.seacast.?.advance(self.now);
+        for (&self.peers, 0..) |*peer, at| {
+            peer.* = test_support.addPeer(&self.g, .{ .index = @intCast(at), .generation = 1 }, .v1_2).?.index;
+            joinSegment(&self.g, peer.*);
+        }
+        var body: [60_000]u8 = undefined;
+        seacast_fixture.fill(seed, &body);
+        self.encoded = try seacast_fixture.Encoded.init(testing.allocator, &body, 10, @splat(1));
+    }
+
+    fn deinit(self: *Fixture) void {
+        self.g.seacast.?.audit();
+        self.encoded.deinit(testing.allocator);
+        self.g.deinit();
+    }
+
+    fn chunk(self: *Fixture, peer: usize, index: u32) !void {
+        var data: seacast_fixture.Data = undefined;
+        try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(&self.g, self.peers[peer], .{ .data = self.encoded.message(index, &data), .topic = segment_topic }, self.now));
+    }
+};
+
+test "segment-topic control is not counted against the stock per-heartbeat quotas" {
+    var f: Fixture = undefined;
+    try f.init(1);
+    defer f.deinit();
+    const g = &f.g;
+    const binding = g.seacast.?;
+    const io = &g.sessions.rows[f.peers[1]].io;
+    try f.chunk(0, 0);
+    const group = f.encoded.id();
+    var rpc: RpcBuilder = .{};
+    defer rpc.deinit();
+    var string: [seacast_control.string_max]u8 = undefined;
+
+    const offer: seacast.Have = .initOffer(group, .singleton(1));
+    for (0..constants.max_ihave_per_heartbeat + 5) |round| {
+        rpc.reset();
+        try rpc.list(1, segment_topic, &.{seacast_control.writeOffer(&offer, &string)});
+        try receiveRpc(g, f.peers[1], try rpc.bytes(), f.now);
+        try testing.expectEqual(@as(u64, round + 1), binding.counters.offers_received);
+        try testing.expectEqual(@as(u16, 0), io.ihave_recv);
+    }
+    const stock: [20]u8 = @splat(3);
+    rpc.reset();
+    try rpc.list(1, payload_topic, &.{&stock});
+    try receiveRpc(g, f.peers[1], try rpc.bytes(), f.now);
+    try testing.expectEqual(@as(u16, 1), io.ihave_recv);
+    try testing.expectEqual(@as(u64, constants.max_ihave_per_heartbeat + 5), binding.counters.offers_received);
+
+    var ids: [603][]const u8 = undefined;
+    var holdings: [600][seacast_control.string_max]u8 = undefined;
+    for (ids[0..600], &holdings, 0..) |*id, *bytes, at| {
+        const holding: seacast.Have = .initHolding(group, .singleton(@intCast(at % 8)), false, false);
+        id.* = seacast_control.writeHolding(&holding, bytes);
+    }
+    const stock_ids = [_][20]u8{ @splat(4), @splat(5), @splat(6) };
+    for (ids[600..], &stock_ids) |*id, *bytes| id.* = bytes;
+    rpc.reset();
+    try rpc.list(5, null, &ids);
+    try receiveRpc(g, f.peers[1], try rpc.bytes(), f.now);
+    try testing.expectEqual(@as(u64, 600), binding.counters.holdings_received);
+    try testing.expectEqual(@as(u16, 3), io.idontwant_recv);
+    for (&stock_ids) |id| try testing.expect(g.sessions.suppresses(f.peers[1], id, f.now.millis()));
+
+    var wants: [100][seacast_control.want_bytes]u8 = undefined;
+    const want: seacast.Want = .initDirect(group, .empty);
+    for (ids[0..100], &wants, 0..) |*id, *bytes, at| {
+        bytes.* = seacast_control.writeWant(&want, @intCast(at % 8));
+        id.* = bytes;
+    }
+    for (ids[100..103], &stock_ids) |*id, *bytes| id.* = bytes;
+    const before = g.iwant_outcomes;
+    rpc.reset();
+    try rpc.list(2, null, ids[0..103]);
+    try receiveRpc(g, f.peers[1], try rpc.bytes(), f.now);
+    try testing.expectEqual(@as(u64, 100), binding.counters.wants_received);
+    var served: u64 = 0;
+    for (g.iwant_outcomes, before) |after, earlier| served += after - earlier;
+    try testing.expectEqual(@as(u64, 3), served);
+    try noScore(g);
+}
+
+test "an RPC's holdings reach the node after its asks, whatever their order on the wire" {
+    var f: Fixture = undefined;
+    try f.init(2);
+    defer f.deinit();
+    const g = &f.g;
+    const binding = g.seacast.?;
+    try f.chunk(0, 0);
+    const group = f.encoded.id();
+    var rpc: RpcBuilder = .{};
+    defer rpc.deinit();
+    var string: [seacast_control.string_max]u8 = undefined;
+    const holding: seacast.Have = .initHolding(group, .singleton(0), false, false);
+    const want: seacast.Want = .initDirect(group, .empty);
+    const ask = seacast_control.writeWant(&want, 0);
+    const claimed = @intFromEnum(PenaltyReason.asked_for_claimed_chunk);
+
+    try rpc.list(5, null, &.{seacast_control.writeHolding(&holding, &string)});
+    try rpc.list(2, null, &.{&ask});
+    try receiveRpc(g, f.peers[1], try rpc.bytes(), f.now);
+    seacast_inbound.drain(g, binding);
+    try testing.expectEqual(@as(u64, 0), binding.counters.penalties[claimed]);
+    try testing.expectEqual(@as(usize, 1), binding.node.holderCount(&group, 0));
+
+    // The holding is on record now: the same ask in a later RPC is of a chunk its asker claimed.
+    rpc.reset();
+    try rpc.list(2, null, &.{&ask});
+    try receiveRpc(g, f.peers[1], try rpc.bytes(), f.now);
+    seacast_inbound.drain(g, binding);
+    try testing.expectEqual(@as(u64, 1), binding.counters.penalties[claimed]);
+    try noScore(g);
+}
+
+test "an RPC in Prysm's packing is taken whole: one RPC, WANT version 1, chunk IDs in control" {
+    var f: Fixture = undefined;
+    try f.init(3);
+    defer f.deinit();
+    const g = &f.g;
+    const binding = g.seacast.?;
+    try f.chunk(0, 0);
+    const group = f.encoded.id();
+    var rpc: RpcBuilder = .{};
+    defer rpc.deinit();
+    var offer_bytes: [seacast_control.string_max]u8 = undefined;
+    var holding_bytes: [seacast_control.string_max]u8 = undefined;
+    var data: seacast_fixture.Data = undefined;
+    var frame: seacast_fixture.Frame = undefined;
+    const chunk_id = seacast.eth.payload.messageId(&binding.codec.inner.chunkId(&f.encoded.key(), 0, f.encoded.frame(0, &frame)));
+    var want_v1: [seacast_control.want_v1_bytes]u8 = undefined;
+    want_v1[0..5].* = "WANT\x01".*;
+    want_v1[5..37].* = f.encoded.key();
+    std.mem.writeInt(u32, want_v1[37..41], 0, .little);
+
+    try rpc.publish(segment_topic, f.encoded.message(1, &data));
+    try rpc.list(1, segment_topic, &.{ seacast_control.writeOffer(&.initOffer(group, .singleton(2)), &offer_bytes), &chunk_id });
+    try rpc.list(2, null, &.{ &want_v1, &chunk_id });
+    try rpc.list(5, null, &.{ seacast_control.writeHolding(&.initHolding(group, .singleton(1), false, false), &holding_bytes), &chunk_id });
+    try receiveRpc(g, f.peers[1], try rpc.bytes(), f.now);
+    seacast_inbound.drain(g, binding);
+
+    try testing.expect(binding.node.accepted(&group, 1));
+    try testing.expectEqual(@as(u64, 1), binding.counters.offers_received);
+    try testing.expectEqual(@as(u64, 1), binding.counters.wants_received);
+    try testing.expectEqual(@as(u64, 1), binding.counters.holdings_received);
+    try testing.expectEqual(@as(u64, 2), binding.counters.strings_ignored);
+    try testing.expectEqual(@as(u64, 1), binding.counters.unwanted_noted);
+    for (binding.counters.penalties) |count| try testing.expectEqual(@as(u64, 0), count);
+    try testing.expectEqual(@as(u16, 0), g.sessions.rows[f.peers[1]].io.ihave_recv);
+    try testing.expectEqual(@as(u16, 0), g.sessions.rows[f.peers[1]].io.idontwant_recv);
+    try noScore(g);
+    var answered = false;
+    const asker = binding.coreId(f.peers[1]).?;
+    for (0..8) |_| switch (binding.node.nextToSend(asker, binding.clock_ns, binding.catalog())) {
+        .send => |*entry| if (entry.chunk) |*chunk| {
+            answered = answered or (chunk.index == 0 and entry.solicited);
+        },
+        .again => {},
+        .wait, .empty => break,
+    };
+    try testing.expect(answered);
+}
+
+test "a flood of holdings is bounded by the frame's groups and leaves the stock quota whole" {
+    var f: Fixture = undefined;
+    try f.init(4);
+    defer f.deinit();
+    const g = &f.g;
+    const binding = g.seacast.?;
+    const io = &g.sessions.rows[f.peers[2]].io;
+    var rpc: RpcBuilder = .{};
+    defer rpc.deinit();
+    const per_list = constants.max_iwant_ids_per_rpc;
+    const strings = try testing.allocator.alloc([seacast_control.holding_fixed + 1]u8, per_list);
+    defer testing.allocator.free(strings);
+    const ids = try testing.allocator.alloc([]const u8, per_list);
+    defer testing.allocator.free(ids);
+    for (0..3) |list| {
+        for (strings, ids, 0..) |*bytes, *id, at| {
+            bytes.* = @splat(0);
+            bytes[0..5].* = "HAVE\x04".*;
+            std.mem.writeInt(u32, bytes[5..9], @intCast(list * per_list + at), .little);
+            bytes[seacast_control.holding_fixed] = 1;
+            id.* = bytes;
+        }
+        try rpc.list(5, null, ids);
+    }
+    const before = binding.counters;
+    try receiveRpc(g, f.peers[2], try rpc.bytes(), f.now);
+    seacast_inbound.drain(g, binding);
+    try testing.expectEqual(@as(u64, 3 * per_list), binding.counters.holdings_received - before.holdings_received);
+    try testing.expectEqual(@as(u64, 3 * per_list - 8), binding.counters.holdings_dropped);
+    try testing.expectEqual(@as(u16, 0), io.idontwant_recv);
+    try testing.expect(!binding.frames[f.peers[2]].touched);
+    binding.audit();
+
+    const stock: [20]u8 = @splat(8);
+    rpc.reset();
+    try rpc.list(5, null, &.{&stock});
+    try receiveRpc(g, f.peers[2], try rpc.bytes(), f.now);
+    try testing.expectEqual(@as(u16, 1), io.idontwant_recv);
+    try testing.expect(g.sessions.suppresses(f.peers[2], stock, f.now.millis()));
+    try noScore(g);
+}
+
+test "the segment topic's mesh is not scored for what it delivers" {
+    var options = devnetOptions();
+    options.score_params.topic = .{};
+    var g = try Gossipsub.init(testing.allocator, options);
+    defer g.deinit();
+    try test_support.subscribe(&g, segment_topic);
+    try test_support.subscribe(&g, payload_topic);
+    const segment = g.overlay.findTopic(segment_topic).?;
+    const whole = g.overlay.findTopic(payload_topic).?;
+    const scored = g.peers.scores.topic_params[whole];
+    const params = g.peers.scores.topic_params[segment];
+    try testing.expect(scored.mesh_delivery_weight < 0 and scored.mesh_delivery_threshold > 0 and scored.mesh_failure_weight < 0);
+    try testing.expectEqual(@as(f64, 0), params.mesh_delivery_weight);
+    try testing.expectEqual(@as(f64, 0), params.mesh_delivery_threshold);
+    try testing.expectEqual(@as(f64, 0), params.mesh_failure_weight);
+    try testing.expectEqual(scored.invalid_weight, params.invalid_weight);
+    try testing.expectEqual(scored.weight, params.weight);
+
+    const peer = test_support.addPeer(&g, .{ .index = 0, .generation = 1 }, .v1_2).?;
+    const row = g.logical(peer.index).index;
+    inline for (.{ segment, whole }) |topic| g.peers.scores.graft(row, topic, 1_000);
+    const later = 1_000 + scored.mesh_delivery_activation_ms + 60_000;
+    var breakdown: [constants.topics_cap]score_mod.TopicWeights = undefined;
+    var out: score_mod.Breakdown = .{ .topics = breakdown[0..g.peers.scores.topic_params.len] };
+    _ = g.peers.snapshotWeights(g.logical(peer.index), later, &out);
+    try testing.expect(out.topics[whole].p3 < 0);
+    try testing.expectEqual(@as(f64, 0), out.topics[segment].p3);
+    g.peers.scores.prune(row, segment, later);
+    g.peers.scores.prune(row, whole, later);
+    _ = g.peers.snapshotWeights(g.logical(peer.index), later + 1, &out);
+    try testing.expect(out.topics[whole].p3b < 0);
+    try testing.expectEqual(@as(f64, 0), out.topics[segment].p3b);
+}
+
+test "with the option off a segment message is of no topic and nothing of SEACAST is reachable" {
+    var g = try test_support.init(testing.allocator, .{ .random_seed = 1 });
+    defer g.deinit();
+    var inbox: test_support.Inbox = .{};
+    defer inbox.deinit();
+    inbox.attach(&g);
+    try test_support.subscribe(&g, payload_topic);
+    const peer = test_support.addPeer(&g, .{ .index = 0, .generation = 1 }, .v1_2).?;
+    const before = g.resourceSnapshot();
+    var frame: [200]u8 = @splat(0xab);
+    var compressed: [512]u8 = undefined;
+    const n = try @import("snappy").raw.compress(&frame, &compressed);
+    try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(&g, peer.index, .{ .data = compressed[0..n], .topic = segment_topic }, nowAt(10)));
+    try testing.expectError(error.UnknownTopic, g.publish(segment_topic, &frame, nowAt(11)));
+    try testing.expectEqual(before.store_entries, g.resourceSnapshot().store_entries);
+    try testing.expectEqual(before.pending_validations, g.resourceSnapshot().pending_validations);
+    try testing.expectEqual(@as(usize, 0), inbox.count);
+    try testing.expect(g.seacast == null);
+    try noScore(&g);
+    for (g.peers.scores.topic_params) |params| try testing.expectEqual(g.options.score_params.topic, params);
 }

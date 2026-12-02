@@ -176,8 +176,14 @@ pub const Overlay = struct {
     }
 
     fn topicParams(_: *const Overlay, context: *const Context, kind: topic_mod.Kind, slot: u64) score_mod.TopicParams {
-        if (context.options.topic_params) |*policies| return policies[@intFromEnum(kind)].atSlot(slot);
-        return context.options.score_params.topic;
+        var params = if (context.options.topic_params) |*policies| policies[@intFromEnum(kind)].atSlot(slot) else context.options.score_params.topic;
+        // SEACAST pushes a chunk to few of the mesh, so a mesh that delivers little is no fault.
+        if (kind == .execution_payload_segment) {
+            params.mesh_delivery_weight = 0;
+            params.mesh_delivery_threshold = 0;
+            params.mesh_failure_weight = 0;
+        }
+        return params;
     }
 
     /// Does not mutate protocol state or end event borrows. Commit must immediately follow acceptance.

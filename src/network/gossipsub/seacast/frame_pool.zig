@@ -204,6 +204,11 @@ pub const FramePool = struct {
         return .{ .base = self.baseAt(slots, index), .length = header.len, .generation = header.generation };
     }
 
+    /// A frame slot of `length` bytes.
+    pub fn acquireFrame(self: *FramePool, length: usize) ?Buffer {
+        return self.acquire(.frame, length);
+    }
+
     pub fn writable(self: *FramePool, buffer: *const Buffer) []u8 {
         const header = self.live(buffer);
         assert(header.state == .held and header.pins == 0);

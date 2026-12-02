@@ -10,6 +10,12 @@
 //! - The relation of the payload type with a peer is the topic's mesh: the peer
 //!   is meshed and subscribed (`TypeParams.host_relations`).
 //!
+//! - A gossipsub RPC is one frame of the node's, handed over in parts
+//!   (`Node.onFramePart`): a chunk, offers and asks as their items arrive, and
+//!   every holding at the frame's end, after the asks, with the `last` flag. The
+//!   holdings of an RPC are kept until then, those of one group as one: the node
+//!   adds a holding to what it has of the peer, so their union is what it takes.
+//!
 //! Everything is allocated in `create`. The binding keeps no allocator.
 //!
 //! The node's clock is the binding's: every call into the node bears the
@@ -20,7 +26,10 @@ const std = @import("std");
 const seacast = @import("seacast");
 const chain_mirror = @import("chain_mirror.zig");
 const config_mod = @import("config.zig");
+const control = @import("control.zig");
 const frame_pool = @import("frame_pool.zig");
+const wire = @import("wire.zig");
+const PeerRef = @import("../peer_book.zig").Ref;
 const DevnetFirstSeenDomain = @import("devnet_domain.zig").DevnetFirstSeenDomain;
 const time = @import("../../time.zig");
 const Schedule = @import("../../schedule.zig").Schedule;
@@ -112,6 +121,11 @@ const colour: seacast.Colour = 0;
 const no_session: u16 = std.math.maxInt(u16);
 /// Frame slots beyond what the node keeps: a frame being received and one being published.
 const frames_in_flight: u32 = 2;
+/// The groups whose holdings of one RPC are kept until its end: more than a peer holds
+/// chunks of at one time.
+pub const frame_holdings: usize = 8;
+/// Blocks installed or removed that the node had no room to take up yet.
+const chores_max: usize = 8;
 
 pub const Params = struct {
     /// Gossipsub's session rows.
@@ -137,17 +151,70 @@ pub const Counters = struct {
     relations_added: u64 = 0,
     relations_removed: u64 = 0,
     relations_refused: u64 = 0,
-    /// Penalties the node raised, by reason, taken and not yet applied to a score.
-    penalties_unmapped: [@typeInfo(seacast.PenaltyReason).@"enum".fields.len]u64 = @splat(0),
+    /// Penalties the node raised, by reason.
+    penalties: [@typeInfo(seacast.PenaltyReason).@"enum".fields.len]u64 = @splat(0),
     deliveries_unhandled: u64 = 0,
     unreachable_reports: u64 = 0,
     buffers_released: u64 = 0,
+    chunks_received: u64 = 0,
+    chunks_kept: u64 = 0,
+    /// Segment messages that are no chunk: over a frame's size, not snappy, or not a `Chunk`.
+    chunks_malformed: u64 = 0,
+    /// Chunks dropped for want of a free slot or of a core peer id.
+    chunks_refused: u64 = 0,
+    offers_received: u64 = 0,
+    wants_received: u64 = 0,
+    holdings_received: u64 = 0,
+    /// Holdings of an RPC past the groups kept until its end.
+    holdings_dropped: u64 = 0,
+    unwanted_noted: u64 = 0,
+    /// Control IDs on the segment topic that are no string this node reads.
+    strings_ignored: u64 = 0,
+    /// RPCs whose parts were settled when the next began: reset or abandoned before their end.
+    frames_abandoned: u64 = 0,
+    /// Penalties for a peer whose row the score table holds no more.
+    penalties_stale: u64 = 0,
+    chores_dropped: u64 = 0,
+};
+
+/// What became of a segment message.
+pub const ChunkVerdict = enum {
+    /// The node keeps the chunk's buffer.
+    kept,
+    /// A chunk the node did not keep: a duplicate, one refused or one deferred elsewhere.
+    dropped,
+    /// Not a chunk: the sender's fault.
+    malformed,
+    /// No slot, or no core peer id: nobody's fault.
+    refused,
+};
+
+/// A penalty the node raised, for the peer's score.
+pub const Penalised = struct {
+    /// Null: the peer's connection closed and its id was taken since.
+    ref: ?PeerRef,
+    reason: seacast.PenaltyReason,
+};
+
+const Frame = struct {
+    /// A part of the RPC at hand was given to the node.
+    touched: bool = false,
+    result: seacast.FrameResult = .{},
+    holdings: [frame_holdings]seacast.Have = undefined,
+    holdings_len: u8 = 0,
+};
+
+const Chore = union(enum) {
+    authority: seacast.Bytes32,
+    authenticated: seacast.GroupId,
+    ended: seacast.GroupId,
 };
 
 const Slot = struct {
     open: bool = false,
     core: ?PeerId = null,
     handle: seacast.GenerationPeerId = .{ .value = 0 },
+    ref: PeerRef = .{ .index = 0, .generation = 0 },
     node_id: NodeId = @splat(0),
     want_joined: bool = false,
     want_meshed: bool = false,
@@ -230,6 +297,12 @@ pub const Binding = struct {
     free_head: usize = 0,
     free_len: usize,
     session_of: []u16,
+    /// By core peer id: the connection that has it, or had it last, and its score row.
+    handles: []seacast.GenerationPeerId,
+    refs: []PeerRef,
+    frames: []Frame,
+    chores: [chores_max]Chore = undefined,
+    chores_len: usize = 0,
     clock_ns: Timestamp = 0,
     started: bool = false,
     /// `advance` left work of the node's for the next turn.
@@ -249,6 +322,7 @@ pub const Binding = struct {
         self.more = false;
         self.unsettled = false;
         self.counters = .{};
+        self.chores_len = 0;
 
         self.pool = try FramePool.init(allocator, sizes.pool);
         errdefer self.pool.deinit(allocator);
@@ -265,6 +339,15 @@ pub const Binding = struct {
         self.session_of = try allocator.alloc(u16, sizes.core_ids);
         errdefer allocator.free(self.session_of);
         @memset(self.session_of, no_session);
+        self.handles = try allocator.alloc(seacast.GenerationPeerId, sizes.core_ids);
+        errdefer allocator.free(self.handles);
+        @memset(self.handles, .{ .value = std.math.maxInt(u64) });
+        self.refs = try allocator.alloc(PeerRef, sizes.core_ids);
+        errdefer allocator.free(self.refs);
+        @memset(self.refs, .{ .index = 0, .generation = 0 });
+        self.frames = try allocator.alloc(Frame, params.sessions);
+        errdefer allocator.free(self.frames);
+        @memset(self.frames, .{});
 
         self.codec = .{ .inner = .init(&self.mirror, params.topic_name), .awaits_blocks = config.domain == .committed };
         self.policy = .init(&self.mirror, params.fork_digest);
@@ -287,6 +370,9 @@ pub const Binding = struct {
         assert(self.pool.freeCount(.frame) == self.pool.slotCount(.frame));
         assert(self.pool.freeCount(.body) == self.pool.slotCount(.body));
         self.node.deinit(allocator);
+        allocator.free(self.frames);
+        allocator.free(self.refs);
+        allocator.free(self.handles);
         allocator.free(self.session_of);
         allocator.free(self.free_ids);
         allocator.free(self.slots);
@@ -339,6 +425,8 @@ pub const Binding = struct {
             };
             slot.core = id;
             slot.handle = self.node.peerHandle(id);
+            self.handles[@intCast(id)] = slot.handle;
+            self.refs[@intCast(id)] = slot.ref;
             self.session_of[@intCast(id)] = session;
             return true;
         }
@@ -375,11 +463,13 @@ pub const Binding = struct {
         }
     }
 
-    /// A session opened for the peer whose libp2p peer id is `identity`.
-    pub fn peerOpened(self: *Binding, session: u16, identity: []const u8, now_ns: Timestamp) void {
+    /// A session opened for the peer whose libp2p peer id is `identity` and whose score row
+    /// is `ref`.
+    pub fn peerOpened(self: *Binding, session: u16, identity: []const u8, ref: PeerRef, now_ns: Timestamp) void {
         const slot = &self.slots[session];
         assert(!slot.open and slot.core == null);
-        slot.* = .{ .open = true };
+        slot.* = .{ .open = true, .ref = ref };
+        self.frames[session] = .{};
         std.crypto.hash.sha2.Sha256.hash(identity, &slot.node_id, .{});
         self.counters.peers_opened +|= 1;
         self.reconcile(session, self.stamp(now_ns));
@@ -395,6 +485,7 @@ pub const Binding = struct {
             self.pushFreeId(core);
         }
         slot.* = .{};
+        self.frames[session] = .{};
         self.counters.peers_closed +|= 1;
     }
 
@@ -409,6 +500,211 @@ pub const Binding = struct {
         self.reconcile(session, self.stamp(now_ns));
     }
 
+    // Receive (seacast-bindings.md 4)
+
+    /// A part of `session`'s RPC is about to be given: the parts of an RPC that ended
+    /// without `frameEnd`, as one whose stream was reset, are settled first.
+    pub fn frameBegin(self: *Binding, session: u16, now_ns: Timestamp) void {
+        if (!self.frames[session].touched) return;
+        self.counters.frames_abandoned +|= 1;
+        self.frameEnd(session, now_ns);
+    }
+
+    /// Gives `part` to the node as a part of `session`'s RPC that is not its last, and
+    /// empties it.
+    pub fn takePart(self: *Binding, session: u16, part: *Node.Rpc, now_ns: Timestamp) void {
+        const frame = &self.frames[session];
+        defer clearPart(part);
+        if (part.isEmpty()) return;
+        const core = self.slots[session].core orelse return;
+        frame.result = self.node.onFramePart(core, part, &frame.result, false, self.stamp(now_ns), self.catalog());
+        frame.touched = true;
+    }
+
+    fn clearPart(part: *Node.Rpc) void {
+        part.chunk = null;
+        part.joins.len = 0;
+        part.haves.len = 0;
+        part.wants.len = 0;
+        part.grafts.len = 0;
+        part.prunes.len = 0;
+        part.evidence = null;
+    }
+
+    /// A message on the segment topic: `data` is a peer's. Decompressed straight into a
+    /// slot, which goes back unless the node kept the chunk.
+    pub fn chunk(self: *Binding, session: u16, data: []const u8, now_ns: Timestamp) ChunkVerdict {
+        self.counters.chunks_received +|= 1;
+        if (self.slots[session].core == null) {
+            self.counters.chunks_refused +|= 1;
+            return .refused;
+        }
+        const buffer = switch (wire.decompress(&self.pool, data)) {
+            .frame => |buffer| buffer,
+            .size, .malformed => {
+                self.counters.chunks_malformed +|= 1;
+                return .malformed;
+            },
+            .exhausted => {
+                self.counters.chunks_refused +|= 1;
+                return .refused;
+            },
+        };
+        var part: Node.Rpc = .{};
+        part.chunk = self.codec.inner.read(buffer, 0) orelse {
+            self.pool.release(buffer);
+            self.counters.chunks_malformed +|= 1;
+            return .malformed;
+        };
+        self.takePart(session, &part, now_ns);
+        if (!self.frames[session].result.chunk_kept) {
+            self.pool.release(buffer);
+            return .dropped;
+        }
+        self.counters.chunks_kept +|= 1;
+        return .kept;
+    }
+
+    /// An ID of an IHAVE on the segment topic. One that is no offer is ignored.
+    pub fn offer(self: *Binding, session: u16, part: *Node.Rpc, entry: []const u8, now_ns: Timestamp) void {
+        const have = control.readOffer(object_type, entry) orelse {
+            self.counters.strings_ignored +|= 1;
+            return;
+        };
+        self.counters.offers_received +|= 1;
+        if (part.haves.isFull()) self.takePart(session, part, now_ns);
+        part.haves.push(have) catch unreachable;
+    }
+
+    /// An ID of an IWANT that is SEACAST's by its form. One that is no WANT, as a chunk's
+    /// ID, is ignored. The strings of one group and one set of flags are one WANT.
+    pub fn want(self: *Binding, session: u16, part: *Node.Rpc, entry: []const u8, now_ns: Timestamp) void {
+        const asked = control.readWant(object_type, entry, self.policy.type_params.route_hops) orelse {
+            self.counters.strings_ignored +|= 1;
+            return;
+        };
+        self.counters.wants_received +|= 1;
+        const index = asked.bits.firstIndex().?;
+        for (part.wants.slice()) |*held| {
+            if (!held.group.eql(&asked.group)) continue;
+            if (held.standing != asked.standing or held.probe != asked.probe or held.hops != asked.hops) continue;
+            _ = held.bits.setChecked(index);
+            return;
+        }
+        if (part.wants.isFull()) self.takePart(session, part, now_ns);
+        part.wants.push(asked) catch unreachable;
+    }
+
+    /// An ID of an IDONTWANT that is SEACAST's by its form: a holding, kept until the
+    /// RPC's end, or a chunk's ID, which its sender does not want.
+    pub fn holding(self: *Binding, session: u16, entry: []const u8) void {
+        const frame = &self.frames[session];
+        const have = control.readHolding(object_type, entry) orelse {
+            const id = payload.chunkIdOf(object_type, entry) orelse {
+                self.counters.strings_ignored +|= 1;
+                return;
+            };
+            const core = self.slots[session].core orelse return;
+            if (self.node.noteUnwanted(core, id)) self.counters.unwanted_noted +|= 1;
+            return;
+        };
+        self.counters.holdings_received +|= 1;
+        if (self.slots[session].core == null) return;
+        frame.touched = true;
+        for (frame.holdings[0..frame.holdings_len]) |*held| {
+            if (!held.group.eql(&have.group)) continue;
+            for (&held.bits.words, have.bits.words) |*word, told| word.* |= told;
+            held.claim_all = held.claim_all or have.claim_all;
+            held.complete = held.complete or have.complete;
+            return;
+        }
+        if (frame.holdings_len == frame_holdings) {
+            self.counters.holdings_dropped +|= 1;
+            return;
+        }
+        frame.holdings[frame.holdings_len] = have;
+        frame.holdings_len += 1;
+    }
+
+    /// `session`'s RPC has no more items: its holdings go to the node, after every ask
+    /// of it, in the part that is its last.
+    pub fn frameEnd(self: *Binding, session: u16, now_ns: Timestamp) void {
+        const frame = &self.frames[session];
+        if (!frame.touched) return;
+        defer frame.* = .{};
+        const core = self.slots[session].core orelse return;
+        var part: Node.Rpc = .{};
+        comptime assert(frame_holdings <= seacast.max_entry_control);
+        for (frame.holdings[0..frame.holdings_len]) |have| part.haves.push(have) catch unreachable;
+        _ = self.node.onFramePart(core, &part, &frame.result, true, self.stamp(now_ns), self.catalog());
+    }
+
+    /// The next penalty the node raised, with the score row of its peer.
+    pub fn popPenalty(self: *Binding) ?Penalised {
+        const penalty = self.node.popPenalty() orelse return null;
+        self.counters.penalties[@intFromEnum(penalty.reason)] +|= 1;
+        const id: usize = @intCast(penalty.peer.peerId());
+        if (id >= self.handles.len or self.handles[id].value != penalty.peer.value) {
+            self.counters.penalties_stale +|= 1;
+            return .{ .ref = null, .reason = penalty.reason };
+        }
+        return .{ .ref = self.refs[id], .reason = penalty.reason };
+    }
+
+    // The chain (seacast-lite.md 4.2)
+
+    /// The host validated and applied the block `root` of `slot`, whose bid commits the
+    /// descriptor with `group_id`, if any: the copies that named it are taken up.
+    pub fn blockInstalled(self: *Binding, root: seacast.Bytes32, slot: u64, group_id: ?seacast.Bytes32, now_ns: Timestamp) void {
+        self.mirror.installBlock(root, slot, group_id);
+        if (self.config.domain != .committed) return;
+        _ = self.stamp(now_ns);
+        self.chore(.{ .authority = root });
+        if (group_id) |id| self.chore(.{ .authenticated = payload.topicGroup(object_type, payload.groupKey(&id, slot)) });
+    }
+
+    /// The block `root` left the chain: a group it alone committed ends.
+    pub fn blockRemoved(self: *Binding, root: seacast.Bytes32, now_ns: Timestamp) void {
+        const committed = self.mirror.commitment(&root);
+        self.mirror.removeBlock(&root);
+        if (committed != .committed) return;
+        const key = payload.groupKey(&committed.committed.group_id, committed.committed.slot);
+        if (self.mirror.commits(&key)) return;
+        _ = self.stamp(now_ns);
+        self.chore(.{ .ended = payload.topicGroup(object_type, key) });
+    }
+
+    fn chore(self: *Binding, what: Chore) void {
+        if (self.runChore(what)) return;
+        if (self.chores_len == chores_max) {
+            self.counters.chores_dropped +|= 1;
+            return;
+        }
+        self.chores[self.chores_len] = what;
+        self.chores_len += 1;
+    }
+
+    /// False: the node has no room for it now, and takes it after an `advance`.
+    fn runChore(self: *Binding, what: Chore) bool {
+        const now_ns = self.clock_ns;
+        switch (what) {
+            .authority => |root| self.node.onAuthorityInstalled(root, now_ns, self.catalog()) catch return false,
+            .authenticated => |group| self.node.onGroupsAuthenticated(&.{group}, now_ns, self.catalog()) catch return false,
+            .ended => |group| self.node.endGroup(group, now_ns) catch return false,
+        }
+        return true;
+    }
+
+    fn runChores(self: *Binding) void {
+        var kept: usize = 0;
+        for (self.chores[0..self.chores_len]) |what| {
+            if (self.runChore(what)) continue;
+            self.chores[kept] = what;
+            kept += 1;
+        }
+        self.chores_len = kept;
+    }
+
     /// The node's timers and the work its calls left, within the turn's
     /// budget, and the sessions whose state the node would not yet take.
     pub fn advance(self: *Binding, now: time.Now) void {
@@ -420,6 +716,8 @@ pub const Binding = struct {
         }
         const result = self.node.advance(now_ns, self.config.advance_budget, self.catalog());
         self.more = result.due or result.reclaiming or result.upkeep or result.prompt;
+        self.runChores();
+        self.more = self.more or self.chores_len > 0;
         if (!self.unsettled) return;
         self.unsettled = false;
         for (0..self.slots.len) |session| self.reconcile(@intCast(session), now_ns);
@@ -430,8 +728,7 @@ pub const Binding = struct {
     pub fn drain(self: *Binding) void {
         const cap = &self.node.config.capacities;
         for (0..cap.max_penalties + 1) |_| {
-            const penalty = self.node.popPenalty() orelse break;
-            self.counters.penalties_unmapped[@intFromEnum(penalty.reason)] +|= 1;
+            _ = self.popPenalty() orelse break;
         } else unreachable;
         const buffers = @as(usize, self.pool.slotCount(.frame)) + self.pool.slotCount(.body);
         for (0..buffers + 1) |_| {
@@ -495,5 +792,6 @@ pub const Binding = struct {
 };
 
 test {
+    _ = @import("binding_receive_test.zig");
     _ = @import("binding_test.zig");
 }

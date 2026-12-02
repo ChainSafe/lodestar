@@ -15,6 +15,7 @@ const Version = sessions_mod.Version;
 const assert = std.debug.assert;
 const logging = @import("../logging.zig");
 const outbox = @import("outbox.zig");
+const seacast_inbound = @import("seacast/inbound.zig");
 
 const Handle = Engine.Handle;
 const StreamHandle = Engine.StreamHandle;
@@ -263,6 +264,7 @@ fn readPeer(self: *Gossipsub, engine: *Engine, index: u16, io: *PeerIo, turn: *T
                 return;
             };
             if (done != .done) return;
+            if (self.seacast) |binding| seacast_inbound.frameEnd(self, binding, index, now.nanos());
             _ = self.sessions.finishFrame(io);
             if (!self.acceptsRpc(index, now)) {
                 resetInbound(self, engine, index);

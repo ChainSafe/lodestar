@@ -14,6 +14,8 @@ pub const ActiveRpc = struct {
     completed_ms: ?u64 = null,
     reader: protobuf.RpcReader,
     ihave_allowed: ?bool = null,
+    /// The SEACAST binding was given a part of this RPC.
+    seacast: bool = false,
     item: ?protobuf.RpcReader.ItemRange = null,
     pub fn consumeItem(self: *ActiveRpc) void {
         self.item = null;
