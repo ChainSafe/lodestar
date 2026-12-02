@@ -127,12 +127,6 @@ pub const Shape = struct {
     k: u32,
 };
 
-/// `pct` percent of `total`, rounded up.
-pub fn share(total: u32, pct: u8) u32 {
-    const scaled = (@as(u64, total) * pct + 99) / 100;
-    return std.math.cast(u32, scaled) orelse std.math.maxInt(u32);
-}
-
 pub const Ask = struct {
     group: GroupId = .{},
     index: u32 = 0,

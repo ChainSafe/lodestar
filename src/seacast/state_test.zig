@@ -181,8 +181,6 @@ test "relations count and are read by word" {
     try testing.expectEqual(@as(u64, 2), relations.word(.{ 0, 0, 1 }, 2));
     try testing.expectEqual(@as(u64, 2), relations.familyWord(0, 0, 2, 0));
     try testing.expectEqual(@as(usize, 2), relations.count(.{ 0, 0, 1 }));
-    try testing.expect(relations.anyColour(129, 0, 0, 2));
-    try testing.expect(!relations.anyColour(129, 0, 0, 1));
     try testing.expect(relations.related(1) and !relations.related(2));
 
     var of_type: usize = 0;
@@ -347,7 +345,7 @@ test "a peer's queue has room across both lanes" {
     try testing.expect(queue.isEmpty() and queue.hasRoom());
     try queue.urgent.pushBack(.{ .item = .fromJoin(.{}), .epoch = 1 });
     try queue.normal.push(.{ .item = .{ .chunk = .{ .group = group(1), .index = 0, .solicited = false } }, .epoch = 1 });
-    try testing.expect(!queue.hasRoom() and queue.hasChunks());
+    try testing.expect(!queue.hasRoom());
     try testing.expectEqual(@as(usize, 2), queue.len());
     try testing.expectEqual(@as(usize, 3), queue.owed_relations.capacity());
     const chunk = queue.normal.constSlice()[0];
@@ -431,15 +429,13 @@ test "every peer has its share of the pairs" {
     var held_pairs = try makePairs(8, 0, 4);
     defer held_pairs.deinit();
     const pairs = &held_pairs.pairs;
-    try pairs.addServed(.{ 1, group(1) });
-    try pairs.addServed(.{ 1, group(2) });
+    try pairs.setOfferAt(.{ 1, group(1) }, 5);
+    try pairs.setOfferAt(.{ 1, group(2) }, 5);
     try testing.expect(!pairs.hasRoom(.{ 1, group(3) }));
-    try testing.expectError(error.Full, pairs.addServed(.{ 1, group(3) }));
     try testing.expectError(error.Full, pairs.setOfferAt(.{ 1, group(3) }, 5));
     try testing.expectError(error.Full, pairs.setProbeServed(.{ 1, group(3) }));
-    try pairs.addServed(.{ 1, group(1) });
-    try testing.expectEqual(@as(usize, 2), pairs.served(.{ 1, group(1) }));
-    try pairs.addServed(.{ 2, group(3) });
+    try pairs.setOfferAt(.{ 1, group(1) }, 6);
+    try pairs.setOfferAt(.{ 2, group(3) }, 5);
     try testing.expectEqual(@as(usize, 2), pairs.countOf(1));
     try testing.expectEqual(@as(usize, 3), pairs.len());
 }
@@ -465,7 +461,6 @@ test "pairs are found by their group, and a pair left with nothing goes" {
     try expectBits(.singleton(1), pairs.offered(.{ 1, g }));
     try expectBits(.singleton(3), pairs.offered(.{ 3, g }));
     try expectBits(.singleton(3), pairs.takeOffered(.{ 3, g }));
-    try testing.expect(pairs.offerAt(.{ 3, g }) == null);
     try testing.expectEqual(@as(usize, 2), pairs.len());
     try testing.expect(pairs.takeOffered(.{ 3, g }) == null);
 

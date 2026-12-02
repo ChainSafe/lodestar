@@ -60,14 +60,6 @@ test "direction" {
     try testing.expect(types.Direction.both.includesIn() and types.Direction.both.includesOut());
 }
 
-test "share rounds up and saturates" {
-    try testing.expectEqual(@as(u32, 0), types.share(0, 50));
-    try testing.expectEqual(@as(u32, 5), types.share(9, 50));
-    try testing.expectEqual(@as(u32, 9), types.share(9, 100));
-    try testing.expectEqual(@as(u32, 1), types.share(1, 1));
-    try testing.expectEqual(@as(u32, std.math.maxInt(u32)), types.share(std.math.maxInt(u32), 255));
-}
-
 test "durations" {
     try testing.expectEqual(@as(types.Duration, 400_000_000), types.millis(400));
     try testing.expectEqual(@as(types.Duration, 12_000_000_000), types.seconds(12));

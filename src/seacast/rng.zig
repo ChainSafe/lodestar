@@ -1,7 +1,5 @@
 const std = @import("std");
 
-const InlineVec = @import("collections.zig").InlineVec;
-
 /// The helpers below take any `rng` with `nextU64(*Rng) u64`, by pointer.
 pub const SplitMix64 = struct {
     state: u64,
@@ -25,11 +23,6 @@ pub fn below(rng: anytype, n: u64) u64 {
     return if (n == 0) 0 else draw % n;
 }
 
-/// A draw in `[low, high)`, or `low` where the range is empty.
-pub fn uniform(rng: anytype, low: u64, high: u64) u64 {
-    return low + below(rng, high -| low);
-}
-
 /// Fisher-Yates, from the last element down.
 pub fn shuffle(rng: anytype, comptime T: type, items: []T) void {
     var i = items.len;
@@ -46,20 +39,6 @@ pub fn sampleInPlace(rng: anytype, comptime T: type, items: []T, k: usize) void 
         const j: usize = i + @as(usize, @intCast(below(rng, items.len - i)));
         std.mem.swap(T, &items[i], &items[j]);
     }
-}
-
-/// A sample of up to `k` of the first `cap` elements of `items`.
-pub fn sampleWithoutReplacement(
-    rng: anytype,
-    comptime T: type,
-    comptime cap: usize,
-    items: []const T,
-    k: usize,
-) InlineVec(T, cap) {
-    var pool: InlineVec(T, cap) = .fromSlice(items);
-    sampleInPlace(rng, T, pool.slice(), k);
-    pool.truncate(k);
-    return pool;
 }
 
 pub fn choice(rng: anytype, comptime T: type, items: []const T) ?*const T {

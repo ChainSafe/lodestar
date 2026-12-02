@@ -160,13 +160,6 @@ pub const PeerQueue = struct {
     pub fn hasRoom(self: *const PeerQueue) bool {
         return self.len() < self.max_entries;
     }
-
-    pub fn hasChunks(self: *const PeerQueue) bool {
-        for (self.normal.constSlice()) |waiting| {
-            if (waiting.item.isChunk()) return true;
-        }
-        return false;
-    }
 };
 
 /// Indices of groups of more than one chunk owed to peers. Every peer has
@@ -446,15 +439,6 @@ pub const Relations = struct {
 
     pub fn count(self: *const Relations, set: RelationSet) usize {
         return self.sets.count(set);
-    }
-
-    /// Whether `peer` is in the relation of a type and family in any of its
-    /// `m` colours.
-    pub fn anyColour(self: *const Relations, peer: PeerId, t: TypeId, fam: FamilyId, m: Colour) bool {
-        for (0..m) |c| {
-            if (self.sets.contains(.{ t, fam, @intCast(c) }, peer)) return true;
-        }
-        return false;
     }
 
     /// Whether `peer` is in any relation. A walk over the keys.
@@ -1711,7 +1695,6 @@ const Pair = struct {
     wide: u32 = no_wide,
     have_ttl: u32 = 0,
     push_ttl: u32 = 0,
-    served: u32 = 0,
     /// The heartbeat that last counted this pair down.
     beat: u32 = 0,
     first_push: Timestamp = 0,
@@ -1730,8 +1713,7 @@ const Pair = struct {
     }
 
     fn isEmpty(self: *const Pair) bool {
-        return self.present == 0 and self.served == 0 and
-            !self.flags.offer_at and !self.flags.probe_served and self.claim == 0;
+        return self.present == 0 and !self.flags.offer_at and !self.flags.probe_served and self.claim == 0;
     }
 };
 
@@ -2075,21 +2057,6 @@ pub const Pairs = struct {
         if (value.isEmpty()) return;
         const merged = (self.bits(key, .offered_to) orelse Bitmap.empty).bitOr(value);
         _ = try self.put(key, .offered_to, &merged);
-    }
-
-    pub fn served(self: *const Pairs, key: PairKey) usize {
-        const pair = self.recs.get(key) orelse return 0;
-        return pair.served;
-    }
-
-    pub fn addServed(self: *Pairs, key: PairKey) Error!void {
-        const pair = try self.rec(key);
-        pair.served +|= 1;
-    }
-
-    pub fn offerAt(self: *const Pairs, key: PairKey) ?Timestamp {
-        const pair = self.recs.get(key) orelse return null;
-        return if (pair.flags.offer_at) pair.offer_at else null;
     }
 
     pub fn setOfferAt(self: *Pairs, key: PairKey, at: Timestamp) Error!void {

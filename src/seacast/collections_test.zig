@@ -33,8 +33,7 @@ test "inline vec push, remove, retain" {
     try testing.expectEqual(@as(u32, 2), v.remove(1));
     try testing.expectEqualSlices(u32, &.{ 1, 3, 4 }, v.constSlice());
     try testing.expectEqual(@as(u32, 4), v.remove(2));
-    v.extendFromSlice(&.{ 6, 7, 8, 9 });
-    try testing.expectEqualSlices(u32, &.{ 1, 3, 6, 7 }, v.constSlice());
+    for ([_]u32{ 6, 7 }) |item| try v.push(item);
 
     v.retain({}, isOdd);
     try testing.expectEqualSlices(u32, &.{ 1, 3, 7 }, v.constSlice());
@@ -48,12 +47,7 @@ test "inline vec push, remove, retain" {
 
 test "inline vec set operations and equality" {
     const Vec = InlineVec(u32, 3);
-    var v = Vec.singleton(5);
-    try testing.expect(try v.insertUnique(6));
-    try testing.expect(!try v.insertUnique(5));
-    try testing.expect(try v.insertUnique(7));
-    try testing.expect(!try v.insertUnique(7));
-    try testing.expectError(error.Full, v.insertUnique(8));
+    var v = Vec.fromSlice(&.{ 5, 6, 7 });
     try testing.expect(v.contains(6));
     try testing.expectEqual(@as(?usize, 2), v.position(7));
     try testing.expect(v.removeItem(6));
@@ -733,13 +727,6 @@ test "a deque keeps what retain accepts, in order, and a vec swaps on removal" {
     try testing.expectEqual(@as(u32, 3), q.popFront().?);
     try testing.expectEqual(@as(u32, 5), q.popFront().?);
     try testing.expectEqual(@as(u32, 7), q.popFront().?);
-
-    var v = try PreallocVec(u32).init(testing.allocator, 4);
-    defer v.deinit(testing.allocator);
-    for (0..4) |i| try v.push(@intCast(i));
-    try testing.expectEqual(@as(u32, 1), v.swapRemove(1));
-    try testing.expectEqualSlices(u32, &.{ 0, 3, 2 }, v.constSlice());
-    try testing.expectEqual(@as(u32, 2), v.swapRemove(2));
 }
 
 test "a slab keeps its live peers as a bitmask" {

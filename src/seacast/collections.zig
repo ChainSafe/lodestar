@@ -125,13 +125,6 @@ pub fn InlineVec(comptime T: type, comptime cap: usize) type {
             self.len += 1;
         }
 
-        /// Appends the items that fit.
-        pub fn extendFromSlice(self: *Self, items: []const T) void {
-            const n = @min(items.len, cap - self.len);
-            @memcpy(self.data[self.len..][0..n], items[0..n]);
-            self.len += n;
-        }
-
         /// `index` must be below `len`.
         pub fn remove(self: *Self, index: usize) T {
             assert(index < self.len);
@@ -169,13 +162,6 @@ pub fn InlineVec(comptime T: type, comptime cap: usize) type {
 
         pub fn contains(self: *const Self, item: T) bool {
             return self.position(item) != null;
-        }
-
-        /// `true` if added, `false` if it was there.
-        pub fn insertUnique(self: *Self, item: T) Error!bool {
-            if (self.contains(item)) return false;
-            try self.push(item);
-            return true;
         }
 
         pub fn removeItem(self: *Self, item: T) bool {
@@ -247,15 +233,6 @@ pub fn PreallocVec(comptime T: type) type {
             const item = self.buf[index];
             std.mem.copyForwards(T, self.buf[index .. self.len - 1], self.buf[index + 1 .. self.len]);
             self.len -= 1;
-            return item;
-        }
-
-        /// `index` must be below `len`. The last item takes its place.
-        pub fn swapRemove(self: *Self, index: usize) T {
-            assert(index < self.len);
-            const item = self.buf[index];
-            self.len -= 1;
-            self.buf[index] = self.buf[self.len];
             return item;
         }
 
