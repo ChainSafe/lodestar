@@ -24,7 +24,7 @@ import {
   isStatePostGloas,
 } from "@lodestar/state-transition";
 import {Slot, phase0, ssz} from "@lodestar/types";
-import {Logger, toRootHex} from "@lodestar/utils";
+import {Logger, fromHex, toRootHex} from "@lodestar/utils";
 import {GENESIS_SLOT} from "../../constants/index.js";
 import {Metrics} from "../../metrics/index.js";
 import {ChainEvent, ChainEventEmitter} from "../emitter.js";
@@ -224,9 +224,9 @@ export function initializeNativeForkChoice(
   const {blockHeader, checkpoint} = state.computeAnchorCheckpoint();
   const anchorRoot = toRootHex(checkpoint.root);
   const isPostGloas = isStatePostGloas(state);
-  // A pre-Gloas block whose state is past the fork carries its own payload, which the first Gloas block extends
-  const bid =
-    isPostGloas && config.getForkSeq(blockHeader.slot) >= ForkSeq.gloas ? state.latestExecutionPayloadBid : null;
+  // A state upgraded to Gloas through skipped slots still holds a pre-Gloas block, which carried its own payload
+  const isPostGloasAnchor = isPostGloas && config.getForkSeq(blockHeader.slot) >= ForkSeq.gloas;
+  const bid = isPostGloasAnchor ? state.latestExecutionPayloadBid : null;
   const hasPayload = isStatePostBellatrix(state) && state.isExecutionStateType && state.isMergeTransitionComplete;
   // The state caches the bid of its latest block, except at genesis: the genesis block carries no bid
   const anchorBid = blockHeader.slot === GENESIS_SLOT ? null : bid;
@@ -310,12 +310,12 @@ export function initializeNativeForkChoice(
           executionPayloadGasLimit: isPostGloas ? 0 : state.latestExecutionPayloadHeader.gasLimit,
           // A Gloas payload is judged when its envelope arrives, the genesis one included
           executionStatus:
-            blockHeader.slot === GENESIS_SLOT && !isPostGloas ? ExecutionStatus.Valid : ExecutionStatus.Syncing,
+            blockHeader.slot === GENESIS_SLOT && !isPostGloasAnchor ? ExecutionStatus.Valid : ExecutionStatus.Syncing,
         }
       : {executionPayloadBlockHash: null, executionStatus: ExecutionStatus.PreMerge}),
 
     dataAvailabilityStatus: DataAvailabilityStatus.PreData,
-    payloadStatus: bid !== null ? PayloadStatus.PENDING : PayloadStatus.FULL,
+    payloadStatus: isPostGloasAnchor ? PayloadStatus.PENDING : PayloadStatus.FULL,
     parentBlockHash: bid === null ? null : toRootHex(bid.parentBlockHash),
   };
 
@@ -379,13 +379,12 @@ export function initializeNativeForkChoice(
       justifiedCheckpoint: isFinalizedState ? state.currentJustifiedCheckpoint : justifiedCheckpoint,
       finalizedCheckpoint: isFinalizedState ? state.finalizedCheckpoint : finalizedCheckpoint,
       unfinalizedAncestors: isFinalizedState ? undefined : unfinalizedAncestors,
-      payloadBlockHash: !hasPayload
-        ? null
-        : bid !== null
-          ? (anchorBid?.blockHash ?? null)
-          : isPostGloas
-            ? state.latestBlockHash
-            : state.latestExecutionPayloadHeader.blockHash,
+      // A pre-Gloas block delivered the payload its state stands on
+      payloadBlockHash: isPostGloasAnchor
+        ? (anchorBid?.blockHash ?? null)
+        : block.executionPayloadBlockHash === null
+          ? null
+          : fromHex(block.executionPayloadBlockHash),
       bidParentBlockHash: anchorBid?.parentBlockHash ?? null,
     },
     metrics,
