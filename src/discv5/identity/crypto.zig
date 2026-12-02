@@ -168,3 +168,7 @@ comptime {
     std.debug.assert(rfc6979_candidates_max <= 1_024);
     std.debug.assert(@sizeOf(KeyPair) <= 256);
 }
+
+test {
+    _ = @import("crypto_test.zig");
+}
