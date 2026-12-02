@@ -227,6 +227,7 @@ pub fn init(allocator: Allocator, options: Options) InitError!Gossipsub {
         .overlay = overlay,
         .seacast = seacast,
     };
+    if (seacast) |binding| result.messages.awaited = .{ .context = binding, .contains = seacast_binding.Binding.awaitsVerdict };
     result.options.ip_allowlist = &.{};
     result.options.topic_policy = &.{};
     return result;
@@ -406,7 +407,7 @@ pub fn publishWithOptions(self: *Gossipsub, topic_str: []const u8, ssz: []const 
     const h = self.messages.publish(id, topic, match.kind, topic_str, self.msg_scratch[0..clen], now_ms, self.cycle.epoch) orelse return error.ResourceExhausted;
     self.topic_metrics.get(topic_str).published +|= 1;
     _ = self.recovery.resolve(&self.peers, id);
-    const result = self.deliver(&recipients, h, null, now_ms);
+    const result = self.deliver(&recipients, h, .publication, null, now_ms);
     self.topic_metrics.get(topic_str).published_bytes +|= @as(u64, result.queued) * @as(u64, clen);
     return result;
 }
@@ -426,7 +427,7 @@ pub fn report(self: *Gossipsub, handle: ValidationHandle, verdict: Verdict, now:
             if (trace.selected(topic.name.kind, applied.id)) std.log.scoped(.network_gossip_trace).info("validation message_id={x} kind={s} verdict={s} admitted_ms={d}", .{ applied.id, @tagName(topic.name.kind), @tagName(applied.verdict), applied.admitted_ms });
         };
         if (applied.forward) |forward| {
-            if (self.deliver(self.overlay.mesh(forward.topic), forward.message, forward.source, now_ms).queued > 0) self.topic_metrics.get(applied.topicString()).forwarded +|= 1;
+            if (self.deliver(self.overlay.mesh(forward.topic), forward.message, .forward, forward.source, now_ms).queued > 0) self.topic_metrics.get(applied.topicString()).forwarded +|= 1;
         }
     }
     return result.outcome();
@@ -437,22 +438,24 @@ pub fn cancel(self: *Gossipsub, handle: ValidationHandle, now: Now) bool {
     return self.messages.cancel(&self.peers, handle, self.last_now_ms);
 }
 
-fn deliver(self: *Gossipsub, peers: *const sessions_mod.PeerSet, h: storage.Handle, source: ?validation_mod.PeerRef, now_ms: u64) PublishOutcome {
+/// `source`: the peer a forward came from, or null for one rebuilt from SEACAST chunks.
+fn deliver(self: *Gossipsub, peers: *const sessions_mod.PeerSet, h: storage.Handle, origin: delivery.Origin, source: ?validation_mod.PeerRef, now_ms: u64) PublishOutcome {
+    assert(origin != .iwant and (source == null or origin == .forward));
     const id = self.messages.store.get(h).?.id;
     const attribution = if (source != null) self.messages.validation.find(id, now_ms) else null;
     var result: PublishOutcome = .{};
-    const origin: delivery.Origin = if (source == null) .publication else .forward;
     var recipients = peers.*;
     const topic = self.overlay.findTopic(self.messages.store.get(h).?.topicString()).?;
-    if (source != null) for (self.sessions.rows, 0..) |*row, peer| {
+    if (origin == .forward) for (self.sessions.rows, 0..) |*row, peer| {
         if (row.active and self.peers.rows[row.logical.index].direct and self.overlay.subscribers(topic).isSet(peer)) recipients.set(peer);
     };
     var it = recipients.iterator(.{});
     next_peer: while (it.next()) |peer| {
         const index: u16 = @intCast(peer);
         if (!self.sessions.rows[index].active or self.sessions.rows[index].outbound == .closing) continue;
+        if (origin == .forward and self.sessions.suppresses(index, id, now_ms)) continue;
         if (source) |p| {
-            if (std.meta.eql(p, self.logical(index)) or self.sessions.suppresses(index, id, now_ms)) continue;
+            if (std.meta.eql(p, self.logical(index))) continue;
             if (attribution) |entry| for (entry.duplicates[0..entry.duplicate_len]) |duplicate| {
                 if (std.meta.eql(duplicate.peer, self.logical(index))) continue :next_peer;
             };
@@ -477,15 +480,50 @@ fn deliver(self: *Gossipsub, peers: *const sessions_mod.PeerSet, h: storage.Hand
 }
 
 /// The application's verdict on a decoded SEACAST body it was delivered
-/// (`MessageSink.deliver`): the body's slot is free, and a `reject` drops its group.
+/// (`MessageSink.deliver`): the body's slot is free, and a `reject` drops its group. An
+/// accepted body is a message of the whole payload's topic from here on: known, kept in
+/// the history and forwarded to the topic's mesh. One rejected or ignored leaves nothing
+/// behind, so a whole copy that comes later is validated on its own.
 /// False: no such body is out, as one whose deadline passed.
 pub fn reportBody(self: *Gossipsub, token: BodyToken, verdict: Verdict, now: Now) bool {
     const binding = self.seacast orelse return false;
-    return binding.bodyDone(token, switch (verdict) {
-        .accept => .accepted,
-        .reject => .rejected,
-        .ignore => .ignored,
-    }, now.nanos());
+    self.last_now_ms = @max(self.last_now_ms, now.millis());
+    if (verdict != .accept) return binding.bodyDone(token, if (verdict == .reject) .rejected else .ignored, now.nanos());
+    const body = binding.bodyOf(token) orelse return false;
+    const accepted: AcceptedBody = .{ .id = body.id, .topic = body.topic, .group = token.group, .whole_from = body.whole_from };
+    const compressed: ?usize = snappy.raw.compress(body.bytes(), self.msg_scratch) catch null;
+    const done = binding.bodyDone(token, .accepted, now.nanos());
+    assert(done);
+    self.admitBody(binding, &accepted, if (compressed) |len| self.msg_scratch[0..len] else null);
+    return true;
+}
+
+const AcceptedBody = struct {
+    id: MessageId,
+    topic: u16,
+    group: @import("seacast").GroupId,
+    whole_from: seacast_binding.SessionSet,
+};
+
+/// The mesh peers that are not known to have the body: those that sent it whole meanwhile,
+/// and those that told the node they hold its group whole, have it.
+fn admitBody(self: *Gossipsub, binding: *const seacast_binding.Binding, body: *const AcceptedBody, compressed: ?[]const u8) void {
+    const now_ms = self.last_now_ms;
+    if (self.messages.known(body.id, now_ms)) return;
+    const name = self.overlay.topicString(body.topic);
+    const stored = if (compressed) |bytes| self.messages.publish(body.id, body.topic, .execution_payload, name, bytes, now_ms, self.cycle.epoch) else null;
+    const h = stored orelse {
+        _ = self.messages.seen.add(body.id, now_ms);
+        return;
+    };
+    _ = self.recovery.resolve(&self.peers, body.id);
+    if (!self.overlay.subscribed(body.topic)) return;
+    var recipients = self.overlay.mesh(body.topic).differenceWith(body.whole_from);
+    var it = self.overlay.mesh(body.topic).iterator(.{});
+    while (it.next()) |peer| {
+        if (binding.holdsWhole(@intCast(peer), &body.group)) recipients.unset(peer);
+    }
+    if (self.deliver(&recipients, h, .forward, null, now_ms).queued > 0) self.topic_metrics.get(name).forwarded +|= 1;
 }
 
 pub fn overlayContext(self: *Gossipsub, now_ms: u64) overlay_mod.Context {

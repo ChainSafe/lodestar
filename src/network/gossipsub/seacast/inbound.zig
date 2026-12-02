@@ -160,8 +160,9 @@ pub fn drain(g: *Gossipsub, binding: *Binding) void {
         }
     } else unreachable;
     binding.drain();
-    // A payload that came whole on its own topic is not delivered again, and one
-    // delivered here is known there from now on (seacast-bindings.md 4).
+    // A payload that came whole on its own topic is not delivered again. One delivered
+    // here is a duplicate there while its verdict is awaited, and known there for good
+    // only once it is accepted (`Gossipsub.reportBody`, seacast-bindings.md 4).
     const now_ms = g.last_now_ms;
     binding.expireBodies(now_ms);
     for (0..binding.bodies.len + 1) |_| {
@@ -178,7 +179,6 @@ pub fn drain(g: *Gossipsub, binding: *Binding) void {
                 continue;
             }
         };
-        _ = g.messages.seen.add(body.id, now_ms);
         body.ready = true;
     } else unreachable;
 }
@@ -188,7 +188,7 @@ pub fn drain(g: *Gossipsub, binding: *Binding) void {
 /// body's slot with it, and is offered again each turn until the deadline of its first
 /// offer.
 fn offer(g: *Gossipsub, binding: *Binding, context: *anyopaque, deliver: *const fn (*anyopaque, *const Gossipsub.DecodedMessage) Gossipsub.Delivered, body: *binding_mod.Body, now_ms: u64) Gossipsub.Delivered {
-    const name = g.overlay.topicString(binding.payload_topic);
+    const name = g.overlay.topicString(body.topic);
     const canonical = topic_mod.parseCanonical(name) orelse return .ignored;
     const deadline = now_ms +| g.messages.validation.timeout_ms;
     if (body.deadline_ms == 0) body.deadline_ms = deadline;

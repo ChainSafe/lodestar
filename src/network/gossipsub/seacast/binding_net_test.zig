@@ -88,8 +88,8 @@ pub const Stage = struct {
         try testing.expectEqualSlices(u8, &topic_mod.validMessageId(payload_topic, self.body, .{}), &shown.id);
         try testing.expect(shown.token.group.eql(&self.encoded.id()));
         const token = shown.token;
-        try testing.expect(self.binding(a).bodyDone(token, .accepted, self.binding(a).clock_ns));
-        try testing.expect(!self.binding(a).bodyDone(token, .accepted, self.binding(a).clock_ns));
+        try testing.expect(self.net.nodes[a].reportBody(token, .accept, self.net.now()));
+        try testing.expect(!self.net.nodes[a].reportBody(token, .accept, self.net.now()));
         try testing.expect(self.binding(a).nextBody() == null);
     }
 
@@ -128,7 +128,8 @@ test "a payload published at one node is decoded from its segments at the others
             try testing.expectEqual(@as(u64, 1), receiver.counters.decodes_taken);
             try testing.expectEqual(@as(u64, 1), receiver.counters.bodies_delivered);
             try testing.expectEqual(@as(usize, 0), stage.net.inboxes[a].count);
-            try testing.expectEqual(@as(usize, 0), stage.net.nodes[a].resourceSnapshot().store_entries);
+            // Accepted, it is a message of the whole payload's topic: kept in the history.
+            try testing.expectEqual(@as(usize, 1), stage.net.nodes[a].resourceSnapshot().store_entries);
             // Level 2 gave it every chunk: it is a provider of the whole group.
             for (0..stage.encoded.n()) |index| try testing.expect(receiver.node.accepted(&stage.encoded.id(), @intCast(index)));
         }

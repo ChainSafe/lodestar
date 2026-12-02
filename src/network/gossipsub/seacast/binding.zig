@@ -363,8 +363,13 @@ pub const Body = struct {
     buffer: Buffer,
     /// Its message ID on the whole payload's topic.
     id: [payload.content_id_bytes]u8,
-    /// Not known to have come whole before: shown by `nextBody`.
+    /// Not known to have come whole before: shown by `nextBody`, and a whole copy is its
+    /// duplicate until its verdict (`awaitsVerdict`).
     ready: bool = false,
+    /// The whole payload's topic the body is a message of.
+    topic: u16 = 0,
+    /// The sessions that sent the message whole while its verdict was awaited.
+    whole_from: SessionSet = .initEmpty(),
     /// When the application's verdict is awaited no more (`expireBodies`). Zero: no end.
     deadline_ms: u64 = 0,
 
@@ -372,6 +377,8 @@ pub const Body = struct {
         return self.buffer.bytes();
     }
 };
+
+pub const SessionSet = std.StaticBitSet(@import("../constants.zig").peers_cap);
 
 pub const BodyVerdict = enum { accepted, rejected, ignored, duplicate, expired };
 
@@ -1500,6 +1507,39 @@ pub const Binding = struct {
         return null;
     }
 
+    /// The body delivered under `token`, while its verdict is awaited.
+    pub fn bodyOf(self: *const Binding, token: seacast.types.DeliveryToken) ?*const Body {
+        for (self.bodies[0..self.bodies_len]) |*body| {
+            if (body.ready and body.token.generation == token.generation and body.token.group.eql(&token.group)) return body;
+        }
+        return null;
+    }
+
+    /// Whether a body of message ID `id` is with the application for its verdict
+    /// (`messages.Awaited`).
+    pub fn awaitsVerdict(context: *const anyopaque, id: *const [payload.content_id_bytes]u8) bool {
+        const self: *const Binding = @ptrCast(@alignCast(context));
+        for (self.bodies[0..self.bodies_len]) |*body| {
+            if (body.ready and std.mem.eql(u8, &body.id, id)) return true;
+        }
+        return false;
+    }
+
+    /// `session` sent the message `id` whole: if a body of it awaits its verdict, the
+    /// session is not forwarded the body once it is accepted.
+    pub fn noteWhole(self: *Binding, session: u16, id: *const [payload.content_id_bytes]u8) void {
+        for (self.bodies[0..self.bodies_len]) |*body| {
+            if (body.ready and std.mem.eql(u8, &body.id, id)) body.whole_from.set(session);
+        }
+    }
+
+    /// Whether `session`'s peer told the node that it holds `group` whole.
+    pub fn holdsWhole(self: *const Binding, session: u16, group: *const seacast.GroupId) bool {
+        const core = self.slots[session].core orelse return false;
+        const held = self.node.pairs.peerHas(.{ core, group.* }) orelse return false;
+        return held.complete;
+    }
+
     /// The oldest decoded body the application has not answered for.
     pub fn nextBody(self: *const Binding) ?*const Body {
         for (self.bodies[0..self.bodies_len]) |*body| {
@@ -1662,7 +1702,7 @@ pub const Binding = struct {
             if (self.bodies_len == self.bodies.len) break;
             const delivery = self.node.popDelivery() orelse break;
             const id = self.forgetDecoded(&delivery.object) orelse self.whole.contentId(delivery.object.bytes());
-            self.bodies[self.bodies_len] = .{ .token = delivery.token, .buffer = delivery.object, .id = id };
+            self.bodies[self.bodies_len] = .{ .token = delivery.token, .buffer = delivery.object, .id = id, .topic = self.payload_topic };
             self.bodies_len += 1;
         } else unreachable;
         for (0..self.pool.slotTotal() + 1) |_| {

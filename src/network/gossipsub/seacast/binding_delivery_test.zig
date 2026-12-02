@@ -108,9 +108,11 @@ const Consumer = struct {
     }
 };
 
-/// Loses the frames that bear a message of the whole payload's topic.
+/// Counts the frames that bear a message of the whole payload's topic, and loses them
+/// unless told to let them by.
 const Wholes = struct {
     lost: usize = 0,
+    lose: bool = true,
 
     fn tap(self: *Wholes) net_fixture.Tap {
         return .{ .context = self, .pass = pass };
@@ -120,7 +122,7 @@ const Wholes = struct {
         const self: *Wholes = @ptrCast(@alignCast(context));
         const whole = bears(frame) catch false;
         self.lost += @intFromBool(whole);
-        return !whole;
+        return !(whole and self.lose);
     }
 
     fn bears(frame: []const u8) !bool {
@@ -249,6 +251,111 @@ test "a rejected body drops its group and frees its slot, and an ignored one onl
         try net.pumpFor(50);
         judge.audit();
         try testing.expect(!trio.stage.binding(2).node.dropped(&group));
+    }
+}
+
+test "an accepted decoded body is known, kept in the history and forwarded on the payload topic to the mesh peers that lack it" {
+    var trio: Trio = .{};
+    try trio.init(net_test.steppedOptions(.devnet_first_seen), 37);
+    defer trio.deinit();
+    const net = &trio.stage.net;
+    var lost: [2]Wholes = .{ .{}, .{} };
+    net.link(0, 1).tap = lost[0].tap();
+    net.link(0, 2).tap = lost[1].tap();
+    const g = &net.nodes[1];
+    const judge = trio.stage.binding(1);
+    const topic = g.overlay.findTopic(payload_topic).?;
+    // Two peers that speak stock gossipsub only, in the payload topic's mesh.
+    var stock: [2]u16 = undefined;
+    var to_stock: [2]Wholes = .{ .{ .lose = false }, .{ .lose = false } };
+    for (&stock, &to_stock, 0..) |*index, *seen, tag| {
+        index.* = try net.ghost(1, tag);
+        const context = g.overlayContext(net.now().millis());
+        _ = g.overlay.peerSubscription(&context, index.*, payload_topic, true);
+        g.overlay.onGraft(&context, topic, index.*);
+        try testing.expect(g.overlay.inMesh(topic, index.*));
+        net.out[1][index.*].tap = seen.tap();
+    }
+    var to_nodes: [2]Wholes = .{ .{ .lose = false }, .{ .lose = false } };
+    net.link(1, 0).tap = to_nodes[0].tap();
+    net.link(1, 2).tap = to_nodes[1].tap();
+
+    try trio.stage.publish(0);
+    try trio.pumpUntilDecoded(4_000);
+    try net.pumpFor(20);
+    const id = topic_mod.validMessageId(payload_topic, trio.stage.body, .{});
+    const group = trio.stage.encoded.id();
+    try testing.expectEqual(@as(usize, 1), trio.consumers[1].delivered);
+    // Awaited: a duplicate to the whole topic, and not yet a message of it.
+    try testing.expect(g.messages.known(id, net.now().millis()));
+    try testing.expect(!g.messages.seen.contains(id, net.now().millis()));
+    try testing.expect(g.messages.history.get(&g.messages.store, id) == null);
+    var compressed: [80_000]u8 = undefined;
+    const len = try snappy.raw.compress(trio.stage.body, &compressed);
+    try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(g, stock[1], .{ .data = compressed[0..len], .topic = payload_topic }, net.now()));
+    try testing.expectEqual(@as(usize, 0), trio.consumers[1].admitted);
+
+    try testing.expectEqual(@as(usize, 1), try trio.consumers[1].settle(g, .accept, net.now()));
+    try testing.expect(g.messages.seen.contains(id, net.now().millis()));
+    try testing.expect(g.messages.history.get(&g.messages.store, id) != null);
+    try testing.expectEqual(@as(u64, 1), g.topic_metrics.get(payload_topic).forwarded);
+    try testing.expectEqual(@as(u64, 0), g.topic_metrics.get(payload_topic).published);
+    const holders = [_]bool{ judge.holdsWhole(net.session(1, 0).?, &group), judge.holdsWhole(net.session(1, 2).?, &group) };
+    try testing.expect(holders[0]);
+    try net.pumpFor(20);
+    // To the peer that lacks it, not to the one that sent it whole, nor to those that
+    // told of holding its group whole.
+    try testing.expectEqual(@as(usize, 1), to_stock[0].lost);
+    try testing.expectEqual(@as(usize, 0), to_stock[1].lost);
+    for (holders, &to_nodes) |holds, *seen| try testing.expectEqual(@as(usize, @intFromBool(!holds)), seen.lost);
+    // It is served from the history like any message of the topic.
+    test_support.control(g, stock[1], .{ .iwant = .{ .body = &(.{ 0x0a, 20 } ++ id) } }, net.now());
+    try net.pumpFor(5);
+    try testing.expectEqual(@as(usize, 1), to_stock[1].lost);
+    // Once to this node's processor, and not again to the other's for the forward.
+    try testing.expectEqual(@as(u64, 1), trio.consumers[1].table.order);
+    try testing.expectEqual(@as(usize, 0), trio.consumers[1].admitted + trio.consumers[2].admitted);
+    try testing.expectEqual(@as(u64, 1), trio.consumers[2].table.order);
+    judge.audit();
+}
+
+test "a decoded body that is rejected, ignored or never answered for leaves a later whole copy to its own validation" {
+    for ([_]?Gossipsub.Verdict{ .reject, .ignore, null }) |verdict| {
+        var trio: Trio = .{};
+        try trio.init(net_test.steppedOptions(.devnet_first_seen), 38);
+        defer trio.deinit();
+        const net = &trio.stage.net;
+        var lost: [2]Wholes = .{ .{}, .{} };
+        net.link(0, 1).tap = lost[0].tap();
+        net.link(0, 2).tap = lost[1].tap();
+        try trio.stage.publish(0);
+        try trio.pumpUntilDecoded(4_000);
+        try net.pumpFor(20);
+        const g = &net.nodes[1];
+        const consumer = &trio.consumers[1];
+        const id = topic_mod.validMessageId(payload_topic, trio.stage.body, .{});
+        try testing.expectEqual(@as(usize, 1), consumer.delivered);
+        try testing.expect(g.messages.known(id, net.now().millis()));
+        if (verdict) |given| {
+            try testing.expectEqual(@as(usize, 1), try consumer.settle(g, given, net.now()));
+        } else {
+            net.advance(g.options.validation_timeout_ms);
+            try net.pumpFor(5);
+            try testing.expectEqual(@as(u64, 1), trio.stage.binding(1).counters.bodies_expired);
+            consumer.table.expire(net.now().millis());
+        }
+        try testing.expect(!g.messages.known(id, net.now().millis()));
+        try testing.expect(g.messages.history.get(&g.messages.store, id) == null);
+        try testing.expectEqual(@as(u64, 0), g.topic_metrics.get(payload_topic).forwarded);
+
+        var compressed: [80_000]u8 = undefined;
+        const len = try snappy.raw.compress(trio.stage.body, &compressed);
+        try testing.expectEqual(@as(?usize, 1), test_support.receiveMessage(g, net.session(1, 0).?, .{ .data = compressed[0..len], .topic = payload_topic }, net.now()));
+        try testing.expectEqual(@as(usize, 1), consumer.admitted);
+        try testing.expectEqual(@as(usize, 0), try consumer.settle(g, .accept, net.now()));
+        try testing.expect(g.messages.seen.contains(id, net.now().millis()));
+        try testing.expectEqual(@as(usize, 0), consumer.held());
+        trio.stage.binding(1).audit();
     }
 }
 

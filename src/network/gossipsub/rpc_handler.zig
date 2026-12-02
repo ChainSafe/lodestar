@@ -95,6 +95,7 @@ fn onMessage(self: *Gossipsub, index: u16, msg: protobuf.Message, turn: *Turn, p
         },
         .duplicate => |id| {
             counts.duplicate +|= 1;
+            if (self.seacast) |binding| binding.noteWhole(index, &id);
             resolvePromises(self, turn, peer, id);
             return .done;
         },

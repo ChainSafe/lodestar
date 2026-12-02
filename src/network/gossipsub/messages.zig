@@ -135,11 +135,20 @@ const FastEntry = struct {
 };
 const Lookup = union(enum) { unknown, seen, attributed: *Attribution };
 
+/// The messages rebuilt from SEACAST chunks whose verdict is awaited: a whole copy of one
+/// is its duplicate until then, and no longer once it was rejected or given up.
+pub const Awaited = struct {
+    context: *const anyopaque,
+    contains: *const fn (context: *const anyopaque, id: *const MessageId) bool,
+};
+
 pub const Messages = struct {
     store: storage.Store,
     history: mcache.History,
     /// Completed decisions and local publications. Pending IDs belong to `validation`.
     seen: mcache.SeenCache,
+    /// Null unless SEACAST runs.
+    awaited: ?Awaited = null,
     validation: validation.Validation,
     gossip_ids: []MessageId,
     storage_refusals: StorageRefusals = @splat(0),
@@ -204,6 +213,7 @@ pub const Messages = struct {
 
     fn lookup(self: *Messages, id: MessageId, now: u64) Lookup {
         if (self.validation.find(id, now)) |entry| return .{ .attributed = entry };
+        if (self.awaited) |awaited| if (awaited.contains(awaited.context, &id)) return .seen;
         return if (self.seen.contains(id, now)) .seen else .unknown;
     }
 
@@ -231,6 +241,9 @@ pub const Messages = struct {
         return .{ .known = if (queued) .queued else .pressured };
     }
 
+    /// Admits a message this node vouches for to the history: one it publishes, or one
+    /// rebuilt from SEACAST chunks that the application accepted. Null: the kind's retention
+    /// allowance stayed full, and nothing is known of the message.
     pub fn publish(self: *Messages, id: MessageId, topic: u16, kind: topic_mod.Kind, name: []const u8, compressed: []const u8, now: u64, epoch: u64) ?storage.Handle {
         assert(!self.known(id, now));
         const handle = self.history.admitPublication(&self.store, kind, id, name, compressed, topic, epoch) catch |err| {
