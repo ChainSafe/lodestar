@@ -68,6 +68,10 @@ const Block = struct {
 const Group = struct {
     key: Bytes32 = @splat(0),
     slot: u64 = unset_slot,
+    /// The node whose chunk admitted the group. Null: a group this node published.
+    admitter: ?NodeId = null,
+    /// A chunk of the group passed its proof.
+    proven: bool = false,
 };
 
 pub const Admission = enum { admitted, known, full };
@@ -79,6 +83,8 @@ pub const ChainMirror = struct {
     groups: []Group,
     next_group: usize = 0,
     node_ids: []NodeId,
+    /// `devnet_first_seen`: the node whose chunk the domain is being asked of.
+    sender: ?NodeId = null,
     wall_slot: ?u64 = null,
     unix_ms: u64 = 0,
     anchor: ?struct { mono_ns: u64, unix_ms: u64 } = null,
@@ -208,29 +214,47 @@ pub const ChainMirror = struct {
         return false;
     }
 
-    /// Admits the group of `key` at `slot` unless the slot has its
-    /// `groups_per_slot` already. `slot` is inside the live window: the
-    /// slots admitted to while a group is live are fewer than twice the
-    /// tracked ones, so the ring overwrites no live group.
-    pub fn admit(self: *ChainMirror, key: Bytes32, slot: u64) Admission {
+    /// Admits the group of `key` at `slot`, first told of by `sender`, unless the slot has
+    /// its `groups_per_slot` already or the sender has had its share of them. One node
+    /// has one group of a slot admitted with no chunk proven, and never the slot's last
+    /// place where it admitted another of the slot: so one identity does not spend a
+    /// slot's admissions on groups that carry nothing, nor take them all.
+    /// `slot` is inside the live window: the slots admitted to while a group is live
+    /// are fewer than twice the tracked ones, so the ring overwrites no live group.
+    pub fn admit(self: *ChainMirror, key: Bytes32, slot: u64, sender: ?NodeId) Admission {
         assert(slot != unset_slot);
         var of_slot: usize = 0;
+        var of_sender: usize = 0;
+        var unproven: usize = 0;
         for (self.groups) |*group| {
             if (group.slot == unset_slot) continue;
             if (std.mem.eql(u8, &group.key, &key)) return .known;
-            of_slot += @intFromBool(group.slot == slot);
+            if (group.slot != slot) continue;
+            of_slot += 1;
+            const theirs = if (sender) |*id| (if (group.admitter) |*other| std.mem.eql(u8, other, id) else false) else false;
+            of_sender += @intFromBool(theirs);
+            unproven += @intFromBool(theirs and !group.proven);
         }
         if (of_slot >= self.config.groups_per_slot) return .full;
-        self.groups[self.next_group] = .{ .key = key, .slot = slot };
+        if (unproven > 0) return .full;
+        if (of_sender > 0 and of_slot + 1 == self.config.groups_per_slot) return .full;
+        self.groups[self.next_group] = .{ .key = key, .slot = slot, .admitter = sender };
         self.next_group = (self.next_group + 1) % self.groups.len;
         return .admitted;
+    }
+
+    /// A chunk of the group of `key` passed its proof.
+    pub fn markProven(self: *ChainMirror, key: *const Bytes32) void {
+        for (self.groups) |*group| {
+            if (group.slot != unset_slot and std.mem.eql(u8, &group.key, key)) group.proven = true;
+        }
     }
 
     /// Admits the group of a body this node publishes, whatever its slot holds.
     pub fn admitOwn(self: *ChainMirror, key: Bytes32, slot: u64) void {
         assert(slot != unset_slot);
         if (self.admitted(&key)) return;
-        self.groups[self.next_group] = .{ .key = key, .slot = slot };
+        self.groups[self.next_group] = .{ .key = key, .slot = slot, .proven = true };
         self.next_group = (self.next_group + 1) % self.groups.len;
     }
 };

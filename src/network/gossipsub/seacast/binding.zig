@@ -105,6 +105,7 @@ pub const Domain = union(config_mod.Domain) {
 pub const Codec = struct {
     inner: PayloadCodec,
     awaits_blocks: bool,
+    mirror: *ChainMirror,
 
     pub const Chunk = PayloadCodec.Chunk;
 
@@ -119,7 +120,9 @@ pub const Codec = struct {
     }
 
     pub fn checkProof(self: *Codec, chunk: *const Chunk) seacast.ValidationResult {
-        return self.inner.checkProof(chunk);
+        const told = self.inner.checkProof(chunk);
+        if (told == .accept) self.mirror.markProven(&chunk.group.key);
+        return told;
     }
 
     pub fn headerId(self: *const Codec, chunk: *const Chunk) seacast.Bytes32 {
@@ -669,7 +672,7 @@ pub const Binding = struct {
         self.bodies = try allocator.alloc(Body, config.body_slots);
         errdefer allocator.free(self.bodies);
 
-        self.codec = .{ .inner = .init(&self.mirror, params.topic_name), .awaits_blocks = config.domain == .committed };
+        self.codec = .{ .inner = .init(&self.mirror, params.topic_name), .awaits_blocks = config.domain == .committed, .mirror = &self.mirror };
         self.codec.inner.proofs_deferred = config.defer_proofs;
         self.whole = .init(&self.mirror, params.payload_topic_name);
         self.policy = .init(&self.mirror, params.fork_digest);
@@ -907,7 +910,9 @@ pub const Binding = struct {
             self.counters.chunks_malformed +|= 1;
             return .malformed;
         };
+        self.mirror.sender = self.slots[session].node_id;
         self.takePart(session, &part, now_ns);
+        self.mirror.sender = null;
         if (!self.frames[session].result.chunk_kept) {
             self.pool.release(buffer);
             return .dropped;
@@ -1376,6 +1381,7 @@ pub const Binding = struct {
         const now_ns = self.clock_ns;
         for (job.proofs[0..job.proofs_len]) |*proof| {
             self.counters.proofs_checked +|= 1;
+            if (proof.verdict == .accept) self.mirror.markProven(&proof.chunk.group.key);
             switch (self.node.onValidated(proof.token, proof.verdict, now_ns, self.catalog())) {
                 .kept, .stale => {},
                 .returned => self.pool.release(proof.chunk.frame),

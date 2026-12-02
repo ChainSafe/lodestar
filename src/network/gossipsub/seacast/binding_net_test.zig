@@ -423,3 +423,43 @@ test "a plain group wider than a peer's queue reaches its peer by pushes and ask
         try testing.expectEqual(@as(u32, 0), accounting.large_held);
     }
 }
+
+test "a peer that spends its first-seen admissions on groups of its own leaves a place for the published group, which is decoded" {
+    var stage: Stage = .{};
+    try stage.init(2, steppedOptions(.devnet_first_seen), false, 9);
+    defer stage.deinit();
+    const net = &stage.net;
+    const g = &net.nodes[1];
+    const receiver = stage.binding(1);
+    const flooder = try net.ghost(1, 0);
+    const other = try net.ghost(1, 1);
+    for ([_]u16{ flooder, other }) |index| _ = g.overlay.peerSubscription(&g.overlayContext(net.now().millis()), index, segment_topic, true);
+
+    // Two groups of the flooder's for the wall slot and two for the next, before any other.
+    var bodies: [5][20_000]u8 = undefined;
+    var groups: [5]fixture.Encoded = undefined;
+    var made: usize = 0;
+    defer for (groups[0..made]) |*group| group.deinit(testing.allocator);
+    for (&bodies, &groups, [_]u64{ slot, slot, slot + 1, slot + 1, slot + 1 }, 0..) |*body, *group, of_slot, at| {
+        fixture.fill(100 + at, body);
+        group.* = try fixture.Encoded.init(testing.allocator, body, of_slot, @splat(@intCast(0x70 + at)));
+        made += 1;
+    }
+    var data: fixture.Data = undefined;
+    for (groups[0..4]) |*group| {
+        try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(g, flooder, .{ .data = group.message(0, &data), .topic = segment_topic }, net.now()));
+    }
+    for (groups[0..4], [_]bool{ true, false, true, false }) |*group, taken| {
+        try testing.expectEqual(taken, receiver.mirror.admitted(&group.key()));
+        try testing.expectEqual(taken, receiver.node.accepted(&group.id(), 0));
+    }
+    // Another node's group for the next slot has its place.
+    try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(g, other, .{ .data = groups[4].message(0, &data), .topic = segment_topic }, net.now()));
+    try testing.expect(receiver.mirror.admitted(&groups[4].key()) and receiver.node.accepted(&groups[4].id(), 0));
+
+    try stage.publish(0);
+    try stage.expectBody(1, 6_000);
+    try testing.expect(receiver.mirror.admitted(&stage.encoded.key()));
+    try testing.expectEqual(@as(u64, 1), receiver.counters.decodes_taken);
+    try stage.quiet();
+}

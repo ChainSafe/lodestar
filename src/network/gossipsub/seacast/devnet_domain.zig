@@ -4,8 +4,11 @@
 //! authentic, as pq-silver and Prysm's interim authority take them. Not for a
 //! network whose bids commit descriptors: there `payload.Domain` decides.
 //!
-//! A group is admitted before its first chunk's proof is checked, so a peer
-//! can spend a slot's admissions on groups that carry nothing.
+//! A group is admitted before its first chunk's proof is checked. So that one
+//! peer does not spend a slot's admissions on groups that carry nothing, a
+//! node has one unproven group of a slot at a time and never the slot's last
+//! place beside another of its own (`ChainMirror.admit`). As many identities as
+//! a slot has places can still take them all.
 
 const std = @import("std");
 const seacast = @import("seacast");
@@ -31,7 +34,7 @@ pub const DevnetFirstSeenDomain = struct {
         }
         if (self.chain.admitted(&group.key)) return .accept;
         if (self.chain.deadline(named.slot) == null) return .ignore;
-        return switch (self.chain.admit(group.key, named.slot)) {
+        return switch (self.chain.admit(group.key, named.slot, self.chain.sender)) {
             .admitted, .known => .accept,
             .full => .ignore,
         };

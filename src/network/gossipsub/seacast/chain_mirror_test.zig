@@ -131,18 +131,18 @@ test "first seen admission is bounded a slot and outlives no ring lap of live gr
     const b: [32]u8 = @splat(0xb);
     const c: [32]u8 = @splat(0xc);
     try testing.expect(!mirror.commits(&a));
-    try testing.expectEqual(chain_mirror.Admission.admitted, mirror.admit(a, 5));
-    try testing.expectEqual(chain_mirror.Admission.known, mirror.admit(a, 5));
-    try testing.expectEqual(chain_mirror.Admission.admitted, mirror.admit(b, 5));
-    try testing.expectEqual(chain_mirror.Admission.full, mirror.admit(c, 5));
-    try testing.expectEqual(chain_mirror.Admission.admitted, mirror.admit(c, 6));
+    try testing.expectEqual(chain_mirror.Admission.admitted, mirror.admit(a, 5, null));
+    try testing.expectEqual(chain_mirror.Admission.known, mirror.admit(a, 5, null));
+    try testing.expectEqual(chain_mirror.Admission.admitted, mirror.admit(b, 5, null));
+    try testing.expectEqual(chain_mirror.Admission.full, mirror.admit(c, 5, null));
+    try testing.expectEqual(chain_mirror.Admission.admitted, mirror.admit(c, 6, null));
     try testing.expect(mirror.commits(&a) and mirror.commits(&b) and mirror.commits(&c));
     mirror.installBlock(a, 5, b);
     try testing.expectEqual(payload.Commitment.unknown, mirror.commitment(&a));
     for (7..14) |slot| for (0..2) |i| {
         var key: [32]u8 = @splat(@intCast(slot));
         key[1] = @intCast(i);
-        try testing.expectEqual(chain_mirror.Admission.admitted, mirror.admit(key, slot));
+        try testing.expectEqual(chain_mirror.Admission.admitted, mirror.admit(key, slot, null));
     };
     try testing.expect(!mirror.commits(&a) and mirror.commits(&c));
 
@@ -158,4 +158,47 @@ test "first seen admission is bounded a slot and outlives no ring lap of live gr
         var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = fail_index });
         try testing.expectError(error.OutOfMemory, ChainMirror.init(failing.allocator(), config));
     }
+}
+
+test "one node has one unproven first-seen group of a slot and never the slot's last place beside its own" {
+    const full = chain_mirror.Admission.full;
+    const admitted = chain_mirror.Admission.admitted;
+    const one: [32]u8 = @splat(1);
+    const two: [32]u8 = @splat(2);
+    const keys = [_][32]u8{ @splat(0xa), @splat(0xb), @splat(0xc), @splat(0xd), @splat(0xe) };
+
+    var first_seen = config;
+    first_seen.mode = .devnet_first_seen;
+    var mirror = try ChainMirror.init(testing.allocator, first_seen);
+    defer mirror.deinit(testing.allocator);
+    try testing.expectEqual(admitted, mirror.admit(keys[0], 5, one));
+    // Proven or not, its group leaves the other place to another node, in each slot.
+    try testing.expectEqual(full, mirror.admit(keys[1], 5, one));
+    mirror.markProven(&keys[0]);
+    try testing.expectEqual(full, mirror.admit(keys[1], 5, one));
+    try testing.expectEqual(admitted, mirror.admit(keys[2], 6, one));
+    try testing.expectEqual(full, mirror.admit(keys[3], 6, one));
+    try testing.expectEqual(chain_mirror.Admission.known, mirror.admit(keys[0], 5, two));
+    try testing.expectEqual(admitted, mirror.admit(keys[1], 5, two));
+    try testing.expectEqual(full, mirror.admit(keys[4], 5, two));
+    try testing.expectEqual(admitted, mirror.admit(keys[3], 6, two));
+    // A group this node publishes is no peer's, and takes no place from one.
+    var own = try ChainMirror.init(testing.allocator, first_seen);
+    defer own.deinit(testing.allocator);
+    own.admitOwn(keys[0], 5);
+    try testing.expectEqual(admitted, own.admit(keys[1], 5, one));
+
+    // With more places a node goes on to the next once its group has a proven chunk.
+    var wide_config = first_seen;
+    wide_config.groups_per_slot = 3;
+    wide_config.groups = 64;
+    var wide = try ChainMirror.init(testing.allocator, wide_config);
+    defer wide.deinit(testing.allocator);
+    try testing.expectEqual(admitted, wide.admit(keys[0], 5, one));
+    try testing.expectEqual(full, wide.admit(keys[1], 5, one));
+    wide.markProven(&keys[0]);
+    try testing.expectEqual(admitted, wide.admit(keys[1], 5, one));
+    wide.markProven(&keys[1]);
+    try testing.expectEqual(full, wide.admit(keys[2], 5, one));
+    try testing.expectEqual(admitted, wide.admit(keys[2], 5, two));
 }
