@@ -382,9 +382,9 @@ const Fixture = struct {
             peer.* = test_support.addPeer(&self.g, .{ .index = @intCast(at), .generation = 1 }, .v1_2).?.index;
             joinSegment(&self.g, peer.*);
         }
-        var body: [60_000]u8 = undefined;
-        seacast_fixture.fill(seed, &body);
-        self.encoded = try seacast_fixture.Encoded.init(testing.allocator, &body, 10, @splat(1));
+        const body = try envelope_test.serialized(testing.allocator, 10, @splat(1), 58_000, seed);
+        defer testing.allocator.free(body);
+        self.encoded = try seacast_fixture.Encoded.init(testing.allocator, body, 10, @splat(1));
     }
 
     fn deinit(self: *Fixture) void {

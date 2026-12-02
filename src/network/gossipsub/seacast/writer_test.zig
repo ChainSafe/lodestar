@@ -7,6 +7,7 @@ const protobuf = @import("../protobuf.zig");
 const varint = @import("../../wire/varint.zig");
 const binding_mod = @import("binding.zig");
 const control = @import("control.zig");
+const envelope_test = @import("envelope_test.zig");
 const fixture = @import("fixture.zig");
 const net_fixture = @import("net_fixture.zig");
 const wire = @import("wire.zig");
@@ -136,9 +137,10 @@ pub const Scene = struct {
         }
         self.ghost = try self.net.ghost(0, 0);
         try self.net.settleMesh();
-        var body: [60_000]u8 = undefined;
-        fixture.fill(seed, &body);
-        self.encoded = try fixture.Encoded.init(testing.allocator, &body, slot, @splat(1));
+        // An envelope of its slot: a node that has K of its chunks decodes it, and keeps the group.
+        const body = try envelope_test.serialized(testing.allocator, slot, @splat(1), 58_000, seed);
+        defer testing.allocator.free(body);
+        self.encoded = try fixture.Encoded.init(testing.allocator, body, slot, @splat(1));
         try self.rpc.subscribe(segment_topic, true);
         try self.send();
     }

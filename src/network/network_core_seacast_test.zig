@@ -4,6 +4,7 @@ const t = @import("peers/types.zig");
 const constants = @import("gossipsub/constants.zig");
 const topic_fixture = @import("gossipsub/topic_fixture.zig");
 const seacast_fixture = @import("gossipsub/seacast/fixture.zig");
+const envelope_test = @import("gossipsub/seacast/envelope_test.zig");
 const quic = @import("quic/binding.zig");
 const Gossipsub = @import("gossipsub/Gossipsub.zig");
 const Binding = @import("gossipsub/seacast/binding.zig").Binding;
@@ -45,10 +46,10 @@ const Scene = struct {
         self.source = if (self.to_server == 0) 1 else 0;
         const identity: [39]u8 = @splat(0xee);
         self.binding().peerOpened(self.source, &identity, .{ .index = 0, .generation = std.math.maxInt(u64) }, self.setup.pair.now.nanos());
-        var body: [60_000]u8 = undefined;
-        seacast_fixture.fill(7, &body);
         const slot = self.binding().mirror.wall_slot.?;
-        self.encoded = try seacast_fixture.Encoded.init(testing.allocator, &body, slot, @splat(1));
+        const body = try envelope_test.serialized(testing.allocator, slot, @splat(1), 58_000, 7);
+        defer testing.allocator.free(body);
+        self.encoded = try seacast_fixture.Encoded.init(testing.allocator, body, slot, @splat(1));
     }
 
     fn deinit(self: *Scene) void {
