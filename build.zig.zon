@@ -16,8 +16,8 @@
     .description = "Zig consensus modules for Lodestar (Ethereum beacon chain client)",
     .dependencies = .{
         .zbuild = .{
-            .url = "git+https://github.com/chainsafe/zbuild.git#7424bc88c2978e63c58b0df1609822733700a273",
-            .hash = "zbuild-0.4.0-XJFavytyAgCo58r7XVxgmZoit9-SueJCkPONT7kgbuL4",
+            .url = "git+https://github.com/chainsafe/zbuild.git#fabed52d6a953bd5cdcf5c3d8d9ccf0b1d4512df",
+            .hash = "zbuild-0.4.0-XJFavytyAgDwPhr5wuSHnB8oMv8j5yIHbcBeijtcBqyI",
         },
         .blst = .{
             .url = "git+https://github.com/ChainSafe/blst.zig.git#4b13f897d72fe7c9168f0f0eccf055e3941f56c7",
@@ -40,8 +40,8 @@
             .hash = "zig_yaml-0.1.0-C1161hNUAwCH7fuqpc-mOZhSC8bjWO3zbj-BxSy2-wam",
         },
         .zapi = .{
-            .url = "git+https://github.com/ChainSafe/zapi.git#bc33a3dfba51b7c0246bf785f29132ae13ab413a",
-            .hash = "zapi-4.5.0-rIqzUeA-BQBPdNxYax181f61aHOD4A2FzFfSb3-0vxhM",
+            .url = "git+https://github.com/ChainSafe/zapi.git#d605b16214292dd6e6a9cb14386842028e150421",
+            .hash = "zapi-4.5.0-rIqzUeA-BQDzYZLtQdYOAHW4cWVXY4fOg5mHyaLvPsEi",
         },
         .zbench = .{
             .url = "git+https://github.com/hendriknielaender/zBench#f12a2262bcd9d300207890555c577da5e29de453",
