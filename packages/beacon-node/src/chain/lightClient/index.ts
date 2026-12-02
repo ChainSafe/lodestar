@@ -57,6 +57,7 @@ import {
   getCurrentSyncCommitteeBranch,
   getNextSyncCommitteeBranch,
 } from "./proofs.js";
+import {SyncCommitteeWitness} from "./types.js";
 
 export type LightClientServerOpts = {
   /**
@@ -104,6 +105,26 @@ export type BlockLightClientCache = {
    * branch only covers part of the period and must not replace or remove what is served.
    */
   hasCompleteHistory: boolean;
+};
+
+/**
+ * Values needed to collect an imported block, read from the block and its post state before queuing.
+ * It holds no state or view, so queued collections never retain post states while imports outpace
+ * collection.
+ */
+type CollectedBlockInput = {
+  header: LightClientHeader;
+  blockRoot: Root;
+  parentRoot: Root;
+  slot: Slot;
+  parentBlockSlot: Slot;
+  syncAggregate: altair.SyncAggregate;
+  syncCommitteeWitness: SyncCommitteeWitness;
+  /** Only read while it may still have to be stored, see `extractBlockInput` */
+  currentSyncCommittee: altair.SyncCommittee | null;
+  nextSyncCommittee: altair.SyncCommittee | null;
+  finalizedCheckpoint: phase0.Checkpoint;
+  finalityBranch: Uint8Array[];
 };
 
 const MAX_CACHED_FINALIZED_HEADERS = 3;
@@ -301,12 +322,56 @@ export class LightClientServer {
       return Promise.resolve();
     }
 
-    return this.enqueue(() => this.collectBlockData(block, postState, parentBlockSlot)).catch((e) => {
-      if (!this.signal.aborted) {
-        this.logger.error("Error collecting light client data", {slot: block.slot}, e);
-        this.metrics?.lightclientServer.onSyncAggregate.inc({event: "error"});
-      }
-    });
+    let input: CollectedBlockInput;
+    try {
+      input = this.extractBlockInput(block, postState, parentBlockSlot);
+    } catch (e) {
+      this.onCollectionError(block.slot, e as Error);
+      return Promise.resolve();
+    }
+    // `block` and `postState` must stay out of the closures below, so that queued collections do not
+    // retain them
+    return this.enqueue(() => this.collectBlockData(input)).catch((e) => this.onCollectionError(input.slot, e));
+  }
+
+  private onCollectionError(slot: Slot, e: Error): void {
+    if (!this.signal.aborted) {
+      this.logger.error("Error collecting light client data", {slot}, e);
+      this.metrics?.lightclientServer.onSyncAggregate.inc({event: "error"});
+    }
+  }
+
+  /**
+   * Read what collection needs from the block and its post state.
+   *
+   * Sync committees are only read while they may still have to be stored. Reading one that turns
+   * out to be stored already is harmless, but not reading one that is needed would lose it, so the
+   * conditions here must cover those in `collectBlockData`.
+   */
+  private extractBlockInput(
+    block: BeaconBlock<ForkPostAltair>,
+    postState: IBeaconStateViewAltair,
+    parentBlockSlot: Slot
+  ): CollectedBlockInput {
+    const header = blockToLightClientHeader(this.config.getForkName(block.slot), block);
+    const needsCurrentSyncCommittee = !this.storedCurrentSyncCommittee;
+    const needsNextSyncCommittee =
+      needsCurrentSyncCommittee || computeSyncPeriodAtSlot(parentBlockSlot) < computeSyncPeriodAtSlot(block.slot);
+    const {epoch, root} = postState.finalizedCheckpoint;
+
+    return {
+      header,
+      blockRoot: ssz.phase0.BeaconBlockHeader.hashTreeRoot(header.beacon),
+      parentRoot: block.parentRoot,
+      slot: block.slot,
+      parentBlockSlot,
+      syncAggregate: block.body.syncAggregate,
+      syncCommitteeWitness: postState.getSyncCommitteesWitness(),
+      currentSyncCommittee: needsCurrentSyncCommittee ? postState.currentSyncCommittee : null,
+      nextSyncCommittee: needsNextSyncCommittee ? postState.nextSyncCommittee : null,
+      finalizedCheckpoint: {epoch, root: root.slice()},
+      finalityBranch: postState.getFinalizedRootProof(),
+    };
   }
 
   /**
@@ -320,12 +385,17 @@ export class LightClientServer {
     if (this.opts.disableLightClientServerOnImportBlockHead) {
       return Promise.resolve();
     }
-    return this.enqueue(async () => {
-      const syncCommitteeWitness = postState.getSyncCommitteesWitness();
+    // Read everything before queuing, so the queued closure does not retain the state
+    const syncCommitteeWitness = postState.getSyncCommitteesWitness();
+    const {currentSyncCommittee, nextSyncCommittee} = postState;
+    const {epoch, root} = postState.finalizedCheckpoint;
+    const finalizedCheckpoint = {epoch, root: root.slice()};
+    const finalityBranch = postState.getFinalizedRootProof();
 
+    return this.enqueue(async () => {
       await Promise.all([
-        this.storeSyncCommittee(postState.currentSyncCommittee, syncCommitteeWitness.currentSyncCommitteeRoot),
-        this.storeSyncCommittee(postState.nextSyncCommittee, syncCommitteeWitness.nextSyncCommitteeRoot),
+        this.storeSyncCommittee(currentSyncCommittee, syncCommitteeWitness.currentSyncCommitteeRoot),
+        this.storeSyncCommittee(nextSyncCommittee, syncCommitteeWitness.nextSyncCommitteeRoot),
       ]);
       await this.db.syncCommitteeWitness.put(blockRoot, syncCommitteeWitness);
       await this.db.checkpointHeader.put(blockRoot, header);
@@ -338,8 +408,8 @@ export class LightClientServer {
         bestUpdateRoot: null,
         bestUpdateSummary: null,
         latestSignatureSlot: 0,
-        finalizedCheckpoint: postState.finalizedCheckpoint,
-        finalityBranch: postState.getFinalizedRootProof(),
+        finalizedCheckpoint,
+        finalityBranch,
         hasCompleteHistory: true,
       });
       this.storedCurrentSyncCommittee = true;
@@ -453,42 +523,38 @@ export class LightClientServer {
    * Runs for every imported block, independent of the block becoming head. Which data is actually
    * served is decided in `updateHead`, since only canonical data may be served.
    */
-  private async collectBlockData(
-    block: BeaconBlock<ForkPostAltair>,
-    postState: IBeaconStateViewAltair,
-    parentBlockSlot: Slot
-  ): Promise<void> {
+  private async collectBlockData(input: CollectedBlockInput): Promise<void> {
     this.metrics?.lightclientServer.onSyncAggregate.inc({event: "processed"});
 
-    const blockSlot = block.slot;
-    const fork = this.config.getForkName(blockSlot);
-    const header = blockToLightClientHeader(fork, block);
-
-    const blockRoot = ssz.phase0.BeaconBlockHeader.hashTreeRoot(header.beacon);
+    const {header, blockRoot, slot: blockSlot, syncCommitteeWitness} = input;
     const blockRootHex = toRootHex(blockRoot);
-
-    const syncCommitteeWitness = postState.getSyncCommitteesWitness();
 
     // Only store current sync committee once per run
     if (!this.storedCurrentSyncCommittee) {
+      if (!input.currentSyncCommittee || !input.nextSyncCommittee) {
+        throw Error("Expected sync committees to be read before the current one is stored");
+      }
       await Promise.all([
-        this.storeSyncCommittee(postState.currentSyncCommittee, syncCommitteeWitness.currentSyncCommitteeRoot),
-        this.storeSyncCommittee(postState.nextSyncCommittee, syncCommitteeWitness.nextSyncCommitteeRoot),
+        this.storeSyncCommittee(input.currentSyncCommittee, syncCommitteeWitness.currentSyncCommitteeRoot),
+        this.storeSyncCommittee(input.nextSyncCommittee, syncCommitteeWitness.nextSyncCommitteeRoot),
       ]);
       this.storedCurrentSyncCommittee = true;
       this.logger.debug("Stored currentSyncCommittee", {slot: blockSlot});
     }
 
     // Only store next sync committee once per dependent root
-    const parentBlockPeriod = computeSyncPeriodAtSlot(parentBlockSlot);
+    const parentBlockPeriod = computeSyncPeriodAtSlot(input.parentBlockSlot);
     const period = computeSyncPeriodAtSlot(blockSlot);
     if (parentBlockPeriod < period) {
       // If the parentBlock is in a previous epoch it must be the dependentRoot of this epoch transition
-      const dependentRoot = toRootHex(block.parentRoot);
+      const dependentRoot = toRootHex(input.parentRoot);
       const periodDependentRoots = this.knownSyncCommittee.getOrDefault(period);
       if (!periodDependentRoots.has(dependentRoot)) {
+        if (!input.nextSyncCommittee) {
+          throw Error("Expected the next sync committee to be read at a period boundary");
+        }
         periodDependentRoots.add(dependentRoot);
-        await this.storeSyncCommittee(postState.nextSyncCommittee, syncCommitteeWitness.nextSyncCommitteeRoot);
+        await this.storeSyncCommittee(input.nextSyncCommittee, syncCommitteeWitness.nextSyncCommitteeRoot);
         this.logger.debug("Stored nextSyncCommittee", {period, slot: blockSlot, dependentRoot});
       }
     }
@@ -501,22 +567,20 @@ export class LightClientServer {
 
     // Store finalized checkpoint data
     // Finality is served whenever it can be proven, see `buildUpdate`
-    const finalizedCheckpoint = postState.finalizedCheckpoint;
+    const {finalizedCheckpoint} = input;
     const finalizedBlockSlot =
       this.blockData.get(toRootHex(finalizedCheckpoint.root))?.attestedHeader.beacon.slot ??
       computeStartSlotAtEpoch(finalizedCheckpoint.epoch);
     this.maxFinalizedSlot = Math.max(this.maxFinalizedSlot, finalizedBlockSlot);
 
-    const parentData = this.blockData.get(toRootHex(block.parentRoot));
-    const candidate = this.createCandidateUpdate(block, period, parentData);
+    const parentData = this.blockData.get(toRootHex(input.parentRoot));
+    const candidate = this.createCandidateUpdate(blockSlot, input.syncAggregate, period, parentData);
 
     let bestUpdateRoot: BlockRooHex | null = candidate.inheritedRoot;
     let bestUpdateSummary: LightClientUpdateSummary | null = candidate.inheritedSummary;
     // Rank by the update that would actually be served, since finality depends on what is available locally
     const built =
-      candidate.isEligible && parentData
-        ? await this.buildUpdate(block.body.syncAggregate, blockSlot, parentData)
-        : null;
+      candidate.isEligible && parentData ? await this.buildUpdate(input.syncAggregate, blockSlot, parentData) : null;
     if (built && (bestUpdateSummary === null || isBetterUpdate(built.summary, bestUpdateSummary))) {
       bestUpdateRoot = blockRootHex;
       bestUpdateSummary = built.summary;
@@ -527,13 +591,13 @@ export class LightClientServer {
     this.blockData.set(blockRootHex, {
       attestedHeader: header,
       blockRoot,
-      syncAggregate: block.body.syncAggregate,
+      syncAggregate: input.syncAggregate,
       signatureSlot: blockSlot,
       bestUpdateRoot,
       bestUpdateSummary,
       latestSignatureSlot: candidate.latestSignatureSlot,
       finalizedCheckpoint,
-      finalityBranch: postState.getFinalizedRootProof(),
+      finalityBranch: input.finalityBranch,
       hasCompleteHistory: parentData?.hasCompleteHistory ?? false,
     });
 
@@ -557,7 +621,8 @@ export class LightClientServer {
    * across periods.
    */
   private createCandidateUpdate(
-    block: BeaconBlock<ForkPostAltair>,
+    blockSlot: Slot,
+    syncAggregate: altair.SyncAggregate,
     period: SyncPeriod,
     parentData: BlockLightClientCache | undefined
   ): {
@@ -571,7 +636,7 @@ export class LightClientServer {
     }
 
     const attestedPeriod = computeSyncPeriodAtSlot(parentData.attestedHeader.beacon.slot);
-    const activeParticipants = sumBits(block.body.syncAggregate.syncCommitteeBits);
+    const activeParticipants = sumBits(syncAggregate.syncCommitteeBits);
     const samePeriod = attestedPeriod === period;
     const hasParticipation = activeParticipants >= MIN_SYNC_COMMITTEE_PARTICIPANTS;
 
@@ -579,7 +644,7 @@ export class LightClientServer {
       isEligible: samePeriod && hasParticipation,
       inheritedRoot: samePeriod ? parentData.bestUpdateRoot : null,
       inheritedSummary: samePeriod ? parentData.bestUpdateSummary : null,
-      latestSignatureSlot: hasParticipation ? block.slot : parentData.latestSignatureSlot,
+      latestSignatureSlot: hasParticipation ? blockSlot : parentData.latestSignatureSlot,
     };
   }
 

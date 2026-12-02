@@ -95,7 +95,7 @@ describe("Gloas light client server", () => {
 
       // Exercise the real import path and repository codec that rejected the old
       // native shared multiproof, then read the persisted witness back from disk.
-      await server["collectBlockData"](block, native, block.slot - 1);
+      await server.onImportBlock(block, native, block.slot - 1);
       native.release();
       const witness = await db.syncCommitteeWitness.get(blockRoot);
       if (!witness) throw Error("Expected a persisted sync committee witness");
@@ -469,6 +469,40 @@ describe("LightClientServer.updateHead", () => {
 
     expect(putBestUpdate.mock.calls.map((call) => call[0])).toEqual([1]);
     expect(deleteBestUpdate).not.toHaveBeenCalled();
+  });
+
+  it("stores the next sync committee when a block crosses a period boundary", async () => {
+    const periodSlots = EPOCHS_PER_SYNC_COMMITTEE_PERIOD * SLOTS_PER_EPOCH;
+    const {server} = createServer(null);
+    const syncCommitteeDb = server["db"].syncCommittee as unknown as {
+      has: unknown;
+      putBinary: ReturnType<typeof vi.fn>;
+    };
+    syncCommitteeDb.has = vi.fn(async () => false);
+    server["storedCurrentSyncCommittee"] = true;
+
+    // First slot of period 2, parent in period 1
+    await server.onImportBlock(createStubBlock(2 * periodSlots), createStubState(), 2 * periodSlots - 1);
+
+    expect(syncCommitteeDb.putBinary).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not read sync committees or retain the checkpoint view once they are stored", async () => {
+    const {server} = createServer(null);
+    server["storedCurrentSyncCommittee"] = true;
+    const state = createStubState();
+    const finalizedCheckpoint = state.finalizedCheckpoint;
+    let committeeReads = 0;
+    Object.defineProperty(state, "currentSyncCommittee", {get: () => ++committeeReads});
+    Object.defineProperty(state, "nextSyncCommittee", {get: () => ++committeeReads});
+
+    const input = server["extractBlockInput"](createStubBlock(gloasSlot + 2), state, gloasSlot + 1);
+
+    expect(committeeReads).toBe(0);
+    expect(input.currentSyncCommittee).toBeNull();
+    expect(input.nextSyncCommittee).toBeNull();
+    expect(input.finalizedCheckpoint).not.toBe(finalizedCheckpoint);
+    expect(input.finalizedCheckpoint.root).not.toBe(finalizedCheckpoint.root);
   });
 
   it("bounds the cache on import, without updateHead", async () => {
