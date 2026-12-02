@@ -58,6 +58,15 @@ export function validateNativeOptions(opts: NetworkOptions): void {
   }
   if (opts.native?.seacast !== undefined) {
     optionInteger("native.seacast.uplinkBps", opts.native.seacast.uplinkBps, 1e6, 1e11);
+    // No scheduled fork's bid commits a segment descriptor: without the stand-in domain no group is authentic
+    // and every chunk would be dropped
+    if (opts.native.seacast.devnetFirstSeenDomain !== true) {
+      throw new NativeNetworkError({
+        code: NativeNetworkErrorCode.CONFIGURATION,
+        resource:
+          "native.seacast requires native.seacast.devnetFirstSeenDomain: no fork's bid commits a segment descriptor",
+      });
+    }
   }
   optionInteger("maxPeers", opts.maxPeers, 2, 256);
   optionInteger("targetPeers", opts.targetPeers, 1, opts.maxPeers - 1);
