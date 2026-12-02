@@ -9,6 +9,7 @@ const varint = @import("../../wire/varint.zig");
 const PeerId = @import("../../wire/peer_id.zig").PeerId;
 const Now = @import("../../types.zig").Now;
 const binding_mod = @import("binding.zig");
+const jobs = @import("jobs.zig");
 const net_fixture = @import("net_fixture.zig");
 const net_test = @import("binding_net_test.zig");
 const writer_test = @import("writer_test.zig");
@@ -364,4 +365,53 @@ test "a bid that commits no descriptor authenticates no group under the committe
     try testing.expect(receiver.nextBody() == null);
     for (0..stage.encoded.n()) |index| try testing.expect(!receiver.node.accepted(&group, @intCast(index)));
     receiver.audit();
+}
+
+const Woken = struct {
+    count: std.atomic.Value(u32) = .init(0),
+
+    fn waker(self: *Woken) jobs.Waker {
+        return .{ .context = self, .wake = wake };
+    }
+
+    fn wake(context: ?*anyopaque) void {
+        const self: *Woken = @ptrCast(@alignCast(context.?));
+        _ = self.count.fetchAdd(1, .monotonic);
+    }
+};
+
+test "a worker's result is told by the waker, and the network thread does not poll for it" {
+    var options = net_test.steppedOptions(.devnet_first_seen);
+    options.seacast.?.executor = .worker;
+    var stage: Stage = .{};
+    try stage.init(2, options, false, 38);
+    defer stage.deinit();
+    var woken: [2]Woken = .{ .{}, .{} };
+    for (0..2) |a| stage.binding(a).setWaker(woken[a].waker());
+    const receiver = stage.binding(1);
+    try testing.expect(receiver.woken);
+
+    try stage.publish(0);
+    var running: usize = 0;
+    for (0..400_000) |turn| {
+        if (receiver.nextBody() != null) break;
+        if (receiver.job_stage == .running) {
+            // Nothing is due for a phase the worker runs: its waker is what ends the wait.
+            const node_due = receiver.node.nextDeadline();
+            const told = receiver.schedule();
+            if (told.deadline) |deadline| try testing.expect(node_due != null and deadline.raw.nanoseconds == node_due.?);
+            running += 1;
+        }
+        try stage.net.pumpStill();
+        if (turn % 50 == 0) stage.net.advance(1);
+        std.Thread.yield() catch {};
+    } else return error.TestNoBody;
+    try testing.expect(running > 0);
+    // The publisher's encode and the receiver's decode ran two phases each.
+    try testing.expect(woken[0].count.load(.monotonic) >= 2);
+    try testing.expect(woken[1].count.load(.monotonic) >= 2);
+    const shown = receiver.nextBody().?;
+    try testing.expectEqualSlices(u8, stage.body, shown.bytes());
+    try testing.expect(receiver.bodyDone(shown.token, .accepted, receiver.clock_ns));
+    try stage.quiet();
 }

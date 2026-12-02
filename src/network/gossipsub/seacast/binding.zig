@@ -147,6 +147,11 @@ pub const frame_holdings: usize = 8;
 /// "Installs and ends"): made again when an `advance` answers `refused`.
 const chores_max: usize = 8;
 
+/// How often a job that waits for slots, or for room in the node, is looked at again
+/// where a waker tells of a worker's result: what frees either is this thread's own doing,
+/// and the next turn takes it up before this is due.
+const job_wait_ms: u64 = 50;
+
 /// Bodies this node publishes that wait for the job before them.
 const publishes_max: usize = 2;
 /// Turns a publisher's encoded group waits for frame slots before it is given up.
@@ -510,6 +515,8 @@ pub const Binding = struct {
     bodies_len: usize = 0,
     chores: [chores_max]Chore = undefined,
     chores_len: usize = 0,
+    /// A waker tells of a worker's result: the network thread does not poll for it.
+    woken: bool = false,
     /// What `create` took of its allocator, the worker's stack apart.
     allocated_bytes: usize = 0,
     clock_ns: Timestamp = 0,
@@ -545,6 +552,7 @@ pub const Binding = struct {
         self.publishes_len = 0;
         self.decoded_len = 0;
         self.bodies_len = 0;
+        self.woken = params.waker != null and config.executor == .worker;
 
         self.pool = try FramePool.init(allocator, sizes.pool);
         errdefer self.pool.deinit(allocator);
@@ -1577,12 +1585,24 @@ pub const Binding = struct {
             if (body.deadline_ms == 0) continue;
             result = result.merge(.{ .deadline = .{ .clock = .awake, .raw = .fromNanoseconds(body.deadline_ms *| std.time.ns_per_ms) } });
         }
-        // A phase the network thread runs is its own next turn's work; one a worker runs,
-        // and a job that waits for room, are looked at again shortly.
+        // A phase the network thread runs is its own next turn's work. One a worker runs
+        // is told of by its waker, or looked for shortly where there is none; a job that
+        // waits for room is looked at again.
         if (self.job_stage == .idle) return result;
         if (self.job_stage == .running and self.bench.executor == .stepped) result.runnable = true;
-        const poll = self.clock_ns +| @as(u64, self.config.job_poll_ms) * std.time.ns_per_ms;
+        if (self.job_stage == .running and self.woken) return result;
+        const wait_ms: u64 = if (self.woken) job_wait_ms else self.config.job_poll_ms;
+        const poll = self.clock_ns +| wait_ms * std.time.ns_per_ms;
         return result.merge(.{ .deadline = .{ .clock = .awake, .raw = .fromNanoseconds(poll) } });
+    }
+
+    /// `waker` is called from the worker's thread when a phase ends, from the next job on:
+    /// the network thread polls for a worker's result no more.
+    pub fn setWaker(self: *Binding, waker: jobs.Waker) void {
+        assert(self.job_stage == .idle);
+        const worker = self.bench.worker orelse return;
+        worker.waker = waker;
+        self.woken = true;
     }
 
     pub fn coreId(self: *const Binding, session: u16) ?PeerId {

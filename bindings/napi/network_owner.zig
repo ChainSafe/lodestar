@@ -106,9 +106,19 @@ pub fn initialize(self: *Runtime) !void {
         if (options.wait_for_attach) try self.xray.?.waitForAttach();
     }
     try self.owner.?.core.setHostWake(self.bridge.wake.?.read_fd);
+    if (self.owner.?.core.protocols.gossipsub.seacast) |binding| binding.setWaker(.{ .context = self, .wake = wakeFromWorker });
 
     std.log.scoped(.network_runtime).info("owner_initialized target_peers={d} max_peers={d}", .{ self.owner.?.resolved.core.peers.target_peers, self.owner.?.resolved.core.peers.max_peers });
 }
+/// Called on the SEACAST worker's thread, which is joined before the wake pipe closes. The
+/// byte bypasses `Wake.pending`, which the runtime mutex guards: the owner's next drain
+/// takes it with the rest.
+fn wakeFromWorker(context: ?*anyopaque) void {
+    const self: *Runtime = @ptrCast(@alignCast(context.?));
+    const byte = [_]u8{1};
+    _ = std.c.write(self.bridge.wake.?.write_fd, &byte, byte.len);
+}
+
 pub fn run(self: *Runtime) void {
     defer self.release();
     const previous_log = n.logging.bind(&self.logs);
