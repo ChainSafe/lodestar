@@ -550,7 +550,6 @@ pub const Sizes = struct {
         cap.max_deferred_chunks = config.deferred_chunks;
         cap.max_unverified_chunks = config.unverified_chunks;
         cap.max_deliveries = config.body_slots;
-        cap.max_evidence = 1;
 
         // A slot for every frame the node may keep, and one a frame being received and
         // one a job writes. `large` holds one group of any shape whole; the rest are of
@@ -935,7 +934,6 @@ pub const Binding = struct {
         part.wants.len = 0;
         part.grafts.len = 0;
         part.prunes.len = 0;
-        part.evidence = null;
     }
 
     /// A message on the segment topic: `data` is a peer's. Decompressed straight into a

@@ -225,7 +225,6 @@ pub const TypeParams = struct {
     repair_sample: ?[]const RepairStep = null,
     sample_wait: Duration = 0,
     repair_reask: bool = false,
-    evidence: ?TypeId = null,
     max_indices: u32 = bitmap.max_bitmap_bits,
     max_groups_per_slot: u32 = 4,
 };
@@ -267,7 +266,6 @@ pub const CapacityConfig = struct {
     max_deliveries: usize = 64,
     max_penalties: usize = 256,
     max_unreachable: usize = 256,
-    max_evidence: usize = 64,
     /// Null: one for every record that can own a timer.
     max_timers: ?usize = null,
     /// Null: `max_groups`.

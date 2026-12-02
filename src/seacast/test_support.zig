@@ -516,7 +516,6 @@ pub fn smallConfig() NodeConfig {
         .max_deliveries = 4,
         .max_penalties = 4,
         .max_unreachable = 4,
-        .max_evidence = 4,
     };
     return config;
 }

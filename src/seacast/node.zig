@@ -134,7 +134,6 @@ const Size = enum {
     deliveries,
     penalties,
     unreachables,
-    evidence,
     releases,
 
     fn of(size: Size, config: *const NodeConfig) error{OutOfMemory}!usize {
@@ -167,8 +166,7 @@ const Size = enum {
             .deliveries => cap.max_deliveries,
             .penalties => cap.max_penalties,
             .unreachables => cap.max_unreachable,
-            .evidence => cap.max_evidence,
-            .releases => try sum(&.{ cap.max_stored_chunks, cap.max_deferred_chunks, cap.max_unverified_chunks, cap.max_deliveries, cap.max_evidence }),
+            .releases => try sum(&.{ cap.max_stored_chunks, cap.max_deferred_chunks, cap.max_unverified_chunks, cap.max_deliveries }),
         };
     }
 
@@ -281,7 +279,6 @@ const tables = [_]struct { []const u8, Size }{
     .{ "deliveries", .deliveries },
     .{ "penalties", .penalties },
     .{ "unreachables", .unreachables },
-    .{ "evidence", .evidence },
     .{ "releases", .releases },
 };
 
@@ -499,7 +496,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         penalties_dropped: u64 = 0,
         claims_unsent: u64 = 0,
         unreachables: PreallocDeque(host.Unreachable),
-        evidence: PreallocDeque(Evidence),
         /// Buffers for the host to take back, and the count the node is answerable for.
         releases: PreallocDeque(Buffer),
         buffers_kept: usize = 0,
@@ -524,7 +520,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const Unverified = host.Unverified(Buffer);
         pub const Delivery = host.Delivery(Buffer);
         pub const UnverifiedPop = host.UnverifiedPop(Buffer);
-        pub const Evidence = message.Evidence(Buffer);
         /// `leases`: decodes the host has that were given the buffer; it is kept while one is out.
         pub const Stored = struct {
             frame: Buffer,
@@ -1626,12 +1621,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             return self.unreachables.popFront();
         }
 
-        pub fn popEvidence(self: *Self) ?Evidence {
-            const body = self.evidence.popFront() orelse return null;
-            self.buffers_kept -= 1;
-            return body;
-        }
-
         pub fn popRelease(self: *Self) ?Buffer {
             const buffer = self.releases.popFront() orelse return null;
             self.buffers_kept -= 1;
@@ -1735,7 +1724,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             var leased_out = self.decode_out.iterator();
             while (leased_out.next()) |entry| cancelled += @intFromBool(entry.value.state != .out);
             assert(cancelled == self.cancels_out);
-            const holds = self.stored.len() + self.pending.len() + jobs + self.deliveries.len + self.evidence.len;
+            const holds = self.stored.len() + self.pending.len() + jobs + self.deliveries.len;
             assert(self.buffers_kept == holds + self.releases.len);
         }
 
@@ -1747,7 +1736,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             const buffer: Buffer = found: {
                 if (self.releases.popFront()) |buffer| break :found buffer;
                 if (self.deliveries.popFront()) |delivery| break :found delivery.object;
-                if (self.evidence.popFront()) |body| break :found body.body;
                 while (at.stored < self.stored.slots.len) {
                     defer at.stored += 1;
                     if (self.stored.live[at.stored]) break :found self.stored.slots[at.stored].value.frame;

@@ -109,13 +109,6 @@ pub fn ChunkMsg(comptime Buffer: type) type {
     };
 }
 
-pub fn Evidence(comptime Buffer: type) type {
-    return struct {
-        group: GroupId,
-        body: Buffer,
-    };
-}
-
 pub fn Rpc(comptime Buffer: type) type {
     return struct {
         joins: InlineVec(Join, max_entry_control) = .{},
@@ -124,7 +117,6 @@ pub fn Rpc(comptime Buffer: type) type {
         wants: InlineVec(Want, max_entry_control) = .{},
         grafts: InlineVec(Graft, max_entry_control) = .{},
         prunes: InlineVec(Prune, max_entry_control) = .{},
-        evidence: ?Evidence(Buffer) = null,
 
         const Self = @This();
 
@@ -134,8 +126,7 @@ pub fn Rpc(comptime Buffer: type) type {
                 self.haves.isEmpty() and
                 self.wants.isEmpty() and
                 self.grafts.isEmpty() and
-                self.prunes.isEmpty() and
-                self.evidence == null;
+                self.prunes.isEmpty();
         }
     };
 }
@@ -193,7 +184,6 @@ pub fn QueueEntry(comptime Buffer: type) type {
         wants: InlineVec(Want, max_entry_control) = .{},
         grafts: InlineVec(Graft, max_entry_control) = .{},
         prunes: InlineVec(Prune, max_entry_control) = .{},
-        evidence: ?Evidence(Buffer) = null,
 
         const Self = @This();
 
@@ -206,7 +196,6 @@ pub fn QueueEntry(comptime Buffer: type) type {
             self.wants.len = 0;
             self.grafts.len = 0;
             self.prunes.len = 0;
-            self.evidence = null;
         }
 
         pub fn pushControl(self: *Self, control: Control) collections.Error!void {
@@ -225,8 +214,7 @@ pub fn QueueEntry(comptime Buffer: type) type {
                 self.haves.isEmpty() and
                 self.wants.isEmpty() and
                 self.grafts.isEmpty() and
-                self.prunes.isEmpty() and
-                self.evidence == null;
+                self.prunes.isEmpty();
         }
 
         pub fn intoRpc(self: *const Self) Rpc(Buffer) {
@@ -237,7 +225,6 @@ pub fn QueueEntry(comptime Buffer: type) type {
                 .wants = self.wants,
                 .grafts = self.grafts,
                 .prunes = self.prunes,
-                .evidence = self.evidence,
             };
         }
     };

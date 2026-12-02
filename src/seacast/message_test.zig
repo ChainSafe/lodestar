@@ -41,9 +41,6 @@ test "have and want constructors" {
 test "queue entry emptiness" {
     var entry: Entry = .{};
     try testing.expect(entry.isEmpty() and entry.intoRpc().isEmpty());
-    entry.evidence = .{ .group = group, .body = .{} };
-    try testing.expect(!entry.isEmpty() and !entry.intoRpc().isEmpty());
-    entry.clear();
     entry.chunk = chunkAt(1);
     try testing.expect(!entry.isEmpty());
     for ([_]message.Control{ .{ .join = .{} }, .{ .have = .{} }, .{ .want = .{} }, .{ .graft = .{} }, .{ .prune = .{} } }) |control| {

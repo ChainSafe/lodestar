@@ -5,7 +5,7 @@
 //!
 //! Buffers: a `Buffer` is a handle the node copies and never reads; no two buffers share a
 //! handle. The host owns a buffer until the node says it kept it. A kept buffer comes back
-//! exactly once: in a `Delivery`, an `Evidence`, from `popRelease`, or by `onValidated`
+//! exactly once: in a `Delivery`, from `popRelease`, or by `onValidated`
 //! answering `returned`. A buffer in a `nextToSend` entry is lent until the host's next call
 //! into the node (copy or encode it first); in a `DecodeJob`, until `onDecoded`; in an
 //! `Unverified`, until its verdict. The node keeps one buffer a chunk id, the first.
@@ -466,8 +466,6 @@ pub const Unreachable = struct {
     group: GroupId,
     bits: Bitmap,
 };
-
-pub const Evidence = message.Evidence;
 
 /// The groups whose indices are kept between the parts of one frame.
 pub const max_frame_groups: usize = 4;
