@@ -14,7 +14,12 @@
 //! a node whose `advance` is given a budget of one; decodes answered
 //! twice, under tokens of other jobs and after their group ended; a ghost
 //! that is a second connection of another's node; and nodes that keep
-//! their decode for later.
+//! their decode for later. And, each by an option of its own: copies that
+//! name a root no host installed, or one a host installs later; a domain
+//! that ends a group whose first proof a host has, with no room left to
+//! clear it; a decode no host answers until it is cancelled, and hosts
+//! slow to say their workers stopped; verdicts of level 3 under tokens
+//! that are not good; and rebuilt chunks at each other's places.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -22,6 +27,7 @@ const Allocator = std.mem.Allocator;
 
 const bitmap = @import("bitmap.zig");
 const FiniteBitmap = bitmap.FiniteBitmap;
+const host_mod = @import("host.zig");
 const message = @import("message.zig");
 const rng_mod = @import("rng.zig");
 const SplitMix64 = rng_mod.SplitMix64;
@@ -92,7 +98,32 @@ pub const Options = struct {
     twin_ghost: bool = false,
     /// The last nodes, this many, keep their decode for later.
     later_nodes: usize = 0,
+    /// Of a hundred passing chunks of a ghost's, those that name
+    /// `late_root`. Not zero: a copy is decided by the root it names
+    /// (`LabCodec.per_copy`), and of a thousand rounds a node's host
+    /// installs `late_root` in `install_permille`.
+    unknown_root_pct: u8 = 0,
+    install_permille: u16 = 0,
+    /// Of a hundred jobs for a chunk of a group no node published, those
+    /// whose group the domain ends as the host takes the job, with the
+    /// node's room to clear groups taken up first: once a node.
+    end_race_pct: u8 = 0,
+    /// Of a hundred decodes of a group no node published, those the host
+    /// never answers: one at a time a node.
+    decode_abandon_pct: u8 = 0,
+    /// The most rounds a host takes to say a cancelled job's worker
+    /// stopped.
+    ack_rounds: u32 = 0,
+    /// Of a hundred deliveries, those the host follows with verdicts of
+    /// level 3 under tokens that are not good.
+    stale_drop_pct: u8 = 0,
+    /// Of a hundred decode results, those given first with two chunks at
+    /// each other's places.
+    misplace_pct: u8 = 0,
 };
+
+/// The root a ghost's copies name that a host installs late or never.
+pub const late_root: u8 = 0x77;
 
 /// The first byte of the key of the groups ghosts send passing chunks of,
 /// and of those they send once `Sim.overload` is set.
@@ -110,6 +141,8 @@ pub const Stats = struct {
     pair_chunks: u64 = 0,
     floods: u64 = 0,
     abandoned: u64 = 0,
+    /// Jobs the node cancelled and the host acknowledged.
+    cancelled: u64 = 0,
     tiny_advances: u64 = 0,
     ended_first: u64 = 0,
     /// Chunks that passed and were kept nowhere, the open groups being at
@@ -117,6 +150,18 @@ pub const Stats = struct {
     full_refusals: u64 = 0,
     /// Chunks kept at both of the groups they fill.
     kept_twice: u64 = 0,
+    /// Copies sent that named `late_root`, and those of them kept.
+    late_named: u64 = 0,
+    late_kept: u64 = 0,
+    /// Groups ended as their first proof was taken, and of them those the
+    /// node had no room to clear.
+    end_races: u64 = 0,
+    end_full: u64 = 0,
+    decode_abandoned: u64 = 0,
+    /// Cancelled jobs whose host was slow to say so.
+    slow_acks: u64 = 0,
+    stale_drops: u64 = 0,
+    misplaced: u64 = 0,
     /// Penalties given to a node, which ran the protocol, and to a ghost.
     penalties_real: u64 = 0,
     penalties_ghost: u64 = 0,
@@ -134,6 +179,13 @@ const Verifying = struct {
     at: u64,
     verdict: ValidationResult,
     chunk: Chunk,
+    /// The domain ended the job's group since the host took it.
+    fenced: bool = false,
+};
+
+const Ack = struct {
+    stopped: host_mod.Cancelled,
+    at: u64,
 };
 
 const Decoding = struct {
@@ -150,7 +202,10 @@ pub fn config(peers: usize) NodeConfig {
     made.capacities.max_stored_chunks = 256;
     made.capacities.max_asks = 512;
     made.capacities.max_ask_peers = 512;
-    made.capacities.max_seen_ids = 512;
+    // A node's share of the counts of what it is served covers a whole
+    // group of the largest shape the simulations run, and its group's
+    // count: 33 keys.
+    made.capacities.max_seen_ids = @max(512, made.capacities.fillQuorum() * 40);
     made.capacities.max_sent = 256;
     made.capacities.max_queue_entries_per_peer = 64;
     made.capacities.max_owed_pairs = peers * 16;
@@ -184,6 +239,14 @@ pub const Sim = struct {
     answered: [max_nodes]?DecodeToken = @splat(null),
     /// A node's last `advance` left a pass of its own unfinished.
     more: [max_nodes]bool = @splat(false),
+    acks: [max_nodes][256]Ack = undefined,
+    acks_len: [max_nodes]usize = @splat(0),
+    /// The decode each node's host never answers, until it is cancelled.
+    abandoned_decode: [max_nodes]?DecodeToken = @splat(null),
+    /// A delivery's token each node's host gave its verdict under.
+    spent: [max_nodes]?types.DeliveryToken = @splat(null),
+    late_installed: [max_nodes]bool = @splat(false),
+    raced: [max_nodes]bool = @splat(false),
     stats: Stats = .{},
 
     pub fn init(self: *Sim, allocator: Allocator, options: Options, seed: u64) !void {
@@ -201,6 +264,10 @@ pub const Sim = struct {
             w.codec.proof = .pending;
             w.policy.nodes = options.nodes + options.ghosts;
             if (options.pairs > 0) w.codec.twins_from = pair_tag;
+            if (options.unknown_root_pct > 0) {
+                w.codec.per_copy = true;
+                w.codec.roots[0] = @splat(0);
+            }
             if (options.twin_ghost and options.ghosts >= 2) {
                 w.policy.alias = .{ options.nodes + options.ghosts - 1, options.nodes };
             }
@@ -317,7 +384,7 @@ pub const Sim = struct {
         const peers = self.options.nodes + self.options.ghosts;
         for (0..peers) |peer| {
             if (peer == at) continue;
-            w.node.setWriting(peer, self.silent(peer) or self.chance(self.options.stall_pct, 100));
+            w.node.setWriting(w.node.peerHandle(peer), self.silent(peer) or self.chance(self.options.stall_pct, 100));
         }
         for (0..256) |_| {
             const peer = w.node.nextWritablePeer() orelse break;
@@ -343,7 +410,7 @@ pub const Sim = struct {
         return .{ live, held };
     }
 
-    fn verdict(self: *Sim, at: usize, job: JobToken, result: ValidationResult, chunk: *const Chunk) void {
+    fn verdict(self: *Sim, at: usize, job: JobToken, result: ValidationResult, chunk: *const Chunk, fenced: bool) void {
         const w = &self.worlds[at];
         const before = self.placesHeld(at, chunk);
         const full = w.node.groups.openCount() == w.node.groups.max_groups;
@@ -355,13 +422,18 @@ pub const Sim = struct {
         switch (did) {
             .kept => {
                 assert(result == .accept and after[0] > 0 and after[1] == after[0]);
+                // No copy is kept under a root its host did not install,
+                // nor under a place the domain withdrew.
+                assert(w.codec.check(chunk) == .accept and !fenced);
                 if (after[0] == 2) self.stats.kept_twice += 1;
+                if (chunk.memo[0] == late_root) self.stats.late_kept += 1;
             },
             .returned => {
                 self.kept[at] -= 1;
                 if (result == .accept and full and after[0] > 0 and after[1] == 0) self.stats.full_refusals += 1;
             },
-            .stale => unreachable,
+            // The node cancelled the job and its notice waits.
+            .stale => assert(fenced),
         }
         if (self.chance(self.options.repeat_pct, 100)) {
             const again = w.node.onValidated(job, .accept, self.now, w.catalog());
@@ -418,6 +490,17 @@ pub const Sim = struct {
             }
             if (!std.meta.eql(other, token)) self.staleDecode(at, other, object, rebuilt[0..count]);
         }
+        if (count >= 2 and self.chance(self.options.misplace_pct, 100)) {
+            const kept = w.node.buffers_kept;
+            std.mem.swap(Chunk, &rebuilt[0], &rebuilt[1]);
+            if (w.node.onDecoded(token, object, rebuilt[0..count], self.now, w.catalog())) |wrong| {
+                assert(!wrong.taken and !wrong.object and wrong.chunks.isEmpty());
+            } else |err| {
+                if (err == error.Malformed) self.stats.misplaced += 1;
+            }
+            std.mem.swap(Chunk, &rebuilt[0], &rebuilt[1]);
+            assert(w.node.buffers_kept == kept);
+        }
         const over = w.node.ended(&token.group);
         const result = w.node.onDecoded(token, object, rebuilt[0..count], self.now, w.catalog()) catch return false;
         assert(!over or !result.taken);
@@ -434,8 +517,142 @@ pub const Sim = struct {
         return true;
     }
 
+    /// A result for a job the node cancelled changes nothing and moves no
+    /// buffer.
+    fn lateResult(self: *Sim, at: usize, stopped: host_mod.Cancelled) void {
+        const w = &self.worlds[at];
+        switch (stopped) {
+            .verify => |token| assert(w.node.onValidated(token, .accept, self.now, w.catalog()) == .stale),
+            .decode => |token| {
+                var rebuilt: [64]Chunk = undefined;
+                const count = self.options.n;
+                for (rebuilt[0..count], 0..) |*made, index| made.* = support.labChunk(token.group, @intCast(index), 0);
+                self.staleDecode(at, token, .{ .tag = 0xaa, .size = 16 }, rebuilt[0..count]);
+            },
+        }
+    }
+
+    fn acknowledge(self: *Sim, at: usize, stopped: host_mod.Cancelled) void {
+        const w = &self.worlds[at];
+        self.lateResult(at, stopped);
+        assert(w.node.onCancelled(stopped));
+        assert(!w.node.onCancelled(stopped));
+        self.stats.cancelled += 1;
+    }
+
+    /// The jobs the node awaits no more: the worker of each stops, at once
+    /// or some rounds on, or never ran, and nothing more is answered for
+    /// it.
+    fn cancelled(self: *Sim, at: usize) void {
+        const w = &self.worlds[at];
+        const held_acks = &self.acks[at];
+        var i: usize = 0;
+        while (i < self.acks_len[at]) {
+            if (held_acks[i].at > self.round_no) {
+                i += 1;
+                continue;
+            }
+            const due = held_acks[i];
+            self.acks_len[at] -= 1;
+            held_acks[i] = held_acks[self.acks_len[at]];
+            self.acknowledge(at, due.stopped);
+        }
+        const bound = w.node.verify_jobs.len + w.node.decode_out.capacity();
+        for (0..bound) |_| {
+            const stopped = w.node.popCancelled() orelse break;
+            switch (stopped) {
+                .verify => |token| {
+                    const waiting = &self.verifying[at];
+                    for (waiting[0..self.verifying_len[at]], 0..) |*held, at_held| {
+                        if (!std.meta.eql(held.job, token)) continue;
+                        self.verifying_len[at] -= 1;
+                        waiting[at_held] = waiting[self.verifying_len[at]];
+                        break;
+                    }
+                },
+                .decode => |token| {
+                    const jobs = &self.decoding[at];
+                    for (jobs[0..self.decoding_len[at]], 0..) |*held, at_held| {
+                        if (!std.meta.eql(held.token, token)) continue;
+                        self.decoding_len[at] -= 1;
+                        jobs[at_held] = jobs[self.decoding_len[at]];
+                        break;
+                    }
+                    if (self.abandoned_decode[at]) |left| {
+                        if (std.meta.eql(left, token)) self.abandoned_decode[at] = null;
+                    }
+                },
+            }
+            const delay = rng_mod.below(&self.rng, @as(u64, self.options.ack_rounds) + 1);
+            if (delay == 0 or self.acks_len[at] == held_acks.len) {
+                self.acknowledge(at, stopped);
+                continue;
+            }
+            self.lateResult(at, stopped);
+            held_acks[self.acks_len[at]] = .{ .stopped = stopped, .at = self.round_no + delay };
+            self.acks_len[at] += 1;
+            self.stats.slow_acks += 1;
+        }
+    }
+
+    /// The domain ends `token`'s group at a node whose host has just taken
+    /// a job of it, the node's room to clear groups being taken up first:
+    /// the group's place is given up there and then, room or none.
+    fn endRace(self: *Sim, at: usize, token: *const types.GroupToken) void {
+        const w = &self.worlds[at];
+        for (0..64) |_| {
+            var key: types.Bytes32 = @splat(0xf2);
+            std.mem.writeInt(u64, key[8..16], self.rng.nextU64(), .little);
+            w.node.endGroup(.init(support.object_type, key, 0), self.now) catch break;
+        }
+        w.node.endGroup(token.group, self.now) catch {
+            self.stats.end_full += 1;
+        };
+        assert(!w.node.tokenLive(token));
+        self.raced[at] = true;
+        self.more[at] = true;
+        self.stats.end_races += 1;
+    }
+
+    /// Verdicts of level 3 that are not good: under a token of another
+    /// node, of another record, one a verdict was given under before, and,
+    /// of a group no node published, the delivery's own a second time.
+    fn staleDrops(self: *Sim, at: usize, token: types.DeliveryToken) void {
+        const w = &self.worlds[at];
+        var other = token;
+        other.node +%= 1;
+        assert(!w.node.dropDelivered(other, self.now));
+        other = token;
+        other.generation +%= 1;
+        assert(!w.node.dropDelivered(other, self.now));
+        if (self.spent[at]) |old| assert(!w.node.dropDelivered(old, self.now));
+        if (!self.isPublished(&token.group)) {
+            const dropped = w.node.dropDelivered(token, self.now);
+            assert(!dropped or w.node.dropped(&token.group));
+            assert(!w.node.dropDelivered(token, self.now));
+            self.spent[at] = token;
+        }
+        self.stats.stale_drops += 1;
+    }
+
+    /// A node's host installs `late_root`: the copies that waited for it
+    /// are taken up.
+    fn install(self: *Sim, at: usize) void {
+        const w = &self.worlds[at];
+        if (self.late_installed[at] or self.options.hostile_pct == 0) return;
+        if (!self.chance(self.options.install_permille, 1000)) return;
+        w.codec.roots[1] = @splat(late_root);
+        w.node.onAuthorityInstalled(@splat(late_root), self.now, w.catalog()) catch {
+            w.codec.roots[1] = null;
+            return;
+        };
+        self.late_installed[at] = true;
+        self.more[at] = true;
+    }
+
     fn host(self: *Sim, at: usize) void {
         const w = &self.worlds[at];
+        self.cancelled(at);
         const waiting = &self.verifying[at];
         for (0..256) |_| {
             const len = &self.verifying_len[at];
@@ -445,7 +662,16 @@ pub const Sim = struct {
                 .again => continue,
                 .empty => break,
             };
+            // No copy is put to its proof under a root not installed.
+            assert(w.codec.check(&job.chunk) == .accept);
             const forged = job.chunk.frame.tag == forged_tag;
+            var fenced = false;
+            if (!self.raced[at] and !self.isPublished(&job.token.group) and
+                self.chance(self.options.end_race_pct, 100))
+            {
+                self.endRace(at, &job.token);
+                fenced = true;
+            }
             const result: ValidationResult = if (forged)
                 .reject
             else if (self.chance(self.options.ignore_pct, 100))
@@ -457,7 +683,13 @@ pub const Sim = struct {
                 self.stats.abandoned += 1;
                 continue;
             }
-            waiting[len.*] = .{ .job = job.job, .at = self.round_no + delay, .verdict = result, .chunk = job.chunk };
+            waiting[len.*] = .{
+                .job = job.job,
+                .at = self.round_no + delay,
+                .verdict = result,
+                .chunk = job.chunk,
+                .fenced = fenced,
+            };
             len.* += 1;
         }
         var i: usize = 0;
@@ -469,14 +701,21 @@ pub const Sim = struct {
             const due = waiting[i];
             self.verifying_len[at] -= 1;
             waiting[i] = waiting[self.verifying_len[at]];
-            self.verdict(at, due.job, due.verdict, &due.chunk);
+            self.verdict(at, due.job, due.verdict, &due.chunk, due.fenced);
         }
 
         const jobs = &self.decoding[at];
         for (0..64) |_| {
             const len = &self.decoding_len[at];
             if (len.* == jobs.len) break;
-            const job = w.node.popDecodeJob() orelse break;
+            const job = w.node.popDecodeJob(&w.inputs) orelse break;
+            if (self.abandoned_decode[at] == null and !self.isPublished(&job.token.group) and
+                self.chance(self.options.decode_abandon_pct, 100))
+            {
+                self.abandoned_decode[at] = job.token;
+                self.stats.decode_abandoned += 1;
+                continue;
+            }
             const delay = rng_mod.below(&self.rng, @as(u64, self.options.decode_rounds) + 1);
             jobs[len.*] = .{ .token = job.token, .at = self.round_no + delay };
             len.* += 1;
@@ -496,6 +735,7 @@ pub const Sim = struct {
             for (self.published[0..self.published_len]) |*entry| {
                 if (entry.group.eql(&delivery.token.group) and entry.done_at[at] == null) entry.done_at[at] = self.now;
             }
+            if (self.chance(self.options.stale_drop_pct, 100)) self.staleDrops(at, delivery.token);
         }
         // A node that keeps its decode for later has done its part once
         // it holds what it would decode from.
@@ -542,8 +782,8 @@ pub const Sim = struct {
             const a: usize = @intCast(rng_mod.below(&self.rng, count));
             const b: usize = @intCast(rng_mod.below(&self.rng, count));
             if (a != b and self.up[a][b] and self.up[b][a]) {
-                self.worlds[a].node.disconnectPeer(b, self.now);
-                self.worlds[b].node.disconnectPeer(a, self.now);
+                self.worlds[a].node.disconnectPeer(self.worlds[a].node.peerHandle(b), self.now);
+                self.worlds[b].node.disconnectPeer(self.worlds[b].node.peerHandle(a), self.now);
                 self.up[a][b] = false;
                 self.up[b][a] = false;
                 const until = self.round_no + 5 + rng_mod.below(&self.rng, 40);
@@ -608,7 +848,10 @@ pub const Sim = struct {
         if (self.overload) tag = overload_tag + @as(u8, @intCast(rng_mod.below(&self.rng, 30)));
         assert(tag < overload_tag or self.overload);
         var rpc: Rpc = .{};
-        rpc.chunk = support.labChunk(support.group(tag), @intCast(rng_mod.below(&self.rng, self.options.n)), 0);
+        const named_late = self.chance(self.options.unknown_root_pct, 100);
+        const root: u8 = if (named_late) late_root else 0;
+        self.stats.late_named += @intFromBool(named_late);
+        rpc.chunk = support.labChunk(support.group(tag), @intCast(rng_mod.below(&self.rng, self.options.n)), root);
         self.stats.hostile += 1;
         self.stats.pair_chunks += 1;
         self.deliver(to, ghost, &rpc);
@@ -705,6 +948,7 @@ pub const Sim = struct {
         for (self.nodes()) |*w| w.now = self.now;
         self.flap();
         self.hostile();
+        for (order[0..count]) |at| self.install(at);
         for (order[0..count]) |at| self.pump(at);
         for (order[0..count]) |at| self.host(at);
         for (order[0..count]) |at| self.tick(at);
@@ -732,6 +976,48 @@ pub const Sim = struct {
             }
             if (!w.node.sends.sent.isEmpty()) return error.WindowNotEmpty;
         }
+        try self.checkWakeups();
+    }
+
+    /// No live offer is left without a wakeup: of every group a node has
+    /// a record of, alive, its pull open and its gate too, each index it
+    /// lacks and wants that a connected peer offers, not tied to a chunk
+    /// that waits, has a timer of its own armed, or its group has its one
+    /// timer armed, a walk under way or due, or the mark that no table had
+    /// room for it. Holds between any two calls into the node.
+    pub fn checkWakeups(self: *Sim) !void {
+        const D = World.NodeType.D;
+        for (self.nodes()) |*w| {
+            const node = &w.node;
+            const catalog = w.catalog();
+            var records = node.groups.iterator();
+            while (records.next()) |entry| {
+                const group = entry.key.*;
+                const record = entry.value;
+                if (node.ended(&group) or (record.stop_pull orelse false)) continue;
+                if (!D.authenticable(catalog, &group)) continue;
+                if (record.asks_timer) |timer| {
+                    if (node.timers.isArmed(timer)) continue;
+                }
+                if (record.asks_held or record.asks_next != null) continue;
+                if (node.held_groups.contains(group) or node.authing.containsKey(.{ .group = group })) continue;
+                const interest = node.groups.bits(&group, .interest) orelse D.ownInterest(catalog, &group);
+                const open = node.ledger(&group).toBitmap().bitAnd(&interest).finite() orelse continue;
+                var indices = open.iterator();
+                while (indices.next()) |index| {
+                    const ask: types.Ask = .init(group, index);
+                    if (node.retry_armed.containsKey(ask) or node.last_resort_armed.containsKey(ask)) continue;
+                    if (node.held_back.containsKey(.{ group, index })) continue;
+                    var free = false;
+                    for (0..node.slots.capacity()) |q| {
+                        if (!node.slots.contains(q) or node.tiedToRoot(q, ask)) continue;
+                        const offered = node.pairs.offered(.{ q, group }) orelse continue;
+                        free = free or offered.has(index);
+                    }
+                    if (free) return error.OfferWithoutWakeup;
+                }
+            }
+        }
     }
 
     fn endGhostGroups(self: *Sim) void {
@@ -750,6 +1036,16 @@ pub const Sim = struct {
         }
     }
 
+    fn clearedAll(self: *Sim) bool {
+        for (self.nodes(), 0..) |*w, at| {
+            if (self.verifying_len[at] != 0) return false;
+            for (self.published[0..self.published_len]) |*entry| {
+                if (w.node.chunks.containsKey(.{ entry.group, 0 })) return false;
+            }
+        }
+        return true;
+    }
+
     /// The domain ends every group published: what the nodes hold of them
     /// goes, and every buffer comes back.
     pub fn endAll(self: *Sim) !void {
@@ -761,6 +1057,13 @@ pub const Sim = struct {
             // And every group a ghost had a node open, while the last of
             // their chunks get their verdicts.
             if (self.options.pairs > 0 and passed < 24) self.endGhostGroups();
+            try self.round();
+        }
+        // A node that ended more groups than it has room to clear at once
+        // (`endRace`) clears the rest in place, as its upkeep comes to
+        // them: later, and not past this bound.
+        for (0..192) |_| {
+            if (self.clearedAll()) break;
             try self.round();
         }
         for (self.nodes(), 0..) |*w, at| {

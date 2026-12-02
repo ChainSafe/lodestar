@@ -107,9 +107,9 @@ test "a holding is kept, names its holders and frees the room of what was writte
     try testing.expect(w.node.pairs.isEmpty() and w.node.claims.isEmpty());
 }
 
-const Case = enum { written, unwritten, closed, verifying, refused };
+const Case = enum { written, silent, left, unwritten, closed, verifying, refused };
 
-test "a probe fails only where it was written, its claimant stayed, and its answer could be taken" {
+test "a probe fails where it was written and its answer could be taken, and its failure is held against nobody: its claimant is parked and is none" {
     for (std.enums.values(Case)) |case| {
         var config = roomy();
         if (case == .refused) config.capacities.max_stored_chunks = 4;
@@ -130,7 +130,7 @@ test "a probe fails only where it was written, its claimant stayed, and its answ
         }
         switch (case) {
             .closed => {
-                w.node.disconnectPeer(2, w.now);
+                w.node.disconnectPeer(w.node.peerHandle(2), w.now);
                 w.settle();
                 try testing.expectEqual(@as(?ProbeOutcome, .none), record.probe_ok);
                 try testing.expectEqual(@as(?types.Timestamp, duty_at), record.reconsider_at);
@@ -147,18 +147,52 @@ test "a probe fails only where it was written, its claimant stayed, and its answ
                 try testing.expect(!w.recv(2, labChunk(g, ask.index, 0)));
                 try testing.expect(!w.node.accepted(&g, ask.index));
             },
-            .written, .unwritten => {},
+            // The claimant says once more that it holds the group whole,
+            // and does not answer.
+            .written => w.holding(2, g, allBits(8), true),
+            // A claimant that says nothing more may have ended the group.
+            .silent, .unwritten => {},
+            // It claimed again, and then took its JOIN back.
+            .left => {
+                w.holding(2, g, allBits(8), true);
+                w.node.onLeave(2, object_type);
+            },
         }
         try fireDuty(&w, g);
-        const verdict: ProbeOutcome = if (case == .written) .failed else .none;
+        const failed = case == .written or case == .silent or case == .left;
+        const verdict: ProbeOutcome = if (failed) .failed else .none;
         try testing.expectEqual(@as(?ProbeOutcome, verdict), record.probe_ok);
-        try testing.expectEqual(@as(usize, @intFromBool(case == .written)), w.penalties());
+        // Whatever the claimant did, its silence may be a group it ended:
+        // nothing is held against it. It is asked last for the group, and
+        // its claim puts nothing more off.
+        try testing.expectEqual(@as(usize, 0), w.penalties());
+        try testing.expectEqual(failed, w.node.parked(2, &g, w.now));
+        if (failed) try testing.expect(!w.node.inSet(.{ .claims = g }, 2));
+        if (case == .verifying or case == .refused) try testing.expect(w.node.inSet(.{ .claims = g }, 2));
         try testing.expect(!w.node.probe_asks.contains(ask));
         if (case != .closed) try testing.expect(!probeWritten(&w, 2));
         // With no verified answer the repair is this node's.
         try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
         try testing.expect(record.reconsider_at == null);
     }
+}
+
+test "a claim goes with the holding that made it: a claimant whose holding lapsed is none" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    const g = group(1);
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    w.holding(2, g, allBits(8), true);
+    try testing.expect(w.node.inSet(.{ .claims = g }, 2));
+    for (0..w.node.config.have_ttl) |_| {
+        w.node.groups.getMut(&g).?.last_activity = w.now;
+        w.beat();
+    }
+    try testing.expect(!w.node.ended(&g));
+    try testing.expect(w.node.pairs.peerHas(.{ 2, g }) == null);
+    try testing.expect(!w.node.inSet(.{ .claims = g }, 2));
+    try testing.expectEqual(@as(usize, 0), w.node.countOf(.{ .claims = g }));
 }
 
 test "a probe passes only by the claimant's own verified copy, which discharges the duty" {
@@ -191,7 +225,7 @@ test "a probe passes only by the claimant's own verified copy, which discharges 
 
     try fireDuty(&w, g);
     try testing.expectEqual(types.GroupState.complete, w.node.groupState(&g).?);
-    try testing.expect(w.node.popDecodeJob() == null and record.reconsider_at == null);
+    try testing.expect(w.node.popDecodeJob(&w.inputs) == null and record.reconsider_at == null);
     try testing.expectEqual(@as(usize, 0), w.penalties());
 }
 
@@ -204,9 +238,11 @@ test "a probed chunk that came from another peer does not answer for the claiman
     const record = w.node.groups.get(&g).?;
     try testing.expect(probeWritten(&w, 2));
     try testing.expect(w.recv(3, labChunk(g, record.probe.?, 0)));
+    w.holding(2, g, allBits(8), true);
     try fireDuty(&w, g);
     try testing.expectEqual(@as(?ProbeOutcome, .failed), record.probe_ok);
-    try testing.expectEqual(@as(usize, 1), w.penalties());
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+    try testing.expect(w.node.parked(2, &g, w.now) and !w.node.inSet(.{ .claims = g }, 2));
     try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
 }
 
@@ -225,7 +261,7 @@ test "what peers say they hold puts a repair off once, and discharges nothing" {
     // Waited for once: the duty stands, with its timer.
     try testing.expectEqual(types.GroupState.complete, w.node.groupState(&g).?);
     try testing.expect(record.waited == true and record.reconsider_timer != null);
-    try testing.expect(w.node.popDecodeJob() == null);
+    try testing.expect(w.node.popDecodeJob(&w.inputs) == null);
     // The holdings still stand, and nothing came: this node rebuilds.
     try fireDuty(&w, g);
     try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
@@ -284,7 +320,7 @@ test "a repair is sampled across the other axis, and held done only by the sampl
         try fireDuty(&w, g);
         if (answered) {
             try testing.expectEqual(types.GroupState.complete, w.node.groupState(&g).?);
-            try testing.expect(w.node.popDecodeJob() == null and record.reconsider_at == null);
+            try testing.expect(w.node.popDecodeJob(&w.inputs) == null and record.reconsider_at == null);
         } else {
             try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
         }
@@ -304,7 +340,7 @@ test "a sample this node has no room for, or nobody to ask, is no evidence of a 
         try sampled(&w, g, row);
         switch (lack) {
             .room => {},
-            .custodian => for ([_]PeerId{ 1, 3 }) |peer| w.node.disconnectPeer(peer, w.now),
+            .custodian => for ([_]PeerId{ 1, 3 }) |peer| w.node.disconnectPeer(w.node.peerHandle(peer), w.now),
             .queue => for ([_]PeerId{ 1, 3 }) |peer| {
                 for (0..64) |_| {
                     if (!w.node.enqueue(peer, .fromHave(.initHolding(group(50), .singleton(0), false, false)), false)) break;
@@ -384,7 +420,7 @@ test "a sampler completes on the indices it declared" {
     try testing.expect(w.recv(1, labChunk(g, 5, 0)));
     try testing.expectEqual(types.GroupState.complete, w.node.groupState(&g).?);
     // A sampler rebuilds nothing.
-    try testing.expect(w.node.popDecodeJob() == null);
+    try testing.expect(w.node.popDecodeJob(&w.inputs) == null);
 }
 
 test "a sampler asks one peer for each sample of a scope, in two phases, with one wait a sample" {
@@ -515,6 +551,56 @@ test "a probe's verdict takes a whole window from its write: one the group's end
     try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
 }
 
+test "no wait on a claim is taken out of the last window of a group whose end is its idle time" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    const g = group(1);
+    const window = w.policy.type_params.defer_window;
+    const ttl = w.node.config.group_ttl;
+    try later(&w, g, 2);
+    w.policy.later = ttl;
+    const record = w.node.groups.get(&g).?;
+    try testing.expect(record.deadline == null);
+    const end = w.node.expiryOf(record).?;
+    try testing.expectEqual(@as(?types.Timestamp, end - window), w.node.repairCutoff(record, &w.policy.type_params));
+    // Less than two windows before the end: a probe's wait would leave
+    // none for this node's own repair.
+    try w.node.armRecord(g, w.node.groups.getMut(&g).?, end, w.now);
+    _ = w.advance(end - 2 * window + 1 - w.now, 256);
+    try testing.expectEqual(types.GroupState.complete, w.node.groupState(&g).?);
+    w.holding(2, g, allBits(8), true);
+    try testing.expect(w.node.inSet(.{ .claims = g }, 2));
+    try testing.expect(record.deferred != true);
+    try testing.expect(!probeWritten(&w, 2));
+}
+
+test "a duty that is due with no room for its decode is taken up as soon as there is room" {
+    var config = roomy();
+    config.capacities.max_decode_jobs = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    const g = group(1);
+    const other = group(2);
+    try later(&w, g, 2);
+    for (0..4) |index| try testing.expect(w.recv(1, labChunk(other, @intCast(index), 0)));
+    try testing.expectEqual(types.GroupState.complete, w.node.groupState(&other).?);
+    const first = w.node.groups.get(&g).?.reconsider_at.?;
+    const second = w.node.groups.get(&other).?.reconsider_at.?;
+    _ = w.advance(@max(first, second) - w.now, 256);
+    const states = [2]types.GroupState{ w.node.groupState(&g).?, w.node.groupState(&other).? };
+    const waits: GroupId = if (states[0] == .complete) g else other;
+    try testing.expect((states[0] == .decoding) != (states[1] == .decoding));
+    try testing.expectEqual(types.GroupState.complete, w.node.groupState(&waits).?);
+    // The duty is still due, and has the place the first job leaves.
+    try testing.expect(w.node.groups.get(&waits).?.reconsider_at.? <= w.now);
+    try testing.expect(!w.node.promptDue());
+    try testing.expect(w.node.popDecodeJob(&w.inputs) != null);
+    try testing.expect(w.node.promptDue());
+    _ = w.advance(0, 64);
+    try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&waits).?);
+    try testing.expect(!w.node.promptDue());
+}
+
 test "a claimant's answer that is refused at its own group is no verdict on the claim" {
     var config = roomy();
     config.capacities.max_groups = 2;
@@ -626,8 +712,8 @@ test "a peer answers for a sample only once the ask is written to it" {
     // marked for the scope, and nothing is held against it.
     const other = group(2);
     try w.linkAs(3, .derived);
-    w.node.disconnectPeer(1, w.now);
-    w.node.disconnectPeer(2, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
+    w.node.disconnectPeer(w.node.peerHandle(2), w.now);
     w.settle();
     for (0..4096) |tag| {
         const holding: @import("message.zig").Have = .initHolding(group(@intCast(100 + tag % 100)), .singleton(1), false, false);
@@ -688,7 +774,7 @@ test "a claimant noted with a job is the job's: one that is disposed of leaves i
     const slot = w.node.verifying.get(chunk.cached_id).?.*;
     try testing.expectEqual(@as(u64, 2), w.node.verify_jobs.buf[slot].claimant.?.peerId());
     // The job goes unanswered with its sender.
-    w.node.disconnectPeer(3, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(3), w.now);
     try testing.expect(w.node.popUnverified() == .empty);
     try testing.expect(w.node.verifying.isEmpty() and w.node.verify_jobs.buf[slot].claimant == null);
     // A later job of the same chunk, from a third peer, passes nothing

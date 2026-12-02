@@ -137,7 +137,7 @@ test "the window line skips a writer mid-write" {
     try testing.expect(!w.node.hasPending(2) and !w.node.hasPending(3));
 
     // Peer 2 is mid-write when the window is full: nobody is woken.
-    w.node.setWriting(2, true);
+    w.node.setWriting(w.node.peerHandle(2), true);
     try testing.expect(!w.node.hasPending(2) and !w.node.hasPending(3));
 
     // Freeing peer 1's room skips peer 2 and wakes peer 3.
@@ -152,7 +152,7 @@ test "the window line skips a writer mid-write" {
     try expectWindowTracked(&w);
 
     // Peer 2 finishes its write and peer 3's room frees: peer 2 is woken.
-    w.node.setWriting(2, false);
+    w.node.setWriting(w.node.peerHandle(2), false);
     try testing.expect(!w.node.hasPending(2));
     _ = w.node.sends.windowRelease(3, g, 0, &w.node.timers);
     try testing.expect(w.node.hasPending(2));
@@ -162,7 +162,7 @@ test "the window line skips a writer mid-write" {
     try testing.expect(w.node.enqueue(3, chunkItem(g, 0, false), false));
     try testing.expect(w.next(3) == .wait);
     try testing.expect(!w.node.hasPending(3));
-    w.node.setWriting(2, true);
+    w.node.setWriting(w.node.peerHandle(2), true);
     try testing.expect(w.node.hasPending(3));
     try testing.expect(w.next(1) == .empty);
     try testing.expectEqual(@as(?PeerId, 3), w.node.nextWritablePeer());
@@ -312,8 +312,15 @@ test "an unsolicited chunk is not written to a peer projected to decode" {
     try testing.expectEqual(@as(usize, 1), w.drain(1));
 }
 
+/// The asks of `indices` of `g` are reserved for `peer`, as `mayAsk` leaves
+/// them: an offer's ask is written while it is the one reserved for its
+/// peer.
+fn reserve(w: anytype, peer: types.PeerId, g: GroupId, indices: []const u32) !void {
+    for (indices) |index| try w.node.reserveAsk(.init(g, index), peer, 100, w.now + 1);
+}
+
 test "an ask starts its promise when it is written, or is not written" {
-    var w = try world(support.smallConfig(), 1);
+    var w = try world(support.smallConfig(), 2);
     defer w.deinit(gpa);
     const g = group(1);
     try w.store(g, 0, 10);
@@ -321,15 +328,29 @@ test "an ask starts its promise when it is written, or is not written" {
     _ = bits.setChecked(4);
     var want: Want = .initPullAsk(.init(g, 3));
     want.bits = bits;
+    try reserve(&w, 1, g, &.{ 0, 3, 4 });
     try testing.expect(w.node.enqueue(1, .fromWant(want), false));
     try testing.expect(w.node.promises.isEmpty());
     const entry = try expectSend(w.next(1));
     // Index 0 is held: it is not asked for.
     try testing.expect(entry.wants.data[0].bits.eql(&FiniteBitmap.fromIndices(&.{ 3, 4 })));
+    // The reservation is the promise's from the write, to the promise's end.
+    const held = w.node.reserved.get(.init(g, 3)).?;
+    try testing.expect(held.held.state == .promised);
+    try testing.expectEqual(w.now + w.policy.type_params.promise, held.deadline);
     try testing.expectEqual(@as(u32, 2), w.node.accounts.count(1, .promises));
     try testing.expectEqual(@as(usize, 2), w.node.timers.len());
     const token = w.node.promises.get(.init(g, 3), 1).?;
     try testing.expectEqual(@as(?types.Timestamp, w.now + w.policy.type_params.promise), w.node.timers.deadlineOf(token));
+
+    // An offer's ask that is not the one reserved for the peer is not
+    // written: it was taken back, or the index is another's now.
+    try testing.expect(w.node.enqueue(1, .fromWant(.initPullAsk(.init(g, 9))), false));
+    try reserve(&w, 2, g, &.{8});
+    try testing.expect(w.node.enqueue(1, .fromWant(.initPullAsk(.init(g, 8))), false));
+    try testing.expect(w.next(1) == .empty);
+    try testing.expectEqual(@as(usize, 2), w.node.promises.len());
+    try testing.expect(w.node.reserved.get(.init(g, 8)).?.held.state == .queued);
 
     // A standing request tracks no promise.
     try testing.expect(w.node.enqueue(1, .fromWant(.initStanding(g, .singleton(5))), false));
@@ -355,6 +376,7 @@ test "an ask whose promise has no timer is not written" {
     try w.open(g);
     var want: Want = .initPullAsk(.init(g, 3));
     _ = want.bits.setChecked(4);
+    try reserve(&w, 1, g, &.{ 3, 4, 5 });
     try testing.expect(w.node.enqueue(1, .fromWant(want), false));
     const entry = try expectSend(w.next(1));
     try testing.expectEqual(@as(u32, 1), entry.wants.data[0].bits.popcount());
@@ -371,6 +393,7 @@ test "a promise's timer does not outlive its group" {
     const g = group(1);
     try w.open(g);
     w.node.groups.getMut(&g).?.deadline = w.now + 5;
+    try reserve(&w, 1, g, &.{3});
     try testing.expect(w.node.enqueue(1, .fromWant(.initPullAsk(.init(g, 3))), false));
     _ = try expectSend(w.next(1));
     try testing.expectEqual(@as(?types.Timestamp, w.now + 5), w.node.nextDeadline());
@@ -379,6 +402,7 @@ test "a promise's timer does not outlive its group" {
     try testing.expectEqual(@as(?types.Timestamp, w.now + 2), w.node.nextDeadline());
 
     const other = group(2);
+    try reserve(&w, 1, other, &.{0});
     try testing.expect(w.node.enqueue(1, .fromWant(.initPullAsk(.init(other, 0))), false));
     _ = try expectSend(w.next(1));
     const token = w.node.promises.get(.init(other, 0), 1).?;
@@ -670,9 +694,9 @@ test "writers take turns" {
     }
     try testing.expectEqual(@as(?PeerId, 1), w.node.nextWritablePeer());
     try testing.expectEqual(@as(?PeerId, 2), w.node.nextWritablePeer());
-    w.node.setWriting(3, true);
+    w.node.setWriting(w.node.peerHandle(3), true);
     try testing.expectEqual(@as(?PeerId, 1), w.node.nextWritablePeer());
-    w.node.setWriting(3, false);
+    w.node.setWriting(w.node.peerHandle(3), false);
     try testing.expectEqual(@as(?PeerId, 2), w.node.nextWritablePeer());
     try testing.expectEqual(@as(?PeerId, 3), w.node.nextWritablePeer());
     _ = w.drain(2);
@@ -714,10 +738,10 @@ test "the window's bytes are tracked through a run of writes, holdings, timeouts
             3, 4, 5 => _ = w.next(peer),
             6 => _ = w.node.sends.windowRelease(peer, g, index, &w.node.timers),
             7 => _ = w.advance(config.window_timeout / 3, 1 + @as(u32, @intCast(rng.nextU64() % 4))),
-            8 => w.node.setWriting(peer, rng.nextU64() % 2 == 0),
+            8 => w.node.setWriting(w.node.peerHandle(peer), rng.nextU64() % 2 == 0),
             else => {
                 if (w.node.slots.contains(peer)) {
-                    if (rng.nextU64() % 4 == 0) w.node.disconnectPeer(peer, w.now);
+                    if (rng.nextU64() % 4 == 0) w.node.disconnectPeer(w.node.peerHandle(peer), w.now);
                 } else if (w.node.peerFree(peer)) {
                     try w.link(peer);
                 } else {
@@ -740,7 +764,7 @@ test "the window's bytes are tracked through a run of writes, holdings, timeouts
     w.settle();
     for (1..5) |peer| {
         if (!w.node.slots.contains(peer)) try w.link(peer);
-        w.node.setWriting(peer, false);
+        w.node.setWriting(w.node.peerHandle(peer), false);
     }
     for (0..200) |_| {
         _ = w.advance(config.window_timeout, 64);
@@ -873,7 +897,7 @@ test "one peer holds its share of the records of what is in flight at most" {
     try testing.expect(w.node.hasPending(1));
     try testing.expect(w.next(1) == .send);
     try testing.expectEqual(@as(usize, 2), w.node.sends.sent_of[1]);
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     try testing.expectEqual(@as(usize, 0), w.node.sends.sent_of[1]);
     try expectWindowTracked(&w);
 }
@@ -1235,11 +1259,11 @@ test "the connections of one node hold one share of the window, and of its recor
     try testing.expect(w.node.enqueue(1, chunkItem(g, 6, true), false));
     try testing.expect(w.next(1) == .wait and !w.node.sends.inLine(1));
     try testing.expectEqual(@as(usize, 3), w.node.sends.sent_id[w.node.sends.ident_of[1]]);
-    w.node.disconnectPeer(3, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(3), w.now);
     try testing.expectEqual(@as(usize, 1), w.node.sends.sent_id[w.node.sends.ident_of[1]]);
     try testing.expect(w.node.hasPending(1));
     try testing.expect(w.next(1) == .send);
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     try testing.expectEqual(@as(usize, quarter), w.node.sends.in_flight);
     try expectWindowTracked(&w);
 }
@@ -1281,6 +1305,47 @@ test "an acknowledgement is credit for as many bytes past the share, and borrowi
     try testing.expect(w.next(1) == .send);
     _ = w.advance(config.window_timeout, 64);
     try testing.expectEqual(@as(usize, 0), w.node.sends.credit[id]);
+    try expectWindowTracked(&w);
+}
+
+test "a write that took credit and is cut gives the credit back, to the byte" {
+    var config = support.smallConfig();
+    config.window_peer_pct = 50;
+    const quarter: u32 = @intCast(config.windowBytes() / 4);
+    var w = try world(config, 1);
+    defer w.deinit(gpa);
+    const g = group(1);
+    for (0..2) |index| try w.store(g, @intCast(index), quarter);
+    try w.store(g, 2, 2 * quarter);
+    for (0..3) |index| try testing.expect(w.node.enqueue(1, chunkItem(g, @intCast(index), true), false));
+    try testing.expect(w.next(1) == .send and w.next(1) == .send);
+    try testing.expect(w.next(1) == .wait);
+    _ = w.advance(config.window_borrow_after, 16);
+    // A quarter of credit, and the peer holds the chunk the next write
+    // would borrow for: the write is cut after it took its room.
+    w.holding(1, g, .fromIndices(&.{ 0, 2 }), false);
+    const id = w.node.sends.ident_of[1];
+    try testing.expectEqual(@as(usize, quarter), w.node.sends.credit[id]);
+    try testing.expect(w.next(1) != .send);
+    try testing.expectEqual(@as(usize, quarter), w.node.sends.in_flight_of[1]);
+    try testing.expectEqual(@as(usize, quarter), w.node.sends.credit[id]);
+    try expectWindowTracked(&w);
+}
+
+test "the host's word on the length a chunk is written at is what its writes are charged" {
+    var w = try world(support.smallConfig(), 1);
+    defer w.deinit(gpa);
+    const g = group(1);
+    try w.store(g, 0, 100);
+    try w.store(g, 1, 100);
+    try testing.expect(w.node.setWireLen(&g, 1, 40));
+    try testing.expect(!w.node.setWireLen(&g, 2, 40));
+    try testing.expect(w.node.enqueue(1, chunkItem(g, 0, true), false));
+    try testing.expectEqual(@as(usize, 1), w.drain(1));
+    try testing.expectEqual(@as(usize, 100), w.node.sends.in_flight);
+    try testing.expect(w.node.enqueue(1, chunkItem(g, 1, true), false));
+    try testing.expectEqual(@as(usize, 1), w.drain(1));
+    try testing.expectEqual(@as(usize, 140), w.node.sends.in_flight);
     try expectWindowTracked(&w);
 }
 

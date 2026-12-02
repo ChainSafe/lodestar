@@ -61,6 +61,7 @@ fn runSeed(net: *Sim, allocator: std.mem.Allocator, seed: u64) !sim.Stats {
             _ = try net.publish(source, @intCast(1 + tag));
         }
         try net.round();
+        try net.checkWakeups();
         if (net.published_len == publish_at.len and net.allDelivered()) break;
     }
     for (net.published[0..net.published_len]) |*entry| {
@@ -210,7 +211,7 @@ fn liveness(lie: Lie, liars: usize, later: bool, comptime shape: types.Shape) !?
         while (a.node.popPenalty()) |penalty| {
             if (penalty.peer.peerId() == honest) return error.HonestProviderPenalised;
         }
-        if (a.node.popDecodeJob() != null) return now - start;
+        if (a.node.popDecodeJob(&a.inputs) != null) return now - start;
         // A node that keeps its decode for later is done too once it
         // holds every chunk, with nothing left to rebuild, or a claimant
         // has proved its claim.
@@ -296,6 +297,13 @@ const harder: sim.Options = .{
     .end_first_pct = 40,
     .twin_ghost = true,
     .later_nodes = 1,
+    .unknown_root_pct = 30,
+    .install_permille = 8,
+    .end_race_pct = 10,
+    .decode_abandon_pct = 30,
+    .ack_rounds = 5,
+    .stale_drop_pct = 50,
+    .misplace_pct = 25,
 };
 
 fn runHarder(net: *Sim, allocator: std.mem.Allocator, seed: u64) !sim.Stats {
@@ -333,6 +341,9 @@ fn runHarder(net: *Sim, allocator: std.mem.Allocator, seed: u64) !sim.Stats {
     // nothing gives way.
     net.overload = true;
     for (0..150) |_| try net.round();
+    // With groups that never complete still open: none of their offers
+    // is left without something armed to ask for it.
+    try net.checkWakeups();
     // The groups end first: those the ghosts opened never complete, and
     // the nodes would go on asking for them.
     net.options.hostile_pct = 0;
@@ -341,6 +352,10 @@ fn runHarder(net: *Sim, allocator: std.mem.Allocator, seed: u64) !sim.Stats {
     for (net.worlds[0..nodes], 0..) |*w, at| {
         if (net.kept[at] != w.node.buffers_kept) return error.BufferCount;
         if (!w.node.chunks.isEmpty()) return error.ChunksLeft;
+        // No job is left with a worker: each the hosts never answered was
+        // cancelled, and each cancelled was said to have stopped.
+        if (net.abandoned_decode[at] != null or net.acks_len[at] != 0) return error.JobsLeft;
+        if (w.node.popCancelled() != null) return error.JobsLeft;
     }
     try net.drainAll();
     return net.stats;
@@ -363,6 +378,10 @@ test "the harder schedule: chunks of two groups at the limit of open groups, pro
     }
     try testing.expect(total.pair_chunks > 0 and total.kept_twice > 0 and total.full_refusals > 0);
     try testing.expect(total.floods > 0 and total.abandoned > 0 and total.tiny_advances > 0);
-    try testing.expect(total.ended_first > 0 and total.stale_results > 0);
+    try testing.expect(total.ended_first > 0 and total.stale_results > 0 and total.cancelled > 0);
+    try testing.expect(total.late_named > 0 and total.late_kept > 0);
+    try testing.expect(total.end_races > 0 and total.end_full > 0);
+    try testing.expect(total.decode_abandoned > 0 and total.slow_acks > 0);
+    try testing.expect(total.stale_drops > 0 and total.misplaced > 0);
     try testing.expectEqual(@as(u64, 0), total.penalties_real);
 }

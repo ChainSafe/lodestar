@@ -51,7 +51,7 @@ test "a method left out answers as the protocol's default" {
     try testing.expect(D.repairTo(catalog, &group) == null);
 
     parts.domain.ends_at = 99;
-    try testing.expectEqual(@as(?types.Timestamp, 99), D.deadline(catalog, &group, &.{}));
+    try testing.expectEqual(@as(?types.Timestamp, 99), D.deadline(catalog, &group, &.{}).end());
     parts.domain.verdict = .pending;
     try testing.expectEqual(types.ValidationResult.ignore, D.authenticate(catalog, &group, &@splat(0), &.{}));
 }
@@ -69,7 +69,7 @@ test "a type the node has not joined reaches no host method" {
     try testing.expect(D.params(catalog, 0) != null);
     try testing.expect(D.ourJoin(catalog, 9) == null);
     try testing.expect(D.shape(catalog, &chunk) == null);
-    try testing.expect(!D.check(catalog, &chunk));
+    try testing.expect(D.check(catalog, &chunk) == .reject);
     try testing.expectEqual(types.ValidationResult.ignore, D.checkProof(catalog, &chunk));
     try testing.expectEqual(@as(usize, 0), parts.codec.proofs_checked);
     try testing.expect(D.project(catalog, &chunk).isEmpty());

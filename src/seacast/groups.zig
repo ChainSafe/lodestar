@@ -20,11 +20,13 @@ const collections = @import("collections.zig");
 const Error = collections.Error;
 const InlineVec = collections.InlineVec;
 const charge = collections.charge;
+const host = @import("host.zig");
 const state = @import("state.zig");
 const Group = state.Group;
 const PairKey = state.PairKey;
 const types = @import("types.zig");
 const Ask = types.Ask;
+const Authority = types.Authority;
 const ChunkId = types.ChunkId;
 const GenerationPeerId = types.GenerationPeerId;
 const GroupId = types.GroupId;
@@ -48,9 +50,21 @@ pub const Decoded = struct {
     chunks: Bitmap = .empty,
 };
 
+/// `Malformed`: the result is not one a decode of the job gives.
+pub const DecodeError = Error || error{Malformed};
+
 pub const Places = InlineVec(GroupIndex, collections.max_projected);
 
-/// A group the domain can tell of since `onGroupsAuthenticated`, while its
+/// What chunks and ties wait for, once the host says it is known: a group
+/// the domain can tell of (`onGroupsAuthenticated`), or an authority a
+/// copy's type named (`onAuthorityInstalled`).
+pub const Waited = union(enum) {
+    group: GroupId,
+    authority: Authority,
+};
+
+/// A group the domain can tell of since `onGroupsAuthenticated`, or an
+/// authority installed since `onAuthorityInstalled`, while its
 /// chunks and ties are taken up: the pass of `runAuth` they are done after,
 /// and where the group's own work is.
 pub const Authing = struct {
@@ -78,6 +92,10 @@ pub const AuthPass = struct {
 /// to `advance`.
 pub const auth_burst: u32 = 256;
 
+/// What the first chunk kept of a group counts at once of what peers said
+/// they hold of it: the rest is `advance`'s (`importStep`).
+pub const import_burst: u32 = 64;
+
 /// A group the domain told of whose first chunk is with the host for its
 /// proof. It has no open place: it is given one when a chunk of it passes,
 /// and its record then takes `generation`, which its jobs name. `account`
@@ -92,12 +110,19 @@ pub const Provisional = struct {
 };
 
 /// An id whose proof failed: the generation of the record or of the
-/// provisional place it was kept under, zero if its group had neither, and
-/// when it lapses.
+/// provisional place it was kept under, zero if its group had neither,
+/// when it lapses, and the account of the node that sent it, which is
+/// charged for it.
 pub const Rejected = struct {
     owner: u64,
     until: Timestamp,
+    account: u32,
 };
+
+/// A sender, the group of a copy it sent that waits, and what the copy
+/// waits for: the authority its type named, or with none the domain's word
+/// on the group.
+pub const TieKey = struct { PeerId, GroupId, ?Authority };
 
 /// The domain's yes on a group that has no open place yet: kept with the
 /// group's record once a chunk of it is kept.
@@ -166,6 +191,20 @@ pub fn Methods(comptime Self: type) type {
         pub fn arm(self: *Self, group: GroupId, at: Timestamp, now: Timestamp) Error!void {
             const record = try self.groups.rec(group);
             return self.armRecord(group, record, at, now);
+        }
+
+        fn untie(self: *Self, peer: PeerId, group: GroupId, bits: *const Bitmap) void {
+            const pair: PairKey = .{ peer, group };
+            const held = self.tied_bits.getMut(pair) orelse return;
+            held.* = held.andNot(bits);
+            if (held.isEmpty()) _ = self.tied_bits.remove(pair);
+        }
+
+        /// A tie taken off `tied` goes: its charge, and its bits of what
+        /// `tiedToRoot` tells.
+        pub fn endTie(self: *Self, key: *const TieKey, bits: *const Bitmap) void {
+            self.accounts.release(key[0], .ties);
+            untie(self, key[0], key[1], bits);
         }
 
         /// `arm` for the record of `group`.
@@ -256,12 +295,13 @@ pub fn Methods(comptime Self: type) type {
             // window (rule R5): but a chunk of it may answer a probe of
             // another group it fills.
             if (self.ended(&group)) {
-                if (self.awaitsReply(peer, &group, chunk.index, catalog) and D.check(catalog, &chunk)) {
+                if (self.awaitsReply(peer, &group, chunk.index, catalog) and D.check(catalog, &chunk) != .reject) {
                     self.noteProbeArrival(peer, &chunk, catalog);
                 }
                 return false;
             }
-            if (!D.check(catalog, &chunk)) {
+            const checked = D.check(catalog, &chunk);
+            if (checked == .reject) {
                 if (authentic(self, &group)) self.penalise(peer, .invalid_chunk_level1);
                 return false;
             }
@@ -280,17 +320,26 @@ pub fn Methods(comptime Self: type) type {
             if (self.pending.get(id)) |waiting| {
                 // One past its time waits for nothing: the upkeep drops it.
                 if (now <= waiting.until) {
-                    self.tie(peer, group, chunk.index);
+                    self.tie(peer, group, chunk.index, waiting.authority);
                     self.noteProbeArrival(peer, &chunk, catalog);
                 }
                 return false;
             }
-            if (self.verifying.containsKey(id)) {
-                noteVerifyingClaimant(self, peer, &chunk, catalog);
-                answered(self, peer, &chunk, catalog);
-                return false;
+            if (self.verifying.get(id)) |slot| {
+                if (!self.jobGivesWay(slot.*)) {
+                    noteVerifyingClaimant(self, peer, &chunk, catalog);
+                    answered(self, peer, &chunk, catalog);
+                    return false;
+                }
             }
             if (self.seen_ids.contains(id) or rejected(self, &id, &group, now)) return false;
+            // A copy is decided by the authority it names, whatever is
+            // known of its group (seacast-lite.md 4.2).
+            switch (checked) {
+                .accept => {},
+                .reject => unreachable,
+                .@"defer" => |authority| return self.deferChunk(peer, chunk, authority, now, catalog),
+            }
 
             var auth: ?Auth = null;
             if (!authentic(self, &group)) {
@@ -298,10 +347,7 @@ pub fn Methods(comptime Self: type) type {
                 const header_id = D.headerId(catalog, &chunk);
                 switch (D.authenticate(catalog, &group, &header_id, context)) {
                     .accept => {},
-                    .@"defer" => {
-                        self.noteProbeArrival(peer, &chunk, catalog);
-                        return self.deferChunk(peer, chunk, now, catalog);
-                    },
+                    .@"defer" => return self.deferChunk(peer, chunk, null, now, catalog),
                     .reject => {
                         // The domain's no is the sender's (seacast.md 4.2).
                         // Nothing is kept of the id: the group is not one
@@ -309,12 +355,13 @@ pub fn Methods(comptime Self: type) type {
                         self.penalise(peer, .invalid_chunk_level1);
                         return false;
                     },
-                    .ignore, .pending => {
-                        self.noteProbeArrival(peer, &chunk, catalog);
-                        return false;
-                    },
+                    // Of nothing the node takes part in: it answers
+                    // nothing the node asked of its sender.
+                    .ignore, .pending => return false,
                 }
-                const deadline = D.deadline(catalog, &group, context);
+                const told = D.deadline(catalog, &group, context);
+                if (told == .outside) return false;
+                const deadline = told.end();
                 const late = if (deadline) |end| now > end else false;
                 if (late) {
                     self.noteProbeArrival(peer, &chunk, catalog);
@@ -342,14 +389,8 @@ pub fn Methods(comptime Self: type) type {
                     if (kept) answered(self, peer, &chunk, catalog);
                     return kept;
                 },
-                .@"defer" => {
-                    self.noteProbeArrival(peer, &chunk, catalog);
-                    return self.deferChunk(peer, chunk, now, catalog);
-                },
-                .ignore => {
-                    self.noteProbeArrival(peer, &chunk, catalog);
-                    return false;
-                },
+                .@"defer" => return self.deferChunk(peer, chunk, null, now, catalog),
+                .ignore => return false,
             }
         }
 
@@ -416,10 +457,12 @@ pub fn Methods(comptime Self: type) type {
 
         /// Gives up the provisional place of `group`, if it has one, with
         /// its charge. A job handed out under it names no place from now
-        /// on: its verdict changes nothing.
+        /// on: its verdict changes nothing, and one the host has is
+        /// cancelled as the reclaim pass comes to it.
         pub fn dropProvisional(self: *Self, group: *const GroupId) void {
             const entry = self.provisional.remove(group.*) orelse return;
             self.accounts.releaseAt(entry.account, .provisional);
+            if (entry.jobs > 0) self.scanJobs();
         }
 
         /// A job handed out under `token` is done with. A provisional
@@ -443,6 +486,8 @@ pub fn Methods(comptime Self: type) type {
                 record.authentic = true;
                 record.deadline = entry.deadline;
                 if (record.known_at == null) record.known_at = entry.known_at;
+                // Its jobs are the record's from here on.
+                self.provisional.getMut(group.*).?.jobs = 0;
             }
             dropProvisional(self, group);
         }
@@ -478,10 +523,13 @@ pub fn Methods(comptime Self: type) type {
                 if (provisionalLive(self, group)) |place| {
                     if (place.generation == entry.owner) break :owned true;
                 }
-                const record = self.groups.get(group) orelse break :owned true;
+                const record = self.groups.get(group) orelse break :owned false;
                 break :owned record.generation == entry.owner;
             };
-            if (!valid) _ = self.rejected_ids.remove(id.*);
+            if (!valid) {
+                self.accounts.releaseAt(entry.account, .rejected);
+                _ = self.rejected_ids.remove(id.*);
+            }
             return valid;
         }
 
@@ -528,8 +576,11 @@ pub fn Methods(comptime Self: type) type {
             }
             var until = now +| self.config.group_ttl;
             if (deadline) |end| until = @min(until, end);
-            _ = self.rejected_ids.put(chunk.cached_id, .{ .owner = owner, .until = until }) catch {};
             self.penalise(peer, .invalid_chunk_level1);
+            if (self.rejected_ids.containsKey(chunk.cached_id) or !self.rejected_ids.hasRoom(chunk.cached_id)) return;
+            self.accounts.charge(peer, .rejected) catch return;
+            const kept: Rejected = .{ .owner = owner, .until = until, .account = self.accounts.bound(peer).? };
+            _ = self.rejected_ids.put(chunk.cached_id, kept) catch unreachable;
         }
 
         /// A chunk that passed level 1 (`on_validated`, from the accept
@@ -608,6 +659,13 @@ pub fn Methods(comptime Self: type) type {
             if (!tokenLive(self, &held.token) or !authentic(self, &chunk.group)) return .returned;
             const kept = switch (result) {
                 .accept => taken: {
+                    // The copy's authority may have gone, or come, while
+                    // its proof was with the host.
+                    switch (D.check(catalog, &chunk)) {
+                        .accept => {},
+                        .reject => break :taken false,
+                        .@"defer" => |authority| break :taken self.deferChunk(sender, chunk, authority, now, catalog),
+                    }
                     const claimant = if (claimant_stamp) |stamp| self.slots.resolve(stamp) else null;
                     break :taken accept(self, sender, chunk, claimant, null, now, catalog);
                 },
@@ -615,7 +673,7 @@ pub fn Methods(comptime Self: type) type {
                     reject(self, sender, &chunk, null, now);
                     break :none false;
                 },
-                .@"defer" => self.deferChunk(sender, chunk, now, catalog),
+                .@"defer" => self.deferChunk(sender, chunk, null, now, catalog),
                 .pending, .ignore => false,
             };
             return if (kept) .kept else .returned;
@@ -831,17 +889,59 @@ pub fn Methods(comptime Self: type) type {
             const own = D.ownInterest(catalog, &group);
             const interest = (self.groups.bits(&group, .interest) orelse Bitmap.empty).bitOr(&own);
             self.groups.putBits(group, .interest, interest) catch {};
+            record.import_next = 0;
+            record.import_index = 0;
+            var burst: u32 = import_burst;
+            if (!self.importStep(group, record, &burst)) _ = self.busy.insert(group) catch {};
+            assert(record.isOpen() and record.state != null);
+        }
+
+        /// Counts the peers that said they hold chunks of `group` before
+        /// it opened among the holders of each, and those that claimed it
+        /// whole among its claimants: from `record.import_next` on, a unit
+        /// of `budget` a peer and a unit an index, charged before it is
+        /// counted. Returns whether the last was reached. What a peer
+        /// says meanwhile is counted as it comes, the group being open,
+        /// and counting it twice changes nothing.
+        pub fn importStep(self: *Self, group: GroupId, record: *Group, budget: *u32) bool {
+            const from = record.import_next orelse return true;
+            assert(self.groups.get(&group).? == record);
+            var done: u32 = 0;
             var having = self.pairs.having(&group);
             while (having.next()) |p| {
-                if (!self.slots.contains(p)) continue;
+                if (p < from or !self.slots.contains(p)) continue;
                 const entry = self.pairs.peerHas(.{ p, group }) orelse continue;
-                if (entry.bits.finite()) |bits| {
-                    var held = bits.iterator();
-                    while (held.next()) |i| self.holders.insert(.{ group, i }, p) catch {};
+                // `import_index`: zero before the peer's claim is
+                // counted, then one past the last index counted.
+                const begun = if (p == from) record.import_index else 0;
+                if (begun == 0) {
+                    // The first is done whatever is left of the budget:
+                    // a call goes forward.
+                    if (done > 0 and budget.* == 0) return importAt(record, p, 0);
+                    charge(budget, 1);
+                    done += 1;
+                    if (entry.claim_all and self.isLinked(p, group.type_id)) self.claims.insert(group, p) catch {};
                 }
-                if (entry.claim_all and self.isLinked(p, group.type_id)) self.claims.insert(group, p) catch {};
+                const bits = entry.bits.finite() orelse continue;
+                var held = bits.iterator();
+                while (held.next()) |i| {
+                    if (i + 1 < begun) continue;
+                    if (done > 0 and budget.* == 0) return importAt(record, p, i + 1);
+                    charge(budget, 1);
+                    done += 1;
+                    self.holders.insert(.{ group, i }, p) catch {};
+                }
             }
-            assert(record.isOpen() and record.state != null);
+            record.import_next = null;
+            record.import_index = 0;
+            return true;
+        }
+
+        fn importAt(record: *Group, peer: PeerId, index: u32) bool {
+            assert(peer <= std.math.maxInt(u32));
+            record.import_next = @intCast(peer);
+            record.import_index = index;
+            return false;
         }
 
         /// The group's count is known: what peers said of an index it has
@@ -875,38 +975,81 @@ pub fn Methods(comptime Self: type) type {
             return admitted.kept;
         }
 
-        /// Keeps a chunk until the domain can tell of its group
-        /// (seacast-lite.md 4.2 `defer`). Returns whether the node kept the
-        /// chunk's buffer.
-        pub fn deferChunk(self: *Self, peer: PeerId, chunk: Chunk, now: Timestamp, catalog: Catalog) bool {
+        /// Keeps a chunk until what it waits for is known: `authority`,
+        /// which its type named for this copy, or with none the domain's
+        /// word on its group (seacast-lite.md 4.2 `defer`). Its sender has
+        /// answered what was asked of it: this node cannot tell yet (rule
+        /// R10). Nothing is kept, and nothing answered, of a chunk outside
+        /// the domain's window. Returns whether the node kept the chunk's
+        /// buffer.
+        pub fn deferChunk(
+            self: *Self,
+            peer: PeerId,
+            chunk: Chunk,
+            authority: ?Authority,
+            now: Timestamp,
+            catalog: Catalog,
+        ) bool {
             const group = chunk.group;
             if (self.ended(&group)) return false;
+            const context = D.context(catalog, &chunk);
+            const until = switch (D.deadline(catalog, &group, context)) {
+                .outside => return false,
+                .at => |end| end,
+                .none => now +| self.config.group_ttl,
+            };
+            self.noteProbeArrival(peer, &chunk, catalog);
             // A group beyond the peer's unknown groups: neither kept nor
             // tied (seacast-lite.md 8.2).
             if (!self.admitGroup(peer, &group)) return false;
-            self.tie(peer, group, chunk.index);
-            const context = D.context(catalog, &chunk);
-            const until = D.deadline(catalog, &group, context) orelse now +| self.config.group_ttl;
+            self.tie(peer, group, chunk.index, authority);
             if (until < now) return false;
-            return self.admitDeferred(peer, chunk, until) catch false;
+            return self.admitDeferred(peer, chunk, authority, until) catch false;
         }
 
         /// Ties `peer` to the chunk at `(group, index)` it sent, which
-        /// waits for the domain's word (`tie`).
-        pub fn tie(self: *Self, peer: PeerId, group: GroupId, index: u32) void {
+        /// waits for `authority`, or with none for the domain's word
+        /// (`tie`). A tie is charged to the sender's node.
+        pub fn tie(self: *Self, peer: PeerId, group: GroupId, index: u32, authority: ?Authority) void {
             if (self.ended(&group) or !self.slots.contains(peer)) return;
-            if (!self.admitGroup(peer, &group) or !self.tieRoom(peer, &group, index)) return;
-            const key: PairKey = .{ peer, group };
-            if (!self.tied.containsKey(key)) {
-                if (!self.tied.hasRoom(key) or !self.tied_bits.hasRoom(key)) return;
+            if (!self.admitGroup(peer, &group) or !self.tieRoom(peer, &group, index, authority)) return;
+            const key: TieKey = .{ peer, group, authority };
+            const pair: PairKey = .{ peer, group };
+            const fresh = !self.tied.containsKey(key);
+            if (fresh and !self.tied.hasRoom(key)) return;
+            if (!self.tied_bits.containsKey(pair) and !self.tied_bits.hasRoom(pair)) return;
+            if (fresh) {
                 self.accounts.charge(peer, .ties) catch return;
                 _ = self.tied.put(key, .empty) catch unreachable;
-                _ = self.tied_bits.put(key, .empty) catch unreachable;
             }
             self.tied.getMut(key).?.set(index);
-            if (self.tied_bits.getMut(key)) |bits| bits.set(index);
+            const bits = self.tied_bits.getOrPut(pair, .empty) catch unreachable;
+            bits.set(index);
             self.closePromises(group, index, peer);
             assert(self.tiedToRoot(peer, .init(group, index)));
+        }
+
+        /// The host installed `authority`: the copies that waited for it
+        /// (`host.Check.defer`) are taken up again, each once, and their
+        /// type's check decides them now; the senders tied to one become
+        /// announcers of what they sent, where the domain commits the
+        /// group. `auth_burst` units of that are done here and the rest by
+        /// `advance`, which is due at once (rule R9). `error.Full`: too
+        /// many authorities are being taken up, nothing changed, and the
+        /// host calls again after `advance`.
+        pub fn onAuthorityInstalled(self: *Self, authority: Authority, now: Timestamp, catalog: Catalog) Error!void {
+            self.tick(now);
+            const key: Waited = .{ .authority = authority };
+            if (!self.authing.containsKey(key) and !self.authing.hasRoom(key)) return error.Full;
+            const lap = self.auth_pass.doom();
+            _ = self.authing.put(key, .{ .lap = lap, .outside_next = null, .retry_next = null }) catch unreachable;
+            var burst: u32 = auth_burst;
+            runAuth(self, &burst, now, catalog);
+        }
+
+        fn released(self: *const Self, group: *const GroupId, authority: ?Authority) bool {
+            if (authority) |named| return self.authing.containsKey(.{ .authority = named });
+            return self.authing.containsKey(.{ .group = group.* });
         }
 
         /// The domain can now tell of `groups` (seacast-lite.md 4.2
@@ -929,11 +1072,11 @@ pub fn Methods(comptime Self: type) type {
             const unnoted = std.math.maxInt(u64);
             for (groups, 0..) |group, at| {
                 if (self.ended(&group) or !D.joined(catalog, group.type_id)) continue;
-                if (self.authing.containsKey(group)) continue;
-                _ = self.authing.put(group, .{ .lap = unnoted }) catch {
+                if (self.authing.containsKey(.{ .group = group })) continue;
+                _ = self.authing.put(.{ .group = group }, .{ .lap = unnoted }) catch {
                     for (groups[0..at]) |taken| {
-                        const work = self.authing.get(taken) orelse continue;
-                        if (work.lap == unnoted) _ = self.authing.remove(taken);
+                        const work = self.authing.get(.{ .group = taken }) orelse continue;
+                        if (work.lap == unnoted) _ = self.authing.remove(.{ .group = taken });
                     }
                     return error.Full;
                 };
@@ -942,15 +1085,16 @@ pub fn Methods(comptime Self: type) type {
             const lap = self.auth_pass.doom();
             assert(lap != unnoted);
             for (groups) |group| {
-                if (self.authing.getMut(group)) |work| work.* = .{ .lap = lap };
+                if (self.authing.getMut(.{ .group = group })) |work| work.* = .{ .lap = lap };
             }
             var burst: u32 = auth_burst;
             runAuth(self, &burst, now, catalog);
         }
 
         /// The pass that takes up what waited for the domain's word on the
-        /// groups of `authing`: the deferred chunks, the ties, then each
-        /// group's own work, a unit of `budget` an entry seen.
+        /// groups and the authorities of `authing`: the
+        /// deferred chunks, the ties, then each group's own work, a unit
+        /// of `budget` an entry seen.
         pub fn runAuth(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) void {
             const pass = &self.auth_pass;
             for (0..4) |_| {
@@ -979,7 +1123,7 @@ pub fn Methods(comptime Self: type) type {
                 batch: Batch = .{},
 
                 fn keep(take: *@This(), _: *const ChunkId, deferred: *Deferred) bool {
-                    if (!take.node.authing.containsKey(deferred.chunk.group)) return true;
+                    if (!released(take.node, &deferred.chunk.group, deferred.authority)) return true;
                     take.batch.push(deferred.*) catch return true;
                     take.node.unchargeDeferred(deferred);
                     return false;
@@ -1013,7 +1157,8 @@ pub fn Methods(comptime Self: type) type {
             return false;
         }
 
-        /// Releases the ties on the groups of `authing`: the senders of a
+        /// Releases the ties on the groups and the authorities of
+        /// `authing`: the senders of a
         /// group the domain commits are unparked and become announcers of
         /// what they sent; a tie on any other is dropped.
         fn releaseTies(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
@@ -1022,15 +1167,14 @@ pub fn Methods(comptime Self: type) type {
                 now: Timestamp,
                 catalog: Catalog,
 
-                fn keep(release: *const @This(), key: *const PairKey, bits: *Bitmap) bool {
+                fn keep(release: *const @This(), key: *const TieKey, bits: *Bitmap) bool {
                     const node = release.node;
                     const peer = key[0];
                     const group = key[1];
-                    if (!node.authing.containsKey(group)) return true;
+                    if (!released(node, &group, key[2])) return true;
                     // What a closed peer left is the reclaim pass's.
                     const slot = node.slots.get(peer) orelse return true;
-                    _ = node.tied_bits.remove(key.*);
-                    node.accounts.release(peer, .ties);
+                    node.endTie(key, bits);
                     if (node.ended(&group) or !D.joined(release.catalog, group.type_id)) return false;
                     if (!D.authenticable(release.catalog, &group)) {
                         node.dropTie(peer, group, bits, release.now, release.catalog);
@@ -1038,7 +1182,7 @@ pub fn Methods(comptime Self: type) type {
                     }
                     const park = .{ slot.node_id, group };
                     if (node.kept_parks.get(park)) |kept| {
-                        if (kept.state == .parked) _ = node.kept_parks.remove(park);
+                        if (kept.state == .parked) node.dropPark(park);
                     }
                     // An index the group does not have is dropped
                     // (seacast-lite.md 4.2).
@@ -1047,12 +1191,22 @@ pub fn Methods(comptime Self: type) type {
                     else
                         max_bitmap_bits;
                     const tied = bits.finite() orelse return false;
+                    var offered = false;
                     var indices = tied.iterator();
                     while (indices.next()) |i| {
                         if (i >= count) continue;
                         _ = node.asked_parked.remove(.{ group, i }, peer);
                         if (node.groups.hasBit(&group, .mine, i)) continue;
-                        if (node.isLinked(peer, group.type_id)) _ = node.addOffer(.init(group, i), peer, release.now);
+                        if (!node.isLinked(peer, group.type_id)) continue;
+                        _ = node.addOffer(.init(group, i), peer, release.now);
+                        offered = true;
+                    }
+                    // A group's own pass asks for what was offered of it
+                    // (`authGroups`); an authority's has no group.
+                    if (offered and key[2] != null) {
+                        if (node.groups.getMut(&group)) |record| {
+                            node.retryGroup(group, record);
+                        } else node.holdGroup(group);
                     }
                     return false;
                 }
@@ -1072,9 +1226,13 @@ pub fn Methods(comptime Self: type) type {
                 now: Timestamp,
                 catalog: Catalog,
 
-                fn keep(step: *const @This(), group: *const GroupId, work: *Authing) bool {
+                fn keep(step: *const @This(), waited: *const Waited, work: *Authing) bool {
                     const node = step.node;
                     if (work.lap > node.auth_pass.lap + 1) return true;
+                    const group = switch (waited.*) {
+                        .group => |*of| of,
+                        .authority => return false,
+                    };
                     if (node.ended(group) or !D.joined(step.catalog, group.type_id)) return false;
                     if (work.outside_next) |*next| {
                         if (!node.dropOutsideStep(group.*, next, step.budget, step.catalog)) return cut(node);
@@ -1180,7 +1338,16 @@ pub fn Methods(comptime Self: type) type {
                 _ = self.ready_groups.sweep(.prompt, &room, &take, Take.keep);
                 budget.* -= given - room;
                 for (take.batch.constSlice()) |group| {
-                    if (self.groups.getMut(&group)) |record| record.ready = false;
+                    const record = self.groups.getMut(&group) orelse continue;
+                    record.ready = false;
+                    if (record.state == .complete and record.reconsider_at != null and record.reconsider_at.? <= now) {
+                        // A delayed duty that was due and had no room for
+                        // its decode (`reconsider`).
+                        if (record.reconsider_timer) |timer| _ = self.timers.cancel(timer);
+                        record.reconsider_timer = null;
+                        self.reconsider(group, now, catalog);
+                        continue;
+                    }
                     self.checkCompletion(group, now, catalog);
                 }
                 charge(budget, take.batch.len);
@@ -1257,15 +1424,24 @@ pub fn Methods(comptime Self: type) type {
         /// inconsistent; `rebuilt` is the chunk at every index of the
         /// group, lowest first, each with the id the binding computes for
         /// it. A result with an object and fewer chunks than the group
-        /// has indices, or one no bitmap can name where the node holds
-        /// none, is a decode that failed: taken, nothing kept, and the
-        /// group dropped. `error.Full`: the node has no room for the
-        /// result now; nothing was taken, every buffer is the host's, and
-        /// the host calls again, with the same token, once it has drained
-        /// what the node has for it.
+        /// A result with an object whose chunk at a place the node holds
+        /// none at is one no bitmap can name is a decode that failed:
+        /// taken, nothing kept, and the group dropped. `error.Full`: the
+        /// node has no room for the result now; nothing was taken, every
+        /// buffer is the host's, and the host calls again, with the same
+        /// token, once it has drained what the node has for it.
+        /// `error.Malformed`: the result is the awaited job's and is not
+        /// one a decode gives: with an object, `rebuilt` has not a chunk
+        /// an index of the group, or a chunk of it does not fill the
+        /// place it stands at (`codec.project`) or bears an id of another
+        /// group. Nothing was taken, as for `error.Full`, and the job is
+        /// awaited still: the host answers it again, with a result that
+        /// is well formed or with none.
         ///
-        /// A result that is taken or stale ends the lease of the job's
-        /// inputs (`host.DecodeJob`); `error.Full` keeps it.
+        /// A result that is taken ends the lease of the job's inputs
+        /// (`host.DecodeJob`), and so does a stale one, but for a job the
+        /// node cancelled: that lease ends at `onCancelled`. An error
+        /// keeps it.
         ///
         /// Every place of the group that lacks its chunk is reserved
         /// before any is acted on, so that all are kept or none (rule R7);
@@ -1279,17 +1455,34 @@ pub fn Methods(comptime Self: type) type {
             rebuilt: []const Chunk,
             now: Timestamp,
             catalog: Catalog,
-        ) Error!Decoded {
+        ) DecodeError!Decoded {
             self.tick(now);
             const result = try takeDecoded(self, token, decoded, rebuilt, now, catalog);
             self.endLease(token);
             return result;
         }
 
+        /// Whether `rebuilt` is the chunks of `group`, each at its place:
+        /// what the node keeps of a result is kept by the place, so a
+        /// chunk that does not fill its place would be served as one that
+        /// does (rule R5).
+        fn wellFormed(group: *const GroupId, shape: Shape, rebuilt: []const Chunk, catalog: Catalog) bool {
+            if (rebuilt.len != shape.n) return false;
+            for (rebuilt, 0..) |*chunk, at| {
+                if (!GroupId.ofChunkId(&chunk.cached_id).eql(&chunk.group)) return false;
+                const projected = D.project(catalog, chunk);
+                const placed = for (projected.constSlice()) |place| {
+                    if (place[1] == at and place[0].eql(group)) break true;
+                } else false;
+                if (!placed) return false;
+            }
+            return true;
+        }
+
         /// Whether `rebuilt` gives every place of `group` the node holds
         /// no chunk at one it can keep.
         fn coversGroup(self: *const Self, group: *const GroupId, shape: Shape, rebuilt: []const Chunk) bool {
-            if (rebuilt.len < shape.n) return false;
+            assert(rebuilt.len == shape.n);
             for (rebuilt[0..shape.n], 0..) |*chunk, at| {
                 if (chunk.index < max_bitmap_bits) continue;
                 if (!self.chunks.containsKey(.{ group.*, @intCast(at) })) return false;
@@ -1304,8 +1497,7 @@ pub fn Methods(comptime Self: type) type {
             rebuilt: []const Chunk,
             now: Timestamp,
             catalog: Catalog,
-        ) Error!Decoded {
-            assert(rebuilt.len <= max_bitmap_bits);
+        ) DecodeError!Decoded {
             var result: Decoded = .{};
             const group = token.group;
             const record = self.decodingUnder(token) orelse return result;
@@ -1316,6 +1508,8 @@ pub fn Methods(comptime Self: type) type {
                 self.dropGroup(group, now);
                 return result;
             };
+            if (!wellFormed(&group, shape, rebuilt, catalog)) return error.Malformed;
+            assert(rebuilt.len <= max_bitmap_bits);
             if (!coversGroup(self, &group, shape, rebuilt)) {
                 result.taken = true;
                 record.decode_job = 0;
@@ -1406,13 +1600,21 @@ pub fn Methods(comptime Self: type) type {
 
         /// The object of the delivery that bore `token` failed the
         /// application's level 3: the group is dropped (`dropGroup`), if
-        /// its record is the one the object was rebuilt under still. A
-        /// verdict that comes after the group ended, though a later record
-        /// has its id, changes nothing. Returns whether the group was
-        /// dropped.
-        pub fn dropDelivered(self: *Self, token: GroupToken, now: Timestamp) bool {
+        /// its record is the one the object was rebuilt under still. The
+        /// token is looked at before anything else and is good once: for
+        /// one of another node, one whose delivery `popDelivery` did not
+        /// give, or one a verdict was taken under before, nothing is
+        /// changed. A verdict that comes after the group ended, though a
+        /// later record has its id, changes nothing. Returns whether the
+        /// group was dropped.
+        pub fn dropDelivered(self: *Self, token: types.DeliveryToken, now: Timestamp) bool {
             self.tick(now);
-            if (self.groups.resolve(token) == null or self.expired(&token.group)) return false;
+            if (token.node != self.instance) return false;
+            const record = self.groups.resolve(.{ .group = token.group, .generation = token.generation }) orelse
+                return false;
+            if (!record.delivery_out) return false;
+            record.delivery_out = false;
+            if (self.expired(&token.group)) return false;
             self.dropGroup(token.group, now);
             assert(self.dropped(&token.group));
             return true;
@@ -1430,6 +1632,7 @@ pub fn Methods(comptime Self: type) type {
             record.state = .invalid;
             record.stop_pull = true;
             record.ready = false;
+            if (record.decode_job != 0) self.cancelDecode(record.decode_job);
             record.decode_job = 0;
             _ = self.ready_groups.remove(group);
             if (record.reconsider_timer) |timer| _ = self.timers.cancel(timer);
@@ -1449,13 +1652,18 @@ pub fn Methods(comptime Self: type) type {
         }
 
         /// Ends `group` now, as the end of its lifetime would, for a domain
-        /// whose window the group has left: its chunks still waiting go
-        /// with it, and it leaves a tombstone. `error.Full`: too many
-        /// groups are being cleared, and this one stays
-        /// (`Node.retireGroup`).
+        /// whose window the group has left or whose word on it is
+        /// withdrawn: its chunks still waiting go with it, and it leaves
+        /// a tombstone. Whatever the answer, no job handed out for the
+        /// group is acted on from this call on: its record is marked or
+        /// gone, and its provisional place is given up (rule R5).
+        /// `error.Full`: too many groups are being cleared and the group
+        /// has no record to mark, so nothing keeps it out yet; the host
+        /// calls again after `advance` (`Node.retireGroup`).
         pub fn endGroup(self: *Self, group: GroupId, now: Timestamp) Error!void {
             self.tick(now);
             if (self.expired(&group)) return;
+            defer assert(self.provisional.get(group) == null);
             try self.retireGroup(group, tombstoneEnd(self, &group, now));
             assert(self.expired(&group) and self.ended(&group));
         }
@@ -1469,19 +1677,20 @@ pub fn Methods(comptime Self: type) type {
         /// and tombstone was seen.
         pub fn expireGroups(self: *Self, now: Timestamp, budget: *u32) bool {
             const pass = &self.upkeep;
-            assert(pass.groups_phase < 4);
-            for (0..4) |_| {
+            assert(pass.groups_phase < 5);
+            for (0..5) |_| {
                 if (budget.* == 0) return false;
                 const done = switch (pass.groups_phase) {
                     0 => expireDeferred(self, now, budget),
                     1 => expireDue(self, now, budget),
                     2 => expireTombstones(self, now, budget),
-                    else => expireRejected(self, now, budget),
+                    3 => expireRejected(self, now, budget),
+                    else => expireProvisional(self, budget),
                 };
                 if (!done) return false;
                 pass.entered = false;
                 pass.groups_phase += 1;
-                if (pass.groups_phase < 4) continue;
+                if (pass.groups_phase < 5) continue;
                 pass.groups_phase = 0;
                 return true;
             }
@@ -1542,11 +1751,32 @@ pub fn Methods(comptime Self: type) type {
 
         fn expireRejected(self: *Self, now: Timestamp, budget: *u32) bool {
             const Step = struct {
-                fn keep(at: Timestamp, _: *const ChunkId, entry: *Rejected) bool {
-                    return at <= entry.until;
+                node: *Self,
+                now: Timestamp,
+
+                fn keep(step: @This(), _: *const ChunkId, entry: *Rejected) bool {
+                    if (step.now <= entry.until) return true;
+                    step.node.accounts.releaseAt(entry.account, .rejected);
+                    return false;
                 }
             };
-            return self.rejected_ids.sweep(.periodic, budget, now, Step.keep);
+            const step: Step = .{ .node = self, .now = now };
+            return self.rejected_ids.sweep(.periodic, budget, step, Step.keep);
+        }
+
+        /// A provisional place past the domain's window or its group's
+        /// lifetime goes, with its charge, though a job handed out under
+        /// it was never answered: the job is cancelled.
+        fn expireProvisional(self: *Self, budget: *u32) bool {
+            const Step = struct {
+                fn keep(node: *Self, group: *const GroupId, entry: *Provisional) bool {
+                    if (provisionalLive(node, group) != null) return true;
+                    node.accounts.releaseAt(entry.account, .provisional);
+                    if (entry.jobs > 0) node.scanJobs();
+                    return false;
+                }
+            };
+            return self.provisional.sweep(.periodic, budget, self, Step.keep);
         }
 
         fn expireTombstones(self: *Self, now: Timestamp, budget: *u32) bool {

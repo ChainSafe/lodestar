@@ -142,6 +142,9 @@ pub const SendQueues = struct {
     /// The bytes each node has acknowledged by a holding and not borrowed
     /// against since, none of its chunks having timed out.
     credit: []usize,
+    /// What the last `acquireRoom` took of its node's credit: given back
+    /// if the write it was for is not made (`returnRoom`).
+    borrow_debit: usize = 0,
     borrow_after: types.Duration,
     waiters: PreallocDeque(PeerId),
     sent: PreallocMap(SentKey, Sent),
@@ -594,15 +597,23 @@ pub const SendQueues = struct {
         self: *const SendQueues,
         owed: *PreallocDeque(OwedGroup),
         group: GroupId,
+        index: u32,
         credit: message.ServeCredit,
     ) Error!OwedAnswer {
         var it = owed.iterator();
         while (it.next()) |held| {
-            if (held.group.eql(&group) and self.liveEpoch(&held.group, held.epoch)) return .merged;
+            if (held.group.eql(&group) and held.index == index and self.liveEpoch(&held.group, held.epoch)) {
+                return .merged;
+            }
         }
-        if (owed.capacity() == 0) return error.Full;
+        if (owed.capacity() == 0 or index >= bitmap.max_bitmap_bits) return error.Full;
         const displaced: ?OwedGroup = if (owed.isFull()) owed.popFront() else null;
-        owed.pushBack(.{ .group = group, .epoch = self.epoch, .credit = credit }) catch unreachable;
+        owed.pushBack(.{
+            .group = group,
+            .epoch = self.epoch,
+            .credit = credit,
+            .index = @intCast(index),
+        }) catch unreachable;
         return if (displaced) |old| .{ .displaced = old } else .kept;
     }
 
@@ -623,7 +634,7 @@ pub const SendQueues = struct {
         defer self.wake(peer);
         errdefer self.dropped_offers += 1;
         if (single) {
-            if (try self.oweSingle(&q.owed_single, group, .{}) == .displaced) self.dropped_offers += 1;
+            if (try self.oweSingle(&q.owed_single, group, 0, .{}) == .displaced) self.dropped_offers += 1;
             return;
         }
         try self.oweBits(&self.owed, peer, group, &bits);
@@ -641,9 +652,11 @@ pub const SendQueues = struct {
         };
     }
 
-    /// `oweAnswer` for an answer counted for `credit`, which a single
-    /// chunk's place in the ring keeps: what is displaced comes back with
-    /// its own, for the caller to give back.
+    /// `oweAnswer` for an answer counted for `credit`, which a place in
+    /// the ring keeps, index by index: an answer that was counted for
+    /// something is owed there, whatever its group's size, and what is
+    /// displaced comes back with its own, for the caller to give back
+    /// (rule R11).
     pub fn oweAnswerFor(
         self: *SendQueues,
         peer: PeerId,
@@ -655,19 +668,27 @@ pub const SendQueues = struct {
         const q = self.queue.getMut(peer) orelse return .kept;
         errdefer self.dropped_answers += 1;
         defer self.wake(peer);
-        if (single) {
-            const owing = try self.oweSingle(&q.owed_single_answers, group, credit);
-            if (owing == .displaced) self.dropped_answers += 1;
-            return owing;
-        }
-        var bits: Bitmap = .empty;
-        if (!bits.setChecked(index)) return error.Full;
         const was_owed = if (self.owed_answers.get(peer, &group)) |entry|
             entry.bits.has(index) and self.liveEpoch(&group, entry.epoch)
         else
             false;
+        if (was_owed) return .merged;
+        if (single or credit.any()) {
+            assert(!single or index == 0);
+            const owing = try self.oweSingle(&q.owed_single_answers, group, index, credit);
+            if (owing == .displaced) self.dropped_answers += 1;
+            return owing;
+        }
+        var ring = q.owed_single_answers.iterator();
+        while (ring.next()) |held| {
+            if (held.group.eql(&group) and held.index == index and self.liveEpoch(&held.group, held.epoch)) {
+                return .merged;
+            }
+        }
+        var bits: Bitmap = .empty;
+        if (!bits.setChecked(index)) return error.Full;
         try self.oweBits(&self.owed_answers, peer, group, &bits);
-        return if (was_owed) .merged else .kept;
+        return .kept;
     }
 
     /// Merges a holding of `have.group` into a holding still waiting in
@@ -830,6 +851,7 @@ pub const SendQueues = struct {
         const mine = self.in_flight_id[id];
         assert(self.in_flight_of[p] <= mine and mine <= self.in_flight);
         self.blocked[p / 64] &= ~bit(peer);
+        self.borrow_debit = 0;
         // Checked: a sum past `usize` fits no window.
         const total: ?usize = std.math.add(usize, self.in_flight, need) catch null;
         const fits = if (total) |sum| sum <= self.window_bytes or self.in_flight == 0 else false;
@@ -856,7 +878,10 @@ pub const SendQueues = struct {
         }
         if (room == .free and fits and turn) {
             if (self.waiters.position(peer)) |at| _ = self.waiters.remove(at);
-            if (!own) self.credit[id] -= borrowed;
+            if (!own) {
+                self.credit[id] -= borrowed;
+                self.borrow_debit = borrowed;
+            }
             self.in_flight = total.?;
             self.in_flight_of[p] += need;
             self.in_flight_id[id] = mine + need;
@@ -988,6 +1013,16 @@ pub const SendQueues = struct {
         return held.generation;
     }
 
+    /// The write the last `acquireRoom` took `need` bytes for, `peer`'s,
+    /// is not made: the bytes are free, and what the room took of the
+    /// node's credit is the node's again, to the byte (rule R11).
+    pub fn returnRoom(self: *SendQueues, peer: PeerId, need: usize) void {
+        const id = self.identOf(peer);
+        self.credit[id] = @min(self.max_credit, self.credit[id] +| self.borrow_debit);
+        self.borrow_debit = 0;
+        self.freeRoom(peer, need);
+    }
+
     /// Returns `need` bytes `peer` held to the window, and wakes the
     /// writers that waited on its node's own share, the first waiting
     /// writer that can write, and those that may borrow (`free_room`).
@@ -1094,9 +1129,11 @@ pub fn Methods(comptime Self: type) type {
                     self.armWait(group, record, at, params, now) catch {};
                 } else if (want.track_promise and !self.promises.contains(ask, peer)) {
                     // An ask whose promise cannot be recorded is not
-                    // written: its retry takes it up.
+                    // written: its retry takes it up. Nor one that is no
+                    // longer the ask reserved for the peer.
+                    if (!self.askQueuedFor(peer, want, ask)) continue;
                     self.armPromise(ask, peer, now +| params.promise, now) catch continue;
-                    self.noteWritten(peer, &group, now);
+                    self.noteWritten(peer, ask, now +| params.promise, now);
                 }
                 if (want.sample) self.sampleWritten(peer, ask, params, now);
                 const set = asked.setChecked(index);
@@ -1278,7 +1315,7 @@ pub fn Methods(comptime Self: type) type {
                 }
                 const kept = self.filterEntry(peer, entry, now, catalog);
                 const has_chunk = kept and entry.chunk != null;
-                if (acquired and !has_chunk) self.sends.freeRoom(peer, need);
+                if (acquired and !has_chunk) self.sends.returnRoom(peer, need);
                 // An answer cut at the write gives back what it was
                 // counted for (rule R11).
                 if (item == .chunk and !has_chunk) {
@@ -1540,9 +1577,11 @@ pub fn Methods(comptime Self: type) type {
             } else {
                 const single = q.owed_single_answers.popFront() orelse return null;
                 if (!self.sends.liveEpoch(&single.group, single.epoch)) return null;
-                answer = .{ .place = .{ single.group, 0 }, .credit = single.credit };
+                answer = .{ .place = .{ single.group, single.index }, .credit = single.credit };
             }
-            return if (self.chunks.containsKey(answer.place)) answer else null;
+            if (self.chunks.containsKey(answer.place)) return answer;
+            self.refundAnswer(peer, answer.place[0], answer.place[1], answer.credit, false);
+            return null;
         }
     };
 }

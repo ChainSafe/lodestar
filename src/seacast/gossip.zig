@@ -20,6 +20,7 @@ const state = @import("state.zig");
 const Group = state.Group;
 const GroupBitmap = state.GroupBitmap;
 const PairKey = state.PairKey;
+const TieKey = @import("groups.zig").TieKey;
 const Pairs = state.Pairs;
 const RelationSet = state.RelationSet;
 const types = @import("types.zig");
@@ -125,6 +126,7 @@ pub fn Methods(comptime Self: type) type {
         fn runStep(self: *Self, step: Upkeep.Step, budget: *u32, now: Timestamp, catalog: Catalog) bool {
             switch (step) {
                 .counters => {
+                    wakeJoins(self);
                     charge(budget, 1 + self.accounts.recs.capacity() / 8);
                     // What a node may be served, may say and may have
                     // asked of it in a heartbeat is its account's: a new
@@ -133,7 +135,7 @@ pub fn Methods(comptime Self: type) type {
                     return true;
                 },
                 .held_back => return retryHeldBack(self, budget, now, catalog),
-                .held_groups => return retryHeldGroups(self, budget, now, catalog),
+                .held_groups => return retryHeldGroups(self, budget),
                 .standing => return self.serveStandingStep(.periodic, budget, now, catalog),
                 .groups => return self.expireGroups(now, budget),
                 .ttls => return self.expireHeartbeatTtls(now, budget, catalog),
@@ -197,10 +199,11 @@ pub fn Methods(comptime Self: type) type {
             return pass.left == 0;
         }
 
-        /// Offers taken in over the IHAVE limits: what they name is asked
-        /// for now, a group at a time. A group held again by a retry waits
-        /// for the next heartbeat.
-        fn retryHeldGroups(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
+        /// Offers taken in over the IHAVE limits, and groups whose asks
+        /// had no room when they were due: each group's ledger is given to
+        /// `advance` to walk (`retryGroup`). A group held again by a retry
+        /// waits for the next heartbeat.
+        fn retryHeldGroups(self: *Self, budget: *u32) bool {
             const pass = &self.upkeep;
             if (!pass.entered) {
                 pass.entered = true;
@@ -225,12 +228,22 @@ pub fn Methods(comptime Self: type) type {
                 const lapped = self.held_groups.sweep(.periodic, &room, &take, Take.keep);
                 budget.* -= given - room;
                 pass.left -= take.batch.len;
+                // Each group's ledger is walked by `advance`, in steps,
+                // from where its walk is (`retryGroup`): a visit here is
+                // a unit, however much the group was offered.
                 for (take.batch.constSlice()) |group| {
+                    charge(budget, 1);
                     if (self.ended(&group)) continue;
-                    const open = self.ledger(&group);
-                    var asks = open.iterator();
-                    while (asks.next()) |index| self.retryOffer(.init(group, index), now, catalog);
-                    charge(budget, 1 + open.popcount());
+                    // A group offered and not yet opened has no record:
+                    // it is given one for its walk, or waits again.
+                    const record = self.groups.getMut(&group) orelse made: {
+                        if (self.ledger(&group).isEmpty()) continue;
+                        break :made self.groups.rec(group) catch {
+                            self.holdGroup(group);
+                            continue;
+                        };
+                    };
+                    self.retryGroup(group, record);
                 }
                 if (lapped) return true;
             }
@@ -242,15 +255,15 @@ pub fn Methods(comptime Self: type) type {
         /// 4.2 `drop_stale_waits`). A tie on a group with state goes at its
         /// expiry.
         fn dropStaleTies(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
-            const Stale = struct { key: PairKey, bits: Bitmap };
+            const Stale = struct { key: TieKey, bits: Bitmap };
             const Batch = InlineVec(Stale, 16);
             const Take = struct {
                 node: *const Self,
                 batch: Batch = .{},
 
-                fn keep(take: *@This(), key: *const PairKey, bits: *Bitmap) bool {
+                fn keep(take: *@This(), key: *const TieKey, bits: *Bitmap) bool {
                     const node = take.node;
-                    if (node.named.containsKey(key.*) or node.groups.get(&key[1]) != null) return true;
+                    if (node.named.containsKey(.{ key[0], key[1] }) or node.groups.get(&key[1]) != null) return true;
                     // What a closed peer or an ended group left is the
                     // reclaim pass's.
                     if (!node.slots.contains(key[0]) or node.expired(&key[1])) return true;
@@ -268,8 +281,7 @@ pub fn Methods(comptime Self: type) type {
                 budget.* -= given - room;
                 for (take.batch.constSlice()) |*stale| {
                     const peer = stale.key[0];
-                    _ = self.tied_bits.remove(stale.key);
-                    self.accounts.release(peer, .ties);
+                    self.endTie(&stale.key, &stale.bits);
                     self.dropTie(peer, stale.key[1], &stale.bits, now, catalog);
                 }
                 charge(budget, take.batch.len);
@@ -289,6 +301,13 @@ pub fn Methods(comptime Self: type) type {
                 catalog: Catalog,
 
                 fn visit(step: @This(), group: *const GroupId, record: *Group) void {
+                    const node = step.node;
+                    // Work that had no table to wait in is taken up.
+                    if (record.asks_held and record.ended_until == null) {
+                        record.asks_held = false;
+                        node.retryGroup(group.*, record);
+                    }
+                    if (record.import_next != null and record.ended_until == null) _ = node.busy.insert(group.*) catch {};
                     if (record.ready) step.node.checkCompletion(group.*, step.now, step.catalog);
                     const at = record.reconsider_at orelse return;
                     if (record.reconsider_timer != null or record.ended_until != null) return;
@@ -364,6 +383,7 @@ pub fn Methods(comptime Self: type) type {
         pub fn announceJoins(self: *Self, budget: *u32, catalog: Catalog) void {
             if (budget.* == 0) return;
             if (!self.joins_pass) {
+                if (!rescanJoins(self, budget)) return;
                 if (!requeueJoins(self, budget)) return;
                 if (self.joins_pending.isEmpty()) return;
                 assert(self.joins_announcing.isEmpty());
@@ -374,6 +394,61 @@ pub fn Methods(comptime Self: type) type {
             self.joins_pass = false;
             var open = self.slots.iterator();
             while (open.next()) |entry| entry.slot.joins_retold = false;
+        }
+
+        /// A table of the join announcements had no room for `peer`: it
+        /// is on record with the peer, not with the table that refused
+        /// it, and the heartbeat has it looked for again.
+        pub fn joinRefused(self: *Self, peer: PeerId) void {
+            const slot = self.slots.getMut(peer) orelse return;
+            slot.joins_dirty = true;
+            slot.joins_refused = true;
+            self.joins_dirty = true;
+        }
+
+        /// The heartbeat's part: the peers a join table refused are
+        /// looked for by the next pass of `advance`.
+        fn wakeJoins(self: *Self) void {
+            if (self.joins_dirty) self.joins_rescan = true;
+        }
+
+        /// Puts the peers a join table refused among those the next pass
+        /// tells, for every relation we push in that they are in, a unit
+        /// of `budget` a relation. A peer the tables refuse again stays on
+        /// record for the heartbeat after. `false`: the budget ran out.
+        fn rescanJoins(self: *Self, budget: *u32) bool {
+            if (!self.joins_rescan) return true;
+            const Step = struct {
+                fn keep(node: *Self, set: *const RelationSet, row: []u64) bool {
+                    for (row, 0..) |word, w| {
+                        var held = collections.wordBits(w, word);
+                        while (held.next()) |peer| {
+                            const slot = node.slots.getMut(peer) orelse continue;
+                            if (!slot.joins_dirty) continue;
+                            node.joins_pending.insert(set.*, peer) catch {
+                                slot.joins_refused = true;
+                            };
+                        }
+                    }
+                    return true;
+                }
+            };
+            if (!self.joins_scanning) {
+                self.joins_scanning = true;
+                var open = self.slots.iterator();
+                while (open.next()) |entry| entry.slot.joins_refused = false;
+            }
+            if (!self.push_out.sets.sweep(.prompt, budget, self, Step.keep)) return false;
+            self.joins_scanning = false;
+            self.joins_rescan = false;
+            self.joins_dirty = false;
+            var open = self.slots.iterator();
+            while (open.next()) |entry| {
+                entry.slot.joins_dirty = entry.slot.joins_refused;
+                entry.slot.joins_refused = false;
+                self.joins_dirty = self.joins_dirty or entry.slot.joins_dirty;
+            }
+            return true;
         }
 
         /// `peer`'s writer has taken everything it had: what a join's
@@ -408,7 +483,10 @@ pub fn Methods(comptime Self: type) type {
                         while (held.next()) |peer| {
                             const slot = node.slots.get(peer) orelse continue;
                             if (!slot.joins_retold) continue;
-                            node.joins_pending.insert(set.*, peer) catch continue;
+                            node.joins_pending.insert(set.*, peer) catch {
+                                node.joinRefused(peer);
+                                continue;
+                            };
                             word.* &= ~(@as(u64, 1) << @intCast(peer % 64));
                         }
                         left = left or word.* != 0;
@@ -458,7 +536,10 @@ pub fn Methods(comptime Self: type) type {
                                 bits = bits.andNot(&told);
                             }
                             if (node.announceServed(peer, group.*, bits, step.catalog)) continue;
-                            node.joins_unserved.insert(set, peer) catch continue;
+                            node.joins_unserved.insert(set, peer) catch {
+                                node.joinRefused(peer);
+                                continue;
+                            };
                             slot.joins_unserved = true;
                         }
                     }
@@ -642,24 +723,36 @@ pub fn Methods(comptime Self: type) type {
                     return self.tried.sweep(&self.accounts, .periodic, budget, context, Step.keep);
                 },
                 5 => {
-                    // An ask's time lives its window.
+                    // An ask's reservation lives to its deadline, and
+                    // while its promise is open: no charge is given back
+                    // under an ask that is written and not yet answered
+                    // for. One never written goes from its peer's queue
+                    // with it.
                     const Step = struct {
-                        fn keep(ctx: Context, ask: *const Ask, asked: *@FieldType(Self, "asked_at").Value) bool {
-                            if (ctx.now -| asked.at < ctx.node.config.scaledIwantWindow()) return true;
-                            ctx.node.accounts.releaseAt(asked.account, .asked);
-                            if (ctx.node.groups.getMut(&ask.group)) |record| record.asks_open -|= 1;
+                        fn keep(ctx: Context, ask: *const Ask, held: *state.Reservation) bool {
+                            const node = ctx.node;
+                            if (ctx.now < held.deadline) return true;
+                            if (node.slots.resolve(held.peer)) |q| {
+                                if (held.held.state == .promised and node.promises.contains(ask.*, q)) return true;
+                                if (held.held.state == .queued) {
+                                    node.sends.cancelAsks(q, ask.group, &.singleton(ask.index));
+                                }
+                            }
+                            node.unchargeAsk(&ask.group, held);
                             return false;
                         }
                     };
-                    return self.asked_at.sweep(.periodic, budget, context, Step.keep);
+                    return self.reserved.sweep(.periodic, budget, context, Step.keep);
                 },
                 6 => {
                     const Step = struct {
-                        fn keep(at: Timestamp, _: *const @FieldType(Self, "kept_parks").Key, kept: *state.Provider) bool {
-                            return at < kept.until;
+                        fn keep(ctx: Context, key: *const @FieldType(Self, "kept_parks").Key, kept: *state.Provider) bool {
+                            if (ctx.now < kept.until) return true;
+                            ctx.node.accounts.releaseNode(key[0], .parks);
+                            return false;
                         }
                     };
-                    return self.kept_parks.sweep(.periodic, budget, now, Step.keep);
+                    return self.kept_parks.sweep(.periodic, budget, context, Step.keep);
                 },
                 7 => {
                     const Step = struct {
@@ -677,7 +770,8 @@ pub fn Methods(comptime Self: type) type {
 
         /// `HAVE_TTL` and `PUSH_TTL` count down, and offers `OFFER_TTL`
         /// after the announcer's last of the group go. A holding that
-        /// lapses takes the peer out of the holders of what it claimed.
+        /// lapses takes the peer out of the holders of what it held and
+        /// out of the group's claimants.
         fn expirePairs(self: *Self, now: Timestamp, budget: *u32) bool {
             const Lapsed = struct { peer: PeerId, group: GroupId, bits: Bitmap };
             const Batch = InlineVec(Lapsed, 16);
@@ -688,6 +782,8 @@ pub fn Methods(comptime Self: type) type {
                 fn expired(take: *@This(), peer: PeerId, group: GroupId, what: Pairs.Expired) void {
                     switch (what) {
                         .holding => |bits| {
+                            // The claim goes with the holding that made it.
+                            _ = take.node.claims.remove(group, peer);
                             const held = bits.finite() orelse return;
                             var indices = held.iterator();
                             while (indices.next()) |index| _ = take.node.holders.remove(.{ group, index }, peer);

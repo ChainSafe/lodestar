@@ -3,6 +3,7 @@ const testing = std.testing;
 
 const Bytes32 = @import("../types.zig").Bytes32;
 const merkle = @import("merkle.zig");
+const profile = @import("profile.zig");
 const reed_solomon = @import("reed_solomon.zig");
 const segment = @import("segment.zig");
 const Descriptor = segment.Descriptor;
@@ -601,4 +602,80 @@ test "init gives back what it took when it fails part way" {
         }
     };
     try testing.checkAllAllocationFailures(gpa, Make.run, .{});
+}
+
+test "a raw group longer than the longest body has no body" {
+    var group = try Group.init(gpa, .{ .parity_bytes = 0 });
+    defer group.deinit(gpa);
+    var tree = try merkle.Tree.init(gpa);
+    defer tree.deinit(gpa);
+    const size = segment.max_segment_size;
+    const count: u32 = segment.max_plain_body / size + 1;
+    const zeros = try gpa.alloc(u8, size);
+    defer gpa.free(zeros);
+    @memset(zeros, 0);
+    const leaves = try gpa.alloc(Bytes32, count);
+    defer gpa.free(leaves);
+    @memset(leaves, merkle.leafHash(zeros));
+    tree.build(leaves);
+    const out = try gpa.alloc(u8, @as(usize, count) * size);
+    defer gpa.free(out);
+
+    {
+        const over: Descriptor = .{ .version = 1, .encoding = segment.encoding_raw, .count = count, .segment_size = size, .total_length = @as(u64, count) * size, .root = tree.root() };
+        try testing.expect(over.isValid());
+        try testing.expect(over.total_length > segment.max_plain_body);
+        try group.beginDecode(&over);
+        for (0..count) |index| try group.put(@intCast(index), zeros, &leaves[index]);
+        try testing.expectEqual(segment.Step.complete, group.run());
+        try testing.expectEqual(@as(?usize, null), group.bodyLen());
+        try testing.expectEqual(@as(?usize, null), group.bodyInto(out));
+    }
+
+    @memset(leaves[0 .. count - 1], merkle.leafHash(zeros));
+    tree.build(leaves[0 .. count - 1]);
+    const most: Descriptor = .{ .version = 1, .encoding = segment.encoding_raw, .count = count - 1, .segment_size = size, .total_length = segment.max_plain_body, .root = tree.root() };
+    try group.beginDecode(&most);
+    for (0..count - 1) |index| try group.put(@intCast(index), zeros, &leaves[index]);
+    try testing.expectEqual(segment.Step.complete, group.run());
+    try testing.expectEqual(@as(?usize, segment.max_plain_body), group.bodyLen());
+    try testing.expectEqual(@as(?usize, segment.max_plain_body), group.bodyInto(out));
+}
+
+test "the profile run departs from the specification's in the encoding a version takes and in the chunks of a plain group, and in nothing else" {
+    try testing.expect(!profile.interop.encoding_by_version and profile.spec.encoding_by_version);
+    try testing.expectEqual(@as(u32, 1024), profile.interop.max_plain_chunks);
+    try testing.expectEqual(@as(u32, 8192), profile.spec.max_plain_chunks);
+    try testing.expectEqual(@as(usize, 16 * 1024 * 1024), profile.max_body);
+    try testing.expectEqual(profile.max_body, segment.max_plain_body);
+    try testing.expectEqual(profile.interop.max_plain_chunks, segment.max_plain_chunks);
+
+    var both: usize = 0;
+    var ours: usize = 0;
+    var theirs: usize = 0;
+    for ([_]u8{ 0, 1, 2, 3 }) |version| {
+        for ([_]u8{ 0, 1, 2 }) |encoding| {
+            for ([_]u32{ 1, 2, 256, 257, 258, 1024, 1025, 1026, 8192, 8193 }) |count| {
+                for ([_]u32{ 1, 2 }) |per| {
+                    const d: Descriptor = .{ .version = version, .encoding = encoding, .count = count, .segment_size = 7, .total_length = 7 * @as(u64, count / per) };
+                    const here = d.isValid();
+                    const there = d.conforms(&profile.spec);
+                    try testing.expectEqual(here, d.conforms(&profile.interop));
+                    const paired = (version == 2 and encoding == 1) or (version == 1 and encoding == 0);
+                    const wide = version == 1 and count > 1024;
+                    if (here and there) {
+                        try testing.expect(paired and !wide);
+                        both += 1;
+                    } else if (here) {
+                        try testing.expect(!paired and !wide);
+                        ours += 1;
+                    } else if (there) {
+                        try testing.expect(paired and wide and count <= 8192);
+                        theirs += 1;
+                    }
+                }
+            }
+        }
+    }
+    try testing.expect(both > 0 and ours > 0 and theirs > 0);
 }

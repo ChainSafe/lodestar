@@ -113,7 +113,7 @@ test "a peer cannot overflow the tables" {
     // And the node goes on: its upkeep runs to the end, and what the peer
     // had it keep goes with the connection.
     w.beat();
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     w.settle();
     try testing.expect(w.node.named.isEmpty() and w.node.wanted_groups.isEmpty() and w.node.standing.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.node.pairs.countOf(1));
@@ -141,7 +141,7 @@ test "on a link that has not joined the type, chunks and holdings are taken, off
     try testing.expect(held.has(4) and held.claim_all);
     // A claim of the whole group makes no claimant of it.
     try testing.expect(!w.node.inSet(.{ .claims = g }, 2));
-    try testing.expect(w.node.pairs.offered(.{ 2, g }) == null and w.node.asked_at.isEmpty());
+    try testing.expect(w.node.pairs.offered(.{ 2, g }) == null and w.node.reserved.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.take(2).chunks);
     w.node.auditBuffers();
 }
@@ -153,9 +153,9 @@ test "a group of a type not joined is ignored" {
     var other = group(1);
     other.type_id = 9;
     w.offer(1, other, allBits(8));
-    try testing.expect(w.node.groups.get(&other) == null and w.node.asked_at.isEmpty());
+    try testing.expect(w.node.groups.get(&other) == null and w.node.reserved.isEmpty());
     w.offer(1, group(1), allBits(8));
-    try testing.expectEqual(@as(usize, 8), w.node.asked_at.len());
+    try testing.expectEqual(@as(usize, 8), w.node.reserved.len());
 }
 
 test "a tie on a group the domain never tells of expires" {
@@ -209,7 +209,7 @@ test "a sample's wait on a connection that closed parks nobody, though another h
     const g = group(1);
     w.node.sample(g, .singleton(3), w.now, w.catalog());
     try testing.expect(w.asksOf(1, g).has(3));
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     w.settle();
     try w.linkAs(1, .derived);
     _ = w.advance(w.policy.type_params.sample_retry, 64);
@@ -290,7 +290,7 @@ test "the ask records of the node are bounded" {
     try w.link(2);
     for (1..3) |peer| w.offer(peer, group(@intCast(peer)), allBits(300));
     try testing.expectEqual(@as(usize, 16), w.node.tried.len());
-    try testing.expectEqual(@as(usize, 16), w.node.asked_at.len());
+    try testing.expectEqual(@as(usize, 16), w.node.reserved.len());
     try testing.expectEqual(@as(usize, 16), w.node.retry_armed.len());
     // The asks that could not be recorded were not made: their groups are
     // the next heartbeat's.

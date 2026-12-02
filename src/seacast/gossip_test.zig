@@ -114,7 +114,7 @@ test "paced gossip leaves one peer a tick" {
     // One whose connection has closed is not told: the others are, a
     // tick each.
     const closed = w.node.slots.resolve(w.node.pace_queue.get(1).?.peer).?;
-    w.node.disconnectPeer(closed, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(closed), w.now);
     _ = w.advance(tick, 1 << 20);
     try testing.expectEqual(@as(usize, 1), offeredTo(&w, 1, 12));
     try testing.expect(w.node.pace_timer != null);
@@ -318,17 +318,18 @@ test "tries, asks, sample asks, parks and backoffs lapse at their times" {
     const ask: Ask = .init(g, 2);
     try w.node.tried.insert(&w.node.accounts, ask, 1, w.now);
     try w.node.asked_parked.insert(.{ g, 2 }, 1);
-    try w.node.noteAsked(ask, 1, w.now);
+    try w.node.reserveAsk(ask, 1, 100, w.now + w.node.config.scaledIwantWindow());
     try testing.expectEqual(@as(u16, 1), w.node.groups.get(&g).?.asks_open);
     _ = try w.node.sampled_from.put(.{ g, 1 }, w.now + config.heartbeat);
     _ = try w.node.sampled_from.put(.{ g, 2 }, w.now + 10 * config.heartbeat);
-    _ = try w.node.kept_parks.put(.{ w.policy.nodeId(1), g }, .{ .state = .parked, .until = w.now + config.heartbeat });
+    try testing.expect(w.node.putPark(.{ w.policy.nodeId(1), g }, .{ .state = .parked, .until = w.now + config.heartbeat }));
     _ = try w.node.backoff.put(.{ 1, object_type, 0, 0, true }, w.now + config.heartbeat);
     _ = try w.node.backoff.put(.{ 1, object_type, 0, 0, false }, w.now + 10 * config.heartbeat);
 
     w.beat();
-    // An ask's time lives its window, which a heartbeat is past.
-    try testing.expect(w.node.asked_at.isEmpty());
+    // An ask that waits unwritten lives its window, which a heartbeat is
+    // past.
+    try testing.expect(w.node.reserved.isEmpty());
     try testing.expectEqual(@as(u16, 0), w.node.groups.get(&g).?.asks_open);
     try testing.expectEqual(@as(usize, 1), w.node.sampled_from.len());
     try testing.expect(w.node.kept_parks.isEmpty());
@@ -378,7 +379,7 @@ test "an unwanted id lapses, and a peer holds its share of them at most" {
 
     // What is left when the connection closes goes with it.
     try testing.expect(w.node.noteUnwanted(2, support.chunkId(g, 5)));
-    w.node.disconnectPeer(2, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(2), w.now);
     w.settle();
     try testing.expect(w.node.unwanted.isEmpty());
     try testing.expect(w.node.popPenalty() == null);
@@ -477,7 +478,7 @@ test "a tie on a group never told of is dropped once its sender names it no more
     try w.open(known);
     for ([_]GroupId{ stale, known }) |g| {
         try testing.expect(w.node.admitGroup(1, &g));
-        _ = try w.node.tied.put(.{ 1, g }, .singleton(1));
+        _ = try w.node.tied.put(.{ 1, g, null }, .singleton(1));
         _ = try w.node.tied_bits.put(.{ 1, g }, .singleton(1));
     }
     for (0..2) |_| try w.node.accounts.charge(1, .ties);
@@ -488,7 +489,7 @@ test "a tie on a group never told of is dropped once its sender names it no more
         w.beat();
     }
     // A tie on a group with state goes at the group's expiry.
-    try testing.expect(!w.node.tied.containsKey(.{ 1, stale }) and w.node.tied.containsKey(.{ 1, known }));
+    try testing.expect(!w.node.tied.containsKey(.{ 1, stale, null }) and w.node.tied.containsKey(.{ 1, known, null }));
     try testing.expect(!w.node.tiedToRoot(1, .init(stale, 1)) and w.node.tiedToRoot(1, .init(known, 1)));
     try testing.expectEqual(@as(u32, 1), w.node.accounts.count(1, .ties));
 }
@@ -528,7 +529,7 @@ test "what lapses is counted once, in passes of any size, while tables are clear
         try testing.expectEqual(@as(u32, 8), w.node.accounts.count(peer, .named));
     }
     w.node.start(w.now);
-    w.node.disconnectPeer(7, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(7), w.now);
     var more = w.advance(config.heartbeat, 1);
     try testing.expect(more.upkeep and more.reclaiming);
     var steps: usize = 0;
@@ -536,7 +537,7 @@ test "what lapses is counted once, in passes of any size, while tables are clear
         if (!more.upkeep and !more.reclaiming) break;
         // Entries come and go while the passes run.
         if (steps == 40) try testing.expect(w.node.admitGroup(1, &group(1)));
-        if (steps == 41) w.node.disconnectPeer(6, w.now);
+        if (steps == 41) w.node.disconnectPeer(w.node.peerHandle(6), w.now);
         more = w.advance(0, 2);
         steps += 1;
     }
@@ -600,6 +601,42 @@ test "a peer that enters a relation is told what we hold by an advance that is d
     try testing.expect(told.offered.eql(&Bitmap.allBits(4)));
     try testing.expect(w.node.joins_pending.isEmpty() and w.node.joins_announcing.isEmpty());
     try testing.expect(w.node.nextDeadline() == null);
+}
+
+test "a peer a join table had no room for is on record with itself, and told what we hold a heartbeat on" {
+    var config = roomy(16);
+    config.capacities.max_relation_keys = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    w.policy.type_params.d_out = 0;
+    w.policy.type_params.f_lo = 0;
+    try linkAll(&w, 2);
+    w.node.start(w.now);
+    for (0..4) |index| try w.store(group(1), @intCast(index), 10);
+    // The table of the peers to tell is full of another relation's.
+    try w.node.joins_pending.insert(.{ object_type, 7, 0 }, 2);
+    graftIn(&w, 1, 0);
+    try testing.expect(!w.node.joins_pending.contains(.{ object_type, 0, 0 }, 1));
+    try testing.expect(w.node.slots.get(1).?.joins_dirty and w.node.joins_dirty);
+    w.settle();
+    try testing.expectEqual(@as(usize, 0), w.take(1).offers);
+    try testing.expect(w.node.slots.get(1).?.joins_dirty and !w.node.promptDue());
+
+    // The heartbeat has the relations looked through for it. With the
+    // table full when they are, it stays on record for the heartbeat
+    // after.
+    try w.node.joins_pending.insert(.{ object_type, 7, 0 }, 2);
+    w.node.joins_rescan = true;
+    w.settle();
+    try testing.expectEqual(@as(usize, 0), w.take(1).offers);
+    try testing.expect(w.node.slots.get(1).?.joins_dirty and w.node.joins_dirty and !w.node.joins_rescan);
+    w.beat();
+    const told = w.take(1);
+    try testing.expectEqual(@as(usize, 1), told.offers);
+    try testing.expect(told.offered.eql(&Bitmap.allBits(4)));
+    try testing.expect(!w.node.slots.get(1).?.joins_dirty and !w.node.joins_dirty and !w.node.joins_rescan);
+    w.beat();
+    try testing.expectEqual(@as(usize, 0), w.take(1).offers);
 }
 
 test "a peer that enters a relation with no room for all it is told is told the rest once its writer has room" {

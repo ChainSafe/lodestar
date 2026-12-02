@@ -91,8 +91,7 @@ pub const Frames = struct {
         for (chunks, 0..) |*chunk, i| {
             const index: u32 = @intCast(i);
             const out = bytes[at..][0..payload.frameLen(group, index)];
-            const written = codec.writeFrame(named, group, index, out);
-            chunk.* = Codec.chunkOf(&written, out);
+            chunk.* = codec.writeFrame(named, group, index, out, out);
             at += out.len;
         }
         return .{ .bytes = bytes, .chunks = chunks };
@@ -162,7 +161,7 @@ const Fixture = struct {
     }
 
     fn level1(self: *Fixture, chunk: *const Chunk) bool {
-        return self.parts.codec.check(chunk) and self.parts.codec.verify(chunk) == .accept;
+        return self.parts.codec.check(chunk) == .accept and self.parts.codec.verify(chunk) == .accept;
     }
 };
 
@@ -225,7 +224,7 @@ test "a frame is the SSZ of Chunk, field by field, and its id the group's key, i
     try testing.expectEqualSlices(u8, &digestOf(&.{ "\x00", parts.data }), &chunk.memo);
 
     // What the node asks of the codec.
-    try testing.expect(codec.check(chunk));
+    try testing.expect(codec.check(chunk) == .accept);
     try testing.expectEqual(types.ValidationResult.accept, codec.verify(chunk));
     try testing.expectEqual(types.ValidationResult.accept, codec.checkProof(chunk));
     codec.proofs_deferred = true;
@@ -370,7 +369,7 @@ test "the blueprint's groups, byte for byte" {
             ids.update(&chunk.cached_id);
             mids.update(&payload.messageId(&chunk.cached_id));
             try testing.expect(chunk.group.eql(&payload.topicGroup(payload.payload_type, key)));
-            try testing.expect(codec.check(chunk));
+            try testing.expect(codec.check(chunk) != .reject);
             try testing.expectEqual(types.ValidationResult.accept, codec.verify(chunk));
             if (!case.literal) try expectHex(case.given[i], chunk.frame);
         }
@@ -400,7 +399,7 @@ test "the blueprint's groups, byte for byte" {
             const index: u32 = @intCast(i);
             try testing.expect(!read.wasGiven(index));
             const rebuilt = scratch[0..payload.frameLen(&read, index)];
-            const written = codec.writeFrame(&case.named, &read, index, rebuilt);
+            const written = codec.writeFrame(&case.named, &read, index, rebuilt, rebuilt);
             try testing.expect(std.mem.eql(u8, frames.chunks[i].frame, rebuilt));
             try testing.expectEqualSlices(u8, &frames.chunks[i].cached_id, &written.cached_id);
             try testing.expectEqualSlices(u8, &frames.chunks[i].memo, &written.memo);
@@ -453,7 +452,7 @@ fn expectPrysmGroup(file: []const u8, version: u8, n: u32, k: u32) !void {
         try testing.expectEqual(count, chunk.index);
         try testing.expectEqualSlices(u8, &message_id, &payload.messageId(&chunk.cached_id));
         try testing.expectEqualSlices(u8, &group_id, &codec.headerId(&chunk));
-        try testing.expect(codec.check(&chunk));
+        try testing.expect(codec.check(&chunk) == .accept);
         try testing.expectEqual(types.ValidationResult.accept, codec.verify(&chunk));
         var domain = parts.domain;
         try testing.expectEqual(types.ValidationResult.accept, domain.authenticate(&chunk.group, &codec.headerId(&chunk), codec.context(&chunk)));
@@ -476,7 +475,7 @@ fn expectPrysmGroup(file: []const u8, version: u8, n: u32, k: u32) !void {
     for (chunks[0..n], 0..) |*chunk, i| {
         const index: u32 = @intCast(i);
         const frame = rebuilt[0..payload.frameLen(&group, index)];
-        const written = codec.writeFrame(&named, &group, index, frame);
+        const written = codec.writeFrame(&named, &group, index, frame, frame);
         try testing.expectEqualSlices(u8, chunk.frame, frame);
         try testing.expectEqualSlices(u8, &chunk.cached_id, &written.cached_id);
     }
@@ -595,7 +594,7 @@ test "level 1 refuses a frame that is not its chunk's" {
     };
     for (edits) |edit| {
         bytes[edit.at] ^= edit.by;
-        try testing.expectEqual(edit.head, codec.check(&chunk));
+        try testing.expectEqual(edit.head, codec.check(&chunk) == .accept);
         // As a reader takes it: with its own id and its own leaf digest.
         if (codec.read(chunk.frame, 0)) |read| {
             try testing.expect(!std.mem.eql(u8, &read.cached_id, &good.cached_id));
@@ -637,7 +636,7 @@ test "level 1 refuses a frame that is not its chunk's" {
     std.mem.writeInt(u32, bytes[123..127], d.count, .little);
     const past = codec.read(bytes[0..last.len], 0).?;
     try testing.expectEqual(d.count, past.index);
-    try testing.expect(!codec.check(&past));
+    try testing.expect(codec.check(&past) == .reject);
     try testing.expectEqual(types.ValidationResult.reject, codec.verify(&past));
 
     const head_len = 135 + 32 * d.proofLen();
@@ -647,7 +646,7 @@ test "level 1 refuses a frame that is not its chunk's" {
     std.mem.writeInt(u32, bytes[131..135], @intCast(head_len + 32), .little);
     const long = codec.read(bytes[0 .. good.frame.len + 32], 0).?;
     try testing.expectEqual(good.frame.len - head_len, payload.split(long.frame).?.data.len);
-    try testing.expect(!codec.check(&long));
+    try testing.expect(codec.check(&long) == .reject);
     try testing.expectEqual(types.ValidationResult.reject, codec.verify(&long));
 
     for ([_]struct { at: usize, value: u8 }{ .{ .at = 72 + 1, .value = 1 }, .{ .at = 72, .value = 3 }, .{ .at = 72 + 2, .value = 2 } }) |field| {
@@ -657,7 +656,7 @@ test "level 1 refuses a frame that is not its chunk's" {
         try testing.expect(!forged.isValid());
         bytes[40..72].* = payload.groupKey(&segment.groupId(&forged), 77);
         const invalid = codec.read(bytes[0..good.frame.len], 0).?;
-        try testing.expect(!codec.check(&invalid));
+        try testing.expect(codec.check(&invalid) == .reject);
         try testing.expectEqual(types.ValidationResult.reject, codec.verify(&invalid));
         try testing.expect(codec.shape(&invalid) == null);
     }
@@ -690,9 +689,18 @@ test "any byte of a frame changed is another chunk, and but for the block root i
             const read = codec.read(frame, 0) orelse continue;
             try testing.expect(!std.mem.eql(u8, &read.cached_id, &good.cached_id));
             // The root is not in the key: a frame that names a block not
-            // installed is not refused for it (seacast-lite.md 1).
+            // installed is not refused for it, and waits for that block
+            // (seacast-lite.md 1, 4.2).
             const in_root = at >= 8 and at < 40;
-            try testing.expectEqual(in_root, fixture.level1(&read));
+            try testing.expect(!fixture.level1(&read));
+            const named: Bytes32 = frame[8..40].*;
+            const checked = codec.check(&read);
+            if (in_root) {
+                try testing.expectEqualSlices(u8, &named, &checked.@"defer");
+                try testing.expectEqual(types.ValidationResult.accept, codec.verify(&read));
+            } else {
+                try testing.expect(checked != .@"defer");
+            }
         }
     }
 }
@@ -716,7 +724,7 @@ test "a chunk that names an installed block is held to it" {
     for ([_]u8{ 0xa1, 0xa2, 0xa3 }) |root| {
         @memset(frame[8..40], root);
         const read = codec.read(frame, 0).?;
-        try testing.expect(!codec.check(&read));
+        try testing.expect(codec.check(&read) == .reject);
     }
     // A second block of the slot that commits the same descriptor shares
     // the group.
@@ -776,7 +784,7 @@ test "frames cut short, grown or made of noise are read without a fault" {
         for (candidates) |candidate| {
             const chunk = candidate orelse continue;
             read_some += 1;
-            const checked = codec.check(&chunk);
+            const checked = codec.check(&chunk) != .reject;
             const verified = codec.verify(&chunk);
             if (codec.shape(&chunk)) |shape| {
                 try testing.expect(shape.k >= 1 and shape.k <= shape.n and shape.n <= segment.max_plain_chunks);
@@ -822,7 +830,7 @@ test "the domain takes a group an installed block commits at its slot, by what t
     const junk: Bytes32 = @splat(0xee);
     try testing.expectEqual(accept, domain.authenticate(&chunk.group, &junk, codec.context(chunk)));
     try testing.expect(domain.authenticable(&chunk.group));
-    try testing.expectEqual(@as(?Timestamp, 80 * 12 * types.ns_per_s), domain.deadline(&chunk.group, codec.context(chunk)));
+    try testing.expectEqual(@as(?Timestamp, 80 * 12 * types.ns_per_s), domain.deadline(&chunk.group, codec.context(chunk)).end());
 
     // Another group under the installed block's name, of any header id.
     var other = chunk.group;
@@ -855,14 +863,14 @@ test "the domain takes a group an installed block commits at its slot, by what t
     try testing.expectEqual(types.ValidationResult.@"defer", domain.authenticate(&chunk.group, &header_id, &context.toBytes()));
     fixture.chain.last_live = 76;
     try testing.expectEqual(types.ValidationResult.ignore, domain.authenticate(&chunk.group, &header_id, &context.toBytes()));
-    try testing.expectEqual(@as(?Timestamp, null), domain.deadline(&chunk.group, &context.toBytes()));
+    try testing.expect(domain.deadline(&chunk.group, &context.toBytes()) == .outside);
     // An installed block is told of whatever its slot.
     try testing.expectEqual(accept, domain.authenticate(&chunk.group, &header_id, codec.context(chunk)));
 
     // A context of another length is no context.
     try testing.expectEqual(reject, domain.authenticate(&chunk.group, &header_id, &.{}));
     try testing.expectEqual(reject, domain.authenticate(&chunk.group, &header_id, codec.context(chunk)[0..39]));
-    try testing.expectEqual(@as(?Timestamp, null), domain.deadline(&chunk.group, &.{}));
+    try testing.expect(domain.deadline(&chunk.group, &.{}) == .outside);
 }
 
 test "a buffer that is a handle is read through its bytes" {
@@ -886,10 +894,17 @@ test "a buffer that is a handle is read through its bytes" {
     const good = &fixture.frames.chunks[1];
     const chunk = codec.read(.{ .at = good.frame.ptr, .size = @intCast(good.frame.len) }, 0).?;
     try testing.expectEqualSlices(u8, &good.cached_id, &chunk.cached_id);
-    try testing.expect(codec.check(&chunk));
+    try testing.expect(codec.check(&chunk) == .accept);
     try testing.expectEqual(types.ValidationResult.accept, codec.checkProof(&chunk));
     try testing.expectEqualSlices(u8, good.frame[0..40], codec.context(&chunk));
     try testing.expectEqual(good.frame.len, codec.wireSize(&chunk, false));
+
+    var bytes: [payload.max_frame_bytes]u8 = undefined;
+    const out = bytes[0..payload.frameLen(&fixture.group, 1)];
+    const made = codec.writeFrame(&fixture.named, &fixture.group, 1, .{ .at = out.ptr, .size = @intCast(out.len) }, out);
+    try testing.expect(made.frame.at == out.ptr);
+    try testing.expectEqualSlices(u8, &good.cached_id, &made.cached_id);
+    try testing.expectEqualSlices(u8, &good.memo, &made.memo);
 }
 
 test "the policy is one type, joined on every link, with relations the host keeps" {
@@ -941,4 +956,25 @@ test "level 2 refuses chunks that are not of one group" {
     try testing.expectEqual(segment.Step.complete, group.run());
     try codec.beginDecode(&group, fixture.frames.chunks[1..3]);
     try testing.expectEqual(segment.Step.too_few, group.run());
+}
+
+test "a frame written is the chunk of its own buffer, as a reader of the buffer has it" {
+    var fixture = try Fixture.init(100_000);
+    defer fixture.deinit();
+    const codec = &fixture.parts.codec;
+    var bytes: [payload.max_frame_bytes]u8 = undefined;
+    for (0..fixture.group.n) |i| {
+        const index: u32 = @intCast(i);
+        const out = bytes[0..payload.frameLen(&fixture.group, index)];
+        const made = codec.writeFrame(&fixture.named, &fixture.group, index, out, out);
+        const read = codec.read(out, 0).?;
+        try testing.expect(made.frame.ptr == out.ptr and made.frame.len == out.len);
+        try testing.expect(made.group.eql(&read.group));
+        try testing.expectEqual(read.index, made.index);
+        try testing.expectEqualSlices(u8, &read.cached_id, &made.cached_id);
+        try testing.expectEqualSlices(u8, &read.memo, &made.memo);
+        try testing.expectEqual(types.ValidationResult.accept, codec.verify(&made));
+    }
+    try testing.expect(!@hasDecl(Codec, "chunkOf"));
+    try testing.expect(!@hasDecl(payload, "Written"));
 }

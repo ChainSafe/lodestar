@@ -28,35 +28,36 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 const max_bitmap_bits = @import("../bitmap.zig").max_bitmap_bits;
 const Bytes32 = @import("../types.zig").Bytes32;
 const merkle = @import("merkle.zig");
+const profile = @import("profile.zig");
 const reed_solomon = @import("reed_solomon.zig");
 const snappy = @import("snappy.zig");
 
-/// The size a publisher cuts a body at, uncompressed (`UNIT`).
-pub const unit: usize = 16 * 1024;
-
-/// The most chunks of a coded group, data and parity (`MAX_CHUNKS`).
-pub const max_chunks: u32 = 256;
+pub const unit = profile.unit;
+pub const max_chunks = profile.max_chunks;
 
 /// The most chunks of a plain group: the indices a bitmap names.
-pub const max_plain_chunks: u32 = max_bitmap_bits;
+pub const max_plain_chunks: u32 = profile.interop.max_plain_chunks;
 
-pub const max_segment_size: u32 = 2 * unit;
+pub const max_segment_size = profile.max_segment_size;
 
-/// The longest body `beginEncode` takes, and the longest `bodyInto` gives.
-pub const max_plain_body: usize = max_plain_chunks * unit;
+/// The longest body `beginEncode` takes, and the longest `bodyLen` and
+/// `bodyInto` give.
+pub const max_plain_body: usize = profile.max_body;
 
 /// The longest body a coded group carries.
 pub const max_coded_body: usize = (max_chunks / 2) * unit;
 
 pub const descriptor_bytes: usize = 51;
 
-pub const version_plain: u8 = 1;
-pub const version_coded: u8 = 2;
-pub const encoding_raw: u8 = 0;
-pub const encoding_snappy: u8 = 1;
+pub const version_plain = profile.version_plain;
+pub const version_coded = profile.version_coded;
+pub const encoding_raw = profile.encoding_raw;
+pub const encoding_snappy = profile.encoding_snappy;
 
 comptime {
+    assert(max_plain_chunks == max_bitmap_bits);
     assert(max_plain_chunks <= merkle.max_leaves);
+    assert(max_coded_body <= max_plain_body);
     assert(max_chunks <= reed_solomon.max_points);
     assert((max_chunks / 2) * (max_chunks / 2) <= reed_solomon.max_coefficients);
 }
@@ -121,21 +122,32 @@ pub const Descriptor = struct {
         return merkle.proofLen(self.count);
     }
 
-    /// `valid_descriptor`, checked before anything is kept for the group.
-    /// Either encoding goes with either version, as the blueprint and the
-    /// publishers of the devnets have it.
+    /// `valid_descriptor`, checked before anything is kept for the group,
+    /// under the profile the node runs (`profile.interop`).
     pub fn isValid(self: *const Descriptor) bool {
+        return self.conforms(&profile.interop);
+    }
+
+    /// `valid_descriptor` under `rules`. Only `isValid` says what a `Group`
+    /// holds.
+    pub fn conforms(self: *const Descriptor, rules: *const profile.Rules) bool {
         if (self.hash_id != 0) return false;
         if (self.segment_size == 0 or self.segment_size > max_segment_size) return false;
         if (self.total_length == 0) return false;
         if (self.encoding > encoding_snappy) return false;
         const data_chunks = self.k();
         assert(data_chunks > 0);
-        return switch (self.version) {
-            version_coded => self.count <= max_chunks and self.count == 2 * @as(u64, data_chunks),
-            version_plain => self.count == data_chunks and self.count <= max_plain_chunks,
-            else => false,
-        };
+        switch (self.version) {
+            version_coded => {
+                if (rules.encoding_by_version and self.encoding != encoding_snappy) return false;
+                return self.count <= max_chunks and self.count == 2 * @as(u64, data_chunks);
+            },
+            version_plain => {
+                if (rules.encoding_by_version and self.encoding != encoding_raw) return false;
+                return self.count == data_chunks and self.count <= rules.max_plain_chunks;
+            },
+            else => return false,
+        }
     }
 };
 
@@ -555,11 +567,13 @@ pub const Group = struct {
     }
 
     /// The length of the body of a complete group. Null: its bytes say
-    /// none, or more than `max_plain_body`.
+    /// none, or more than `max_plain_body`, whichever its encoding.
     pub fn bodyLen(self: *const Group) ?usize {
         const bytes = self.segmentedBytes();
-        if (self.descriptor.encoding == encoding_raw) return bytes.len;
-        const len = snappy.decompressedLen(bytes) orelse return null;
+        const len = if (self.descriptor.encoding == encoding_raw)
+            bytes.len
+        else
+            snappy.decompressedLen(bytes) orelse return null;
         return if (len <= max_plain_body) len else null;
     }
 
