@@ -230,7 +230,7 @@ test "offers, asks and holdings reach the node in parts, the holdings at the fra
     try testing.expect(part.isEmpty());
     binding.frameEnd(1, bench.ns());
     try testing.expectEqual(@as(u64, 3), binding.counters.wants_received);
-    const asker = binding.coreId(1).?;
+    const asker = binding.handleOf(1).?;
     var answered = false;
     for (0..8) |_| {
         switch (binding.node.nextToSend(asker, binding.clock_ns, binding.catalog())) {
@@ -257,7 +257,7 @@ test "offers, asks and holdings reach the node in parts, the holdings at the fra
     binding.frameEnd(2, bench.ns());
     try testing.expectEqual(@as(u64, 1), binding.counters.offers_received);
     try testing.expectEqual(@as(u64, 2), binding.counters.strings_ignored);
-    const offerer = binding.coreId(2).?;
+    const offerer = binding.handleOf(2).?;
     var asked: u32 = 0;
     for (0..64) |_| {
         switch (binding.node.nextToSend(offerer, binding.clock_ns, binding.catalog())) {

@@ -143,7 +143,8 @@ const frames_in_flight: u32 = 2;
 /// The groups whose holdings of one RPC are kept until its end: more than a peer holds
 /// chunks of at one time.
 pub const frame_holdings: usize = 8;
-/// Blocks installed or removed that the node had no room to take up yet.
+/// Blocks installed or removed that the node's own line had no room for (`seacast.host`
+/// "Installs and ends"): made again when an `advance` answers `refused`.
 const chores_max: usize = 8;
 
 /// Bodies this node publishes that wait for the job before them.
@@ -403,7 +404,7 @@ pub const Sizes = struct {
         var node: seacast.NodeConfig = .{
             .hash_seed = if (hash_seed == 0) 1 else hash_seed,
             .seed = std.hash.Wyhash.hash(params.seed, "seacast draws"),
-            .instance = std.hash.Wyhash.hash(params.seed, "seacast instance"),
+            .instance = @max(1, std.hash.Wyhash.hash(params.seed, "seacast instance")),
             .uplink_bps = config.uplink_bps,
         };
         // The node's tables for this deployment: one type of one family and one colour,
@@ -657,7 +658,7 @@ pub const Binding = struct {
             const id = self.popFreeId().?;
             assert(self.session_of[@intCast(id)] == no_session);
             self.mirror.setNodeId(id, slot.node_id);
-            self.node.connectPeer(id, true, now_ns, self.catalog()) catch |err| switch (err) {
+            const handle = self.node.connectPeer(id, true, now_ns, self.catalog()) catch |err| switch (err) {
                 error.PeerClosing => {
                     self.pushFreeId(id);
                     continue;
@@ -668,7 +669,7 @@ pub const Binding = struct {
                 },
             };
             slot.core = id;
-            slot.handle = self.node.peerHandle(id);
+            slot.handle = handle;
             self.handles[@intCast(id)] = slot.handle;
             self.refs[@intCast(id)] = slot.ref;
             self.session_of[@intCast(id)] = session;
@@ -690,14 +691,14 @@ pub const Binding = struct {
             self.counters.relations_removed +|= 1;
         }
         if (slot.joined and !slot.want_joined) {
-            self.node.onLeave(core, object_type);
+            self.node.onLeave(slot.handle, object_type);
             slot.joined = false;
             self.counters.leaves +|= 1;
         }
         if (!slot.joined and slot.want_joined) {
             var rpc: Node.Rpc = .{};
             rpc.joins.push(self.policy.join) catch unreachable;
-            _ = self.node.onFrame(core, &rpc, now_ns, self.catalog());
+            _ = self.node.onFrame(slot.handle, &rpc, now_ns, self.catalog());
             slot.joined = self.node.joinRecv(core, object_type) != null;
             self.counters.joins +|= @intFromBool(slot.joined);
         }
@@ -762,8 +763,9 @@ pub const Binding = struct {
         const frame = &self.frames[session];
         defer clearPart(part);
         if (part.isEmpty()) return;
-        const core = self.slots[session].core orelse return;
-        frame.result = self.node.onFramePart(core, part, &frame.result, false, self.stamp(now_ns), self.catalog());
+        const slot = &self.slots[session];
+        if (slot.core == null) return;
+        frame.result = self.node.onFramePart(slot.handle, part, &frame.result, false, self.stamp(now_ns), self.catalog());
         frame.touched = true;
     }
 
@@ -850,8 +852,9 @@ pub const Binding = struct {
                 self.counters.strings_ignored +|= 1;
                 return;
             };
-            const core = self.slots[session].core orelse return;
-            if (self.node.noteUnwanted(core, id)) self.counters.unwanted_noted +|= 1;
+            const slot = &self.slots[session];
+            if (slot.core == null) return;
+            if (self.node.noteUnwanted(slot.handle, id)) self.counters.unwanted_noted +|= 1;
             return;
         };
         self.counters.holdings_received +|= 1;
@@ -878,11 +881,12 @@ pub const Binding = struct {
         const frame = &self.frames[session];
         if (!frame.touched) return;
         defer frame.* = .{};
-        const core = self.slots[session].core orelse return;
+        const slot = &self.slots[session];
+        if (slot.core == null) return;
         var part: Node.Rpc = .{};
         comptime assert(frame_holdings <= seacast.max_entry_control);
         for (frame.holdings[0..frame.holdings_len]) |have| part.haves.push(have) catch unreachable;
-        _ = self.node.onFramePart(core, &part, &frame.result, true, self.stamp(now_ns), self.catalog());
+        _ = self.node.onFramePart(slot.handle, &part, &frame.result, true, self.stamp(now_ns), self.catalog());
     }
 
     /// The next penalty the node raised, with the score row of its peer.
@@ -905,9 +909,9 @@ pub const Binding = struct {
 
     /// The next peer the node has an entry for and whose writer it takes to be free.
     pub fn nextWritable(self: *Binding) ?u16 {
-        const peer = self.node.nextWritablePeer() orelse return null;
-        const session = self.session_of[@intCast(peer)];
-        assert(session != no_session);
+        const handle = self.node.nextWritablePeer() orelse return null;
+        const session = self.session_of[@intCast(handle.peerId())];
+        assert(session != no_session and self.slots[session].handle.value == handle.value);
         return session;
     }
 
@@ -940,8 +944,8 @@ pub const Binding = struct {
         const slot = &self.slots[session];
         const write = &self.writes[session];
         assert(!write.active);
-        const core = slot.core orelse return .idle;
-        var outcome = self.node.nextToSend(core, self.stamp(now_ns), self.catalog());
+        if (slot.core == null) return .idle;
+        var outcome = self.node.nextToSend(slot.handle, self.stamp(now_ns), self.catalog());
         const entry = switch (outcome) {
             .send => |*entry| entry,
             .again => return .again,
@@ -1453,7 +1457,7 @@ pub const Binding = struct {
         self.chores_len += 1;
     }
 
-    /// False: the node has no room for it now, and takes it after an `advance`.
+    /// False: the node's line is full, and the call is made again once it says `refused`.
     fn runChore(self: *Binding, what: Chore) bool {
         const now_ns = self.clock_ns;
         switch (what) {
@@ -1484,9 +1488,8 @@ pub const Binding = struct {
             self.started = true;
         }
         const result = self.node.advance(now_ns, self.config.advance_budget, self.catalog());
-        self.more = result.due or result.reclaiming or result.upkeep or result.prompt;
-        self.runChores();
-        self.more = self.more or self.chores_len > 0;
+        self.more = result.due or result.reclaiming or result.upkeep or result.prompt or result.cancels or result.installs;
+        if (result.refused) self.runChores();
         self.runJobs();
         if (!self.unsettled) return;
         self.unsettled = false;
@@ -1539,6 +1542,12 @@ pub const Binding = struct {
 
     pub fn coreId(self: *const Binding, session: u16) ?PeerId {
         return self.slots[session].core;
+    }
+
+    /// The handle the node gave `session`'s connection.
+    pub fn handleOf(self: *const Binding, session: u16) ?seacast.GenerationPeerId {
+        const slot = &self.slots[session];
+        return if (slot.core == null) null else slot.handle;
     }
 
     /// Whether the node holds the relation of the payload type with `session`'s peer.

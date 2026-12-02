@@ -249,8 +249,8 @@ test "an entry is whole on the wire or its peer is disconnected from the node" {
     try testing.expect(g.sessions.rows[to_slow].outbound == .send_timeout);
     try testing.expect(tx.active == .none and !tx.seacast_pending);
     try testing.expect(!sender.writing(to_slow));
-    const again = sender.coreId(to_slow).?;
-    try testing.expect(again != slow_core);
+    const again = sender.handleOf(to_slow).?;
+    try testing.expect(again.peerId() != slow_core);
     try testing.expect(!sender.node.isLinked(slow_core, object_type));
     try testing.expectEqual(@as(usize, 0), seen.chunks);
 

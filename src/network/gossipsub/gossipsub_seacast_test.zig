@@ -530,7 +530,7 @@ test "an RPC in Prysm's packing is taken whole: one RPC, WANT version 1, chunk I
     try testing.expectEqual(@as(u16, 0), g.sessions.rows[f.peers[1]].io.idontwant_recv);
     try noScore(g);
     var answered = false;
-    const asker = binding.coreId(f.peers[1]).?;
+    const asker = binding.handleOf(f.peers[1]).?;
     for (0..8) |_| switch (binding.node.nextToSend(asker, binding.clock_ns, binding.catalog())) {
         .send => |*entry| if (entry.chunk) |*chunk| {
             answered = answered or (chunk.index == 0 and entry.solicited);
