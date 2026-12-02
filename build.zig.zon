@@ -285,7 +285,7 @@
         },
         .network = .{
             .root_source_file = "src/network/root.zig",
-            .imports = .{ "quiche_zig:quiche", .consensus_types, .config, .constants, .preset, .snappy, .discv5, .udp, .fault_io, .clock, .swap_or_not_shuffle },
+            .imports = .{ "quiche_zig:quiche", .consensus_types, .config, .constants, .preset, .snappy, .discv5, .udp, .fault_io, .clock, .swap_or_not_shuffle, .seacast },
         },
         .seacast = .{
             .root_source_file = "src/seacast/root.zig",
