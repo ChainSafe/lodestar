@@ -8,7 +8,9 @@
 //! | IWANT     | `"WANT" 0x04 key(32) index(u32 LE) flags(1) hops(1)`, or `"WANT" 0x01 key index` |
 //!
 //! Every byte read is a peer's. A reader answers null for an entry that is not
-//! the string it reads, and the entry is then ignored without penalty.
+//! the string it reads, and the entry is then ignored without penalty: a string
+//! of another implementation's, as pq-silver's `"MODE"`, a later version, or a
+//! bitmap longer than the node holds, which is not cut short.
 
 const std = @import("std");
 const seacast = @import("seacast");
@@ -50,9 +52,18 @@ comptime {
     assert(string_min <= chunk_id_bytes and chunk_id_bytes <= string_max);
 }
 
-/// Whether a control id's length is one a string or a chunk id may have.
+/// The longest control ID taken where SEACAST runs: a holding with the longest bitmap
+/// another implementation writes (Prysm `maxHaveBitmapBytes`).
+pub const id_max: usize = holding_fixed + 1024;
+
+comptime {
+    assert(string_max <= id_max);
+}
+
+/// Whether a control ID's length is one taken where SEACAST runs. What the readers do
+/// not know of those is ignored.
 pub fn lengthAllowed(len: usize) bool {
-    return len >= string_min and len <= string_max;
+    return len >= 1 and len <= id_max;
 }
 
 /// Whether an IHAVE, IWANT or IDONTWANT entry is SEACAST's by its length or

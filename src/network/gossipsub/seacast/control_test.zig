@@ -165,11 +165,19 @@ test "entries are told apart by length and magic" {
     try testing.expect(!control.isSeacast(offer[0 .. offer.len - 1]));
     try testing.expect(!control.isSeacast("HAVE"));
     try testing.expect(!control.isSeacast(&.{}));
-    try testing.expect(!control.lengthAllowed(20));
-    try testing.expect(!control.lengthAllowed(control.string_min - 1));
-    try testing.expect(control.lengthAllowed(control.string_min));
-    try testing.expect(control.lengthAllowed(control.string_max));
-    try testing.expect(!control.lengthAllowed(control.string_max + 1));
+    try testing.expect(!control.lengthAllowed(0));
+    for ([_]usize{ 1, 6, 20, control.string_min, control.string_max, control.string_max + 1, control.id_max }) |len| try testing.expect(control.lengthAllowed(len));
+    try testing.expect(!control.lengthAllowed(control.id_max + 1));
+    // A holding whose bitmap is longer than the node holds is not read as one cut short.
+    var long: [control.id_max]u8 = @splat(0);
+    long[0..5].* = "HAVE\x04".*;
+    long[control.holding_fixed] = 1;
+    try testing.expect(control.readHolding(object_type, long[0..control.string_max]) != null);
+    try testing.expect(control.readHolding(object_type, long[0 .. control.string_max + 1]) == null);
+    try testing.expect(control.readHolding(object_type, &long) == null);
+    long[4] = 1;
+    try testing.expect(control.readOffer(object_type, long[0 .. control.string_max + 1]) == null);
+    try testing.expect(control.readOffer(object_type, "MODE\x01\x01") == null);
 }
 
 fn readAll(entry: []const u8, hops: u8) void {

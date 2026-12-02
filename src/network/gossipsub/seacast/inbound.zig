@@ -65,14 +65,16 @@ pub fn message(g: *Gossipsub, binding: *Binding, index: u16, topic: u16, data: [
     return .done;
 }
 
-/// An IHAVE. Null: not on the binding's topic, and the stock handler's.
+/// An IHAVE. Null: not on a segment topic, and the stock handler's. One on a segment topic
+/// the binding does not follow, as that of the fork digest before, is taken and not read.
 pub fn ihave(g: *Gossipsub, binding: *Binding, index: u16, item: protobuf.IHave, turn: *Turn, peer: *Credits) ?Progress {
     const now = turn.now;
-    const topic = g.overlay.findTopic(item.topic) orelse return null;
-    if (topic != binding.topic) return null;
+    const match = g.overlay.namespace.lookup(item.topic) orelse return null;
+    if (match.kind != .execution_payload_segment) return null;
+    const topic = match.ordinal;
     const workspace = turn.workspace(peer);
     if (!workspace.chargeWork(&g.options, controlWork(item.body.len))) return .credits;
-    if (!g.overlay.subscribed(topic) or belowGossip(g, index, now.millis())) return .done;
+    if (topic != binding.topic or !g.overlay.subscribed(topic) or belowGossip(g, index, now.millis())) return .done;
     begin(g, binding, index, now.nanos());
     var part: binding_mod.Node.Rpc = .{};
     var ids = item.ids();
@@ -104,17 +106,18 @@ pub fn iwant(g: *Gossipsub, binding: *Binding, index: u16, item: protobuf.IdList
     end(g, binding, index, now.nanos());
 }
 
-/// The IDs of an IDONTWANT that are SEACAST's. The stock handler passes them over.
+/// The IDs of an IDONTWANT that are SEACAST's. The stock handler passes them over. The
+/// list is charged before it is read, whatever its IDs are.
 pub fn idontwant(g: *Gossipsub, binding: *Binding, index: u16, item: protobuf.IdList, turn: *Turn, peer: *Credits) Progress {
     const now = turn.now;
+    const workspace = turn.workspace(peer);
+    if (!workspace.chargeWork(&g.options, controlWork(item.body.len))) return .credits;
     var probe = item.ids();
     const any = for (0..ids_max + 1) |_| {
         const id = (probe.next() catch break false) orelse break false;
         if (control.isSeacast(id)) break true;
     } else false;
     if (!any) return .done;
-    const workspace = turn.workspace(peer);
-    if (!workspace.chargeWork(&g.options, controlWork(item.body.len))) return .credits;
     begin(g, binding, index, now.nanos());
     var ids = item.ids();
     for (0..ids_max + 1) |_| {

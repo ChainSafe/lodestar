@@ -1078,3 +1078,115 @@ test "under the application's score policy an invalid segment message lowers its
     try testing.expect(after < before and after <= -142);
     try testing.expect(g.peers.score(honest, now.millis()) >= 0);
 }
+
+test "control IDs this node does not read cost their sender nothing, and those not SEACAST's by form count as stock IDs" {
+    const old_segment = "/eth2/05060708/execution_payload_segment/ssz_snappy";
+    var earlier = topic_fixture.segments(.{ 5, 6, 7, 8 });
+    var current = topic_fixture.segments(digest);
+    earlier.epoch = 0;
+    current.epoch = 1;
+    const policy = [_]@import("topic_policy.zig").Boundary{ earlier, current };
+    var options = devnetOptions();
+    options.topic_policy = &policy;
+    options.initial_slot = 10 * @import("preset").preset.SLOTS_PER_EPOCH;
+    var g = try Gossipsub.init(testing.allocator, options);
+    defer g.deinit();
+    const binding = g.seacast.?;
+    defer binding.audit();
+    try test_support.subscribe(&g, segment_topic);
+    try test_support.subscribe(&g, old_segment);
+    try test_support.subscribe(&g, payload_topic);
+    const now = inSlot(options.initial_slot, 100);
+    g.last_now_ms = now.millis();
+    binding.advance(now);
+    const peer = test_support.addPeer(&g, .{ .index = 0, .generation = 1 }, .v1_2).?.index;
+    joinSegment(&g, peer);
+    const io = &g.sessions.rows[peer].io;
+    var rpc: RpcBuilder = .{};
+    defer rpc.deinit();
+
+    // pq-silver's mode string, which the specification has not.
+    const mode = "MODE\x01\x01";
+    // Holdings whose bitmaps are longer than this node holds, to the longest Prysm writes.
+    var long: [seacast_control.id_max]u8 = @splat(0xff);
+    long[0..5].* = "HAVE\x04".*;
+    long[5..37].* = @splat(9);
+    long[37] = 0;
+    // A later version of a string, and a string of a magic no implementation has.
+    var later: [seacast_control.want_bytes]u8 = @splat(1);
+    later[0..5].* = "WANT\x09".*;
+    const unknown: [77]u8 = @splat(0x5a);
+    const group = seacast.eth.payload.topicGroup(object_type, @splat(9));
+
+    try rpc.list(1, segment_topic, &.{ mode, &unknown });
+    try rpc.list(2, null, &.{ mode, &later, &unknown });
+    try rpc.list(5, null, &.{ mode, long[0 .. seacast_control.string_max + 1], &long, &unknown });
+    try receiveRpc(&g, peer, try rpc.bytes(), now);
+    seacast_inbound.drain(&g, binding);
+    try noScore(&g);
+    for (binding.counters.penalties) |count| try testing.expectEqual(@as(u64, 0), count);
+    // Two on the segment topic's IHAVE, the later WANT, and the two long holdings.
+    try testing.expectEqual(@as(u64, 5), binding.counters.strings_ignored);
+    try testing.expectEqual(@as(u64, 0), binding.counters.holdings_received + binding.counters.offers_received + binding.counters.wants_received);
+    try testing.expectEqual(@as(usize, 0), binding.node.holderCount(&group, 0));
+    try testing.expect(!binding.frames[peer].touched);
+    // In the lists with no topic, what is not SEACAST's by form is the stock handler's, and
+    // is counted as its IDs are.
+    try testing.expectEqual(@as(u16, 2), io.idontwant_recv);
+    try testing.expectEqual(@as(u16, 0), io.ihave_recv);
+
+    // An IHAVE on the segment topic of the fork digest before is taken whole and not read.
+    var string: [seacast_control.string_max]u8 = undefined;
+    const offer = seacast_control.writeOffer(&.initOffer(group, .singleton(1)), &string);
+    for (0..constants.max_ihave_per_heartbeat + 2) |_| {
+        rpc.reset();
+        try rpc.list(1, old_segment, &.{ offer, mode });
+        try receiveRpc(&g, peer, try rpc.bytes(), now);
+    }
+    try testing.expectEqual(@as(u16, 0), io.ihave_recv);
+    try testing.expectEqual(@as(u64, 0), binding.counters.offers_received);
+    try testing.expectEqual(@as(u64, 5), binding.counters.strings_ignored);
+    try noScore(&g);
+
+    // With the option off the same IDs are a schema error, as before.
+    var off = try test_support.init(testing.allocator, .{ .random_seed = 1 });
+    defer off.deinit();
+    const stock_peer = test_support.addPeer(&off, .{ .index = 0, .generation = 1 }, .v1_2).?.index;
+    for ([_][]const u8{ mode, &long, &unknown }) |id| {
+        rpc.reset();
+        try rpc.list(5, null, &.{id});
+        try testing.expectError(error.LengthLimit, receiveRpc(&off, stock_peer, try rpc.bytes(), now));
+        off.sessions.rows[stock_peer].io.rpc = null;
+    }
+}
+
+test "an IDONTWANT list is charged to the turn before it is read where SEACAST runs" {
+    var options = devnetOptions();
+    options.work_per_pump = 64;
+    var g = try Gossipsub.init(testing.allocator, options);
+    defer g.deinit();
+    const peer = test_support.addPeer(&g, .{ .index = 0, .generation = 1 }, .v1_2).?.index;
+    var rpc: RpcBuilder = .{};
+    defer rpc.deinit();
+    const stock: [20]u8 = @splat(3);
+    for (0..2) |_| try rpc.list(5, null, &.{ &stock, &stock, &stock, &stock });
+    const io = &g.sessions.rows[peer].io;
+    io.startRpc(try rpc.bytes());
+    defer io.rpc = null;
+    var count: usize = 0;
+    var items: usize = 16;
+    // The first list takes the turn's one allowance for an item over its work: the second waits.
+    try testing.expect(!try test_support.processRpc(&g, peer, inSlot(10, 100), &count, &items));
+    try testing.expectEqual(@as(u16, 4), io.idontwant_recv);
+
+    // The stock handler alone charges none: with the option off the list is read as before.
+    var off = try test_support.init(testing.allocator, .{ .random_seed = 1, .work_per_pump = 64 });
+    defer off.deinit();
+    const stock_peer = test_support.addPeer(&off, .{ .index = 0, .generation = 1 }, .v1_2).?.index;
+    const stock_io = &off.sessions.rows[stock_peer].io;
+    stock_io.startRpc(try rpc.bytes());
+    defer stock_io.rpc = null;
+    items = 16;
+    try testing.expect(try test_support.processRpc(&off, stock_peer, inSlot(10, 100), &count, &items));
+    try testing.expectEqual(@as(u16, 8), stock_io.idontwant_recv);
+}

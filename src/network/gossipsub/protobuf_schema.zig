@@ -28,14 +28,16 @@ pub const fields_per_rpc = 3 * constants.max_subscriptions_per_rpc + 3 * constan
 pub const metadata_max = (constants.max_subscriptions_per_rpc + constants.max_publish_per_rpc + constants.max_control_per_rpc) *
     (topic.topic_max_len + 16) + ids_per_rpc * (constants.message_id_length + 2);
 
-/// With SEACAST control strings every ID may be a string of the longest length, whose
-/// length prefix takes one byte more.
+/// With SEACAST control strings the IDs of an RPC take what they would if each were a
+/// string of the longest length this node writes, whose length prefix takes one byte more.
+/// An ID may be longer (`seacast_control.id_max`): the RPC's IDs together may not.
 pub const seacast_metadata_max = metadata_max + ids_per_rpc * (seacast_control.string_max + 1 - constants.message_id_length);
 
 comptime {
     std.debug.assert(metadata_max <= constants.GOSSIP_MAX_SIZE);
     std.debug.assert(seacast_metadata_max <= constants.GOSSIP_MAX_SIZE);
-    std.debug.assert(seacast_control.string_min > constants.message_id_length and seacast_control.string_max < 1 << 14);
+    std.debug.assert(seacast_control.string_min > constants.message_id_length and seacast_control.id_max < 1 << 14);
+    std.debug.assert(seacast_control.id_max < seacast_metadata_max);
     std.debug.assert(21 + constants.GOSSIP_MAX_SIZE / receive.page_bytes + topic.topic_max_len <= 1 + 2 * pb.Reader.field_limit);
 }
 
@@ -148,7 +150,7 @@ fn readField(entry: *Entry, view: *const receive.View, seacast_ids: bool) Error!
     const maximum = switch (definition.value) {
         .topic => topic.topic_max_len,
         .payload => constants.maxCompressedLen(constants.MAX_PAYLOAD_SIZE),
-        .id => if (seacast_ids) seacast_control.string_max else constants.message_id_length,
+        .id => if (seacast_ids) seacast_control.id_max else constants.message_id_length,
         .signed => metadata_max,
         .message => |shape| bodyMax(shape, seacast_ids),
         else => unreachable,
@@ -178,7 +180,9 @@ pub const Validator = struct {
     metadata: usize = 0,
     controls: usize = 0,
     ids: usize = 0,
-    /// Control IDs may also be SEACAST control strings or chunk IDs. Set before the first advance.
+    /// Control IDs may be of any length from one byte to `seacast_control.id_max`: SEACAST
+    /// control strings, chunk IDs, and what other implementations put there. Set before the
+    /// first advance.
     seacast_ids: bool = false,
     /// Complete only after advance returns true.
     rpc_counts: RpcCounts = .{},

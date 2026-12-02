@@ -257,17 +257,17 @@ fn validateIds(shape: schema.Shape, bytes: []const u8, seacast_ids: bool) schema
     std.debug.assert(try validator.advance(&view, &budget));
 }
 
-test "gossip protobuf schema takes SEACAST control strings as IDs only when enabled" {
+test "gossip protobuf schema takes control IDs of one byte to the longest another implementation writes only when SEACAST is enabled" {
     const seacast_control = @import("seacast/control.zig");
-    var id: [seacast_control.string_max + 1]u8 = @splat(7);
-    var bytes: [seacast_control.string_max + 16]u8 = undefined;
+    var id: [seacast_control.id_max + 1]u8 = @splat(7);
+    var bytes: [seacast_control.id_max + 16]u8 = undefined;
     inline for (.{ schema.Shape.ihave, schema.Shape.iwant, schema.Shape.idontwant }) |shape| {
         for (0..id.len + 1) |len| {
             var writer = wire.Writer.init(&bytes);
             if (shape == .ihave) writer.bytesField(1, "t");
             writer.bytesField(if (shape == .ihave) 2 else 1, id[0..len]);
             const stock = len == constants.message_id_length;
-            const string = len >= seacast_control.string_min and len <= seacast_control.string_max;
+            const string = len >= 1 and len <= seacast_control.id_max;
             if (stock) try schema.validate(shape, writer.written()) else try std.testing.expectError(error.LengthLimit, schema.validate(shape, writer.written()));
             if (stock) try validateIds(shape, writer.written(), false) else try std.testing.expectError(error.LengthLimit, validateIds(shape, writer.written(), false));
             if (stock or string) try validateIds(shape, writer.written(), true) else try std.testing.expectError(error.LengthLimit, validateIds(shape, writer.written(), true));
@@ -275,6 +275,7 @@ test "gossip protobuf schema takes SEACAST control strings as IDs only when enab
     }
     try std.testing.expectEqual(@as(usize, 37), seacast_control.string_min);
     try std.testing.expectEqual(@as(usize, 166), seacast_control.string_max);
+    try std.testing.expectEqual(@as(usize, 38 + 1024), seacast_control.id_max);
 }
 
 test "gossip protobuf RPC carries HAVE and WANT strings beside stock IDs when enabled" {
@@ -372,4 +373,29 @@ test "gossip protobuf metadata bound covers every ID at the longest SEACAST stri
     const total = writer.len + padded;
     const refused = validateIds(.rpc, rpc[0..total], true);
     try std.testing.expect(refused == error.MetadataLimit or refused == error.LengthLimit);
+}
+
+test "gossip protobuf metadata bound is not raised by longer control IDs: an RPC's IDs together stay within it" {
+    const seacast_control = @import("seacast/control.zig");
+    const id: [seacast_control.id_max]u8 = @splat(7);
+    const each = wire.bytesFieldSize(1, id.len);
+    const fit = (schema.seacast_metadata_max - 64) / each;
+    try std.testing.expect(fit < constants.max_iwant_ids_per_rpc);
+    const rpc = try std.testing.allocator.alloc(u8, (fit + 1) * each + 64);
+    defer std.testing.allocator.free(rpc);
+    for ([_]usize{ fit, fit + 1 }) |count| {
+        var writer = pb.Writer.init(rpc);
+        const list_len = count * each;
+        writer.tag(3, wire.wire_len);
+        writer.varint(wire.bytesFieldSize(5, list_len));
+        writer.tag(5, wire.wire_len);
+        writer.varint(list_len);
+        for (0..count) |_| writer.bytesField(1, &id);
+        if (count == fit) {
+            try validateIds(.rpc, writer.written(), true);
+        } else {
+            const refused = validateIds(.rpc, writer.written(), true);
+            try std.testing.expect(refused == error.MetadataLimit or refused == error.LengthLimit);
+        }
+    }
 }
