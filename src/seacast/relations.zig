@@ -340,8 +340,8 @@ pub fn Methods(comptime Self: type) type {
         /// answered, and one that is the yes to ours, or crossed it, is
         /// not. One for a relation that is not known is answered no, and
         /// leaves nothing. One for a type the link has not joined, or a
-        /// pair past the link's `MAX_RELATIONS`, leaves nothing and gets
-        /// no answer.
+        /// pair past the link's `MAX_RELATIONS`, known or not, leaves
+        /// nothing and gets no answer.
         pub fn onGraft(self: *Self, peer: PeerId, asked: Graft, now: Timestamp, catalog: Catalog) void {
             const t = asked.object_type;
             const params = D.params(catalog, t) orelse return;
@@ -358,7 +358,7 @@ pub fn Methods(comptime Self: type) type {
                     .in => .out,
                     .both => .both,
                 };
-                answer(self, peer, &asked, ours, false);
+                if (self.relationRoom(peer, t, fam, colour, now, catalog)) answer(self, peer, &asked, ours, false);
                 return;
             }
             if (!self.relationRoom(peer, t, fam, colour, now, catalog)) return;
@@ -575,7 +575,10 @@ pub fn Methods(comptime Self: type) type {
         /// `relation_room`). The pairs are counted over the known relations
         /// of the type, and only where those are more than the limit: one
         /// pass over them and one over what is owed, each pair marked in
-        /// the node's scratch so that it counts once.
+        /// the node's scratch so that it counts once. A pair the type does
+        /// not have is kept nowhere but in a PRUNE owed, the no to its
+        /// GRAFT: each such PRUNE owed counts as a pair, and a pair that is
+        /// not known has room only among them and the pairs kept.
         pub fn relationRoom(
             self: *Self,
             peer: PeerId,
@@ -589,8 +592,10 @@ pub fn Methods(comptime Self: type) type {
             const families = D.families(catalog, t);
             const m: usize = params.m;
             const known = families.len *| m;
-            if (known <= params.max_relations) return true;
-            if (pairKept(self, .{ peer, t, fam, colour }, now)) return true;
+            if (self.knownRelation(t, fam, colour, catalog)) {
+                if (known <= params.max_relations) return true;
+                if (pairKept(self, .{ peer, t, fam, colour }, now)) return true;
+            }
             // The host keeps the known relations within the table
             // (`assertRelationKeys`).
             assert(known <= self.config.capacities.max_relation_keys);
@@ -611,8 +616,14 @@ pub fn Methods(comptime Self: type) type {
                 const pair = queue.relationPair(control) orelse continue;
                 if (pair[0] != t) continue;
                 if (pair[1] == fam and pair[2] == colour) return true;
-                const family_index = std.mem.indexOfScalar(FamilyId, families.constSlice(), pair[1]) orelse continue;
-                if (pair[2] >= m) continue;
+                const family_index = std.mem.indexOfScalar(FamilyId, families.constSlice(), pair[1]) orelse {
+                    held += 1;
+                    continue;
+                };
+                if (pair[2] >= m) {
+                    held += 1;
+                    continue;
+                }
                 const at = family_index * m + pair[2];
                 const mark = @as(u64, 1) << @intCast(at % 64);
                 held += @intFromBool(counted[at / 64] & mark == 0);

@@ -75,7 +75,7 @@ fn exercise(w: *World) !void {
     try rpc.grafts.push(.{});
     try rpc.prunes.push(.{});
     _ = w.node.onFrame(1, &rpc, w.now, catalog);
-    w.node.respond(1, &.{}, &.{.{ g, 3 }});
+    w.node.respond(1, &.{}, &.{.{ g, 3 }}, &.{});
     _ = w.node.noteUnwanted(1, support.chunkId(g, 0));
     w.node.penalise(1, .invalid_have_bitmap);
     _ = w.node.popPenalty();
@@ -214,10 +214,14 @@ test "a closed peer is unreachable at once and its id is taken again only once i
 
     // Its timers fire into nothing.
     try testing.expectEqual(timers_before, w.node.timers.len());
-    const fired = w.node.advance(w.now + config.window_timeout, 2, w.catalog());
+    // A budget too small to part goes to the timers and the pass in turn.
+    const first = w.node.advance(w.now + config.window_timeout, 2, w.catalog());
     w.now += config.window_timeout;
-    try testing.expectEqual(@as(u32, 2), fired.fired);
-    try testing.expect(fired.reclaiming);
+    try testing.expectEqual(@as(u32, 1), first.fired);
+    try testing.expect(first.due and first.reclaiming);
+    const fired = w.advance(0, 2);
+    try testing.expectEqual(@as(u32, 1), fired.fired);
+    try testing.expect(!fired.due and fired.reclaiming);
     try testing.expectEqual(@as(usize, 0), w.node.sends.in_flight);
     try testing.expectError(error.PeerClosing, w.connect(1));
 
@@ -372,8 +376,8 @@ test "an ended group is unsendable at once and cleared in steps" {
     _ = try w.node.seen_ids.insert(support.chunkId(dead, 0));
     _ = try w.node.seen_ids.insert(support.chunkId(kept, 0));
     _ = try w.node.serve_count.put(.{ w.policy.nodeId(2), support.chunkId(dead, 0) }, 1);
-    _ = try w.node.kept_parks.put(.{ w.policy.nodeId(2), dead }, w.now + types.seconds(60));
-    _ = try w.node.kept_parks.put(.{ w.policy.nodeId(2), kept }, w.now + types.seconds(60));
+    _ = try w.node.kept_parks.put(.{ w.policy.nodeId(2), dead }, .{ .state = .parked, .until = w.now + types.seconds(60) });
+    _ = try w.node.kept_parks.put(.{ w.policy.nodeId(2), kept }, .{ .state = .parked, .until = w.now + types.seconds(60) });
     _ = try w.node.rsamples.put(dead, .fromSlice(&.{ 1, 2 }));
     try w.node.held_samples.pushBack(.{ .scope = dead, .group = dead, .index = 1 });
     try w.node.held_samples.pushBack(.{ .scope = kept, .group = kept, .index = 1 });
@@ -653,7 +657,7 @@ test "a park is its node's: another connection of the node is parked too" {
     w.policy.same_node = true;
     try w.link(1);
     const g = group(1);
-    _ = try w.node.kept_parks.put(.{ w.policy.nodeId(1), g }, w.now + 100);
+    _ = try w.node.kept_parks.put(.{ w.policy.nodeId(1), g }, .{ .state = .parked, .until = w.now + 100 });
     try testing.expect(w.node.parked(1, &g, w.now));
     w.node.disconnectPeer(1, w.now);
     try w.link(2);
@@ -724,7 +728,7 @@ test "the host's clock does not go back within a call's reach" {
     try testing.expectEqual(w.now + w.node.config.group_ttl, w.node.capAtExpiry(&group(1), std.math.maxInt(u64), w.now));
 }
 
-test "the node's memory at the default configuration is 47.0 MB, all of it from init" {
+test "the node's memory at the default configuration is 47.7 MB, all of it from init" {
     const config: types.NodeConfig = .{ .seed = 1, .hash_seed = 2 };
     const footprint = try support.memoryFootprint(std.heap.page_allocator, config, 64 << 20);
     try testing.expect(footprint > 46_000_000);
@@ -819,9 +823,9 @@ test "a buffer's charge stays until the buffer goes, and no job of a closed conn
     try testing.expectEqual(@as(usize, 3), ledger.count);
 
     // The two stale jobs are disposed of, and the third handed out.
-    const job = w.node.popUnverified().?;
+    const job = w.node.popUnverified().job;
     try testing.expect(job.chunk.group.eql(&live) and job.chunk.index == 1);
-    try testing.expect(w.node.popUnverified() == null);
+    try testing.expect(w.node.popUnverified() == .empty);
     try testing.expectEqual(@as(usize, 100), ledger.bytes);
     try testing.expect(w.node.popRelease() != null and w.node.popRelease() != null and w.node.popRelease() == null);
     // Its charge stays until the verdict, which is taken once.
@@ -867,7 +871,7 @@ test "the pass disposes of the jobs and the deferred chunks of what ended, an en
     try testing.expectEqual(@as(usize, 1), w.node.pending.len());
     try testing.expectEqual(@as(usize, 50), w.node.accounts.ledger(.deferred).bytes);
     try testing.expectEqual(@as(usize, 0), w.node.accounts.ledger(.unverified).bytes);
-    try testing.expect(w.node.verifying.isEmpty() and w.node.popUnverified() == null);
+    try testing.expect(w.node.verifying.isEmpty() and w.node.popUnverified() == .empty);
     var waiting = w.node.pending.iterator();
     const kept = w.node.takeDeferred(waiting.next().?.key).?;
     w.node.releaseBuffer(kept.chunk.frame);
@@ -1507,4 +1511,36 @@ test "no call into the node uses more stack than its budget" {
     try testing.expect(scene.used > StackProbe.clear and scene.used < StackProbe.span - StackProbe.clear);
     if (scene.used >= stack_budget) std.debug.print("stack used: {d} bytes\n", .{scene.used});
     try testing.expect(scene.used < stack_budget);
+}
+
+test "a group named over two connections of one node is charged to it once" {
+    var config = support.smallConfig();
+    config.max_pending_groups = 2;
+    var w = try support.LabWorld.init(gpa, config);
+    defer w.deinit(gpa);
+    // Peer ids 1 and 5 are connections of one node.
+    w.policy.nodes = 4;
+    for ([_]PeerId{ 1, 5 }) |peer| try w.link(peer);
+    w.offer(1, group(10), .singleton(0));
+    w.offer(5, group(10), .singleton(0));
+    try testing.expectEqual(@as(usize, 2), w.node.named.len());
+    try testing.expectEqual(@as(u32, 1), w.node.accounts.count(1, .named));
+    // The node has a place left, and no third.
+    w.offer(5, group(11), .singleton(0));
+    try testing.expectEqual(@as(u32, 2), w.node.accounts.count(5, .named));
+    w.offer(1, group(12), .singleton(0));
+    try testing.expectEqual(@as(usize, 3), w.node.named.len());
+    // A connection closes: the charge stays while the other names the
+    // group, and goes with the node's last place for it.
+    w.node.disconnectPeer(1, w.now);
+    w.settle();
+    try testing.expectEqual(@as(usize, 2), w.node.named.len());
+    try testing.expectEqual(@as(u32, 2), w.node.accounts.count(5, .named));
+    try w.link(1);
+    w.offer(1, group(11), .singleton(0));
+    try testing.expectEqual(@as(u32, 2), w.node.accounts.count(5, .named));
+    for (0..64) |_| w.beat();
+    try testing.expect(w.node.named.isEmpty());
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(5, .named));
+    w.node.accounts.assertSound();
 }

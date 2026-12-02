@@ -727,3 +727,29 @@ test "each joined type keeps its open groups, whatever the others open" {
     alone.reserve = 2;
     for (0..8) |tag| try alone.openIn(Of.group(5, @intCast(tag)), &.{5});
 }
+
+test "a connection that has no account yet is measured against its node's, which another connection opened" {
+    var accounts = try Accounts.init(gpa, 1, 8, 3, .{
+        .held = @splat(1),
+        .ledgers = @splat(.{ .count = 4, .bytes = 100, .count_per_peer = 1, .bytes_per_peer = 60 }),
+    });
+    defer accounts.deinit(gpa);
+    accounts.open(1, nodeOf(1));
+    // No account is free for the node of the second connection.
+    accounts.open(2, nodeOf(9));
+    try testing.expect(accounts.bound(2) == null);
+    accounts.close(1);
+    // Its node's other connection finds one, and takes the node's share.
+    accounts.open(3, nodeOf(9));
+    const slot = try accounts.reserve(.deferred, 3, 10);
+    try accounts.charge(3, .offers);
+    try testing.expect(accounts.bound(2) == null);
+    try testing.expect(!accounts.canReserve(.deferred, 2, 10));
+    try testing.expect(!accounts.hasRoom(2, .offers));
+    try testing.expectError(error.Full, accounts.reserve(.deferred, 2, 10));
+    try testing.expectError(error.Full, accounts.charge(2, .offers));
+    accounts.giveBack(.deferred, slot, 10);
+    accounts.release(3, .offers);
+    try testing.expect(accounts.canReserve(.deferred, 2, 10) and accounts.hasRoom(2, .offers));
+    accounts.assertSound();
+}

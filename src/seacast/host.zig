@@ -12,8 +12,10 @@
 //! buffer the node kept comes back exactly once: in a `Delivery`, in an
 //! `Evidence`, from `popRelease`, or by `onValidated` answering
 //! `returned`. A buffer in what `nextToSend` returns, in a `DecodeJob` or
-//! in an `Unverified`, is lent: the first two until the host's next call
-//! into the node, the last until its verdict.
+//! in an `Unverified`, is lent: the first until the host's next call into
+//! the node, the second until the job's `onDecoded` (a lease, see
+//! `DecodeJob`), the last until its verdict. Before `deinit` the host takes
+//! back every buffer the node still holds with `Node.drainBuffer`.
 //!
 //! The node keeps one buffer a chunk id, the first it kept of the id,
 //! whatever places the chunk fills and whatever is published or rebuilt
@@ -37,9 +39,23 @@
 //! says whose a connection is, and the node takes its word. How many
 //! node ids there are is the host's to bound: by its limit on
 //! connections (`CapacityConfig.max_peers`) and by what it lets a peer
-//! claim as its id. With every share taken the node refuses new work:
-//! it gives up no group in which a chunk was verified for one in which
-//! none was.
+//! claim as its id. With every share taken the node refuses new work.
+//! A group has no open place before a chunk of it passes its proof: while
+//! its first chunk is with the host (`Unverified`) it has a provisional
+//! one, of which a node has its share too, so no group in which a chunk
+//! was verified gives way to one in which none was.
+//!
+//! Writes. An entry `nextToSend` returns is committed: the window, the
+//! promises and what the peer is taken to hold are already charged with
+//! it. The binding writes it whole to a reliable, ordered stream, or calls
+//! `disconnectPeer`: there is no way to say a write failed in part, and an
+//! entry is never handed back.
+//!
+//! Clock. Every entry point takes `now` and asserts it is no earlier than
+//! the last call's (`Node.tick`). A host that calls from callbacks or more
+//! than one task reads its monotonic clock when a call is dispatched to
+//! the node, in the order the calls are made, not when the event that led
+//! to it was queued.
 //!
 //! Time. The host calls `advance` when `nextDeadline` is due, and again
 //! while its result says a pass goes on (`Advance`). `nextDeadline` is
@@ -149,6 +165,31 @@ pub fn assertCodec(comptime Codec: type) void {
 /// - optional `deadline(*const Domain, *const GroupId, context: []const u8) ?Timestamp`
 /// - optional `sampleScope(*const Domain, *const GroupId) GroupId`
 /// - optional `shapeByGroup(*const Domain, *const GroupId) ?Shape`
+///
+/// What the node takes for granted of a domain whose groups a block
+/// commits (seacast-lite.md 4.2). The node asks `authenticate` once a
+/// group and decides by the group, not by the root a chunk names:
+///
+/// 1. `authenticate` accepts a group only if its key is the one it
+///    recomputes from a descriptor that a block installed at the group's
+///    slot commits. `header_id` and `context` tell it where to look; it
+///    takes no key, and no part of one, from the chunk's header.
+/// 2. Its answer is of the group. A chunk of an accepted group that names
+///    another root than the one installed is kept like any other, and the
+///    domain is not asked of it.
+/// 3. An `accept` holds for as long as the node keeps the group's record:
+///    a host whose block leaves the chain calls `endGroup` for the groups
+///    that block alone committed.
+/// 4. `codec.check` and `codec.checkProof` bind every frame to the group's
+///    key: a frame that passes both is a chunk of the object the key
+///    commits to, whatever else its header says.
+/// 5. `deadline` depends on the group's slot and nothing else of the
+///    chunk: every chunk of a group gives the same one.
+///
+/// A type that wants the specification's wait for each root answers
+/// `defer` from `checkProof` for a chunk whose root is not installed: the
+/// chunk then waits, as one whose group the domain cannot tell of, for
+/// `onGroupsAuthenticated`.
 pub fn assertDomain(comptime Domain: type) void {
     requireMethod(Domain, "authenticate", 4, "domain");
     requireMethod(Domain, "authenticable", 2, "domain");
@@ -168,7 +209,8 @@ pub fn assertDomain(comptime Domain: type) void {
 /// - optional `families(*const Policy, TypeId) Families`: every family of the
 ///   type, those of `familiesWithDuty` among them. A relation is kept for
 ///   these alone, so their number times the type's `M`, over the joined
-///   types, is at most `max_relation_keys`.
+///   types, is at most `max_relation_keys`: asserted when a peer connects
+///   and at every upkeep.
 /// - optional `derivedInterest(*const Policy, *const GroupId, ?Shape, PeerId, *const NodeId, *const Join) Bitmap`
 /// - optional `ownInterest(*const Policy, *const GroupId) Bitmap`
 /// - optional `familiesWithDuty(*const Policy, TypeId) Families`
@@ -450,12 +492,21 @@ pub fn Dispatch(comptime Buffer: type, comptime CatalogType: type) type {
     };
 }
 
-/// Level 2 of a group is due. `chunks` are those held, in index order, lent
-/// until the host's next call into the node. The result goes to
-/// `onDecoded` with `token`. A result is taken once, for the job its token
-/// names: one that comes again, or for a group that ended or was decoded
-/// since, is answered `taken == false` and changes nothing. `error.Full`
-/// takes nothing either, and the same token is given again.
+/// Level 2 of a group is due. `chunks` are those held, in index order. The
+/// slice is the node's scratch, good until the next `popDecodeJob`; the
+/// buffers its chunks name are leased to the host until it answers
+/// `onDecoded` with `token`, whatever other calls it makes meanwhile and
+/// whatever becomes of the group: the node gives none of them back before
+/// (`popRelease`). So the host answers every job it popped, once, also
+/// one whose group it knows has ended.
+///
+/// A result is taken once, for the job its token names. One that comes
+/// again, or for a group that ended or was decoded since, or under a
+/// token of another node, is stale: it is answered `taken == false`,
+/// changes nothing and transfers no buffer, neither the object's nor a
+/// rebuilt chunk's, whatever an earlier result under the token
+/// transferred. `error.Full` takes nothing either, keeps the lease, and
+/// the same token is given again.
 pub fn DecodeJob(comptime Buffer: type) type {
     return struct {
         token: DecodeToken,
@@ -483,11 +534,24 @@ pub fn Unverified(comptime Buffer: type) type {
 }
 
 /// An object rebuilt and checked at level 2, for the application's level 3.
-/// `object` is the host's again.
+/// `object` is the host's again. `token`: the group and the record the
+/// object was rebuilt under. A level 3 that fails is told with it
+/// (`Node.dropDelivered`), and is not held against a later record of the
+/// group's id.
 pub fn Delivery(comptime Buffer: type) type {
     return struct {
-        group: GroupId,
+        token: GroupToken,
         object: Buffer,
+    };
+}
+
+/// What `popUnverified` has. `again`: the call disposed of its bound of
+/// stale jobs and more wait, the host calls again. `empty`: none waits.
+pub fn UnverifiedPop(comptime Buffer: type) type {
+    return union(enum) {
+        job: Unverified(Buffer),
+        again,
+        empty,
     };
 }
 
@@ -509,26 +573,49 @@ pub const Evidence = message.Evidence;
 /// The groups whose indices are kept between the parts of one frame.
 pub const max_frame_groups: usize = 4;
 
-/// Indices of one group that a frame's WANTs named.
+/// Indices of one group that a frame's WANTs named. `inconclusive`: of the
+/// asks held against the sender, the group's probes were more than are
+/// kept, and nothing of the group is held against it.
 pub const FrameBits = struct {
     group: GroupId,
     bits: @import("bitmap.zig").FiniteBitmap,
+    inconclusive: bool = false,
 };
 
-/// What the WANTs of a frame's parts said so far: the chunks they probed,
-/// and the chunks their sender claimed and asked for without a probe. The
-/// node judges the second by the first only at the frame's last part: the
-/// order of the parts tells nothing. `ambiguous`: more groups than are
-/// kept, and nothing of the frame is held against its sender.
+/// What the WANTs of a frame's parts said so far: the chunks they probed
+/// with a probe the claim's exemption was open to, the chunks their sender
+/// claimed and asked for without one, and the chunks answered. The node
+/// judges the second by the first only at the frame's last part: the order
+/// of the parts tells nothing. Each is kept for `max_frame_groups` groups.
+/// Of a group past them nothing is kept, and so nothing is held against
+/// the sender for that group alone: an ask of it is not recorded, and a
+/// probe of it that is not recorded strikes out what was asked of it. An
+/// answer not recorded may be given again by a later part.
 pub const FrameProbes = struct {
     probed: InlineVec(FrameBits, max_frame_groups) = .{},
     suspect: InlineVec(FrameBits, max_frame_groups) = .{},
-    ambiguous: bool = false,
+    answered: InlineVec(FrameBits, max_frame_groups) = .{},
 
-    pub const Which = enum { probed, suspect };
+    pub const Which = enum { probed, suspect, answered };
 
     fn list(self: *FrameProbes, which: Which) *InlineVec(FrameBits, max_frame_groups) {
-        return if (which == .probed) &self.probed else &self.suspect;
+        return switch (which) {
+            .probed => &self.probed,
+            .suspect => &self.suspect,
+            .answered => &self.answered,
+        };
+    }
+
+    fn find(self: *const FrameProbes, which: Which, group: *const GroupId) ?*const FrameBits {
+        const kept = switch (which) {
+            .probed => &self.probed,
+            .suspect => &self.suspect,
+            .answered => &self.answered,
+        };
+        for (kept.constSlice()) |*held| {
+            if (held.group.eql(group)) return held;
+        }
+        return null;
     }
 
     fn entry(self: *FrameProbes, which: Which, group: *const GroupId) ?*FrameBits {
@@ -536,37 +623,40 @@ pub const FrameProbes = struct {
         for (kept.slice()) |*held| {
             if (held.group.eql(group)) return held;
         }
-        kept.push(.{ .group = group.*, .bits = .empty }) catch {
-            self.ambiguous = true;
-            return null;
-        };
+        kept.push(.{ .group = group.*, .bits = .empty }) catch return null;
         return &kept.slice()[kept.len - 1];
     }
 
-    pub fn note(self: *FrameProbes, which: Which, group: *const GroupId, bits: *const @import("bitmap.zig").FiniteBitmap) void {
-        const held = self.entry(which, group) orelse return;
-        for (&held.bits.words, bits.words) |*word, more| word.* |= more;
-    }
-
     pub fn noteIndex(self: *FrameProbes, which: Which, group: *const GroupId, index: u32) void {
-        const held = self.entry(which, group) orelse return;
-        _ = held.bits.setChecked(index);
+        if (self.entry(which, group)) |held| {
+            _ = held.bits.setChecked(index);
+            return;
+        }
+        if (which != .probed) return;
+        if (self.entry(.suspect, group)) |asked| asked.inconclusive = true;
     }
 
     pub fn has(self: *const FrameProbes, which: Which, group: *const GroupId, index: u32) bool {
-        const kept = if (which == .probed) &self.probed else &self.suspect;
-        for (kept.constSlice()) |*held| {
-            if (held.group.eql(group) and held.bits.has(index)) return true;
-        }
-        return false;
+        const held = self.find(which, group) orelse return false;
+        return held.bits.has(index);
+    }
+
+    /// Whether any index of `group` is kept.
+    pub fn any(self: *const FrameProbes, which: Which, group: *const GroupId) bool {
+        const held = self.find(which, group) orelse return false;
+        return !held.bits.isEmpty();
+    }
+
+    pub fn isEmpty(self: *const FrameProbes) bool {
+        return self.probed.isEmpty() and self.suspect.isEmpty() and self.answered.isEmpty();
     }
 };
 
 /// What `onFramePart` says of a frame's part, and is given back to it with
 /// the frame's next part. `offered`: this part or an earlier one bore an
 /// offer. `chunk_kept`: the node kept this part's chunk, whose buffer is
-/// now the node's. `probes`: what the frame's WANTs probed and asked so
-/// far; empty after the last part.
+/// now the node's. `probes`: what the frame's WANTs probed, asked and were
+/// answered so far; empty after the last part.
 pub const FrameResult = struct {
     offered: bool = false,
     chunk_kept: bool = false,

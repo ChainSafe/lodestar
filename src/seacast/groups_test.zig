@@ -100,7 +100,7 @@ test "nothing is known of a chunk, by its id or its sender, before the codec's c
     w.codec.proof = .reject;
     const bad = labChunk(g, 2, 0);
     try testing.expect(!w.recv(2, bad));
-    try testing.expect(w.node.rejected_ids.contains(bad.cached_id) and !w.node.accepted(&g, 2));
+    try testing.expect(w.node.rejected_ids.containsKey(bad.cached_id) and !w.node.accepted(&g, 2));
     try testing.expect(!w.node.seen_ids.contains(bad.cached_id));
     try testing.expectEqual(@as(usize, 1), w.penalties());
     const checked = w.codec.proofs_checked;
@@ -225,15 +225,15 @@ test "a chunk waits for its verdict, which is taken once" {
     // A verdict for a job the host was not given is not taken: one that
     // still waits in the line, and one the node never made.
     const queued = w.node.verifying.get(good.cached_id).?.*;
-    const not_out: types.JobToken = .{ .slot = queued, .generation = w.node.verify_jobs.buf[queued].generation };
+    const not_out: types.JobToken = .{ .node = w.node.instance, .slot = queued, .generation = w.node.verify_jobs.buf[queued].generation };
     try testing.expectEqual(types.Validated.stale, w.node.onValidated(not_out, .accept, w.now, w.catalog()));
-    try testing.expectEqual(types.Validated.stale, w.node.onValidated(.{ .slot = 999, .generation = 1 }, .accept, w.now, w.catalog()));
+    try testing.expectEqual(types.Validated.stale, w.node.onValidated(.{ .node = w.node.instance, .slot = 999, .generation = 1 }, .accept, w.now, w.catalog()));
     try testing.expect(w.node.chunks.isEmpty());
     try testing.expectEqual(@as(usize, 2), w.node.buffers_kept);
 
-    const first = w.node.popUnverified().?;
-    const second = w.node.popUnverified().?;
-    try testing.expect(w.node.popUnverified() == null);
+    const first = w.node.popUnverified().job;
+    const second = w.node.popUnverified().job;
+    try testing.expect(w.node.popUnverified() == .empty);
     try testing.expect(first.peer.peerId() == 1 and first.chunk.index == 0 and second.chunk.index == 1);
     try testing.expect(first.job.generation != second.job.generation);
     try testing.expectEqual(types.Validated.kept, w.node.onValidated(first.job, .accept, w.now, w.catalog()));
@@ -256,7 +256,7 @@ test "a chunk waits for its verdict, which is taken once" {
     // so another copy of it is not verified again.
     try testing.expect(w.take(1).held.has(0));
     try testing.expect(!w.recv(2, forged));
-    try testing.expect(w.node.popUnverified() == null);
+    try testing.expect(w.node.popUnverified() == .empty);
     try expectCounted(&w);
 }
 
@@ -295,8 +295,8 @@ test "a verdict for a connection that closed, or a group that ended, has no effe
     const ended = group(2);
     try testing.expect(w.recv(1, labChunk(g, 0, 0)));
     try testing.expect(w.recv(2, labChunk(ended, 0, 0)));
-    const closed = w.node.popUnverified().?;
-    const late = w.node.popUnverified().?;
+    const closed = w.node.popUnverified().job;
+    const late = w.node.popUnverified().job;
 
     // The connection closes and another takes its id: the verdict is not
     // the next one's.
@@ -306,7 +306,7 @@ test "a verdict for a connection that closed, or a group that ended, has no effe
     try testing.expect(w.node.slots.resolve(closed.peer) == null);
     try testing.expectEqual(types.Validated.returned, w.node.onValidated(closed.job, .reject, w.now, w.catalog()));
     try testing.expect(!w.node.seen_ids.contains(closed.chunk.cached_id));
-    try testing.expect(!w.node.rejected_ids.contains(closed.chunk.cached_id));
+    try testing.expect(!w.node.rejected_ids.containsKey(closed.chunk.cached_id));
     try testing.expectEqual(@as(usize, 0), w.penalties());
 
     // The group ends while the host has the job: the hold stays for the
@@ -328,7 +328,7 @@ test "a verdict for a connection that closed, or a group that ended, has no effe
     w.beat();
     try testing.expect(!w.node.expired(&ended));
     try testing.expect(w.recv(2, labChunk(ended, 1, 0)));
-    const again = w.node.popUnverified().?;
+    const again = w.node.popUnverified().job;
     try testing.expect(again.token.generation != late.token.generation);
     try testing.expectEqual(types.Validated.stale, w.node.onValidated(late.job, .accept, w.now, w.catalog()));
     try testing.expect(w.node.chunks.isEmpty() and w.node.groupState(&ended) == null);
@@ -347,7 +347,7 @@ test "nothing is done for a group past the domain's deadline" {
     try testing.expect(w.recv(1, labChunk(g, 0, 0)));
     w.codec.proof = .pending;
     try testing.expect(w.recv(1, labChunk(g, 1, 0)));
-    const job = w.node.popUnverified().?;
+    const job = w.node.popUnverified().job;
     w.now += 11;
     w.node.tick(w.now);
     const checked = w.codec.proofs_checked;
@@ -530,7 +530,7 @@ test "a group decodes at K, once, and its rebuilt chunks are stored, served and 
     const twice = try w.node.onDecoded(job.token, object, &rebuilt, w.now, catalog);
     try testing.expect(!twice.taken and !twice.object and twice.chunks.isEmpty());
     const delivery = w.node.popDelivery().?;
-    try testing.expect(delivery.group.eql(&g) and delivery.object.tag == 7);
+    try testing.expect(delivery.token.group.eql(&g) and delivery.object.tag == 7);
     try testing.expect(w.node.popDelivery() == null and w.node.popDecodeJob() == null);
 
     // The standing request is answered with the rebuilt chunk, and the
@@ -834,7 +834,7 @@ test "groups end in steps of any budget, and a lap of the pass is finished befor
     for (0..100_000) |_| {
         steps += 1;
         const more = w.advance(0, 2);
-        try testing.expect(w.node.upkeep.groups_phase < 3);
+        try testing.expect(w.node.upkeep.groups_phase < 4);
         if (!more.upkeep and !more.reclaiming and !more.due) break;
     }
     try testing.expect(steps > 12);
@@ -899,14 +899,14 @@ test "a verdict is the job's whose token it bears: an old one settles no later j
     const g = group(1);
     const chunk = labChunk(g, 0, 0);
     try testing.expect(w.recv(1, chunk));
-    const first = w.node.popUnverified().?;
+    const first = w.node.popUnverified().job;
     try testing.expectEqual(types.Validated.returned, w.node.onValidated(first.job, .ignore, w.now, w.catalog()));
     try testing.expectEqual(@as(usize, 0), w.node.buffers_kept);
 
     // The chunk comes again, and is handed out again: in the same place,
     // under another number.
     try testing.expect(w.recv(2, chunk));
-    const second = w.node.popUnverified().?;
+    const second = w.node.popUnverified().job;
     try testing.expectEqual(first.job.slot, second.job.slot);
     try testing.expect(first.job.generation != second.job.generation);
     try testing.expectEqual(types.Validated.stale, w.node.onValidated(first.job, .accept, w.now, w.catalog()));
@@ -1076,37 +1076,39 @@ test "a promise is not held against a peer whose answer waits for this node's ve
     try testing.expectEqual(@as(usize, 0), w.penalties());
 }
 
-test "a group in which a chunk was verified takes the open place of one in which none was" {
+test "a group has no open place before a chunk of it passes its proof" {
     var config = support.smallConfig();
     config.capacities.max_groups = 2;
     var w = try World.init(gpa, config);
     defer w.deinit(gpa);
     try w.link(1);
     w.codec.proof = .pending;
-    const waiting = [_]GroupId{ group(1), group(2) };
+    // More groups wait for their first proof than there are open places:
+    // none of them takes one.
+    const waiting = [_]GroupId{ group(1), group(2), group(3) };
     for (waiting) |g| try testing.expect(w.recv(1, labChunk(g, 0, 0)));
-    try testing.expectEqual(@as(usize, 2), w.node.groups.openCount());
-    try testing.expectEqual(@as(usize, 2), w.node.unproven.len());
-    // A third whose proof is still to come finds no place, and is dropped
-    // unseen.
-    const late = group(3);
-    try testing.expect(!w.recv(1, labChunk(late, 0, 0)));
-    try testing.expect(w.node.groups.get(&late) == null);
-    // One whose proof passes takes the place of a group with none.
+    try testing.expectEqual(@as(usize, 0), w.node.groups.openCount());
+    try testing.expectEqual(@as(usize, 3), w.node.provisional.len());
+    try testing.expectEqual(@as(usize, 1), w.domain.asked - 2);
+    // One whose proof passes here and now finds the places free.
     w.codec.proof = .accept;
-    try testing.expect(w.recv(1, labChunk(late, 0, 0)));
-    try testing.expect(w.node.accepted(&late, 0));
-    try testing.expectEqual(@as(usize, 2), w.node.groups.openCount());
-    try testing.expectEqual(@as(usize, 1), w.node.unproven.len());
-    // The other is verified in its turn, and then gives way to nobody.
+    const proven = group(4);
+    try testing.expect(w.recv(1, labChunk(proven, 0, 0)));
+    try testing.expect(w.node.accepted(&proven, 0));
+    try testing.expectEqual(@as(usize, 1), w.node.groups.openCount());
+    // The others are verified in their turn: the first takes the place
+    // left, and the rest find none, and give way to nobody.
     var kept: usize = 0;
-    for (0..2) |_| kept += @intFromBool(w.verifyNext(.accept) orelse false);
+    for (0..3) |_| kept += @intFromBool(w.verifyNext(.accept) orelse false);
     try testing.expectEqual(@as(usize, 1), kept);
-    try testing.expect(w.node.unproven.isEmpty());
-    try testing.expect(!w.recv(1, labChunk(group(4), 0, 0)));
+    try testing.expect(w.node.provisional.isEmpty());
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .provisional));
+    try testing.expect(!w.recv(1, labChunk(group(5), 0, 0)));
     try testing.expectEqual(@as(usize, 2), w.node.chunks.len());
+    try testing.expectEqual(@as(usize, 2), w.node.groups.openCount());
     while (w.node.popRelease()) |_| {}
     w.node.auditBuffers();
+    w.node.accounts.assertSound();
     try testing.expectEqual(@as(usize, 0), w.penalties());
 }
 
@@ -1275,4 +1277,614 @@ test "a copy of a chunk that waits past its time ties nobody" {
     try testing.expect(!w.recv(2, labChunk(g, 0, 5)));
     try testing.expect(!w.node.tiedToRoot(2, .init(g, 0)));
     try testing.expectEqual(@as(u32, 0), w.node.accounts.count(2, .ties));
+}
+
+test "a chunk whose second group finds no open place is kept nowhere, and its own group is as it was" {
+    var config = support.smallConfig();
+    config.capacities.max_groups = 2;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try w.link(1);
+    const proven = group(1);
+    const own = group(2);
+    const across = group(9);
+    try testing.expect(w.recv(1, labChunk(proven, 0, 0)));
+    w.codec.proof = .pending;
+    try testing.expect(w.recv(1, labChunk(own, 0, 0)));
+    // The next chunk of the group passes its proof at once, and fills a
+    // second group besides: there is a place for one of the two only.
+    w.codec.proof = .accept;
+    w.codec.cross_group = across;
+    try testing.expect(!w.recv(1, labChunk(own, 1, 0)));
+    try testing.expectEqual(@as(usize, 1), w.node.chunks.len());
+    try testing.expect(!w.node.accepted(&own, 1) and !w.node.seen_ids.contains(labChunk(own, 1, 0).cached_id));
+    try testing.expect(w.node.groups.get(&across) == null);
+    try testing.expectEqual(@as(usize, 1), w.node.buffers_kept - w.node.verifying.len());
+    // What was refused changed nothing: the proof that was pending is
+    // taken when it comes, and the chunk refused when it comes again.
+    w.codec.cross_group = null;
+    try testing.expect(w.verifyNext(.accept).?);
+    try testing.expect(w.node.accepted(&own, 0));
+    try testing.expect(w.recv(1, labChunk(own, 1, 0)));
+    try testing.expectEqual(@as(usize, 3), w.node.chunks.len());
+    try expectCounted(&w);
+    w.node.accounts.assertSound();
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+test "a first proof that is pending is not given up for the groups admitted meanwhile" {
+    var config = support.smallConfig();
+    config.capacities.max_groups = 2;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try w.link(1);
+    const waiting = group(1);
+    w.codec.proof = .pending;
+    try testing.expect(w.recv(1, labChunk(waiting, 0, 0)));
+    const job = w.node.popUnverified().job;
+    w.codec.proof = .accept;
+    try testing.expect(w.recv(1, labChunk(group(2), 0, 0)));
+    try testing.expect(w.recv(1, labChunk(group(3), 0, 0)));
+    try testing.expectEqual(@as(usize, 2), w.node.groups.openCount());
+    // A place comes free before the verdict: the proof was not wasted.
+    try w.node.endGroup(group(2), w.now);
+    w.settle();
+    try testing.expectEqual(types.Validated.kept, w.node.onValidated(job.job, .accept, w.now, w.catalog()));
+    try testing.expect(w.node.accepted(&waiting, 0));
+    try testing.expectEqual(job.token.generation, w.node.groups.get(&waiting).?.generation);
+    while (w.node.popRelease()) |_| {}
+    w.node.auditBuffers();
+}
+
+test "an id that failed its proof is kept out for its group's time and no longer" {
+    var config = support.smallConfig();
+    config.capacities.max_groups = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try w.link(1);
+    w.codec.proof = .reject;
+    const bad = labChunk(group(1), 0, 0);
+    try testing.expect(!w.recv(1, bad));
+    try testing.expectEqual(@as(usize, 1), w.node.rejected_ids.len());
+    try testing.expectEqual(@as(usize, 1), w.penalties());
+    // A group in which nothing was verified holds no open place.
+    try testing.expectEqual(@as(usize, 0), w.node.groups.openCount());
+    const checked = w.codec.proofs_checked;
+    try testing.expect(!w.recv(1, bad));
+    try testing.expectEqual(checked, w.codec.proofs_checked);
+    w.codec.proof = .accept;
+    try testing.expect(w.recv(1, labChunk(group(2), 0, 0)));
+    // The id belongs to no record that ends: its own time ends it.
+    w.node.start(w.now);
+    _ = w.advance(w.node.config.group_ttl + 1, 1 << 20);
+    w.settle();
+    w.beat();
+    w.beat();
+    try testing.expect(w.node.rejected_ids.isEmpty());
+}
+
+test "one node's groups waiting for a first proof leave another's its turn" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    w.codec.proof = .pending;
+    // One node sends the first chunk of more groups than there are open
+    // places, every proof still to come.
+    var taken: usize = 0;
+    for (0..40) |tag| taken += @intFromBool(w.recv(1, labChunk(group(@intCast(100 + tag)), 0, 0)));
+    const share = w.node.accounts.limit(.provisional);
+    try testing.expectEqual(@as(usize, share), taken);
+    try testing.expectEqual(share, w.node.accounts.count(1, .provisional));
+    try testing.expectEqual(@as(usize, 0), w.node.groups.len());
+    // Another's first chunk of a group is taken for its proof, and kept
+    // when the proof passes.
+    const honest = group(1);
+    try testing.expect(w.recv(2, labChunk(honest, 0, 0)));
+    for (0..taken) |_| try testing.expect(!w.verifyNext(.reject).?);
+    try testing.expect(w.verifyNext(.accept).?);
+    try testing.expect(w.node.accepted(&honest, 0));
+    try testing.expectEqual(@as(usize, 1), w.node.groups.openCount());
+    try testing.expectEqual(taken, w.penalties());
+    // A proof that fails gives the place back at once.
+    try testing.expect(w.node.provisional.isEmpty());
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .provisional));
+    while (w.node.popRelease()) |_| {}
+    w.node.auditBuffers();
+    w.node.accounts.assertSound();
+}
+
+test "a provisional place goes at once with a job that is refused, and with the group's end" {
+    var config = support.smallConfig();
+    config.capacities.max_unverified_bytes_per_peer = 150;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try w.link(1);
+    w.codec.proof = .pending;
+    const g = group(1);
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    // The node's bytes are taken: the next group's first chunk has no
+    // job, and so no place.
+    try testing.expect(!w.recv(1, labChunk(group(2), 0, 0)));
+    try testing.expectEqual(@as(usize, 1), w.node.provisional.len());
+    try testing.expectEqual(@as(u32, 1), w.node.accounts.count(1, .provisional));
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+    // The group ends while the host has the job: the place goes, and the
+    // verdict changes nothing.
+    const job = w.node.popUnverified().job;
+    try w.node.endGroup(g, w.now);
+    try testing.expect(w.node.provisional.isEmpty());
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .provisional));
+    try testing.expectEqual(types.Validated.returned, w.node.onValidated(job.job, .accept, w.now, w.catalog()));
+    try testing.expect(w.node.chunks.isEmpty() and w.node.groups.openCount() == 0);
+    try testing.expectEqual(@as(usize, 0), w.node.buffers_kept);
+    w.node.accounts.assertSound();
+}
+
+test "a job names the provisional place it was made for, and the record that takes the place over" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    w.codec.proof = .pending;
+    const g = group(1);
+    // A place outlives its time with the host silent: the next chunk has
+    // the domain asked again, and a place of its own.
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    const old = w.node.popUnverified().job;
+    w.now += w.node.config.group_ttl + 1;
+    try testing.expect(w.recv(2, labChunk(g, 1, 0)));
+    try testing.expectEqual(@as(usize, 2), w.domain.asked);
+    try testing.expect(w.recv(2, labChunk(g, 2, 0)));
+    const first = w.node.popUnverified().job;
+    const second = w.node.popUnverified().job;
+    try testing.expect(first.token.generation != old.token.generation);
+    try testing.expectEqual(first.token.generation, second.token.generation);
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .provisional));
+    try testing.expectEqual(@as(u32, 1), w.node.accounts.count(2, .provisional));
+    // The verdict under the old place is taken and changes nothing.
+    try testing.expectEqual(types.Validated.returned, w.node.onValidated(old.job, .accept, w.now, w.catalog()));
+    try testing.expect(w.node.chunks.isEmpty() and w.node.provisional.len() == 1);
+    // The first that passes opens the group, whose record the second's
+    // job names too.
+    try testing.expectEqual(types.Validated.kept, w.node.onValidated(first.job, .accept, w.now, w.catalog()));
+    try testing.expect(w.node.provisional.isEmpty());
+    try testing.expectEqual(first.token.generation, w.node.groups.get(&g).?.generation);
+    try testing.expect(w.node.groups.get(&g).?.authentic);
+    try testing.expectEqual(types.Validated.kept, w.node.onValidated(second.job, .accept, w.now, w.catalog()));
+    try testing.expect(w.node.accepted(&g, 1) and w.node.accepted(&g, 2));
+    try testing.expectEqual(@as(usize, 2), w.domain.asked);
+    try expectCounted(&w);
+    w.node.accounts.assertSound();
+}
+
+test "an id that failed its proof under a provisional place is kept out under the record that takes it over" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try w.link(1);
+    w.codec.proof = .pending;
+    const g = group(1);
+    const bad = labChunk(g, 1, 7);
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    try testing.expect(w.recv(1, bad));
+    const good_job = w.node.popUnverified().job;
+    try testing.expect(!w.verifyNext(.reject).?);
+    try testing.expectEqual(good_job.token.generation, w.node.rejected_ids.get(bad.cached_id).?.owner);
+    try testing.expectEqual(types.Validated.kept, w.node.onValidated(good_job.job, .accept, w.now, w.catalog()));
+    const checked = w.codec.proofs_checked;
+    try testing.expect(!w.recv(1, bad));
+    try testing.expectEqual(checked, w.codec.proofs_checked);
+    try testing.expect(w.node.verifying.isEmpty());
+    // Under another record of the group's id it is forgotten.
+    w.node.groups.getMut(&g).?.generation += 1000;
+    try testing.expect(w.recv(1, bad));
+    try testing.expect(w.node.verifying.containsKey(bad.cached_id));
+    try testing.expect(!w.verifyNext(.reject).?);
+    try testing.expectEqual(@as(usize, 2), w.penalties());
+}
+
+test "a chunk that finds no room for its buffer leaves nothing charged" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try w.link(1);
+    const g = group(1);
+    try w.open(g);
+    const kept = w.node.buffers_kept;
+    w.node.buffers_kept = w.node.releases.capacity();
+    try testing.expectError(error.Full, w.node.admitDeferred(1, support.chunkOf(group(2), 0, 50), w.now + 9));
+    try testing.expectError(error.Full, w.node.admitUnverified(1, w.node.groups.token(&g).?, support.chunkOf(g, 0, 50)));
+    w.node.buffers_kept = kept;
+    try testing.expectEqual(@as(usize, 0), w.node.accounts.ledger(.deferred).count);
+    try testing.expectEqual(@as(usize, 0), w.node.accounts.ledger(.unverified).count);
+    try testing.expect(w.node.pending.isEmpty() and w.node.verifying.isEmpty());
+    w.node.accounts.assertSound();
+    w.node.auditBuffers();
+}
+
+test "the groups the domain tells of are noted all or none, each once" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try w.link(1);
+    const room = w.node.authing.capacity();
+    // One group named more often than there are places is one group.
+    var same: [64]GroupId = undefined;
+    try testing.expect(same.len > room);
+    @memset(&same, group(1));
+    try w.node.onGroupsAuthenticated(&same, w.now, w.catalog());
+    w.settle();
+    try testing.expect(w.node.authing.isEmpty());
+    // With one place left, two new groups are refused and neither is
+    // noted; the same call is taken once there is room.
+    for (0..room - 1) |tag| _ = try w.node.authing.put(group(@intCast(100 + tag)), .{ .lap = w.node.auth_pass.doom() });
+    const two = [_]GroupId{ group(2), group(3), group(2) };
+    try testing.expectError(error.Full, w.node.onGroupsAuthenticated(&two, w.now, w.catalog()));
+    try testing.expectEqual(room - 1, w.node.authing.len());
+    try testing.expect(!w.node.authing.containsKey(group(2)) and !w.node.authing.containsKey(group(3)));
+    w.settle();
+    try w.node.onGroupsAuthenticated(&two, w.now, w.catalog());
+    w.settle();
+    try testing.expect(w.node.authing.isEmpty() and !w.node.auth_pass.active);
+}
+
+fn rebuiltOf(g: GroupId, comptime n: u32) [n]Chunk {
+    var rebuilt: [n]Chunk = undefined;
+    for (&rebuilt, 0..) |*made, index| made.* = labChunk(g, @intCast(index), 0);
+    return rebuilt;
+}
+
+/// A node that decodes `g`, of four chunks, holding two.
+fn decoding(w: *World, g: GroupId) !void {
+    try w.link(1);
+    w.codec.n = 4;
+    w.codec.k = 2;
+    for (0..2) |index| try testing.expect(w.recv(1, labChunk(g, @intCast(index), 0)));
+    try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
+}
+
+test "a level 3 that fails drops the record its object was rebuilt under, and no later one of the group" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try decoding(&w, g);
+    try testing.expect(w.decodeNext().?.object);
+    const delivery = w.node.popDelivery().?;
+    try testing.expect(delivery.token.group.eql(&g));
+    try testing.expectEqual(w.node.groups.get(&g).?.generation, delivery.token.generation);
+
+    // The group ends and comes again, under another record, before the
+    // application's verdict on the first.
+    try w.node.endGroup(g, w.now);
+    w.settle();
+    w.now += w.node.config.tombstone_ttl + 1;
+    w.beat();
+    w.beat();
+    try testing.expect(!w.node.expired(&g) and w.node.groups.get(&g) == null);
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    try testing.expect(w.node.groups.get(&g).?.generation != delivery.token.generation);
+    try testing.expect(!w.node.dropDelivered(delivery.token, w.now));
+    try testing.expect(!w.node.dropped(&g) and w.node.accepted(&g, 0));
+    try testing.expect(w.node.dropDelivered(w.node.groups.token(&g).?, w.now));
+    try testing.expect(w.node.dropped(&g) and !w.node.accepted(&g, 0));
+    w.node.auditBuffers();
+}
+
+test "the inputs of a decode are leased until its result, whatever becomes of the group" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try decoding(&w, g);
+    const job = w.node.popDecodeJob().?;
+    try testing.expectEqual(@as(usize, 2), job.chunks.len);
+    for (job.chunks) |*chunk| try testing.expectEqual(@as(u32, 1), w.node.stored.get(chunk.cached_id).?.leases);
+    try testing.expectEqual(@as(usize, 2), w.node.leases.len());
+    w.node.auditBuffers();
+
+    // The group ends and its places go: the buffers the host decodes from
+    // do not come back yet.
+    try w.node.endGroup(g, w.now);
+    w.settle();
+    try testing.expect(w.node.chunks.isEmpty());
+    try testing.expect(w.node.popRelease() == null);
+    try testing.expectEqual(@as(usize, 2), w.node.buffers_kept);
+    w.node.auditBuffers();
+
+    // The result is stale: nothing of it is taken, and it ends the lease.
+    const rebuilt = rebuiltOf(g, 4);
+    const object: support.TestBuffer = .{ .tag = 7, .size = 16 };
+    const stale = try w.node.onDecoded(job.token, object, &rebuilt, w.now, w.catalog());
+    try testing.expect(!stale.taken and !stale.object and stale.chunks.isEmpty());
+    try testing.expect(w.node.leases.isEmpty() and w.node.decode_out.isEmpty());
+    var back: usize = 0;
+    while (w.node.popRelease()) |_| back += 1;
+    try testing.expectEqual(@as(usize, 2), back);
+    try testing.expectEqual(@as(usize, 0), w.node.buffers_kept);
+    w.node.auditBuffers();
+}
+
+test "a stale decode result transfers nothing, before the result that is taken or after it" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try decoding(&w, g);
+    const job = w.node.popDecodeJob().?;
+    const rebuilt = rebuiltOf(g, 4);
+    const object: support.TestBuffer = .{ .tag = 7, .size = 16 };
+
+    // Before: under a number the node gave to no job. The lease stays.
+    var other = job.token;
+    other.job += 1;
+    const before = try w.node.onDecoded(other, object, &rebuilt, w.now, w.catalog());
+    try testing.expect(!before.taken and !before.object and before.chunks.isEmpty());
+    try testing.expectEqual(@as(usize, 2), w.node.buffers_kept);
+    try testing.expectEqual(@as(usize, 2), w.node.leases.len());
+    try testing.expect(w.node.deliveries.isEmpty());
+    w.node.auditBuffers();
+
+    const taken = try w.node.onDecoded(job.token, object, &rebuilt, w.now, w.catalog());
+    try testing.expect(taken.taken and taken.object);
+    try testing.expectEqual(@as(u32, 2), taken.chunks.popcount());
+    try testing.expectEqual(@as(usize, 5), w.node.buffers_kept);
+    try testing.expect(w.node.leases.isEmpty());
+
+    // After: the same result again moves no buffer, though the first
+    // moved three.
+    const after = try w.node.onDecoded(job.token, object, &rebuilt, w.now, w.catalog());
+    try testing.expect(!after.taken and !after.object and after.chunks.isEmpty());
+    try testing.expectEqual(@as(usize, 5), w.node.buffers_kept);
+    try testing.expectEqual(@as(usize, 1), w.node.deliveries.len);
+    try testing.expect(w.node.popRelease() == null);
+    w.node.auditBuffers();
+}
+
+test "a rebuild that does not cover the group is a decode that failed" {
+    for ([_]usize{ 0, 3 }) |given| {
+        var w = try World.init(gpa, support.smallConfig());
+        defer w.deinit(gpa);
+        const g = group(1);
+        try decoding(&w, g);
+        const job = w.node.popDecodeJob().?;
+        const rebuilt = rebuiltOf(g, 4);
+        const object: support.TestBuffer = .{ .tag = 7, .size = 16 };
+        const short = try w.node.onDecoded(job.token, object, rebuilt[0..given], w.now, w.catalog());
+        try testing.expect(short.taken and !short.object and short.chunks.isEmpty());
+        try testing.expect(w.node.dropped(&g) and w.node.deliveries.isEmpty());
+        try testing.expectEqual(@as(usize, 2), w.node.buffers_kept);
+        try testing.expectEqual(@as(usize, 2), w.node.chunks.len());
+        w.node.auditBuffers();
+    }
+    // A chunk no bitmap can name, where the node holds none.
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try decoding(&w, g);
+    const job = w.node.popDecodeJob().?;
+    var rebuilt = rebuiltOf(g, 4);
+    rebuilt[3].index = @import("bitmap.zig").max_bitmap_bits;
+    const object: support.TestBuffer = .{ .tag = 7, .size = 16 };
+    const holed = try w.node.onDecoded(job.token, object, &rebuilt, w.now, w.catalog());
+    try testing.expect(holed.taken and !holed.object and w.node.dropped(&g));
+    try testing.expectEqual(@as(usize, 2), w.node.chunks.len());
+}
+
+test "the verifier's pop tells a line that is empty from one it has not seen the end of" {
+    var config = support.smallConfig();
+    config.capacities.max_unverified_chunks = 64;
+    config.capacities.max_unverified_per_peer = 64;
+    config.capacities.max_stored_chunks = 256;
+    config.capacities.fill_quorum = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    w.codec.n = 64;
+    w.codec.k = 64;
+    w.codec.proof = .pending;
+    const g = group(1);
+    try testing.expect(w.node.popUnverified() == .empty);
+    const stale_jobs = @import("node.zig").pop_unverified_bound + 4;
+    for (0..stale_jobs) |index| try testing.expect(w.recv(1, labChunk(g, @intCast(index), 0)));
+    try testing.expect(w.recv(2, labChunk(g, 63, 0)));
+    w.node.disconnectPeer(1, w.now);
+
+    try testing.expect(w.node.popUnverified() == .again);
+    try testing.expectEqual(@as(usize, 5), w.node.unverified.len);
+    const live = w.node.popUnverified().job;
+    try testing.expectEqual(@as(u32, 63), live.chunk.index);
+    try testing.expect(w.node.popUnverified() == .empty);
+    try testing.expectEqual(types.Validated.returned, w.node.onValidated(live.job, .ignore, w.now, w.catalog()));
+    while (w.node.popRelease()) |_| {}
+    try testing.expectEqual(@as(usize, 0), w.node.buffers_kept);
+}
+
+test "a job's token is its node's: another node made with the same seeds takes no result under it" {
+    var config = support.smallConfig();
+    config.instance = 1;
+    var first = try World.init(gpa, config);
+    defer first.deinit(gpa);
+    config.instance = 2;
+    var second = try World.init(gpa, config);
+    defer second.deinit(gpa);
+    const g = group(1);
+    var tokens: [2]types.DecodeToken = undefined;
+    var jobs: [2]types.JobToken = undefined;
+    for ([_]*World{ &first, &second }, 0..) |w, at| {
+        try decoding(w, g);
+        tokens[at] = w.node.popDecodeJob().?.token;
+        w.codec.proof = .pending;
+        try testing.expect(w.recv(1, labChunk(g, 2, 0)));
+        jobs[at] = w.node.popUnverified().job.job;
+    }
+    try testing.expectEqual(jobs[0].slot, jobs[1].slot);
+    try testing.expectEqual(jobs[0].generation, jobs[1].generation);
+    try testing.expectEqual(tokens[0].job, tokens[1].job);
+    try testing.expect(jobs[0].node != jobs[1].node and tokens[0].node != tokens[1].node);
+
+    const w = &second;
+    try testing.expectEqual(types.Validated.stale, w.node.onValidated(jobs[0], .accept, w.now, w.catalog()));
+    try testing.expect(w.node.jobOut(jobs[1]) != null and !w.node.accepted(&g, 2));
+    const rebuilt = rebuiltOf(g, 4);
+    const object: support.TestBuffer = .{ .tag = 7, .size = 16 };
+    const foreign = try w.node.onDecoded(tokens[0], object, &rebuilt, w.now, w.catalog());
+    try testing.expect(!foreign.taken and !foreign.object and foreign.chunks.isEmpty());
+    try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
+    try testing.expectEqual(@as(usize, 2), w.node.leases.len());
+    try testing.expectEqual(types.Validated.kept, w.node.onValidated(jobs[1], .accept, w.now, w.catalog()));
+    try testing.expect((try w.node.onDecoded(tokens[1], object, &rebuilt, w.now, w.catalog())).object);
+    w.node.auditBuffers();
+}
+
+test "before deinit the host takes back every buffer the node holds, each once" {
+    var config = support.smallConfig();
+    config.capacities.fill_quorum = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    w.codec.n = 4;
+    w.codec.k = 2;
+    // Stored, and delivered but not popped.
+    try decoding(&w, group(1));
+    try testing.expect(w.decodeNext().?.object);
+    // Leased with a decode the host has, its group gone.
+    for (0..2) |index| try testing.expect(w.recv(1, labChunk(group(2), @intCast(index), 0)));
+    _ = w.node.popDecodeJob().?;
+    try w.node.endGroup(group(2), w.now);
+    // Waiting for the domain's word.
+    w.domain.installed = @splat(9);
+    try testing.expect(w.recv(1, labChunk(group(3), 0, 5)));
+    w.domain.installed = null;
+    // With the host for a verdict, and in the line for one.
+    w.codec.proof = .pending;
+    try testing.expect(w.recv(1, labChunk(group(4), 0, 0)));
+    try testing.expect(w.recv(1, labChunk(group(4), 1, 0)));
+    _ = w.node.popUnverified().job;
+    // Stored and then let go, not yet popped.
+    w.codec.proof = .accept;
+    try testing.expect(w.recv(1, labChunk(group(5), 0, 0)));
+    try w.node.endGroup(group(5), w.now);
+    w.settle();
+    try testing.expect(w.node.releases.len == 1 and w.node.leases.len() == 2);
+    try testing.expect(w.node.pending.len() == 1 and w.node.verifying.len() == 2);
+    w.node.auditBuffers();
+
+    const held = w.node.buffers_kept;
+    try testing.expectEqual(@as(usize, 4 + 1 + 2 + 1 + 2 + 1), held);
+    var drained: usize = 0;
+    while (w.node.drainBuffer()) |_| drained += 1;
+    try testing.expectEqual(held, drained);
+    try testing.expectEqual(@as(usize, 0), w.node.buffers_kept);
+    try testing.expect(w.node.drainBuffer() == null);
+}
+
+test "a decode whose inputs cannot all be leased waits, first in the line, with none leased" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try decoding(&w, g);
+    var filled: u32 = 0;
+    while (w.node.leases.len() + 1 < w.node.leases.capacity()) : (filled += 1) {
+        _ = w.node.leases.put(.{ 999, filled }, 0) catch break;
+    }
+    try testing.expect(w.node.popDecodeJob() == null);
+    try testing.expectEqual(@as(usize, 1), w.node.decode_jobs.len);
+    try testing.expect(w.node.decode_out.isEmpty());
+    try testing.expectEqual(@as(usize, filled), w.node.leases.len());
+    for (0..2) |index| {
+        try testing.expectEqual(@as(u32, 0), w.node.stored.get(labChunk(g, @intCast(index), 0).cached_id).?.leases);
+    }
+    for (0..filled) |at| _ = w.node.leases.remove(.{ 999, @intCast(at) });
+    try testing.expectEqual(@as(usize, 2), w.node.popDecodeJob().?.chunks.len);
+    w.node.auditBuffers();
+}
+
+test "a group published while its first proof is awaited keeps no place, and no charge, past its jobs" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    w.codec.n = 4;
+    w.codec.k = 2;
+    w.codec.proof = .pending;
+    const g = group(1);
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    try testing.expect(w.recv(2, labChunk(g, 1, 0)));
+    try testing.expectEqual(@as(usize, 1), w.node.provisional.len());
+    try testing.expectEqual(@as(u32, 1), w.node.accounts.count(1, .provisional));
+
+    // The node publishes the group itself: the record is its own, and the
+    // jobs still name the provisional place.
+    const shards = rebuiltOf(g, 4);
+    try w.node.publish(g, .{ .n = 4, .k = 2 }, &shards, w.now, w.catalog());
+    const record = w.node.groups.get(&g).?.generation;
+    try testing.expect(record != w.node.provisional.get(g).?.generation);
+    try testing.expectEqual(@as(usize, 6), w.node.buffers_kept);
+
+    // The first verdict: the chunk is held already, its buffer goes back.
+    // The place stays for the job that is left.
+    try testing.expect(!w.verifyNext(.accept).?);
+    try testing.expectEqual(@as(usize, 1), w.node.provisional.len());
+    // The last: the place goes, and its charge with it.
+    try testing.expect(!w.verifyNext(.reject).?);
+    try testing.expect(w.node.provisional.isEmpty());
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .provisional));
+    try testing.expectEqual(record, w.node.groups.get(&g).?.generation);
+    try testing.expectEqual(@as(usize, 4), w.node.buffers_kept);
+    // The id that failed its proof under the place is kept out no more
+    // than the place: the node's own chunk is the one it holds.
+    try testing.expect(w.node.accepted(&g, 1));
+    w.node.auditBuffers();
+    w.node.accounts.assertSound();
+
+    // With a job the host never answers, the place goes with the group.
+    const other = group(2);
+    try testing.expect(w.recv(1, labChunk(other, 0, 0)));
+    const more = [_]Chunk{labChunk(other, 1, 0)};
+    try w.node.publish(other, .{ .n = 4, .k = 2 }, &more, w.now, w.catalog());
+    try testing.expectEqual(@as(u32, 1), w.node.accounts.count(1, .provisional));
+    try w.node.endGroup(other, w.now);
+    try testing.expect(w.node.provisional.isEmpty());
+    try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .provisional));
+    w.settle();
+    w.node.auditBuffers();
+    w.node.accounts.assertSound();
+}
+
+test "a chunk whose buffer only a decode's lease still holds is kept again under that buffer" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try decoding(&w, g);
+    const job = w.node.popDecodeJob().?;
+    const leased = job.chunks[0].frame;
+    try w.node.endGroup(g, w.now);
+    w.settle();
+    w.now += w.node.config.tombstone_ttl + 1;
+    w.beat();
+    w.beat();
+    try testing.expect(!w.node.expired(&g) and w.node.chunks.isEmpty());
+    const held = w.node.stored.get(labChunk(g, 0, 0).cached_id).?;
+    try testing.expect(held.places == 0 and held.leases == 1);
+    try testing.expectEqual(@as(usize, 2), w.node.buffers_kept);
+
+    // The group comes again while the host still decodes the old one: the
+    // chunk takes its place under the buffer the node holds, and the
+    // copy's own stays the host's.
+    var copy = labChunk(g, 0, 0);
+    copy.frame.tag = 77;
+    try testing.expect(!w.recv(1, copy));
+    try testing.expect(w.node.accepted(&g, 0));
+    try testing.expectEqual(leased, w.node.chunks.get(.{ g, 0 }).?.frame);
+    const again = w.node.stored.get(copy.cached_id).?;
+    try testing.expect(again.places == 1 and again.leases == 1);
+    try testing.expectEqual(@as(usize, 2), w.node.buffers_kept);
+    w.node.auditBuffers();
+
+    // The old decode's result is stale: the lease ends, the buffer the
+    // place holds stays and the other comes back.
+    const rebuilt = rebuiltOf(g, 4);
+    const object: support.TestBuffer = .{ .tag = 7, .size = 16 };
+    const stale = try w.node.onDecoded(job.token, object, &rebuilt, w.now, w.catalog());
+    try testing.expect(!stale.taken and stale.chunks.isEmpty());
+    try testing.expect(w.node.leases.isEmpty());
+    try testing.expectEqual(@as(u32, 1), w.node.stored.get(copy.cached_id).?.places);
+    var back: usize = 0;
+    while (w.node.popRelease()) |_| back += 1;
+    try testing.expectEqual(@as(usize, 1), back);
+    try testing.expectEqual(@as(usize, 1), w.node.buffers_kept);
+    w.node.auditBuffers();
 }

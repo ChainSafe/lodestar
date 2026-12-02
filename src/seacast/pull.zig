@@ -22,6 +22,7 @@ const max_inline_offers = collections.max_inline_offers;
 const message = @import("message.zig");
 const Have = message.Have;
 const Queued = message.Queued;
+const ServeCredit = message.ServeCredit;
 const Want = message.Want;
 const rng_mod = @import("rng.zig");
 const host = @import("host.zig");
@@ -121,8 +122,8 @@ pub fn Methods(comptime Self: type) type {
         /// Whether `peer`'s node is parked for `group` (`parked(p, a)`).
         pub fn parked(self: *const Self, peer: PeerId, group: *const GroupId, now: Timestamp) bool {
             const slot = self.slots.get(peer) orelse return false;
-            const until = self.kept_parks.get(.{ slot.node_id, group.* }) orelse return false;
-            return now < until.*;
+            const kept = self.kept_parks.get(.{ slot.node_id, group.* }) orelse return false;
+            return kept.state == .parked and now < kept.until;
         }
 
         fn stopped(self: *const Self, group: *const GroupId) bool {
@@ -160,6 +161,7 @@ pub fn Methods(comptime Self: type) type {
         /// A peer's offer, on a link that has joined its type (seacast.md
         /// 4.3 `on_offer`). Returns the asks to send it.
         pub fn onOffer(self: *Self, peer: PeerId, have: *const Have, now: Timestamp, catalog: Catalog) []const Ask {
+            self.tick(now);
             const asks = &self.asks_scratch;
             asks.clear();
             const none: []const Ask = &.{};
@@ -297,13 +299,14 @@ pub fn Methods(comptime Self: type) type {
         }
 
         /// The frame has no more parts: an ask of a chunk its asker
-        /// claimed, which no part of the frame probed, counts against the
-        /// asker (seacast.md 4.5). Not where the frame's asks were more
-        /// than are kept between its parts: nothing is then held against
-        /// its sender.
+        /// claimed, which no part of the frame probed with a probe its
+        /// exemption was open to, counts against the asker (seacast.md
+        /// 4.5). Not for a group whose probes were more than are kept
+        /// between the parts: nothing of that group is held against the
+        /// sender.
         pub fn settleFrameProbes(self: *Self, peer: PeerId, probes: *const host.FrameProbes) void {
-            if (probes.ambiguous) return;
             for (probes.suspect.constSlice()) |*suspect| {
+                if (suspect.inconclusive) continue;
                 var bits = suspect.bits;
                 for (probes.probed.constSlice()) |*probed| {
                     if (!probed.group.eql(&suspect.group)) continue;
@@ -312,6 +315,117 @@ pub fn Methods(comptime Self: type) type {
                 var asked = bits.iterator();
                 while (asked.next()) |_| self.penalise(peer, .asked_for_claimed_chunk);
             }
+        }
+
+        /// The index of `want`, a probe, that the exemption of `peer`'s
+        /// probe of the group is open to now: the first we claim, against
+        /// a claim written to the peer under the group's record, while no
+        /// probe of the group from it was answered and none of another
+        /// index is kept (seacast.md 4.6 `probe_of_claim`; rule R11).
+        fn openProbe(self: *const Self, peer: PeerId, want: *const Want) ?u32 {
+            assert(want.probe);
+            const pair: PairKey = .{ peer, want.group };
+            const record = self.groups.get(&want.group) orelse return null;
+            if (!self.pairs.claimSent(pair, record.generation) or self.pairs.probeServed(pair)) return null;
+            const waiting: ?u32 = if (self.probe_waiting_of.get(pair)) |index| index.* else null;
+            var indices = want.bits.iterator();
+            while (indices.next()) |idx| {
+                if (waiting != null and waiting.? != idx) continue;
+                if (self.groups.hasBit(&want.group, .mine, idx)) return idx;
+            }
+            return null;
+        }
+
+        fn uncountOne(self: *Self, key: @FieldType(Self, "serve_count").Key) void {
+            const count = self.serve_count.getMut(key) orelse return;
+            count.* -|= 1;
+            if (count.* == 0) _ = self.serve_count.remove(key);
+        }
+
+        /// The answer to `peer` at `(group, index)` is not written: what
+        /// it was counted for is given back, and the exemption of the
+        /// probe it answered is open again (rule R11). `at_once`: no
+        /// queue took it, in the call that counted it.
+        pub fn refundAnswer(
+            self: *Self,
+            peer: PeerId,
+            group: GroupId,
+            index: u32,
+            credit: ServeCredit,
+            at_once: bool,
+        ) void {
+            if (!credit.any()) return;
+            const slot = self.slots.get(peer) orelse return;
+            const node_id = slot.node_id;
+            if (credit.group) uncountOne(self, .{ node_id, groupServeKey(&group) });
+            if (self.chunks.get(.{ group, index })) |chunk| {
+                if (credit.chunk) uncountOne(self, .{ node_id, chunk.cached_id });
+                if (credit.probe) {
+                    if (self.takeProbeAnswer(peer, chunk.group, chunk.index)) |claim| {
+                        self.pairs.clearProbeServed(.{ peer, claim.group });
+                    }
+                }
+            }
+            if (at_once and credit.beat) {
+                if (self.accounts.bound(peer)) |account| {
+                    const served = &self.accounts.at(account).served_now;
+                    served.* -|= 1;
+                }
+            }
+        }
+
+        /// `peer`'s connection closes: the answers that wait for its
+        /// writer are not written, and what they were counted for is given
+        /// back to its node, which another connection of it may then be
+        /// served (rule R11). One pass over the peer's lanes and its ring
+        /// of single chunks, each of a fixed size. Before the connection's
+        /// record goes.
+        pub fn refundQueued(self: *Self, peer: PeerId) void {
+            assert(self.slots.contains(peer));
+            const q = self.sends.queue.get(peer) orelse return;
+            assert(q.len() <= q.max_entries);
+            var urgent = q.urgent.iterator();
+            while (urgent.next()) |waiting| refundWaiting(self, peer, &waiting.item);
+            for (q.normal.constSlice()) |*waiting| refundWaiting(self, peer, &waiting.item);
+            var owed = q.owed_single_answers.iterator();
+            while (owed.next()) |single| self.refundAnswer(peer, single.group, 0, single.credit, false);
+        }
+
+        fn refundWaiting(self: *Self, peer: PeerId, item: *const Queued) void {
+            switch (item.*) {
+                .chunk => |queued| self.refundAnswer(peer, queued.group, queued.index, queued.credit, false),
+                .control => {},
+            }
+        }
+
+        /// Queues the answer to `peer` at `(group, index)`, or owes it,
+        /// with what it was counted for: taken back at once if neither
+        /// takes it, or if the answer is owed already (seacast.md 4.5;
+        /// rule R11). Returns whether it waits to be written.
+        pub fn giveAnswer(self: *Self, peer: PeerId, group: GroupId, index: u32, credit: ServeCredit) bool {
+            if (self.resolveChunk(&group, index) == null) {
+                self.refundAnswer(peer, group, index, credit, true);
+                return false;
+            }
+            var kept = credit;
+            kept.beat = false;
+            const item: Queued = .{ .chunk = .{ .group = group, .index = index, .solicited = true, .credit = kept } };
+            if (self.enqueue(peer, item, false)) return true;
+            // One not owed is counted (`dropped_answers`).
+            const owed = self.sends.oweAnswerFor(peer, group, index, self.singleChunk(&group), kept) catch {
+                self.refundAnswer(peer, group, index, credit, true);
+                return false;
+            };
+            switch (owed) {
+                .kept => {},
+                .merged => self.refundAnswer(peer, group, index, credit, true),
+                .displaced => |old| {
+                    if (self.sends.liveEpoch(&old.group, old.epoch)) {
+                        self.refundAnswer(peer, old.group, 0, old.credit, false);
+                    }
+                },
+            }
+            return true;
         }
 
         /// The answers served to `peer`'s node of `group`, whatever its
@@ -342,6 +456,8 @@ pub fn Methods(comptime Self: type) type {
             assert(wants.len <= max_entry_control);
             const answers = &self.answers_scratch;
             answers.clear();
+            const credits = &self.credits_scratch;
+            credits.clear();
             const slot = self.slots.get(peer) orelse return answers.constSlice();
             const node_id = slot.node_id;
             assert(self.frame_ids.isEmpty());
@@ -349,8 +465,11 @@ pub fn Methods(comptime Self: type) type {
             // The indices answered in this frame, by group.
             const Taken = struct { group: GroupId, bits: Bitmap };
             var taken: InlineVec(Taken, max_entry_control) = .{};
+            // A probe marks its chunk for the frame's other asks of it
+            // only where its exemption is open: one a group.
             for (wants) |*want| {
-                if (want.probe) probes.note(.probed, &want.group, &want.bits);
+                if (!want.probe or probes.any(.probed, &want.group)) continue;
+                if (openProbe(self, peer, want)) |idx| probes.noteIndex(.probed, &want.group, idx);
             }
 
             for (wants) |*want| {
@@ -411,9 +530,12 @@ pub fn Methods(comptime Self: type) type {
                     const flagged = marked and
                         claim_sent and self.groups.hasBit(&g, .mine, idx) and
                         !self.pairs.probeServed(pair) and (waiting == null or waiting.? == idx);
-                    if (peer_claimed and !marked) {
-                        // Held against the asker at the frame's end, if no
-                        // later part probes the chunk.
+                    if (flagged) probes.noteIndex(.probed, &g, idx);
+                    if (peer_claimed and !flagged) {
+                        // Held against the asker at the frame's end,
+                        // unless a part of the frame probes the chunk
+                        // with a probe its exemption is open to: a probe
+                        // mark alone excuses nothing.
                         probes.noteIndex(.suspect, &g, idx);
                         continue;
                     }
@@ -449,10 +571,12 @@ pub fn Methods(comptime Self: type) type {
                         .group = g,
                         .generation = if (self.groups.get(&g)) |record| record.generation else 0,
                     };
-                    if (self.frame_ids.containsKey(id)) {
+                    const chosen: ?usize = if (self.frame_ids.get(id)) |at| at.* else null;
+                    if (chosen != null or probes.has(.answered, &g, idx)) {
                         if (flagged and self.pairs.hasRoom(pair)) {
                             if (self.addProbeAnswer(peer, chunk.group, chunk.index, claim)) |_| {
                                 self.pairs.setProbeServed(pair) catch unreachable;
+                                if (chosen) |at| credits.slice()[at].probe = true;
                             } else |_| {}
                         }
                         continue;
@@ -490,11 +614,22 @@ pub fn Methods(comptime Self: type) type {
                     if (per_group) |total| total.value.* +|= 1;
                     _ = self.frame_ids.put(id, answers.len) catch unreachable;
                     answers.push(place) catch unreachable;
+                    credits.push(.{
+                        .chunk = true,
+                        .group = per_group != null,
+                        .probe = flagged,
+                        .beat = !flagged and counted,
+                    }) catch unreachable;
                     answered.bits.set(idx);
+                    // Answered once a frame, whichever of its parts and
+                    // of the chunk's places asks for it again.
+                    probes.noteIndex(.answered, &g, idx);
+                    const filled = D.project(catalog, chunk);
+                    for (filled.constSlice()) |across| probes.noteIndex(.answered, &across[0], across[1]);
                 }
             }
             // One answer an id, and one id an answer.
-            assert(self.frame_ids.len() == answers.len);
+            assert(self.frame_ids.len() == answers.len and credits.len == answers.len);
             return answers.constSlice();
         }
 
@@ -574,33 +709,38 @@ pub fn Methods(comptime Self: type) type {
             routed: bool,
             params: *const TypeParams,
             catalog: Catalog,
-        ) bool {
-            const slot = self.slots.get(peer) orelse return false;
+        ) ?ServeCredit {
+            const slot = self.slots.get(peer) orelse return null;
             const pair: PairKey = .{ peer, group };
-            if (self.pairs.hasBits(pair).has(index)) return false;
+            if (self.pairs.hasBits(pair).has(index)) return null;
             // What this node serves is looked at when it serves: a request
             // from before the group's gate opened is not answered past it.
             const serving = servingOf(self, peer, &group, catalog);
-            if (outside(self, &serving, &group, index, routed)) return false;
+            if (outside(self, &serving, &group, index, routed)) return null;
             const limited = params.serve_limit != std.math.maxInt(usize);
-            if (limited and self.servedOf(peer, &group) >= params.serve_limit) return false;
+            if (limited and self.servedOf(peer, &group) >= params.serve_limit) return null;
             const counted = !(self.pairs.offeredTo(pair) orelse Bitmap.empty).has(index);
-            if (counted and self.servedNow(peer) >= self.config.max_served_per_heartbeat) return false;
+            if (counted and self.servedNow(peer) >= self.config.max_served_per_heartbeat) return null;
             const group_key = .{ slot.node_id, groupServeKey(&group) };
-            const per_group: ?Count = if (limited) countOf(self, group_key) orelse return false else null;
+            const per_group: ?Count = if (limited) countOf(self, group_key) orelse return null else null;
             if (counted and !self.noteServed(peer)) {
                 if (per_group) |total| uncount(self, group_key, total);
-                return false;
+                return null;
             }
             if (per_group) |total| total.value.* +|= 1;
-            return true;
+            return .{ .group = per_group != null, .beat = counted };
         }
 
-        fn sendAnswer(self: *Self, peer: PeerId, group: GroupId, index: u32, now: Timestamp, catalog: Catalog) void {
-            const item: Queued = .{ .chunk = .{ .group = group, .index = index, .solicited = true } };
-            if (!self.enqueue(peer, item, false)) {
-                if (self.sends.oweAnswer(peer, group, index, self.singleChunk(&group))) |_| {} else |_| {}
-            }
+        fn sendAnswer(
+            self: *Self,
+            peer: PeerId,
+            group: GroupId,
+            index: u32,
+            credit: ServeCredit,
+            now: Timestamp,
+            catalog: Catalog,
+        ) void {
+            _ = self.giveAnswer(peer, group, index, credit);
             // So that no offer follows it (seacast.md 4.4).
             self.notePush(peer, group, index, now, catalog);
         }
@@ -638,8 +778,8 @@ pub fn Methods(comptime Self: type) type {
                 assert(waited and !self.standing.contains(key, q));
                 const routed = self.removeRoutedStanding(group, index, q);
                 if (!self.slots.contains(q) or self.wantLapsed(q, &group, now)) continue;
-                if (countStanding(self, q, group, index, routed, params, catalog)) {
-                    sendAnswer(self, q, group, index, now, catalog);
+                if (countStanding(self, q, group, index, routed, params, catalog)) |credit| {
+                    sendAnswer(self, q, group, index, credit, now, catalog);
                 }
             }
             if (self.standing.containsKey(key)) self.standing_due +%= 1;
@@ -649,10 +789,18 @@ pub fn Methods(comptime Self: type) type {
         /// probes that waited for it is answered, while `budget` lasts.
         pub fn runStanding(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) void {
             if (self.standing_done == self.standing_due or budget.* == 0) return;
-            if (self.standing_lap == null) self.standing_lap = self.standing_due;
-            assert(self.standing_lap.? != self.standing_done);
-            if (!self.serveStandingStep(.prompt, budget, now, catalog)) return;
+            if (self.standing_lap == null) {
+                self.standing_lap = self.standing_due;
+                self.standing_phase = 0;
+            }
+            assert(self.standing_lap.? != self.standing_done and self.standing_phase < 2);
+            if (self.standing_phase == 0) {
+                if (!self.serveStandingStep(.prompt, budget, now, catalog)) return;
+                self.standing_phase = 1;
+            }
+            if (budget.* == 0) return;
             if (!serveProbesStep(self, budget, now, catalog)) return;
+            self.standing_phase = 0;
             self.standing_done = self.standing_lap.?;
             self.standing_lap = null;
         }
@@ -674,15 +822,26 @@ pub fn Methods(comptime Self: type) type {
                     const index = key[1];
                     const params = D.params(step.catalog, group.type_id) orelse return true;
                     if (node.resolveChunk(&group, index) == null) return true;
+                    var served: u32 = 0;
                     for (row, node.slots.live_words, 0..) |*word, live, w| {
                         var waiting = collections.wordBits(w, word.* & live);
-                        word.* &= ~live;
                         while (waiting.next()) |q| {
+                            // The first is answered whatever is left of
+                            // the budget: a call goes forward. The rest
+                            // of the row is another pass's.
+                            if (served > 0 and step.budget.* == 0) {
+                                node.standing_due +%= 1;
+                                return true;
+                            }
+                            served += 1;
+                            word.* &= ~(@as(u64, 1) << @intCast(q % 64));
                             node.accounts.release(q, .standing);
                             const routed = node.removeRoutedStanding(group, index, q);
                             const lapsed = node.wantLapsed(q, &group, step.now);
-                            if (!lapsed and countStanding(node, q, group, index, routed, params, step.catalog)) {
-                                sendAnswer(node, q, group, index, step.now, step.catalog);
+                            if (!lapsed) {
+                                if (countStanding(node, q, group, index, routed, params, step.catalog)) |credit| {
+                                    sendAnswer(node, q, group, index, credit, step.now, step.catalog);
+                                }
                             }
                             charge(step.budget, 1);
                         }
@@ -739,7 +898,7 @@ pub fn Methods(comptime Self: type) type {
             };
             self.pairs.setProbeServed(pair) catch unreachable;
             if (per_group) |total| total.value.* +|= 1;
-            sendAnswer(self, q, group, index, now, catalog);
+            sendAnswer(self, q, group, index, .{ .group = per_group != null, .probe = true }, now, catalog);
         }
 
         /// `advance`'s part of `serveWaitingProbe`: the probes an arriving
@@ -755,10 +914,16 @@ pub fn Methods(comptime Self: type) type {
                 fn keep(step: @This(), key: *const GroupIndex, row: []u64) bool {
                     const node = step.node;
                     if (node.resolveChunk(&key[0], key[1]) == null) return true;
+                    var served: u32 = 0;
                     for (row, 0..) |*word, w| {
                         var waiting = collections.wordBits(w, word.*);
-                        word.* = 0;
                         while (waiting.next()) |q| {
+                            if (served > 0 and step.budget.* == 0) {
+                                node.standing_due +%= 1;
+                                return true;
+                            }
+                            served += 1;
+                            word.* &= ~(@as(u64, 1) << @intCast(q % 64));
                             const held = node.probe_waiting_of.remove(.{ q, key[0] });
                             if (held != null) node.accounts.release(q, .probe_waiting);
                             if (held != null and node.slots.contains(q)) {
@@ -837,6 +1002,13 @@ pub fn Methods(comptime Self: type) type {
                 holdGroup(self, ask.group);
                 return false;
             }
+            // An ask past what may be outstanding, or to a node past those
+            // the group's asks are spread over, is its retry's.
+            const room = known != null or (askRoom(self, &ask.group) and verifyRoom(self, peer));
+            if (!room or !spreadTakes(self, &ask.group, peer, now)) {
+                retryLater(self, ask, now +| window +| self.config.retry_slack, now);
+                return false;
+            }
             self.armRetry(ask, now +| window +| self.config.retry_slack, now) catch {
                 holdGroup(self, ask.group);
                 return false;
@@ -848,7 +1020,167 @@ pub fn Methods(comptime Self: type) type {
             };
             assert(self.asked_at.get(ask).?.at == now and self.tried.get(ask, peer).? == now);
             assert(self.retry_armed.containsKey(ask));
+            noteSpread(self, &ask.group, peer, now);
             return true;
+        }
+
+        /// `ask` is not made now and is due again at `at`. One on record
+        /// as asked, which its node is charged for, has its own retry; any
+        /// other waits on its group's one timer, so that the asks a peer's
+        /// offers leave waiting take a timer a group and no more (rule
+        /// R10). With no timer the heartbeat takes the group up.
+        fn retryLater(self: *Self, ask: Ask, at: Timestamp, now: Timestamp) void {
+            if (self.asked_at.containsKey(ask)) {
+                self.armRetry(ask, at, now) catch holdGroup(self, ask.group);
+                return;
+            }
+            const record = self.groups.getMut(&ask.group) orelse return holdGroup(self, ask.group);
+            if (record.asks_timer) |timer| {
+                if (self.timers.isArmed(timer)) return;
+            }
+            record.asks_timer = null;
+            if (self.noTimeLeft(&ask.group, at, now)) return holdGroup(self, ask.group);
+            const due = self.capAtExpiry(&ask.group, at, now);
+            record.asks_timer = self.timers.arm(due, .{ .retry_group = ask.group }) catch return holdGroup(self, ask.group);
+        }
+
+        /// Whether one more ask of `group` may be outstanding: the answers
+        /// to those that are, each counted as a chunk of `chunk_bytes`,
+        /// stay within `max_ask_bytes_per_group` and `max_ask_bytes`.
+        fn askRoom(self: *const Self, group: *const GroupId) bool {
+            const each = @max(1, self.config.chunk_bytes);
+            if (self.asked_at.len() >= self.config.max_ask_bytes / each) return false;
+            const record = self.groups.get(group) orelse return true;
+            return record.asks_open < self.config.max_ask_bytes_per_group / each;
+        }
+
+        /// Whether one more answer of `peer`'s node would have room to wait
+        /// for its verdict, where proofs are checked off the chunk path:
+        /// a node is asked for no more at one time than it may have
+        /// waiting (rule R10). An answer refused for want of that room is
+        /// lost, and still counts against what its sender serves of the
+        /// chunk (seacast.md 4.5).
+        fn verifyRoom(self: *const Self, peer: PeerId) bool {
+            if (!self.proofs_async) return true;
+            const most = self.accounts.ledger(.unverified).limits.count_per_peer;
+            return self.accounts.count(peer, .asked) < most;
+        }
+
+        fn spreadWidth(self: *const Self) usize {
+            return std.math.clamp(self.config.ask_spread, 1, state.max_ask_spread);
+        }
+
+        /// The place of `peer`'s node among those `group`'s asks are spread
+        /// over, if it was given one within the window.
+        fn spreadOf(self: *const Self, record: *const Group, peer: PeerId, now: Timestamp) ?usize {
+            const account = self.accounts.bound(peer) orelse return null;
+            const window = self.config.scaledIwantWindow();
+            for (record.spread[0..spreadWidth(self)], 0..) |*entry, at| {
+                if (entry.account == account and entry.count > 0 and now -| entry.at < window) return at;
+            }
+            return null;
+        }
+
+        /// A place for a node `group`'s asks are not spread over yet: one
+        /// never used, or whose node had its window.
+        fn spreadFree(self: *const Self, record: *const Group, now: Timestamp) ?usize {
+            const window = self.config.scaledIwantWindow();
+            for (record.spread[0..spreadWidth(self)], 0..) |*entry, at| {
+                if (entry.count == 0 or now -| entry.at >= window) return at;
+            }
+            return null;
+        }
+
+        /// Whether an ask of `group` may go to `peer`'s node: it is one of
+        /// the `ask_spread` nodes the group's asks are spread over, or
+        /// there is a place for one more.
+        fn spreadTakes(self: *const Self, group: *const GroupId, peer: PeerId, now: Timestamp) bool {
+            const record = self.groups.get(group) orelse return true;
+            return spreadOf(self, record, peer, now) != null or spreadFree(self, record, now) != null;
+        }
+
+        /// The asks of `group` given to `peer`'s node within the window.
+        fn spreadLoad(self: *const Self, group: *const GroupId, peer: PeerId, now: Timestamp) u16 {
+            const record = self.groups.get(group) orelse return 0;
+            const at = spreadOf(self, record, peer, now) orelse return 0;
+            return record.spread[at].count;
+        }
+
+        fn noteSpread(self: *Self, group: *const GroupId, peer: PeerId, now: Timestamp) void {
+            const record = self.groups.getMut(group) orelse return;
+            const account = self.accounts.bound(peer) orelse return;
+            if (spreadOf(self, record, peer, now)) |at| {
+                record.spread[at].count +|= 1;
+                record.spread[at].at = now;
+                record.spread[at].peer = peer;
+                return;
+            }
+            const at = spreadFree(self, record, now) orelse return;
+            record.spread[at] = .{ .account = account, .peer = peer, .count = 1, .at = now };
+        }
+
+        /// How `peer`'s node did with the asks of `group` written to it:
+        /// proven first, then one not asked yet, then one asked.
+        fn providerClass(self: *const Self, group: *const GroupId, peer: PeerId, now: Timestamp) u8 {
+            const slot = self.slots.get(peer) orelse return 2;
+            if (self.groups.get(group)) |record| {
+                if (record.provider) |node_id| {
+                    if (std.mem.eql(u8, &node_id, &slot.node_id)) return 0;
+                }
+            }
+            const kept = self.kept_parks.get(.{ slot.node_id, group.* }) orelse return 1;
+            if (now >= kept.until) return 1;
+            return if (kept.state == .proven) 0 else 2;
+        }
+
+        /// An ask of `group` was written to `peer`: its node is on record
+        /// as asked, until a chunk of its proves it or its promise runs
+        /// out.
+        pub fn noteWritten(self: *Self, peer: PeerId, group: *const GroupId, now: Timestamp) void {
+            const slot = self.slots.get(peer) orelse return;
+            const key = .{ slot.node_id, group.* };
+            const fresh: state.Provider = .{ .state = .asked, .until = now +| self.config.park_ttl };
+            if (self.kept_parks.getMut(key)) |kept| {
+                if (now >= kept.until) kept.* = fresh;
+                return;
+            }
+            _ = self.kept_parks.put(key, fresh) catch {};
+        }
+
+        /// A chunk of `group` from `peer` passed its proof: its node is the
+        /// group's provider, asked first from now on. The first time, the
+        /// asks of the group that wait unwritten in the queues of the
+        /// other nodes its asks are spread over are taken back and made of
+        /// a provider: none of them was promised, so no index is asked of
+        /// two.
+        pub fn noteProven(self: *Self, peer: PeerId, group: GroupId, now: Timestamp, catalog: Catalog) void {
+            const slot = self.slots.get(peer) orelse return;
+            const key = .{ slot.node_id, group };
+            const until = now +| self.config.park_ttl;
+            const record = self.groups.getMut(&group) orelse return;
+            const was = providerClass(self, &group, peer, now) == 0;
+            if (self.kept_parks.getMut(key)) |kept| {
+                // A park stands: its node answers, and is asked again
+                // when the park runs out.
+                if (kept.state == .parked and now < kept.until) return;
+                kept.* = .{ .state = .proven, .until = until };
+            } else _ = self.kept_parks.put(key, .{ .state = .proven, .until = until }) catch {};
+            record.provider = slot.node_id;
+            if (was or stopped(self, &group)) return;
+            const spread = record.spread;
+            for (spread[0..spreadWidth(self)]) |entry| {
+                if (entry.count == 0 or entry.peer == peer or !self.slots.contains(entry.peer)) continue;
+                if (providerClass(self, &group, entry.peer, now) == 0) continue;
+                const taken = self.sends.takeAsks(entry.peer, group);
+                var indices = taken.iterator();
+                while (indices.next()) |index| {
+                    const ask: Ask = .init(group, index);
+                    _ = self.tried.remove(&self.accounts, ask, entry.peer);
+                    if (self.held(ask)) continue;
+                    _ = self.dropAsked(ask);
+                    self.retryOffer(ask, now, catalog);
+                }
+            }
         }
 
         const AnnouncerIterator = struct {
@@ -928,13 +1260,23 @@ pub fn Methods(comptime Self: type) type {
             var best: ?PeerId = null;
             var best_tried: ?Timestamp = null;
             var best_rank: Rank = undefined;
+            var best_order: struct { u8, u16 } = undefined;
             var offering = announcers(self, ask);
             while (offering.next()) |q| {
                 if (!isFree(self, ask, q, free, now) or self.outstanding(q, ask)) continue;
+                if (!spreadTakes(self, &ask.group, q, now)) continue;
                 const tried = self.tried.get(ask, q);
                 const rank = announcerRank(self, ask, q);
+                const class = providerClass(self, &ask.group, q, now);
+                // A provider is asked whatever it has been given; among
+                // the others the asks go to the one given fewest.
+                const load: u16 = if (class == 0) 0 else spreadLoad(self, &ask.group, q, now);
                 const better = if (best == null)
                     true
+                else if (class != best_order[0])
+                    class < best_order[0]
+                else if (load != best_order[1])
+                    load < best_order[1]
                 else if ((tried == null) != (best_tried == null))
                     tried == null
                 else if (tried != null and tried.? != best_tried.?)
@@ -945,6 +1287,7 @@ pub fn Methods(comptime Self: type) type {
                 best = q;
                 best_tried = tried;
                 best_rank = rank;
+                best_order = .{ class, load };
             }
             return best;
         }
@@ -979,7 +1322,7 @@ pub fn Methods(comptime Self: type) type {
                 if (!anyFree(self, ask, .unparked, now)) return;
             }
             const pick = pickAnnouncer(self, ask, .unparked, now) orelse {
-                self.armRetry(ask, now +| again, now) catch holdGroup(self, ask.group);
+                retryLater(self, ask, now +| again, now);
                 return;
             };
             if (self.mayAsk(ask, pick, now, catalog)) _ = self.enqueue(pick, .fromWant(.initPullAsk(ask)), false);
@@ -1064,16 +1407,24 @@ pub fn Methods(comptime Self: type) type {
         /// The promise of `ask` by `peer` ran out unanswered: its timer has
         /// fired and is the one on record, which this removes
         /// (`promise_due(a, p, at)`). The peer's node is parked for the
-        /// group.
-        pub fn promiseDue(self: *Self, ask: Ask, peer: PeerId, now: Timestamp, catalog: Catalog) void {
+        /// group, if the peer had the promise's whole wait from the ask's
+        /// write, which ends at `due`: a timer the group's end cut short
+        /// fires before it, and parks nobody.
+        pub fn promiseDue(self: *Self, ask: Ask, peer: PeerId, due: Timestamp, now: Timestamp, catalog: Catalog) void {
             _ = catalog;
             const slot = self.slots.get(peer) orelse return;
             assert(!self.expired(&ask.group));
             if (self.promises.remove(&self.accounts, ask, peer) == null) return;
             assert(!self.promises.contains(ask, peer));
+            if (now < due) return;
             const key = .{ slot.node_id, ask.group };
+            if (self.groups.getMut(&ask.group)) |record| {
+                if (record.provider) |node_id| {
+                    if (std.mem.eql(u8, &node_id, &slot.node_id)) record.provider = null;
+                }
+            }
             if (!self.kept_parks.hasRoom(key)) return;
-            _ = self.kept_parks.put(key, now +| self.config.park_ttl) catch unreachable;
+            _ = self.kept_parks.put(key, .{ .state = .parked, .until = now +| self.config.park_ttl }) catch unreachable;
             assert(self.parked(peer, &ask.group, now) or self.config.park_ttl == 0);
         }
 

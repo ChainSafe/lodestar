@@ -802,3 +802,38 @@ test "nothing allocates in a publish, a forward or the upkeep" {
     try testing.expectEqual(@as(usize, 0), failing.deallocations);
     try testing.expect(!failing.has_induced_failure);
 }
+
+test "a source that publishes some of a group's chunks tells and offers those alone" {
+    var w = try World.init(gpa, roomy(16));
+    defer w.deinit(gpa);
+    w.policy.type_params.eager = false;
+    try linkAll(&w, 2);
+    _ = try w.node.push_in.insert(.{ 1, object_type, 0, 0 });
+    const g = group(1);
+    w.codec.n = 4;
+    w.codec.k = 2;
+    const shards = shardsOf(g, 2);
+    try w.node.publish(g, .{ .n = 4, .k = 2 }, &shards, w.now, w.catalog());
+    const some: Bitmap = .fromIndices(&.{ 0, 1 });
+    try testing.expect(w.node.haveBits(&g).eql(&some));
+    for (1..3) |peer| {
+        const sent = w.take(peer);
+        try testing.expect(sent.offered.eql(&some));
+        try testing.expect(!sent.claim_all and sent.held.andNot(&some).isEmpty());
+    }
+    try testing.expect(!w.node.groups.get(&g).?.claimed_all);
+    w.node.auditBuffers();
+}
+
+test "publish does not bring back a group whose idle time has run out" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try publish(&w, g, 2);
+    _ = w.advance(w.node.config.group_ttl + 1, 4);
+    try testing.expect(w.node.ended(&g) and !w.node.expired(&g));
+    const before = w.node.groups.get(&g).?.last_activity;
+    try testing.expectError(error.Ended, publish(&w, g, 2));
+    try testing.expectEqual(before, w.node.groups.get(&g).?.last_activity);
+    try testing.expect(w.node.ended(&g));
+}

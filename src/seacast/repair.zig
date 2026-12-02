@@ -46,15 +46,21 @@ pub const Rebuilt = struct {
 
 pub const IndexPair = struct { index: u32, source: u32 };
 
+/// The samples held back that one sample's timer has asked before it
+/// leaves the rest to `advance`, which is due at once for them.
+pub const sample_burst: u32 = 8;
+
 /// The one wait of a sample: its timer, the connection asked, and the
-/// scope whose second-phase asks it is counted among. `written`: the ask
-/// has left for the peer, which answers for it from then on (seacast.md
-/// 4.10).
+/// scope whose second-phase asks it is counted among. `written_at`: when
+/// the ask left for the peer, which answers for it from then on, a whole
+/// wait from then (seacast.md 4.10). `inconclusive`: its answer came and
+/// got no verdict here, which is not the peer's to answer for (rule R10).
 pub const SampleWait = struct {
     token: Token,
     peer: ?GenerationPeerId = null,
     flight: ?GroupId = null,
-    written: bool = false,
+    written_at: ?Timestamp = null,
+    inconclusive: bool = false,
 };
 
 /// The node's part of repair. `Self` is a `Node`.
@@ -94,19 +100,52 @@ pub fn Methods(comptime Self: type) type {
 
         /// `peer`'s copy of `chunk` passed the checks that read no data and
         /// got no verdict here yet: where it is the answer to our probe,
-        /// the probe is not held against the claimant (rule R10).
+        /// our sample or our ask, the peer has answered, and what this
+        /// node could not decide is not held against it (rule R10). The
+        /// probe gets no verdict, the sample's wait parks nobody, and the
+        /// ask's promise is closed.
         pub fn noteProbeArrival(self: *Self, peer: PeerId, chunk: anytype, catalog: Catalog) void {
             const projected = D.project(catalog, chunk);
             for (projected.constSlice()) |place| {
-                const claimant = self.probeClaimant(&place[0], place[1]) orelse continue;
-                if (claimant != peer) continue;
-                self.groups.getMut(&place[0]).?.probe_inconclusive = true;
+                const ask: Ask = .init(place[0], place[1]);
+                if (self.sample_armed.getMut(ask)) |wait| {
+                    if (sampleOf(self, wait, peer)) wait.inconclusive = true;
+                }
+                if (self.probeClaimant(&place[0], place[1])) |claimant| {
+                    if (claimant == peer) self.groups.getMut(&place[0]).?.probe_inconclusive = true;
+                }
+                if (self.promises.remove(&self.accounts, ask, peer)) |timer| _ = self.timers.cancel(timer);
             }
+        }
+
+        fn sampleOf(self: *const Self, wait: *const SampleWait, peer: PeerId) bool {
+            const asked = wait.peer orelse return false;
+            return asked.value == self.slots.stamp(peer).value;
+        }
+
+        /// Whether a chunk at `(group, index)` from `peer` would answer a
+        /// probe, a sample or an ask of ours that is open: by its own
+        /// place or by one it fills on another axis. Such a chunk is read
+        /// though its own group has ended.
+        pub fn awaitsReply(self: *const Self, peer: PeerId, group: *const GroupId, index: u32, catalog: Catalog) bool {
+            const crossed = D.cross(catalog, group, index);
+            for (crossed.constSlice()) |across| {
+                const ask: Ask = .init(across[0], across[1]);
+                if (self.probeClaimant(&across[0], across[1])) |claimant| {
+                    if (claimant == peer) return true;
+                }
+                if (self.sample_armed.get(ask)) |wait| {
+                    if (sampleOf(self, wait, peer)) return true;
+                }
+                if (self.promises.contains(ask, peer)) return true;
+            }
+            return false;
         }
 
         /// A peer's holding, of a type the node has joined (seacast.md 4.6
         /// `on_holding`).
         pub fn onHolding(self: *Self, peer: PeerId, have: Have, now: Timestamp, catalog: Catalog) void {
+            self.tick(now);
             const group = have.group;
             if (!self.slots.contains(peer) or !D.joined(catalog, group.type_id)) return;
             if (self.ended(&group)) {
@@ -387,7 +426,7 @@ pub fn Methods(comptime Self: type) type {
                 switch (self.repairVerdict(group, now, catalog)) {
                     .repaired => return,
                     .asked => {
-                        self.armRecord(group, record, now +| params.sample_wait, now) catch {};
+                        self.armWait(group, record, now +| params.sample_wait, params, now) catch {};
                         return;
                     },
                     .not_repaired => {},
@@ -400,7 +439,7 @@ pub fn Methods(comptime Self: type) type {
                 const around = self.knownInScope(&group, catalog).bitOr(&self.knownAcross(&group, catalog));
                 if (around.isUnbounded() or around.popcount() >= n) {
                     record.waited = true;
-                    self.armRecord(group, record, now +| params.defer_window, now) catch {};
+                    self.armWait(group, record, now +| params.defer_window, params, now) catch {};
                     return;
                 }
             }
@@ -420,7 +459,12 @@ pub fn Methods(comptime Self: type) type {
             record.state = .decoding;
             self.groups.putBits(group, .mine, whole) catch unreachable;
             assert(record.decode_job != 0 and record.reconsider_timer == null);
-            assert(self.decodingUnder(.{ .group = group, .generation = record.generation, .job = record.decode_job }) != null);
+            assert(self.decodingUnder(.{
+                .node = self.instance,
+                .group = group,
+                .generation = record.generation,
+                .job = record.decode_job,
+            }) != null);
             self.tell(group, catalog);
         }
 
@@ -429,9 +473,32 @@ pub fn Methods(comptime Self: type) type {
         /// what it pushes of it: a wait on what peers say is never taken
         /// out of the time the fallback needs.
         pub fn roomToWait(self: *const Self, record: *const state.Group, params: *const TypeParams, now: Timestamp) bool {
-            _ = self;
-            const end = record.deadline orelse return true;
-            return now +| params.defer_window *| 2 <= end;
+            const cutoff = self.repairCutoff(record, params) orelse return true;
+            return now +| params.defer_window <= cutoff;
+        }
+
+        /// When this node's own repair of the group starts at the latest,
+        /// whatever it waits for from peers: one `DEFER_WINDOW` before the
+        /// domain's deadline, which the decode and what is pushed of it
+        /// take (seacast.md 4.6). No wait on a peer is armed past it.
+        pub fn repairCutoff(_: *const Self, record: *const state.Group, params: *const TypeParams) ?Timestamp {
+            const end = record.deadline orelse return null;
+            return end -| params.defer_window;
+        }
+
+        /// Arms the group's duty at `at`, cut to `repairCutoff`: the
+        /// duty's own delay and every wait on a peer are armed so.
+        pub fn armWait(
+            self: *Self,
+            group: GroupId,
+            record: *state.Group,
+            at: Timestamp,
+            params: *const TypeParams,
+            now: Timestamp,
+        ) collections.Error!void {
+            var cut = at;
+            if (self.repairCutoff(record, params)) |cutoff| cut = @min(cut, @max(cutoff, now));
+            return self.armRecord(group, record, cut, now);
         }
 
         /// `peer` claims `group` whole (seacast.md 4.6 `note_claim`): our
@@ -507,7 +574,7 @@ pub fn Methods(comptime Self: type) type {
             }
             assert(self.probe_asks.contains(ask) and self.probeClaimant(&group, probe).? == q);
             assert(!record.probe_sent and record.probe_written_at == null);
-            self.armRecord(group, record, @max(duty_at, now +| params.defer_window), now) catch {};
+            self.armWait(group, record, @max(duty_at, now +| params.defer_window), params, now) catch {};
         }
 
         /// The peers a rebuilt chunk of `group` may be repaired to, into
@@ -714,7 +781,8 @@ pub fn Methods(comptime Self: type) type {
         };
 
         /// Arms the one wait of a sample. `false`: no timer or no record of
-        /// it has room, and nothing is armed.
+        /// it has room, or the group's life has no time left to wait in,
+        /// and nothing is armed.
         fn armSample(
             self: *Self,
             ask: Ask,
@@ -725,12 +793,12 @@ pub fn Methods(comptime Self: type) type {
             now: Timestamp,
         ) bool {
             if (!self.sample_armed.hasRoom(ask) or self.timers.isFull()) return false;
+            if (self.noTimeLeft(&ask.group, now +| wait, now)) return false;
             assert(!self.sample_armed.containsKey(ask));
             const event: types.TimerEvent = .{
                 .resample = .{ .group = ask.group, .index = ask.index, .peer = peer, .first = first },
             };
-            const at = self.capAtExpiry(&ask.group, now +| wait, now);
-            const token = self.timers.arm(at, event) catch unreachable;
+            const token = self.timers.arm(self.capAtExpiry(&ask.group, now +| wait, now), event) catch unreachable;
             _ = self.sample_armed.put(ask, .{ .token = token, .peer = peer, .flight = flight }) catch unreachable;
             return true;
         }
@@ -738,20 +806,39 @@ pub fn Methods(comptime Self: type) type {
         /// A sample's wait is over, by its timer or with its group: the
         /// place it held among its scope's second-phase asks is free, and
         /// the samples of the scope held back are asked by `advance`.
+        /// The count is the scope's waits', not the scope's record's: it
+        /// is kept while one of them is armed, whatever becomes of a group
+        /// that has the scope's id, so that a wait gives back the place it
+        /// took and no other.
         pub fn endSampleFlight(self: *Self, wait: *const SampleWait) void {
             const scope = wait.flight orelse return;
             self.samples_wake = true;
-            const count = self.samples_in_flight.getMut(scope) orelse return;
-            count.* -|= 1;
+            const count = self.samples_in_flight.getMut(scope).?;
+            assert(count.* > 0);
+            count.* -= 1;
             if (count.* == 0) _ = self.samples_in_flight.remove(scope);
         }
 
         /// The ask of the sample `ask` leaves for `peer` now: from here on
-        /// the peer answers for it (`resample`).
-        pub fn sampleWritten(self: *Self, peer: PeerId, ask: Ask) void {
-            const wait = self.sample_armed.getMut(ask) orelse return;
-            const asked = wait.peer orelse return;
-            if (asked.value == self.slots.stamp(peer).value) wait.written = true;
+        /// the peer answers for it, and has the sample's whole `wait` from
+        /// here to do so (`resample`). The sample's one timer is armed
+        /// again for it, in the place it had.
+        pub fn sampleWritten(self: *Self, peer: PeerId, ask: Ask, params: *const TypeParams, now: Timestamp) void {
+            const armed = self.sample_armed.getMut(ask) orelse return;
+            if (!sampleOf(self, armed, peer) or armed.written_at != null) return;
+            armed.written_at = now;
+            if (!self.timers.cancel(armed.token)) return;
+            const event: types.TimerEvent = .{
+                .resample = .{ .group = ask.group, .index = ask.index, .peer = armed.peer, .first = armed.flight == null },
+            };
+            const wait = sampleWindow(params, armed.flight == null);
+            armed.token = self.timers.arm(self.capAtExpiry(&ask.group, now +| wait, now), event) catch unreachable;
+        }
+
+        /// The wait a sample's ask is given: the first phase's, or the
+        /// second's.
+        fn sampleWindow(params: *const TypeParams, first: bool) types.Duration {
+            return if (first) params.sample_retry else params.sample_retry2;
         }
 
         /// Holds a second-phase sample back until its scope has room, in a
@@ -839,7 +926,7 @@ pub fn Methods(comptime Self: type) type {
             want.hops = hops;
             want.sample = true;
             const queued = self.sends.hasQueueRoom(q);
-            const wait = if (first) params.sample_retry else params.sample_retry2;
+            const wait = sampleWindow(params, first);
             const flight: ?GroupId = if (first) null else scope;
             // A peer whose queue has no room is not asked, and answers for
             // nothing: the wait then ends for another peer.
@@ -862,7 +949,8 @@ pub fn Methods(comptime Self: type) type {
         /// wait, and the asks held back take the place freed. `timer` is
         /// the one that fired: stale unless it is the one the sample has
         /// on record. The peer is parked only if the ask was written to
-        /// it.
+        /// it, a whole wait has run since, and no answer of its came that
+        /// this node could not decide on.
         pub fn resample(
             self: *Self,
             group: GroupId,
@@ -880,7 +968,7 @@ pub fn Methods(comptime Self: type) type {
             assert(first == (wait.flight == null));
             _ = peer;
             self.endSampleFlight(&wait);
-            if (!D.joined(catalog, group.type_id)) return;
+            const params = D.params(catalog, group.type_id) orelse return;
             if (!self.groups.hasBit(&group, .mine, index) and !self.ended(&group)) {
                 // It held or should have held it; a first hop may have had
                 // no route. Not a connection closed since: another may
@@ -888,8 +976,10 @@ pub fn Methods(comptime Self: type) type {
                 if (wait.peer) |stamp| {
                     if (self.slots.resolve(stamp)) |q| {
                         const park = .{ self.slots.get(q).?.node_id, group };
-                        if (wait.written and self.kept_parks.hasRoom(park)) {
-                            _ = self.kept_parks.put(park, now +| self.config.park_ttl) catch unreachable;
+                        const waited = if (wait.written_at) |at| now -| at >= sampleWindow(params, first) else false;
+                        if (waited and !wait.inconclusive and self.kept_parks.hasRoom(park)) {
+                            const until = now +| self.config.park_ttl;
+                            _ = self.kept_parks.put(park, .{ .state = .parked, .until = until }) catch unreachable;
                         }
                     }
                 }
@@ -898,39 +988,56 @@ pub fn Methods(comptime Self: type) type {
             // Room left in flight goes to the samples held back, also when
             // this group has ended: they may be of another group of the
             // scope (seacast.md 4.10).
-            var whole: u32 = std.math.maxInt(u32);
-            self.wakeSamples(&whole, now, catalog);
+            var burst: u32 = sample_burst;
+            self.wakeSamples(&burst, now, catalog);
         }
 
         /// The samples held back whose scope has room in flight are asked,
-        /// a unit of `budget` each one seen.
+        /// a unit of `budget` each one seen. A pass sees each that waited
+        /// when it began, from where the call before left it, and then
+        /// gives up the places left vacant at the head of the line, a
+        /// unit each: one that cannot be asked yet keeps none behind it
+        /// waiting, whatever the budget.
         pub fn wakeSamples(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) void {
-            if (!self.samples_wake) return;
-            self.samples_wake = false;
-            const most = @max(1, self.config.sample_outstanding);
-            const waiting = self.held_samples.len;
-            for (0..waiting) |at| {
-                if (budget.* == 0) {
-                    self.samples_wake = true;
-                    break;
+            const Step = struct {
+                node: *Self,
+                now: Timestamp,
+                catalog: Catalog,
+
+                fn visit(step: @This(), item: *?node_mod.HeldSample) void {
+                    const node = step.node;
+                    const held = item.* orelse return;
+                    const most = @max(1, node.config.sample_outstanding);
+                    const in_flight = if (node.samples_in_flight.get(held.scope)) |count| count.* else 0;
+                    if (in_flight >= most) return;
+                    item.* = null;
+                    node.held_vacant += 1;
+                    askSample(node, held.group, held.index, false, step.now, step.catalog);
                 }
-                budget.* -= 1;
-                const item = self.held_samples.getMut(at).?;
-                const held = item.* orelse continue;
-                const in_flight = if (self.samples_in_flight.get(held.scope)) |count| count.* else 0;
-                if (in_flight >= most) continue;
-                item.* = null;
-                self.held_vacant += 1;
-                askSample(self, held.group, held.index, false, now, catalog);
+            };
+            const pass = &self.samples_pass;
+            for (0..2) |_| {
+                if (!pass.running and !self.samples_trim) {
+                    if (!self.samples_wake) return;
+                    self.samples_wake = false;
+                }
+                if (!self.samples_trim) {
+                    const step: Step = .{ .node = self, .now = now, .catalog = catalog };
+                    if (!pass.step(&self.held_samples, budget, step, Step.visit)) return;
+                    self.samples_trim = true;
+                }
+                for (0..self.held_samples.len) |_| {
+                    const head = self.held_samples.front() orelse break;
+                    if (head.* != null) break;
+                    if (budget.* == 0) return;
+                    budget.* -= 1;
+                    _ = self.held_samples.popFront();
+                    self.held_vacant -= 1;
+                }
+                self.samples_trim = false;
+                assert(self.held_vacant <= self.held_samples.len);
+                assert(self.held_samples.isEmpty() or self.held_samples.front().?.* != null);
             }
-            for (0..self.held_samples.len) |_| {
-                const head = self.held_samples.front() orelse break;
-                if (head.* != null) break;
-                _ = self.held_samples.popFront();
-                self.held_vacant -= 1;
-            }
-            assert(self.held_vacant <= self.held_samples.len);
-            assert(self.held_samples.isEmpty() or self.held_samples.front().?.* != null);
         }
     };
 }

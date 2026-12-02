@@ -250,6 +250,17 @@ pub const LabCodec = struct {
     /// A group every chunk of another also fills, as a cell fills its row
     /// and its column.
     cross_group: ?GroupId = null,
+    /// A group whose key begins with an even byte at or past this one is
+    /// filled together with its twin, whose key begins with the next.
+    twins_from: ?u8 = null,
+
+    pub fn twin(self: *const LabCodec, of: *const GroupId) ?GroupId {
+        const from = self.twins_from orelse return null;
+        if (of.key[0] < from or of.key[0] % 2 != 0) return null;
+        var other = of.*;
+        other.key[0] += 1;
+        return other;
+    }
 
     pub fn shape(self: *const LabCodec, _: *const Chunk) ?Shape {
         return .{ .n = self.n, .k = self.k };
@@ -281,10 +292,12 @@ pub const LabCodec = struct {
         if (self.cross_group) |across| {
             if (!across.eql(&chunk.group)) filled.push(.{ across, chunk.index }) catch unreachable;
         }
+        if (self.twin(&chunk.group)) |other| filled.push(.{ other, chunk.index }) catch unreachable;
         return filled;
     }
 
     pub fn cross(self: *const LabCodec, of: *const GroupId, index: u32) host.Projected {
+        if (self.twin(of)) |other| return .singleton(.{ other, index });
         const across = self.cross_group orelse return .{};
         if (across.eql(of)) return .{};
         return .singleton(.{ across, index });
@@ -355,6 +368,8 @@ pub const LabPolicy = struct {
     later: ?types.Duration = null,
     /// Peer ids this many apart are connections of one node.
     nodes: u64 = 1 << 32,
+    /// The first peer id is another connection of the second's node.
+    alias: ?[2]PeerId = null,
 
     pub fn joinedTypes(self: *const LabPolicy) []const TypeId {
         return &self.joined;
@@ -396,7 +411,11 @@ pub const LabPolicy = struct {
 
     pub fn nodeId(self: *const LabPolicy, peer: PeerId) NodeId {
         var id: NodeId = @splat(0);
-        std.mem.writeInt(u64, id[0..8], peer % self.nodes, .little);
+        var of = peer;
+        if (self.alias) |alias| {
+            if (peer == alias[0]) of = alias[1];
+        }
+        std.mem.writeInt(u64, id[0..8], of % self.nodes, .little);
         id[31] = 1;
         return id;
     }
@@ -622,7 +641,10 @@ pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime P
         /// The host's verdict on the next chunk it was given to verify.
         /// Null: none waits. Else whether the node kept the buffer.
         pub fn verifyNext(self: *Self, result: ValidationResult) ?bool {
-            const job = self.node.popUnverified() orelse return null;
+            const job = switch (self.node.popUnverified()) {
+                .job => |job| job,
+                .again, .empty => return null,
+            };
             return self.node.onValidated(job.job, result, self.now, self.catalog()) == .kept;
         }
 

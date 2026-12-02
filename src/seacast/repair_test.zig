@@ -496,14 +496,20 @@ test "a probe's verdict takes a whole window from its write: one the group's end
     w.holding(2, g, allBits(8), true);
     const record = w.node.groups.get(&g).?;
     try testing.expect(record.deferred == true);
-    // The probe is written late: its window ends past the group's end.
-    _ = w.advance(window + window / 2, 256);
+    // The probe is written late: its window ends past the time kept for
+    // this node's own repair, a window before the group's end.
+    _ = w.advance(window / 2, 256);
     try testing.expect(probeWritten(&w, 2));
     try testing.expect(record.probe_sent and record.probe_written_at.? == w.now);
-    // The duty fires at the group's end, the claimant having said
-    // nothing: it had not its whole window, and is not to blame.
-    _ = w.advance(end - w.now, 256);
-    try testing.expectEqual(end, w.now);
+    const cutoff = end - window;
+    try testing.expectEqual(@as(?types.Timestamp, cutoff), record.reconsider_at);
+    // The duty fires there and no later, the claimant having said
+    // nothing: it had not its whole window, and is not to blame, and the
+    // wait on it took nothing of the repair's time.
+    _ = w.advance(cutoff - w.now - 1, 256);
+    try testing.expectEqual(types.GroupState.complete, w.node.groupState(&g).?);
+    _ = w.advance(1, 256);
+    try testing.expectEqual(cutoff, w.now);
     try testing.expectEqual(@as(?ProbeOutcome, .none), record.probe_ok);
     try testing.expectEqual(@as(usize, 0), w.penalties());
     try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
@@ -606,13 +612,13 @@ test "a peer answers for a sample only once the ask is written to it" {
     // Peer 1's writer never takes the ask.
     w.node.sample(g, .singleton(3), w.now, w.catalog());
     const first: PeerId = if (w.node.sampled_from.containsKey(.{ g, 1 })) 1 else 2;
-    try testing.expect(!w.node.sample_armed.get(.init(g, 3)).?.written);
+    try testing.expect(w.node.sample_armed.get(.init(g, 3)).?.written_at == null);
     _ = w.advance(w.policy.type_params.sample_retry, 64);
     try testing.expect(!w.node.parked(first, &g, w.now));
     // The other is asked in its turn, takes the ask, and answers for it.
     const second: PeerId = 3 - first;
     try testing.expect(w.asksOf(second, g).has(3));
-    try testing.expect(w.node.sample_armed.get(.init(g, 3)).?.written);
+    try testing.expect(w.node.sample_armed.get(.init(g, 3)).?.written_at != null);
     _ = w.advance(w.policy.type_params.sample_retry2, 64);
     try testing.expect(w.node.parked(second, &g, w.now) and !w.node.parked(first, &g, w.now));
 
@@ -663,4 +669,271 @@ test "a place the reclaim pass left vacant among the samples held back is used a
         found = found or (item.group.eql(&g) and item.index == 2);
     }
     try testing.expect(found);
+}
+
+test "a claimant noted with a job is the job's: one that is disposed of leaves it to no later job of the chunk" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try later(&w, g, 3);
+    w.holding(2, g, allBits(8), true);
+    const record = w.node.groups.get(&g).?;
+    const ask: Ask = .init(g, record.probe.?);
+    try testing.expect(probeWritten(&w, 2));
+    w.codec.proof = .pending;
+    const chunk = labChunk(g, ask.index, 0);
+    // Another peer's copy is being verified when the claimant's comes.
+    try testing.expect(w.recv(3, chunk));
+    try testing.expect(!w.recv(2, chunk));
+    const slot = w.node.verifying.get(chunk.cached_id).?.*;
+    try testing.expectEqual(@as(u64, 2), w.node.verify_jobs.buf[slot].claimant.?.peerId());
+    // The job goes unanswered with its sender.
+    w.node.disconnectPeer(3, w.now);
+    try testing.expect(w.node.popUnverified() == .empty);
+    try testing.expect(w.node.verifying.isEmpty() and w.node.verify_jobs.buf[slot].claimant == null);
+    // A later job of the same chunk, from a third peer, passes nothing
+    // for the claimant.
+    try testing.expect(w.recv(1, chunk));
+    const job = w.node.popUnverified().job;
+    try testing.expectEqual(slot, job.job.slot);
+    try testing.expectEqual(types.Validated.kept, w.node.onValidated(job.job, .accept, w.now, w.catalog()));
+    try testing.expect(w.node.accepted(&g, ask.index));
+    try testing.expect(record.probe_ok != .passed);
+    w.node.auditBuffers();
+}
+
+test "a claimant whose copy comes while another's is verified passes its probe at that job's verdict" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try later(&w, g, 3);
+    w.holding(2, g, allBits(8), true);
+    const record = w.node.groups.get(&g).?;
+    const ask: Ask = .init(g, record.probe.?);
+    try testing.expect(probeWritten(&w, 2));
+    w.codec.proof = .pending;
+    const chunk = labChunk(g, ask.index, 0);
+    try testing.expect(w.recv(3, chunk));
+    try testing.expect(!w.recv(2, chunk));
+    try testing.expect(record.probe_ok == null);
+    const job = w.node.popUnverified().job;
+    try testing.expectEqual(types.Validated.kept, w.node.onValidated(job.job, .accept, w.now, w.catalog()));
+    try testing.expectEqual(@as(?ProbeOutcome, .passed), record.probe_ok);
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+fn sampler(w: *World) !void {
+    w.policy.interest = .empty;
+    w.policy.declared = true;
+    try w.linkAs(1, .derived);
+    try w.linkAs(2, .derived);
+}
+
+test "a sample's wait on a peer starts at the ask's write: one written late has its whole wait" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try sampler(&w);
+    const g = group(1);
+    const ask: Ask = .init(g, 3);
+    const wait = w.policy.type_params.sample_retry;
+    w.node.sample(g, .singleton(3), w.now, w.catalog());
+    const first: PeerId = if (w.node.sampled_from.containsKey(.{ g, 1 })) 1 else 2;
+    // The writer takes the ask a moment before the wait armed with it
+    // would run out.
+    _ = w.advance(wait - types.millis(1), 64);
+    try testing.expect(w.asksOf(first, g).has(3));
+    const armed = w.node.sample_armed.get(ask).?;
+    try testing.expectEqual(@as(?types.Timestamp, w.now), armed.written_at);
+    try testing.expectEqual(w.now + wait, w.node.timers.deadlineOf(armed.token).?);
+    _ = w.advance(types.millis(1), 64);
+    try testing.expect(w.node.sample_armed.containsKey(ask) and !w.node.parked(first, &g, w.now));
+    try testing.expectEqual(@as(u32, 0), w.asksOf(3 - first, g).popcount());
+    // A whole wait after the write the peer answers for it.
+    _ = w.advance(wait - types.millis(1), 64);
+    try testing.expect(w.node.parked(first, &g, w.now));
+    try testing.expect(w.asksOf(3 - first, g).has(3));
+}
+
+test "a sample's answer that this node cannot decide on parks nobody" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try sampler(&w);
+    const g = group(1);
+    const ask: Ask = .init(g, 3);
+    w.node.sample(g, .singleton(3), w.now, w.catalog());
+    const first: PeerId = if (w.node.sampled_from.containsKey(.{ g, 1 })) 1 else 2;
+    try testing.expect(w.asksOf(first, g).has(3));
+    // The answer comes, and waits for the host's verdict when the wait
+    // runs out.
+    w.codec.proof = .pending;
+    try testing.expect(w.recv(first, labChunk(g, 3, 0)));
+    try testing.expect(w.node.sample_armed.get(ask).?.inconclusive);
+    _ = w.advance(w.policy.type_params.sample_retry, 64);
+    try testing.expect(!w.node.parked(first, &g, w.now));
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+test "the body of a chunk of an ended group is read where it answers a probe on its other axis" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    const column = group(1);
+    const row = group(9);
+    w.codec.cross_group = row;
+    w.domain.shaped = row;
+    w.domain.shape = .{ .n = 8, .k = 4 };
+    try later(&w, column, 2);
+    w.holding(2, row, allBits(8), true);
+    const record = w.node.groups.get(&row).?;
+    const index = record.probe.?;
+    try testing.expect(probeWritten(&w, 2));
+    // The claimant answers with the cell of a column that has ended.
+    const gone = group(2);
+    try w.node.endGroup(gone, w.now);
+    try testing.expect(w.node.ended(&gone));
+    const catalog = w.catalog();
+    try testing.expect(w.node.onChunkHead(2, &gone, index, null, w.now, catalog));
+    try testing.expect(!w.node.onChunkHead(1, &gone, index, null, w.now, catalog));
+    try testing.expect(!w.node.onChunkHead(2, &gone, (index + 1) % 8, null, w.now, catalog));
+    try testing.expect(!w.recv(2, labChunk(gone, index, 0)));
+    try testing.expect(record.probe_inconclusive);
+    try fireDuty(&w, row);
+    try testing.expectEqual(@as(?ProbeOutcome, .none), record.probe_ok);
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+}
+
+test "a duty with no time left in its group's life keeps its time and is not armed again at this instant" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try later(&w, g, 1);
+    const record = w.node.groups.getMut(&g).?;
+    record.deadline = w.now;
+    w.node.tick(w.now);
+    try testing.expect(!w.node.ended(&g));
+    try testing.expectError(error.Full, w.node.armRecord(g, record, w.now + 10, w.now));
+    try testing.expect(record.reconsider_timer == null);
+    try testing.expectEqual(@as(?types.Timestamp, w.now + 10), record.reconsider_at);
+    // A duty that is due is armed, once.
+    try w.node.armRecord(g, record, w.now, w.now);
+    try testing.expectEqual(w.now, w.node.timers.deadlineOf(record.reconsider_timer.?).?);
+}
+
+test "a holding is taken at the time of its call" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    const g = group(1);
+    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
+    w.node.groups.getMut(&g).?.deadline = w.now + 2;
+    const at = w.now + 5;
+    w.node.onHolding(2, .initHolding(g, allBits(8), true, false), at, w.catalog());
+    w.now = at;
+    try testing.expectEqual(at, w.node.clock);
+    try testing.expect(w.node.pairs.peerHas(.{ 2, g }) == null and w.node.claims.isEmpty());
+}
+
+test "a scope's count of samples in flight lasts as long as their waits, whatever becomes of a group of its id" {
+    var config = roomy();
+    config.sample_outstanding = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    w.policy.interest = .empty;
+    w.policy.declared = true;
+    w.policy.type_params.sample_retry2 = types.seconds(10);
+    const scope = group(77);
+    w.domain.scope = scope;
+    try w.linkAs(1, .all);
+    try w.linkAs(2, .all);
+    const a = group(1);
+    const c = group(3);
+    const first = w.policy.type_params.sample_retry;
+    w.node.sample(a, .singleton(2), w.now, w.catalog());
+    _ = w.advance(first, 64);
+    try testing.expect(w.node.sample_armed.get(.init(a, 2)).?.flight != null);
+    try testing.expectEqual(@as(usize, 1), w.node.samples_in_flight.get(scope).?.*);
+    w.node.sample(c, .singleton(4), w.now, w.catalog());
+
+    // A group with the scope's id ends, and the tables are cleared of it:
+    // the sample in flight still holds its place.
+    try w.node.endGroup(scope, w.now);
+    w.settle();
+    try testing.expect(w.node.sample_armed.containsKey(.init(a, 2)));
+    try testing.expectEqual(@as(usize, 1), w.node.samples_in_flight.get(scope).?.*);
+
+    // The scope's next sample waits for that place, and is not asked
+    // beside it.
+    _ = w.advance(first, 64);
+    try testing.expect(!w.node.sample_armed.containsKey(.init(c, 4)));
+    try testing.expectEqual(@as(usize, 1), w.node.held_samples.len);
+    try testing.expectEqual(@as(usize, 1), w.node.samples_in_flight.get(scope).?.*);
+
+    // The first wait ends: one place is given back, and one is taken.
+    _ = w.advance(types.seconds(10) - first, 64);
+    try testing.expectEqual(@as(usize, 1), w.node.samples_in_flight.get(scope).?.*);
+    try testing.expectEqual(@as(usize, 1), w.node.sample_armed.len());
+}
+
+test "a sample's wait that its group's end cuts short parks nobody" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try sampler(&w);
+    const g = group(1);
+    const ask: Ask = .init(g, 3);
+    w.node.sample(g, .singleton(3), w.now, w.catalog());
+    const first: PeerId = if (w.node.sampled_from.containsKey(.{ g, 1 })) 1 else 2;
+    const end = w.now + types.millis(50);
+    w.node.groups.getMut(&g).?.deadline = end;
+    try testing.expect(w.asksOf(first, g).has(3));
+    try testing.expectEqual(end, w.node.timers.deadlineOf(w.node.sample_armed.get(ask).?.token).?);
+    _ = w.advance(end - w.now, 64);
+    try testing.expect(!w.node.ended(&g));
+    try testing.expect(!w.node.parked(first, &g, w.now) and w.node.kept_parks.isEmpty());
+    // Nor is the sample asked again with no time left to answer in.
+    try testing.expect(w.node.sample_armed.isEmpty() and w.node.popUnreachable() != null);
+    try testing.expectEqual(@as(u32, 0), w.asksOf(3 - first, g).popcount());
+}
+
+test "a sample's timer asks a bounded number of the samples held back, and advance the rest" {
+    var config = roomy();
+    config.sample_outstanding = 64;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    w.policy.interest = .empty;
+    w.policy.declared = true;
+    try w.linkAs(1, .derived);
+    const g = group(1);
+    w.node.sample(g, .singleton(3), w.now, w.catalog());
+    const waits = 12;
+    for (0..waits) |tag| {
+        const of = group(@intCast(100 + tag));
+        try w.node.held_samples.pushBack(.{ .scope = of, .group = of, .index = 1 });
+    }
+    w.node.samples_wake = true;
+    const wait = w.node.sample_armed.get(.init(g, 3)).?;
+    w.node.resample(g, 3, wait.peer, true, wait.token, w.now + 1, w.catalog());
+    try testing.expectEqual(@as(usize, waits - @import("repair.zig").sample_burst), w.node.held_samples.len - w.node.held_vacant);
+    try testing.expect(w.node.promptDue());
+    w.settle();
+    try testing.expect(w.node.held_samples.isEmpty() and !w.node.promptDue());
+}
+
+test "a sample held back with no room in its scope keeps none behind it waiting, whatever the budget" {
+    var config = roomy();
+    config.sample_outstanding = 1;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    w.policy.interest = .empty;
+    w.policy.declared = true;
+    try w.linkAs(1, .all);
+    const stuck = group(50);
+    const free = group(51);
+    _ = try w.node.samples_in_flight.put(stuck, 1);
+    for (0..3) |index| try w.node.held_samples.pushBack(.{ .scope = stuck, .group = stuck, .index = @intCast(index) });
+    try w.node.held_samples.pushBack(.{ .scope = free, .group = free, .index = 0 });
+    w.node.samples_wake = true;
+    var calls: usize = 0;
+    while (calls < 16 and w.node.promptDue()) : (calls += 1) _ = w.advance(0, 1);
+    try testing.expect(calls < 16);
+    try testing.expect(w.node.sample_armed.containsKey(.init(free, 0)));
+    try testing.expectEqual(@as(usize, 3), w.node.held_samples.len - w.node.held_vacant);
 }

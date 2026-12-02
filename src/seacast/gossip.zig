@@ -338,8 +338,10 @@ pub fn Methods(comptime Self: type) type {
         }
 
         /// The relations a direction may hold are within its table: the
-        /// host's part of what bounds a walk over them (rule R9).
-        fn assertRelationKeys(self: *const Self, catalog: Catalog) void {
+        /// host's part of what bounds a walk over them (rule R9). Asserted
+        /// when a peer connects, before any frame of its is taken, and at
+        /// every upkeep: no peer's frame is the first to find it out.
+        pub fn assertRelationKeys(self: *const Self, catalog: Catalog) void {
             var keys: usize = 0;
             for (D.joinedTypes(catalog)) |t| {
                 const params = D.params(catalog, t).?;
@@ -354,15 +356,69 @@ pub fn Methods(comptime Self: type) type {
         /// `advance` is due at once for and runs in steps: a peer that
         /// enters is told without waiting for the heartbeat, and those
         /// that enter while a pass runs are told by the next.
+        ///
+        /// A peer whose queue and owed offers had no room for an offer of
+        /// the pass stays on record for its relation (`joins_unserved`,
+        /// a bit a peer and relation), and is told what it was not once
+        /// its writer has taken everything it had (`joinsDrained`).
         pub fn announceJoins(self: *Self, budget: *u32, catalog: Catalog) void {
             if (budget.* == 0) return;
             if (!self.joins_pass) {
+                if (!requeueJoins(self, budget)) return;
                 if (self.joins_pending.isEmpty()) return;
                 assert(self.joins_announcing.isEmpty());
                 std.mem.swap(@TypeOf(self.joins_pending), &self.joins_pending, &self.joins_announcing);
                 self.joins_pass = true;
             }
-            if (announceStep(self, budget, catalog)) self.joins_pass = false;
+            if (!announceStep(self, budget, catalog)) return;
+            self.joins_pass = false;
+            var open = self.slots.iterator();
+            while (open.next()) |entry| entry.slot.joins_retold = false;
+        }
+
+        /// `peer`'s writer has taken everything it had: what a join's
+        /// announcement could not offer it has room now.
+        pub fn joinsDrained(self: *Self, peer: PeerId) void {
+            const slot = self.slots.getMut(peer) orelse return;
+            if (!slot.joins_unserved) return;
+            slot.joins_unserved = false;
+            slot.joins_drained = true;
+            self.joins_retry = true;
+        }
+
+        /// Puts the peers whose writers drained back among those the next
+        /// pass tells, in steps. `false`: the budget ran out.
+        fn requeueJoins(self: *Self, budget: *u32) bool {
+            if (!self.joins_moving) {
+                if (!self.joins_retry) return true;
+                self.joins_retry = false;
+                self.joins_moving = true;
+                var open = self.slots.iterator();
+                while (open.next()) |entry| {
+                    if (!entry.slot.joins_drained) continue;
+                    entry.slot.joins_drained = false;
+                    entry.slot.joins_retold = true;
+                }
+            }
+            const Step = struct {
+                fn keep(node: *Self, set: *const RelationSet, row: []u64) bool {
+                    var left = false;
+                    for (row, 0..) |*word, w| {
+                        var held = collections.wordBits(w, word.*);
+                        while (held.next()) |peer| {
+                            const slot = node.slots.get(peer) orelse continue;
+                            if (!slot.joins_retold) continue;
+                            node.joins_pending.insert(set.*, peer) catch continue;
+                            word.* &= ~(@as(u64, 1) << @intCast(peer % 64));
+                        }
+                        left = left or word.* != 0;
+                    }
+                    return left;
+                }
+            };
+            if (!self.joins_unserved.sweep(.prompt, budget, self, Step.keep)) return false;
+            self.joins_moving = false;
+            return true;
         }
 
         fn announceStep(self: *Self, budget: *u32, catalog: Catalog) bool {
@@ -395,7 +451,15 @@ pub fn Methods(comptime Self: type) type {
                         while (entered.next()) |peer| {
                             cost += 1;
                             if (!node.inSet(.{ .out = set }, peer)) continue;
-                            node.announce(peer, group.*, held, step.catalog);
+                            const slot = node.slots.getMut(peer) orelse continue;
+                            var bits = held;
+                            if (slot.joins_retold) {
+                                const told = node.pairs.offeredTo(.{ peer, group.* }) orelse Bitmap.empty;
+                                bits = bits.andNot(&told);
+                            }
+                            if (node.announceServed(peer, group.*, bits, step.catalog)) continue;
+                            node.joins_unserved.insert(set, peer) catch continue;
+                            slot.joins_unserved = true;
                         }
                     }
                     charge(step.budget, cost);
@@ -533,7 +597,7 @@ pub fn Methods(comptime Self: type) type {
                     const Step = struct {
                         fn keep(ctx: Context, key: *const PairKey, until: *u32) bool {
                             if (until.* > ctx.node.upkeep.beat) return true;
-                            ctx.node.accounts.release(key[0], .named);
+                            ctx.node.releaseNamed(key[0], &key[1]);
                             return false;
                         }
                     };
@@ -591,8 +655,8 @@ pub fn Methods(comptime Self: type) type {
                 },
                 6 => {
                     const Step = struct {
-                        fn keep(at: Timestamp, _: *const @FieldType(Self, "kept_parks").Key, until: *Timestamp) bool {
-                            return at < until.*;
+                        fn keep(at: Timestamp, _: *const @FieldType(Self, "kept_parks").Key, kept: *state.Provider) bool {
+                            return at < kept.until;
                         }
                     };
                     return self.kept_parks.sweep(.periodic, budget, now, Step.keep);

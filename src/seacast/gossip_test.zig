@@ -322,7 +322,7 @@ test "tries, asks, sample asks, parks and backoffs lapse at their times" {
     try testing.expectEqual(@as(u16, 1), w.node.groups.get(&g).?.asks_open);
     _ = try w.node.sampled_from.put(.{ g, 1 }, w.now + config.heartbeat);
     _ = try w.node.sampled_from.put(.{ g, 2 }, w.now + 10 * config.heartbeat);
-    _ = try w.node.kept_parks.put(.{ w.policy.nodeId(1), g }, w.now + config.heartbeat);
+    _ = try w.node.kept_parks.put(.{ w.policy.nodeId(1), g }, .{ .state = .parked, .until = w.now + config.heartbeat });
     _ = try w.node.backoff.put(.{ 1, object_type, 0, 0, true }, w.now + config.heartbeat);
     _ = try w.node.backoff.put(.{ 1, object_type, 0, 0, false }, w.now + 10 * config.heartbeat);
 
@@ -600,4 +600,47 @@ test "a peer that enters a relation is told what we hold by an advance that is d
     try testing.expect(told.offered.eql(&Bitmap.allBits(4)));
     try testing.expect(w.node.joins_pending.isEmpty() and w.node.joins_announcing.isEmpty());
     try testing.expect(w.node.nextDeadline() == null);
+}
+
+test "a peer that enters a relation with no room for all it is told is told the rest once its writer has room" {
+    var config = roomy(16);
+    config.capacities.max_queue_entries_per_peer = 4;
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    w.policy.type_params.d_out = 0;
+    w.policy.type_params.f_lo = 0;
+    try linkAll(&w, 2);
+    const share = w.node.sends.owed.share;
+    const groups = share + 2;
+    for (0..groups) |tag| try w.store(group(@intCast(1 + tag)), 0, 10);
+    for (0..64) |tag| {
+        const holding: @import("message.zig").Have = .initHolding(group(@intCast(100 + tag)), .singleton(1), false, false);
+        if (!w.node.enqueue(1, .fromHave(holding), false)) break;
+    }
+    graftIn(&w, 1, 0);
+    for (0..1000) |_| {
+        if (!w.node.promptDue()) break;
+        _ = w.advance(0, 4);
+    }
+    // The queue is full and the peer is owed its share of groups: the
+    // rest is kept for it, and nothing is due while it has no room.
+    try testing.expect(!w.node.promptDue());
+    try testing.expectEqual(share, w.node.sends.owed.count(1));
+    try testing.expect(w.node.joins_unserved.contains(.{ object_type, 0, 0 }, 1));
+    try testing.expectEqual(share, w.take(1).offers);
+    // Its writer took everything: `advance` is due at once, and offers
+    // what was not offered, and that alone.
+    try testing.expectEqual(@as(?types.Timestamp, w.now), w.node.nextDeadline());
+    var steps: usize = 0;
+    for (0..1000) |_| {
+        if (!w.node.promptDue()) break;
+        _ = w.advance(0, 1);
+        steps += 1;
+    }
+    try testing.expect(steps > 1 and !w.node.promptDue());
+    try testing.expectEqual(@as(usize, 2), w.take(1).offers);
+    try testing.expect(w.node.joins_unserved.isEmpty() and w.node.joins_pending.isEmpty());
+    try testing.expect(!w.node.slots.get(1).?.joins_retold and !w.node.slots.get(1).?.joins_unserved);
+    try testing.expect(w.node.nextDeadline() == null);
+    try testing.expectEqual(@as(usize, 0), w.take(1).offers);
 }
