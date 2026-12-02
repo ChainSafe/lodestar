@@ -70,8 +70,10 @@ const skippedGossipTests: RegExp[] = [
   // Lodestar ignores previous epoch attestations exactly MAXIMUM_GOSSIP_CLOCK_DISPARITY after the epoch window
   // closes, the spec includes that end point
   /^gossip_beacon_(attestation|aggregate_and_proof)\/.*__accepts_(first|last)_slot_when_epoch_window_closes$/,
-  // An epoch above Number.MAX_SAFE_INTEGER fails deserialization, so the exit is rejected instead of ignored.
+  // A slot or epoch above Number.MAX_SAFE_INTEGER fails deserialization, so the message is rejected instead of ignored.
+  // The network processor rejects slots >= 2^32 on purpose, see https://github.com/ChainSafe/lodestar/pull/10241
   /^gossip_voluntary_exit\/gossip_voluntary_exit__ignore_far_future_epoch$/,
+  /^(gossip_(?:beacon_block|beacon_aggregate_and_proof|sync_committee_message))\/\1__ignore_far_future_slot$/,
 ];
 
 const networking: TestRunnerCustom = (fork, testHandler, testSuite, testSuiteDirpath) => {

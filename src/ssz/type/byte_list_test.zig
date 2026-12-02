@@ -2,7 +2,7 @@
 
 const std = @import("std");
 const test_utils = @import("test_utils.zig");
-const expectEqualRootsAlloc = test_utils.expectEqualRootsAlloc;
+const expectEqualRoots = test_utils.expectEqualRoots;
 const expectEqualSerializedAlloc = test_utils.expectEqualSerializedAlloc;
 const Node = @import("persistent_merkle_tree").Node;
 const TypeTestCase = test_utils.TypeTestCase;
@@ -22,7 +22,7 @@ test "clone" {
     try Bits.clone(allocator, &b, &cloned);
     try std.testing.expect(&b != &cloned);
     try std.testing.expect(std.mem.eql(u8, b.items, cloned.items));
-    try expectEqualRootsAlloc(Bits, allocator, b, cloned);
+    try expectEqualRoots(Bits, b, cloned);
     try expectEqualSerializedAlloc(Bits, allocator, b, cloned);
 }
 
@@ -38,7 +38,7 @@ test "ByteListType - serializeIntoBytes (empty)" {
     try std.testing.expectEqual(@as(usize, 0), size);
 
     var root: [32]u8 = undefined;
-    try ByteList256.hashTreeRoot(allocator, &value, &root);
+    try ByteList256.hashTreeRoot(&value, &root);
     // 0xe8e527e84f666163a90ef900e013f56b0a4d020148b2224057b719f351b003a6
     const expected_root = [_]u8{ 0xe8, 0xe5, 0x27, 0xe8, 0x4f, 0x66, 0x61, 0x63, 0xa9, 0x0e, 0xf9, 0x00, 0xe0, 0x13, 0xf5, 0x6b, 0x0a, 0x4d, 0x02, 0x01, 0x48, 0xb2, 0x22, 0x40, 0x57, 0xb7, 0x19, 0xf3, 0x51, 0xb0, 0x03, 0xa6 };
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
@@ -64,7 +64,7 @@ test "ByteListType - serializeIntoBytes (4 bytes zero)" {
     try std.testing.expectEqualSlices(u8, &[_]u8{ 0x00, 0x00, 0x00, 0x00 }, &serialized);
 
     var root: [32]u8 = undefined;
-    try ByteList256.hashTreeRoot(allocator, &value, &root);
+    try ByteList256.hashTreeRoot(&value, &root);
     // 0xa39babe565305429771fc596a639d6e05b2d0304297986cdd2ef388c1936885e
     const expected_root = [_]u8{ 0xa3, 0x9b, 0xab, 0xe5, 0x65, 0x30, 0x54, 0x29, 0x77, 0x1f, 0xc5, 0x96, 0xa6, 0x39, 0xd6, 0xe0, 0x5b, 0x2d, 0x03, 0x04, 0x29, 0x79, 0x86, 0xcd, 0xd2, 0xef, 0x38, 0x8c, 0x19, 0x36, 0x88, 0x5e };
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
@@ -92,7 +92,7 @@ test "ByteListType - serializeIntoBytes (4 bytes some value)" {
     try std.testing.expectEqualSlices(u8, &[_]u8{ 0x0c, 0xb9, 0x47, 0x37 }, &serialized);
 
     var root: [32]u8 = undefined;
-    try ByteList256.hashTreeRoot(allocator, &value, &root);
+    try ByteList256.hashTreeRoot(&value, &root);
     // 0x2e14da116ecbec4c8d693656fb5b69bb0ea9e84ecdd15aba7be1c008633f2885
     const expected_root = [_]u8{ 0x2e, 0x14, 0xda, 0x11, 0x6e, 0xcb, 0xec, 0x4c, 0x8d, 0x69, 0x36, 0x56, 0xfb, 0x5b, 0x69, 0xbb, 0x0e, 0xa9, 0xe8, 0x4e, 0xcd, 0xd1, 0x5a, 0xba, 0x7b, 0xe1, 0xc0, 0x08, 0x63, 0x3f, 0x28, 0x85 };
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
@@ -119,7 +119,7 @@ test "ByteListType - serializeIntoBytes (32 bytes zero)" {
     try std.testing.expectEqualSlices(u8, &([_]u8{0x00} ** 32), &serialized);
 
     var root: [32]u8 = undefined;
-    try ByteList256.hashTreeRoot(allocator, &value, &root);
+    try ByteList256.hashTreeRoot(&value, &root);
     // 0xbae146b221eca758702e29b45ee7f7dc3eea17d119dd0a3094481e3f94706c96
     const expected_root = [_]u8{ 0xba, 0xe1, 0x46, 0xb2, 0x21, 0xec, 0xa7, 0x58, 0x70, 0x2e, 0x29, 0xb4, 0x5e, 0xe7, 0xf7, 0xdc, 0x3e, 0xea, 0x17, 0xd1, 0x19, 0xdd, 0x0a, 0x30, 0x94, 0x48, 0x1e, 0x3f, 0x94, 0x70, 0x6c, 0x96 };
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
@@ -148,7 +148,7 @@ test "ByteListType - serializeIntoBytes (32 bytes some value)" {
     try std.testing.expectEqualSlices(u8, &data, &serialized);
 
     var root: [32]u8 = undefined;
-    try ByteList256.hashTreeRoot(allocator, &value, &root);
+    try ByteList256.hashTreeRoot(&value, &root);
     // 0x50425dbd7a34b50b20916e965ce5c060abe6516ac71bb00a4afebe5d5c4568b8
     const expected_root = [_]u8{ 0x50, 0x42, 0x5d, 0xbd, 0x7a, 0x34, 0xb5, 0x0b, 0x20, 0x91, 0x6e, 0x96, 0x5c, 0xe5, 0xc0, 0x60, 0xab, 0xe6, 0x51, 0x6a, 0xc7, 0x1b, 0xb0, 0x0a, 0x4a, 0xfe, 0xbe, 0x5d, 0x5c, 0x45, 0x68, 0xb8 };
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
@@ -181,7 +181,7 @@ test "ByteListType - serializeIntoBytes (96 bytes some value)" {
     try std.testing.expectEqualSlices(u8, &chunk, serialized[64..96]);
 
     var root: [32]u8 = undefined;
-    try ByteList256.hashTreeRoot(allocator, &value, &root);
+    try ByteList256.hashTreeRoot(&value, &root);
     // 0x5d3ae4b886c241ffe8dc7ae1b5f0e2fb9b682e1eac2ddea292ef02cc179e6903
     const expected_root = [_]u8{ 0x5d, 0x3a, 0xe4, 0xb8, 0x86, 0xc2, 0x41, 0xff, 0xe8, 0xdc, 0x7a, 0xe1, 0xb5, 0xf0, 0xe2, 0xfb, 0x9b, 0x68, 0x2e, 0x1e, 0xac, 0x2d, 0xde, 0xa2, 0x92, 0xef, 0x02, 0xcc, 0x17, 0x9e, 0x69, 0x03 };
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
@@ -220,7 +220,7 @@ test "ByteListType - tree.deserializeFromBytes (32 bytes)" {
     try std.testing.expectEqualSlices(u8, &serialized, &tree_serialized);
 
     var hash_root: [32]u8 = undefined;
-    try ByteList256.hashTreeRoot(allocator, &value_from_tree, &hash_root);
+    try ByteList256.hashTreeRoot(&value_from_tree, &hash_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &hash_root);
 }
 
@@ -251,7 +251,7 @@ test "ByteListType - tree.deserializeFromBytes (96 bytes)" {
     try std.testing.expectEqualSlices(u8, &serialized, &tree_serialized);
 
     var hash_root: [32]u8 = undefined;
-    try ByteList256.hashTreeRoot(allocator, &value_from_tree, &hash_root);
+    try ByteList256.hashTreeRoot(&value_from_tree, &hash_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &hash_root);
 }
 
@@ -318,7 +318,7 @@ test "ByteListType - default_root" {
     const ByteList256 = ByteListType(256);
     var expected_root: [32]u8 = undefined;
 
-    try ByteList256.hashTreeRoot(std.testing.allocator, &ByteList256.default_value, &expected_root);
+    try ByteList256.hashTreeRoot(&ByteList256.default_value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &ByteList256.default_root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 1024 });
@@ -346,7 +346,7 @@ test "ByteListType - tree.zeros" {
         @memset(value.items, 0);
 
         var expected_root: [32]u8 = undefined;
-        try ByteList256.hashTreeRoot(allocator, &value, &expected_root);
+        try ByteList256.hashTreeRoot(&value, &expected_root);
 
         try std.testing.expectEqualSlices(u8, &expected_root, tree_node.getRoot(&pool));
     }
@@ -380,7 +380,7 @@ test "memory_safety: ByteListType tree reads allocate only fresh output" {
                 try std.testing.expectEqualSlices(u8, &before, node.getRoot(&pool));
             } else {
                 var root: [32]u8 = undefined;
-                try List.hashTreeRoot(allocator, &out, &root);
+                try List.hashTreeRoot(&out, &root);
                 try std.testing.expectEqualSlices(u8, zero.getRoot(&pool), &root);
             }
             try std.testing.expect(!failing.has_induced_failure);
