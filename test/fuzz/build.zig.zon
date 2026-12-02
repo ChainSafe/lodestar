@@ -11,11 +11,11 @@
         .lodestar_z = .{ .path = "../../" },
         .afl = .{ .path = "../../pkg/afl++" },
         .snappy = .{
-            .url = "git+https://github.com/ChainSafe/snappy.zig.git#4ff6341409ad4c5c441d0c9949e453cb9da5d97b",
+            .url = "git+https://github.com/ChainSafe/snappy.zig.git#faf702dc8b0d902742d1f3be0d349ac33019f8e6",
             .hash = "snappy-0.1.0-n4Aaqh87AAB8Zy4C2ed_OkLUdbJb4Z1y2NUjHaUAd2kq",
         },
         .hashtree = .{
-            .url = "git+https://github.com/ChainSafe/hashtree-z.git#ae60142025da7dce80d70fd5022a9d16d52d3bf2",
+            .url = "git+https://github.com/ChainSafe/hashtree-z.git#03081415880c8e74e1c47394ebd03d8b27527acf",
             .hash = "hashtree-0.1.0-sBOovoUYAADmT-zt6r5C1PTVh7lYMkfcfB82Wr60ggzG",
         },
     },

@@ -28,19 +28,19 @@
             },
         },
         .hashtree = .{
-            .url = "git+https://github.com/ChainSafe/hashtree-z.git#ae60142025da7dce80d70fd5022a9d16d52d3bf2",
+            .url = "git+https://github.com/ChainSafe/hashtree-z.git#03081415880c8e74e1c47394ebd03d8b27527acf",
             .hash = "hashtree-0.1.0-sBOovoUYAADmT-zt6r5C1PTVh7lYMkfcfB82Wr60ggzG",
         },
         .snappy = .{
-            .url = "git+https://github.com/ChainSafe/snappy.zig.git#4ff6341409ad4c5c441d0c9949e453cb9da5d97b",
+            .url = "git+https://github.com/ChainSafe/snappy.zig.git#faf702dc8b0d902742d1f3be0d349ac33019f8e6",
             .hash = "snappy-0.1.0-n4Aaqh87AAB8Zy4C2ed_OkLUdbJb4Z1y2NUjHaUAd2kq",
         },
         .yaml = .{
-            .url = "git+https://github.com/ChainSafe/zig-yaml.git#2b6c488a73e228ff73b932a7a46216ffe3e27225",
+            .url = "git+https://github.com/ChainSafe/zig-yaml.git#9e3ddb1db1049f800be4b61afe30011ffa26282b",
             .hash = "zig_yaml-0.1.0-C1161hNUAwCH7fuqpc-mOZhSC8bjWO3zbj-BxSy2-wam",
         },
         .zapi = .{
-            .url = "git+https://github.com/ChainSafe/zapi.git#4d8e1e322b535ec6f2cb49949bb9e95437de9f10",
+            .url = "git+https://github.com/ChainSafe/zapi.git#6456819e86a5d64e484ca817ee62055b45cbb64d",
             .hash = "zapi-4.5.0-rIqzUQg_BQBk0B2lJAN9dPt8s3mF7vPsIf9j6nf72BKF",
         },
         .zbench = .{
