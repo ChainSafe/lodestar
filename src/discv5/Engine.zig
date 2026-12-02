@@ -588,8 +588,10 @@ fn dispatchResponse(
                 // suppress a later valid record claiming the same identity.
                 const selected = try self.calls.selectNodes(handle, scratch.node_ids[0 .. count + 1]);
                 if (!selected.isSet(count)) continue;
-                if (!self.channel.admission.allowRecords(&peer.address, 1, now_ms))
-                    return error.RecordAdmissionLimited;
+                if (!self.channel.admission.allowRecords(&peer.address, 1, now_ms)) {
+                    if (count == 0) return error.RecordAdmissionLimited;
+                    break;
+                }
                 scratch.node_records[count] = enr.Record.init(raw) catch continue;
                 scratch.node_ids[count] = scratch.node_records[count].node_id;
                 scratch.message_decode.enrs[count] = raw;

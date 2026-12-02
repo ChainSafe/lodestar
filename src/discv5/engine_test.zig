@@ -674,6 +674,27 @@ test "authenticated NODES still gates valid ENR verification on record credit" {
     }
 }
 
+test "NODES keeps the records verified before record credit ran out" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
+    test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
+    const other = try enr.Record.create(&try keyPair(0x33), 1, loopback(3, 9_003));
+    const distance = types.logDistance(&pair.record_b.node_id, &other.node_id);
+    const request: message.Message = .{ .find_node = .{ .request_id = try .init(&.{1}), .distances = &.{ 0, distance } } };
+    _ = try pair.node_a.startCall(&pair.a_to_b, pair.peerB(), &pair.record_b, &request, 1, &sealEntropy(0x20));
+    const nodes: message.Message = .{ .nodes = .{ .request_id = request.find_node.request_id, .total = 1, .enrs = &.{ pair.record_b.slice(), other.slice() } } };
+    const length = try pair.node_b.sendResponse(&pair.b_to_a, pair.peerA(), &nodes, 2, &sealEntropy(0x40));
+    for (0..2) |_| try std.testing.expect(pair.node_a.channel.admission.allowRecords(&pair.address_b, types.findnode_result_max, 0));
+    const received = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(5, 0x50), &pair.scratch_a);
+    try std.testing.expect(received == .accepted);
+    try std.testing.expect(received.accepted.event.response.matched.terminal);
+    try std.testing.expectEqual(@as(usize, 1), received.accepted.event.response.node_records.len);
+    try std.testing.expectEqual(pair.record_b.node_id, received.accepted.event.response.node_records[0].node_id);
+    try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
+}
+
 test "an existing session does not exempt valid handshakes from admission" {
     for ([_]Admission.Stage{ .packet, .handshake }) |stage| {
         var pair: Pair = undefined;
