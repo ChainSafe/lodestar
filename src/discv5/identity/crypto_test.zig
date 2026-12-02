@@ -18,6 +18,12 @@ test "secret keys of zero and the curve order are rejected while one and order m
     );
 }
 
+test "secret keys above the curve order are rejected at load" {
+    for ([_]u256{ curve_order + 1, std.math.maxInt(u256) }) |scalar| {
+        try std.testing.expectError(error.InvalidSecretKey, crypto.keyPairFromSecret(&scalarBytes(scalar)));
+    }
+}
+
 test "verify rejects signature scalars outside the curve order and the high-S counterpart" {
     const key_pair = try crypto.keyPairFromSecret(&hexBytes(32, "fb757dc581730490a1d7a00deea65e9b1936924caaea8f44d476014856b68736"));
     const public_key = crypto.compressedPublicKey(&key_pair);
