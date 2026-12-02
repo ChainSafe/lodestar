@@ -19,7 +19,10 @@
 //! second release.
 //!
 //! A pin keeps a slot's bytes in place while work off the node's calls reads
-//! them. A slot released while pinned is freed by its last unpin.
+//! them. A slot released while pinned is freed by its last unpin. The thread
+//! that reads a pinned slot reads its bytes and, of its header, the generation
+//! and the length, which nothing writes while a pin is held; the pins and the
+//! state are the owner's alone.
 
 const std = @import("std");
 const seacast = @import("seacast");
@@ -70,9 +73,12 @@ pub const Buffer = struct {
         return self.length;
     }
 
+    /// May be called for a pinned slot from another thread than the pool's owner: a
+    /// freed slot has another generation, so the state, which the owner writes when it
+    /// releases a pinned slot, is not read here.
     pub fn bytes(self: *const Buffer) []const u8 {
         const header = headerOf(self.base);
-        assert(header.state != .free and header.generation == self.generation);
+        assert(header.generation == self.generation);
         assert(self.length == header.len);
         return self.base[0..self.length];
     }

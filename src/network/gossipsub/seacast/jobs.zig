@@ -18,6 +18,7 @@
 const std = @import("std");
 const seacast = @import("seacast");
 const chain_mirror = @import("chain_mirror.zig");
+const envelope = @import("envelope.zig");
 const frame_pool = @import("frame_pool.zig");
 
 const assert = std.debug.assert;
@@ -145,6 +146,12 @@ pub fn step(job: *Job, context: *const Context) Step {
                 }
                 const written = group.bodyInto(job.body_out) orelse return fail(job);
                 assert(written == job.body_len and written == job.body_out.len);
+                // The group's key binds the slot its chunks name, not the body's (seacast-lite.md
+                // 1): a body of another slot, or one that is no envelope, fails level 2. The
+                // block root a chunk names is bound by nothing here, and is not held against
+                // the group.
+                const said = envelope.context(job.body_out) orelse return fail(job);
+                if (said.slot != job.named.slot) return fail(job);
                 job.body_id = context.whole.contentId(job.body_out);
                 return .done;
             },

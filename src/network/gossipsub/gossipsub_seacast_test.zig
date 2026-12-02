@@ -677,9 +677,9 @@ const QuicScene = struct {
         self.source = if (self.to_server == 0) 1 else 0;
         const identity: [39]u8 = @splat(0xee);
         client.seacast.?.peerOpened(self.source, &identity, .{ .index = 0, .generation = std.math.maxInt(u64) }, self.pair.shared.pair.now.nanos());
-        var body: [60_000]u8 = undefined;
-        seacast_fixture.fill(seed, &body);
-        self.encoded = try seacast_fixture.Encoded.init(testing.allocator, &body, 10, @splat(1));
+        const body = try envelope_test.serialized(testing.allocator, 10, @splat(1), 58_000, seed);
+        defer testing.allocator.free(body);
+        self.encoded = try seacast_fixture.Encoded.init(testing.allocator, body, 10, @splat(1));
     }
 
     fn deinit(self: *QuicScene) void {

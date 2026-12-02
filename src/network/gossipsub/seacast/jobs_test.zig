@@ -1,6 +1,7 @@
 const std = @import("std");
 const seacast = @import("seacast");
 const chain_mirror = @import("chain_mirror.zig");
+const envelope_test = @import("envelope_test.zig");
 const fixture = @import("fixture.zig");
 const frame_pool = @import("frame_pool.zig");
 const jobs = @import("jobs.zig");
@@ -124,9 +125,9 @@ test "a decode rebuilds every frame and the body, on the caller's thread and on 
         var rig: Rig = undefined;
         try rig.init(stepped);
         defer rig.deinit();
-        var body: [60_000]u8 = undefined;
-        fixture.fill(11, &body);
-        var encoded = try fixture.Encoded.init(testing.allocator, &body, 10, @splat(3));
+        const body = try envelope_test.serialized(testing.allocator, 10, @splat(3), 58_000, 11);
+        defer testing.allocator.free(body);
+        var encoded = try fixture.Encoded.init(testing.allocator, body, 10, @splat(3));
         defer encoded.deinit(testing.allocator);
 
         // Any K of the chunks, parity among them.
@@ -143,10 +144,39 @@ test "a decode rebuilds every frame and the body, on the caller's thread and on 
         try testing.expect(!job.failed);
         try expectFrames(&rig, &encoded);
         for (held, 0..) |index, at| try testing.expect(job.rebuilt[index].frame.base == inputs[at].frame.base);
-        try testing.expectEqualSlices(u8, &body, rig.body.?.bytes());
-        try testing.expectEqualSlices(u8, &topic_mod.validMessageId(payload_topic, &body, .{}), &job.body_id);
+        try testing.expectEqualSlices(u8, body, rig.body.?.bytes());
+        try testing.expectEqualSlices(u8, &topic_mod.validMessageId(payload_topic, body, .{}), &job.body_id);
         try testing.expectEqual(@as(u64, 10), job.named.slot);
         rig.release(inputs[0..held.len]);
+    }
+}
+
+test "a decode whose body is of another slot than its chunks name, or is no envelope, fails level 2" {
+    const root: [32]u8 = @splat(3);
+    const other_slot = try envelope_test.serialized(testing.allocator, 11, root, 58_000, 13);
+    defer testing.allocator.free(other_slot);
+    const other_root = try envelope_test.serialized(testing.allocator, 10, @splat(4), 58_000, 14);
+    defer testing.allocator.free(other_root);
+    var junk: [60_000]u8 = undefined;
+    fixture.fill(15, &junk);
+    for ([_][]const u8{ other_slot, &junk, other_root }, [_]bool{ true, true, false }) |body, fails| {
+        var rig: Rig = undefined;
+        try rig.init(64);
+        defer rig.deinit();
+        var encoded = try fixture.Encoded.init(testing.allocator, body, 10, root);
+        defer encoded.deinit(testing.allocator);
+        var inputs: [max_indices]jobs.Chunk = undefined;
+        const count = encoded.k();
+        for (0..count) |index| inputs[index] = rig.chunk(&encoded, @intCast(index));
+        const job = rig.begin(.decode);
+        job.inputs = inputs[0..count];
+        try rig.run(false);
+        try testing.expect(!job.failed and job.phase == .solve);
+        rig.slots();
+        try rig.run(false);
+        // The block root a chunk names is not bound by its group's key, and is not held against the body.
+        try testing.expectEqual(fails, job.failed);
+        rig.release(inputs[0..count]);
     }
 }
 
