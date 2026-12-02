@@ -25,13 +25,12 @@ export interface Entry {
  * Maps slots to file positions in an era file.
  * - Block index: count = SLOTS_PER_HISTORICAL_ROOT, maps slots to blocks
  * - State index: count = 1, points to the era state
- * - Zero offset = empty slot (no block)
  */
 export interface SlotIndex {
   type: EntryType.SlotIndex;
   /** First slot covered by this index (era * SLOTS_PER_HISTORICAL_ROOT) */
   startSlot: Slot;
-  /** File positions where data can be found. Length varies by index type. */
+  /** Offsets relative to the start of this record. */
   offsets: number[];
   /** File position where this index record starts */
   recordStart: number;

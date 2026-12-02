@@ -157,7 +157,7 @@ test "variable list of compatible unions should decode, round trip and clone" {
     defer pool.unref(root);
 
     var expected_root: [32]u8 = undefined;
-    try Shapes.hashTreeRoot(allocator, &decoded, &expected_root);
+    try Shapes.hashTreeRoot(&decoded, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, root.getRoot(&pool));
 
     var from_tree = Shapes.init;

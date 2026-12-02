@@ -24,6 +24,7 @@ import {SeenBlockProposers} from "../../../../src/chain/seenCache/seenBlockPropo
 import {SeenBlockInput} from "../../../../src/chain/seenCache/seenGossipBlockInput.js";
 import {validateGossipExecutionPayloadEnvelope} from "../../../../src/chain/validation/executionPayloadEnvelope.js";
 import {validateGossipBlock} from "../../../../src/chain/validation/index.js";
+import {validateGossipPayloadAttestationMessage} from "../../../../src/chain/validation/payloadAttestationMessage.js";
 import {ExecutionPayloadStatus} from "../../../../src/execution/index.js";
 import {INetworkCore} from "../../../../src/network/core/index.js";
 import {NetworkEventBus} from "../../../../src/network/events.js";
@@ -46,6 +47,11 @@ vi.mock("../../../../src/chain/validation/index.js", async (importActual) => {
 vi.mock("../../../../src/chain/validation/executionPayloadEnvelope.js", async (importActual) => ({
   ...(await importActual<typeof import("../../../../src/chain/validation/executionPayloadEnvelope.js")>()),
   validateGossipExecutionPayloadEnvelope: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("../../../../src/chain/validation/payloadAttestationMessage.js", async (importActual) => ({
+  ...(await importActual<typeof import("../../../../src/chain/validation/payloadAttestationMessage.js")>()),
+  validateGossipPayloadAttestationMessage: vi.fn(),
 }));
 
 vi.mock("../../../../src/chain/validation/dataColumnSidecar.js", async (importActual) => ({
@@ -319,15 +325,16 @@ describe.each([ForkName.gloas, ForkName.heze] as const)("incomplete payload goss
     expect(onIncomplete).not.toHaveBeenCalled();
   });
 
-  it("ignores an envelope with more transactions than the parent payload's gas limit allows before deserializing", async () => {
+  it("rejects an envelope with more transactions than the parent payload's gas limit allows before deserializing", async () => {
     const {config, payloadInput, sendEnvelope} = setup(0, 2n ** 62n, 30_000_000);
     vi.mocked(validateGossipExecutionPayloadEnvelope).mockClear();
     const maxTransactionCount = Math.floor(
       (30_000_000 + Math.floor(30_000_000 / 1024) - 1) / config.MIN_TRANSACTION_GAS
     );
 
-    await expect(sendEnvelope(maxTransactionCount + 1)).rejects.toThrow(
-      new ExecutionPayloadEnvelopeError(GossipAction.IGNORE, {
+    const result = sendEnvelope(maxTransactionCount + 1);
+    await expect(result).rejects.toThrow(
+      new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
         code: ExecutionPayloadEnvelopeErrorCode.TOO_MANY_TRANSACTIONS,
         slot: 1,
         root: payloadInput.blockRootHex,
@@ -335,6 +342,7 @@ describe.each([ForkName.gloas, ForkName.heze] as const)("incomplete payload goss
         maxTransactionCount,
       })
     );
+    await expect(result).rejects.toHaveProperty("action", GossipAction.REJECT);
     expect(validateGossipExecutionPayloadEnvelope).not.toHaveBeenCalled();
     expect(payloadInput.hasPayloadEnvelope()).toBe(false);
 
@@ -347,8 +355,9 @@ describe.each([ForkName.gloas, ForkName.heze] as const)("incomplete payload goss
     const {config, payloadInput, sendEnvelope} = setup(0, 30_000_000n, 0);
     const maxTransactionCount = Math.floor(30_000_000 / config.MIN_TRANSACTION_GAS);
 
-    await expect(sendEnvelope(maxTransactionCount + 1)).rejects.toThrow(
-      new ExecutionPayloadEnvelopeError(GossipAction.IGNORE, {
+    const result = sendEnvelope(maxTransactionCount + 1);
+    await expect(result).rejects.toThrow(
+      new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
         code: ExecutionPayloadEnvelopeErrorCode.TOO_MANY_TRANSACTIONS,
         slot: 1,
         root: payloadInput.blockRootHex,
@@ -356,6 +365,7 @@ describe.each([ForkName.gloas, ForkName.heze] as const)("incomplete payload goss
         maxTransactionCount,
       })
     );
+    await expect(result).rejects.toHaveProperty("action", GossipAction.REJECT);
     expect(payloadInput.hasPayloadEnvelope()).toBe(false);
 
     await sendEnvelope(maxTransactionCount);
@@ -538,6 +548,77 @@ describe("getGossipHandlers", () => {
     });
 
     expect(removeInvalid).not.toHaveBeenCalled();
+  });
+});
+
+describe("payload_attestation_message gossip handler", () => {
+  it("notifies fork choice even if the next slot proposer lookup throws", async () => {
+    const config = createBeaconConfig(
+      {
+        ...defaultConfig,
+        ALTAIR_FORK_EPOCH: 0,
+        BELLATRIX_FORK_EPOCH: 0,
+        CAPELLA_FORK_EPOCH: 0,
+        DENEB_FORK_EPOCH: 0,
+        ELECTRA_FORK_EPOCH: 0,
+        FULU_FORK_EPOCH: 0,
+        GLOAS_FORK_EPOCH: 0,
+      },
+      Buffer.alloc(32, 0)
+    );
+    const logger = testLogger();
+    const slot = 1;
+    const message = ssz.gloas.PayloadAttestationMessage.defaultValue();
+    message.data.slot = slot;
+    vi.mocked(validateGossipPayloadAttestationMessage).mockResolvedValue({
+      attDataRootHex: toRootHex(ssz.gloas.PayloadAttestationData.hashTreeRoot(message.data)),
+      validatorCommitteeIndices: [0],
+    });
+
+    const notifyPtcMessages = vi.fn();
+    const chain = {
+      config,
+      clock: new ClockStopped(slot),
+      emitter: new ChainEventEmitter(),
+      logger,
+      getHeadState: () => ({
+        getBeaconProposer: () => {
+          throw new Error("slot is outside the proposer lookahead");
+        },
+      }),
+      beaconProposerCache: {has: vi.fn()},
+      payloadAttestationPool: {add: vi.fn()},
+      forkChoice: {notifyPtcMessages},
+    } as unknown as IBeaconChain;
+
+    const handlers = getGossipHandlers(
+      {
+        aggregatorTracker: {} as AggregatorTracker,
+        chain,
+        config,
+        core: {} as INetworkCore,
+        events: new NetworkEventBus(),
+        logger,
+        metrics: null,
+      },
+      {}
+    );
+    const handler = handlers[
+      GossipType.payload_attestation_message
+    ] as SequentialGossipHandler<GossipType.payload_attestation_message>;
+
+    await handler({
+      gossipData: {serializedData: ssz.gloas.PayloadAttestationMessage.serialize(message)},
+      peerIdStr: "16Uiu2HAmTestGossipPeer" as PeerIdStr,
+      seenTimestampSec: 0,
+      topic: {
+        boundary: {fork: ForkName.gloas, epoch: 0},
+        type: GossipType.payload_attestation_message,
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(notifyPtcMessages).toHaveBeenCalledOnce();
   });
 });
 

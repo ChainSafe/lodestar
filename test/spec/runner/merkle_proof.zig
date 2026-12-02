@@ -90,7 +90,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
 
             var actual_leaf: [32]u8 = undefined;
             if (is_fulu) {
-                try ct.deneb.BlobKzgCommitments.hashTreeRoot(self.allocator, &self.body.blob_kzg_commitments, &actual_leaf);
+                try ct.deneb.BlobKzgCommitments.hashTreeRoot(&self.body.blob_kzg_commitments, &actual_leaf);
             } else {
                 try KzgCommitment.hashTreeRoot(&self.body.blob_kzg_commitments.items[0], &actual_leaf);
             }
