@@ -1,5 +1,6 @@
 const std = @import("std");
 const enr = @import("identity/enr.zig");
+const address_policy = @import("address_policy.zig");
 const crypto = @import("identity/crypto.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const types = @import("types.zig");
@@ -929,4 +930,178 @@ test "routing traversal is bounded ordered and returns independent copies" {
     for (ids) |id| try std.testing.expectEqual(id, wrapped.next().?.peer.node_id);
     try std.testing.expect(wrapped.next() == null);
     try std.testing.expectEqual(RoutingTable.table_capacity - 1, cursor);
+}
+
+test "routing table holds sixteen entries per distance and queues the seventeenth" {
+    var table: RoutingTable = undefined;
+    try table.init(std.testing.allocator, @splat(0));
+    defer table.deinit(std.testing.allocator);
+    for (0..5) |offset| {
+        const distance: u16 = @intCast(255 - offset);
+        errdefer std.debug.print("distance {d}\n", .{distance});
+        for (1..RoutingTable.bucket_size + 2) |salt| {
+            const id = nodeAtDistance(distance, @intCast(salt));
+            const address = address4(10, @intCast(offset), 0, @intCast(salt), 9000);
+            const record = fakeRecord(id, address, 1);
+            const result = try table.upsertVerified(&.{ .node_id = id, .address = address }, &record, 1, .outgoing);
+            if (salt <= RoutingTable.bucket_size) {
+                try std.testing.expectEqual(RoutingTable.PutResult.inserted, result);
+            } else {
+                try expectPending(result, &nodeAtDistance(distance, 1));
+            }
+        }
+    }
+    try std.testing.expectEqual(5 * RoutingTable.bucket_size, table.count());
+    try std.testing.expectEqual(@as(usize, 5), table.pendingCount());
+}
+
+test "replacing a moved node releases its current subnet quota" {
+    var table: RoutingTable = undefined;
+    try table.init(std.testing.allocator, @splat(0));
+    defer table.deinit(std.testing.allocator);
+    for (0..4) |bucket| for (1..3) |salt| {
+        const id = nodeAtDistance(@intCast(255 - bucket), @intCast(salt));
+        const address = address4(1, 2, 4, @intCast(10 * bucket + salt), 20302);
+        _ = try table.upsertVerified(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 0, .outgoing);
+    };
+    const moved = nodeAtDistance(256, 1);
+    const old_address = address4(1, 2, 3, 4, 20302);
+    const new_address = address4(1, 2, 4, 4, 20302);
+    _ = try table.upsertVerified(&.{ .node_id = moved, .address = old_address }, &fakeRecord(moved, old_address, 1), 0, .outgoing);
+    try std.testing.expectEqual(
+        RoutingTable.PutResult.updated,
+        try table.upsertVerified(&.{ .node_id = moved, .address = new_address }, &fakeRecord(moved, new_address, 2), 1, .outgoing),
+    );
+    for (2..RoutingTable.bucket_size + 1) |salt| {
+        const id = nodeAtDistance(256, @intCast(salt));
+        const address = address4(10, 0, 0, @intCast(salt), 9000);
+        _ = try table.upsertVerified(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 2, .outgoing);
+    }
+    const candidate = nodeAtDistance(256, 40);
+    const candidate_address = address4(10, 0, 1, 1, 9000);
+    try expectPending(
+        try table.upsertVerified(&.{ .node_id = candidate, .address = candidate_address }, &fakeRecord(candidate, candidate_address, 1), 3, .outgoing),
+        &moved,
+    );
+    try std.testing.expectEqual(RoutingTable.ResolveResult{ .replaced = candidate }, try table.resolveRevalidation(&moved, false, 4));
+    try std.testing.expect(!table.contains(&moved));
+    for (1..3) |salt| {
+        const id = nodeAtDistance(251, @intCast(salt));
+        const address = address4(1, 2, 4, @intCast(100 + salt), 20302);
+        try std.testing.expectEqual(
+            RoutingTable.PutResult.inserted,
+            try table.upsertVerified(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 5, .outgoing),
+        );
+    }
+}
+
+test "randomized routing updates preserve membership and subnet quota invariants" {
+    const distances = [_]u16{ 256, 255, 254, 253, 252, 251, 200 };
+    const ids_per_distance = 20;
+    const pool_size = distances.len * ids_per_distance;
+    var ids: [pool_size]types.NodeId = undefined;
+    var addresses: [pool_size]types.Address = undefined;
+    var sequences: [pool_size]u64 = @splat(1);
+    for (&ids, &addresses, 0..) |*id, *address, index| {
+        id.* = nodeAtDistance(distances[index / ids_per_distance], @intCast(index % ids_per_distance + 1));
+        address.* = address4(10, 0, @intCast(index / 256), @intCast(index % 256 + 1), 9000);
+    }
+    var table: RoutingTable = undefined;
+    try table.init(std.testing.allocator, @splat(0));
+    defer table.deinit(std.testing.allocator);
+    var prng = std.Random.DefaultPrng.init(0x7461_626c_6573_6565);
+    const random = prng.random();
+    var pending_results: usize = 0;
+    var replacements: usize = 0;
+    var address_limits: usize = 0;
+    for (0..3_000) |step| {
+        errdefer std.debug.print("randomized routing step {d}\n", .{step});
+        const now_ms: u64 = step;
+        const index = random.uintLessThan(usize, pool_size);
+        if (random.uintLessThan(u8, 4) == 0) {
+            const subnet = random.uintLessThan(u8, 4);
+            const host = random.intRangeAtMost(u8, 1, 250);
+            addresses[index] = if (random.boolean())
+                address4(23, 55, subnet, host, 9000)
+            else
+                address4(10, 1, subnet, host, 9000);
+            sequences[index] += 1;
+        }
+        const peer = types.Endpoint{ .node_id = ids[index], .address = addresses[index] };
+        const record = fakeRecord(ids[index], addresses[index], sequences[index]);
+        const put: RoutingTable.Error!?RoutingTable.PutResult = switch (random.uintLessThan(u8, 6)) {
+            0 => if (table.addKnown(&peer, &record)) |_| null else |err| err,
+            1 => if (table.upsertContact(&peer, &record)) |result| result else |err| err,
+            2, 3 => if (table.upsertVerified(&peer, &record, now_ms, if (random.boolean()) .outgoing else .incoming)) |result| result else |err| err,
+            4 => blk: {
+                if (table.get(&ids[index])) |entry| _ = table.markUnresponsive(&ids[index], entry.last_verified_ms);
+                break :blk null;
+            },
+            else => blk: {
+                const target = table.revalidationTarget() orelse break :blk null;
+                if (random.uintLessThan(u8, 4) == 0) {
+                    table.abandonRevalidation(&target.peer.node_id);
+                    break :blk null;
+                }
+                const resolved = try table.resolveRevalidation(&target.peer.node_id, random.boolean(), now_ms);
+                replacements += @intFromBool(resolved == .replaced);
+                break :blk null;
+            },
+        };
+        if (put) |result| {
+            if (result) |value| pending_results += @intFromBool(value == .pending);
+        } else |err| switch (err) {
+            error.AddressLimit => address_limits += 1,
+            error.IncomingLimit => {},
+            else => return err,
+        }
+        try expectRoutingInvariants(&table);
+    }
+    try std.testing.expect(pending_results > 0);
+    try std.testing.expect(replacements > 0);
+    try std.testing.expect(address_limits > 0);
+}
+
+const QuotaSlot = struct { bucket: usize, address: types.Address };
+
+fn expectRoutingInvariants(table: *const RoutingTable) !void {
+    var slots: [RoutingTable.table_capacity + RoutingTable.bucket_count]QuotaSlot = undefined;
+    var slot_count: usize = 0;
+    var resident: [RoutingTable.table_capacity]types.NodeId = undefined;
+    var cursor: usize = 0;
+    var iterator = table.iterate(&cursor);
+    while (iterator.next()) |entry| {
+        try std.testing.expectEqual(entry.peer.node_id, entry.record.node_id);
+        for (resident[0..slot_count]) |seen| try std.testing.expect(!std.mem.eql(u8, &seen, &entry.peer.node_id));
+        resident[slot_count] = entry.peer.node_id;
+        slots[slot_count] = .{ .bucket = routingBucket(&table.local_id, &entry.peer.node_id), .address = entry.peer.address };
+        slot_count += 1;
+    }
+    try std.testing.expectEqual(table.count(), slot_count);
+    for (table.pending, 0..) |pending, bucket| {
+        const candidate = pending orelse continue;
+        try std.testing.expect(!table.contains(&candidate.entry.peer.node_id));
+        try std.testing.expect(table.contains(&candidate.replace_id));
+        try std.testing.expectEqual(bucket, routingBucket(&table.local_id, &candidate.entry.peer.node_id));
+        slots[slot_count] = .{ .bucket = bucket, .address = candidate.entry.peer.address };
+        slot_count += 1;
+    }
+    for (slots[0..slot_count]) |slot| {
+        if (address_policy.isLan(slot.address)) continue;
+        var bucket_matches: usize = 0;
+        var table_matches: usize = 0;
+        for (slots[0..slot_count]) |other| {
+            if (!address_policy.sameSubnet(slot.address, other.address)) continue;
+            table_matches += 1;
+            bucket_matches += @intFromBool(other.bucket == slot.bucket);
+        }
+        try std.testing.expect(bucket_matches <= RoutingTable.bucket_subnet_limit);
+        try std.testing.expect(table_matches <= RoutingTable.table_subnet_limit);
+    }
+}
+
+fn routingBucket(local_id: *const types.NodeId, node_id: *const types.NodeId) usize {
+    const distance = types.logDistance(local_id, node_id);
+    const folded = types.distance_max - RoutingTable.bucket_count;
+    return if (distance <= folded) 0 else distance - folded - 1;
 }
