@@ -33,7 +33,7 @@ pub fn processSyncAggregate(
     sync_aggregate: *const SyncAggregate,
     verify_signatures: bool,
 ) !void {
-    const committee_indices = @as(*const [preset.SYNC_COMMITTEE_SIZE]ValidatorIndex, @ptrCast(try epoch_cache.current_sync_committee_indexed.get().getValidatorIndices()));
+    const committee_indices = try epoch_cache.current_sync_committee_indexed.get().getValidatorIndices();
     const sync_committee_bits = sync_aggregate.sync_committee_bits;
     const signature = sync_aggregate.sync_committee_signature;
 
@@ -90,13 +90,13 @@ pub fn processSyncAggregate(
         if (try sync_committee_bits.get(i)) {
             // Positive rewards for participants
             if (index == proposer_index) {
-                proposer_balance += sync_participant_reward;
+                proposer_balance = try std.math.add(u64, proposer_balance, sync_participant_reward);
             } else {
                 try increaseBalance(fork, state, index, sync_participant_reward);
             }
 
             // Proposer reward
-            proposer_balance += sync_proposer_reward;
+            proposer_balance = try std.math.add(u64, proposer_balance, sync_proposer_reward);
             proposer_rewards.sync_aggregate += sync_proposer_reward;
         } else {
             // Negative rewards for non participants
@@ -130,7 +130,7 @@ pub fn getSyncCommitteeSignatureSet(
     const participant_indices_: []const ValidatorIndex = if (participant_indices) |indices|
         indices
     else blk: {
-        const committee_indices = @as(*const [preset.SYNC_COMMITTEE_SIZE]ValidatorIndex, @ptrCast(try epoch_cache.current_sync_committee_indexed.get().getValidatorIndices()));
+        const committee_indices = try epoch_cache.current_sync_committee_indexed.get().getValidatorIndices();
         break :blk sync_aggregate.sync_committee_bits.intersectValues(ValidatorIndex, committee_indices, &participant_buf);
     };
     // When there's no participation we consider the signature valid and just ignore it

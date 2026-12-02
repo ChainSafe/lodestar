@@ -36,7 +36,7 @@ test "BitListTreeView get/set roundtrip" {
 
     var expected_root: [32]u8 = undefined;
     var view_root: [32]u8 = undefined;
-    try Bits.hashTreeRoot(allocator, &expected, &expected_root);
+    try Bits.hashTreeRoot(&expected, &expected_root);
     try view.hashTreeRoot(&view_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
 }
@@ -271,7 +271,7 @@ test "BitListTreeView multi-chunk" {
 
     var expected_root: [32]u8 = undefined;
     var view_root: [32]u8 = undefined;
-    try Bits.hashTreeRoot(allocator, &value, &expected_root);
+    try Bits.hashTreeRoot(&value, &expected_root);
     try view.hashTreeRoot(&view_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
 }
@@ -350,7 +350,7 @@ test "BitListTreeView remainder edge cases (1 and 255)" {
 
         var expected_root: [32]u8 = undefined;
         var view_root: [32]u8 = undefined;
-        try Bits.hashTreeRoot(allocator, &value, &expected_root);
+        try Bits.hashTreeRoot(&value, &expected_root);
         try view.hashTreeRoot(&view_root);
         try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
     }
@@ -394,7 +394,7 @@ test "BitListTreeView full-chunk edge cases (remainder=0)" {
 
         var expected_root: [32]u8 = undefined;
         var view_root: [32]u8 = undefined;
-        try Bits.hashTreeRoot(allocator, &value, &expected_root);
+        try Bits.hashTreeRoot(&value, &expected_root);
         try view.hashTreeRoot(&view_root);
         try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
     }
