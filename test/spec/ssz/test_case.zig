@@ -297,19 +297,11 @@ pub fn validTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir, meta_f
     // test merkleization
 
     var root_actual_oneshot: [32]u8 = undefined;
-    if (comptime ssz.isFixedType(ST)) {
-        try ST.hashTreeRoot(value_expected, &root_actual_oneshot);
-    } else {
-        try ST.hashTreeRoot(allocator, value_expected, &root_actual_oneshot);
-    }
+    try ST.hashTreeRoot(value_expected, &root_actual_oneshot);
     try std.testing.expectEqualSlices(u8, &root_expected, &root_actual_oneshot);
 
     var root_actual_serialized: [32]u8 = undefined;
-    if (comptime ssz.isFixedType(ST)) {
-        try ST.serialized.hashTreeRoot(serialized_expected, &root_actual_serialized);
-    } else {
-        try ST.serialized.hashTreeRoot(allocator, serialized_expected, &root_actual_serialized);
-    }
+    try ST.serialized.hashTreeRoot(serialized_expected, &root_actual_serialized);
     try std.testing.expectEqualSlices(u8, &root_expected, &root_actual_serialized);
 
     const Hasher = ssz.Hasher(ST);

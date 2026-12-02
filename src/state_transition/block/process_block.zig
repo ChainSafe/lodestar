@@ -65,7 +65,7 @@ pub fn processBlock(
     // Build slashings cache against the *current* latest_block_header slot (pre-header update).
     try buildSlashingsCacheIfNeeded(allocator, state, slashings_cache);
     var timer = time.start(io);
-    try processBlockHeader(fork, allocator, epoch_cache, state, block_type, block);
+    try processBlockHeader(fork, epoch_cache, state, block_type, block);
     try metrics.state_transition.process_block_step.observe(
         .{ .step = .processBlockHeader },
         time.durationSeconds(time.since(io, timer)),
@@ -108,12 +108,12 @@ pub fn processBlock(
                             );
                         }
                         var root: Root = undefined;
-                        try types.capella.Withdrawals.hashTreeRoot(allocator, &actual_withdrawals, &root);
+                        try types.capella.Withdrawals.hashTreeRoot(&actual_withdrawals, &root);
                         break :blk root;
                     },
                     .blinded => block.body().executionPayloadHeader().inner.withdrawals_root,
                 };
-                try processWithdrawals(fork, allocator, state, withdrawals_result, payload_withdrawals_root, opts.diagnostics);
+                try processWithdrawals(fork, state, withdrawals_result, payload_withdrawals_root, opts.diagnostics);
                 try metrics.state_transition.process_block_step.observe(
                     .{ .step = .processWithdrawals },
                     time.durationSeconds(time.since(io, timer)),
