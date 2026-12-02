@@ -2220,25 +2220,25 @@ export class ForkChoice implements IForkChoice {
 
   /**
    * Add a validator's latest message to the tracked votes.
-   * Always sync voteCurrentIndices and voteNextIndices so that it'll not throw in computeDeltas()
+   * Keep voteCurrentIndices and voteNextIndices the same length, as required by computeDeltas().
    *
-   * Modified for Gloas to accept slot and payloadPresent.
-   * Spec: gloas/fork-choice.md#modified-update_latest_messages
-   *
-   * For backward compatibility with Fulu (pre-Gloas):
-   * - Accepts both epoch-derived and slot parameters
-   * - payloadPresent defaults to true for Fulu (payloads embedded in blocks)
+   * Callers pass the attestation slot on every fork. Before Gloas, votes are compared by epoch
+   * and the caller passes FULL (Fulu embeds the payload in the block). From Gloas, votes are
+   * compared by slot and the caller passes the payload status supported by the attestation.
+   * https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/gloas/fork-choice.md#modified-update_latest_messages
    */
   private addLatestMessage(
     validatorIndex: ValidatorIndex,
     nextSlot: Slot,
-    nextRoot: RootHex,
+    nextRoot: RootHex | null,
     nextPayloadStatus: PayloadStatus
   ): void {
-    // should not happen, attestation is validated before this step
-    // Get the node index for the voted block
-    const nextIndex = this.protoArray.getNodeIndexByRootAndStatus(nextRoot, nextPayloadStatus);
+    // A null root means the queued vote's block was pruned after validation. If the vote is newer,
+    // NULL_VOTE_INDEX lets computeDeltas remove the previous vote's weight without crediting a new block.
+    const nextIndex =
+      nextRoot === null ? NULL_VOTE_INDEX : this.protoArray.getNodeIndexByRootAndStatus(nextRoot, nextPayloadStatus);
     if (nextIndex === undefined) {
+      // A supplied root must resolve to the node for the attestation's payload status.
       throw new Error(`Could not find proto index for nextRoot ${nextRoot} with payloadStatus ${nextPayloadStatus}`);
     }
 
@@ -2273,18 +2273,16 @@ export class ForkChoice implements IForkChoice {
       if (slot < currentSlot) {
         this.queuedAttestations.delete(slot);
         for (const [blockRoot, validatorVotes] of byRoot.entries()) {
-          const blockRootHex = blockRoot;
+          const nextRoot = this.protoArray.hasBlock(blockRoot) ? blockRoot : null;
           for (const [validatorIndex, payloadStatus] of validatorVotes.entries()) {
             // equivocatingIndices was checked in onAttestation
-            this.addLatestMessage(validatorIndex, slot, blockRootHex, payloadStatus);
+            this.addLatestMessage(validatorIndex, slot, nextRoot, payloadStatus);
           }
 
-          if (slot === currentSlot - 1) {
+          if (nextRoot !== null && slot === currentSlot - 1) {
             this.queuedAttestationsPreviousSlot += validatorVotes.size;
           }
         }
-      } else {
-        break;
       }
     }
   }
