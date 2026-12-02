@@ -1,14 +1,11 @@
 const std = @import("std");
 
 const isBasicType = @import("type/type_kind.zig").isBasicType;
-const isFixedType = @import("type/type_kind.zig").isFixedType;
 const isBitListType = @import("type/bit_list.zig").isBitListType;
 const h = @import("hashing");
 
 pub fn Hasher(comptime ST: type) type {
     return struct {
-        // pub fn hashTreeRoot(allocator: std.mem.Allocator, value: *const ST.Type, out: *[32]u8) !void {}
-
         pub fn init(allocator: std.mem.Allocator) !HasherData {
             switch (ST.kind) {
                 .vector => {
@@ -82,8 +79,8 @@ pub fn Hasher(comptime ST: type) type {
                 }
             } else {
                 switch (ST.kind) {
-                    .progressive_list, .progressive_bit_list => {
-                        try ST.hashTreeRoot(scratch.allocator, value, out);
+                    .progressive_list, .progressive_bit_list, .progressive_container, .compatible_union => {
+                        try ST.hashTreeRoot(value, out);
                     },
                     .list => {
                         const chunk_count = ST.chunkCount(value);
@@ -125,16 +122,6 @@ pub fn Hasher(comptime ST: type) type {
                             try Hasher(field.type).hash(&scratch.children.?[i], field_value_ptr, &scratch.chunks.items[i]);
                         }
                         try h.merkleize(@ptrCast(scratch.chunks.items), ST.chunk_depth, out);
-                    },
-                    .progressive_container => {
-                        if (comptime isFixedType(ST)) {
-                            try ST.hashTreeRoot(value, out);
-                        } else {
-                            try ST.hashTreeRoot(scratch.allocator, value, out);
-                        }
-                    },
-                    .compatible_union => {
-                        try ST.hashTreeRoot(scratch.allocator, value, out);
                     },
                     else => unreachable,
                 }

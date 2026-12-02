@@ -2114,10 +2114,8 @@ pub fn getExpectedWithdrawals(self: *BeaconStateView) !js.Value {
     const env = js.env();
     const cached_state = try self.acquireState();
     defer self.finishState();
-    const allocator = cached_state.allocator;
     const fork_seq = cached_state.state.forkSeq();
 
-    // We also check this within the native fn itself but this lets us avoid allocating an `AutoHashMap` early.
     if (fork_seq.lt(.capella)) {
         return throwNullAs(js.Value, "INVALID_FORK", "getExpectedWithdrawals only supported capella+");
     }
@@ -2127,9 +2125,6 @@ pub fn getExpectedWithdrawals(self: *BeaconStateView) !js.Value {
         .withdrawals = ct.capella.Withdrawals.Type.initBuffer(&withdrawals_buf),
     };
 
-    var withdrawal_balances = std.AutoHashMap(ct.primitive.ValidatorIndex.Type, usize).init(allocator);
-    defer withdrawal_balances.deinit();
-
     switch (fork_seq) {
         inline .capella, .deneb, .electra, .fulu, .gloas, .heze => |f| {
             try st.getExpectedWithdrawals(
@@ -2137,7 +2132,6 @@ pub fn getExpectedWithdrawals(self: *BeaconStateView) !js.Value {
                 cached_state.epoch_cache,
                 cached_state.state.castToFork(f),
                 &withdrawals_result,
-                &withdrawal_balances,
             );
         },
         else => unreachable,

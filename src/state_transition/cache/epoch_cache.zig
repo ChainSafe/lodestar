@@ -31,6 +31,7 @@ const getSeed = @import("../utils/seed.zig").getSeed;
 const computeProposers = @import("../utils/seed.zig").computeProposers;
 const SyncCommitteeCacheRc = @import("./sync_committee_cache.zig").SyncCommitteeCacheRc;
 const SyncCommitteeCacheAllForks = @import("./sync_committee_cache.zig").SyncCommitteeCache;
+const SyncCommitteeValidatorIndices = @import("./sync_committee_cache.zig").SyncCommitteeValidatorIndices;
 const computeSyncParticipantReward = @import("../utils/sync_committee.zig").computeSyncParticipantReward;
 const computeBaseRewardPerIncrement = @import("../utils/sync_committee.zig").computeBaseRewardPerIncrement;
 const computeSyncPeriodAtEpoch = @import("../utils/epoch.zig").computeSyncPeriodAtEpoch;
@@ -915,7 +916,7 @@ pub const EpochCache = struct {
         }
     }
 
-    pub fn rotateSyncCommitteeIndexed(self: *EpochCache, next_sync_committee_indices: []const ValidatorIndex) !void {
+    pub fn rotateSyncCommitteeIndexed(self: *EpochCache, next_sync_committee_indices: *const SyncCommitteeValidatorIndices) !void {
         var next_sync_committee_indexed = try SyncCommitteeCacheAllForks.initValidatorIndices(self.allocator, next_sync_committee_indices);
         errdefer next_sync_committee_indexed.deinit();
 
@@ -930,7 +931,7 @@ pub const EpochCache = struct {
     }
 
     /// this is used at fork boundary from phase0 to altair
-    pub fn setSyncCommitteesIndexed(self: *EpochCache, next_sync_committee_indices: []const ValidatorIndex) !void {
+    pub fn setSyncCommitteesIndexed(self: *EpochCache, next_sync_committee_indices: *const SyncCommitteeValidatorIndices) !void {
         // both current and next sync committee are set to the same value at fork boundary
         const next_sync_committee_indexed_rc = blk: {
             var next_sync_committee_indexed = try SyncCommitteeCacheAllForks.initValidatorIndices(self.allocator, next_sync_committee_indices);

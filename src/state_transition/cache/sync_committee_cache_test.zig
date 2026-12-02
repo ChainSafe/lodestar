@@ -3,11 +3,13 @@
 const std = @import("std");
 const ValidatorIndex = @import("consensus_types").primitive.ValidatorIndex.Type;
 const SyncCommitteeCache = @import("sync_committee_cache.zig").SyncCommitteeCache;
+const SyncCommitteeValidatorIndices = @import("sync_committee_cache.zig").SyncCommitteeValidatorIndices;
+const SYNC_COMMITTEE_SIZE = @import("preset").preset.SYNC_COMMITTEE_SIZE;
 
 test "memory_safety: initValidatorIndices should release cloned indices on init failure" {
-    const indices = [_]ValidatorIndex{ 0, 1, 2 };
+    const indices = [_]ValidatorIndex{ 0, 1, 2 } ++ [_]ValidatorIndex{0} ** (SYNC_COMMITTEE_SIZE - 3);
     try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
-        fn run(allocator: std.mem.Allocator, input: []const ValidatorIndex) !void {
+        fn run(allocator: std.mem.Allocator, input: *const SyncCommitteeValidatorIndices) !void {
             var cache = try SyncCommitteeCache.initValidatorIndices(allocator, input);
             defer cache.deinit();
             try std.testing.expectEqualSlices(ValidatorIndex, input, try cache.getValidatorIndices());

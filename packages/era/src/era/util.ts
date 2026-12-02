@@ -60,6 +60,26 @@ export function parseEraName(filename: string): {configName: string; eraNumber: 
   };
 }
 
+/** Empty block slots store zero or a relative offset pointing to byte zero. */
+export function isEmptyBlockOffset(offset: number, recordStart: number): boolean {
+  return offset === 0 || offset === -recordStart;
+}
+
+/**
+ * Return the offset of the group's Version entry.
+ */
+export function getEraGroupStart(index: EraIndices): number {
+  if (index.blocksIndex) {
+    const {offsets, recordStart} = index.blocksIndex;
+    for (const offset of offsets) {
+      if (!isEmptyBlockOffset(offset, recordStart)) {
+        return recordStart + offset - E2STORE_HEADER_SIZE;
+      }
+    }
+  }
+  return index.stateIndex.recordStart + index.stateIndex.offsets[0] - E2STORE_HEADER_SIZE;
+}
+
 /**
  * Read all indices from an era file, ordered oldest group first.
  */
@@ -70,9 +90,7 @@ export async function readAllEraIndices(fh: FileHandle): Promise<EraIndices[]> {
   while (end > E2STORE_HEADER_SIZE) {
     const index = await readEraIndexes(fh, end);
     indices.push(index);
-    end = index.blocksIndex
-      ? index.blocksIndex.recordStart + index.blocksIndex.offsets[0] - E2STORE_HEADER_SIZE
-      : index.stateIndex.recordStart + index.stateIndex.offsets[0] - E2STORE_HEADER_SIZE;
+    end = getEraGroupStart(index);
   }
   return indices.reverse();
 }
