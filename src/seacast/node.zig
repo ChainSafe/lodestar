@@ -2,7 +2,7 @@
 //!
 //! Every table is allocated in `init` and nothing allocates after it. The
 //! host passes the time into every call, drains the output queues
-//! (`popDecodeJob`, `popUnverified`, `popDelivery`, `popPenalty`,
+//! (`popDecodeJob`, `popUnverified`, `popCancelled`, `popDelivery`, `popPenalty`,
 //! `popUnreachable`, `popEvidence`, `popRelease`), writes what
 //! `nextToSend` gives for the peers `nextWritablePeer` names, and calls
 //! `advance` when `nextDeadline` is due.
@@ -28,7 +28,7 @@
 //!
 //! What a peer has a table hold is charged to its node's account before it
 //! is kept (rule R10; `state.Accounts`): `addStanding`, `listOffer`,
-//! `noteAsked`, `admitDeferred` and the like are the only way into those
+//! `reserveAsk`, `admitDeferred` and the like are the only way into those
 //! tables.
 
 const std = @import("std");
@@ -115,15 +115,14 @@ pub const PacedGossip = struct {
 /// after its own begins no sooner.
 pub const gossip_batch_count: usize = 3;
 
-/// When an ask was last sent, and the account it is charged to.
-pub const Asked = struct {
-    at: Timestamp,
-    account: u32,
-};
+pub const Reservation = state.Reservation;
 
 /// Where a chunk whose verdict is awaited is: in the line for the host, or
 /// with it.
-pub const JobState = enum { free, queued, out };
+pub const JobState = enum { free, queued, void, out, cancelling, cancelled };
+
+/// No job: the end of the line of cancelled jobs.
+pub const no_job: u32 = std.math.maxInt(u32);
 
 /// Stale jobs one `popUnverified` disposes of before it answers.
 pub const pop_unverified_bound: usize = 32;
@@ -165,7 +164,7 @@ const Sizes = struct {
     claims: usize,
     offers: usize,
     tried: usize,
-    asked_at: usize,
+    reserved: usize,
     promises: usize,
     asked_parked: usize,
     last_resort_armed: usize,
@@ -262,7 +261,7 @@ const Sizes = struct {
             .claims = cap.max_groups,
             .offers = cap.max_asks,
             .tried = cap.max_ask_peers,
-            .asked_at = cap.max_asks,
+            .reserved = cap.max_asks,
             .promises = cap.max_ask_peers,
             .asked_parked = cap.max_asks,
             .last_resort_armed = cap.max_asks,
@@ -379,6 +378,13 @@ const Reclaim = struct {
     gossip_cursor: GossipHistory.Cursor = .{},
     unverified: collections.DequeSweep = .{},
     held_samples: collections.DequeSweep = .{},
+    /// The next place of `verify_jobs` the pass looks at for a job the
+    /// host has that is to be cancelled.
+    jobs_cursor: u32 = 0,
+    /// A job the host has may have ceased to be awaited since the pass
+    /// last began to look at them: it looks again, in this lap or the
+    /// next.
+    jobs_dirty: bool = false,
     /// Budget put by for a step that is done whole or not at all.
     credit: u32 = 0,
 
@@ -500,8 +506,10 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// Charged: `listOffer`, `unlistOffer`, `dropOfferList`.
         offers: PreallocMap(Ask, Announcers),
         tried: AskPeers(Timestamp, .tried),
-        /// Charged: `noteAsked`, `dropAsked`.
-        asked_at: PreallocMap(Ask, Asked),
+        /// Charged: `reserveAsk`, `releaseAsk`.
+        reserved: PreallocMap(Ask, Reservation),
+        /// The bytes kept free for the answers of `reserved`.
+        reserved_bytes: usize = 0,
         /// The timer of each open promise.
         promises: AskPeers(Token, .promises),
         asked_parked: PeerSets(GroupIndex),
@@ -534,6 +542,12 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         joins_pass: bool = false,
         joins_retry: bool = false,
         joins_moving: bool = false,
+        /// A peer's entry in a table of the join announcements was
+        /// refused (`Peer.joins_dirty`), and the heartbeat has had the
+        /// relations looked through for such peers.
+        joins_dirty: bool = false,
+        joins_rescan: bool = false,
+        joins_scanning: bool = false,
         held_back: PreallocMap(GroupIndex, Ask),
         /// Groups with offers taken in over the IHAVE limits: their asks
         /// are the next heartbeat's.
@@ -590,8 +604,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// (`Group.tell_next`, `Group.beyond_next`).
         busy: PreallocSet(GroupId),
         /// The groups the domain can tell of since `onGroupsAuthenticated`
+        /// and the authorities installed since `onAuthorityInstalled`
         /// whose chunks and ties are still being taken up.
-        authing: PreallocMap(GroupId, groups_mod.Authing),
+        authing: PreallocMap(groups_mod.Waited, groups_mod.Authing),
         auth_pass: groups_mod.AuthPass = .{},
         /// Chunks waiting for the domain's word on their group, by id.
         /// Charged: `admitDeferred`, `takeDeferred`.
@@ -607,10 +622,18 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         verifying: PreallocMap(ChunkId, u32),
         /// The number of the next job handed out: none has it twice.
         next_job: u64 = 1,
+        /// The jobs the host has that it is to stop, not yet told
+        /// (`popCancelled`): the first proof's by its place, the decode's
+        /// by its place in `decode_out` (`VerifyJob.next`, `Lease.next`).
+        verify_cancels: u32 = no_job,
+        decode_cancels: u32 = no_job,
         /// What tells this node's tokens from another node's
         /// (`NodeConfig.instance`).
         instance: u64,
-        tied: PreallocMap(PairKey, Bitmap),
+        /// The ties, each by what its copies wait for, charged to the
+        /// sender's node (`groups.zig` `tie`, `endTie`); and by sender
+        /// and group, the indices it is tied at for whatever reason.
+        tied: PreallocMap(groups_mod.TieKey, Bitmap),
         tied_bits: PreallocMap(PairKey, Bitmap),
         /// Groups without a header that a peer has named in HAVEs and
         /// offers, with the heartbeat each lapses at.
@@ -662,7 +685,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// (`Stored.leases`).
         decode_out: PreallocMap(u64, Lease),
         leases: PreallocMap(struct { u64, u32 }, u32),
-        deliveries: PreallocDeque(Delivery),
+        deliveries: PreallocDeque(Rebuilt),
         penalties: PreallocDeque(host.Penalty),
         penalties_dropped: u64 = 0,
         /// Holdings written without the claim of the whole group they
@@ -711,11 +734,22 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             leases: u32 = 0,
             audit: u32 = 0,
         };
+        /// An object rebuilt that waits for `popDelivery`, with the record
+        /// it was rebuilt under.
+        pub const Rebuilt = struct {
+            token: GroupToken,
+            object: Buffer,
+        };
         /// A decode the host has: the record it was handed out for and
         /// the number of buffers leased with it.
+        /// `state`: `out`, awaited; `cancelling`, to be stopped, the host
+        /// not yet told; `cancelled`, the host told and its word awaited
+        /// (`onCancelled`).
         pub const Lease = struct {
             token: GroupToken,
             count: u32,
+            state: JobState = .out,
+            next: u32 = no_job,
         };
         const Drain = struct {
             stored: usize = 0,
@@ -733,12 +767,16 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             /// A probed claimant whose copy came while this one is being
             /// verified: it answers the probe at the verdict.
             claimant: ?GenerationPeerId = null,
+            /// The next of the jobs to cancel (`verify_cancels`).
+            next: u32 = no_job,
             chunk: Chunk = undefined,
         };
         /// A chunk waiting for the domain's word, with when it is dropped,
         /// the connection it came from and the account it is charged to.
         pub const Deferred = struct {
             until: Timestamp,
+            /// What the chunk's type said this copy waits for.
+            authority: ?types.Authority,
             peer: GenerationPeerId,
             account: u32,
             chunk: Chunk,
@@ -779,10 +817,13 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             self.claims_unsent = 0;
             self.buffers_kept = 0;
             self.next_job = 1;
+            self.verify_cancels = no_job;
+            self.decode_cancels = no_job;
             self.instance = tableSeed(config.hash_seed, 0x3000) +% config.instance;
             self.drain = null;
             self.auth_pass = .{};
             self.proofs_async = false;
+            self.reserved_bytes = 0;
             self.samples_wake = false;
             self.samples_pass = .{};
             self.samples_trim = false;
@@ -794,6 +835,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             self.joins_pass = false;
             self.joins_retry = false;
             self.joins_moving = false;
+            self.joins_dirty = false;
+            self.joins_rescan = false;
+            self.joins_scanning = false;
             self.reclaim_pass = .{};
             self.advances = 0;
             self.turn = 0;
@@ -904,8 +948,11 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             limits[@intFromEnum(Charge.named)] = Fit.of(config.max_pending_groups, any);
             limits[@intFromEnum(Charge.wanted)] = Fit.of(config.max_pending_groups, any);
             limits[@intFromEnum(Charge.ties)] = Fit.of(config.max_pending_groups, any);
+            limits[@intFromEnum(Charge.rejected)] = Fit.of(cap.peerShare(@max(1, cap.max_seen_ids / 8)), any);
             limits[@intFromEnum(Charge.provisional)] =
                 Fit.of(cap.peerShare(cap.max_unverified_chunks), cap.max_unverified_per_peer);
+            limits[@intFromEnum(Charge.served)] = Fit.of(cap.peerShare(cap.max_seen_ids), any);
+            limits[@intFromEnum(Charge.parks)] = Fit.of(cap.peerShare(cap.max_kept_parks), any);
             return .{
                 .held = limits,
                 .ledgers = .{
@@ -1008,11 +1055,23 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             }
         }
 
-        /// Ends `peer`'s connection (seacast-lite.md 8.1). Nothing more is
-        /// sent to it or taken from it; what the tables hold of it goes as
-        /// `advance` clears them.
-        pub fn disconnectPeer(self: *Self, peer: PeerId, now: Timestamp) void {
+        /// The handle of `peer`'s connection: what the host keeps from
+        /// `connectPeer` on, and gives with what it reports of the
+        /// connection later (`disconnectPeer`, `setWriting`). `peer` is
+        /// below `max_peers`.
+        pub fn peerHandle(self: *const Self, peer: PeerId) GenerationPeerId {
+            assert(peer < self.closing.len);
+            return self.slots.stamp(peer);
+        }
+
+        /// Ends the connection `handle` names (seacast-lite.md 8.1). Nothing
+        /// more is sent to it or taken from it; what the tables hold of it
+        /// goes as `advance` clears them. A handle of a connection that
+        /// closed since, whatever connection has its peer id now, changes
+        /// nothing.
+        pub fn disconnectPeer(self: *Self, handle: GenerationPeerId, now: Timestamp) void {
             self.tick(now);
+            const peer = self.slots.resolve(handle) orelse return;
             assert(peer < self.closing.len);
             if (self.slots.contains(peer)) self.refundQueued(peer);
             const slot = self.slots.close(peer) orelse return;
@@ -1083,8 +1142,10 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
 
         // The writer's side
 
-        pub fn setWriting(self: *Self, peer: PeerId, is_writing: bool) void {
-            assert(peer < self.closing.len);
+        /// `handle`: of the connection whose writer says so. One of a
+        /// connection that closed since changes nothing.
+        pub fn setWriting(self: *Self, handle: GenerationPeerId, is_writing: bool) void {
+            const peer = self.slots.resolve(handle) orelse return;
             self.sends.setWriting(peer, is_writing);
         }
 
@@ -1162,6 +1223,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             for (rpc.wants.constSlice()) |want| {
                 if (self.linkedAndJoined(peer, want.group.type_id, catalog)) wants.push(want) catch unreachable;
             }
+            result.probes.more = !last;
             const answers = self.onWant(peer, wants.constSlice(), &result.probes, now, catalog);
             // A GRAFT's answer goes on its own, in the order of the link's
             // relation messages (4.1).
@@ -1255,7 +1317,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             if (!self.busy.isEmpty() or self.auth_pass.active or self.samples_wake) return true;
             if (self.samples_pass.running or self.samples_trim) return true;
             if (self.joins_pass or !self.joins_pending.isEmpty()) return true;
-            if (self.joins_retry or self.joins_moving) return true;
+            if (self.joins_retry or self.joins_moving or self.joins_rescan) return true;
             if (self.standing_done != self.standing_due) return true;
             return !self.ready_groups.isEmpty() and !self.decode_jobs.isFull();
         }
@@ -1455,11 +1517,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                     if (!armed.eql(fired.token)) return;
                     record.asks_timer = null;
                     if (self.ended(&group)) return;
-                    record.asks_next = 0;
-                    _ = self.busy.insert(group) catch {
-                        record.asks_next = null;
-                        _ = self.held_groups.insert(group) catch {};
-                    };
+                    self.retryGroup(group, record);
                 },
                 .resample => |due| {
                     self.resample(due.group, due.index, due.peer, due.first, fired.token, now, catalog);
@@ -1551,10 +1609,13 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
 
         /// Level 2 of a group is due. The job's buffers are leased to the
         /// host until it answers `onDecoded` with the job's token
-        /// (`host.DecodeJob`). Null: no job can be handed out now. One
-        /// whose lease has no room waits, first in the line, for the
-        /// answers to those the host has.
-        pub fn popDecodeJob(self: *Self) ?DecodeJob {
+        /// (`host.DecodeJob`). The job's chunks are written to `into`,
+        /// the host's own, which is no shorter than the most chunks a
+        /// group of a joined type has: the job names nothing of the
+        /// node's that a later call could change. Null: no job can be
+        /// handed out now. One whose lease has no room waits, first in
+        /// the line, for the answers to those the host has.
+        pub fn popDecodeJob(self: *Self, into: []Chunk) ?DecodeJob {
             const bound = self.decode_jobs.len;
             for (0..bound) |_| {
                 const token = self.decode_jobs.front().?.*;
@@ -1567,9 +1628,12 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                     _ = self.decode_jobs.popFront();
                     continue;
                 };
+                const inputs = self.decode_in_scratch.constSlice();
+                assert(into.len >= inputs.len);
                 if (!self.leaseInputs(token)) return null;
                 _ = self.decode_jobs.popFront();
-                return .{ .token = token, .shape = shape, .chunks = self.decode_in_scratch.constSlice() };
+                @memcpy(into[0..inputs.len], inputs);
+                return .{ .token = token, .shape = shape, .chunks = into[0..inputs.len] };
             }
             return null;
         }
@@ -1613,16 +1677,133 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             }
         }
 
+        /// The decode `token` names, if the host has it: handed out, and
+        /// neither answered nor acknowledged as cancelled since.
+        fn leaseOf(self: *Self, token: DecodeToken) ?*Lease {
+            if (token.node != self.instance) return null;
+            const lease = self.decode_out.getMut(token.job) orelse return null;
+            if (lease.token.generation != token.generation or !lease.token.group.eql(&token.group)) return null;
+            return lease;
+        }
+
         /// The host answered the decode `token` names: the buffers leased
         /// with it are the node's alone again. Nothing for a token that
-        /// names no decode the host has.
+        /// names no decode the host has, and nothing for a decode that
+        /// was cancelled: its lease ends at `onCancelled`.
         pub fn endLease(self: *Self, token: DecodeToken) void {
-            if (token.node != self.instance) return;
-            const lease = self.decode_out.get(token.job) orelse return;
-            if (lease.token.generation != token.generation or !lease.token.group.eql(&token.group)) return;
+            const lease = self.leaseOf(token) orelse return;
+            if (lease.state != .out) return;
             const count = lease.count;
             _ = self.decode_out.remove(token.job);
             self.returnLeases(token.job, count);
+        }
+
+        /// The decode `job` is not awaited any more: if the host has it,
+        /// it is told to stop it (`popCancelled`). The buffers leased with
+        /// it stay leased until the host says it has (`onCancelled`).
+        pub fn cancelDecode(self: *Self, job: u64) void {
+            const slot = self.decode_out.slotOf(job) orelse return;
+            const lease = &self.decode_out.atSlot(slot).value;
+            if (lease.state != .out) return;
+            lease.state = .cancelling;
+            lease.next = self.decode_cancels;
+            self.decode_cancels = @intCast(slot);
+        }
+
+        /// The first proof in `slot`, which the host has, is not awaited
+        /// any more. It is taken off the record of what is being verified
+        /// at once: its id, its charge and its part of a provisional
+        /// place. Its buffer and its place stay the job's until the host
+        /// says its worker has stopped (`popCancelled`, `onCancelled`).
+        pub fn cancelJob(self: *Self, slot: u32) void {
+            const job = &self.verify_jobs.buf[slot];
+            assert(job.state == .out);
+            self.detachJob(slot);
+            job.state = .cancelling;
+            job.next = self.verify_cancels;
+            self.verify_cancels = slot;
+            self.provisionalJobDone(&job.token);
+            assert(self.jobOut(.{ .node = self.instance, .slot = slot, .generation = job.generation }) == null);
+        }
+
+        /// Whether the job in `slot`, which has its chunk's id, gives way
+        /// to a new copy of the chunk: it is of a connection that closed
+        /// or of a record that is its group's no more (rule R5), and so
+        /// is not held against a later lifetime of the id. One the host
+        /// has is cancelled; one in the line is given up there, its
+        /// buffer released, and leaves its place when the line comes to
+        /// it.
+        pub fn jobGivesWay(self: *Self, slot: u32) bool {
+            const job = &self.verify_jobs.buf[slot];
+            if (!self.staleJob(job)) return false;
+            switch (job.state) {
+                .out => self.cancelJob(slot),
+                .queued => {
+                    self.detachJob(slot);
+                    job.state = .void;
+                    self.provisionalJobDone(&job.token);
+                    self.releaseBuffer(job.chunk.frame);
+                },
+                .free, .void, .cancelling, .cancelled => unreachable,
+            }
+            return true;
+        }
+
+        /// A job the host is to stop: it was handed out and is awaited no
+        /// more, its group having ended or its connection closed. The
+        /// host stops the job's worker and then answers `onCancelled`
+        /// with what this gave. Each job is given once. Null: none.
+        pub fn popCancelled(self: *Self) ?host.Cancelled {
+            if (self.verify_cancels != no_job) {
+                const slot = self.verify_cancels;
+                const job = &self.verify_jobs.buf[slot];
+                assert(job.state == .cancelling);
+                job.state = .cancelled;
+                self.verify_cancels = job.next;
+                job.next = no_job;
+                return .{ .verify = .{ .node = self.instance, .slot = slot, .generation = job.generation } };
+            }
+            if (self.decode_cancels == no_job) return null;
+            const entry = self.decode_out.atSlot(self.decode_cancels);
+            const lease = &entry.value;
+            assert(lease.state == .cancelling);
+            lease.state = .cancelled;
+            self.decode_cancels = lease.next;
+            lease.next = no_job;
+            return .{ .decode = .{
+                .node = self.instance,
+                .group = lease.token.group,
+                .generation = lease.token.generation,
+                .job = entry.key,
+            } };
+        }
+
+        /// The host's word that the worker of a job `popCancelled` gave
+        /// has stopped and reads the job's buffers no more: a first
+        /// proof's buffer is the host's again (`popRelease`) and its place
+        /// is free; a decode's lease ends. Taken once, for a job that was
+        /// given by `popCancelled` and not acknowledged since: `false`
+        /// for any other token, and nothing is changed.
+        pub fn onCancelled(self: *Self, cancelled: host.Cancelled) bool {
+            switch (cancelled) {
+                .verify => |token| {
+                    if (token.node != self.instance or token.slot >= self.verify_jobs.len) return false;
+                    const job = &self.verify_jobs.buf[token.slot];
+                    if (job.state != .cancelled or job.generation != token.generation) return false;
+                    job.state = .free;
+                    self.verify_free.push(token.slot) catch unreachable;
+                    self.releaseBuffer(job.chunk.frame);
+                    return true;
+                },
+                .decode => |token| {
+                    const lease = self.leaseOf(token) orelse return false;
+                    if (lease.state != .cancelled) return false;
+                    const count = lease.count;
+                    _ = self.decode_out.remove(token.job);
+                    self.returnLeases(token.job, count);
+                    return true;
+                },
+            }
         }
 
         /// The next chunk whose proof the host is to check: of a
@@ -1636,6 +1817,10 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 const queued = self.unverified.popFront() orelse return .empty;
                 const slot = queued orelse continue;
                 const job = &self.verify_jobs.buf[slot];
+                if (job.state == .void) {
+                    self.freeVoid(slot);
+                    continue;
+                }
                 assert(job.state == .queued);
                 if (self.staleJob(job)) {
                     self.disposeUnverified(slot);
@@ -1664,8 +1849,34 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             self.releaseBuffer(job.chunk.frame);
         }
 
-        /// The job `token` names, if the host has it: handed out, and not
-        /// answered since.
+        /// The line came to a job that was given up in it: its place is
+        /// free.
+        fn freeVoid(self: *Self, slot: u32) void {
+            assert(self.verify_jobs.buf[slot].state == .void);
+            self.verify_jobs.buf[slot].state = .free;
+            self.verify_free.push(slot) catch unreachable;
+        }
+
+        /// Takes the job in `slot` off the record of what is being
+        /// verified: its id, its charge and its claimant.
+        fn detachJob(self: *Self, slot: u32) void {
+            const job = &self.verify_jobs.buf[slot];
+            assert(job.state == .queued or job.state == .out);
+            const of_id = self.verifying.remove(job.chunk.cached_id);
+            assert(of_id != null and of_id.? == slot);
+            self.accounts.giveBack(.unverified, job.account, job.bytes);
+            job.claimant = null;
+        }
+
+        /// Has the reclaim pass look, from now on and within two laps, at
+        /// every job the host has for one to cancel.
+        pub fn scanJobs(self: *Self) void {
+            self.reclaim_pass.jobs_dirty = true;
+            self.reclaim_pass.active = true;
+        }
+
+        /// The job `token` names, if the host has it: handed out, and
+        /// neither answered nor cancelled since.
         pub fn jobOut(self: *const Self, token: types.JobToken) ?u32 {
             if (token.node != self.instance or token.slot >= self.verify_jobs.len) return null;
             const job = &self.verify_jobs.buf[token.slot];
@@ -1678,12 +1889,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// chunk, hands the buffer over or releases it.
         pub fn freeJob(self: *Self, slot: u32) VerifyJob {
             const job = self.verify_jobs.buf[slot];
-            assert(job.state != .free);
-            const of_id = self.verifying.remove(job.chunk.cached_id);
-            assert(of_id != null and of_id.? == slot);
-            self.accounts.giveBack(.unverified, job.account, job.bytes);
+            self.detachJob(slot);
             self.verify_jobs.buf[slot].state = .free;
-            self.verify_jobs.buf[slot].claimant = null;
             self.verify_free.push(slot) catch unreachable;
             return job;
         }
@@ -1699,10 +1906,33 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             return record;
         }
 
+        /// The next object rebuilt, for the application's level 3. One
+        /// whose group ended or was dropped while it waited is not
+        /// given: its buffer goes back by `popRelease`.
         pub fn popDelivery(self: *Self) ?Delivery {
-            const delivery = self.deliveries.popFront() orelse return null;
-            self.buffers_kept -= 1;
-            return delivery;
+            const bound = self.deliveries.len;
+            for (0..bound) |_| {
+                const waiting = self.deliveries.popFront().?;
+                const record = self.groups.resolve(waiting.token) orelse {
+                    self.releaseBuffer(waiting.object);
+                    continue;
+                };
+                if (record.state != .complete or self.expired(&waiting.token.group)) {
+                    self.releaseBuffer(waiting.object);
+                    continue;
+                }
+                record.delivery_out = true;
+                self.buffers_kept -= 1;
+                return .{
+                    .token = .{
+                        .node = self.instance,
+                        .group = waiting.token.group,
+                        .generation = waiting.token.generation,
+                    },
+                    .object = waiting.object,
+                };
+            }
+            return null;
         }
 
         pub fn popPenalty(self: *Self) ?host.Penalty {
@@ -1764,6 +1994,14 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             self.releaseBuffer(frame);
         }
 
+        /// Whether a job in `job_state` holds its chunk's buffer.
+        fn holdsBuffer(job_state: JobState) bool {
+            return switch (job_state) {
+                .free, .void => false,
+                .queued, .out, .cancelling, .cancelled => true,
+            };
+        }
+
         /// Whether two handles are one buffer.
         pub fn sameHandle(a: *const Buffer, b: *const Buffer) bool {
             return std.meta.eql(a.*, b.*);
@@ -1812,15 +2050,19 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             assert(leased == lent and lent == self.leases.len());
             var jobs: usize = 0;
             var queued: usize = 0;
+            var live: usize = 0;
+            var placed: usize = 0;
             for (self.verify_jobs.constSlice()) |*job| {
-                jobs += @intFromBool(job.state != .free);
-                queued += @intFromBool(job.state == .queued);
+                jobs += @intFromBool(holdsBuffer(job.state));
+                queued += @intFromBool(job.state == .queued or job.state == .void);
+                live += @intFromBool(job.state == .queued or job.state == .out);
+                placed += @intFromBool(job.state != .free);
             }
             var lined: usize = 0;
             var line = self.unverified.iterator();
             while (line.next()) |slot| lined += @intFromBool(slot.* != null);
-            assert(lined == queued and jobs == self.verifying.len());
-            assert(jobs + self.verify_free.len == self.verify_jobs.len);
+            assert(lined == queued and live == self.verifying.len());
+            assert(placed + self.verify_free.len == self.verify_jobs.len);
             const holds = self.stored.len() + self.pending.len() + jobs + self.deliveries.len + self.evidence.len;
             assert(self.buffers_kept == holds + self.releases.len);
         }
@@ -1851,7 +2093,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 while (at.jobs < self.verify_jobs.len) {
                     defer at.jobs += 1;
                     const job = &self.verify_jobs.buf[at.jobs];
-                    if (job.state != .free) break :found job.chunk.frame;
+                    if (holdsBuffer(job.state)) break :found job.chunk.frame;
                 }
                 assert(self.buffers_kept == 0);
                 return null;
@@ -1883,6 +2125,21 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             if (self.dropped(group) or self.ended(group)) return null;
             const chunk = self.chunks.get(.{ group.*, index }) orelse return null;
             return chunk.*;
+        }
+
+        /// The host's word on the length the chunk stored at `(group,
+        /// index)` is written at, as it prepares the frame for the wire
+        /// (`ChunkMsg.wire_len`): what the window is charged for the
+        /// writes of it from now on, a write already made keeping what it
+        /// was charged. `false`: no such chunk is stored.
+        pub fn setWireLen(self: *Self, group: *const GroupId, index: u32, wire_len: u32) bool {
+            const chunk = self.chunks.getMut(.{ group.*, index }) orelse return false;
+            chunk.wire_len = wire_len;
+            const own: GroupIndex = .{ chunk.group, chunk.index };
+            if (self.chunks.getMut(own)) |canonical| {
+                if (std.mem.eql(u8, &canonical.cached_id, &chunk.cached_id)) canonical.wire_len = wire_len;
+            }
+            return true;
         }
 
         /// Whether `group` is open with one chunk: what is owed of it is
@@ -2040,14 +2297,20 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             }
         }
 
-        pub fn tieRoom(self: *const Self, peer: PeerId, group: *const GroupId, index: u32) bool {
+        pub fn tieRoom(
+            self: *const Self,
+            peer: PeerId,
+            group: *const GroupId,
+            index: u32,
+            authority: ?types.Authority,
+        ) bool {
             if (index >= max_bitmap_bits) return false;
             if (self.groups.get(group)) |record| {
                 if (record.hdr) |shape| {
                     if (index >= shape.n) return false;
                 }
             }
-            if (self.tied.containsKey(.{ peer, group.* })) return true;
+            if (self.tied.containsKey(.{ peer, group.*, authority })) return true;
             return self.slots.contains(peer) and self.accounts.hasRoom(peer, .ties);
         }
 
@@ -2064,23 +2327,33 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// tables hold of it goes as `advance` clears them. While too many
         /// groups are being cleared the group ends in place: its record
         /// stays, marked, and keeps it out as the tombstone would, until
-        /// the upkeep finds room to clear it. `error.Full`, with nothing
-        /// changed: there is no room and the group has no record to mark.
+        /// the upkeep finds room to clear it. `error.Full`: there is no
+        /// room and the group has no record to mark; its provisional
+        /// place is given up all the same.
         pub fn retireGroup(self: *Self, group: GroupId, until: Timestamp) Error!void {
+            // The group's provisional place goes whatever room there is:
+            // no job handed out under it is acted on from here on.
+            self.dropProvisional(&group);
+            if (self.groups.get(&group)) |record| {
+                if (record.decode_job != 0) self.cancelDecode(record.decode_job);
+            }
             if (!self.canRetire(&group)) {
                 const record = self.groups.getMut(&group) orelse return error.Full;
-                self.dropProvisional(&group);
-                if (record.ended_until == null) record.ended_until = until;
+                if (record.ended_until == null) {
+                    record.ended_until = until;
+                    self.scanJobs();
+                }
                 if (record.reconsider_timer) |timer| _ = self.timers.cancel(timer);
                 record.reconsider_timer = null;
                 if (record.asks_timer) |timer| _ = self.timers.cancel(timer);
                 record.asks_timer = null;
                 record.asks_next = null;
+                record.asks_again = false;
+                record.asks_held = false;
                 record.reconsider_at = null;
                 assert(self.expired(&group) and self.ended(&group));
                 return;
             }
-            self.dropProvisional(&group);
             _ = self.ready_groups.remove(group);
             _ = self.busy.remove(group);
             if (self.groups.remove(&group)) |record| {
@@ -2199,6 +2472,26 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             return claim;
         }
 
+        /// Records how the node of `key` did with the asks of its group. A
+        /// record the node had not is charged to it: no node takes the
+        /// table from the others by the groups it offers (rule R10).
+        /// `false`: the table or the node's share is full.
+        pub fn putPark(self: *Self, key: @FieldType(Self, "kept_parks").Key, value: state.Provider) bool {
+            if (self.kept_parks.getMut(key)) |kept| {
+                kept.* = value;
+                return true;
+            }
+            if (!self.kept_parks.hasRoom(key)) return false;
+            self.accounts.chargeNode(key[0], .parks) catch return false;
+            _ = self.kept_parks.put(key, value) catch unreachable;
+            return true;
+        }
+
+        pub fn dropPark(self: *Self, key: @FieldType(Self, "kept_parks").Key) void {
+            if (self.kept_parks.remove(key) == null) return;
+            self.accounts.releaseNode(key[0], .parks);
+        }
+
         /// Lists `peer` as an announcer of `ask`, charged to its node.
         /// `false`: it was listed. `error.Full`: the ask has
         /// `max_offers_per_ask` announcers, or the table or the node's
@@ -2233,27 +2526,52 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             for (announcers.constSlice()) |peer| self.accounts.release(peer, .offers);
         }
 
-        /// Records that `ask` was sent at `now`, on `peer`'s offer: charged
-        /// to its node when the ask has no time on record, and counted in
-        /// its group's `asks_open`.
-        pub fn noteAsked(self: *Self, ask: Ask, peer: PeerId, now: Timestamp) Error!void {
-            if (self.asked_at.getMut(ask)) |asked| {
-                asked.at = now;
-                return;
-            }
-            if (!self.slots.contains(peer) or !self.asked_at.hasRoom(ask)) return error.Full;
+        /// Reserves the one ask of `ask` for `peer`, queued, with `bytes`
+        /// kept for its answer until `deadline`: charged to the peer's
+        /// node and counted in its group's `asks_open`. `error.Full`: the
+        /// ask is reserved already, or the table or the node's share is
+        /// full.
+        pub fn reserveAsk(self: *Self, ask: Ask, peer: PeerId, bytes: usize, deadline: Timestamp) Error!void {
+            assert(bytes <= Reservation.max_bytes);
+            if (!self.slots.contains(peer) or !self.reserved.hasRoom(ask)) return error.Full;
+            if (self.reserved.containsKey(ask)) return error.Full;
             try self.accounts.charge(peer, .asked);
             const account = self.accounts.bound(peer).?;
-            _ = self.asked_at.put(ask, .{ .at = now, .account = account }) catch unreachable;
+            self.accounts.at(account).asked_bytes += bytes;
+            self.reserved_bytes += bytes;
+            _ = self.reserved.put(ask, .{
+                .peer = self.slots.stamp(peer),
+                .deadline = deadline,
+                .account = account,
+                .held = .{ .bytes = @intCast(bytes), .state = .queued },
+            }) catch unreachable;
             if (self.groups.getMut(&ask.group)) |record| record.asks_open +|= 1;
         }
 
-        /// Whether `ask` had a time on record.
-        pub fn dropAsked(self: *Self, ask: Ask) bool {
-            const asked = self.asked_at.remove(ask) orelse return false;
-            self.accounts.releaseAt(asked.account, .asked);
-            if (self.groups.getMut(&ask.group)) |record| record.asks_open -|= 1;
+        /// Gives back what a reservation held, its record gone already.
+        pub fn unchargeAsk(self: *Self, group: *const GroupId, kept: *const Reservation) void {
+            const bytes: usize = kept.held.bytes;
+            assert(self.reserved_bytes >= bytes);
+            self.reserved_bytes -= bytes;
+            const account = self.accounts.at(kept.account);
+            assert(account.asked_bytes >= bytes);
+            account.asked_bytes -= bytes;
+            self.accounts.releaseAt(kept.account, .asked);
+            if (self.groups.getMut(group)) |record| record.asks_open -|= 1;
+        }
+
+        /// Whether `ask` was reserved.
+        pub fn releaseAsk(self: *Self, ask: Ask) bool {
+            const kept = self.reserved.remove(ask) orelse return false;
+            self.unchargeAsk(&ask.group, &kept);
             return true;
+        }
+
+        /// The peer `ask` is reserved for, if its connection is open
+        /// still.
+        pub fn reservedFor(self: *const Self, ask: Ask) ?PeerId {
+            const kept = self.reserved.get(ask) orelse return null;
+            return self.slots.resolve(kept.peer);
         }
 
         /// The answers served to `peer`'s node since the heartbeat.
@@ -2279,7 +2597,13 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// the peer's node, together or not at all (rule R7). `false`: the
         /// id waits already, and nothing is kept. `error.Full`: nothing is
         /// kept, and nobody is to blame.
-        pub fn admitDeferred(self: *Self, peer: PeerId, chunk: Chunk, until: Timestamp) Error!bool {
+        pub fn admitDeferred(
+            self: *Self,
+            peer: PeerId,
+            chunk: Chunk,
+            authority: ?types.Authority,
+            until: Timestamp,
+        ) Error!bool {
             const id = chunk.cached_id;
             if (self.pending.containsKey(id)) return false;
             const size = host.bufferLen(Buffer, &chunk.frame);
@@ -2289,7 +2613,13 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             try self.keepBuffer();
             errdefer self.buffers_kept -= 1;
             const stamp = self.slots.stamp(peer);
-            const deferred: Deferred = .{ .until = until, .peer = stamp, .account = account, .chunk = chunk };
+            const deferred: Deferred = .{
+                .until = until,
+                .authority = authority,
+                .peer = stamp,
+                .account = account,
+                .chunk = chunk,
+            };
             _ = try self.pending.put(id, deferred);
             return true;
         }
@@ -2358,6 +2688,10 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             if (K == ChunkId) return self.groupGone(&GroupId.ofChunkId(key));
             if (K == Ask) return self.groupGone(&key.group);
             if (K == PeerId) return self.peerGone(key.*);
+            if (K == groups_mod.Waited) return switch (key.*) {
+                .group => |*group| self.groupGone(group),
+                .authority => false,
+            };
             switch (@typeInfo(K)) {
                 .@"struct" => |info| {
                     if (!info.is_tuple) @compileError("no reading of key " ++ @typeName(K));
@@ -2461,6 +2795,10 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 node.accounts.release(key[0], .ties);
             }
 
+            fn rejectedId(node: *Self, _: anytype, value: anytype) void {
+                node.accounts.releaseAt(value.account, .rejected);
+            }
+
             fn name(node: *Self, key: anytype, _: anytype) void {
                 node.releaseNamed(key[0], &key[1]);
             }
@@ -2486,7 +2824,14 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 node.accounts.release(key[0], .probe_answers);
             }
 
+            fn served(node: *Self, key: anytype, _: anytype) void {
+                node.accounts.releaseNode(key[0], .served);
+            }
+
             fn asked(node: *Self, _: anytype, value: anytype) void {
+                const bytes: usize = value.held.bytes;
+                node.reserved_bytes -= bytes;
+                node.accounts.at(value.account).asked_bytes -= bytes;
                 node.accounts.releaseAt(value.account, .asked);
             }
         };
@@ -2495,7 +2840,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
 
         const plain_tables = [_][]const u8{
             "known_id",
-            "serve_count",
             "held_back",
             "held_groups",
             "probe_asks",
@@ -2504,7 +2848,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             "rsample_asked",
             "rsamples",
             "seen_ids",
-            "rejected_ids",
             "ready_groups",
             "busy",
             "authing",
@@ -2527,12 +2870,14 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             .{ "retry_armed", Hooks.timer },
             .{ "sample_armed", Hooks.sampleWait },
             .{ "tied", Hooks.tie },
+            .{ "rejected_ids", Hooks.rejectedId },
             .{ "named", Hooks.name },
             .{ "wanted_groups", Hooks.wanted },
             .{ "unwanted", Hooks.unwantedId },
             .{ "probe_waiting_of", Hooks.probeWaiting },
             .{ "probe_answers", Hooks.probeAnswer },
-            .{ "asked_at", Hooks.asked },
+            .{ "reserved", Hooks.asked },
+            .{ "serve_count", Hooks.served },
         };
 
         const other_steps = [_][]const u8{
@@ -2546,6 +2891,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             "held_samples",
             "pending",
             "unverified",
+            "verify_out",
             "gossip",
             "batches",
             "groups",
@@ -2622,7 +2968,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                     now: Timestamp,
 
                     fn keep(step: @This(), key: *const @FieldType(Self, "kept_parks").Key, kept: *state.Provider) bool {
-                        return step.now < kept.until and !step.node.keyGone(key);
+                        if (step.now < kept.until and !step.node.keyGone(key)) return true;
+                        step.node.accounts.releaseNode(key[0], .parks);
+                        return false;
                     }
                 };
                 const step: Step = .{ .node = self, .now = now };
@@ -2675,12 +3023,29 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 const Step = struct {
                     fn visit(node: *Self, waiting: *?u32) void {
                         const slot = waiting.* orelse return;
+                        if (node.verify_jobs.buf[slot].state == .void) {
+                            node.freeVoid(slot);
+                            waiting.* = null;
+                            return;
+                        }
                         if (!node.staleJob(&node.verify_jobs.buf[slot])) return;
                         node.disposeUnverified(slot);
                         waiting.* = null;
                     }
                 };
                 return pass.unverified.step(&self.unverified, budget, self, Step.visit);
+            } else if (comptime eql(u8, name, "verify_out")) {
+                // A job the host has, of a connection that closed or a
+                // record that is its group's no more, is cancelled.
+                if (pass.jobs_cursor == 0) pass.jobs_dirty = false;
+                while (pass.jobs_cursor < self.verify_jobs.len) : (pass.jobs_cursor += 1) {
+                    if (budget.* == 0) return false;
+                    budget.* -= 1;
+                    const job = &self.verify_jobs.buf[pass.jobs_cursor];
+                    if (job.state == .out and self.staleJob(job)) self.cancelJob(pass.jobs_cursor);
+                }
+                pass.jobs_cursor = 0;
+                return true;
             } else if (comptime eql(u8, name, "gossip")) {
                 const Step = struct {
                     fn keep(node: *Self, group: *const GroupId) bool {
@@ -2795,7 +3160,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 steps += 1;
             }
             var cost = slots + slots / 64 + steps;
-            cost += self.held_samples.capacity() + self.unverified.capacity();
+            cost += self.held_samples.capacity() + self.unverified.capacity() + self.verify_jobs.len;
             cost += self.gossip_history.windows.len * self.gossip_history.windows[0].capacity();
             cost += gossip_batch_count * batchCost();
             const q = &self.sends.queue.slots[0];
@@ -2840,7 +3205,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 }
             }
             pass.active = self.closing_count > 0 or !self.expiring.isEmpty() or
-                !self.sends.cancelled.isEmpty() or self.leaving_count > 0;
+                !self.sends.cancelled.isEmpty() or self.leaving_count > 0 or pass.jobs_dirty;
         }
 
         const queue_methods = queue.Methods(Self);
@@ -2887,6 +3252,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const onValidated = groups_methods.onValidated;
         pub const fill = groups_methods.fill;
         pub const deferChunk = groups_methods.deferChunk;
+        pub const endTie = groups_methods.endTie;
+        pub const onAuthorityInstalled = groups_methods.onAuthorityInstalled;
         pub const tie = groups_methods.tie;
         pub const tiedToRoot = groups_methods.tiedToRoot;
         pub const onGroupsAuthenticated = groups_methods.onGroupsAuthenticated;
@@ -2899,6 +3266,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const startDecode = groups_methods.startDecode;
         pub const onDecoded = groups_methods.onDecoded;
         pub const openProven = groups_methods.openProven;
+        pub const importStep = groups_methods.importStep;
         pub const tokenLive = groups_methods.tokenLive;
         pub const dropProvisional = groups_methods.dropProvisional;
         pub const provisionalJobDone = groups_methods.provisionalJobDone;
@@ -2959,6 +3327,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const ledger = pull_methods.ledger;
         pub const promiseDue = pull_methods.promiseDue;
         pub const noteWritten = pull_methods.noteWritten;
+        pub const askQueuedFor = pull_methods.askQueuedFor;
+        pub const holdGroup = pull_methods.holdGroup;
+        pub const retryGroup = pull_methods.retryGroup;
         pub const noteProven = pull_methods.noteProven;
         pub const parked = pull_methods.parked;
         pub const lastResort = pull_methods.lastResort;
@@ -3005,6 +3376,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const onPaceTick = gossip_methods.onPaceTick;
         pub const announceJoins = gossip_methods.announceJoins;
         pub const joinsDrained = gossip_methods.joinsDrained;
+        pub const joinRefused = gossip_methods.joinRefused;
         pub const sendGossip = gossip_methods.sendGossip;
         pub const expireHeartbeatTtls = gossip_methods.expireHeartbeatTtls;
     };

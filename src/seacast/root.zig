@@ -56,6 +56,7 @@ pub const Rpc = message.Rpc;
 pub const Want = message.Want;
 
 pub const Advance = host.Advance;
+pub const Cancelled = host.Cancelled;
 pub const Catalog = host.Catalog;
 pub const DecodeJob = host.DecodeJob;
 pub const Delivery = host.Delivery;

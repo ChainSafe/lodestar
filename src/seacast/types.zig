@@ -4,6 +4,8 @@ const bitmap = @import("bitmap.zig");
 const Bitmap = bitmap.Bitmap;
 
 pub const Bytes32 = [32]u8;
+/// What a copy of a chunk waits for, as its type names it (`host.Check`).
+pub const Authority = Bytes32;
 
 /// `group (35B: type, key, index LE) || index (4B LE) || content (20B)`
 /// (seacast-bindings.md 1.3).
@@ -118,7 +120,6 @@ pub const PenaltyReason = enum {
     invalid_chunk_level1,
     invalid_have_bitmap,
     asked_for_claimed_chunk,
-    unanswered_claim_probe,
 };
 
 /// A group's index count `N` and its threshold `K`, from its header.
@@ -194,6 +195,14 @@ pub const DecodeToken = struct {
     group: GroupId,
     generation: u64,
     job: u64,
+};
+
+/// An object handed to the host for its level 3: the record it was rebuilt
+/// under. `node`: as in `JobToken`.
+pub const DeliveryToken = struct {
+    node: u64,
+    group: GroupId,
+    generation: u64,
 };
 
 /// What `onValidated` did with a verdict. `kept`: the node keeps the

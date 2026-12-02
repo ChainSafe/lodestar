@@ -112,7 +112,7 @@ test "links follow the joins" {
     try testing.expect(w.node.isLinked(3, object_type));
     try testing.expectEqual(@as(usize, 0), w.take(3).joins);
 
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     var linked = w.node.peersOf(w.node.links(object_type));
     try testing.expectEqual(@as(?PeerId, 2), linked.next());
     try testing.expectEqual(@as(?PeerId, 3), linked.next());
@@ -677,7 +677,7 @@ test "a set of peers is read of the connections that are open" {
     try linkAll(&w, 3);
     for (1..4) |peer| graft(&w, @intCast(peer), 0, 0, .both, false);
     try testing.expectEqual(@as(usize, 3), w.node.countOf(w.node.inPushers(object_type, 0, 0)));
-    w.node.disconnectPeer(2, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(2), w.now);
     // The tables still hold the peer until they are cleared.
     try testing.expect(w.node.push_in.contains(.{ 2, object_type, 0, 0 }));
     try testing.expectEqual(@as(usize, 2), w.node.countOf(w.node.inPushers(object_type, 0, 0)));

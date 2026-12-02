@@ -84,8 +84,7 @@ const Host = struct {
         for (shards[0..n], 0..) |*shard, i| {
             const index: u32 = @intCast(i);
             const frame = try gpa.alloc(u8, payload.frameLen(&self.group, index));
-            const written = codec.writeFrame(&named, &self.group, index, frame);
-            shard.* = Parts.CodecType.chunkOf(&written, frame);
+            shard.* = codec.writeFrame(&named, &self.group, index, frame, frame);
             try self.keep(frame);
         }
         const group = shards[0].group;
@@ -135,7 +134,8 @@ const Host = struct {
             }
         }
         for (0..8) |_| {
-            const job = self.node.popDecodeJob() orelse break;
+            var inputs: [16]Chunk = undefined;
+            const job = self.node.popDecodeJob(&inputs) orelse break;
             const token = job.token;
             try codec.beginDecode(&self.group, job.chunks);
             try testing.expectEqual(segment.Step.complete, self.group.run());
@@ -151,8 +151,7 @@ const Host = struct {
                 const index: u32 = @intCast(i);
                 if (self.group.wasGiven(index)) continue;
                 const frame = try gpa.alloc(u8, payload.frameLen(&self.group, index));
-                const written = codec.writeFrame(&self.named, &self.group, index, frame);
-                chunk.* = Parts.CodecType.chunkOf(&written, frame);
+                chunk.* = codec.writeFrame(&self.named, &self.group, index, frame, frame);
                 made[i] = true;
             }
             const result = try self.node.onDecoded(token, object, rebuilt[0..n], now, catalog);
@@ -302,8 +301,13 @@ fn expectDelivery(options: Options) !void {
         try testing.expectEqual(@as(usize, 0), receiver.decodes);
         try testing.expect(receiver.delivered == null);
         receiver.chain.install(named.beacon_block_root, named.slot, group_id);
+        // The copies that came wait for the block they name; the group's
+        // offers, for the domain's word on it.
+        try testing.expect(!receiver.node.pending.isEmpty());
+        try receiver.node.onAuthorityInstalled(named.beacon_block_root, net.now, receiver.parts.catalog());
         try receiver.node.onGroupsAuthenticated(&.{group}, net.now, receiver.parts.catalog());
         for (0..40) |_| try net.round();
+        try testing.expect(receiver.node.pending.isEmpty() and receiver.node.tied.isEmpty());
     }
 
     // The receiver has the body, decoded once, and every chunk of the
@@ -346,4 +350,128 @@ test "with its proofs checked off the chunk path" {
 test "with the block installed after the chunks came" {
     try expectDelivery(.{ .seed = 6, .late_block = true });
     try expectDelivery(.{ .seed = 7, .late_block = true, .proofs_deferred = true });
+}
+
+/// The indices of the chunks the node has for `peer`, written.
+fn chunksFor(host: *Host, peer: PeerId, now: Timestamp) !u32 {
+    var indices: u32 = 0;
+    for (0..256) |_| {
+        if (!host.node.hasPending(peer)) break;
+        const rpc = switch (host.node.nextToSend(peer, now, host.parts.catalog())) {
+            .send => |entry| entry.intoRpc(),
+            .again, .wait, .empty => continue,
+        };
+        if (rpc.chunk) |chunk| indices |= @as(u32, 1) << @intCast(chunk.index);
+    }
+    return indices;
+}
+
+/// The frame of chunk `index` of the host's group, naming `named`, comes
+/// from `from`.
+fn receiveNaming(host: *Host, from: PeerId, named: *const Context, index: u32, now: Timestamp) !void {
+    var bytes: [payload.max_frame_bytes]u8 = undefined;
+    const frame = bytes[0..payload.frameLen(&host.group, index)];
+    _ = host.parts.codec.writeFrame(named, &host.group, index, frame, frame);
+    try host.receive(from, frame, now);
+}
+
+fn linkTwo(host: *Host, now: Timestamp) !void {
+    const catalog = host.parts.catalog();
+    host.node.start(now);
+    for ([_]PeerId{ 0, 2 }) |peer| {
+        try host.node.connectPeer(peer, true, now, catalog);
+        var rpc: Node.Rpc = .{};
+        try rpc.joins.push(payload.topicJoin(payload.payload_type, fixtures.fork_digest));
+        _ = host.node.onFrame(peer, &rpc, now, catalog);
+        try testing.expect(host.node.relationAdded(peer, payload.payload_type, 0, 0, now, catalog));
+        _ = try chunksFor(host, peer, now);
+    }
+}
+
+test "a copy that names a block not installed waits for that block: it is not forwarded, and is admitted once the block installs" {
+    var host: Host = undefined;
+    try host.init(false);
+    defer host.deinit();
+    const catalog = host.parts.catalog();
+    const now: Timestamp = types.ns_per_s;
+    try linkTwo(&host, now);
+
+    var body: [4 * unit + 99]u8 = undefined;
+    var prng = std.Random.DefaultPrng.init(8);
+    prng.random().bytes(&body);
+    try host.group.beginEncode(&body);
+    try testing.expectEqual(segment.Step.complete, host.group.run());
+    const group_id = segment.groupId(&host.group.descriptor);
+    const slot: u64 = 77;
+    const group = payload.topicGroup(payload.payload_type, payload.groupKey(&group_id, slot));
+    const first: Context = .{ .slot = slot, .beacon_block_root = @splat(0xb7) };
+    const second: Context = .{ .slot = slot, .beacon_block_root = @splat(0xc1) };
+    const third: Context = .{ .slot = slot, .beacon_block_root = @splat(0xd3) };
+
+    // One block of the slot is installed, and tells of the group.
+    host.chain.install(first.beacon_block_root, slot, group_id);
+    try receiveNaming(&host, 0, &first, 0, now);
+    try testing.expect(host.node.accepted(&group, 0));
+    try testing.expectEqual(@as(u32, 1 << 0), try chunksFor(&host, 2, now));
+
+    // A copy that names another block of the slot, whose bid would commit
+    // the same group, waits for that block.
+    try receiveNaming(&host, 0, &second, 1, now);
+    try testing.expect(!host.node.accepted(&group, 1));
+    try testing.expectEqual(@as(usize, 1), host.node.pending.len());
+    try testing.expect(host.node.tiedToRoot(0, .init(group, 1)));
+    try testing.expectEqual(@as(u32, 0), try chunksFor(&host, 2, now));
+    try testing.expectEqual(@as(u32, 0), try chunksFor(&host, 0, now));
+    // The word on its group, which is told of already, does not let it in.
+    try host.node.onGroupsAuthenticated(&.{group}, now, catalog);
+    _ = host.node.advance(now, 1 << 16, catalog);
+    try testing.expect(!host.node.accepted(&group, 1) and host.node.pending.len() == 1);
+
+    host.chain.install(second.beacon_block_root, slot, group_id);
+    try host.node.onAuthorityInstalled(second.beacon_block_root, now, catalog);
+    _ = host.node.advance(now, 1 << 16, catalog);
+    try testing.expect(host.node.accepted(&group, 1) and host.node.pending.isEmpty());
+    try testing.expectEqual(@as(u32, 1 << 1), try chunksFor(&host, 2, now));
+    try testing.expect(host.node.popPenalty() == null);
+
+    // A copy that names an installed block whose bid commits another
+    // group is refused, and is its sender's.
+    var other_id = group_id;
+    other_id[0] ^= 1;
+    host.chain.install(third.beacon_block_root, slot, other_id);
+    try receiveNaming(&host, 0, &third, 2, now);
+    try testing.expect(!host.node.accepted(&group, 2) and host.node.pending.isEmpty());
+    try testing.expectEqual(@as(u32, 0), try chunksFor(&host, 2, now));
+    try testing.expect(host.node.popPenalty() != null);
+
+    host.node.auditBuffers();
+    try testing.expectEqual(host.lent.items.len, host.node.buffers_kept);
+}
+
+test "nothing is kept of a group whose slot has left the live window, though its block is installed" {
+    var host: Host = undefined;
+    try host.init(false);
+    defer host.deinit();
+    const now: Timestamp = types.ns_per_s;
+    try linkTwo(&host, now);
+
+    var body: [2 * unit]u8 = undefined;
+    var prng = std.Random.DefaultPrng.init(9);
+    prng.random().bytes(&body);
+    try host.group.beginEncode(&body);
+    try testing.expectEqual(segment.Step.complete, host.group.run());
+    const group_id = segment.groupId(&host.group.descriptor);
+    const slot: u64 = 77;
+    const group = payload.topicGroup(payload.payload_type, payload.groupKey(&group_id, slot));
+    const named: Context = .{ .slot = slot, .beacon_block_root = @splat(0xb7) };
+    host.chain.install(named.beacon_block_root, slot, group_id);
+    host.chain.last_live = slot - 1;
+
+    try receiveNaming(&host, 0, &named, 0, now);
+    const unknown: Context = .{ .slot = slot, .beacon_block_root = @splat(0xee) };
+    try receiveNaming(&host, 0, &unknown, 1, now);
+    try testing.expect(!host.node.accepted(&group, 0) and host.node.groupState(&group) == null);
+    try testing.expect(host.node.pending.isEmpty() and host.node.tied.isEmpty() and host.node.provisional.isEmpty());
+    try testing.expectEqual(@as(usize, 0), host.node.buffers_kept);
+    try testing.expect(host.node.popPenalty() == null);
 }

@@ -83,6 +83,10 @@ pub const OwedGroup = struct {
     epoch: u64,
     /// Of an answer: what it was counted for (`message.ServeCredit`).
     credit: message.ServeCredit = .{},
+    /// Of an answer: its index. An answer that was counted for something
+    /// is owed here whatever its group's size, so that what it was
+    /// counted for stays with it (rule R11). Below `max_bitmap_bits`.
+    index: u16 = 0,
 };
 
 /// The two-lane send queue of one peer (seacast-lite.md 7, 8.2).
@@ -287,6 +291,12 @@ pub const Peer = struct {
     joins_unserved: bool = false,
     joins_drained: bool = false,
     joins_retold: bool = false,
+    /// A table of the join announcements had no room for the peer: the
+    /// relations it is in are looked through for it again, a heartbeat on
+    /// (`gossip.rescanJoins`), and `joins_refused` says the tables had
+    /// none then either.
+    joins_dirty: bool = false,
+    joins_refused: bool = false,
     /// The types the peer took its JOIN back for (`onLeave`), a bit a type
     /// id, whose relations, GRAFTs and backoffs are still being cleared,
     /// and the reclaim lap they are clean after. Such a link does not count
@@ -524,7 +534,8 @@ pub const ProbeOutcome = enum {
 pub const max_ask_spread: usize = 4;
 
 /// A node the asks of a group are given to: its account, the connection
-/// last asked, the asks given it in this run and the time of the last.
+/// last asked, the asks given it in this run and the time of the last: when
+/// it was queued, and from its write when it was written.
 pub const AskSpread = struct {
     account: u32 = Accounts.none,
     peer: PeerId = 0,
@@ -537,6 +548,25 @@ pub const AskSpread = struct {
 pub const Provider = struct {
     state: enum { asked, proven, parked },
     until: Timestamp,
+};
+
+/// The one ask of a `(group, index)` that is out, and what is kept for its
+/// answer (rule R10). `queued`: it waits unwritten with `peer`, and is
+/// taken back before another is made. `promised`: it was written and its
+/// promise is open. `written`: it was written and its promise closed with
+/// the place still empty; the answer may come until `deadline`. Until
+/// `deadline`, or while the promise is open, no other peer is asked for
+/// the index. `account` is charged for it and `bytes` are kept free for
+/// its answer; both go with the record.
+pub const Reservation = struct {
+    peer: GenerationPeerId,
+    deadline: Timestamp,
+    account: u32,
+    held: Held,
+
+    pub const State = enum(u2) { queued, written, promised };
+    pub const Held = packed struct(u32) { bytes: u30, state: State };
+    pub const max_bytes: usize = std.math.maxInt(u30);
 };
 
 /// Everything kept of one group. A field is null until it is first written.
@@ -555,7 +585,7 @@ pub const Group = struct {
     bits: [GroupBits.count]KeptBits = @splat(.unset),
     wide: ?u32 = null,
     stop_pull: ?bool = null,
-    /// The indices asked for whose ask is on record (`asked_at`).
+    /// The indices asked for whose ask is out (`Node.reserved`).
     asks_open: u16 = 0,
     /// Whether a holding of this group has gone out with `claim_all`.
     claimed_all: bool = false,
@@ -593,6 +623,9 @@ pub const Group = struct {
     ended_until: ?Timestamp = null,
     /// At `K` with no room for its decode: taken up when there is.
     ready: bool = false,
+    /// The object rebuilt under this record is with the host, and no
+    /// level 3 verdict on it was taken (`popDelivery`, `dropDelivered`).
+    delivery_out: bool = false,
     /// The next peer of the scope to tell our holding, and the next index
     /// whose standing requests past the group's count go: work an arrival
     /// left for `advance` (rule R9).
@@ -603,6 +636,22 @@ pub const Group = struct {
     /// such an ask is on no record of its own (rule R10).
     asks_timer: ?Token = null,
     asks_next: ?u32 = null,
+    /// The group's asks fell due again while the walk from `asks_next` was
+    /// under way: it goes on from where it is, and another follows it.
+    asks_again: bool = false,
+    /// The group's asks are due and no table had room to say so: the
+    /// heartbeat's pass over the groups takes them up.
+    asks_held: bool = false,
+    /// An ask of the group was kept from nodes that had proved nothing,
+    /// past their share (`pull.unprovenShare`): the first chunk of the
+    /// group that passes its proof has the group's asks taken up.
+    asks_kept: bool = false,
+    /// The next peer to count among the holders of the group, which
+    /// opened with what peers said of it on record, and where its count
+    /// is: zero before its claim, then one past the last index counted.
+    /// Work an arrival left for `advance` (rule R9).
+    import_next: ?u32 = null,
+    import_index: u32 = 0,
     /// The nodes the group's asks were last given to, each with how many
     /// since it was first given one and when it was last (`ask_spread`).
     spread: [max_ask_spread]AskSpread = @splat(.{}),
@@ -1254,6 +1303,14 @@ pub const Charge = enum {
     /// Groups whose first chunk is with the host for its proof
     /// (`Node.provisional`).
     provisional,
+    /// Ids whose proof failed (`Node.rejected_ids`).
+    rejected,
+    /// The counts of the answers served to the node, a chunk id and a
+    /// group each (`Node.serve_count`).
+    served,
+    /// What is kept of how the node did with the asks of a group
+    /// (`Node.kept_parks`).
+    parks,
 
     pub const count: usize = @typeInfo(Charge).@"enum".fields.len;
 };
@@ -1272,6 +1329,9 @@ pub const Account = struct {
     refs: u32 = 0,
     held: [Charge.count]u32 = @splat(0),
     shares: [2]Ledger.Share = @splat(.{}),
+    /// The bytes kept free for the answers to the asks charged to the node
+    /// (`Charge.asked`, `Node.reserved`).
+    asked_bytes: usize = 0,
     /// Since the last heartbeat: the answers served to the node, the ids
     /// it said it does not want, the frames of its that bore an offer and
     /// the asks made on its offers.
@@ -1468,6 +1528,26 @@ pub const Accounts = struct {
         held.* += 1;
     }
 
+    /// Charges a record of `kind` to the node `node_id`, which has an
+    /// account: a connection open, or something held. `error.Full`: the
+    /// node has its share, or no account.
+    pub fn chargeNode(self: *Accounts, node_id: NodeId, kind: Charge) Error!void {
+        const slot = self.recs.slotOf(node_id) orelse return error.Full;
+        const held = &self.at(slot).held[@intFromEnum(kind)];
+        if (held.* >= self.limit(kind)) return error.Full;
+        held.* += 1;
+    }
+
+    /// Gives back a `chargeNode`.
+    pub fn releaseNode(self: *Accounts, node_id: NodeId, kind: Charge) void {
+        self.releaseAt(self.recs.slotOf(node_id).?, kind);
+    }
+
+    pub fn countNode(self: *const Accounts, node_id: NodeId, kind: Charge) u32 {
+        const account = self.recs.get(node_id) orelse return 0;
+        return account.held[@intFromEnum(kind)];
+    }
+
     /// Gives back a `charge` made through `peer`'s id.
     pub fn release(self: *Accounts, peer: PeerId, kind: Charge) void {
         self.releaseAt(self.bound(peer).?, kind);
@@ -1489,6 +1569,23 @@ pub const Accounts = struct {
         const h = @intFromEnum(hold);
         try self.ledgers[h].reserve(&self.at(slot).shares[h], bytes);
         return slot;
+    }
+
+    /// Whether an answer of `bytes` from `peer`'s node would have room to
+    /// wait for its verdict beside what waits there now and `kept`, what
+    /// is kept free for the answers to every ask that is out: of the
+    /// node's share, what its own asks keep.
+    pub fn answerRoom(self: *const Accounts, peer: PeerId, bytes: usize, kept: Ledger.Share) bool {
+        const h = @intFromEnum(Hold.unverified);
+        const limits = &self.ledgers[h].limits;
+        if (self.ledgers[h].count +| kept.count >= limits.count) return false;
+        if (bytes > limits.bytes -| self.ledgers[h].bytes -| kept.bytes) return false;
+        const account = self.payer(peer) orelse return limits.count_per_peer > 0 and bytes <= limits.bytes_per_peer;
+        const share = &account.shares[h];
+        const asked: usize = account.held[@intFromEnum(Charge.asked)];
+        assert(account.asked_bytes == 0 or asked > 0);
+        return share.count +| asked < limits.count_per_peer and
+            bytes <= limits.bytes_per_peer -| share.bytes -| account.asked_bytes;
     }
 
     pub fn canReserve(self: *const Accounts, hold: Hold, peer: PeerId, bytes: usize) bool {

@@ -106,7 +106,11 @@ pub fn ChunkMsg(comptime Buffer: type) type {
         /// What the type's codec keeps of the chunk from its level 1 for its
         /// level 2. The node does not read it.
         memo: Bytes32 = @splat(0),
-        /// Compressed wire length of `frame` when known, else zero.
+        /// The length `frame` is written at, as the host prepares it for
+        /// the wire, when the host knows it, else zero: the frame's own
+        /// length is then what a write of it is charged. A binding that
+        /// compresses what it sends says its own compressed length, not
+        /// the one the frame came in (`Node.setWireLen`).
         wire_len: u32 = 0,
     };
 }

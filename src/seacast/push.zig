@@ -170,13 +170,19 @@ pub fn Methods(comptime Self: type) type {
                     if (node.expired(group)) return false;
                     const told = node.tellStep(group.*, record, step.budget, step.catalog);
                     const cleared = node.beyondStep(group.*, record, step.budget);
+                    const imported = node.importStep(group.*, record, step.budget);
                     var asked = true;
                     if (record.asks_next) |from| {
                         var next = from;
                         asked = node.retryLedgerStep(group.*, &next, step.budget, step.now, step.catalog);
+                        if (asked and record.asks_again) {
+                            record.asks_again = false;
+                            asked = false;
+                            next = 0;
+                        }
                         record.asks_next = if (asked) null else next;
                     }
-                    return !(told and cleared and asked);
+                    return !(told and cleared and imported and asked);
                 }
             };
             const step: Step = .{ .node = self, .budget = budget, .now = now, .catalog = catalog };
@@ -623,6 +629,7 @@ pub fn Methods(comptime Self: type) type {
         /// the node holds a chunk at are told, offered and pushed: none it
         /// could not serve.
         ///
+        /// `error.Ended` also for a group outside its domain's window.
         /// `error.Full` or `error.Ended`: nothing was kept, and every
         /// buffer is still the host's. Otherwise the node keeps the buffer
         /// of every shard.
@@ -646,6 +653,9 @@ pub fn Methods(comptime Self: type) type {
                 named.set(shard.index);
             }
             if (self.ended(&group)) return error.Ended;
+            if (shards.len > 0 and D.deadline(catalog, &group, D.context(catalog, &shards[0])) == .outside) {
+                return error.Ended;
+            }
             const interest = D.ownInterest(catalog, &group);
             if (!publishRoom(self, &group, shape, shards, &interest)) return error.Full;
 
@@ -665,7 +675,7 @@ pub fn Methods(comptime Self: type) type {
             const record = self.groups.getMut(&group).?;
             record.hdr = shape;
             record.authentic = true;
-            record.deadline = if (shards.len > 0) D.deadline(catalog, &group, D.context(catalog, &shards[0])) else null;
+            record.deadline = if (shards.len > 0) D.deadline(catalog, &group, D.context(catalog, &shards[0])).end() else null;
             if (record.known_at == null) record.known_at = now;
             record.last_activity = now;
             record.state = .complete;

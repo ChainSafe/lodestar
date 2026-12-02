@@ -242,6 +242,8 @@ pub const LabCodec = struct {
     k: u32 = 8,
     proof: ValidationResult = .accept,
     proofs_checked: usize = 0,
+    /// The most a frame of a chunk takes, if the codec says.
+    max_frame: ?usize = null,
     /// A frame of this tag fails the checks that read no data.
     bad_tag: ?u32 = null,
     /// A second index every chunk is said to fill, as a faulty `project`
@@ -253,6 +255,11 @@ pub const LabCodec = struct {
     /// A group whose key begins with an even byte at or past this one is
     /// filled together with its twin, whose key begins with the next.
     twins_from: ?u8 = null,
+    /// With `per_copy` a copy is decided by the root it names: one of
+    /// `roots` passes, `refused` fails, and any other waits for its root.
+    per_copy: bool = false,
+    roots: [2]?Bytes32 = .{ null, null },
+    refused: ?Bytes32 = null,
 
     pub fn twin(self: *const LabCodec, of: *const GroupId) ?GroupId {
         const from = self.twins_from orelse return null;
@@ -266,11 +273,20 @@ pub const LabCodec = struct {
         return .{ .n = self.n, .k = self.k };
     }
 
-    pub fn check(self: *const LabCodec, chunk: *const Chunk) bool {
+    pub fn check(self: *const LabCodec, chunk: *const Chunk) host.Check {
         if (self.bad_tag) |tag| {
-            if (chunk.frame.tag == tag) return false;
+            if (chunk.frame.tag == tag) return .reject;
         }
-        return chunk.index < self.n;
+        if (chunk.index >= self.n) return .reject;
+        if (!self.per_copy) return .accept;
+        for (self.roots) |installed| {
+            const root = installed orelse continue;
+            if (std.mem.eql(u8, &root, &chunk.memo)) return .accept;
+        }
+        if (self.refused) |root| {
+            if (std.mem.eql(u8, &root, &chunk.memo)) return .reject;
+        }
+        return .{ .@"defer" = chunk.memo };
     }
 
     pub fn checkProof(self: *LabCodec, _: *const Chunk) ValidationResult {
@@ -284,6 +300,10 @@ pub const LabCodec = struct {
 
     pub fn context(_: *const LabCodec, chunk: *const Chunk) []const u8 {
         return &chunk.memo;
+    }
+
+    pub fn maxFrameLen(self: *const LabCodec, _: TypeId) ?usize {
+        return self.max_frame;
     }
 
     pub fn project(self: *const LabCodec, chunk: *const Chunk) host.Projected {
@@ -312,6 +332,8 @@ pub const LabDomain = struct {
     rejects: bool = false,
     gate_open: bool = true,
     ends_at: ?Timestamp = null,
+    /// Every group is outside the domain's live window.
+    outside: bool = false,
     /// Groups whose gate is a header, taken once it is validated.
     cells: []const GroupId = &.{},
     header_validated: bool = false,
@@ -348,8 +370,9 @@ pub const LabDomain = struct {
         return self.gate_open;
     }
 
-    pub fn deadline(self: *const LabDomain, _: *const GroupId, _: []const u8) ?Timestamp {
-        return self.ends_at;
+    pub fn deadline(self: *const LabDomain, _: *const GroupId, _: []const u8) host.Deadline {
+        if (self.outside) return .outside;
+        return if (self.ends_at) |end| .{ .at = end } else .none;
     }
 };
 
@@ -536,6 +559,8 @@ pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime P
         policy: PolicyType = .{},
         node: NodeType,
         now: Timestamp = 1_000_000_000,
+        /// What `popDecodeJob` fills.
+        inputs: [64]Chunk = undefined,
 
         const Self = @This();
 
@@ -652,7 +677,7 @@ pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime P
         /// chunks every chunk is rebuilt, each naming the root the first
         /// names; with fewer the group is inconsistent.
         pub fn decodeNext(self: *Self) ?NodeType.Decoded {
-            const job = self.node.popDecodeJob() orelse return null;
+            const job = self.node.popDecodeJob(&self.inputs) orelse return null;
             const token = job.token;
             const n = job.shape.n;
             const first = job.chunks[0];

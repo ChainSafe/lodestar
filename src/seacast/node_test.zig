@@ -83,7 +83,7 @@ fn exercise(w: *World) !void {
 
     _ = w.advance(w.node.config.heartbeat, 64);
     w.node.onLeave(2, object_type);
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     try w.node.retireGroup(g, w.now + w.node.config.tombstone_ttl);
     w.settle();
     var released: usize = 0;
@@ -180,9 +180,10 @@ test "a closed peer is unreachable at once and its id is taken again only once i
     _ = try w.node.named.put(.{ 1, group(9) }, 3);
     _ = try w.node.sampled_from.put(.{ g, 1 }, w.now);
     _ = try w.node.rsample_asked.insert(.{ g, 2, 1 });
+    try w.node.accounts.chargeNode(w.policy.nodeId(1), .served);
     _ = try w.node.serve_count.put(.{ w.policy.nodeId(1), support.chunkId(g, 0) }, 2);
     _ = try w.node.forwarded.put(.{ w.policy.nodeId(1), object_type }, 1);
-    try testing.expect(try w.node.admitDeferred(1, support.chunkOf(group(8), 0, 100), w.now + 9));
+    try testing.expect(try w.node.admitDeferred(1, support.chunkOf(group(8), 0, 100), null, w.now + 9));
     const record = w.node.groups.getMut(&g).?;
     record.probed = old_stamp;
     record.deferred = true;
@@ -190,8 +191,8 @@ test "a closed peer is unreachable at once and its id is taken again only once i
     _ = try w.node.probe_asks.insert(.init(g, 2));
     const timers_before = w.node.timers.len();
 
-    w.node.disconnectPeer(1, w.now);
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
 
     // At once: nothing is sent to it, its window bytes are free, and the
     // writer behind it is woken.
@@ -375,9 +376,10 @@ test "an ended group is unsendable at once and cleared in steps" {
     _ = try w.node.known_id.put(.{ dead, 0 }, support.chunkId(dead, 0));
     _ = try w.node.seen_ids.insert(support.chunkId(dead, 0));
     _ = try w.node.seen_ids.insert(support.chunkId(kept, 0));
+    try w.node.accounts.chargeNode(w.policy.nodeId(2), .served);
     _ = try w.node.serve_count.put(.{ w.policy.nodeId(2), support.chunkId(dead, 0) }, 1);
-    _ = try w.node.kept_parks.put(.{ w.policy.nodeId(2), dead }, .{ .state = .parked, .until = w.now + types.seconds(60) });
-    _ = try w.node.kept_parks.put(.{ w.policy.nodeId(2), kept }, .{ .state = .parked, .until = w.now + types.seconds(60) });
+    try testing.expect(w.node.putPark(.{ w.policy.nodeId(2), dead }, .{ .state = .parked, .until = w.now + types.seconds(60) }));
+    try testing.expect(w.node.putPark(.{ w.policy.nodeId(2), kept }, .{ .state = .parked, .until = w.now + types.seconds(60) }));
     _ = try w.node.rsamples.put(dead, .fromSlice(&.{ 1, 2 }));
     try w.node.held_samples.pushBack(.{ .scope = dead, .group = dead, .index = 1 });
     try w.node.held_samples.pushBack(.{ .scope = kept, .group = kept, .index = 1 });
@@ -387,7 +389,7 @@ test "an ended group is unsendable at once and cleared in steps" {
     try w.node.armRetry(.init(dead, 5), w.now + types.seconds(9), w.now);
     try w.node.armPromise(.init(dead, 5), 2, w.now + types.seconds(9), w.now);
     try w.node.arm(dead, w.now + types.seconds(9), w.now);
-    _ = try w.node.tied.put(.{ 2, dead }, .singleton(4));
+    _ = try w.node.tied.put(.{ 2, dead, null }, .singleton(4));
     _ = try w.node.tied_bits.put(.{ 2, dead }, .singleton(4));
     try w.node.accounts.charge(2, .ties);
     try testing.expect(w.node.parked(2, &dead, w.now));
@@ -468,12 +470,12 @@ test "what ends while a lap runs is clean after the next whole lap" {
     defer w.deinit(gpa);
     try w.link(1);
     try w.link(2);
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     try testing.expectEqual(@as(u64, 1), w.node.closing[1]);
     _ = w.advance(0, 40);
     try testing.expect(w.node.reclaim_pass.active and w.node.reclaim_pass.step > 0);
     _ = try w.node.grafted_out.insert(.{ 2, object_type, 0, 0 });
-    w.node.disconnectPeer(2, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(2), w.now);
     try testing.expectEqual(@as(u64, 2), w.node.closing[2]);
     for (0..100_000) |_| {
         _ = w.advance(0, 40);
@@ -589,11 +591,11 @@ test "a peer names a bounded number of groups that have no header" {
     try testing.expectEqual(@as(u32, 0), w.node.accounts.count(2, .wanted));
     try testing.expect(w.node.admitWantGroup(1, &group(7), w.now));
 
-    try testing.expect(w.node.tieRoom(1, &group(1), 7));
-    try testing.expect(!w.node.tieRoom(1, &group(1), 8));
-    try testing.expect(!w.node.tieRoom(1, &group(2), bitmap.max_bitmap_bits));
+    try testing.expect(w.node.tieRoom(1, &group(1), 7, null));
+    try testing.expect(!w.node.tieRoom(1, &group(1), 8, null));
+    try testing.expect(!w.node.tieRoom(1, &group(2), bitmap.max_bitmap_bits, null));
     for (0..2) |_| try w.node.accounts.charge(1, .ties);
-    try testing.expect(!w.node.tieRoom(1, &group(2), 0));
+    try testing.expect(!w.node.tieRoom(1, &group(2), 0, null));
 
     try testing.expect(!w.node.noteUnwanted(1, support.chunkId(group(8), 0)));
     try testing.expect(w.node.noteUnwanted(1, support.chunkId(group(1), 0)));
@@ -644,7 +646,7 @@ test "a penalty names the node that was, and one with no room is counted" {
     for (0..6) |_| w.node.penalise(1, .invalid_chunk_level1);
     try testing.expectEqual(@as(u64, 2), w.node.penalties_dropped);
     const stamp = w.node.slots.stamp(1);
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     const penalty = w.node.popPenalty().?;
     try testing.expectEqual(stamp.value, penalty.peer.value);
     try testing.expectEqualSlices(u8, &w.policy.nodeId(1), &penalty.node_id);
@@ -657,15 +659,15 @@ test "a park is its node's: another connection of the node is parked too" {
     w.policy.same_node = true;
     try w.link(1);
     const g = group(1);
-    _ = try w.node.kept_parks.put(.{ w.policy.nodeId(1), g }, .{ .state = .parked, .until = w.now + 100 });
+    try testing.expect(w.node.putPark(.{ w.policy.nodeId(1), g }, .{ .state = .parked, .until = w.now + 100 }));
     try testing.expect(w.node.parked(1, &g, w.now));
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     try w.link(2);
     try testing.expect(w.node.parked(2, &g, w.now + 99));
     try testing.expect(!w.node.parked(2, &g, w.now + 100));
     w.settle();
     try testing.expectEqual(@as(usize, 1), w.node.kept_parks.len());
-    w.node.disconnectPeer(2, w.now + 100);
+    w.node.disconnectPeer(w.node.peerHandle(2), w.now + 100);
     _ = w.advance(100, 1 << 20);
     w.settle();
     try testing.expect(w.node.kept_parks.isEmpty());
@@ -728,7 +730,7 @@ test "the host's clock does not go back within a call's reach" {
     try testing.expectEqual(w.now + w.node.config.group_ttl, w.node.capAtExpiry(&group(1), std.math.maxInt(u64), w.now));
 }
 
-test "the node's memory at the default configuration is 47.7 MB, all of it from init" {
+test "the node's memory at the default configuration is 47.8 MB, all of it from init" {
     const config: types.NodeConfig = .{ .seed = 1, .hash_seed = 2 };
     const footprint = try support.memoryFootprint(std.heap.page_allocator, config, 64 << 20);
     try testing.expect(footprint > 46_000_000);
@@ -745,7 +747,7 @@ test "timers that are always due do not hold up the reclaim pass" {
         defer w.deinit(gpa);
         try w.link(1);
         try w.link(2);
-        w.node.disconnectPeer(1, w.now);
+        w.node.disconnectPeer(w.node.peerHandle(1), w.now);
         const cost = w.node.reclaimLapCost();
         var calls: u64 = 0;
         while (!w.node.peerFree(1)) : (calls += 1) {
@@ -768,7 +770,7 @@ test "a lap of the reclaim pass ends within its cost, whatever peers do meanwhil
     const g = group(1);
     for (0..8) |index| try w.store(g, @intCast(index), 10);
     var rng = @import("rng.zig").SplitMix64.init(11);
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     const cost = w.node.reclaimLapCost();
     var spent: u64 = 0;
     while (w.node.reclaim_pass.lap == 0) {
@@ -817,7 +819,7 @@ test "a buffer's charge stays until the buffer goes, and no job of a closed conn
 
     // The connection closes and the group ends: the buffers are still the
     // node's, and nothing of what they are charged is given back.
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     try w.node.retireGroup(dead, w.now + 5);
     try testing.expectEqual(@as(usize, 300), ledger.bytes);
     try testing.expectEqual(@as(usize, 3), ledger.count);
@@ -848,16 +850,16 @@ test "the pass disposes of the jobs and the deferred chunks of what ended, an en
     try testing.expectEqual(@as(usize, 3), share);
     for (0..share) |index| {
         const i: u32 = @intCast(index);
-        try testing.expect(try w.node.admitDeferred(1, support.chunkOf(group(8), i, 50), w.now + 9));
+        try testing.expect(try w.node.admitDeferred(1, support.chunkOf(group(8), i, 50), null, w.now + 9));
         try testing.expect(try w.node.admitUnverified(1, w.node.groups.token(&g).?, support.chunkOf(g, i, 50)));
     }
     // A node's share is its own: past it nothing is kept, and nobody is
     // penalised for it.
-    try testing.expectError(error.Full, w.node.admitDeferred(1, support.chunkOf(group(8), 7, 50), w.now + 9));
-    try testing.expect(try w.node.admitDeferred(2, support.chunkOf(group(8), 7, 50), w.now + 9));
+    try testing.expectError(error.Full, w.node.admitDeferred(1, support.chunkOf(group(8), 7, 50), null, w.now + 9));
+    try testing.expect(try w.node.admitDeferred(2, support.chunkOf(group(8), 7, 50), null, w.now + 9));
     try testing.expect(w.node.popPenalty() == null);
 
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     var released: usize = 0;
     for (0..100_000) |_| {
         const before = w.node.releases.len;
@@ -939,7 +941,7 @@ test "a duty whose claimant closes with no timer free keeps its time, and the he
     record.duty_at = w.now + types.seconds(2);
     w.node.start(w.now);
     const filler = try w.node.timers.arm(w.now + types.seconds(100), .pace_tick);
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     w.settle();
     try testing.expect(record.probed == null and record.reconsider_timer == null);
     try testing.expectEqual(@as(?types.Timestamp, record.duty_at), record.reconsider_at);
@@ -956,7 +958,7 @@ test "a peer id whose generations ran out is refused, and the host takes another
     w.node.slots.generation[1] = std.math.maxInt(u32) - 1;
     w.node.sends.queue.generation[1] = std.math.maxInt(u32) - 1;
     try w.link(1);
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     w.settle();
     try testing.expect(!w.node.peerFree(1));
     try testing.expectError(error.PeerRetired, w.connect(1));
@@ -1026,7 +1028,7 @@ test "what a node holds and has used is its node's: connecting again renews noth
     // The first connection closes and the node connects once more: what
     // the closed connection left is still the node's until it is cleared,
     // and what it used of the heartbeat is used.
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     try w.link(3);
     try testing.expectEqual(@as(usize, 1), w.node.accounts.len());
     try testing.expectError(error.Full, w.node.addStanding(g, 900, 3));
@@ -1082,12 +1084,16 @@ test "the tables a peer fills are charged to its node, and given back as they ar
     w.node.dropOfferList(.init(g, 0));
     try testing.expectEqual(@as(u32, 0), accounts.count(2, .offers));
     const asked = accounts.limit(.asked);
-    for (0..asked) |index| try w.node.noteAsked(.init(g, @intCast(index)), 1, w.now);
-    try w.node.noteAsked(.init(g, 0), 1, w.now + 1);
-    try testing.expectError(error.Full, w.node.noteAsked(.init(g, 300), 1, w.now));
+    for (0..asked) |index| try w.node.reserveAsk(.init(g, @intCast(index)), 1, 100, w.now);
+    // One ask of an index is out at a time, whoever would be asked.
+    try testing.expectError(error.Full, w.node.reserveAsk(.init(g, 0), 1, 100, w.now + 1));
+    try testing.expectError(error.Full, w.node.reserveAsk(.init(g, 0), 2, 100, w.now + 1));
+    try testing.expectError(error.Full, w.node.reserveAsk(.init(g, 300), 1, 100, w.now));
     try testing.expectEqual(@as(u16, @intCast(asked)), w.node.groups.get(&g).?.asks_open);
-    try testing.expect(w.node.dropAsked(.init(g, 0)) and !w.node.dropAsked(.init(g, 0)));
+    try testing.expectEqual(@as(usize, asked) * 100, w.node.reserved_bytes);
+    try testing.expect(w.node.releaseAsk(.init(g, 0)) and !w.node.releaseAsk(.init(g, 0)));
     try testing.expectEqual(asked - 1, accounts.count(1, .asked));
+    try testing.expectEqual(@as(usize, asked - 1) * 100, w.node.reserved_bytes);
 
     // Requests routed, and requests that stand, of a group that ends.
     const other = group(2);
@@ -1102,17 +1108,17 @@ test "the tables a peer fills are charged to its node, and given back as they ar
 
     // A connection that closes: all it held is given back, and its node's
     // account goes with the last of it.
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     try testing.expectEqual(listed - 1, accounts.count(1, .offers));
     w.settle();
     try testing.expect(w.node.offers.isEmpty() and w.node.probe_answers.isEmpty());
     try testing.expectEqual(@as(usize, 1), w.node.probe_waiting_of.len());
     // An ask's time is the ask's, not the connection's: it stays charged
     // to the node until it lapses.
-    try testing.expectEqual(@as(usize, asked - 1), w.node.asked_at.len());
+    try testing.expectEqual(@as(usize, asked - 1), w.node.reserved.len());
     try testing.expectEqual(@as(usize, 2), accounts.len());
     w.beat();
-    try testing.expect(w.node.asked_at.isEmpty());
+    try testing.expect(w.node.reserved.isEmpty());
     try testing.expectEqual(@as(usize, 1), accounts.len());
     accounts.assertSound();
 }
@@ -1360,8 +1366,8 @@ test "the groups a node names, its ties and its pairs are its node's, whatever i
     try testing.expect(w.recv(1, support.labChunk(group(10), 0, 5)));
     try testing.expect(w.recv(1, support.labChunk(group(11), 0, 5)));
     try testing.expectEqual(@as(u32, 2), w.node.accounts.count(5, .ties));
-    try testing.expect(!w.node.tieRoom(1, &group(12), 0) and !w.node.tieRoom(5, &group(10), 0));
-    try testing.expect(w.node.tieRoom(2, &group(12), 0));
+    try testing.expect(!w.node.tieRoom(1, &group(12), 0, null) and !w.node.tieRoom(5, &group(10), 0, null));
+    try testing.expect(w.node.tieRoom(2, &group(12), 0, null));
 
     // Pairs: the node's share, over both its connections.
     const share = w.node.pairs.share.records;
@@ -1377,12 +1383,12 @@ test "the groups a node names, its ties and its pairs are its node's, whatever i
 
     // One connection closes: what it held is given back, and the other's
     // stays charged.
-    w.node.disconnectPeer(5, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(5), w.now);
     w.settle();
     try testing.expect(w.node.pairs.countOf(1) < share and w.node.pairs.countOf(1) > 0);
     try testing.expectEqual(@as(u32, 2), w.node.accounts.count(1, .ties));
-    w.node.disconnectPeer(1, w.now);
-    w.node.disconnectPeer(2, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
+    w.node.disconnectPeer(w.node.peerHandle(2), w.now);
     w.settle();
     try testing.expect(w.node.pairs.isEmpty() and w.node.named.isEmpty() and w.node.tied.isEmpty());
     // The heartbeat's allowances start again, and nothing holds an account.
@@ -1451,7 +1457,7 @@ const StackProbe = struct {
         w.domain.installed = @splat(5);
         try w.node.onGroupsAuthenticated(&.{g}, w.now, w.catalog());
         try testing.expect(w.recv(1, support.labChunk(g, 1, 5)));
-        const job = w.node.popDecodeJob().?;
+        const job = w.node.popDecodeJob(&w.inputs).?;
         const object: support.TestBuffer = .{ .tag = 0xaa, .size = 16 };
         const decoded = try w.node.onDecoded(job.token, object, scene.rebuilt, w.now, w.catalog());
         try testing.expect(decoded.object);
@@ -1532,7 +1538,7 @@ test "a group named over two connections of one node is charged to it once" {
     try testing.expectEqual(@as(usize, 3), w.node.named.len());
     // A connection closes: the charge stays while the other names the
     // group, and goes with the node's last place for it.
-    w.node.disconnectPeer(1, w.now);
+    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
     w.settle();
     try testing.expectEqual(@as(usize, 2), w.node.named.len());
     try testing.expectEqual(@as(u32, 2), w.node.accounts.count(5, .named));
@@ -1543,4 +1549,32 @@ test "a group named over two connections of one node is charged to it once" {
     try testing.expect(w.node.named.isEmpty());
     try testing.expectEqual(@as(u32, 0), w.node.accounts.count(5, .named));
     w.node.accounts.assertSound();
+}
+
+test "what the host reports of a connection that closed changes nothing of the one that has its peer id now" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try w.link(1);
+    const old = w.node.peerHandle(1);
+    w.node.disconnectPeer(old, w.now);
+    for (0..100_000) |_| {
+        if (!w.advance(0, 64).reclaiming) break;
+    }
+    try testing.expect(w.node.peerFree(1));
+    try w.link(1);
+    const new = w.node.peerHandle(1);
+    try testing.expect(old.value != new.value);
+
+    w.node.setWriting(old, true);
+    try testing.expect(!w.node.sends.isWriting(1));
+    w.node.disconnectPeer(old, w.now);
+    try testing.expect(w.node.slots.contains(1));
+    try testing.expectEqual(new.value, w.node.peerHandle(1).value);
+
+    w.node.setWriting(new, true);
+    try testing.expect(w.node.sends.isWriting(1));
+    w.node.disconnectPeer(new, w.now);
+    try testing.expect(!w.node.slots.contains(1));
+    w.node.disconnectPeer(new, w.now);
+    w.node.disconnectPeer(.init(1 << 20, 1), w.now);
 }

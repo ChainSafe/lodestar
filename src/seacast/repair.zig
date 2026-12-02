@@ -393,21 +393,27 @@ pub fn Methods(comptime Self: type) type {
             const params = D.params(catalog, t) orelse return;
 
             // The probe's verdict, once: only the claimant's own copy
-            // passes it, whichever peer brought the chunk. It fails only
-            // where the probe was written, its claimant is still here and
-            // still claims the group, and no copy of its answer waits on
-            // this node (seacast.md 4.6; rule R10). Otherwise there is
-            // none, and our own repair goes on below.
-            // And only once a whole `DEFER_WINDOW` has run since the
-            // write: a wait the group's end cut short is no verdict.
+            // passes it, whichever peer brought the chunk. It fails where
+            // the probe was written, a whole `DEFER_WINDOW` has run since
+            // (a wait the group's end cut short is no verdict) and no copy
+            // of its answer waits on this node (seacast.md 4.6; rule R10).
+            // A probe that failed proves nothing of its claimant, which
+            // may have ended the group since it claimed it, as this node
+            // cannot see: it is held against nobody. The claimant is no
+            // claimant of the group here any more, its node is parked for
+            // the group's asks, and our own repair goes on below.
             if (record.deferred == true and record.probe_ok == null) {
-                const claimant = if (record.probed) |stamp| self.slots.resolve(stamp) else null;
-                const claims = if (claimant) |q| self.inSet(.{ .claims = group }, q) else false;
                 const waited = if (record.probe_written_at) |at| now -| at >= params.defer_window else false;
                 assert(!record.probe_sent or record.probe_written_at != null);
-                if (record.probe_sent and waited and claims and !record.probe_inconclusive) {
+                if (record.probe_sent and waited and !record.probe_inconclusive) {
+                    const claimant = if (record.probed) |stamp| self.slots.resolve(stamp) else null;
                     self.settleProbe(group, .failed);
-                    self.penalise(claimant.?, .unanswered_claim_probe);
+                    if (claimant) |q| {
+                        _ = self.claims.remove(group, q);
+                        const park = .{ self.slots.get(q).?.node_id, group };
+                        _ = self.putPark(park, .{ .state = .parked, .until = now +| self.config.park_ttl });
+                        assert(!self.inSet(.{ .claims = group }, q));
+                    }
                 } else self.settleProbe(group, .none);
             }
             const shape = record.hdr orelse return;
@@ -450,12 +456,22 @@ pub fn Methods(comptime Self: type) type {
             }
 
             // The late decode claim, as at K.
+            // With no room for the claim or the job the duty stays due,
+            // and is taken up as soon as there is room (`retryReady`), or
+            // by the next upkeep: it does not wait out a heartbeat past
+            // the cutoff.
             const whole: Bitmap = .allBits(n);
-            if (!self.groups.canPutBits(&group, &whole)) return;
+            if (!self.groups.canPutBits(&group, &whole)) {
+                record.reconsider_at = now;
+                return;
+            }
             self.startDecode(group) catch {
-                self.armRecord(group, record, now +| self.config.heartbeat, now) catch {};
+                record.reconsider_at = now;
+                record.ready = true;
+                _ = self.ready_groups.insert(group) catch {};
                 return;
             };
+            record.ready = false;
             record.state = .decoding;
             self.groups.putBits(group, .mine, whole) catch unreachable;
             assert(record.decode_job != 0 and record.reconsider_timer == null);
@@ -479,10 +495,11 @@ pub fn Methods(comptime Self: type) type {
 
         /// When this node's own repair of the group starts at the latest,
         /// whatever it waits for from peers: one `DEFER_WINDOW` before the
-        /// domain's deadline, which the decode and what is pushed of it
+        /// group's end (`Node.expiryOf`), the domain's deadline or the end
+        /// of its idle time, which the decode and what is pushed of it
         /// take (seacast.md 4.6). No wait on a peer is armed past it.
-        pub fn repairCutoff(_: *const Self, record: *const state.Group, params: *const TypeParams) ?Timestamp {
-            const end = record.deadline orelse return null;
+        pub fn repairCutoff(self: *const Self, record: *const state.Group, params: *const TypeParams) ?Timestamp {
+            const end = self.expiryOf(record) orelse return null;
             return end -| params.defer_window;
         }
 
@@ -977,9 +994,9 @@ pub fn Methods(comptime Self: type) type {
                     if (self.slots.resolve(stamp)) |q| {
                         const park = .{ self.slots.get(q).?.node_id, group };
                         const waited = if (wait.written_at) |at| now -| at >= sampleWindow(params, first) else false;
-                        if (waited and !wait.inconclusive and self.kept_parks.hasRoom(park)) {
+                        if (waited and !wait.inconclusive) {
                             const until = now +| self.config.park_ttl;
-                            _ = self.kept_parks.put(park, .{ .state = .parked, .until = until }) catch unreachable;
+                            _ = self.putPark(park, .{ .state = .parked, .until = until });
                         }
                     }
                 }

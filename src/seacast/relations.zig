@@ -343,6 +343,7 @@ pub fn Methods(comptime Self: type) type {
         /// pair past the link's `MAX_RELATIONS`, known or not, leaves
         /// nothing and gets no answer.
         pub fn onGraft(self: *Self, peer: PeerId, asked: Graft, now: Timestamp, catalog: Catalog) void {
+            self.tick(now);
             const t = asked.object_type;
             const params = D.params(catalog, t) orelse return;
             if (!self.isLinked(peer, t) or params.host_relations) return;
@@ -438,6 +439,7 @@ pub fn Methods(comptime Self: type) type {
         /// The backoff is kept only for a relation this node held or had
         /// asked for: a peer's PRUNEs of others make it keep nothing.
         pub fn onPrune(self: *Self, peer: PeerId, pruned: Prune, now: Timestamp, catalog: Catalog) void {
+            self.tick(now);
             const t = pruned.object_type;
             const params = D.params(catalog, t) orelse return;
             if (!self.isLinked(peer, t) or params.host_relations) return;
@@ -511,7 +513,7 @@ pub fn Methods(comptime Self: type) type {
         /// steps.
         pub fn onRelationJoin(self: *Self, peer: PeerId, t: TypeId, fam: FamilyId, colour: Colour) void {
             assert(self.push_out.contains(.{ peer, t, fam, colour }));
-            self.joins_pending.insert(.{ t, fam, colour }, peer) catch {};
+            self.joins_pending.insert(.{ t, fam, colour }, peer) catch self.joinRefused(peer);
         }
 
         /// Whether `peer`'s interest holds every index of the groups of

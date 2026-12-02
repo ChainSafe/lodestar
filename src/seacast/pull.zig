@@ -6,6 +6,15 @@
 //! sooner, and an ask whose timer has no room is not made. What a peer has
 //! this node keep or send for it is counted against its node, not its
 //! connection (rules R10, R11).
+//!
+//! One ask of a `(group, index)` is out at a time (`state.Reservation`):
+//! with one peer, charged to its node, with the bytes of its answer kept
+//! free where answers wait for their verdict. A retry follows it: while it
+//! waits unwritten within its window, or its promise is open, no other peer
+//! is asked for the index; an ask that ran out unwritten is taken out of
+//! its peer's queue before the index is another's. This is stricter than
+//! seacast-lite.md 6.1, which moves on at `IWANT_WINDOW` with the promise
+//! still open.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -30,6 +39,7 @@ const state = @import("state.zig");
 const Group = state.Group;
 const PairKey = state.PairKey;
 const PeerSet = state.PeerSet;
+const Reservation = state.Reservation;
 const types = @import("types.zig");
 const Ask = types.Ask;
 const ChunkId = types.ChunkId;
@@ -132,9 +142,27 @@ pub fn Methods(comptime Self: type) type {
         }
 
         /// A group whose asks could not be made now is the next
-        /// heartbeat's.
-        fn holdGroup(self: *Self, group: GroupId) void {
-            _ = self.held_groups.insert(group) catch {};
+        /// heartbeat's. With no room to say so the group's record says
+        /// it, and the heartbeat's pass over the groups finds it there.
+        pub fn holdGroup(self: *Self, group: GroupId) void {
+            _ = self.held_groups.insert(group) catch {
+                if (self.groups.getMut(&group)) |record| record.asks_held = true;
+            };
+        }
+
+        /// The asks of `group`'s ledger are due: `advance` walks them
+        /// from the first, in steps (rule R9). A walk under way is not
+        /// begun again: it goes on to the last index, and another follows
+        /// it, so that asks which fall due again and again keep neither
+        /// the later indices nor the other groups waiting.
+        pub fn retryGroup(self: *Self, group: GroupId, record: *Group) void {
+            assert(self.groups.get(&group).? == record);
+            if (record.asks_next == null) record.asks_next = 0 else record.asks_again = true;
+            _ = self.busy.insert(group) catch {
+                record.asks_next = null;
+                record.asks_again = false;
+                holdGroup(self, group);
+            };
         }
 
         /// One peer of `set` that `accepts` takes, each as likely.
@@ -229,7 +257,15 @@ pub fn Methods(comptime Self: type) type {
                     self.lastResort(ask, now, catalog);
                     continue;
                 }
-                if (self.outstanding(peer, ask)) continue;
+                if (self.outstanding(peer, ask)) {
+                    // Another request of ours for the chunk waits with
+                    // the peer, which is no ask on record: the offer is
+                    // taken up when the group's timer fires.
+                    if (!self.reserved.containsKey(ask)) {
+                        retryLater(self, ask, now +| self.config.scaledIwantWindow() +| self.config.retry_slack, now);
+                    }
+                    continue;
+                }
                 candidates.push(ask) catch unreachable;
             }
 
@@ -289,13 +325,23 @@ pub fn Methods(comptime Self: type) type {
 
         fn countOf(self: *Self, key: @FieldType(Self, "serve_count").Key) ?Count {
             const fresh = !self.serve_count.containsKey(key);
-            const value = self.serve_count.getOrPut(key, 0) catch return null;
+            // A count the node had not is charged to it (rule R10).
+            if (fresh) {
+                if (!self.serve_count.hasRoom(key)) return null;
+                self.accounts.chargeNode(key[0], .served) catch return null;
+            }
+            const value = self.serve_count.getOrPut(key, 0) catch unreachable;
             assert(!fresh or value.* == 0);
             return .{ .value = value, .fresh = fresh };
         }
 
+        fn dropCount(self: *Self, key: @FieldType(Self, "serve_count").Key) void {
+            if (self.serve_count.remove(key) == null) return;
+            self.accounts.releaseNode(key[0], .served);
+        }
+
         fn uncount(self: *Self, key: @FieldType(Self, "serve_count").Key, count: Count) void {
-            if (count.fresh and count.value.* == 0) _ = self.serve_count.remove(key);
+            if (count.fresh and count.value.* == 0) dropCount(self, key);
         }
 
         /// The frame has no more parts: an ask of a chunk its asker
@@ -336,10 +382,24 @@ pub fn Methods(comptime Self: type) type {
             return null;
         }
 
+        /// Whether the frame can keep an answer at every place in
+        /// `filled`, of the chunk at `group`, for its later parts.
+        fn remembers(probes: *const host.FrameProbes, group: *const GroupId, filled: *const host.Projected) bool {
+            var fresh: usize = @intFromBool(!probes.keeps(.answered, group));
+            for (filled.constSlice(), 0..) |*across, at| {
+                if (across[0].eql(group) or probes.keeps(.answered, &across[0])) continue;
+                const repeated = for (filled.constSlice()[0..at]) |*before| {
+                    if (before[0].eql(&across[0])) break true;
+                } else false;
+                fresh += @intFromBool(!repeated);
+            }
+            return fresh <= probes.free(.answered);
+        }
+
         fn uncountOne(self: *Self, key: @FieldType(Self, "serve_count").Key) void {
             const count = self.serve_count.getMut(key) orelse return;
             count.* -|= 1;
-            if (count.* == 0) _ = self.serve_count.remove(key);
+            if (count.* == 0) dropCount(self, key);
         }
 
         /// The answer to `peer` at `(group, index)` is not written: what
@@ -388,7 +448,7 @@ pub fn Methods(comptime Self: type) type {
             while (urgent.next()) |waiting| refundWaiting(self, peer, &waiting.item);
             for (q.normal.constSlice()) |*waiting| refundWaiting(self, peer, &waiting.item);
             var owed = q.owed_single_answers.iterator();
-            while (owed.next()) |single| self.refundAnswer(peer, single.group, 0, single.credit, false);
+            while (owed.next()) |single| self.refundAnswer(peer, single.group, single.index, single.credit, false);
         }
 
         fn refundWaiting(self: *Self, peer: PeerId, item: *const Queued) void {
@@ -421,7 +481,7 @@ pub fn Methods(comptime Self: type) type {
                 .merged => self.refundAnswer(peer, group, index, credit, true),
                 .displaced => |old| {
                     if (self.sends.liveEpoch(&old.group, old.epoch)) {
-                        self.refundAnswer(peer, old.group, 0, old.credit, false);
+                        self.refundAnswer(peer, old.group, old.index, old.credit, false);
                     }
                 },
             }
@@ -454,6 +514,7 @@ pub fn Methods(comptime Self: type) type {
             catalog: Catalog,
         ) []const GroupIndex {
             assert(wants.len <= max_entry_control);
+            self.tick(now);
             const answers = &self.answers_scratch;
             answers.clear();
             const credits = &self.credits_scratch;
@@ -590,6 +651,10 @@ pub fn Methods(comptime Self: type) type {
                     // the limits would not hold. And no count is made
                     // for an answer that is not given (rule R10).
                     if (answers.isFull() or !self.frame_ids.hasRoom(id)) continue;
+                    // Nor one the frame's later parts could not be told
+                    // of: it would be given, and counted, again.
+                    const filled = D.project(catalog, chunk);
+                    if (probes.more and !remembers(probes, &g, &filled)) continue;
                     if (flagged and !self.pairs.hasRoom(pair)) continue;
                     const counted = !flagged and !(self.pairs.offeredTo(pair) orelse Bitmap.empty).has(idx);
                     if (counted and self.servedNow(peer) >= self.config.max_served_per_heartbeat) continue;
@@ -624,7 +689,6 @@ pub fn Methods(comptime Self: type) type {
                     // Answered once a frame, whichever of its parts and
                     // of the chunk's places asks for it again.
                     probes.noteIndex(.answered, &g, idx);
-                    const filled = D.project(catalog, chunk);
                     for (filled.constSlice()) |across| probes.noteIndex(.answered, &across[0], across[1]);
                 }
             }
@@ -975,36 +1039,91 @@ pub fn Methods(comptime Self: type) type {
             return held +| record.asks_open >= cap;
         }
 
+        /// The bytes kept free for the answer to an ask of type `t`: the
+        /// most a frame of the type takes, by its codec, or `chunk_bytes`
+        /// where the codec gives none.
+        fn replyBytes(self: *const Self, t: TypeId, catalog: Catalog) usize {
+            const bound = D.maxFrameLen(catalog, t) orelse self.config.chunk_bytes;
+            return std.math.clamp(bound, 1, Reservation.max_bytes);
+        }
+
+        /// When the one ask of `ask` that is out stops keeping its index
+        /// from another peer: the end of its window while it waits
+        /// unwritten or its promise has closed, and no sooner than its
+        /// promise's end while that is open. Null: none keeps it. One
+        /// that was written and ran out goes here, with its charge. One
+        /// that ran out unwritten stays with its peer, whose writer has
+        /// not taken it, until the index is asked of another (`askOut`).
+        fn askUntil(self: *Self, ask: Ask, now: Timestamp, catalog: Catalog) ?Timestamp {
+            const held = self.reserved.getMut(ask) orelse return null;
+            if (self.slots.resolve(held.peer)) |q| {
+                if (held.held.state == .promised) {
+                    if (self.promises.contains(ask, q)) return @max(held.deadline, now +| 1);
+                    // Closed with the place empty: the answer has what
+                    // is left of the ask's window from its write.
+                    held.held.state = .written;
+                    const waited = if (D.params(catalog, ask.group.type_id)) |params| params.promise else 0;
+                    const written = held.deadline -| waited;
+                    held.deadline = @min(held.deadline, written +| self.config.scaledIwantWindow());
+                }
+                if (now < held.deadline) return held.deadline;
+                if (held.held.state == .queued and self.sends.askWaiting(q, ask)) return null;
+            }
+            const gone = self.releaseAsk(ask);
+            assert(gone);
+            return null;
+        }
+
+        /// `askUntil`, and an ask that ran out unwritten is taken out of
+        /// its peer's queue and goes with its charge: before another is
+        /// made, so that no index is asked of two (rule R10).
+        fn askOut(self: *Self, ask: Ask, now: Timestamp, catalog: Catalog) ?Timestamp {
+            if (askUntil(self, ask, now, catalog)) |until| return until;
+            const held = self.reserved.get(ask) orelse return null;
+            assert(held.held.state == .queued and now >= held.deadline);
+            if (self.slots.resolve(held.peer)) |q| self.sends.cancelAsks(q, ask.group, &.singleton(ask.index));
+            const gone = self.releaseAsk(ask);
+            assert(gone and !self.reserved.containsKey(ask));
+            return null;
+        }
+
+        /// Whether `peer` could be given an ask of `ask` now, as far as
+        /// its node's shares, its link and the room its answer would wait
+        /// in go.
+        fn eligible(self: *const Self, ask: Ask, peer: PeerId, catalog: Catalog) bool {
+            if (!self.accounts.hasRoom(peer, .asked) or !self.tried.hasRoom(&self.accounts, ask, peer)) return false;
+            if (self.linkSlow(peer) and asksReachShare(self, &ask.group, peer, catalog)) return false;
+            return verifyRoom(self, peer, replyBytes(self, ask.group.type_id, catalog));
+        }
+
         /// Whether an ask for `ask` may be sent to `peer` now, which
-        /// records it and arms its one retry (seacast-lite.md 6.1
-        /// `may_ask(a, p)`). An ask that cannot be recorded, or whose retry
+        /// reserves it and arms its one retry (seacast-lite.md 6.1
+        /// `may_ask(a, p)`). Not while an ask of the index is out, with
+        /// whatever peer. An ask that cannot be reserved, or whose retry
         /// has no timer, is not made: nothing would stop its repeat. The
         /// next heartbeat takes its group up again.
         pub fn mayAsk(self: *Self, ask: Ask, peer: PeerId, now: Timestamp, catalog: Catalog) bool {
             if (!self.slots.contains(peer) or self.ended(&ask.group)) return false;
+            if (askOut(self, ask, now, catalog) != null) return false;
             const window = self.config.scaledIwantWindow();
-            const known = self.asked_at.get(ask);
-            if (known) |asked| {
-                if (now -| asked.at < window) return false;
-            } else {
-                if (!self.asked_at.hasRoom(ask) or !self.accounts.hasRoom(peer, .asked)) {
-                    holdGroup(self, ask.group);
-                    return false;
-                }
-                // Nor, of a peer on a slow link, one for an index past
-                // what the node lacks to decode.
-                if (self.linkSlow(peer) and asksReachShare(self, &ask.group, peer, catalog)) {
-                    holdGroup(self, ask.group);
-                    return false;
-                }
+            const bytes = replyBytes(self, ask.group.type_id, catalog);
+            if (!self.reserved.hasRoom(ask) or !self.accounts.hasRoom(peer, .asked)) {
+                holdGroup(self, ask.group);
+                return false;
+            }
+            // Nor, of a peer on a slow link, one for an index past what
+            // the node lacks to decode.
+            if (self.linkSlow(peer) and asksReachShare(self, &ask.group, peer, catalog)) {
+                holdGroup(self, ask.group);
+                return false;
             }
             if (!self.tried.hasRoom(&self.accounts, ask, peer)) {
                 holdGroup(self, ask.group);
                 return false;
             }
             // An ask past what may be outstanding, or to a node past those
-            // the group's asks are spread over, is its retry's.
-            const room = known != null or (askRoom(self, &ask.group) and verifyRoom(self, peer));
+            // the group's asks are spread over, is its group's retry's.
+            const room = askRoom(self, &ask.group, bytes) and verifyRoom(self, peer, bytes);
             if (!room or !spreadTakes(self, &ask.group, peer, now)) {
                 retryLater(self, ask, now +| window +| self.config.retry_slack, now);
                 return false;
@@ -1013,57 +1132,81 @@ pub fn Methods(comptime Self: type) type {
                 holdGroup(self, ask.group);
                 return false;
             };
-            self.tried.insert(&self.accounts, ask, peer, now) catch return false;
-            self.noteAsked(ask, peer, now) catch {
-                _ = self.tried.remove(&self.accounts, ask, peer);
+            self.tried.insert(&self.accounts, ask, peer, now) catch {
+                holdGroup(self, ask.group);
                 return false;
             };
-            assert(self.asked_at.get(ask).?.at == now and self.tried.get(ask, peer).? == now);
+            self.reserveAsk(ask, peer, bytes, now +| window) catch {
+                _ = self.tried.remove(&self.accounts, ask, peer);
+                holdGroup(self, ask.group);
+                return false;
+            };
+            assert(self.reservedFor(ask).? == peer and self.tried.get(ask, peer).? == now);
             assert(self.retry_armed.containsKey(ask));
             noteSpread(self, &ask.group, peer, now);
             return true;
         }
 
-        /// `ask` is not made now and is due again at `at`. One on record
-        /// as asked, which its node is charged for, has its own retry; any
+        /// An ask made of `peer` found no room in its queue: it is out no
+        /// more, and its group's retry takes it up.
+        fn unask(self: *Self, ask: Ask, peer: PeerId, now: Timestamp) void {
+            _ = self.tried.remove(&self.accounts, ask, peer);
+            if (self.reservedFor(ask)) |q| {
+                if (q == peer and self.reserved.get(ask).?.held.state == .queued) _ = self.releaseAsk(ask);
+            }
+            retryLater(self, ask, now +| self.config.scaledIwantWindow() +| self.config.retry_slack, now);
+        }
+
+        /// `ask` is not made now and is due again at `at`. One that is
+        /// out, which its node is charged for, has its own retry; any
         /// other waits on its group's one timer, so that the asks a peer's
         /// offers leave waiting take a timer a group and no more (rule
         /// R10). With no timer the heartbeat takes the group up.
         fn retryLater(self: *Self, ask: Ask, at: Timestamp, now: Timestamp) void {
-            if (self.asked_at.containsKey(ask)) {
+            if (self.reserved.containsKey(ask)) {
                 self.armRetry(ask, at, now) catch holdGroup(self, ask.group);
                 return;
             }
-            const record = self.groups.getMut(&ask.group) orelse return holdGroup(self, ask.group);
-            if (record.asks_timer) |timer| {
-                if (self.timers.isArmed(timer)) return;
-            }
-            record.asks_timer = null;
-            if (self.noTimeLeft(&ask.group, at, now)) return holdGroup(self, ask.group);
-            const due = self.capAtExpiry(&ask.group, at, now);
-            record.asks_timer = self.timers.arm(due, .{ .retry_group = ask.group }) catch return holdGroup(self, ask.group);
+            wakeGroup(self, ask.group, at, now);
         }
 
-        /// Whether one more ask of `group` may be outstanding: the answers
-        /// to those that are, each counted as a chunk of `chunk_bytes`,
-        /// stay within `max_ask_bytes_per_group` and `max_ask_bytes`.
-        fn askRoom(self: *const Self, group: *const GroupId) bool {
-            const each = @max(1, self.config.chunk_bytes);
-            if (self.asked_at.len() >= self.config.max_ask_bytes / each) return false;
+        /// Arms `group`'s one timer for the asks that are on no record of
+        /// their own, at `at` or the sooner time it is armed for already
+        /// (rule R2). With no timer the heartbeat takes the group up.
+        fn wakeGroup(self: *Self, group: GroupId, at: Timestamp, now: Timestamp) void {
+            const record = self.groups.getMut(&group) orelse return holdGroup(self, group);
+            if (self.noTimeLeft(&group, at, now)) return holdGroup(self, group);
+            const due = self.capAtExpiry(&group, at, now);
+            if (record.asks_timer) |timer| {
+                if (self.timers.deadlineOf(timer)) |armed| {
+                    if (armed <= due) return;
+                    _ = self.timers.cancel(timer);
+                }
+            }
+            record.asks_timer = self.timers.arm(due, .{ .retry_group = group }) catch null;
+            if (record.asks_timer == null) holdGroup(self, group);
+        }
+
+        /// Whether one more ask of `group`, its answer taken as `bytes`,
+        /// may be out: the answers to those that are stay within
+        /// `max_ask_bytes_per_group` and `max_ask_bytes`.
+        fn askRoom(self: *const Self, group: *const GroupId, bytes: usize) bool {
+            assert(bytes > 0);
+            if (bytes > self.config.max_ask_bytes -| self.reserved_bytes) return false;
             const record = self.groups.get(group) orelse return true;
-            return record.asks_open < self.config.max_ask_bytes_per_group / each;
+            return record.asks_open < self.config.max_ask_bytes_per_group / bytes;
         }
 
         /// Whether one more answer of `peer`'s node would have room to wait
         /// for its verdict, where proofs are checked off the chunk path:
-        /// a node is asked for no more at one time than it may have
-        /// waiting (rule R10). An answer refused for want of that room is
-        /// lost, and still counts against what its sender serves of the
-        /// chunk (seacast.md 4.5).
-        fn verifyRoom(self: *const Self, peer: PeerId) bool {
+        /// beside what waits there now, of its node and of all, and what
+        /// is kept free for the answers to the asks that are out (rule
+        /// R10). An answer refused for want of that room is lost, and
+        /// still counts against what its sender serves of the chunk
+        /// (seacast.md 4.5).
+        fn verifyRoom(self: *const Self, peer: PeerId, bytes: usize) bool {
             if (!self.proofs_async) return true;
-            const most = self.accounts.ledger(.unverified).limits.count_per_peer;
-            return self.accounts.count(peer, .asked) < most;
+            return self.accounts.answerRoom(peer, bytes, .{ .count = self.reserved.len(), .bytes = self.reserved_bytes });
         }
 
         fn spreadWidth(self: *const Self) usize {
@@ -1119,6 +1262,46 @@ pub fn Methods(comptime Self: type) type {
             record.spread[at] = .{ .account = account, .peer = peer, .count = 1, .at = now };
         }
 
+        /// An ask of `group` was written to `peer`: the window of its
+        /// node's place counts from the write, not from when the ask was
+        /// queued.
+        fn spreadWritten(self: *Self, group: *const GroupId, peer: PeerId, now: Timestamp) void {
+            const record = self.groups.getMut(group) orelse return;
+            const account = self.accounts.bound(peer) orelse return;
+            for (record.spread[0..spreadWidth(self)]) |*entry| {
+                if (entry.account != account or entry.count == 0) continue;
+                assert(entry.at <= now);
+                entry.at = now;
+                return;
+            }
+            const at = spreadFree(self, record, now) orelse return;
+            record.spread[at] = .{ .account = account, .peer = peer, .count = 1, .at = now };
+        }
+
+        /// The asks of `group` that may be out at one time with `q`, a
+        /// node that has proved nothing of the group. An ask keeps its
+        /// index from every other peer while its promise is open, which
+        /// is longer than the window a node's place lasts: were such a
+        /// node given all it offers, the nodes tried in the windows that
+        /// follow would have nothing left to be asked for, and one honest
+        /// provider among many that answer nothing would be found a
+        /// promise at a time, not a window at a time. So each is given
+        /// its part of what it offers: one in `ask_spread` times the
+        /// windows a promise lasts.
+        fn unprovenShare(self: *const Self, group: *const GroupId, q: PeerId, catalog: Catalog) u16 {
+            const offered = self.pairs.offered(.{ q, group.* }) orelse return 1;
+            const mine = self.groups.bits(group, .mine) orelse Bitmap.empty;
+            const open = offered.andNot(&mine);
+            const count: u64 = if (open.isUnbounded()) max_bitmap_bits else open.popcount();
+            const window = @max(1, self.config.scaledIwantWindow());
+            const promise = if (D.params(catalog, group.type_id)) |params| params.promise else 0;
+            const rounds = std.math.clamp(std.math.divCeil(u64, promise, window) catch unreachable, 1, max_bitmap_bits);
+            const parts = rounds * spreadWidth(self);
+            const share = std.math.divCeil(u64, count, parts) catch unreachable;
+            assert(share <= max_bitmap_bits);
+            return @intCast(@max(1, share));
+        }
+
         /// How `peer`'s node did with the asks of `group` written to it:
         /// proven first, then one not asked yet, then one asked.
         fn providerClass(self: *const Self, group: *const GroupId, peer: PeerId, now: Timestamp) u8 {
@@ -1133,18 +1316,40 @@ pub fn Methods(comptime Self: type) type {
             return if (kept.state == .proven) 0 else 2;
         }
 
-        /// An ask of `group` was written to `peer`: its node is on record
-        /// as asked, until a chunk of its proves it or its promise runs
-        /// out.
-        pub fn noteWritten(self: *Self, peer: PeerId, group: *const GroupId, now: Timestamp) void {
+        /// Whether `want`'s ask of `ask` may be written to `peer`: an
+        /// offer's ask is, while it is the one reserved for the peer and
+        /// not yet written. One taken back, or made of another since, is
+        /// not (rule R10).
+        pub fn askQueuedFor(self: *const Self, peer: PeerId, want: *const Want, ask: Ask) bool {
+            if (!want.track_promise or want.probe or want.sample or want.standing) return true;
+            const held = self.reserved.get(ask) orelse return false;
+            const q = self.slots.resolve(held.peer) orelse return false;
+            return q == peer and held.held.state == .queued;
+        }
+
+        /// An ask of `ask` was written to `peer`, its promise open until
+        /// `due`: the ask's reservation is the promise's from now, the
+        /// place of the peer's node among those the group's asks are
+        /// spread over counts its window from now, and the node is on
+        /// record as asked, until a chunk of its proves it or its promise
+        /// runs out.
+        pub fn noteWritten(self: *Self, peer: PeerId, ask: Ask, due: Timestamp, now: Timestamp) void {
             const slot = self.slots.get(peer) orelse return;
+            const group = &ask.group;
+            if (self.reserved.getMut(ask)) |held| {
+                if (self.slots.resolve(held.peer) == peer and held.held.state == .queued) {
+                    held.held.state = .promised;
+                    held.deadline = due;
+                    spreadWritten(self, group, peer, now);
+                }
+            }
             const key = .{ slot.node_id, group.* };
             const fresh: state.Provider = .{ .state = .asked, .until = now +| self.config.park_ttl };
             if (self.kept_parks.getMut(key)) |kept| {
                 if (now >= kept.until) kept.* = fresh;
                 return;
             }
-            _ = self.kept_parks.put(key, fresh) catch {};
+            _ = self.putPark(key, fresh);
         }
 
         /// A chunk of `group` from `peer` passed its proof: its node is the
@@ -1164,7 +1369,7 @@ pub fn Methods(comptime Self: type) type {
                 // when the park runs out.
                 if (kept.state == .parked and now < kept.until) return;
                 kept.* = .{ .state = .proven, .until = until };
-            } else _ = self.kept_parks.put(key, .{ .state = .proven, .until = until }) catch {};
+            } else _ = self.putPark(key, .{ .state = .proven, .until = until });
             record.provider = slot.node_id;
             if (was or stopped(self, &group)) return;
             const spread = record.spread;
@@ -1177,10 +1382,15 @@ pub fn Methods(comptime Self: type) type {
                     const ask: Ask = .init(group, index);
                     _ = self.tried.remove(&self.accounts, ask, entry.peer);
                     if (self.held(ask)) continue;
-                    _ = self.dropAsked(ask);
+                    if (self.reservedFor(ask) == entry.peer) _ = self.releaseAsk(ask);
                     self.retryOffer(ask, now, catalog);
                 }
             }
+            // What was kept from the node while it had proved nothing is
+            // asked of it now.
+            if (!record.asks_kept) return;
+            record.asks_kept = false;
+            self.retryGroup(group, record);
         }
 
         const AnnouncerIterator = struct {
@@ -1253,17 +1463,47 @@ pub fn Methods(comptime Self: type) type {
             return false;
         }
 
+        const Pick = struct {
+            peer: ?PeerId = null,
+            tried: ?Timestamp = null,
+            rank: Rank = undefined,
+            order: struct { u8, u16 } = undefined,
+
+            fn offer(best: *Pick, q: PeerId, tried: ?Timestamp, rank: Rank, order: struct { u8, u16 }) void {
+                const better = if (best.peer == null)
+                    true
+                else if (order[0] != best.order[0])
+                    order[0] < best.order[0]
+                else if (order[1] != best.order[1])
+                    order[1] < best.order[1]
+                else if ((tried == null) != (best.tried == null))
+                    tried == null
+                else if (tried != null and tried.? != best.tried.?)
+                    tried.? < best.tried.?
+                else
+                    rankBefore(rank, best.rank);
+                if (!better) return;
+                best.* = .{ .peer = q, .tried = tried, .rank = rank, .order = order };
+            }
+        };
+
         /// The announcer of `ask` to ask among those free with no ask
-        /// outstanding: one not tried yet, else the one tried longest ago;
-        /// of several, the first in the announcers' order.
-        fn pickAnnouncer(self: *const Self, ask: Ask, free: Free, now: Timestamp) ?PeerId {
-            var best: ?PeerId = null;
-            var best_tried: ?Timestamp = null;
-            var best_rank: Rank = undefined;
-            var best_order: struct { u8, u16 } = undefined;
+        /// outstanding that could be asked now: one not tried yet, else
+        /// the one tried longest ago; of several, the first in the
+        /// announcers' order. With more of them than the group's asks are
+        /// spread over, one that has proved nothing is given no more than
+        /// its share (`unprovenShare`): the rest are for the nodes of the
+        /// windows that follow.
+        fn pickAnnouncer(self: *Self, ask: Ask, free: Free, now: Timestamp, catalog: Catalog) ?PeerId {
+            var any: Pick = .{};
+            var within: Pick = .{};
+            var count: usize = 0;
             var offering = announcers(self, ask);
             while (offering.next()) |q| {
                 if (!isFree(self, ask, q, free, now) or self.outstanding(q, ask)) continue;
+                // One that could not be asked takes no better one's place.
+                if (!eligible(self, ask, q, catalog)) continue;
+                count += 1;
                 if (!spreadTakes(self, &ask.group, q, now)) continue;
                 const tried = self.tried.get(ask, q);
                 const rank = announcerRank(self, ask, q);
@@ -1271,25 +1511,17 @@ pub fn Methods(comptime Self: type) type {
                 // A provider is asked whatever it has been given; among
                 // the others the asks go to the one given fewest.
                 const load: u16 = if (class == 0) 0 else spreadLoad(self, &ask.group, q, now);
-                const better = if (best == null)
-                    true
-                else if (class != best_order[0])
-                    class < best_order[0]
-                else if (load != best_order[1])
-                    load < best_order[1]
-                else if ((tried == null) != (best_tried == null))
-                    tried == null
-                else if (tried != null and tried.? != best_tried.?)
-                    tried.? < best_tried.?
-                else
-                    rankBefore(rank, best_rank);
-                if (!better) continue;
-                best = q;
-                best_tried = tried;
-                best_rank = rank;
-                best_order = .{ class, load };
+                any.offer(q, tried, rank, .{ class, load });
+                if (class != 0 and load >= unprovenShare(self, &ask.group, q, catalog)) continue;
+                within.offer(q, tried, rank, .{ class, load });
             }
-            return best;
+            if (count <= spreadWidth(self)) return any.peer;
+            if (within.peer == null) {
+                // Kept from nodes that have proved nothing: asked of the
+                // first that proves itself, at its first chunk.
+                if (self.groups.getMut(&ask.group)) |record| record.asks_kept = true;
+            }
+            return within.peer;
         }
 
         /// Whether `ask` is not to be asked for now: held, its group
@@ -1306,14 +1538,13 @@ pub fn Methods(comptime Self: type) type {
             // (seacast.md 4.2): the offers wait in the ledger, and the
             // gate's opening retries them.
             if (!D.authenticable(catalog, &ask.group)) return;
-            const window = self.config.scaledIwantWindow();
-            const again = window +| self.config.retry_slack;
-            if (self.asked_at.get(ask)) |asked| {
-                if (now -| asked.at < window) {
-                    // The one retry follows the ask it waits on.
-                    self.armRetry(ask, asked.at +| again, now) catch holdGroup(self, ask.group);
-                    return;
-                }
+            const again = self.config.scaledIwantWindow() +| self.config.retry_slack;
+            // The one retry follows the ask it waits on: while that is
+            // out, unwritten within its window or promised, no other peer
+            // is asked for the index.
+            if (askUntil(self, ask, now, catalog)) |until| {
+                self.armRetry(ask, until +| self.config.retry_slack, now) catch holdGroup(self, ask.group);
+                return;
             }
             // An announcer that an unwritten ask of ours is stuck with
             // keeps no parked one waiting.
@@ -1321,11 +1552,12 @@ pub fn Methods(comptime Self: type) type {
                 self.lastResort(ask, now, catalog);
                 if (!anyFree(self, ask, .unparked, now)) return;
             }
-            const pick = pickAnnouncer(self, ask, .unparked, now) orelse {
+            const pick = pickAnnouncer(self, ask, .unparked, now, catalog) orelse {
                 retryLater(self, ask, now +| again, now);
                 return;
             };
-            if (self.mayAsk(ask, pick, now, catalog)) _ = self.enqueue(pick, .fromWant(.initPullAsk(ask)), false);
+            if (!self.mayAsk(ask, pick, now, catalog)) return;
+            if (!self.enqueue(pick, .fromWant(.initPullAsk(ask)), false)) unask(self, ask, pick, now);
         }
 
         /// Records `peer`'s offer of `ask` (seacast-lite.md 6.1
@@ -1396,7 +1628,9 @@ pub fn Methods(comptime Self: type) type {
             while (indices.next()) |index| {
                 if (index < next.*) continue;
                 if (done > 0 and budget.* == 0) return false;
-                charge(budget, 1);
+                // Charged before it is done, with the announcers a retry
+                // looks through: no more of them than peers.
+                charge(budget, 1 + self.peers.len / 16);
                 done += 1;
                 next.* = index + 1;
                 self.retryOffer(.init(group, index), now, catalog);
@@ -1408,23 +1642,23 @@ pub fn Methods(comptime Self: type) type {
         /// fired and is the one on record, which this removes
         /// (`promise_due(a, p, at)`). The peer's node is parked for the
         /// group, if the peer had the promise's whole wait from the ask's
-        /// write, which ends at `due`: a timer the group's end cut short
-        /// fires before it, and parks nobody.
+        /// write, which ends at `due`, within the group's life: a timer
+        /// the group's end cut short parks nobody, whether it is served
+        /// before `due` or, late, after it (`Node.ended`).
         pub fn promiseDue(self: *Self, ask: Ask, peer: PeerId, due: Timestamp, now: Timestamp, catalog: Catalog) void {
             _ = catalog;
             const slot = self.slots.get(peer) orelse return;
             assert(!self.expired(&ask.group));
             if (self.promises.remove(&self.accounts, ask, peer) == null) return;
             assert(!self.promises.contains(ask, peer));
-            if (now < due) return;
+            if (now < due or self.ended(&ask.group)) return;
             const key = .{ slot.node_id, ask.group };
             if (self.groups.getMut(&ask.group)) |record| {
                 if (record.provider) |node_id| {
                     if (std.mem.eql(u8, &node_id, &slot.node_id)) record.provider = null;
                 }
             }
-            if (!self.kept_parks.hasRoom(key)) return;
-            _ = self.kept_parks.put(key, .{ .state = .parked, .until = now +| self.config.park_ttl }) catch unreachable;
+            if (!self.putPark(key, .{ .state = .parked, .until = now +| self.config.park_ttl })) return;
             assert(self.parked(peer, &ask.group, now) or self.config.park_ttl == 0);
         }
 
@@ -1433,7 +1667,7 @@ pub fn Methods(comptime Self: type) type {
         /// (`last_resort(a)`).
         pub fn lastResort(self: *Self, ask: Ask, now: Timestamp, catalog: Catalog) void {
             if (self.last_resort_armed.containsKey(ask) or anyFree(self, ask, .live, now)) return;
-            if (!anyFree(self, ask, .unasked, now)) return;
+            if (!anyFree(self, ask, .unasked, now)) return parkWake(self, ask, now);
             const params = D.params(catalog, ask.group.type_id) orelse return;
             const done = self.asked_parked.count(.{ ask.group, ask.index });
             const factor: u64 = if (done >= 63) std.math.maxInt(u64) else @as(u64, 1) << @intCast(done);
@@ -1442,26 +1676,41 @@ pub fn Methods(comptime Self: type) type {
             self.armLastResort(ask, now +| delay, now) catch holdGroup(self, ask.group);
         }
 
+        /// Every announcer of `ask` is parked and was asked its once more:
+        /// the group's one timer is kept at the soonest end of a park of
+        /// theirs, when the ask is taken up again. Without it a live
+        /// offer would wait on whatever else came to wake it.
+        fn parkWake(self: *Self, ask: Ask, now: Timestamp) void {
+            var soonest: ?Timestamp = null;
+            var offering = announcers(self, ask);
+            while (offering.next()) |q| {
+                const slot = self.slots.get(q) orelse continue;
+                const kept = self.kept_parks.get(.{ slot.node_id, ask.group }) orelse continue;
+                if (kept.state != .parked or now >= kept.until) continue;
+                soonest = @min(soonest orelse kept.until, kept.until);
+            }
+            if (soonest) |at| wakeGroup(self, ask.group, at, now);
+        }
+
         /// Asks a parked announcer once more (`ask_parked(a)`). Its timer
         /// has fired and is no longer armed.
         pub fn askParked(self: *Self, ask: Ask, now: Timestamp, catalog: Catalog) void {
             assert(!self.last_resort_armed.containsKey(ask));
             if (settled(self, ask)) return;
             const window = self.config.scaledIwantWindow();
-            if (self.asked_at.get(ask)) |asked| {
-                if (now -| asked.at < window) return;
-            }
+            // Someone was asked meanwhile: its retry goes on from there.
+            if (askUntil(self, ask, now, catalog) != null) return;
             // An announcer unparked meanwhile first, else one not asked
             // while parked.
             const free: Free = if (anyFree(self, ask, .live, now)) .unparked else .unasked;
-            if (!anyFree(self, ask, free, now)) return;
-            const pick = pickAnnouncer(self, ask, free, now) orelse {
+            if (!anyFree(self, ask, free, now)) return parkWake(self, ask, now);
+            const pick = pickAnnouncer(self, ask, free, now, catalog) orelse {
                 const again = now +| window +| self.config.retry_slack;
                 self.armLastResort(ask, again, now) catch holdGroup(self, ask.group);
                 return;
             };
             if (!self.mayAsk(ask, pick, now, catalog)) return;
-            if (!self.enqueue(pick, .fromWant(.initPullAsk(ask)), false)) return;
+            if (!self.enqueue(pick, .fromWant(.initPullAsk(ask)), false)) return unask(self, ask, pick, now);
             if (self.parked(pick, &ask.group, now)) {
                 self.asked_parked.insert(.{ ask.group, ask.index }, pick) catch {};
             }
@@ -1648,12 +1897,12 @@ pub fn Methods(comptime Self: type) type {
                 };
             }
             self.dropOfferList(ask);
-            _ = self.dropAsked(ask);
+            _ = self.releaseAsk(ask);
             if (self.retry_armed.remove(ask)) |timer| _ = self.timers.cancel(timer);
             if (self.last_resort_armed.remove(ask)) |timer| _ = self.timers.cancel(timer);
             self.asked_parked.removeKey(.{ group, index });
             self.pairs.clearOffered(&group, index);
-            assert(!self.offers.containsKey(ask) and !self.asked_at.containsKey(ask));
+            assert(!self.offers.containsKey(ask) and !self.reserved.containsKey(ask));
             assert(!self.retry_armed.containsKey(ask) and !self.last_resort_armed.containsKey(ask));
             var tried_left = self.tried.peersOf(ask);
             assert(tried_left.next() == null);

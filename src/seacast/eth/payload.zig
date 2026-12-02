@@ -22,10 +22,21 @@
 //! `Chain` of the host's that knows the installed blocks. Snappy on the
 //! gossipsub message itself is the binding's: a frame here is decompressed.
 //!
+//! Blocks. A copy is decided by the block it names (seacast-lite.md 4.2):
+//! `Codec.check` answers `defer` on the root of one not installed. When a
+//! block is installed the host calls `Node.onAuthorityInstalled` with its
+//! root, and `Node.onGroupsAuthenticated` with the group its bid commits;
+//! when the last block that commits a group leaves the chain,
+//! `Node.endGroup`.
+//!
 //! Identity (rule R6). `Codec.read` is the one way a received frame becomes
 //! a chunk: it takes the group, the index and the id from the frame's bytes
 //! and the topic, and leaves in `memo` the leaf digest of the frame's data.
-//! `memo` is zero or that digest: the host sets it no other way.
+//! `Codec.writeFrame` is the one way a frame made here becomes one: it gives
+//! the chunk of the buffer it wrote, with the leaf digest of what it wrote.
+//! `memo` is zero or that digest: the host sets it no other way, pairs no
+//! chunk with another buffer than the one it was made over, and writes to no
+//! buffer a chunk names.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -196,8 +207,8 @@ pub const Commitment = union(enum) {
 /// - `commits(*const Chain, key: *const Bytes32) bool`: whether an installed
 ///   block commits the group of this key.
 /// - `deadline(*const Chain, slot: u64) ?Timestamp`: when the slot leaves
-///   the live window. Null: it is outside it, and a group of the slot whose
-///   block is not installed is not kept waiting.
+///   the live window. Null: it is outside it, and nothing of a group of
+///   the slot is kept, whether or not its block is installed.
 /// - `nodeId(*const Chain, PeerId) NodeId`
 pub fn assertChain(comptime Chain: type) void {
     inline for (.{ .{ "commitment", 2 }, .{ "commits", 2 }, .{ "deadline", 2 }, .{ "nodeId", 2 } }) |method| {
@@ -208,15 +219,6 @@ pub fn assertChain(comptime Chain: type) void {
         }
     }
 }
-
-/// What a frame written by `Codec.writeFrame` is as a chunk, but for its
-/// buffer.
-pub const Written = struct {
-    group: GroupId,
-    index: u32,
-    cached_id: ChunkId,
-    memo: Bytes32,
-};
 
 pub const DecodeError = error{
     /// No chunk, or one whose frame does not split or is not of the group
@@ -289,8 +291,8 @@ pub fn Codec(comptime Buffer: type, comptime Chain: type) type {
         /// are computed from its bytes, and `memo` is its data's leaf
         /// digest, the proof not checked. Null: it is no `Chunk`. The
         /// message then has the inherited id (`contentId`) and is rejected
-        /// with no state made (seacast-lite.md 2). `wire_len`: the
-        /// message's compressed length, or zero.
+        /// with no state made (seacast-lite.md 2). `wire_len`: the length
+        /// the message is written at once prepared, or zero.
         pub fn read(self: *const Self, frame: Buffer, wire_len: u32) ?Chunk {
             const bytes = bytesOf(&frame);
             const parts = split(bytes) orelse return null;
@@ -330,18 +332,23 @@ pub fn Codec(comptime Buffer: type, comptime Chain: type) type {
             return .{ .n = parts.descriptor.count, .k = parts.descriptor.k() };
         }
 
-        /// Level 1 but the proof. A chunk that names an installed block is
-        /// also held to it: the block's slot is the frame's and its bid
-        /// commits the group. A block not installed is no ground to refuse:
-        /// the group waits on the domain.
-        pub fn check(self: *const Self, chunk: *const Chunk) bool {
-            const parts = self.checkFrame(chunk) orelse return false;
-            return switch (self.chain.commitment(&parts.context.beacon_block_root)) {
-                .unknown => true,
-                .none => false,
-                .committed => |block| block.slot == parts.context.slot and
-                    std.mem.eql(u8, &groupKey(&block.group_id, block.slot), &parts.key),
-            };
+        /// Level 1 but the proof, of this copy (seacast-lite.md 4.2): the
+        /// block it names is installed, the block's slot is the frame's and
+        /// its bid commits the group. A copy that names a block not
+        /// installed waits for that block, its authority
+        /// (`Node.onAuthorityInstalled`), whatever another block has told
+        /// of its group.
+        pub fn check(self: *const Self, chunk: *const Chunk) host.Check {
+            const parts = self.checkFrame(chunk) orelse return .reject;
+            switch (self.chain.commitment(&parts.context.beacon_block_root)) {
+                .unknown => return .{ .@"defer" = parts.context.beacon_block_root },
+                .none => return .reject,
+                .committed => |block| {
+                    const committed = block.slot == parts.context.slot and
+                        std.mem.eql(u8, &groupKey(&block.group_id, block.slot), &parts.key);
+                    return if (committed) .accept else .reject;
+                },
+            }
         }
 
         pub fn checkProof(self: *Self, chunk: *const Chunk) ValidationResult {
@@ -368,6 +375,12 @@ pub fn Codec(comptime Buffer: type, comptime Chain: type) type {
             _ = self;
             const parts = split(bytesOf(&chunk.frame)) orelse return @splat(0);
             return segment.groupId(&parts.descriptor);
+        }
+
+        pub fn maxFrameLen(self: *const Self, object_type: TypeId) ?usize {
+            _ = self;
+            _ = object_type;
+            return max_frame_bytes;
         }
 
         pub fn context(self: *const Self, chunk: *const Chunk) []const u8 {
@@ -403,11 +416,22 @@ pub fn Codec(comptime Buffer: type, comptime Chain: type) type {
         }
 
         /// Writes the frame of chunk `index` of a complete `group` into
-        /// `out`, of `frameLen` bytes: a publisher's chunk, or one level 2
-        /// computed. `named` is the block the frame names: the one whose
-        /// bid commits the group.
-        pub fn writeFrame(self: *const Self, named: *const Context, group: *const segment.Group, index: u32, out: []u8) Written {
+        /// `out`, of `frameLen` bytes, and gives its chunk: a publisher's,
+        /// or one level 2 computed. `named` is the block the frame names:
+        /// the one whose bid commits the group. `frame` is the buffer whose
+        /// bytes `out` is: the chunk's id and leaf digest are of the bytes
+        /// written here and go with no other buffer.
+        pub fn writeFrame(
+            self: *const Self,
+            named: *const Context,
+            group: *const segment.Group,
+            index: u32,
+            frame: Buffer,
+            out: []u8,
+        ) Chunk {
             assert(group.isComplete() and index < group.n);
+            const held = bytesOf(&frame);
+            assert(held.ptr == out.ptr and held.len == out.len);
             const descriptor = &group.descriptor;
             const key = groupKey(&segment.groupId(descriptor), named.slot);
             var proof_buffer: merkle.Proof = undefined;
@@ -427,20 +451,9 @@ pub fn Codec(comptime Buffer: type, comptime Chain: type) type {
             return .{
                 .group = topicGroup(self.object_type, key),
                 .index = index,
+                .frame = frame,
                 .cached_id = self.chunkId(&key, index, out),
                 .memo = group.leaf(index),
-            };
-        }
-
-        /// The chunk `written` describes, in the buffer `frame` it was
-        /// written to.
-        pub fn chunkOf(written: *const Written, frame: Buffer) Chunk {
-            return .{
-                .group = written.group,
-                .index = written.index,
-                .frame = frame,
-                .cached_id = written.cached_id,
-                .memo = written.memo,
             };
         }
     };
@@ -479,10 +492,13 @@ pub fn Domain(comptime Chain: type) type {
             return self.chain.commits(&group.key);
         }
 
-        pub fn deadline(self: *const Self, group: *const GroupId, group_context: []const u8) ?Timestamp {
+        /// By the slot alone: one the chain gives no deadline is outside
+        /// the live window, whether or not its block is installed.
+        pub fn deadline(self: *const Self, group: *const GroupId, group_context: []const u8) host.Deadline {
             _ = group;
-            const named = Context.fromBytes(group_context) orelse return null;
-            return self.chain.deadline(named.slot);
+            const named = Context.fromBytes(group_context) orelse return .outside;
+            const end = self.chain.deadline(named.slot) orelse return .outside;
+            return .{ .at = end };
         }
     };
 }
