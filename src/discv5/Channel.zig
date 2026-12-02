@@ -315,6 +315,7 @@ pub fn challenge(
     peer: types.Endpoint,
     request_nonce: *const [constants.nonce_size]u8,
     known: ?KnownIdentity,
+    share: Admission.ChallengeShare,
     entropy: *const ChallengeEntropy,
     now_ms: u64,
 ) Error!u16 {
@@ -323,7 +324,7 @@ pub fn challenge(
         return @intCast(resent.len);
     }
     if (out.len < constants.whoareyou_packet_size) return error.BufferTooSmall;
-    if (!self.admission.allow(.challenge, &peer.address, now_ms)) return error.AdmissionLimited;
+    if (!self.admission.allowChallenge(share, &peer.address, now_ms)) return error.AdmissionLimited;
     var challenge_data: [constants.whoareyou_packet_size]u8 = undefined;
     const encoded = try packet.encodeWhoareyou(out, .{
         .masking_iv = &entropy.masking_iv,
