@@ -28,6 +28,17 @@ const Pending = struct {
     ready_ms: u64,
     origin: enum { stale, replacement, observation } = .stale,
     failed_locally: bool = false,
+    moved: bool = false,
+
+    // A moved endpoint earns one attempt there, once: further moves cannot postpone the verdict.
+    fn follow(self: *Pending, entry: *const RoutingTable.Entry) void {
+        if (!entry.peer.eql(&self.entry.peer) or entry.last_verified_ms != self.entry.last_verified_ms) self.moved = true;
+        self.entry = entry.*;
+    }
+
+    fn attemptsMax(self: *const Pending) u8 {
+        return probe_attempts_max + @intFromBool(self.moved);
+    }
 };
 
 const Maintenance = @This();
@@ -191,7 +202,7 @@ pub fn onFailure(
                 }
                 if (pending.origin == .replacement and pending.kind == .ping) {
                     if (core.peerRecord(&pending.entry.peer.node_id)) |entry| {
-                        if (!entry.peer.eql(&pending.entry.peer) or
+                        if (entry.last_verified_ms != null and
                             entry.last_verified_ms != pending.entry.last_verified_ms)
                         {
                             core.routing.abandonRevalidation(&pending.entry.peer.node_id);
@@ -199,9 +210,10 @@ pub fn onFailure(
                             self.next_start_ms = now_ms;
                             return true;
                         }
+                        pending.follow(&entry);
                     }
                     if (reason == .local) pending.failed_locally = true;
-                    if (pending.attempts < probe_attempts_max) {
+                    if (pending.attempts < pending.attemptsMax()) {
                         pending.handle = null;
                         pending.ready_ms = now_ms +| self.config.retry_interval_ms;
                         self.next_start_ms = pending.ready_ms;
@@ -227,14 +239,15 @@ pub fn onFailure(
                 }
                 if (pending.kind == .ping) {
                     const current = core.peerRecord(&pending.entry.peer.node_id);
-                    if (current == null or !current.?.peer.eql(&pending.entry.peer) or
-                        current.?.last_verified_ms != pending.entry.last_verified_ms)
+                    if (current == null or (current.?.last_verified_ms != null and
+                        current.?.last_verified_ms != pending.entry.last_verified_ms))
                     {
                         self.pending = null;
                         self.next_start_ms = now_ms;
                         return true;
                     }
-                    if (reason == .expired and pending.attempts < probe_attempts_max) {
+                    pending.follow(&current.?);
+                    if (reason == .expired and pending.attempts < pending.attemptsMax()) {
                         pending.handle = null;
                         pending.ready_ms = now_ms +| self.config.retry_interval_ms;
                         self.next_start_ms = pending.ready_ms;

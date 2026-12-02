@@ -225,6 +225,7 @@ test "failed handshake retries and challenge resends keep the original expiry" {
             pair.peerA(),
             &([_]u8{0x99} ** constants.nonce_size),
             pair.identityA(),
+            .open,
             &challengeEntropy(0x50),
             100,
         );
@@ -317,6 +318,7 @@ test "resending a challenge cannot replenish its verification budget" {
                 pair.peerA(),
                 &([_]u8{0x99} ** constants.nonce_size),
                 pair.identityA(),
+                .open,
                 &challengeEntropy(0x50),
                 now_ms,
             );
@@ -347,12 +349,12 @@ test "challenge admission shares source credit across ports and node identities"
     for (0..admission.source_quota.burst) |i| {
         peer.node_id[0] = @intCast(i);
         peer.address.ip4.port = @intCast(9_000 + i);
-        _ = try pair.node_b.challenge(&pair.b_to_a, peer, &nonce, null, &entropy, 0);
+        _ = try pair.node_b.challenge(&pair.b_to_a, peer, &nonce, null, .open, &entropy, 0);
     }
     peer.node_id[0] += 1;
     peer.address.ip4.port += 1;
-    try std.testing.expectError(error.AdmissionLimited, pair.node_b.challenge(&pair.b_to_a, peer, &nonce, null, &entropy, 249));
-    _ = try pair.node_b.challenge(&pair.b_to_a, peer, &nonce, null, &entropy, 250);
+    try std.testing.expectError(error.AdmissionLimited, pair.node_b.challenge(&pair.b_to_a, peer, &nonce, null, .open, &entropy, 249));
+    _ = try pair.node_b.challenge(&pair.b_to_a, peer, &nonce, null, .open, &entropy, 250);
     try std.testing.expectEqual(@as(usize, channelConfig().challenge_capacity), pair.node_b.sessions.challengeCount());
 }
 
@@ -405,10 +407,10 @@ test "established packets work while both discovery admission stages are exhaust
     const inbound = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 2, &pair.scratch);
     try std.testing.expect(inbound == .authenticated);
     for (0..admission.source_quota.burst - 1) |_| {
-        try std.testing.expect(pair.node_b.admission.allow(.challenge, &pair.address_a, 2));
+        try std.testing.expect(pair.node_b.admission.allowChallenge(.open, &pair.address_a, 2));
         try std.testing.expect(pair.node_b.admission.allow(.handshake, &pair.address_a, 2));
     }
-    try std.testing.expect(!pair.node_b.admission.allow(.challenge, &pair.address_a, 3));
+    try std.testing.expect(!pair.node_b.admission.allowChallenge(.open, &pair.address_a, 3));
     try std.testing.expect(!pair.node_b.admission.allow(.handshake, &pair.address_a, 3));
     const sealed = try pair.node_a.sealEstablished(&pair.a_to_b, pair.peerB(), "still connected", &sealEntropy(0x40), 4);
     const received = pair.node_b.receive(pair.a_to_b[0..sealed.packet_length], pair.address_a, 4, &pair.scratch);
@@ -467,6 +469,7 @@ test "a pending challenge is resent unchanged without admission credit" {
         unauthenticated.peer,
         &unauthenticated.request_nonce,
         null,
+        .open,
         &challengeEntropy(0x20),
         1,
     );
@@ -482,6 +485,7 @@ test "a pending challenge is resent unchanged without admission credit" {
         unauthenticated.peer,
         &other_nonce,
         null,
+        .open,
         &challengeEntropy(0x30),
         2,
     );
@@ -650,6 +654,7 @@ const Pair = struct {
             inbound.unauthenticated.peer,
             &inbound.unauthenticated.request_nonce,
             known,
+            .open,
             &challenge_entropy,
             now_ms,
         );
@@ -926,7 +931,7 @@ const VectorNode = struct {
             .id_nonce = hexBytes(16, "0102030405060708090a0b0c0d0e0f10"),
         };
         const nonce = hexBytes(12, "0102030405060708090a0b0c");
-        _ = try self.channel.challenge(&out, vector_peer_a, &nonce, known, &entropy, 0);
+        _ = try self.channel.challenge(&out, vector_peer_a, &nonce, known, .open, &entropy, 0);
         try std.testing.expectEqual(expected, self.channel.sessions.getChallenge(vector_peer_a).?.data);
     }
 };
