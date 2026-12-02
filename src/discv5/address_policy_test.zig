@@ -1,6 +1,7 @@
 const std = @import("std");
 const address_policy = @import("address_policy.zig");
 const support = @import("test_support.zig");
+const types = @import("types.zig");
 const address4 = support.address4;
 const address6 = support.address6;
 
@@ -34,6 +35,30 @@ test "relay policy does not cross special address scopes" {
     try std.testing.expect(!address_policy.relayAllowed(mapped_private, private6));
 }
 
+test "LAN diversity classification excludes public invalid and unnormalized endpoints" {
+    const non_lan = [_]@import("types.zig").Address{
+        address4(100, 63, 255, 1, 9000),
+        address4(100, 128, 0, 1, 9000),
+        address4(172, 15, 0, 1, 9000),
+        address4(172, 32, 0, 1, 9000),
+        address4(192, 167, 0, 1, 9000),
+        address4(169, 253, 0, 1, 9000),
+        address4(203, 0, 113, 1, 9000),
+        address4(0, 0, 0, 0, 9000),
+        address4(224, 0, 0, 1, 9000),
+        address4(255, 255, 255, 255, 9000),
+        address4(10, 0, 0, 1, 0),
+        address6(.{ 0x20, 1 } ++ .{0} ** 13 ++ .{1}, 9000),
+        address6(.{0} ** 16, 9000),
+        address6(.{ 0xff, 2 } ++ .{0} ** 13 ++ .{1}, 9000),
+        address6(.{0} ** 12 ++ .{ 10, 0, 0, 1 }, 9000),
+        address6(.{0} ** 10 ++ .{ 0xff, 0xff, 10, 0, 0, 1 }, 9000),
+        address6(.{0} ** 10 ++ .{ 0xff, 0xff, 203, 0, 113, 1 }, 9000),
+        address6(.{0xfd} ++ .{0} ** 14 ++ .{1}, 0),
+    };
+    for (non_lan) |address| try std.testing.expect(!address_policy.isLan(address));
+}
+
 test "endpoint equality and subnet grouping preserve distinct identity policies" {
     var left = support.fakeEndpoint(1, 9000);
     var right = left;
@@ -60,4 +85,53 @@ test "endpoint equality and subnet grouping preserve distinct identity policies"
     try std.testing.expect(address_policy.sameSubnet(left.address, right.address));
     right.address.ip6.octets[5] += 1;
     try std.testing.expect(!address_policy.sameSubnet(left.address, right.address));
+}
+
+test "LAN diversity classification includes private loopback and link-local ranges" {
+    const lan = [_][]const u8{
+        "127.0.0.1",
+        "127.0.2.19",
+        "10.0.1.1",
+        "10.22.0.3",
+        "172.16.0.1",
+        "172.31.252.251",
+        "192.168.1.4",
+        "169.254.1.1",
+        "fc00::4",
+        "fd12:3456::1",
+        "fe80::f4a1:8eff:fec5:9d9d",
+        "febf::ab32:2233",
+        "::1",
+    };
+    for (lan, 0..) |text, index| {
+        errdefer std.debug.print("LAN row {d}\n", .{index});
+        try std.testing.expect(address_policy.isLan(try parseAddress(text)));
+    }
+    const public = [_][]const u8{ "192.0.2.1", "1.0.0.0", "172.32.0.1", "23.55.1.242", "2a00:1450:4001::1" };
+    for (public, 0..) |text, index| {
+        errdefer std.debug.print("public row {d}\n", .{index});
+        try std.testing.expect(!address_policy.isLan(try parseAddress(text)));
+    }
+}
+
+test "relay policy accepts public records from anyone and LAN records only from LAN sources" {
+    // Rows from go-ethereum p2p/netutil/net_test.go TestCheckRelayIP.
+    const rows = [_]struct { source: []const u8, candidate: []const u8, allowed: bool }{
+        .{ .source = "23.55.1.242", .candidate = "192.168.0.1", .allowed = false },
+        .{ .source = "127.0.0.1", .candidate = "127.0.2.19", .allowed = true },
+        .{ .source = "127.0.0.1", .candidate = "23.55.1.242", .allowed = true },
+        .{ .source = "192.168.0.1", .candidate = "192.168.0.1", .allowed = true },
+        .{ .source = "192.168.0.1", .candidate = "23.55.1.242", .allowed = true },
+        .{ .source = "23.55.1.242", .candidate = "23.55.1.242", .allowed = true },
+    };
+    for (rows, 0..) |row, index| {
+        errdefer std.debug.print("relay row {d}\n", .{index});
+        const source = try parseAddress(row.source);
+        const candidate = try parseAddress(row.candidate);
+        try std.testing.expectEqual(row.allowed, address_policy.relayAllowed(source, candidate));
+    }
+}
+
+fn parseAddress(text: []const u8) !types.Address {
+    return types.Address.fromNetwork(try types.Address.parseIpText(text, 9000));
 }

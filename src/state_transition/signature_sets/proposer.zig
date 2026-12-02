@@ -1,5 +1,4 @@
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const BeaconConfig = @import("config").BeaconConfig;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const SingleSignatureSet = @import("../utils/signature_sets.zig").SingleSignatureSet;
@@ -12,14 +11,12 @@ const verifySignatureSet = @import("../utils/signature_sets.zig").verifySingleSi
 const AnySignedBeaconBlock = @import("fork_types").AnySignedBeaconBlock;
 
 pub fn verifyProposerSignature(
-    allocator: Allocator,
     io: std.Io,
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
     signed_block: AnySignedBeaconBlock,
 ) !bool {
     const signature_set = try getBlockProposerSignatureSet(
-        allocator,
         io,
         config,
         epoch_cache,
@@ -29,7 +26,6 @@ pub fn verifyProposerSignature(
 }
 
 pub fn getBlockProposerSignatureSet(
-    allocator: Allocator,
     io: std.Io,
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
@@ -39,7 +35,7 @@ pub fn getBlockProposerSignatureSet(
     const domain = try config.getDomain(epoch_cache.epoch, c.DOMAIN_BEACON_PROPOSER, block.slot());
     // var signing_root: Root = undefined;
     var signing_root_buf: [32]u8 = undefined;
-    try computeBlockSigningRoot(allocator, block, domain, &signing_root_buf);
+    try computeBlockSigningRoot(block, domain, &signing_root_buf);
 
     // Root.uncompressFromBytes(&signing_root_buf, &signing_root);
 

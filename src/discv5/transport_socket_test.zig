@@ -2,6 +2,8 @@ const std = @import("std");
 const CallTable = @import("CallTable.zig");
 const Transport = @import("Transport.zig");
 const enr = @import("identity/enr.zig");
+const Engine = @import("Engine.zig");
+const Lookup = @import("Lookup.zig");
 const Maintenance = @import("Maintenance.zig");
 const message = @import("wire/message.zig");
 const SocketPair = @import("udp").SocketPair;
@@ -260,4 +262,72 @@ test "discovery ready steps retain one family mask through the drain" {
     eligible = .{ false, true };
     const next = try transport.advance(std.testing.io, try Transport.monotonicMilliseconds(std.testing.io), &expired, transport.receive(std.testing.io, &eligible));
     try std.testing.expect(next.datagram == .rejected and next.failure == null);
+}
+
+test "lookup over loopback sockets walks a chain of seeds to its target" {
+    const node_count = 5;
+    const io = std.testing.io;
+    const config = Engine.Config{
+        .session_capacity = 4,
+        .challenge_capacity = 4,
+        .call_capacity = 4,
+        .request_timeout_ms = 1_000,
+        .challenge_timeout_ms = 1_000,
+        .session_idle_timeout_ms = std.math.maxInt(u64),
+    };
+    var transports: [node_count]Transport = undefined;
+    var records: [node_count]enr.Record = undefined;
+    var initialized: usize = 0;
+    defer for (transports[0..initialized]) |*transport| transport.deinit(std.testing.allocator, io);
+    for (&transports, &records, 0..) |*transport, *record, index| {
+        const key = try keyPair(@intCast(0x31 + index));
+        var sockets = try SocketPair.bind(io, .single(.{ .ip4 = .loopback(0) }));
+        var owned = true;
+        defer if (owned) sockets.close(io);
+        record.* = try enr.Record.create(&key, 1, sockets.localAddress());
+        try transport.init(std.testing.allocator, sockets, key, record.*, config);
+        owned = false;
+        initialized += 1;
+    }
+    const target = records[node_count - 1].node_id;
+    for (0..node_count - 1) |index| {
+        const next = &records[index + 1];
+        if (index > 0) {
+            const requested = Lookup.requestDistances(&target, &records[index].node_id);
+            try std.testing.expect(std.mem.findScalar(u16, &requested, types.logDistance(&records[index].node_id, &next.node_id)) != null);
+        }
+        _ = try transports[index].engine.confirmPeer(&endpoint(next), next, 0);
+    }
+
+    const origin = &transports[0];
+    var candidates: Lookup.Candidates = undefined;
+    var lookup: Lookup = undefined;
+    try lookup.init(&candidates, records[0].node_id, target, &.{origin.engine.peerRecord(&records[1].node_id).?}, .ip4);
+    defer lookup.cancel(&origin.engine);
+    var expired: [4]CallTable.Expired = undefined;
+    for (0..200) |_| {
+        for (0..Lookup.parallelism) |_| {
+            const started = try origin.startLookup(io, &lookup, try Transport.monotonicMilliseconds(io));
+            try std.testing.expectEqual(@as(?Transport.Error, null), started.failure);
+            if (!started.started) break;
+        }
+        if (lookup.isFinished()) break;
+        const stepped = try driver.step(origin, io, &expired, .{ .wait_max = .fromMilliseconds(5) });
+        try std.testing.expect(stepped.failure == null);
+        for (expired[0..stepped.calls_expired]) |call| _ = lookup.onFailure(&origin.engine, call.handle);
+        _ = try lookup.onEvent(&origin.engine, &stepped.event, stepped.now_ms);
+        for (transports[1..]) |*transport| {
+            const answered = try driver.step(transport, io, &expired, .{ .wait_max = .fromMilliseconds(5) });
+            try std.testing.expect(answered.failure == null);
+        }
+    }
+    try std.testing.expect(lookup.isFinished());
+    try std.testing.expectEqual(Lookup.FinishReason.exhausted, lookup.finishReason().?);
+    try std.testing.expectEqual(@as(usize, 0), origin.engine.calls.count());
+    try std.testing.expectEqual(@as(usize, node_count - 1), lookup.candidateCount());
+    for (candidates[0..lookup.candidateCount()], records[1..]) |candidate, *record| {
+        try std.testing.expectEqual(record.node_id, candidate.peer.node_id);
+        try std.testing.expect(candidate.state == .succeeded);
+        try std.testing.expect(origin.engine.routing.contains(&record.node_id));
+    }
 }
