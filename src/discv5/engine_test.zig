@@ -1222,3 +1222,73 @@ test "NODES excludes irrelevant identities before signature verification" {
         try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
     }
 }
+
+test "WHOAREYOU without a pending call or replayed after the handshake gets no reply" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    var idle: TestEngine = undefined;
+    try idle.init(std.testing.allocator, try keyPair(0x11), pair.record_a, engineConfig());
+    defer idle.deinit(std.testing.allocator);
+    var idle_scratch: Engine.Scratch = .{};
+    const recovery = try pair.beginRecovery();
+    var whoareyou: [constants.whoareyou_packet_size]u8 = undefined;
+    @memcpy(&whoareyou, pair.b_to_a[0..constants.whoareyou_packet_size]);
+
+    var reply = [_]u8{0xee} ** 1_280;
+    const unsolicited = try idle.receive(&reply, &whoareyou, pair.address_b, receiveArgs(3, 0x40), &idle_scratch);
+    try std.testing.expectEqual(types.RejectReason.unexpected_challenge, unsolicited.rejected);
+    try std.testing.expect(std.mem.allEqual(u8, &reply, 0xee));
+
+    const request = try pair.authenticate(recovery.handshake_length);
+    try pair.completePong(recovery.started, &request);
+    const replayed = try pair.node_a.receive(&reply, &whoareyou, pair.address_b, receiveArgs(8, 0x50), &pair.scratch_a);
+    try std.testing.expectEqual(types.RejectReason.unexpected_challenge, replayed.rejected);
+    try std.testing.expect(std.mem.allEqual(u8, &reply, 0xee));
+}
+
+test "receiver session expiry is recovered by a new handshake that completes the original call" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    const recovery = try pair.beginRecovery();
+    const first = try pair.authenticate(recovery.handshake_length);
+    try pair.completePong(recovery.started, &first);
+    var expired: [4]CallTable.Expired = undefined;
+    try std.testing.expectEqual(@as(usize, 1), pair.node_b.expire(1_006, &expired).sessions);
+    try std.testing.expect(!pair.node_b.channel.hasSession(pair.peerA()));
+    try std.testing.expect(pair.node_a.channel.hasSession(pair.peerB()));
+
+    const ping = pair.ping(2);
+    const started = try pair.node_a.startCall(&pair.a_to_b, pair.peerB(), &pair.record_b, &ping, 1_006, &sealEntropy(0xa0));
+    const challenge = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..started.packet_length], pair.address_a, receiveArgs(1_007, 0xa1), &pair.scratch_b);
+    try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), challenge.accepted.packet_length);
+    const handshake = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, receiveArgs(1_008, 0xa3), &pair.scratch_a);
+    try std.testing.expectEqual(@as(?CallTable.Handle, started.handle), handshake.accepted.call);
+    const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, receiveArgs(1_009, 0xa5), &pair.scratch_b);
+    try std.testing.expect(received.accepted.event == .request);
+    try std.testing.expect(pair.node_b.channel.hasSession(pair.peerA()));
+    var response: PendingResponse = .{};
+    try pair.node_b.prepareStandardResponse(&received.accepted.event.request, &response);
+    const length = (try pair.node_b.encodeNextStandardResponse(&pair.b_to_a, &response, 1_010, &sealEntropy(0xa7))).?;
+    const completed = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(1_011, 0xa8), &pair.scratch_a);
+    const matched = completed.accepted.event.response.matched;
+    try std.testing.expectEqual(started.handle, matched.handle);
+    try std.testing.expect(matched.terminal);
+    try std.testing.expect(matched.response == .pong);
+}
+
+test "WHOAREYOU requests the ENR sequence of the stored routing entry" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    const stored = try enr.Record.create(&try keyPair(0x11), 7, pair.address_a);
+    const peer_a = pair.peerA();
+    try std.testing.expect(try pair.node_b.routing.addKnown(&peer_a, &stored));
+    const ping = pair.ping(1);
+    const started = try pair.node_a.startCall(&pair.a_to_b, pair.peerB(), &pair.record_b, &ping, 1, &sealEntropy(0x10));
+    const challenge = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..started.packet_length], pair.address_a, receiveArgs(2, 0x30), &pair.scratch_b);
+    const decoded = try packet.decode(pair.b_to_a[0..challenge.accepted.packet_length], &pair.record_a.node_id, &pair.scratch_a.channel.packet_decode);
+    try std.testing.expectEqual(@as(u64, 7), decoded.form.whoareyou.enr_sequence);
+    try std.testing.expectEqual(@as(u64, 7), pair.node_b.channel.sessions.getChallenge(peer_a).?.known.?.sequence);
+}
