@@ -478,20 +478,17 @@ fn issueChallenge(
     unauthenticated: Channel.Unauthenticated,
     args: ReceiveArgs,
 ) Error!Outcome {
+    const entry = self.routing.get(&unauthenticated.peer.node_id);
     const packet_length = try self.channel.challenge(
         out,
         unauthenticated.peer,
         &unauthenticated.request_nonce,
-        self.knownIdentity(&unauthenticated.peer.node_id),
+        if (entry) |known| .{ .sequence = known.record.sequence, .public_key = known.record.public_key } else null,
+        if (entry != null and entry.?.peer.eql(&unauthenticated.peer)) .routed else .open,
         &args.entropy.challenge,
         args.now_ms,
     );
     return .{ .accepted = .{ .packet_length = packet_length } };
-}
-
-fn knownIdentity(self: *const Engine, node_id: *const types.NodeId) ?Channel.KnownIdentity {
-    const entry = self.routing.get(node_id) orelse return null;
-    return .{ .sequence = entry.record.sequence, .public_key = entry.record.public_key };
 }
 
 fn recoverCall(
