@@ -164,7 +164,7 @@ test "a closed peer is unreachable at once and its id is taken again only once i
     try w.node.pairs.setPeerHas(.{ 1, g }, .{ .bits = .singleton(3), .ttl = 3 });
     try w.node.holders.insert(.{ g, 3 }, 1);
     try w.node.holders.insert(.{ g, 3 }, 2);
-    try w.node.addStanding(g, 4, 1);
+    try w.node.addCharged(.standing, g, 4, 1);
     try w.node.claims.insert(g, 1);
     try w.node.armPromise(.init(g, 4), 1, w.now + 1000, w.now);
     try w.node.tried.insert(&w.node.accounts, .init(g, 4), 1, w.now);
@@ -795,8 +795,8 @@ test "a lap of the reclaim pass ends within its cost, whatever peers do meanwhil
             const other = group(@intCast(2 + rng.nextU64() % 12));
             switch (rng.nextU64() % 8) {
                 0 => _ = w.node.noteUnwanted(w.node.slots.stamp(peer), support.chunkId(g, index)),
-                1 => w.node.addStanding(other, index, peer) catch {},
-                2 => _ = w.node.removeStanding(other, index, peer),
+                1 => w.node.addCharged(.standing, other, index, peer) catch {},
+                2 => _ = w.node.removeCharged(.standing, other, index, peer),
                 3 => _ = w.node.admitGroup(peer, &other),
                 4 => _ = w.node.listOffer(.init(other, index), peer) catch false,
                 5 => _ = w.node.unlistOffer(.init(other, index), peer),
@@ -1032,8 +1032,8 @@ test "what a node holds and has used is its node's: connecting again renews noth
 
     // Its standing requests.
     const standing = w.node.accounts.limit(.standing);
-    for (0..standing) |index| try w.node.addStanding(g, @intCast(index), 1);
-    try testing.expectError(error.Full, w.node.addStanding(g, 900, 2));
+    for (0..standing) |index| try w.node.addCharged(.standing, g, @intCast(index), 1);
+    try testing.expectError(error.Full, w.node.addCharged(.standing, g, 900, 2));
 
     // The first connection closes and the node connects once more: what
     // the closed connection left is still the node's until it is cleared,
@@ -1041,12 +1041,12 @@ test "what a node holds and has used is its node's: connecting again renews noth
     w.node.disconnectPeer(w.node.slots.stamp(1), w.now);
     try w.link(3);
     try testing.expectEqual(@as(usize, 1), w.node.accounts.len());
-    try testing.expectError(error.Full, w.node.addStanding(g, 900, 3));
+    try testing.expectError(error.Full, w.node.addCharged(.standing, g, 900, 3));
     try testing.expect(!w.node.noteUnwanted(w.node.slots.stamp(3), support.chunkId(g, 500)));
     try testing.expect(!w.node.noteServed(3));
     try testing.expectEqual(@as(u32, 3), w.node.servedNow(3));
     w.settle();
-    try w.node.addStanding(g, 900, 3);
+    try w.node.addCharged(.standing, g, 900, 3);
     try testing.expect(w.node.noteUnwanted(w.node.slots.stamp(3), support.chunkId(g, 500)));
     try testing.expect(!w.node.noteServed(3));
     w.beat();
@@ -1107,9 +1107,9 @@ test "the tables a peer fills are charged to its node, and given back as they ar
 
     // Requests routed, and requests that stand, of a group that ends.
     const other = group(2);
-    try w.node.addRoutedStanding(other, 1, 2);
-    try w.node.addStanding(other, 1, 2);
-    try w.node.addStanding(other, 1, 2);
+    try w.node.addCharged(.routed_standing, other, 1, 2);
+    try w.node.addCharged(.standing, other, 1, 2);
+    try w.node.addCharged(.standing, other, 1, 2);
     try testing.expectEqual(@as(u32, 1), accounts.count(2, .standing));
     try w.node.retireGroup(other, w.now + 5);
     w.settle();

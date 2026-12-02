@@ -616,8 +616,8 @@ pub fn Methods(comptime Self: type) type {
                             else
                                 max_bitmap_bits;
                             for (0..indices) |index| {
-                                _ = node.removeStanding(group, @intCast(index), peer);
-                                _ = node.removeRoutedStanding(group, @intCast(index), peer);
+                                _ = node.removeCharged(.standing, group, @intCast(index), peer);
+                                _ = node.removeCharged(.routed_standing, group, @intCast(index), peer);
                             }
                             charge(ctx.budget, indices / 8);
                             return false;

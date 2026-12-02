@@ -77,20 +77,6 @@ const Free = enum {
     unasked,
 };
 
-/// A count of answers served, made at zero if its key had none: `fresh`
-/// then, and taken back if nothing is counted under it (rule R10).
-const Count = struct { value: *u32, fresh: bool };
-
-/// Where an announcer stands among those of an ask, smaller first.
-const Rank = struct { u64, u64, u64 };
-
-fn rankBefore(a: Rank, b: Rank) bool {
-    inline for (0..3) |at| {
-        if (a[at] != b[at]) return a[at] < b[at];
-    }
-    return false;
-}
-
 /// The key the answers served to a node of one group are counted under,
 /// beside those of each chunk: no chunk has its index.
 fn groupServeKey(group: *const GroupId) ChunkId {
@@ -322,17 +308,6 @@ pub fn Methods(comptime Self: type) type {
             return spreadLoad(self, &ask.group, peer, now) >= unprovenShare(self, &ask.group, peer, catalog);
         }
 
-        /// Our interest in `group` as we declared it to `peer` (seacast.md
-        /// 4.5 `our_interest_for`).
-        fn ourInterestFor(self: *const Self, peer: PeerId, group: *const GroupId, catalog: Catalog) Bitmap {
-            const join = self.joinSent(peer, group.type_id) orelse return .empty;
-            return switch (join.interest) {
-                .all => .every_index,
-                .derived => D.ownInterest(catalog, group),
-                .declared => .empty,
-            };
-        }
-
         /// What a WANT's group is to its asker, the same for every index.
         const Serving = struct {
             auth: bool,
@@ -348,7 +323,12 @@ pub fn Methods(comptime Self: type) type {
                 .auth = D.authenticable(catalog, group),
                 .source = self.groups.hasBits(group, .origin),
                 .forwards = if (sent) |join| join.duty == .forward else false,
-                .our_interest = ourInterestFor(self, peer, group, catalog),
+                // Our interest in the group as we declared it to the asker (`our_interest_for`).
+                .our_interest = if (sent) |join| switch (join.interest) {
+                    .all => .every_index,
+                    .derived => D.ownInterest(catalog, group),
+                    .declared => .empty,
+                } else .empty,
             };
         }
 
@@ -360,25 +340,25 @@ pub fn Methods(comptime Self: type) type {
             return !serving.our_interest.has(index);
         }
 
-        fn countOf(self: *Self, key: @FieldType(Self, "serve_count").Key) ?Count {
-            const fresh = !self.serve_count.containsKey(key);
-            // A count the node had not is charged to it (rule R10).
-            if (fresh) {
-                if (!self.serve_count.hasRoom(key)) return null;
-                self.accounts.chargeNode(key[0], .served) catch return null;
+        /// One more answer is counted under `key`. A count the node had not is charged to it
+        /// (rule R10); `false`: no room for it.
+        fn countUp(self: *Self, key: @FieldType(Self, "serve_count").Key) bool {
+            if (self.serve_count.getMut(key)) |count| {
+                count.* +|= 1;
+                return true;
             }
-            const value = self.serve_count.getOrPut(key, 0) catch unreachable;
-            assert(!fresh or value.* == 0);
-            return .{ .value = value, .fresh = fresh };
+            if (!self.serve_count.hasRoom(key)) return false;
+            self.accounts.chargeNode(key[0], .served) catch return false;
+            _ = self.serve_count.put(key, 1) catch unreachable;
+            return true;
         }
 
-        fn dropCount(self: *Self, key: @FieldType(Self, "serve_count").Key) void {
-            if (self.serve_count.remove(key) == null) return;
+        fn countDown(self: *Self, key: @FieldType(Self, "serve_count").Key) void {
+            const count = self.serve_count.getMut(key) orelse return;
+            count.* -|= 1;
+            if (count.* != 0) return;
+            _ = self.serve_count.remove(key);
             self.accounts.releaseNode(key[0], .served);
-        }
-
-        fn uncount(self: *Self, key: @FieldType(Self, "serve_count").Key, count: Count) void {
-            if (count.fresh and count.value.* == 0) dropCount(self, key);
         }
 
         /// The frame has no more parts: an ask of a chunk its asker
@@ -433,12 +413,6 @@ pub fn Methods(comptime Self: type) type {
             return fresh <= probes.free(.answered);
         }
 
-        fn uncountOne(self: *Self, key: @FieldType(Self, "serve_count").Key) void {
-            const count = self.serve_count.getMut(key) orelse return;
-            count.* -|= 1;
-            if (count.* == 0) dropCount(self, key);
-        }
-
         /// The answer to `peer` at `(group, index)` is not written: what
         /// it was counted for is given back, and the exemption of the
         /// probe it answered is open again (rule R11). `at_once`: no
@@ -454,9 +428,9 @@ pub fn Methods(comptime Self: type) type {
             if (!credit.any()) return;
             const slot = self.slots.get(peer) orelse return;
             const node_id = slot.node_id;
-            if (credit.group) uncountOne(self, .{ node_id, groupServeKey(&group) });
+            if (credit.group) countDown(self, .{ node_id, groupServeKey(&group) });
             if (self.chunks.get(.{ group, index })) |chunk| {
-                if (credit.chunk) uncountOne(self, .{ node_id, chunk.cached_id });
+                if (credit.chunk) countDown(self, .{ node_id, chunk.cached_id });
                 if (credit.probe) {
                     if (self.takeProbeAnswer(peer, chunk.group, chunk.index)) |claim| {
                         self.pairs.clearProbeServed(.{ peer, claim.group });
@@ -649,14 +623,14 @@ pub fn Methods(comptime Self: type) type {
                         if (flagged and waiting == null) {
                             const kept = self.addProbeWaiting(peer, g, idx) catch false;
                             if (kept) {
-                                _ = self.removeStanding(g, idx, peer);
-                                _ = self.removeRoutedStanding(g, idx, peer);
+                                _ = self.removeCharged(.standing, g, idx, peer);
+                                _ = self.removeCharged(.routed_standing, g, idx, peer);
                             }
                         } else if ((declared or want.standing) and !(waiting != null and waiting.? == idx) and
                             (hops == 0 or passed or in_our_interest))
                         {
-                            self.addStanding(g, idx, peer) catch continue;
-                            if (hops > 0) self.addRoutedStanding(g, idx, peer) catch {};
+                            self.addCharged(.standing, g, idx, peer) catch continue;
+                            if (hops > 0) self.addCharged(.routed_standing, g, idx, peer) catch {};
                         }
                         continue;
                     };
@@ -695,11 +669,11 @@ pub fn Methods(comptime Self: type) type {
                     if (flagged and !self.pairs.hasRoom(pair)) continue;
                     const counted = !flagged and !(self.pairs.offeredTo(pair) orelse Bitmap.empty).has(idx);
                     if (counted and self.servedNow(peer) >= self.config.max_served_per_heartbeat) continue;
-                    const per_chunk = countOf(self, chunk_key) orelse continue;
-                    const per_group: ?Count = if (limited) countOf(self, group_key) orelse {
-                        uncount(self, chunk_key, per_chunk);
+                    if (!countUp(self, chunk_key)) continue;
+                    if (limited and !countUp(self, group_key)) {
+                        countDown(self, chunk_key);
                         continue;
-                    } else null;
+                    }
                     // The answer and its one pass of the write's filter
                     // together, or neither.
                     const taken_up = if (flagged)
@@ -707,18 +681,16 @@ pub fn Methods(comptime Self: type) type {
                     else
                         !counted or self.noteServed(peer);
                     if (!taken_up) {
-                        if (per_group) |total| uncount(self, group_key, total);
-                        uncount(self, chunk_key, per_chunk);
+                        if (limited) countDown(self, group_key);
+                        countDown(self, chunk_key);
                         continue;
                     }
                     if (flagged) self.pairs.setProbeServed(pair) catch unreachable;
-                    per_chunk.value.* +|= 1;
-                    if (per_group) |total| total.value.* +|= 1;
                     _ = self.frame_ids.put(id, answers.len) catch unreachable;
                     answers.push(place) catch unreachable;
                     credits.push(.{
                         .chunk = true,
-                        .group = per_group != null,
+                        .group = limited,
                         .probe = flagged,
                         .beat = !flagged and counted,
                     }) catch unreachable;
@@ -823,13 +795,12 @@ pub fn Methods(comptime Self: type) type {
             const counted = !(self.pairs.offeredTo(pair) orelse Bitmap.empty).has(index);
             if (counted and self.servedNow(peer) >= self.config.max_served_per_heartbeat) return null;
             const group_key = .{ slot.node_id, groupServeKey(&group) };
-            const per_group: ?Count = if (limited) countOf(self, group_key) orelse return null else null;
+            if (limited and !countUp(self, group_key)) return null;
             if (counted and !self.noteServed(peer)) {
-                if (per_group) |total| uncount(self, group_key, total);
+                if (limited) countDown(self, group_key);
                 return null;
             }
-            if (per_group) |total| total.value.* +|= 1;
-            return .{ .group = per_group != null, .beat = counted };
+            return .{ .group = limited, .beat = counted };
         }
 
         fn sendAnswer(
@@ -850,12 +821,12 @@ pub fn Methods(comptime Self: type) type {
             for (0..self.slots.capacity()) |_| {
                 var waiting = self.standing.iterator(.{ group, index });
                 const q = waiting.next() orelse break;
-                _ = self.removeStanding(group, index, q);
+                _ = self.removeCharged(.standing, group, index, q);
             }
             for (0..self.slots.capacity()) |_| {
                 var routed = self.routed_standing.iterator(.{ group, index });
                 const q = routed.next() orelse break;
-                _ = self.removeRoutedStanding(group, index, q);
+                _ = self.removeCharged(.routed_standing, group, index, q);
             }
         }
 
@@ -875,9 +846,9 @@ pub fn Methods(comptime Self: type) type {
             for (0..standing_burst) |_| {
                 var waiting = self.standing.iterator(key);
                 const q = waiting.next() orelse break;
-                const waited = self.removeStanding(group, index, q);
+                const waited = self.removeCharged(.standing, group, index, q);
                 assert(waited and !self.standing.contains(key, q));
-                const routed = self.removeRoutedStanding(group, index, q);
+                const routed = self.removeCharged(.routed_standing, group, index, q);
                 if (!self.slots.contains(q) or self.wantLapsed(q, &group, now)) continue;
                 if (countStanding(self, q, group, index, routed, params, catalog)) |credit| {
                     sendAnswer(self, q, group, index, credit, now, catalog);
@@ -937,7 +908,7 @@ pub fn Methods(comptime Self: type) type {
                             served += 1;
                             word.* &= ~(@as(u64, 1) << @intCast(q % 64));
                             node.accounts.release(q, .standing);
-                            const routed = node.removeRoutedStanding(group, index, q);
+                            const routed = node.removeCharged(.routed_standing, group, index, q);
                             const lapsed = node.wantLapsed(q, &group, step.now);
                             if (!lapsed) {
                                 if (countStanding(node, q, group, index, routed, params, step.catalog)) |credit| {
@@ -991,15 +962,14 @@ pub fn Methods(comptime Self: type) type {
             if (limited and servedOf(self, q, &group) >= params.serve_limit) return;
             if (!self.pairs.hasRoom(pair)) return;
             const group_key = .{ slot.node_id, groupServeKey(&group) };
-            const per_group: ?Count = if (limited) countOf(self, group_key) orelse return else null;
+            if (limited and !countUp(self, group_key)) return;
             const claim: types.GroupToken = .{ .group = group, .generation = record.generation };
             _ = self.addProbeAnswer(q, chunk.group, chunk.index, claim) catch {
-                if (per_group) |total| uncount(self, group_key, total);
+                if (limited) countDown(self, group_key);
                 return;
             };
             self.pairs.setProbeServed(pair) catch unreachable;
-            if (per_group) |total| total.value.* +|= 1;
-            sendAnswer(self, q, group, index, .{ .group = per_group != null, .probe = true }, now, catalog);
+            sendAnswer(self, q, group, index, .{ .group = limited, .probe = true }, now, catalog);
         }
 
         /// `advance`'s part of `serveWaitingProbe`: the probes an arriving
@@ -1472,7 +1442,7 @@ pub fn Methods(comptime Self: type) type {
         /// the offer list in its order, then the others by HMAC-SHA-256 of
         /// the ask and peer under `order_key`, larger first
         /// (seacast-lite.md 6.1).
-        fn announcerRank(self: *const Self, ask: Ask, q: PeerId) Rank {
+        fn announcerRank(self: *const Self, ask: Ask, q: PeerId) [3]u64 {
             if (self.offers.get(ask)) |list| {
                 if (list.position(q)) |at| return .{ 0, at, 0 };
             }
@@ -1507,36 +1477,16 @@ pub fn Methods(comptime Self: type) type {
             return false;
         }
 
+        /// `key`, smaller first: a provider of the group; then the fewest strikes on the node's
+        /// record; then one not asked yet before one asked; then the fewest asks given; then one
+        /// not tried, else the one tried longest ago; then the announcers' order.
         const Pick = struct {
             peer: ?PeerId = null,
-            tried: ?Timestamp = null,
-            rank: Rank = undefined,
-            order: Order = undefined,
+            key: [9]u64 = undefined,
 
-            /// A provider of the group first; then by the strikes on a
-            /// node's record, fewest first; then one not asked yet before
-            /// one asked; then the one given fewest asks.
-            const Order = struct { u8, u8, u8, u16 };
-
-            fn offer(best: *Pick, q: PeerId, tried: ?Timestamp, rank: Rank, order: Order) void {
-                const better = if (best.peer == null)
-                    true
-                else if (order[0] != best.order[0])
-                    order[0] < best.order[0]
-                else if (order[1] != best.order[1])
-                    order[1] < best.order[1]
-                else if (order[2] != best.order[2])
-                    order[2] < best.order[2]
-                else if (order[3] != best.order[3])
-                    order[3] < best.order[3]
-                else if ((tried == null) != (best.tried == null))
-                    tried == null
-                else if (tried != null and tried.? != best.tried.?)
-                    tried.? < best.tried.?
-                else
-                    rankBefore(rank, best.rank);
-                if (!better) return;
-                best.* = .{ .peer = q, .tried = tried, .rank = rank, .order = order };
+            fn offer(best: *Pick, q: PeerId, key: [9]u64) void {
+                if (best.peer != null and std.mem.order(u64, &key, &best.key) != .lt) return;
+                best.* = .{ .peer = q, .key = key };
             }
         };
 
@@ -1570,11 +1520,14 @@ pub fn Methods(comptime Self: type) type {
                 // the others the asks go to the one given fewest.
                 const load: u16 = if (class == 0) 0 else spreadLoad(self, &ask.group, q, now);
                 const strikes: u8 = if (class == 0) 0 else self.strikesOf(q, now);
-                const order: Pick.Order = .{ @intFromBool(class != 0), strikes, class, load };
+                const key = .{
+                    @intFromBool(class != 0), strikes, class,   load,    @intFromBool(tried != null),
+                    tried orelse 0,           rank[0], rank[1], rank[2],
+                };
                 const over = class != 0 and load >= unprovenShare(self, &ask.group, q, catalog);
-                if (lapsed and over) kept = true else any.offer(q, tried, rank, order);
+                if (lapsed and over) kept = true else any.offer(q, key);
                 if (over) continue;
-                within.offer(q, tried, rank, order);
+                within.offer(q, key);
             }
             if (count <= spreadWidth(self)) {
                 if (any.peer == null and kept) {
@@ -1907,8 +1860,8 @@ pub fn Methods(comptime Self: type) type {
                         const routed = self.routed_standing.contains(place, q);
                         if (outside(self, &serving, &group, next.*, routed)) break :outsider q;
                     } else break;
-                    _ = self.removeStanding(group, next.*, q);
-                    _ = self.removeRoutedStanding(group, next.*, q);
+                    _ = self.removeCharged(.standing, group, next.*, q);
+                    _ = self.removeCharged(.routed_standing, group, next.*, q);
                 }
             }
             return true;

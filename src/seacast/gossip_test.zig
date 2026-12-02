@@ -277,9 +277,9 @@ test "the groups a peer named, and its places for unknown groups it wants, lapse
     try testing.expect(w.node.admitGroup(1, &g));
     try testing.expect(w.node.admitGroup(2, &g));
     try testing.expect(w.node.admitWantGroup(1, &g, w.now));
-    try w.node.addStanding(g, 2, 1);
-    try w.node.addStanding(g, 2, 2);
-    try w.node.addRoutedStanding(g, 2, 1);
+    try w.node.addCharged(.standing, g, 2, 1);
+    try w.node.addCharged(.standing, g, 2, 2);
+    try w.node.addCharged(.routed_standing, g, 2, 1);
     try w.node.pairs.setWantP(.{ 1, g }, .singleton(2));
 
     w.beat();

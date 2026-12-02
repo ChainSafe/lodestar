@@ -1088,7 +1088,7 @@ test "a budget of one, given again and again, gets through whatever the node has
 /// Standing requests of `peers`, from peer 2 on, for a chunk the node
 /// holds, left for `advance` as an arrival leaves them.
 fn leaveStanding(w: *World, g: GroupId, index: u32, peers: PeerId) !void {
-    for (2..2 + peers) |peer| try w.node.addStanding(g, index, peer);
+    for (2..2 + peers) |peer| try w.node.addCharged(.standing, g, index, peer);
     w.node.standing_due +%= 1;
 }
 

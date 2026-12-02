@@ -1965,15 +1965,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             return now > until and !self.expiring.containsKey(group.*);
         }
 
-        fn addCharged(
-            self: *Self,
-            comptime name: []const u8,
-            comptime kind: Charge,
-            group: GroupId,
-            index: u32,
-            peer: PeerId,
-        ) Error!void {
-            const sets = &@field(self, name);
+        /// `kind`: `.standing` or `.routed_standing`, the table of its name.
+        pub fn addCharged(self: *Self, comptime kind: Charge, group: GroupId, index: u32, peer: PeerId) Error!void {
+            const sets = &@field(self, @tagName(kind));
             const key: GroupIndex = .{ group, index };
             if (sets.contains(key, peer)) return;
             if (!self.slots.contains(peer) or !sets.hasRoom(key)) return error.Full;
@@ -1981,33 +1975,10 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             sets.insert(key, peer) catch unreachable;
         }
 
-        fn removeCharged(
-            self: *Self,
-            comptime name: []const u8,
-            comptime kind: Charge,
-            group: GroupId,
-            index: u32,
-            peer: PeerId,
-        ) bool {
-            if (!@field(self, name).remove(.{ group, index }, peer)) return false;
+        pub fn removeCharged(self: *Self, comptime kind: Charge, group: GroupId, index: u32, peer: PeerId) bool {
+            if (!@field(self, @tagName(kind)).remove(.{ group, index }, peer)) return false;
             self.accounts.release(peer, kind);
             return true;
-        }
-
-        pub fn addStanding(self: *Self, group: GroupId, index: u32, peer: PeerId) Error!void {
-            return self.addCharged("standing", .standing, group, index, peer);
-        }
-
-        pub fn removeStanding(self: *Self, group: GroupId, index: u32, peer: PeerId) bool {
-            return self.removeCharged("standing", .standing, group, index, peer);
-        }
-
-        pub fn addRoutedStanding(self: *Self, group: GroupId, index: u32, peer: PeerId) Error!void {
-            return self.addCharged("routed_standing", .routed_standing, group, index, peer);
-        }
-
-        pub fn removeRoutedStanding(self: *Self, group: GroupId, index: u32, peer: PeerId) bool {
-            return self.removeCharged("routed_standing", .routed_standing, group, index, peer);
         }
 
         /// `false`: the asker has a probe waiting for the group already.
