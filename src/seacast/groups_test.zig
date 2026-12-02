@@ -453,7 +453,7 @@ test "a chunk that waited from a peer that left can still come from another" {
     try testing.expect(w.node.accepted(&g, 0));
 }
 
-test "a duplicate is settled by its head, and no id is taken from a head" {
+test "a duplicate is settled by its head, and the body of a copy that waits is read" {
     var w = try World.init(gpa, support.smallConfig());
     defer w.deinit(gpa);
     try linkAll(&w, 2);
@@ -462,21 +462,20 @@ test "a duplicate is settled by its head, and no id is taken from a head" {
     try testing.expect(w.recv(1, labChunk(held, 0, 5)));
     _ = w.take(2);
     const catalog = w.catalog();
-    try testing.expect(!w.node.onChunkHead(w.node.slots.stamp(2), &held, 0, null, w.now, catalog));
+    try testing.expect(!w.node.onChunkHead(w.node.slots.stamp(2), &held, 0, w.now, catalog));
     try testing.expect(w.take(2).holdings == 1);
-    try testing.expect(w.node.onChunkHead(w.node.slots.stamp(2), &held, 1, null, w.now, catalog));
+    try testing.expect(w.node.onChunkHead(w.node.slots.stamp(2), &held, 1, w.now, catalog));
     var other = held;
     other.type_id = object_type + 1;
-    try testing.expect(!w.node.onChunkHead(w.node.slots.stamp(2), &other, 1, null, w.now, catalog));
+    try testing.expect(!w.node.onChunkHead(w.node.slots.stamp(2), &other, 1, w.now, catalog));
 
     w.domain.installed = @splat(9);
     const deferred = labChunk(waiting, 0, 5);
     try testing.expect(w.recv(1, deferred));
-    try testing.expect(!w.node.onChunkHead(w.node.slots.stamp(1), &waiting, 0, null, w.now, catalog));
-    try testing.expect(w.node.onChunkHead(w.node.slots.stamp(2), &waiting, 0, null, w.now, catalog));
-    // The id a head names is not checked against any frame: the body is
-    // read, and ties its sender once it has passed the check.
-    try testing.expect(w.node.onChunkHead(w.node.slots.stamp(2), &waiting, 0, &deferred.cached_id, w.now, catalog));
+    try testing.expect(!w.node.onChunkHead(w.node.slots.stamp(1), &waiting, 0, w.now, catalog));
+    // The body of a copy that waits is read, and ties its sender once it
+    // has passed the check.
+    try testing.expect(w.node.onChunkHead(w.node.slots.stamp(2), &waiting, 0, w.now, catalog));
     try testing.expect(!w.node.tiedToRoot(2, .init(waiting, 0)));
     try testing.expect(!w.recv(2, deferred));
     try testing.expect(w.node.tiedToRoot(2, .init(waiting, 0)));

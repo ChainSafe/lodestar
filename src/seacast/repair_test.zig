@@ -868,9 +868,9 @@ test "the body of a chunk of an ended group is read where it answers a probe on 
     try w.node.endGroup(gone, w.now);
     try testing.expect(w.node.ended(&gone));
     const catalog = w.catalog();
-    try testing.expect(w.node.onChunkHead(w.node.slots.stamp(2), &gone, index, null, w.now, catalog));
-    try testing.expect(!w.node.onChunkHead(w.node.slots.stamp(1), &gone, index, null, w.now, catalog));
-    try testing.expect(!w.node.onChunkHead(w.node.slots.stamp(2), &gone, (index + 1) % 8, null, w.now, catalog));
+    try testing.expect(w.node.onChunkHead(w.node.slots.stamp(2), &gone, index, w.now, catalog));
+    try testing.expect(!w.node.onChunkHead(w.node.slots.stamp(1), &gone, index, w.now, catalog));
+    try testing.expect(!w.node.onChunkHead(w.node.slots.stamp(2), &gone, (index + 1) % 8, w.now, catalog));
     try testing.expect(!w.recv(2, labChunk(gone, index, 0)));
     try testing.expect(record.probe_inconclusive);
     try fireDuty(&w, row);

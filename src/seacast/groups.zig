@@ -54,7 +54,7 @@ pub const Decoded = struct {
 /// `Malformed`: the result is not one a decode of the job gives.
 pub const DecodeError = Error || error{Malformed};
 
-pub const Places = InlineVec(GroupIndex, collections.max_projected);
+const Places = InlineVec(GroupIndex, collections.max_projected);
 
 /// What chunks and ties wait for, once the host says it is known: a group
 /// the domain can tell of (`onGroupsAuthenticated`), or an authority a
@@ -91,7 +91,7 @@ pub const AuthPass = struct {
 
 /// The units of work `onGroupsAuthenticated` does before it leaves the rest
 /// to `advance`.
-pub const auth_burst: u32 = 256;
+const auth_burst: u32 = 256;
 
 /// What the first chunk kept of a group counts at once of what peers said
 /// they hold of it: the rest is `advance`'s (`importStep`).
@@ -139,10 +139,10 @@ pub const Tie = struct {
 /// The things one sender's copies of one group may wait for at one time:
 /// the domain's word and the authorities of forks. A copy that would be
 /// tied to one more is not tied.
-pub const max_pair_ties: usize = 4;
+const max_pair_ties: usize = 4;
 
 /// No tie: a free place among a pair's.
-pub const no_tie: u32 = std.math.maxInt(u32);
+const no_tie: u32 = std.math.maxInt(u32);
 
 /// The ties of one sender on one group, each by its place in `Node.tied`:
 /// what `tiedToRoot` reads, so that a tie that ends takes no index another
@@ -160,7 +160,7 @@ pub const Install = union(enum) {
 
 /// The domain's yes on a group that has no open place yet: kept with the
 /// group's record once a chunk of it is kept.
-pub const Auth = struct {
+const Auth = struct {
     deadline: ?Timestamp,
 };
 
@@ -196,10 +196,6 @@ const Admitted = struct {
     kept: bool = false,
     stored: u32 = 0,
 };
-
-fn narrow(bits: *const Bitmap) bool {
-    return std.mem.allEqual(u64, bits.words[1..], 0);
-}
 
 /// The node's part of chunks and groups. `Self` is a `Node`.
 pub fn Methods(comptime Self: type) type {
@@ -318,11 +314,9 @@ pub fn Methods(comptime Self: type) type {
             handle: GenerationPeerId,
             group: *const GroupId,
             index: u32,
-            id: ?*const ChunkId,
             now: Timestamp,
             catalog: Catalog,
         ) bool {
-            _ = id;
             self.tick(now);
             const peer = self.slots.resolve(handle) orelse return false;
             if (index >= max_bitmap_bits or !D.joined(catalog, group.type_id)) return false;
@@ -406,7 +400,7 @@ pub fn Methods(comptime Self: type) type {
             switch (checked) {
                 .accept => {},
                 .reject => unreachable,
-                .@"defer" => |authority| return self.deferChunk(peer, chunk, authority, now, catalog),
+                .@"defer" => |authority| return deferChunk(self, peer, chunk, authority, now, catalog),
             }
 
             var auth: ?Auth = null;
@@ -415,7 +409,7 @@ pub fn Methods(comptime Self: type) type {
                 const header_id = D.headerId(catalog, &chunk);
                 switch (D.authenticate(catalog, &group, &header_id, context)) {
                     .accept => {},
-                    .@"defer" => return self.deferChunk(peer, chunk, null, now, catalog),
+                    .@"defer" => return deferChunk(self, peer, chunk, null, now, catalog),
                     .reject => {
                         // The domain's no is the sender's (seacast.md 4.2).
                         // Nothing is kept of the id: the group is not one
@@ -457,7 +451,7 @@ pub fn Methods(comptime Self: type) type {
                     if (kept) answered(self, peer, &chunk, catalog);
                     return kept;
                 },
-                .@"defer" => return self.deferChunk(peer, chunk, null, now, catalog),
+                .@"defer" => return deferChunk(self, peer, chunk, null, now, catalog),
                 .ignore => return false,
             }
         }
@@ -776,7 +770,7 @@ pub fn Methods(comptime Self: type) type {
                     switch (D.check(catalog, &chunk)) {
                         .accept => {},
                         .reject => break :taken false,
-                        .@"defer" => |authority| break :taken self.deferChunk(sender, chunk, authority, now, catalog),
+                        .@"defer" => |authority| break :taken deferChunk(self, sender, chunk, authority, now, catalog),
                     }
                     const claimant = if (claimant_stamp) |stamp| self.slots.resolve(stamp) else null;
                     break :taken accept(self, sender, chunk, claimant, null, now, catalog);
@@ -785,7 +779,7 @@ pub fn Methods(comptime Self: type) type {
                     reject(self, sender, &chunk, null, now);
                     break :none false;
                 },
-                .@"defer" => self.deferChunk(sender, chunk, null, now, catalog),
+                .@"defer" => deferChunk(self, sender, chunk, null, now, catalog),
                 .pending, .ignore => false,
             };
             return if (kept) .kept else .returned;
@@ -1042,27 +1036,6 @@ pub fn Methods(comptime Self: type) type {
             self.dropWantsBeyond(group, record, shape.n);
         }
 
-        /// Stores a valid chunk at `(group, index)` and acts on it
-        /// (`fill`): storage, receipt, known id and dedup together or not
-        /// at all (rule R7). `error.Full`: nothing was kept, and the chunk
-        /// may come again. Returns whether the node kept the chunk's
-        /// buffer: not where the place holds a chunk, or is of a group
-        /// that takes none.
-        pub fn fill(
-            self: *Self,
-            group: GroupId,
-            index: u32,
-            chunk: *const Chunk,
-            sender: ?PeerId,
-            now: Timestamp,
-            catalog: Catalog,
-        ) Error!bool {
-            if (index >= max_bitmap_bits or chunk.index >= max_bitmap_bits) return false;
-            const admitted = admit(self, chunk, &.{.{ group, index }}, sender, null, now, catalog);
-            if (admitted.refused) return error.Full;
-            return admitted.kept;
-        }
-
         /// Keeps a chunk until what it waits for is known: `authority`,
         /// which its type named for this copy, or with none the domain's
         /// word on its group (seacast-lite.md 4.2 `defer`). Where this
@@ -1073,7 +1046,7 @@ pub fn Methods(comptime Self: type) type {
         /// answers nothing. Nothing is kept of a chunk outside the
         /// domain's window. Returns whether the node kept the chunk's
         /// buffer.
-        pub fn deferChunk(
+        fn deferChunk(
             self: *Self,
             peer: PeerId,
             chunk: Chunk,
@@ -1540,7 +1513,7 @@ pub fn Methods(comptime Self: type) type {
             const record = self.groups.getMut(&group) orelse return;
             if (record.state != .collecting or self.ended(&group)) return;
             const interest = self.groups.bits(&group, .interest) orelse return;
-            if (interest.isEmpty() or !self.interestSatisfied(&group)) return;
+            if (interest.isEmpty() or !interestSatisfied(self, &group)) return;
             const shape = record.hdr.?;
             const at_k = D.decodeAtK(catalog, &group);
             const whole: Bitmap = .allBits(shape.n);
@@ -1612,7 +1585,7 @@ pub fn Methods(comptime Self: type) type {
 
         /// Whether this node holds what it wants of `group`
         /// (`interest_satisfied`).
-        pub fn interestSatisfied(self: *const Self, group: *const GroupId) bool {
+        fn interestSatisfied(self: *const Self, group: *const GroupId) bool {
             const record = self.groups.get(group) orelse return false;
             const shape = record.hdr orelse return false;
             const received = self.groups.bits(group, .received) orelse Bitmap.empty;

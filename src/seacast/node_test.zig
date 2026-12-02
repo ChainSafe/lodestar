@@ -1618,8 +1618,8 @@ test "a connection is named by its handle: one of a connection that closed chang
     try testing.expect(!w.node.hasPending(fresh));
     const part = w.node.onFramePart(old, &rpc, &.{}, false, w.now, w.catalog());
     try testing.expect(!part.chunk_kept and !part.offered and part.probes.isEmpty());
-    try testing.expect(w.node.onChunkHead(fresh, &g, 1, null, w.now, w.catalog()));
-    try testing.expect(!w.node.onChunkHead(old, &g, 1, null, w.now, w.catalog()));
+    try testing.expect(w.node.onChunkHead(fresh, &g, 1, w.now, w.catalog()));
+    try testing.expect(!w.node.onChunkHead(old, &g, 1, w.now, w.catalog()));
 
     // The same frame under the connection's own handle is taken.
     const taken = w.node.onFrame(fresh, &rpc, w.now, w.catalog());

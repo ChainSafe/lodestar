@@ -2778,8 +2778,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const onChunk = groups_methods.onChunk;
         pub const onChunkHead = groups_methods.onChunkHead;
         pub const onValidated = groups_methods.onValidated;
-        pub const fill = groups_methods.fill;
-        pub const deferChunk = groups_methods.deferChunk;
         pub const endTie = groups_methods.endTie;
         pub const tieLapsed = groups_methods.tieLapsed;
         pub const onAuthorityInstalled = groups_methods.onAuthorityInstalled;
@@ -2789,7 +2787,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const drainInstalls = groups_methods.drainInstalls;
         pub const dropTie = groups_methods.dropTie;
         pub const checkCompletion = groups_methods.checkCompletion;
-        pub const interestSatisfied = groups_methods.interestSatisfied;
         pub const arm = groups_methods.arm;
         pub const armRecord = groups_methods.armRecord;
         pub const decodeInputs = groups_methods.decodeInputs;
