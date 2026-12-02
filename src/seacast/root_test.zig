@@ -6,6 +6,8 @@ const std = @import("std");
 const testing = std.testing;
 
 const Bitmap = @import("bitmap.zig").Bitmap;
+const host = @import("host.zig");
+const message = @import("message.zig");
 const support = @import("test_support.zig");
 const World = support.LabWorld;
 const allBits = support.allBits;
@@ -282,4 +284,93 @@ test "the ask records of the node are bounded" {
     try testing.expect(w.node.held_groups.len() > 0);
     try testing.expectEqual(@as(usize, 0), w.penalties());
     w.node.accounts.assertSound();
+}
+
+const TwoCodec = struct {
+    pub fn shape(_: *const TwoCodec, chunk: *const support.Chunk) ?types.Shape {
+        return if (chunk.group.type_id == 0) .{ .n = 8, .k = 8 } else .{ .n = 4, .k = 2 };
+    }
+
+    pub fn check(self: *const TwoCodec, chunk: *const support.Chunk) host.Check {
+        return if (chunk.index < self.shape(chunk).?.n) .accept else .reject;
+    }
+
+    pub fn checkProof(_: *TwoCodec, _: *const support.Chunk) types.ValidationResult {
+        return .accept;
+    }
+
+    pub fn headerId(_: *const TwoCodec, chunk: *const support.Chunk) types.Bytes32 {
+        return chunk.memo;
+    }
+
+    pub fn context(_: *const TwoCodec, _: *const support.Chunk) []const u8 {
+        return &.{};
+    }
+};
+
+const TwoPolicy = struct {
+    joined: [2]types.TypeId = .{ 0, 1 },
+    type_params: [2]types.TypeParams = .{ .{}, .{ .promise = types.seconds(3) } },
+    inner: support.Policy = .{},
+
+    pub fn joinedTypes(self: *const TwoPolicy) []const types.TypeId {
+        return &self.joined;
+    }
+
+    pub fn params(self: *const TwoPolicy, t: types.TypeId) *const types.TypeParams {
+        return &self.type_params[t];
+    }
+
+    pub fn ourJoin(_: *const TwoPolicy, t: types.TypeId) message.Join {
+        return .{ .object_type = t, .custody_count = 1, .colours = 1, .duty = if (t == 0) .forward else .none };
+    }
+
+    pub fn tiebreak(self: *const TwoPolicy, chunk_id: *const types.ChunkId, peer: PeerId) u64 {
+        return self.inner.tiebreak(chunk_id, peer);
+    }
+
+    pub fn nodeId(self: *const TwoPolicy, peer: PeerId) types.NodeId {
+        return self.inner.nodeId(peer);
+    }
+};
+
+test "two joined types are each run by their own codec and policy, and a third is ignored" {
+    const TwoWorld = support.WorldOf(TwoCodec, TwoPolicy);
+    var w = try TwoWorld.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    for ([_]PeerId{ 1, 2 }) |peer| {
+        try w.connect(peer);
+        for (w.policy.joined) |t| {
+            var theirs = w.policy.ourJoin(t);
+            theirs.duty = .forward;
+            try w.join(peer, theirs);
+            try testing.expect(w.node.isLinked(peer, t));
+        }
+    }
+    const D = TwoWorld.NodeType.D;
+    try testing.expectEqual(types.seconds(3), D.params(w.catalog(), 1).?.promise);
+    try testing.expect(D.params(w.catalog(), 0).?.promise != types.seconds(3));
+
+    var groups: [3]GroupId = @splat(group(1));
+    for (&groups, [_]types.TypeId{ 0, 1, 9 }) |*g, t| g.type_id = t;
+    for (groups[0..2]) |g| {
+        _ = try w.node.push_out.insert(.{ 2, g.type_id, 0, 0 });
+        for (0..2) |index| try testing.expect(w.recv(1, support.chunkOf(g, @intCast(index), 100)));
+    }
+    // Each by its own shape: two chunks decode the second type's group and
+    // not the first's, and the second has no index the first has.
+    try testing.expectEqual(@as(u32, 8), w.node.groups.get(&groups[0]).?.hdr.?.k);
+    try testing.expectEqual(types.GroupState.collecting, w.node.groupState(&groups[0]).?);
+    try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&groups[1]).?);
+    try testing.expect(w.recv(1, support.chunkOf(groups[0], 5, 100)));
+    var fresh = group(2);
+    fresh.type_id = 1;
+    try testing.expect(!w.recv(1, support.chunkOf(fresh, 5, 100)));
+    // Each by its own policy: only the type the node has duty for is pushed on.
+    try testing.expect(!w.node.pairs.pushedBits(.{ 2, groups[0] }).isEmpty());
+    try testing.expect(w.node.pairs.pushedBits(.{ 2, groups[1] }).isEmpty());
+    // A type not joined keeps nothing and reaches no host method.
+    try testing.expect(!w.recv(1, support.chunkOf(groups[2], 0, 100)));
+    try testing.expect(w.node.groups.get(&groups[2]) == null);
+    w.node.auditBuffers();
 }
