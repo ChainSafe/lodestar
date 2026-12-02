@@ -454,6 +454,23 @@ describe("LightClientServer.updateHead", () => {
     expect(putBestUpdate).toHaveBeenCalledTimes(1);
   });
 
+  it("reconciles the head period when an older period is not cached", async () => {
+    const periodSlots = EPOCHS_PER_SYNC_COMMITTEE_PERIOD * SLOTS_PER_EPOCH;
+    // Finality in period 0, head in period 1, the cache only reaches back to mid period 1
+    const midSlot = periodSlots + periodSlots / 2;
+    const chain = chainOf([midSlot, midSlot + 1]);
+    const {server, putBestUpdate, deleteBestUpdate} = createServer(null);
+    const stored = new Map<number, LightClientUpdate>([[0, ssz.altair.LightClientUpdate.defaultValue()]]);
+    const db = server["db"].bestLightClientUpdate as unknown as {get: unknown};
+    db.get = vi.fn(async (period: number) => stored.get(period) ?? null);
+    setBlockData(server, chain);
+
+    await server.updateHead(blockAt(chain, midSlot + 1).blockRoot, {epoch: 0, root: new Uint8Array(32)});
+
+    expect(putBestUpdate.mock.calls.map((call) => call[0])).toEqual([1]);
+    expect(deleteBestUpdate).not.toHaveBeenCalled();
+  });
+
   it("bounds the cache on import, without updateHead", async () => {
     const {server} = createServer(null);
     const blockSlot = gloasSlot + MAX_CACHED_SLOTS + 16;

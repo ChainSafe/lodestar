@@ -709,10 +709,12 @@ export class LightClientServer {
     const lowPeriod = computeSyncPeriodAtSlot(finalizedSlot);
     const headPeriod = computeSyncPeriodAtSlot(headData.attestedHeader.beacon.slot);
 
-    for (let period = lowPeriod; period <= headPeriod; period++) {
+    // Walk down from the head period as the spec helper does, so that a branch cached only partway
+    // back still reconciles the newer periods, and the older ones it cannot reach are left untouched
+    let ancestor: BlockLightClientCache | null = headData;
+    for (let period = headPeriod; period >= lowPeriod; period--) {
       const periodEndSlot = computeStartSlotAtEpoch((period + 1) * EPOCHS_PER_SYNC_COMMITTEE_PERIOD) - 1;
-      const ancestor = this.getAncestorAtSlot(headData, periodEndSlot);
-      // The branch is not cached down to this period, leave the remaining periods untouched
+      ancestor = this.getAncestorAtSlot(ancestor, periodEndSlot);
       if (!ancestor || ancestor.attestedHeader.beacon.slot < finalizedSlot) {
         break;
       }
