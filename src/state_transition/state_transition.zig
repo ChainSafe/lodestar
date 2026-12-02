@@ -230,7 +230,6 @@ pub fn stateTransition(
 
     // Verify proposer signature only
     if (opts.verify_proposer and !try verifyProposerSignature(
-        allocator,
         io,
         config,
         post_epoch_cache,

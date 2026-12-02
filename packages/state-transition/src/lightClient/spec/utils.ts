@@ -36,10 +36,10 @@ import {byteArrayEquals, hash, verifyMerkleBranch} from "@lodestar/utils";
 import {computeEpochAtSlot} from "../../util/epoch.js";
 import type {ILightClientStore, SyncCommitteeFast} from "./store.js";
 
-export const GENESIS_SLOT = 0;
 export const ZERO_HASH = new Uint8Array(32);
 export const ZERO_SYNC_COMMITTEE = ssz.altair.SyncCommittee.defaultValue();
 export const ZERO_HEADER = ssz.phase0.BeaconBlockHeader.defaultValue();
+const ZERO_GLOAS_LIGHT_CLIENT_HEADER = ssz.gloas.LightClientHeader.defaultValue();
 /** From https://notes.ethereum.org/@vbuterin/extended_light_client_protocol#Optimistic-head-determining-function */
 const SAFETY_THRESHOLD_FACTOR = 2;
 
@@ -232,7 +232,7 @@ export function getLightClientExecutionRoot(config: ChainForkConfig, header: Lig
   const innerBranch = header.executionBranch.slice(0, -executionPayloadDepth);
 
   if (epoch >= config.DENEB_FORK_EPOCH) {
-    if (header.beacon.slot === GENESIS_SLOT) {
+    if (ssz.gloas.LightClientHeader.equals(header, ZERO_GLOAS_LIGHT_CLIENT_HEADER)) {
       return ssz.deneb.ExecutionPayloadHeader.hashTreeRoot(ssz.deneb.ExecutionPayloadHeader.defaultValue());
     }
     return computeBranchRoot(
@@ -243,7 +243,7 @@ export function getLightClientExecutionRoot(config: ChainForkConfig, header: Lig
   }
 
   if (epoch >= config.CAPELLA_FORK_EPOCH) {
-    if (header.beacon.slot === GENESIS_SLOT) {
+    if (ssz.gloas.LightClientHeader.equals(header, ZERO_GLOAS_LIGHT_CLIENT_HEADER)) {
       return ssz.capella.ExecutionPayloadHeader.hashTreeRoot(ssz.capella.ExecutionPayloadHeader.defaultValue());
     }
     return computeBranchRoot(

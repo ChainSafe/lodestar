@@ -1,5 +1,3 @@
-const std = @import("std");
-const Allocator = std.mem.Allocator;
 const Domain = types.primitive.Domain.Type;
 const Root = types.primitive.Root.Type;
 const types = @import("consensus_types");
@@ -19,9 +17,9 @@ pub fn computeSigningRoot(comptime T: type, ssz_object: *const T.Type, domain: *
     try types.phase0.SigningData.hashTreeRoot(&domain_wrapped_object, out);
 }
 
-pub fn computeBlockSigningRoot(allocator: Allocator, block: AnyBeaconBlock, domain: *const Domain, out: *[32]u8) !void {
+pub fn computeBlockSigningRoot(block: AnyBeaconBlock, domain: *const Domain, out: *[32]u8) !void {
     var object_root: Root = undefined;
-    try block.hashTreeRoot(allocator, &object_root);
+    try block.hashTreeRoot(&object_root);
     const domain_wrapped_object: SigningData = .{
         .object_root = object_root,
         .domain = domain.*,

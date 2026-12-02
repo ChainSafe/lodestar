@@ -483,6 +483,35 @@ test "engine bounds streams per connection" {
     for (server_events) |event| _ = try expectStreamOpened(event, handles.server);
 }
 
+test "engine returns stream credit when the peer stops a stream after its last write" {
+    const Finished = enum { released, closing, open };
+    for (std.enums.values(Finished)) |finished| {
+        var pair: Pair = .{};
+        try pair.init(.{}, .{});
+        defer pair.deinit();
+        const handles = try connectPair(&pair);
+
+        var storage: [8]Event = undefined;
+        var buffer: [8]u8 = undefined;
+        for (0..3 * limits.peer_streams_bidi) |_| {
+            const stream = try pair.client.openStream(handles.client);
+            try std.testing.expectEqual(@as(usize, 1), try pair.client.write(stream, "x", true));
+            try pair.pump();
+            const inbound = try expectStreamOpened(pair.events(&pair.server, &storage)[0], handles.server);
+            if (finished != .open) try std.testing.expect((try pair.server.read(inbound, &buffer)).fin);
+            try std.testing.expectEqual(@as(usize, 1), try pair.server.write(inbound, "y", true));
+            if (finished == .released) _ = pair.events(&pair.server, &storage);
+
+            pair.client.closeStream(stream, 0);
+            try pair.pump();
+            pair.server.closeStream(inbound, 0);
+            try pair.pump();
+            _ = pair.events(&pair.client, &storage);
+            _ = pair.events(&pair.server, &storage);
+        }
+    }
+}
+
 test "engine keeps received data readable after a local close" {
     var pair: Pair = .{};
     try pair.init(.{}, .{});
