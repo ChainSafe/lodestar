@@ -12,7 +12,11 @@ import {
   isForkPostElectra,
   isForkPostGloas,
 } from "@lodestar/params";
-import {computeTimeAtSlot, signedBlockToSignedHeader} from "@lodestar/state-transition";
+import {
+  computeTimeAtSlot,
+  getBlockHeaderProposerSignatureSetByHeaderSlot,
+  signedBlockToSignedHeader,
+} from "@lodestar/state-transition";
 import {
   Root,
   RootHex,
@@ -25,6 +29,7 @@ import {
   gloas,
   isGloasBeaconBlock,
   isGloasDataColumnSidecar,
+  phase0,
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
@@ -374,7 +379,10 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       }
     }
 
-    assertNotRepeatColumnProposal(chain, dataColumnSidecar, blockRootHex);
+    if (isRepeatColumnProposal(chain, dataColumnSidecar, blockRootHex)) {
+      await observeRepeatColumnProposal(chain, dataColumnSidecar, blockRootHex);
+      throw repeatColumnProposalError(dataColumnSidecar, blockRootHex);
+    }
 
     const verificationTimer = metrics?.peerDas.dataColumnSidecarGossipVerificationTime.startTimer();
 
@@ -384,8 +392,11 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
 
     try {
       await validateGossipFuluDataColumnSidecar(chain, dataColumnSidecar, gossipSubnet, metrics);
+      observeColumnBlockHeader(chain, dataColumnSidecar.signedBlockHeader, blockRootHex);
       // Another block root may have been seen for the same tuple while validating
-      assertNotRepeatColumnProposal(chain, dataColumnSidecar, blockRootHex);
+      if (isRepeatColumnProposal(chain, dataColumnSidecar, blockRootHex)) {
+        throw repeatColumnProposalError(dataColumnSidecar, blockRootHex);
+      }
       chain.seenDataColumnSidecars.add(
         slot,
         dataColumnBlockHeader.proposerIndex,
@@ -1665,20 +1676,64 @@ function getCutoffTimeMs(
  * [IGNORE] The sidecar is the first sidecar for the tuple (block_header.slot, block_header.proposer_index, sidecar.index)
  * with valid header signature, sidecar inclusion proof, and kzg proof
  */
-function assertNotRepeatColumnProposal(
+function isRepeatColumnProposal(
   chain: IBeaconChain,
   dataColumnSidecar: fulu.DataColumnSidecar,
   blockRootHex: RootHex
-): void {
+): boolean {
   const {slot, proposerIndex} = dataColumnSidecar.signedBlockHeader.message;
-  const columnIndex = dataColumnSidecar.index;
-  if (chain.seenDataColumnSidecars.isRepeatProposal(slot, proposerIndex, columnIndex, blockRootHex)) {
-    throw new DataColumnSidecarGossipError(GossipAction.IGNORE, {
-      code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL,
+  return chain.seenDataColumnSidecars.isRepeatProposal(slot, proposerIndex, dataColumnSidecar.index, blockRootHex);
+}
+
+function repeatColumnProposalError(
+  dataColumnSidecar: fulu.DataColumnSidecar,
+  blockRootHex: RootHex
+): DataColumnSidecarGossipError {
+  const {slot, proposerIndex} = dataColumnSidecar.signedBlockHeader.message;
+  return new DataColumnSidecarGossipError(GossipAction.IGNORE, {
+    code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL,
+    slot,
+    proposerIndex,
+    columnIndex: dataColumnSidecar.index,
+    root: blockRootHex,
+  });
+}
+
+function observeColumnBlockHeader(
+  chain: IBeaconChain,
+  signedBlockHeader: phase0.SignedBeaconBlockHeader,
+  blockRootHex: RootHex
+): void {
+  const {slot, proposerIndex} = signedBlockHeader.message;
+  chain.seenBlockProposers.observeBlockRoot(slot, proposerIndex, blockRootHex, signedBlockHeader);
+  if (chain.seenBlockProposers.isEquivocating(slot, proposerIndex)) {
+    chain.processProposerEquivocation(slot, proposerIndex);
+  }
+}
+
+async function observeRepeatColumnProposal(
+  chain: IBeaconChain,
+  dataColumnSidecar: fulu.DataColumnSidecar,
+  blockRootHex: RootHex
+): Promise<void> {
+  const {signedBlockHeader, index} = dataColumnSidecar;
+  const {slot, proposerIndex} = signedBlockHeader.message;
+  // Only needed as slashing evidence, so verify at most one conflicting header per slot and proposer
+  if (
+    chain.seenBlockProposers.hasBlockRoot(slot, proposerIndex, blockRootHex) ||
+    chain.seenBlockProposers.isEquivocating(slot, proposerIndex)
+  ) {
+    return;
+  }
+
+  const signatureSet = getBlockHeaderProposerSignatureSetByHeaderSlot(chain.config, signedBlockHeader);
+  if (!(await chain.bls.verifySignatureSets([signatureSet]))) {
+    throw new DataColumnSidecarGossipError(GossipAction.REJECT, {
+      code: DataColumnSidecarErrorCode.PROPOSAL_SIGNATURE_INVALID,
       slot,
-      proposerIndex,
-      columnIndex,
       root: blockRootHex,
+      index,
     });
   }
+  observeColumnBlockHeader(chain, signedBlockHeader, blockRootHex);
 }

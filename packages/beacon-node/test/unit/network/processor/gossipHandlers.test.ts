@@ -409,6 +409,9 @@ describe("fulu data column sidecar gossip", () => {
         getByColumn: vi.fn().mockReturnValue({getLogMeta: () => ({})}),
       },
       seenDataColumnSidecars: new SeenDataColumnSidecars(),
+      seenBlockProposers: new SeenBlockProposers(),
+      processProposerEquivocation: vi.fn(),
+      bls: {verifySignatureSets: vi.fn().mockResolvedValue(true)},
     } as unknown as IBeaconChain;
     const handler = getGossipHandlers(
       {
@@ -423,7 +426,7 @@ describe("fulu data column sidecar gossip", () => {
       {}
     )[GossipType.data_column_sidecar] as SequentialGossipHandler<GossipType.data_column_sidecar>;
 
-    return (bodyRootSeed: number, index: number): Promise<void> => {
+    const sendColumn = (bodyRootSeed: number, index: number): Promise<void> => {
       const column = ssz.fulu.DataColumnSidecar.defaultValue();
       column.index = index;
       column.signedBlockHeader.message.slot = 1;
@@ -436,10 +439,12 @@ describe("fulu data column sidecar gossip", () => {
         seenTimestampSec: Date.now() / 1000,
       });
     };
+
+    return {chain, sendColumn};
   }
 
   it("ignores a sidecar of another block with the same slot, proposer and column index", async () => {
-    const sendColumn = setup();
+    const {sendColumn} = setup();
 
     await sendColumn(1, 0);
     await expect(sendColumn(2, 0)).rejects.toMatchObject({
@@ -450,7 +455,7 @@ describe("fulu data column sidecar gossip", () => {
   });
 
   it("ignores a sidecar of another block validated concurrently after the first one", async () => {
-    const sendColumn = setup();
+    const {sendColumn} = setup();
     const first = defer<void>();
     const second = defer<void>();
     vi.mocked(validateGossipFuluDataColumnSidecar)
@@ -470,7 +475,7 @@ describe("fulu data column sidecar gossip", () => {
   });
 
   it("accepts a sidecar of another block if the first one failed validation", async () => {
-    const sendColumn = setup();
+    const {sendColumn} = setup();
     vi.mocked(validateGossipFuluDataColumnSidecar).mockRejectedValueOnce(Error("invalid sidecar"));
 
     await expect(sendColumn(1, 0)).rejects.toThrow("invalid sidecar");
@@ -479,11 +484,51 @@ describe("fulu data column sidecar gossip", () => {
   });
 
   it("accepts a sidecar of another block for a different column index", async () => {
-    const sendColumn = setup();
+    const {sendColumn} = setup();
 
     await sendColumn(1, 0);
     await sendColumn(2, 1);
     expect(validateGossipFuluDataColumnSidecar).toHaveBeenCalledTimes(2);
+  });
+
+  it("produces a proposer slashing from validated sidecars of two blocks with the same slot and proposer", async () => {
+    const {chain, sendColumn} = setup();
+
+    await sendColumn(1, 0);
+    expect(chain.processProposerEquivocation).not.toHaveBeenCalled();
+    await sendColumn(2, 1);
+    expect(chain.processProposerEquivocation).toHaveBeenCalledWith(1, 1);
+  });
+
+  it("verifies the header of a repeated proposal once to produce a proposer slashing", async () => {
+    const {chain, sendColumn} = setup();
+
+    await sendColumn(1, 0);
+    await expect(sendColumn(2, 0)).rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
+    });
+    expect(chain.bls.verifySignatureSets).toHaveBeenCalledTimes(1);
+    expect(chain.processProposerEquivocation).toHaveBeenCalledWith(1, 1);
+
+    await expect(sendColumn(3, 0)).rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
+    });
+    expect(chain.bls.verifySignatureSets).toHaveBeenCalledTimes(1);
+    expect(validateGossipFuluDataColumnSidecar).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a repeated proposal with an invalid header signature", async () => {
+    const {chain, sendColumn} = setup();
+    vi.mocked(chain.bls.verifySignatureSets).mockResolvedValueOnce(false);
+
+    await sendColumn(1, 0);
+    await expect(sendColumn(2, 0)).rejects.toMatchObject({
+      action: GossipAction.REJECT,
+      type: {code: DataColumnSidecarErrorCode.PROPOSAL_SIGNATURE_INVALID},
+    });
+    expect(chain.processProposerEquivocation).not.toHaveBeenCalled();
   });
 });
 
