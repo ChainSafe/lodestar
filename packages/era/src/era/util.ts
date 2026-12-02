@@ -61,7 +61,7 @@ export function parseEraName(filename: string): {configName: string; eraNumber: 
 }
 
 /**
- * Read all indices from an era file.
+ * Read all indices from an era file, ordered oldest group first.
  */
 export async function readAllEraIndices(fh: FileHandle): Promise<EraIndices[]> {
   let end = (await fh.stat()).size;
@@ -74,7 +74,7 @@ export async function readAllEraIndices(fh: FileHandle): Promise<EraIndices[]> {
       ? index.blocksIndex.recordStart + index.blocksIndex.offsets[0] - E2STORE_HEADER_SIZE
       : index.stateIndex.recordStart + index.stateIndex.offsets[0] - E2STORE_HEADER_SIZE;
   }
-  return indices;
+  return indices.reverse();
 }
 
 /**

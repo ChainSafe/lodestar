@@ -5,6 +5,7 @@ const TypeKind = @import("type_kind.zig").TypeKind;
 const BoolType = @import("bool.zig").BoolType;
 const hexToBytes = @import("hex").hexToBytes;
 const bytesToHex = @import("hex").bytesToHex;
+const hasOxPrefix = @import("hex").hasOxPrefix;
 const maxChunksToDepth = @import("hashing").maxChunksToDepth;
 const getZeroHash = @import("hashing").getZeroHash;
 const Node = @import("persistent_merkle_tree").Node;
@@ -173,6 +174,7 @@ pub fn BitVectorType(comptime _length: comptime_int) type {
                 .string => |v| v,
                 else => return error.InvalidJson,
             };
+            if (!hasOxPrefix(hex_bytes)) return error.InvalidJson;
             const written = try hexToBytes(&out.data, hex_bytes);
             if (written.len != fixed_size) {
                 return error.invalidLength;

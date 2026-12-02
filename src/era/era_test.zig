@@ -1,8 +1,10 @@
 //! Tests for `era.zig`.
 
 const std = @import("std");
+const c = @import("config");
 const preset = @import("preset").preset;
 const era = @import("era.zig");
+const Writer = @import("Writer.zig");
 const EraFileName = era.EraFileName;
 const computeEraNumberFromBlockSlot = era.computeEraNumberFromBlockSlot;
 const computeStartBlockSlotFromEraNumber = era.computeStartBlockSlotFromEraNumber;
@@ -86,5 +88,41 @@ test "era number and block slot roundtrip" {
     for (1..10) |era_num| {
         const start_slot = try computeStartBlockSlotFromEraNumber(era_num);
         try std.testing.expectEqual(era_num, computeEraNumberFromBlockSlot(start_slot));
+    }
+}
+
+test "readAllGroupIndices - multiple groups are ordered oldest first" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const tmp_dir_path = try tmp_dir.dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(tmp_dir_path);
+    const out_path = try std.Io.Dir.path.join(allocator, &[_][]const u8{ tmp_dir_path, "out.era" });
+    defer allocator.free(out_path);
+
+    const first_era: u64 = 2;
+    const group_count: u64 = 3;
+    var writer = try Writer.open(c.mainnet.config, io, out_path, first_era);
+    for (first_era..first_era + group_count) |era_number| {
+        try writer.writeVersion(allocator);
+        try writer.writeCompressedBlock(allocator, try computeStartBlockSlotFromEraNumber(era_number), "block");
+        try writer.writeCompressedState(allocator, era_number * preset.SLOTS_PER_HISTORICAL_ROOT, "00000000".*, "state");
+    }
+    const era_path = try writer.finish(allocator, io);
+    defer allocator.free(era_path);
+
+    const file = try std.Io.Dir.openFile(.cwd(), io, era_path, .{});
+    defer file.close(io);
+    const group_indices = try era.readAllGroupIndices(allocator, io, file);
+    defer {
+        for (group_indices) |group_index| group_index.deinit(allocator);
+        allocator.free(group_indices);
+    }
+
+    try std.testing.expectEqual(group_count, group_indices.len);
+    for (group_indices, first_era..) |group_index, era_number| {
+        try std.testing.expectEqual(era_number * preset.SLOTS_PER_HISTORICAL_ROOT, group_index.state_index.start_slot);
     }
 }

@@ -13,6 +13,8 @@ const VariableContainerType = @import("container.zig").VariableContainerType;
 const TypeTestCase = @import("test_utils.zig").TypeTestCase;
 const FixedListType = @import("list.zig").FixedListType;
 const VariableListType = @import("list.zig").VariableListType;
+const BitListType = @import("bit_list.zig").BitListType;
+const mixInLength = @import("hashing").mixInLength;
 
 const PoolExhaustionCheckpoint = FixedContainerType(struct {
     epoch: UintType(64),
@@ -1611,5 +1613,43 @@ test "memory_safety: TreeView composite list deserializeFromBytes - malformed in
         };
         pool.unref(root);
         try std.testing.expectEqual(baseline, pool.getNodesInUse());
+    }
+}
+
+test "zero-limit lists hold no element and root at the empty-list root" {
+    const allocator = std.testing.allocator;
+    // `chunk_count` is 0, so the contents merkleize to one zero chunk before the length mix-in.
+    var empty_root: [32]u8 = @splat(0);
+    mixInLength(0, &empty_root);
+
+    const Numbers = FixedListType(UintType(64), 0, .{});
+    const cases = .{
+        .{ Numbers, &[_]u8{}, &[_]u8{ 1, 0, 0, 0, 0, 0, 0, 0 } },
+        .{ ByteListType(0), &[_]u8{}, &[_]u8{1} },
+        .{ VariableListType(Numbers, 0), &[_]u8{}, &[_]u8{ 4, 0, 0, 0 } },
+        .{ BitListType(0), &[_]u8{0b1}, &[_]u8{0b11} },
+    };
+    var pool = try Node.Pool.init(.{ .allocator = allocator, .page_allocator = allocator, .pool_size = 64 });
+    defer pool.deinit();
+
+    inline for (cases) |case| {
+        const L = case[0];
+        try std.testing.expectEqualSlices(u8, &empty_root, &L.default_root);
+
+        var value = L.default_value;
+        defer L.deinit(allocator, &value);
+        try L.deserializeFromBytes(allocator, case[1], &value);
+        var root: [32]u8 = undefined;
+        try L.hashTreeRoot(allocator, &value, &root);
+        try std.testing.expectEqualSlices(u8, &empty_root, &root);
+
+        const node = try L.tree.deserializeFromBytes(&pool, case[1]);
+        defer pool.unref(node);
+        try std.testing.expectEqualSlices(u8, &empty_root, node.getRoot(&pool));
+
+        var one_element = L.default_value;
+        defer L.deinit(allocator, &one_element);
+        try std.testing.expect(std.meta.isError(L.deserializeFromBytes(allocator, case[2], &one_element)));
+        try std.testing.expect(std.meta.isError(L.tree.deserializeFromBytes(&pool, case[2])));
     }
 }

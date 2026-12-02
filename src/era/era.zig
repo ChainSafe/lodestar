@@ -77,7 +77,7 @@ pub fn readGroupIndex(allocator: std.mem.Allocator, io: std.Io, file: std.Io.Fil
     };
 }
 
-/// Read all indices from an era file
+/// Read all indices from an era file, ordered oldest group first.
 ///
 /// Ownership of the returned GroupIndex slice is transferred to the caller
 pub fn readAllGroupIndices(allocator: std.mem.Allocator, io: std.Io, file: std.Io.File) ![]GroupIndex {
@@ -102,6 +102,7 @@ pub fn readAllGroupIndices(allocator: std.mem.Allocator, io: std.Io, file: std.I
             @as(i64, @intCast(index.state_index.record_start)) + index.state_index.offsets[0] - e2s.header_size;
     }
 
+    std.mem.reverse(GroupIndex, group_indices.items);
     return group_indices.toOwnedSlice(allocator);
 }
 

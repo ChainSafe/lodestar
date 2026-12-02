@@ -34,8 +34,8 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
         if (!isFixedType(ST)) {
             @compileError("ST must be fixed type");
         }
-        if (_limit <= 0) {
-            @compileError("limit must be greater than 0");
+        if (_limit < 0) {
+            @compileError("limit must not be negative");
         }
         if (_opts.chunked_leaf and !isBasicType(ST)) {
             @compileError("FixedListType: opts.chunked_leaf=true requires isBasicType(Element)");
@@ -683,8 +683,8 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
         if (isFixedType(ST)) {
             @compileError("ST must not be fixed type");
         }
-        if (_limit <= 0) {
-            @compileError("limit must be greater than 0");
+        if (_limit < 0) {
+            @compileError("limit must not be negative");
         }
     }
     return struct {

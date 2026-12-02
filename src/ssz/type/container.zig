@@ -16,6 +16,7 @@ const StructContainerTreeView = @import("../tree_view/root.zig").StructContainer
 
 pub fn FixedContainerType(comptime ST: type) type {
     const ssz_fields = @import("fields.zig").fields(ST);
+    if (ssz_fields.len == 0) @compileError("Container with no fields is illegal");
 
     comptime var native_names: [ssz_fields.len][:0]const u8 = undefined;
     comptime var native_types: [ssz_fields.len]type = undefined;
