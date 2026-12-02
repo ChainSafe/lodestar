@@ -312,6 +312,11 @@ test "a decode the node awaits no more is stopped and acknowledged, and a body t
     try testing.expect(!receiver.jobBusy());
     try testing.expectEqual(@as(u32, 0), receiver.pool.accounting().pinned);
     try testing.expect(receiver.nextBody() == null);
+    // The lease of the job's chunks ended with its acknowledgement: the ended group's
+    // buffers all come back.
+    try stage.net.pumpFor(400);
+    try testing.expectEqual(@as(u32, 0), receiver.pool.accounting().held());
+    try testing.expectEqual(@as(usize, 0), receiver.node.leases.len());
 
     var rejected: Stage = .{};
     try rejected.init(2, steppedOptions(.devnet_first_seen), false, 10);
