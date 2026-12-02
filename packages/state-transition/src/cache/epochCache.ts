@@ -412,15 +412,15 @@ export class EpochCache {
     // Use cached shufflings if available, otherwise compute
     const currentShuffling =
       cachedCurrentShuffling ??
-      computeEpochShuffling(state, new Uint32Array(currentActiveIndicesAsNumberArray), currentEpoch);
+      computeEpochShuffling(config, state, new Uint32Array(currentActiveIndicesAsNumberArray), currentEpoch);
 
     const previousShuffling =
       cachedPreviousShuffling ??
       (isGenesis
         ? currentShuffling
-        : computeEpochShuffling(state, new Uint32Array(previousActiveIndicesAsNumberArray), previousEpoch));
+        : computeEpochShuffling(config, state, new Uint32Array(previousActiveIndicesAsNumberArray), previousEpoch));
 
-    const nextShuffling = cachedNextShuffling ?? computeEpochShuffling(state, nextActiveIndices, nextEpoch);
+    const nextShuffling = cachedNextShuffling ?? computeEpochShuffling(config, state, nextActiveIndices, nextEpoch);
 
     let proposers: ValidatorIndex[];
     let proposersNextEpoch: ProposersDeferred;
@@ -663,7 +663,8 @@ export class EpochCache {
     this.nextDecisionRoot = calculateDecisionRoot(state, epochAfterUpcoming);
     this.nextActiveIndices = epochTransitionCache.nextShufflingActiveIndices;
     this.nextShuffling =
-      epochTransitionCache.nextShuffling ?? computeEpochShuffling(state, this.nextActiveIndices, epochAfterUpcoming);
+      epochTransitionCache.nextShuffling ??
+      computeEpochShuffling(this.config, state, this.nextActiveIndices, epochAfterUpcoming);
 
     // TODO: DEDUPLICATE from createEpochCache
     //

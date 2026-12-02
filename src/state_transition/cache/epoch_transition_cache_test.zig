@@ -24,11 +24,11 @@ test "shuffling job records completed builds" {
         const cache = test_state.epoch_transition_cache;
         const seed = @as([32]u8, @splat(0));
         const epoch = cache.current_epoch + 2;
-        try cache.startShuffling(allocator, std.testing.io, seed, epoch, preset.MAX_COMMITTEES_PER_SLOT);
+        try cache.startShuffling(allocator, std.testing.io, seed, epoch, .{ .at_most = preset.MAX_COMMITTEES_PER_SLOT });
         const shuffling = try cache.joinShuffling(null);
         shuffling.deinit();
 
-        try cache.startShuffling(allocator, std.testing.io, seed, epoch, preset.MAX_COMMITTEES_PER_SLOT);
+        try cache.startShuffling(allocator, std.testing.io, seed, epoch, .{ .at_most = preset.MAX_COMMITTEES_PER_SLOT });
     }
 
     var aw: std.Io.Writer.Allocating = .init(allocator);

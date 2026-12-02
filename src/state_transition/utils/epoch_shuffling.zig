@@ -5,6 +5,7 @@ const preset = @import("preset").preset;
 const AnyBeaconState = @import("fork_types").AnyBeaconState;
 const BeaconState = @import("fork_types").BeaconState;
 const ForkSeq = @import("config").ForkSeq;
+const ChainConfig = @import("config").ChainConfig;
 const getSeed = @import("./seed.zig").getSeed;
 const c = @import("constants");
 const unshuffleListParallel = @import("swap_or_not_shuffle").unshuffleListParallel;
@@ -38,15 +39,19 @@ pub const EpochShuffling = struct {
     committees_per_slot: usize,
 
     /// Takes ownership of `active_indices` on success; the caller retains ownership on failure.
-    /// `max_committees_per_slot` is the fork's, see `maxCommitteesPerSlot`.
-    pub fn init(allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch, active_indices: []const u32, max_committees_per_slot: usize) !*EpochShuffling {
+    /// `committee_count` is that of `epoch`, see `committeeCountOf`.
+    pub fn init(allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch, active_indices: []const u32, committee_count: CommitteeCount) !*EpochShuffling {
         if (active_indices.len > std.math.maxInt(u32)) return error.InvalidActiveIndicesLength;
 
         const shuffling = try allocator.dupe(u32, active_indices);
         errdefer allocator.free(shuffling);
         try unshuffleListParallel(u32, io, shuffling, seed[0..], preset.SHUFFLE_ROUND_COUNT);
 
-        const committees_per_slot = computeCommitteeCount(active_indices.len, max_committees_per_slot);
+        const committees_per_slot = switch (committee_count) {
+            .at_most => |max_committees_per_slot| computeCommitteeCount(active_indices.len, max_committees_per_slot),
+            .exactly => |count| count,
+        };
+        std.debug.assert(committees_per_slot >= 1 and committees_per_slot <= preset.MAX_COMMITTEES_PER_SLOT);
         const committees = try buildCommitteesFromShuffling(allocator, shuffling, committees_per_slot);
         errdefer for (committees) |slot_committees| {
             allocator.free(slot_committees);
@@ -112,15 +117,15 @@ test EpochShuffling {
             active_indices[i] = @intCast(i);
         }
 
-        var epoch_shuffling = try EpochShuffling.init(allocator, std.testing.io, seed, 0, active_indices, preset.MAX_COMMITTEES_PER_SLOT);
+        var epoch_shuffling = try EpochShuffling.init(allocator, std.testing.io, seed, 0, active_indices, .{ .at_most = preset.MAX_COMMITTEES_PER_SLOT });
         defer epoch_shuffling.deinit();
     }
 }
 
 /// Takes ownership of `active_indices` on success; the caller retains ownership on failure.
-pub fn computeEpochShuffling(allocator: Allocator, io: std.Io, state: *AnyBeaconState, active_indices: []u32, epoch: Epoch) !*EpochShuffling {
+pub fn computeEpochShuffling(allocator: Allocator, io: std.Io, config: *const ChainConfig, state: *AnyBeaconState, active_indices: []u32, epoch: Epoch) !*EpochShuffling {
     return switch (state.forkSeq()) {
-        inline else => |f| computeEpochShufflingForFork(f, allocator, io, state.castToFork(f), active_indices, epoch),
+        inline else => |f| computeEpochShufflingForFork(f, allocator, io, config, state.castToFork(f), active_indices, epoch),
     };
 }
 
@@ -129,18 +134,45 @@ pub fn computeEpochShufflingForFork(
     comptime fork: ForkSeq,
     allocator: Allocator,
     io: std.Io,
+    config: *const ChainConfig,
     state: *BeaconState(fork),
     active_indices: []u32,
     epoch: Epoch,
 ) !*EpochShuffling {
     var seed = @as([32]u8, @splat(0));
     try getSeed(fork, state, epoch, c.DOMAIN_BEACON_ATTESTER, &seed);
-    return EpochShuffling.init(allocator, io, seed, epoch, active_indices, maxCommitteesPerSlot(fork));
+    return EpochShuffling.init(allocator, io, seed, epoch, active_indices, committeeCountOf(config, fork, epoch));
 }
 
-/// From PQ a slot has fewer, larger committees.
+/// The most committees a slot of `fork` can have. From PQ a slot has fewer, larger committees.
 pub fn maxCommitteesPerSlot(fork: ForkSeq) usize {
     return if (fork == .pq) preset.MAX_COMMITTEES_PER_SLOT_PQ else preset.MAX_COMMITTEES_PER_SLOT;
+}
+
+/// How many committees each slot of an epoch has.
+pub const CommitteeCount = union(enum) {
+    /// As many as its active validators fill, and no more than this.
+    at_most: usize,
+    /// Whatever the number of its active validators.
+    exactly: usize,
+};
+
+/// A pq devnet that rotates its committee counts holds each of them for this many epochs.
+const x_committee_count_epochs = 8;
+
+/// The committee count of `epoch`, whose state is of `fork`. A pq devnet that rotates its
+/// committee counts takes it from the epoch alone.
+/// `config` has passed `ChainConfig.validateCommitteeCounts`.
+///
+/// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/_features/pq/beacon-chain.md#modified-get_committee_count_per_slot
+pub fn committeeCountOf(config: *const ChainConfig, fork: ForkSeq, epoch: Epoch) CommitteeCount {
+    if (fork != .pq) return .{ .at_most = maxCommitteesPerSlot(fork) };
+    const counts = config.X_COMMITTEE_COUNTS;
+    if (counts.len > 0) {
+        const stage: usize = @intCast((epoch / x_committee_count_epochs) % counts.len);
+        return .{ .exactly = @intCast(counts[stage]) };
+    }
+    return .{ .at_most = @intCast(config.X_MAX_COMMITTEE_COUNT_PER_SLOT) };
 }
 
 fn computeCommitteeCount(active_validator_count: usize, max_committees_per_slot: usize) usize {

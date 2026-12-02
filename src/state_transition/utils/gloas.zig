@@ -282,7 +282,7 @@ pub fn initializePtcWindow(
             }
             const indices = try active.toOwnedSlice(allocator);
             errdefer allocator.free(indices);
-            owned_shuffling = try computeEpochShufflingForFork(fork, allocator, io, state, indices, epoch);
+            owned_shuffling = try computeEpochShufflingForFork(fork, allocator, io, &epoch_cache.config.chain, state, indices, epoch);
             break :blk owned_shuffling.?;
         };
         const committees = try computePayloadTimelinessCommitteesForEpoch(

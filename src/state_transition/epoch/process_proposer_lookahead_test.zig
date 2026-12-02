@@ -34,7 +34,7 @@ test "memory_safety: proposer lookahead shuffling belongs to the epoch cache all
         const expected_shuffling = blk: {
             const expected_indices = try allocator.dupe(u32, test_state.epoch_transition_cache.next_shuffling_active_indices);
             errdefer allocator.free(expected_indices);
-            break :blk try computeEpochShufflingForFork(.fulu, allocator, std.testing.io, fulu, expected_indices, new_epoch);
+            break :blk try computeEpochShufflingForFork(.fulu, allocator, std.testing.io, &test_state.cached_state.config.chain, fulu, expected_indices, new_epoch);
         };
         defer expected_shuffling.deinit();
 
