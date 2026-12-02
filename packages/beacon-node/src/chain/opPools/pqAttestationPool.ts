@@ -96,13 +96,12 @@ export type PqPreparedBlock = {
   committees: SelectedCommittee[];
   /** Attesters it added to the state it was merged against */
   participation: number;
-  /** How many merges the block has had, this one counted */
+  /** Candidate number for the block, including a reused committee proof. */
   round: number;
 };
 
 /**
- * A merge that would replace one held is taken to last this many times the last one, plus the
- * slack, when asking if it fits
+ * Margin on the observed merge time per committee, and time to leave before slot start.
  */
 const MERGE_TIME_FACTOR = 1.6;
 const MERGE_TIME_SLACK_MS = 500;
@@ -125,6 +124,7 @@ export class PqAttestationPool {
   private preparation: {blockSlot: Slot; done: Promise<void>} | null = null;
   private merging = false;
   private lastMergeMs = 0;
+  private lastMergeCommittees = 0;
 
   constructor(
     private readonly timing: PqTiming | null = null,
@@ -263,11 +263,9 @@ export class PqAttestationPool {
   }
 
   /**
-   * What `prepareBlock` merges, returned and not kept: the merge of the attestations for a block
-   * at `blockSlot`, if it adds attesters to `held`, the merge before it. Null otherwise. A merge
-   * holds the prover while it runs, so one that would replace a `held` the state still accepts
-   * also has to be likely to end within `msToSlot`; with nothing to lose, it runs regardless.
-   * `experiment` is what an observer merges for.
+   * Returns a candidate for `blockSlot` if it improves on `held`. Without a usable candidate,
+   * reuse an existing committee proof or start the first merge. Once there is a candidate, use
+   * `msToSlot` to choose how many committees to merge. `experiment` identifies an observer's work.
    */
   async mergeForBlock(
     blockSlot: Slot,
@@ -276,14 +274,54 @@ export class PqAttestationPool {
     held: PqPreparedBlock | null,
     experiment?: PqExperiment
   ): Promise<PqPreparedBlock | null> {
-    if (this.merging) return null;
-    const selection = this.select(blockSlot, filters);
-    const participation = countNew(selection.committees, filters);
-    const isHeldIncludable = held?.attestations.every(({data}) => filters.isIncludable(data)) === true;
-    if (participation <= (isHeldIncludable ? countNew(held.committees, filters) : 0)) return null;
-    if (isHeldIncludable && this.lastMergeMs * MERGE_TIME_FACTOR + MERGE_TIME_SLACK_MS > msToSlot) return null;
-
     const round = (held?.round ?? 0) + 1;
+    const isHeldIncludable = held?.attestations.every(({data}) => filters.isIncludable(data)) === true;
+    if (!isHeldIncludable) {
+      // A gossip aggregate is already a block proof for exactly its own attesters.
+      const proven = this.selectProven(blockSlot, filters);
+      if (proven) {
+        const job = this.timing?.job(round === 1 ? "initial" : "improvement", blockSlot, round, experiment);
+        if (job) {
+          const id = proofId(proven.proof);
+          job.emit("job_outcome", "reused", {proof_id: id});
+          job.emit("candidate_ready", "ready", {
+            input_proof_count: 1,
+            records: 1,
+            participation: proven.participation,
+            proof_id: id,
+            recursive_depth: 0,
+            backend_call: false,
+          });
+        }
+        return {...proven, round};
+      }
+    }
+    if (this.merging) return null;
+
+    let selection = this.select(blockSlot, filters);
+    if (isHeldIncludable) {
+      // Start with at most one native merge until there is a local timing sample.
+      const budget =
+        this.lastMergeMs > 0
+          ? Math.floor(
+              ((msToSlot - MERGE_TIME_SLACK_MS) * this.lastMergeCommittees) / (this.lastMergeMs * MERGE_TIME_FACTOR)
+            )
+          : XMSS_AGGREGATE_MAX_CHILDREN;
+      if (msToSlot <= MERGE_TIME_SLACK_MS || budget < 1) return null;
+      if (selection.committees.length > budget) {
+        const ranked = selection.committees
+          .map((committee) => ({committee, participation: countNew([committee], filters)}))
+          .sort((a, b) => b.participation - a.participation);
+        selection = this.select(
+          blockSlot,
+          filters,
+          ranked.slice(0, budget).map(({committee}) => committee)
+        );
+      }
+    }
+    const participation = countNew(selection.committees, filters);
+    if (participation <= (isHeldIncludable ? countNew(held.committees, filters) : 0)) return null;
+
     const job = this.timing?.job(round === 1 ? "initial" : "improvement", blockSlot, round, experiment);
     const fields = {
       input_proof_count: selection.children.length,
@@ -306,6 +344,7 @@ export class PqAttestationPool {
         job?.emit("job_outcome", "reused", {proof_id: proofId(proof)});
       } else {
         this.lastMergeMs = Date.now() - start;
+        this.lastMergeCommittees = selection.committees.length;
       }
       job?.emit("candidate_ready", "ready", {
         ...fields,
@@ -436,11 +475,49 @@ export class PqAttestationPool {
     return prepared?.attestations.every(({data}) => isIncludable(data)) ? prepared : null;
   }
 
+  private *includableData(blockSlot: Slot, {isIncludable}: PqAttestationFilters): Generator<DataAttestations> {
+    const slots = Array.from(this.byRootBySlot.keys())
+      .filter((slot) => slot + MIN_ATTESTATION_INCLUSION_DELAY_PQ <= blockSlot && slot + SLOTS_PER_EPOCH >= blockSlot)
+      .sort((a, b) => b - a);
+    for (const slot of slots) {
+      for (const entry of (this.byRootBySlot.get(slot) as Map<RootHex, DataAttestations>).values()) {
+        if (isIncludable(entry.data)) yield entry;
+      }
+    }
+  }
+
+  /** The verified committee aggregate that would credit the most attesters on this head. */
+  private selectProven(blockSlot: Slot, filters: PqAttestationFilters): Omit<PqPreparedBlock, "round"> | null {
+    let best: {committee: SelectedCommittee; aggregate: PqAggregate; participation: number} | null = null;
+    for (const {data, byCommittee} of this.includableData(blockSlot, filters)) {
+      for (const [committeeIndex, committee] of byCommittee) {
+        const onChain = filters.isOnChain(data, committeeIndex);
+        for (const aggregate of committee.aggregates) {
+          const positions = aggregate.aggregationBits.getTrueBitIndexes();
+          const participation = positions.reduce((count, position) => count + Number(!onChain(position)), 0);
+          if (participation > (best?.participation ?? 0)) {
+            best = {committee: {data, committeeIndex, positions}, aggregate, participation};
+          }
+        }
+      }
+    }
+    if (!best) return null;
+    const {committee, aggregate, participation} = best;
+    const committeeBits = BitArray.fromBitLen(MAX_COMMITTEES_PER_SLOT_PQ);
+    committeeBits.set(committee.committeeIndex, true);
+    return {
+      attestations: [{data: committee.data, committeeBits, aggregationBits: aggregate.aggregationBits.clone()}],
+      committees: [committee],
+      proof: aggregate.aggregate.proof,
+      participation,
+    };
+  }
+
   /**
    * The attestations to add to a block at `blockSlot`, and what proves them. A committee that
    * adds no attester to the state is left out, as proving it again buys nothing.
    */
-  private select(blockSlot: Slot, {isIncludable, isOnChain}: PqAttestationFilters): Selection {
+  private select(blockSlot: Slot, filters: PqAttestationFilters, only?: SelectedCommittee[]): Selection {
     const attestations: pq.Attestation[] = [];
     const children: XmssAggregate[] = [];
     const signed: Uint8Array[] = [];
@@ -449,46 +526,41 @@ export class PqAttestationPool {
     const signedMessages: number[] = [];
 
     // Newest first: recent attestations earn the proposer more
-    const slots = Array.from(this.byRootBySlot.keys())
-      .filter((slot) => slot + MIN_ATTESTATION_INCLUSION_DELAY_PQ <= blockSlot && slot + SLOTS_PER_EPOCH >= blockSlot)
-      .sort((a, b) => b - a);
+    for (const {data, byCommittee} of this.includableData(blockSlot, filters)) {
+      if (attestations.length >= MAX_ATTESTATIONS_PQ) break;
 
-    for (const slot of slots) {
-      for (const {data, byCommittee} of (this.byRootBySlot.get(slot) as Map<RootHex, DataAttestations>).values()) {
-        if (attestations.length >= MAX_ATTESTATIONS_PQ) break;
-        if (!isIncludable(data)) continue;
-
-        // An on chain aggregate covers the committees of one attestation data, in committee order
-        const committeeBits = BitArray.fromBitLen(MAX_COMMITTEES_PER_SLOT_PQ);
-        const bits: boolean[] = [];
-        for (const committeeIndex of Array.from(byCommittee.keys()).sort((a, b) => a - b)) {
-          const committee = byCommittee.get(committeeIndex) as CommitteeAttestations;
-          // The largest aggregate, and beside it the single attestations it lacks: one that came
-          // after the aggregator proved, or all of them if no aggregate reached this node
-          const best = bestAggregate(committee);
-          const committeeBitsArr = best ? best.aggregationBits.clone() : BitArray.fromBitLen(committee.committeeSize);
-          const lacking: Uint8Array[] = [];
-          for (const [position, signedClaim] of committee.signed) {
-            if (committeeBitsArr.get(position)) continue;
-            committeeBitsArr.set(position, true);
-            lacking.push(signedClaim);
-          }
-          const positions = committeeBitsArr.getTrueBitIndexes();
-          if (positions.every(isOnChain(data, committeeIndex))) continue;
-
-          if (best) {
-            children.push(best.aggregate);
-            childMessages.push(attestations.length);
-          }
-          signed.push(...lacking);
-          for (let i = 0; i < lacking.length; i++) signedMessages.push(attestations.length);
-          bits.push(...committeeBitsArr.toBoolArray());
-          committeeBits.set(committeeIndex, true);
-          committees.push({data, committeeIndex, positions});
+      // An on chain aggregate covers the committees of one attestation data, in committee order
+      const committeeBits = BitArray.fromBitLen(MAX_COMMITTEES_PER_SLOT_PQ);
+      const bits: boolean[] = [];
+      for (const committeeIndex of Array.from(byCommittee.keys()).sort((a, b) => a - b)) {
+        if (only && !only.some((candidate) => candidate.data === data && candidate.committeeIndex === committeeIndex))
+          continue;
+        const committee = byCommittee.get(committeeIndex) as CommitteeAttestations;
+        // The largest aggregate, and beside it the single attestations it lacks: one that came
+        // after the aggregator proved, or all of them if no aggregate reached this node
+        const best = bestAggregate(committee);
+        const committeeBitsArr = best ? best.aggregationBits.clone() : BitArray.fromBitLen(committee.committeeSize);
+        const lacking: Uint8Array[] = [];
+        for (const [position, signedClaim] of committee.signed) {
+          if (committeeBitsArr.get(position)) continue;
+          committeeBitsArr.set(position, true);
+          lacking.push(signedClaim);
         }
-        if (bits.length === 0) continue;
-        attestations.push({aggregationBits: BitArray.fromBoolArray(bits), data, committeeBits});
+        const positions = committeeBitsArr.getTrueBitIndexes();
+        if (positions.every(filters.isOnChain(data, committeeIndex))) continue;
+
+        if (best) {
+          children.push(best.aggregate);
+          childMessages.push(attestations.length);
+        }
+        signed.push(...lacking);
+        for (let i = 0; i < lacking.length; i++) signedMessages.push(attestations.length);
+        bits.push(...committeeBitsArr.toBoolArray());
+        committeeBits.set(committeeIndex, true);
+        committees.push({data, committeeIndex, positions});
       }
+      if (bits.length === 0) continue;
+      attestations.push({aggregationBits: BitArray.fromBoolArray(bits), data, committeeBits});
     }
 
     return {attestations, children, signed, committees, childMessages, signedMessages};
