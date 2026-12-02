@@ -1084,4 +1084,5 @@ test {
     _ = @import("req_resp_request_start_test.zig");
     _ = @import("req_resp_host_contract_test.zig");
     _ = @import("req_resp_test.zig");
+    _ = @import("req_resp_stream_credit_test.zig");
 }
