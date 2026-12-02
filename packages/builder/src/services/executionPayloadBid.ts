@@ -1,4 +1,5 @@
-import {ForkName, type ForkPostGloas, INCLUSION_LIST_COMMITTEE_SIZE, isForkPostHeze} from "@lodestar/params";
+import {computeExecutionBlockHash as computeExecutionBlockHashNative} from "@lodestar/native/execution-block-hash";
+import {ForkName, type ForkPostGloas, ForkSeq, INCLUSION_LIST_COMMITTEE_SIZE, isForkPostHeze} from "@lodestar/params";
 import type {
   BuilderIndex,
   ExecutionAddress,
@@ -46,6 +47,7 @@ export enum ExecutionPayloadBidErrorCode {
   TIMESTAMP_MISMATCH = "EXECUTION_PAYLOAD_BID_ERROR_TIMESTAMP_MISMATCH",
   WITHDRAWALS_MISMATCH = "EXECUTION_PAYLOAD_BID_ERROR_WITHDRAWALS_MISMATCH",
   EMPTY_TRANSACTION = "EXECUTION_PAYLOAD_BID_ERROR_EMPTY_TRANSACTION",
+  BLOCK_HASH_MISMATCH = "EXECUTION_PAYLOAD_BID_ERROR_BLOCK_HASH_MISMATCH",
 }
 
 export type ExecutionPayloadBidErrorType =
@@ -61,12 +63,35 @@ export type ExecutionPayloadBidErrorType =
   | {code: ExecutionPayloadBidErrorCode.TIMESTAMP_MISMATCH; expectedTimestamp: number; payloadTimestamp: number}
   | {code: ExecutionPayloadBidErrorCode.WITHDRAWALS_MISMATCH}
   | {code: ExecutionPayloadBidErrorCode.EMPTY_TRANSACTION; index: number}
+  | {code: ExecutionPayloadBidErrorCode.BLOCK_HASH_MISMATCH; blockHash: RootHex; computedBlockHash: RootHex}
   | {
       code: ExecutionPayloadBidErrorCode.INVALID_VALUE;
       value: number;
     };
 
 export class ExecutionPayloadBidError extends LodestarError<ExecutionPayloadBidErrorType> {}
+
+/**
+ * Execution block hash of a built payload. The execution block header also commits to the parent beacon block
+ * root and the execution requests, both are part of the envelope the payload is revealed in. An envelope with a
+ * payload that advertises another block hash is rejected on gossip.
+ */
+export function computeExecutionBlockHash(
+  {
+    fork,
+    executionPayload,
+    executionRequests,
+  }: Pick<BuiltPayload & {fork: ForkPostGloas}, "fork" | "executionPayload" | "executionRequests">,
+  parentBlockRoot: Root
+): Uint8Array {
+  const forkTypes = sszTypesFor(fork);
+  return computeExecutionBlockHashNative(
+    ForkSeq[fork],
+    forkTypes.ExecutionPayload.serialize(executionPayload),
+    parentBlockRoot,
+    forkTypes.ExecutionRequests.serialize(executionRequests)
+  );
+}
 
 export function createExecutionPayloadBid(input: GloasBidInput): gloas.ExecutionPayloadBid;
 export function createExecutionPayloadBid(input: HezeBidInput): heze.ExecutionPayloadBid;
@@ -118,6 +143,14 @@ export function createExecutionPayloadBid(input: ExecutionPayloadBidInput): Exec
     if (executionPayload.transactions.getSize(index) === 0) {
       throw new ExecutionPayloadBidError({code: ExecutionPayloadBidErrorCode.EMPTY_TRANSACTION, index});
     }
+  }
+  const computedBlockHash = computeExecutionBlockHash(input.payload, input.parentBlockRoot);
+  if (!byteArrayEquals(computedBlockHash, executionPayload.blockHash)) {
+    throw new ExecutionPayloadBidError({
+      code: ExecutionPayloadBidErrorCode.BLOCK_HASH_MISMATCH,
+      blockHash: toRootHex(executionPayload.blockHash),
+      computedBlockHash: toRootHex(computedBlockHash),
+    });
   }
   const bid: gloas.ExecutionPayloadBid = {
     parentBlockHash: executionPayload.parentHash,

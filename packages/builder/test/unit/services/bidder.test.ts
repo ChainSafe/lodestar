@@ -48,7 +48,7 @@ describe("Bidder", () => {
     payloadSource = getPayloadSourceStub();
     payloadSource.prepare.mockResolvedValue({sourceId: "el", fork: ForkName.gloas, payloadId: "0x01"});
     payloadSource.getPayload.mockResolvedValue({
-      ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),
+      ...mockBuiltPayload({slot, parentHash: parentBlockHash, parentBlockRoot, prevRandao}),
       fork: ForkName.gloas,
     });
     payloadStore = new PayloadStore();
@@ -200,7 +200,7 @@ describe("Bidder", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(payloadSource.prepare).toHaveBeenCalledOnce();
     payloadSource.getPayload.mockResolvedValue({
-      ...mockBuiltPayload({slot, parentHash: otherParentBlockHash, prevRandao}),
+      ...mockBuiltPayload({slot, parentHash: otherParentBlockHash, parentBlockRoot, prevRandao}),
       fork: ForkName.gloas,
     });
     const bidding = bidder.onPayloadAttributes(
@@ -242,7 +242,7 @@ describe("Bidder", () => {
     const pendingDuties = defer<Awaited<ReturnType<typeof api.validator.getProposerDutiesV2>>>();
     api.validator.getProposerDutiesV2.mockReturnValueOnce(pendingDuties.promise);
     payloadSource.getPayload.mockResolvedValue({
-      ...mockBuiltPayload({slot, parentHash: otherParentBlockHash, prevRandao}),
+      ...mockBuiltPayload({slot, parentHash: otherParentBlockHash, parentBlockRoot, prevRandao}),
       fork: ForkName.gloas,
     });
 
@@ -263,9 +263,18 @@ describe("Bidder", () => {
     addProposerPreferences();
     const {bidder} = createBidder();
 
+    const otherParentBlockRoot = Buffer.alloc(32, 11);
+    // The block hash of a payload depends on the parent block it is built on
+    for (const root of [parentBlockRoot, otherParentBlockRoot]) {
+      payloadSource.getPayload.mockResolvedValueOnce({
+        ...mockBuiltPayload({slot, parentHash: parentBlockHash, parentBlockRoot: root, prevRandao}),
+        fork: ForkName.gloas,
+      });
+    }
+
     const first = bidder.onPayloadAttributes(payloadAttributesEvent());
     const other = bidder.onPayloadAttributes(
-      payloadAttributesEvent({parentBlockRoot: Buffer.alloc(32, 11), parentBlockHash})
+      payloadAttributesEvent({parentBlockRoot: otherParentBlockRoot, parentBlockHash})
     );
     await vi.advanceTimersByTimeAsync(msToDeadline);
     await Promise.all([first, other]);
@@ -307,7 +316,7 @@ describe("Bidder", () => {
     advanceClock();
     await bidder.onPayloadAttributes(payloadAttributesEvent({parentBlockRoot, parentBlockHash: Buffer.alloc(32, 10)}));
     pendingPayload.resolve({
-      ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),
+      ...mockBuiltPayload({slot, parentHash: parentBlockHash, parentBlockRoot, prevRandao}),
       fork: ForkName.gloas,
     });
     await superseded;
