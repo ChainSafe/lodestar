@@ -1310,7 +1310,9 @@ pub const Store = struct {
         if (self.config.forkSeq(data.slot).gte(.gloas)) {
             if (data.index != 0 and data.index != 1) return error.InvalidAttestationIndex;
             if (block_slot == data.slot and data.index != 0) return error.SameSlotFullVote;
-            if (data.index == 1 and !self.isPayloadVerified(block)) return error.AttestationPayloadNotVerified;
+            // A pre-Gloas block carries its own payload
+            const payload_known = self.blocks.items(.fork)[block].lt(.gloas) or self.isPayloadVerified(block);
+            if (data.index == 1 and !payload_known) return error.AttestationPayloadNotVerified;
         }
         const checkpoint_block = self.getCheckpointBlock(block, target.epoch) orelse return error.AttestationTargetNotInChain;
         if (!std.mem.eql(u8, &self.blockRoot(checkpoint_block), &target.root)) return error.AttestationTargetNotInChain;

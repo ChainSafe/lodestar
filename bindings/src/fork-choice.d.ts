@@ -65,7 +65,7 @@ export interface AnchorAncestor {
 export interface AnchorSummary extends BlockSummary {
   /**
    * The anchor state's slot, at or after `slot` when the state was advanced through empty slots.
-   * Defaults to `slot`. It sets the store's time and the anchor's fork.
+   * Defaults to `slot`. It sets the store's time.
    */
   stateSlot?: number;
 }
