@@ -548,14 +548,10 @@ pub fn VariableContainerType(comptime ST: type) type {
             }
         }
 
-        pub fn hashTreeRoot(allocator: std.mem.Allocator, value: *const Type, out: *[32]u8) !void {
+        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
             var chunks = @as([((chunk_count + 1) / 2 * 2)][32]u8, @splat(@as([32]u8, @splat(0))));
             inline for (fields, 0..) |field, i| {
-                if (comptime isFixedType(field.type)) {
-                    try field.type.hashTreeRoot(&@field(value, field.name), &chunks[i]);
-                } else {
-                    try field.type.hashTreeRoot(allocator, &@field(value, field.name), &chunks[i]);
-                }
+                try field.type.hashTreeRoot(&@field(value, field.name), &chunks[i]);
             }
             try merkleize(@ptrCast(&chunks), chunk_depth, out);
         }
@@ -748,23 +744,15 @@ pub fn VariableContainerType(comptime ST: type) type {
                 }
             }
 
-            pub fn hashTreeRoot(allocator: std.mem.Allocator, data: []const u8, out: *[32]u8) !void {
+            pub fn hashTreeRoot(data: []const u8, out: *[32]u8) !void {
                 var chunks = @as([((chunk_count + 1) / 2 * 2)][32]u8, @splat(@as([32]u8, @splat(0))));
                 const ranges = try readFieldRanges(data);
 
                 inline for (fields, 0..) |field, i| {
-                    if (comptime isFixedType(field.type)) {
-                        try field.type.serialized.hashTreeRoot(
-                            data[ranges[i][0]..ranges[i][1]],
-                            &chunks[i],
-                        );
-                    } else {
-                        try field.type.serialized.hashTreeRoot(
-                            allocator,
-                            data[ranges[i][0]..ranges[i][1]],
-                            &chunks[i],
-                        );
-                    }
+                    try field.type.serialized.hashTreeRoot(
+                        data[ranges[i][0]..ranges[i][1]],
+                        &chunks[i],
+                    );
                 }
 
                 try merkleize(@ptrCast(&chunks), chunk_depth, out);

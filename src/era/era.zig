@@ -35,6 +35,26 @@ pub const GroupIndex = struct {
     state_index: e2s.SlotIndex,
     blocks_index: ?e2s.SlotIndex,
 
+    /// Return the position of the group's Version entry.
+    pub fn startOffset(self: GroupIndex) error{InvalidGroupStartIndex}!u64 {
+        std.debug.assert(self.state_index.offsets.len == 1);
+        var record_start = self.state_index.record_start;
+        var offset = self.state_index.offsets[0];
+        if (self.blocks_index) |blocks_index| {
+            for (blocks_index.offsets) |block_offset| {
+                if (blocks_index.isEmptyBlockOffset(block_offset)) continue;
+                record_start = blocks_index.record_start;
+                offset = block_offset;
+                break;
+            }
+        }
+
+        const signed_start = std.math.cast(i64, record_start) orelse return error.InvalidGroupStartIndex;
+        const entry_position = std.math.add(i64, signed_start, offset) catch return error.InvalidGroupStartIndex;
+        if (entry_position < e2s.header_size) return error.InvalidGroupStartIndex;
+        return @intCast(entry_position - e2s.header_size);
+    }
+
     pub fn deinit(self: GroupIndex, allocator: std.mem.Allocator) void {
         self.state_index.deinit(allocator);
         if (self.blocks_index) |bi| {
@@ -81,7 +101,7 @@ pub fn readGroupIndex(allocator: std.mem.Allocator, io: std.Io, file: std.Io.Fil
 ///
 /// Ownership of the returned GroupIndex slice is transferred to the caller
 pub fn readAllGroupIndices(allocator: std.mem.Allocator, io: std.Io, file: std.Io.File) ![]GroupIndex {
-    var end: i64 = @intCast(try file.length(io));
+    var end = try file.length(io);
 
     var group_indices = try std.ArrayList(GroupIndex).initCapacity(allocator, 1);
     errdefer {
@@ -92,14 +112,13 @@ pub fn readAllGroupIndices(allocator: std.mem.Allocator, io: std.Io, file: std.I
     }
 
     while (end > e2s.header_size) {
-        const index = try readGroupIndex(allocator, io, file, @intCast(end));
+        const index = try readGroupIndex(allocator, io, file, end);
         errdefer index.deinit(allocator);
 
+        const start = try index.startOffset();
+        if (start >= end) return error.InvalidGroupStartIndex;
         try group_indices.append(allocator, index);
-        end = if (index.blocks_index) |bi|
-            @as(i64, @intCast(bi.record_start)) + bi.offsets[0] - e2s.header_size
-        else
-            @as(i64, @intCast(index.state_index.record_start)) + index.state_index.offsets[0] - e2s.header_size;
+        end = start;
     }
 
     std.mem.reverse(GroupIndex, group_indices.items);

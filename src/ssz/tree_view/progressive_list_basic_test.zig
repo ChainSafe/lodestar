@@ -9,7 +9,7 @@ const ChunkedList = ssz.FixedProgressiveListType(ssz.UintType(64), .{ .chunked_l
 
 fn expectRoot(comptime ST: type, view: *ST.TreeView, value: *const ST.Type) !void {
     var expected: [32]u8 = undefined;
-    try ST.hashTreeRoot(allocator, value, &expected);
+    try ST.hashTreeRoot(value, &expected);
     try std.testing.expectEqualSlices(u8, &expected, try view.hashTreeRoot());
 }
 

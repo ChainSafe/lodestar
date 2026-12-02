@@ -235,7 +235,7 @@ test "getSyncCommitteesWitness: Gloas separate committee branches" {
     value.current_sync_committee = fixture.current_sync_committee;
     value.next_sync_committee = fixture.next_sync_committee;
     var expected_root: [32]u8 = undefined;
-    try ct.gloas.BeaconState.hashTreeRoot(std.testing.allocator, value, &expected_root);
+    try ct.gloas.BeaconState.hashTreeRoot(value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &fixture.state_root);
     var current_root: [32]u8 = undefined;
     var next_root: [32]u8 = undefined;

@@ -107,7 +107,7 @@ export const builderOptions: CliCommandOptions<IBuilderCliArgs> = {
   "execution.retryDelay": {
     description: "Delay time in milliseconds between retries when retrying calls to the execution engine API",
     type: "number",
-    default: defaultExecutionEngineHttpOpts.retryDelay,
+    default: defaultOptions.execution.retryDelay,
     group: "execution",
   },
 
@@ -149,7 +149,7 @@ export const builderOptions: CliCommandOptions<IBuilderCliArgs> = {
 
   "bidding.deadlineBps": {
     description:
-      "Point within the slot before the proposal slot at which the payload is retrieved and the bid is published, in basis points",
+      "Point within the slot before the proposal slot at which the payload is retrieved and the bid is published, in basis points, not below PAYLOAD_ATTESTATION_DUE_BPS",
     type: "number",
     default: defaultOptions.bidding.deadlineBps,
     group: "bidding",

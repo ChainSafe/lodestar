@@ -4,6 +4,8 @@ const std = @import("std");
 const c = @import("config");
 const preset = @import("preset").preset;
 const era = @import("era.zig");
+const e2s = @import("e2s.zig");
+const Reader = @import("Reader.zig");
 const Writer = @import("Writer.zig");
 const EraFileName = era.EraFileName;
 const computeEraNumberFromBlockSlot = era.computeEraNumberFromBlockSlot;
@@ -91,7 +93,7 @@ test "era number and block slot roundtrip" {
     }
 }
 
-test "readAllGroupIndices - multiple groups are ordered oldest first" {
+test "readAllGroupIndices - groups with empty slots are ordered oldest first" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
 
@@ -103,26 +105,40 @@ test "readAllGroupIndices - multiple groups are ordered oldest first" {
     defer allocator.free(out_path);
 
     const first_era: u64 = 2;
-    const group_count: u64 = 3;
+    const block_offsets = [_]?u64{ 0, null, 1 };
     var writer = try Writer.open(c.mainnet.config, io, out_path, first_era);
-    for (first_era..first_era + group_count) |era_number| {
+    for (block_offsets, first_era..) |block_offset, era_number| {
         try writer.writeVersion(allocator);
-        try writer.writeCompressedBlock(allocator, try computeStartBlockSlotFromEraNumber(era_number), "block");
+        if (block_offset) |offset| {
+            const start_slot = try computeStartBlockSlotFromEraNumber(era_number);
+            try writer.writeCompressedBlock(allocator, start_slot + offset, "block");
+        }
         try writer.writeCompressedState(allocator, era_number * preset.SLOTS_PER_HISTORICAL_ROOT, "00000000".*, "state");
     }
     const era_path = try writer.finish(allocator, io);
     defer allocator.free(era_path);
 
-    const file = try std.Io.Dir.openFile(.cwd(), io, era_path, .{});
-    defer file.close(io);
-    const group_indices = try era.readAllGroupIndices(allocator, io, file);
-    defer {
-        for (group_indices) |group_index| group_index.deinit(allocator);
-        allocator.free(group_indices);
+    {
+        const file = try std.Io.Dir.openFile(.cwd(), io, era_path, .{ .mode = .read_write });
+        defer file.close(io);
+        const last_group = try era.readGroupIndex(allocator, io, file, try file.length(io));
+        defer last_group.deinit(allocator);
+        const blocks_index = last_group.blocks_index orelse return error.MissingBlockIndex;
+        const first_offset_position = blocks_index.record_start + e2s.header_size + @sizeOf(u64);
+        try file.writePositionalAll(io, &([_]u8{0} ** @sizeOf(i64)), first_offset_position);
     }
 
-    try std.testing.expectEqual(group_count, group_indices.len);
-    for (group_indices, first_era..) |group_index, era_number| {
+    var reader = try Reader.open(allocator, io, c.mainnet.config, era_path);
+    defer reader.close(allocator);
+
+    try std.testing.expectEqual(block_offsets.len, reader.group_indices.len);
+    for (reader.group_indices, first_era..) |group_index, era_number| {
         try std.testing.expectEqual(era_number * preset.SLOTS_PER_HISTORICAL_ROOT, group_index.state_index.start_slot);
+    }
+    for (first_era + 1..first_era + block_offsets.len) |era_number| {
+        const start_slot = try computeStartBlockSlotFromEraNumber(era_number);
+        const block = try reader.readCompressedBlock(allocator, start_slot);
+        defer if (block) |data| allocator.free(data);
+        try std.testing.expectEqual(null, block);
     }
 }

@@ -1027,7 +1027,7 @@ test "ContainerTreeView should commit and clone a sparse progressive container a
         try view.setValue("tail", &tail);
         expected.tail = tail;
         var root: [32]u8 = undefined;
-        try ST.hashTreeRoot(allocator, &expected, &root);
+        try ST.hashTreeRoot(&expected, &root);
         try std.testing.expectEqualSlices(u8, &root, try view.hashTreeRoot());
         try std.testing.expectEqual(@as(u64, 42), try view.getReadonly("a"));
         const clone = try view.clone(.{ .transfer_cache = true });

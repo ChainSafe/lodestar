@@ -1,7 +1,6 @@
 const std = @import("std");
 const BitList = @import("bit_array").BitList;
 const unlimited = @import("bit_array").unlimited;
-const expectEqualRootsAlloc = @import("test_utils.zig").expectEqualRootsAlloc;
 const expectEqualSerializedAlloc = @import("test_utils.zig").expectEqualSerializedAlloc;
 const TypeKind = @import("type_kind.zig").TypeKind;
 const BoolType = @import("bool.zig").BoolType;
@@ -66,7 +65,7 @@ pub fn ProgressiveBitListType(comptime opts: TypeOpts) type {
             return bit_len / 256 + @intFromBool(bit_len % 256 != 0);
         }
 
-        pub fn hashTreeRoot(_: std.mem.Allocator, value: *const Type, out: *[32]u8) !void {
+        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
             var accumulator = try progressive.MerkleAccumulator.init(chunkCount(value));
             var chunks = std.mem.window(u8, value.data.items, 32, 32);
             while (chunks.next()) |bytes| {
@@ -206,7 +205,7 @@ pub fn ProgressiveBitListType(comptime opts: TypeOpts) type {
                 return bit_len;
             }
 
-            pub fn hashTreeRoot(_: std.mem.Allocator, data: []const u8, out: *[32]u8) !void {
+            pub fn hashTreeRoot(data: []const u8, out: *[32]u8) !void {
                 var chunks = try SerializedChunkIterator.init(data);
                 var accumulator = try progressive.MerkleAccumulator.init(chunkCountForLength(chunks.bit_len));
                 var scratch: [32]u8 = undefined;

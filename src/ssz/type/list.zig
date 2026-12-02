@@ -107,7 +107,7 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
             } else return value.items.len;
         }
 
-        pub fn hashTreeRoot(_: std.mem.Allocator, value: *const Type, out: *[32]u8) !void {
+        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
             if (value.items.len > limit) return error.gtLimit;
             var accumulator = MerkleAccumulator.init(chunk_depth);
             if (comptime isBasicType(Element)) {
@@ -246,7 +246,7 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                 return len;
             }
 
-            pub fn hashTreeRoot(_: std.mem.Allocator, data: []const u8, out: *[32]u8) !void {
+            pub fn hashTreeRoot(data: []const u8, out: *[32]u8) !void {
                 const len = try length(data);
                 var accumulator = MerkleAccumulator.init(chunk_depth);
                 if (comptime isBasicType(Element)) {
@@ -760,12 +760,12 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
             return value.items.len;
         }
 
-        pub fn hashTreeRoot(allocator: std.mem.Allocator, value: *const Type, out: *[32]u8) !void {
+        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
             if (value.items.len > limit) return error.gtLimit;
             var accumulator = MerkleAccumulator.init(chunk_depth);
             for (value.items) |*element| {
                 var chunk: [32]u8 = undefined;
-                try Element.hashTreeRoot(allocator, element, &chunk);
+                try Element.hashTreeRoot(element, &chunk);
                 try accumulator.append(&chunk);
             }
             try accumulator.finish(out);
@@ -829,12 +829,12 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
                 return elements.len;
             }
 
-            pub fn hashTreeRoot(allocator: std.mem.Allocator, data: []const u8, out: *[32]u8) !void {
+            pub fn hashTreeRoot(data: []const u8, out: *[32]u8) !void {
                 var elements = try VariableElementIterator(Self).init(data);
                 var accumulator = MerkleAccumulator.init(chunk_depth);
                 for (0..elements.len) |_| {
                     var chunk: [32]u8 = undefined;
-                    try Element.serialized.hashTreeRoot(allocator, (try elements.next()).?, &chunk);
+                    try Element.serialized.hashTreeRoot((try elements.next()).?, &chunk);
                     try accumulator.append(&chunk);
                 }
                 try accumulator.finish(out);

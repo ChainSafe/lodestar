@@ -37,10 +37,9 @@ fn ProcessBlockHeaderBench(comptime fork: ForkSeq) type {
     return struct {
         block: *const BeaconBlock(.full, fork),
 
-        pub fn run(self: *@This(), allocator: std.mem.Allocator) void {
+        pub fn run(self: *@This(), _: std.mem.Allocator) void {
             state_transition.processBlockHeader(
                 fork,
-                allocator,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 .full,
@@ -74,11 +73,10 @@ fn ProcessWithdrawalsBench(comptime fork: ForkSeq) type {
 
             const actual_withdrawals = self.body.executionPayload().inner.withdrawals;
             var payload_withdrawals_root: [32]u8 = undefined;
-            types.capella.Withdrawals.hashTreeRoot(allocator, &actual_withdrawals, &payload_withdrawals_root) catch unreachable;
+            types.capella.Withdrawals.hashTreeRoot(&actual_withdrawals, &payload_withdrawals_root) catch unreachable;
 
             state_transition.processWithdrawals(
                 fork,
-                allocator,
                 state,
                 withdrawals_result,
                 payload_withdrawals_root,
@@ -307,7 +305,6 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
             const header_start = time.start(io);
             state_transition.processBlockHeader(
                 fork,
-                allocator,
                 epoch_cache,
                 state,
                 .full,
@@ -333,10 +330,9 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                 ) catch unreachable;
                 const actual_withdrawals = self.body.executionPayload().inner.withdrawals;
                 var payload_withdrawals_root: [32]u8 = undefined;
-                types.capella.Withdrawals.hashTreeRoot(allocator, &actual_withdrawals, &payload_withdrawals_root) catch unreachable;
+                types.capella.Withdrawals.hashTreeRoot(&actual_withdrawals, &payload_withdrawals_root) catch unreachable;
                 state_transition.processWithdrawals(
                     fork,
-                    allocator,
                     state,
                     withdrawals_result,
                     payload_withdrawals_root,
