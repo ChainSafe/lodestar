@@ -1,7 +1,7 @@
 import {generateKeyPair} from "@libp2p/crypto/keys";
 import {beforeEach, describe, expect, it} from "vitest";
 import {testLogger} from "@lodestar/logger/test-utils";
-import {ForkName} from "@lodestar/params";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {toRootHex} from "@lodestar/utils";
 import {
   BlockInputPreData,
@@ -13,6 +13,7 @@ import {
 import {ChainEvent, ChainEventEmitter} from "../../../../src/chain/emitter.js";
 import {SeenBlockInput} from "../../../../src/chain/seenCache/seenGossipBlockInput.js";
 import {computeNodeIdFromPrivateKey} from "../../../../src/network/subnets/index.js";
+import {MAX_LOOK_AHEAD_EPOCHS} from "../../../../src/sync/constants.js";
 import {Clock} from "../../../../src/util/clock.js";
 import {CustodyConfig} from "../../../../src/util/dataColumns.js";
 import {SerializedCache} from "../../../../src/util/serializedCache.js";
@@ -217,6 +218,31 @@ describe("SeenBlockInputCache", async () => {
 
       expect(serializedCache.get(parentBlock)).toBeUndefined();
       expect(serializedCache.get(childBlock)).toBeUndefined();
+    });
+
+    it("should prune verified proposer signatures when the cache is over its max size", () => {
+      const maxSize = (MAX_LOOK_AHEAD_EPOCHS + 1) * SLOTS_PER_EPOCH;
+      const blocks = generateChainOfBlocks({forkName: ForkName.capella, count: maxSize + 2});
+      for (const {block, rootHex} of blocks) {
+        cache.getByBlock({
+          block,
+          blockRootHex: rootHex,
+          source: BlockInputSource.gossip,
+          seenTimestampSec: Date.now() / 1000,
+        });
+        cache.markVerifiedProposerSignature(block.message.slot, rootHex, block.signature);
+      }
+
+      cache.prune(toRootHex(new Uint8Array(32)));
+
+      const oldest = blocks[0];
+      const newest = blocks[maxSize + 1];
+      expect(cache.isVerifiedProposerSignature(oldest.block.message.slot, oldest.rootHex, oldest.block.signature)).toBe(
+        false
+      );
+      expect(cache.isVerifiedProposerSignature(newest.block.message.slot, newest.rootHex, newest.block.signature)).toBe(
+        true
+      );
     });
   });
 

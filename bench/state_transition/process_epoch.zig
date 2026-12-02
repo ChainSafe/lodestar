@@ -349,13 +349,12 @@ fn ProcessProposerLookaheadBench(comptime fork: ForkSeq) type {
             BenchState.afterEach();
         }
 
-        pub fn run(self: *@This(), allocator: std.mem.Allocator) void {
+        pub fn run(self: *@This(), _: std.mem.Allocator) void {
             const cache = self.epoch_transition_cache;
             std.debug.assert(cache.next_shuffling == null);
 
             state_transition.processProposerLookahead(
                 fork,
-                allocator,
                 self.io,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
@@ -637,7 +636,6 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                 const lookahead_start = time.start(io);
                 state_transition.processProposerLookahead(
                     fork,
-                    allocator,
                     io,
                     epoch_cache,
                     fork_state,

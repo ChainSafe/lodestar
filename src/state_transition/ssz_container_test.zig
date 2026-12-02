@@ -64,7 +64,7 @@ test "memory_safety: container overrides survive partial builds and view allocat
         _ = ST.serializeIntoBytes(&value, bytes);
         const ranges = try ST.readFieldRanges(bytes);
         var expected_root: [32]u8 = undefined;
-        try ST.hashTreeRoot(allocator, &value, &expected_root);
+        try ST.hashTreeRoot(&value, &expected_root);
 
         var pool = try Node.Pool.init(.{ .allocator = allocator, .page_allocator = allocator, .pool_size = 128 });
         defer pool.deinit();

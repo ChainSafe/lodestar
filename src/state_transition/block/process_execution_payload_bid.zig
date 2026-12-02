@@ -89,7 +89,7 @@ pub fn processExecutionPayloadBid(
             );
         }
 
-        if (verify_signature and !(try verifyExecutionPayloadBidSignature(fork, allocator, config, &builder.pubkey, signed_bid))) {
+        if (verify_signature and !(try verifyExecutionPayloadBidSignature(fork, config, &builder.pubkey, signed_bid))) {
             try Diagnostics.fail(
                 diag,
                 error.InvalidBidSignature,
@@ -165,12 +165,11 @@ pub fn processExecutionPayloadBid(
 
 fn verifyExecutionPayloadBidSignature(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     config: *const BeaconConfig,
     pubkey: *const [48]u8,
     signed_bid: *const ForkTypes(fork).SignedExecutionPayloadBid.Type,
 ) !bool {
-    const signing_root = try getExecutionPayloadBidSigningRoot(fork, allocator, config, &signed_bid.message);
+    const signing_root = try getExecutionPayloadBidSigningRoot(fork, config, &signed_bid.message);
 
     const public_key = bls.PublicKey.uncompress(pubkey) catch return false;
     const signature = bls.Signature.uncompress(&signed_bid.signature) catch return false;

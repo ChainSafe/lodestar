@@ -220,7 +220,7 @@ pub fn validate(self: Reader, allocator: std.mem.Allocator) !void {
                 defer block.deinit(allocator);
 
                 var block_root: [32]u8 = undefined;
-                try block.beaconBlock().hashTreeRoot(allocator, &block_root);
+                try block.beaconBlock().hashTreeRoot(&block_root);
 
                 var expected_root: [32]u8 = undefined;
                 var expected_view = try blockRoots.get(@intCast(slot % preset.SLOTS_PER_HISTORICAL_ROOT));
