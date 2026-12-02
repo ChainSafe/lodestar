@@ -424,7 +424,7 @@ test "a plain group wider than a peer's queue reaches its peer by pushes and ask
     }
 }
 
-test "a peer that spends its first-seen admissions on groups of its own leaves a place for the published group, which is decoded" {
+test "a peer that spends its first-seen admissions on groups that carry nothing leaves a place for the published group, which is decoded" {
     var stage: Stage = .{};
     try stage.init(2, steppedOptions(.devnet_first_seen), false, 9);
     defer stage.deinit();
@@ -435,7 +435,8 @@ test "a peer that spends its first-seen admissions on groups of its own leaves a
     const other = try net.ghost(1, 1);
     for ([_]u16{ flooder, other }) |index| _ = g.overlay.peerSubscription(&g.overlayContext(net.now().millis()), index, segment_topic, true);
 
-    // Two groups of the flooder's for the wall slot and two for the next, before any other.
+    // Two groups of the flooder's for the wall slot and two for the next, before any other:
+    // each a frame of its group whose chunk is not the one its proof leads to.
     var bodies: [5][20_000]u8 = undefined;
     var groups: [5]fixture.Encoded = undefined;
     var made: usize = 0;
@@ -445,13 +446,16 @@ test "a peer that spends its first-seen admissions on groups of its own leaves a
         group.* = try fixture.Encoded.init(testing.allocator, body, of_slot, @splat(@intCast(0x70 + at)));
         made += 1;
     }
+    var frame: fixture.Frame = undefined;
     var data: fixture.Data = undefined;
     for (groups[0..4]) |*group| {
-        try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(g, flooder, .{ .data = group.message(0, &data), .topic = segment_topic }, net.now()));
+        const bogus = group.frame(0, &frame);
+        bogus[bogus.len - 1] ^= 0xff;
+        try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(g, flooder, .{ .data = fixture.compress(bogus, &data), .topic = segment_topic }, net.now()));
     }
     for (groups[0..4], [_]bool{ true, false, true, false }) |*group, taken| {
         try testing.expectEqual(taken, receiver.mirror.admitted(&group.key()));
-        try testing.expectEqual(taken, receiver.node.accepted(&group.id(), 0));
+        try testing.expect(!receiver.node.accepted(&group.id(), 0));
     }
     // Another node's group for the next slot has its place.
     try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(g, other, .{ .data = groups[4].message(0, &data), .topic = segment_topic }, net.now()));
@@ -461,7 +465,10 @@ test "a peer that spends its first-seen admissions on groups of its own leaves a
     try stage.expectBody(1, 6_000);
     try testing.expect(receiver.mirror.admitted(&stage.encoded.key()));
     try testing.expectEqual(@as(u64, 1), receiver.counters.decodes_taken);
-    try stage.quiet();
+    // The flooder alone is charged, for the chunks of the two groups it had admitted.
+    try testing.expectEqual(@as(u64, 2), receiver.counters.penalties[@intFromEnum(seacast.PenaltyReason.invalid_chunk_level1)]);
+    try testing.expectEqual(@as(f64, 2), test_support.invalidDeliveries(g));
+    try testing.expect(g.peers.score(g.logical(net.session(1, 0).?), net.now().millis()) >= 0);
 }
 
 test "a decode has its body slot whatever is published while it runs, and the publishes behind it go out after" {

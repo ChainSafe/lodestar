@@ -6,9 +6,9 @@
 //!
 //! A group is admitted before its first chunk's proof is checked. So that one
 //! peer does not spend a slot's admissions on groups that carry nothing, a
-//! node has one unproven group of a slot at a time and never the slot's last
-//! place beside another of its own (`ChainMirror.admit`). As many identities as
-//! a slot has places can still take them all.
+//! node has one group of a slot admitted with no chunk proven at a time
+//! (`ChainMirror.admit`). A peer whose groups do pass their proofs, or as
+//! many identities as a slot has places, can still take them all.
 
 const std = @import("std");
 const seacast = @import("seacast");

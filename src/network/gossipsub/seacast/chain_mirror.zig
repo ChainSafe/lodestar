@@ -215,16 +215,15 @@ pub const ChainMirror = struct {
     }
 
     /// Admits the group of `key` at `slot`, first told of by `sender`, unless the slot has
-    /// its `groups_per_slot` already or the sender has had its share of them. One node
-    /// has one group of a slot admitted with no chunk proven, and never the slot's last
-    /// place where it admitted another of the slot: so one identity does not spend a
-    /// slot's admissions on groups that carry nothing, nor take them all.
+    /// its `groups_per_slot` already or the sender has one of the slot admitted with no
+    /// chunk proven yet: so one identity does not spend a slot's admissions on groups
+    /// that carry nothing, and a place is left to another node. A group with a proven
+    /// chunk holds its sender back no more.
     /// `slot` is inside the live window: the slots admitted to while a group is live
     /// are fewer than twice the tracked ones, so the ring overwrites no live group.
     pub fn admit(self: *ChainMirror, key: Bytes32, slot: u64, sender: ?NodeId) Admission {
         assert(slot != unset_slot);
         var of_slot: usize = 0;
-        var of_sender: usize = 0;
         var unproven: usize = 0;
         for (self.groups) |*group| {
             if (group.slot == unset_slot) continue;
@@ -232,12 +231,10 @@ pub const ChainMirror = struct {
             if (group.slot != slot) continue;
             of_slot += 1;
             const theirs = if (sender) |*id| (if (group.admitter) |*other| std.mem.eql(u8, other, id) else false) else false;
-            of_sender += @intFromBool(theirs);
             unproven += @intFromBool(theirs and !group.proven);
         }
         if (of_slot >= self.config.groups_per_slot) return .full;
         if (unproven > 0) return .full;
-        if (of_sender > 0 and of_slot + 1 == self.config.groups_per_slot) return .full;
         self.groups[self.next_group] = .{ .key = key, .slot = slot, .admitter = sender };
         self.next_group = (self.next_group + 1) % self.groups.len;
         return .admitted;

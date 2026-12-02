@@ -160,7 +160,7 @@ test "first seen admission is bounded a slot and outlives no ring lap of live gr
     }
 }
 
-test "one node has one unproven first-seen group of a slot and never the slot's last place beside its own" {
+test "one node has one first-seen group of a slot with no chunk proven, and a proven group holds it back no more" {
     const full = chain_mirror.Admission.full;
     const admitted = chain_mirror.Admission.admitted;
     const one: [32]u8 = @splat(1);
@@ -172,33 +172,21 @@ test "one node has one unproven first-seen group of a slot and never the slot's 
     var mirror = try ChainMirror.init(testing.allocator, first_seen);
     defer mirror.deinit(testing.allocator);
     try testing.expectEqual(admitted, mirror.admit(keys[0], 5, one));
-    // Proven or not, its group leaves the other place to another node, in each slot.
-    try testing.expectEqual(full, mirror.admit(keys[1], 5, one));
-    mirror.markProven(&keys[0]);
+    // Unproven, its group leaves the other place to another node, in each slot.
     try testing.expectEqual(full, mirror.admit(keys[1], 5, one));
     try testing.expectEqual(admitted, mirror.admit(keys[2], 6, one));
     try testing.expectEqual(full, mirror.admit(keys[3], 6, one));
     try testing.expectEqual(chain_mirror.Admission.known, mirror.admit(keys[0], 5, two));
     try testing.expectEqual(admitted, mirror.admit(keys[1], 5, two));
     try testing.expectEqual(full, mirror.admit(keys[4], 5, two));
-    try testing.expectEqual(admitted, mirror.admit(keys[3], 6, two));
-    // A group this node publishes is no peer's, and takes no place from one.
+    // Proven, it holds its sender back no more.
+    mirror.markProven(&keys[2]);
+    try testing.expectEqual(admitted, mirror.admit(keys[3], 6, one));
+    try testing.expectEqual(full, mirror.admit(keys[4], 6, two));
+
+    // A group this node publishes is no peer's, and holds none back.
     var own = try ChainMirror.init(testing.allocator, first_seen);
     defer own.deinit(testing.allocator);
     own.admitOwn(keys[0], 5);
     try testing.expectEqual(admitted, own.admit(keys[1], 5, one));
-
-    // With more places a node goes on to the next once its group has a proven chunk.
-    var wide_config = first_seen;
-    wide_config.groups_per_slot = 3;
-    wide_config.groups = 64;
-    var wide = try ChainMirror.init(testing.allocator, wide_config);
-    defer wide.deinit(testing.allocator);
-    try testing.expectEqual(admitted, wide.admit(keys[0], 5, one));
-    try testing.expectEqual(full, wide.admit(keys[1], 5, one));
-    wide.markProven(&keys[0]);
-    try testing.expectEqual(admitted, wide.admit(keys[1], 5, one));
-    wide.markProven(&keys[1]);
-    try testing.expectEqual(full, wide.admit(keys[2], 5, one));
-    try testing.expectEqual(admitted, wide.admit(keys[2], 5, two));
 }
