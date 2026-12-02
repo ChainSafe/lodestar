@@ -5,6 +5,8 @@ const limits = @import("../quic/limits.zig");
 const policy_fixture = @import("policy_fixture.zig");
 const ReqResp = @import("ReqResp.zig");
 const test_pair = @import("test_pair.zig");
+const multistream = @import("../wire/multistream.zig");
+const Negotiator = @import("../negotiate.zig").Negotiator;
 const Pair = test_pair.Pair;
 
 const Shape = enum {
@@ -104,6 +106,63 @@ test "reqresp exchanges of every shape return their stream credit" {
             setup.shared.pair.advance(1_000);
         }
         try std.testing.expectEqual(@as(u16, 0), setup.shared.client.control_reqresp.pendingCounts().outbound);
+        try std.testing.expectEqual(@as(u16, 0), setup.shared.server.control_reqresp.pendingCounts().inbound);
+    }
+}
+
+const Proposal = enum {
+    /// Bytes that are no multistream message.
+    malformed,
+    /// A protocol the listener does not serve, which the dialer gives up on.
+    unsupported,
+    /// A proposal cut short by the dialer's FIN.
+    truncated,
+    /// A proposal the dialer never completes, ended by the listener's timeout.
+    stalled,
+    /// A selected protocol whose request the dialer never sends.
+    abandoned,
+};
+
+test "inbound negotiations of every failing shape return their stream credit" {
+    const negotiations = 3 * limits.peer_streams_bidi;
+    for (std.enums.values(Proposal)) |proposal| {
+        var setup: Pair = .{};
+        const quotas = admission_fixture.quotas(100, 100);
+        try setup.init(.{}, .{ .admission = .{ .policy = policy_fixture.config(), .limits = .{ .source = quotas, .global = quotas } } });
+        defer setup.deinit();
+        const client = &setup.shared.pair.client;
+
+        var completed: u64 = 0;
+        errdefer std.debug.print("proposal={t} completed={d}\n", .{ proposal, completed });
+        while (completed < negotiations) : (completed += 1) {
+            var bytes: [2 * multistream.message_length_max]u8 = undefined;
+            const dialer = try multistream.Dialer.init("/eth2/beacon_chain/req/unknown/1/ssz_snappy");
+            const hello = try dialer.initialWrite(&bytes);
+            const stream = switch (proposal) {
+                .abandoned => try setup.openRaw(.ping_v1),
+                else => try client.openStream(setup.shared.handles.client),
+            };
+            switch (proposal) {
+                .malformed => _ = try client.write(stream, &@as([16]u8, @splat(0xff)), false),
+                .unsupported => _ = try client.write(stream, hello, false),
+                .truncated => _ = try client.write(stream, hello[0 .. hello.len - 1], true),
+                .stalled => _ = try client.write(stream, hello[0 .. hello.len - 1], false),
+                .abandoned => try setup.awaitRawSelection(stream, .ping_v1),
+            }
+            for (0..4) |_| try setup.pumpOnce();
+            if (proposal == .stalled) {
+                for (0..2) |_| {
+                    setup.shared.pair.advance(Negotiator.negotiate_timeout_ms / 2);
+                    try setup.pumpOnce();
+                }
+                var buffer: [64]u8 = undefined;
+                try std.testing.expect((try client.read(stream, &buffer)).reset_code != null);
+            }
+            client.closeStream(stream, 0);
+            for (0..4) |_| try setup.pumpOnce();
+            setup.shared.pair.advance(1_000);
+        }
+        try std.testing.expectEqual(@as(usize, 0), setup.shared.server.router.negotiator.active());
         try std.testing.expectEqual(@as(u16, 0), setup.shared.server.control_reqresp.pendingCounts().inbound);
     }
 }

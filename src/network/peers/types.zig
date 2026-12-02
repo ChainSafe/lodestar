@@ -41,6 +41,7 @@ pub const DisconnectReason = enum {
     gossip_unavailable,
     gossip_send_timeout,
     health_error,
+    stream_credit_exhausted,
 };
 /// `health` is a peer-charged health close of a connection to the endpoint; no dial attempt ends with it.
 pub const DialFailure = enum { unanswered, handshake_timeout, peer_id_mismatch, refused, destination_unreachable, expired, health };
