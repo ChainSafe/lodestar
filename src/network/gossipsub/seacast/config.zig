@@ -29,7 +29,8 @@ pub const Config = struct {
     /// receiver could not yet tell of the group when the offer came.
     queue_entries: u16 = 320,
     /// Whole bodies held at one time: one being published, one being decoded and one
-    /// with the application.
+    /// with the application. Two at least: bodies being published never hold the last,
+    /// so that a decode has one whatever is published meanwhile.
     body_slots: u8 = 3,
     /// The node's work in one gossipsub turn (`Node.advance`).
     advance_budget: u32 = 256,
@@ -55,7 +56,7 @@ pub const Config = struct {
         if (self.uplink_bps < uplink_bps_min or self.uplink_bps > uplink_bps_max) return error.InvalidLimits;
         self.clock.validate() catch return error.InvalidLimits;
         if (self.live_slots == 0 or self.live_slots > 8 or self.groups_per_slot == 0 or self.groups_per_slot > 8) return error.InvalidLimits;
-        if (self.deferred_chunks == 0 or self.unverified_chunks == 0 or self.body_slots == 0) return error.InvalidLimits;
+        if (self.deferred_chunks == 0 or self.unverified_chunks == 0 or self.body_slots < 2) return error.InvalidLimits;
         if (self.advance_budget < 16 or self.advance_budget > 65_536) return error.InvalidLimits;
         if (self.write_timeout_ms == 0 or self.job_steps == 0 or self.job_poll_ms == 0) return error.InvalidLimits;
         if (self.queue_entries < 64 or self.queue_entries > 4096) return error.InvalidLimits;

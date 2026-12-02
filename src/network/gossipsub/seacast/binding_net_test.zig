@@ -463,3 +463,46 @@ test "a peer that spends its first-seen admissions on groups of its own leaves a
     try testing.expectEqual(@as(u64, 1), receiver.counters.decodes_taken);
     try stage.quiet();
 }
+
+test "a decode has its body slot whatever is published while it runs, and the publishes behind it go out after" {
+    var options = steppedOptions(.devnet_first_seen);
+    options.seacast.?.job_steps = 1;
+    var stage: Stage = .{};
+    try stage.init(2, options, false, 14);
+    defer stage.deinit();
+    const net = &stage.net;
+    const receiver = stage.binding(1);
+    try testing.expectEqual(@as(u32, 2), receiver.pool.slotCount(.body));
+
+    try stage.publish(0);
+    for (0..20_000) |_| {
+        if (receiver.job_stage == .running and receiver.bench.job.kind == .decode and receiver.bench.job.phase == .solve) break;
+        try net.pump();
+    } else return error.TestNoDecode;
+    // The receiver publishes two bodies of its own while the decode has no body slot yet.
+    var taken: usize = 0;
+    for ([_]u64{ 31, 32 }) |seed| {
+        const other = try envelope_test.serialized(testing.allocator, slot, root, 20_000, seed);
+        defer testing.allocator.free(other);
+        const before = receiver.counters.publishes_queued;
+        _ = try net.nodes[1].publish(payload_topic, other, net.now());
+        taken += receiver.counters.publishes_queued - before;
+    }
+    try testing.expectEqual(@as(usize, 1), taken);
+    try testing.expectEqual(@as(u64, 1), receiver.counters.publishes_refused);
+    try testing.expectEqual(@as(u32, 1), receiver.pool.freeCount(.body));
+
+    try stage.expectBody(1, 60_000);
+    for (0..60_000) |_| {
+        if (receiver.counters.published == 1) break;
+        try net.pump();
+    } else return error.TestNotPublished;
+    try testing.expectEqual(@as(usize, 0), receiver.jobsQueued());
+    receiver.audit();
+}
+
+test "fewer than two body slots are refused: a decode's is never a publish's" {
+    var options = steppedOptions(.devnet_first_seen);
+    options.seacast.?.body_slots = 1;
+    try testing.expectError(error.InvalidLimits, Gossipsub.init(testing.failing_allocator, options));
+}

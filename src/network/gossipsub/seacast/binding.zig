@@ -31,10 +31,11 @@
 //!   by `nextBody` and is the binding's until `bodyDone`.
 //!
 //! - The segment topic follows the chain's fork digest (`Params.later`): at a
-//!   boundary's first slot, once no job runs and no body is out, the groups of
-//!   the topic left are ended, the codec, the policy and the topic are the next
+//!   boundary's first slot the groups of the topic left are ended, and once the
+//!   job at hand has stopped the codec, the policy and the topic are the next
 //!   boundary's, and every session joins again by what gossipsub holds of it on
-//!   that topic (`takeResync`).
+//!   that topic (`takeResync`). A body the application still has is a message
+//!   of the topic it was decoded on, whatever the binding follows by then.
 //!
 //! Everything is allocated in `create`. The binding keeps no allocator.
 //!
@@ -163,7 +164,9 @@ const chores_max: usize = 8;
 /// and the next turn takes it up before this is due.
 const job_wait_ms: u64 = 50;
 
-/// Bodies this node publishes that wait for the job before them.
+/// Bodies this node publishes that wait for the job before them. However many there
+/// are, one body slot is not theirs: a decode ahead of them in the line never waits for
+/// a slot they hold.
 const publishes_max: usize = 2;
 /// Turns a publisher's encoded group waits for frame slots before it is given up.
 const encode_tries_max: u32 = 4096;
@@ -388,6 +391,8 @@ pub const BodyVerdict = enum { accepted, rejected, ignored, duplicate, expired }
 const DecodedId = struct {
     buffer: Buffer,
     id: [payload.content_id_bytes]u8,
+    /// The whole payload's topic when the body was decoded.
+    topic: u16,
 };
 
 const Topic = struct {
@@ -572,7 +577,7 @@ pub const Binding = struct {
     /// The topics of the boundaries to come, and how many of them were taken up.
     later: []Topic,
     later_at: usize = 0,
-    /// A boundary began and its topic waits for the jobs and bodies of the one before.
+    /// A boundary began and its topic waits for the job at hand to stop.
     switch_due: bool = false,
     /// The topic changed: gossipsub tells again what it holds of each session.
     resync: bool = false,
@@ -1424,7 +1429,7 @@ pub const Binding = struct {
         }
         if (result.taken and result.object) {
             assert(self.decoded_len < self.decoded.len);
-            self.decoded[self.decoded_len] = .{ .buffer = body.?, .id = job.body_id };
+            self.decoded[self.decoded_len] = .{ .buffer = body.?, .id = job.body_id, .topic = self.payload_topic };
             self.decoded_len += 1;
             self.counters.decodes_taken +|= 1;
         } else self.pool.release(body.?);
@@ -1475,9 +1480,11 @@ pub const Binding = struct {
     pub fn publish(self: *Binding, ssz: []const u8, now_ns: Timestamp) bool {
         _ = self.stamp(now_ns);
         const named = envelope.context(ssz);
-        const buffer = if (named != null and self.publishes_len < publishes_max) self.pool.acquire(.body, ssz.len) else null;
+        const encoding = self.job_stage != .idle and self.bench.job.kind == .encode;
+        const queued = self.publishes_len == publishes_max or self.publishes_len + @intFromBool(encoding) + 1 >= self.pool.slotCount(.body);
+        const buffer = if (named != null and !queued) self.pool.acquire(.body, ssz.len) else null;
         const body = buffer orelse {
-            self.publishRefused(if (named == null) "not_an_envelope" else if (self.publishes_len == publishes_max) "queue_full" else "no_body_slot");
+            self.publishRefused(if (named == null) "not_an_envelope" else if (queued) "queue_full" else "no_body_slot");
             return false;
         };
         @memcpy(self.pool.writable(&body), ssz);
@@ -1493,13 +1500,13 @@ pub const Binding = struct {
         std.log.scoped(.network_gossip).warn("seacast_publish_refused reason={s} refused_total={d}", .{ reason, self.counters.publishes_refused });
     }
 
-    fn forgetDecoded(self: *Binding, buffer: *const Buffer) ?[payload.content_id_bytes]u8 {
+    fn forgetDecoded(self: *Binding, buffer: *const Buffer) ?DecodedId {
         for (self.decoded[0..self.decoded_len], 0..) |*held, at| {
             if (!Node.sameHandle(&held.buffer, buffer)) continue;
-            const id = held.id;
+            const known = held.*;
             self.decoded_len -= 1;
             self.decoded[at] = self.decoded[self.decoded_len];
-            return id;
+            return known;
         }
         return null;
     }
@@ -1563,7 +1570,7 @@ pub const Binding = struct {
             self.bodies_len -= 1;
             std.mem.copyForwards(Body, self.bodies[at..self.bodies_len], self.bodies[at + 1 .. self.bodies_len + 1]);
             // A job that waits for the slot is the next turn's.
-            self.more = self.more or self.job_stage == .slots or self.job_stage == .answering or self.switch_due;
+            self.more = self.more or self.job_stage == .slots or self.job_stage == .answering;
             switch (verdict) {
                 .accepted => self.counters.bodies_delivered +|= 1,
                 .duplicate => self.counters.bodies_duplicate +|= 1,
@@ -1707,8 +1714,8 @@ pub const Binding = struct {
         for (0..cap.max_deliveries + 1) |_| {
             if (self.bodies_len == self.bodies.len) break;
             const delivery = self.node.popDelivery() orelse break;
-            const id = self.forgetDecoded(&delivery.object) orelse self.whole.contentId(delivery.object.bytes());
-            self.bodies[self.bodies_len] = .{ .token = delivery.token, .buffer = delivery.object, .id = id, .topic = self.payload_topic };
+            const known = self.forgetDecoded(&delivery.object) orelse DecodedId{ .buffer = delivery.object, .id = self.whole.contentId(delivery.object.bytes()), .topic = self.payload_topic };
+            self.bodies[self.bodies_len] = .{ .token = delivery.token, .buffer = delivery.object, .id = known.id, .topic = known.topic };
             self.bodies_len += 1;
         } else unreachable;
         for (0..self.pool.slotTotal() + 1) |_| {
@@ -1729,7 +1736,7 @@ pub const Binding = struct {
         if (!self.started) return .{ .runnable = true };
         const idle = self.job_stage == .idle;
         var result: Schedule = .{ .runnable = self.more or (idle and self.publishes_len > 0 and !self.switch_due) };
-        result.runnable = result.runnable or (idle and self.switch_due and self.bodies_len == 0 and self.decoded_len == 0);
+        result.runnable = result.runnable or (idle and self.switch_due);
         if (self.node.nextDeadline()) |deadline| {
             result.runnable = result.runnable or deadline <= self.clock_ns;
             result.deadline = .{ .clock = .awake, .raw = .fromNanoseconds(deadline) };
@@ -1758,15 +1765,25 @@ pub const Binding = struct {
         self.woken = true;
     }
 
-    /// The boundary of the next topic began: once the jobs and bodies of the topic at hand
-    /// are done, its live groups are ended and the next is taken up. A boundary passed over
-    /// while the node was away is not taken up at all.
+    /// The boundary of the next topic began. The live groups of the topic at hand are ended
+    /// at once, and with them the jobs the node awaits of them, so what the switch waits for
+    /// is the phase an executor runs and never the application: a body it still has keeps
+    /// its own topic (`Body.topic`), and one decoded but not yet shown goes with its group.
+    /// The next topic is taken up once no job is at hand. A boundary passed over while the
+    /// node was away is not taken up at all.
     fn followFork(self: *Binding, now_ns: Timestamp) void {
         if (self.later_at == self.later.len) return;
         const wall = self.mirror.wall_slot orelse return;
         if (wall < self.later[self.later_at].start_slot) return;
-        self.switch_due = true;
-        if (self.job_stage != .idle or self.bodies_len > 0 or self.decoded_len > 0) return;
+        if (!self.switch_due) {
+            self.switch_due = true;
+            self.endLive();
+        }
+        if (self.job_stage == .slots and self.bench.job.kind == .encode) {
+            self.publishRefused("fork_boundary");
+            self.endJob();
+        }
+        if (self.job_stage != .idle) return;
         var at = self.later_at;
         for (self.later[self.later_at..]) |*next| {
             if (next.start_slot > wall) break;

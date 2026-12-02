@@ -621,6 +621,83 @@ test "the segment topic follows the fork digest at its boundary" {
     }
 }
 
+test "at a fork boundary the topic is taken up though the application still has a body, which stays a message of its own topic" {
+    const next_segment = "/eth2/05060708/execution_payload_segment/ssz_snappy";
+    const next_payload = "/eth2/05060708/execution_payload/ssz_snappy";
+    var later = topic_fixture.segments(.{ 5, 6, 7, 8 });
+    later.epoch = 2;
+    const policy = [_]topic_policy.Boundary{ topic_fixture.segments(.{ 1, 2, 3, 4 }), later };
+    var options = net_test.steppedOptions(.devnet_first_seen);
+    options.topic_policy = &policy;
+    const boundary_slot: u64 = 2 * @import("preset").preset.SLOTS_PER_EPOCH;
+    const slot_ms = options.seacast.?.clock.slot_duration_ms;
+
+    var stage: Stage = .{};
+    try stage.init(2, options, false, 41);
+    defer stage.deinit();
+    const net = &stage.net;
+    net.counting.byte_limit = null;
+    try net.subscribe(next_segment);
+    try net.settleMesh();
+    net.freeze();
+    const g = &net.nodes[1];
+    const receiver = stage.binding(1);
+    const old_payload = receiver.payload_topic;
+
+    // A payload of the last slot before the boundary is decoded, and its verdict is not given.
+    net.advance((boundary_slot - 1 - slot) * slot_ms);
+    try net.pumpFor(20);
+    const last = try envelope_test.serialized(testing.allocator, boundary_slot - 1, root, 40_000, 78);
+    defer testing.allocator.free(last);
+    _ = try net.nodes[0].publish(payload_topic, last, net.now());
+    const held = for (0..4_000) |_| {
+        if (receiver.nextBody()) |shown| break shown.token;
+        try net.pump();
+    } else return error.TestNoBody;
+    try testing.expectEqual(old_payload, receiver.bodyOf(held).?.topic);
+
+    // The boundary comes: nothing waits for the application.
+    net.advance(slot_ms);
+    try net.pumpFor(10);
+    for (0..2) |a| {
+        try testing.expectEqual(@as(u64, 1), stage.binding(a).counters.topic_switches);
+        try testing.expect(!stage.binding(a).switch_due);
+    }
+    try testing.expectEqualStrings(next_segment, receiver.topic_name[0..receiver.topic_len]);
+    try testing.expect(receiver.payload_topic != old_payload);
+    try testing.expect(receiver.bodyOf(held) != null);
+    for (0..400) |_| {
+        if (stage.binding(0).related(net.session(0, 1).?) and receiver.related(net.session(1, 0).?)) break;
+        try net.pump();
+    } else return error.TestNotRelated;
+
+    // A payload of the new fork is decoded beside it.
+    const body = try envelope_test.serialized(testing.allocator, boundary_slot, root, 30_000, 79);
+    defer testing.allocator.free(body);
+    _ = try net.nodes[0].publish(next_payload, body, net.now());
+    const fresh = for (0..4_000) |_| {
+        if (receiver.bodies_len == 2 and receiver.bodies[1].ready) break receiver.bodies[1].token;
+        try net.pump();
+    } else return error.TestNoBody;
+    try testing.expectEqual(receiver.payload_topic, receiver.bodyOf(fresh).?.topic);
+    try testing.expectEqualSlices(u8, &topic_mod.validMessageId(next_payload, body, .{}), &receiver.bodyOf(fresh).?.id);
+
+    // The verdict on the old body makes it a message of the old payload topic.
+    const old_id = topic_mod.validMessageId(payload_topic, last, .{});
+    try testing.expect(g.reportBody(held, .accept, net.now()));
+    try testing.expect(g.reportBody(fresh, .accept, net.now()));
+    const kept = g.messages.history.get(&g.messages.store, old_id).?;
+    try testing.expectEqual(old_payload, g.messages.history.entries[kept].topic);
+    try testing.expect(g.messages.seen.contains(old_id, net.now().millis()));
+    try testing.expectEqual(@as(u32, 0), receiver.pool.accounting().bodies_held);
+    try net.pumpFor(20);
+    receiver.audit();
+    for (0..2) |a| {
+        try testing.expectEqual(@as(u64, 0), stage.binding(a).counters.chunks_malformed);
+        for (stage.binding(a).counters.penalties) |count| try testing.expectEqual(@as(u64, 0), count);
+    }
+}
+
 test "the binding's counters are written as families of their own" {
     var stage: Stage = .{};
     try stage.init(2, net_test.steppedOptions(.devnet_first_seen), false, 40);
