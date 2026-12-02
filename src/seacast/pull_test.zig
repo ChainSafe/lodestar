@@ -2474,8 +2474,16 @@ test "a promise whose answer the host had not handed over when it ran out parks 
 
     var answers = asked.iterator();
     while (answers.next()) |index| try testing.expect(w.recv(1, labChunk(group(1), index, 0)));
-    const after = w.advance(0, 1 << 20);
-    try testing.expect(after.fired > 0);
+    _ = w.advance(0, 1 << 20);
     try testing.expect(!w.node.parked(1, &group(1), w.now));
     try testing.expectEqual(@as(u8, 0), strikesOf(&w, 1));
+
+    // The same with nothing held: the promise runs out before its answer is taken.
+    w.offer(1, group(2), allBits(8));
+    try testing.expectEqual(@as(u32, 8), w.asksOf(1, group(2)).popcount());
+    w.now += promise + types.millis(1);
+    const fired = w.node.advanceHeld(w.now, w.now, 1 << 20, w.catalog());
+    try testing.expect(fired.fired > 0);
+    try testing.expect(w.node.parked(1, &group(2), w.now));
+    try testing.expectEqual(@as(u8, 1), strikesOf(&w, 1));
 }

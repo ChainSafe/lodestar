@@ -1485,8 +1485,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
 
         /// As `advance`, firing only the timers due at `timers_at`, which is
         /// no later than `now`: the time by which the host had handed over
-        /// every frame that had arrived (`seacast.host` "Time"). `due` is
-        /// then of the timers held too.
+        /// every frame that had arrived (`seacast.host` "Time"). `due` says
+        /// of the timers due at `timers_at` only: one held back is told of
+        /// by `nextDeadline`.
         pub fn advanceHeld(self: *Self, now: Timestamp, timers_at: Timestamp, budget: u32, catalog: Catalog) host.Advance {
             assert(timers_at <= now);
             self.tick(now);
@@ -1522,7 +1523,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             self.sends.wakeFront();
             self.sends.wakeBorrowers(now);
             const next = self.timers.nextDeadline();
-            result.due = next != null and next.? <= now;
+            result.due = next != null and next.? <= timers_at;
             result.reclaiming = self.reclaim_pass.active;
             return result;
         }
