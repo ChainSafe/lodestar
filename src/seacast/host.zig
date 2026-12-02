@@ -15,8 +15,13 @@
 //! in an `Unverified`, is lent: the first until the host's next call into
 //! the node, the second until the job's `onDecoded` (a lease, see
 //! `DecodeJob`), the last until its verdict; or, for a job the node
-//! cancelled, until the host's `onCancelled`. Before `deinit` the host takes
-//! back every buffer the node still holds with `Node.drainBuffer`.
+//! cancelled, until the host's `onCancelled` or the job's result,
+//! whichever the host gives first. The chunk `nextToSend` lends is the
+//! node's stored one: any later call may give its buffer back
+//! (`popRelease`), so the writer copies it, or encodes it for the wire,
+//! before it makes another call into the node, and keeps no handle of it
+//! past that. Before `deinit` the host takes back every buffer the node
+//! still holds with `Node.drainBuffer`.
 //!
 //! The node keeps one buffer a chunk id, the first it kept of the id,
 //! whatever places the chunk fills and whatever is published or rebuilt
@@ -33,19 +38,52 @@
 //!
 //! Cancellation. A job the host has may cease to be awaited: its group
 //! ended, was withdrawn or was dropped, or its connection closed. The node
-//! then takes the job off its record at once, so that neither its id, its
-//! charge nor its group's provisional place is held by a worker that never
-//! answers, and gives the job's token by `Node.popCancelled`. The host
-//! stops the job's worker, and when the worker reads the job's buffers no
-//! more it answers `Node.onCancelled` with the token, once. Until then the
-//! job's buffers are lent still. A result given for a cancelled job, before
-//! or after, is stale: only `onCancelled` ends what was lent.
+//! then takes the job's id and its group's provisional place off its
+//! record at once, and gives the job's token by `Node.popCancelled`;
+//! `Advance.cancels` says that it has tokens to give. The job's place, its
+//! buffers and, for a first proof, the charge of its sender's node, count
+//! and bytes, stay the job's until the host says its worker reads the
+//! job's buffers no more: a node whose jobs the host is slow to stop holds
+//! its share of the places and no more, however often it connects again
+//! (rule R10). The host says so in one of two ways, whichever comes first,
+//! and needs no second: `Node.onCancelled` with the token `popCancelled`
+//! gave, or the job's own result (`onValidated`, `onDecoded`), given as if
+//! the job had not been cancelled. Such a result is answered as stale,
+//! changes nothing of the protocol and transfers no buffer to the host: a
+//! first proof's buffer comes back by `popRelease`, and a decode's lease
+//! ends. What comes after the first of the two is a no-op: `onCancelled`
+//! answers `false`, a result is stale, and a job whose result came before
+//! `popCancelled` gave it is not given. `Node.cancelsOutstanding` counts
+//! the jobs cancelled whose end the host has not said.
 //!
 //! Shutdown, in this order. Cancel: the host stops every worker that has a
 //! job of the node's, cancelled by the node or not. Acknowledge: it answers
 //! `onCancelled` for the tokens `popCancelled` gave. Drain: it takes every
 //! buffer back with `Node.drainBuffer`, those lent with the jobs among
 //! them, and makes no other call from the first on. Then `deinit`.
+//!
+//! Connections. `Node.connectPeer` gives a connection's handle
+//! (`GenerationPeerId`): its peer id with the generation of the
+//! connection. The host names a connection by its handle in every call it
+//! makes about one: `onFrame`, `onFramePart`, `onChunkHead`, `nextToSend`,
+//! `hasPending`, `onLeave`, `setLinkSlow`, `noteUnwanted`, `setWriting`,
+//! `disconnectPeer`; and `nextWritablePeer`, `Unverified` and `Penalty`
+//! name one so. A handle of a connection that closed names nothing, though
+//! another connection has its peer id: a frame under it is dropped and its
+//! chunk not kept, `nextToSend` has nothing to send, and the rest change
+//! nothing. So an event the host queued for a connection and delivers
+//! after it closed, or after its id was taken again, reaches no other.
+//!
+//! Installs and ends. `Node.onAuthorityInstalled`,
+//! `Node.onGroupsAuthenticated` and `Node.endGroup` are taken at once
+//! where the node has room, and else wait in a line of the node's that
+//! `advance` takes up, the host doing nothing more (`Advance.installs`).
+//! Only with that line full does a call answer `error.Full` and change
+//! nothing: the host keeps what it called with and calls again when an
+//! `advance` answers `refused`. The two installs of one block are made in
+//! any order, and before or after the catalog's own answers change: a copy
+//! the catalog still has wait waits on, and the next of the calls that
+//! names its authority or its group takes it up.
 //!
 //! Chunk identity (rule R6). `ChunkMsg.cached_id` is computed by the
 //! binding from the bytes of the frame, never copied from what a peer
@@ -67,9 +105,14 @@
 //! it. The binding writes it whole to a reliable, ordered stream, or calls
 //! `disconnectPeer`: there is no way to say a write failed in part, and an
 //! entry is never handed back. What a peer answers for an ask is counted
-//! from here: a binding that keeps entries in an outbox of its own bounds
-//! the time one spends there well under the type's `promise`, or
-//! disconnects.
+//! from here: the time an entry spends in an outbox of the binding's, or
+//! in the transport's, is the peer's to answer in as far as the node can
+//! tell, and comes off its promise. So the binding bounds the time an
+//! entry spends between `nextToSend` and the wire well under the type's
+//! `promise`, by the depth of its outbox or a deadline of its own, or
+//! disconnects: an honest peer behind a slow outbox is parked for the
+//! group and has a strike on its record otherwise
+//! (`NodeConfig.unreliable_strikes`).
 //!
 //! Clock. Every entry point takes `now` and asserts it is no earlier than
 //! the last call's (`Node.tick`). A host that calls from callbacks or more
@@ -81,6 +124,11 @@
 //! while its result says a pass goes on (`Advance`). `nextDeadline` is
 //! the time of the call before while work an arrival left waits: such
 //! work is done by `advance`, in steps, and never waits for a heartbeat.
+//! A host that was held up, by its own event loop or a suspended process,
+//! hands the node the frames that arrived meanwhile before it calls
+//! `advance` with the time it now is: the timers of the promises those
+//! frames answer are due at that time, and a peer whose answer waits
+//! unread in the host is parked for it otherwise.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -576,10 +624,10 @@ pub fn Dispatch(comptime Buffer: type, comptime CatalogType: type) type {
 /// to the host until it answers `onDecoded` with `token`, whatever other
 /// calls it makes meanwhile and whatever becomes of the group: the node
 /// gives none of them back before (`popRelease`). So the host answers
-/// every job it popped, once, also one whose group it knows has ended; but
-/// for a job the node cancelled (`Node.popCancelled`), whose lease ends
-/// when the host says its worker has stopped (`Node.onCancelled`) and at
-/// no result.
+/// every job it popped, once, also one whose group it knows has ended. The
+/// lease of a job the node cancelled (`Node.popCancelled`) ends when the
+/// host says its worker has stopped: by `Node.onCancelled`, or by the
+/// job's result, which is stale and says as much; whichever comes first.
 ///
 /// A result is taken once, for the job its token names. One that comes
 /// again, or for a group that ended or was decoded since, or under a
@@ -607,7 +655,8 @@ pub fn DecodeJob(comptime Buffer: type) type {
 /// or a token the node never gave), nothing changed, and the host does
 /// nothing with the buffer. `peer` and `token` tell what the job is for.
 /// A job the node cancelled (`Node.popCancelled`) is answered as `stale`
-/// too: its buffer is lent until `Node.onCancelled`, and comes back by
+/// too, and that verdict ends it as `Node.onCancelled` does, whichever the
+/// host gives first: its buffer is lent until then, and comes back by
 /// `popRelease`.
 pub fn Unverified(comptime Buffer: type) type {
     return struct {
@@ -634,7 +683,8 @@ pub fn Delivery(comptime Buffer: type) type {
 
 /// A job the host has that the node awaits no more (`Node.popCancelled`):
 /// the token the job was handed out with. The host gives it back to
-/// `Node.onCancelled` when the job's worker has stopped.
+/// `Node.onCancelled` when the job's worker has stopped, unless the job's
+/// result said so first.
 pub const Cancelled = union(enum) {
     verify: JobToken,
     decode: DecodeToken,
@@ -781,13 +831,22 @@ pub const FrameResult = struct {
 /// what closed peers and ended groups left; another `advance` goes on.
 /// `upkeep`: the heartbeat's upkeep is not done; another `advance` goes on.
 /// `prompt`: work an arrival left waits still (`Node.promptDue`), and
-/// `nextDeadline` is now.
+/// `nextDeadline` is now. `cancels`: jobs the host has are to be stopped,
+/// and `Node.popCancelled` gives them. `installs`: what the host handed
+/// over and the node had no room for waits still in the node's line
+/// (`Node.onAuthorityInstalled`, `Node.onGroupsAuthenticated`,
+/// `Node.endGroup`); another `advance` goes on. `refused`: one of those
+/// calls answered `error.Full`, that line being full, and it has room now:
+/// the host makes the call again. Said once for the calls refused before.
 pub const Advance = struct {
     fired: u32 = 0,
     due: bool = false,
     reclaiming: bool = false,
     upkeep: bool = false,
     prompt: bool = false,
+    cancels: bool = false,
+    installs: bool = false,
+    refused: bool = false,
 };
 
 test {

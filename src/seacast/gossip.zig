@@ -20,6 +20,7 @@ const state = @import("state.zig");
 const Group = state.Group;
 const GroupBitmap = state.GroupBitmap;
 const PairKey = state.PairKey;
+const Tie = @import("groups.zig").Tie;
 const TieKey = @import("groups.zig").TieKey;
 const Pairs = state.Pairs;
 const RelationSet = state.RelationSet;
@@ -51,6 +52,12 @@ pub const Upkeep = struct {
     type_index: usize = 0,
     family_index: usize = 0,
     colour: Colour = 0,
+    /// A tie's indices were more than the budget had: the step that drops
+    /// the stale ties sees it again.
+    cut: bool = false,
+    /// This pass looks the offers through for the groups whose asks found
+    /// no place to wait in (`Node.held_lost`).
+    recover: bool = false,
 
     pub const Step = enum {
         counters,
@@ -135,7 +142,7 @@ pub fn Methods(comptime Self: type) type {
                     return true;
                 },
                 .held_back => return retryHeldBack(self, budget, now, catalog),
-                .held_groups => return retryHeldGroups(self, budget),
+                .held_groups => return retryHeldGroups(self, budget) and recoverHeld(self, budget),
                 .standing => return self.serveStandingStep(.periodic, budget, now, catalog),
                 .groups => return self.expireGroups(now, budget),
                 .ttls => return self.expireHeartbeatTtls(now, budget, catalog),
@@ -208,6 +215,8 @@ pub fn Methods(comptime Self: type) type {
             if (!pass.entered) {
                 pass.entered = true;
                 pass.left = self.held_groups.len();
+                pass.recover = self.held_lost;
+                self.held_lost = false;
             }
             const Batch = InlineVec(GroupId, 8);
             const Take = struct {
@@ -250,44 +259,55 @@ pub fn Methods(comptime Self: type) type {
             return pass.left == 0;
         }
 
+        /// A group's asks were due with no place to wait in and no record
+        /// to say so (`holdGroup`): every group that has an offer listed
+        /// and no record is held again, for the next heartbeat. One that
+        /// finds no place again has the node say so again.
+        fn recoverHeld(self: *Self, budget: *u32) bool {
+            if (!self.upkeep.recover) return true;
+            const Step = struct {
+                fn keep(node: *Self, ask: *const Ask, _: *@FieldType(Self, "offers").Value) bool {
+                    if (node.groups.get(&ask.group) == null and !node.ended(&ask.group)) node.holdGroup(ask.group);
+                    return true;
+                }
+            };
+            if (!self.offers.sweep(.periodic, budget, self, Step.keep)) return false;
+            self.upkeep.recover = false;
+            return true;
+        }
+
         /// Drops the ties on a group that has no state and that its sender
         /// no longer names: one the domain never told of (seacast-lite.md
         /// 4.2 `drop_stale_waits`). A tie on a group with state goes at its
-        /// expiry.
+        /// expiry. An index a unit of `budget` (`dropTie`): a tie the
+        /// budget cut short is seen again.
         fn dropStaleTies(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
-            const Stale = struct { key: TieKey, bits: Bitmap };
-            const Batch = InlineVec(Stale, 16);
-            const Take = struct {
-                node: *const Self,
-                batch: Batch = .{},
+            const Step = struct {
+                node: *Self,
+                budget: *u32,
+                now: Timestamp,
+                catalog: Catalog,
 
-                fn keep(take: *@This(), key: *const TieKey, bits: *Bitmap) bool {
-                    const node = take.node;
+                fn keep(step: *const @This(), key: *const TieKey, held: *Tie) bool {
+                    const node = step.node;
                     if (node.named.containsKey(.{ key[0], key[1] }) or node.groups.get(&key[1]) != null) return true;
                     // What a closed peer or an ended group left is the
                     // reclaim pass's.
                     if (!node.slots.contains(key[0]) or node.expired(&key[1])) return true;
-                    take.batch.push(.{ .key = key.*, .bits = bits.* }) catch return true;
+                    if (!node.dropTie(key, held, false, step.budget, step.now, step.catalog)) {
+                        node.upkeep.cut = true;
+                        return true;
+                    }
+                    node.tieLapsed(key, held, step.now);
+                    node.endTie(key);
                     return false;
                 }
             };
-            const rounds = budget.*;
-            for (0..rounds) |_| {
-                if (budget.* == 0) return false;
-                var take: Take = .{ .node = self };
-                var room = batchRoom(budget, Batch.capacity, Batch.capacity);
-                const given = room;
-                const lapped = self.tied.sweep(.periodic, &room, &take, Take.keep);
-                budget.* -= given - room;
-                for (take.batch.constSlice()) |*stale| {
-                    const peer = stale.key[0];
-                    self.endTie(&stale.key, &stale.bits);
-                    self.dropTie(peer, stale.key[1], &stale.bits, now, catalog);
-                }
-                charge(budget, take.batch.len);
-                if (lapped) return true;
-            }
-            return false;
+            const step: Step = .{ .node = self, .budget = budget, .now = now, .catalog = catalog };
+            if (!self.tied.sweep(.periodic, budget, &step, Step.keep)) return false;
+            const done = !self.upkeep.cut;
+            self.upkeep.cut = false;
+            return done;
         }
 
         /// A delayed decode duty whose time is on record and whose timer is
@@ -731,7 +751,7 @@ pub fn Methods(comptime Self: type) type {
                     const Step = struct {
                         fn keep(ctx: Context, ask: *const Ask, held: *state.Reservation) bool {
                             const node = ctx.node;
-                            if (ctx.now < held.deadline) return true;
+                            if (held.held.state == .verifying or ctx.now < held.deadline) return true;
                             if (node.slots.resolve(held.peer)) |q| {
                                 if (held.held.state == .promised and node.promises.contains(ask.*, q)) return true;
                                 if (held.held.state == .queued) {

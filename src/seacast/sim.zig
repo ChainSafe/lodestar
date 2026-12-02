@@ -19,7 +19,12 @@
 //! that ends a group whose first proof a host has, with no room left to
 //! clear it; a decode no host answers until it is cancelled, and hosts
 //! slow to say their workers stopped; verdicts of level 3 under tokens
-//! that are not good; and rebuilt chunks at each other's places.
+//! that are not good; and rebuilt chunks at each other's places. And
+//! ghosts whose connections close and open again while the hosts are slow
+//! to say their workers stopped; ghosts that answer what they are asked
+//! with copies that name a root no host ever installs; a root a host
+//! installs that commits another group than the copies that name it; and
+//! hosts that say a root is installed before their catalog answers so.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -120,10 +125,21 @@ pub const Options = struct {
     /// Of a hundred decode results, those given first with two chunks at
     /// each other's places.
     misplace_pct: u8 = 0,
+    /// Of a thousand rounds, those in which a ghost's connection to a
+    /// node closes; it opens again once the node has cleared it.
+    churn_permille: u16 = 0,
+    /// Of a hundred asks written to a ghost, where a copy is decided by
+    /// the root it names, those the ghost answers with a copy that names
+    /// `never_root`.
+    junk_answer_pct: u8 = 0,
 };
 
 /// The root a ghost's copies name that a host installs late or never.
 pub const late_root: u8 = 0x77;
+/// A root ghosts name that no host installs, and one a host installs that
+/// commits none of the groups whose copies name it.
+pub const never_root: u8 = 0x66;
+pub const wrong_root: u8 = 0x55;
 
 /// The first byte of the key of the groups ghosts send passing chunks of,
 /// and of those they send once `Sim.overload` is set.
@@ -160,6 +176,14 @@ pub const Stats = struct {
     decode_abandoned: u64 = 0,
     /// Cancelled jobs whose host was slow to say so.
     slow_acks: u64 = 0,
+    acked_by_result: u64 = 0,
+    /// Ghosts' connections closed, answers that named `never_root`, roots
+    /// installed that commit another group, and roots said to be
+    /// installed before the catalog answered so.
+    churns: u64 = 0,
+    junk_answers: u64 = 0,
+    wrong_installs: u64 = 0,
+    early_installs: u64 = 0,
     stale_drops: u64 = 0,
     misplaced: u64 = 0,
     /// Penalties given to a node, which ran the protocol, and to a ghost.
@@ -246,6 +270,10 @@ pub const Sim = struct {
     /// A delivery's token each node's host gave its verdict under.
     spent: [max_nodes]?types.DeliveryToken = @splat(null),
     late_installed: [max_nodes]bool = @splat(false),
+    wrong_installed: [max_nodes]bool = @splat(false),
+    /// A node's host said `late_root` was installed before its catalog
+    /// answered so, and has still to say the groups it commits.
+    early: [max_nodes]bool = @splat(false),
     raced: [max_nodes]bool = @splat(false),
     stats: Stats = .{},
 
@@ -297,7 +325,7 @@ pub const Sim = struct {
         for (self.nodes(), 0..) |*w, i| {
             for (0..count) |j| {
                 if (i == j) continue;
-                try w.node.connectPeer(j, true, self.now, w.catalog());
+                _ = try w.node.connectPeer(j, true, self.now, w.catalog());
                 self.up[i][j] = true;
             }
             for (0..self.options.ghosts) |g| try w.link(count + g);
@@ -348,13 +376,37 @@ pub const Sim = struct {
 
     fn deliver(self: *Sim, to: usize, from: PeerId, rpc: *const Rpc) void {
         const w = &self.worlds[to];
-        const result = w.node.onFrame(from, rpc, self.now, w.catalog());
+        const result = w.node.onFrame(w.node.slots.stamp(from), rpc, self.now, w.catalog());
         if (result.chunk_kept) self.kept[to] += 1;
+    }
+
+    /// A ghost answers the asks written to it with copies that name a
+    /// root no host installs. Such a copy is no answer where the domain
+    /// has told of its group: the promise it would close stays open.
+    fn junkAnswers(self: *Sim, at: usize, ghost: PeerId, entry: *const Entry) void {
+        const w = &self.worlds[at];
+        if (!w.codec.per_copy or self.silent(ghost)) return;
+        for (entry.wants.constSlice()) |*want| {
+            if (!want.track_promise or want.probe or want.sample) continue;
+            if (!self.chance(self.options.junk_answer_pct, 100)) continue;
+            var asked = want.bits.iterator();
+            while (asked.next()) |index| {
+                const ask: types.Ask = .init(want.group, index);
+                const told = if (w.node.groups.get(&want.group)) |record| record.authentic else false;
+                const open = w.node.promises.contains(ask, ghost);
+                var rpc: Rpc = .{};
+                rpc.chunk = support.labChunk(want.group, index, never_root);
+                self.deliver(at, ghost, &rpc);
+                assert(!(told and open) or w.node.promises.contains(ask, ghost));
+                assert(!told or !w.node.tiedToRoot(ghost, ask));
+                self.stats.junk_answers += 1;
+            }
+        }
     }
 
     fn carry(self: *Sim, from: usize, peer: PeerId, entry: *const Entry) void {
         self.stats.frames += 1;
-        if (peer >= self.options.nodes) return;
+        if (peer >= self.options.nodes) return self.junkAnswers(from, peer, entry);
         const to: usize = @intCast(peer);
         if (!self.up[from][to]) return;
         if (self.chance(self.options.loss_pct, 100)) {
@@ -384,12 +436,12 @@ pub const Sim = struct {
         const peers = self.options.nodes + self.options.ghosts;
         for (0..peers) |peer| {
             if (peer == at) continue;
-            w.node.setWriting(w.node.peerHandle(peer), self.silent(peer) or self.chance(self.options.stall_pct, 100));
+            w.node.setWriting(w.node.slots.stamp(peer), self.silent(peer) or self.chance(self.options.stall_pct, 100));
         }
         for (0..256) |_| {
-            const peer = w.node.nextWritablePeer() orelse break;
-            switch (w.node.nextToSend(peer, self.now, w.catalog())) {
-                .send => |entry| self.carry(at, peer, &entry),
+            const handle = w.node.nextWritablePeer() orelse break;
+            switch (w.node.nextToSend(handle, self.now, w.catalog())) {
+                .send => |entry| self.carry(at, handle.peerId(), &entry),
                 .again, .wait, .empty => {},
             }
         }
@@ -532,10 +584,21 @@ pub const Sim = struct {
         }
     }
 
+    /// The worker of a job the node cancelled has stopped: the host says
+    /// so, or gives the job's result, which says as much; whichever comes
+    /// second changes nothing.
     fn acknowledge(self: *Sim, at: usize, stopped: host_mod.Cancelled) void {
         const w = &self.worlds[at];
-        self.lateResult(at, stopped);
-        assert(w.node.onCancelled(stopped));
+        const before = w.node.cancelsOutstanding();
+        if (self.chance(50, 100)) {
+            self.lateResult(at, stopped);
+            assert(!w.node.onCancelled(stopped));
+            self.stats.acked_by_result += 1;
+        } else {
+            assert(w.node.onCancelled(stopped));
+            self.lateResult(at, stopped);
+        }
+        assert(w.node.cancelsOutstanding() + 1 == before);
         assert(!w.node.onCancelled(stopped));
         self.stats.cancelled += 1;
     }
@@ -588,7 +651,6 @@ pub const Sim = struct {
                 self.acknowledge(at, stopped);
                 continue;
             }
-            self.lateResult(at, stopped);
             held_acks[self.acks_len[at]] = .{ .stopped = stopped, .at = self.round_no + delay };
             self.acks_len[at] += 1;
             self.stats.slow_acks += 1;
@@ -603,11 +665,14 @@ pub const Sim = struct {
         for (0..64) |_| {
             var key: types.Bytes32 = @splat(0xf2);
             std.mem.writeInt(u64, key[8..16], self.rng.nextU64(), .little);
-            w.node.endGroup(.init(support.object_type, key, 0), self.now) catch break;
+            const junk: GroupId = .init(support.object_type, key, 0);
+            if (!w.node.canRetire(&junk)) break;
+            w.node.endGroup(junk, self.now) catch unreachable;
         }
-        w.node.endGroup(token.group, self.now) catch {
-            self.stats.end_full += 1;
-        };
+        // With no room to clear it the group ends in place, or its end
+        // waits in the node's line: the fence does not wait.
+        self.stats.end_full += @intFromBool(!w.node.canRetire(&token.group));
+        w.node.endGroup(token.group, self.now) catch {};
         assert(!w.node.tokenLive(token));
         self.raced[at] = true;
         self.more[at] = true;
@@ -637,17 +702,71 @@ pub const Sim = struct {
 
     /// A node's host installs `late_root`: the copies that waited for it
     /// are taken up.
+    /// Half the hosts say so before their catalog answers for the root:
+    /// the copies wait on, and are taken up when the host says the groups
+    /// the root commits, a round later. And a node's host installs
+    /// `wrong_root`, which commits none of the groups whose copies name
+    /// it: they are refused, and their senders become no announcers.
     fn install(self: *Sim, at: usize) void {
         const w = &self.worlds[at];
-        if (self.late_installed[at] or self.options.hostile_pct == 0) return;
+        if (self.options.hostile_pct == 0) return;
+        if (self.early[at]) {
+            var groups: [64]GroupId = undefined;
+            const count = 2 * @as(usize, self.options.pairs);
+            for (groups[0..count], 0..) |*group, tag| group.* = support.group(@intCast(pair_tag + tag));
+            w.node.onGroupsAuthenticated(groups[0..count], self.now, w.catalog()) catch return;
+            self.early[at] = false;
+            self.more[at] = true;
+        }
+        if (!self.wrong_installed[at] and self.chance(self.options.install_permille, 1000)) {
+            w.codec.refused = @splat(wrong_root);
+            if (w.node.onAuthorityInstalled(@splat(wrong_root), self.now, w.catalog())) |_| {
+                self.wrong_installed[at] = true;
+                self.more[at] = true;
+                self.stats.wrong_installs += 1;
+            } else |_| w.codec.refused = null;
+        }
+        if (self.late_installed[at]) return;
         if (!self.chance(self.options.install_permille, 1000)) return;
-        w.codec.roots[1] = @splat(late_root);
+        const early = self.chance(50, 100);
+        if (!early) w.codec.roots[1] = @splat(late_root);
         w.node.onAuthorityInstalled(@splat(late_root), self.now, w.catalog()) catch {
             w.codec.roots[1] = null;
             return;
         };
+        w.codec.roots[1] = @splat(late_root);
+        self.early[at] = early;
+        self.stats.early_installs += @intFromBool(early);
         self.late_installed[at] = true;
         self.more[at] = true;
+    }
+
+    /// A ghost's connection to a node closes, with whatever of its the
+    /// node's host is verifying, and opens again as soon as the node has
+    /// cleared it: connecting again gives its node nothing back that a
+    /// job the host has not let go of still holds.
+    fn churn(self: *Sim) void {
+        const count = self.options.nodes;
+        if (self.options.ghosts == 0 or self.options.churn_permille == 0) return;
+        // While the ghosts send: none closes once the schedule's faults
+        // have stopped.
+        if (self.options.hostile_pct > 0 and self.chance(self.options.churn_permille, 1000)) {
+            const at: usize = @intCast(rng_mod.below(&self.rng, count));
+            const ghost: PeerId = count + rng_mod.below(&self.rng, self.options.ghosts);
+            const w = &self.worlds[at];
+            if (w.node.slots.contains(ghost)) {
+                w.node.disconnectPeer(w.node.slots.stamp(ghost), self.now);
+                self.more[at] = true;
+                self.stats.churns += 1;
+            }
+        }
+        for (self.nodes()) |*w| {
+            for (0..self.options.ghosts) |g| {
+                const ghost: PeerId = count + g;
+                if (w.node.slots.contains(ghost) or !w.node.peerFree(ghost)) continue;
+                w.link(ghost) catch unreachable;
+            }
+        }
     }
 
     fn host(self: *Sim, at: usize) void {
@@ -782,8 +901,8 @@ pub const Sim = struct {
             const a: usize = @intCast(rng_mod.below(&self.rng, count));
             const b: usize = @intCast(rng_mod.below(&self.rng, count));
             if (a != b and self.up[a][b] and self.up[b][a]) {
-                self.worlds[a].node.disconnectPeer(self.worlds[a].node.peerHandle(b), self.now);
-                self.worlds[b].node.disconnectPeer(self.worlds[b].node.peerHandle(a), self.now);
+                self.worlds[a].node.disconnectPeer(self.worlds[a].node.slots.stamp(b), self.now);
+                self.worlds[b].node.disconnectPeer(self.worlds[b].node.slots.stamp(a), self.now);
                 self.up[a][b] = false;
                 self.up[b][a] = false;
                 const until = self.round_no + 5 + rng_mod.below(&self.rng, 40);
@@ -800,8 +919,8 @@ pub const Sim = struct {
                 const wa = &self.worlds[a];
                 const wb = &self.worlds[b];
                 if (!wa.node.peerFree(b) or !wb.node.peerFree(a)) continue;
-                wa.node.connectPeer(b, true, self.now, wa.catalog()) catch unreachable;
-                wb.node.connectPeer(a, true, self.now, wb.catalog()) catch unreachable;
+                _ = wa.node.connectPeer(b, true, self.now, wa.catalog()) catch unreachable;
+                _ = wb.node.connectPeer(a, true, self.now, wb.catalog()) catch unreachable;
                 self.up[a][b] = true;
                 self.up[b][a] = true;
             }
@@ -849,7 +968,8 @@ pub const Sim = struct {
         assert(tag < overload_tag or self.overload);
         var rpc: Rpc = .{};
         const named_late = self.chance(self.options.unknown_root_pct, 100);
-        const root: u8 = if (named_late) late_root else 0;
+        const roots = [_]u8{ late_root, late_root, never_root, wrong_root };
+        const root: u8 = if (named_late) roots[@intCast(rng_mod.below(&self.rng, roots.len))] else 0;
         self.stats.late_named += @intFromBool(named_late);
         rpc.chunk = support.labChunk(support.group(tag), @intCast(rng_mod.below(&self.rng, self.options.n)), root);
         self.stats.hostile += 1;
@@ -947,6 +1067,7 @@ pub const Sim = struct {
         rng_mod.shuffle(&self.rng, usize, order[0..count]);
         for (self.nodes()) |*w| w.now = self.now;
         self.flap();
+        self.churn();
         self.hostile();
         for (order[0..count]) |at| self.install(at);
         for (order[0..count]) |at| self.pump(at);

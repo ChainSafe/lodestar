@@ -21,6 +21,7 @@ const Error = collections.Error;
 const InlineVec = collections.InlineVec;
 const charge = collections.charge;
 const host = @import("host.zig");
+const node_mod = @import("node.zig");
 const state = @import("state.zig");
 const Group = state.Group;
 const PairKey = state.PairKey;
@@ -124,6 +125,39 @@ pub const Rejected = struct {
 /// on the group.
 pub const TieKey = struct { PeerId, GroupId, ?Authority };
 
+/// The indices a sender is tied at for one thing waited for. `proven`: a
+/// copy of the sender's that waited for the tie's authority passed its
+/// type's check when it was taken up again, so the authority commits the
+/// group. `again`: one waited for the same authority again, the host having
+/// said it was installed before its catalog answered so.
+pub const Tie = struct {
+    bits: Bitmap = .empty,
+    proven: bool = false,
+    again: bool = false,
+};
+
+/// The things one sender's copies of one group may wait for at one time:
+/// the domain's word and the authorities of forks. A copy that would be
+/// tied to one more is not tied.
+pub const max_pair_ties: usize = 4;
+
+/// No tie: a free place among a pair's.
+pub const no_tie: u32 = std.math.maxInt(u32);
+
+/// The ties of one sender on one group, each by its place in `Node.tied`:
+/// what `tiedToRoot` reads, so that a tie that ends takes no index another
+/// still holds.
+pub const PairTies = struct {
+    slots: [max_pair_ties]u32 = @splat(no_tie),
+};
+
+/// What the host handed over that had no room when it came, taken up by
+/// `advance` in the order it came (`Node.installs`).
+pub const Install = union(enum) {
+    waited: Waited,
+    end: struct { group: GroupId, until: Timestamp },
+};
+
 /// The domain's yes on a group that has no open place yet: kept with the
 /// group's record once a chunk of it is kept.
 pub const Auth = struct {
@@ -180,8 +214,21 @@ pub fn Methods(comptime Self: type) type {
         /// Whether `peer` has a copy of `ask` waiting for the domain's word
         /// on its group (`tied_to_root(p, a)`).
         pub fn tiedToRoot(self: *const Self, peer: PeerId, ask: Ask) bool {
-            const bits = self.tied_bits.get(.{ peer, ask.group }) orelse return false;
-            return bits.has(ask.index);
+            const held = self.tied_of.get(.{ peer, ask.group }) orelse return false;
+            for (held.slots) |slot| {
+                const kept = pairTie(self, slot, peer, &ask.group) orelse continue;
+                if (kept.bits.has(ask.index)) return true;
+            }
+            return false;
+        }
+
+        /// The tie in the place `slot` of `tied`, if it is one of `peer`'s
+        /// on `group`: a place the reclaim pass cleared since is none.
+        fn pairTie(self: *const Self, slot: u32, peer: PeerId, group: *const GroupId) ?*const Tie {
+            if (slot == no_tie or !self.tied.live[slot]) return null;
+            const entry = &self.tied.slots[slot];
+            if (entry.key[0] != peer or !entry.key[1].eql(group)) return null;
+            return &entry.value;
         }
 
         /// Arms the one timer of `group`'s delayed decode duty at `at`
@@ -193,18 +240,39 @@ pub fn Methods(comptime Self: type) type {
             return self.armRecord(group, record, at, now);
         }
 
-        fn untie(self: *Self, peer: PeerId, group: GroupId, bits: *const Bitmap) void {
-            const pair: PairKey = .{ peer, group };
-            const held = self.tied_bits.getMut(pair) orelse return;
-            held.* = held.andNot(bits);
-            if (held.isEmpty()) _ = self.tied_bits.remove(pair);
+        /// The tie `key`, which its caller takes off `tied`, goes: its
+        /// charge, and its place among its pair's. What another tie of the
+        /// pair holds is tied still.
+        pub fn endTie(self: *Self, key: *const TieKey) void {
+            const slot = self.tied.slotOf(key.*).?;
+            self.accounts.release(key[0], .ties);
+            const pair: PairKey = .{ key[0], key[1] };
+            const held = self.tied_of.getMut(pair) orelse return;
+            var left = false;
+            for (&held.slots) |*kept| {
+                if (kept.* == slot or pairTie(self, kept.*, key[0], &key[1]) == null) {
+                    kept.* = no_tie;
+                } else left = true;
+            }
+            if (!left) _ = self.tied_of.remove(pair);
         }
 
-        /// A tie taken off `tied` goes: its charge, and its bits of what
-        /// `tiedToRoot` tells.
-        pub fn endTie(self: *Self, key: *const TieKey, bits: *const Bitmap) void {
-            self.accounts.release(key[0], .ties);
-            untie(self, key[0], key[1], bits);
+        /// The tie `key` goes with its group, or as one nobody names any
+        /// more, and what its copies waited for never came. A tie on an
+        /// authority excused its sender's promise on this node's word
+        /// that it could not tell yet (rule R10): the authority was not
+        /// installed while the group lived, so the excuse is called in.
+        /// The sender's node has a strike on its record, one a group
+        /// whatever authorities it named (`NodeConfig.unreliable_strikes`):
+        /// no penalty, and nothing for a tie on the domain's word, which
+        /// is this node's own to get.
+        pub fn tieLapsed(self: *Self, key: *const TieKey, held: *const Tie, now: Timestamp) void {
+            if (key[2] == null or held.proven) return;
+            const slot = self.slots.get(key[0]) orelse return;
+            if (self.parked(key[0], &key[1], now)) return;
+            const park = .{ slot.node_id, key[1] };
+            if (!self.putPark(park, .{ .state = .parked, .until = now +| self.config.park_ttl })) return;
+            self.strike(key[0], now);
         }
 
         /// `arm` for the record of `group`.
@@ -225,7 +293,8 @@ pub fn Methods(comptime Self: type) type {
         }
 
         /// A chunk from `peer`, of a type the node has joined (seacast.md
-        /// 4.2 `on_chunk`). `chunk.cached_id` is the binding's, from the
+        /// 4.2 `on_chunk`): the node's own step of `onFramePart`, which is
+        /// the host's way in and names the connection by its handle. `chunk.cached_id` is the binding's, from the
         /// frame's bytes (rule R6): one that does not begin with the
         /// chunk's group is of no chunk, and nothing is kept of it.
         /// Returns whether the node kept the chunk's buffer.
@@ -247,7 +316,7 @@ pub fn Methods(comptime Self: type) type {
         /// is read.
         pub fn onChunkHead(
             self: *Self,
-            peer: PeerId,
+            handle: GenerationPeerId,
             group: *const GroupId,
             index: u32,
             id: ?*const ChunkId,
@@ -256,7 +325,7 @@ pub fn Methods(comptime Self: type) type {
         ) bool {
             _ = id;
             self.tick(now);
-            if (!self.slots.contains(peer)) return false;
+            const peer = self.slots.resolve(handle) orelse return false;
             if (index >= max_bitmap_bits or !D.joined(catalog, group.type_id)) return false;
             // The body of a chunk of an ended group is read where it may
             // answer what this node asked on another axis: `takeUp` then
@@ -295,7 +364,7 @@ pub fn Methods(comptime Self: type) type {
             // window (rule R5): but a chunk of it may answer a probe of
             // another group it fills.
             if (self.ended(&group)) {
-                if (self.awaitsReply(peer, &group, chunk.index, catalog) and D.check(catalog, &chunk) != .reject) {
+                if (self.awaitsReply(peer, &group, chunk.index, catalog) and D.check(catalog, &chunk) == .accept) {
                     self.noteProbeArrival(peer, &chunk, catalog);
                 }
                 return false;
@@ -319,7 +388,7 @@ pub fn Methods(comptime Self: type) type {
             }
             if (self.pending.get(id)) |waiting| {
                 // One past its time waits for nothing: the upkeep drops it.
-                if (now <= waiting.until) {
+                if (now <= waiting.until and undecided(self, &group, waiting.authority)) {
                     self.tie(peer, group, chunk.index, waiting.authority);
                     self.noteProbeArrival(peer, &chunk, catalog);
                 }
@@ -394,6 +463,17 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
+        /// Whether a copy that waits for `authority` is one this node
+        /// cannot decide on for a reason of its own, so that its sender
+        /// has answered what was asked of it (rule R10): the domain has
+        /// not told of the group. Where it has, the node knows what
+        /// commits the group, and a copy that names an authority not
+        /// installed is one any peer can make: it answers nothing, and
+        /// its sender's promise runs on.
+        fn undecided(self: *const Self, group: *const GroupId, authority: ?Authority) bool {
+            return authority == null or !authentic(self, group);
+        }
+
         /// Whether the domain's yes on `group` is on record: with its
         /// record, or with its provisional place.
         fn authentic(self: *const Self, group: *const GroupId) bool {
@@ -411,6 +491,20 @@ pub fn Methods(comptime Self: type) type {
             record.authentic = true;
             record.deadline = deadline;
             if (record.known_at == null) record.known_at = now;
+            offersDue(self, group, record);
+        }
+
+        /// The domain has just told of `group`, by a chunk and with no
+        /// word from the host (`onGroupsAuthenticated`): what was offered
+        /// of it while nothing could be asked for (`Group.asks_gated`),
+        /// as an offer a peer made once in place of a push, is asked for
+        /// now (seacast.md 4.3). The offers are those on record, each
+        /// charged to its announcer's node.
+        fn offersDue(self: *Self, group: GroupId, record: *Group) void {
+            if (!record.asks_gated) return;
+            record.asks_gated = false;
+            if (record.stop_pull orelse false) return;
+            self.retryGroup(group, record);
         }
 
         /// The provisional place of `group`, while it is within the
@@ -486,6 +580,7 @@ pub fn Methods(comptime Self: type) type {
                 record.authentic = true;
                 record.deadline = entry.deadline;
                 if (record.known_at == null) record.known_at = entry.known_at;
+                offersDue(self, group.*, record);
                 // Its jobs are the record's from here on.
                 self.provisional.getMut(group.*).?.jobs = 0;
             }
@@ -537,9 +632,18 @@ pub fn Methods(comptime Self: type) type {
         /// promise of the chunk is kept, and is not held against it while
         /// the verdict is the node's to give (seacast-lite.md 6.1).
         fn answered(self: *Self, peer: PeerId, chunk: *const Chunk, catalog: Catalog) void {
-            assert(self.verifying.containsKey(chunk.cached_id));
+            const job = &self.verify_jobs.buf[self.verifying.get(chunk.cached_id).?.*];
+            assert(job.state == .queued or job.state == .out);
             const projected = D.project(catalog, chunk);
-            for (projected.constSlice()) |place| self.closePromises(place[0], place[1], peer);
+            for (projected.constSlice(), 0..) |place, at| {
+                const kept = &job.asks[at];
+                self.closePromises(place[0], place[1], peer);
+                // The ask of the place that is out keeps its index until
+                // the verdict: no other peer is asked for a chunk this
+                // node is verifying.
+                if (kept.* != node_mod.no_job) continue;
+                if (self.holdVerifying(.init(place[0], place[1]), job.generation)) |slot| kept.* = slot;
+            }
         }
 
         /// A probed claimant's copy came while another's is being
@@ -629,7 +733,11 @@ pub fn Methods(comptime Self: type) type {
         /// The host's verdict on the chunk of the job `popUnverified` gave
         /// under `job`. The token is looked at before anything else: one
         /// that names no job the host has, as a verdict that comes twice,
-        /// is `stale`, and nothing is changed for it. A verdict that is
+        /// is `stale`, and nothing is changed for it. The verdict of a
+        /// job the node cancelled is `stale` too and ends the job, as
+        /// `onCancelled` does: its place and its sender's charge are
+        /// free, its buffer comes back by `popRelease`, and an
+        /// `onCancelled` that follows answers `false`. A verdict that is
         /// taken ends the job, and is not acted on for a connection that
         /// closed or a group that ended since (rule R5): the buffer is
         /// then the host's again, as it is whenever the node does not keep
@@ -642,7 +750,12 @@ pub fn Methods(comptime Self: type) type {
             catalog: Catalog,
         ) Validated {
             self.tick(now);
-            const slot = self.jobOut(job) orelse return .stale;
+            const slot = self.jobOut(job) orelse {
+                // The verdict of a job the node cancelled is the host's
+                // word that the job's worker has stopped.
+                if (self.jobCancelled(job)) |cancelled| self.ackJob(cancelled);
+                return .stale;
+            };
             const held = self.freeJob(slot);
             assert(self.jobOut(job) == null);
             const chunk = held.chunk;
@@ -977,10 +1090,13 @@ pub fn Methods(comptime Self: type) type {
 
         /// Keeps a chunk until what it waits for is known: `authority`,
         /// which its type named for this copy, or with none the domain's
-        /// word on its group (seacast-lite.md 4.2 `defer`). Its sender has
-        /// answered what was asked of it: this node cannot tell yet (rule
-        /// R10). Nothing is kept, and nothing answered, of a chunk outside
-        /// the domain's window. Returns whether the node kept the chunk's
+        /// word on its group (seacast-lite.md 4.2 `defer`). Where this
+        /// node cannot tell for a reason of its own, its sender has
+        /// answered what was asked of it and is tied to the copy
+        /// (`undecided`; rule R10); a copy that names an authority not
+        /// installed, of a group the domain has told of, waits and
+        /// answers nothing. Nothing is kept of a chunk outside the
+        /// domain's window. Returns whether the node kept the chunk's
         /// buffer.
         pub fn deferChunk(
             self: *Self,
@@ -998,90 +1114,167 @@ pub fn Methods(comptime Self: type) type {
                 .at => |end| end,
                 .none => now +| self.config.group_ttl,
             };
-            self.noteProbeArrival(peer, &chunk, catalog);
+            const answers = undecided(self, &group, authority);
+            if (answers) self.noteProbeArrival(peer, &chunk, catalog);
             // A group beyond the peer's unknown groups: neither kept nor
             // tied (seacast-lite.md 8.2).
             if (!self.admitGroup(peer, &group)) return false;
-            self.tie(peer, group, chunk.index, authority);
+            if (answers) self.tie(peer, group, chunk.index, authority);
             if (until < now) return false;
             return self.admitDeferred(peer, chunk, authority, until) catch false;
         }
 
         /// Ties `peer` to the chunk at `(group, index)` it sent, which
         /// waits for `authority`, or with none for the domain's word
-        /// (`tie`). A tie is charged to the sender's node.
+        /// (`tie`). A tie is charged to the sender's node, and is one of
+        /// `max_pair_ties` the sender has on the group.
         pub fn tie(self: *Self, peer: PeerId, group: GroupId, index: u32, authority: ?Authority) void {
             if (self.ended(&group) or !self.slots.contains(peer)) return;
             if (!self.admitGroup(peer, &group) or !self.tieRoom(peer, &group, index, authority)) return;
             const key: TieKey = .{ peer, group, authority };
             const pair: PairKey = .{ peer, group };
-            const fresh = !self.tied.containsKey(key);
-            if (fresh and !self.tied.hasRoom(key)) return;
-            if (!self.tied_bits.containsKey(pair) and !self.tied_bits.hasRoom(pair)) return;
-            if (fresh) {
+            if (!self.tied.containsKey(key)) {
+                if (!self.tied.hasRoom(key)) return;
+                var places: PairTies = .{};
+                if (self.tied_of.get(pair)) |held| {
+                    places = held.*;
+                } else if (!self.tied_of.hasRoom(pair)) return;
+                const free = for (&places.slots) |*place| {
+                    if (pairTie(self, place.*, peer, &group) == null) break place;
+                } else return;
                 self.accounts.charge(peer, .ties) catch return;
-                _ = self.tied.put(key, .empty) catch unreachable;
+                _ = self.tied.put(key, .{}) catch unreachable;
+                free.* = @intCast(self.tied.slotOf(key).?);
+                _ = self.tied_of.put(pair, places) catch unreachable;
             }
-            self.tied.getMut(key).?.set(index);
-            const bits = self.tied_bits.getOrPut(pair, .empty) catch unreachable;
-            bits.set(index);
+            self.tied.getMut(key).?.bits.set(index);
             self.closePromises(group, index, peer);
             assert(self.tiedToRoot(peer, .init(group, index)));
         }
 
+        /// Notes `key` among what the domain can now tell of, for the
+        /// pass of `runAuth`. `false`: there is no room for it now.
+        fn noteWaited(self: *Self, key: Waited) bool {
+            if (!self.authing.containsKey(key) and !self.authing.hasRoom(key)) return false;
+            const lap = self.auth_pass.doom();
+            const work: Authing = switch (key) {
+                .authority => .{ .lap = lap, .outside_next = null, .retry_next = null },
+                .group => .{ .lap = lap },
+            };
+            _ = self.authing.put(key, work) catch unreachable;
+            return true;
+        }
+
+        /// The line of what the host handed over is full: the call is
+        /// refused, and `advance` says when it has room (`host.Advance`).
+        fn refuse(self: *Self) Error {
+            self.install_refused = true;
+            return error.Full;
+        }
+
         /// The host installed `authority`: the copies that waited for it
         /// (`host.Check.defer`) are taken up again, each once, and their
-        /// type's check decides them now; the senders tied to one become
-        /// announcers of what they sent, where the domain commits the
-        /// group. `auth_burst` units of that are done here and the rest by
-        /// `advance`, which is due at once (rule R9). `error.Full`: too
-        /// many authorities are being taken up, nothing changed, and the
-        /// host calls again after `advance`.
+        /// type's check decides them now; a sender tied to it becomes an
+        /// announcer of what it sent where a copy of its that waited
+        /// passes that check, and its tie is dropped where none does.
+        /// `auth_burst` units of that are done here and the rest by
+        /// `advance`, which is due at once (rule R9).
+        ///
+        /// The host makes the call once, when the block is installed, in
+        /// any order with `onGroupsAuthenticated` for the groups the
+        /// block commits and with the catalog's own change of answer: a
+        /// copy that the catalog still has wait keeps waiting, with its
+        /// sender's tie, and is taken up again at the next of either call
+        /// that names its authority or its group.
+        ///
+        /// With no room for the authority now it waits in the node's
+        /// line and `advance` takes it up: the host does nothing more.
+        /// `error.Full`: that line is full too, nothing changed, and the
+        /// host makes the same call again once `advance` answers
+        /// `refused`.
         pub fn onAuthorityInstalled(self: *Self, authority: Authority, now: Timestamp, catalog: Catalog) Error!void {
             self.tick(now);
             const key: Waited = .{ .authority = authority };
-            if (!self.authing.containsKey(key) and !self.authing.hasRoom(key)) return error.Full;
-            const lap = self.auth_pass.doom();
-            _ = self.authing.put(key, .{ .lap = lap, .outside_next = null, .retry_next = null }) catch unreachable;
+            if (!noteWaited(self, key)) {
+                self.installs.pushBack(.{ .waited = key }) catch return refuse(self);
+                return;
+            }
             var burst: u32 = auth_burst;
             runAuth(self, &burst, now, catalog);
         }
 
+        /// Whether a chunk that waits for `authority`, or with none for
+        /// the domain's word, is taken up again: the host said its
+        /// authority is installed, or that the domain can tell of its
+        /// group, whatever it waits for.
         fn released(self: *const Self, group: *const GroupId, authority: ?Authority) bool {
-            if (authority) |named| return self.authing.containsKey(.{ .authority = named });
+            if (authority) |named| {
+                if (self.authing.containsKey(.{ .authority = named })) return true;
+            }
             return self.authing.containsKey(.{ .group = group.* });
+        }
+
+        fn dueNow(self: *const Self, waited: Waited) bool {
+            const work = self.authing.get(waited) orelse return false;
+            return work.lap <= self.auth_pass.lap + 1;
+        }
+
+        /// Whether a tie is released in this pass of `runAuth`: what it
+        /// waits for was noted before the pass began, so that every copy
+        /// that waited with it was taken up first.
+        fn tieDue(self: *const Self, group: *const GroupId, authority: ?Authority) bool {
+            if (authority) |named| {
+                if (dueNow(self, .{ .authority = named })) return true;
+            }
+            return dueNow(self, .{ .group = group.* });
         }
 
         /// The domain can now tell of `groups` (seacast-lite.md 4.2
         /// `on_block_installed`, seacast.md 4.2 `on_header_validated`):
-        /// the chunks of them that waited are taken up again, each once;
-        /// the senders tied to one it commits become announcers of what
-        /// they sent, a tie on one it does not commit is dropped; and what
-        /// was offered is asked for.
+        /// the chunks of them that waited are taken up again, each once,
+        /// whatever they waited for; the senders tied to one it commits
+        /// become announcers of what they sent, a tie on one it does not
+        /// commit is dropped; and what was offered is asked for.
         ///
         /// `auth_burst` units of that are done here and the rest by
         /// `advance`, which is due at once (rule R9). `groups` may name a
-        /// group more than once: it is noted once. All of `groups` are
-        /// noted or none: `error.Full`, too many groups are being taken
-        /// up, leaves nothing changed, and the host calls again with the
-        /// same groups after `advance`.
+        /// group more than once: it is noted once. A group there is no
+        /// room for now waits in the node's line, and `advance` takes it
+        /// up: the host does nothing more. All of `groups` are noted or
+        /// wait so, or none: `error.Full`, the line has no room for those
+        /// that would wait, leaves nothing changed, and the host makes the
+        /// same call again once `advance` answers `refused`.
         pub fn onGroupsAuthenticated(self: *Self, groups: []const GroupId, now: Timestamp, catalog: Catalog) Error!void {
             self.tick(now);
-            // A place is taken for each group that has none, and given
-            // back if one of them finds none: only then is any noted.
+            // A place is taken for each group that has none; those that
+            // find none are counted for the line, and only if it has
+            // room for them is any noted.
             const unnoted = std.math.maxInt(u64);
-            for (groups, 0..) |group, at| {
+            var lined: usize = 0;
+            var noted = false;
+            for (groups) |group| {
+                if (self.ended(&group) or !D.joined(catalog, group.type_id)) continue;
+                if (self.authing.containsKey(.{ .group = group })) {
+                    noted = true;
+                    continue;
+                }
+                if (self.authing.put(.{ .group = group }, .{ .lap = unnoted })) |_| {
+                    noted = true;
+                } else |_| lined += 1;
+            }
+            if (lined > self.installs.capacity() - self.installs.len) {
+                for (groups) |taken| {
+                    const work = self.authing.get(.{ .group = taken }) orelse continue;
+                    if (work.lap == unnoted) _ = self.authing.remove(.{ .group = taken });
+                }
+                return refuse(self);
+            }
+            for (groups) |group| {
                 if (self.ended(&group) or !D.joined(catalog, group.type_id)) continue;
                 if (self.authing.containsKey(.{ .group = group })) continue;
-                _ = self.authing.put(.{ .group = group }, .{ .lap = unnoted }) catch {
-                    for (groups[0..at]) |taken| {
-                        const work = self.authing.get(.{ .group = taken }) orelse continue;
-                        if (work.lap == unnoted) _ = self.authing.remove(.{ .group = taken });
-                    }
-                    return error.Full;
-                };
+                self.installs.pushBack(.{ .waited = .{ .group = group } }) catch unreachable;
             }
-            if (groups.len == 0) return;
+            if (!noted) return;
             const lap = self.auth_pass.doom();
             assert(lap != unnoted);
             for (groups) |group| {
@@ -1089,6 +1282,31 @@ pub fn Methods(comptime Self: type) type {
             }
             var burst: u32 = auth_burst;
             runAuth(self, &burst, now, catalog);
+        }
+
+        /// What the host handed over that had no room when it came is
+        /// taken up, first come first, while there is room and `budget`
+        /// lasts: the head of the line waits for the pass that makes its
+        /// room, and keeps what is behind it waiting.
+        pub fn drainInstalls(self: *Self, budget: *u32) void {
+            const bound = self.installs.len;
+            for (0..bound) |_| {
+                if (budget.* == 0) return;
+                switch (self.installs.front().?.*) {
+                    .waited => |key| {
+                        const gone = switch (key) {
+                            .group => |*group| self.ended(group),
+                            .authority => false,
+                        };
+                        if (!gone and !noteWaited(self, key)) return;
+                    },
+                    .end => |ending| {
+                        if (!self.expired(&ending.group)) self.retireGroup(ending.group, ending.until) catch return;
+                    },
+                }
+                _ = self.installs.popFront();
+                budget.* -= 1;
+            }
         }
 
         /// The pass that takes up what waited for the domain's word on the
@@ -1143,6 +1361,7 @@ pub fn Methods(comptime Self: type) type {
                     var kept = false;
                     if (now <= deferred.until) {
                         if (self.slots.resolve(deferred.peer)) |sender| {
+                            markTie(self, sender, deferred, catalog);
                             kept = takeUp(self, sender, deferred.chunk, now, catalog);
                         }
                     }
@@ -1157,62 +1376,71 @@ pub fn Methods(comptime Self: type) type {
             return false;
         }
 
+        /// A copy of `sender`'s that waited for an authority is taken up
+        /// again: what its type's check says of it now is noted with the
+        /// sender's tie to that authority, for `releaseTies`.
+        fn markTie(self: *Self, sender: PeerId, deferred: *const Deferred, catalog: Catalog) void {
+            const authority = deferred.authority orelse return;
+            const held = self.tied.getMut(.{ sender, deferred.chunk.group, authority }) orelse return;
+            switch (D.check(catalog, &deferred.chunk)) {
+                .accept => held.proven = true,
+                .@"defer" => |named| {
+                    if (std.mem.eql(u8, &named, &authority)) held.again = true;
+                },
+                .reject => {},
+            }
+        }
+
         /// Releases the ties on the groups and the authorities of
-        /// `authing`: the senders of a
-        /// group the domain commits are unparked and become announcers of
-        /// what they sent; a tie on any other is dropped.
+        /// `authing` that this pass took the chunks up for. The sender of
+        /// a tie on a group the domain commits is unparked and becomes an
+        /// announcer of what it sent: for a tie on an authority, only
+        /// where a copy of the sender's that waited for it passed its
+        /// type's check, so that the authority is known to commit the
+        /// group (seacast-lite.md 4.2). A tie whose copy waits again is
+        /// kept. Any other is dropped. An index a unit of `budget`
+        /// (`dropTie`): a tie the budget cut short is seen again.
         fn releaseTies(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
             const Release = struct {
                 node: *Self,
+                budget: *u32,
                 now: Timestamp,
                 catalog: Catalog,
 
-                fn keep(release: *const @This(), key: *const TieKey, bits: *Bitmap) bool {
+                fn keep(release: *const @This(), key: *const TieKey, held: *Tie) bool {
                     const node = release.node;
                     const peer = key[0];
                     const group = key[1];
-                    if (!released(node, &group, key[2])) return true;
+                    if (!tieDue(node, &group, key[2])) return true;
                     // What a closed peer left is the reclaim pass's.
                     const slot = node.slots.get(peer) orelse return true;
-                    node.endTie(key, bits);
-                    if (node.ended(&group) or !D.joined(release.catalog, group.type_id)) return false;
-                    if (!D.authenticable(release.catalog, &group)) {
-                        node.dropTie(peer, group, bits, release.now, release.catalog);
-                        return false;
+                    const proven = key[2] == null or held.proven;
+                    if (held.again and !proven) {
+                        held.again = false;
+                        return true;
                     }
-                    const park = .{ slot.node_id, group };
-                    if (node.kept_parks.get(park)) |kept| {
-                        if (kept.state == .parked) node.dropPark(park);
+                    if (!node.ended(&group) and D.joined(release.catalog, group.type_id)) {
+                        const offer = proven and D.authenticable(release.catalog, &group);
+                        const park = .{ slot.node_id, group };
+                        if (offer) {
+                            if (node.kept_parks.get(park)) |kept| {
+                                if (kept.state == .parked) node.dropPark(park);
+                            }
+                        }
+                        if (!node.dropTie(key, held, offer, release.budget, release.now, release.catalog)) {
+                            node.auth_pass.unfinished = true;
+                            return true;
+                        }
                     }
-                    // An index the group does not have is dropped
-                    // (seacast-lite.md 4.2).
-                    const count: u32 = if (node.groups.get(&group)) |record|
-                        if (record.hdr) |shape| shape.n else max_bitmap_bits
-                    else
-                        max_bitmap_bits;
-                    const tied = bits.finite() orelse return false;
-                    var offered = false;
-                    var indices = tied.iterator();
-                    while (indices.next()) |i| {
-                        if (i >= count) continue;
-                        _ = node.asked_parked.remove(.{ group, i }, peer);
-                        if (node.groups.hasBit(&group, .mine, i)) continue;
-                        if (!node.isLinked(peer, group.type_id)) continue;
-                        _ = node.addOffer(.init(group, i), peer, release.now);
-                        offered = true;
-                    }
-                    // A group's own pass asks for what was offered of it
-                    // (`authGroups`); an authority's has no group.
-                    if (offered and key[2] != null) {
-                        if (node.groups.getMut(&group)) |record| {
-                            node.retryGroup(group, record);
-                        } else node.holdGroup(group);
-                    }
+                    node.endTie(key);
                     return false;
                 }
             };
-            const release: Release = .{ .node = self, .now = now, .catalog = catalog };
-            return self.tied.sweep(.prompt, budget, &release, Release.keep);
+            const release: Release = .{ .node = self, .budget = budget, .now = now, .catalog = catalog };
+            if (!self.tied.sweep(.prompt, budget, &release, Release.keep)) return false;
+            const done = !self.auth_pass.unfinished;
+            self.auth_pass.unfinished = false;
+            return done;
         }
 
         /// Each group of `authing` whose chunks and ties this pass has
@@ -1241,6 +1469,7 @@ pub fn Methods(comptime Self: type) type {
                     if (work.retry_next) |*next| {
                         if (!node.retryLedgerStep(group.*, next, step.budget, step.now, step.catalog)) return cut(node);
                         work.retry_next = null;
+                        if (node.groups.getMut(group)) |record| record.asks_gated = false;
                     }
                     return false;
                 }
@@ -1258,22 +1487,74 @@ pub fn Methods(comptime Self: type) type {
             return done;
         }
 
-        /// Drops `peer`'s tie on `bits` of `group` (`drop_tie`).
+        /// Takes the tie `key` apart, lowest index first, a unit of
+        /// `budget` an index with the announcers its retry looks through,
+        /// the first whatever is left of the budget (rule R9): the tie
+        /// holds an index no more once it is done. With `offer` the
+        /// sender becomes an announcer of the index, where the group has
+        /// it and this node does not (seacast-lite.md 4.2); without, its
+        /// offer of the index goes and the index is asked of another
+        /// (`drop_tie`). Not for an index another tie of the sender's
+        /// holds still. Returns whether the tie holds nothing more: the
+        /// caller then ends it.
         pub fn dropTie(
             self: *Self,
-            peer: PeerId,
-            group: GroupId,
-            bits: *const Bitmap,
+            key: *const TieKey,
+            held: *Tie,
+            offer: bool,
+            budget: *u32,
             now: Timestamp,
             catalog: Catalog,
-        ) void {
-            const tied = bits.finite() orelse return;
+        ) bool {
+            const peer = key[0];
+            const group = key[1];
+            const tied = held.bits.finite() orelse {
+                held.bits = .empty;
+                return true;
+            };
             const auth = D.authenticable(catalog, &group);
+            // An index the group does not have is dropped
+            // (seacast-lite.md 4.2).
+            const count: u32 = if (self.groups.get(&group)) |record|
+                if (record.hdr) |shape| shape.n else max_bitmap_bits
+            else
+                max_bitmap_bits;
+            var done: u32 = 0;
+            var offered = false;
             var indices = tied.iterator();
             while (indices.next()) |i| {
-                self.dropOffer(group, i, peer);
-                if (auth) self.retryOffer(.init(group, i), now, catalog);
+                if (done > 0 and budget.* == 0) break;
+                charge(budget, 1 + self.peers.len / 16);
+                done += 1;
+                held.bits.clear(i);
+                const ask: Ask = .init(group, i);
+                if (self.tiedToRoot(peer, ask)) continue;
+                if (!offer) {
+                    self.dropOffer(group, i, peer);
+                    if (auth) self.retryOffer(ask, now, catalog);
+                    continue;
+                }
+                if (i >= count) continue;
+                _ = self.asked_parked.remove(.{ group, i }, peer);
+                if (self.groups.hasBit(&group, .mine, i)) continue;
+                if (!self.isLinked(peer, group.type_id)) continue;
+                // The offer may be on record though its sender's node has
+                // no share left to list it under: it is asked for all the
+                // same.
+                _ = self.addOffer(ask, peer, now);
+                offered = true;
             }
+            // A group's own pass asks for what was offered of it
+            // (`authGroups`); an authority's has no group, and its asks
+            // wait for no heartbeat.
+            if (offered and key[2] != null) {
+                const record = self.groups.getMut(&group) orelse (self.groups.rec(group) catch null);
+                if (record) |kept| {
+                    if (kept.known_at == null) kept.known_at = now;
+                    self.retryGroup(group, kept);
+                } else self.holdGroup(group);
+            }
+            return held.bits.isEmpty();
         }
 
         /// Starts level 2 of `group` if it has what it takes
@@ -1439,9 +1720,10 @@ pub fn Methods(comptime Self: type) type {
         /// is well formed or with none.
         ///
         /// A result that is taken ends the lease of the job's inputs
-        /// (`host.DecodeJob`), and so does a stale one, but for a job the
-        /// node cancelled: that lease ends at `onCancelled`. An error
-        /// keeps it.
+        /// (`host.DecodeJob`), and so does a stale one: for a job the
+        /// node cancelled it is the host's word that the job's worker has
+        /// stopped, as `onCancelled` is, and whichever comes second is a
+        /// no-op. An error keeps the lease.
         ///
         /// Every place of the group that lacks its chunk is reserved
         /// before any is acted on, so that all are kept or none (rule R7);
@@ -1654,17 +1936,26 @@ pub fn Methods(comptime Self: type) type {
         /// Ends `group` now, as the end of its lifetime would, for a domain
         /// whose window the group has left or whose word on it is
         /// withdrawn: its chunks still waiting go with it, and it leaves
-        /// a tombstone. Whatever the answer, no job handed out for the
-        /// group is acted on from this call on: its record is marked or
-        /// gone, and its provisional place is given up (rule R5).
-        /// `error.Full`: too many groups are being cleared and the group
-        /// has no record to mark, so nothing keeps it out yet; the host
-        /// calls again after `advance` (`Node.retireGroup`).
+        /// a tombstone. From this call on no job handed out for the group
+        /// is acted on: its record is marked or gone, and its provisional
+        /// place is given up (rule R5).
+        ///
+        /// While too many groups are being cleared the group ends in
+        /// place, under a record that keeps it out as its tombstone
+        /// would. With no room for that either, the end waits in the
+        /// node's line and `advance` takes it up, the host doing nothing
+        /// more: until then nothing keeps the group out. `error.Full`:
+        /// that line is full too, and the host makes the same call again
+        /// once `advance` answers `refused`.
         pub fn endGroup(self: *Self, group: GroupId, now: Timestamp) Error!void {
             self.tick(now);
             if (self.expired(&group)) return;
             defer assert(self.provisional.get(group) == null);
-            try self.retireGroup(group, tombstoneEnd(self, &group, now));
+            const until = tombstoneEnd(self, &group, now);
+            self.retireGroup(group, until) catch {
+                self.installs.pushBack(.{ .end = .{ .group = group, .until = until } }) catch return refuse(self);
+                return;
+            };
             assert(self.expired(&group) and self.ended(&group));
         }
 

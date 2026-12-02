@@ -581,7 +581,6 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
         count: usize = 0,
         mask: usize,
         seed: u64,
-        probe_len: usize,
         cursors: [sweep_count]usize = @splat(0),
         /// By bucket: the slot of its entry, and how far that entry is from
         /// its home.
@@ -606,6 +605,10 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             assert(max_probe_len <= 256);
         }
 
+        fn probeLen(self: *const Self) usize {
+            return @min(self.mask + 1, max_probe_len);
+        }
+
         pub fn init(allocator: Allocator, cap: usize, seed: u64) Allocator.Error!Self {
             if (cap >= no_slot) return error.OutOfMemory;
             const wanted = std.math.mul(usize, @max(cap, 1), 2) catch return error.OutOfMemory;
@@ -627,7 +630,6 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
                 .cap = cap,
                 .mask = buckets - 1,
                 .seed = seed,
-                .probe_len = @min(buckets, max_probe_len),
                 .index = index,
                 .dist = dist,
                 .reach = reach,
@@ -686,7 +688,7 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             assert(self.count <= self.cap);
             const from = self.home(key);
             const far: usize = self.reach[from];
-            assert(far < self.probe_len);
+            assert(far < self.probeLen());
             for (0..far + 1) |d| {
                 const bucket = (from + d) & self.mask;
                 const slot = self.index[bucket];
@@ -700,7 +702,7 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
 
         /// How far from `from` the first free bucket is, within reach.
         fn vacancy(self: *const Self, from: usize) ?usize {
-            for (0..self.probe_len) |d| {
+            for (0..self.probeLen()) |d| {
                 if (self.index[(from + d) & self.mask] == no_slot) return d;
             }
             return null;

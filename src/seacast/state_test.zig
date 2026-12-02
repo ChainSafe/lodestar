@@ -753,3 +753,30 @@ test "a connection that has no account yet is measured against its node's, which
     try testing.expect(accounts.canReserve(.deferred, 2, 10) and accounts.hasRoom(2, .offers));
     accounts.assertSound();
 }
+
+test "a node's strikes lapse one a period, keep the time towards the next, and are kept to their most" {
+    const decay = types.seconds(60);
+    const at: types.Timestamp = types.seconds(1000);
+    var account: state.Account = .{};
+    try testing.expectEqual(@as(u8, 0), account.strikesAt(at, decay));
+    account.strike(at, decay, 6);
+    account.strike(at + types.seconds(30), decay, 6);
+    try testing.expectEqual(@as(u8, 2), account.strikesAt(at + types.seconds(59), decay));
+    try testing.expectEqual(@as(u8, 1), account.strikesAt(at + types.seconds(60), decay));
+    try testing.expectEqual(@as(u8, 0), account.strikesAt(at + types.seconds(120), decay));
+    // A strike after one lapsed: the next lapses a period after the last
+    // did, not a period after this strike.
+    account.strike(at + types.seconds(90), decay, 6);
+    try testing.expectEqual(@as(u8, 2), account.strikesAt(at + types.seconds(119), decay));
+    try testing.expectEqual(@as(u8, 1), account.strikesAt(at + types.seconds(120), decay));
+    try testing.expectEqual(@as(u8, 0), account.strikesAt(at + types.seconds(180), decay));
+    // After all lapsed the count starts again.
+    account.strike(at + types.seconds(400), decay, 6);
+    try testing.expectEqual(@as(u8, 1), account.strikesAt(at + types.seconds(459), decay));
+    for (0..10) |_| account.strike(at + types.seconds(400), decay, 6);
+    try testing.expectEqual(@as(u8, 6), account.strikesAt(at + types.seconds(400), decay));
+    // With no period no record is kept.
+    var none: state.Account = .{};
+    none.strike(at, 0, 6);
+    try testing.expectEqual(@as(u8, 0), none.strikesAt(at, 0));
+}

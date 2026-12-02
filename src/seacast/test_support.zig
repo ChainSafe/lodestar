@@ -492,7 +492,7 @@ pub fn chunkOf(of: GroupId, index: u32, size: u32) Chunk {
 
 /// Tables small enough to make and fill in a test.
 pub fn smallConfig() NodeConfig {
-    var config: NodeConfig = .{ .seed = 0x5eac_a57, .hash_seed = 0x7ab1_e5 };
+    var config: NodeConfig = .{ .seed = 0x5eac_a57, .hash_seed = 0x7ab1_e5, .instance = 1 };
     config.capacities = .{
         .max_peers = 8,
         .max_types = 2,
@@ -581,14 +581,14 @@ pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime P
         }
 
         pub fn connect(self: *Self, peer: PeerId) !void {
-            try self.node.connectPeer(peer, false, self.now, self.catalog());
+            _ = try self.node.connectPeer(peer, false, self.now, self.catalog());
         }
 
         /// `peer`'s JOIN arrives, and what it has us send is written.
         pub fn join(self: *Self, peer: PeerId, theirs: Join) !void {
             var rpc: NodeType.Rpc = .{};
             try rpc.joins.push(theirs);
-            _ = self.node.onFrame(peer, &rpc, self.now, self.catalog());
+            _ = self.node.onFrame(self.node.slots.stamp(peer), &rpc, self.now, self.catalog());
             _ = self.drain(peer);
         }
 
@@ -611,7 +611,7 @@ pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime P
         }
 
         pub fn frame(self: *Self, peer: PeerId, rpc: *const NodeType.Rpc) host.FrameResult {
-            return self.node.onFrame(peer, rpc, self.now, self.catalog());
+            return self.node.onFrame(self.node.slots.stamp(peer), rpc, self.now, self.catalog());
         }
 
         /// A chunk from `peer`. Returns whether the node kept its buffer.
@@ -716,7 +716,7 @@ pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime P
         }
 
         pub fn next(self: *Self, peer: PeerId) NodeType.Outcome {
-            return self.node.nextToSend(peer, self.now, self.catalog());
+            return self.node.nextToSend(self.node.slots.stamp(peer), self.now, self.catalog());
         }
 
         /// Writes everything `peer` has to take. Returns the chunks written.

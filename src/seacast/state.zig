@@ -556,15 +556,18 @@ pub const Provider = struct {
 /// promise is open. `written`: it was written and its promise closed with
 /// the place still empty; the answer may come until `deadline`. Until
 /// `deadline`, or while the promise is open, no other peer is asked for
-/// the index. `account` is charged for it and `bytes` are kept free for
-/// its answer; both go with the record.
+/// the index. `verifying`: a copy of the chunk waits for the host's verdict;
+/// `deadline` is then the number of that copy's job, and the index is kept
+/// until the job is done with, whatever the time (`pull.zig`
+/// `holdVerifying`). `account` is charged for it and `bytes` are kept free
+/// for its answer; both go with the record.
 pub const Reservation = struct {
     peer: GenerationPeerId,
     deadline: Timestamp,
     account: u32,
     held: Held,
 
-    pub const State = enum(u2) { queued, written, promised };
+    pub const State = enum(u2) { queued, written, promised, verifying };
     pub const Held = packed struct(u32) { bytes: u30, state: State };
     pub const max_bytes: usize = std.math.maxInt(u30);
 };
@@ -646,6 +649,10 @@ pub const Group = struct {
     /// past their share (`pull.unprovenShare`): the first chunk of the
     /// group that passes its proof has the group's asks taken up.
     asks_kept: bool = false,
+    /// An offer of the group was put on record while nothing could be
+    /// asked for, the domain not telling of the group yet: its asks are
+    /// made when the domain does (`groups.zig` `offersDue`).
+    asks_gated: bool = false,
     /// The next peer to count among the holders of the group, which
     /// opened with what peers said of it on record, and where its count
     /// is: zero before its claim, then one past the last index counted.
@@ -1339,6 +1346,36 @@ pub const Account = struct {
     unwanted_now: u32 = 0,
     ihave_frames: u32 = 0,
     ihave_asked: u32 = 0,
+    /// The times the node was parked for a group, as of `strikes_at`
+    /// (`NodeConfig.unreliable_strikes`). It keeps no account alive: a
+    /// node's record goes with its account, once it has no connection
+    /// and nothing is charged to it, its parks among that.
+    strikes: u8 = 0,
+    strikes_at: Timestamp = 0,
+
+    /// The strikes left at `now`, one lapsing every `decay`.
+    pub fn strikesAt(self: *const Account, now: Timestamp, decay: types.Duration) u8 {
+        if (decay == 0) return 0;
+        const lapsed = (now -| self.strikes_at) / decay;
+        return self.strikes -| (std.math.cast(u8, lapsed) orelse std.math.maxInt(u8));
+    }
+
+    /// One strike more at `now`, `most` at most. None with no `decay`:
+    /// no record is kept.
+    pub fn strike(self: *Account, now: Timestamp, decay: types.Duration, most: u8) void {
+        if (decay == 0) return;
+        const left = self.strikesAt(now, decay);
+        if (left == 0) {
+            self.strikes_at = now;
+        } else {
+            // What has lapsed is taken off, and the time towards the
+            // next to lapse is kept.
+            const lapsed: u64 = self.strikes - left;
+            self.strikes_at +|= lapsed *| decay;
+        }
+        self.strikes = @min(most, left +| 1);
+        assert(self.strikesAt(now, decay) == self.strikes);
+    }
 
     fn idle(self: *const Account) bool {
         if (self.refs != 0 or self.served_now != 0 or self.unwanted_now != 0) return false;
@@ -1624,6 +1661,10 @@ pub const Accounts = struct {
         for (self.recs.slots, self.recs.live) |*entry, live| {
             if (!live) continue;
             for (entry.value.held, self.limits) |held, most| assert(held <= most);
+            for (entry.value.shares, self.ledgers) |share, ledger_of| {
+                assert(share.count <= ledger_of.limits.count_per_peer);
+                assert(share.bytes <= ledger_of.limits.bytes_per_peer);
+            }
             for (&totals, entry.value.shares) |*total, share| {
                 total.count += share.count;
                 total.bytes += share.bytes;
