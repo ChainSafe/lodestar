@@ -28,7 +28,6 @@ overrides:
   sigstore: 4.0.0
 
 patchedDependencies:
-  '@chainsafe/zapi@4.5.0': 4ac2cca3d2326acf123aa7c912736ba77bb6d5f64ada79fafc30ff9405071427
   sigstore@4.0.0: 0d9fa39ff088202d74fca3bec0d7bc1c2822b4bddcab7cd31627235b21b52b32
 
 importers:
@@ -151,8 +150,8 @@ importers:
   bindings:
     dependencies:
       '@chainsafe/zapi':
-        specifier: 4.5.0
-        version: 4.5.0(patch_hash=4ac2cca3d2326acf123aa7c912736ba77bb6d5f64ada79fafc30ff9405071427)
+        specifier: 5.0.0
+        version: 5.0.0
     devDependencies:
       '@chainsafe/benchmark':
         specifier: 2.1.0
@@ -1272,8 +1271,8 @@ packages:
   '@chainsafe/threads@1.11.3':
     resolution: {integrity: sha512-wTIHTOOJ3MMRFtnJJT6KJCuauyv8pgs79m5ipspyPjHdKM9HJnkeZcoo06G3qArx2xMvd6MqNj1TLfnh5iFvaQ==}
 
-  '@chainsafe/zapi@4.5.0':
-    resolution: {integrity: sha512-mElQsSjOupKibf07ywLS/62ZSpiY4BOrNhG/VsCip/bUuYFnnhOpuV3bm0LW6WK8BTrWzhftWh9jhRGcqQQenw==}
+  '@chainsafe/zapi@5.0.0':
+    resolution: {integrity: sha512-bZ+cAWu73KM/d5mC/c//0kEy/B7chCUfuszScifE6rpTaTNOycaH4nhlwO9MjaNdepHFeVIlFhoBTKXFkunNOA==}
     hasBin: true
 
   '@colors/colors@1.5.0':
@@ -6595,7 +6594,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@chainsafe/zapi@4.5.0(patch_hash=4ac2cca3d2326acf123aa7c912736ba77bb6d5f64ada79fafc30ff9405071427)': {}
+  '@chainsafe/zapi@5.0.0': {}
 
   '@colors/colors@1.5.0': {}
 

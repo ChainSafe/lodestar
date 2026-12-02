@@ -711,7 +711,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
       - name: Build release artifacts
         run: |
-          pnpm --filter @lodestar/native exec zapi build-artifacts --zig-cwd .. --artifacts-dir "$PWD/bindings/artifacts"
+          pnpm --filter @lodestar/native exec zapi build-artifacts --optimize ReleaseSafe --zig-cwd .. --artifacts-dir "$PWD/bindings/artifacts"
       - name: Upload platform bindings
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

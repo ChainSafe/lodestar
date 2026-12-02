@@ -49,9 +49,9 @@
     }
   },
   "scripts": {
-    "prepare-mainnet": "zapi build --variant mainnet --zig-cwd .. --prefix bindings/zig-out",
-    "prepare-minimal": "zapi build --variant minimal --zig-cwd .. --prefix bindings/zig-out",
-    "prepare-gnosis": "zapi build --variant gnosis --zig-cwd .. --prefix bindings/zig-out",
+    "prepare-mainnet": "zapi build --variant mainnet --optimize ReleaseSafe --zig-cwd .. --prefix bindings/zig-out",
+    "prepare-minimal": "zapi build --variant minimal --optimize ReleaseSafe --zig-cwd .. --prefix bindings/zig-out",
+    "prepare-gnosis": "zapi build --variant gnosis --optimize ReleaseSafe --zig-cwd .. --prefix bindings/zig-out",
     "lint": "biome check",
     "test": "NODE_OPTIONS='--expose-gc' vitest run",
     "benchmark": "NODE_OPTIONS='--import tsx' benchmark 'perf/**/*.test.ts' --isolate --config .benchrc.yaml --defaultBranch unstable",
@@ -83,21 +83,18 @@
     ],
     "variants": {
       "mainnet": [
-        "-Dpreset=mainnet",
-        "-Doptimize=safe"
+        "-Dpreset=mainnet"
       ],
       "minimal": [
-        "-Dpreset=minimal",
-        "-Doptimize=safe"
+        "-Dpreset=minimal"
       ],
       "gnosis": [
-        "-Dpreset=gnosis",
-        "-Doptimize=safe"
+        "-Dpreset=gnosis"
       ]
     }
   },
   "dependencies": {
-    "@chainsafe/zapi": "4.5.0"
+    "@chainsafe/zapi": "5.0.0"
   },
   "devDependencies": {
     "@chainsafe/benchmark": "2.1.0",
