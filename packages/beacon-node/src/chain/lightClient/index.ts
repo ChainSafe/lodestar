@@ -235,8 +235,8 @@ export class LightClientServer {
   private storedCurrentSyncCommittee = false;
 
   /**
-   * Collected per block light client data for the non-finalized range. Pruned on finalization in
-   * `updateHead`.
+   * Collected per block light client data for the non-finalized range. Pruned below finality both on
+   * import and in `updateHead`, see `MAX_CACHED_SYNC_PERIODS` for the bound while finality stalls.
    */
   private readonly blockData = new Map<BlockRooHex, BlockLightClientCache>();
   /**
