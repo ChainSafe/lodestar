@@ -13,7 +13,7 @@ import {GossipType} from "../../../../src/network/gossip/interface.js";
 import {stringifyGossipTopic} from "../../../../src/network/gossip/topic.js";
 import {defaultNetworkOptions} from "../../../../src/network/options.js";
 import {PeerAction} from "../../../../src/network/peers/index.js";
-import {PendingGossipsubMessage} from "../../../../src/network/processor/types.js";
+import {SourcedGossipsubMessage} from "../../../../src/network/processor/types.js";
 import {isPublishDuplicateError} from "../../../../src/network/util.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -44,8 +44,8 @@ async function fixture(attach = true, seacast = false) {
   };
   const onError = vi.fn();
   const gossip = new NativeGossip(network, config, defaultNetworkOptions, onError, new NativePeerReports(network));
-  const pending: PendingGossipsubMessage[] = [];
-  const completions = new Map<PendingGossipsubMessage, ReturnType<typeof defer<TopicValidatorResult>>>();
+  const pending: SourcedGossipsubMessage[] = [];
+  const completions = new Map<SourcedGossipsubMessage, ReturnType<typeof defer<TopicValidatorResult>>>();
   const processor = {
     subscribeCapacity: vi.fn((_wake: () => void) => vi.fn()),
     check: vi.fn<NativeGossipExecutor["check"]>((checks) => checks.map(() => true)),
@@ -69,7 +69,7 @@ async function fixture(attach = true, seacast = false) {
     processor,
     pending,
     onError,
-    retire(message: PendingGossipsubMessage, result = TopicValidatorResult.Accept): void {
+    retire(message: SourcedGossipsubMessage, result = TopicValidatorResult.Accept): void {
       completions.get(message)?.resolve(result);
     },
     message(id = 1, messageTopic = topic): GossipMessage {
@@ -114,12 +114,13 @@ describe("native gossip host", () => {
 
   it("reports nobody for a message decoded from segments, and its sender for any other", async () => {
     const node = await fixture();
-    void node.gossip.validate(job([{...node.message(1), decoded: true}, node.message(2)], true));
+    void node.gossip.validate(job([{...node.message(1), decoded: true, peerId: null}, node.message(2)], true));
     node.pending[0].reportPeer(PeerAction.LowToleranceError, "BadGossipPayload");
     expect(node.network.reportPeer).not.toHaveBeenCalled();
     node.pending[1].reportPeer(PeerAction.LowToleranceError, "BadGossipPayload");
     expect(node.network.reportPeer).toHaveBeenCalledOnce();
-    expect(node.pending[0].propagationSource).toBe(node.message(1).peerId);
+    expect(node.pending[0].propagationSource).toBeUndefined();
+    expect(node.pending[1].propagationSource).toBe(node.message(2).peerId);
     node.retire(node.pending[0]);
     node.retire(node.pending[1]);
   });

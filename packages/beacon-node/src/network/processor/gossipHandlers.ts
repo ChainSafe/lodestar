@@ -150,7 +150,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
   const {chain, config, metrics, logger} = modules;
   const incompletePayloadWaits = new WeakSet<PayloadEnvelopeInput>();
 
-  function scheduleIncompletePayloadEnvelope(payloadInput: PayloadEnvelopeInput, peer: string): void {
+  function scheduleIncompletePayloadEnvelope(payloadInput: PayloadEnvelopeInput, peer: string | undefined): void {
     if (payloadInput.isComplete() || incompletePayloadWaits.has(payloadInput)) {
       return;
     }

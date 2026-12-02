@@ -177,7 +177,8 @@ export type GossipMessageInfo = {
   reportPeer: GossipPeerReport;
   topic: GossipTopic;
   msg: Message;
-  propagationSource: PeerIdStr;
+  /** Undefined for a message rebuilt from SEACAST segments: no peer sent it. */
+  propagationSource: PeerIdStr | undefined;
   clientAgent: string;
   clientVersion: string;
   seenTimestampSec: number;
@@ -205,7 +206,7 @@ export type GossipHandlerParam = {
   reportPeer: GossipPeerReport;
   gossipData: GossipData;
   topic: GossipTopicMap[GossipType];
-  peerIdStr: string;
+  peerIdStr: string | undefined;
   seenTimestampSec: number;
 };
 
@@ -217,7 +218,8 @@ export type GossipHandlerParamGeneric<T extends GossipType> = {
   reportPeer: GossipPeerReport;
   gossipData: GossipData;
   topic: GossipTopicMap[T];
-  peerIdStr: string;
+  /** Undefined only for an execution payload rebuilt from SEACAST segments: no peer sent it. */
+  peerIdStr: T extends GossipType.execution_payload ? string | undefined : string;
   seenTimestampSec: number;
 };
 

@@ -39,7 +39,9 @@ export class NativePeerReports {
     this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
   }
 
-  forGossip(message: Pick<GossipMessage, "peerId" | "connection" | "endpoint">): GossipPeerReport {
+  forGossip(
+    message: Pick<GossipMessage, "connection" | "endpoint"> & {peerId: NonNullable<GossipMessage["peerId"]>}
+  ): GossipPeerReport {
     const peer = message.peerId;
     const origin = {
       connection: {...message.connection},

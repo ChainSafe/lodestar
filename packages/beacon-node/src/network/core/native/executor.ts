@@ -10,7 +10,7 @@ import {MAX_PEERS_PER_ROOT} from "../../processor/constants.js";
 import {getGossipHandlers} from "../../processor/gossipHandlers.js";
 import {getGossipValidatorBatchFn, getGossipValidatorFn} from "../../processor/gossipValidatorFn.js";
 import {MAX_SEARCHED_ROOTS_PER_SLOT, NetworkProcessorModules, NetworkProcessorOpts} from "../../processor/index.js";
-import {PendingGossipsubMessage} from "../../processor/types.js";
+import {PendingGossipsubMessage, SourcedGossipsubMessage} from "../../processor/types.js";
 import {NativeNetworkError, NativeNetworkErrorCode} from "./errors.js";
 import {NativeGossip} from "./gossip.js";
 
@@ -58,19 +58,21 @@ export class NativeGossipExecutor {
     const root = `0x${Buffer.from(check.root).toString("hex")}`;
     const slotRoot = {slot: Number(check.slot), root};
     const source = BlockInputSource.network_processor;
+    // A message rebuilt from SEACAST segments has no sender to ask for what it depends on
+    const peer = check.peerId ?? undefined;
     let blockKnown = blocks.get(root);
     if (blockKnown === undefined) {
       blockKnown = forkChoice.hasBlockHexUnsafe(root);
       blocks.set(root, blockKnown);
     }
-    if (!blockKnown) this.searchUnknownBlock(slotRoot, source, check.peerId);
+    if (!blockKnown) this.searchUnknownBlock(slotRoot, source, peer);
     if (check.kind === GossipType.beacon_block || check.kind === GossipType.execution_payload_bid) {
       if (check.parentBlockHash !== null) {
         const hash = `0x${Buffer.from(check.parentBlockHash).toString("hex")}`;
         if (!forkChoice.getBlockHexAndBlockHash(root, hash)) {
           const parent = forkChoice.getBlockHexDefaultStatus(root);
           if (parent?.executionPayloadBlockHash && parent.executionPayloadBlockHash !== hash) {
-            this.searchUnknownEnvelope(slotRoot, source, check.peerId);
+            this.searchUnknownEnvelope(slotRoot, source, peer);
             return check.kind === GossipType.beacon_block;
           }
         }
@@ -82,7 +84,7 @@ export class NativeGossipExecutor {
       check.payloadPresent &&
       !forkChoice.hasPayloadHexUnsafe(root)
     ) {
-      this.searchUnknownEnvelope(slotRoot, source, check.peerId);
+      this.searchUnknownEnvelope(slotRoot, source, peer);
       return false;
     }
     if (
@@ -101,7 +103,7 @@ export class NativeGossipExecutor {
   }
 
   /** Validates one job before its handlers run deferred import work. */
-  async execute(messages: PendingGossipsubMessage[], grouped: boolean): Promise<TopicValidatorResult[]> {
+  async execute(messages: SourcedGossipsubMessage[], grouped: boolean): Promise<TopicValidatorResult[]> {
     if (this.stopped || messages.length === 0) return messages.map(() => TopicValidatorResult.Ignore);
     const start = Date.now() / 1000;
     const infos: GossipMessageInfo[] = messages.map((message) => {
@@ -123,7 +125,7 @@ export class NativeGossipExecutor {
       : [await this.validate(infos[0])];
   }
 
-  observe(messages: PendingGossipsubMessage[], results: readonly TopicValidatorResult[]): void {
+  observe(messages: SourcedGossipsubMessage[], results: readonly TopicValidatorResult[]): void {
     for (const [index, message] of messages.entries()) {
       if (message.startProcessUnixSec === null || results[index] !== TopicValidatorResult.Accept) continue;
       this.modules.metrics?.gossipValidationQueue.jobTime.observe(

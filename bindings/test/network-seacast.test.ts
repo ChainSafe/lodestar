@@ -200,7 +200,7 @@ test("at a Gloas fork a published envelope goes out as segments and reaches the 
     const decoded = await nextMessage(pair.right);
     expect(decoded.topic).toBe(whole);
     expect(decoded.decoded).toBe(true);
-    expect(decoded.peerId).toBe(pair.remote.peerId);
+    expect(decoded.peerId).toBeNull();
     expect(decoded.connection).toEqual({generation: 0, index: 0});
     expect(decoded.endpoint).toBeNull();
     expect(Buffer.from(decoded.data)).toEqual(Buffer.from(sent[2]));

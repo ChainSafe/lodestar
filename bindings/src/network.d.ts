@@ -536,11 +536,11 @@ export interface NativeResolvedLimits {
 export interface GossipMessage {
   readonly attestationData: string | null;
   readonly slot: bigint | null;
-  /** The sender, or for a decoded message this node's own id: no peer sent it whole. */
-  readonly peerId: PeerIdStr;
+  /** The sender. Null for a decoded message: no peer sent it whole. */
+  readonly peerId: PeerIdStr | null;
   /**
-   * Rebuilt from SEACAST segments of several peers. It has no sender to report: `peerId` is this node's own,
-   * `connection` names none and `endpoint` is null.
+   * Rebuilt from SEACAST segments of several peers. It has no sender to report or to ask more of: `peerId` is
+   * null, `connection` names none and `endpoint` is null.
    */
   readonly decoded: boolean;
   readonly connection: NativeConnection;
@@ -565,7 +565,8 @@ export interface DependencyCheck {
   readonly parentBlockHash: Uint8Array | null;
   readonly root: Uint8Array;
   readonly slot: bigint;
-  readonly peerId: PeerIdStr;
+  /** The sender of the message the check is for. Null for a message decoded from SEACAST segments. */
+  readonly peerId: PeerIdStr | null;
   readonly topic: string;
 }
 

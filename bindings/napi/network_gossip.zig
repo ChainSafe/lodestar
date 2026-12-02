@@ -81,8 +81,9 @@ pub const Ingress = struct {
         };
     }
 
-    /// A decoded SEACAST body enters the table as a message of its topic from this node
-    /// itself: no peer is its source, and none is charged or reported for it.
+    /// A decoded SEACAST body enters the table as a message of its topic with no source:
+    /// no peer is charged or reported for it, and the host is told of no sender. The
+    /// cell's identity is this node's own only to fill the field.
     fn take(self: *Ingress, decoded: *const native.Gossipsub.DecodedMessage) !native.Gossipsub.Delivered {
         const runtime = self.runtime;
         const clock = try sample(self.io);

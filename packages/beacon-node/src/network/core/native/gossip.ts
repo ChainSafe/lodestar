@@ -8,7 +8,7 @@ import {ForkSeq} from "@lodestar/params";
 import {GossipPeerReport} from "../../gossip/interface.js";
 import {parseGossipTopic} from "../../gossip/topic.js";
 import {NetworkOptions} from "../../options.js";
-import {PendingGossipsubMessage} from "../../processor/types.js";
+import {SourcedGossipsubMessage} from "../../processor/types.js";
 import {NativeNetworkError, NativeNetworkErrorCode} from "./errors.js";
 import type {NativeGossipExecutor} from "./executor.js";
 import type {NativePeerReports} from "./reports.js";
@@ -124,13 +124,14 @@ export class NativeGossip {
       throw new NativeNetworkError({code: NativeNetworkErrorCode.CONFIGURATION, resource: "gossip executor"});
     return this.processor;
   }
-  private prepare(message: GossipMessage): PendingGossipsubMessage {
+  private prepare(message: GossipMessage): SourcedGossipsubMessage {
+    const {peerId} = message;
     return {
       topic: parseGossipTopic(this.config, message.topic),
       msg: {type: "unsigned", topic: message.topic, data: message.data},
       msgId: Buffer.from(message.id).toString("hex"),
-      propagationSource: message.peerId,
-      reportPeer: message.decoded ? reportNobody : this.reports.forGossip(message),
+      propagationSource: peerId ?? undefined,
+      reportPeer: peerId === null ? reportNobody : this.reports.forGossip({...message, peerId}),
       clientAgent: "unknown",
       clientVersion: "unknown",
       indexed: message.attestationData ?? undefined,
