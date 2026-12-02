@@ -253,7 +253,6 @@ const tables = [_]struct { []const u8, Size }{
     .{ "verifying", .unverified },
     .{ "tied", .deferred },
     .{ "tied_of", .deferred },
-    .{ "installs", .groups },
     .{ "named", .named },
     .{ "wanted_groups", .named },
     .{ "pace_queue", .pace_queue },
@@ -436,7 +435,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         busy: PreallocSet(GroupId),
         authing: PreallocMap(groups_mod.Waited, groups_mod.Authing),
         auth_pass: groups_mod.AuthPass = .{},
-        installs: PreallocDeque(groups_mod.Install),
         install_refused: bool = false,
         held_lost: bool = false,
         pending: PreallocMap(ChunkId, Deferred),
@@ -997,7 +995,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
 
         pub fn promptDue(self: *const Self) bool {
             if (!self.busy.isEmpty() or self.auth_pass.active or self.samples_wake) return true;
-            if (!self.installs.isEmpty()) return true;
             if (self.samples_pass.running or self.samples_trim) return true;
             if (self.joins_pass or !self.joins_pending.isEmpty()) return true;
             if (self.joins_retry or self.joins_moving or self.joins_rescan) return true;
@@ -1014,10 +1011,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             for (0..prompt_classes) |step| {
                 switch ((first + step) % prompt_classes) {
                     0 => self.retryReady(budget, now, catalog),
-                    1 => {
-                        self.drainInstalls(budget);
-                        self.runAuth(budget, now, catalog);
-                    },
+                    1 => self.runAuth(budget, now, catalog),
                     2 => self.runChores(budget, now, catalog),
                     3 => self.announceJoins(budget, catalog),
                     4 => self.runStanding(budget, now, catalog),
@@ -1126,9 +1120,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             result.upkeep = self.upkeep.active;
             result.prompt = self.promptDue();
             result.cancels = self.verify_cancels != no_job or self.decode_cancels != no_job;
-            result.installs = !self.installs.isEmpty();
-            result.refused = self.install_refused and !self.installs.isFull();
-            if (result.refused) self.install_refused = false;
+            result.refused = self.install_refused;
+            self.install_refused = false;
             // A writer may wait on a timer's room, not only on the window's.
             self.sends.wakeFront();
             self.sends.wakeBorrowers(now);
@@ -2784,7 +2777,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const tie = groups_methods.tie;
         pub const tiedToRoot = groups_methods.tiedToRoot;
         pub const onGroupsAuthenticated = groups_methods.onGroupsAuthenticated;
-        pub const drainInstalls = groups_methods.drainInstalls;
         pub const dropTie = groups_methods.dropTie;
         pub const checkCompletion = groups_methods.checkCompletion;
         pub const arm = groups_methods.arm;

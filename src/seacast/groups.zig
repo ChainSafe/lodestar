@@ -151,13 +151,6 @@ pub const PairTies = struct {
     slots: [max_pair_ties]u32 = @splat(no_tie),
 };
 
-/// What the host handed over that had no room when it came, taken up by
-/// `advance` in the order it came (`Node.installs`).
-pub const Install = union(enum) {
-    waited: Waited,
-    end: struct { group: GroupId, until: Timestamp },
-};
-
 /// The domain's yes on a group that has no open place yet: kept with the
 /// group's record once a chunk of it is kept.
 const Auth = struct {
@@ -1100,26 +1093,6 @@ pub fn Methods(comptime Self: type) type {
             assert(self.tiedToRoot(peer, .init(group, index)));
         }
 
-        /// Notes `key` among what the domain can now tell of, for the
-        /// pass of `runAuth`. `false`: there is no room for it now.
-        fn noteWaited(self: *Self, key: Waited) bool {
-            if (!self.authing.containsKey(key) and !self.authing.hasRoom(key)) return false;
-            const lap = self.auth_pass.doom();
-            const work: Authing = switch (key) {
-                .authority => .{ .lap = lap, .outside_next = null, .retry_next = null },
-                .group => .{ .lap = lap },
-            };
-            _ = self.authing.put(key, work) catch unreachable;
-            return true;
-        }
-
-        /// The line of what the host handed over is full: the call is
-        /// refused, and `advance` says when it has room (`host.Advance`).
-        fn refuse(self: *Self) Error {
-            self.install_refused = true;
-            return error.Full;
-        }
-
         /// The host installed `authority`: the copies that waited for it
         /// (`host.Check.defer`) are taken up again, each once, and their
         /// type's check decides them now; a sender tied to it becomes an
@@ -1143,10 +1116,12 @@ pub fn Methods(comptime Self: type) type {
         pub fn onAuthorityInstalled(self: *Self, authority: Authority, now: Timestamp, catalog: Catalog) Error!void {
             self.tick(now);
             const key: Waited = .{ .authority = authority };
-            if (!noteWaited(self, key)) {
-                self.installs.pushBack(.{ .waited = key }) catch return refuse(self);
-                return;
+            if (!self.authing.containsKey(key) and !self.authing.hasRoom(key)) {
+                self.install_refused = true;
+                return error.Full;
             }
+            const work: Authing = .{ .lap = self.auth_pass.doom(), .outside_next = null, .retry_next = null };
+            _ = self.authing.put(key, work) catch unreachable;
             var burst: u32 = auth_burst;
             runAuth(self, &burst, now, catalog);
         }
@@ -1194,33 +1169,20 @@ pub fn Methods(comptime Self: type) type {
         /// same call again once `advance` answers `refused`.
         pub fn onGroupsAuthenticated(self: *Self, groups: []const GroupId, now: Timestamp, catalog: Catalog) Error!void {
             self.tick(now);
-            // A place is taken for each group that has none; those that
-            // find none are counted for the line, and only if it has
-            // room for them is any noted.
             const unnoted = std.math.maxInt(u64);
-            var lined: usize = 0;
             var noted = false;
             for (groups) |group| {
                 if (self.ended(&group) or !D.joined(catalog, group.type_id)) continue;
-                if (self.authing.containsKey(.{ .group = group })) {
-                    noted = true;
-                    continue;
-                }
-                if (self.authing.put(.{ .group = group }, .{ .lap = unnoted })) |_| {
-                    noted = true;
-                } else |_| lined += 1;
-            }
-            if (lined > self.installs.capacity() - self.installs.len) {
-                for (groups) |taken| {
-                    const work = self.authing.get(.{ .group = taken }) orelse continue;
-                    if (work.lap == unnoted) _ = self.authing.remove(.{ .group = taken });
-                }
-                return refuse(self);
-            }
-            for (groups) |group| {
-                if (self.ended(&group) or !D.joined(catalog, group.type_id)) continue;
+                noted = true;
                 if (self.authing.containsKey(.{ .group = group })) continue;
-                self.installs.pushBack(.{ .waited = .{ .group = group } }) catch unreachable;
+                _ = self.authing.put(.{ .group = group }, .{ .lap = unnoted }) catch {
+                    for (groups) |taken| {
+                        const work = self.authing.get(.{ .group = taken }) orelse continue;
+                        if (work.lap == unnoted) _ = self.authing.remove(.{ .group = taken });
+                    }
+                    self.install_refused = true;
+                    return error.Full;
+                };
             }
             if (!noted) return;
             const lap = self.auth_pass.doom();
@@ -1230,31 +1192,6 @@ pub fn Methods(comptime Self: type) type {
             }
             var burst: u32 = auth_burst;
             runAuth(self, &burst, now, catalog);
-        }
-
-        /// What the host handed over that had no room when it came is
-        /// taken up, first come first, while there is room and `budget`
-        /// lasts: the head of the line waits for the pass that makes its
-        /// room, and keeps what is behind it waiting.
-        pub fn drainInstalls(self: *Self, budget: *u32) void {
-            const bound = self.installs.len;
-            for (0..bound) |_| {
-                if (budget.* == 0) return;
-                switch (self.installs.front().?.*) {
-                    .waited => |key| {
-                        const gone = switch (key) {
-                            .group => |*group| self.ended(group),
-                            .authority => false,
-                        };
-                        if (!gone and !noteWaited(self, key)) return;
-                    },
-                    .end => |ending| {
-                        if (!self.expired(&ending.group)) self.retireGroup(ending.group, ending.until) catch return;
-                    },
-                }
-                _ = self.installs.popFront();
-                budget.* -= 1;
-            }
         }
 
         /// The pass that takes up what waited for the domain's word on the
@@ -1899,10 +1836,9 @@ pub fn Methods(comptime Self: type) type {
             self.tick(now);
             if (self.expired(&group)) return;
             defer assert(self.provisional.get(group) == null);
-            const until = tombstoneEnd(self, &group, now);
-            self.retireGroup(group, until) catch {
-                self.installs.pushBack(.{ .end = .{ .group = group, .until = until } }) catch return refuse(self);
-                return;
+            self.retireGroup(group, tombstoneEnd(self, &group, now)) catch {
+                self.install_refused = true;
+                return error.Full;
             };
             assert(self.expired(&group) and self.ended(&group));
         }

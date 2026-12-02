@@ -458,21 +458,19 @@ test "ending groups is refused while too many are being cleared" {
     try testing.expect(!w.node.canRetire(&group(3)));
     try w.node.retireGroup(group(3), w.now + 1);
     try testing.expect(w.node.expired(&group(3)) and !w.node.tombstones.containsKey(group(3)));
-    // Nor a record for a fourth: nothing keeps it out, and its end waits
-    // in the node's line; a fifth is refused, the line being full.
+    // Nor a record for a fourth: nothing keeps it out, its end is refused,
+    // and the same call is taken once there is room.
     try testing.expectError(error.Full, w.node.retireGroup(group(4), w.now + 1));
+    try testing.expectError(error.Full, w.node.endGroup(group(4), w.now));
     try testing.expect(!w.node.expired(&group(4)));
-    try w.node.endGroup(group(4), w.now);
-    try testing.expect(!w.node.expired(&group(4)) and w.node.installs.len == 1);
-    try testing.expectError(error.Full, w.node.endGroup(group(5), w.now));
-    try testing.expectEqual(@as(usize, 1), w.node.installs.len);
     var refused = false;
     for (0..64) |_| {
         const result = w.advance(0, 1 << 20);
         refused = refused or result.refused;
         if (!result.reclaiming and !result.prompt) break;
     }
-    try testing.expect(refused and w.node.installs.isEmpty());
+    try testing.expect(refused);
+    try w.node.endGroup(group(4), w.now);
     try testing.expect(w.node.expired(&group(4)));
     try w.node.endGroup(group(5), w.now);
 }

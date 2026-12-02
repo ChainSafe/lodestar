@@ -1526,23 +1526,10 @@ test "the groups the domain tells of are noted all or none, each once" {
     try w.node.onGroupsAuthenticated(&same, w.now, w.catalog());
     w.settle();
     try testing.expect(w.node.authing.isEmpty());
-    // With one place left, the second of two new groups waits in the
-    // node's line, and `advance` takes it up.
+    // With one place left, two new groups are refused and neither is
+    // noted; the same call is taken once there is room.
     for (0..room - 1) |tag| _ = try w.node.authing.put(.{ .group = group(@intCast(100 + tag)) }, .{ .lap = w.node.auth_pass.doom() });
     const two = [_]GroupId{ group(2), group(3), group(2) };
-    try w.node.onGroupsAuthenticated(&two, w.now, w.catalog());
-    try testing.expect(w.node.authing.containsKey(.{ .group = group(2) }) and w.node.installs.len == 1);
-    w.settle();
-    try testing.expect(w.node.authing.isEmpty() and w.node.installs.isEmpty() and !w.node.auth_pass.active);
-    // With one place left and the line full, both are refused and neither
-    // is noted; the same call is taken once there is room.
-    for (0..room) |tag| _ = try w.node.authing.put(.{ .group = group(@intCast(100 + tag)) }, .{ .lap = w.node.auth_pass.doom() });
-    for (0..w.node.installs.capacity()) |tag| {
-        var root: types.Bytes32 = @splat(9);
-        root[0] = @intCast(tag);
-        try w.node.onAuthorityInstalled(root, w.now, w.catalog());
-    }
-    _ = w.node.authing.remove(.{ .group = group(100) });
     try testing.expectError(error.Full, w.node.onGroupsAuthenticated(&two, w.now, w.catalog()));
     try testing.expectEqual(room - 1, w.node.authing.len());
     try testing.expect(!w.node.authing.containsKey(.{ .group = group(2) }) and !w.node.authing.containsKey(.{ .group = group(3) }));
@@ -2093,42 +2080,28 @@ test "the authorities installed are taken up in steps of any budget" {
     try testing.expect(w.node.pending.isEmpty() and w.node.tied.isEmpty() and w.node.authing.isEmpty());
 }
 
-test "an install the node has no room for waits in its line, and is refused only when the line is full" {
+test "an install the node has no room for is refused, and the next advance says so once" {
     var w = try World.init(gpa, support.smallConfig());
     defer w.deinit(gpa);
     try w.link(1);
     const room = w.node.authing.capacity();
-    const line = w.node.installs.capacity();
     for (0..room) |tag| {
         var root: types.Bytes32 = @splat(7);
         root[0] = @intCast(tag);
         _ = try w.node.authing.put(.{ .authority = root }, .{ .lap = w.node.auth_pass.doom() });
     }
-    // No room among what is being taken up: each waits in the line, and
-    // the host does nothing more.
-    for (0..line) |tag| {
-        var root: types.Bytes32 = @splat(9);
-        root[0] = @intCast(tag);
-        try w.node.onAuthorityInstalled(root, w.now, w.catalog());
-    }
-    try testing.expectEqual(line, w.node.installs.len);
-    try testing.expectEqual(room, w.node.authing.len());
-    // The line is full: the call is refused and changes nothing.
     try testing.expectError(error.Full, w.node.onAuthorityInstalled(@splat(8), w.now, w.catalog()));
     try testing.expectError(error.Full, w.node.onGroupsAuthenticated(&.{group(5)}, w.now, w.catalog()));
-    try testing.expectEqual(line, w.node.installs.len);
-    try testing.expect(!w.node.authing.containsKey(.{ .group = group(5) }));
+    try testing.expectEqual(room, w.node.authing.len());
     try testing.expect(w.node.promptDue());
-    // `advance` takes the line up, and says once that the call refused
-    // has room now.
     var told: usize = 0;
     for (0..64) |_| {
         const result = w.advance(0, 1 << 20);
         told += @intFromBool(result.refused);
-        if (!result.prompt and !result.installs) break;
+        if (!result.prompt) break;
     }
     try testing.expectEqual(@as(usize, 1), told);
-    try testing.expect(w.node.installs.isEmpty() and w.node.authing.isEmpty() and !w.node.auth_pass.active);
+    try testing.expect(w.node.authing.isEmpty() and !w.node.auth_pass.active);
     try w.node.onAuthorityInstalled(@splat(8), w.now, w.catalog());
     w.settle();
     try testing.expect(!w.advance(0, 16).refused);

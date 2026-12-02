@@ -160,8 +160,8 @@ const frames_in_flight: u32 = 2;
 /// The groups whose holdings of one RPC are kept until its end: more than a peer holds
 /// chunks of at one time.
 pub const frame_holdings: usize = 8;
-/// Blocks installed or removed that the node's own line had no room for (`seacast.host`
-/// "Installs and ends"): made again when an `advance` answers `refused`.
+/// Blocks installed or removed that the node had no room for (`seacast.host` "Installs and
+/// ends"): made again when an `advance` answers `refused`.
 const chores_max: usize = 8;
 
 /// How often a job that waits for slots, or for room in the node, is looked at again
@@ -1727,7 +1727,7 @@ pub const Binding = struct {
         self.chores_len += 1;
     }
 
-    /// False: the node's line is full, and the call is made again once it says `refused`.
+    /// False: the node has no room, and the call is made again once it says `refused`.
     fn runChore(self: *Binding, what: Chore) bool {
         const now_ns = self.clock_ns;
         switch (what) {
@@ -1787,7 +1787,7 @@ pub const Binding = struct {
         assert(self.timers_ns <= timers_at and timers_at <= now_ns);
         self.timers_ns = timers_at;
         const result = self.node.advanceHeld(now_ns, timers_at, self.config.advance_budget, self.catalog());
-        self.more = result.due or result.reclaiming or result.upkeep or result.prompt or result.cancels or result.installs;
+        self.more = result.due or result.reclaiming or result.upkeep or result.prompt or result.cancels;
         if (result.refused) self.runChores();
         self.runJobs();
         if (!self.unsettled) return;

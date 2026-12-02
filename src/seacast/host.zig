@@ -21,9 +21,9 @@
 //! Connections: `connectPeer` gives a handle, which names the connection in every later call.
 //! A handle of a closed connection names nothing, whatever connection has its peer id now.
 //!
-//! Installs and ends: `onAuthorityInstalled`, `onGroupsAuthenticated` and `endGroup` wait in
-//! the node's own line when there is no room. `error.Full`: that line is full; the host calls
-//! again when an `advance` answers `refused`.
+//! Installs and ends: `onAuthorityInstalled`, `onGroupsAuthenticated` and `endGroup` answer
+//! `error.Full` when there is no room, with nothing changed; the host calls again when an
+//! `advance` answers `refused`.
 //!
 //! Identity: `ChunkMsg.cached_id` is computed by the binding from the frame's bytes, never
 //! copied from a peer (rule R6). `policy.nodeId` says whose a connection is; the host bounds
@@ -558,9 +558,9 @@ pub const FrameResult = struct {
 };
 
 /// What `advance` did. Another `advance` goes on while `due` (timers still due, the budget
-/// having run out), `reclaiming`, `upkeep`, `prompt` or `installs`. `cancels`:
-/// `popCancelled` has jobs to stop. `refused`: a call that answered `error.Full` has room
-/// now and is made again; said once.
+/// having run out), `reclaiming`, `upkeep` or `prompt`. `cancels`:
+/// `popCancelled` has jobs to stop. `refused`: a call answered `error.Full` since the last
+/// `advance` and is made again.
 pub const Advance = struct {
     fired: u32 = 0,
     due: bool = false,
@@ -568,7 +568,6 @@ pub const Advance = struct {
     upkeep: bool = false,
     prompt: bool = false,
     cancels: bool = false,
-    installs: bool = false,
     refused: bool = false,
 };
 
