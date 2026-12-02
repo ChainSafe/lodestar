@@ -2225,25 +2225,17 @@ export class ForkChoice implements IForkChoice {
   }
 
   /**
-   * Add a validator's latest message to the tracked votes.
-   * Always sync voteCurrentIndices and voteNextIndices so that it'll not throw in computeDeltas()
-   *
-   * Modified for Gloas to accept slot and payloadPresent.
-   * Spec: gloas/fork-choice.md#modified-update_latest_messages
-   *
-   * For backward compatibility with Fulu (pre-Gloas):
-   * - Accepts both epoch-derived and slot parameters
-   * - payloadPresent defaults to true for Fulu (payloads embedded in blocks)
+   * A queued vote whose root was pruned can still supersede an older vote.
+   * Passing null lets computeDeltas remove the old weight without adding weight to another node.
    */
   private addLatestMessage(
     validatorIndex: ValidatorIndex,
     nextSlot: Slot,
-    nextRoot: RootHex,
+    nextRoot: RootHex | null,
     nextPayloadStatus: PayloadStatus
   ): void {
-    // should not happen, attestation is validated before this step
-    // Get the node index for the voted block
-    const nextIndex = this.protoArray.getNodeIndexByRootAndStatus(nextRoot, nextPayloadStatus);
+    const nextIndex =
+      nextRoot === null ? NULL_VOTE_INDEX : this.protoArray.getNodeIndexByRootAndStatus(nextRoot, nextPayloadStatus);
     if (nextIndex === undefined) {
       throw new Error(`Could not find proto index for nextRoot ${nextRoot} with payloadStatus ${nextPayloadStatus}`);
     }
@@ -2279,17 +2271,13 @@ export class ForkChoice implements IForkChoice {
       if (slot < currentSlot) {
         this.queuedAttestations.delete(slot);
         for (const [blockRoot, validatorVotes] of byRoot.entries()) {
-          const blockRootHex = blockRoot;
-          // The block may have been pruned by finalization since the attestations were queued
-          if (!this.protoArray.hasBlock(blockRootHex)) {
-            continue;
-          }
+          const nextRoot = this.protoArray.hasBlock(blockRoot) ? blockRoot : null;
           for (const [validatorIndex, payloadStatus] of validatorVotes.entries()) {
             // equivocatingIndices was checked in onAttestation
-            this.addLatestMessage(validatorIndex, slot, blockRootHex, payloadStatus);
+            this.addLatestMessage(validatorIndex, slot, nextRoot, payloadStatus);
           }
 
-          if (slot === currentSlot - 1) {
+          if (nextRoot !== null && slot === currentSlot - 1) {
             this.queuedAttestationsPreviousSlot += validatorVotes.size;
           }
         }
