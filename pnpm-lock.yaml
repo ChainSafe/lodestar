@@ -80,6 +80,9 @@ importers:
       '@lodestar/params':
         specifier: 'workspace:'
         version: link:packages/params
+      '@lodestar/spec-test-util':
+        specifier: workspace:^
+        version: link:packages/spec-test-util
       '@lodestar/state-transition':
         specifier: workspace:^
         version: link:packages/state-transition
@@ -636,6 +639,10 @@ importers:
       '@lodestar/utils':
         specifier: workspace:^
         version: link:../utils
+    devDependencies:
+      '@lodestar/spec-test-util':
+        specifier: workspace:^
+        version: link:../spec-test-util
 
   packages/fork-choice:
     dependencies:

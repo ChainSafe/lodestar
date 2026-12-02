@@ -55,6 +55,7 @@
     "@lodestar/config": "workspace:^",
     "@lodestar/era": "workspace:^",
     "@lodestar/params": "workspace:",
+    "@lodestar/spec-test-util": "workspace:^",
     "@lodestar/state-transition": "workspace:^",
     "@lodestar/types": "workspace:^",
     "@types/node": "^24.10.1",

@@ -1,10 +1,10 @@
 import {bench, describe} from "@chainsafe/benchmark";
 import {config} from "@lodestar/config/default";
 import * as era from "@lodestar/era";
+import {eraFilePaths} from "@lodestar/spec-test-util/fixtures";
 import {loadState as loadStateTS} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import bindings from "../src/index.js";
-import {getEraFilePaths} from "../test/eraFiles.ts";
 import {getPubkeyCacheCapacityForState, getSerializedGenesisValidatorsRoot} from "../test/serializedState.ts";
 
 async function readSerializedState(path: string): Promise<Uint8Array> {
@@ -15,7 +15,7 @@ async function readSerializedState(path: string): Promise<Uint8Array> {
 }
 
 // Load a later state onto an earlier seed so the validator and inactivity-score diffs are non-empty.
-const [seedEraPath, nextEraPath] = getEraFilePaths();
+const [seedEraPath, nextEraPath] = eraFilePaths();
 const seedStateBytes = await readSerializedState(seedEraPath);
 const stateBytes = await readSerializedState(nextEraPath);
 const requiredPubkeyCapacity = Math.max(
