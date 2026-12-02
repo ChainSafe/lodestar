@@ -116,7 +116,11 @@ const Host = struct {
         const catalog = self.parts.catalog();
         const codec = &self.parts.codec;
         for (0..64) |_| {
-            const job = self.node.popUnverified() orelse break;
+            const job = switch (self.node.popUnverified()) {
+                .job => |job| job,
+                .again => continue,
+                .empty => break,
+            };
             const frame = job.chunk.frame;
             const verdict = codec.verify(&job.chunk);
             try testing.expectEqual(types.ValidationResult.accept, verdict);
