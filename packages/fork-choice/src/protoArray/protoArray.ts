@@ -1420,18 +1420,6 @@ export class ProtoArray {
       });
     }
 
-    // Spec get_head returns the justified EMPTY node if no node is viable, never a PENDING node
-    if (justifiedNode.bestDescendant === undefined && justifiedNode.payloadStatus === PayloadStatus.PENDING) {
-      const emptyNode = this.getNode(justifiedRoot, PayloadStatus.EMPTY);
-      if (emptyNode === undefined) {
-        throw new ProtoArrayError({
-          code: ProtoArrayErrorCode.JUSTIFIED_NODE_UNKNOWN,
-          root: justifiedRoot,
-        });
-      }
-      return emptyNode;
-    }
-
     const bestDescendantIndex = justifiedNode.bestDescendant ?? justifiedIndex;
 
     const bestNode = this.nodes[bestDescendantIndex];
@@ -1440,6 +1428,22 @@ export class ProtoArray {
         code: ProtoArrayErrorCode.INVALID_BEST_DESCENDANT_INDEX,
         index: bestDescendantIndex,
       });
+    }
+
+    // Spec get_head returns the justified EMPTY node if no node is viable, never a PENDING node.
+    // The best descendant can still be set if no child is viable, so check its viability too
+    if (
+      justifiedNode.payloadStatus === PayloadStatus.PENDING &&
+      (bestDescendantIndex === justifiedIndex || !this.nodeIsViableForHead(bestNode, currentSlot))
+    ) {
+      const emptyNode = this.getNode(justifiedRoot, PayloadStatus.EMPTY);
+      if (emptyNode === undefined) {
+        throw new ProtoArrayError({
+          code: ProtoArrayErrorCode.JUSTIFIED_NODE_UNKNOWN,
+          root: justifiedRoot,
+        });
+      }
+      return emptyNode;
     }
 
     /**
