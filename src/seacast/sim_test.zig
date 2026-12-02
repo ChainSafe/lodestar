@@ -1,0 +1,368 @@
+const std = @import("std");
+const builtin = @import("builtin");
+const testing = std.testing;
+
+const message = @import("message.zig");
+const sim = @import("sim.zig");
+const Sim = sim.Sim;
+const World = sim.World;
+const support = @import("test_support.zig");
+const allBits = support.allBits;
+const group = support.group;
+const labChunk = support.labChunk;
+const types = @import("types.zig");
+const Duration = types.Duration;
+const PeerId = types.PeerId;
+const Timestamp = types.Timestamp;
+
+const gpa = testing.allocator;
+const object_type = support.object_type;
+
+/// The seeds the randomised test runs: `SEACAST_SIM_SEEDS` in the
+/// environment, for a longer run by hand, else `default`.
+fn seedCount(default: usize) usize {
+    if (builtin.os.tag == .windows) return default;
+    const text = testing.environ.getPosix("SEACAST_SIM_SEEDS") orelse return default;
+    return std.fmt.parseInt(usize, text, 10) catch default;
+}
+
+/// What a group may take from its publish to its object at every node,
+/// under `faulty`: its deadline.
+const deadline: Duration = types.seconds(8);
+
+/// The rate of loss the completion of every group is asserted under.
+const faulty: sim.Options = .{
+    .loss_pct = 3,
+    .dup_pct = 3,
+    .stall_pct = 20,
+    .flap_permille = 10,
+    .hostile_pct = 30,
+    .verify_rounds = 6,
+    .decode_rounds = 10,
+    .ignore_pct = 2,
+    .repeat_pct = 10,
+};
+
+fn runSeed(net: *Sim, allocator: std.mem.Allocator, seed: u64) !sim.Stats {
+    try net.init(allocator, .{}, seed);
+    defer net.deinit(allocator);
+    try net.linkUp();
+    const nodes = net.options.nodes;
+    net.options = faulty;
+    net.options.nodes = nodes;
+    // Three groups, from sources and at times the seed picks.
+    var publish_at: [3]u64 = undefined;
+    for (&publish_at) |*at| at.* = net.round_no + 1 + @import("rng.zig").below(&net.rng, 120);
+    const horizon = deadline / net.options.round + 130;
+    for (0..horizon) |_| {
+        for (publish_at, 0..) |at, tag| {
+            if (at != net.round_no + 1) continue;
+            const source: usize = @intCast(@import("rng.zig").below(&net.rng, nodes));
+            _ = try net.publish(source, @intCast(1 + tag));
+        }
+        try net.round();
+        if (net.published_len == publish_at.len and net.allDelivered()) break;
+    }
+    for (net.published[0..net.published_len]) |*entry| {
+        for (entry.done_at[0..nodes]) |done| {
+            const at = done orelse return error.GroupNotDelivered;
+            if (at - entry.at > deadline) return error.DeadlineMissed;
+        }
+    }
+    try net.quiesce();
+    try net.endAll();
+    for (net.worlds[0..nodes], 0..) |*w, at| {
+        // Every buffer is back with the host but those of jobs still out.
+        if (net.kept[at] != w.node.buffers_kept) return error.BufferCount;
+        if (!w.node.chunks.isEmpty() or !w.node.stored.isEmpty()) return error.ChunksLeft;
+    }
+    return net.stats;
+}
+
+test "nodes on a faulty carrier with hostile peers: every group completes in time, every buffer is accounted for, and no node that ran the protocol is penalised" {
+    const seeds = seedCount(16);
+    const arena = try std.heap.page_allocator.alloc(u8, 64 << 20);
+    defer std.heap.page_allocator.free(arena);
+    const net = try gpa.create(Sim);
+    defer gpa.destroy(net);
+    var total: sim.Stats = .{};
+    for (0..seeds) |seed| {
+        var fixed = std.heap.FixedBufferAllocator.init(arena);
+        const stats = runSeed(net, fixed.allocator(), 0x5eac_0000 + seed) catch |err| {
+            std.debug.print("seed {d}: {t} after {d} rounds\n", .{ seed, err, net.stats.rounds });
+            return err;
+        };
+        inline for (std.meta.fields(sim.Stats)) |field| @field(total, field.name) += @field(stats, field.name);
+    }
+    // The schedule did what it says: frames were lost and repeated, links
+    // closed, ghosts sent and were penalised, results came twice.
+    try testing.expect(total.lost > 0 and total.repeated > 0 and total.flaps > 0 and total.hostile > 0);
+    try testing.expect(total.penalties_ghost > 0 and total.stale_results > 0);
+    try testing.expectEqual(@as(u64, 0), total.penalties_real);
+}
+
+test "with no faults a group completes at every node within a second, and the nodes' windows empty" {
+    const net = try gpa.create(Sim);
+    defer gpa.destroy(net);
+    try net.init(gpa, .{}, 7);
+    defer net.deinit(gpa);
+    try net.linkUp();
+    for (0..150) |_| try net.round();
+    _ = try net.publish(3, 1);
+    for (0..400) |_| {
+        try net.round();
+        if (net.allDelivered()) break;
+    }
+    try testing.expect(net.slowest().? <= types.seconds(1));
+    try net.quiesce();
+    try net.endAll();
+    try testing.expectEqual(@as(u64, 0), net.stats.penalties_real + net.stats.penalties_ghost);
+}
+
+/// How a neighbour that is no provider behaves.
+const Lie = enum {
+    /// Says it holds every chunk, and sends none.
+    false_holdings,
+    /// Claims the group whole, then says nothing.
+    claim_then_silence,
+    /// Offers every chunk, and answers no ask.
+    offers_never_honoured,
+    /// Takes what it is pushed, and acknowledges nothing.
+    never_acks,
+};
+
+const honest: PeerId = 1;
+const slot_deadline: Duration = types.seconds(4);
+
+/// One node, `a`, with one honest provider that holds every chunk of a
+/// group and `liars` neighbours that lie as `lie` says, all in its
+/// relation, the liars' frames ahead of the provider's. Returns how long
+/// the node took to have what it decodes from and start its decode, or
+/// null if the deadline came first. `later`: the node keeps its decode for
+/// later, as one that leaves the repair to others does, and is done when
+/// its decode starts or nothing is left for it to rebuild.
+fn liveness(lie: Lie, liars: usize, later: bool, comptime shape: types.Shape) !?Duration {
+    const n = shape.n;
+    const peers = liars + 2;
+    var a = try World.init(gpa, sim.config(peers));
+    defer a.deinit(gpa);
+    var h = try World.init(gpa, sim.config(peers));
+    defer h.deinit(gpa);
+    const g = group(1);
+    const start: Timestamp = a.now;
+    for ([_]*World{ &a, &h }) |w| {
+        w.codec.n = n;
+        w.codec.k = shape.k;
+        w.policy.nodes = 64;
+        w.domain.ends_at = start + slot_deadline;
+        w.node.start(w.now);
+        for (1..peers) |peer| {
+            try w.link(peer);
+            _ = try w.node.push_in.insert(.{ peer, object_type, 0, 0 });
+            _ = try w.node.push_out.insert(.{ peer, object_type, 0, 0 });
+        }
+    }
+    if (later) a.policy.later = types.millis(500);
+    // The provider offers and does not push, but where the lie is about
+    // pushes: the node has to ask for what it gets.
+    h.policy.type_params.eager = lie == .never_acks;
+
+    for (2..peers) |liar| switch (lie) {
+        .false_holdings => a.holding(liar, g, allBits(n), false),
+        .claim_then_silence => a.holding(liar, g, allBits(n), true),
+        .offers_never_honoured => a.offer(liar, g, allBits(n)),
+        .never_acks => {},
+    };
+    var shards: [n]support.Chunk = undefined;
+    for (&shards, 0..) |*shard, index| shard.* = labChunk(g, @intCast(index), 0);
+    try h.node.publish(g, shape, &shards, h.now, h.catalog());
+
+    var now = start;
+    const round = types.millis(5);
+    for (0..slot_deadline / round) |_| {
+        now += round;
+        a.now = now;
+        h.now = now;
+        // What the node writes its provider is carried; what either
+        // writes a liar is read and thrown away.
+        for ([_]*World{ &a, &h }) |from| {
+            const to = if (from == &a) &h else &a;
+            for (0..512) |_| {
+                const peer = from.node.nextWritablePeer() orelse break;
+                const entry = switch (from.node.nextToSend(peer, now, from.catalog())) {
+                    .send => |entry| entry,
+                    .again, .wait, .empty => continue,
+                };
+                if (peer != honest) continue;
+                var rpc = entry.intoRpc();
+                for (rpc.wants.slice()) |*want| want.track_promise = false;
+                _ = to.node.onFrame(honest, &rpc, now, to.catalog());
+            }
+        }
+        for ([_]*World{ &a, &h }) |w| {
+            for (0..8) |_| {
+                const due = w.node.nextDeadline() orelse break;
+                if (due > now) break;
+                _ = w.node.advance(now, 512, w.catalog());
+            }
+        }
+        // Nothing is held against the provider, whatever the liars do.
+        while (a.node.popPenalty()) |penalty| {
+            if (penalty.peer.peerId() == honest) return error.HonestProviderPenalised;
+        }
+        if (a.node.popDecodeJob() != null) return now - start;
+        // A node that keeps its decode for later is done too once it
+        // holds every chunk, with nothing left to rebuild, or a claimant
+        // has proved its claim.
+        if (!later) continue;
+        const record = a.node.groups.get(&g) orelse continue;
+        const held = a.node.groups.bits(&g, .received) orelse continue;
+        if (held.popcount() == n or record.probe_ok == .passed) return now - start;
+    }
+    return null;
+}
+
+const shapes = [_]types.Shape{ .{ .n = 8, .k = 4 }, .{ .n = 32, .k = 16 } };
+
+test "one honest provider is enough: a node with every other neighbour lying starts its decode before the deadline" {
+    // Well past a relation at its cap of `F_HI`: half of what
+    // `max_peers` lets lie, every count of the small shape and a few of
+    // the large.
+    const most = (types.CapacityConfig{}).max_peers / 2;
+    const few = [_]usize{ 1, 5, (types.TypeParams{}).f_hi - 1, most };
+    inline for (shapes, 0..) |shape, which| {
+        for (std.enums.values(Lie)) |lie| {
+            for ([_]bool{ false, true }) |later| {
+                var liars: usize = 1;
+                while (liars <= most) : (liars += 1) {
+                    if (which != 0 and std.mem.indexOfScalar(usize, &few, liars) == null) continue;
+                    const took = try liveness(lie, liars, later, shape) orelse {
+                        std.debug.print("{t}, later {}, n {d}: stalled with {d} liars\n", .{ lie, later, shape.n, liars });
+                        return error.Stalled;
+                    };
+                    try testing.expect(took < slot_deadline);
+                }
+            }
+        }
+    }
+}
+
+test "the most liars one honest provider is enough against, measured by hand" {
+    // `SEACAST_LIVENESS_MAX`: the liars tried, from one up, of each lie.
+    if (builtin.os.tag == .windows) return;
+    const text = testing.environ.getPosix("SEACAST_LIVENESS_MAX") orelse return;
+    const most = std.fmt.parseInt(usize, text, 10) catch return;
+    inline for (shapes) |shape| {
+        for (std.enums.values(Lie)) |lie| {
+            for ([_]bool{ false, true }) |later| {
+                var largest: usize = 0;
+                var slowest: Duration = 0;
+                var liars: usize = 1;
+                while (liars <= most) : (liars += 1) {
+                    const took = try liveness(lie, liars, later, shape) orelse break;
+                    largest = liars;
+                    slowest = @max(slowest, took);
+                }
+                std.debug.print(
+                    "n={d} k={d} {t} later={}: {d} liars, slowest {d} ms\n",
+                    .{ shape.n, shape.k, lie, later, largest, slowest / types.ns_per_ms },
+                );
+            }
+        }
+    }
+}
+
+/// `faulty`, and what the harder schedule adds to it. Nothing is lost or
+/// repeated between nodes: with a node that probes its neighbours' claims,
+/// an answer the carrier loses is held against the claimant and a probe it
+/// repeats against the prober, and a binding writes what `nextToSend` gave
+/// it, once, or closes the link (`host.zig`).
+const harder: sim.Options = .{
+    .ghosts = 3,
+    .loss_pct = 0,
+    .dup_pct = 0,
+    .stall_pct = 20,
+    .flap_permille = 10,
+    .hostile_pct = 60,
+    .verify_rounds = 6,
+    .decode_rounds = 10,
+    .ignore_pct = 2,
+    .repeat_pct = 10,
+    .pairs = 6,
+    .flood_pct = 15,
+    .abandon_pct = 10,
+    .tiny_budget_pct = 20,
+    .tiny_node = 2,
+    .end_first_pct = 40,
+    .twin_ghost = true,
+    .later_nodes = 1,
+};
+
+fn runHarder(net: *Sim, allocator: std.mem.Allocator, seed: u64) !sim.Stats {
+    const below = @import("rng.zig").below;
+    var calm = harder;
+    calm.stall_pct = 0;
+    calm.flap_permille = 0;
+    calm.hostile_pct = 0;
+    try net.init(allocator, calm, seed);
+    defer net.deinit(allocator);
+    try net.linkUp();
+    net.options = harder;
+    const nodes = net.options.nodes;
+    // The groups published and those of two that the ghosts send fill a
+    // node's open places but for one.
+    try testing.expectEqual(@as(usize, 16), net.worlds[0].node.groups.max_groups);
+    var publish_at: [3]u64 = undefined;
+    for (&publish_at) |*at| at.* = net.round_no + 1 + below(&net.rng, 120);
+    const horizon = deadline / net.options.round + 130;
+    for (0..horizon) |_| {
+        for (publish_at, 0..) |at, tag| {
+            if (at != net.round_no + 1) continue;
+            _ = try net.publish(@intCast(below(&net.rng, nodes)), @intCast(1 + tag));
+        }
+        try net.round();
+        if (net.published_len == publish_at.len and net.allDelivered()) break;
+    }
+    for (net.published[0..net.published_len]) |*entry| {
+        for (entry.done_at[0..nodes]) |done| {
+            const at = done orelse return error.GroupNotDelivered;
+            if (at - entry.at > deadline) return error.DeadlineMissed;
+        }
+    }
+    // More groups than open places: nothing is promised of them, and
+    // nothing gives way.
+    net.overload = true;
+    for (0..150) |_| try net.round();
+    // The groups end first: those the ghosts opened never complete, and
+    // the nodes would go on asking for them.
+    net.options.hostile_pct = 0;
+    try net.endAll();
+    try net.quiesce();
+    for (net.worlds[0..nodes], 0..) |*w, at| {
+        if (net.kept[at] != w.node.buffers_kept) return error.BufferCount;
+        if (!w.node.chunks.isEmpty()) return error.ChunksLeft;
+    }
+    try net.drainAll();
+    return net.stats;
+}
+
+test "the harder schedule: chunks of two groups at the limit of open groups, proofs that are never given, a budget of one, decode results out of order, two connections of one node, a node that decodes later" {
+    const seeds = seedCount(8);
+    const arena = try std.heap.page_allocator.alloc(u8, 64 << 20);
+    defer std.heap.page_allocator.free(arena);
+    const net = try gpa.create(Sim);
+    defer gpa.destroy(net);
+    var total: sim.Stats = .{};
+    for (0..seeds) |seed| {
+        var fixed = std.heap.FixedBufferAllocator.init(arena);
+        const stats = runHarder(net, fixed.allocator(), 0x4a2d_0000 + seed) catch |err| {
+            std.debug.print("harder seed {d}: {t} after {d} rounds\n", .{ seed, err, net.stats.rounds });
+            return err;
+        };
+        inline for (std.meta.fields(sim.Stats)) |field| @field(total, field.name) += @field(stats, field.name);
+    }
+    try testing.expect(total.pair_chunks > 0 and total.kept_twice > 0 and total.full_refusals > 0);
+    try testing.expect(total.floods > 0 and total.abandoned > 0 and total.tiny_advances > 0);
+    try testing.expect(total.ended_first > 0 and total.stale_results > 0);
+    try testing.expectEqual(@as(u64, 0), total.penalties_real);
+}

@@ -19,6 +19,7 @@ pub fn FixedContainerType(comptime ST: type) type {
         .@"struct" => |s| s.fields,
         else => @compileError("Expected a struct type."),
     };
+    if (ssz_fields.len == 0) @compileError("Container with no fields is illegal");
 
     comptime var native_names: [ssz_fields.len][:0]const u8 = undefined;
     comptime var native_types: [ssz_fields.len]type = undefined;
