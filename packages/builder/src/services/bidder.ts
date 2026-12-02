@@ -3,7 +3,16 @@ import {ChainForkConfig} from "@lodestar/config";
 import {ForkName, MIN_DEPOSIT_AMOUNT, isForkPostGloas} from "@lodestar/params";
 import {IClock, computeEpochAtSlot} from "@lodestar/state-transition";
 import {BuilderIndex, BuilderStatus, ExecutionAddress, RootHex, Slot, gloas} from "@lodestar/types";
-import {GWEI_TO_WEI, LogData, Logger, isErrorAborted, prettyGweiToEth, toHex, toRootHex} from "@lodestar/utils";
+import {
+  GWEI_TO_WEI,
+  LodestarError,
+  LogData,
+  Logger,
+  isErrorAborted,
+  prettyGweiToEth,
+  toHex,
+  toRootHex,
+} from "@lodestar/utils";
 import {BidResult, Metrics} from "../metrics.js";
 import {BidLedger} from "./bidLedger.js";
 import {BidPolicy} from "./bidPolicy.js";
@@ -22,6 +31,14 @@ export type BidderOptions = {
   /** Do not bid while the builder balance is below this value */
   minOperatingBalanceGwei: number;
 };
+
+export enum BidderErrorCode {
+  PAYLOAD_VALUE_OUT_OF_RANGE = "BIDDER_ERROR_PAYLOAD_VALUE_OUT_OF_RANGE",
+}
+
+export type BidderErrorType = {code: BidderErrorCode.PAYLOAD_VALUE_OUT_OF_RANGE; executionPayloadValue: string};
+
+export class BidderError extends LodestarError<BidderErrorType> {}
 
 export type BidderModules = {
   config: ChainForkConfig;
@@ -147,7 +164,10 @@ export class Bidder {
       // Round up, a bid below the payload value by less than a gwei can lose against the same payload
       const payloadValueGweiBn = (payload.executionPayloadValue + GWEI_TO_WEI - 1n) / GWEI_TO_WEI;
       if (payload.executionPayloadValue < 0n || payloadValueGweiBn > BigInt(Number.MAX_SAFE_INTEGER)) {
-        throw Error(`Payload value out of range executionPayloadValue=${payload.executionPayloadValue}`);
+        throw new BidderError({
+          code: BidderErrorCode.PAYLOAD_VALUE_OUT_OF_RANGE,
+          executionPayloadValue: payload.executionPayloadValue.toString(),
+        });
       }
       const payloadValueGwei = Number(payloadValueGweiBn);
       const value = this.modules.policy.computeValue({slot, payloadValueGwei, coverableGwei});

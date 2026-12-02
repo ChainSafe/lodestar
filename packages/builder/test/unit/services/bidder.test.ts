@@ -5,7 +5,7 @@ import {SecretKey} from "@lodestar/native/blst";
 import {ForkName} from "@lodestar/params";
 import {BuilderStatus, ssz} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
-import {Bidder, PayloadAttributesEvent} from "../../../src/services/bidder.js";
+import {Bidder, BidderErrorCode, PayloadAttributesEvent} from "../../../src/services/bidder.js";
 import {BidLedger} from "../../../src/services/bidLedger.js";
 import {ProportionalBidPolicy} from "../../../src/services/bidPolicy.js";
 import {BuilderSigner} from "../../../src/services/builderSigner.js";
@@ -194,7 +194,13 @@ describe("Bidder", () => {
       await bidding;
 
       expect(api.beacon.publishExecutionPayloadBid).not.toHaveBeenCalled();
-      expect(logger.error).toHaveBeenCalledOnce();
+      expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+        "Failed to bid",
+        expect.any(Object),
+        expect.objectContaining({
+          type: {code: BidderErrorCode.PAYLOAD_VALUE_OUT_OF_RANGE, executionPayloadValue: valueWei.toString()},
+        })
+      );
     }
   );
 
