@@ -621,6 +621,35 @@ test "dual lookup retries the alternate signed seed endpoint and confirms its ex
     }
 }
 
+test "a local failure requeues the candidate on the same endpoint within the query limit" {
+    const record = try dualRecord(.{ 203, 0, 113, 9 }, .{ 0x26, 6, 0x47, 0 } ++ .{0} ** 11 ++ .{9}, 9000);
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const seed: RoutingTable.Entry = .{
+        .peer = .{ .node_id = record.node_id, .address = record.endpointFor(.ip4).? },
+        .record = record,
+        .last_verified_ms = 0,
+        .direction = .outgoing,
+    };
+    var candidates: Lookup.Candidates = undefined;
+    var lookup: Lookup = undefined;
+    try lookup.init(&candidates, core.localRecord().node_id, record.node_id, &.{seed}, .dual);
+    defer lookup.cancel(&core);
+    lookup.query_limit = 2;
+    var out: [1280]u8 = undefined;
+    const id = try message.RequestId.init(&.{1});
+    for (1..3) |attempt| {
+        const started = (try lookup.startNext(&core, &out, id, attempt, &sealEntropy(@intCast(attempt)))).?;
+        try std.testing.expectEqualDeep(seed.peer, started.peer);
+        try std.testing.expect(lookup.onLocalFailure(&core, started.call.handle));
+        try std.testing.expect(!lookup.onLocalFailure(&core, started.call.handle));
+        try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+        try std.testing.expectEqual(@as(usize, 0), lookup.waitingCount());
+    }
+    try std.testing.expect((try lookup.startNext(&core, &out, id, 3, &sealEntropy(3))) == null);
+    try std.testing.expectEqual(Lookup.FinishReason.budget_exhausted, lookup.finishReason().?);
+}
+
 test "discovered alternate retry preserves family relay port and total query limits" {
     const global6: [16]u8 = .{ 0x26, 6, 0x47, 0 } ++ .{0} ** 11 ++ .{9};
     const cases = [_]struct { mode: types.Mode = .dual, ip6: [16]u8 = global6, port6: u16 = 9000, budget: u16 = 3, retries: bool = false }{
@@ -751,5 +780,59 @@ test "lookup ignores stale events and releases owned calls on failure" {
         try std.testing.expect(core.peerRecord(&seed.peer.node_id) == null);
         try std.testing.expect(!(try operation.onEvent(&core, &event, 3)).consumed);
         try std.testing.expect(!operation.onFailure(&core, started.call.handle));
+    }
+}
+
+test "lookup keeps one candidate for a record returned by two peers" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const seeds = [_]RoutingTable.Entry{ fakeEntry(1), fakeEntry(2), fakeEntry(3) };
+    for (seeds) |seed| installSession(&core, seed.peer, 0x55);
+    var candidates: Lookup.Candidates = undefined;
+    var operation: Lookup = undefined;
+    try operation.init(&candidates, core.localRecord().node_id, [_]u8{0} ** 32, &seeds, .dual);
+    defer operation.cancel(&core);
+    var output: [1_280]u8 = undefined;
+    const shared = fakeRecord(nodeId(0x50), address4(23, 55, 1, 50, 9_050), 1);
+    for (0..2) |index| {
+        const request_id = try message.RequestId.init(&.{@intCast(index + 1)});
+        const started = (try operation.startNext(&core, &output, request_id, @intCast(2 * index + 1), &sealEntropy(@intCast(index + 1)))).?;
+        try std.testing.expectEqualDeep(seeds[index].peer, started.peer);
+        try completeNodes(&core, &operation, started, request_id, &.{shared}, @intCast(2 * index + 2));
+    }
+    try std.testing.expectEqual(seeds.len + 1, operation.candidateCount());
+    var copies: usize = 0;
+    for (candidates[0..operation.candidateCount()]) |candidate| {
+        copies += @intFromBool(std.mem.eql(u8, &candidate.peer.node_id, &shared.node_id));
+    }
+    try std.testing.expectEqual(@as(usize, 1), copies);
+}
+
+test "lookup ignores a signed NODES record without an IP address" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const seed = fakeEntry(1);
+    installSession(&core, seed.peer, 0x55);
+    var candidates: Lookup.Candidates = undefined;
+    var operation: Lookup = undefined;
+    try operation.init(&candidates, core.localRecord().node_id, [_]u8{0} ** 32, &.{seed}, .dual);
+    defer operation.cancel(&core);
+    const key = try keyPair(0x44);
+    const public_key = crypto.compressedPublicKey(&key);
+    const unaddressed = try enr.Record.createFields(&key, 1, &.{
+        .{ .key = "id", .value = .{ .bytes = "v4" } },
+        .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
+        .{ .key = "udp", .value = .{ .uint = 9_000 } },
+        .{ .key = "udp6", .value = .{ .uint = 9_000 } },
+    });
+    try std.testing.expect(unaddressed.endpoints()[0] == null and unaddressed.endpoints()[1] == null);
+    const addressed = fakeRecord(nodeId(0x51), address4(23, 55, 1, 51, 9_051), 1);
+    var output: [1_280]u8 = undefined;
+    const request_id = try message.RequestId.init(&.{1});
+    const started = (try operation.startNext(&core, &output, request_id, 1, &sealEntropy(1))).?;
+    try completeNodes(&core, &operation, started, request_id, &.{ unaddressed, addressed }, 2);
+    try std.testing.expectEqual(@as(usize, 2), operation.candidateCount());
+    for (candidates[0..operation.candidateCount()]) |candidate| {
+        try std.testing.expect(!std.mem.eql(u8, &candidate.peer.node_id, &unaddressed.node_id));
     }
 }

@@ -8,12 +8,12 @@ test "discovery admission ignores ports and separates challenge and verification
     var source = types.Address{ .ip4 = .{ .octets = .{ 192, 0, 2, 1 }, .port = 1 } };
     for (0..Admission.source_quota.burst) |i| {
         source.ip4.port = @intCast(i + 1);
-        try std.testing.expect(admission.allow(.challenge, &source, 0));
+        try std.testing.expect(admission.allowChallenge(.open, &source, 0));
         try std.testing.expect(admission.allow(.handshake, &source, 0));
     }
-    try std.testing.expect(!admission.allow(.challenge, &source, 249));
+    try std.testing.expect(!admission.allowChallenge(.open, &source, 249));
     try std.testing.expect(!admission.allow(.handshake, &source, 249));
-    try std.testing.expect(admission.allow(.challenge, &source, 250));
+    try std.testing.expect(admission.allowChallenge(.open, &source, 250));
     try std.testing.expect(admission.allow(.handshake, &source, 250));
     try std.testing.expect(!admission.allow(.handshake, &source, 0));
     try std.testing.expect(admission.allow(.handshake, &source, 1_250));
@@ -36,7 +36,27 @@ test "discovery admission groups IPv6 prefixes and shares global credit across f
     source.ip6.octets[7] = 1;
     try std.testing.expect(!admission.allow(.handshake, &source, 49));
     try std.testing.expect(admission.allow(.handshake, &source, 50));
-    try std.testing.expect(admission.allow(.challenge, &source, 50));
+    try std.testing.expect(admission.allowChallenge(.open, &source, 50));
+}
+
+test "challenge shares split the node-wide budget without raising it" {
+    var admission = try Admission.init(std.testing.allocator);
+    defer admission.deinit(std.testing.allocator);
+    const shares = [_]Admission.ChallengeShare{ .open, .routed };
+    var allowed = [_]u64{ 0, 0 };
+    var attempts: u16 = 0;
+    for (0..2_001) |now_ms| {
+        for (shares, &allowed) |share, *count| {
+            for (0..Admission.global_quota.burst / 2 + 1) |_| {
+                const source = types.Address{ .ip4 = .{ .octets = .{ 198, 51, @intCast(attempts / 256), @intCast(attempts % 256) }, .port = 1 } };
+                attempts += 1;
+                count.* += @intFromBool(admission.allowChallenge(share, &source, now_ms));
+            }
+            if (now_ms == 0) try std.testing.expectEqual(@as(u64, Admission.global_quota.burst / 2), count.*);
+        }
+        try std.testing.expect(allowed[0] + allowed[1] <= Admission.global_quota.maximumDuring(now_ms));
+    }
+    for (allowed) |count| try std.testing.expectEqual(Admission.global_quota.maximumDuring(2_000) / 2, count);
 }
 
 test "discovery admission refuses full source accounting until credit has replenished" {
@@ -48,9 +68,9 @@ test "discovery admission refuses full source accounting until credit has replen
         admission.sources.getPtr(source).?.buckets[@intFromEnum(Admission.Stage.handshake)].charged_until_ms = 250;
     }
     const other = types.Address{ .ip4 = .{ .octets = .{ 192, 1, 0, 1 }, .port = 0 } };
-    try std.testing.expect(!admission.allow(.challenge, &other, 249));
+    try std.testing.expect(!admission.allowChallenge(.open, &other, 249));
     try std.testing.expect(!admission.sources.contains(other));
-    try std.testing.expect(admission.allow(.challenge, &other, 250));
+    try std.testing.expect(admission.allowChallenge(.open, &other, 250));
     try std.testing.expect(admission.sources.contains(other));
 }
 

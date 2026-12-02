@@ -245,7 +245,7 @@ pub fn match(
         return error.RequestIdMismatch;
     if (!expectsResponse(entry.expected, response)) return error.UnexpectedResponse;
     if (response.* == .nodes) {
-        try validateNodesHeader(&entry.expected.nodes, response.nodes.total);
+        _ = try validateNodesHeader(&entry.expected.nodes, response.nodes.total);
     }
     return .{ .index = @intCast(index), .generation = entry.generation };
 }
@@ -358,8 +358,7 @@ fn acceptNodes(
         return error.InvalidNodeCount;
     const state = &self.entries[index].?.expected.nodes;
     try self.checkResponseNonce(handle, nonce);
-    try validateNodesHeader(state, nodes.total);
-    const total: u8 = @intCast(nodes.total);
+    const total = try validateNodesHeader(state, nodes.total);
 
     var accepted_nodes = AcceptedNodes.empty;
     for (node_ids, 0..) |*node_id, node_index| {
@@ -495,12 +494,12 @@ fn containsNode(nodes: []const types.NodeId, target: *const types.NodeId) bool {
     return false;
 }
 
-fn validateNodesHeader(state: *const NodesState, total_value: u64) Error!void {
-    if (total_value == 0 or total_value > types.findnode_response_packets_max)
-        return error.InvalidResponseCount;
-    const total: u8 = @intCast(total_value);
+fn validateNodesHeader(state: *const NodesState, total_value: u64) Error!u8 {
+    if (total_value == 0) return error.InvalidResponseCount;
+    const total: u8 = @intCast(@min(total_value, types.findnode_response_packets_max));
     if (state.total != 0 and state.total != total) return error.InvalidResponseCount;
     if (state.received >= total) return error.InvalidResponseCount;
+    return total;
 }
 
 fn clearEntry(entry: *?Entry) void {

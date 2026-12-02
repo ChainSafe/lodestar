@@ -2,6 +2,7 @@ const std = @import("std");
 const TypeKind = @import("type_kind.zig").TypeKind;
 const UintType = @import("uint.zig").UintType;
 const hexToBytes = @import("hex").hexToBytes;
+const hasOxPrefix = @import("hex").hasOxPrefix;
 const hexByteLen = @import("hex").hexByteLen;
 const hexLenFromBytes = @import("hex").hexLenFromBytes;
 const bytesToHex = @import("hex").bytesToHex;
@@ -18,8 +19,8 @@ pub fn isByteListType(ST: type) bool {
 
 pub fn ByteListType(comptime _limit: comptime_int) type {
     comptime {
-        if (_limit <= 0) {
-            @compileError("limit must be greater than 0");
+        if (_limit < 0) {
+            @compileError("limit must not be negative");
         }
     }
     return struct {
@@ -251,6 +252,7 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
                 .string => |v| v,
                 else => return error.InvalidJson,
             };
+            if (!hasOxPrefix(hex_bytes)) return error.InvalidJson;
 
             const hex_bytes_len = hexByteLen(hex_bytes);
             if (hex_bytes_len > limit) {

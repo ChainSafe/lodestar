@@ -47,8 +47,13 @@ test "peer discovery seeds the configured list without claiming reachability or 
     var output: [1280]u8 = undefined;
     var entropy: d.Engine.StartEntropy = undefined;
     try std.Io.randomSecure(io, std.mem.asBytes(&entropy));
-    try std.testing.expect((try controller.maintenance.startNext(&owner.transport.engine, &output, try .init(&.{1}), now + 600_000, &entropy)) == null);
-    try std.testing.expectEqual(@as(usize, 0), owner.transport.engine.calls.count());
+    const probe = (try controller.maintenance.startNext(&owner.transport.engine, &output, try .init(&.{1}), now + 600_000, &entropy)).?;
+    const probed = owner.transport.engine.peerRecord(&probe.peer.node_id).?;
+    try std.testing.expect(probed.peer.eql(&probe.peer));
+    try std.testing.expect(probed.last_verified_ms == null);
+    try std.testing.expect((try controller.maintenance.startNext(&owner.transport.engine, &output, try .init(&.{2}), now + 600_000, &entropy)) == null);
+    try std.testing.expectEqual(@as(usize, 1), owner.transport.engine.calls.count());
+    try std.testing.expectEqual(@as(u64, 0), controller.counters.lookups_started);
 }
 
 test "peer discovery counts selected observation probes but not ordinary matched PONGs" {
@@ -683,6 +688,8 @@ test "peer discovery refused maintenance probe stays a local failure and the ste
     try a.init(io, 1, 9001, &.{ .bootstrap = &.{b.transport.engine.localRecord().*}, .discovery = .{ .maintenance = .{ .probe_interval_ms = interval, .stale_after_ms = interval, .retry_interval_ms = interval } } });
     defer a.deinit();
     _ = try a.transport.engine.confirmPeer(&refused, c.transport.engine.localRecord(), now);
+    const seed = a.transport.engine.peerRecord(&b.transport.engine.localRecord().node_id).?;
+    try std.testing.expect(a.transport.engine.routing.deferProbe(&seed, now + interval + 1));
     const controller = &a.owner;
     try controller.request(.{ .general = true });
     network.now_ms = now + interval;

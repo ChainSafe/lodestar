@@ -8,6 +8,7 @@ const TimeoutReason = @import("peer_io.zig").TimeoutReason;
 const receive_pool = @import("receive_pool.zig");
 const time = @import("../time.zig");
 const frame_mod = @import("frame.zig");
+const session_io = @import("session_io.zig");
 
 test "gossipsub large frame deadline releases receive pages despite byte progress" {
     var setup: Pair = .{};
@@ -183,4 +184,19 @@ test "gossipsub receive expiry with buffered or transport unread bytes has no pe
         for (g.peers.scores.penalties) |count| try std.testing.expectEqual(@as(u64, 0), count);
         try std.testing.expectEqual(g.sessions.receive_pool.next.len, g.sessions.receive_pool.free_pages);
     }
+}
+
+test "gossipsub closes an out stream whose negotiation outlives a send queue reset" {
+    var setup: Pair = .{};
+    try setup.init();
+    defer setup.deinit();
+    const client = setup.shared.client.gossipsub;
+    const engine = &setup.shared.pair.client;
+    _ = client.pump(&setup.shared.client.router, engine, setup.shared.pair.now);
+    const index = client.sessions.find(setup.shared.handles.client).?;
+    const stream = client.sessions.rows[index].outbound.negotiating;
+    session_io.resetOutbound(client, engine, index);
+    for (0..16) |_| try setup.pumpOnce();
+    try std.testing.expect(!std.meta.eql(client.sessions.outStream(index), @as(?@TypeOf(stream), stream)));
+    try std.testing.expect(engine.route(stream) == null);
 }

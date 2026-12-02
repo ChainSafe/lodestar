@@ -72,3 +72,29 @@ test "getPathGindex should address progressive containers, lists and bitlists" {
     try std.testing.expectEqual(@as(Gindex.Uint, 41), @intFromEnum(getPathGindex(Checkpoints, "2")));
     try std.testing.expectEqual(@as(Gindex.Uint, 83), @intFromEnum(getPathGindex(Checkpoints, "2.root")));
 }
+
+test "getPathGindex packs 256 bits per bitfield chunk" {
+    // Two chunks of 256 bits: bit 255 ends chunk 0, bit 256 starts chunk 1.
+    const Bits = types.BitVectorType(512);
+    try std.testing.expectEqual(@as(Gindex.Uint, 2), @intFromEnum(getPathGindex(Bits, "40")));
+    try std.testing.expectEqual(@as(Gindex.Uint, 2), @intFromEnum(getPathGindex(Bits, "255")));
+    try std.testing.expectEqual(@as(Gindex.Uint, 3), @intFromEnum(getPathGindex(Bits, "256")));
+
+    // The length mix-in adds a level above the same two chunks.
+    const BitList = types.BitListType(512);
+    try std.testing.expectEqual(@as(Gindex.Uint, 4), @intFromEnum(getPathGindex(BitList, "255")));
+    try std.testing.expectEqual(@as(Gindex.Uint, 5), @intFromEnum(getPathGindex(BitList, "256")));
+
+    // A vector of booleans is not a bitfield: each boolean takes a byte, 32 per chunk.
+    const Booleans = types.FixedVectorType(types.BoolType(), 64, .{});
+    try std.testing.expectEqual(@as(Gindex.Uint, 3), @intFromEnum(getPathGindex(Booleans, "32")));
+}
+
+test "getPathGindex types the length mix-in as Uint64 and names the root with an empty path" {
+    const Numbers = types.FixedListType(types.UintType(64), 8, .{});
+    try std.testing.expectEqual(@as(Gindex.Uint, 3), @intFromEnum(getPathGindex(Numbers, "length")));
+    try std.testing.expect(PathType(Numbers, "length") == types.UintType(64));
+
+    try std.testing.expectEqual(@as(Gindex.Uint, 1), @intFromEnum(getPathGindex(Numbers, "")));
+    try std.testing.expect(PathType(Numbers, "") == Numbers);
+}

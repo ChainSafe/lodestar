@@ -32,6 +32,7 @@ pub const KnownIdentity = struct {
 
 pub const Challenge = struct {
     data: [constants.whoareyou_packet_size]u8,
+    attempts_remaining: u8 = 3,
     sent_at_ms: u64,
     /// What the engine knew about the peer when it issued the challenge. Verification uses this
     /// instead of consulting routing later.
@@ -188,6 +189,16 @@ pub fn putChallenge(
 pub fn getChallenge(self: *const SessionStore, peer: types.Endpoint) ?Challenge {
     const index = self.findChallenge(peer) orelse return null;
     return self.challenges[index].?.value;
+}
+
+/// Charges a pending challenge before verification, without refreshing its lifetime.
+/// The caller must have checked that the challenge is live and passed handshake admission.
+pub fn useChallengeAttempt(self: *SessionStore, peer: types.Endpoint) void {
+    const index = self.findChallenge(peer) orelse unreachable;
+    const stored = &self.challenges[index].?.value;
+    std.debug.assert(stored.attempts_remaining > 0);
+    stored.attempts_remaining -= 1;
+    if (stored.attempts_remaining == 0) self.removeChallenge(peer);
 }
 
 pub fn expireChallenges(self: *SessionStore, now_ms: u64, timeout_ms: u64) usize {

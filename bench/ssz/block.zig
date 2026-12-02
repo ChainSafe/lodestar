@@ -97,17 +97,17 @@ const HashBlockNoAlloc = struct {
 
 const HashBlockOneshot = struct {
     block: *BeaconBlock.Type,
-    pub fn run(self: *HashBlockOneshot, allocator: std.mem.Allocator) void {
+    pub fn run(self: *HashBlockOneshot, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        BeaconBlock.hashTreeRoot(allocator, self.block, &out) catch unreachable;
+        BeaconBlock.hashTreeRoot(self.block, &out) catch unreachable;
     }
 };
 
 const HashBlockSerialized = struct {
     bytes: []const u8,
-    pub fn run(self: *HashBlockSerialized, allocator: std.mem.Allocator) void {
+    pub fn run(self: *HashBlockSerialized, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        BeaconBlock.serialized.hashTreeRoot(allocator, self.bytes, &out) catch unreachable;
+        BeaconBlock.serialized.hashTreeRoot(self.bytes, &out) catch unreachable;
     }
 };
 

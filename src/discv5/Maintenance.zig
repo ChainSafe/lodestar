@@ -16,6 +16,8 @@ pub const Config = struct {
     probe_interval_ms: u64 = 1_000,
     stale_after_ms: u64 = 300_000,
     retry_interval_ms: u64 = 1_000,
+    // Retain operator seeds and retry failed contacts, but not on every scan.
+    reprobe_interval_ms: u64 = 300_000,
 };
 
 const Pending = struct {
@@ -26,6 +28,17 @@ const Pending = struct {
     ready_ms: u64,
     origin: enum { stale, replacement, observation } = .stale,
     failed_locally: bool = false,
+    moved: bool = false,
+
+    // A moved endpoint earns one attempt there, once: further moves cannot postpone the verdict.
+    fn follow(self: *Pending, entry: *const RoutingTable.Entry) void {
+        if (!entry.peer.eql(&self.entry.peer) or entry.last_verified_ms != self.entry.last_verified_ms) self.moved = true;
+        self.entry = entry.*;
+    }
+
+    fn attemptsMax(self: *const Pending) u8 {
+        return probe_attempts_max + @intFromBool(self.moved);
+    }
 };
 
 const Maintenance = @This();
@@ -33,10 +46,10 @@ config: Config,
 ip_mode: types.Mode,
 pending: ?Pending = null,
 probe_cursor: usize = 0,
+enr_cursor: usize = 0,
 probe_due_ms: u64,
 next_start_ms: ?u64,
 observations: ?*AddressVotes = null,
-observation_cursor: [2]usize = .{ 0, 0 },
 observation_due_ms: u64 = 0,
 prefer_observation: bool = false,
 observation_family: u1 = 0,
@@ -60,10 +73,19 @@ pub fn init(
 }
 
 pub fn nextDeadlineMs(self: *const Maintenance, core: *const Engine) ?u64 {
-    const next = self.next_start_ms orelse return null;
+    var next = self.next_start_ms orelse return null;
     if (self.pending == null) if (core.routing.revalidationTarget()) |entry| {
         if (self.ip_mode.supports(entry.peer.address) and !core.isPeerBusy(&entry.peer.node_id)) return 0;
     };
+    if (self.pending == null) {
+        var cursor: usize = 0;
+        var iterator = core.routing.iterate(&cursor);
+        while (iterator.next()) |entry| {
+            if (entry.enr_sequence_hint <= entry.record.sequence or
+                !self.ip_mode.supports(entry.peer.address) or core.isPeerBusy(&entry.peer.node_id)) continue;
+            next = @min(next, entry.enr_refresh_after_ms);
+        }
+    }
     return next;
 }
 
@@ -79,7 +101,7 @@ pub fn startNext(
 ) Error!?Engine.OutboundCall {
     if (now_ms < (self.nextDeadlineMs(core) orelse return null)) return null;
     self.next_start_ms = now_ms +| self.config.retry_interval_ms;
-    self.selectProbe(core, now_ms);
+    self.selectProbe(core, now_ms, entropy);
     if (self.pending) |*pending| {
         if (pending.handle == null and now_ms >= pending.ready_ms and
             !core.isPeerBusy(&pending.entry.peer.node_id))
@@ -107,6 +129,10 @@ pub fn startNext(
             };
             pending.handle = call.handle;
             pending.attempts += 1;
+            switch (pending.kind) {
+                .ping => core.routing.notePing(&pending.entry.peer, now_ms),
+                .enr => core.routing.deferEnrRefresh(&pending.entry.peer, now_ms +| self.config.reprobe_interval_ms),
+            }
             if (pending.origin == .observation and pending.kind == .ping) {
                 self.observations.?.attempted(&pending.entry.peer, call.handle, now_ms);
                 self.observation_due_ms = now_ms +| AddressVotes.probe_interval_ms;
@@ -145,7 +171,7 @@ pub fn onEvent(
             {
                 const entry = core.peerRecord(&response.peer.node_id) orelse return .{};
                 if (!entry.peer.eql(&response.peer)) return .{};
-                if (response.matched.response.pong.enr_sequence > entry.record.sequence) {
+                if (entry.enr_sequence_hint > entry.record.sequence and now_ms >= entry.enr_refresh_after_ms) {
                     self.pending = .{ .entry = entry, .kind = .enr, .ready_ms = now_ms };
                     self.next_start_ms = now_ms;
                 }
@@ -176,15 +202,18 @@ pub fn onFailure(
                 }
                 if (pending.origin == .replacement and pending.kind == .ping) {
                     if (core.peerRecord(&pending.entry.peer.node_id)) |entry| {
-                        if (entry.last_verified_ms != pending.entry.last_verified_ms) {
+                        if (entry.last_verified_ms != null and
+                            entry.last_verified_ms != pending.entry.last_verified_ms)
+                        {
                             core.routing.abandonRevalidation(&pending.entry.peer.node_id);
                             self.pending = null;
                             self.next_start_ms = now_ms;
                             return true;
                         }
+                        pending.follow(&entry);
                     }
                     if (reason == .local) pending.failed_locally = true;
-                    if (pending.attempts < probe_attempts_max) {
+                    if (pending.attempts < pending.attemptsMax()) {
                         pending.handle = null;
                         pending.ready_ms = now_ms +| self.config.retry_interval_ms;
                         self.next_start_ms = pending.ready_ms;
@@ -208,17 +237,29 @@ pub fn onFailure(
                     self.next_start_ms = now_ms;
                     return true;
                 }
-                if (reason == .expired and pending.kind == .ping) {
-                    if (pending.attempts < probe_attempts_max) {
+                if (pending.kind == .ping) {
+                    const current = core.peerRecord(&pending.entry.peer.node_id);
+                    if (current == null or (current.?.last_verified_ms != null and
+                        current.?.last_verified_ms != pending.entry.last_verified_ms))
+                    {
+                        self.pending = null;
+                        self.next_start_ms = now_ms;
+                        return true;
+                    }
+                    pending.follow(&current.?);
+                    if (reason == .expired and pending.attempts < pending.attemptsMax()) {
                         pending.handle = null;
                         pending.ready_ms = now_ms +| self.config.retry_interval_ms;
                         self.next_start_ms = pending.ready_ms;
                         return true;
                     }
-                    _ = core.markPeerUnresponsive(
-                        &pending.entry.peer.node_id,
-                        pending.entry.last_verified_ms.?,
-                    );
+                    _ = core.routing.deferProbe(&pending.entry, now_ms +| self.config.reprobe_interval_ms);
+                    if (reason == .expired) {
+                        _ = core.markPeerUnresponsive(
+                            &pending.entry.peer.node_id,
+                            pending.entry.last_verified_ms,
+                        );
+                    }
                 }
                 self.pending = null;
                 self.next_start_ms = now_ms;
@@ -237,7 +278,7 @@ pub fn cancel(self: *Maintenance, core: *Engine) void {
     self.next_start_ms = null;
 }
 
-fn selectProbe(self: *Maintenance, core: *Engine, now_ms: u64) void {
+fn selectProbe(self: *Maintenance, core: *Engine, now_ms: u64, entropy: *const Engine.StartEntropy) void {
     if (self.pending) |pending| {
         if (pending.handle != null) return;
         if (!core.isPeerBusy(&pending.entry.peer.node_id) and
@@ -250,7 +291,7 @@ fn selectProbe(self: *Maintenance, core: *Engine, now_ms: u64) void {
         if (observe) {
             for (0..2) |offset| {
                 const family = (self.observation_family + offset) % 2;
-                if (self.selectObservation(core, family, now_ms)) {
+                if (self.selectObservation(core, family, now_ms, entropy)) {
                     self.observation_family = @intCast(1 - family);
                     self.prefer_observation = false;
                     return;
@@ -265,6 +306,14 @@ fn selectProbe(self: *Maintenance, core: *Engine, now_ms: u64) void {
                 return;
             }
         }
+        var refreshes = core.routing.iterate(&self.enr_cursor);
+        while (refreshes.next()) |entry| {
+            if (entry.enr_sequence_hint <= entry.record.sequence or now_ms < entry.enr_refresh_after_ms) continue;
+            if (!self.ip_mode.supports(entry.peer.address) or core.isPeerBusy(&entry.peer.node_id)) continue;
+            self.pending = .{ .entry = entry, .kind = .enr, .ready_ms = now_ms };
+            self.prefer_observation = true;
+            return;
+        }
         if (now_ms < self.probe_due_ms) continue;
         self.probe_due_ms = now_ms +| self.config.probe_interval_ms;
         const entry = core.maintenanceTarget(&self.probe_cursor, now_ms, self.config.stale_after_ms) orelse continue;
@@ -276,12 +325,16 @@ fn selectProbe(self: *Maintenance, core: *Engine, now_ms: u64) void {
     if (now_ms >= self.observation_due_ms) self.observation_due_ms = now_ms +| AddressVotes.probe_interval_ms;
 }
 
-fn selectObservation(self: *Maintenance, core: *Engine, family: usize, now_ms: u64) bool {
+fn selectObservation(self: *Maintenance, core: *Engine, family: usize, now_ms: u64, entropy: *const Engine.StartEntropy) bool {
     const observations = self.observations orelse return false;
     if (now_ms < self.observation_due_ms or !observations.needsSample(family, now_ms)) return false;
     const mode: types.Mode = if (family == 0) .ip4 else .ip6;
-    var iterator = core.routing.iterate(&self.observation_cursor[family]);
+    // Randomize each bounded scan using caller entropy, not an OS RNG. Modulo bias
+    // from 64 bits over 272 slots is negligible; sparse slots are not uniform peers.
+    var cursor: usize = @intCast(std.mem.readInt(u64, entropy.masking_iv[0..8], .little) % RoutingTable.table_capacity);
+    var iterator = core.routing.iterate(&cursor);
     while (iterator.next()) |copied| {
+        if (copied.direction != .outgoing) continue;
         var entry = copied;
         const address = entry.record.endpointFor(mode) orelse continue;
         if (!self.ip_mode.supports(address) or core.isPeerBusy(&entry.peer.node_id)) continue;
@@ -308,7 +361,8 @@ fn onProbeResponse(
             _ = core.confirmPeer(&response.peer, &record, now_ms) catch {};
             const known = core.peerRecord(&response.peer.node_id);
             const sequence = if (known) |entry| entry.record.sequence else record.sequence;
-            if (response.matched.response.pong.enr_sequence > sequence) {
+            const refresh_after_ms = if (known) |entry| entry.enr_refresh_after_ms else 0;
+            if (response.matched.response.pong.enr_sequence > sequence and now_ms >= refresh_after_ms) {
                 pending.kind = .enr;
                 pending.handle = null;
                 pending.ready_ms = now_ms;

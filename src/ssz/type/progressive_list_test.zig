@@ -594,7 +594,7 @@ test "fixed progressive tree serialization checks terminators and expands implic
     try std.testing.expectError(error.InvalidTerminatorNode, List.tree.serializeIntoBytes(bad_root, &pool, &out));
 }
 
-test "progressive list hashing streams packed and composite values without allocation" {
+test "progressive list hashing streams packed and composite values" {
     const allocator = std.testing.allocator;
     const Pair = FixedContainerType(struct { a: UintType(64), b: UintType(64) });
     inline for (.{ UintType(8), UintType(64), BoolType(), Pair }) |Element| {
@@ -633,13 +633,11 @@ fn expectStreamingProgressiveHash(comptime ST: type, value: *const ST.Type) !voi
     const bytes = try allocator.alloc(u8, ST.serializedSize(value));
     defer allocator.free(bytes);
     _ = ST.serializeIntoBytes(value, bytes);
-    var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
     var actual: [32]u8 = undefined;
-    try ST.hashTreeRoot(failing.allocator(), value, &actual);
+    try ST.hashTreeRoot(value, &actual);
     try std.testing.expectEqualSlices(u8, root.getRoot(&pool), &actual);
-    try ST.serialized.hashTreeRoot(failing.allocator(), bytes, &actual);
+    try ST.serialized.hashTreeRoot(bytes, &actual);
     try std.testing.expectEqualSlices(u8, root.getRoot(&pool), &actual);
-    try std.testing.expect(!failing.has_induced_failure);
 }
 
 test "progressive tree construction streams packed and nested values" {
@@ -679,7 +677,7 @@ fn expectStreamingProgressiveConstruction(comptime ST: type, value: *const ST.Ty
     defer allocator.free(bytes);
     _ = ST.serializeIntoBytes(value, bytes);
     var expected: [32]u8 = undefined;
-    try ST.hashTreeRoot(allocator, value, &expected);
+    try ST.hashTreeRoot(value, &expected);
     var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = failing.allocator(), .pool_size = 8192 });
     defer pool.deinit();
@@ -723,7 +721,7 @@ test "memory_safety: progressive streaming decoder cleans up malformed elements 
         };
         const root = try Outer.tree.deserializeFromBytes(&pool, bytes[0..len]);
         var expected: [32]u8 = undefined;
-        try Outer.hashTreeRoot(allocator, &value, &expected);
+        try Outer.hashTreeRoot(&value, &expected);
         try std.testing.expectEqualSlices(u8, &expected, root.getRoot(&pool));
         pool.unref(root);
         try std.testing.expectEqual(baseline, pool.getNodesInUse());
@@ -913,7 +911,7 @@ test "FixedProgressiveListType zeros should build a canonical sparse spine witho
             try expected.resize(allocator, len);
             @memset(expected.items, 0);
             var hash: [32]u8 = undefined;
-            try List.hashTreeRoot(allocator, &expected, &hash);
+            try List.hashTreeRoot(&expected, &hash);
             try std.testing.expectEqualSlices(u8, &hash, root.getRoot(&pool));
             try std.testing.expectEqual(len, try List.tree.length(root, &pool));
             pool.unref(root);
@@ -940,7 +938,7 @@ test "memory_safety: FixedProgressiveListType fromNodes should borrow element ro
         defer source.deinit();
         const source_root = (try source.hashTreeRoot()).*;
         var expected_root: [32]u8 = undefined;
-        try After.hashTreeRoot(allocator, &value, &expected_root);
+        try After.hashTreeRoot(&value, &expected_root);
         const source_count = pool.getNodesInUse();
         var saw_failure = false;
         for (0..130) |available| {
@@ -1023,8 +1021,8 @@ test "progressive limits should not change merkleization or serialization" {
     try value.appendSlice(allocator, &.{ 1, 2, 3 });
     var limited_root: [32]u8 = undefined;
     var unlimited_root: [32]u8 = undefined;
-    try Limited.hashTreeRoot(allocator, &value, &limited_root);
-    try Unlimited.hashTreeRoot(allocator, &value, &unlimited_root);
+    try Limited.hashTreeRoot(&value, &limited_root);
+    try Unlimited.hashTreeRoot(&value, &unlimited_root);
     try std.testing.expectEqualSlices(u8, &unlimited_root, &limited_root);
 
     var bytes: [3]u8 = undefined;

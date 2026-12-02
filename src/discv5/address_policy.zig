@@ -1,6 +1,16 @@
 const std = @import("std");
 const types = @import("types.zig");
 
+/// LAN contacts do not need routing diversity quotas. This does not change relay scope
+/// or the distinct-subnet requirement for address observations.
+pub fn isLan(address: types.Address) bool {
+    if (!address.isUsable()) return false;
+    return switch (addressClass(address)) {
+        .private, .loopback, .link_local => true,
+        .public, .invalid => false,
+    };
+}
+
 /// Groups discovery contacts by IPv4 /24 or IPv6 /48, ignoring ports and interface scopes.
 pub fn sameSubnet(left: types.Address, right: types.Address) bool {
     return switch (left) {

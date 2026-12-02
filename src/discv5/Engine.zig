@@ -197,7 +197,7 @@ pub fn peerRecord(self: *const Engine, node_id: *const types.NodeId) ?RoutingTab
     return self.routing.get(node_id);
 }
 
-pub fn markPeerUnresponsive(self: *Engine, node_id: *const types.NodeId, verified_at_ms: u64) bool {
+pub fn markPeerUnresponsive(self: *Engine, node_id: *const types.NodeId, verified_at_ms: ?u64) bool {
     return self.routing.markUnresponsive(node_id, verified_at_ms);
 }
 
@@ -324,8 +324,27 @@ pub fn receive(
     args: ReceiveArgs,
     scratch: *Scratch,
 ) Error!Outcome {
+    if (try self.receiveEstablished(raw, from, args.now_ms, scratch)) |outcome| return outcome;
     if (!self.admitDatagram(&from, args.now_ms)) return .{ .rejected = .admission_limited };
     return self.receiveAdmitted(out, raw, from, args, scratch);
+}
+
+/// Processes only ordinary packets authenticated with an exact existing session. A result
+/// needs neither packet/response credit nor receive entropy. Null requires normal admission.
+/// This is not request replay protection: replayed ordinary requests can also pass.
+/// Responses retain their matching/deduplication checks; record verification remains gated.
+pub fn receiveEstablished(
+    self: *Engine,
+    raw: []const u8,
+    from: types.Address,
+    now_ms: u64,
+    scratch: *Scratch,
+) Error!?Outcome {
+    const authenticated = self.channel.receiveEstablished(raw, from, now_ms, &scratch.channel) orelse return null;
+    return self.receiveAuthenticated(authenticated, now_ms, scratch) catch |err| {
+        const reason = rejectReason(err) orelse return err;
+        return .{ .rejected = reason };
+    };
 }
 
 pub fn admitDatagram(self: *Engine, from: *const types.Address, now_ms: u64) bool {
@@ -333,8 +352,10 @@ pub fn admitDatagram(self: *Engine, from: *const types.Address, now_ms: u64) boo
     return self.channel.admission.allow(stage, from, now_ms);
 }
 
-/// Requires one successful `admitDatagram` for this datagram, endpoint, and timestamp.
-/// Transport admits before obtaining entropy; other callers can use `receive` directly.
+/// Requires `receiveEstablished` to have returned null, then one successful `admitDatagram`
+/// for this same datagram, endpoint, and timestamp, with no intervening session changes.
+/// Transport uses this sequence to obtain receive entropy only after admission.
+/// Other callers can use `receive` directly.
 pub fn receiveAdmitted(
     self: *Engine,
     out: []u8,
@@ -357,7 +378,7 @@ fn process(
     args: ReceiveArgs,
     scratch: *Scratch,
 ) Error!Outcome {
-    return switch (self.channel.receive(raw, from, args.now_ms, &scratch.channel)) {
+    return switch (self.channel.receiveAfterSessionMiss(raw, from, args.now_ms, &scratch.channel)) {
         .authenticated => |authenticated| self.receiveAuthenticated(
             authenticated,
             args.now_ms,
@@ -441,6 +462,13 @@ fn receiveAuthenticated(
         &authenticated.nonce,
     );
     self.routeAuthenticated(authenticated.peer, authenticated.record, now_ms, if (event == .response) .outgoing else .incoming);
+    // Persist hints before Transport consumes standard requests; no host event forwarding
+    // is needed, and a busy maintenance controller cannot lose the advertisement.
+    switch (decoded) {
+        .ping => |ping| self.routing.noteEnrSequence(&authenticated.peer, ping.enr_sequence),
+        .pong => |pong| self.routing.noteEnrSequence(&authenticated.peer, pong.enr_sequence),
+        else => {},
+    }
     return .{ .accepted = .{ .event = event } };
 }
 
@@ -450,20 +478,17 @@ fn issueChallenge(
     unauthenticated: Channel.Unauthenticated,
     args: ReceiveArgs,
 ) Error!Outcome {
+    const entry = self.routing.get(&unauthenticated.peer.node_id);
     const packet_length = try self.channel.challenge(
         out,
         unauthenticated.peer,
         &unauthenticated.request_nonce,
-        self.knownIdentity(&unauthenticated.peer.node_id),
+        if (entry) |known| .{ .sequence = known.record.sequence, .public_key = known.record.public_key } else null,
+        if (entry != null and entry.?.peer.eql(&unauthenticated.peer)) .routed else .open,
         &args.entropy.challenge,
         args.now_ms,
     );
     return .{ .accepted = .{ .packet_length = packet_length } };
-}
-
-fn knownIdentity(self: *const Engine, node_id: *const types.NodeId) ?Channel.KnownIdentity {
-    const entry = self.routing.get(node_id) orelse return null;
-    return .{ .sequence = entry.record.sequence, .public_key = entry.record.public_key };
 }
 
 fn recoverCall(
@@ -553,15 +578,18 @@ fn dispatchResponse(
     var filtered = decoded;
     const parsed_records = switch (decoded) {
         .nodes => |nodes| blk: {
-            for (nodes.enrs, scratch.node_ids[0..nodes.enrs.len]) |raw, *node_id|
-                node_id.* = try enr.Record.unverifiedNodeId(raw);
-            const selected = try self.calls.selectNodes(handle, scratch.node_ids[0..nodes.enrs.len]);
-            if (selected.count() != 0 and !self.channel.admission.allowRecords(&peer.address, @intCast(selected.count()), now_ms))
-                return error.RecordAdmissionLimited;
             var count: usize = 0;
-            for (nodes.enrs, 0..) |raw, index| {
-                if (!selected.isSet(index)) continue;
-                scratch.node_records[count] = try enr.Record.init(raw);
+            for (nodes.enrs) |raw| {
+                scratch.node_ids[count] = enr.Record.unverifiedNodeId(raw) catch continue;
+                // Only verified records enter the prefix: an invalid record must not
+                // suppress a later valid record claiming the same identity.
+                const selected = try self.calls.selectNodes(handle, scratch.node_ids[0 .. count + 1]);
+                if (!selected.isSet(count)) continue;
+                if (!self.channel.admission.allowRecords(&peer.address, 1, now_ms)) {
+                    if (count == 0) return error.RecordAdmissionLimited;
+                    break;
+                }
+                scratch.node_records[count] = enr.Record.init(raw) catch continue;
                 scratch.node_ids[count] = scratch.node_records[count].node_id;
                 scratch.message_decode.enrs[count] = raw;
                 count += 1;
@@ -596,7 +624,10 @@ fn routeAuthenticated(
 ) void {
     const record = supplied_record orelse
         (self.routing.get(&peer.node_id) orelse return).record;
-    _ = self.routing.upsertVerified(&peer, &record, now_ms, direction) catch return;
+    _ = if (direction == .outgoing)
+        self.routing.upsertVerified(&peer, &record, now_ms, direction) catch return
+    else
+        self.routing.upsertContact(&peer, &record) catch return;
 }
 
 // Admission pressure and invalid input become values here. Unmapped errors are local failures.

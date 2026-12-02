@@ -23,6 +23,7 @@ pub const KeyPair = Ecdsa.KeyPair;
 pub const PublicKey = Ecdsa.PublicKey;
 
 pub fn keyPairFromSecret(secret: *const [32]u8) Error!KeyPair {
+    Secp256k1.scalar.rejectNonCanonical(secret.*, .big) catch return error.InvalidSecretKey;
     var secret_key = Ecdsa.SecretKey.fromBytes(secret.*) catch
         return error.InvalidSecretKey;
     defer std.crypto.secureZero(u8, std.mem.asBytes(&secret_key));
@@ -167,4 +168,8 @@ pub fn canonicalLowS(encoded: [32]u8) [32]u8 {
 comptime {
     std.debug.assert(rfc6979_candidates_max <= 1_024);
     std.debug.assert(@sizeOf(KeyPair) <= 256);
+}
+
+test {
+    _ = @import("crypto_test.zig");
 }
