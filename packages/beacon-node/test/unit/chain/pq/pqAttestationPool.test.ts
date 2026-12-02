@@ -1,4 +1,4 @@
-import {beforeAll, describe, expect, it} from "vitest";
+import {beforeAll, describe, expect, it, vi} from "vitest";
 import {XMSS_CLAIM_SIZE, XMSS_SIGNED_SIZE, XmssSecretKey} from "@lodestar/native/leanvm";
 import {MIN_ATTESTATION_INCLUSION_DELAY_PQ} from "@lodestar/params";
 import {computeXmssAttestationLeafIndex} from "@lodestar/state-transition";
@@ -190,6 +190,77 @@ describe("PqAttestationPool", () => {
     expect((await pool.getAttestationsForBlock(blockSlot, all, 0)).source).toBe("late");
     expect((await pool.getAttestationsForBlock(blockSlot, all, 60_000)).source).toBe("prepared");
     await preparing;
+  }, 120_000);
+
+  it("keeps a verified committee proof ready while a larger block proof is being prepared", async () => {
+    const source = new PqAttestationPool();
+    const pool = new PqAttestationPool();
+    const blockSlot = data.slot + MIN_ATTESTATION_INCLUSION_DELAY_PQ;
+    const filters: PqAttestationFilters = {
+      isIncludable: () => true,
+      isOnChain: (_, committeeIndex) => (position) => committeeIndex === 0 && position < 2,
+    };
+    for (const [committeeIndex, positions] of [
+      [0, 1, 2],
+      [2, 3],
+    ].entries()) {
+      for (const position of positions) {
+        source.addSingle(committeeIndex, data, dataRootHex, position, committeeSize, signed[position]);
+      }
+      const proven = await source.getAggregate(data.slot, dataRootHex, committeeIndex);
+      if (!proven) throw Error("missing committee proof");
+      const {aggregate, aggregationBits} = proven.aggregate;
+      pool.addAggregate(committeeIndex, data, dataRootHex, aggregationBits, aggregate.proof, aggregate.claims);
+    }
+    // This signed vote can only be included once there is a new proof.
+    pool.addSingle(1, data, dataRootHex, 0, committeeSize, signed[0]);
+    await pool.prepareBlock(blockSlot, filters, 0);
+    const upgrading = pool.prepareBlock(blockSlot, filters, 60_000);
+    const first = await pool.getAttestationsForBlock(blockSlot, filters, 0);
+    expect(first.source).toBe("prepared");
+    expect(first.attestations).toHaveLength(1);
+    expect(first.attestations[0].committeeBits.getTrueBitIndexes()).toEqual([1]);
+    expect(first.attestations[0].aggregationBits.getTrueBitIndexes()).toEqual([2, 3]);
+    expect(await verifier.verifyProofSets([{claims: Buffer.concat([claims[2], claims[3]]), proof: first.proof}])).toBe(
+      true
+    );
+    await upgrading;
+    const second = await pool.getAttestationsForBlock(blockSlot, filters, 0);
+    expect(second.attestations[0].committeeBits.getTrueBitIndexes()).toEqual([0, 1]);
+    expect(await verifier.verifyProofSets([{claims: Buffer.concat(claims), proof: second.proof}])).toBe(true);
+    const other = await pool.getAttestationsForBlock(blockSlot, {...filters, isIncludable: () => false}, 0);
+    expect(other.source).toBe("empty");
+  }, 120_000);
+
+  it("uses the merge budget for the committees adding the most attesters and packs them in committee order", async () => {
+    const pool = new PqAttestationPool();
+    const earlier = {...data, slot: data.slot - 1};
+    pool.addSingle(0, earlier, "0x02", 0, committeeSize, signed[0]);
+    const all: PqAttestationFilters = {isIncludable: () => true, isOnChain: () => () => false};
+    // Measure one committee at one second, independent of the test machine.
+    const clock = vi.spyOn(Date, "now").mockReturnValueOnce(5000).mockReturnValue(6000);
+    const calibration = await pool
+      .mergeForBlock(earlier.slot + MIN_ATTESTATION_INCLUSION_DELAY_PQ, all, 60_000, null)
+      .finally(() => clock.mockRestore());
+    if (!calibration) throw Error("missing calibration proof");
+    pool.addAggregate(0, data, dataRootHex, calibration.attestations[0].aggregationBits, calibration.proof, claims[0]);
+    for (const [committeeIndex, positions] of [[1], [1, 2], [0, 2, 3]].entries()) {
+      for (const position of positions) {
+        pool.addSingle(committeeIndex, data, dataRootHex, position, committeeSize, signed[position]);
+      }
+    }
+    const filters: PqAttestationFilters = {
+      isIncludable: (candidate) => candidate === data,
+      isOnChain: (_, index) => (position) => index === 0 && position === 1,
+    };
+    const blockSlot = data.slot + MIN_ATTESTATION_INCLUSION_DELAY_PQ;
+    await pool.prepareBlock(blockSlot, filters, 0);
+    await pool.prepareBlock(blockSlot, filters, 4000);
+    const packed = await pool.getAttestationsForBlock(blockSlot, filters, 0);
+    expect(packed.source).toBe("prepared");
+    expect(packed.attestations[0].committeeBits.getTrueBitIndexes()).toEqual([1, 2]);
+    expect(packed.attestations[0].aggregationBits.getTrueBitIndexes()).toEqual([1, 2, 4, 6, 7]);
+    expect(await verifier.verifyProofSets([{claims: Buffer.concat(claims), proof: packed.proof}])).toBe(true);
   }, 120_000);
 
   it("accepts an empty proof for no claims only", async () => {
