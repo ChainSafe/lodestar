@@ -1,11 +1,17 @@
-import {mkdtemp, rm} from "node:fs/promises";
+import {mkdtemp, open, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach, assert, beforeEach, describe, expect, it} from "vitest";
 import {config} from "@lodestar/config/default";
 import {SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {E2STORE_HEADER_SIZE, EntryType, parseEntryHeader, readVersion} from "../../src/e2s.js";
-import {EraReader, EraWriter, computeStartBlockSlotFromEraNumber, getEraGroupStart} from "../../src/era/index.js";
+import {
+  EraReader,
+  EraWriter,
+  computeStartBlockSlotFromEraNumber,
+  getEraGroupStart,
+  readEraIndexes,
+} from "../../src/era/index.js";
 
 function header(type: EntryType, dataLen: number): Uint8Array {
   const h = new Uint8Array(8);
@@ -68,7 +74,7 @@ describe("EraReader (unit)", () => {
     await rm(tmpDir, {recursive: true, force: true});
   });
 
-  it("should read each group by era number even when the first slot is empty", async () => {
+  it.each(["file start", "literal zero"])("should read groups with empty slots encoded as %s", async (encoding) => {
     const firstEra = 2;
     const groups = [
       {era: firstEra, blockOffset: 0},
@@ -84,7 +90,20 @@ describe("EraReader (unit)", () => {
       }
       await writer.writeCompressedState(era * SLOTS_PER_HISTORICAL_ROOT, "00000000", Uint8Array.of(era));
     }
-    const reader = await EraReader.open(config, await writer.finish());
+    const eraPath = await writer.finish();
+    if (encoding === "literal zero") {
+      const fh = await open(eraPath, "r+");
+      try {
+        const {blocksIndex} = await readEraIndexes(fh, (await fh.stat()).size);
+        assert.exists(blocksIndex);
+        const firstOffsetPosition = blocksIndex.recordStart + E2STORE_HEADER_SIZE + 8;
+        await fh.write(new Uint8Array(8), 0, 8, firstOffsetPosition);
+      } finally {
+        await fh.close();
+      }
+    }
+
+    const reader = await EraReader.open(config, eraPath);
 
     try {
       for (const {era, blockOffset} of groups) {
@@ -96,6 +115,7 @@ describe("EraReader (unit)", () => {
         );
         await readVersion(reader.fh, getEraGroupStart(reader.groups[era - firstEra]));
       }
+      assert.isNull(await reader.readCompressedBlock(computeStartBlockSlotFromEraNumber(firstEra + 2)));
       assert.deepEqual(await reader.readCompressedState(), Uint8Array.of(firstEra));
       await expect(reader.readCompressedState(firstEra - 1)).rejects.toThrow();
     } finally {
