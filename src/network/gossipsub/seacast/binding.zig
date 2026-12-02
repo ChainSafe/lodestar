@@ -36,7 +36,7 @@ const payload = seacast.eth.payload;
 const segment = seacast.codec.segment;
 
 pub const Buffer = frame_pool.Buffer;
-pub const Codec = payload.Codec(Buffer, ChainMirror);
+pub const PayloadCodec = payload.Codec(Buffer, ChainMirror);
 pub const Policy = payload.Policy(ChainMirror);
 
 /// The payload's domain, by the operator's choice.
@@ -56,10 +56,50 @@ pub const Domain = union(config_mod.Domain) {
         };
     }
 
-    pub fn deadline(self: *const Domain, group: *const seacast.GroupId, group_context: []const u8) ?Timestamp {
+    pub fn deadline(self: *const Domain, group: *const seacast.GroupId, group_context: []const u8) seacast.host.Deadline {
         return switch (self.*) {
             inline else => |*domain| domain.deadline(group, group_context),
         };
+    }
+};
+
+/// The payload's codec. `devnet_first_seen`: no block commits a group, so a copy waits for
+/// none: what the frame says of itself is all of level 1 but the proof, and the domain
+/// admits the group.
+pub const Codec = struct {
+    inner: PayloadCodec,
+    awaits_blocks: bool,
+
+    pub const Chunk = PayloadCodec.Chunk;
+
+    pub fn shape(self: *const Codec, chunk: *const Chunk) ?seacast.Shape {
+        return self.inner.shape(chunk);
+    }
+
+    pub fn check(self: *const Codec, chunk: *const Chunk) seacast.host.Check {
+        const told = self.inner.check(chunk);
+        if (told == .@"defer" and !self.awaits_blocks) return .accept;
+        return told;
+    }
+
+    pub fn checkProof(self: *Codec, chunk: *const Chunk) seacast.ValidationResult {
+        return self.inner.checkProof(chunk);
+    }
+
+    pub fn headerId(self: *const Codec, chunk: *const Chunk) seacast.Bytes32 {
+        return self.inner.headerId(chunk);
+    }
+
+    pub fn context(self: *const Codec, chunk: *const Chunk) []const u8 {
+        return self.inner.context(chunk);
+    }
+
+    pub fn wireSize(self: *const Codec, chunk: *const Chunk, first_of_group: bool) usize {
+        return self.inner.wireSize(chunk, first_of_group);
+    }
+
+    pub fn maxFrameLen(self: *const Codec, t: seacast.TypeId) ?usize {
+        return self.inner.maxFrameLen(t);
     }
 };
 
@@ -107,6 +147,7 @@ pub const Counters = struct {
 const Slot = struct {
     open: bool = false,
     core: ?PeerId = null,
+    handle: seacast.GenerationPeerId = .{ .value = 0 },
     node_id: NodeId = @splat(0),
     want_joined: bool = false,
     want_meshed: bool = false,
@@ -225,7 +266,7 @@ pub const Binding = struct {
         errdefer allocator.free(self.session_of);
         @memset(self.session_of, no_session);
 
-        self.codec = .init(&self.mirror, params.topic_name);
+        self.codec = .{ .inner = .init(&self.mirror, params.topic_name), .awaits_blocks = config.domain == .committed };
         self.policy = .init(&self.mirror, params.fork_digest);
         self.policy.type_params = sizes.type_params;
         self.domain = switch (config.domain) {
@@ -297,6 +338,7 @@ pub const Binding = struct {
                 },
             };
             slot.core = id;
+            slot.handle = self.node.peerHandle(id);
             self.session_of[@intCast(id)] = session;
             return true;
         }
@@ -348,7 +390,7 @@ pub const Binding = struct {
         const slot = &self.slots[session];
         if (!slot.open) return;
         if (slot.core) |core| {
-            self.node.disconnectPeer(core, self.stamp(now_ns));
+            self.node.disconnectPeer(slot.handle, self.stamp(now_ns));
             self.session_of[@intCast(core)] = no_session;
             self.pushFreeId(core);
         }

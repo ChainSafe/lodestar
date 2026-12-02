@@ -34,11 +34,11 @@ test "the first groups seen for a live slot are authentic and no others" {
     try testing.expectEqual(ValidationResult.ignore, domain.authenticate(&groupOf(3), &header, &context(10, 1)));
     try testing.expect(domain.authenticable(&groupOf(1)) and domain.authenticable(&groupOf(2)) and !domain.authenticable(&groupOf(3)));
     try testing.expectEqual(ValidationResult.accept, domain.authenticate(&groupOf(3), &header, &context(11, 1)));
-    try testing.expectEqual(mirror.deadline(10), domain.deadline(&groupOf(1), &context(10, 1)));
+    try testing.expectEqual(mirror.deadline(10).?, domain.deadline(&groupOf(1), &context(10, 1)).at);
 
     for ([_]u64{ 8, 12, std.math.maxInt(u64) }) |slot| {
         try testing.expectEqual(ValidationResult.ignore, domain.authenticate(&groupOf(4), &header, &context(slot, 1)));
-        try testing.expect(domain.deadline(&groupOf(4), &context(slot, 1)) == null);
+        try testing.expect(domain.deadline(&groupOf(4), &context(slot, 1)) == .outside);
     }
     try testing.expect(!domain.authenticable(&groupOf(4)));
 
@@ -49,7 +49,7 @@ test "the first groups seen for a live slot are authentic and no others" {
 
     try testing.expectEqual(ValidationResult.reject, domain.authenticate(&groupOf(6), &header, context(9, 8)[0..39]));
     try testing.expectEqual(ValidationResult.reject, domain.authenticate(&groupOf(6), &header, &.{}));
-    try testing.expect(domain.deadline(&groupOf(6), &.{}) == null);
+    try testing.expect(domain.deadline(&groupOf(6), &.{}) == .outside);
     var other = groupOf(1);
     other.index = 1;
     try testing.expectEqual(ValidationResult.reject, domain.authenticate(&other, &header, &context(10, 1)));

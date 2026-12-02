@@ -13,7 +13,6 @@ const ChainMirror = @import("chain_mirror.zig").ChainMirror;
 
 const Bytes32 = seacast.Bytes32;
 const GroupId = seacast.GroupId;
-const Timestamp = seacast.Timestamp;
 const TypeId = seacast.TypeId;
 const ValidationResult = seacast.ValidationResult;
 const payload = seacast.eth.payload;
@@ -42,10 +41,11 @@ pub const DevnetFirstSeenDomain = struct {
         return self.chain.admitted(&group.key);
     }
 
-    pub fn deadline(self: *const DevnetFirstSeenDomain, group: *const GroupId, group_context: []const u8) ?Timestamp {
+    pub fn deadline(self: *const DevnetFirstSeenDomain, group: *const GroupId, group_context: []const u8) seacast.host.Deadline {
         _ = group;
-        const named = payload.Context.fromBytes(group_context) orelse return null;
-        return self.chain.deadline(named.slot);
+        const named = payload.Context.fromBytes(group_context) orelse return .outside;
+        const end = self.chain.deadline(named.slot) orelse return .outside;
+        return .{ .at = end };
     }
 };
 
