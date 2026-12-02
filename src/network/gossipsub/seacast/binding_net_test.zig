@@ -340,9 +340,11 @@ test "proofs checked as jobs and a worker's thread give the same payload, and a 
     defer stage.deinit();
     try stage.publish(0);
     for (1..3) |a| {
-        for (0..8_000) |_| {
+        // The worker runs in its own time: the nodes' clock moves a millisecond in fifty turns.
+        for (0..400_000) |turn| {
             if (stage.binding(a).nextBody() != null) break;
-            try stage.net.pump();
+            try stage.net.pumpStill();
+            if (turn % 50 == 0) stage.net.advance(1);
             std.Thread.yield() catch {};
         } else return error.TestNoBody;
         try stage.expectBody(a, 1);
@@ -354,9 +356,10 @@ test "proofs checked as jobs and a worker's thread give the same payload, and a 
     testing.allocator.free(stage.body);
     stage.body = try envelope_test.serialized(testing.allocator, slot, root, 30_000, 99);
     try stage.publish(0);
-    for (0..8_000) |_| {
+    for (0..400_000) |turn| {
         if (stage.binding(0).jobBusy() or stage.binding(1).jobBusy()) break;
-        try stage.net.pump();
+        try stage.net.pumpStill();
+        if (turn % 50 == 0) stage.net.advance(1);
     } else return error.TestNoJob;
 }
 

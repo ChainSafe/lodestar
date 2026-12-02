@@ -1282,6 +1282,11 @@ pub const Binding = struct {
     fn answerDecode(self: *Binding) void {
         if (self.job_cancel) return self.endJob();
         const job = &self.bench.job;
+        if (!job.failed and self.decoded_len == self.decoded.len) {
+            self.job_stage = .answering;
+            self.counters.job_waits +|= 1;
+            return;
+        }
         const body: ?Buffer = if (job.failed) null else self.job_body.?;
         const rebuilt: []const jobs.Chunk = if (job.failed) &.{} else job.rebuilt[0..job.n];
         const result = self.node.onDecoded(job.token, body, rebuilt, self.clock_ns, self.catalog()) catch |err| {
@@ -1499,7 +1504,7 @@ pub const Binding = struct {
         for (0..cap.max_deliveries + 1) |_| {
             if (self.bodies_len == self.bodies.len) break;
             const delivery = self.node.popDelivery() orelse break;
-            const id = self.forgetDecoded(&delivery.object).?;
+            const id = self.forgetDecoded(&delivery.object) orelse self.whole.contentId(delivery.object.bytes());
             self.bodies[self.bodies_len] = .{ .token = delivery.token, .buffer = delivery.object, .id = id };
             self.bodies_len += 1;
         } else unreachable;
