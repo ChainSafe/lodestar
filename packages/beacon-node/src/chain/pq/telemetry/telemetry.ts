@@ -3,15 +3,20 @@ import os from "node:os";
 import {BeaconConfig} from "@lodestar/config";
 import {ForkName} from "@lodestar/params";
 import {computeTimeAtSlot} from "@lodestar/state-transition";
-import {CommitteeIndex, Slot} from "@lodestar/types";
+import {CommitteeIndex, RootHex, Slot, pq} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
+import {PqAggregateAttempt, getAggregateMetadata, getGossipId} from "./aggregate.js";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION, PqTelemetryMetrics} from "./exporter.js";
 import {
   DropReason,
+  DutyOutcome,
   MergeWorkload,
+  Message,
+  NOT_EXPOSED,
+  NOT_REACHED,
   OperationOutcome,
-  Point,
   PqEvent,
+  PqPublishObserver,
   PqTelemetryExporter,
   ReadyKind,
   Reason,
@@ -28,8 +33,23 @@ const CONTEXT_ID = "context-1";
 const CONTEXT_ANNOUNCE_INTERVAL_MS = 10 * 60 * 1000;
 /** Duties and merge sequences of slots this far behind the newest are forgotten */
 const SLOTS_RETAINED = 64;
-const NOT_EXPOSED: Point = {missing: "not_exposed"};
-const NOT_REACHED: Point = {missing: "not_reached"};
+
+type Duty = {
+  kind: "committee" | "proposal";
+  slot: Slot;
+  /** When its aggregate or its block is due */
+  dueUnixNs: string;
+  completed: boolean;
+  /** What is known of it for the record of how it ends */
+  fields: RecordData;
+};
+
+/** The attestations of a block, as the pool hands them to its producer */
+type PackedAttestations = {
+  attestations: pq.Attestation[];
+  proof: Uint8Array;
+  source: "prepared" | "merged" | "empty" | "late";
+};
 
 export type PqTelemetryOpts = {
   nodeId: string;
@@ -42,8 +62,8 @@ export type PqTelemetryOpts = {
 };
 
 /**
- * The `pq.*` measurement events of this node: its duties as an aggregator and a proposer, and
- * the proofs it makes for them.
+ * The `pq.*` measurement events of this node: its duties as an aggregator and a proposer, the
+ * proofs it makes for them, and the aggregates it takes from gossip and publishes.
  *
  * A proof is timed around the call into the leanVM addon, which holds whatever the proof waited
  * behind another: the addon does not expose when the prover itself starts and ends.
@@ -55,7 +75,11 @@ export class PqTelemetry {
   private readonly context: TelemetryRecord;
   private readonly announce: NodeJS.Timeout;
   private readonly exporter: PqTelemetryExporter;
-  private readonly dutySlots = new Map<string, Slot>();
+  private readonly duties = new Map<string, Duty>();
+  /** What made a proof the pool holds: an operation of this node, or a message from gossip */
+  private readonly proofSources = new WeakMap<Uint8Array, Ref | Message>();
+  /** By the bytes of the message, which the network processor and the gossip handler both hold */
+  private readonly aggregateAttempts = new WeakMap<Uint8Array, PqAggregateAttempt>();
   private readonly mergeAttempts = new Map<Slot, number>();
   private eventSeq = 0;
   private refCount = 0;
@@ -89,11 +113,24 @@ export class PqTelemetry {
       gossip_id_algorithm: "sha256(MESSAGE_DOMAIN_VALID_SNAPPY + uint64(len(topic)) + topic + uncompressed)[:20]",
       instrumentation_revision: `${INSTRUMENTATION_SCOPE}/${INSTRUMENTATION_VERSION}`,
       hooks: {
-        receipt: {code_location: "unavailable: not instrumented", decompression: "unknown", deduplication: "unknown"},
-        validation_start: "unavailable: not instrumented",
-        validation_finish: "unavailable: not instrumented",
-        usable: "unavailable: not instrumented",
-        publish: "unavailable: not instrumented",
+        receipt: {
+          code_location:
+            "NetworkProcessor.onPendingGossipsubMessage, on the main thread: after the network worker handed the " +
+            "message over, before any gate",
+          decompression: "before",
+          deduplication: "before",
+        },
+        validation_start:
+          "before validateGossipAggregateAndProof in the beacon_aggregate_and_proof gossip handler, after SSZ " +
+          "decoding: it holds the cheap gates, the state and committee lookups and the verification of the " +
+          "signatures and the proof. A message dropped before it (a banned peer, the slot range, the wait for an " +
+          "unknown block, a full queue) has a receipt and no summary",
+        validation_finish: "when validateGossipAggregateAndProof returns or throws",
+        usable: "PqAttestationPool.addAggregate returning a new aggregate, on the event loop turn after validation",
+        publish:
+          "Network.publishGossip on the main thread, around the call that hands the serialized message to the " +
+          "network worker: requested to returned holds the hop to the worker and back, snappy compression and " +
+          "gossipsub's publish. Zero recipients are not told from a duplicate gossipsub suppressed",
         backend_start: "unavailable: the leanVM addon does not expose it",
         backend_finish: "unavailable: the leanVM addon does not expose it",
         backend_scope: "unavailable: the leanVM addon does not expose the native call",
@@ -101,8 +138,8 @@ export class PqTelemetry {
           "aggregateXmssSignatures of @lodestar/native/leanvm, from call to settlement: input copy, the libuv " +
           "worker queue, the wait behind another proof and lean_vm::aggregate",
         proof_verify_scope: "unavailable: not instrumented",
-        validation_batching: "unknown",
-        validation_batch: "unavailable: not instrumented",
+        validation_batching: "individual",
+        validation_batch: "not applicable: an aggregate is validated, and its proof verified, in a call of its own",
       },
       unavailable: ["prover_revision"],
     });
@@ -121,32 +158,190 @@ export class PqTelemetry {
    * aggregator's in the aggregation committee: without it, the first's times are given.
    */
   committeeDuty(slot: Slot, committeeIndex: CommitteeIndex, committeeMembers: number, position?: number): Ref {
-    const id = `committee:${slot}:${committeeIndex}`;
-    if (!this.dutySlots.has(id)) {
+    const id = committeeDutyId(slot, committeeIndex);
+    if (!this.duties.has(id)) {
       const slotStartMs = computeTimeAtSlot(this.config, slot, this.opts.genesisTime) * 1000;
-      this.schedule(id, slot, {
-        kind: "committee",
-        collection_unix_ns: msToNs(slotStartMs + this.config.getAggregationCutoffMs(ForkName.pq, position ?? 0)),
-        broadcast_unix_ns: msToNs(slotStartMs + this.config.getAggregateDueMs(ForkName.pq, position ?? 0)),
-        committee_index: committeeIndex,
-        committee_members: committeeMembers,
-        committees_per_slot: this.opts.getCommitteesPerSlot(slot),
-        ...(position === undefined ? {} : {aggregator_position: position}),
-      });
+      const broadcastUnixNs = msToNs(slotStartMs + this.config.getAggregateDueMs(ForkName.pq, position ?? 0));
+      this.schedule(
+        id,
+        {
+          kind: "committee",
+          slot,
+          dueUnixNs: broadcastUnixNs,
+          completed: false,
+          fields: {collection_closed: NOT_REACHED},
+        },
+        {
+          collection_unix_ns: msToNs(slotStartMs + this.config.getAggregationCutoffMs(ForkName.pq, position ?? 0)),
+          broadcast_unix_ns: broadcastUnixNs,
+          committee_index: committeeIndex,
+          committee_members: committeeMembers,
+          committees_per_slot: this.opts.getCommitteesPerSlot(slot),
+          ...(position === undefined ? {} : {aggregator_position: position}),
+        }
+      );
     }
     return this.ref(id);
   }
 
   /** The duty of this node's proposer of a slot, made known if it is not */
   proposalDuty(slot: Slot): Ref {
-    const id = `proposal:${slot}`;
-    if (!this.dutySlots.has(id)) {
-      this.schedule(id, slot, {
-        kind: "proposal",
-        proposal_unix_ns: msToNs(computeTimeAtSlot(this.config, slot, this.opts.genesisTime) * 1000),
-      });
+    const id = proposalDutyId(slot);
+    if (!this.duties.has(id)) {
+      const proposalUnixNs = msToNs(computeTimeAtSlot(this.config, slot, this.opts.genesisTime) * 1000);
+      this.schedule(
+        id,
+        {kind: "proposal", slot, dueUnixNs: proposalUnixNs, completed: false, fields: {}},
+        {proposal_unix_ns: proposalUnixNs}
+      );
     }
     return this.ref(id);
+  }
+
+  /**
+   * The single attestations of a committee as its aggregator's proof takes them: `signers` of them,
+   * all of one attestation data
+   */
+  closeCollection(slot: Slot, committeeIndex: CommitteeIndex, committeeMembers: number, signers: number): void {
+    this.committeeDuty(slot, committeeIndex, committeeMembers);
+    const duty = this.duties.get(committeeDutyId(slot, committeeIndex));
+    if (duty && !duty.completed) {
+      duty.fields = {collection_closed: this.now(), available_signers: signers, selected_signers: signers};
+    }
+  }
+
+  /**
+   * The duty of a committee's aggregator ends without an aggregate to publish: the pool has no
+   * attestation for it (`no_inputs`), or an aggregate seen has every attester (`suppressed`).
+   * Nothing if the duty is not this node's.
+   */
+  endCommitteeDuty(slot: Slot, committeeIndex: CommitteeIndex, outcome: "no_inputs" | "suppressed"): void {
+    const id = committeeDutyId(slot, committeeIndex);
+    const duty = this.duties.get(id);
+    if (duty) this.completeDuty(id, duty, outcome, outcome === "no_inputs" ? "no_inputs" : "already_covered", false);
+  }
+
+  /**
+   * The attestations picked for the block of a slot on `parentRoot`. Without any, the duty ends
+   * here; with some, when the block is published.
+   */
+  proposalSelected(slot: Slot, parentRoot: RootHex, {attestations, proof, source}: PackedAttestations): void {
+    const id = proposalDutyId(slot);
+    this.proposalDuty(slot);
+    const duty = this.duties.get(id);
+    if (!duty || duty.completed) return;
+
+    const selectionTime = this.now();
+    const claimsBySlot = new Map<Slot, number>();
+    for (const {data, aggregationBits} of attestations) {
+      claimsBySlot.set(data.slot, (claimsBySlot.get(data.slot) ?? 0) + aggregationBits.getTrueBitIndexes().length);
+    }
+    const proofSource = this.proofSources.get(proof);
+    duty.fields = {
+      selection_time: selectionTime,
+      parent_root: parentRoot,
+      selected_operations: proofSource && "id" in proofSource ? [proofSource] : [],
+      reused_messages: proofSource && "gossip_id" in proofSource ? [proofSource] : [],
+      attestation_records: attestations.length,
+      claims_by_slot: Array.from(claimsBySlot, ([voteSlot, claims]) => ({slot: voteSlot, claims})).sort(
+        (a, b) => a.slot - b.slot
+      ),
+    };
+    if (source === "empty") {
+      this.completeDuty(id, duty, "empty", "no_inputs", false, selectionTime);
+    } else if (source === "late") {
+      this.completeDuty(id, duty, "unavailable", "deadline", true, selectionTime);
+    }
+  }
+
+  /**
+   * For the publish of the block of a slot: ends the duty of its proposer, if it is this node's
+   * and its attestations were picked here
+   */
+  proposalPublication(slot: Slot): PqPublishObserver | undefined {
+    const id = proposalDutyId(slot);
+    const duty = this.duties.get(id);
+    if (!duty || duty.completed || !("selection_time" in duty.fields)) return undefined;
+
+    let requested: TimePoint | null = null;
+    return {
+      requested: () => {
+        requested = this.now();
+      },
+      returned: () => {
+        const at = requested ?? this.now();
+        this.completeDuty(id, duty, "published", "none", isAfter(at, duty.dueUnixNs), this.now(), {published_at: at});
+      },
+      failed: () => this.completeDuty(id, duty, "failed", "other", false),
+    };
+  }
+
+  /**
+   * For the publish of an aggregate: records it, and ends the duty of its committee's aggregator
+   * if it is this node's
+   */
+  aggregatePublication({message}: pq.SignedAggregateAndProof): PqPublishObserver {
+    const publication = this.newRef("publication");
+    const committeeIndex = message.aggregate.committeeBits.getSingleTrueBit();
+    const dutyId = committeeIndex === null ? null : committeeDutyId(message.aggregate.data.slot, committeeIndex);
+    const duty = dutyId === null ? undefined : this.duties.get(dutyId);
+    const dutyRef = dutyId !== null && duty ? {duty: this.ref(dutyId), duty_revision: 0} : {};
+
+    let published: {topic: string; data: Uint8Array; requested: TimePoint} | null = null;
+    const end = (outcome: "accepted" | "failed", reason: Reason, fields: RecordData = {}): void => {
+      if (published === null) return;
+      const {topic, data, requested} = published;
+      const returned = this.now();
+      this.emit(
+        PqEvent.aggregatePublished,
+        {
+          message: {topic, gossip_id: getGossipId(topic, data)},
+          publication,
+          requested,
+          returned,
+          outcome,
+          reason,
+          ...dutyRef,
+          ...fields,
+          // The committee was read when the aggregate was validated, which this path does not see
+          ...getAggregateMetadata(message, data.length, {missing: "not_exposed"}),
+        },
+        returned
+      );
+      if (dutyId === null || !duty) return;
+      if (outcome === "accepted") {
+        this.completeDuty(dutyId, duty, "published", reason, isAfter(requested, duty.dueUnixNs), returned, {
+          publication,
+          published_at: requested,
+        });
+      } else {
+        this.completeDuty(dutyId, duty, "failed", reason, false, returned, {publication});
+      }
+    };
+
+    return {
+      requested: (topic, data) => {
+        published = {topic, data, requested: this.now()};
+      },
+      returned: (recipients) =>
+        end("accepted", recipients === 0 ? "accepted_zero_recipients" : "none", {recipient_count: recipients}),
+      failed: () => end("failed", "other"),
+    };
+  }
+
+  /** An aggregate from gossip, as the network hands it over. `data` is its uncompressed message. */
+  aggregateReceived(topic: string, gossipId: string, data: Uint8Array): void {
+    this.aggregateAttempts.set(data, new PqAggregateAttempt(this, {topic, gossip_id: gossipId}));
+  }
+
+  /** What `aggregateReceived` began for the message of these bytes */
+  aggregateAttempt(data: Uint8Array): PqAggregateAttempt | undefined {
+    return this.aggregateAttempts.get(data);
+  }
+
+  /** Remembers what made a proof the pool holds, for the proposal that takes it as it is */
+  noteProof(proof: Uint8Array, source: Ref | Message): void {
+    this.proofSources.set(proof, source);
   }
 
   /** The proof of a committee's single attestations, for its aggregator */
@@ -211,16 +406,47 @@ export class PqTelemetry {
     await this.exporter.close();
   }
 
-  private schedule(id: string, slot: Slot, fields: RecordData): void {
-    this.dutySlots.set(id, slot);
-    for (const [knownId, knownSlot] of this.dutySlots) {
-      if (knownSlot + SLOTS_RETAINED < slot) this.dutySlots.delete(knownId);
+  private schedule(id: string, duty: Duty, fields: RecordData): void {
+    const {kind, slot} = duty;
+    this.duties.set(id, duty);
+    for (const [knownId, known] of this.duties) {
+      if (known.slot + SLOTS_RETAINED < slot) this.duties.delete(knownId);
     }
     for (const proposalSlot of this.mergeAttempts.keys()) {
       if (proposalSlot + SLOTS_RETAINED < slot) this.mergeAttempts.delete(proposalSlot);
     }
     const known = this.now();
-    this.emit(PqEvent.dutyScheduled, {duty: this.ref(id), revision: 0, slot, known, ...fields}, known);
+    this.emit(PqEvent.dutyScheduled, {duty: this.ref(id), revision: 0, kind, slot, known, ...fields}, known);
+  }
+
+  /** Ends a duty, once: what ends it first is what it came to */
+  private completeDuty(
+    id: string,
+    duty: Duty,
+    outcome: DutyOutcome,
+    reason: Reason,
+    late: boolean,
+    terminal: TimePoint = this.now(),
+    fields: RecordData = {}
+  ): void {
+    if (duty.completed) return;
+    duty.completed = true;
+    this.emit(
+      PqEvent.dutyCompleted,
+      {
+        duty: this.ref(id),
+        revision: 0,
+        kind: duty.kind,
+        slot: duty.slot,
+        terminal,
+        outcome,
+        reason,
+        late,
+        ...duty.fields,
+        ...fields,
+      },
+      terminal
+    );
   }
 
   private ref(id: string): Ref {
@@ -248,6 +474,7 @@ export class PqOperation {
     try {
       const proven = await prove();
       const finished = this.telemetry.now();
+      this.telemetry.noteProof(proven.proof, this.admitted.operation as Ref);
       this.complete(callerStarted, finished, "success", "none", {
         ready: finished,
         ready_kind: readyKind,
@@ -314,6 +541,18 @@ export class PqMergePlan {
       plan_call_index: ++this.calls,
     });
   }
+}
+
+function committeeDutyId(slot: Slot, committeeIndex: CommitteeIndex): string {
+  return `committee:${slot}:${committeeIndex}`;
+}
+
+function proposalDutyId(slot: Slot): string {
+  return `proposal:${slot}`;
+}
+
+function isAfter(at: TimePoint, unixNs: string): boolean {
+  return BigInt(at.unix_ns) > BigInt(unixNs);
 }
 
 function msToNs(ms: number): string {

@@ -3,7 +3,12 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import Ajv2020Pkg from "ajv/dist/2020.js";
 import {beforeEach, describe, expect, it} from "vitest";
+import {BitArray} from "@chainsafe/ssz";
 import {createBeaconConfig, createChainForkConfig, defaultChainConfig} from "@lodestar/config";
+import {MAX_COMMITTEES_PER_SLOT_PQ} from "@lodestar/params";
+import {pq, ssz} from "@lodestar/types";
+import {AttestationError, AttestationErrorCode, GossipAction} from "../../../../../src/chain/errors/index.js";
+import {InsertOutcome} from "../../../../../src/chain/opPools/types.js";
 import {
   PqEvent,
   PqTelemetry,
@@ -11,9 +16,13 @@ import {
   PqTelemetryMetrics,
   TelemetryRecord,
   getErrorType,
+  getGossipId,
   readOtlpEnv,
   toLogAttributes,
 } from "../../../../../src/chain/pq/telemetry/index.js";
+import {msgIdFn, msgIdToStrFn} from "../../../../../src/network/gossip/encoding.js";
+import {GossipType} from "../../../../../src/network/gossip/interface.js";
+import {GossipTopicCache, stringifyGossipTopic} from "../../../../../src/network/gossip/topic.js";
 
 // The schema of ethDreamer/pq-measurement-spec at fd8882275626cbcf743ec0fd12d4529c0964b516
 const schemaPath = path.join(
@@ -156,6 +165,288 @@ describe("PqTelemetry", () => {
     expect(workloads[2].plan).not.toEqual(workloads[0].plan);
     expect(workloads[2].sequence).toEqual(workloads[0].sequence);
     expect(records.filter((record) => record.event_name === PqEvent.dutyScheduled)).toHaveLength(1);
+  });
+
+  const topic = "/eth2/01020304/beacon_aggregate_and_proof/ssz_snappy";
+  const gossipId = `0x${"ab".repeat(20)}`;
+
+  /** An aggregate of committee 1 of slot 10, of a committee of ten with the attesters at 0, 3 and 9 */
+  function getAggregate(): {signed: pq.SignedAggregateAndProof; bytes: Uint8Array} {
+    const signed = ssz.pq.SignedAggregateAndProof.defaultValue();
+    const {aggregate} = signed.message;
+    aggregate.data.slot = 10;
+    aggregate.aggregationBits = BitArray.fromBoolArray(Array.from({length: 10}, (_, i) => [0, 3, 9].includes(i)));
+    aggregate.committeeBits = BitArray.fromSingleBit(MAX_COMMITTEES_PER_SLOT_PQ, 1);
+    signed.message.proof = new Uint8Array(1234).fill(7);
+    return {signed, bytes: ssz.pq.SignedAggregateAndProof.serialize(signed)};
+  }
+
+  function dataOf(event: PqEvent): Record<string, unknown>[] {
+    return records.filter((record) => record.event_name === event).map((record) => record.data);
+  }
+
+  it("records an aggregate from gossip, from its receipt to the pool", () => {
+    const {signed, bytes} = getAggregate();
+    telemetry.aggregateReceived(topic, gossipId, bytes);
+    const attempt = telemetry.aggregateAttempt(bytes);
+    attempt?.onQueued();
+    attempt?.onValidationStart(signed, bytes.length);
+    attempt?.onValidated(10);
+    expect(dataOf(PqEvent.aggregateProcessed)).toHaveLength(0);
+    attempt?.onPool(InsertOutcome.Aggregated);
+    // What ends it first is what it came to
+    attempt?.onPoolError();
+
+    expectValid();
+    const [received] = dataOf(PqEvent.aggregateReceived);
+    const [processed] = dataOf(PqEvent.aggregateProcessed);
+    expect(dataOf(PqEvent.aggregateProcessed)).toHaveLength(1);
+    expect(received.message).toEqual({topic, gossip_id: gossipId});
+    expect(processed).toMatchObject({
+      message: received.message,
+      attempt: received.attempt,
+      receipt_attempt: received.attempt,
+      validation_outcome: "accepted",
+      pool_outcome: "inserted",
+      reason: "none",
+      terminal_stage: "pool",
+      metadata_status: "decoded",
+      vote: {
+        slot: 10,
+        committee_index: 1,
+        signers: 3,
+        aggregation_bits: {bit_length: 10, ssz: "0x0906"},
+        committee: {members: 10, state_root: {missing: "not_exposed"}},
+      },
+      sizes: {ssz_bytes: bytes.length, compressed_payload_bytes: {missing: "not_exposed"}, proof_bytes: 1234},
+    });
+    for (const point of ["queued", "started", "finished", "usable"]) {
+      expect(processed[point], point).toHaveProperty("mono_ns");
+    }
+  });
+
+  it("records what a refused aggregate came to", () => {
+    const refusals: [unknown, string, string, string | null][] = [
+      [
+        new AttestationError(GossipAction.IGNORE, {
+          code: AttestationErrorCode.ATTESTERS_ALREADY_KNOWN,
+          targetEpoch: 0,
+          aggregateRoot: "0x",
+        }),
+        "ignored",
+        "already_covered",
+        null,
+      ],
+      [
+        new AttestationError(GossipAction.REJECT, {code: AttestationErrorCode.INVALID_SIGNATURE}),
+        "rejected",
+        "invalid",
+        "invalid",
+      ],
+      [Error("not of validation"), "error", "other", "other"],
+    ];
+    for (const [error] of refusals) {
+      const {signed, bytes} = getAggregate();
+      telemetry.aggregateReceived(topic, gossipId, bytes);
+      const attempt = telemetry.aggregateAttempt(bytes);
+      attempt?.onQueued();
+      attempt?.onValidationStart(signed, bytes.length);
+      attempt?.onRefused(error);
+    }
+    const malformed = new Uint8Array(8);
+    telemetry.aggregateReceived(topic, gossipId, malformed);
+    telemetry.aggregateAttempt(malformed)?.onQueued();
+    telemetry.aggregateAttempt(malformed)?.onMalformed();
+
+    const {signed, bytes} = getAggregate();
+    telemetry.aggregateReceived(topic, gossipId, bytes);
+    telemetry.aggregateAttempt(bytes)?.onValidationStart(signed, bytes.length);
+    telemetry.aggregateAttempt(bytes)?.onValidated(10);
+    telemetry.aggregateAttempt(bytes)?.onPool(InsertOutcome.AlreadyKnown);
+
+    expectValid();
+    const processed = records.filter((record) => record.event_name === PqEvent.aggregateProcessed);
+    expect(processed).toHaveLength(5);
+    for (const [i, [, outcome, reason, errorType]] of refusals.entries()) {
+      expect(processed[i].data, outcome).toMatchObject({
+        validation_outcome: outcome,
+        pool_outcome: "not_inserted",
+        reason,
+        terminal_stage: "validation",
+        metadata_status: "decoded",
+        usable: {missing: "not_reached"},
+        vote: {committee: {missing: "not_exposed"}},
+      });
+      expect(getErrorType(processed[i]), outcome).toBe(errorType);
+    }
+    expect(processed[3].data).toMatchObject({
+      validation_outcome: "rejected",
+      reason: "decode_error",
+      terminal_stage: "decode",
+      metadata_status: "malformed",
+      started: {missing: "not_reached"},
+    });
+    expect(processed[3].data.vote).toBeUndefined();
+    expect(processed[4].data).toMatchObject({
+      validation_outcome: "accepted",
+      pool_outcome: "already_available",
+      reason: "already_covered",
+      usable: {missing: "not_applicable"},
+    });
+  });
+
+  it("ends the duty of an aggregator with the publish of its aggregate", () => {
+    const {signed, bytes} = getAggregate();
+    telemetry.committeeDuty(10, 1, 10, 0);
+    telemetry.closeCollection(10, 1, 10, 3);
+    const publish = telemetry.aggregatePublication(signed);
+    publish.requested(topic, bytes);
+    publish.returned(5);
+    // A second publish is its own record, of a duty that has ended
+    const again = telemetry.aggregatePublication(signed);
+    again.requested(topic, bytes);
+    again.failed();
+
+    expectValid();
+    const [first, second] = dataOf(PqEvent.aggregatePublished);
+    const completed = dataOf(PqEvent.dutyCompleted);
+    const [scheduled] = dataOf(PqEvent.dutyScheduled);
+    expect(first).toMatchObject({
+      message: {topic, gossip_id: getGossipId(topic, bytes)},
+      outcome: "accepted",
+      reason: "none",
+      recipient_count: 5,
+      duty: scheduled.duty,
+      duty_revision: 0,
+      metadata_status: "decoded",
+      vote: {slot: 10, committee_index: 1, signers: 3, committee: {missing: "not_exposed"}},
+      sizes: {ssz_bytes: bytes.length, proof_bytes: 1234},
+    });
+    expect(second).toMatchObject({outcome: "failed", reason: "other"});
+    expect(second.publication).not.toEqual(first.publication);
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toMatchObject({
+      duty: scheduled.duty,
+      kind: "committee",
+      slot: 10,
+      outcome: "published",
+      reason: "none",
+      // Slot 10 of a chain whose genesis is in the future has not begun
+      late: false,
+      available_signers: 3,
+      selected_signers: 3,
+      publication: first.publication,
+      published_at: first.requested,
+    });
+    expect(completed[0].collection_closed).toHaveProperty("mono_ns");
+    expect(getErrorType(records.filter((record) => record.event_name === PqEvent.aggregatePublished)[1])).toBe("other");
+  });
+
+  it("ends the duty of an aggregator with nothing to publish, if the duty is known", () => {
+    telemetry.endCommitteeDuty(10, 0, "no_inputs");
+    expect(dataOf(PqEvent.dutyCompleted)).toHaveLength(0);
+
+    telemetry.committeeDuty(10, 0, 10, 0);
+    telemetry.committeeDuty(10, 1, 10, 0);
+    telemetry.endCommitteeDuty(10, 0, "no_inputs");
+    telemetry.endCommitteeDuty(10, 0, "suppressed");
+    telemetry.closeCollection(10, 1, 10, 3);
+    telemetry.endCommitteeDuty(10, 1, "suppressed");
+
+    expectValid();
+    expect(dataOf(PqEvent.dutyCompleted)).toMatchObject([
+      {outcome: "no_inputs", reason: "no_inputs", late: false, collection_closed: {missing: "not_reached"}},
+      {outcome: "suppressed", reason: "already_covered", late: false, selected_signers: 3},
+    ]);
+    // An aggregate with zero recipients, of a publish with no duty of this node
+    const {signed, bytes} = getAggregate();
+    signed.message.aggregate.data.slot = 11;
+    const publish = telemetry.aggregatePublication(signed);
+    publish.requested(topic, bytes);
+    publish.returned(0);
+    expectValid();
+    const [published] = dataOf(PqEvent.aggregatePublished);
+    expect(published).toMatchObject({outcome: "accepted", reason: "accepted_zero_recipients", recipient_count: 0});
+    expect(published.duty).toBeUndefined();
+    expect(dataOf(PqEvent.dutyCompleted)).toHaveLength(2);
+  });
+
+  it("ends the duty of a proposer with what it picked, or with its block", async () => {
+    const parentRoot = `0x${"cd".repeat(32)}`;
+    const {signed, bytes} = getAggregate();
+    const attestations = [signed.message.aggregate, {...signed.message.aggregate}];
+
+    telemetry.proposalSelected(20, parentRoot, {attestations: [], proof: new Uint8Array(0), source: "empty"});
+    expect(telemetry.proposalPublication(20)).toBeUndefined();
+    telemetry.proposalSelected(21, parentRoot, {attestations: [], proof: new Uint8Array(0), source: "late"});
+
+    // A proof this node merged
+    const merged = await telemetry
+      .mergePlan(22, [10])
+      .call(2, 0, 1)
+      .run("proposal", async () => ({proof: new Uint8Array(30)}));
+    telemetry.proposalSelected(22, parentRoot, {attestations, proof: merged.proof, source: "prepared"});
+    expect(dataOf(PqEvent.dutyCompleted)).toHaveLength(2);
+    const publish = telemetry.proposalPublication(22);
+    publish?.requested(topic, bytes);
+    publish?.returned(3);
+    expect(telemetry.proposalPublication(22)).toBeUndefined();
+
+    // An aggregate from gossip, taken as it is
+    telemetry.aggregateReceived(topic, gossipId, bytes);
+    telemetry.aggregateAttempt(bytes)?.onValidationStart(signed, bytes.length);
+    telemetry.aggregateAttempt(bytes)?.onValidated(10);
+    telemetry.aggregateAttempt(bytes)?.onPool(InsertOutcome.Aggregated);
+    telemetry.proposalSelected(23, parentRoot, {attestations, proof: signed.message.proof, source: "prepared"});
+    const failing = telemetry.proposalPublication(23);
+    failing?.requested(topic, bytes);
+    failing?.failed();
+    // A block of a slot whose attestations were not picked here
+    expect(telemetry.proposalPublication(24)).toBeUndefined();
+
+    expectValid();
+    const [empty, late, published, failed] = dataOf(PqEvent.dutyCompleted);
+    const operation = dataOf(PqEvent.operationCompleted)[0].operation;
+    expect(empty).toMatchObject({
+      kind: "proposal",
+      slot: 20,
+      outcome: "empty",
+      reason: "no_inputs",
+      late: false,
+      parent_root: parentRoot,
+      selected_operations: [],
+      reused_messages: [],
+      attestation_records: 0,
+      claims_by_slot: [],
+    });
+    expect(late).toMatchObject({slot: 21, outcome: "unavailable", reason: "deadline", late: true});
+    expect(published).toMatchObject({
+      slot: 22,
+      outcome: "published",
+      reason: "none",
+      selected_operations: [operation],
+      reused_messages: [],
+      attestation_records: 2,
+      claims_by_slot: [{slot: 10, claims: 6}],
+    });
+    expect(published.published_at).toHaveProperty("mono_ns");
+    expect(failed).toMatchObject({
+      slot: 23,
+      outcome: "failed",
+      reason: "other",
+      selected_operations: [],
+      reused_messages: [{topic, gossip_id: gossipId}],
+    });
+  });
+
+  it("derives the message id gossipsub gives a message", () => {
+    const aggregateTopic = stringifyGossipTopic(config, {
+      type: GossipType.beacon_aggregate_and_proof,
+      boundary: config.getForkBoundaryAtEpoch(0),
+    });
+    const {bytes} = getAggregate();
+    const msgId = msgIdFn(new GossipTopicCache(config), {type: "unsigned", topic: aggregateTopic, data: bytes});
+    expect(getGossipId(aggregateTopic, bytes)).toBe(msgIdToStrFn(msgId));
   });
 
   it("maps a record to log attributes without flattening its structures", () => {

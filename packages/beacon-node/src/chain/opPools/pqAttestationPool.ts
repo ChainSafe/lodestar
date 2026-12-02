@@ -222,6 +222,7 @@ export class PqAttestationPool {
     committeeIndex: CommitteeIndex,
     committee: CommitteeAttestations
   ): Promise<PqAggregate> {
+    this.telemetry?.closeCollection(slot, committeeIndex, committee.committeeSize, committee.signed.size);
     // An aggregate from the network may already prove the same signatures
     const bits = signedBits(committee);
     const proven = committee.aggregates.find(({aggregationBits}) => isSameBits(aggregationBits, bits));

@@ -18,6 +18,7 @@ import {
   Attestation,
   Root,
   RootHex,
+  SignedAggregateAndProof,
   SignedBeaconBlock,
   SingleAttestation,
   Slot,
@@ -903,13 +904,28 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       seenTimestampSec,
     }: GossipHandlerParamGeneric<GossipType.beacon_aggregate_and_proof>) => {
       const {serializedData} = gossipData;
+      const pqAttempt = chain.pqTelemetry?.aggregateAttempt(serializedData);
       let validationResult: AggregateAndProofValidationResult;
-      const signedAggregateAndProof = sszDeserialize(topic, serializedData);
+      let signedAggregateAndProof: SignedAggregateAndProof;
+      try {
+        signedAggregateAndProof = sszDeserialize(topic, serializedData);
+      } catch (e) {
+        pqAttempt?.onMalformed();
+        throw e;
+      }
       const {fork} = topic.boundary;
 
       try {
+        if ("proof" in signedAggregateAndProof.message) {
+          pqAttempt?.onValidationStart(
+            signedAggregateAndProof as SignedAggregateAndProof<ForkName.pq>,
+            serializedData.length
+          );
+        }
         validationResult = await validateGossipAggregateAndProof(fork, chain, signedAggregateAndProof, serializedData);
+        pqAttempt?.onValidated(validationResult.committeeValidatorIndices.length);
       } catch (e) {
+        pqAttempt?.onRefused(e);
         if (e instanceof AttestationError && e.action === GossipAction.REJECT) {
           chain.persistInvalidSszValue(
             sszTypesFor(fork).SignedAggregateAndProof,
@@ -948,6 +964,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
                   committeeValidatorIndices
                 );
           metrics?.opPool.aggregatedAttestationPool.gossipInsertOutcome.inc({insertOutcome});
+          pqAttempt?.onPool(insertOutcome);
 
           if (!options.dontSendGossipAttestationsToForkchoice) {
             chain.forkChoice.onAttestation(indexedAttestation, attDataRootHex);
@@ -955,6 +972,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
 
           chain.emitter.emit(routes.events.EventType.attestation, signedAggregateAndProof.message.aggregate);
         } catch (e) {
+          pqAttempt?.onPoolError();
           logger.debug(
             "Error handling gossip aggregate and proof",
             {

@@ -1189,6 +1189,7 @@ export async function produceCommonBlockBody<T extends BlockType>(
       getPqAttestationFilters(currentState, slot),
       Math.max(mergeDeadlineMs - Date.now(), 0)
     );
+    this.pqTelemetry?.proposalSelected(slot, parentBlock.blockRoot, packed);
     if (packed.source === "late") {
       this.logger.warn("Proposing without attestations: their proofs did not merge in time", {slot});
     } else {

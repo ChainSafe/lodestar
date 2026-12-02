@@ -1894,6 +1894,7 @@ export function getValidatorApi(
       if (config.getForkName(slot) === ForkName.pq) {
         const proven = await chain.pqAttestationPool.getAggregate(slot, dataRootHex, committeeIndex);
         if (!proven) {
+          chain.pqTelemetry?.endCommitteeDuty(slot, committeeIndex, "no_inputs");
           throw new ApiError(
             404,
             `No attestation to aggregate for slot=${slot}, dataRoot=${dataRootHex}, committeeIndex=${committeeIndex}`
@@ -1909,6 +1910,7 @@ export function getValidatorApi(
             aggregationBits
           )
         ) {
+          chain.pqTelemetry?.endCommitteeDuty(slot, committeeIndex, "suppressed");
           throw new AggregateAlreadySeen(
             `An aggregate seen includes every attester for slot=${slot}, dataRoot=${dataRootHex}, committeeIndex=${committeeIndex}`
           );

@@ -77,6 +77,7 @@ export class PqBlockPreparer {
         onHead = await getPqBlockHead(this.chain, blockSlot, onHead);
         // The proposer of the slot may change with the head
         if (this.chain.beaconProposerCache.has(onHead.proposerIndex)) {
+          this.chain.pqTelemetry?.proposalDuty(blockSlot);
           await this.chain.pqAttestationPool.prepareBlock(blockSlot, onHead.filters, slotStartMs - Date.now());
         }
         await sleep(PREPARE_INTERVAL_MS, this.signal);

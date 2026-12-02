@@ -22,7 +22,12 @@ export type DropReason = "queue_full" | "export_failed" | "shutdown";
 export type TimePoint = {process_id: string; unix_ns: string; mono_ns: string};
 export type Missing<R extends string> = {missing: R};
 export type Point = TimePoint | Missing<"not_reached" | "not_exposed" | "not_applicable">;
+export const NOT_EXPOSED: Point = {missing: "not_exposed"};
+export const NOT_REACHED: Point = {missing: "not_reached"};
+export const NOT_APPLICABLE: Point = {missing: "not_applicable"};
 export type Ref = {process_id: string; id: string};
+/** A gossip message, by the topic it is on and its message id */
+export type Message = {topic: string; gossip_id: string};
 
 export type Reason =
   | "none"
@@ -73,6 +78,17 @@ export type Workload = CommitteeWorkload | MergeWorkload;
 export type OperationOutcome = "success" | "failed" | "expired" | "cancelled" | "discarded_late";
 export type ReadyKind = "committee" | "intermediate" | "proposal" | "reusable";
 
+export type DutyOutcome =
+  | "published"
+  | "suppressed"
+  | "no_inputs"
+  | "empty"
+  | "unavailable"
+  | "failed"
+  | "cancelled"
+  | "superseded"
+  | "missed_deadline";
+
 export type RecordData = Record<string, unknown>;
 
 export type TelemetryRecord = {
@@ -92,4 +108,11 @@ export type TelemetryRecord = {
 export interface PqTelemetryExporter {
   export(record: TelemetryRecord): void;
   close(): Promise<void>;
+}
+
+/** Told of one publish to the network: when it is asked for, and what comes of it */
+export interface PqPublishObserver {
+  requested(topic: string, data: Uint8Array): void;
+  returned(recipients: number): void;
+  failed(): void;
 }

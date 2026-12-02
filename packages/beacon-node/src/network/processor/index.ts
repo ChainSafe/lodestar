@@ -1,6 +1,6 @@
 import {TopicValidatorResult} from "@libp2p/gossipsub";
 import {routes} from "@lodestar/api";
-import {ForkSeq, NUMBER_OF_COLUMNS, isForkPostGloas} from "@lodestar/params";
+import {ForkName, ForkSeq, NUMBER_OF_COLUMNS, isForkPostGloas} from "@lodestar/params";
 import {computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {RootHex, Slot, SlotRootHex} from "@lodestar/types";
 import {Logger, MapDef, mapValues, sleep} from "@lodestar/utils";
@@ -450,6 +450,9 @@ export class NetworkProcessor {
 
   private onPendingGossipsubMessage = (message: PendingGossipsubMessage): void => {
     const topicType = message.topic.type;
+    if (topicType === GossipType.beacon_aggregate_and_proof && message.topic.boundary.fork === ForkName.pq) {
+      this.chain.pqTelemetry?.aggregateReceived(message.msg.topic, message.msgId, message.msg.data);
+    }
     if (this.fatalPeers.has(message.propagationSource)) {
       this.metrics?.networkProcessor.gossipValidationError.inc({topic: topicType, error: GossipErrorCode.FATAL_PEER});
       // No need to report the dropped job to gossip. It will be eventually pruned from the mcache
@@ -788,6 +791,9 @@ export class NetworkProcessor {
   private pushPendingGossipsubMessageToQueue(message: PendingGossipsubMessage): void {
     const topicType = message.topic.type;
     message.queueAddedMs = Date.now();
+    if (topicType === GossipType.beacon_aggregate_and_proof) {
+      this.chain.pqTelemetry?.aggregateAttempt(message.msg.data)?.onQueued();
+    }
     const droppedCount = this.gossipQueues[topicType].add(message);
     if (droppedCount) {
       // No need to report the dropped job to gossip. It will be eventually pruned from the mcache

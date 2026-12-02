@@ -5,7 +5,7 @@ import {peerIdFromPrivateKey} from "@libp2p/peer-id";
 import {routes} from "@lodestar/api";
 import {BeaconConfig} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
-import {ForkSeq} from "@lodestar/params";
+import {ForkName, ForkSeq} from "@lodestar/params";
 import {ResponseIncoming} from "@lodestar/reqresp";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {
@@ -33,6 +33,7 @@ import {
 import {defer, prettyPrintIndices, sleep} from "@lodestar/utils";
 import {BlockInputSource} from "../chain/blocks/blockInput/types.js";
 import {ChainEvent, IBeaconChain} from "../chain/index.js";
+import {PqPublishObserver} from "../chain/pq/telemetry/index.js";
 import {computeSubnetForDataColumnSidecar} from "../chain/validation/dataColumnSidecar.js";
 import {GoodByeReasonCode} from "../constants/index.js";
 import {IBeaconDb} from "../db/interface.js";
@@ -376,7 +377,12 @@ export class Network implements INetwork {
     const epoch = computeEpochAtSlot(signedBlock.message.slot);
     const boundary = this.config.getForkBoundaryAtEpoch(epoch);
 
-    return this.publishGossip<GossipType.beacon_block>({type: GossipType.beacon_block, boundary}, signedBlock);
+    return this.publishGossip<GossipType.beacon_block>(
+      {type: GossipType.beacon_block, boundary},
+      signedBlock,
+      undefined,
+      boundary.fork === ForkName.pq ? this.chain.pqTelemetry?.proposalPublication(signedBlock.message.slot) : undefined
+    );
   }
 
   async publishDataColumnSidecar(
@@ -409,7 +415,11 @@ export class Network implements INetwork {
 
     return this.publishGossip<GossipType.beacon_aggregate_and_proof>(
       {type: GossipType.beacon_aggregate_and_proof, boundary},
-      aggregateAndProof
+      aggregateAndProof,
+      undefined,
+      boundary.fork === ForkName.pq
+        ? this.chain.pqTelemetry?.aggregatePublication(aggregateAndProof as SignedAggregateAndProof<ForkName.pq>)
+        : undefined
     );
   }
 
@@ -568,7 +578,8 @@ export class Network implements INetwork {
   private async publishGossip<K extends GossipType>(
     topic: GossipTopicMap[K],
     object: GossipTypeMap[K],
-    opts?: PublishOpts
+    opts?: PublishOpts,
+    observer?: PqPublishObserver
   ): Promise<number> {
     const topicStr = stringifyGossipTopic(this.config, topic);
     const sszType = getGossipSSZType(topic);
@@ -579,7 +590,15 @@ export class Network implements INetwork {
       allowPublishToZeroTopicPeers: gossipTopicAllowPublishToZeroPeers[topic.type] ? true : undefined,
       ...opts,
     };
-    const sentPeers = await this.core.publishGossip(topicStr, messageData, publishOpts);
+    observer?.requested(topicStr, messageData);
+    let sentPeers: number;
+    try {
+      sentPeers = await this.core.publishGossip(topicStr, messageData, publishOpts);
+    } catch (e) {
+      observer?.failed();
+      throw e;
+    }
+    observer?.returned(sentPeers);
 
     this.logger.verbose("Publish to topic", {topic: topicStr, sentPeers, currentSlot: this.clock.currentSlot});
     return sentPeers;
