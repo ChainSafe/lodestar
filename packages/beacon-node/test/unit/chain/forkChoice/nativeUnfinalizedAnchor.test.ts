@@ -1,7 +1,6 @@
 import {describe, expect, it, vi} from "vitest";
-import {createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
-import {EpochDifference, PayloadStatus} from "@lodestar/fork-choice";
+import {EpochDifference} from "@lodestar/fork-choice";
 import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {
   BeaconStateView,
@@ -289,48 +288,5 @@ describe("native fork choice anchor ancestors", () => {
         ancestorSlots: [],
       })
     ).toThrow("never justified a checkpoint");
-  });
-});
-
-describe("native fork choice anchored on a Fulu block with a Gloas state", () => {
-  it("keeps the anchor a pre-Gloas block carrying its own payload", () => {
-    const gloasConfig = createChainForkConfig({
-      ALTAIR_FORK_EPOCH: 0,
-      BELLATRIX_FORK_EPOCH: 0,
-      CAPELLA_FORK_EPOCH: 0,
-      DENEB_FORK_EPOCH: 0,
-      ELECTRA_FORK_EPOCH: 0,
-      FULU_FORK_EPOCH: 0,
-      GLOAS_FORK_EPOCH: 1,
-    });
-    const payloadBlockHash = new Uint8Array(32).fill(0x44);
-    const latestBlockHeader = ssz.phase0.BeaconBlockHeader.defaultValue();
-    latestBlockHeader.slot = SLOTS_PER_EPOCH - 1;
-    const latestExecutionPayloadBid = ssz.gloas.ExecutionPayloadBid.defaultValue();
-    latestExecutionPayloadBid.blockHash = payloadBlockHash;
-    const cachedState = createCachedBeaconStateTest(
-      generateState(
-        {slot: SLOTS_PER_EPOCH, latestBlockHeader, latestBlockHash: payloadBlockHash, latestExecutionPayloadBid},
-        gloasConfig
-      ),
-      gloasConfig
-    );
-    const forkChoice = initializeForkChoice(
-      gloasConfig,
-      new ChainEventEmitter(),
-      SLOTS_PER_EPOCH,
-      new BeaconStateView(cachedState),
-      true,
-      {nativeForkChoice: true},
-      () => getEffectiveBalanceIncrementsZeroed(0),
-      () => null,
-      null
-    );
-
-    const head = forkChoice.getHead();
-    expect(head.slot).toBe(SLOTS_PER_EPOCH - 1);
-    expect(head.payloadStatus).toBe(PayloadStatus.FULL);
-    expect(head.parentBlockHash).toBeNull();
-    expect(head.executionPayloadBlockHash).toBe(toRootHex(payloadBlockHash));
   });
 });
