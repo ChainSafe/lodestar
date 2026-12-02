@@ -25,6 +25,8 @@ export type IBuilderCliArgs = LogArgs & {
 
   "bidding.shareBps": number;
   "bidding.fixedCostGwei": number;
+  "bidding.subsidyGwei": number;
+  "bidding.subsidyUntilSlot"?: number;
   "bidding.minValueGwei": number;
   "bidding.maxValueGwei"?: number;
   "bidding.deadlineBps": number;
@@ -131,6 +133,20 @@ export const builderOptions: CliCommandOptions<IBuilderCliArgs> = {
     description: "Fixed amount in gwei deducted from the proposer share of every bid",
     type: "number",
     default: defaultOptions.bidding.fixedCostGwei,
+    group: "bidding",
+  },
+
+  "bidding.subsidyGwei": {
+    description: "Fixed amount in gwei added on top of the proposer share of every bid, paid from the builder balance",
+    type: "number",
+    default: defaultOptions.bidding.subsidyGwei,
+    group: "bidding",
+  },
+
+  "bidding.subsidyUntilSlot": {
+    description:
+      "Only add the subsidy to bids for proposal slots up to and including this slot, e.g. the first slot of a fork, the subsidy applies to every bid if unset",
+    type: "number",
     group: "bidding",
   },
 
