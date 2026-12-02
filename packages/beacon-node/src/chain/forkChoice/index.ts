@@ -224,7 +224,9 @@ export function initializeNativeForkChoice(
   const {blockHeader, checkpoint} = state.computeAnchorCheckpoint();
   const anchorRoot = toRootHex(checkpoint.root);
   const isPostGloas = isStatePostGloas(state);
-  const bid = isPostGloas ? state.latestExecutionPayloadBid : null;
+  // A pre-Gloas block whose state is past the fork carries its own payload, which the first Gloas block extends
+  const bid =
+    isPostGloas && config.getForkSeq(blockHeader.slot) >= ForkSeq.gloas ? state.latestExecutionPayloadBid : null;
   const hasPayload = isStatePostBellatrix(state) && state.isExecutionStateType && state.isMergeTransitionComplete;
   // The state caches the bid of its latest block, except at genesis: the genesis block carries no bid
   const anchorBid = blockHeader.slot === GENESIS_SLOT ? null : bid;
@@ -313,7 +315,7 @@ export function initializeNativeForkChoice(
       : {executionPayloadBlockHash: null, executionStatus: ExecutionStatus.PreMerge}),
 
     dataAvailabilityStatus: DataAvailabilityStatus.PreData,
-    payloadStatus: isPostGloas ? PayloadStatus.PENDING : PayloadStatus.FULL,
+    payloadStatus: bid !== null ? PayloadStatus.PENDING : PayloadStatus.FULL,
     parentBlockHash: bid === null ? null : toRootHex(bid.parentBlockHash),
   };
 
@@ -379,9 +381,11 @@ export function initializeNativeForkChoice(
       unfinalizedAncestors: isFinalizedState ? undefined : unfinalizedAncestors,
       payloadBlockHash: !hasPayload
         ? null
-        : isPostGloas
+        : bid !== null
           ? (anchorBid?.blockHash ?? null)
-          : state.latestExecutionPayloadHeader.blockHash,
+          : isPostGloas
+            ? state.latestBlockHash
+            : state.latestExecutionPayloadHeader.blockHash,
       bidParentBlockHash: anchorBid?.parentBlockHash ?? null,
     },
     metrics,
