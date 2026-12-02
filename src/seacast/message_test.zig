@@ -38,36 +38,19 @@ test "have and want constructors" {
     try testing.expect(message.Want.initProbe(group, bits).probe);
 }
 
-test "queued items name a chunk by its key" {
-    const queued = message.Queued.fromChunk(&chunkAt(4), true);
-    try testing.expect(queued.isChunk());
-    try testing.expect(queued.chunk.group.eql(&group));
-    try testing.expectEqual(@as(u32, 4), queued.chunk.index);
-    try testing.expect(queued.chunk.solicited);
-
-    try testing.expect(!message.Queued.fromJoin(.{}).isChunk());
-    try testing.expect(message.Queued.fromHave(.{}).control == .have);
-    try testing.expect(message.Queued.fromWant(.{}).control == .want);
-    try testing.expect(message.Queued.fromGraft(.{}).control == .graft);
-    try testing.expect(message.Queued.fromPrune(.{}).control == .prune);
-}
-
-test "queue entry constructors and emptiness" {
-    var empty: Entry = .{};
-    try testing.expect(empty.isEmpty());
-    try testing.expect(empty.intoRpc().isEmpty());
-
-    const with_chunk = Entry.fromChunk(chunkAt(1), true);
-    try testing.expect(!with_chunk.isEmpty() and with_chunk.solicited);
-    try testing.expect(!Entry.fromHave(.{}).isEmpty());
-    try testing.expect(!Entry.fromWant(.{}).isEmpty());
-    try testing.expect(!Entry.fromJoin(.{}).isEmpty());
-    try testing.expect(!Entry.fromGraft(.{}).isEmpty());
-    try testing.expect(!Entry.fromPrune(.{}).isEmpty());
-
-    empty.evidence = .{ .group = group, .body = .{} };
-    try testing.expect(!empty.isEmpty());
-    try testing.expect(!empty.intoRpc().isEmpty());
+test "queue entry emptiness" {
+    var entry: Entry = .{};
+    try testing.expect(entry.isEmpty() and entry.intoRpc().isEmpty());
+    entry.evidence = .{ .group = group, .body = .{} };
+    try testing.expect(!entry.isEmpty() and !entry.intoRpc().isEmpty());
+    entry.clear();
+    entry.chunk = chunkAt(1);
+    try testing.expect(!entry.isEmpty());
+    for ([_]message.Control{ .{ .join = .{} }, .{ .have = .{} }, .{ .want = .{} }, .{ .graft = .{} }, .{ .prune = .{} } }) |control| {
+        entry.clear();
+        try entry.pushControl(control);
+        try testing.expect(!entry.isEmpty() and !entry.intoRpc().isEmpty());
+    }
 }
 
 test "push control fills each kind to its limit and then refuses" {

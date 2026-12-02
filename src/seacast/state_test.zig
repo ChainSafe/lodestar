@@ -343,7 +343,7 @@ test "a peer's queue has room across both lanes" {
     var queue = try PeerQueue.init(gpa, 2, 1, 1);
     defer queue.deinit(gpa);
     try testing.expect(queue.isEmpty() and queue.hasRoom());
-    try queue.urgent.pushBack(.{ .item = .fromJoin(.{}), .epoch = 1 });
+    try queue.urgent.pushBack(.{ .item = .{ .control = .{ .join = .{} } }, .epoch = 1 });
     try queue.normal.push(.{ .item = .{ .chunk = .{ .group = group(1), .index = 0, .solicited = false } }, .epoch = 1 });
     try testing.expect(!queue.hasRoom());
     try testing.expectEqual(@as(usize, 2), queue.len());

@@ -1,13 +1,6 @@
-//! The node's timers (rule R2): a fixed number of slots and a binary heap of
-//! them by deadline. A timer armed at the same deadline as another fires
-//! after it.
-//!
-//! Some slots are reserved: `armReserved` takes one of them and `arm` none,
-//! so that a timer the node cannot do without, as its heartbeat's, has its
-//! slot whatever else is armed.
-//!
-//! A slot's generation and the sequence of armings are 64 bits wide and are
-//! not let wrap: at an arming a nanosecond they last five centuries.
+//! The node's timers (rule R2): fixed slots and a binary heap by deadline. Timers armed at
+//! one deadline fire in arming order. `armReserved` takes a reserved slot and `arm` none, so
+//! the heartbeat has its slot whatever else is armed.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -18,8 +11,7 @@ const Timestamp = types.Timestamp;
 
 pub const Error = error{Full};
 
-/// Names one arming of one slot. A token whose timer has fired or been
-/// cancelled matches no timer again, though its slot is armed anew.
+/// Names one arming of one slot: a token whose timer fired or was cancelled matches none again.
 pub const Token = struct {
     slot: u32,
     generation: u64,
@@ -35,8 +27,6 @@ pub fn Timers(comptime Event: type) type {
         heap: []u32,
         free: []u32,
         live: usize = 0,
-        /// Of `live`, the timers in reserved slots, and how many there may
-        /// be.
         reserved_live: usize = 0,
         reserved: usize,
         sequence: u64 = 0,
@@ -87,17 +77,14 @@ pub fn Timers(comptime Event: type) type {
             self.* = undefined;
         }
 
-        /// The timers `arm` may hold at one time.
         pub fn capacity(self: *const Self) usize {
             return self.slots.len - self.reserved;
         }
 
-        /// The timers `arm` holds.
         pub fn len(self: *const Self) usize {
             return self.live - self.reserved_live;
         }
 
-        /// Whether `arm` would refuse.
         pub fn isFull(self: *const Self) bool {
             return self.len() >= self.capacity();
         }
@@ -144,8 +131,7 @@ pub fn Timers(comptime Event: type) type {
             return self.take(deadline, event, false);
         }
 
-        /// Arms a timer in a reserved slot. The caller holds no more of
-        /// them than were reserved.
+        /// The caller holds no more of them than were reserved.
         pub fn armReserved(self: *Self, deadline: Timestamp, event: Event) Token {
             assert(self.reserved_live < self.reserved);
             self.reserved_live += 1;
@@ -172,7 +158,7 @@ pub fn Timers(comptime Event: type) type {
             return self.slots.len - self.live;
         }
 
-        /// The armed slot of `token`. Total: a token may be stale or made up.
+        /// Total: a token may be stale or made up.
         fn armed(self: *const Self, token: Token) ?*Slot {
             if (token.slot >= self.slots.len) return null;
             const slot = &self.slots[token.slot];

@@ -4,7 +4,6 @@ const bitmap = @import("bitmap.zig");
 const Bitmap = bitmap.Bitmap;
 
 pub const Bytes32 = [32]u8;
-/// What a copy of a chunk waits for, as its type names it (`host.Check`).
 pub const Authority = Bytes32;
 
 /// `group (35B: type, key, index LE) || index (4B LE) || content (20B)`
@@ -25,9 +24,8 @@ pub const Timestamp = u64;
 /// Nanoseconds.
 pub const Duration = u64;
 
-/// A secret of the node's. The host draws each one from a CSPRNG when it
-/// boots, and tells it to nobody: a peer that knows one can aim at the
-/// node's draws or at the order of its tables.
+/// Drawn by the host from a CSPRNG at boot and told to nobody: a peer that knows one can
+/// aim at the node's draws or at the order of its tables.
 pub const Secret = u64;
 
 pub const ns_per_ms: Duration = std.time.ns_per_ms;
@@ -71,11 +69,8 @@ pub const GroupId = struct {
     }
 };
 
-/// A `PeerId` with the generation of its connection in the high 32 bits. The
-/// node gives it out with what comes back to it later, and takes nothing back
-/// for a connection that has closed since, though another has its peer id.
-/// A peer id has `maxInt(u32)` generations and is then retired
-/// (`PeerSlab.retired`): no stamp names two connections.
+/// A `PeerId` with its connection's generation in the high 32 bits: a handle of a closed
+/// connection names nothing, though another has its peer id.
 pub const GenerationPeerId = struct {
     value: u64,
 
@@ -144,18 +139,16 @@ pub const Ask = struct {
 
 pub const GroupIndex = struct { GroupId, u32 };
 
-/// What a timer of the node is for. The state it serves keeps the timer's
-/// token: a timer that fires with another token than the one kept is stale.
+/// The state a timer serves keeps its token: one that fires with another token is stale.
 pub const TimerEvent = union(enum) {
     retry_offer: Ask,
-    /// `due`: when the promise's whole wait from its write is over. A
-    /// timer the group's end cut short fires before it.
+    /// `due`: when the promise's whole wait is over. A timer the group's end cut short fires
+    /// before it.
     promise_due: struct { ask: Ask, peer: GenerationPeerId, due: Timestamp },
     ask_parked: Ask,
     /// `generation`: of the group's record when the chunk was written.
     window_timeout: struct { peer: GenerationPeerId, group: GroupId, index: u32, generation: u64 },
     reconsider: GroupId,
-    /// The asks of a group that had no room when they were due.
     retry_group: GroupId,
     /// No peer: nobody could be asked in the first phase.
     resample: struct { group: GroupId, index: u32, peer: ?GenerationPeerId, first: bool },
@@ -163,26 +156,21 @@ pub const TimerEvent = union(enum) {
     heartbeat,
 };
 
-/// A group with the generation of its record: what a job handed to the host
-/// names, so that its result is taken for that record and no later one of
-/// the same id.
+/// A group with the generation of its record: a job's result is taken for that record and
+/// no later one of the same id.
 pub const GroupToken = struct {
     group: GroupId,
     generation: u64,
 };
 
-/// One job handed to the host: a place of the node's and the number of the
-/// handing out, which no other job has. A result is taken for the job its
-/// token names, once (rule R5). `node`: the node that handed it out
-/// (`NodeConfig.instance`); no other takes its result.
+/// `generation`: the number of the handing out, which no other job has (rule R5). `node`:
+/// the node that handed it out (`NodeConfig.instance`); no other takes its result.
 pub const JobToken = struct {
     node: u64,
     slot: u32,
     generation: u64,
 };
 
-/// A group's level 2, handed to the host: the group's record and the number
-/// of the handing out. `node`: as in `JobToken`.
 pub const DecodeToken = struct {
     node: u64,
     group: GroupId,
@@ -190,18 +178,14 @@ pub const DecodeToken = struct {
     job: u64,
 };
 
-/// An object handed to the host for its level 3: the record it was rebuilt
-/// under. `node`: as in `JobToken`.
 pub const DeliveryToken = struct {
     node: u64,
     group: GroupId,
     generation: u64,
 };
 
-/// What `onValidated` did with a verdict. `kept`: the node keeps the
-/// chunk's buffer. `returned`: the verdict was taken and the buffer is the
-/// host's again. `stale`: the token names no job the host has, as one
-/// answered before; nothing changed, and no buffer changed hands.
+/// `kept`: the node keeps the chunk's buffer. `returned`: it is the host's again. `stale`:
+/// the token names no job the host has; nothing changed.
 pub const Validated = enum { kept, returned, stale };
 
 pub const LinkFloor = struct {
@@ -246,7 +230,6 @@ pub const TypeParams = struct {
     max_groups_per_slot: u32 = 4,
 };
 
-/// The capacities every table is allocated with, once.
 pub const CapacityConfig = struct {
     max_peers: usize = 64,
     max_types: usize = 8,
@@ -269,9 +252,8 @@ pub const CapacityConfig = struct {
     max_sent: usize = 64 * 64,
     /// Of `max_sent`, those written to one peer. Null: `peerShare` of it.
     max_sent_per_peer: ?usize = null,
-    /// What one node may hold of the chunks waiting for the domain's word,
-    /// and of those waiting for the host's verdict. Each is cut to
-    /// `peerShare` of the node's limit.
+    /// Per node, of the chunks waiting for the domain's word and for the host's verdict. Each
+    /// is cut to `peerShare` of the node's limit.
     max_deferred_per_peer: usize = 31,
     max_deferred_bytes: usize = 1024 * 12_000,
     max_deferred_bytes_per_peer: usize = 31 * 12_000,
@@ -279,24 +261,19 @@ pub const CapacityConfig = struct {
     max_unverified_per_peer: usize = 31,
     max_unverified_bytes: usize = 1024 * 12_000,
     max_unverified_bytes_per_peer: usize = 31 * 12_000,
-    /// How many nodes it takes to fill a table that peers fill, each at
-    /// its share (rule R10). Null: a majority of `max_peers`, so that fewer
-    /// colluding peers leave room for the rest.
+    /// How many nodes it takes to fill a table that peers fill, each at its share (rule R10).
+    /// Null: a majority of `max_peers`.
     fill_quorum: ?usize = null,
     max_deliveries: usize = 64,
     max_penalties: usize = 256,
     max_unreachable: usize = 256,
     max_evidence: usize = 64,
-    /// Null: one for every record that can own a timer, so that the timers
-    /// run out no sooner than the records.
+    /// Null: one for every record that can own a timer.
     max_timers: ?usize = null,
-    /// The decodes that wait for the host at one time. Null: `max_groups`,
-    /// which every open group's decode has room in.
+    /// Null: `max_groups`.
     max_decode_jobs: ?usize = null,
-    /// The open groups kept for each joined type, which the groups of the
-    /// other types, in any number, do not take (`Groups.typeRoom`). Null:
-    /// half of `max_groups` shared out evenly over `max_types`, the other
-    /// half going to whichever type needs it.
+    /// Open groups kept for each joined type, which the other types' groups do not take. Null:
+    /// half of `max_groups` shared evenly over `max_types`.
     min_groups_per_type: ?usize = null,
 
     pub const JoinedTypes = struct { params: *const TypeParams, count: usize };
@@ -305,24 +282,19 @@ pub const CapacityConfig = struct {
         return @max(1, self.fill_quorum orelse self.max_peers / 2 + 1);
     }
 
-    /// `min_groups_per_type`, and never more than an even share of
-    /// `max_groups`.
     pub fn minGroupsPerType(self: *const CapacityConfig) usize {
         const types_joined = @max(1, self.max_types);
         const even = self.max_groups / types_joined;
         return @min(even, self.min_groups_per_type orelse even / 2);
     }
 
-    /// One node's share of a table of `capacity` that peers fill: it takes
-    /// `fillQuorum` nodes at their shares to fill it. At least one, so a
-    /// table smaller than the quorum is filled by fewer.
+    /// One node's share of a table that peers fill: it takes `fillQuorum` nodes to fill it.
     pub fn peerShare(self: *const CapacityConfig, capacity: usize) usize {
         return @max(1, capacity / self.fillQuorum());
     }
 
-    /// Sizes the tables that grow with the groups: `joined` gives each
-    /// type's parameters with the number of types joined that have them, and
-    /// `slots` how many of the domain's slots a group lives.
+    /// `joined`: each type's parameters with the number of joined types that have them.
+    /// `slots`: how many of the domain's slots a group lives.
     pub fn sizeFor(self: *CapacityConfig, joined: []const JoinedTypes, slots: usize) void {
         var types: usize = 0;
         var groups: usize = 0;
@@ -353,19 +325,9 @@ pub const NodeConfig = struct {
     retry_slack: Duration = millis(5),
     ask_uplink_bps: u64 = 50_000_000,
     park_ttl: Duration = seconds(30),
-    /// A node's record of the asks it left unanswered (`state.Account`):
-    /// a strike each time it is parked for a group, by a promise that ran
-    /// out or a probe that failed, one a group however many of the
-    /// group's promises ran out. Among the announcers of a chunk that
-    /// have proved nothing of its group, one is asked after every one
-    /// with fewer strikes. At `unreliable_strikes` the node is unreliable
-    /// until its record decays: this node puts no repair off for its
-    /// claim, asks it at first contact for no more than its share of
-    /// what it offers, and lets a node that is not unreliable take its
-    /// place among those a group's asks are spread over. No penalty
-    /// comes of the record. A strike lapses every `strike_decay`, and no
-    /// more than twice `unreliable_strikes` are kept. Zero: no record is
-    /// kept.
+    /// Strikes at which a node is unreliable until its record decays: one strike each time it
+    /// is parked for a group. Its claims put no repair off and it is asked after nodes with
+    /// fewer strikes. No penalty comes of it. Zero: no record is kept.
     unreliable_strikes: u8 = 3,
     strike_decay: Duration = seconds(60),
     offer_ttl: Duration = seconds(30),
@@ -375,31 +337,14 @@ pub const NodeConfig = struct {
     target_delay: Duration = millis(20),
     chunk_bytes: usize = 12_000,
     window_timeout: Duration = millis(500),
-    /// The share of `W_BYTES` one node may hold in flight over all its
-    /// connections, in percent; a node that holds nothing always takes one
-    /// chunk, as the window does (seacast.md 4.11). A recipient that
-    /// reports no holding keeps its share until `WINDOW_TIMEOUT` and the
-    /// rest stays for the others. 100 is the specification's rule: the
-    /// node's window alone.
+    /// The share of `W_BYTES` one node may hold in flight over all its connections, in percent
+    /// (seacast.md 4.11). 100 is the specification's rule.
     window_peer_pct: u8 = 50,
-    /// How long a writer held at its node's share waits before it may
-    /// borrow what the window has idle (seacast.md 4.11). The rule, with
-    /// `share = window_peer_pct` of `W_BYTES`: a holding that acknowledges
-    /// a chunk gives the node credit for the chunk's bytes, and a chunk
-    /// of its that times out takes all its credit. A write that takes a
-    /// node past `share` is made only if it fits the node's window, no
-    /// writer waits in the line for the window's room, the write has
-    /// waited this long at the share, the node has credit for the bytes
-    /// past `share`, which the write uses up, and, where a writer of
-    /// another node waits ahead of it at that node's share, a frame of
-    /// `chunk_bytes` is left free. So a recipient that acknowledges what
-    /// it is sent may come to hold the whole window while nobody else
-    /// wants it, and one that reports nothing holds `share` at most until
-    /// `WINDOW_TIMEOUT`.
+    /// How long a writer held at its node's share waits before it may borrow idle window. It
+    /// borrows only with credit from chunks the node acknowledged, which a timeout takes away,
+    /// so a recipient that reports nothing holds its share at most.
     window_borrow_after: Duration = millis(50),
-    /// The items one call of `nextToSend` looks at before it answers
-    /// `again`: what bounds a writer's call when what waits is not
-    /// written, as answers to a peer that holds them since.
+    /// The items one `nextToSend` looks at before it answers `again`.
     writer_steps: u32 = 64,
     heartbeat: Duration = millis(700),
     order_key: Bytes32 = @splat(0),
@@ -418,25 +363,17 @@ pub const NodeConfig = struct {
     max_pending_groups: usize = 64,
     max_asks_per_peer: usize = bitmap.max_bitmap_bits,
     max_offers_per_ask: usize = 16,
-    /// The nodes the asks of one group are spread over at one time: a
-    /// node past them is asked once one of them has had its window.
+    /// The nodes the asks of one group are spread over at one time.
     ask_spread: usize = 4,
-    /// What the answers to the asks outstanding of one group, and of all,
-    /// may come to, each counted as `chunk_bytes`: an ask past either is
-    /// made when an answer or a window's end has made room.
+    /// What the answers to the asks outstanding may come to, each counted as `chunk_bytes`.
     max_ask_bytes_per_group: usize = 256 * 12_000,
     max_ask_bytes: usize = 2048 * 12_000,
     max_listed_per_peer: usize = 256,
-    /// Seeds the node's draws.
     seed: Secret = 0,
-    /// Tells this node from every other the host makes with the same
-    /// seeds, as one that replaces it: the tokens of its jobs bear it with
-    /// `hash_seed`, and a result under a token of another node is stale.
-    /// Not zero, and never the same twice: there is no default.
+    /// Tells this node's job tokens from those of any other the host makes. Not zero, and
+    /// never the same twice.
     instance: u64,
-    /// Seeds the hashing of the node's tables: with it a peer could aim
-    /// keys at one run of a table. Drawn from a CSPRNG apart from `seed`,
-    /// and not zero: there is no default.
+    /// Seeds the tables' hashing. From a CSPRNG, apart from `seed`, not zero.
     hash_seed: Secret,
     capacities: CapacityConfig = .{},
 
@@ -475,7 +412,6 @@ pub const NodeConfig = struct {
         return self.windowSlots() *| self.chunk_bytes;
     }
 
-    /// One peer's share of `W_BYTES` (`window_peer_pct`).
     pub fn peerWindowBytes(self: *const NodeConfig) usize {
         const window = self.windowBytes();
         if (self.window_peer_pct >= 100) return window;

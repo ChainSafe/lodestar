@@ -1,137 +1,43 @@
-//! What the node asks of its host, and what it hands back (rules R3, R4).
+//! What the node asks of its host and what it hands back (rules R3, R4).
 //!
-//! The host gives a catalog: a struct of three pointers, `codec`, `domain`
-//! and `policy`, to types of its own with the methods listed below
-//! (`Codec`, `Domain`, `Policy`). A method marked optional
-//! may be left out; `Dispatch` then answers as the protocol's default.
-//! Every method is synchronous, bounded, and calls nothing of the node.
+//! Catalog: three pointers, `codec`, `domain`, `policy`, to host types with the methods listed
+//! below. Every method is synchronous, bounded, and calls nothing of the node.
 //!
-//! Buffers. A `Buffer` is a handle the node copies and never reads. The
-//! host owns every buffer it passes in until the node says it kept it
-//! (`FrameResult.chunk_kept`, and the results of the calls that store). A
-//! buffer the node kept comes back exactly once: in a `Delivery`, in an
-//! `Evidence`, from `popRelease`, or by `onValidated` answering
-//! `returned`. A buffer in what `nextToSend` returns, in a `DecodeJob` or
-//! in an `Unverified`, is lent: the first until the host's next call into
-//! the node, the second until the job's `onDecoded` (a lease, see
-//! `DecodeJob`), the last until its verdict; or, for a job the node
-//! cancelled, until the host's `onCancelled` or the job's result,
-//! whichever the host gives first. The chunk `nextToSend` lends is the
-//! node's stored one: any later call may give its buffer back
-//! (`popRelease`), so the writer copies it, or encodes it for the wire,
-//! before it makes another call into the node, and keeps no handle of it
-//! past that. Before `deinit` the host takes back every buffer the node
-//! still holds with `Node.drainBuffer`.
+//! Buffers: a `Buffer` is a handle the node copies and never reads; no two buffers share a
+//! handle. The host owns a buffer until the node says it kept it. A kept buffer comes back
+//! exactly once: in a `Delivery`, an `Evidence`, from `popRelease`, or by `onValidated`
+//! answering `returned`. A buffer in a `nextToSend` entry is lent until the host's next call
+//! into the node (copy or encode it first); in a `DecodeJob`, until `onDecoded`; in an
+//! `Unverified`, until its verdict. The node keeps one buffer a chunk id, the first.
 //!
-//! The node keeps one buffer a chunk id, the first it kept of the id,
-//! whatever places the chunk fills and whatever is published or rebuilt
-//! over them. A second handle of an id it stores is not kept, or, where a
-//! call's contract is that the node keeps what it is given (`publish`),
-//! is taken and given straight back by `popRelease`. Handles are told
-//! apart by value: the host gives no two buffers one handle.
-//! `Node.auditBuffers` proves the count in a test.
+//! Jobs (rule R5): a result is taken once, for the token the job was handed out with. Any
+//! other is stale: it changes nothing and moves no buffer. A job the node cancelled
+//! (`popCancelled`) keeps its place, its buffers and its sender's charge until the host says
+//! its worker stopped, by `onCancelled` or by the job's own result, whichever comes first.
 //!
-//! Jobs (rule R5). A job handed to the host bears a token no other job
-//! has. Its result is taken once, for that token: a result that comes
-//! again, or under a token the node did not give, is answered as stale,
-//! changes nothing and moves no buffer.
+//! Shutdown: stop every worker, answer `onCancelled` for the tokens given, take every buffer
+//! back with `drainBuffer`, then `deinit`.
 //!
-//! Cancellation. A job the host has may cease to be awaited: its group
-//! ended, was withdrawn or was dropped, or its connection closed. The node
-//! then takes the job's id and its group's provisional place off its
-//! record at once, and gives the job's token by `Node.popCancelled`;
-//! `Advance.cancels` says that it has tokens to give. The job's place, its
-//! buffers and, for a first proof, the charge of its sender's node, count
-//! and bytes, stay the job's until the host says its worker reads the
-//! job's buffers no more: a node whose jobs the host is slow to stop holds
-//! its share of the places and no more, however often it connects again
-//! (rule R10). The host says so in one of two ways, whichever comes first,
-//! and needs no second: `Node.onCancelled` with the token `popCancelled`
-//! gave, or the job's own result (`onValidated`, `onDecoded`), given as if
-//! the job had not been cancelled. Such a result is answered as stale,
-//! changes nothing of the protocol and transfers no buffer to the host: a
-//! first proof's buffer comes back by `popRelease`, and a decode's lease
-//! ends. What comes after the first of the two is a no-op: `onCancelled`
-//! answers `false`, a result is stale, and a job whose result came before
-//! `popCancelled` gave it is not given. `Node.cancelsOutstanding` counts
-//! the jobs cancelled whose end the host has not said.
+//! Connections: `connectPeer` gives a handle, which names the connection in every later call.
+//! A handle of a closed connection names nothing, whatever connection has its peer id now.
 //!
-//! Shutdown, in this order. Cancel: the host stops every worker that has a
-//! job of the node's, cancelled by the node or not. Acknowledge: it answers
-//! `onCancelled` for the tokens `popCancelled` gave. Drain: it takes every
-//! buffer back with `Node.drainBuffer`, those lent with the jobs among
-//! them, and makes no other call from the first on. Then `deinit`.
+//! Installs and ends: `onAuthorityInstalled`, `onGroupsAuthenticated` and `endGroup` wait in
+//! the node's own line when there is no room. `error.Full`: that line is full; the host calls
+//! again when an `advance` answers `refused`.
 //!
-//! Connections. `Node.connectPeer` gives a connection's handle
-//! (`GenerationPeerId`): its peer id with the generation of the
-//! connection. The host names a connection by its handle in every call it
-//! makes about one: `onFrame`, `onFramePart`, `onChunkHead`, `nextToSend`,
-//! `hasPending`, `onLeave`, `noteUnwanted`, `setWriting`,
-//! `disconnectPeer`; and `nextWritablePeer`, `Unverified` and `Penalty`
-//! name one so. A handle of a connection that closed names nothing, though
-//! another connection has its peer id: a frame under it is dropped and its
-//! chunk not kept, `nextToSend` has nothing to send, and the rest change
-//! nothing. So an event the host queued for a connection and delivers
-//! after it closed, or after its id was taken again, reaches no other.
+//! Identity: `ChunkMsg.cached_id` is computed by the binding from the frame's bytes, never
+//! copied from a peer (rule R6). `policy.nodeId` says whose a connection is; the host bounds
+//! how many node ids there are (rule R10).
 //!
-//! Installs and ends. `Node.onAuthorityInstalled`,
-//! `Node.onGroupsAuthenticated` and `Node.endGroup` are taken at once
-//! where the node has room, and else wait in a line of the node's that
-//! `advance` takes up, the host doing nothing more (`Advance.installs`).
-//! Only with that line full does a call answer `error.Full` and change
-//! nothing: the host keeps what it called with and calls again when an
-//! `advance` answers `refused`. The two installs of one block are made in
-//! any order, and before or after the catalog's own answers change: a copy
-//! the catalog still has wait waits on, and the next of the calls that
-//! names its authority or its group takes it up.
+//! Writes: an entry `nextToSend` returns is committed. The binding writes it whole to a
+//! reliable, ordered stream or calls `disconnectPeer`. The time an entry waits in the
+//! binding's outbox counts against the peer's promise, so the binding bounds it well under the
+//! type's `promise`.
 //!
-//! Chunk identity (rule R6). `ChunkMsg.cached_id` is computed by the
-//! binding from the bytes of the frame, never copied from what a peer
-//! says, and begins with the chunk's group.
-//!
-//! Identities (rule R10). What one node holds of the node's tables is
-//! bounded for its `NodeId`, whatever its connections: `policy.nodeId`
-//! says whose a connection is, and the node takes its word. How many
-//! node ids there are is the host's to bound: by its limit on
-//! connections (`CapacityConfig.max_peers`) and by what it lets a peer
-//! claim as its id. With every share taken the node refuses new work.
-//! A group has no open place before a chunk of it passes its proof: while
-//! its first chunk is with the host (`Unverified`) it has a provisional
-//! one, of which a node has its share too, so no group in which a chunk
-//! was verified gives way to one in which none was.
-//!
-//! Writes. An entry `nextToSend` returns is committed: the window, the
-//! promises and what the peer is taken to hold are already charged with
-//! it. The binding writes it whole to a reliable, ordered stream, or calls
-//! `disconnectPeer`: there is no way to say a write failed in part, and an
-//! entry is never handed back. What a peer answers for an ask is counted
-//! from here: the time an entry spends in an outbox of the binding's, or
-//! in the transport's, is the peer's to answer in as far as the node can
-//! tell, and comes off its promise. So the binding bounds the time an
-//! entry spends between `nextToSend` and the wire well under the type's
-//! `promise`, by the depth of its outbox or a deadline of its own, or
-//! disconnects: an honest peer behind a slow outbox is parked for the
-//! group and has a strike on its record otherwise
-//! (`NodeConfig.unreliable_strikes`).
-//!
-//! Clock. Every entry point takes `now` and asserts it is no earlier than
-//! the last call's (`Node.tick`). A host that calls from callbacks or more
-//! than one task reads its monotonic clock when a call is dispatched to
-//! the node, in the order the calls are made, not when the event that led
-//! to it was queued.
-//!
-//! Time. The host calls `advance` when `nextDeadline` is due, and again
-//! while its result says a pass goes on (`Advance`). `nextDeadline` is
-//! the time of the call before while work an arrival left waits: such
-//! work is done by `advance`, in steps, and never waits for a heartbeat.
-//! A host that was held up, by its own event loop or a suspended process,
-//! hands the node the frames that arrived meanwhile before it calls
-//! `advance` with the time it now is: the timers of the promises those
-//! frames answer are due at that time, and a peer whose answer waits
-//! unread in the host is parked for it otherwise. A host that cannot hand
-//! every such frame over before the call holds the timers at the time by
-//! which it last had (`Node.advanceHeld`), for no longer than it can
-//! afford the node's timers to be late.
+//! Time: every entry point takes `now`, which never goes back; the host reads its clock when
+//! it makes the call. It calls `advance` when `nextDeadline` is due and again while the result
+//! says work goes on. Frames that arrived are handed over before `advance`, or the timers are
+//! held at the time by which they were (`advanceHeld`).
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -203,77 +109,44 @@ pub const Deadline = union(enum) {
     }
 };
 
-// The networking mechanics of the object types (`TypeCodec`). With `Chunk`
-// for `ChunkMsg(Buffer)`:
+// Codec, with `Chunk` for `ChunkMsg(Buffer)`. Level 2 is the host's: it runs on a `DecodeJob`.
 //
 // - `shape(*const Codec, *const Chunk) ?Shape`
-// - `check(*const Codec, *const Chunk) Check`: level 1 but the proof, of
-//   this copy. `Check.defer` names what the copy waits for.
-// - `checkProof(*Codec, *const Chunk) ValidationResult`: `pending` to have
-//   it checked off the chunk path (`popUnverified`, `onValidated`).
+// - `check(*const Codec, *const Chunk) Check`: level 1 but the proof, of this copy.
+// - `checkProof(*Codec, *const Chunk) ValidationResult`: `pending` to have it checked off the
+//   chunk path (`popUnverified`, `onValidated`).
 // - `headerId(*const Codec, *const Chunk) Bytes32`
 // - `context(*const Codec, *const Chunk) []const u8`
 // - optional `project(*const Codec, *const Chunk) Projected`
 // - optional `cross(*const Codec, *const GroupId, u32) Projected`
-// - optional `wireSize(*const Codec, *const Chunk, first_of_group: bool) usize`:
-//   what a write of the chunk takes of the window, the bytes the binding
-//   puts on the wire for it. Left out: `Chunk.wire_len`, which the host
-//   gives with the chunk or later (`Node.setWireLen`), or the frame's
-//   length where it gave none.
-// - optional `maxFrameLen(*const Codec, TypeId) ?usize`: the most a frame
-//   of a chunk of the type takes in its buffer. What the node keeps free
-//   for the answer to each ask it has out; without it, or null,
-//   `chunk_bytes`.
+// - optional `wireSize(*const Codec, *const Chunk, first_of_group: bool) usize`: what a write
+//   of the chunk takes of the window. Left out: `Chunk.wire_len`, or the frame's length.
+// - optional `maxFrameLen(*const Codec, TypeId) ?usize`: what the node keeps free for the
+//   answer to each ask. Left out or null: `chunk_bytes`.
 //
-// Level 2 is the host's: it runs on a `DecodeJob` and answers `onDecoded`.
-
-// What a group belongs to, and whether that is authentic (`Domain`):
+// Domain:
 //
 // - `authenticate(*Domain, *const GroupId, header_id: *const Bytes32, context: []const u8) ValidationResult`:
-//   `accept`, `reject`, `defer` (then `onGroupsAuthenticated`) or `ignore`.
-//   `defer`: the node cannot tell yet, and the sender has answered what
-//   it was asked. `ignore`: the chunk is of nothing the node takes part
-//   in; nobody is blamed for it, and it answers nothing the node asked.
+//   `defer`: cannot tell yet (then `onGroupsAuthenticated`). `ignore`: nothing the node takes
+//   part in; nobody is blamed.
 // - `authenticable(*const Domain, *const GroupId) bool`
-// - optional `deadline(*const Domain, *const GroupId, context: []const u8) Deadline`:
-//   `outside` for a group not in the type's live window.
+// - optional `deadline(*const Domain, *const GroupId, context: []const u8) Deadline`
 // - optional `sampleScope(*const Domain, *const GroupId) GroupId`
 // - optional `shapeByGroup(*const Domain, *const GroupId) ?Shape`
 //
-// What the node takes for granted of a domain whose groups a block
-// commits (seacast-lite.md 4.2). The node asks `authenticate` once a
-// group; of every copy it asks `codec.check`, which decides by the root
-// the copy names:
+// What the node relies on where a block commits a type's groups (seacast-lite.md 4.2):
 //
-// 1. `authenticate` accepts a group only if its key is the one it
-//    recomputes from a descriptor that a block installed at the group's
-//    slot commits. `header_id` and `context` tell it where to look; it
-//    takes no key, and no part of one, from the chunk's header.
-// 2. `codec.check` answers of the copy. One that names a root not
-//    installed is `defer` on that root, the copy's authority: it is kept
-//    waiting, not stored, forwarded or acknowledged, whatever is known of
-//    its group, until the host says the root is installed
-//    (`Node.onAuthorityInstalled`) or its time is up. One that names an
-//    installed root that does not commit the group at its slot is
-//    `reject`. The node asks again when a proof checked off the chunk
-//    path comes back, and acts on that answer.
-// 3. An `accept` holds for as long as the node keeps the group's record:
-//    a host whose block leaves the chain calls `endGroup` for the groups
-//    that block alone committed. From that call on no job handed out for
-//    the group is acted on, whether or not the node had room to clear
-//    the group away (`Node.endGroup`).
-// 4. `codec.check` and `codec.checkProof` bind every frame to the group's
-//    key: a frame that passes both is a chunk of the object the key
-//    commits to, whatever else its header says.
-// 5. `deadline` depends on the group's slot and nothing else of the
-//    chunk: every chunk of a group gives the same one. A slot outside the
-//    live window is `Deadline.outside`, whether or not its block is
-//    installed, and nothing of the group is kept.
+// 1. `authenticate` accepts a group only if it recomputes the group's key from what an
+//    installed block commits. It takes no part of the key from the chunk's header.
+// 2. `check` answers `defer` on a root not installed, and `reject` for an installed root that
+//    does not commit the group. The node asks it of every copy, and again after a proof
+//    checked off the chunk path.
+// 3. An `accept` holds while the node keeps the group's record: the host calls `endGroup`
+//    when the last block that commits a group leaves the chain.
+// 4. `check` and `checkProof` together bind a frame to the group's key.
+// 5. `deadline` depends on the group's slot alone.
 //
-// A type whose `check` never answers `defer` is decided by the group
-// alone, as its domain tells of it.
-
-// What this node takes part in and how (`Policy`):
+// Policy:
 //
 // - `joinedTypes(*const Policy) []const TypeId`: at most `max_joined_types`.
 // - `params(*const Policy, TypeId) *const TypeParams`: asked of joined types only.
@@ -281,11 +154,8 @@ pub const Deadline = union(enum) {
 // - `tiebreak(*const Policy, *const ChunkId, PeerId) u64`
 // - `nodeId(*const Policy, PeerId) NodeId`
 // - optional `family(*const Policy, *const GroupId) FamilyId`
-// - optional `families(*const Policy, TypeId) Families`: every family of the
-//   type, those of `familiesWithDuty` among them. A relation is kept for
-//   these alone, so their number times the type's `M`, over the joined
-//   types, is at most `max_relation_keys`: asserted when a peer connects
-//   and at every upkeep.
+// - optional `families(*const Policy, TypeId) Families`: their number times the type's `M`,
+//   over the joined types, is at most `max_relation_keys` (asserted).
 // - optional `derivedInterest(*const Policy, *const GroupId, ?Shape, PeerId, *const NodeId, *const Join) Bitmap`
 // - optional `ownInterest(*const Policy, *const GroupId) Bitmap`
 // - optional `familiesWithDuty(*const Policy, TypeId) Families`
@@ -295,9 +165,8 @@ pub const Deadline = union(enum) {
 // - optional `linkFloors(*const Policy, TypeId) LinkFloors`
 // - optional `dutyFor(*const Policy, *const GroupId) Duty`
 // - optional `decodeAtK(*const Policy, *const GroupId) bool`
-// - optional `decodeLater(*Policy, *const GroupId, draw: u64) ?Duration`:
-//   `draw` is the node's, for a jitter.
-// - optional `repairTo(*const Policy, *const GroupId) ?RepairPeers`
+// - optional `decodeLater(*Policy, *const GroupId, draw: u64) ?Duration`
+// - optional `repairTo(*const Policy, *const GroupId) ?RepairPeers`: null is the default set.
 
 fn PartOf(comptime CatalogType: type, comptime name: []const u8) type {
     return @typeInfo(@FieldType(CatalogType, name)).pointer.child;
@@ -538,25 +407,10 @@ pub fn Dispatch(comptime Buffer: type, comptime CatalogType: type) type {
     };
 }
 
-/// Level 2 of a group is due. `chunks` are those held, in index order. The
-/// slice is of the host's own memory, which it gave `popDecodeJob` to fill:
-/// nothing the node does changes it. The buffers its chunks name are leased
-/// to the host until it answers `onDecoded` with `token`, whatever other
-/// calls it makes meanwhile and whatever becomes of the group: the node
-/// gives none of them back before (`popRelease`). So the host answers
-/// every job it popped, once, also one whose group it knows has ended. The
-/// lease of a job the node cancelled (`Node.popCancelled`) ends when the
-/// host says its worker has stopped: by `Node.onCancelled`, or by the
-/// job's result, which is stale and says as much; whichever comes first.
-///
-/// A result is taken once, for the job its token names. One that comes
-/// again, or for a group that ended or was decoded since, or under a
-/// token of another node, is stale: it is answered `taken == false`,
-/// changes nothing and transfers no buffer, neither the object's nor a
-/// rebuilt chunk's, whatever an earlier result under the token
-/// transferred. `error.Full` takes nothing either, keeps the lease, and
-/// the same token is given again; so does `error.Malformed`, for a result
-/// no decode of the job gives.
+/// `chunks`: those held, in index order, in the host's own memory (`popDecodeJob`). Their
+/// buffers are leased until the host answers `onDecoded` with `token`, so it answers every
+/// job it popped, once. A stale result is answered `taken == false`. `error.Full` and
+/// `error.Malformed` take nothing and keep the lease: the same token is given again.
 pub fn DecodeJob(comptime Buffer: type) type {
     return struct {
         token: DecodeToken,
@@ -565,19 +419,9 @@ pub fn DecodeJob(comptime Buffer: type) type {
     };
 }
 
-/// A chunk whose proof the host checks off the chunk path. The node keeps
-/// the chunk's buffer while the host has the job: `chunk` is lent, and
-/// nothing gives the buffer back before the verdict, whatever becomes of
-/// `peer`'s connection or of the group. The verdict goes to `onValidated`
-/// with `job`, and the answer says whose the buffer is then
-/// (`types.Validated`): `kept`, the node's still; `returned`, the host's
-/// again; `stale`, the token names no job the host has (a second verdict,
-/// or a token the node never gave), nothing changed, and the host does
-/// nothing with the buffer. `peer` and `token` tell what the job is for.
-/// A job the node cancelled (`Node.popCancelled`) is answered as `stale`
-/// too, and that verdict ends it as `Node.onCancelled` does, whichever the
-/// host gives first: its buffer is lent until then, and comes back by
-/// `popRelease`.
+/// A chunk whose proof the host checks off the chunk path. `chunk` is lent until the verdict
+/// goes to `onValidated` with `job`, whose answer says whose the buffer is then
+/// (`types.Validated`).
 pub fn Unverified(comptime Buffer: type) type {
     return struct {
         job: JobToken,
@@ -587,13 +431,8 @@ pub fn Unverified(comptime Buffer: type) type {
     };
 }
 
-/// An object rebuilt and checked at level 2, for the application's level 3.
-/// `object` is the host's again. `token`: the node, the group and the
-/// record the object was rebuilt under. A level 3 that fails is told with
-/// it (`Node.dropDelivered`), once: it is not held against a later record
-/// of the group's id, nor against a group of another node, and a second
-/// verdict under it changes nothing. An object whose group ended before
-/// the host popped it is not delivered.
+/// An object rebuilt and checked at level 2. `object` is the host's again. A level 3 that
+/// fails is told with `token` (`Node.dropDelivered`), once.
 pub fn Delivery(comptime Buffer: type) type {
     return struct {
         token: types.DeliveryToken,
@@ -601,17 +440,12 @@ pub fn Delivery(comptime Buffer: type) type {
     };
 }
 
-/// A job the host has that the node awaits no more (`Node.popCancelled`):
-/// the token the job was handed out with. The host gives it back to
-/// `Node.onCancelled` when the job's worker has stopped, unless the job's
-/// result said so first.
 pub const Cancelled = union(enum) {
     verify: JobToken,
     decode: DecodeToken,
 };
 
-/// What `popUnverified` has. `again`: the call disposed of its bound of
-/// stale jobs and more wait, the host calls again. `empty`: none waits.
+/// `again`: the call disposed of its bound of stale jobs and more wait.
 pub fn UnverifiedPop(comptime Buffer: type) type {
     return union(enum) {
         job: Unverified(Buffer),
@@ -638,36 +472,31 @@ pub const Evidence = message.Evidence;
 /// The groups whose indices are kept between the parts of one frame.
 pub const max_frame_groups: usize = 4;
 
-/// Indices of one group that a frame's WANTs named. `inconclusive`: of the
-/// asks held against the sender, the group's probes were more than are
-/// kept, and nothing of the group is held against it.
+/// `inconclusive`: the group's probes were more than are kept, and nothing of the group is
+/// held against the sender.
 pub const FrameBits = struct {
     group: GroupId,
     bits: @import("bitmap.zig").FiniteBitmap,
     inconclusive: bool = false,
 };
 
-/// What the WANTs of a frame's parts said so far: the chunks they probed
-/// with a probe the claim's exemption was open to, the chunks their sender
-/// claimed and asked for without one, and the chunks answered. The node
-/// judges the second by the first only at the frame's last part: the order
-/// of the parts tells nothing. Each is kept for `max_frame_groups` groups.
-/// Of a group past them nothing is kept, and so nothing is held against
-/// the sender for that group alone: an ask of it is not recorded, and a
-/// probe of it that is not recorded strikes out what was asked of it. An
-/// answer that could not be recorded, in a part that is not the frame's
-/// last, is not given: a later part could ask for it again, and it would
-/// be given and counted twice (rule R11). `more`: the node's, whether the
-/// frame has parts after the one at hand.
+/// What the WANTs of a frame's parts said so far: chunks probed, chunks their sender claimed
+/// and asked for without a probe, and chunks answered. The second is judged by the first only
+/// at the frame's last part: the order of the parts tells nothing. Of a group past
+/// `max_frame_groups` nothing is kept and so nothing is held against the sender. An answer
+/// that could not be recorded in a part that is not the last is not given: a later part could
+/// ask for it again (rule R11).
 pub const FrameProbes = struct {
-    probed: InlineVec(FrameBits, max_frame_groups) = .{},
-    suspect: InlineVec(FrameBits, max_frame_groups) = .{},
-    answered: InlineVec(FrameBits, max_frame_groups) = .{},
+    probed: Kept = .{},
+    suspect: Kept = .{},
+    answered: Kept = .{},
+    /// The node's: the frame has parts after the one at hand.
     more: bool = false,
 
+    const Kept = InlineVec(FrameBits, max_frame_groups);
     pub const Which = enum { probed, suspect, answered };
 
-    fn list(self: *FrameProbes, which: Which) *InlineVec(FrameBits, max_frame_groups) {
+    fn list(self: *FrameProbes, which: Which) *Kept {
         return switch (which) {
             .probed => &self.probed,
             .suspect => &self.suspect,
@@ -676,22 +505,15 @@ pub const FrameProbes = struct {
     }
 
     fn find(self: *const FrameProbes, which: Which, group: *const GroupId) ?*const FrameBits {
-        const kept = switch (which) {
-            .probed => &self.probed,
-            .suspect => &self.suspect,
-            .answered => &self.answered,
-        };
-        for (kept.constSlice()) |*held| {
+        for (@constCast(self).list(which).constSlice()) |*held| {
             if (held.group.eql(group)) return held;
         }
         return null;
     }
 
     fn entry(self: *FrameProbes, which: Which, group: *const GroupId) ?*FrameBits {
+        if (self.find(which, group)) |held| return @constCast(held);
         const kept = self.list(which);
-        for (kept.slice()) |*held| {
-            if (held.group.eql(group)) return held;
-        }
         kept.push(.{ .group = group.*, .bits = .empty }) catch return null;
         return &kept.slice()[kept.len - 1];
     }
@@ -710,21 +532,14 @@ pub const FrameProbes = struct {
         return held.bits.has(index);
     }
 
-    /// Whether `group` has an entry, with or without indices.
     pub fn keeps(self: *const FrameProbes, which: Which, group: *const GroupId) bool {
         return self.find(which, group) != null;
     }
 
-    /// The groups an entry can still be made for.
     pub fn free(self: *const FrameProbes, which: Which) usize {
-        return switch (which) {
-            .probed => max_frame_groups - self.probed.len,
-            .suspect => max_frame_groups - self.suspect.len,
-            .answered => max_frame_groups - self.answered.len,
-        };
+        return max_frame_groups - @constCast(self).list(which).len;
     }
 
-    /// Whether any index of `group` is kept.
     pub fn any(self: *const FrameProbes, which: Which, group: *const GroupId) bool {
         const held = self.find(which, group) orelse return false;
         return !held.bits.isEmpty();
@@ -735,29 +550,19 @@ pub const FrameProbes = struct {
     }
 };
 
-/// What `onFramePart` says of a frame's part, and is given back to it with
-/// the frame's next part. `offered`: this part or an earlier one bore an
-/// offer. `chunk_kept`: the node kept this part's chunk, whose buffer is
-/// now the node's. `probes`: what the frame's WANTs probed, asked and were
-/// answered so far; empty after the last part.
+/// What `onFramePart` says of a frame's part, given back to it with the next part.
+/// `offered`: this part or an earlier one bore an offer. `chunk_kept`: this part's chunk
+/// buffer is now the node's. `probes` is empty after the last part.
 pub const FrameResult = struct {
     offered: bool = false,
     chunk_kept: bool = false,
     probes: FrameProbes = .{},
 };
 
-/// What `advance` did. `due`: timers are still due at the same `now`, the
-/// budget having run out. `reclaiming`: tables are still being cleared of
-/// what closed peers and ended groups left; another `advance` goes on.
-/// `upkeep`: the heartbeat's upkeep is not done; another `advance` goes on.
-/// `prompt`: work an arrival left waits still (`Node.promptDue`), and
-/// `nextDeadline` is now. `cancels`: jobs the host has are to be stopped,
-/// and `Node.popCancelled` gives them. `installs`: what the host handed
-/// over and the node had no room for waits still in the node's line
-/// (`Node.onAuthorityInstalled`, `Node.onGroupsAuthenticated`,
-/// `Node.endGroup`); another `advance` goes on. `refused`: one of those
-/// calls answered `error.Full`, that line being full, and it has room now:
-/// the host makes the call again. Said once for the calls refused before.
+/// What `advance` did. Another `advance` goes on while `due` (timers still due, the budget
+/// having run out), `reclaiming`, `upkeep`, `prompt` or `installs`. `cancels`:
+/// `popCancelled` has jobs to stop. `refused`: a call that answered `error.Full` has room
+/// now and is made again; said once.
 pub const Advance = struct {
     fired: u32 = 0,
     due: bool = false,

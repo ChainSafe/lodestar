@@ -67,10 +67,10 @@ test "control leaves as one entry ahead of the chunks, urgent first" {
     try w.store(g, 0, 100);
     try testing.expect(!w.node.hasPending(w.node.slots.stamp(1)));
     try testing.expect(w.node.enqueue(1, chunkItem(g, 0, true), false));
-    try testing.expect(w.node.enqueue(1, .fromPrune(.{ .family = 1 }), false));
-    try testing.expect(w.node.enqueue(1, .fromPrune(.{ .family = 2 }), false));
+    try testing.expect(w.node.enqueue(1, .{ .control = .{ .prune = .{ .family = 1 } } }, false));
+    try testing.expect(w.node.enqueue(1, .{ .control = .{ .prune = .{ .family = 2 } } }, false));
     try testing.expect(w.node.enqueue(1, .fromHave(.initHolding(g, .singleton(0), false, false)), true));
-    try testing.expect(w.node.enqueue(1, .fromGraft(.{ .family = 3 }), true));
+    try testing.expect(w.node.enqueue(1, .{ .control = .{ .graft = .{ .family = 3 } } }, true));
     try testing.expect(w.node.hasPending(w.node.slots.stamp(1)));
     try testing.expectEqual(@as(?PeerId, 1), writable(&w));
 
@@ -87,7 +87,7 @@ test "control leaves as one entry ahead of the chunks, urgent first" {
     try testing.expect(w.next(1) == .empty);
     try testing.expect(!w.node.hasPending(w.node.slots.stamp(1)));
     try testing.expectEqual(@as(?PeerId, null), writable(&w));
-    try testing.expect(!w.node.enqueue(5, .fromPrune(.{}), false));
+    try testing.expect(!w.node.enqueue(5, .{ .control = .{ .prune = .{} } }, false));
 }
 
 test "the first unsolicited chunk of a group to a peer is marked" {
@@ -608,7 +608,7 @@ test "what waits of a cancelled group is never written, and its holdings still l
     try testing.expect(w.node.enqueue(1, chunkItem(kept, 0, true), false));
     try testing.expect(w.node.enqueue(1, .fromHave(.initOffer(dead, .singleton(1))), false));
     try testing.expect(w.node.enqueue(1, .fromWant(.initDirect(dead, .singleton(5))), false));
-    try testing.expect(w.node.enqueue(1, .fromPrune(.{}), false));
+    try testing.expect(w.node.enqueue(1, .{ .control = .{ .prune = .{} } }, false));
     try testing.expect(w.node.enqueue(1, .fromHave(.initOffer(dead, .singleton(1))), true));
     try testing.expect(w.node.enqueue(1, .fromHave(.initHolding(dead, .singleton(0), false, false)), true));
     try w.node.owe(1, dead, .singleton(1));
@@ -666,7 +666,7 @@ test "a cancellation with no room is refused, and cancels nothing of another gro
     const bystander = group(9);
     try w.store(bystander, 0, 10);
     try testing.expect(w.node.enqueue(1, chunkItem(bystander, 0, true), false));
-    try testing.expect(w.node.enqueue(1, .fromPrune(.{}), false));
+    try testing.expect(w.node.enqueue(1, .{ .control = .{ .prune = .{} } }, false));
     for (1..3) |tag| try w.node.sends.cancelGroup(group(@intCast(tag)), 1);
     try testing.expect(!w.node.sends.canCancel(&group(3)));
     try testing.expectError(error.Full, w.node.sends.cancelGroup(group(3), 1));
@@ -685,7 +685,7 @@ test "writers take turns" {
     var w = try world(support.smallConfig(), 3);
     defer w.deinit(gpa);
     for (1..4) |peer| {
-        for (0..2) |family| try testing.expect(w.node.enqueue(peer, .fromPrune(.{ .family = @intCast(family) }), true));
+        for (0..2) |family| try testing.expect(w.node.enqueue(peer, .{ .control = .{ .prune = .{ .family = @intCast(family) } } }, true));
     }
     try testing.expectEqual(@as(?PeerId, 1), writable(&w));
     try testing.expectEqual(@as(?PeerId, 2), writable(&w));

@@ -95,22 +95,16 @@ pub const Want = struct {
     }
 };
 
-/// A chunk as the node holds it. The node reads its group, index and id; the
-/// frame is the type's codec's.
 pub fn ChunkMsg(comptime Buffer: type) type {
     return struct {
         group: GroupId,
         index: u32,
         frame: Buffer,
         cached_id: ChunkId,
-        /// What the type's codec keeps of the chunk from its level 1 for its
-        /// level 2. The node does not read it.
+        /// The codec's, from its level 1 for its level 2. The node does not read it.
         memo: Bytes32 = @splat(0),
-        /// The length `frame` is written at, as the host prepares it for
-        /// the wire, when the host knows it, else zero: the frame's own
-        /// length is then what a write of it is charged. A binding that
-        /// compresses what it sends says its own compressed length, not
-        /// the one the frame came in (`Node.setWireLen`).
+        /// The length `frame` is written at on the wire, as the binding compresses it, or zero: the
+        /// frame's own length is then what a write is charged (`Node.setWireLen`).
         wire_len: u32 = 0,
     };
 }
@@ -122,7 +116,6 @@ pub fn Evidence(comptime Buffer: type) type {
     };
 }
 
-/// What a link carries in one frame: control messages and at most one chunk.
 pub fn Rpc(comptime Buffer: type) type {
     return struct {
         joins: InlineVec(Join, max_entry_control) = .{},
@@ -155,16 +148,10 @@ pub const Control = union(enum) {
     prune: Prune,
 };
 
-/// What waits in a peer's queue (seacast-lite.md 7): a chunk, named by the
-/// key it is stored under, or one control message. The entry that leaves is
-/// built from it when it is sent, so a queue holds no chunk.
-/// What an answer was counted for when it was taken up, which goes with
-/// it into the queue: given back if the answer is not written (seacast.md
-/// 4.5, rule R11). `chunk`: against what the asker's node is served of the
-/// chunk. `group`: against its `SERVE_LIMIT` of the group. `probe`: it
-/// took the one exemption of the asker's probe. `beat`: against what the
-/// node is served in a heartbeat, given back only where no queue took the
-/// answer.
+/// What an answer was counted for when it was taken up, given back if it is not written
+/// (seacast.md 4.5, rule R11). `chunk`: what the asker's node is served of the chunk.
+/// `group`: its `SERVE_LIMIT`. `probe`: the one exemption of its probe. `beat`: what the
+/// node is served in a heartbeat, given back only where no queue took the answer.
 pub const ServeCredit = packed struct(u8) {
     chunk: bool = false,
     group: bool = false,
@@ -181,10 +168,6 @@ pub const Queued = union(enum) {
     chunk: struct { group: GroupId, index: u32, solicited: bool, credit: ServeCredit = .{} },
     control: Control,
 
-    pub fn fromChunk(chunk: anytype, solicited: bool) Queued {
-        return .{ .chunk = .{ .group = chunk.group, .index = chunk.index, .solicited = solicited } };
-    }
-
     pub fn fromHave(have: Have) Queued {
         return .{ .control = .{ .have = have } };
     }
@@ -193,24 +176,11 @@ pub const Queued = union(enum) {
         return .{ .control = .{ .want = want } };
     }
 
-    pub fn fromJoin(join: Join) Queued {
-        return .{ .control = .{ .join = join } };
-    }
-
-    pub fn fromGraft(graft: Graft) Queued {
-        return .{ .control = .{ .graft = graft } };
-    }
-
-    pub fn fromPrune(prune: Prune) Queued {
-        return .{ .control = .{ .prune = prune } };
-    }
-
     pub fn isChunk(self: *const Queued) bool {
         return self.* == .chunk;
     }
 };
 
-/// An entry of a peer's send queue as it leaves (seacast-lite.md 7.2).
 pub fn QueueEntry(comptime Buffer: type) type {
     return struct {
         chunk: ?ChunkMsg(Buffer) = null,
@@ -227,11 +197,6 @@ pub fn QueueEntry(comptime Buffer: type) type {
 
         const Self = @This();
 
-        pub fn fromChunk(chunk: ChunkMsg(Buffer), solicited: bool) Self {
-            return .{ .chunk = chunk, .solicited = solicited };
-        }
-
-        /// Empties the entry where it is: nothing of its size is copied.
         pub fn clear(self: *Self) void {
             self.chunk = null;
             self.solicited = false;
@@ -244,27 +209,6 @@ pub fn QueueEntry(comptime Buffer: type) type {
             self.evidence = null;
         }
 
-        pub fn fromHave(have: Have) Self {
-            return .{ .haves = .singleton(have) };
-        }
-
-        pub fn fromWant(want: Want) Self {
-            return .{ .wants = .singleton(want) };
-        }
-
-        pub fn fromJoin(join: Join) Self {
-            return .{ .joins = .singleton(join) };
-        }
-
-        pub fn fromGraft(graft: Graft) Self {
-            return .{ .grafts = .singleton(graft) };
-        }
-
-        pub fn fromPrune(prune: Prune) Self {
-            return .{ .prunes = .singleton(prune) };
-        }
-
-        /// `error.Full` if the entry has no room for a control of this kind.
         pub fn pushControl(self: *Self, control: Control) collections.Error!void {
             switch (control) {
                 .join => |join| try self.joins.push(join),
