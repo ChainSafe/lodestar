@@ -1,0 +1,35 @@
+//! The operator's boot-time choice to run SEACAST on the execution payload
+//! segment topic. Absent from the gossip options, nothing of SEACAST exists:
+//! no segment topic, no binding, no slab.
+
+const std = @import("std");
+const clock = @import("clock");
+
+pub const uplink_bps_min: u64 = 1_000_000;
+pub const uplink_bps_max: u64 = 100_000_000_000;
+
+/// What makes a group authentic. `committed`: an installed block's bid commits its
+/// descriptor. `devnet_first_seen`: the stand-in for devnets whose bids commit none.
+pub const Domain = enum { committed, devnet_first_seen };
+
+pub const Config = struct {
+    /// The node's uplink in bits per second (`NodeConfig.uplink_bps`).
+    uplink_bps: u64,
+    domain: Domain = .committed,
+    clock: clock.ClockConfig,
+    live_slots: u8 = 2,
+    groups_per_slot: u8 = 2,
+    deferred_chunks: u16 = 256,
+    unverified_chunks: u16 = 32,
+    body_slots: u8 = 4,
+    /// The node's work in one gossipsub turn (`Node.advance`).
+    advance_budget: u32 = 256,
+
+    pub fn validate(self: *const Config) error{InvalidLimits}!void {
+        if (self.uplink_bps < uplink_bps_min or self.uplink_bps > uplink_bps_max) return error.InvalidLimits;
+        self.clock.validate() catch return error.InvalidLimits;
+        if (self.live_slots == 0 or self.live_slots > 8 or self.groups_per_slot == 0 or self.groups_per_slot > 8) return error.InvalidLimits;
+        if (self.deferred_chunks == 0 or self.unverified_chunks == 0 or self.body_slots == 0) return error.InvalidLimits;
+        if (self.advance_budget < 16 or self.advance_budget > 65_536) return error.InvalidLimits;
+    }
+};

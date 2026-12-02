@@ -83,24 +83,24 @@ pub fn execution(boundaries: []const topics.Boundary, processing: *const limits.
     return result;
 }
 
-fn maximumSizes(boundaries: []const topics.Boundary) [topics.kind_count]u32 {
+fn maximumSizes(boundaries: []const topics.Boundary) [limits.kind_count]u32 {
     std.debug.assert(boundaries.len <= topics.boundary_max);
-    var result: [topics.kind_count]u32 = @splat(0);
-    for (boundaries) |*boundary| for (boundary.rules, 0..) |rule, i| {
+    var result: [limits.kind_count]u32 = @splat(0);
+    for (boundaries) |*boundary| for (boundary.rules[0..limits.kind_count], 0..) |rule, i| {
         result[i] = @max(result[i], rule.ssz_max);
     };
     return result;
 }
 
-fn activeSendItems() [topics.kind_count]u16 {
-    var result: [topics.kind_count]u16 = @splat(8);
+fn activeSendItems() [limits.kind_count]u16 {
+    var result: [limits.kind_count]u16 = @splat(8);
     result[@intFromEnum(Kind.data_column_sidecar)] = 256;
     return result;
 }
 
 const Plan = struct { items: u32, mib: u32, execution_items: u32, execution_bytes: u32 };
-const plan: [topics.kind_count]Plan = blk: {
-    var result: [topics.kind_count]Plan = undefined;
+const plan: [limits.kind_count]Plan = blk: {
+    var result: [limits.kind_count]Plan = undefined;
     const entries = .{
         .{ Kind.beacon_block, 32, 24, 1, 32 },
         .{ Kind.beacon_aggregate_and_proof, 2048, 8, 8, 4 },

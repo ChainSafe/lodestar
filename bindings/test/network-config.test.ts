@@ -217,10 +217,26 @@ it("rejects a noncanonical bootstrap encoding during ordinary owner startup", as
 it("accepts sparse operator policy with native defaults", async () => {
   const config: NativeApplicationConfig = applicationConfig();
   config.traceGossip = undefined;
+  config.seacast = undefined;
   config.gossipPolicy = {activeSendTimeoutMs: 4000n, hostItems: undefined};
   config.transport = {receiveDatagramsPerTurn: 64};
   config.resources.nativeBudgetBytes = undefined;
   config.subscriptions = {slotsToSubscribeBeforeAggregatorDuty: 64, subscribeAllSubnets: false, targetGroupPeers: 6};
+  const runtime = startRuntime(config, () => undefined);
+  try {
+    await runtime.identity;
+  } finally {
+    await runtime.close();
+  }
+});
+
+it.each([
+  {uplinkBps: 50e6},
+  {devnetFirstSeenDomain: true, uplinkBps: 1e6},
+  {devnetFirstSeenDomain: false, uplinkBps: 1e11},
+])("starts with SEACAST enabled %o", async (seacast) => {
+  const config: NativeApplicationConfig = applicationConfig();
+  config.seacast = seacast;
   const runtime = startRuntime(config, () => undefined);
   try {
     await runtime.identity;
@@ -265,6 +281,26 @@ it.each([0, 1, 1_000_000])("starts with Heze active at epoch %s", async (epoch) 
     await runtime.close();
   }
 });
+
+it.each([undefined, {uplinkBps: 50e6}, {devnetFirstSeenDomain: true, uplinkBps: 50e6}])(
+  "subscribes the execution payload segment topic at Gloas only with SEACAST %o",
+  async (seacast) => {
+    const config: NativeApplicationConfig = applicationConfig();
+    configureChain(config, {ELECTRA_FORK_EPOCH: 0, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
+    config.seacast = seacast;
+    const runtime = startRuntime(config);
+    try {
+      await runtime.applyIntent({coreTopics: true});
+      const topics = (await runtime.getGossipDiagnostics()).topics.filter((topic) => topic.subscribed);
+      expect(topics.some((topic) => topic.topic.endsWith("/execution_payload/ssz_snappy"))).toBe(true);
+      expect(topics.some((topic) => topic.topic.endsWith("/execution_payload_segment/ssz_snappy"))).toBe(
+        seacast !== undefined
+      );
+    } finally {
+      await runtime.close();
+    }
+  }
+);
 
 it("starts with a future Heze fork scheduled", async () => {
   const config = applicationConfig();

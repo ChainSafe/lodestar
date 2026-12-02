@@ -163,6 +163,7 @@ pub const Counters = struct {
     local_pressure_resets: u64 = 0,
     malformed_rpcs: u64 = 0,
     negotiation_started: u64 = 0,
+    seacast_chunks_unhandled: u64 = 0,
 };
 
 /// Borrowed until the next pump. Consume once after the protocol pass.
@@ -313,6 +314,7 @@ pub fn publishWithOptions(self: *Gossipsub, topic_str: []const u8, ssz: []const 
     const now_ms = self.last_now_ms;
     if (ssz.len > constants.MAX_PAYLOAD_SIZE) return error.PayloadTooLarge;
     const match = self.overlay.namespace.lookup(topic_str) orelse return error.UnknownTopic;
+    if (match.kind == .execution_payload_segment) return error.UnknownTopic;
     if (ssz.len < match.rule.ssz_min) return error.PayloadTooSmall;
     if (ssz.len > match.rule.ssz_max) return error.PayloadTooLarge;
     const id = topic_mod.validMessageId(topic_str, ssz, self.options.message_id_policy);
@@ -747,6 +749,7 @@ test {
     _ = @import("gossipsub_recovery_test.zig");
     _ = @import("gossipsub_resources_test.zig");
     _ = @import("gossipsub_scheduler_test.zig");
+    _ = @import("gossipsub_seacast_test.zig");
     _ = @import("gossipsub_simulation_test.zig");
     _ = @import("gossipsub_test.zig");
     _ = @import("gossipsub_validation_test.zig");

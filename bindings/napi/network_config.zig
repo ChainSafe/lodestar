@@ -26,6 +26,8 @@ pub const Config = struct {
     gossip: n.gossipsub.Gossipsub.Options,
     processor_limits: n.gossip_processor.limits.Limits = undefined,
     execution_limits: ?n.gossip_processor.limits.Limits = null,
+    /// Set only when the chain schedules a fork that has the execution payload segment topic.
+    seacast: ?n.gossipsub.seacast.config.Config = null,
 
     pub fn wipe(self: *Config) void {
         std.crypto.secureZero(u8, &self.secret);
@@ -81,7 +83,9 @@ pub fn parse(value: Value, beacon: *const BeaconConfig, out: *Config) !void {
     out.clock = try n.SlotClock.init(&beacon.chain, try decode.bigint(try decode.get(value, "genesisTime")));
     out.state = try n.application_state.Config.init(&beacon.chain, subscription_options);
     try parseLocal(try decode.get(value, "local"), &out.local);
-    out.chain = try n.chain.Config.init(beacon, try decode.boolean(try decode.get(value, "serveLightClients")));
+    const seacast = try parseSeacast(value, &out.clock);
+    out.chain = try n.chain.Config.initWith(beacon, .{ .serve_light_clients = try decode.boolean(try decode.get(value, "serveLightClients")), .seacast = seacast != null });
+    out.seacast = if (out.chain.hasSegmentTopic()) seacast else null;
     if (out.chain.fulu_scheduled and out.local.status.earliest_available_slot == null) return error.MissingAvailability;
     const discovery = try decode.get(value, "discovery");
     if (try discovery.typeof() != .null) {
@@ -108,6 +112,19 @@ pub fn parse(value: Value, beacon: *const BeaconConfig, out: *Config) !void {
         inline for (.{ out.fixed.udp, out.fixed.udp6, out.fixed.quic, out.fixed.quic6 }) |port| if (port == 0) return error.InvalidNetworkInteger;
     }
     try parseGossip(value, beacon, out);
+}
+
+fn parseSeacast(value: Value, clock: *const n.SlotClock) !?n.gossipsub.seacast.config.Config {
+    const limits = n.gossipsub.seacast.config;
+    if (!try value.hasNamedProperty("seacast")) return null;
+    const seacast = try decode.get(value, "seacast");
+    if (try seacast.typeof() == .undefined) return null;
+    try decode.object(seacast, &.{ "uplinkBps", "devnetFirstSeenDomain" });
+    var result: limits.Config = .{ .uplink_bps = try decode.integer(try decode.get(seacast, "uplinkBps"), limits.uplink_bps_max), .clock = clock.config };
+    if (result.uplink_bps < limits.uplink_bps_min) return error.InvalidNetworkInteger;
+    const devnet = try decode.get(seacast, "devnetFirstSeenDomain");
+    if (try devnet.typeof() != .undefined and try decode.boolean(devnet)) result.domain = .devnet_first_seen;
+    return result;
 }
 
 fn parseGossip(value: Value, beacon: *const BeaconConfig, out: *Config) !void {
@@ -147,7 +164,7 @@ fn parseGossip(value: Value, beacon: *const BeaconConfig, out: *Config) !void {
     if (try (try decode.get(policy, "activeSendItems")).typeof() != .undefined) {
         const active_items = try decode.get(policy, "activeSendItems");
         try decode.object(active_items, &topic_kind_names);
-        inline for (std.meta.fields(n.gossipsub.topic.Kind), 0..) |field, index| {
+        inline for (stock_kinds, 0..) |field, index| {
             if (try active_items.hasNamedProperty(field.name)) out.gossip.active_send_items[index] = @intCast(try decode.integer(try decode.get(active_items, field.name), n.gossipsub.constants.peers_cap));
         }
     }
@@ -184,7 +201,7 @@ fn parseScore(value: Value, out: *n.gossipsub.Gossipsub.Options) !void {
     inline for (score_fields) |field| @field(out.score_params, field[1]) = try decode.number(try decode.get(value, field[0]));
     const topics = try decode.get(value, "topics");
     try decode.object(topics, &topic_kind_names);
-    inline for (std.meta.fields(n.gossipsub.topic.Kind), 0..) |kind, index| {
+    inline for (stock_kinds, 0..) |kind, index| {
         if (try topics.hasNamedProperty(kind.name)) {
             const row = try decode.get(topics, kind.name);
             const params = &out.topic_params.?[index].params;
@@ -196,9 +213,11 @@ fn parseScore(value: Value, out: *n.gossipsub.Gossipsub.Options) !void {
     }
 }
 
+/// The kinds a host configures and receives. The execution payload segment kind is neither.
+const stock_kinds = std.meta.fields(n.gossipsub.topic.Kind)[0..n.gossip_processor.limits.kind_count];
 pub const topic_kind_names = blk: {
-    var names: [n.gossipsub.topic_policy.kind_count][]const u8 = undefined;
-    for (std.meta.fieldNames(n.gossipsub.topic.Kind), 0..) |name, i| names[i] = name;
+    var names: [stock_kinds.len][]const u8 = undefined;
+    for (stock_kinds, 0..) |kind, i| names[i] = kind.name;
     break :blk names;
 };
 

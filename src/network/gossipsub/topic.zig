@@ -29,6 +29,8 @@ pub const Kind = enum(u8) {
     execution_payload_bid,
     proposer_preferences,
     inclusion_list,
+    /// SEACAST chunks of the execution payload. Its messages never enter stock validation.
+    execution_payload_segment,
 
     pub fn countMax(self: Kind) u16 {
         return switch (self) {

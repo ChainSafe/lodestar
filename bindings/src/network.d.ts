@@ -187,6 +187,19 @@ export interface NativeResources {
 export interface NativeApplicationConfig extends NativeRuntimeConfig {
   /** Bounded lifecycle logs for blocks and a stable 1/64 column sample. Defaults to false. */
   traceGossip?: boolean;
+  /**
+   * Runs SEACAST on the execution payload segment topic of every fork that has the payload topic.
+   * Fixed at startup. Omitted: no segment topic, no SEACAST state.
+   */
+  seacast?: {
+    /** The node's uplink in bits per second, 1e6 to 1e11. */
+    uplinkBps: number;
+    /**
+     * Devnets whose bids commit no segment descriptor: take the first groups seen for a slot as authentic.
+     * Defaults to false, where a group is authentic only if an installed block's bid commits it.
+     */
+    devnetFirstSeenDomain?: boolean;
+  };
   /** Native exporter. Disabled by default. Owns bounded capture/replay and a dedicated thread. */
   xray?: {
     /** Filesystem Unix socket or numeric IP:port. */

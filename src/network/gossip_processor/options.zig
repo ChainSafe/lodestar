@@ -20,11 +20,11 @@ pub const Options = struct {
             .random_seed = seed,
         };
         try options.validate();
-        for (boundaries) |boundary| for (boundary.rules, 0..) |rule, k| {
+        for (boundaries) |boundary| for (boundary.rules[0..limits_mod.kind_count], 0..) |rule, k| {
             options.source_maximum[k] = @max(options.source_maximum[k], rule.ssz_max);
         };
         const resolved_execution = options.executionLimits();
-        for (boundaries) |boundary| for (boundary.rules, resolved_execution) |rule, limit| {
+        for (boundaries) |boundary| for (boundary.rules[0..limits_mod.kind_count], resolved_execution) |rule, limit| {
             if (rule.count > 0 and rule.ssz_max > limit.bytes) return error.InvalidGossipProcessorLimits;
         };
         return options;

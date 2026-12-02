@@ -282,7 +282,7 @@ test "gossip admission rejects ineligible candidates without replacing work and 
     var opts = options;
     const limits: processor.limits.Limits = @splat(.{ .items = 4, .bytes = 16384 });
     var boundary = topic_fixture.bytes(.{ 1, 2, 3, 4 });
-    for (&boundary.rules) |*rule| rule.ssz_max = 6000;
+    for (&boundary.rules) |*rule| rule.ssz_max = if (rule.count > 0) 6000 else 0;
     opts.topic_policy = &.{boundary};
     opts.payload_limits = limits;
     opts.validation_capacity = processor.limits.items(&limits);
@@ -331,7 +331,7 @@ test "gossip admission leaves queued work intact when a host copy pins the requi
     var opts = options;
     const limits: processor.limits.Limits = @splat(.{ .items = 4, .bytes = 8192 });
     var boundary = topic_fixture.bytes(.{ 1, 2, 3, 4 });
-    for (&boundary.rules) |*rule| rule.ssz_max = 6000;
+    for (&boundary.rules) |*rule| rule.ssz_max = if (rule.count > 0) 6000 else 0;
     opts.topic_policy = &.{boundary};
     opts.payload_limits = limits;
     opts.validation_capacity = processor.limits.items(&limits);
@@ -375,7 +375,7 @@ test "gossip admission after a refused victim selection retires only its own vic
     var opts = options;
     const limits: processor.limits.Limits = @splat(.{ .items = 4, .bytes = 8192 });
     var boundary = topic_fixture.bytes(.{ 1, 2, 3, 4 });
-    for (&boundary.rules) |*rule| rule.ssz_max = 6000;
+    for (&boundary.rules) |*rule| rule.ssz_max = if (rule.count > 0) 6000 else 0;
     opts.topic_policy = &.{boundary};
     opts.payload_limits = limits;
     opts.validation_capacity = processor.limits.items(&limits);
@@ -432,7 +432,7 @@ const IwantFixture = struct {
         opts.iwant_followup_ms = 12_000;
         const policy = comptime policy: {
             var boundary = topic_fixture.bytes(.{ 1, 2, 3, 4 });
-            for (&boundary.rules) |*rule| rule.ssz_max = 6000;
+            for (&boundary.rules) |*rule| rule.ssz_max = if (rule.count > 0) 6000 else 0;
             break :policy [_]topic_policy.Boundary{boundary};
         };
         opts.topic_policy = &policy;
@@ -879,7 +879,7 @@ test "gossip replacement preflights compressed and decoded pages across multiple
     var opts = options;
     const limits: processor.limits.Limits = @splat(.{ .items = 4, .bytes = 8192 });
     var boundary = topic_fixture.bytes(.{ 1, 2, 3, 4 });
-    for (&boundary.rules) |*rule| rule.ssz_max = 6000;
+    for (&boundary.rules) |*rule| rule.ssz_max = if (rule.count > 0) 6000 else 0;
     opts.topic_policy = &.{boundary};
     opts.payload_limits = limits;
     opts.validation_capacity = processor.limits.items(&limits);

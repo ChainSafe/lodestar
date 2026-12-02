@@ -55,6 +55,12 @@ pub fn receiveItem(self: *Gossipsub, session: sessions_mod.SessionRef, item: pro
 
 fn onMessage(self: *Gossipsub, index: u16, msg: protobuf.Message, turn: *Turn, peer: *Credits) Progress {
     const now = turn.now;
+    if (self.options.seacast != null) if (self.overlay.namespace.lookup(msg.topic)) |match| {
+        if (match.kind == .execution_payload_segment) {
+            self.counters.seacast_chunks_unhandled +|= 1;
+            return .done;
+        }
+    };
     const context = self.messageContext();
     const workspace = turn.workspace(peer);
     const source: messages_mod.Source = .{ .peer = self.logical(index), .session = self.sessions.ref(index), .connection = self.sessions.rows[index].conn, .endpoint = self.sessions.rows[index].receive_endpoint };

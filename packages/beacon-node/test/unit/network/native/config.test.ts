@@ -74,6 +74,11 @@ describe("native configuration boundary", () => {
     expect(node.create({native: {traceGossip: true}})).toMatchObject({
       traceGossip: true,
     });
+    expect(application.seacast).toBeUndefined();
+    expect(node.create({native: {seacast: {uplinkBps: 50e6}}}).seacast).toEqual({uplinkBps: 50e6});
+    for (const uplinkBps of [0, 1e6 - 1, 1e11 + 1, 1.5]) {
+      expect(() => node.create({native: {seacast: {uplinkBps}}})).toThrow("native.seacast.uplinkBps");
+    }
     expect(node.create({maxGossipTopicConcurrency: 12}).gossipPolicy?.topicConcurrency).toBe(12);
     expect(node.create({native: {receiveBudgetBytes: 1024 ** 3}}).resources.receiveBudgetBytes).toBe(1024 ** 3);
   });

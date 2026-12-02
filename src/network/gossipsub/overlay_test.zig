@@ -361,7 +361,7 @@ test "gossip policy topic capacity supports two full fork subnet sets" {
             }
         }
         for (std.enums.values(topic_mod.Kind)) |kind| {
-            if (kind.countMax() == 1) try gossip_test.subscribe(&gossip, topic_mod.build(digest, @tagName(kind), &buffer));
+            if (kind.countMax() == 1 and kind != .execution_payload_segment) try gossip_test.subscribe(&gossip, topic_mod.build(digest, @tagName(kind), &buffer));
         }
     }
     if (overlay.findTopic("/eth2/00000000/beacon_block/ssz_snappy")) |old| try std.testing.expect(!overlay.subscribed(old));

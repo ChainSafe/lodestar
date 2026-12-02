@@ -27,6 +27,7 @@ pub const Config = struct {
         if (r.nativeBudgetBytes <= @sizeOf(n.NetworkCore) + capture_bytes) return error.NetworkNativeBudgetExceeded;
         var gossip_options = common.gossip;
         gossip_options.topic_policy = common.chain.topics[0..common.chain.boundary_count];
+        gossip_options.seacast = common.seacast;
         return .{
             .seed = seed,
             .forks = common.chain.forks[0..common.chain.boundary_count],
@@ -70,7 +71,7 @@ const resource_maxima = .{
 const required = .{ "beaconConfig", "activeValidatorCount", "identitySecretKey", "bind", "local", "discovery", "genesisTime", "resources", "identify", "serveLightClients", "logLevel" };
 
 pub fn parse(value: Value, beacon: *const BeaconConfig, common: *cfg.Config, out: *Config) !void {
-    try decode.object(value, &(required ++ .{ "gossipPolicy", "subscriptions", "peerStoreDir", "transport", "traceGossip", "xray" }));
+    try decode.object(value, &(required ++ .{ "gossipPolicy", "subscriptions", "peerStoreDir", "transport", "traceGossip", "xray", "seacast" }));
     inline for (required) |name| _ = try decode.get(value, name);
     const trace_gossip = try decode.get(value, "traceGossip");
     out.trace_gossip = if (try trace_gossip.typeof() == .undefined) false else try decode.boolean(trace_gossip);
