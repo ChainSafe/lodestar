@@ -9,9 +9,9 @@ import {isValidatePubkeyHex} from "../../util/index.js";
 export const builderRestApiServerOptsDefault: RestApiServerOpts = {
   address: "127.0.0.1",
   port: 18550,
-  // Signed beacon blocks are the largest request body, they are ~140KB without slashings. A block with
-  // a slashing close to its maximum size does not fit, the builder still receives such a block via gossip
-  bodyLimit: 1024 * 1024, // 1MB
+  // Signed beacon blocks are the largest request body. A block on mainnet is 40-50KB and at most ~140KB
+  // without slashings, its maximum size with an attester slashing is ~2.5MB as SSZ and about twice that as JSON
+  bodyLimit: 5 * 1024 * 1024, // 5MB
   stacktraces: false,
 };
 
