@@ -691,23 +691,6 @@ pub const SendQueues = struct {
         return .kept;
     }
 
-    /// Merges a holding of `have.group` into a holding still waiting in
-    /// `peer`'s urgent lane (seacast.md 4.2 `merge_waiting`).
-    pub fn mergeWaiting(self: *SendQueues, peer: PeerId, have: *const Have) bool {
-        const q = self.queue.getMut(peer) orelse return false;
-        for (0..q.urgent.len) |at| {
-            const waiting = q.urgent.getMut(at).?;
-            if (waiting.item != .control or waiting.item.control != .have) continue;
-            const existing = &waiting.item.control.have;
-            if (existing.offer or !existing.group.eql(&have.group)) continue;
-            for (&existing.bits.words, have.bits.words) |*word, more| word.* |= more;
-            existing.claim_all = have.claim_all;
-            existing.complete = have.complete;
-            return true;
-        }
-        return false;
-    }
-
     /// Whether an ask for `ask` waits in `peer`'s queue.
     pub fn askWaiting(self: *const SendQueues, peer: PeerId, ask: Ask) bool {
         const q = self.queue.get(peer) orelse return false;
@@ -1173,9 +1156,9 @@ pub fn Methods(comptime Self: type) type {
                     if (probed.generation == 0 or record.generation != probed.generation) break :under false;
                     break :under self.pairs.claimSent(.{ peer, probed.group }, probed.generation);
                 } else false;
-                if (self.config.cancel_enabled and peer_holds and !exempt) {
+                if (peer_holds and !exempt) {
                     entry.chunk = null;
-                } else if (self.config.project_enabled and !entry.solicited and self.projected(peer, &group)) {
+                } else if (!entry.solicited and self.projected(peer, &group)) {
                     entry.chunk = null;
                     self.unpush(peer, group, index, catalog);
                 } else {
@@ -1330,9 +1313,6 @@ pub fn Methods(comptime Self: type) type {
                     const generation = if (self.groups.get(&chunk.group)) |record| record.generation else 0;
                     self.sends.trackInFlight(stamp, chunk.group, chunk.index, need, generation, now, &self.timers);
                     if (entry.first_of_group) self.pairs.setFirstWritten(.{ peer, chunk.group });
-                    if (self.config.source_offers == .publish) {
-                        self.originWritten(chunk.group, chunk.index, catalog);
-                    }
                 }
                 if (withOffers(self, peer, entry)) return out;
             }
@@ -1345,46 +1325,10 @@ pub fn Methods(comptime Self: type) type {
         /// left to write.
         fn withOffers(self: *Self, peer: PeerId, entry: *Entry) bool {
             if (!self.withOwed(peer, entry)) return false;
-            trimOffers(self, peer, entry);
             if (entry.isEmpty()) return false;
             noteWritten(self, peer, entry);
             assert(!entry.isEmpty());
             return true;
-        }
-
-        /// A peer on a slow link is offered no more of a coded group than
-        /// it lacks to decode, counting what it holds and what it has been
-        /// pushed, sent and offered. The lowest indices are kept.
-        fn trimOffers(self: *Self, peer: PeerId, entry: *Entry) void {
-            if (!self.linkSlow(peer)) return;
-            for (entry.haves.slice()) |*have| {
-                if (!have.offer) continue;
-                const record = self.groups.get(&have.group) orelse continue;
-                const shape = record.hdr orelse continue;
-                if (shape.k >= shape.n) continue;
-                const key: state.PairKey = .{ peer, have.group };
-                var known = self.pairs.hasBits(key).bitOr(&self.pairs.pushedBits(key));
-                known.bitOrAssign(&(self.pairs.sentTo(key) orelse Bitmap.empty));
-                known.bitOrAssign(&(self.pairs.offeredTo(key) orelse Bitmap.empty));
-                const cap = @max(shape.k, types.share(shape.n, self.config.slow_offer_pct));
-                const known_count = if (known.isUnbounded()) cap else known.popcount();
-                var room = cap -| known_count;
-                var kept: FiniteBitmap = .empty;
-                var it = have.bits.iterator();
-                while (it.next()) |index| {
-                    if (room == 0) break;
-                    if (known.has(index)) continue;
-                    _ = kept.setChecked(index);
-                    room -= 1;
-                }
-                have.bits = kept;
-            }
-            const Kept = struct {
-                fn keep(_: void, have: *const Have) bool {
-                    return !have.offer or !have.bits.isEmpty();
-                }
-            };
-            entry.haves.retain({}, Kept.keep);
         }
 
         /// Records the offers written to `peer`, so that answers to asks on
@@ -1417,28 +1361,17 @@ pub fn Methods(comptime Self: type) type {
             const q = self.sends.queue.get(peer) orelse return 0;
             const lane = q.normal.constSlice();
             if (lane.len == 0 or !lane[0].item.isChunk()) return 0;
-            if (pickRarest(self, lane, .own)) |best| return best;
-            if (self.config.answers_first) {
-                if (pickRarest(self, lane, .solicited)) |best| return best;
-            }
-            return if (self.config.rarest_enabled) rarest(self, lane) else 0;
+            return rarestOwn(self, lane) orelse rarest(self, lane);
         }
 
-        const Pick = enum { own, solicited };
-
-        /// The rarest of the chunks of one kind (seacast.md 4.12
-        /// `pick(q, ks)`).
-        fn pickRarest(self: *const Self, lane: []const Waiting, pick: Pick) ?usize {
+        /// The rarest of the chunks the node is the source of (seacast.md
+        /// 4.12 `pick(q, ks)`).
+        fn rarestOwn(self: *const Self, lane: []const Waiting) ?usize {
             var best: ?usize = null;
             var best_holders: usize = std.math.maxInt(usize);
             for (lane, 0..) |*waiting, k| {
                 if (waiting.item != .chunk) continue;
-                const matches = switch (pick) {
-                    .own => self.ownChunk(&waiting.item),
-                    .solicited => waiting.item.chunk.solicited,
-                };
-                if (!matches) continue;
-                if (!self.config.rarest_enabled) return k;
+                if (!self.ownChunk(&waiting.item)) continue;
                 const holders = self.holderCount(&waiting.item.chunk.group, waiting.item.chunk.index);
                 if (best == null or holders < best_holders) {
                     best_holders = holders;

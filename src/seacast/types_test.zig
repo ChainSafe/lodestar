@@ -84,13 +84,10 @@ test "default node config" {
     try testing.expectEqual(@as(usize, 69 * 12_000), config.windowBytes());
 }
 
-test "fast uplink class needs its card" {
+test "fast uplink class" {
     var config: NodeConfig = .{ .hash_seed = 1, .instance = 1, .uplink_bps = 500_000_000 };
     try testing.expectEqual(@as(usize, 6), config.rNode());
     try testing.expectEqual(types.UplinkClass.fast, config.uplinkClass());
-    config.card17_enabled = false;
-    try testing.expectEqual(@as(usize, 2), config.rNode());
-    try testing.expectEqual(types.UplinkClass.home, config.uplinkClass());
 }
 
 test "ask window stretches only below the ask uplink" {
@@ -103,11 +100,7 @@ test "ask window stretches only below the ask uplink" {
 }
 
 test "window edge configurations" {
-    var config: NodeConfig = .{ .hash_seed = 1, .instance = 1, .window_enabled = false };
-    try testing.expectEqual(@as(usize, std.math.maxInt(usize)), config.windowSlots());
-    try testing.expectEqual(@as(usize, std.math.maxInt(usize)), config.windowBytes());
-
-    config = .{ .hash_seed = 1, .instance = 1, .uplink_bps = 0 };
+    var config: NodeConfig = .{ .hash_seed = 1, .instance = 1, .uplink_bps = 0 };
     try testing.expectEqual(@as(usize, 1), config.windowSlots());
     config = .{ .hash_seed = 1, .instance = 1, .chunk_bytes = 0 };
     try testing.expectEqual(@as(usize, std.math.maxInt(usize)), config.windowSlots());
@@ -116,14 +109,11 @@ test "window edge configurations" {
         .hash_seed = 1,
         .instance = 1,
         .uplink_bps = std.math.maxInt(u64),
-        .window_scale_percent = std.math.maxInt(u32),
         .rtt_ref = std.math.maxInt(u64),
         .target_delay = std.math.maxInt(u64),
     };
     try testing.expectEqual(@as(usize, std.math.maxInt(usize)), config.windowSlots());
     try testing.expectEqual(@as(usize, std.math.maxInt(usize)), config.windowBytes());
-    config = .{ .hash_seed = 1, .instance = 1, .window_scale_percent = 200 };
-    try testing.expectEqual(@as(usize, 138), config.windowSlots());
 }
 
 test "capacities sized for the joined types" {

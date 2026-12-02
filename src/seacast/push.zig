@@ -51,10 +51,9 @@ fn colourOf(params: *const TypeParams, index: u32) Colour {
     return @intCast(index % @max(1, params.m));
 }
 
-/// Slow links last, then the proven before the unproven, those that know
+/// The proven before the unproven, those that know
 /// less first, the larger tiebreak first: a total order.
 fn pushBefore(_: void, a: PushCand, b: PushCand) bool {
-    if (a.slow != b.slow) return !a.slow;
     if (a.unproven != b.unproven) return !a.unproven;
     if (a.known != b.known) return a.known < b.known;
     if (a.tie[0] != b.tie[0]) return a.tie[0] > b.tie[0];
@@ -197,8 +196,6 @@ pub fn Methods(comptime Self: type) type {
             if (holding.claim_all) {
                 if (self.groups.getMut(&group)) |record| record.claimed_all = true;
             }
-            if (self.config.merge_holdings and self.groups.hasBits(&group, .origin) and
-                self.sends.mergeWaiting(peer, &holding)) return;
             _ = self.enqueue(peer, .fromHave(holding), true);
         }
 
@@ -312,10 +309,7 @@ pub fn Methods(comptime Self: type) type {
                 if (std.mem.indexOfScalar(PeerId, targets, q) != null or !filter.accepts(self, q)) continue;
                 self.shuffle_scratch.push(q) catch unreachable;
             }
-            const offered = self.shuffle_scratch.slice();
-            const cap = self.config.offer_peers;
-            if (offered.len > cap) rng_mod.shuffle(&self.rng, PeerId, offered);
-            for (offered[0..@min(cap, offered.len)]) |q| self.announce(q, group, .singleton(index), catalog);
+            for (self.shuffle_scratch.constSlice()) |q| self.announce(q, group, .singleton(index), catalog);
             self.announceExtra(group, index, catalog);
         }
 
@@ -330,96 +324,55 @@ pub fn Methods(comptime Self: type) type {
             set: PeerSet,
             context: anytype,
             comptime cand: fn (@TypeOf(context), *const Self, PeerId) bool,
-            budget_asked: usize,
+            budget: usize,
             at_source: bool,
             now: Timestamp,
             catalog: Catalog,
         ) []const PeerId {
             self.peer_scratch.clear();
-            if (budget_asked == 0) return &.{};
-            // A peer on a slow link that has its share of the group is
-            // offered instead.
+            if (budget == 0) return &.{};
             var peers = self.peersOf(set);
             while (peers.next()) |q| {
-                if (!cand(context, self, q) or slowPushFull(self, q, group)) continue;
+                if (!cand(context, self, q)) continue;
                 self.peer_scratch.push(q) catch unreachable;
             }
             const candidates = self.peer_scratch.constSlice();
-            // The peers on links not slow are pushed to before any other,
-            // up to `r_fast` of them: an offer saves nothing on a link that
-            // keeps up.
-            var budget = budget_asked;
-            if (self.config.link_adaptive) {
-                var fast: usize = 0;
-                for (candidates) |q| fast += @intFromBool(!self.linkSlow(q));
-                budget = @max(budget, @min(fast, self.config.r_fast));
-            }
             if (budget >= candidates.len) return candidates;
 
-            const card16 = self.config.card16_enabled;
             self.push_scratch.clear();
             for (candidates) |q| {
                 const key: PairKey = .{ q, group.* };
-                var known: u32 = 0;
-                if (card16) {
-                    const bits = self.pairs.hasBits(key).bitOr(&self.pairs.pushedBits(key));
-                    known = if (bits.isUnbounded()) std.math.maxInt(u32) else bits.popcount();
-                }
+                const bits = self.pairs.hasBits(key).bitOr(&self.pairs.pushedBits(key));
                 self.push_scratch.push(.{
-                    .slow = self.linkSlow(q),
-                    .unproven = card16 and self.guardFails(q, group, now),
-                    .known = known,
+                    .unproven = self.guardFails(q, group, now),
+                    .known = if (bits.isUnbounded()) std.math.maxInt(u32) else bits.popcount(),
                     .tie = .{ D.tiebreak(catalog, &chunk.cached_id, q), self.slots.get(q).?.node_id },
                     .peer = q,
                 }) catch unreachable;
             }
             const order = self.push_scratch.slice();
             std.mem.sortUnstable(PushCand, order, {}, pushBefore);
-            if (card16 and !at_source) {
-                // The draw stays within one class of link: the links not
-                // slow fill the budget before any slow one is drawn.
-                var fast: usize = 0;
-                for (order) |candidate| {
-                    if (candidate.slow) break;
-                    fast += 1;
-                }
-                const from: usize = if (fast == 0 or budget <= fast) 0 else fast;
-                const to: usize = if (fast == 0 or budget > fast) order.len else fast;
-                const class = order[from..to];
+            if (!at_source) {
                 // Of the proven, those at or under the median of what they
                 // know are drawn at random, ahead of the rest.
                 var proven: usize = 0;
-                for (class) |candidate| {
+                for (order) |candidate| {
                     if (candidate.unproven) break;
                     proven += 1;
                 }
                 if (proven > 0) {
-                    const median = class[(proven - 1) / 2].known;
+                    const median = order[(proven - 1) / 2].known;
                     var pool: usize = 0;
-                    for (class[0..proven]) |candidate| {
+                    for (order[0..proven]) |candidate| {
                         if (candidate.known > median) break;
                         pool += 1;
                     }
-                    rng_mod.sampleInPlace(&self.rng, PushCand, class[0..pool], @min(budget - from, pool));
+                    rng_mod.sampleInPlace(&self.rng, PushCand, order[0..pool], @min(budget, pool));
                 }
             }
             self.peer_scratch.clear();
             for (order[0..budget]) |candidate| self.peer_scratch.push(candidate.peer) catch unreachable;
             return self.peer_scratch.constSlice();
-        }
-
-        /// Whether `peer`, on a slow link, holds or has been pushed
-        /// `slow_push_pct` of `group`'s `N`: it is pushed no more of it.
-        /// Only for a coded group whose shape is known.
-        fn slowPushFull(self: *const Self, peer: PeerId, group: *const GroupId) bool {
-            if (self.config.slow_push_pct >= 100 or !self.linkSlow(peer)) return false;
-            const record = self.groups.get(group) orelse return false;
-            const shape = record.hdr orelse return false;
-            if (shape.k >= shape.n) return false;
-            const key: PairKey = .{ peer, group.* };
-            const known = self.pairs.hasBits(key).bitOr(&self.pairs.pushedBits(key));
-            if (known.isUnbounded()) return true;
-            return known.popcount() >= types.share(shape.n, self.config.slow_push_pct);
         }
 
         /// The proof guard (seacast-lite.md 5.3 `guard_fails`): `peer` has
@@ -529,9 +482,9 @@ pub fn Methods(comptime Self: type) type {
         pub fn sourceSet(self: *const Self, chunk: *const Chunk, catalog: Catalog) PeerSet {
             const group = &chunk.group;
             const t = group.type_id;
-            const stripe = self.config.card13_enabled and self.config.uplink_bps >= self.config.stripe_uplink_bps;
+            const stripe = self.config.uplink_bps >= self.config.stripe_uplink_bps;
             const params = D.params(catalog, t) orelse return self.links(t);
-            if (stripe or self.config.link_adaptive) return self.links(t);
+            if (stripe) return self.links(t);
             return self.sourcePool(t, D.family(catalog, group), colourOf(params, chunk.index));
         }
 
@@ -711,7 +664,6 @@ pub fn Methods(comptime Self: type) type {
             }
             self.groups.putBits(group, .origin, .empty) catch unreachable;
             pushPlanned(self, group, n, now, catalog);
-            if (self.config.source_offers == .publish) offerPools(self, group, &every, .at_publish, catalog);
         }
 
         /// Plans each chunk's pushes, then queues them a copy of every
@@ -803,21 +755,9 @@ pub fn Methods(comptime Self: type) type {
                 if (poolBits(self, q, &group, bits, when, catalog).isEmpty()) continue;
                 self.shuffle_scratch.push(q) catch unreachable;
             }
-            const offered = self.shuffle_scratch.slice();
-            const cap = if (when == .at_publish) self.config.offer_peers else offered.len;
-            if (offered.len > cap) rng_mod.shuffle(&self.rng, PeerId, offered);
-            for (offered[0..@min(cap, offered.len)]) |q| {
+            for (self.shuffle_scratch.constSlice()) |q| {
                 self.announce(q, group, poolBits(self, q, &group, bits, when, catalog), catalog);
             }
-        }
-
-        /// `source_offers == .publish`: a chunk of a group we publish was
-        /// written. It joins our holding (`origin_written`).
-        pub fn originWritten(self: *Self, group: GroupId, index: u32, catalog: Catalog) void {
-            var origin = self.groups.bits(&group, .origin) orelse return;
-            if (origin.has(index) or !origin.setChecked(index)) return;
-            self.groups.putBits(group, .origin, origin) catch unreachable;
-            self.tell(group, catalog);
         }
 
         /// Chunks of a group we publish are known to have arrived
@@ -829,9 +769,7 @@ pub fn Methods(comptime Self: type) type {
         /// offer a peer.
         pub fn originAcked(self: *Self, group: GroupId, acked: *const Bitmap, catalog: Catalog) void {
             assert(!acked.isUnbounded());
-            // At `publish` the offers left at the publish and the holding
-            // grew at the write.
-            if (self.config.source_offers == .publish or self.expired(&group)) return;
+            if (self.expired(&group)) return;
             var origin = self.groups.bits(&group, .origin) orelse return;
             const fresh = acked.andNot(&origin);
             if (fresh.isEmpty()) return;

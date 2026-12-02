@@ -58,10 +58,8 @@ fn publish(w: *World, g: GroupId, comptime n: u32) !void {
 }
 
 test "a forwarded chunk goes to every peer of its relation, as a push or an offer" {
-    for ([_]usize{ std.math.maxInt(usize), 2 }) |offer_peers| {
-        var config = roomy(16);
-        config.offer_peers = offer_peers;
-        var w = try World.init(gpa, config);
+    {
+        var w = try World.init(gpa, roomy(16));
         defer w.deinit(gpa);
         w.codec.k = 4;
         try linkAll(&w, 12);
@@ -82,7 +80,7 @@ test "a forwarded chunk goes to every peer of its relation, as a push or an offe
         const back = w.take(1);
         try testing.expectEqual(@as(usize, 0), back.chunks + back.offers);
         try testing.expectEqual(w.node.config.rNode(), pushed);
-        try testing.expectEqual(@min(offer_peers, 11 - pushed), offered);
+        try testing.expectEqual(11 - pushed, offered);
         // Kept for the heartbeat's gossip.
         try testing.expectEqual(@as(usize, 1), w.node.gossip_history.len());
 
@@ -160,85 +158,6 @@ test "a chunk is not forwarded for a group that has ended, was dropped, or the n
         try testing.expectEqual(@as(usize, 0), sent.chunks);
         try testing.expectEqual(@as(usize, 1), sent.offers);
     }
-}
-
-fn adaptive(peers: PeerId, k: u32) !World {
-    var config = roomy(16);
-    config.link_adaptive = true;
-    var w = try World.init(gpa, config);
-    errdefer w.deinit(gpa);
-    w.codec.k = k;
-    try linkAll(&w, peers);
-    for (1..peers + 1) |peer| {
-        try relate(&w, peer);
-        w.node.setLinkSlow(w.node.slots.stamp(peer), peer >= 6);
-    }
-    return w;
-}
-
-test "a slow link is not pushed to while fast ones fill the budget" {
-    var w = try adaptive(9, 4);
-    defer w.deinit(gpa);
-    for (1..33) |tag| {
-        try forwardChunk(&w, group(@intCast(tag)), 0, 1);
-        for (2..10) |peer| {
-            const pushed = w.take(peer).chunks;
-            // More of the fast than the push degree alone takes.
-            try testing.expectEqual(@as(usize, if (peer >= 6) 0 else 1), pushed);
-        }
-    }
-}
-
-test "pushes go to fast links, and a slow one is pushed and offered no more than it lacks to decode" {
-    var w = try adaptive(9, 4);
-    defer w.deinit(gpa);
-    const g = group(1);
-    var pushed: [10]usize = @splat(0);
-    var offered: [10]usize = @splat(0);
-    for (0..8) |index| {
-        try forwardChunk(&w, g, @intCast(index), 1);
-        for (2..10) |peer| {
-            const sent = w.take(peer);
-            pushed[peer] += sent.chunks;
-            offered[peer] += sent.offered.popcount();
-        }
-    }
-    for (2..10) |peer| {
-        if (peer < 6) {
-            try testing.expect(pushed[peer] >= 2);
-        } else {
-            try testing.expect(pushed[peer] + offered[peer] <= 4);
-        }
-    }
-}
-
-fn pushedToSlow(slow_push_pct: u8) ![5]usize {
-    var config = roomy(16);
-    config.link_adaptive = true;
-    config.r = 3;
-    config.slow_push_pct = slow_push_pct;
-    var w = try World.init(gpa, config);
-    defer w.deinit(gpa);
-    w.codec.k = 4;
-    try linkAll(&w, 4);
-    for (1..5) |peer| {
-        try relate(&w, peer);
-        w.node.setLinkSlow(w.node.slots.stamp(peer), true);
-    }
-    var pushed: [5]usize = @splat(0);
-    for (0..8) |index| {
-        try forwardChunk(&w, group(1), @intCast(index), 1);
-        for (2..5) |peer| pushed[peer] += w.take(peer).chunks;
-    }
-    return pushed;
-}
-
-test "pushes to a slow link stop at its share of the group" {
-    const all = try pushedToSlow(100);
-    // A tenth of eight is one chunk.
-    const bounded = try pushedToSlow(10);
-    for (bounded[2..]) |count| try testing.expect(count <= 1);
-    try testing.expect(all[2] + all[3] + all[4] > bounded[2] + bounded[3] + bounded[4]);
 }
 
 test "the guard demotes a peer that was pushed its share and sent no holding" {
@@ -640,30 +559,6 @@ test "a push a source planned and could not make is owed, and not offered again"
     w.node.auditBuffers();
 }
 
-test "a source may offer at the publish, and its holding grows at the write" {
-    var config = roomy(16);
-    config.source_offers = .publish;
-    var w = try World.init(gpa, config);
-    defer w.deinit(gpa);
-    try linkAll(&w, 4);
-    _ = try w.node.push_in.insert(.{ 4, object_type, 0, 0 });
-    const g = group(1);
-    try publish(&w, g, 2);
-    try testing.expect(w.node.haveBits(&g).isEmpty());
-    const spread = Spread.take(&w, 4);
-    for (1..5) |peer| {
-        try testing.expect(spread.pushed[peer].bitOr(&spread.offered[peer]).eql(&Bitmap.allBits(2)));
-        try testing.expect(spread.pushed[peer].bitAnd(&spread.offered[peer]).isEmpty());
-    }
-    try testing.expect(w.node.haveBits(&g).eql(&Bitmap.allBits(2)));
-    // An acknowledgement offers nothing more.
-    _ = w.advance(w.node.config.window_timeout, 1 << 20);
-    const later = Spread.take(&w, 4);
-    try testing.expectEqual(@as(usize, 0), later.offersIn());
-    try testing.expect(spread.holdings[4] + later.holdings[4] >= 1);
-    w.node.auditBuffers();
-}
-
 test "a source of a type that is not pushed offers every chunk at the publish" {
     var w = try World.init(gpa, roomy(16));
     defer w.deinit(gpa);
@@ -688,41 +583,19 @@ test "a source of a type that is not pushed offers every chunk at the publish" {
     w.node.auditBuffers();
 }
 
-test "a source that follows its links pushes every target it notes" {
-    var config = roomy(16);
-    config.link_adaptive = true;
-    config.r = 2;
-    config.r_fast = 4;
-    var w = try World.init(gpa, config);
-    defer w.deinit(gpa);
-    try linkAll(&w, 6);
-    const g = group(1);
-    try publish(&w, g, 4);
-    const spread = Spread.take(&w, 6);
-    for (0..4) |index| try testing.expectEqual(@as(usize, 4), spread.copies(@intCast(index)));
-    for (1..7) |peer| try testing.expect(w.node.pairs.pushedBits(.{ peer, g }).eql(&spread.pushed[peer]));
-    try testing.expect(4 <= push.max_plan_targets);
-    w.node.auditBuffers();
-}
-
-test "a source that follows its links stripes over those that keep up" {
-    for ([_]bool{ false, true }) |follows| {
+test "a source below the stripe uplink pushes within its relation" {
+    {
         var config = roomy(16);
-        config.link_adaptive = follows;
         config.r = 2;
         config.r_fast = 2;
         try testing.expect(config.uplink_bps < config.stripe_uplink_bps);
         var w = try World.init(gpa, config);
         defer w.deinit(gpa);
         try linkAll(&w, 6);
-        // The relation is peers 1 and 2, on slow links.
-        for (1..3) |peer| {
-            try relate(&w, peer);
-            w.node.setLinkSlow(w.node.slots.stamp(peer), true);
-        }
+        for (1..3) |peer| try relate(&w, peer);
         try publish(&w, group(1), 4);
         const spread = Spread.take(&w, 6);
-        const expected: [6]u32 = if (follows) .{ 0, 0, 2, 2, 2, 2 } else .{ 4, 4, 0, 0, 0, 0 };
+        const expected: [6]u32 = .{ 4, 4, 0, 0, 0, 0 };
         for (1..7) |peer| try testing.expectEqual(expected[peer - 1], spread.pushed[peer].popcount());
     }
 }
@@ -739,27 +612,6 @@ test "a source at the stripe uplink deals its chunks over every link" {
     try publish(&w, group(1), 4);
     const spread = Spread.take(&w, 4);
     for (1..5) |peer| try testing.expectEqual(@as(u32, 1), spread.pushed[peer].popcount());
-    w.node.auditBuffers();
-}
-
-test "holdings of a source merge while they wait, where the node merges them" {
-    var config = roomy(16);
-    config.merge_holdings = true;
-    var w = try World.init(gpa, config);
-    defer w.deinit(gpa);
-    try linkAll(&w, 2);
-    _ = try w.node.push_in.insert(.{ 1, object_type, 0, 0 });
-    const g = group(1);
-    try publish(&w, g, 2);
-    _ = w.take(1);
-    _ = w.take(2);
-    const catalog = w.catalog();
-    w.node.originAcked(g, &.singleton(0), catalog);
-    w.node.originAcked(g, &.singleton(1), catalog);
-    try testing.expectEqual(@as(usize, 1), w.node.sends.queue.get(1).?.urgent.len);
-    const sent = w.take(1);
-    try testing.expectEqual(@as(usize, 1), sent.holdings);
-    try testing.expect(sent.held.eql(&Bitmap.allBits(2)) and sent.claim_all);
     w.node.auditBuffers();
 }
 

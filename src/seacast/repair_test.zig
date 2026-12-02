@@ -67,9 +67,7 @@ fn probeWritten(w: *World, peer: PeerId) bool {
 }
 
 test "a holding is kept, names its holders and frees the room of what was written" {
-    var config = roomy();
-    config.cancel_enabled = false;
-    var w = try World.init(gpa, config);
+    var w = try World.init(gpa, roomy());
     defer w.deinit(gpa);
     try linkAll(&w, 2);
     try w.connect(3);
@@ -84,13 +82,6 @@ test "a holding is kept, names its holders and frees the room of what was writte
     try testing.expectEqual(@as(usize, 0), w.node.sends.in_flight);
     try testing.expect(w.node.holders.contains(.{ g, 0 }, 2) and w.node.holders.contains(.{ g, 5 }, 2));
     try testing.expect(w.node.pairs.peerHas(.{ 2, g }).?.ttl == w.node.config.have_ttl);
-    // A bit held already frees the room of a copy written since.
-    try testing.expect(w.node.enqueue(2, item, false));
-    try testing.expectEqual(@as(usize, 1), w.take(2).chunks);
-    try testing.expect(w.node.sends.sent.containsKey(.{ 2, g, 0 }));
-    w.holding(2, g, .singleton(0), false);
-    try testing.expect(!w.node.sends.sent.containsKey(.{ 2, g, 0 }));
-    try testing.expectEqual(@as(usize, 0), w.node.sends.in_flight);
 
     // A claim of the whole group makes a claimant only of a link that has
     // joined the type; a bitmap past the count is its sender's fault.

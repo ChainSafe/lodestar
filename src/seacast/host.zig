@@ -66,7 +66,7 @@
 //! (`GenerationPeerId`): its peer id with the generation of the
 //! connection. The host names a connection by its handle in every call it
 //! makes about one: `onFrame`, `onFramePart`, `onChunkHead`, `nextToSend`,
-//! `hasPending`, `onLeave`, `setLinkSlow`, `noteUnwanted`, `setWriting`,
+//! `hasPending`, `onLeave`, `noteUnwanted`, `setWriting`,
 //! `disconnectPeer`; and `nextWritablePeer`, `Unverified` and `Penalty`
 //! name one so. A handle of a connection that closed names nothing, though
 //! another connection has its peer id: a frame under it is dropped and its

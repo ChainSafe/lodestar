@@ -121,7 +121,6 @@ pub const PushEntry = types.PushEntry;
 pub const RepairStep = types.RepairStep;
 pub const RepairVerdict = types.RepairVerdict;
 pub const Shape = types.Shape;
-pub const SourceOffers = types.SourceOffers;
 pub const TimerEvent = types.TimerEvent;
 pub const Timestamp = types.Timestamp;
 pub const TypeId = types.TypeId;

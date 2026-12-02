@@ -157,7 +157,6 @@ test "a closed peer is unreachable at once and its id is taken again only once i
     try testing.expect(w.node.enqueue(1, chunkItem(g, 1, true), false));
     try testing.expect(w.node.enqueue(1, .fromWant(.initPullAsk(.init(g, 5))), false));
     try testing.expect(w.node.enqueue(2, chunkItem(g, 0, true), false));
-    w.node.config.rarest_enabled = false;
     try testing.expect(w.next(1) == .send);
     try testing.expect(w.next(2) == .wait);
     const sent_timer = w.node.sends.sent.get(.{ 1, g, 0 }).?.timer;
@@ -1629,10 +1628,6 @@ test "a connection is named by its handle: one of a connection that closed chang
     try testing.expectEqual(fresh.value, w.node.nextWritablePeer().?.value);
 
     // Nothing the host says of the closed connection reaches this one.
-    w.node.setLinkSlow(old, true);
-    try testing.expect(!w.node.slots.get(1).?.slow);
-    w.node.setLinkSlow(fresh, true);
-    try testing.expect(w.node.slots.get(1).?.slow);
     try testing.expect(!w.node.noteUnwanted(old, support.chunkId(g, 0)));
     try testing.expect(w.node.noteUnwanted(fresh, support.chunkId(g, 0)));
     w.node.onLeave(old, object_type);

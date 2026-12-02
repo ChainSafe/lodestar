@@ -627,30 +627,6 @@ test "a place for the WANTs of an unknown group ends at its lifetime, with what 
     try testing.expectEqual(@as(usize, 1), w.node.standing.len());
 }
 
-test "asks of a slow link stop at what a decode takes" {
-    const Case = struct { k: u32, slow: bool, later: bool = false, asked: u32 };
-    for ([_]Case{
-        .{ .k = 4, .slow = true, .asked = 3 },
-        .{ .k = 4, .slow = false, .asked = 7 },
-        .{ .k = 8, .slow = true, .asked = 7 },
-        .{ .k = 4, .slow = true, .later = true, .asked = 7 },
-    }) |case| {
-        var config = roomy();
-        config.link_adaptive = true;
-        var w = try World.init(gpa, config);
-        defer w.deinit(gpa);
-        w.codec.k = case.k;
-        if (case.later) w.policy.later = types.seconds(1);
-        try linkAll(&w, 2);
-        w.node.setLinkSlow(w.node.slots.stamp(1), case.slow);
-        const g = group(1);
-        try testing.expect(w.recv(1, labChunk(g, 0, 0)));
-        _ = w.take(1);
-        w.offer(1, g, allBits(8));
-        try testing.expectEqual(case.asked, w.asksOf(1, g).popcount());
-    }
-}
-
 test "what an asker said it does not want is not answered by id" {
     var w = try World.init(gpa, roomy());
     defer w.deinit(gpa);
@@ -783,24 +759,6 @@ test "no count is left of an answer that was not given" {
     try testing.expectEqual(@as(usize, 0), w.penalties());
 }
 
-test "asks of a slow link never stop short of what a decode takes" {
-    var config = roomy();
-    config.link_adaptive = true;
-    var w = try World.init(gpa, config);
-    defer w.deinit(gpa);
-    w.codec.n = 8;
-    w.codec.k = 6;
-    try w.link(1);
-    w.node.setLinkSlow(w.node.slots.stamp(1), true);
-    const g = group(1);
-    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
-    _ = w.take(1);
-    // Half of eight is four, and a decode takes six: the one provider is
-    // asked for the five the node lacks of them.
-    w.offer(1, g, support.allBits(8));
-    try testing.expectEqual(@as(u32, 5), w.asksOf(1, g).popcount());
-}
-
 test "the probes kept while a claimant decodes are bounded, one an asker and group, and go when served or with the group" {
     for ([_]enum { served, ended, closed }{ .served, .ended, .closed }) |how| {
         var config = roomy();
@@ -869,43 +827,6 @@ test "the probes kept while a claimant decodes are bounded, one an asker and gro
         }
         w.node.accounts.assertSound();
         w.node.auditBuffers();
-    }
-}
-
-test "an offer ahead of a group's first chunk is asked by half on a slow link, and the rest once a chunk tells what a decode takes" {
-    const Case = struct { k: u32, first: u32, rest: u32 };
-    for ([_]Case{
-        // Coded: half of the eight offered is four, which is what a
-        // decode takes (`max(K, N / 2)`); nothing more is asked.
-        .{ .k = 4, .first = 4, .rest = 0 },
-        // Not coded: every index is needed, and the other four are asked.
-        .{ .k = 8, .first = 4, .rest = 4 },
-        // Coded with `K` above the half: the cap is `K`, six in all. One
-        // is held and three are still asked for: two more.
-        .{ .k = 6, .first = 4, .rest = 2 },
-    }) |case| {
-        var config = roomy();
-        config.link_adaptive = true;
-        var w = try World.init(gpa, config);
-        defer w.deinit(gpa);
-        w.codec.k = case.k;
-        // The asks that are not answered stay promised past the
-        // heartbeat: the peer is not parked for them.
-        w.policy.type_params.promise = types.seconds(5);
-        try linkAll(&w, 2);
-        w.node.setLinkSlow(w.node.slots.stamp(1), true);
-        const g = group(1);
-        w.offer(1, g, allBits(8));
-        const first = w.asksOf(1, g);
-        try testing.expectEqual(case.first, first.popcount());
-        try testing.expect(w.recv(1, labChunk(g, first.firstIndex().?, 0)));
-        _ = w.take(1);
-        w.now += types.seconds(1);
-        w.beat();
-        const again = w.asksOf(1, g);
-        try testing.expect(!w.node.parked(1, &g, w.now));
-        try testing.expectEqual(case.rest, again.andNot(&first).popcount());
-        try testing.expectEqual(@as(usize, 0), w.penalties());
     }
 }
 

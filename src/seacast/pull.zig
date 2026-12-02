@@ -109,20 +109,6 @@ pub fn Methods(comptime Self: type) type {
         const D = Self.D;
         const Announcers = InlineVec(PeerId, max_inline_offers);
 
-        /// The host tells that the link of the connection `handle` names
-        /// is slow, or no longer is. Kept until the connection closes;
-        /// read only under `link_adaptive`.
-        pub fn setLinkSlow(self: *Self, handle: types.GenerationPeerId, slow: bool) void {
-            const peer = self.slots.resolve(handle) orelse return;
-            self.slots.getMut(peer).?.slow = slow;
-        }
-
-        pub fn linkSlow(self: *const Self, peer: PeerId) bool {
-            if (!self.config.link_adaptive) return false;
-            const slot = self.slots.get(peer) orelse return false;
-            return slot.slow;
-        }
-
         /// Whether an ask for `ask` to `peer` is promised or queued
         /// (`outstanding(q, a)`).
         pub fn outstanding(self: *const Self, peer: PeerId, ask: Ask) bool {
@@ -1073,32 +1059,6 @@ pub fn Methods(comptime Self: type) type {
             return entry.claim_all;
         }
 
-        /// Whether the chunks held of `group` and the indices asked for
-        /// are as many as it takes to decode: a node that decodes at `K`
-        /// computes the rest, and asks a slow link for no more. Not for a
-        /// group that is not coded, nor for a node that does not decode at
-        /// `K`. Before the group's first chunk `K` is taken as
-        /// `slow_ask_pct` of what `peer` offers.
-        fn asksReachShare(self: *const Self, group: *const GroupId, peer: PeerId, catalog: Catalog) bool {
-            const record = self.groups.get(group) orelse return false;
-            if (!D.decodeAtK(catalog, group)) return false;
-            const pct = self.config.slow_ask_pct;
-            var cap: u32 = undefined;
-            if (record.hdr) |shape| {
-                if (shape.k >= shape.n) return false;
-                // Never below what a decode takes: the slow link may be
-                // the last that can give it.
-                cap = @max(shape.k, types.share(shape.n, pct));
-            } else {
-                const offered = self.pairs.offered(.{ peer, group.* }) orelse Bitmap.empty;
-                const count: u32 = if (offered.isUnbounded()) max_bitmap_bits else offered.popcount();
-                cap = @max(1, types.share(count, pct));
-            }
-            const mine = self.groups.bits(group, .mine) orelse Bitmap.empty;
-            const held: u32 = if (mine.isUnbounded()) cap else mine.popcount();
-            return held +| record.asks_open >= cap;
-        }
-
         /// The bytes kept free for the answer to an ask of type `t`: the
         /// most a frame of the type takes, by its codec, or `chunk_bytes`
         /// where the codec gives none.
@@ -1153,7 +1113,6 @@ pub fn Methods(comptime Self: type) type {
         /// in go.
         fn eligible(self: *const Self, ask: Ask, peer: PeerId, catalog: Catalog) bool {
             if (!self.accounts.hasRoom(peer, .asked) or !self.tried.hasRoom(&self.accounts, ask, peer)) return false;
-            if (self.linkSlow(peer) and asksReachShare(self, &ask.group, peer, catalog)) return false;
             return verifyRoom(self, peer, replyBytes(self, ask.group.type_id, catalog));
         }
 
@@ -1169,12 +1128,6 @@ pub fn Methods(comptime Self: type) type {
             const window = self.config.scaledIwantWindow();
             const bytes = replyBytes(self, ask.group.type_id, catalog);
             if (!self.reserved.hasRoom(ask) or !self.accounts.hasRoom(peer, .asked)) {
-                holdGroup(self, ask.group);
-                return false;
-            }
-            // Nor, of a peer on a slow link, one for an index past what
-            // the node lacks to decode.
-            if (self.linkSlow(peer) and asksReachShare(self, &ask.group, peer, catalog)) {
                 holdGroup(self, ask.group);
                 return false;
             }

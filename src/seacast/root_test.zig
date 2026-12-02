@@ -239,24 +239,6 @@ test "every peer that may push a group is told of a chunk of it, past a word of 
     try testing.expectEqual(@as(usize, 150), told);
 }
 
-test "what is asked of a slow link is its share of the coded set" {
-    var config = support.smallConfig();
-    config.capacities.fill_quorum = 1;
-    config.link_adaptive = true;
-    config.slow_ask_pct = 75;
-    var w = try World.init(gpa, config);
-    defer w.deinit(gpa);
-    w.codec.k = 4;
-    try w.link(1);
-    w.node.setLinkSlow(w.node.slots.stamp(1), true);
-    const g = group(1);
-    try testing.expect(w.recv(1, labChunk(g, 0, 0)));
-    _ = w.take(1);
-    w.offer(1, g, allBits(8));
-    try testing.expectEqual(@as(u32, 5), w.asksOf(1, g).popcount());
-    try testing.expect(w.node.held_groups.contains(g));
-}
-
 test "a chunk that is not stored is not counted" {
     var config = support.smallConfig();
     config.capacities.max_stored_chunks = 2;

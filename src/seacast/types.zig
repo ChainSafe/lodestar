@@ -110,7 +110,6 @@ pub const Direction = enum {
 };
 
 pub const AnnounceWidth = enum { all_joined, sample, none };
-pub const SourceOffers = enum { ack, publish };
 pub const UplinkClass = enum { home, fast };
 pub const ValidationResult = enum { accept, reject, @"defer", pending, ignore };
 pub const GroupState = enum { collecting, decoding, complete, invalid };
@@ -356,7 +355,6 @@ pub const NodeConfig = struct {
     fast_uplink_bps: u64 = 500_000_000,
     uplink_bps: u64 = 50_000_000,
     stripe_uplink_bps: u64 = 1_000_000_000,
-    window_scale_percent: u32 = 100,
     iwant_window: Duration = millis(200),
     retry_slack: Duration = millis(5),
     ask_uplink_bps: u64 = 50_000_000,
@@ -435,22 +433,6 @@ pub const NodeConfig = struct {
     max_ask_bytes_per_group: usize = 256 * 12_000,
     max_ask_bytes: usize = 2048 * 12_000,
     max_listed_per_peer: usize = 256,
-    cancel_enabled: bool = true,
-    rarest_enabled: bool = true,
-    project_enabled: bool = true,
-    window_enabled: bool = true,
-    paced_gossip: bool = true,
-    link_adaptive: bool = false,
-    slow_push_pct: u8 = 100,
-    slow_offer_pct: u8 = 50,
-    slow_ask_pct: u8 = 50,
-    offer_peers: usize = std.math.maxInt(usize),
-    source_offers: SourceOffers = .ack,
-    card16_enabled: bool = true,
-    card17_enabled: bool = true,
-    card13_enabled: bool = true,
-    merge_holdings: bool = false,
-    answers_first: bool = false,
     /// Seeds the node's draws.
     seed: Secret = 0,
     /// Tells this node from every other the host makes with the same
@@ -470,7 +452,7 @@ pub const NodeConfig = struct {
     }
 
     pub fn uplinkClass(self: *const NodeConfig) UplinkClass {
-        return if (self.card17_enabled and self.uplink_bps >= self.fast_uplink_bps) .fast else .home;
+        return if (self.uplink_bps >= self.fast_uplink_bps) .fast else .home;
     }
 
     /// `IWANT_WINDOW * ask_scale()` (seacast.md 4.13): stretched by
@@ -485,26 +467,24 @@ pub const NodeConfig = struct {
     /// `W` (seacast-lite.md 7.1): the chunks the uplink sends in
     /// `rtt_ref + target_delay`, rounded up, at least one.
     pub fn windowSlots(self: *const NodeConfig) usize {
-        if (!self.window_enabled) return std.math.maxInt(usize);
         if (self.chunk_bytes == 0) return std.math.maxInt(usize);
         const span: u128 = @as(u128, self.rtt_ref) + self.target_delay;
-        const bits = std.math.mul(u128, @as(u128, self.uplink_bps) * self.window_scale_percent, span) catch
+        const bits = std.math.mul(u128, @as(u128, self.uplink_bps), span) catch
             return std.math.maxInt(usize);
-        const per_slot = @as(u128, self.chunk_bytes) * 8 * 100 * ns_per_s;
+        const per_slot = @as(u128, self.chunk_bytes) * 8 * ns_per_s;
         const slots = bits / per_slot + @intFromBool(bits % per_slot != 0);
         return @max(1, std.math.cast(usize, slots) orelse std.math.maxInt(usize));
     }
 
     /// `W_BYTES = W * CHUNK_BYTES` (seacast.md 4.11).
     pub fn windowBytes(self: *const NodeConfig) usize {
-        if (!self.window_enabled) return std.math.maxInt(usize);
         return self.windowSlots() *| self.chunk_bytes;
     }
 
     /// One peer's share of `W_BYTES` (`window_peer_pct`).
     pub fn peerWindowBytes(self: *const NodeConfig) usize {
         const window = self.windowBytes();
-        if (!self.window_enabled or self.window_peer_pct >= 100) return window;
+        if (self.window_peer_pct >= 100) return window;
         const scaled = @as(u128, window) * self.window_peer_pct / 100;
         return @intCast(scaled);
     }

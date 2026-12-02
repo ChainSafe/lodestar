@@ -214,7 +214,6 @@ test "one chunk larger than the window still leaves when nothing is in flight" {
     try w.store(group(1), 1, 1);
     try testing.expect(w.node.enqueue(1, chunkItem(group(1), 0, true), false));
     try testing.expect(w.node.enqueue(1, chunkItem(group(1), 1, true), false));
-    w.node.config.rarest_enabled = false;
     _ = try expectSend(w.next(1));
     try testing.expect(w.next(1) == .wait);
 }
@@ -577,18 +576,11 @@ test "a join is owed past the owed relations" {
     try testing.expect(queue.owed_relations.isEmpty());
 }
 
-test "a holding merges into one that waits, and asks are cut while they wait" {
+test "asks are cut while they wait" {
     var w = try world(support.smallConfig(), 1);
     defer w.deinit(gpa);
     const g = group(1);
     try w.open(g);
-    const first: Have = .initHolding(g, .singleton(1), false, false);
-    const more: Have = .initHolding(g, .singleton(2), true, true);
-    try testing.expect(!w.node.sends.mergeWaiting(1, &more));
-    try testing.expect(w.node.enqueue(1, .fromHave(first), true));
-    try testing.expect(w.node.sends.mergeWaiting(1, &more));
-    try testing.expect(!w.node.sends.mergeWaiting(1, &.initHolding(group(2), .singleton(2), false, false)));
-
     var want: Want = .initPullAsk(.init(g, 3));
     _ = want.bits.setChecked(4);
     try testing.expect(w.node.enqueue(1, .fromWant(want), false));
@@ -599,9 +591,6 @@ test "a holding merges into one that waits, and asks are cut while they wait" {
     try testing.expect(!w.node.sends.askWaiting(1, .init(g, 4)));
     try testing.expect(w.node.sends.askWaiting(1, .init(g, 3)));
 
-    const holding = try expectSend(w.next(1));
-    try testing.expect(holding.haves.data[0].bits.eql(&FiniteBitmap.fromIndices(&.{ 1, 2 })));
-    try testing.expect(holding.haves.data[0].claim_all and holding.haves.data[0].complete);
     const standing = try expectSend(w.next(1));
     try testing.expectEqual(@as(usize, 1), standing.wants.len);
     try testing.expect(standing.wants.data[0].standing);
@@ -708,23 +697,6 @@ test "writers take turns" {
     _ = w.drain(2);
     try testing.expectEqual(@as(?PeerId, 1), writable(&w));
     try testing.expectEqual(@as(?PeerId, 3), writable(&w));
-}
-
-test "a slow link is offered no more of a coded group than it lacks" {
-    var config = support.smallConfig();
-    config.link_adaptive = true;
-    config.slow_offer_pct = 50;
-    var w = try world(config, 1);
-    defer w.deinit(gpa);
-    w.codec.k = 4;
-    const g = group(1);
-    try w.store(g, 0, 10);
-    w.node.setLinkSlow(w.node.slots.stamp(1), true);
-    try testing.expect(w.node.linkSlow(1));
-    try w.node.pairs.setSentTo(.{ 1, g }, .singleton(7));
-    try w.node.owe(1, g, .fromIndices(&.{ 1, 2, 3, 4, 5, 6 }));
-    const entry = try expectSend(w.next(1));
-    try testing.expect(entry.haves.data[0].bits.eql(&FiniteBitmap.fromIndices(&.{ 1, 2, 3 })));
 }
 
 test "the window's bytes are tracked through a run of writes, holdings, timeouts and closes" {
@@ -910,7 +882,9 @@ test "one peer holds its share of the records of what is in flight at most" {
 
 test "window room is taken with checked arithmetic" {
     var config = support.smallConfig();
-    config.window_enabled = false;
+    config.uplink_bps = std.math.maxInt(u64);
+    config.rtt_ref = std.math.maxInt(u64);
+    config.target_delay = std.math.maxInt(u64);
     var w = try world(config, 2);
     defer w.deinit(gpa);
     const huge = std.math.maxInt(usize) - 5;

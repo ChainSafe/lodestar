@@ -71,7 +71,6 @@ pub const Upkeep = struct {
         backoff,
         relations,
         gossip,
-        gossip_send,
     };
 
     const step_count = @typeInfo(Step).@"enum".fields.len;
@@ -161,7 +160,6 @@ pub fn Methods(comptime Self: type) type {
                     pickGossip(self, budget, now);
                     return true;
                 },
-                .gossip_send => return sendPicked(self, budget, now, catalog),
             }
         }
 
@@ -601,19 +599,7 @@ pub fn Methods(comptime Self: type) type {
                 const stamp = self.slots.stamp(q);
                 self.pace_queue.pushBack(.{ .peer = stamp, .beat = pass.beat, .at = now }) catch break;
             }
-            if (self.config.paced_gossip) armPace(self, now);
-        }
-
-        /// Without a pace the gossip leaves within the pass.
-        fn sendPicked(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
-            if (self.config.paced_gossip) return true;
-            const bound = self.pace_queue.len;
-            for (0..bound) |_| {
-                if (budget.* == 0) return false;
-                _ = sendNext(self, now, catalog);
-                charge(budget, 1 + state.max_gossip_groups / 8);
-            }
-            return true;
+            armPace(self, now);
         }
 
         /// Sends the gossip of the peer at the head of the line, if its
@@ -630,7 +616,7 @@ pub fn Methods(comptime Self: type) type {
         }
 
         fn armPace(self: *Self, now: Timestamp) void {
-            if (!self.config.paced_gossip or self.pace_queue.isEmpty() or self.pace_timer != null) return;
+            if (self.pace_queue.isEmpty() or self.pace_timer != null) return;
             self.pace_timer = self.timers.armReserved(now +| self.config.heartbeat / 16, .pace_tick);
         }
 

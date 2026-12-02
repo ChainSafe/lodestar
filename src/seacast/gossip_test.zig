@@ -43,9 +43,14 @@ fn offeredTo(w: *World, from: PeerId, to: PeerId) usize {
     return told;
 }
 
+/// A heartbeat, and its paced gossip to the last peer.
+fn beatPaced(w: *World) void {
+    w.beat();
+    for (0..w.node.pace_queue.len) |_| _ = w.advance(w.node.config.heartbeat / 16, 1 << 20);
+}
+
 test "the heartbeat's gossip goes to its share of the links outside the relations" {
     var config = roomy(16);
-    config.paced_gossip = false;
     config.d_lazy = 3;
     var w = try World.init(gpa, config);
     defer w.deinit(gpa);
@@ -61,11 +66,11 @@ test "the heartbeat's gossip goes to its share of the links outside the relation
     // `D_LAZY` of the ten links in no relation: more than the factor's
     // quarter. The chunk is gossiped for three heartbeats.
     for (0..3) |_| {
-        w.beat();
+        beatPaced(&w);
         try testing.expectEqual(@as(usize, 3), offeredTo(&w, 3, 12));
         try testing.expectEqual(@as(usize, 0), offeredTo(&w, 1, 2) + offeredTo(&w, 13, 13));
     }
-    w.beat();
+    beatPaced(&w);
     try testing.expectEqual(@as(usize, 0), offeredTo(&w, 1, 13));
 
     // The factor's share where that is more.
@@ -73,15 +78,13 @@ test "the heartbeat's gossip goes to its share of the links outside the relation
     w.node.config.gossip_factor_percent = 50;
     try gossiped(&w, group(2), 0);
     _ = w.take(2);
-    w.beat();
+    beatPaced(&w);
     try testing.expectEqual(@as(usize, 5), offeredTo(&w, 3, 12));
     try testing.expect(w.node.pace_queue.isEmpty() and w.node.pace_timer == null);
 }
 
 test "the gossip is drawn from every link, past a word of the bitmask" {
-    var config = roomy(200);
-    config.paced_gossip = false;
-    var w = try World.init(gpa, config);
+    var w = try World.init(gpa, roomy(200));
     defer w.deinit(gpa);
     w.policy.type_params.d_out = 0;
     w.policy.type_params.f_lo = 0;
@@ -89,11 +92,9 @@ test "the gossip is drawn from every link, past a word of the bitmask" {
     try gossiped(&w, group(1), 0);
     w.beat();
     const share = 150 * @as(usize, w.node.config.gossip_factor_percent) / 100;
-    try testing.expectEqual(share, offeredTo(&w, 1, 150));
+    try testing.expectEqual(share, w.node.pace_queue.len);
     var beyond: usize = 0;
-    try gossiped(&w, group(2), 0);
-    w.beat();
-    for (64..151) |peer| beyond += @intFromBool(w.take(peer).offers > 0);
+    for (0..share) |at| beyond += @intFromBool(w.node.pace_queue.get(at).?.peer.peerId() >= 64);
     try testing.expect(beyond > 0);
 }
 

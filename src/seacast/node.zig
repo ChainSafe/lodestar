@@ -3462,7 +3462,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const sourceSet = push_methods.sourceSet;
         pub const owe = push_methods.owe;
         pub const publish = push_methods.publish;
-        pub const originWritten = push_methods.originWritten;
         pub const originAcked = push_methods.originAcked;
         pub const projected = push_methods.projected;
 
@@ -3481,8 +3480,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const serveWaitingProbe = pull_methods.serveWaitingProbe;
         pub const mayBeAsked = pull_methods.mayBeAsked;
         pub const mayAsk = pull_methods.mayAsk;
-        pub const setLinkSlow = pull_methods.setLinkSlow;
-        pub const linkSlow = pull_methods.linkSlow;
         pub const retryOffer = pull_methods.retryOffer;
         pub const outstanding = pull_methods.outstanding;
         pub const addOffer = pull_methods.addOffer;

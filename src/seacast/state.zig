@@ -282,8 +282,6 @@ pub const Peer = struct {
     join_sent: PreallocMap(TypeId, Join),
     /// The last pass over peers that took this one (`Node.mark`).
     mark: u64 = 0,
-    /// The host's word on the link: behind on what it is sent.
-    slow: bool = false,
     /// What this node holds was not all told the peer when it entered a
     /// relation, its queue and what it is owed having had no room
     /// (`Node.joins_unserved`); its writer has taken everything since;
@@ -350,8 +348,6 @@ pub const PeerSet = union(enum) {
 
 /// A candidate of a push, with what `choosePush` orders it by.
 pub const PushCand = struct {
-    /// On a link the host called slow: after those that are not.
-    slow: bool,
     unproven: bool,
     known: u32,
     tie: struct { u64, NodeId },
