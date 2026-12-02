@@ -80,8 +80,18 @@ export function writeFile(filepath: string, obj: unknown, options: fs.WriteFileO
  * while no other user can access the file
  */
 export function writeFile600Perm(filepath: string, obj: unknown, options?: fs.WriteFileOptions): void {
-  writeFile(filepath, obj, options);
-  fs.chmodSync(filepath, "0600");
+  const fileFormat = path.extname(filepath).substr(1);
+  const contents = typeof obj === "string" ? obj : stringify(obj, fileFormat as FileFormat);
+  mkdir(path.dirname(filepath));
+  const flag = typeof options === "object" ? options?.flag : undefined;
+  const fd = fs.openSync(filepath, flag ?? "w", 0o600);
+  try {
+    // Restrict existing files before writing, using the same descriptor for both operations.
+    fs.fchmodSync(fd, 0o600);
+    fs.writeFileSync(fd, contents, options);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /**
