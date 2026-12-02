@@ -28,6 +28,8 @@ pub const Config = struct {
     execution_limits: ?n.gossip_processor.limits.Limits = null,
     /// Set only when the chain schedules a fork that has the execution payload segment topic.
     seacast: ?n.gossipsub.seacast.config.Config = null,
+    /// What the operator asked for, whether or not a fork has the topic.
+    seacast_requested: ?n.gossipsub.seacast.config.Domain = null,
 
     pub fn wipe(self: *Config) void {
         std.crypto.secureZero(u8, &self.secret);
@@ -86,6 +88,7 @@ pub fn parse(value: Value, beacon: *const BeaconConfig, out: *Config) !void {
     const seacast = try parseSeacast(value, &out.clock);
     out.chain = try n.chain.Config.initWith(beacon, .{ .serve_light_clients = try decode.boolean(try decode.get(value, "serveLightClients")), .seacast = seacast != null });
     out.seacast = if (out.chain.hasSegmentTopic()) seacast else null;
+    out.seacast_requested = if (seacast) |*requested| requested.domain else null;
     if (out.chain.fulu_scheduled and out.local.status.earliest_available_slot == null) return error.MissingAvailability;
     const discovery = try decode.get(value, "discovery");
     if (try discovery.typeof() != .null) {
