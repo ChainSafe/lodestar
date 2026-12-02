@@ -104,8 +104,11 @@ pub fn startLookup(self: *Transport, io: std.Io, lookup: *Lookup, now_ms: u64) (
     defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
     const started = try lookup.startNext(&self.engine, &self.output, try Transport.requestId(io), now_ms, &entropy) orelse return .{};
     self.transmit(io, started.peer.address, null, self.output[0..started.call.packet_length]) catch |err| {
-        const failed = lookup.onFailure(&self.engine, started.call.handle);
-        std.debug.assert(failed);
+        const released = if (err == error.DestinationUnreachable)
+            lookup.onFailure(&self.engine, started.call.handle)
+        else
+            lookup.onLocalFailure(&self.engine, started.call.handle);
+        std.debug.assert(released);
         return .{ .started = true, .failure = err };
     };
     return .{ .started = true };

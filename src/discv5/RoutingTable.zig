@@ -33,6 +33,8 @@ pub const Entry = struct {
     peer: types.Endpoint,
     record: enr.Record,
     last_verified_ms: ?u64,
+    // Starts at verified admission so responses to other calls cannot postpone the next PING.
+    last_ping_ms: u64 = 0,
     probe_after_ms: u64 = 0,
     enr_sequence_hint: u64 = 0,
     enr_refresh_after_ms: u64 = 0,
@@ -157,7 +159,7 @@ pub fn maintenanceTarget(
     while (iterator.next()) |entry| {
         if (now_ms < entry.probe_after_ms) continue;
         if (entry.last_verified_ms) |verified_ms| {
-            if (now_ms -| verified_ms < stale_after_ms) continue;
+            if (now_ms -| @min(verified_ms, entry.last_ping_ms) < stale_after_ms) continue;
         }
         const index = bucketIndex(types.logDistance(&self.local_id, &entry.peer.node_id));
         if (self.pending[index]) |candidate| {
@@ -166,6 +168,13 @@ pub fn maintenanceTarget(
         return entry;
     }
     return null;
+}
+
+pub fn notePing(self: *RoutingTable, peer: *const types.Endpoint, now_ms: u64) void {
+    const index = bucketIndex(types.logDistance(&self.local_id, &peer.node_id));
+    const position = self.findInBucket(index, &peer.node_id) orelse return;
+    const entry = &self.bucketEntriesMut(index)[position];
+    if (entry.peer.eql(peer)) entry.last_ping_ms = now_ms;
 }
 
 /// Coalesces authenticated advertisements in bounded routing storage, including while the
@@ -524,6 +533,7 @@ fn makeEntry(
         .peer = peer.*,
         .record = record.*,
         .last_verified_ms = now_ms,
+        .last_ping_ms = now_ms orelse 0,
     };
 }
 
