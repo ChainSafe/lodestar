@@ -280,14 +280,10 @@ const Frame = struct {
 };
 
 /// The entry a session is writing.
-const Write = struct {
+pub const Write = struct {
     active: bool = false,
     /// The asks not yet encoded: the indices still set.
     wants: seacast.InlineVec(seacast.Want, seacast.max_entry_control) = .{},
-    /// The chunk's RPC, which leaves last.
-    chunk: ?Segment = null,
-    /// Where the control frames are encoded, past the chunk's.
-    base: u32 = 0,
     deadline_ms: u64 = 0,
 };
 
@@ -901,10 +897,9 @@ pub const Binding = struct {
     }
 
     /// Takes `session`'s next entry from the node and encodes it into `out`, which no
-    /// entry of the session's is being written from: the chunk's RPC, kept for last, then
-    /// the offers, the holdings where the session `holdings` an IDONTWANT, and the asks
-    /// that fit. The entry is committed from here: `writeNext` after each segment is
-    /// written whole until it answers null, or `writeAborted`.
+    /// entry of the session's is being written from. The entry is committed from here:
+    /// `writeNext` after each segment is written whole until it answers null, or
+    /// `writeAborted`.
     pub fn writeBegin(self: *Binding, session: u16, out: *WriteBuffer, holdings: bool, now_ns: Timestamp, deadline_ms: u64) Begun {
         const slot = &self.slots[session];
         const write = &self.writes[session];
@@ -918,27 +913,53 @@ pub const Binding = struct {
         };
         self.counters.entries_taken +|= 1;
         write.* = .{ .active = true, .wants = entry.wants, .deadline_ms = deadline_ms };
-        const haves = entry.haves;
+        const encoded = self.encodeEntry(entry, write, out, holdings) orelse {
+            self.writeAborted(session, now_ns);
+            return .idle;
+        };
         if (entry.chunk) |*lent| {
             const group = lent.group;
             const index = lent.index;
-            const frame = wire.writeChunk(out[0..wire.chunk_rpc_max], self.topicName(), lent.frame.bytes()) orelse {
-                self.writeAborted(session, now_ns);
-                return .idle;
-            };
-            const start: u32 = @intCast(@intFromPtr(frame.ptr) - @intFromPtr(out));
-            write.chunk = .{ .start = start, .end = start + @as(u32, @intCast(frame.len)) };
-            write.base = wire.chunk_rpc_max;
-            // The lend of the chunk ends here: the frame was read above.
-            _ = self.node.setWireLen(&group, index, @intCast(frame.len));
+            // The lend of the chunk ends here: its frame was read by the encoding.
+            _ = self.node.setWireLen(&group, index, encoded.chunk_len);
+        }
+        if (encoded.start == encoded.end) {
+            write.* = .{};
+            self.counters.entries_silent +|= 1;
+            return .silent;
+        }
+        self.node.setWriting(slot.handle, true);
+        return .{ .segment = .{ .start = encoded.start, .end = encoded.end } };
+    }
+
+    pub const EncodedEntry = struct {
+        start: u32,
+        end: u32,
+        /// The bytes of the chunk's RPC, or zero.
+        chunk_len: u32,
+    };
+
+    /// Encodes `entry` from the start of `out` as whole RPC frames, one after the other:
+    /// the chunk's first, so that its receiver knows the group before what is said of it,
+    /// then the offers, the holdings where the session `holdings` an IDONTWANT, and of
+    /// `write.wants`, the entry's asks, as many as fit, which are cleared as they are
+    /// written. A JOIN writes nothing: the subscription said it. Null: the chunk could
+    /// not be compressed.
+    pub fn encodeEntry(self: *Binding, entry: *const Node.Entry, write: *Write, out: *WriteBuffer, holdings: bool) ?EncodedEntry {
+        var start: usize = 0;
+        var at: usize = 0;
+        if (entry.chunk) |*lent| {
+            const frame = wire.writeChunk(out[0..wire.chunk_rpc_max], self.topicName(), lent.frame.bytes()) orelse return null;
+            start = @intFromPtr(frame.ptr) - @intFromPtr(out);
+            at = start + frame.len;
             self.counters.chunks_sent +|= 1;
             self.counters.chunk_bytes_sent +|= frame.len;
         }
+        const chunk_len = at - start;
 
-        var at: usize = write.base;
         var string: [control.string_max]u8 = undefined;
         var offers = wire.ControlFrame.begin(out[at..], wire.field_ihave, self.topicName()).?;
-        for (haves.constSlice()) |*have| {
+        for (entry.haves.constSlice()) |*have| {
             if (!have.offer) continue;
             const added = offers.add(control.writeOffer(have, &string));
             assert(added);
@@ -946,7 +967,7 @@ pub const Binding = struct {
         }
         if (offers.finish()) |frame| at += frame.len;
         var told = wire.ControlFrame.begin(out[at..], wire.field_idontwant, null).?;
-        for (haves.constSlice()) |*have| {
+        for (entry.haves.constSlice()) |*have| {
             if (have.offer) continue;
             if (!holdings) {
                 self.counters.holdings_unsent +|= 1;
@@ -958,18 +979,7 @@ pub const Binding = struct {
         }
         if (told.finish()) |frame| at += frame.len;
         at = self.fillWants(write, out, at);
-        if (at > write.base) {
-            self.node.setWriting(slot.handle, true);
-            return .{ .segment = .{ .start = write.base, .end = @intCast(at) } };
-        }
-        if (write.chunk) |last| {
-            write.chunk = null;
-            self.node.setWriting(slot.handle, true);
-            return .{ .segment = last };
-        }
-        write.* = .{};
-        self.counters.entries_silent +|= 1;
-        return .silent;
+        return .{ .start = @intCast(start), .end = @intCast(at), .chunk_len = @intCast(chunk_len) };
     }
 
     /// Encodes the asks still set into frames from `out[from..]`, while frames fit,
@@ -998,18 +1008,14 @@ pub const Binding = struct {
         return at;
     }
 
-    /// The segment last given was written whole. The entry's next segment, or null: the
-    /// entry is whole on the wire.
+    /// The segment last given was written whole. The entry's next segment, of the asks
+    /// that had no room yet, or null: the entry is whole on the wire.
     pub fn writeNext(self: *Binding, session: u16, out: *WriteBuffer) ?Segment {
         const write = &self.writes[session];
         assert(write.active);
-        const end = self.fillWants(write, out, write.base);
-        if (end > write.base) return .{ .start = write.base, .end = @intCast(end) };
+        const end = self.fillWants(write, out, 0);
+        if (end > 0) return .{ .start = 0, .end = @intCast(end) };
         assert(write.wants.isEmpty());
-        if (write.chunk) |last| {
-            write.chunk = null;
-            return last;
-        }
         write.* = .{};
         self.counters.entries_written +|= 1;
         const slot = &self.slots[session];

@@ -342,7 +342,7 @@ test "asks past what the buffer holds leave in later segments, each index once" 
     var every: seacast.FiniteBitmap = .empty;
     for (0..seacast.max_bitmap_bits) |index| _ = every.setChecked(@intCast(index));
     const write = &sender.writes[to_peer];
-    write.* = .{ .active = true, .base = wire.chunk_rpc_max };
+    write.* = .{ .active = true };
     for (0..seacast.max_entry_control) |at| {
         var want: seacast.Want = .initDirect(payload.topicGroup(object_type, @splat(@intCast(at + 1))), every);
         want.standing = at % 2 == 0;
@@ -355,7 +355,7 @@ test "asks past what the buffer holds leave in later segments, each index once" 
     for (0..4096) |_| {
         const segment = sender.writeNext(to_peer, out) orelse break;
         segments += 1;
-        try testing.expect(segment.start == wire.chunk_rpc_max and segment.end <= binding_mod.write_bytes);
+        try testing.expect(segment.start == 0 and segment.end <= binding_mod.write_bytes);
         var at: usize = segment.start;
         for (0..64) |_| {
             if (at == segment.end) break;
@@ -367,7 +367,7 @@ test "asks past what the buffer holds leave in later segments, each index once" 
         try testing.expectEqual(@as(usize, segment.end), at);
     } else return error.TestNeverEnded;
     try testing.expect(std.mem.allEqual(u8, guarded[binding_mod.write_bytes..], 0x5a));
-    try testing.expect(segments > 16);
+    try testing.expect(segments > 8);
     try testing.expectEqual(@as(usize, seacast.max_entry_control * seacast.max_bitmap_bits), seen.wants);
     try testing.expectEqual(@as(usize, 0), seen.invalid + seen.chunks + seen.offers + seen.holdings);
     try testing.expectEqual(@as(u64, seacast.max_entry_control * seacast.max_bitmap_bits), sender.counters.wants_sent);
@@ -394,4 +394,65 @@ test "holdings go only to a session that speaks IDONTWANT" {
     try testing.expect(seen[1].holdings > 0);
     try testing.expect(sender.counters.holdings_unsent > 0);
     try testing.expectEqual(@as(usize, 0), seen[0].invalid + seen[1].invalid);
+}
+
+test "an entry is encoded chunk first, then offers, holdings and asks, as whole frames inside the buffer" {
+    var scene: Scene = .{};
+    try scene.init(2, gossip_test.devnetOptions(), 7);
+    defer scene.deinit();
+    const sender = scene.binding(0);
+    const group = scene.encoded.id();
+    var bytes: fixture.Frame = undefined;
+    const plain = scene.encoded.frame(3, &bytes);
+    const buffer = sender.pool.acquireFrame(plain.len).?;
+    defer sender.pool.release(buffer);
+    @memcpy(sender.pool.writable(&buffer), plain);
+
+    var entry: binding_mod.Node.Entry = .{ .chunk = sender.codec.inner.read(buffer, 0).? };
+    entry.haves.push(.initHolding(group, .singleton(3), false, true)) catch unreachable;
+    entry.haves.push(.initOffer(group, .singleton(4))) catch unreachable;
+    entry.haves.push(.initOffer(payload.topicGroup(object_type, @splat(9)), .singleton(0))) catch unreachable;
+    var want: seacast.Want = .initDirect(group, .singleton(5));
+    _ = want.bits.setChecked(6);
+    entry.wants.push(want) catch unreachable;
+    entry.joins.push(sender.policy.join) catch unreachable;
+
+    inline for (.{ true, false }) |holdings| {
+        var guarded: [binding_mod.write_bytes + 64]u8 = @splat(0x5a);
+        const out: *binding_mod.WriteBuffer = guarded[0..binding_mod.write_bytes];
+        var write: binding_mod.Write = .{ .active = true, .wants = entry.wants };
+        const encoded = sender.encodeEntry(&entry, &write, out, holdings).?;
+        try testing.expect(write.wants.isEmpty());
+        try testing.expect(std.mem.allEqual(u8, guarded[binding_mod.write_bytes..], 0x5a));
+
+        // Each frame alone, in the order written.
+        var kinds: [8]u8 = undefined;
+        var frames: usize = 0;
+        var at: usize = encoded.start;
+        for (0..8) |_| {
+            if (at == encoded.end) break;
+            const prefix = try varint.decode(out[at..encoded.end]);
+            const total = prefix.length + @as(usize, @intCast(prefix.value));
+            var seen: Inspector = .{};
+            _ = seen.tap().pass(&seen, out[at..][0..total]);
+            try testing.expectEqual(@as(usize, 0), seen.invalid + seen.stock);
+            kinds[frames] = if (seen.chunks == 1) 'c' else if (seen.offers == 2) 'o' else if (seen.holdings == 1) 'h' else if (seen.wants == 2) 'w' else '?';
+            if (frames == 0) {
+                try testing.expectEqual(@as(usize, encoded.chunk_len), total);
+                try testing.expectEqual(@as(u64, 1 << 3), seen.indices);
+            }
+            frames += 1;
+            at += total;
+        }
+        try testing.expectEqual(@as(usize, encoded.end), at);
+        try testing.expectEqualStrings(if (holdings) "cohw" else "cow", kinds[0..frames]);
+    }
+
+    // An entry of a JOIN alone writes nothing.
+    var silent: binding_mod.Node.Entry = .{};
+    silent.joins.push(sender.policy.join) catch unreachable;
+    var out: binding_mod.WriteBuffer = undefined;
+    var write: binding_mod.Write = .{ .active = true };
+    const nothing = sender.encodeEntry(&silent, &write, &out, true).?;
+    try testing.expect(nothing.start == nothing.end and nothing.chunk_len == 0);
 }
