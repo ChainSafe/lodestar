@@ -219,11 +219,8 @@ pub fn markUnresponsive(
     if (self.pending[index]) |candidate| {
         if (std.mem.eql(u8, &candidate.replace_id, node_id)) return false;
     }
-    const entries = self.bucketEntriesMut(index);
-    var entry = entries[position];
-    entry.last_verified_ms = null;
-    std.mem.copyBackwards(Entry, entries[1 .. position + 1], entries[0..position]);
-    entries[0] = entry;
+    self.bucketEntriesMut(index)[position].last_verified_ms = null;
+    self.moveToFront(index, position);
     return true;
 }
 
@@ -280,7 +277,9 @@ fn upsert(
     try validateEntry(&self.local_id, peer, record);
     const index = bucketIndex(types.logDistance(&self.local_id, &peer.node_id));
     if (self.findInBucket(index, &peer.node_id)) |position| {
-        const updated = try self.refreshEntry(index, &self.entries[bucketOffset(index) + position], peer, record);
+        const entry = &self.entries[bucketOffset(index) + position];
+        const responsive = entry.last_verified_ms != null;
+        const updated = try self.refreshEntry(index, entry, peer, record);
         if (verified_ms) |now_ms| {
             if (self.pending[index]) |candidate| {
                 if (std.mem.eql(u8, &candidate.replace_id, &peer.node_id)) {
@@ -288,6 +287,8 @@ fn upsert(
                 }
             }
             self.touch(index, position, now_ms);
+        } else if (responsive and entry.last_verified_ms == null) {
+            self.moveToFront(index, position);
         }
         return if (updated) .updated else .refreshed;
     }
@@ -444,6 +445,8 @@ fn refreshEntry(
     if (recordHasAddress(retained, peer.address) and !entry.peer.address.eql(peer.address)) {
         try self.requireAddressCapacity(bucket_index, peer.address, &peer.node_id);
         entry.peer = peer.*;
+        // Liveness belongs to the endpoint that answered; a move must earn it again.
+        entry.last_verified_ms = null;
     }
     if (updated) entry.record = record.*;
     return updated;
@@ -462,6 +465,14 @@ fn touch(
     entry.probe_after_ms = 0;
     std.mem.copyForwards(Entry, entries[position .. entries.len - 1], entries[position + 1 ..]);
     entries[entries.len - 1] = entry;
+}
+
+fn moveToFront(self: *RoutingTable, bucket_index: usize, position: usize) void {
+    const entries = self.bucketEntriesMut(bucket_index);
+    std.debug.assert(position < entries.len);
+    const entry = entries[position];
+    std.mem.copyBackwards(Entry, entries[1 .. position + 1], entries[0..position]);
+    entries[0] = entry;
 }
 
 fn removeAt(self: *RoutingTable, bucket_index: usize, position: usize) void {

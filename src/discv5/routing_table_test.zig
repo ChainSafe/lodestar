@@ -513,6 +513,38 @@ test "routing table refreshes authenticated resident and pending endpoints indep
     }
 }
 
+test "an endpoint move without a response clears liveness until the new endpoint answers" {
+    var table: RoutingTable = undefined;
+    try table.init(std.testing.allocator, @splat(0));
+    defer table.deinit(std.testing.allocator);
+    const id = nodeAtDistance(256, 1);
+    const ip4 = address4(192, 0, 2, 1, 9000);
+    const ip6 = address6(.{ 0x20, 1, 0x0d, 0xb8 } ++ .{0} ** 11 ++ .{1}, 9001);
+    var record = fakeRecord(id, ip4, 1);
+    record.ip6 = ip6.ip6.octets;
+    record.udp6 = ip6.port();
+    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1, .outgoing);
+    const other = fakeRecord(nodeAtDistance(256, 2), address4(10, 0, 0, 2, 9000), 1);
+    _ = try table.upsertVerified(&test_support.endpoint(&other), &other, 1, .outgoing);
+    var cursor: usize = 0;
+    try std.testing.expect(table.maintenanceTarget(&cursor, 2, 1_000) == null);
+
+    try std.testing.expectEqual(RoutingTable.PutResult.refreshed, try table.upsertContact(&.{ .node_id = id, .address = ip4 }, &record));
+    try std.testing.expectEqual(@as(?u64, 1), table.get(&id).?.last_verified_ms);
+    try std.testing.expectEqual(RoutingTable.PutResult.refreshed, try table.upsertContact(&.{ .node_id = id, .address = ip6 }, &record));
+    try std.testing.expectEqualDeep(ip6, table.get(&id).?.peer.address);
+    try std.testing.expectEqual(@as(?u64, null), table.get(&id).?.last_verified_ms);
+    try std.testing.expectEqual(id, table.maintenanceTarget(&cursor, 2, 1_000).?.peer.node_id);
+    var out: [2]enr.Record = undefined;
+    const relayed = try table.findNodes(&fakeRecord(@splat(0), ip4, 1), null, &.{256}, &out);
+    try std.testing.expectEqual(@as(usize, 1), relayed.len);
+    try std.testing.expectEqual(other.node_id, relayed[0].node_id);
+
+    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip6 }, &record, 3, .outgoing);
+    try std.testing.expectEqual(@as(?u64, 3), table.get(&id).?.last_verified_ms);
+    try std.testing.expectEqual(@as(usize, 2), (try table.findNodes(&fakeRecord(@splat(0), ip4, 1), null, &.{256}, &out)).len);
+}
+
 test "routing table preflights endpoint refresh quotas before changing entries or replacements" {
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, @splat(0));
