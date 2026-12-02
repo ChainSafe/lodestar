@@ -141,15 +141,15 @@ describe("native gossip host", () => {
       );
       expect(gossip.takesSegments(SLOTS_PER_EPOCH - 1)).toBe(false);
       expect(gossip.takesSegments(SLOTS_PER_EPOCH)).toBe(seacast);
-      gossip.blockInstalled(root, SLOTS_PER_EPOCH);
+      expect(await gossip.blockInstalled(root, SLOTS_PER_EPOCH)).toBe(true);
       gossip.blockRemoved(root);
       expect(node.network.seacastBlockInstalled).toHaveBeenCalledExactlyOnceWith(root, BigInt(SLOTS_PER_EPOCH), null);
       expect(node.network.seacastBlockRemoved).toHaveBeenCalledExactlyOnceWith(root);
       node.network.seacastBlockInstalled.mockRejectedValueOnce(new Error("NetworkCommandFull"));
-      gossip.blockInstalled(root, SLOTS_PER_EPOCH);
-      await vi.waitFor(() => expect(node.onError).toHaveBeenCalledOnce());
+      expect(await gossip.blockInstalled(root, SLOTS_PER_EPOCH)).toBe(false);
+      expect(node.onError).toHaveBeenCalledOnce();
       gossip.close();
-      gossip.blockInstalled(root, SLOTS_PER_EPOCH);
+      expect(await gossip.blockInstalled(root, SLOTS_PER_EPOCH)).toBe(false);
       expect(gossip.takesSegments(SLOTS_PER_EPOCH)).toBe(false);
       expect(node.network.seacastBlockInstalled).toHaveBeenCalledTimes(2);
     }

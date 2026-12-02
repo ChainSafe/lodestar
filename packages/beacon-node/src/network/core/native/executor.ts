@@ -26,6 +26,8 @@ export class NativeGossipExecutor {
   private readonly searches = new Map<number, Map<string, {peers: Set<PeerIdStr>; payloadSlotEmitted: boolean}>>();
   /** The blocks SEACAST was told of and not yet told to drop, by root. */
   private readonly seacastBlocks = new Map<string, number>();
+  /** Blocks the network did not take when told, by root with their slot: told again with the next block. */
+  private readonly seacastRetries = new Map<string, number>();
 
   constructor(
     private readonly modules: NetworkProcessorModules,
@@ -188,11 +190,23 @@ export class NativeGossipExecutor {
     this.dropSeacastBlocks(
       (_root, installed) => installed + SEACAST_LIVE_SLOTS <= this.modules.chain.clock.currentSlot
     );
+    for (const [root, missed] of this.seacastRetries) {
+      this.seacastRetries.delete(root);
+      this.installSeacastBlock(root, missed);
+    }
+    this.installSeacastBlock(block, slot);
+  };
+  /** Tells SEACAST of a block in its live window, once. One the network does not take is not held as told. */
+  private installSeacastBlock(block: string, slot: number): void {
     if (!this.gossip.takesSegments(slot) || slot + SEACAST_LIVE_SLOTS <= this.modules.chain.clock.currentSlot) return;
     if (this.seacastBlocks.has(block) || this.seacastBlocks.size >= SEACAST_BLOCKS_MAX) return;
     this.seacastBlocks.set(block, slot);
-    this.gossip.blockInstalled(Buffer.from(block.slice(2), "hex"), slot);
-  };
+    void this.gossip.blockInstalled(Buffer.from(block.slice(2), "hex"), slot).then((installed) => {
+      if (installed || this.stopped || this.seacastBlocks.get(block) !== slot) return;
+      this.seacastBlocks.delete(block);
+      this.seacastRetries.set(block, slot);
+    });
+  }
   private readonly onReorg = (): void => {
     const {forkChoice} = this.modules.chain;
     this.dropSeacastBlocks((root, slot) => forkChoice.getCanonicalBlockAtSlot(slot)?.blockRoot !== root);

@@ -82,10 +82,19 @@ export class NativeGossip {
   takesSegments(slot: number): boolean {
     return !this.closed && this.network.limits.seacast && this.config.getForkSeq(slot) >= ForkSeq.gloas;
   }
-  /** The Gloas and Heze bids commit no segment descriptor, so an installed block commits none. */
-  blockInstalled(root: Uint8Array, slot: number): void {
-    if (this.closed) return;
-    this.network.seacastBlockInstalled(root, BigInt(slot), null).catch(this.onError);
+  /**
+   * The Gloas and Heze bids commit no segment descriptor, so an installed block commits none.
+   * Resolves false where the network did not take the block, which the caller then tells again.
+   */
+  async blockInstalled(root: Uint8Array, slot: number): Promise<boolean> {
+    if (this.closed) return false;
+    try {
+      await this.network.seacastBlockInstalled(root, BigInt(slot), null);
+      return true;
+    } catch (error) {
+      this.onError(error);
+      return false;
+    }
   }
   blockRemoved(root: Uint8Array): void {
     if (this.closed) return;

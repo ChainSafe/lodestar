@@ -77,7 +77,7 @@ function fixture(metrics: Metrics | null = null, stubbed = true) {
     notifyBlock: vi.fn(),
     dropQueued: vi.fn(),
     takesSegments: vi.fn((_slot: number) => false),
-    blockInstalled: vi.fn(),
+    blockInstalled: vi.fn(async (_root: Uint8Array, _slot: number) => true),
     blockRemoved: vi.fn(),
   };
   const events = new NetworkEventBus();
@@ -315,6 +315,43 @@ describe("native gossip host execution", () => {
       expect(f.gossip.blockRemoved).toHaveBeenLastCalledWith(Buffer.from(first));
       expect(f.gossip.blockRemoved).toHaveBeenCalledTimes(2);
       expect(f.gossip.blockInstalled).toHaveBeenLastCalledWith(Buffer.from(third), 65);
+    } finally {
+      f.executor.stop();
+    }
+  });
+  it("tells SEACAST again of a block the network did not take, with the next block while it is live", async () => {
+    const f = fixture();
+    const imported = (byte: number, slot: number): Uint8Array => {
+      const root = new Uint8Array(32).fill(byte);
+      f.chain.emitter.emit(routes.events.EventType.block, {block: toRootHex(root), slot, executionOptimistic: false});
+      return root;
+    };
+    try {
+      f.gossip.takesSegments.mockReturnValue(true);
+      f.gossip.blockInstalled.mockResolvedValueOnce(false);
+      const missed = imported(6, 64);
+      await vi.waitFor(() => expect(f.gossip.blockInstalled).toHaveBeenCalledTimes(1));
+      await Promise.resolve();
+      // Not held as told: nothing is removed for it, and the next block's event tells it again, once.
+      imported(6, 64);
+      const next = imported(7, 64);
+      expect(f.gossip.blockInstalled.mock.calls).toEqual([
+        [Buffer.from(missed), 64],
+        [Buffer.from(missed), 64],
+        [Buffer.from(next), 64],
+      ]);
+      imported(8, 64);
+      expect(f.gossip.blockInstalled).toHaveBeenCalledTimes(4);
+
+      // One that failed and left the live window is told no more.
+      f.gossip.blockInstalled.mockResolvedValueOnce(false);
+      imported(9, 64);
+      await vi.waitFor(() => expect(f.gossip.blockInstalled).toHaveBeenCalledTimes(5));
+      await Promise.resolve();
+      Object.assign(f.chain, {clock: new ClockStopped(66)});
+      imported(10, 66);
+      expect(f.gossip.blockInstalled).toHaveBeenCalledTimes(6);
+      expect(f.gossip.blockInstalled).toHaveBeenLastCalledWith(Buffer.from(new Uint8Array(32).fill(10)), 66);
     } finally {
       f.executor.stop();
     }
