@@ -11,7 +11,7 @@ import {
   ForkChoice as NativeStore,
   type VerdictResult as NativeVerdictResult,
 } from "@lodestar/native/fork-choice";
-import {PTC_SIZE, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {PTC_SIZE, SLOTS_PER_EPOCH, isForkPostFulu} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
   EffectiveBalanceIncrements,
@@ -298,7 +298,7 @@ export class NativeForkChoice implements IForkChoice {
     const canonicalHeadBlock = opt.mode === UpdateHeadOpt.GetPredictedProposerHead ? this.getHead() : this.updateHead();
     switch (opt.mode) {
       case UpdateHeadOpt.GetPredictedProposerHead:
-        return {head: this.predictProposerHead(canonicalHeadBlock)};
+        return {head: this.predictProposerHead(canonicalHeadBlock, opt.msFromSlot, opt.slot)};
       case UpdateHeadOpt.GetProposerHead: {
         const {
           proposerHead: head,
@@ -312,17 +312,90 @@ export class NativeForkChoice implements IForkChoice {
     }
   }
 
-  /** `should_override_forkchoice_update` was removed from the spec, see `src/fork_choice/README.md` */
+  /**
+   * As `ForkChoice.shouldOverrideForkChoiceUpdate`. The spec dropped `should_override_forkchoice_update`,
+   * so it reads only block facts here: the head slot's votes are still queued, and the head is assumed weak.
+   */
   shouldOverrideForkChoiceUpdate(
-    _headBlock: ProtoBlock,
-    _msFromSlot: number,
-    _currentSlot: Slot
+    headBlock: ProtoBlock,
+    msFromSlot: number,
+    currentSlot: Slot
   ): ShouldOverrideForkChoiceUpdateResult {
-    return {shouldOverrideFcu: false, reason: NotReorgedReason.ProposerBoostReorgDisabled};
+    if (!this.opts?.proposerBoostReorg) {
+      return {shouldOverrideFcu: false, reason: NotReorgedReason.ProposerBoostReorgDisabled};
+    }
+    const parentBlock = this.getParentNode(headBlock);
+    if (parentBlock === undefined) {
+      return {shouldOverrideFcu: false, reason: NotReorgedReason.ParentBlockNotAvailable};
+    }
+
+    const proposalSlot = headBlock.slot + 1;
+    const currentTimeOk =
+      headBlock.slot === currentSlot ||
+      (proposalSlot === currentSlot &&
+        msFromSlot <= this.config.getProposerReorgCutoffMs(this.config.getForkName(currentSlot)));
+    if (currentTimeOk && this.isProposerEquivocation(headBlock)) {
+      return {shouldOverrideFcu: true, parentBlock};
+    }
+
+    const reason = this.preliminaryNotReorgedReason(headBlock, parentBlock, proposalSlot);
+    if (reason !== null) {
+      return {shouldOverrideFcu: false, reason};
+    }
+    if (!currentTimeOk) {
+      return {shouldOverrideFcu: false, reason: NotReorgedReason.ReorgMoreThanOneSlot};
+    }
+    return {shouldOverrideFcu: true, parentBlock};
   }
 
-  predictProposerHead(headBlock: ProtoBlock): ProtoBlock {
-    return headBlock;
+  /** The proposer head of the next slot, as `ForkChoice.predictProposerHead` */
+  predictProposerHead(headBlock: ProtoBlock, msFromSlot: number, currentSlot: Slot): ProtoBlock {
+    const result = this.shouldOverrideForkChoiceUpdate(headBlock, msFromSlot, currentSlot);
+    if (!result.shouldOverrideFcu) {
+      return headBlock;
+    }
+    this.logger?.verbose("Current head is weak. Predicting next block to be built on parent of head.", {
+      slot: currentSlot,
+      proposerHead: result.parentBlock.blockRoot,
+      weakHead: headBlock.blockRoot,
+    });
+    return result.parentBlock;
+  }
+
+  /** The block-only conditions of `get_proposer_head`, null when they allow a reorg */
+  private preliminaryNotReorgedReason(
+    headBlock: ProtoBlock,
+    parentBlock: ProtoBlock,
+    slot: Slot
+  ): NotReorgedReason | null {
+    if (headBlock.timeliness) {
+      return NotReorgedReason.HeadBlockIsTimely;
+    }
+    if (!isForkPostFulu(this.config.getForkName(slot)) && slot % SLOTS_PER_EPOCH === 0) {
+      return NotReorgedReason.NotShufflingStable;
+    }
+    if (
+      headBlock.unrealizedJustifiedEpoch !== parentBlock.unrealizedJustifiedEpoch ||
+      headBlock.unrealizedJustifiedRoot !== parentBlock.unrealizedJustifiedRoot
+    ) {
+      return NotReorgedReason.NotFFGCompetitive;
+    }
+    if (
+      computeEpochAtSlot(slot) - this.fcStore.finalizedCheckpoint.epoch >
+      this.config.REORG_MAX_EPOCHS_SINCE_FINALIZATION
+    ) {
+      return NotReorgedReason.ChainLongUnfinality;
+    }
+    if (parentBlock.slot + 1 !== headBlock.slot) {
+      return NotReorgedReason.ParentBlockDistanceMoreThanOneSlot;
+    }
+    return null;
+  }
+
+  private getParentNode(block: ProtoBlock): ProtoBlock | undefined {
+    const node = this.getNodeId(block.blockRoot, block.payloadStatus);
+    const parentNode = node === undefined ? undefined : this.parentNodes[Math.floor(node / 3)];
+    return parentNode === undefined || parentNode === null ? undefined : this.nodes[parentNode];
   }
 
   /**
