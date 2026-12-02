@@ -280,7 +280,8 @@ export type NativeDisconnectReason =
   | "count_pruning"
   | "gossip_unavailable"
   | "gossip_send_timeout"
-  | "health_error";
+  | "health_error"
+  | "stream_credit_exhausted";
 export interface NativeConnection {
   index: number;
   generation: number;
