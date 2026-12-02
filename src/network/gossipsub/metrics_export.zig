@@ -113,7 +113,10 @@ pub fn writeMessages(g: *const Gossipsub, w: *prom.Encoder) prom.Error!void {
                 try messages.sample(.{field.name}, @field(g.topic_metrics.counts[field.value], metric[1]));
             }
         }
-        try messages.sample(.{"unknown"}, @field(g.topic_metrics.counts[gossip.topic_policy.kind_count], metric[1]));
+        // Without SEACAST a message on the segment topic's name is one of an unknown topic.
+        const segment = @intFromEnum(gossip.topic_policy.Kind.execution_payload_segment);
+        const unnamed = if (g.seacast == null) @field(g.topic_metrics.counts[segment], metric[1]) else 0;
+        try messages.sample(.{"unknown"}, @field(g.topic_metrics.counts[gossip.topic_policy.kind_count], metric[1]) +| unnamed);
     }
 }
 

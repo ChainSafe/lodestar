@@ -1190,3 +1190,132 @@ test "an IDONTWANT list is charged to the turn before it is read where SEACAST r
     try testing.expect(try test_support.processRpc(&off, stock_peer, inSlot(10, 100), &count, &items));
     try testing.expectEqual(@as(u16, 8), stock_io.idontwant_recv);
 }
+
+const metrics_export = @import("metrics_export.zig");
+const prom = @import("../metrics/registry.zig");
+const protobuf = @import("protobuf.zig");
+
+/// Everything `g` has for `session`'s out stream, as it leaves by it.
+fn written(g: *Gossipsub, index: u16, out: *std.ArrayList(u8), now: Now) !void {
+    const session = g.sessions.ref(index);
+    for (0..4096) |_| {
+        const segment = g.writeSegment(session);
+        if (segment.len == 0) return;
+        try out.appendSlice(testing.allocator, segment);
+        g.advanceWrite(session, segment.len, now.millis());
+    }
+    return error.TestNeverDrained;
+}
+
+test "with the option off a scripted session writes the stock bytes and the stock metrics, with nothing of SEACAST in either" {
+    const block_topic = "/eth2/01020304/beacon_block/ssz_snappy";
+    var g = try test_support.init(testing.allocator, .{ .random_seed = 1 });
+    defer g.deinit();
+    var inbox: test_support.Inbox = .{};
+    defer inbox.deinit();
+    inbox.attach(&g);
+    const now = nowAt(1_000);
+    g.last_now_ms = now.millis();
+    try test_support.subscribe(&g, block_topic);
+    const sender = test_support.addPeer(&g, .{ .index = 0, .generation = 1 }, .v1_2).?.index;
+    const other = test_support.addPeer(&g, .{ .index = 1, .generation = 1 }, .v1_2).?.index;
+    var rpc: RpcBuilder = .{};
+    defer rpc.deinit();
+    var frame: std.ArrayList(u8) = .empty;
+    defer frame.deinit(testing.allocator);
+
+    // Both peers subscribe to the block topic and graft it. One names the segment topic too.
+    for ([_]u16{ sender, other }) |peer| {
+        rpc.reset();
+        try rpc.subscribe(block_topic, true);
+        if (peer == sender) try rpc.subscribe(segment_topic, true);
+        try rpc.list(3, block_topic, &.{});
+        try receiveRpc(&g, peer, try rpc.bytes(), now);
+        try testing.expect(g.overlay.inMesh(g.overlay.findTopic(block_topic).?, peer));
+    }
+
+    // One RPC: a message on the segment topic's name, a block, and an IHAVE of an ID not known.
+    var chunk: [200]u8 = @splat(0xab);
+    var chunk_data: [512]u8 = undefined;
+    const chunk_len = try @import("snappy").raw.compress(&chunk, &chunk_data);
+    const block: [64]u8 = @splat(0x11);
+    var block_data: [128]u8 = undefined;
+    const block_len = try @import("snappy").raw.compress(&block, &block_data);
+    const advertised: [20]u8 = @splat(0x33);
+    rpc.reset();
+    try rpc.publish(segment_topic, chunk_data[0..chunk_len]);
+    try rpc.publish(block_topic, block_data[0..block_len]);
+    try rpc.list(1, block_topic, &.{&advertised});
+    try receiveRpc(&g, sender, try rpc.bytes(), now);
+    try testing.expectEqual(@as(usize, 1), inbox.count);
+    try testing.expectEqualStrings(block_topic, inbox.last().topic);
+    try testing.expectEqual(Gossipsub.ReportOutcome{ .applied = .accept }, g.report(inbox.last().handle, .accept, now));
+
+    // Control IDs of SEACAST's lengths are no stock IDs: the RPC is refused whole, in every list.
+    var string: [seacast_control.string_max]u8 = @splat(0);
+    string[0..5].* = "HAVE\x04".*;
+    const mode = "MODE\x01\x01";
+    for ([_]u8{ 1, 2, 5 }) |list| {
+        for ([_][]const u8{ &string, string[0..seacast_control.want_bytes], mode }) |id| {
+            rpc.reset();
+            try rpc.list(list, if (list == 1) block_topic else null, &.{id});
+            try testing.expectError(error.LengthLimit, receiveRpc(&g, sender, try rpc.bytes(), now));
+            g.sessions.rows[sender].io.rpc = null;
+        }
+    }
+
+    // What the node wrote: its subscription and, to the block's sender, its ask for the ID
+    // advertised; to the other peer, the block forwarded. Stock frames, each built here.
+    var expected: [512]u8 = undefined;
+    var writer = protobuf.Writer.init(&expected);
+    writer.varint(protobuf.subscriptionSize(block_topic));
+    protobuf.writeSubscription(&writer, true, block_topic);
+    const subscription_len = writer.len;
+    writer.varint(protobuf.iwantRpcSize(1, advertised.len));
+    protobuf.beginIwantRpc(&writer, 1, advertised.len);
+    protobuf.writeIwantId(&writer, &advertised);
+    var to_sender: std.ArrayList(u8) = .empty;
+    defer to_sender.deinit(testing.allocator);
+    try written(&g, sender, &to_sender, now);
+    try testing.expectEqualSlices(u8, writer.written(), to_sender.items);
+
+    writer.len = subscription_len;
+    writer.varint(protobuf.messageSize(block_data[0..block_len], block_topic));
+    protobuf.writeMessage(&writer, block_data[0..block_len], block_topic);
+    var to_other: std.ArrayList(u8) = .empty;
+    defer to_other.deinit(testing.allocator);
+    try written(&g, other, &to_other, now);
+    try testing.expectEqualSlices(u8, writer.written(), to_other.items);
+    for ([_][]const u8{ to_sender.items, to_other.items }) |bytes| {
+        for ([_][]const u8{ "segment", "HAVE", "WANT", "MODE" }) |mark| try testing.expect(std.mem.find(u8, bytes, mark) == null);
+    }
+
+    // The metrics text: the segment topic's message is one of an unknown topic, as any name
+    // the node has no topic for, and no family or label is SEACAST's.
+    const buffer = try testing.allocator.alloc(u8, 256 * 1024);
+    defer testing.allocator.free(buffer);
+    var text = std.Io.Writer.fixed(buffer);
+    var encoder: prom.Encoder = .{ .writer = &text };
+    try metrics_export.writeCounters(&g, &encoder);
+    try metrics_export.writeScores(&g, now.millis(), &encoder);
+    try metrics_export.writeMessages(&g, &encoder);
+    try metrics_export.writeQueueDrops(&g, &encoder);
+    const output = text.buffered();
+    for ([_][]const u8{ "seacast", "segment", "SEACAST" }) |mark| try testing.expect(std.mem.find(u8, output, mark) == null);
+    for ([_][]const u8{
+        "gossipsub_msg_received_prevalidation_total{topic=\"beacon_block\"} 1\n",
+        "gossipsub_msg_received_prevalidation_total{topic=\"execution_payload\"} 0\n",
+        "gossipsub_msg_received_prevalidation_total{topic=\"unknown\"} 1\n",
+        "gossipsub_accepted_messages_total{topic=\"beacon_block\"} 1\n",
+        "gossipsub_msg_forward_count_total{topic=\"beacon_block\"} 1\n",
+        "gossipsub_msg_forward_count_total{topic=\"unknown\"} 0\n",
+        "gossipsub_behaviour_penalties_total{reason=\"malformed_rpc\"} 0\n",
+    }) |line| {
+        if (std.mem.find(u8, output, line) == null) {
+            std.debug.print("missing: {s}", .{line});
+            return error.TestMissingMetric;
+        }
+    }
+    try testing.expectEqual(@as(usize, @import("topic_policy.zig").kind_count), std.mem.count(u8, output, "gossipsub_msg_forward_count_total{"));
+    try testing.expect(g.seacast == null and g.memoryPlan().seacast_bytes == 0);
+}
