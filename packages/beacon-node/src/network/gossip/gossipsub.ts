@@ -17,6 +17,7 @@ import {routes} from "@lodestar/api";
 import {BeaconConfig, ChainConfig, ForkBoundary} from "@lodestar/config";
 import {
   ATTESTATION_SUBNET_COUNT,
+  ForkName,
   MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE,
   SLOTS_PER_EPOCH,
   SYNC_COMMITTEE_SUBNET_COUNT,
@@ -24,6 +25,7 @@ import {
 import {getSlotDurations} from "@lodestar/state-transition";
 import {SubnetID} from "@lodestar/types";
 import {Logger, Map2d, Map2dArr} from "@lodestar/utils";
+import {PqTrafficObserver} from "../../chain/pq/telemetry/traffic.js";
 import {RegistryMetricCreator} from "../../metrics/index.js";
 import {callAfterIO, callInNextEventLoop} from "../../util/eventLoop.js";
 import {NetworkEvent, NetworkEventBus, NetworkEventData} from "../events.js";
@@ -47,6 +49,8 @@ import {GossipTopicCache, getAllowedTopics, getCoreTopicsAtFork, stringifyGossip
 const GOSSIPSUB_HEARTBEAT_INTERVAL = 0.7 * 1000;
 
 const MAX_OUTBOUND_BUFFER_SIZE = 2 ** 24; // 16MB
+
+const PQ_TRAFFIC_TAKE_INTERVAL_MS = 1000;
 
 /**
  * Snappy worst-case compressed length for a payload of `n` bytes
@@ -95,9 +99,14 @@ export type Eth2GossipsubOpts = {
    * or ENR strings (e.g., "enr:-IS4QHCYrYZbAKWCBRlAy5zzaDZXJBGkcnh4MHcBFZntXNFrdvJjX04jRzjzCBOo...")
    */
   directPeers?: string[];
+  /** Count the copies of pq aggregates received and sent, for `NetworkEvent.pqAggregateTraffic` */
+  pqAggregateTraffic?: boolean;
 };
 
 export type ForkBoundaryLabel = string;
+
+/** What of a gossipsub RPC the count of its messages reads */
+type GossipRpcMessages = {messages: {topic: string; data?: Uint8Array | null}[]};
 
 // Many of the internal properties we need are not available on the public interface,
 // so we create an extended type here to avoid excessive type assertions throughout the codebase.
@@ -116,6 +125,11 @@ type GossipSubInternal = GossipSub & {
   dumpPeerScoreStats: () => PeerScoreStatsDump;
   getScore: (peerIdStr: string) => number;
   reportMessageValidationResult: (msgId: string, propagationSource: string, acceptance: TopicValidatorResult) => void;
+  handleReceivedRpc: (from: PeerId, rpc: GossipRpcMessages) => Promise<void>;
+  /** Whether the outbound stream of the peer took the RPC */
+  sendRpc: (peerIdStr: string, rpc: GossipRpcMessages) => boolean;
+  /** Leaves in `toSend` the peers whose outbound stream took the RPC */
+  sendRpcInBatch: (toSend: Set<string>, rpc: GossipRpcMessages) => void;
 };
 
 /**
@@ -142,6 +156,8 @@ export class Eth2Gossipsub {
 
   // Internal caches
   private readonly gossipTopicCache: GossipTopicCache;
+  private readonly pqTraffic: PqTrafficObserver | null = null;
+  private pqTrafficTimer: NodeJS.Timeout | undefined;
 
   constructor(opts: Eth2GossipsubOpts, modules: Eth2GossipsubModules) {
     const {allowPublishToZeroPeers, gossipsubD, gossipsubDLow, gossipsubDHigh} = opts;
@@ -219,6 +235,10 @@ export class Eth2Gossipsub {
     this.libp2p = modules.libp2p;
     this.gossipTopicCache = gossipTopicCache;
 
+    if (opts.pqAggregateTraffic) {
+      this.pqTraffic = observePqAggregateTraffic(config, gossipsubInstance);
+    }
+
     this.gossipsub.addEventListener("gossipsub:message", this.onGossipsubMessage.bind(this));
     this.events.on(NetworkEvent.gossipMessageValidationResult, this.onValidationResult.bind(this));
 
@@ -231,9 +251,15 @@ export class Eth2Gossipsub {
 
   async start(): Promise<void> {
     await this.gossipsub.start();
+    if (this.pqTraffic) {
+      this.pqTrafficTimer = setInterval(this.takePqTraffic, PQ_TRAFFIC_TAKE_INTERVAL_MS);
+      this.pqTrafficTimer.unref();
+    }
   }
 
   async stop(): Promise<void> {
+    clearInterval(this.pqTrafficTimer);
+    this.takePqTraffic();
     await this.gossipsub.stop();
   }
 
@@ -291,6 +317,15 @@ export class Eth2Gossipsub {
     this.logger.verbose("Unsubscribe to gossipsub topic", {topic: topicStr});
     this.gossipsub.unsubscribe(topicStr);
   }
+
+  private takePqTraffic = (): void => {
+    if (!this.pqTraffic) return;
+    const subscribed = new Set(this.gossipsub.getTopics());
+    const batch = this.pqTraffic.take((topic) => subscribed.has(topic));
+    if (batch.windows.length > 0 || batch.lostWindows > 0) {
+      this.events.emit(NetworkEvent.pqAggregateTraffic, batch);
+    }
+  };
 
   private onScrapeLodestarMetrics(metrics: Eth2GossipsubMetrics, networkConfig: NetworkConfig): void {
     const mesh = this.gossipsub.mesh;
@@ -639,4 +674,42 @@ export function parseDirectPeers(directPeerStrs: routes.lodestar.DirectPeer[], l
   }
 
   return directPeers;
+}
+
+/**
+ * Counts every copy of an aggregate of the pq fork that gossipsub takes from a peer or hands to one,
+ * at the two places all of them pass, by wrapping the methods of this instance. A message is
+ * counted as it travels, compressed.
+ *
+ * Received: each message of a decoded RPC, before anything of gossipsub looks at it. Sent: each
+ * message of an RPC the outbound stream of a peer took.
+ */
+function observePqAggregateTraffic(config: BeaconConfig, gossipsub: GossipSubInternal): PqTrafficObserver {
+  const topics = config.forkBoundariesAscendingEpochOrder
+    .filter((boundary) => boundary.fork === ForkName.pq)
+    .map((boundary) => stringifyGossipTopic(config, {type: GossipType.beacon_aggregate_and_proof, boundary}));
+  const observer = new PqTrafficObserver(topics);
+
+  const handleReceivedRpc = gossipsub.handleReceivedRpc.bind(gossipsub);
+  gossipsub.handleReceivedRpc = (from, rpc) => {
+    for (const message of rpc.messages) observer.onReceived(message.topic, message.data?.length ?? 0);
+    return handleReceivedRpc(from, rpc);
+  };
+
+  const sendRpc = gossipsub.sendRpc.bind(gossipsub);
+  gossipsub.sendRpc = (peerIdStr, rpc) => {
+    const sent = sendRpc(peerIdStr, rpc);
+    if (sent) {
+      for (const message of rpc.messages) observer.onSent(message.topic, message.data?.length ?? 0, 1);
+    }
+    return sent;
+  };
+
+  const sendRpcInBatch = gossipsub.sendRpcInBatch.bind(gossipsub);
+  gossipsub.sendRpcInBatch = (toSend, rpc) => {
+    sendRpcInBatch(toSend, rpc);
+    for (const message of rpc.messages) observer.onSent(message.topic, message.data?.length ?? 0, toSend.size);
+  };
+
+  return observer;
 }

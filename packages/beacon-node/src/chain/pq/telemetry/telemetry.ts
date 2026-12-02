@@ -7,6 +7,7 @@ import {CommitteeIndex, RootHex, Slot, pq} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
 import {PqAggregateAttempt, getAggregateMetadata, getGossipId} from "./aggregate.js";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION, PqTelemetryMetrics} from "./exporter.js";
+import {PqTrafficBatch, TRAFFIC_BUCKETS, TRAFFIC_BUCKET_NS} from "./traffic.js";
 import {
   DropReason,
   DutyOutcome,
@@ -33,6 +34,21 @@ const CONTEXT_ID = "context-1";
 const CONTEXT_ANNOUNCE_INTERVAL_MS = 10 * 60 * 1000;
 /** Duties and merge sequences of slots this far behind the newest are forgotten */
 const SLOTS_RETAINED = 64;
+
+const TRAFFIC_RX_SCOPE = {
+  code_location:
+    "gossipsub handleReceivedRpc, wrapped by Eth2Gossipsub on the network thread: every message of a decoded RPC, " +
+    "before the graylist, the allowed topics, deduplication and decompression",
+  payload_encoding: "compressed",
+  copy_basis: "all_received_copies",
+};
+const TRAFFIC_TX_SCOPE = {
+  code_location:
+    "gossipsub sendRpc and sendRpcInBatch, wrapped by Eth2Gossipsub on the network thread: every message of an RPC " +
+    "a peer's outbound stream took, of a publish, a forward or an answer to IWANT",
+  payload_encoding: "compressed",
+  copy_basis: "per_recipient",
+};
 
 type Duty = {
   kind: "committee" | "proposal";
@@ -97,6 +113,7 @@ export class PqTelemetry {
       for (const reason of dropReasons) metrics?.dropped.inc({event, reason}, 0);
     }
     metrics?.exportErrors.inc(0);
+    metrics?.observationLosses.inc({event: PqEvent.aggregateTraffic, reason: "capacity"}, 0);
 
     this.context = this.emit(PqEvent.context, {
       network: config.CONFIG_NAME,
@@ -149,7 +166,16 @@ export class PqTelemetry {
   }
 
   now(): TimePoint {
-    const monoNs = process.hrtime.bigint() - this.originMonoNs;
+    return this.timeAt(process.hrtime.bigint());
+  }
+
+  /**
+   * The time point of a reading of the monotonic clock of the process, `process.hrtime.bigint()`,
+   * taken on any of its threads since this began. Its wall time is that of the one pair of
+   * readings this began with, so it does not follow a step of the wall clock.
+   */
+  timeAt(hrtimeNs: bigint): TimePoint {
+    const monoNs = hrtimeNs - this.originMonoNs;
     return {process_id: this.processId, unix_ns: String(this.originWallNs + monoNs), mono_ns: String(monoNs)};
   }
 
@@ -338,6 +364,37 @@ export class PqTelemetry {
   aggregateAttempt(data: Uint8Array): PqAggregateAttempt | undefined {
     return this.aggregateAttempts.get(data);
   }
+
+  /**
+   * The copies of aggregates that gossip received and sent, by the second: a record a window and
+   * topic, timed at the nominal close of the window.
+   */
+  aggregateTraffic = ({windows, lostWindows}: PqTrafficBatch): void => {
+    if (lostWindows > 0) {
+      this.metrics?.observationLosses.inc({event: PqEvent.aggregateTraffic, reason: "capacity"}, lostWindows);
+    }
+    for (const {topic, startMonoNs, counts} of windows) {
+      const buckets: RecordData[] = [];
+      for (let at = 0; at < counts.length; at += 4) {
+        buckets.push({
+          rx: {payload_bytes: counts[at], message_copies: counts[at + 1]},
+          tx: {payload_bytes: counts[at + 2], message_copies: counts[at + 3]},
+        });
+      }
+      this.emit(
+        PqEvent.aggregateTraffic,
+        {
+          topic,
+          window_start: this.timeAt(startMonoNs),
+          bucket_ns: String(TRAFFIC_BUCKET_NS),
+          rx_scope: TRAFFIC_RX_SCOPE,
+          tx_scope: TRAFFIC_TX_SCOPE,
+          buckets,
+        },
+        this.timeAt(startMonoNs + BigInt(TRAFFIC_BUCKET_NS * TRAFFIC_BUCKETS))
+      );
+    }
+  };
 
   /** Remembers what made a proof the pool holds, for the proposal that takes it as it is */
   noteProof(proof: Uint8Array, source: Ref | Message): void {

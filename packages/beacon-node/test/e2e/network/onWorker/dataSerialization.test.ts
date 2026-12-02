@@ -103,6 +103,10 @@ describe("data serialization through worker boundary", () => {
       propagationSource: peerId,
       acceptance: TopicValidatorResult.Accept,
     },
+    [NetworkEvent.pqAggregateTraffic]: {
+      windows: [{topic: "test-topic", startMonoNs: 1_000_000_000n, counts: [180_000, 1, 720_000, 4]}],
+      lostWindows: 0,
+    },
   });
 
   const committeeSubscription: CommitteeSubscription = {

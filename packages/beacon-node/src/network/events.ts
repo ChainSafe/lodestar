@@ -2,6 +2,7 @@ import {EventEmitter} from "node:events";
 import type {TopicValidatorResult} from "@libp2p/gossipsub";
 import type {PeerId} from "@libp2p/interface";
 import {CustodyIndex, Status} from "@lodestar/types";
+import type {PqTrafficBatch} from "../chain/pq/telemetry/traffic.js";
 import {PeerIdStr} from "../util/peerId.js";
 import {StrictEventEmitterSingleArg} from "../util/strictEvents.js";
 import {PendingGossipsubMessage} from "./processor/types.js";
@@ -19,6 +20,8 @@ export enum NetworkEvent {
   pendingGossipsubMessage = "gossip.pendingGossipsubMessage",
   /** (App -> Network) A gossip message has been validated */
   gossipMessageValidationResult = "gossip.messageValidationResult",
+  /** (Network -> App) The copies of pq aggregates gossip received and sent, by the second */
+  pqAggregateTraffic = "gossip.pqAggregateTraffic",
 }
 
 export type NetworkEventData = {
@@ -36,6 +39,7 @@ export type NetworkEventData = {
     propagationSource: PeerIdStr;
     acceptance: TopicValidatorResult;
   };
+  [NetworkEvent.pqAggregateTraffic]: PqTrafficBatch;
 };
 
 export enum EventDirection {
@@ -51,6 +55,7 @@ export const networkEventDirection: Record<NetworkEvent, EventDirection> = {
   [NetworkEvent.reqRespRequest]: EventDirection.none, // Only used internally in NetworkCore
   [NetworkEvent.pendingGossipsubMessage]: EventDirection.workerToMain,
   [NetworkEvent.gossipMessageValidationResult]: EventDirection.mainToWorker,
+  [NetworkEvent.pqAggregateTraffic]: EventDirection.workerToMain,
 };
 
 export type INetworkEventBus = StrictEventEmitterSingleArg<NetworkEventData>;

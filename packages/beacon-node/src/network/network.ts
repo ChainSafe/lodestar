@@ -144,6 +144,9 @@ export class Network implements INetwork {
     this.aggregatorTracker = modules.aggregatorTracker;
 
     this.events.on(NetworkEvent.peerConnected, this.onPeerConnected);
+    if (this.chain.pqTelemetry) {
+      this.events.on(NetworkEvent.pqAggregateTraffic, this.chain.pqTelemetry.aggregateTraffic);
+    }
     this.events.on(NetworkEvent.peerDisconnected, this.onPeerDisconnected);
     this.chain.emitter.on(routes.events.EventType.head, this.onHead);
     this.chain.emitter.on(routes.events.EventType.lightClientFinalityUpdate, this.onLightClientFinalityUpdate);
@@ -178,10 +181,11 @@ export class Network implements INetwork {
       logger.info("running libp2p instance in worker thread");
     }
 
+    const coreOpts = {...opts, pqAggregateTraffic: Boolean(chain.pqTelemetry)};
     const core = opts.useWorker
       ? await WorkerNetworkCore.init({
           opts: {
-            ...opts,
+            ...coreOpts,
             peerStoreDir,
             metricsEnabled: Boolean(metrics),
             activeValidatorCount,
@@ -197,7 +201,7 @@ export class Network implements INetwork {
           getReqRespHandler,
         })
       : await NetworkCore.init({
-          opts,
+          opts: coreOpts,
           config,
           privateKey,
           peerStoreDir,
@@ -250,6 +254,9 @@ export class Network implements INetwork {
 
     this.events.off(NetworkEvent.peerConnected, this.onPeerConnected);
     this.events.off(NetworkEvent.peerDisconnected, this.onPeerDisconnected);
+    if (this.chain.pqTelemetry) {
+      this.events.off(NetworkEvent.pqAggregateTraffic, this.chain.pqTelemetry.aggregateTraffic);
+    }
     this.chain.emitter.off(routes.events.EventType.head, this.onHead);
     this.chain.emitter.off(routes.events.EventType.lightClientFinalityUpdate, this.onLightClientFinalityUpdate);
     this.chain.emitter.off(routes.events.EventType.lightClientOptimisticUpdate, this.onLightClientOptimisticUpdate);

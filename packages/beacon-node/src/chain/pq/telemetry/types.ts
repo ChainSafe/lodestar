@@ -14,6 +14,7 @@ export enum PqEvent {
   operationCompleted = "pq.operation_completed",
   dutyScheduled = "pq.duty_scheduled",
   dutyCompleted = "pq.duty_completed",
+  aggregateTraffic = "pq.aggregate_traffic",
 }
 
 /** Why a record this process made is not delivered */

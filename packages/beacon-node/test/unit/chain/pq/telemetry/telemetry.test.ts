@@ -56,6 +56,10 @@ class Counters implements PqTelemetryMetrics {
       this.add(`dropped ${labels.event} ${labels.reason}`, value),
   };
   readonly exportErrors = {inc: (value = 1) => this.add("exportErrors", value)};
+  readonly observationLosses = {
+    inc: (labels: {event: PqEvent; reason: string}, value = 1) =>
+      this.add(`lost ${labels.event} ${labels.reason}`, value),
+  };
 
   private add(key: string, value: number): void {
     this.counts.set(key, (this.counts.get(key) ?? 0) + value);
@@ -437,6 +441,45 @@ describe("PqTelemetry", () => {
       selected_operations: [],
       reused_messages: [{topic, gossip_id: gossipId}],
     });
+  });
+
+  it("records the traffic of a topic by the window, timed at the close of the window", () => {
+    const topic = "/eth2/01020304/beacon_aggregate_and_proof/ssz_snappy";
+    const startMonoNs = process.hrtime.bigint();
+    const counts = new Array<number>(40).fill(0);
+    counts.splice(8, 4, 180_000, 1, 720_000, 4);
+    telemetry.aggregateTraffic({windows: [{topic, startMonoNs, counts}], lostWindows: 2});
+
+    expect(records.map((record) => record.event_name)).toEqual([PqEvent.context, PqEvent.aggregateTraffic]);
+    expectValid();
+    const {data, timestamp_unix_ns} = records[1];
+    const windowStart = data.window_start as {unix_ns: string; mono_ns: string};
+    const buckets = data.buckets as unknown[];
+    expect(data).toMatchObject({
+      topic,
+      bucket_ns: "100000000",
+      rx_scope: {payload_encoding: "compressed", copy_basis: "all_received_copies"},
+      tx_scope: {payload_encoding: "compressed", copy_basis: "per_recipient"},
+    });
+    expect(buckets).toHaveLength(10);
+    expect(buckets[2]).toEqual({
+      rx: {payload_bytes: 180_000, message_copies: 1},
+      tx: {payload_bytes: 720_000, message_copies: 4},
+    });
+    expect(buckets[3]).toEqual({
+      rx: {payload_bytes: 0, message_copies: 0},
+      tx: {payload_bytes: 0, message_copies: 0},
+    });
+
+    // A second after its start, on the one mapping from the monotonic clock every record has
+    expect(BigInt(timestamp_unix_ns) - BigInt(windowStart.unix_ns)).toBe(1_000_000_000n);
+    const now = telemetry.now();
+    expect(BigInt(windowStart.unix_ns) - BigInt(windowStart.mono_ns)).toBe(BigInt(now.unix_ns) - BigInt(now.mono_ns));
+    expect(telemetry.timeAt(startMonoNs)).toMatchObject(windowStart);
+    expect(BigInt(now.mono_ns)).toBeGreaterThan(BigInt(windowStart.mono_ns));
+
+    expect(counters.counts.get(`generated ${PqEvent.aggregateTraffic}`)).toBe(1);
+    expect(counters.counts.get(`lost ${PqEvent.aggregateTraffic} capacity`)).toBe(2);
   });
 
   it("derives the message id gossipsub gives a message", () => {
