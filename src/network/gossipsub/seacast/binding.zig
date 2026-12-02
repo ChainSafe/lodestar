@@ -632,6 +632,8 @@ pub const Binding = struct {
     timers_ns: Timestamp = 0,
     /// When the turns that left input unread began to hold the timers.
     held_since_ns: ?Timestamp = null,
+    /// The wall slot the node's period was last begun in (`Node.resetPeriod`).
+    period_slot: ?u64 = null,
     started: bool = false,
     /// `advance` left work of the node's for the next turn.
     more: bool = false,
@@ -650,6 +652,7 @@ pub const Binding = struct {
         self.clock_ns = 0;
         self.timers_ns = 0;
         self.held_since_ns = null;
+        self.period_slot = null;
         self.started = false;
         self.more = false;
         self.unsettled = false;
@@ -1757,6 +1760,10 @@ pub const Binding = struct {
             self.node.start(now_ns);
             self.started = true;
             self.timers_ns = now_ns;
+        }
+        if (self.mirror.wall_slot != self.period_slot) {
+            self.period_slot = self.mirror.wall_slot;
+            self.node.resetPeriod();
         }
         self.followFork(now_ns);
     }

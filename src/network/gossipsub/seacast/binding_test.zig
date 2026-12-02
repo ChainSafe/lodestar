@@ -255,6 +255,18 @@ test "an idle node asks for its next timer and for no more immediate turns than 
     binding.audit();
 }
 
+test "what a node had passed on of routed requests starts again with each wall slot" {
+    const binding = try Binding.create(testing.allocator, &small, params(2));
+    defer binding.destroy(testing.allocator);
+    binding.advance(at(0));
+    const node_id: seacast.NodeId = @splat(7);
+    _ = try binding.node.forwarded.put(.{ node_id, object_type }, 1);
+    binding.advance(at(100));
+    try testing.expectEqual(@as(usize, 1), binding.node.forwarded.len());
+    binding.advance(mirror_test.inSlot(11, 0));
+    try testing.expect(binding.node.forwarded.isEmpty());
+}
+
 test "create frees what it took when any allocation fails" {
     var devnet = small;
     devnet.domain = .devnet_first_seen;

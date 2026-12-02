@@ -807,6 +807,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             self.closing_count += 1;
         }
 
+        /// The host calls this as each slot begins: `TypeParams.forward_limit` counts routed WANTs
+        /// passed on for a node per slot (seacast.md 4.5), and nothing else starts the count again.
         pub fn resetPeriod(self: *Self) void {
             self.forwarded.clear();
         }
