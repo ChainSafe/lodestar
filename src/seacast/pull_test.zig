@@ -854,45 +854,29 @@ test "a standing request whose place has run out is not answered when its group'
     try testing.expectEqual(@as(usize, 0), w.penalties());
 }
 
-test "a promise the group's end cuts short parks nobody" {
-    var w = try World.init(gpa, roomy());
-    defer w.deinit(gpa);
-    try linkAll(&w, 2);
-    const g = group(1);
-    try testing.expect(w.recv(2, labChunk(g, 0, 0)));
-    const end = w.now + types.millis(50);
-    w.node.groups.getMut(&g).?.deadline = end;
-    w.offer(1, g, .singleton(3));
-    try testing.expect(w.asksOf(1, g).has(3));
-    const ask: Ask = .init(g, 3);
-    try testing.expectEqual(end, w.node.timers.deadlineOf(w.node.promises.get(ask, 1).?).?);
-    // The promise's timer fires at the group's last instant, less than a
-    // whole wait after the write.
-    _ = w.advance(end - w.now, 64);
-    try testing.expect(!w.node.ended(&g));
-    try testing.expect(!w.node.promises.contains(ask, 1));
-    try testing.expect(!w.node.parked(1, &g, w.now));
-}
-
-test "a promise the group's end cuts short parks nobody, however late its timer is served" {
-    var w = try World.init(gpa, roomy());
-    defer w.deinit(gpa);
-    try linkAll(&w, 2);
-    const g = group(1);
-    try testing.expect(w.recv(2, labChunk(g, 0, 0)));
-    const end = w.now + types.millis(50);
-    w.node.groups.getMut(&g).?.deadline = end;
-    w.offer(1, g, .singleton(3));
-    try testing.expect(w.asksOf(1, g).has(3));
-    const ask: Ask = .init(g, 3);
-    const due = w.now + w.policy.params(object_type).promise;
-    try testing.expect(due > end);
-    try testing.expectEqual(end, w.node.timers.deadlineOf(w.node.promises.get(ask, 1).?).?);
-    // Served only after the promise's own time, the group not yet cleared.
-    _ = w.advance(due + 1 - w.now, 64);
-    try testing.expect(!w.node.expired(&g) and w.node.ended(&g));
-    try testing.expect(!w.node.promises.contains(ask, 1));
-    try testing.expect(!w.node.parked(1, &g, w.now));
+test "a promise the group's end cuts short parks nobody, whether its timer is served at the end or late" {
+    for ([_]bool{ false, true }) |late| {
+        var w = try World.init(gpa, roomy());
+        defer w.deinit(gpa);
+        try linkAll(&w, 2);
+        const g = group(1);
+        try testing.expect(w.recv(2, labChunk(g, 0, 0)));
+        const end = w.now + types.millis(50);
+        w.node.groups.getMut(&g).?.deadline = end;
+        w.offer(1, g, .singleton(3));
+        try testing.expect(w.asksOf(1, g).has(3));
+        const ask: Ask = .init(g, 3);
+        const due = w.now + w.policy.params(object_type).promise;
+        try testing.expect(due > end);
+        try testing.expectEqual(end, w.node.timers.deadlineOf(w.node.promises.get(ask, 1).?).?);
+        // At the group's last instant, less than a whole wait after the write; or only after
+        // the promise's own time, the group not yet cleared.
+        _ = w.advance((if (late) due + 1 else end) - w.now, 64);
+        try testing.expectEqual(late, w.node.ended(&g));
+        try testing.expect(!w.node.expired(&g));
+        try testing.expect(!w.node.promises.contains(ask, 1));
+        try testing.expect(!w.node.parked(1, &g, w.now));
+    }
 }
 
 test "a frame's asks, grafts and prunes are judged at the time they are handed in, not at the call before" {
