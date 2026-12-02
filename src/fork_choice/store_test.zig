@@ -71,11 +71,11 @@ const Chain = struct {
         self.anchor_block.slot = try cached_state.state.slot();
         var header = ct.phase0.BeaconBlockHeader.default_value;
         header.slot = self.anchor_block.slot;
-        try ct.electra.BeaconBlockBody.hashTreeRoot(allocator, &self.anchor_block.body, &header.body_root);
+        try ct.electra.BeaconBlockBody.hashTreeRoot(&self.anchor_block.body, &header.body_root);
         try cached_state.state.setLatestBlockHeader(&header);
         self.anchor_block.state_root = (try cached_state.state.hashTreeRoot()).*;
         const block: AnyBeaconBlock = .{ .full_electra = &self.anchor_block };
-        try block.hashTreeRoot(allocator, &self.anchor_root);
+        try block.hashTreeRoot(&self.anchor_root);
         self.states = .empty;
         self.blocks = .empty;
         self.store = try Store.init(allocator, testing.io, cached_state.config, cached_state, block, .valid, Provider.stateProvider());
@@ -131,7 +131,7 @@ const Chain = struct {
         signed.message.state_root = (try post_state.state.hashTreeRoot()).*;
         const block: AnyBeaconBlock = .{ .full_electra = &signed.message };
         var root: [32]u8 = undefined;
-        try block.hashTreeRoot(allocator, &root);
+        try block.hashTreeRoot(&root);
         try self.store.onBlock(testing.io, block, root, post_state, .valid);
         try self.states.append(allocator, post_state);
         try self.blocks.append(allocator, signed);

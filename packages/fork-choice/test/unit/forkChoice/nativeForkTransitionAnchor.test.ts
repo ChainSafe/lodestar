@@ -52,6 +52,10 @@ describe("NativeForkChoice anchored on a Fulu block with a Gloas state", () => {
     const state = {
       currentJustifiedCheckpoint: anchorCheckpoint,
       finalizedCheckpoint: anchorCheckpoint,
+      computeUnrealizedCheckpoints: () => ({
+        justifiedCheckpoint: anchorCheckpoint,
+        finalizedCheckpoint: anchorCheckpoint,
+      }),
       getBlockRootAtSlot: () => anchorRoot,
       validatorCount: VALIDATOR_COUNT,
     } as unknown as IBeaconStateView;

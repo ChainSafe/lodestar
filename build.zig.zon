@@ -439,6 +439,7 @@
                     .fork_types,
                     .state_transition,
                     .fork_choice,
+                    .metrics,
                     .hex,
                     .ere_verifier,
                     "zapi:zapi",

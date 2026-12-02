@@ -537,7 +537,7 @@ pub const Store = struct {
         const state_root = try state.hashTreeRoot();
         if (!std.mem.eql(u8, state_root, anchor_block.stateRoot())) return error.AnchorStateRootMismatch;
         var anchor_root: Root = undefined;
-        try anchor_block.hashTreeRoot(allocator, &anchor_root);
+        try anchor_block.hashTreeRoot(&anchor_root);
         var summary = try BlockSummary.fromBlock(allocator, io, anchor_block, anchor_root, anchor_state, execution_status);
         summary.unrealized_justified_checkpoint = summary.justified_checkpoint;
         summary.unrealized_finalized_checkpoint = summary.finalized_checkpoint;

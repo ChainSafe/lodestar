@@ -201,7 +201,6 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                     const fork_block = BeaconBlock(.full, fork){ .inner = self.op };
                     try state_transition.processBlockHeader(
                         fork,
-                        allocator,
                         epoch_cache,
                         state,
                         .full,
@@ -323,12 +322,11 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
 
                     var payload_withdrawals_root: Root = @splat(0);
                     if (comptime fork.lt(.gloas)) {
-                        try ssz.capella.Withdrawals.hashTreeRoot(allocator, &self.op.withdrawals, &payload_withdrawals_root);
+                        try ssz.capella.Withdrawals.hashTreeRoot(&self.op.withdrawals, &payload_withdrawals_root);
                     }
 
                     try state_transition.processWithdrawals(
                         fork,
-                        allocator,
                         state,
                         withdrawals_result,
                         payload_withdrawals_root,

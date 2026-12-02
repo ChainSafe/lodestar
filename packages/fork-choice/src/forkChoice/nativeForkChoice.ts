@@ -843,10 +843,7 @@ export class NativeForkChoice implements IForkChoice {
     // `ForkChoice.onBlock`
     let unrealizedJustifiedCheckpoint: CheckpointWithHex;
     let unrealizedFinalizedCheckpoint: CheckpointWithHex;
-    if (!this.opts?.computeUnrealized) {
-      unrealizedJustifiedCheckpoint = justifiedCheckpoint;
-      unrealizedFinalizedCheckpoint = finalizedCheckpoint;
-    } else if (
+    if (
       block.body.proposerSlashings.length === 0 &&
       block.body.attesterSlashings.length === 0 &&
       parentBlock.unrealizedJustifiedEpoch === blockEpoch &&

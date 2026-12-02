@@ -170,7 +170,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
 
             const block = @unionInit(AnyBeaconBlock, anyBlockVariant(fork), self.anchor_block);
             var anchor_root: Root = undefined;
-            try block.hashTreeRoot(allocator, &anchor_root);
+            try block.hashTreeRoot(&anchor_root);
             errdefer self.block_states.deinit(allocator);
             try self.block_states.put(allocator, anchor_root, self.anchor.cached_state);
 
@@ -395,7 +395,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             defer test_case.deinitSignedBeaconBlock(signed, self.allocator);
             const block = signed.beaconBlock();
             var root: Root = undefined;
-            try block.hashTreeRoot(self.allocator, &root);
+            try block.hashTreeRoot(&root);
             if (self.store.hasBlock(root)) return;
 
             try self.checkDataAvailability(step, block, root);
@@ -605,7 +605,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                 };
                 const domain = try state.config.getDomain(state_transition.computeEpochAtSlot(state_slot), constants.DOMAIN_BEACON_BUILDER, null);
                 var object_root: Root = undefined;
-                try ForkTypes.ExecutionPayloadEnvelope.hashTreeRoot(self.allocator, envelope, &object_root);
+                try ForkTypes.ExecutionPayloadEnvelope.hashTreeRoot(envelope, &object_root);
                 var signing_root: Root = undefined;
                 try state_transition.computeSigningRoot(types.primitive.Root, &object_root, domain, &signing_root);
                 const signature = bls.Signature.uncompress(&signed.signature) catch return error.InvalidEnvelopeSignature;
@@ -629,7 +629,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             if (payload.gas_limit != bid.gas_limit) return error.EnvelopeGasLimitMismatch;
             if (!std.mem.eql(u8, &payload.block_hash, &bid.block_hash)) return error.EnvelopeBlockHashMismatch;
             var requests_root: Root = undefined;
-            try ForkTypes.ExecutionRequests.hashTreeRoot(self.allocator, &envelope.execution_requests, &requests_root);
+            try ForkTypes.ExecutionRequests.hashTreeRoot(&envelope.execution_requests, &requests_root);
             if (!std.mem.eql(u8, &requests_root, &bid.execution_requests_root)) return error.EnvelopeRequestsMismatch;
 
             if (payload.slot_number != state_slot) return error.EnvelopeSlotMismatch;
@@ -637,7 +637,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             if (!std.mem.eql(u8, &payload.parent_hash, latest_block_hash)) return error.EnvelopeParentHashMismatch;
             if (payload.timestamp != self.store.slotStartMs(state_slot) / 1000) return error.EnvelopeTimestampMismatch;
             var withdrawals_root: Root = undefined;
-            try ForkTypes.Withdrawals.hashTreeRoot(self.allocator, &payload.withdrawals, &withdrawals_root);
+            try ForkTypes.Withdrawals.hashTreeRoot(&payload.withdrawals, &withdrawals_root);
             const expected_withdrawals_root = try typed.inner.getFieldRoot("payload_expected_withdrawals");
             if (!std.mem.eql(u8, &withdrawals_root, expected_withdrawals_root)) return error.EnvelopeWithdrawalsMismatch;
         }

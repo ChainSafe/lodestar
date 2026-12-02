@@ -56,7 +56,7 @@ describe("NativeForkChoice getProposerHead", () => {
         bidParentBlockHash: anchorParentPayload,
       },
       null,
-      {computeUnrealized: true, proposerBoostReorg: true}
+      {proposerBoostReorg: true}
     );
   }
 

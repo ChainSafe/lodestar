@@ -65,8 +65,7 @@ describe("NativeForkChoice / invalidated parent payload chain", () => {
         payloadBlockHash: anchorPayload,
         bidParentBlockHash: anchorParentPayload,
       },
-      null,
-      {computeUnrealized: true}
+      null
     );
   }
 

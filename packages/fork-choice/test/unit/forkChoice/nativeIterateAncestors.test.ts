@@ -18,6 +18,7 @@ describe("NativeForkChoice iterateAncestorBlocks", () => {
     return {
       currentJustifiedCheckpoint: justified,
       finalizedCheckpoint: finalized,
+      computeUnrealizedCheckpoints: () => ({justifiedCheckpoint: justified, finalizedCheckpoint: finalized}),
       getBlockRootAtSlot: () => genesisRoot,
       validatorCount: VALIDATOR_COUNT,
     } as unknown as IBeaconStateView;
