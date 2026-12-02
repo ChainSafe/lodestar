@@ -761,6 +761,7 @@ test "block commands are SEACAST's only at a node that runs it" {
     defer off.deinit();
     try std.testing.expectError(error.SeacastDisabled, off.node.seacastBlockInstalled(@splat(1), 3, .none, off.node.last_now));
     try std.testing.expectError(error.SeacastDisabled, off.node.seacastBlockRemoved(@splat(1), off.node.last_now));
+    try std.testing.expect(!off.node.reportBody(.{ .node = 1, .group = .{}, .generation = 1 }, .accept, off.node.last_now));
 
     const node = try std.testing.allocator.create(NetworkCore);
     defer std.testing.allocator.destroy(node);

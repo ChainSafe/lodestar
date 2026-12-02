@@ -343,6 +343,10 @@ pub const NetworkCore = struct {
     pub fn cancelValidation(self: *NetworkCore, handle: gossip.Gossipsub.ValidationHandle, now: Now) bool {
         return self.protocols.gossipsub.cancel(handle, now);
     }
+    /// The host's verdict on a decoded SEACAST body. False: no such body awaits one.
+    pub fn reportBody(self: *NetworkCore, token: gossip.Gossipsub.BodyToken, verdict: gossip.Gossipsub.Verdict, now: Now) bool {
+        return self.protocols.gossipsub.reportBody(token, verdict, now);
+    }
     /// The host imported the block `root` of `slot`. `commitment`: what its bid commits of
     /// its payload's segments.
     pub fn seacastBlockInstalled(self: *NetworkCore, root: [32]u8, slot: u64, commitment: gossip.seacast.binding.Commitment, now: Now) error{SeacastDisabled}!void {

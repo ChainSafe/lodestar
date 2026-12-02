@@ -1,13 +1,317 @@
 const std = @import("std");
+const snappy = @import("snappy");
+const Gossipsub = @import("../Gossipsub.zig");
+const protobuf = @import("../protobuf.zig");
+const test_support = @import("../test_support.zig");
+const topic_mod = @import("../topic.zig");
+const processor = @import("../../gossip_processor/root.zig");
+const varint = @import("../../wire/varint.zig");
+const PeerId = @import("../../wire/peer_id.zig").PeerId;
+const Now = @import("../../types.zig").Now;
 const binding_mod = @import("binding.zig");
+const net_fixture = @import("net_fixture.zig");
 const net_test = @import("binding_net_test.zig");
 const writer_test = @import("writer_test.zig");
 
 const testing = std.testing;
 const Inspector = writer_test.Inspector;
 const Stage = net_test.Stage;
+const payload_topic = "/eth2/01020304/execution_payload/ssz_snappy";
 const slot: u64 = 10;
 const root: [32]u8 = @splat(0x42);
+
+/// A node's gossip processor, fed as the NAPI bridge feeds it: messages of the stock
+/// path by `admit`, decoded bodies by `deliver`, and each completion routed back by
+/// whether its cell bears a body's token.
+const Consumer = struct {
+    table: processor.GossipProcessor = undefined,
+    sink: Gossipsub.MessageSink = undefined,
+    identity: PeerId = undefined,
+    /// Refuse decoded bodies, as a processor with no room does.
+    full: bool = false,
+    delivered: usize = 0,
+    admitted: usize = 0,
+
+    fn init(self: *Consumer, g: *Gossipsub, digests: []const [4]u8) !void {
+        var forks: [4]@import("../../types.zig").ForkEntry = undefined;
+        for (digests, forks[0..digests.len]) |digest, *fork| fork.* = .{ .digest = digest, .fork = .gloas };
+        const limits: processor.limits.Limits = @splat(.{ .items = 2, .bytes = 128 * 1024 });
+        self.* = .{};
+        self.table = try processor.GossipProcessor.init(testing.allocator, .{ .limits = limits, .forks = forks[0..digests.len] });
+        @memset(std.mem.asBytes(&self.identity), 0);
+        self.sink = .{ .context = self, .has_capacity = hasCapacity, .admit = admit, .deliver = deliver };
+        g.message_sink = &self.sink;
+    }
+
+    fn deinit(self: *Consumer) void {
+        self.table.close();
+        self.table.deinit();
+    }
+
+    fn hasCapacity(context: *anyopaque, kind: processor.limits.Kind, len: usize) bool {
+        const self: *Consumer = @ptrCast(@alignCast(context));
+        return self.table.checkAdmissionCapacity(kind, len);
+    }
+
+    fn admit(context: *anyopaque, candidate: *Gossipsub.MessageAdmission) bool {
+        const self: *Consumer = @ptrCast(@alignCast(context));
+        const taken = self.table.admit(candidate, candidate.event.admitted_ms, 1, slot);
+        self.admitted += @intFromBool(taken);
+        return taken;
+    }
+
+    fn deliver(context: *anyopaque, decoded: *const Gossipsub.DecodedMessage) Gossipsub.Delivered {
+        const self: *Consumer = @ptrCast(@alignCast(context));
+        if (self.full) return .full;
+        const told = self.table.admitDecoded(decoded, &self.identity, 1, slot);
+        self.delivered += @intFromBool(told == .admitted);
+        return told;
+    }
+
+    /// The cells the table holds: every message it took and has not retired.
+    fn held(self: *const Consumer) usize {
+        return self.table.diag.occupied;
+    }
+
+    /// Hands every queued message to the host, which answers `verdict` for each, and
+    /// applies the completions. Returns how many were of decoded bodies.
+    fn settle(self: *Consumer, g: *Gossipsub, verdict: Gossipsub.Verdict, now: Now) !usize {
+        const checks = self.table.claimChecks(now.millis(), processor.GossipProcessor.batch_max);
+        for (checks.tokens[0..checks.len]) |token| try testing.expect(self.table.classify(token, true));
+        var batch = self.table.claim(now.millis());
+        for (batch.tokens[0..batch.len]) |token| {
+            const cell = self.table.get(token).?;
+            try testing.expectEqual(processor.limits.Kind.execution_payload, cell.kind);
+            try testing.expectEqualStrings(payload_topic, cell.topic[0..cell.topic_len]);
+            if (cell.body != null) try testing.expect(cell.source == null);
+        }
+        self.table.finish(&batch);
+        for (batch.tokens[0..batch.len]) |token| try testing.expect(self.table.report(token, verdict, now.millis()));
+        var bodies: usize = 0;
+        for (0..processor.GossipProcessor.batch_max) |_| {
+            const token = self.table.nextCompletion() orelse break;
+            const cell = self.table.get(token).?;
+            if (cell.body) |body| {
+                try testing.expect(g.reportBody(body, verdict, now));
+                bodies += 1;
+            } else _ = g.report(cell.handle, verdict, now);
+            self.table.retire(token);
+        }
+        return bodies;
+    }
+};
+
+/// Loses the frames that bear a message of the whole payload's topic.
+const Wholes = struct {
+    lost: usize = 0,
+
+    fn tap(self: *Wholes) net_fixture.Tap {
+        return .{ .context = self, .pass = pass };
+    }
+
+    fn pass(context: *anyopaque, frame: []const u8) bool {
+        const self: *Wholes = @ptrCast(@alignCast(context));
+        const whole = bears(frame) catch false;
+        self.lost += @intFromBool(whole);
+        return !whole;
+    }
+
+    fn bears(frame: []const u8) !bool {
+        const prefix = try varint.decode(frame);
+        var rpc = protobuf.RpcReader.init(frame[prefix.length..]);
+        rpc.validator.seacast_ids = true;
+        for (0..8192) |_| {
+            const item = (try rpc.next()) orelse break;
+            if (item == .message and std.mem.eql(u8, item.message.topic, payload_topic)) return true;
+        }
+        return false;
+    }
+};
+
+const Trio = struct {
+    stage: Stage = .{},
+    consumers: [3]Consumer = undefined,
+
+    fn init(self: *Trio, options: Gossipsub.Options, seed: u64) !void {
+        self.* = .{};
+        try self.stage.init(3, options, true, seed);
+        errdefer self.stage.deinit();
+        for (&self.consumers, 0..) |*consumer, a| try consumer.init(&self.stage.net.nodes[a], &.{.{ 1, 2, 3, 4 }});
+    }
+
+    fn deinit(self: *Trio) void {
+        for (&self.consumers, 0..) |*consumer, a| {
+            self.stage.net.nodes[a].message_sink = null;
+            consumer.deinit();
+        }
+        self.stage.deinit();
+    }
+
+    fn pumpUntilDecoded(self: *Trio, ms: usize) !void {
+        for (0..ms) |_| {
+            if (self.stage.binding(1).counters.decodes_taken == 1 and self.stage.binding(2).counters.decodes_taken == 1) return;
+            try self.stage.net.pump();
+        }
+        return error.TestNotDecoded;
+    }
+};
+
+test "a payload reaches each receiver's gossip processor once, whichever of its two ways came first" {
+    // The whole message first: the body decoded after it is its duplicate.
+    var first: Trio = .{};
+    try first.init(net_test.steppedOptions(.devnet_first_seen), 31);
+    defer first.deinit();
+    try first.stage.publish(0);
+    try first.pumpUntilDecoded(4_000);
+    try first.stage.net.pumpFor(50);
+    for (1..3) |a| {
+        const receiver = first.stage.binding(a);
+        const consumer = &first.consumers[a];
+        try testing.expectEqual(@as(usize, 1), consumer.admitted);
+        try testing.expectEqual(@as(usize, 0), consumer.delivered);
+        try testing.expectEqual(@as(u64, 1), consumer.table.order);
+        try testing.expectEqual(@as(u64, 1), receiver.counters.bodies_duplicate);
+        try testing.expectEqual(@as(u32, 0), receiver.pool.accounting().bodies_held);
+        try testing.expectEqual(@as(usize, 0), try consumer.settle(&first.stage.net.nodes[a], .accept, first.stage.net.now()));
+    }
+    try testing.expectEqual(@as(usize, 0), first.consumers[0].held());
+    try first.stage.quiet();
+
+    // The segments first: the whole message, lost on its way, is the body's duplicate after.
+    var second: Trio = .{};
+    try second.init(net_test.steppedOptions(.devnet_first_seen), 32);
+    defer second.deinit();
+    const net = &second.stage.net;
+    var lost: [2]Wholes = .{ .{}, .{} };
+    net.link(0, 1).tap = lost[0].tap();
+    net.link(0, 2).tap = lost[1].tap();
+    try second.stage.publish(0);
+    try second.pumpUntilDecoded(4_000);
+    try net.pumpFor(20);
+    try testing.expect(lost[0].lost >= 1 and lost[1].lost >= 1);
+    var compressed: [80_000]u8 = undefined;
+    const len = try snappy.raw.compress(second.stage.body, &compressed);
+    for (1..3) |a| {
+        const g = &net.nodes[a];
+        const receiver = second.stage.binding(a);
+        const consumer = &second.consumers[a];
+        try testing.expectEqual(@as(usize, 1), consumer.delivered);
+        try testing.expectEqual(@as(usize, 0), consumer.admitted);
+        try testing.expectEqual(@as(usize, 1), consumer.held());
+        try testing.expectEqual(@as(u32, 1), receiver.pool.accounting().bodies_held);
+        try testing.expect(receiver.nextBody() != null and receiver.freshBody() == null);
+        // The whole message now comes from the publisher: known, and not taken again.
+        const id = topic_mod.validMessageId(payload_topic, second.stage.body, .{});
+        try testing.expect(g.messages.known(id, net.now().millis()));
+        try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(g, net.session(a, 0).?, .{ .data = compressed[0..len], .topic = payload_topic }, net.now()));
+        try testing.expectEqual(@as(u64, 1), consumer.table.order);
+        try testing.expectEqual(@as(usize, 1), try consumer.settle(g, .accept, net.now()));
+        try testing.expectEqual(@as(u64, 1), receiver.counters.bodies_delivered);
+        try testing.expectEqual(@as(u32, 0), receiver.pool.accounting().bodies_held);
+        try testing.expectEqual(@as(usize, 0), consumer.held());
+        try testing.expect(!receiver.node.dropped(&second.stage.encoded.id()));
+        receiver.audit();
+    }
+    try net.pumpFor(50);
+    for (1..3) |a| try testing.expectEqual(@as(u64, 1), second.consumers[a].table.order);
+    try second.stage.quiet();
+}
+
+test "a rejected body drops its group and frees its slot, and an ignored one only frees it" {
+    for ([_]Gossipsub.Verdict{ .reject, .ignore }) |verdict| {
+        var trio: Trio = .{};
+        try trio.init(net_test.steppedOptions(.devnet_first_seen), 33);
+        defer trio.deinit();
+        const net = &trio.stage.net;
+        var lost: [2]Wholes = .{ .{}, .{} };
+        net.link(0, 1).tap = lost[0].tap();
+        net.link(0, 2).tap = lost[1].tap();
+        try trio.stage.publish(0);
+        try trio.pumpUntilDecoded(4_000);
+        try net.pumpFor(20);
+        const group = trio.stage.encoded.id();
+        const judge = trio.stage.binding(1);
+        try testing.expectEqual(@as(u32, 1), judge.pool.accounting().bodies_held);
+        try testing.expectEqual(@as(usize, 1), try trio.consumers[1].settle(&net.nodes[1], verdict, net.now()));
+        try testing.expectEqual(@as(u32, 0), judge.pool.accounting().bodies_held);
+        try testing.expectEqual(verdict == .reject, judge.node.dropped(&group));
+        try testing.expectEqual(@as(u64, @intFromBool(verdict == .reject)), judge.counters.bodies_rejected);
+        try testing.expectEqual(@as(u64, @intFromBool(verdict == .ignore)), judge.counters.bodies_ignored);
+        // A second verdict under the token finds no body.
+        try testing.expect(!net.nodes[1].reportBody(.{ .node = 0, .group = group, .generation = 0 }, .reject, net.now()));
+        try net.pumpFor(50);
+        judge.audit();
+        try testing.expect(!trio.stage.binding(2).node.dropped(&group));
+    }
+}
+
+test "a processor with no room keeps a decoded body waiting, and one never taken gives its slot back at its deadline" {
+    var trio: Trio = .{};
+    try trio.init(net_test.steppedOptions(.devnet_first_seen), 34);
+    defer trio.deinit();
+    const net = &trio.stage.net;
+    var lost: [2]Wholes = .{ .{}, .{} };
+    net.link(0, 1).tap = lost[0].tap();
+    net.link(0, 2).tap = lost[1].tap();
+    trio.consumers[1].full = true;
+    trio.consumers[2].full = true;
+    try trio.stage.publish(0);
+    try trio.pumpUntilDecoded(4_000);
+    try net.pumpFor(20);
+    const waiting = trio.stage.binding(1);
+    try testing.expect(waiting.counters.bodies_deferred > 0);
+    try testing.expectEqual(@as(usize, 0), trio.consumers[1].delivered);
+    try testing.expectEqual(@as(u32, 1), waiting.pool.accounting().bodies_held);
+    try testing.expect(waiting.freshBody() != null and waiting.nextBody() == null);
+    // Not delivered, so not yet known to the whole topic: that way stays open.
+    const id = topic_mod.validMessageId(payload_topic, trio.stage.body, .{});
+    try testing.expect(!net.nodes[1].messages.known(id, net.now().millis()));
+
+    // Room comes back at one receiver: the same body is taken, once.
+    trio.consumers[1].full = false;
+    try net.pumpFor(5);
+    try testing.expectEqual(@as(usize, 1), trio.consumers[1].delivered);
+    try testing.expectEqual(@as(usize, 1), try trio.consumers[1].settle(&net.nodes[1], .accept, net.now()));
+    try testing.expectEqual(@as(u32, 0), waiting.pool.accounting().bodies_held);
+
+    // The other never takes it: at the deadline of its first offer the slot is free.
+    const stuck = trio.stage.binding(2);
+    try testing.expectEqual(@as(u32, 1), stuck.pool.accounting().bodies_held);
+    try testing.expect(stuck.schedule().deadline != null);
+    net.advance(net.nodes[2].options.validation_timeout_ms);
+    try net.pumpFor(5);
+    try testing.expectEqual(@as(u64, 1), stuck.counters.bodies_expired);
+    try testing.expectEqual(@as(u32, 0), stuck.pool.accounting().bodies_held);
+    try testing.expectEqual(@as(usize, 0), trio.consumers[2].delivered);
+    try testing.expectEqual(@as(u64, 0), stuck.counters.bodies_rejected);
+    stuck.audit();
+}
+
+test "a delivered body whose verdict never comes gives its slot back at the processor's deadline" {
+    var trio: Trio = .{};
+    try trio.init(net_test.steppedOptions(.devnet_first_seen), 35);
+    defer trio.deinit();
+    const net = &trio.stage.net;
+    var lost: [2]Wholes = .{ .{}, .{} };
+    net.link(0, 1).tap = lost[0].tap();
+    net.link(0, 2).tap = lost[1].tap();
+    try trio.stage.publish(0);
+    try trio.pumpUntilDecoded(4_000);
+    try net.pumpFor(20);
+    const slow = trio.stage.binding(1);
+    const consumer = &trio.consumers[1];
+    try testing.expectEqual(@as(usize, 1), consumer.delivered);
+    const cell_deadline = consumer.table.cells[consumer.table.expiry.head].deadline;
+    try testing.expectEqual(cell_deadline, slow.nextBody().?.deadline_ms);
+    net.advance(net.nodes[1].options.validation_timeout_ms);
+    try net.pumpFor(5);
+    try testing.expectEqual(@as(u64, 1), slow.counters.bodies_expired);
+    try testing.expectEqual(@as(u32, 0), slow.pool.accounting().bodies_held);
+    // The processor retires the cell at the same deadline, and a verdict after it is none.
+    consumer.table.expire(net.now().millis());
+    try testing.expectEqual(@as(usize, 0), consumer.held());
+    slow.audit();
+}
 
 test "a block removed mid-transfer ends the group it alone committed" {
     var stage: Stage = .{};

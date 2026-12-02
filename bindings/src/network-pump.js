@@ -307,6 +307,7 @@ export class NativePump {
         attestationData: message.attestationData,
         connection: message.connection,
         data: message.data,
+        decoded: message.decoded,
         endpoint: message.endpoint,
         id: message.id,
         peerId: message.peerId,

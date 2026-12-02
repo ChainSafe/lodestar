@@ -536,7 +536,13 @@ export interface NativeResolvedLimits {
 export interface GossipMessage {
   readonly attestationData: string | null;
   readonly slot: bigint | null;
+  /** The sender, or for a decoded message this node's own id: no peer sent it whole. */
   readonly peerId: PeerIdStr;
+  /**
+   * Rebuilt from SEACAST segments of several peers. It has no sender to report: `peerId` is this node's own,
+   * `connection` names none and `endpoint` is null.
+   */
+  readonly decoded: boolean;
   readonly connection: NativeConnection;
   readonly endpoint: IpEndpoint | null;
   readonly topic: string;

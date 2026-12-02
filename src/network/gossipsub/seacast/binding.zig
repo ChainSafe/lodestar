@@ -260,6 +260,11 @@ pub const Counters = struct {
     /// Decoded bodies that had come whole on the payload's topic before.
     bodies_duplicate: u64 = 0,
     bodies_rejected: u64 = 0,
+    bodies_ignored: u64 = 0,
+    /// Decoded bodies the application gave no verdict on by their deadline.
+    bodies_expired: u64 = 0,
+    /// Times the application had no room for a decoded body, which waits.
+    bodies_deferred: u64 = 0,
 };
 
 /// What became of a segment message.
@@ -331,13 +336,15 @@ pub const Body = struct {
     id: [payload.content_id_bytes]u8,
     /// Not known to have come whole before: shown by `nextBody`.
     ready: bool = false,
+    /// When the application's verdict is awaited no more (`expireBodies`). Zero: no end.
+    deadline_ms: u64 = 0,
 
     pub fn bytes(self: *const Body) []const u8 {
         return self.buffer.bytes();
     }
 };
 
-pub const BodyVerdict = enum { accepted, rejected, duplicate };
+pub const BodyVerdict = enum { accepted, rejected, ignored, duplicate, expired };
 
 const DecodedId = struct {
     buffer: Buffer,
@@ -1211,7 +1218,7 @@ pub const Binding = struct {
         if (self.job_cancel) return self.endJob();
         if (job.failed) {
             if (job.kind == .decode) return self.answerDecode();
-            self.counters.publishes_refused +|= 1;
+            self.publishRefused("encode_failed");
             return self.endJob();
         }
         if (job.phase == .solve) {
@@ -1249,7 +1256,7 @@ pub const Binding = struct {
             self.counters.job_waits +|= 1;
             self.job_tries += 1;
             if (job.kind == .encode and self.job_tries > encode_tries_max) {
-                self.counters.publishes_refused +|= 1;
+                self.publishRefused("no_frame_slots");
                 self.endJob();
             }
             return;
@@ -1336,8 +1343,8 @@ pub const Binding = struct {
         if (self.node.publish(group, .{ .n = job.n, .k = job.k }, job.rebuilt[0..job.n], self.clock_ns, self.catalog())) {
             for (job.outputs[0..job.n]) |*output| output.* = .{};
             self.counters.published +|= 1;
-        } else |_| {
-            self.counters.publishes_refused +|= 1;
+        } else |err| {
+            self.publishRefused(@errorName(err));
         }
         self.endJob();
     }
@@ -1373,7 +1380,7 @@ pub const Binding = struct {
         const named = envelope.context(ssz);
         const buffer = if (named != null and self.publishes_len < publishes_max) self.pool.acquire(.body, ssz.len) else null;
         const body = buffer orelse {
-            self.counters.publishes_refused +|= 1;
+            self.publishRefused(if (named == null) "not_an_envelope" else if (self.publishes_len == publishes_max) "queue_full" else "no_body_slot");
             return false;
         };
         @memcpy(self.pool.writable(&body), ssz);
@@ -1381,6 +1388,12 @@ pub const Binding = struct {
         self.publishes_len += 1;
         self.counters.publishes_queued +|= 1;
         return true;
+    }
+
+    /// A body this node published goes out whole and not as chunks: counted and told.
+    fn publishRefused(self: *Binding, reason: []const u8) void {
+        self.counters.publishes_refused +|= 1;
+        std.log.scoped(.network_gossip).warn("seacast_publish_refused reason={s} refused_total={d}", .{ reason, self.counters.publishes_refused });
     }
 
     fn forgetDecoded(self: *Binding, buffer: *const Buffer) ?[payload.content_id_bytes]u8 {
@@ -1419,9 +1432,13 @@ pub const Binding = struct {
             self.pool.release(body.buffer);
             self.bodies_len -= 1;
             std.mem.copyForwards(Body, self.bodies[at..self.bodies_len], self.bodies[at + 1 .. self.bodies_len + 1]);
+            // A job that waits for the slot is the next turn's.
+            self.more = self.more or self.job_stage == .slots or self.job_stage == .answering;
             switch (verdict) {
                 .accepted => self.counters.bodies_delivered +|= 1,
                 .duplicate => self.counters.bodies_duplicate +|= 1,
+                .ignored => self.counters.bodies_ignored +|= 1,
+                .expired => self.counters.bodies_expired +|= 1,
                 .rejected => {
                     self.counters.bodies_rejected +|= 1;
                     _ = self.node.dropDelivered(token, self.stamp(now_ns));
@@ -1430,6 +1447,18 @@ pub const Binding = struct {
             return true;
         }
         return false;
+    }
+
+    /// Ends the bodies whose verdict was due by `now_ms`: the application gave none, and
+    /// their slots are the pool's again. Nothing is held against their groups.
+    pub fn expireBodies(self: *Binding, now_ms: u64) void {
+        for (0..self.bodies.len + 1) |_| {
+            const due = for (self.bodies[0..self.bodies_len]) |*body| {
+                if (body.deadline_ms != 0 and now_ms >= body.deadline_ms) break body.token;
+            } else break;
+            const done = self.bodyDone(due, .expired, self.clock_ns);
+            assert(done);
+        } else unreachable;
     }
 
     // The chain (seacast-lite.md 4.2)
@@ -1543,6 +1572,10 @@ pub const Binding = struct {
         if (self.node.nextDeadline()) |deadline| {
             result.runnable = result.runnable or deadline <= self.clock_ns;
             result.deadline = .{ .clock = .awake, .raw = .fromNanoseconds(deadline) };
+        }
+        for (self.bodies[0..self.bodies_len]) |*body| {
+            if (body.deadline_ms == 0) continue;
+            result = result.merge(.{ .deadline = .{ .clock = .awake, .raw = .fromNanoseconds(body.deadline_ms *| std.time.ns_per_ms) } });
         }
         // A phase the network thread runs is its own next turn's work; one a worker runs,
         // and a job that waits for room, are looked at again shortly.

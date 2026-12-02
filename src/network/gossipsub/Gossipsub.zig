@@ -81,6 +81,9 @@ pub const ReportOutcome = validation_mod.Outcome;
 pub const MessageAdmission = @import("message_admission.zig").Admission;
 pub const MessageEvent = @import("messages.zig").MessageEvent;
 pub const MessageSink = @import("messages.zig").MessageSink;
+pub const DecodedMessage = @import("messages.zig").Decoded;
+pub const Delivered = @import("messages.zig").Delivered;
+pub const BodyToken = @import("seacast").types.DeliveryToken;
 
 const turn_mod = @import("turn.zig");
 const Turn = turn_mod.Turn;
@@ -446,6 +449,18 @@ fn deliver(self: *Gossipsub, peers: *const sessions_mod.PeerSet, h: storage.Hand
     }
     assert(result.selected == result.queued + result.pressured + result.unavailable);
     return result;
+}
+
+/// The application's verdict on a decoded SEACAST body it was delivered
+/// (`MessageSink.deliver`): the body's slot is free, and a `reject` drops its group.
+/// False: no such body is out, as one whose deadline passed.
+pub fn reportBody(self: *Gossipsub, token: BodyToken, verdict: Verdict, now: Now) bool {
+    const binding = self.seacast orelse return false;
+    return binding.bodyDone(token, switch (verdict) {
+        .accept => .accepted,
+        .reject => .rejected,
+        .ignore => .ignored,
+    }, now.nanos());
 }
 
 pub fn overlayContext(self: *Gossipsub, now_ms: u64) overlay_mod.Context {

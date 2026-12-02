@@ -79,6 +79,7 @@ export interface NativeGossipMessage {
   slot: bigint | null;
   handle: NativeGossipHandle;
   peerId: PeerIdStr;
+  decoded: boolean;
   connection: NativeConnection;
   topic: string;
   id: Uint8Array;

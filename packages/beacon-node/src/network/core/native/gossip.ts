@@ -4,6 +4,7 @@ import {TopicValidatorResult} from "@libp2p/gossipsub";
 import {PublishOpts} from "@libp2p/gossipsub/types";
 import {BeaconConfig} from "@lodestar/config";
 import {DependencyCheck, GossipJob, GossipMessage, NativeNetwork, Verdict} from "@lodestar/native/network";
+import {GossipPeerReport} from "../../gossip/interface.js";
 import {parseGossipTopic} from "../../gossip/topic.js";
 import {NetworkOptions} from "../../options.js";
 import {PendingGossipsubMessage} from "../../processor/types.js";
@@ -12,6 +13,9 @@ import type {NativeGossipExecutor} from "./executor.js";
 import type {NativePeerReports} from "./reports.js";
 
 type GossipExecutor = Pick<NativeGossipExecutor, "check" | "ready" | "execute" | "observe" | "subscribeCapacity">;
+
+/** A message decoded from SEACAST segments has no sender: nobody is reported for it. */
+const reportNobody: GossipPeerReport = () => {};
 
 const verdicts: Record<TopicValidatorResult, Verdict> = {
   [TopicValidatorResult.Accept]: "accept",
@@ -97,7 +101,7 @@ export class NativeGossip {
       msg: {type: "unsigned", topic: message.topic, data: message.data},
       msgId: Buffer.from(message.id).toString("hex"),
       propagationSource: message.peerId,
-      reportPeer: this.reports.forGossip(message),
+      reportPeer: message.decoded ? reportNobody : this.reports.forGossip(message),
       clientAgent: "unknown",
       clientVersion: "unknown",
       indexed: message.attestationData ?? undefined,

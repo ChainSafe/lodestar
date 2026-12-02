@@ -12,6 +12,7 @@ const snappy = @import("snappy");
 const Gossipsub = @import("../Gossipsub.zig");
 const constants = @import("../constants.zig");
 const protobuf = @import("../protobuf.zig");
+const topic_mod = @import("../topic.zig");
 const turn_mod = @import("../turn.zig");
 const binding_mod = @import("binding.zig");
 const control = @import("control.zig");
@@ -152,13 +153,40 @@ pub fn drain(g: *Gossipsub, binding: *Binding) void {
     // A payload that came whole on its own topic is not delivered again, and one
     // delivered here is known there from now on (seacast-bindings.md 4).
     const now_ms = g.last_now_ms;
+    binding.expireBodies(now_ms);
     for (0..binding.bodies.len + 1) |_| {
         const body = binding.freshBody() orelse break;
         if (g.messages.known(body.id, now_ms)) {
             _ = binding.bodyDone(body.token, .duplicate, binding.clock_ns);
             continue;
         }
+        if (g.message_sink) |sink| if (sink.deliver) |deliver| {
+            const told = offer(g, binding, sink.context, deliver, body, now_ms);
+            if (told == .full) break;
+            if (told == .ignored) {
+                _ = binding.bodyDone(body.token, .ignored, binding.clock_ns);
+                continue;
+            }
+        };
         _ = g.messages.seen.add(body.id, now_ms);
         body.ready = true;
     } else unreachable;
+}
+
+/// Offers a decoded body to the application as a message of the whole payload's topic,
+/// with the deadline a message validated there has. One it has no room for waits, the
+/// body's slot with it, and is offered again each turn until the deadline of its first
+/// offer.
+fn offer(g: *Gossipsub, binding: *Binding, context: *anyopaque, deliver: *const fn (*anyopaque, *const Gossipsub.DecodedMessage) Gossipsub.Delivered, body: *binding_mod.Body, now_ms: u64) Gossipsub.Delivered {
+    const name = g.overlay.topicString(binding.payload_topic);
+    const canonical = topic_mod.parseCanonical(name) orelse return .ignored;
+    const deadline = now_ms +| g.messages.validation.timeout_ms;
+    if (body.deadline_ms == 0) body.deadline_ms = deadline;
+    const told = deliver(context, &.{ .token = body.token, .id = body.id, .canonical = canonical, .topic = name, .bytes = body.bytes(), .admitted_ms = now_ms, .deadline = deadline });
+    switch (told) {
+        .admitted => body.deadline_ms = deadline,
+        .full => binding.counters.bodies_deferred +|= 1,
+        .ignored => {},
+    }
+    return told;
 }

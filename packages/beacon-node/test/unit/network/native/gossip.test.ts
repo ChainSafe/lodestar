@@ -12,6 +12,7 @@ import {NativePeerReports} from "../../../../src/network/core/native/reports.js"
 import {GossipType} from "../../../../src/network/gossip/interface.js";
 import {stringifyGossipTopic} from "../../../../src/network/gossip/topic.js";
 import {defaultNetworkOptions} from "../../../../src/network/options.js";
+import {PeerAction} from "../../../../src/network/peers/index.js";
 import {PendingGossipsubMessage} from "../../../../src/network/processor/types.js";
 import {isPublishDuplicateError} from "../../../../src/network/util.js";
 
@@ -74,6 +75,7 @@ async function fixture(attach = true) {
         connection: {index: 0, generation: 1},
         endpoint: null,
         peerId: peerIdFromPublicKey(peer.publicKey).toString(),
+        decoded: false,
         topic: messageTopic,
         id: new Uint8Array(20).fill(id),
         data: new Uint8Array(new ArrayBuffer(64), 0, 1),
@@ -106,6 +108,18 @@ describe("native gossip host", () => {
     node.retire(node.pending[2], TopicValidatorResult.Ignore);
     expect(await validated).toEqual(["accept", "reject", "ignore"]);
     expect(node.processor.observe).toHaveBeenCalledOnce();
+  });
+
+  it("reports nobody for a message decoded from segments, and its sender for any other", async () => {
+    const node = await fixture();
+    void node.gossip.validate(job([{...node.message(1), decoded: true}, node.message(2)], true));
+    node.pending[0].reportPeer(PeerAction.LowToleranceError, "BadGossipPayload");
+    expect(node.network.reportPeer).not.toHaveBeenCalled();
+    node.pending[1].reportPeer(PeerAction.LowToleranceError, "BadGossipPayload");
+    expect(node.network.reportPeer).toHaveBeenCalledOnce();
+    expect(node.pending[0].propagationSource).toBe(node.message(1).peerId);
+    node.retire(node.pending[0]);
+    node.retire(node.pending[1]);
   });
 
   it("reports the executor's readiness as ordinary capacity and answers dependency checks in one call", async () => {
