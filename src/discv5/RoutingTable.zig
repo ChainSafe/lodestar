@@ -219,11 +219,8 @@ pub fn markUnresponsive(
     if (self.pending[index]) |candidate| {
         if (std.mem.eql(u8, &candidate.replace_id, node_id)) return false;
     }
-    const entries = self.bucketEntriesMut(index);
-    var entry = entries[position];
-    entry.last_verified_ms = null;
-    std.mem.copyBackwards(Entry, entries[1 .. position + 1], entries[0..position]);
-    entries[0] = entry;
+    self.bucketEntriesMut(index)[position].last_verified_ms = null;
+    self.moveToFront(index, position);
     return true;
 }
 
@@ -269,7 +266,9 @@ pub fn upsertVerified(
     return self.upsert(peer, record, now_ms, direction);
 }
 
-// A full bucket retains one candidate while its incumbent is revalidated.
+// A full bucket retains one candidate while its incumbent is revalidated. `record` must have a
+// verified signature and `peer` must have authenticated from an address in it: a newer record
+// that drops the stored endpoint removes the entry when its new address has no quota left.
 fn upsert(
     self: *RoutingTable,
     peer: *const types.Endpoint,
@@ -280,7 +279,18 @@ fn upsert(
     try validateEntry(&self.local_id, peer, record);
     const index = bucketIndex(types.logDistance(&self.local_id, &peer.node_id));
     if (self.findInBucket(index, &peer.node_id)) |position| {
-        const updated = try self.refreshEntry(index, &self.entries[bucketOffset(index) + position], peer, record);
+        const entry = &self.entries[bucketOffset(index) + position];
+        const responsive = entry.last_verified_ms != null;
+        const updated = self.refreshEntry(index, entry, peer, record) catch |err| {
+            if (supersedes(record, entry)) {
+                self.removeAt(index, position);
+                if (self.pending[index]) |candidate| {
+                    self.pending[index] = null;
+                    self.insert(index, &candidate.entry);
+                }
+            }
+            return err;
+        };
         if (verified_ms) |now_ms| {
             if (self.pending[index]) |candidate| {
                 if (std.mem.eql(u8, &candidate.replace_id, &peer.node_id)) {
@@ -288,6 +298,8 @@ fn upsert(
                 }
             }
             self.touch(index, position, now_ms);
+        } else if (responsive and entry.last_verified_ms == null) {
+            self.moveToFront(index, position);
         }
         return if (updated) .updated else .refreshed;
     }
@@ -295,7 +307,10 @@ fn upsert(
         if (!std.mem.eql(u8, &candidate.entry.peer.node_id, &peer.node_id)) {
             return .pending_busy;
         }
-        _ = try self.refreshEntry(index, &candidate.entry, peer, record);
+        _ = self.refreshEntry(index, &candidate.entry, peer, record) catch |err| {
+            if (supersedes(record, &candidate.entry)) self.pending[index] = null;
+            return err;
+        };
         if (verified_ms) |now_ms| candidate.entry.last_verified_ms = now_ms;
         return .{ .pending = candidate.replace_id };
     }
@@ -353,17 +368,21 @@ pub fn resolveRevalidation(
     }
 
     self.removeAt(index, position);
+    self.insert(index, &candidate.entry);
+    return .{ .replaced = candidate.entry.peer.node_id };
+}
+
+fn insert(self: *RoutingTable, index: usize, entry: *const Entry) void {
     const bucket_length: usize = self.counts[index];
     std.debug.assert(bucket_length < bucket_size);
     const offset = bucketOffset(index);
-    const insertion = if (candidate.entry.last_verified_ms == null) 0 else bucket_length;
+    const insertion = if (entry.last_verified_ms == null) 0 else bucket_length;
     const entries = self.entries[offset .. offset + bucket_length + 1];
     std.mem.copyBackwards(Entry, entries[insertion + 1 ..], entries[insertion..bucket_length]);
-    entries[insertion] = candidate.entry;
+    entries[insertion] = entry.*;
     self.counts[index] += 1;
     self.total += 1;
     std.debug.assert(self.total <= table_capacity);
-    return .{ .replaced = candidate.entry.peer.node_id };
 }
 
 /// Returns responsive records at the requested distances, most recently verified first, with the local
@@ -444,6 +463,8 @@ fn refreshEntry(
     if (recordHasAddress(retained, peer.address) and !entry.peer.address.eql(peer.address)) {
         try self.requireAddressCapacity(bucket_index, peer.address, &peer.node_id);
         entry.peer = peer.*;
+        // Liveness belongs to the endpoint that answered; a move must earn it again.
+        entry.last_verified_ms = null;
     }
     if (updated) entry.record = record.*;
     return updated;
@@ -462,6 +483,14 @@ fn touch(
     entry.probe_after_ms = 0;
     std.mem.copyForwards(Entry, entries[position .. entries.len - 1], entries[position + 1 ..]);
     entries[entries.len - 1] = entry;
+}
+
+fn moveToFront(self: *RoutingTable, bucket_index: usize, position: usize) void {
+    const entries = self.bucketEntriesMut(bucket_index);
+    std.debug.assert(position < entries.len);
+    const entry = entries[position];
+    std.mem.copyBackwards(Entry, entries[1 .. position + 1], entries[0..position]);
+    entries[0] = entry;
 }
 
 fn removeAt(self: *RoutingTable, bucket_index: usize, position: usize) void {
@@ -566,6 +595,10 @@ fn recordHasAddress(record: *const enr.Record, address: types.Address) bool {
         else
             false,
     };
+}
+
+fn supersedes(record: *const enr.Record, entry: *const Entry) bool {
+    return record.sequence > entry.record.sequence and !recordHasAddress(record, entry.peer.address);
 }
 
 fn recordRelayAllowed(record: *const enr.Record, requester: ?types.Address) bool {
