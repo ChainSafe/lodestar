@@ -1,9 +1,13 @@
 import {beforeAll, describe, expect, it} from "vitest";
-import {XMSS_CLAIM_SIZE, XMSS_SIGNED_SIZE, XmssSecretKey} from "@lodestar/native/leanvm";
+import {XMSS_CLAIM_SIZE, XMSS_SIGNED_SIZE, XmssSecretKey, aggregateXmssSignatures} from "@lodestar/native/leanvm";
 import {MIN_ATTESTATION_INCLUSION_DELAY_PQ} from "@lodestar/params";
 import {computeXmssAttestationLeafIndex} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
-import {PqAttestationFilters, PqAttestationPool} from "../../../../src/chain/opPools/pqAttestationPool.js";
+import {
+  PROOF_LOG_INV_RATE,
+  PqAttestationFilters,
+  PqAttestationPool,
+} from "../../../../src/chain/opPools/pqAttestationPool.js";
 import {InsertOutcome} from "../../../../src/chain/opPools/types.js";
 import {PqVerifier, canonicalClaims} from "../../../../src/chain/pq/verifier.js";
 
@@ -144,6 +148,20 @@ describe("PqAttestationPool", () => {
     const {attestations, proof} = await pool.getAttestationsForBlock(blockSlot, all, 60_000);
     expect(attestations[0].aggregationBits.toBoolArray()).toEqual([true, true, true]);
     expect(await verifier.verifyProofSets([{claims: Buffer.concat(claims.slice(0, 3)), proof}])).toBe(true);
+
+    // With the first vote now available too, the proposer can prove the same signers directly.
+    pool.addSingle(0, data, dataRootHex, 0, 3, signed[0]);
+    const direct = await pool.getAttestationsForBlock(blockSlot, all, 60_000);
+    const leaf = await aggregateXmssSignatures(
+      [],
+      Buffer.concat([signed[1], signed[2], signed[0]]),
+      PROOF_LOG_INV_RATE
+    );
+    expect(direct.attestations).toEqual(attestations);
+    expect(Buffer.compare(direct.proof, leaf.proof)).toBe(0);
+    expect(await verifier.verifyProofSets([{claims: Buffer.concat(claims.slice(0, 3)), proof: direct.proof}])).toBe(
+      true
+    );
   }, 120_000);
 
   it("merges a block's proof ahead of its slot, and again for more attesters", async () => {

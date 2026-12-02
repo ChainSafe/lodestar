@@ -30,6 +30,9 @@ const SLOTS_RETAINED = SLOTS_PER_EPOCH;
  */
 export const PROOF_LOG_INV_RATE = 2;
 
+/** Measured cutoff for proving local signatures directly when a block would otherwise require a recursive proof. */
+const MAX_DIRECT_SIGNATURES = 64;
+
 /** An aggregate of one committee's attestation, with the proof of its attesters' signatures */
 export type PqAggregate = {
   aggregationBits: BitArray;
@@ -447,6 +450,7 @@ export class PqAttestationPool {
     const committees: SelectedCommittee[] = [];
     const childMessages: number[] = [];
     const signedMessages: number[] = [];
+    let direct: {signed: Uint8Array[]; messages: number[]} | null = {signed: [], messages: []};
 
     // Newest first: recent attestations earn the proposer more
     const slots = Array.from(this.byRootBySlot.keys())
@@ -476,6 +480,21 @@ export class PqAttestationPool {
           const positions = committeeBitsArr.getTrueBitIndexes();
           if (positions.every(isOnChain(data, committeeIndex))) continue;
 
+          if (direct !== null) {
+            // positions is the union of the aggregate and the singles. Equal counts mean every
+            // selected position has its original signed vote, including those covered by the proof.
+            if (
+              committee.signed.size === positions.length &&
+              direct.signed.length + positions.length <= MAX_DIRECT_SIGNATURES
+            ) {
+              for (const vote of committee.signed.values()) {
+                direct.signed.push(vote);
+                direct.messages.push(attestations.length);
+              }
+            } else {
+              direct = null;
+            }
+          }
           if (best) {
             children.push(best.aggregate);
             childMessages.push(attestations.length);
@@ -491,6 +510,17 @@ export class PqAttestationPool {
       }
     }
 
+    // A single proof covering the selection can be published as is.
+    if (direct !== null && children.length > 0 && (children.length > 1 || signed.length > 0)) {
+      return {
+        attestations,
+        children: [],
+        signed: direct.signed,
+        committees,
+        childMessages: [],
+        signedMessages: direct.messages,
+      };
+    }
     return {attestations, children, signed, committees, childMessages, signedMessages};
   }
 
