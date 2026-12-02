@@ -5,6 +5,7 @@ const rr = @import("../reqresp/root.zig");
 const prom = @import("registry.zig");
 const peer_metrics = @import("../peers/metrics_export.zig");
 const gossip_metrics = @import("../gossipsub/metrics_export.zig");
+const seacast_metrics = @import("../gossipsub/seacast/metrics_export.zig");
 const turn_timing = @import("../turn_timing.zig");
 const timing = @import("timing.zig");
 const topic_metrics = @import("../gossipsub/topic_metrics.zig");
@@ -37,6 +38,7 @@ pub const registry = prom.Registry(Context, .{
     writeDiscoveryProgress,
     writeGossipTopics,
     writeBridge,
+    writeSeacast,
 });
 
 fn writePeers(self: *const Context, w: *prom.Encoder) prom.Error!void {
@@ -317,6 +319,10 @@ fn writeRequestTimes(self: *const Context, w: *prom.Encoder) prom.Error!void {
         .help = "Terminal outgoing native failures using host request error labels",
         .labels = &.{"reason"},
     }, rr.ReqResp.metrics.ErrorReason, &requestErrorReasons(self));
+}
+
+fn writeSeacast(self: *const Context, w: *prom.Encoder) prom.Error!void {
+    if (self.owner.protocols.gossipsub.seacast) |binding| try seacast_metrics.write(binding, w);
 }
 
 fn writeBridge(self: *const Context, w: *prom.Encoder) prom.Error!void {

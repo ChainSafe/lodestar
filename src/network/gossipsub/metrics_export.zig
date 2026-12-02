@@ -70,8 +70,8 @@ pub fn writeCounters(g: *const Gossipsub, w: *prom.Encoder) prom.Error!void {
         .help = "Behaviour penalty units applied to peers by protocol violation",
         .labels = &.{"reason"},
     }, gossip.score.Penalty, &g.peers.scores.penalties);
-    try g.overlay.mesh_changes.write(w);
-    try g.delivery_metrics.write(w);
+    try g.overlay.mesh_changes.write(w, g.seacast != null);
+    try g.delivery_metrics.write(w, g.seacast != null);
     const validation_time = try w.histograms(.{
         .name = "gossipsub_async_validation_delay_from_first_seen",
         .kind = .histogram,
@@ -108,7 +108,10 @@ pub fn writeMessages(g: *const Gossipsub, w: *prom.Encoder) prom.Error!void {
     }) |metric| {
         const messages = try w.family(.{ .name = metric[0], .kind = .counter, .help = metric[2], .labels = &.{"topic"} });
         inline for (@typeInfo(gossip.topic_policy.Kind).@"enum".fields) |field| {
-            try messages.sample(.{field.name}, @field(g.topic_metrics.counts[field.value], metric[1]));
+            // Without SEACAST the segment topic's kind has no series.
+            if (g.seacast != null or field.value != @intFromEnum(gossip.topic_policy.Kind.execution_payload_segment)) {
+                try messages.sample(.{field.name}, @field(g.topic_metrics.counts[field.value], metric[1]));
+            }
         }
         try messages.sample(.{"unknown"}, @field(g.topic_metrics.counts[gossip.topic_policy.kind_count], metric[1]));
     }

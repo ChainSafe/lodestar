@@ -51,6 +51,7 @@ const topic_mod = @import("../topic.zig");
 const active_send = @import("../active_send.zig");
 const DevnetFirstSeenDomain = @import("devnet_domain.zig").DevnetFirstSeenDomain;
 const time = @import("../../time.zig");
+const timing = @import("../../metrics/timing.zig");
 const Schedule = @import("../../schedule.zig").Schedule;
 
 const assert = std.debug.assert;
@@ -517,6 +518,8 @@ pub const Binding = struct {
     chores_len: usize = 0,
     /// A waker tells of a worker's result: the network thread does not poll for it.
     woken: bool = false,
+    job_began_ns: Timestamp = 0,
+    decode_time: timing.Duration = .{},
     /// What `create` took of its allocator, the worker's stack apart.
     allocated_bytes: usize = 0,
     clock_ns: Timestamp = 0,
@@ -553,6 +556,8 @@ pub const Binding = struct {
         self.decoded_len = 0;
         self.bodies_len = 0;
         self.woken = params.waker != null and config.executor == .worker;
+        self.job_began_ns = 0;
+        self.decode_time = .{};
 
         self.pool = try FramePool.init(allocator, sizes.pool);
         errdefer self.pool.deinit(allocator);
@@ -1177,6 +1182,7 @@ pub const Binding = struct {
         const job = &self.bench.job;
         job.* = .{ .outputs = self.bench.outputs, .rebuilt = self.bench.rebuilt, .body_cap = self.pool.capacity(.body) };
         self.job_tries = 0;
+        self.job_began_ns = self.clock_ns;
         if (self.codec.inner.proofs_deferred) {
             const rounds = self.node.config.capacities.max_unverified_chunks / seacast.node.pop_unverified_bound + jobs.verify_batch + 2;
             for (0..rounds) |_| {
@@ -1324,6 +1330,7 @@ pub const Binding = struct {
             return;
         };
         if (!result.taken) self.counters.decodes_stale +|= 1;
+        self.decode_time.observe(self.clock_ns -| self.job_began_ns);
         if (job.failed) {
             self.counters.decodes_failed +|= @intFromBool(result.taken);
             return self.endJob();
@@ -1603,6 +1610,24 @@ pub const Binding = struct {
         const worker = self.bench.worker orelse return;
         worker.waker = waker;
         self.woken = true;
+    }
+
+    /// The jobs this node has in hand or waiting.
+    pub fn jobsQueued(self: *const Binding) usize {
+        return self.publishes_len + @intFromBool(self.job_stage != .idle);
+    }
+
+    /// The strikes on the records of the nodes connected now, and how many of those the
+    /// node takes to be unreliable.
+    pub fn strikes(self: *const Binding) struct { strikes: u32, unreliable: u32 } {
+        var total: u32 = 0;
+        var doubted: u32 = 0;
+        for (self.slots) |*slot| {
+            const core = slot.core orelse continue;
+            total += self.node.strikesOf(core, self.clock_ns);
+            doubted += @intFromBool(self.node.unreliable(core, self.clock_ns));
+        }
+        return .{ .strikes = total, .unreliable = doubted };
     }
 
     pub fn coreId(self: *const Binding, session: u16) ?PeerId {

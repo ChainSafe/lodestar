@@ -7,6 +7,7 @@ pub const envelope = @import("envelope.zig");
 pub const frame_pool = @import("frame_pool.zig");
 pub const inbound = @import("inbound.zig");
 pub const jobs = @import("jobs.zig");
+pub const metrics_export = @import("metrics_export.zig");
 pub const wire = @import("wire.zig");
 pub const writer = @import("writer.zig");
 

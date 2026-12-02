@@ -77,7 +77,8 @@ pub const MeshChanges = struct {
         self.counts[index][@intFromEnum(reason)] +|= 1;
     }
 
-    pub fn write(self: *const MeshChanges, w: *prom.Encoder) prom.Error!void {
+    /// `segments`: the node runs SEACAST. Without it the segment topic's kind has no series.
+    pub fn write(self: *const MeshChanges, w: *prom.Encoder, segments: bool) prom.Error!void {
         const changes = try w.family(.{
             .name = "gossipsub_mesh_changes_total",
             .kind = .counter,
@@ -86,9 +87,11 @@ pub const MeshChanges = struct {
         });
         inline for (0..topic_policy.kind_count + 1) |kind| {
             const topic = if (kind < topic_policy.kind_count) @tagName(@as(topic_policy.Kind, @enumFromInt(kind))) else "unknown";
-            inline for (std.meta.fields(MeshReason)) |reason| {
-                const event = comptime @tagName(@as(MeshReason, @enumFromInt(reason.value)).event());
-                try changes.sample(.{ topic, event, reason.name }, self.counts[kind][reason.value]);
+            if (segments or kind != @intFromEnum(topic_policy.Kind.execution_payload_segment)) {
+                inline for (std.meta.fields(MeshReason)) |reason| {
+                    const event = comptime @tagName(@as(MeshReason, @enumFromInt(reason.value)).event());
+                    try changes.sample(.{ topic, event, reason.name }, self.counts[kind][reason.value]);
+                }
             }
         }
     }

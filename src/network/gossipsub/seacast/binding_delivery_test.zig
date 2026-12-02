@@ -5,11 +5,13 @@ const protobuf = @import("../protobuf.zig");
 const test_support = @import("../test_support.zig");
 const topic_mod = @import("../topic.zig");
 const processor = @import("../../gossip_processor/root.zig");
+const prom = @import("../../metrics/registry.zig");
 const varint = @import("../../wire/varint.zig");
 const PeerId = @import("../../wire/peer_id.zig").PeerId;
 const Now = @import("../../types.zig").Now;
 const binding_mod = @import("binding.zig");
 const jobs = @import("jobs.zig");
+const metrics_export = @import("metrics_export.zig");
 const net_fixture = @import("net_fixture.zig");
 const net_test = @import("binding_net_test.zig");
 const writer_test = @import("writer_test.zig");
@@ -413,5 +415,44 @@ test "a worker's result is told by the waker, and the network thread does not po
     const shown = receiver.nextBody().?;
     try testing.expectEqualSlices(u8, stage.body, shown.bytes());
     try testing.expect(receiver.bodyDone(shown.token, .accepted, receiver.clock_ns));
+    try testing.expectEqual(@as(u64, 1), receiver.decode_time.count);
     try stage.quiet();
+}
+
+test "the binding's counters are written as families of their own" {
+    var stage: Stage = .{};
+    try stage.init(2, net_test.steppedOptions(.devnet_first_seen), false, 40);
+    defer stage.deinit();
+    try stage.publish(0);
+    const shown = try stage.awaitBody(1, 2_000);
+    const receiver = stage.binding(1);
+    try testing.expect(receiver.bodyDone(shown.token, .accepted, receiver.clock_ns));
+
+    const buffer = try testing.allocator.alloc(u8, 64 * 1024);
+    defer testing.allocator.free(buffer);
+    var writer = std.Io.Writer.fixed(buffer);
+    var encoder: prom.Encoder = .{ .writer = &writer };
+    try metrics_export.write(receiver, &encoder);
+    const output = writer.buffered();
+    var expected: [128]u8 = undefined;
+    for ([_][]const u8{
+        try std.fmt.bufPrint(&expected, "gossipsub_seacast_chunks_received_total {d}\n", .{receiver.counters.chunks_received}),
+        "gossipsub_seacast_chunks_rejected_total{reason=\"malformed\"} 0\n",
+        "gossipsub_seacast_groups_decoded_total{result=\"completed\"} 1\n",
+        "gossipsub_seacast_decode_seconds_count 1\n",
+        "gossipsub_seacast_bodies_total{result=\"accepted\"} 1\n",
+        "gossipsub_seacast_bodies_total{result=\"duplicate\"} 0\n",
+        "gossipsub_seacast_publishes_total{result=\"refused\"} 0\n",
+        "gossipsub_seacast_writes_aborted_total 0\n",
+        "gossipsub_seacast_penalties_total{reason=\"invalid_chunk_level1\"} 0\n",
+        "gossipsub_seacast_pool_free_slots_count{class=\"body\"} 2\n",
+        "gossipsub_seacast_cancels_outstanding_count 0\n",
+        "gossipsub_seacast_peer_strikes_count 0\n",
+        "gossipsub_seacast_jobs_queued_count 0\n",
+    }) |line| {
+        if (std.mem.find(u8, output, line) == null) {
+            std.debug.print("missing: {s}", .{line});
+            return error.TestMissingMetric;
+        }
+    }
 }
