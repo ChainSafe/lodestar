@@ -17,6 +17,7 @@ const StateProvider = store_mod.StateProvider;
 const NO_BLOCK = store_mod.NO_BLOCK;
 const VerdictResult = store_mod.VerdictResult;
 const distinct_votes_mod = @import("distinct_votes.zig");
+const head_mod = @import("head.zig");
 const FastConfirmation = @import("fast_confirmation.zig").FastConfirmation;
 
 const validator_count = 64;
@@ -1047,6 +1048,40 @@ test "payload decisions: before Heze a delivered payload satisfies, and a pre-Gl
     try testing.expect(!store.isPayloadInclusionListSatisfied(block));
     try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
     try testing.expect(store.isPayloadInclusionListSatisfied(block));
+}
+
+test "votes: a Gloas vote signals a pre-Gloas block's payload present, a Gloas block's once delivered" {
+    const allocator = testing.allocator;
+    const config_mod = @import("config");
+    const chain_config = config_mod.mainnet.chain_config.merge(.{
+        .ALTAIR_FORK_EPOCH = 0,
+        .BELLATRIX_FORK_EPOCH = 0,
+        .CAPELLA_FORK_EPOCH = 0,
+        .DENEB_FORK_EPOCH = 0,
+        .ELECTRA_FORK_EPOCH = 0,
+        .FULU_FORK_EPOCH = 0,
+        .GLOAS_FORK_EPOCH = 1,
+    });
+    const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
+    var store = try Store.initFromSummary(allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .fulu }), 0, Provider.stateProvider());
+    defer store.deinit();
+    const slot = preset.SLOTS_PER_EPOCH;
+    try store.onTick(store.slotStartMs(slot + 2));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = slot, .fork = .gloas, .bid_parent = 1 }));
+
+    var fulu_voter = [_]u64{0};
+    var fulu_vote = indexedAttestation(&fulu_voter, slot, tagRoot(1), .{ .epoch = 1, .root = tagRoot(1) });
+    fulu_vote.data.index = 1;
+    try store.onAttestation(.{ .electra = &fulu_vote }, false);
+    try testing.expectEqual(pendingOf(&store, 1), head_mod.supportedNode(&store, store.latestMessage(0).?));
+
+    var gloas_voter = [_]u64{1};
+    var gloas_vote = indexedAttestation(&gloas_voter, slot + 1, tagRoot(0x20), .{ .epoch = 1, .root = tagRoot(0x20) });
+    gloas_vote.data.index = 1;
+    try testing.expectError(error.AttestationPayloadNotVerified, store.onAttestation(.{ .electra = &gloas_vote }, false));
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
+    try store.onAttestation(.{ .electra = &gloas_vote }, false);
+    try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, store.latestMessage(1).?.block);
 }
 
 test "optimistic sync: a zero latest valid hash invalidates through the merge block" {
