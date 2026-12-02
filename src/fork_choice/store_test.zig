@@ -1504,6 +1504,26 @@ test "optimistic sync: a valid walk stops at a pre-merge block and leaves the ro
     try testing.expectEqual(ExecutionStatus.syncing, store.root_base_status);
 }
 
+test "optimistic sync: a Gloas anchor stands on a syncing payload until the engine judges it" {
+    const config = gloasConfig();
+    var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas, .bid_parent = 5 }), 0, Provider.stateProvider());
+    defer store.deinit();
+    const empty: store_mod.ForkChoiceNode = .{ .block = 0, .payload_status = .empty };
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 1)));
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(empty));
+
+    try testing.expectEqual(VerdictResult.unknown_lvh, store.onPayloadValid(tagHash(6)));
+    try testing.expectEqual(VerdictResult.applied, store.onPayloadValid(tagHash(5)));
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 1)));
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(empty));
+    try testing.expectEqual(VerdictResult.unknown_lvh, store.onPayloadValid(tagHash(5)));
+
+    var enveloped = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas, .bid_parent = 5 }), 0, Provider.stateProvider());
+    defer enveloped.deinit();
+    try enveloped.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try testing.expectEqual(ExecutionStatus.valid, try enveloped.executionStatus(empty));
+}
+
 test "optimistic sync: pruning drops payloads no kept block delivers" {
     const config = gloasConfig();
     var store = try bidOnlyStore(testing.allocator, &config);
@@ -1835,7 +1855,7 @@ test "unfinalized anchor: a Gloas anchor hangs from its ancestors' empty nodes" 
     const parent: store_mod.ForkChoiceNode = .{ .block = store.blockIndex(tagRoot(0x0b)).?, .payload_status = .empty };
     try testing.expectEqual(parent, store.getAncestor(pendingOf(&store, 1), unfinalized_anchor_slot - 1));
     try testing.expectEqual(store.blockIndex(tagRoot(1)).?, (try store.getHead()).block);
-    try testing.expectEqual(ExecutionStatus.pre_merge, try store.executionStatus(pendingOf(&store, 1)));
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 1)));
 
     try store.onTick(store.slotStartMs(unfinalized_anchor_slot + 1));
     try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);

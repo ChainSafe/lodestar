@@ -502,9 +502,10 @@ pub const Store = struct {
     unrealized_justified_balances: ?LoadedBalances,
     provider: StateProvider,
     head_cache: head_mod.Cache,
-    /// The status of the node the root block hangs from. `.pre_merge` for an anchor,
-    /// whose ancestors count as validated; `prune` carries the dropped ancestors'
-    /// derived status here so a Gloas root's `pending` and `empty` nodes keep it.
+    /// The status of the node the root block hangs from. A post-merge Gloas anchor stands
+    /// on its bid's parent payload, `.syncing` until the engine judges it; any other anchor's
+    /// ancestors count as validated. `prune` carries the dropped ancestors' derived status
+    /// here so a Gloas root's `pending` and `empty` nodes keep it.
     root_base_status: ExecutionStatus,
     /// The first blocks of the table are this many `AnchorAncestor`s.
     anchor_ancestor_count: BlockIndex,
@@ -680,6 +681,8 @@ pub const Store = struct {
         }
 
         const gloas_anchor = anchor.fork.gte(.gloas);
+        const has_parent_payload = !std.mem.eql(u8, &anchor.bid_parent_block_hash, &constants.ZERO_HASH);
+        if (gloas_anchor and anchor.execution_status == .syncing and has_parent_payload) self.root_base_status = .syncing;
         var anchor_payload: PayloadIndex = if (gloas_anchor) NO_PAYLOAD else PRE_MERGE_PAYLOAD;
         if (!gloas_anchor and anchor.execution_status != .pre_merge) {
             try self.reservePayload();
@@ -1547,14 +1550,23 @@ pub const Store = struct {
         const delivered = if (own_payload != NO_PAYLOAD) own_payload else self.payloadIndex(&hash);
         if (delivered) |payload| try self.checkRedelivery(payload, parent_payload);
         if (delivered == null) try self.reservePayload();
-        // The root's parent payload is the store's base, which a root's envelope leaves alone.
-        if (execution_status == .valid and parent_node != null) try self.markChainValid(parent_payload);
+        if (execution_status == .valid) {
+            if (parent_node != null) {
+                try self.markChainValid(parent_payload);
+            } else if (self.root_base_status == .invalid) {
+                return error.PayloadInvalidToValid;
+            }
+        }
 
         if (inclusion_list_satisfied) |satisfied| {
             self.blocks.items(.inclusion_list_satisfaction)[block] = if (satisfied) .satisfied else .unsatisfied;
         }
         const payload = delivered orelse self.appendPayloadAssumeCapacity(.{ .hash = hash, .parent = parent_payload, .status = execution_status });
-        if (execution_status == .valid) self.payloads.items(.status)[payload] = .valid;
+        if (execution_status == .valid) {
+            self.payloads.items(.status)[payload] = .valid;
+            // A valid payload validates the one it extends, the store's base under the root.
+            if (parent_node == null and self.root_base_status == .syncing) self.root_base_status = .valid;
+        }
         self.blocks.items(.own_payload)[block] = payload;
         self.head_cache.dirty = true;
     }
@@ -1639,10 +1651,24 @@ pub const Store = struct {
     /// every block delivering it, and, as the spec requires, every not yet validated payload
     /// below it. The walk is checked before any write.
     pub fn onPayloadValid(self: *Store, block_hash: Root) VerdictResult {
-        const payload = self.payloadIndex(&block_hash) orelse return .unknown_lvh;
+        const payload = self.payloadIndex(&block_hash) orelse return self.onRootBaseValid(&block_hash);
         const walk = self.validWalk(payload) catch return .contradiction;
         if (walk.count == 0 and !walk.validates_root_base) return .already_applied;
         self.markChainValid(payload) catch unreachable;
+        return .applied;
+    }
+
+    /// A `VALID` verdict on the payload a Gloas root stands on, which has no row of its own.
+    fn onRootBaseValid(self: *Store, block_hash: *const Root) VerdictResult {
+        const root_parent_hash = &self.blocks.items(.bid_parent_block_hash)[0];
+        if (std.mem.eql(u8, block_hash, &constants.ZERO_HASH) or !std.mem.eql(u8, block_hash, root_parent_hash)) return .unknown_lvh;
+        switch (self.root_base_status) {
+            .invalid => return .contradiction,
+            .syncing => {},
+            .valid, .pre_merge => return .unknown_lvh,
+        }
+        self.root_base_status = .valid;
+        self.head_cache.dirty = true;
         return .applied;
     }
 
