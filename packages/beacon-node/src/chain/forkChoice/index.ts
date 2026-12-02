@@ -307,7 +307,12 @@ export function initializeNativeForkChoice(
             : toRootHex(state.latestExecutionPayloadHeader.blockHash),
           // TODO GLOAS: not tracked in BeaconState post-gloas, see initializeForkChoiceFromFinalizedState
           executionPayloadNumber: isPostGloas ? 0 : state.payloadBlockNumber,
-          executionPayloadGasLimit: isPostGloas ? 0 : state.latestExecutionPayloadHeader.gasLimit,
+          // The upgrade to Gloas keeps a pre-Gloas block's payload gas limit in the state's bid
+          executionPayloadGasLimit: isPostGloasAnchor
+            ? 0
+            : isPostGloas
+              ? Number(state.latestExecutionPayloadBid.gasLimit)
+              : state.latestExecutionPayloadHeader.gasLimit,
           // A Gloas payload is judged when its envelope arrives, the genesis one included
           executionStatus:
             blockHeader.slot === GENESIS_SLOT && !isPostGloasAnchor ? ExecutionStatus.Valid : ExecutionStatus.Syncing,

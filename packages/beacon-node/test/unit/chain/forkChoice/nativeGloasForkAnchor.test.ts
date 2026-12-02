@@ -22,6 +22,7 @@ describe("native fork choice anchored at the Gloas fork over a pre-Gloas block",
   const config = getConfig(ForkName.gloas, 1);
   const forkSlot = SLOTS_PER_EPOCH;
   const fuluPayload = new Uint8Array(32).fill(0x11);
+  const fuluGasLimit = 36_000_000;
 
   /** The fork epoch's checkpoint state: a pre-Gloas block at `blockSlot`, upgraded to Gloas through empty slots */
   function initialize(blockSlot: Slot, currentSlot: Slot) {
@@ -30,6 +31,7 @@ describe("native fork choice anchored at the Gloas fork over a pre-Gloas block",
     const latestExecutionPayloadBid = ssz.gloas.ExecutionPayloadBid.defaultValue();
     latestExecutionPayloadBid.blockHash = fuluPayload;
     latestExecutionPayloadBid.parentBlockHash = new Uint8Array(32).fill(0x10);
+    latestExecutionPayloadBid.gasLimit = BigInt(fuluGasLimit);
     const state = generateState({slot: forkSlot, latestBlockHeader}, config) as BeaconStateGloas;
     state.latestBlockHash = fuluPayload;
     state.latestExecutionPayloadBid = ssz.gloas.ExecutionPayloadBid.toViewDU(latestExecutionPayloadBid);
@@ -69,6 +71,7 @@ describe("native fork choice anchored at the Gloas fork over a pre-Gloas block",
     expect(forkChoice.getBlockHexDefaultStatus(toRootHex(anchorRoot))).toMatchObject({
       payloadStatus: PayloadStatus.FULL,
       executionPayloadBlockHash: toRootHex(fuluPayload),
+      executionPayloadGasLimit: fuluGasLimit,
     });
   });
 
