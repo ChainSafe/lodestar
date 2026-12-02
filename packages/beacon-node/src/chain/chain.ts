@@ -527,12 +527,14 @@ export class BeaconChain implements IBeaconChain {
       logger,
       executionEngine: this.executionEngine,
       emitter,
+      seenDataColumnSidecars: this.seenDataColumnSidecars,
       metrics,
       config,
     });
     this.columnReconstructionTracker = new ColumnReconstructionTracker({
       logger,
       emitter,
+      seenDataColumnSidecars: this.seenDataColumnSidecars,
       metrics,
       config,
       signal,
