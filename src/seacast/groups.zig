@@ -1593,16 +1593,43 @@ pub fn Methods(comptime Self: type) type {
         /// seacast-lite.md 8.1: a group goes `group_ttl` after its last chunk, or at the domain's deadline
         /// if sooner, and leaves a tombstone. Returns whether every table was seen.
         pub fn expireGroups(self: *Self, now: Timestamp, budget: *u32) bool {
+            assert(self.clock == now);
+            const Lapsed = struct {
+                fn deferred(node: *Self, _: *const ChunkId, entry: *Deferred) bool {
+                    if (node.clock <= entry.until) return true;
+                    node.unchargeDeferred(entry);
+                    node.releaseBuffer(entry.chunk.frame);
+                    return false;
+                }
+
+                fn tombstone(node: *Self, group: *const GroupId, until: *Timestamp) bool {
+                    return !node.tombstoneDone(group, until.*, node.clock);
+                }
+
+                fn rejectedId(node: *Self, _: *const ChunkId, entry: *Rejected) bool {
+                    if (node.clock <= entry.until) return true;
+                    node.accounts.releaseAt(entry.account, .rejected);
+                    return false;
+                }
+
+                /// A job handed out under a place that lapsed is cancelled.
+                fn place(node: *Self, group: *const GroupId, entry: *Provisional) bool {
+                    if (provisionalLive(node, group) != null) return true;
+                    node.accounts.releaseAt(entry.account, .provisional);
+                    if (entry.jobs > 0) node.scanJobs();
+                    return false;
+                }
+            };
             const pass = &self.upkeep;
             assert(pass.groups_phase < 5);
             for (0..5) |_| {
                 if (budget.* == 0) return false;
                 const done = switch (pass.groups_phase) {
-                    0 => expireDeferred(self, now, budget),
+                    0 => self.pending.sweep(.periodic, budget, self, Lapsed.deferred),
                     1 => expireDue(self, now, budget),
-                    2 => expireTombstones(self, now, budget),
-                    3 => expireRejected(self, now, budget),
-                    else => expireProvisional(self, budget),
+                    2 => self.tombstones.sweep(.periodic, budget, self, Lapsed.tombstone),
+                    3 => self.rejected_ids.sweep(.periodic, budget, self, Lapsed.rejectedId),
+                    else => self.provisional.sweep(.periodic, budget, self, Lapsed.place),
                 };
                 if (!done) return false;
                 pass.entered = false;
@@ -1612,22 +1639,6 @@ pub fn Methods(comptime Self: type) type {
                 return true;
             }
             unreachable;
-        }
-
-        fn expireDeferred(self: *Self, now: Timestamp, budget: *u32) bool {
-            const Step = struct {
-                node: *Self,
-                now: Timestamp,
-
-                fn keep(step: @This(), _: *const ChunkId, deferred: *Deferred) bool {
-                    if (step.now <= deferred.until) return true;
-                    step.node.unchargeDeferred(deferred);
-                    step.node.releaseBuffer(deferred.chunk.frame);
-                    return false;
-                }
-            };
-            const step: Step = .{ .node = self, .now = now };
-            return self.pending.sweep(.periodic, budget, step, Step.keep);
         }
 
         fn expireDue(self: *Self, now: Timestamp, budget: *u32) bool {
@@ -1664,47 +1675,6 @@ pub fn Methods(comptime Self: type) type {
                 if (lapped) return true;
             }
             return false;
-        }
-
-        fn expireRejected(self: *Self, now: Timestamp, budget: *u32) bool {
-            const Step = struct {
-                node: *Self,
-                now: Timestamp,
-
-                fn keep(step: @This(), _: *const ChunkId, entry: *Rejected) bool {
-                    if (step.now <= entry.until) return true;
-                    step.node.accounts.releaseAt(entry.account, .rejected);
-                    return false;
-                }
-            };
-            const step: Step = .{ .node = self, .now = now };
-            return self.rejected_ids.sweep(.periodic, budget, step, Step.keep);
-        }
-
-        /// A job handed out under a place that lapsed is cancelled.
-        fn expireProvisional(self: *Self, budget: *u32) bool {
-            const Step = struct {
-                fn keep(node: *Self, group: *const GroupId, entry: *Provisional) bool {
-                    if (provisionalLive(node, group) != null) return true;
-                    node.accounts.releaseAt(entry.account, .provisional);
-                    if (entry.jobs > 0) node.scanJobs();
-                    return false;
-                }
-            };
-            return self.provisional.sweep(.periodic, budget, self, Step.keep);
-        }
-
-        fn expireTombstones(self: *Self, now: Timestamp, budget: *u32) bool {
-            const Step = struct {
-                node: *const Self,
-                now: Timestamp,
-
-                fn keep(step: @This(), group: *const GroupId, until: *Timestamp) bool {
-                    return !step.node.tombstoneDone(group, until.*, step.now);
-                }
-            };
-            const step: Step = .{ .node = self, .now = now };
-            return self.tombstones.sweep(.periodic, budget, step, Step.keep);
         }
     };
 }
