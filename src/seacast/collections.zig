@@ -8,7 +8,6 @@ const PeerId = types.PeerId;
 
 pub const max_inline_peers: usize = 64;
 pub const max_inline_offers: usize = 16;
-pub const max_inline_colours: usize = 64;
 pub const max_entry_control: usize = 16;
 pub const max_joined_types: usize = 256;
 pub const max_projected: usize = 4;
@@ -429,110 +428,6 @@ pub const DequeSweep = struct {
         return true;
     }
 };
-
-/// A bag of a capacity fixed at `init`, in no order, that is cleared in
-/// steps. A pass of `sweep` shows each item that was held when it began and
-/// is held still, once, a unit of the budget each, and ends within that
-/// many units whatever is pushed or removed between its steps.
-pub fn SweptVec(comptime T: type) type {
-    return struct {
-        buf: []T,
-        len: usize = 0,
-        /// The items before `seen` were shown by the pass in progress; the
-        /// `todo` after them are those it has still to show; the rest came
-        /// since it began.
-        seen: usize = 0,
-        todo: usize = 0,
-        running: bool = false,
-
-        const Self = @This();
-
-        pub fn init(allocator: Allocator, cap: usize) Allocator.Error!Self {
-            return .{ .buf = try allocator.alloc(T, cap) };
-        }
-
-        pub fn deinit(self: *Self, allocator: Allocator) void {
-            allocator.free(self.buf);
-            self.* = undefined;
-        }
-
-        pub fn capacity(self: *const Self) usize {
-            return self.buf.len;
-        }
-
-        pub fn isEmpty(self: *const Self) bool {
-            return self.len == 0;
-        }
-
-        pub fn isFull(self: *const Self) bool {
-            return self.len >= self.buf.len;
-        }
-
-        pub fn slice(self: *Self) []T {
-            return self.buf[0..self.len];
-        }
-
-        pub fn constSlice(self: *const Self) []const T {
-            return self.buf[0..self.len];
-        }
-
-        pub fn push(self: *Self, item: T) Error!void {
-            if (self.len >= self.buf.len) return error.Full;
-            self.buf[self.len] = item;
-            self.len += 1;
-        }
-
-        /// Takes out the item at `index`, which must be below `len`. Others
-        /// take its place, each staying on its side of the pass.
-        pub fn remove(self: *Self, index: usize) T {
-            assert(index < self.len and self.seen + self.todo <= self.len);
-            const item = self.buf[index];
-            var hole = index;
-            if (index < self.seen) {
-                self.seen -= 1;
-                self.buf[index] = self.buf[self.seen];
-                self.buf[self.seen] = self.buf[self.seen + self.todo];
-                hole = self.seen + self.todo;
-            } else if (index < self.seen + self.todo) {
-                self.todo -= 1;
-                self.buf[index] = self.buf[self.seen + self.todo];
-                hole = self.seen + self.todo;
-            }
-            self.len -= 1;
-            self.buf[hole] = self.buf[self.len];
-            return item;
-        }
-
-        /// Keeps the items `keep` accepts, in steps. `true` once the pass
-        /// is done; the next call starts another. `keep` must not touch the
-        /// bag.
-        pub fn sweep(
-            self: *Self,
-            budget: *u32,
-            context: anytype,
-            comptime keep: fn (@TypeOf(context), *T) bool,
-        ) bool {
-            if (!self.running) {
-                self.running = true;
-                self.seen = 0;
-                self.todo = self.len;
-            }
-            while (self.todo > 0) {
-                if (budget.* == 0) return false;
-                budget.* -= 1;
-                if (keep(context, &self.buf[self.seen])) {
-                    self.seen += 1;
-                    self.todo -= 1;
-                } else {
-                    _ = self.remove(self.seen);
-                }
-            }
-            self.running = false;
-            self.seen = 0;
-            return true;
-        }
-    };
-}
 
 /// The furthest from its home bucket a key is kept, and so the most buckets
 /// a lookup, an insertion or a removal reads.

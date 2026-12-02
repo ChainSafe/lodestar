@@ -22,7 +22,7 @@
 //!
 //! The pass ends, whatever peers do meanwhile. Every table it clears is
 //! walked by a place that only goes forward over slots that do not move
-//! (`PreallocMap.sweep`, `SweptVec`, `DequeSweep`, `GossipHistory.sweep`),
+//! (`PreallocMap.sweep`, `DequeSweep`, `GossipHistory.sweep`),
 //! so a lap costs no more than `reclaimLapCost` units; and `advance` keeps
 //! a part of every call's budget for it that no timer takes.
 //!

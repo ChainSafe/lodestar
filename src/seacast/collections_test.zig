@@ -833,57 +833,6 @@ test "a small table is never refused a key while it has a slot" {
     }
 }
 
-test "a swept bag shows each item once a pass, whatever is pushed or removed between its steps" {
-    const gpa = testing.allocator;
-    const Bag = collections.SweptVec(u32);
-    const Seen = struct {
-        counts: [4096]u8 = @splat(0),
-
-        fn keep(seen: *@This(), item: *u32) bool {
-            seen.counts[item.*] += 1;
-            return item.* % 5 != 0;
-        }
-    };
-    var bag = try Bag.init(gpa, 64);
-    defer bag.deinit(gpa);
-    var rng = SplitMix64.init(9);
-    var next_item: u32 = 0;
-    for (0..40) |_| {
-        // What the pass begins with, and what stays to its end.
-        while (bag.len < 40) : (next_item += 1) try bag.push(next_item);
-        var began: [64]u32 = undefined;
-        const at_start = bag.len;
-        @memcpy(began[0..at_start], bag.constSlice());
-        var seen: Seen = .{};
-        var steps: usize = 0;
-        while (true) {
-            steps += 1;
-            try testing.expect(steps <= at_start + 1);
-            var budget: u32 = 1;
-            if (bag.sweep(&budget, &seen, Seen.keep)) break;
-            for (0..3) |_| {
-                if (bag.len > 0 and rng.nextU64() % 2 == 0) {
-                    const gone = bag.remove(@intCast(rng.nextU64() % bag.len));
-                    if (std.mem.indexOfScalar(u32, began[0..at_start], gone)) |i| began[i] = std.math.maxInt(u32);
-                }
-                if (!bag.isFull()) {
-                    try bag.push(next_item);
-                    next_item += 1;
-                }
-            }
-        }
-        for (began[0..at_start]) |item| {
-            if (item == std.math.maxInt(u32)) continue;
-            try testing.expectEqual(@as(u8, 1), seen.counts[item]);
-            const held = std.mem.indexOfScalar(u32, bag.constSlice(), item) != null;
-            try testing.expectEqual(item % 5 != 0, held);
-        }
-        for (seen.counts) |times| try testing.expect(times <= 1);
-        while (bag.len > 20) _ = bag.remove(0);
-        if (next_item > 3500) break;
-    }
-}
-
 test "a deque is swept where it stands, to where it reached when the pass began" {
     const gpa = testing.allocator;
     var deque = try PreallocDeque(?u32).init(gpa, 8);
