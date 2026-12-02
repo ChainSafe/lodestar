@@ -162,10 +162,10 @@ export function initializeForkChoiceFromFinalizedState(
               executionPayloadBlockHash: isStatePostGloas(state)
                 ? toRootHex(state.latestBlockHash)
                 : toRootHex(state.latestExecutionPayloadHeader.blockHash),
-              // TODO GLOAS: a Gloas state tracks neither the payload number nor the gas limit a Gloas anchor's
-              // PENDING variant stands on, so both use 0 as unavailable fallback, see
-              // initializeForkChoiceFromUnfinalizedState for the caveat on validation. A pre-Gloas anchor's gas
-              // limit is kept in the state's bid by the upgrade.
+              // TODO GLOAS: executionPayloadNumber/GasLimit are not tracked in BeaconState post-gloas
+              // (EIP-7732 removed latestExecutionPayloadHeader). Using 0 as unavailable fallback —
+              // see initializeForkChoiceFromUnfinalizedState for the same caveat on validation.
+              // A pre-Gloas anchor's gas limit is kept in the state's bid by the upgrade.
               executionPayloadNumber: isStatePostGloas(state) ? 0 : state.payloadBlockNumber,
               executionPayloadGasLimit: isPostGloasAnchor
                 ? 0
@@ -270,14 +270,14 @@ export function initializeForkChoiceFromUnfinalizedState(
           executionPayloadBlockHash: isStatePostGloas(unfinalizedState)
             ? toRootHex(unfinalizedState.latestBlockHash)
             : toRootHex(unfinalizedState.latestExecutionPayloadHeader.blockHash),
-          // TODO GLOAS: a Gloas state tracks neither the payload number nor the gas limit a Gloas anchor's
-          // PENDING variant stands on, so both use 0 as unavailable fallback until a solution is found. A
-          // pre-Gloas anchor's gas limit is kept in the state's bid by the upgrade.
-          // For a Gloas anchor the 0 doesn't gate validation in practice: at boot the head's
+          // TODO GLOAS: executionPayloadNumber/GasLimit are not tracked in BeaconState post-gloas
+          // (EIP-7732 removed latestExecutionPayloadHeader). Using 0 as unavailable fallback until
+          // a solution is found. The 0 doesn't gate validation in practice: at boot the head's
           // PENDING variant's `executionPayloadBlockHash` is the *parent's* payload hash (per the
           // PENDING/EMPTY convention), so gossip bids that reference the head's *own* payload
           // hash won't match this variant anyway and will IGNORE until `onExecutionPayload`
           // upgrades the head to FULL with real values.
+          // A pre-Gloas anchor's gas limit is kept in the state's bid by the upgrade.
           executionPayloadNumber: isStatePostGloas(unfinalizedState) ? 0 : unfinalizedState.payloadBlockNumber,
           executionPayloadGasLimit: isPostGloasAnchor
             ? 0
