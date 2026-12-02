@@ -72,7 +72,14 @@ function fixture(metrics: Metrics | null = null, stubbed = true) {
     blsThreadPoolCanAcceptWork: vi.fn(() => true),
     regenCanAcceptWork: () => true,
   };
-  const gossip = {attach: vi.fn(), notifyBlock: vi.fn(), dropQueued: vi.fn()};
+  const gossip = {
+    attach: vi.fn(),
+    notifyBlock: vi.fn(),
+    dropQueued: vi.fn(),
+    takesSegments: vi.fn((_slot: number) => false),
+    blockInstalled: vi.fn(),
+    blockRemoved: vi.fn(),
+  };
   const events = new NetworkEventBus();
   const result = vi.fn();
   events.on(NetworkEvent.gossipMessageValidationResult, result);
@@ -260,6 +267,54 @@ describe("native gossip host execution", () => {
         executionOptimistic: false,
       });
       expect(f.gossip.notifyBlock).toHaveBeenCalledWith(Buffer.from(root));
+    } finally {
+      f.executor.stop();
+    }
+  });
+  it("tells SEACAST of each imported block it takes segments for, until the block leaves the window or the chain", () => {
+    const f = fixture();
+    const imported = (byte: number, slot: number): Uint8Array => {
+      const root = new Uint8Array(32).fill(byte);
+      f.chain.emitter.emit(routes.events.EventType.block, {block: toRootHex(root), slot, executionOptimistic: false});
+      return root;
+    };
+    try {
+      imported(1, 64);
+      expect(f.gossip.blockInstalled).not.toHaveBeenCalled();
+
+      f.gossip.takesSegments.mockReturnValue(true);
+      const stale = imported(2, 62);
+      const first = imported(3, 63);
+      const second = imported(4, 64);
+      imported(4, 64);
+      expect(f.gossip.blockInstalled.mock.calls).toEqual([
+        [Buffer.from(first), 63],
+        [Buffer.from(second), 64],
+      ]);
+      expect(f.gossip.blockInstalled).not.toHaveBeenCalledWith(Buffer.from(stale), 62);
+      expect(f.gossip.blockRemoved).not.toHaveBeenCalled();
+
+      // A reorg leaves the block of slot 64 off the canonical chain.
+      const canonical = vi.spyOn(f.chain.forkChoice, "getCanonicalBlockAtSlot");
+      canonical.mockImplementation((slot) => (slot === 63 ? ({blockRoot: toRootHex(first)} as ProtoBlock) : null));
+      f.chain.emitter.emit(routes.events.EventType.chainReorg, {
+        slot: 64,
+        depth: 1,
+        oldHeadBlock: toRootHex(second),
+        newHeadBlock: toRootHex(first),
+        oldHeadState: ZERO_HASH_HEX,
+        newHeadState: ZERO_HASH_HEX,
+        epoch: 2,
+        executionOptimistic: false,
+      });
+      expect(f.gossip.blockRemoved).toHaveBeenCalledExactlyOnceWith(Buffer.from(second));
+
+      // The window of slot 63 has passed by the next import.
+      Object.assign(f.chain, {clock: new ClockStopped(65)});
+      const third = imported(5, 65);
+      expect(f.gossip.blockRemoved).toHaveBeenLastCalledWith(Buffer.from(first));
+      expect(f.gossip.blockRemoved).toHaveBeenCalledTimes(2);
+      expect(f.gossip.blockInstalled).toHaveBeenLastCalledWith(Buffer.from(third), 65);
     } finally {
       f.executor.stop();
     }

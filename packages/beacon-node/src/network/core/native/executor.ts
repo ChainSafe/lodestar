@@ -14,16 +14,26 @@ import {PendingGossipsubMessage} from "../../processor/types.js";
 import {NativeNetworkError, NativeNetworkErrorCode} from "./errors.js";
 import {NativeGossip} from "./gossip.js";
 
+/** The slots a block's payload segments are taken for, from its own: the native default. */
+const SEACAST_LIVE_SLOTS = 2;
+/** The blocks SEACAST is told of at one time: the native chain mirror's. */
+const SEACAST_BLOCKS_MAX = 64;
+
 export class NativeGossipExecutor {
   private readonly validate;
   private readonly validateBatch;
   private stopped = false;
   private readonly searches = new Map<number, Map<string, {peers: Set<PeerIdStr>; payloadSlotEmitted: boolean}>>();
+  /** The blocks SEACAST was told of and not yet told to drop, by root. */
+  private readonly seacastBlocks = new Map<string, number>();
 
   constructor(
     private readonly modules: NetworkProcessorModules,
     opts: NetworkProcessorOpts,
-    private readonly gossip: Pick<NativeGossip, "attach" | "notifyBlock" | "dropQueued">
+    private readonly gossip: Pick<
+      NativeGossip,
+      "attach" | "notifyBlock" | "dropQueued" | "takesSegments" | "blockInstalled" | "blockRemoved"
+    >
   ) {
     const handlers = modules.gossipHandlers ?? getGossipHandlers(modules, opts);
     // Native purges queued work when the owner applies the fatal report.
@@ -33,6 +43,7 @@ export class NativeGossipExecutor {
     gossip.attach(this);
     modules.chain.emitter.on(routes.events.EventType.block, this.onBlock);
     modules.chain.emitter.on(routes.events.EventType.executionPayload, this.onPayload);
+    modules.chain.emitter.on(routes.events.EventType.chainReorg, this.onReorg);
   }
 
   check(checks: readonly DependencyCheck[]): boolean[] {
@@ -172,9 +183,28 @@ export class NativeGossipExecutor {
     return true;
   }
 
-  private readonly onBlock = ({block}: {block: string}): void => {
+  private readonly onBlock = ({block, slot}: {block: string; slot: number}): void => {
     this.gossip.notifyBlock(Buffer.from(block.slice(2), "hex"));
+    this.dropSeacastBlocks(
+      (_root, installed) => installed + SEACAST_LIVE_SLOTS <= this.modules.chain.clock.currentSlot
+    );
+    if (!this.gossip.takesSegments(slot) || slot + SEACAST_LIVE_SLOTS <= this.modules.chain.clock.currentSlot) return;
+    if (this.seacastBlocks.has(block) || this.seacastBlocks.size >= SEACAST_BLOCKS_MAX) return;
+    this.seacastBlocks.set(block, slot);
+    this.gossip.blockInstalled(Buffer.from(block.slice(2), "hex"), slot);
   };
+  private readonly onReorg = (): void => {
+    const {forkChoice} = this.modules.chain;
+    this.dropSeacastBlocks((root, slot) => forkChoice.getCanonicalBlockAtSlot(slot)?.blockRoot !== root);
+  };
+  /** Tells SEACAST to drop the blocks it holds that left the live window or the chain. */
+  private dropSeacastBlocks(left: (root: string, slot: number) => boolean): void {
+    for (const [root, slot] of this.seacastBlocks) {
+      if (!left(root, slot)) continue;
+      this.seacastBlocks.delete(root);
+      this.gossip.blockRemoved(Buffer.from(root.slice(2), "hex"));
+    }
+  }
   private readonly onPayload = ({blockRoot}: {blockRoot: string}): void => {
     this.gossip.notifyBlock(Buffer.from(blockRoot.slice(2), "hex"));
   };
@@ -203,6 +233,7 @@ export class NativeGossipExecutor {
     this.stopped = true;
     this.modules.chain.emitter.off(routes.events.EventType.block, this.onBlock);
     this.modules.chain.emitter.off(routes.events.EventType.executionPayload, this.onPayload);
+    this.modules.chain.emitter.off(routes.events.EventType.chainReorg, this.onReorg);
     this.dropAllJobs();
   }
 }

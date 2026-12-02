@@ -4,6 +4,7 @@ import {TopicValidatorResult} from "@libp2p/gossipsub";
 import {PublishOpts} from "@libp2p/gossipsub/types";
 import {BeaconConfig} from "@lodestar/config";
 import {DependencyCheck, GossipJob, GossipMessage, NativeNetwork, Verdict} from "@lodestar/native/network";
+import {ForkSeq} from "@lodestar/params";
 import {GossipPeerReport} from "../../gossip/interface.js";
 import {parseGossipTopic} from "../../gossip/topic.js";
 import {NetworkOptions} from "../../options.js";
@@ -32,7 +33,13 @@ export class NativeGossip {
   constructor(
     private readonly network: Pick<
       NativeNetwork,
-      "publish" | "waitForPublicationCapacity" | "limits" | "blockImported" | "dropQueuedGossip"
+      | "publish"
+      | "waitForPublicationCapacity"
+      | "limits"
+      | "blockImported"
+      | "dropQueuedGossip"
+      | "seacastBlockInstalled"
+      | "seacastBlockRemoved"
     >,
     private readonly config: BeaconConfig,
     private readonly opts: NetworkOptions,
@@ -70,6 +77,19 @@ export class NativeGossip {
   }
   dropQueued(): void {
     if (!this.closed) this.network.dropQueuedGossip();
+  }
+  /** Whether SEACAST takes the segments of a block of `slot`. */
+  takesSegments(slot: number): boolean {
+    return !this.closed && this.network.limits.seacast && this.config.getForkSeq(slot) >= ForkSeq.gloas;
+  }
+  /** The Gloas and Heze bids commit no segment descriptor, so an installed block commits none. */
+  blockInstalled(root: Uint8Array, slot: number): void {
+    if (this.closed) return;
+    this.network.seacastBlockInstalled(root, BigInt(slot), null).catch(this.onError);
+  }
+  blockRemoved(root: Uint8Array): void {
+    if (this.closed) return;
+    this.network.seacastBlockRemoved(root).catch(this.onError);
   }
   /** Whether ordinary gossip can execute now; urgent gossip always can. */
   ready(): boolean {
