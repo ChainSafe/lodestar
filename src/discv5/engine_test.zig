@@ -395,6 +395,25 @@ test "engine reports source admission pressure without a local failure" {
     try std.testing.expectEqual(@as(u16, 63), recovered.accepted.packet_length);
 }
 
+test "spoofed sources cannot spend the challenge share of a routing entry at its recorded endpoint" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    const peer_a = pair.peerA();
+    try std.testing.expect(try pair.node_b.routing.addKnown(&peer_a, &pair.record_a));
+    const sealed = try pair.node_a.channel.seal(&pair.a_to_b, pair.peerB(), "ping", &sealEntropy(0x10), 0);
+    const cold = pair.a_to_b[0..sealed.packet_length];
+    var challenged: usize = 0;
+    for (0..Admission.global_quota.burst + 1) |i| {
+        const spoofed = test_support.address4(192, 0, 2, @intCast(i + 1), 9_001);
+        const outcome = try pair.node_b.receive(&pair.b_to_a, cold, spoofed, receiveArgs(0, 0x30), &pair.scratch_b);
+        challenged += @intFromBool(outcome == .accepted);
+    }
+    try std.testing.expectEqual(@as(usize, Admission.global_quota.burst / 2), challenged);
+    const known = try pair.node_b.receive(&pair.b_to_a, cold, pair.address_a, receiveArgs(0, 0x30), &pair.scratch_b);
+    try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), known.accepted.packet_length);
+}
+
 test "engine limits malformed packets without touching reply output" {
     var pair: Pair = undefined;
     try pair.init();
