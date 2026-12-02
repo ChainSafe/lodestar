@@ -41,10 +41,8 @@ pub const Upkeep = struct {
     /// A heartbeat fired while the pass ran.
     due: bool = false,
     step: Step = .counters,
-    /// Whether the step has begun: set with what it counts from.
+    /// Whether the step has begun.
     entered: bool = false,
-    /// The entries the step may still take.
-    left: usize = 0,
     ttl_table: usize = 0,
     /// Where `expireGroups` is: the deferred chunks, the groups, the
     /// tombstones.
@@ -61,8 +59,7 @@ pub const Upkeep = struct {
 
     pub const Step = enum {
         counters,
-        held_back,
-        held_groups,
+        held,
         standing,
         groups,
         ttls,
@@ -140,8 +137,7 @@ pub fn Methods(comptime Self: type) type {
                     self.accounts.resetBeat();
                     return true;
                 },
-                .held_back => return retryHeldBack(self, budget, now, catalog),
-                .held_groups => return retryHeldGroups(self, budget) and recoverHeld(self, budget),
+                .held => return recoverHeld(self, budget),
                 .standing => return self.serveStandingStep(.periodic, budget, now, catalog),
                 .groups => return self.expireGroups(now, budget),
                 .ttls => return self.expireHeartbeatTtls(now, budget, catalog),
@@ -163,109 +159,23 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
-        /// The room a step's sweep is given: no more entries than `batch`
-        /// holds, nor than the step may still take.
-        fn batchRoom(budget: *const u32, batch: usize, left: usize) u32 {
-            return @intCast(@min(budget.*, batch, left));
-        }
-
-        /// Every ask held back is retried. One that is held back again
-        /// waits for the next heartbeat: at most as many are taken as were
-        /// waiting.
-        fn retryHeldBack(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
+        /// A group's asks were due with no record to say so (`holdGroup`): every group that has an
+        /// offer listed and no record is given one, and `rearmDuties` takes its asks up. One that
+        /// has no room for a record has the node say so again.
+        fn recoverHeld(self: *Self, budget: *u32) bool {
             const pass = &self.upkeep;
             if (!pass.entered) {
                 pass.entered = true;
-                pass.left = self.held_back.len();
-            }
-            const Batch = InlineVec(Ask, 32);
-            const Take = struct {
-                batch: Batch = .{},
-
-                fn keep(take: *@This(), _: *const GroupIndex, ask: *Ask) bool {
-                    take.batch.push(ask.*) catch return true;
-                    return false;
-                }
-            };
-            const rounds = budget.*;
-            for (0..rounds) |_| {
-                if (pass.left == 0) return true;
-                if (budget.* == 0) return false;
-                var take: Take = .{};
-                var room = batchRoom(budget, Batch.capacity, pass.left);
-                const given = room;
-                const lapped = self.held_back.sweep(.periodic, &room, &take, Take.keep);
-                budget.* -= given - room;
-                pass.left -= take.batch.len;
-                for (take.batch.constSlice()) |ask| self.retryOffer(ask, now, catalog);
-                charge(budget, take.batch.len);
-                if (lapped) return true;
-            }
-            return pass.left == 0;
-        }
-
-        /// Offers taken in over the IHAVE limits, and groups whose asks
-        /// had no room when they were due: each group's ledger is given to
-        /// `advance` to walk (`retryGroup`). A group held again by a retry
-        /// waits for the next heartbeat.
-        fn retryHeldGroups(self: *Self, budget: *u32) bool {
-            const pass = &self.upkeep;
-            if (!pass.entered) {
-                pass.entered = true;
-                pass.left = self.held_groups.len();
                 pass.recover = self.held_lost;
                 self.held_lost = false;
             }
-            const Batch = InlineVec(GroupId, 8);
-            const Take = struct {
-                batch: Batch = .{},
-
-                fn keep(take: *@This(), group: *const GroupId) bool {
-                    take.batch.push(group.*) catch return true;
-                    return false;
-                }
-            };
-            const rounds = budget.*;
-            for (0..rounds) |_| {
-                if (pass.left == 0) return true;
-                if (budget.* == 0) return false;
-                var take: Take = .{};
-                var room = batchRoom(budget, Batch.capacity, pass.left);
-                const given = room;
-                const lapped = self.held_groups.sweep(.periodic, &room, &take, Take.keep);
-                budget.* -= given - room;
-                pass.left -= take.batch.len;
-                // Each group's ledger is walked by `advance`, in steps,
-                // from where its walk is (`retryGroup`): a visit here is
-                // a unit, however much the group was offered.
-                for (take.batch.constSlice()) |group| {
-                    charge(budget, 1);
-                    if (self.ended(&group)) continue;
-                    // A group offered and not yet opened has no record:
-                    // it is given one for its walk, or waits again.
-                    const record = self.groups.getMut(&group) orelse made: {
-                        if (self.ledger(&group).isEmpty()) continue;
-                        break :made self.groups.rec(group) catch {
-                            self.holdGroup(group);
-                            continue;
-                        };
-                    };
-                    self.retryGroup(group, record);
-                }
-                if (lapped) return true;
-            }
-            return pass.left == 0;
-        }
-
-        /// A group's asks were due with no place to wait in and no record
-        /// to say so (`holdGroup`): every group that has an offer listed
-        /// and no record is held again, for the next heartbeat. One that
-        /// finds no place again has the node say so again.
-        fn recoverHeld(self: *Self, budget: *u32) bool {
-            if (!self.upkeep.recover) return true;
+            if (!pass.recover) return true;
             const Step = struct {
                 fn keep(node: *Self, ask: *const Ask, _: *@FieldType(Self, "offers").Value) bool {
-                    if (node.groups.get(&ask.group) == null and !node.ended(&ask.group)) node.holdGroup(ask.group);
+                    if (node.groups.get(&ask.group) != null or node.ended(&ask.group)) return true;
+                    if (node.groups.rec(ask.group)) |record| {
+                        record.asks_held = true;
+                    } else |_| node.held_lost = true;
                     return true;
                 }
             };
@@ -320,7 +230,6 @@ pub fn Methods(comptime Self: type) type {
 
                 fn visit(step: @This(), group: *const GroupId, record: *Group) void {
                     const node = step.node;
-                    // Work that had no table to wait in is taken up.
                     if (record.asks_held and record.ended_until == null) {
                         record.asks_held = false;
                         node.retryGroup(group.*, record);
@@ -805,7 +714,7 @@ pub fn Methods(comptime Self: type) type {
             for (0..rounds) |_| {
                 if (budget.* == 0) return false;
                 var take: Take = .{ .node = self };
-                var room = batchRoom(budget, Batch.capacity, Batch.capacity);
+                var room = @as(u32, @intCast(@min(budget.*, Batch.capacity)));
                 const given = room;
                 const lapped = self.pairs.heartbeat(self.upkeep.beat, cutoff, &room, &take, Take.expired);
                 budget.* -= given - room;

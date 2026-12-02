@@ -1120,14 +1120,13 @@ pub const Sim = struct {
                     if (node.timers.isArmed(timer)) continue;
                 }
                 if (record.asks_held or record.asks_next != null) continue;
-                if (node.held_groups.contains(group) or node.authing.containsKey(.{ .group = group })) continue;
+                if (node.authing.containsKey(.{ .group = group })) continue;
                 const interest = node.groups.bits(&group, .interest) orelse D.ownInterest(catalog, &group);
                 const open = node.ledger(&group).toBitmap().bitAnd(&interest).finite() orelse continue;
                 var indices = open.iterator();
                 while (indices.next()) |index| {
                     const ask: types.Ask = .init(group, index);
                     if (node.retry_armed.containsKey(ask) or node.last_resort_armed.containsKey(ask)) continue;
-                    if (node.held_back.containsKey(.{ group, index })) continue;
                     var free = false;
                     for (0..node.slots.capacity()) |q| {
                         if (!node.slots.contains(q) or node.tiedToRoot(q, ask)) continue;

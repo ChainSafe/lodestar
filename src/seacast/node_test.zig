@@ -710,14 +710,14 @@ test "the same seeds give the same node, and each seed is for its own use" {
     defer d.deinit(gpa);
     var order: [4][24]u8 = undefined;
     for ([_]*World{ &a, &b, &c, &d }, &order) |w, *seen| {
-        for (0..24) |tag| _ = try w.node.held_groups.insert(group(@intCast(tag)));
-        var it = w.node.held_groups.iterator();
+        for (0..24) |tag| _ = try w.node.busy.insert(group(@intCast(tag)));
+        var it = w.node.busy.iterator();
         var n: usize = 0;
         while (it.next()) |held| : (n += 1) {
             // A table's order is the order of what was done to it,
             // whatever the seeds: it tells nothing of them.
             try testing.expectEqual(@as(u8, @intCast(n)), held.key[0]);
-            seen[n] = @truncate(w.node.held_groups.map.bucket_of[n]);
+            seen[n] = @truncate(w.node.busy.map.bucket_of[n]);
         }
     }
     // Where a key is kept is the hash seed's, and the draws are the seed's.

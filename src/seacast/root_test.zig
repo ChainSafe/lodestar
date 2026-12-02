@@ -279,7 +279,7 @@ test "the ask records of the node are bounded" {
     const asked = w.asksOf(1, group(1)).popcount() + w.asksOf(2, group(2)).popcount();
     try testing.expectEqual(@as(u32, 16), asked);
     try testing.expect(w.node.promises.len() <= 16);
-    try testing.expect(w.node.held_groups.len() > 0);
+    try testing.expect(w.node.groups.get(&group(1)).?.asks_held or w.node.groups.get(&group(2)).?.asks_held);
     try testing.expectEqual(@as(usize, 0), w.penalties());
     w.node.accounts.assertSound();
 }

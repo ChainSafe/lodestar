@@ -226,8 +226,6 @@ const tables = [_]struct { []const u8, Size }{
     .{ "last_resort_armed", .asks },
     .{ "retry_armed", .asks },
     .{ "sample_armed", .asks },
-    .{ "held_back", .asks },
-    .{ "held_groups", .groups2 },
     .{ "expiring", .groups2 },
     .{ "probe_asks", .groups },
     .{ "probe_waiting", .groups },
@@ -408,8 +406,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         joins_dirty: bool = false,
         joins_rescan: bool = false,
         joins_scanning: bool = false,
-        held_back: PreallocMap(GroupIndex, Ask),
-        held_groups: PreallocSet(GroupId),
         expiring: PreallocMap(GroupId, u64),
 
         probe_asks: PreallocSet(Ask),
@@ -2379,8 +2375,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
 
         const plain_tables = [_][]const u8{
             "known_id",
-            "held_back",
-            "held_groups",
             "probe_asks",
             "sampled_from",
             "plan_refused",

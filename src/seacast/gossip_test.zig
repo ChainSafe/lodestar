@@ -493,22 +493,6 @@ test "a tie on a group never told of is dropped once its sender names it no more
     try testing.expectEqual(@as(u32, 1), w.node.accounts.count(1, .ties));
 }
 
-test "asks held back are taken up at the heartbeat, as many as waited" {
-    var w = try World.init(gpa, roomy(16));
-    defer w.deinit(gpa);
-    w.policy.type_params.d_out = 0;
-    w.policy.type_params.f_lo = 0;
-    try linkAll(&w, 1);
-    for (0..40) |index| _ = try w.node.held_back.put(.{ group(1), @intCast(index) }, .init(group(1), @intCast(index)));
-    for (0..12) |tag| _ = try w.node.held_groups.insert(group(@intCast(tag)));
-    w.node.start(w.now);
-    _ = w.advance(w.node.config.heartbeat, 20);
-    try testing.expect(w.node.upkeep.active);
-    try testing.expect(w.node.held_back.len() > 0);
-    w.settle();
-    try testing.expect(w.node.held_back.isEmpty() and w.node.held_groups.isEmpty());
-}
-
 test "what lapses is counted once, in passes of any size, while tables are cleared beside it" {
     var config = roomy(16);
     config.group_ttl = config.heartbeat;

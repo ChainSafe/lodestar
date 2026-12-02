@@ -165,18 +165,11 @@ pub fn Methods(comptime Self: type) type {
             return record.stop_pull orelse false;
         }
 
-        /// A group whose asks could not be made now is the next
-        /// heartbeat's. With no room to say so the group's record says
-        /// it, and the heartbeat's pass over the groups finds it there;
-        /// with no record either the node says it, and the heartbeat
-        /// looks the offers through for the groups that have none
-        /// (`gossip.zig` `recoverHeld`).
+        /// A group whose asks could not be made now is the next heartbeat's (`gossip.zig`
+        /// `rearmDuties`). With no record to say so, the heartbeat looks the offers through for
+        /// the groups that have none (`recoverHeld`).
         pub fn holdGroup(self: *Self, group: GroupId) void {
-            _ = self.held_groups.insert(group) catch {
-                if (self.groups.getMut(&group)) |record| {
-                    record.asks_held = true;
-                } else self.held_lost = true;
-            };
+            if (self.groups.getMut(&group)) |record| record.asks_held = true else self.held_lost = true;
         }
 
         /// The asks of `group`'s ledger are due: `advance` walks them
@@ -303,10 +296,7 @@ pub fn Methods(comptime Self: type) type {
             rng_mod.shuffle(&self.rng, Ask, candidates.slice());
             for (candidates.constSlice()) |ask| {
                 if (self.overIhaveLimits(peer)) {
-                    const place: GroupIndex = .{ ask.group, ask.index };
-                    if (self.held_back.hasRoom(place)) {
-                        _ = self.held_back.put(place, ask) catch unreachable;
-                    } else holdGroup(self, g);
+                    holdGroup(self, g);
                 } else if (overShare(self, ask, peer, now, catalog)) {
                     // An unreliable node is given its share at first
                     // contact too, not all it offers: the rest are asked

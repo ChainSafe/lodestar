@@ -180,7 +180,7 @@ test "an ask whose timer has no room is not made, and its group is the next hear
     w.offer(1, g, allBits(8));
     try testing.expectEqual(@as(usize, 3), w.node.reserved.len());
     try testing.expectEqual(@as(usize, 3), w.node.retry_armed.len());
-    try testing.expect(w.node.held_groups.contains(g) and w.node.timers.isFull());
+    try testing.expect(w.node.groups.get(&g).?.asks_held and w.node.timers.isFull());
     // No promise can be armed either: no ask is written without one.
     try testing.expectEqual(@as(u32, 0), w.asksOf(1, g).popcount());
     try testing.expect(w.node.promises.isEmpty());
@@ -223,7 +223,7 @@ test "offers over the limits arm no timer, and the limits are a node's, not a co
     w.offer(1, group(1), allBits(8));
     try testing.expectEqual(asked, w.node.reserved.len());
     try testing.expectEqual(timers, w.node.timers.len());
-    try testing.expectEqual(@as(usize, 5), w.node.held_groups.len());
+    for (1..6) |tag| try testing.expect(w.node.groups.get(&group(@intCast(tag))).?.asks_held);
     _ = w.take(1);
 
     // Another connection of the node is over the limits too.
@@ -234,7 +234,7 @@ test "offers over the limits arm no timer, and the limits are a node's, not a co
 
     // The next heartbeat takes up what was held.
     w.beat();
-    try testing.expect(!w.node.overIhaveLimits(1) and w.node.held_groups.isEmpty());
+    try testing.expect(!w.node.overIhaveLimits(1));
     try testing.expect(w.node.reserved.len() > asked);
     var later: u32 = 0;
     for (2..6) |tag| later += w.asksOf(1, group(@intCast(tag))).popcount();
@@ -934,7 +934,7 @@ test "a retry with no time left in its group's life is declined, and the timers 
     try testing.expect(!w.node.ended(&g));
     try testing.expect(fired.fired <= 2 and !fired.due);
     try testing.expect(!w.node.retry_armed.containsKey(ask));
-    try testing.expect(w.node.held_groups.contains(g));
+    try testing.expect(w.node.groups.get(&g).?.asks_held);
     try testing.expectError(error.Full, w.node.armRetry(ask, w.now + 1, w.now));
     try testing.expectError(error.Full, w.node.armLastResort(ask, w.now + 1, w.now));
 }
@@ -1067,7 +1067,7 @@ test "a budget of one, given again and again, gets through whatever the node has
     try testing.expect(w.node.probe_waiting.isEmpty() and w.node.probe_waiting_of.isEmpty());
     try testing.expect(w.node.pending.isEmpty() and w.node.authing.isEmpty());
     try testing.expectEqual(@as(usize, 2), w.node.chunks.len() - 2 - 2 - 1);
-    try testing.expect(w.node.busy.isEmpty() and w.node.held_groups.isEmpty());
+    try testing.expect(w.node.busy.isEmpty());
     try testing.expect(w.node.groups.get(&said).?.import_next == null);
     try testing.expectEqual(@as(usize, 13 * 4), holdersOf(&w, said, 4));
     try testing.expect(w.node.groups.get(&held).?.asks_next == null);
@@ -1901,7 +1901,7 @@ test "with every announcer parked and asked its once more, an ask is taken up wh
     try testing.expect(w.asksOf(1, g).has(0));
 }
 
-test "a group whose asks no table has room to hold is found by the heartbeat's pass over the groups" {
+test "a group whose asks were held is taken up by the heartbeat's pass over the groups" {
     var w = try World.init(gpa, roomy());
     defer w.deinit(gpa);
     try linkAll(&w, 1);
@@ -1909,17 +1909,12 @@ test "a group whose asks no table has room to hold is found by the heartbeat's p
     const g = group(1);
     try testing.expect(w.recv(1, labChunk(g, 5, 0)));
     try testing.expect(w.node.addOffer(.init(g, 0), 1, w.now));
-    var filler: u8 = 100;
-    while (w.node.held_groups.hasRoom(g)) : (filler += 1) {
-        _ = try w.node.held_groups.insert(support.groupOf(filler, 0));
-    }
     w.node.holdGroup(g);
-    try testing.expect(!w.node.held_groups.contains(g));
     try testing.expect(w.node.groups.get(&g).?.asks_held);
     try testing.expect(w.asksOf(1, g).isEmpty());
 
     w.beat();
-    try testing.expect(!w.node.groups.get(&g).?.asks_held and w.node.held_groups.isEmpty());
+    try testing.expect(!w.node.groups.get(&g).?.asks_held);
     try testing.expect(w.asksOf(1, g).has(0));
 }
 
@@ -2152,14 +2147,15 @@ test "a held group's ledger is walked an index a unit of budget" {
     w.node.holdGroup(g);
     w.now += w.node.config.heartbeat;
     var calls: usize = 0;
-    var last: usize = 0;
-    while (w.node.reserved.len() < 16) : (calls += 1) {
+    var asked: u32 = 0;
+    while (asked < 16) : (calls += 1) {
         try testing.expect(calls < 4096);
         _ = w.advance(0, 1);
-        try testing.expect(w.node.reserved.len() - last <= 1);
-        last = w.node.reserved.len();
+        const more = w.asksOf(1, g).popcount();
+        try testing.expect(more <= 1);
+        asked += more;
     }
-    try testing.expectEqual(@as(u32, 16), w.asksOf(1, g).popcount());
+    try testing.expectEqual(@as(usize, 16), w.node.reserved.len());
 }
 
 test "an ask whose promise closed with its place empty keeps its index for its window from the write, and no longer" {
@@ -2194,13 +2190,13 @@ test "a group whose asks were held while it had no record is taken up at the hea
     const g = support.group(1);
     try testing.expect(w.node.addOffer(.init(g, 1), 1, w.now));
     w.node.holdGroup(g);
-    try testing.expect(w.node.groups.get(&g) == null and w.node.held_groups.contains(g));
+    try testing.expect(w.node.groups.get(&g) == null and w.node.held_lost);
     try testing.expect(!w.node.retry_armed.containsKey(.init(g, 1)));
     w.beat();
     // Its offer has a wakeup again: an ask out, or the ask's retry.
     const ask: types.Ask = .init(g, 1);
     try testing.expect(w.node.reservedFor(ask) != null or w.node.retry_armed.containsKey(ask));
-    try testing.expect(!w.node.held_groups.contains(g));
+    try testing.expect(!w.node.held_lost);
 }
 
 /// The strikes on the record of `peer`'s node now.
@@ -2325,26 +2321,6 @@ test "an answer that waits for its verdict keeps its index from every other peer
         _ = w.advance(w.node.config.scaledIwantWindow() + w.node.config.retry_slack, 1 << 20);
         try testing.expect(w.asksOf(2, g).has(3));
     }
-}
-
-test "a group whose asks found no place to wait in, and has no record to say so, is found again by the heartbeat" {
-    var w = try World.init(gpa, roomy());
-    defer w.deinit(gpa);
-    try linkAll(&w, 1);
-    w.node.start(w.now);
-    const g = group(1);
-    try testing.expect(w.node.addOffer(.init(g, 2), 1, w.now));
-    try testing.expect(w.node.groups.get(&g) == null);
-    // No place among the groups held, and no record.
-    for (0..w.node.held_groups.capacity()) |tag| _ = try w.node.held_groups.insert(support.groupOf(@intCast(tag), 7));
-    w.node.holdGroup(g);
-    try testing.expect(w.node.held_lost and !w.node.held_groups.contains(g));
-    // The heartbeat looks the offers through and holds the group again;
-    // the next asks for what was offered of it.
-    w.beat();
-    try testing.expect(!w.node.held_lost and w.node.held_groups.contains(g));
-    w.beat();
-    try testing.expect(w.asksOf(1, g).has(2));
 }
 
 test "a node that keeps its promises is not kept waiting by the places of unreliable ones among those a group's asks are spread over" {
