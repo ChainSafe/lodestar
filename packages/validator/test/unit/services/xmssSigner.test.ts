@@ -1,12 +1,19 @@
 import {describe, expect, it} from "vitest";
 import {fromHex, toHex} from "@lodestar/utils";
-import {XmssSigner, XmssTreeStore, getXmssPublicParameter, hasXmssTrees} from "../../../src/services/xmssSigner.js";
+import {
+  XmssSigner,
+  XmssTreeStore,
+  getAccountXmssSeeds,
+  getBlsKeystoreXmssSeeds,
+  getXmssPublicParameter,
+  hasXmssTrees,
+} from "../../../src/services/xmssSigner.js";
 
 describe("XmssSigner", () => {
   // Validator 0 of the default ethereum-package mnemonic at the pq-devnet-1 genesis: its leanXMSS
   // key and VRF root from the `.bin` file of ethPandaOps (sha256 109b3669...), and its record from
   // the `.vrf` file (sha256 9bf10368...)
-  it("derives a keystore's leanXMSS key and VRF root as the devnet genesis does", async () => {
+  it("derives a BLS keystore's leanXMSS key and VRF root as the pq-devnet-1 genesis does", async () => {
     const vrfRoot = "0x75d1866ec07565ce2f2e3d0e368fe0193f868f326f5c469698c4a6e1e70575a7";
     const vrfStates = fromHex(
       [
@@ -45,8 +52,8 @@ describe("XmssSigner", () => {
         "502b4f387e8f70dff47cc45d63b467a15588d541198698288299be769c02d0ad",
       ].join("")
     );
-    const signer = await XmssSigner.fromBlsSecretKey(
-      fromHex("0x0dce41fa73ae9f6bdfd51df4d422d75eee174553dba5fd450c4437e4ed3fc903"),
+    const signer = await XmssSigner.fromSeeds(
+      getBlsKeystoreXmssSeeds(fromHex("0x0dce41fa73ae9f6bdfd51df4d422d75eee174553dba5fd450c4437e4ed3fc903")),
       {vrfStates}
     );
     expect(toHex(signer.publicKey)).toBe("0xd7792e263b94cf0b7a9f70d8374c6d34a600b4247057d4079f810caff711c632");
@@ -58,6 +65,29 @@ describe("XmssSigner", () => {
     signer.setRegisteredVrfRoot(new Uint8Array(32));
     await expect(signer.vrfProof(3)).rejects.toThrow("is not the validator's in the state");
   }, 60_000);
+
+  // The account seed and the leanXMSS public key of each: account 0 of the default
+  // ethereum-package mnemonic on chain ID 3151908, with the key go-leanxmss gives it, from the
+  // pq-devnet-2 notes of ethPandaOps, then the keystore of the test cases of ERC-8519
+  // https://notes.ethereum.org/@ethpandaops/pq-devnet-2
+  // https://github.com/ethereum/ERCs/blob/c3874cb53668850bddb0409aa4e27bfcfa0670e9/ERCS/erc-8519.md#test-cases
+  it.each([
+    [
+      "0x55fbb215782cdb01ef92bcbdea7b437a5515b505513175c63c89155c75204f8e",
+      "0x7af1834ab2c0d654f5f7a262e1c7d1422a57718cb03a1a437072a22087d08da1",
+    ],
+    [
+      "0x78897286a417216b2c8fed7023496767bff03e25ce194c3c8123ab1a93feaed1",
+      "0x9023e9124c4c6a0af5f47af8c4d042dcb93c2341654d727c3d8ec48199d05b04",
+    ],
+  ])(
+    "derives the leanXMSS key of ERC-8517 account seed %s",
+    async (accountSeed, publicKey) => {
+      const signer = await XmssSigner.fromSeeds(getAccountXmssSeeds(fromHex(accountSeed)));
+      expect(toHex(signer.publicKey)).toBe(publicKey);
+    },
+    60_000
+  );
 
   it("stores a key's trees and loads them in place of building them", async () => {
     const secretKey = new Uint8Array(32).fill(1);
@@ -72,25 +102,27 @@ describe("XmssSigner", () => {
       },
     };
 
-    const built = await XmssSigner.fromBlsSecretKey(secretKey, {treeStore: store});
+    const built = await XmssSigner.fromSeeds(getBlsKeystoreXmssSeeds(secretKey), {treeStore: store});
     await built.prepare(0);
     await built.prepare(1);
     expect(writes).toBe(1);
 
-    expect(hasXmssTrees(secretKey, store)).toBe(true);
-    expect(hasXmssTrees(new Uint8Array(32).fill(3), store)).toBe(false);
-    const loaded = await XmssSigner.fromBlsSecretKey(secretKey, {treeStore: store});
+    expect(hasXmssTrees(getBlsKeystoreXmssSeeds(secretKey).xmssSeed, store)).toBe(true);
+    expect(hasXmssTrees(getBlsKeystoreXmssSeeds(new Uint8Array(32).fill(3)).xmssSeed, store)).toBe(false);
+    const loaded = await XmssSigner.fromSeeds(getBlsKeystoreXmssSeeds(secretKey), {treeStore: store});
     expect(loaded.publicKey).toEqual(built.publicKey);
     expect(await loaded.sign(signingRoot, 7)).toEqual(await built.sign(signingRoot, 7));
 
     // What the store holds is not loaded unless this key wrote it
-    const other = await XmssSigner.fromBlsSecretKey(new Uint8Array(32).fill(3), {treeStore: store});
+    const other = await XmssSigner.fromSeeds(getBlsKeystoreXmssSeeds(new Uint8Array(32).fill(3)), {treeStore: store});
     expect(other.publicKey).not.toEqual(built.publicKey);
 
     // Trees built elsewhere load against the public key that comes with them
-    expect(getXmssPublicParameter(secretKey)).toEqual(built.publicKey.subarray(16));
+    expect(getXmssPublicParameter(getBlsKeystoreXmssSeeds(secretKey).xmssSeed)).toEqual(built.publicKey.subarray(16));
     const trees = (stored as unknown as Uint8Array).subarray(32, -32);
-    const given = await XmssSigner.fromBlsSecretKey(secretKey, {trees: {publicKey: built.publicKey, trees}});
+    const given = await XmssSigner.fromSeeds(getBlsKeystoreXmssSeeds(secretKey), {
+      trees: {publicKey: built.publicKey, trees},
+    });
     expect(await given.sign(signingRoot, 7)).toEqual(await built.sign(signingRoot, 7));
   }, 120_000);
 
@@ -110,7 +142,7 @@ describe("XmssSigner", () => {
     const treeStore = memoryStore();
     const vrfTreeStore = memoryStore();
 
-    const built = await XmssSigner.fromBlsSecretKey(secretKey, {treeStore, vrfTreeStore});
+    const built = await XmssSigner.fromSeeds(getBlsKeystoreXmssSeeds(secretKey), {treeStore, vrfTreeStore});
     expect(built.vrfTreeSource).toBe(null);
     const vrfRoot = await built.getVrfRoot();
     expect(built.vrfTreeSource).toBe("built");
@@ -118,7 +150,7 @@ describe("XmssSigner", () => {
     // The populated depth, 16 subtree roots, the MAC
     expect(vrfTreeStore.stored).toHaveLength(1 + 16 * 32 + 32);
 
-    const loaded = await XmssSigner.fromBlsSecretKey(secretKey, {treeStore, vrfTreeStore});
+    const loaded = await XmssSigner.fromSeeds(getBlsKeystoreXmssSeeds(secretKey), {treeStore, vrfTreeStore});
     expect(await loaded.getVrfRoot()).toEqual(vrfRoot);
     expect(loaded.vrfTreeSource).toBe("stored");
     expect(await loaded.vrfProof(70_000)).toEqual(await built.vrfProof(70_000));
@@ -130,7 +162,10 @@ describe("XmssSigner", () => {
       const altered = memoryStore();
       altered.stored = Uint8Array.from(sealed);
       altered.stored[offset] ^= 1;
-      const rebuilt = await XmssSigner.fromBlsSecretKey(secretKey, {treeStore, vrfTreeStore: altered});
+      const rebuilt = await XmssSigner.fromSeeds(getBlsKeystoreXmssSeeds(secretKey), {
+        treeStore,
+        vrfTreeStore: altered,
+      });
       expect(await rebuilt.getVrfRoot(), `wrong root with byte ${offset} altered`).toEqual(vrfRoot);
       expect(rebuilt.vrfTreeSource, `tree loaded with byte ${offset} altered`).toBe("built");
       expect(altered.stored, `store not rewritten with byte ${offset} altered`).toEqual(sealed);
@@ -147,12 +182,15 @@ describe("XmssSigner", () => {
       },
     });
     for (const method of ["read", "write"] as const) {
-      const signer = await XmssSigner.fromBlsSecretKey(secretKey, {treeStore, vrfTreeStore: throwing(method)});
+      const signer = await XmssSigner.fromSeeds(getBlsKeystoreXmssSeeds(secretKey), {
+        treeStore,
+        vrfTreeStore: throwing(method),
+      });
       expect(await signer.getVrfRoot(), `wrong root when ${method} throws`).toEqual(vrfRoot);
       expect(signer.vrfTreeSource, `wrong source when ${method} throws`).toBe("built");
       expect(await signer.vrfProof(70_000), `wrong proof when ${method} throws`).toEqual(await built.vrfProof(70_000));
     }
-    const other = await XmssSigner.fromBlsSecretKey(new Uint8Array(32).fill(3), {vrfTreeStore});
+    const other = await XmssSigner.fromSeeds(getBlsKeystoreXmssSeeds(new Uint8Array(32).fill(3)), {vrfTreeStore});
     expect(await other.getVrfRoot()).not.toEqual(vrfRoot);
     expect(other.vrfTreeSource).toBe("built");
     expect(vrfTreeStore.writes).toBe(2);
