@@ -1476,15 +1476,17 @@ pub const Binding = struct {
     }
 
     /// A body this node publishes on the whole payload's topic, to go out as chunks too.
-    /// Copied: `ssz` is the caller's. False: it is not published as chunks.
+    /// Copied: `ssz` is the caller's, and so is the slot it names: one outside the live
+    /// window has no group here. False: it is not published as chunks.
     pub fn publish(self: *Binding, ssz: []const u8, now_ns: Timestamp) bool {
         _ = self.stamp(now_ns);
         const named = envelope.context(ssz);
+        const live = if (named) |*told| self.mirror.deadline(told.slot) != null else false;
         const encoding = self.job_stage != .idle and self.bench.job.kind == .encode;
         const queued = self.publishes_len == publishes_max or self.publishes_len + @intFromBool(encoding) + 1 >= self.pool.slotCount(.body);
-        const buffer = if (named != null and !queued) self.pool.acquire(.body, ssz.len) else null;
+        const buffer = if (live and !queued) self.pool.acquire(.body, ssz.len) else null;
         const body = buffer orelse {
-            self.publishRefused(if (named == null) "not_an_envelope" else if (queued) "queue_full" else "no_body_slot");
+            self.publishRefused(if (named == null) "not_an_envelope" else if (!live) "slot_not_live" else if (queued) "queue_full" else "no_body_slot");
             return false;
         };
         @memcpy(self.pool.writable(&body), ssz);

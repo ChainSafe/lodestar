@@ -506,3 +506,22 @@ test "fewer than two body slots are refused: a decode's is never a publish's" {
     options.seacast.?.body_slots = 1;
     try testing.expectError(error.InvalidLimits, Gossipsub.init(testing.failing_allocator, options));
 }
+
+test "a body whose envelope names a slot outside the live window is not published as chunks, whatever the slot" {
+    for ([_]@TypeOf(gossip_test.enabled.domain){ .devnet_first_seen, .committed }) |domain| {
+        var stage: Stage = .{};
+        try stage.init(2, steppedOptions(domain), false, 15);
+        defer stage.deinit();
+        const publisher = stage.binding(0);
+        for ([_]u64{ std.math.maxInt(u64), std.math.maxInt(u64) - 1, slot + 2, slot - gossip_test.enabled.live_slots, 0 }, 0..) |named, at| {
+            const body = try envelope_test.serialized(testing.allocator, named, root, 2_000, 40 + at);
+            defer testing.allocator.free(body);
+            _ = try stage.net.nodes[0].publish(payload_topic, body, stage.net.now());
+            try testing.expectEqual(@as(u64, at + 1), publisher.counters.publishes_refused);
+        }
+        try testing.expectEqual(@as(u64, 0), publisher.counters.publishes_queued);
+        try testing.expectEqual(@as(u32, 0), publisher.pool.accounting().held());
+        try stage.net.pumpFor(20);
+        publisher.audit();
+    }
+}
