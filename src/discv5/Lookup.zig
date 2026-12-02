@@ -214,6 +214,18 @@ pub fn onFailure(
     return true;
 }
 
+/// Requeues a candidate whose request never left this host. The attempt still counts toward
+/// the query limit, which bounds retries.
+pub fn onLocalFailure(self: *Lookup, core: *Engine, handle: CallTable.Handle) bool {
+    const index = self.waitingIndex(handle) orelse return false;
+    _ = core.cancelCall(handle);
+    const candidate = &self.candidates[index];
+    candidate.attempted_families &= ~familyBit(candidate.peer.address);
+    candidate.state = .unqueried;
+    self.waiting_count -= 1;
+    return true;
+}
+
 fn failCandidate(self: *Lookup, core: *Engine, index: usize, handle: CallTable.Handle) void {
     _ = core.cancelCall(handle);
     const candidate = &self.candidates[index];

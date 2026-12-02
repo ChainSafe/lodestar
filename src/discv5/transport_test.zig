@@ -337,7 +337,8 @@ test "transport send failure releases lookup call ownership" {
         try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
         try std.testing.expectEqual(@as(usize, 0), lookup.waitingCount());
-        try std.testing.expect(candidates[0].state == .failed);
+        try std.testing.expectEqual(send_failure != error.SystemResources, candidates[0].state == .failed);
+        try std.testing.expectEqual(send_failure == error.SystemResources, candidates[0].state == .unqueried);
         try std.testing.expect(!pair.transport_a.engine.isPeerBusy(&pair.record_b.node_id));
         var expired: [4]CallTable.Expired = undefined;
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.expire(2_000, &expired).calls);
