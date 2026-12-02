@@ -527,7 +527,8 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
 
   fromMnemonic: {
     hidden: true,
-    description: "UNSAFE. Run keys from a mnemonic. Requires mnemonicIndexes option",
+    description:
+      "UNSAFE. Run keys from a mnemonic. Requires mnemonicIndexes option. On a network that starts at the pq fork, the keys are the ERC-8517 validator accounts of the mnemonic on the network's DEPOSIT_CHAIN_ID",
     type: "string",
   },
 

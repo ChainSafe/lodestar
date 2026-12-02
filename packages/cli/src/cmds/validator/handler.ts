@@ -12,6 +12,7 @@ import {getNodeLogger} from "@lodestar/logger/node";
 import {retry} from "@lodestar/utils";
 import {
   ProcessShutdownCallback,
+  Signer,
   SlashingProtection,
   Validator,
   ValidatorProposerConfig,
@@ -43,7 +44,7 @@ import {PersistedKeysBackend} from "./keymanager/persistedKeys.js";
 import {KeymanagerRestApiServer} from "./keymanager/server.js";
 import {IValidatorCliArgs, validatorMetricsDefaultOptions, validatorMonitoringDefaultOptions} from "./options.js";
 import {getAccountPaths, getValidatorPaths} from "./paths.js";
-import {getSignersFromArgs, toXmssSigners} from "./signers/index.js";
+import {getMnemonicXmssKeys, getSignersFromArgs, getXmssSigners, toXmssSigners} from "./signers/index.js";
 import {logSigners, warnOrExitNoSigners} from "./signers/logSigners.js";
 
 /**
@@ -117,31 +118,33 @@ export async function validatorHandler(
    *
    * Note: local signers are already locked once returned from this function.
    */
-  let signers = await getSignersFromArgs(args, network, {logger, signal: abortController.signal});
+  let signers: Signer[];
   if (config.PQ_FORK_EPOCH === 0) {
-    const treesDir = path.join(accountPaths.cacheDir, "xmss-trees");
-    signers = await toXmssSigners(
-      signers,
-      {
-        vrfStateUrl: args.vrfStateUrl,
-        xmssCacheUrl: args.xmssCacheUrl,
-        treesDir,
-        listXmssPublicKeys: async () => {
-          const api = getClient(
-            {urls: args.beaconNodes, globalInit: {signal: abortController.signal}},
-            {config, logger}
-          );
-          const validators = await retry(async () => (await api.beacon.getStateValidators({stateId: "head"})).value(), {
-            retries: 5,
-            retryDelay: 2000,
-          });
-          const publicKeys: Uint8Array[] = [];
-          for (const {index, validator} of validators) publicKeys[index] = validator.pubkey;
-          return publicKeys;
-        },
+    const xmssOpts = {
+      vrfStateUrl: args.vrfStateUrl,
+      xmssCacheUrl: args.xmssCacheUrl,
+      treesDir: path.join(accountPaths.cacheDir, "xmss-trees"),
+      listXmssPublicKeys: async () => {
+        const api = getClient({urls: args.beaconNodes, globalInit: {signal: abortController.signal}}, {config, logger});
+        const validators = await retry(async () => (await api.beacon.getStateValidators({stateId: "head"})).value(), {
+          retries: 5,
+          retryDelay: 2000,
+        });
+        const publicKeys: Uint8Array[] = [];
+        for (const {index, validator} of validators) publicKeys[index] = validator.pubkey;
+        return publicKeys;
       },
-      logger
-    );
+    };
+    signers =
+      args.fromMnemonic && !args.interopIndexes
+        ? await getXmssSigners(getMnemonicXmssKeys(args, network, config.DEPOSIT_CHAIN_ID), xmssOpts, logger)
+        : await toXmssSigners(
+            await getSignersFromArgs(args, network, {logger, signal: abortController.signal}),
+            xmssOpts,
+            logger
+          );
+  } else {
+    signers = await getSignersFromArgs(args, network, {logger, signal: abortController.signal});
   }
 
   // Ensure the validator has at least one key

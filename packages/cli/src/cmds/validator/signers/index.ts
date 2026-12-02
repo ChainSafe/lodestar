@@ -1,16 +1,23 @@
 import fs from "node:fs";
 import path from "node:path";
+import {mnemonicToSeedSync, validateMnemonic} from "ethereum-cryptography/bip39/index.js";
+import {wordlist} from "ethereum-cryptography/bip39/wordlists/english.js";
 import {deriveEth2ValidatorKeys, deriveKeyFromMnemonic} from "@chainsafe/bls-keygen";
 import {SecretKey} from "@lodestar/native/blst";
 import {interopSecretKey} from "@lodestar/state-transition";
 import {LogLevel, Logger, fetch, isValidHttpUrl, retry, toHex, toPubkeyHex} from "@lodestar/utils";
 import {
+  Erc8517Role,
   Signer,
   SignerType,
+  XmssSeeds,
   XmssSigner,
   XmssTreeStore,
   XmssTrees,
+  deriveAccountSeed,
   externalSignerGetKeys,
+  getAccountXmssSeeds,
+  getBlsKeystoreXmssSeeds,
   getXmssPublicParameter,
   hasXmssTrees,
   interopXmssSigner,
@@ -79,16 +86,8 @@ export async function getSignersFromArgs(
 
   // UNSAFE, ONLY USE FOR TESTNETS - Derive keys directly from a mnemonic
   if (args.fromMnemonic) {
-    if (network === defaultNetwork) {
-      throw new YargsError("fromMnemonic must only be used in testnets");
-    }
-    if (!args.mnemonicIndexes) {
-      throw new YargsError("Must specify mnemonicIndexes with fromMnemonic");
-    }
-
     const masterSK = deriveKeyFromMnemonic(args.fromMnemonic);
-    const indexes = Array.from(new Set(args.mnemonicIndexes));
-    return indexes.map((index) => ({
+    return getMnemonicIndexes(args, network).map((index) => ({
       type: SignerType.Local,
       secretKey: SecretKey.fromBytes(deriveEth2ValidatorKeys(masterSK, index).signing),
     }));
@@ -163,30 +162,78 @@ export async function getSignersFromArgs(
   return [...keystoreSigners, ...remoteSigners];
 }
 
+function getMnemonicIndexes(args: IValidatorCliArgs, network: string): number[] {
+  if (network === defaultNetwork) {
+    throw new YargsError("fromMnemonic must only be used in testnets");
+  }
+  if (!args.mnemonicIndexes) {
+    throw new YargsError("Must specify mnemonicIndexes with fromMnemonic");
+  }
+  return Array.from(new Set(args.mnemonicIndexes));
+}
+
+/** The seeds of a pq validator, and the name its trees are kept under between runs */
+export type XmssKeySource = {seeds: XmssSeeds; name: string};
+
 /**
- * On a network that starts at the pq fork, a validator's BLS keystore stands for its leanXMSS key
- * and its VRF tree, both derived from the keystore's secret key.
+ * UNSAFE, ONLY USE FOR TESTNETS: the pq validators of --fromMnemonic at --mnemonicIndexes, each
+ * the ERC-8517 validator account of its index on the network of `chainId`. The mnemonic has no
+ * passphrase.
+ */
+export function getMnemonicXmssKeys(args: IValidatorCliArgs, network: string, chainId: number): XmssKeySource[] {
+  const indexes = getMnemonicIndexes(args, network);
+  const mnemonic = args.fromMnemonic ?? "";
+  if (!validateMnemonic(mnemonic, wordlist)) {
+    throw new YargsError("fromMnemonic is not a valid mnemonic");
+  }
+  const seed = mnemonicToSeedSync(mnemonic);
+  return indexes.map((index) => {
+    const seeds = getAccountXmssSeeds(deriveAccountSeed(seed, chainId, Erc8517Role.validator, index));
+    return {seeds, name: toHex(getXmssPublicParameter(seeds.xmssSeed))};
+  });
+}
+
+type XmssSignerOpts = {
+  vrfStateUrl?: string;
+  xmssCacheUrl?: string;
+  /** Where each key keeps its trees between runs */
+  treesDir: string;
+  /** The leanXMSS public keys of the validators, by index, from a beacon node */
+  listXmssPublicKeys: () => Promise<Uint8Array[]>;
+};
+
+/**
+ * On pq-devnet-0 and pq-devnet-1, a validator's BLS keystore stands for its leanXMSS key and its
+ * VRF tree, both derived from the keystore's secret key. ERC-8517 keys are of a mnemonic instead:
+ * {@link getMnemonicXmssKeys}.
  */
 export async function toXmssSigners(
   signers: Signer[],
-  {
-    vrfStateUrl,
-    xmssCacheUrl,
-    treesDir,
-    listXmssPublicKeys,
-  }: {
-    vrfStateUrl?: string;
-    xmssCacheUrl?: string;
-    /** Where each key keeps its trees between runs */
-    treesDir: string;
-    /** The leanXMSS public keys of the validators, by index, from a beacon node */
-    listXmssPublicKeys: () => Promise<Uint8Array[]>;
-  },
+  opts: XmssSignerOpts,
   logger: Pick<Logger, LogLevel.info | LogLevel.warn | LogLevel.error>
 ): Promise<Signer[]> {
-  const localCount = signers.filter((signer) => signer.type === SignerType.Local).length;
-  if (localCount === 0) return signers;
+  const keys: XmssKeySource[] = [];
+  for (const signer of signers) {
+    if (signer.type !== SignerType.Local) continue;
+    keys.push({
+      seeds: getBlsKeystoreXmssSeeds(signer.secretKey.toBytes()),
+      name: signer.secretKey.toPublicKey().toHex(),
+    });
+  }
+  if (keys.length === 0) return signers;
 
+  logger.info("Deriving leanXMSS seeds from BLS keystores, as pq-devnet-1 does: not ERC-8517", {count: keys.length});
+  const xmssSigners = await getXmssSigners(keys, opts, logger);
+  let next = 0;
+  return signers.map((signer) => (signer.type === SignerType.Local ? xmssSigners[next++] : signer));
+}
+
+/** The signers of `keys`, in their order */
+export async function getXmssSigners(
+  keys: XmssKeySource[],
+  {vrfStateUrl, xmssCacheUrl, treesDir, listXmssPublicKeys}: XmssSignerOpts,
+  logger: Pick<Logger, LogLevel.info | LogLevel.warn | LogLevel.error>
+): Promise<Signer[]> {
   let vrfStates: Uint8Array | undefined;
   if (vrfStateUrl) {
     if (isValidHttpUrl(vrfStateUrl)) {
@@ -206,18 +253,16 @@ export async function toXmssSigners(
   }
 
   fs.mkdirSync(treesDir, {recursive: true});
-  const getTreeStore = (signer: Signer & {type: SignerType.Local}): XmssTreeStore =>
-    xmssTreeStore(path.join(treesDir, `${signer.secretKey.toPublicKey().toHex()}.bin`));
+  const getTreeStore = ({name}: XmssKeySource): XmssTreeStore => xmssTreeStore(path.join(treesDir, `${name}.bin`));
   // A VRF tree is good without its store, so a store that fails costs the build at the next start only
-  const getVrfTreeStore = (signer: Signer & {type: SignerType.Local}): XmssTreeStore => {
-    const pubkey = signer.secretKey.toPublicKey().toHex();
-    const store = xmssTreeStore(path.join(treesDir, `${pubkey}.vrf.bin`));
+  const getVrfTreeStore = ({name}: XmssKeySource): XmssTreeStore => {
+    const store = xmssTreeStore(path.join(treesDir, `${name}.vrf.bin`));
     return {
       read: () => {
         try {
           return store.read();
         } catch (e) {
-          logger.warn("Stored VRF tree not read: building it", {pubkey}, e as Error);
+          logger.warn("Stored VRF tree not read: building it", {name}, e as Error);
           return null;
         }
       },
@@ -225,7 +270,7 @@ export async function toXmssSigners(
         try {
           store.write(bytes);
         } catch (e) {
-          logger.warn("VRF tree not stored: the next start builds it again", {pubkey}, e as Error);
+          logger.warn("VRF tree not stored: the next start builds it again", {name}, e as Error);
         }
       },
     };
@@ -235,10 +280,9 @@ export async function toXmssSigners(
   let fetchedTrees = new Map<string, XmssTrees>();
   if (xmssCacheUrl) {
     const publicParameters: Uint8Array[] = [];
-    for (const signer of signers) {
-      if (signer.type !== SignerType.Local) continue;
-      const secretKey = signer.secretKey.toBytes();
-      if (!hasXmssTrees(secretKey, getTreeStore(signer))) publicParameters.push(getXmssPublicParameter(secretKey));
+    for (const key of keys) {
+      const {xmssSeed} = key.seeds;
+      if (!hasXmssTrees(xmssSeed, getTreeStore(key))) publicParameters.push(getXmssPublicParameter(xmssSeed));
     }
     if (publicParameters.length > 0) {
       try {
@@ -250,31 +294,26 @@ export async function toXmssSigners(
     }
   }
 
-  logger.info("Deriving leanXMSS keys from keystores", {count: localCount});
+  logger.info("Loading leanXMSS keys", {count: keys.length});
   const deriveStart = Date.now();
   const xmssSigners = await Promise.all(
-    signers.map(async (signer): Promise<Signer> => {
-      if (signer.type !== SignerType.Local) return signer;
-      const secretKey = signer.secretKey.toBytes();
-      const trees = fetchedTrees.get(toHex(getXmssPublicParameter(secretKey)));
-      return {
+    keys.map(
+      async (key): Promise<Signer & {type: SignerType.Xmss}> => ({
         type: SignerType.Xmss,
-        signer: await XmssSigner.fromBlsSecretKey(secretKey, {
+        signer: await XmssSigner.fromSeeds(key.seeds, {
           vrfStates,
-          treeStore: getTreeStore(signer),
-          vrfTreeStore: getVrfTreeStore(signer),
-          trees,
+          treeStore: getTreeStore(key),
+          vrfTreeStore: getVrfTreeStore(key),
+          trees: fetchedTrees.get(toHex(getXmssPublicParameter(key.seeds.xmssSeed))),
         }),
-      };
-    })
+      })
+    )
   );
 
   const treesSources = {stored: 0, given: 0, built: 0};
-  for (const signer of xmssSigners) {
-    if (signer.type === SignerType.Xmss) treesSources[signer.signer.treesSource]++;
-  }
-  // A key that built its trees took seconds of a thread to derive: the others loaded theirs
-  logger.info("Derived leanXMSS keys", {...treesSources, seconds: (Date.now() - deriveStart) / 1000});
+  for (const {signer} of xmssSigners) treesSources[signer.treesSource]++;
+  // A key that built its trees took seconds of a thread to load: the others loaded theirs
+  logger.info("Loaded leanXMSS keys", {...treesSources, seconds: (Date.now() - deriveStart) / 1000});
 
   // Only a proposal needs a VRF tree, and one that is not stored takes about a second of one core
   // to build: they are built behind the client's start, one at a time on one thread, so that
@@ -283,22 +322,21 @@ export async function toXmssSigners(
     const vrfStart = Date.now();
     const vrfSources = {stored: 0, built: 0};
     let failed = 0;
-    for (const signer of xmssSigners) {
-      if (signer.type !== SignerType.Xmss) continue;
+    for (const {signer} of xmssSigners) {
       try {
-        await signer.signer.getVrfRoot(1);
-        if (signer.signer.vrfTreeSource) vrfSources[signer.signer.vrfTreeSource]++;
+        await signer.getVrfRoot(1);
+        if (signer.vrfTreeSource) vrfSources[signer.vrfTreeSource]++;
       } catch (e) {
         failed++;
         logger.error(
           "No VRF tree for validator: it cannot propose",
-          {pubkey: toPubkeyHex(signer.signer.publicKey)},
+          {pubkey: toPubkeyHex(signer.publicKey)},
           e as Error
         );
       }
     }
     logger.info("Built VRF trees", {
-      count: localCount - failed,
+      count: keys.length - failed,
       ...vrfSources,
       failed,
       seconds: (Date.now() - vrfStart) / 1000,
