@@ -206,7 +206,8 @@ pub fn init(allocator: Allocator, options: Options) InitError!Gossipsub {
     var recovery = try Recovery.init(allocator);
     errdefer recovery.deinit(allocator, &peers);
     recovery.seed = options.random_seed.? ^ 5;
-    const seacast = if (options.seacast) |*config| try seacast_binding.Binding.create(allocator, config, try seacastParams(&options, overlay)) else null;
+    var later: [topic_policy.boundary_max]seacast_binding.Later = undefined;
+    const seacast = if (options.seacast) |*config| try seacast_binding.Binding.create(allocator, config, try seacastParams(&options, overlay, &later)) else null;
     errdefer if (seacast) |binding| binding.destroy(allocator);
     if (seacast) |binding| {
         memory.seacast_bytes = binding.allocated_bytes;
@@ -232,8 +233,8 @@ pub fn init(allocator: Allocator, options: Options) InitError!Gossipsub {
 }
 
 /// The segment topic SEACAST runs on: of the boundaries that have one, the latest that began by
-/// the initial slot, else the earliest to come.
-fn seacastParams(options: *const Options, overlay: *const overlay_mod.Overlay) error{InvalidLimits}!seacast_binding.Params {
+/// the initial slot, else the earliest to come. `coming` takes those that begin after it, by epoch.
+fn seacastParams(options: *const Options, overlay: *const overlay_mod.Overlay, coming: *[topic_policy.boundary_max]seacast_binding.Later) error{InvalidLimits}!seacast_binding.Params {
     const segment = @intFromEnum(topic_mod.Kind.execution_payload_segment);
     const slots_per_epoch = @import("preset").preset.SLOTS_PER_EPOCH;
     const boundaries = overlay.namespace.boundaries;
@@ -248,15 +249,39 @@ fn seacastParams(options: *const Options, overlay: *const overlay_mod.Overlay) e
     }
     const index = chosen orelse return error.InvalidLimits;
     const topic = overlay.namespace.offsets[index][segment];
+    const whole = @intFromEnum(topic_mod.Kind.execution_payload);
+    var body_bytes = boundaries[index].rules[whole].ssz_max;
+    var count: usize = 0;
+    var after = boundaries[index].epoch;
+    for (0..boundaries.len) |_| {
+        var next: ?usize = null;
+        for (boundaries, 0..) |*boundary, at| {
+            if (boundary.rules[segment].count == 0 or boundary.epoch <= after) continue;
+            if (next == null or boundary.epoch < boundaries[next.?].epoch) next = at;
+        }
+        const at = next orelse break;
+        after = boundaries[at].epoch;
+        coming[count] = .{
+            .start_slot = std.math.mul(u64, after, slots_per_epoch) catch return error.InvalidLimits,
+            .topic = overlay.namespace.offsets[at][segment],
+            .topic_name = overlay.topicString(overlay.namespace.offsets[at][segment]),
+            .fork_digest = boundaries[at].digest,
+            .payload_topic = overlay.namespace.offsets[at][whole],
+            .payload_topic_name = overlay.topicString(overlay.namespace.offsets[at][whole]),
+        };
+        body_bytes = @max(body_bytes, boundaries[at].rules[whole].ssz_max);
+        count += 1;
+    }
     return .{
         .sessions = options.connected_capacity,
         .topic = topic,
         .topic_name = overlay.topicString(topic),
         .fork_digest = boundaries[index].digest,
-        .body_bytes = boundaries[index].rules[@intFromEnum(topic_mod.Kind.execution_payload)].ssz_max,
-        .payload_topic = overlay.namespace.offsets[index][@intFromEnum(topic_mod.Kind.execution_payload)],
-        .payload_topic_name = overlay.topicString(overlay.namespace.offsets[index][@intFromEnum(topic_mod.Kind.execution_payload)]),
+        .body_bytes = body_bytes,
+        .payload_topic = overlay.namespace.offsets[index][whole],
+        .payload_topic_name = overlay.topicString(overlay.namespace.offsets[index][whole]),
         .seed = options.random_seed.? ^ 6,
+        .later = coming[0..count],
     };
 }
 
@@ -709,6 +734,7 @@ pub fn runTurn(self: *Gossipsub, router: *Router, engine: *Engine, turn: *Turn) 
     const heartbeat_due = self.tick(now);
     if (self.seacast) |binding| {
         binding.advance(now);
+        seacast_inbound.resync(self, binding, now.millis());
         seacast_writer.wake(self, binding);
     }
     const marked = @min(self.sessions.ready.len, self.options.peers_per_pump);

@@ -272,7 +272,7 @@ pub const Overlay = struct {
         self.seacastChanged(context, topic, peer);
     }
 
-    fn seacastChanged(self: *const Overlay, context: *const Context, topic: u16, peer: u16) void {
+    pub fn seacastChanged(self: *const Overlay, context: *const Context, topic: u16, peer: u16) void {
         const binding = context.seacast orelse return;
         binding.sessionChanged(topic, peer, self.rows[topic].subscribers.isSet(peer), self.rows[topic].mesh.isSet(peer), context.now *| std.time.ns_per_ms);
     }

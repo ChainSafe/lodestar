@@ -285,6 +285,7 @@ pub const Net = struct {
         const heartbeat_due = g.tick(at);
         if (g.seacast) |binding| {
             binding.advance(at);
+            inbound.resync(g, binding, at.millis());
             writer.wake(g, binding);
         }
         for (0..sessions_max) |index| {

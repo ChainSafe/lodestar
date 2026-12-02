@@ -30,6 +30,12 @@
 //!   cancels is acknowledged once its phase has stopped. A decoded body leaves
 //!   by `nextBody` and is the binding's until `bodyDone`.
 //!
+//! - The segment topic follows the chain's fork digest (`Params.later`): at a
+//!   boundary's first slot, once no job runs and no body is out, the groups of
+//!   the topic left are ended, the codec, the policy and the topic are the next
+//!   boundary's, and every session joins again by what gossipsub holds of it on
+//!   that topic (`takeResync`).
+//!
 //! Everything is allocated in `create`. The binding keeps no allocator.
 //!
 //! The node's clock is the binding's: every call into the node bears the
@@ -52,6 +58,7 @@ const active_send = @import("../active_send.zig");
 const DevnetFirstSeenDomain = @import("devnet_domain.zig").DevnetFirstSeenDomain;
 const time = @import("../../time.zig");
 const timing = @import("../../metrics/timing.zig");
+const topics_max = @import("../topic_policy.zig").boundary_max;
 const Schedule = @import("../../schedule.zig").Schedule;
 
 const assert = std.debug.assert;
@@ -174,6 +181,17 @@ comptime {
     assert(wire.chunk_rpc_max + ihave_rpc_max + idontwant_rpc_max + 4096 <= write_bytes);
 }
 
+/// A segment topic of a later fork digest, and the whole payload's topic beside it.
+pub const Later = struct {
+    /// The first slot of the topic's boundary.
+    start_slot: u64,
+    topic: u16,
+    topic_name: []const u8,
+    fork_digest: seacast.ForkDigest,
+    payload_topic: u16,
+    payload_topic_name: []const u8,
+};
+
 /// What an installed block's bid commits of its payload's segments. `none`: the bid
 /// carries no descriptor, as the Gloas and Heze bids do: under the `committed` domain no
 /// group of the block is authentic.
@@ -189,7 +207,7 @@ pub const Params = struct {
     topic: u16,
     topic_name: []const u8,
     fork_digest: seacast.ForkDigest,
-    /// The longest execution payload envelope of the topic's fork.
+    /// The longest execution payload envelope of the topic's fork, and of those in `later`.
     body_bytes: u32,
     /// The whole payload's topic of the same fork, which a decoded body is a message of.
     payload_topic: u16,
@@ -199,6 +217,8 @@ pub const Params = struct {
     /// Called from the job worker's thread when a result waits. Null: the network thread
     /// polls (`Config.job_poll_ms`).
     waker: ?jobs.Waker = null,
+    /// The topics of the boundaries after the first's, by `start_slot`, each later than the last.
+    later: []const Later = &.{},
 };
 
 pub const Counters = struct {
@@ -271,6 +291,7 @@ pub const Counters = struct {
     bodies_expired: u64 = 0,
     /// Times the application had no room for a decoded body, which waits.
     bodies_deferred: u64 = 0,
+    topic_switches: u64 = 0,
 };
 
 /// What became of a segment message.
@@ -357,6 +378,17 @@ const DecodedId = struct {
     id: [payload.content_id_bytes]u8,
 };
 
+const Topic = struct {
+    start_slot: u64,
+    topic: u16,
+    payload_topic: u16,
+    fork_digest: seacast.ForkDigest,
+    name: [topic_mod.topic_max_len]u8 = undefined,
+    name_len: u8 = 0,
+    payload_name: [topic_mod.topic_max_len]u8 = undefined,
+    payload_name_len: u8 = 0,
+};
+
 const Chore = union(enum) {
     authority: seacast.Bytes32,
     authenticated: seacast.GroupId,
@@ -407,6 +439,14 @@ pub const Sizes = struct {
     pub fn of(config: *const config_mod.Config, params: *const Params) error{InvalidLimits}!Sizes {
         try config.validate();
         if (params.sessions == 0 or params.body_bytes == 0 or params.topic_name.len == 0) return error.InvalidLimits;
+        if (params.topic_name.len > topic_mod.topic_max_len or params.later.len > topics_max) return error.InvalidLimits;
+        var began: u64 = 0;
+        for (params.later) |*next| {
+            if (next.start_slot <= began) return error.InvalidLimits;
+            if (next.topic_name.len == 0 or next.topic_name.len > topic_mod.topic_max_len) return error.InvalidLimits;
+            if (next.payload_topic_name.len == 0 or next.payload_topic_name.len > topic_mod.topic_max_len) return error.InvalidLimits;
+            began = next.start_slot;
+        }
         const core_ids = 2 * @as(u32, params.sessions);
         var type_params = payload.payloadParams();
         type_params.max_indices = maxIndices(params.body_bytes);
@@ -516,6 +556,13 @@ pub const Binding = struct {
     bodies_len: usize = 0,
     chores: [chores_max]Chore = undefined,
     chores_len: usize = 0,
+    /// The topics of the boundaries to come, and how many of them were taken up.
+    later: []Topic,
+    later_at: usize = 0,
+    /// A boundary began and its topic waits for the jobs and bodies of the one before.
+    switch_due: bool = false,
+    /// The topic changed: gossipsub tells again what it holds of each session.
+    resync: bool = false,
     /// A waker tells of a worker's result: the network thread does not poll for it.
     woken: bool = false,
     job_began_ns: Timestamp = 0,
@@ -555,6 +602,9 @@ pub const Binding = struct {
         self.publishes_len = 0;
         self.decoded_len = 0;
         self.bodies_len = 0;
+        self.later_at = 0;
+        self.switch_due = false;
+        self.resync = false;
         self.woken = params.waker != null and config.executor == .worker;
         self.job_began_ns = 0;
         self.decode_time = .{};
@@ -586,9 +636,17 @@ pub const Binding = struct {
         self.writes = try allocator.alloc(Write, params.sessions);
         errdefer allocator.free(self.writes);
         @memset(self.writes, .{});
-        if (params.topic_name.len > topic_mod.topic_max_len) return error.InvalidLimits;
         self.topic_len = @intCast(params.topic_name.len);
         @memcpy(self.topic_name[0..self.topic_len], params.topic_name);
+        self.later = try allocator.alloc(Topic, params.later.len);
+        errdefer allocator.free(self.later);
+        for (self.later, params.later) |*kept, *next| {
+            kept.* = .{ .start_slot = next.start_slot, .topic = next.topic, .payload_topic = next.payload_topic, .fork_digest = next.fork_digest };
+            kept.name_len = @intCast(next.topic_name.len);
+            @memcpy(kept.name[0..kept.name_len], next.topic_name);
+            kept.payload_name_len = @intCast(next.payload_topic_name.len);
+            @memcpy(kept.payload_name[0..kept.payload_name_len], next.payload_topic_name);
+        }
 
         self.decoded = try allocator.alloc(DecodedId, sizes.node.capacities.max_deliveries);
         errdefer allocator.free(self.decoded);
@@ -642,6 +700,7 @@ pub const Binding = struct {
         self.node.deinit(allocator);
         allocator.free(self.bodies);
         allocator.free(self.decoded);
+        allocator.free(self.later);
         allocator.free(self.writes);
         allocator.free(self.frames);
         allocator.free(self.refs);
@@ -1179,6 +1238,7 @@ pub const Binding = struct {
 
     fn startJob(self: *Binding) void {
         assert(self.job_stage == .idle and self.job_pinned == 0 and self.job_body == null);
+        if (self.switch_due) return;
         const job = &self.bench.job;
         job.* = .{ .outputs = self.bench.outputs, .rebuilt = self.bench.rebuilt, .body_cap = self.pool.capacity(.body) };
         self.job_tries = 0;
@@ -1448,7 +1508,7 @@ pub const Binding = struct {
             self.bodies_len -= 1;
             std.mem.copyForwards(Body, self.bodies[at..self.bodies_len], self.bodies[at + 1 .. self.bodies_len + 1]);
             // A job that waits for the slot is the next turn's.
-            self.more = self.more or self.job_stage == .slots or self.job_stage == .answering;
+            self.more = self.more or self.job_stage == .slots or self.job_stage == .answering or self.switch_due;
             switch (verdict) {
                 .accepted => self.counters.bodies_delivered +|= 1,
                 .duplicate => self.counters.bodies_duplicate +|= 1,
@@ -1543,6 +1603,7 @@ pub const Binding = struct {
             self.node.start(now_ns);
             self.started = true;
         }
+        self.followFork(now_ns);
         const result = self.node.advance(now_ns, self.config.advance_budget, self.catalog());
         self.more = result.due or result.reclaiming or result.upkeep or result.prompt or result.cancels or result.installs;
         if (result.refused) self.runChores();
@@ -1583,7 +1644,9 @@ pub const Binding = struct {
     /// When the node next wants `advance`.
     pub fn schedule(self: *const Binding) Schedule {
         if (!self.started) return .{ .runnable = true };
-        var result: Schedule = .{ .runnable = self.more or (self.job_stage == .idle and self.publishes_len > 0) };
+        const idle = self.job_stage == .idle;
+        var result: Schedule = .{ .runnable = self.more or (idle and self.publishes_len > 0 and !self.switch_due) };
+        result.runnable = result.runnable or (idle and self.switch_due and self.bodies_len == 0 and self.decoded_len == 0);
         if (self.node.nextDeadline()) |deadline| {
             result.runnable = result.runnable or deadline <= self.clock_ns;
             result.deadline = .{ .clock = .awake, .raw = .fromNanoseconds(deadline) };
@@ -1610,6 +1673,64 @@ pub const Binding = struct {
         const worker = self.bench.worker orelse return;
         worker.waker = waker;
         self.woken = true;
+    }
+
+    /// The boundary of the next topic began: once the jobs and bodies of the topic at hand
+    /// are done, its live groups are ended and the next is taken up. A boundary passed over
+    /// while the node was away is not taken up at all.
+    fn followFork(self: *Binding, now_ns: Timestamp) void {
+        if (self.later_at == self.later.len) return;
+        const wall = self.mirror.wall_slot orelse return;
+        if (wall < self.later[self.later_at].start_slot) return;
+        self.switch_due = true;
+        if (self.job_stage != .idle or self.bodies_len > 0 or self.decoded_len > 0) return;
+        var at = self.later_at;
+        for (self.later[self.later_at..]) |*next| {
+            if (next.start_slot > wall) break;
+            at += 1;
+        }
+        const next = &self.later[at - 1];
+        self.later_at = at;
+        self.endLive();
+        for (0..self.slots.len) |session| {
+            const slot = &self.slots[session];
+            slot.want_joined = false;
+            slot.want_meshed = false;
+            self.reconcile(@intCast(session), now_ns);
+        }
+        self.topic = next.topic;
+        self.payload_topic = next.payload_topic;
+        self.topic_len = next.name_len;
+        @memcpy(self.topic_name[0..next.name_len], next.name[0..next.name_len]);
+        const proofs_deferred = self.codec.inner.proofs_deferred;
+        self.codec.inner = .init(&self.mirror, next.name[0..next.name_len]);
+        self.codec.inner.proofs_deferred = proofs_deferred;
+        self.whole = .init(&self.mirror, next.payload_name[0..next.payload_name_len]);
+        self.policy.join = payload.topicJoin(object_type, next.fork_digest);
+        self.switch_due = false;
+        self.resync = true;
+        self.counters.topic_switches +|= 1;
+    }
+
+    /// Ends every group of a live slot: those of the topic being left.
+    fn endLive(self: *Binding) void {
+        switch (self.config.domain) {
+            .devnet_first_seen => for (self.mirror.groups) |*group| {
+                if (self.mirror.deadline(group.slot) == null) continue;
+                self.chore(.{ .ended = payload.topicGroup(object_type, group.key) });
+            },
+            .committed => for (self.mirror.blocks) |*block| {
+                if (block.group_id == null or self.mirror.deadline(block.slot) == null) continue;
+                self.chore(.{ .ended = payload.topicGroup(object_type, block.key) });
+            },
+        }
+    }
+
+    /// Whether the topic changed since the last call: the caller then tells what it holds
+    /// of every session on `topic` (`sessionChanged`).
+    pub fn takeResync(self: *Binding) bool {
+        defer self.resync = false;
+        return self.resync;
     }
 
     /// The jobs this node has in hand or waiting.

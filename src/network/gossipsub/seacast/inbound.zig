@@ -131,6 +131,16 @@ pub fn frameEnd(g: *Gossipsub, binding: *Binding, index: u16, now_ns: u64) void 
     if (rpc.seacast) binding.frameEnd(index, now_ns);
 }
 
+/// After `Binding.advance`: where the segment topic changed, the binding is told what
+/// gossipsub holds of every session on the topic it follows now.
+pub fn resync(g: *Gossipsub, binding: *Binding, now_ms: u64) void {
+    if (!binding.takeResync()) return;
+    const context = g.overlayContext(now_ms);
+    for (g.sessions.rows, 0..) |*row, index| {
+        if (row.active) g.overlay.seacastChanged(&context, binding.topic, @intCast(index));
+    }
+}
+
 /// The turn's end: the node's penalties go to the peers' scores, and what else it
 /// hands back to the binding.
 pub fn drain(g: *Gossipsub, binding: *Binding) void {

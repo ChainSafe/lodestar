@@ -3,13 +3,17 @@ const snappy = @import("snappy");
 const Gossipsub = @import("../Gossipsub.zig");
 const protobuf = @import("../protobuf.zig");
 const test_support = @import("../test_support.zig");
+const topic_fixture = @import("../topic_fixture.zig");
 const topic_mod = @import("../topic.zig");
+const topic_policy = @import("../topic_policy.zig");
 const processor = @import("../../gossip_processor/root.zig");
 const prom = @import("../../metrics/registry.zig");
 const varint = @import("../../wire/varint.zig");
 const PeerId = @import("../../wire/peer_id.zig").PeerId;
 const Now = @import("../../types.zig").Now;
 const binding_mod = @import("binding.zig");
+const envelope_test = @import("envelope_test.zig");
+const fixture = @import("fixture.zig");
 const jobs = @import("jobs.zig");
 const metrics_export = @import("metrics_export.zig");
 const net_fixture = @import("net_fixture.zig");
@@ -417,6 +421,97 @@ test "a worker's result is told by the waker, and the network thread does not po
     try testing.expect(receiver.bodyDone(shown.token, .accepted, receiver.clock_ns));
     try testing.expectEqual(@as(u64, 1), receiver.decode_time.count);
     try stage.quiet();
+}
+
+test "the segment topic follows the fork digest at its boundary" {
+    const next_digest: [4]u8 = .{ 5, 6, 7, 8 };
+    const next_segment = "/eth2/05060708/execution_payload_segment/ssz_snappy";
+    const next_payload = "/eth2/05060708/execution_payload/ssz_snappy";
+    var later = topic_fixture.segments(next_digest);
+    later.epoch = 2;
+    const policy = [_]topic_policy.Boundary{ topic_fixture.segments(.{ 1, 2, 3, 4 }), later };
+    var options = net_test.steppedOptions(.devnet_first_seen);
+    options.topic_policy = &policy;
+    const slots_per_epoch = @import("preset").preset.SLOTS_PER_EPOCH;
+    const boundary_slot: u64 = 2 * slots_per_epoch;
+    const slot_ms = options.seacast.?.clock.slot_duration_ms;
+
+    var stage: Stage = .{};
+    try stage.init(3, options, false, 39);
+    defer stage.deinit();
+    const net = &stage.net;
+    net.counting.byte_limit = null;
+    try net.subscribe(next_segment);
+    try net.settleMesh();
+    net.freeze();
+    const first_topic = stage.binding(1).topic;
+    for (0..3) |a| {
+        const binding = stage.binding(a);
+        try testing.expectEqual(@as(usize, 1), binding.later.len);
+        try testing.expectEqual(boundary_slot, binding.later[0].start_slot);
+        try testing.expectEqual(@as(u64, 0), binding.counters.topic_switches);
+        for (0..3) |b| if (a != b) try testing.expect(binding.related(net.session(a, b).?));
+    }
+
+    // A payload of the last slot before the boundary is in flight when it comes: its
+    // group, still live, ends with its topic.
+    net.advance((boundary_slot - 1 - slot) * slot_ms);
+    try net.pumpFor(20);
+    const last = try envelope_test.serialized(testing.allocator, boundary_slot - 1, root, 40_000, 76);
+    defer testing.allocator.free(last);
+    var last_encoded = try fixture.Encoded.init(testing.allocator, last, boundary_slot - 1, root);
+    defer last_encoded.deinit(testing.allocator);
+    const old_group = last_encoded.id();
+    try testing.expect(last_encoded.k() >= 2);
+    var few: Inspector = .{ .lose_from = 1, .lose_count = 1 << 40 };
+    var none: Inspector = .{ .lose_from = 0, .lose_count = 1 << 40 };
+    net.link(0, 1).tap = few.tap();
+    net.link(2, 1).tap = none.tap();
+    _ = try net.nodes[0].publish(payload_topic, last, net.now());
+    for (0..2_000) |_| {
+        if (stage.binding(1).counters.chunks_kept >= 1) break;
+        try net.pump();
+    } else return error.TestNothingKept;
+    try testing.expect(!stage.binding(1).node.ended(&old_group));
+    try testing.expect(stage.binding(1).pool.accounting().frames_held >= 1);
+
+    net.advance(slot_ms);
+    try net.pumpFor(40);
+    net.link(0, 1).tap = null;
+    net.link(2, 1).tap = null;
+    try testing.expect(stage.binding(1).node.ended(&old_group));
+    for (0..3) |a| {
+        const binding = stage.binding(a);
+        try testing.expectEqual(@as(u64, 1), binding.counters.topic_switches);
+        try testing.expect(binding.topic != first_topic and !binding.switch_due);
+        try testing.expectEqualStrings(next_segment, binding.topic_name[0..binding.topic_len]);
+        try testing.expectEqualSlices(u8, &next_digest, &binding.policy.join.fork_digest);
+        for (0..3) |b| if (a != b) try testing.expect(binding.related(net.session(a, b).?));
+    }
+
+    // A payload of the new fork goes out on its topics and is decoded from its segments.
+    const body = try envelope_test.serialized(testing.allocator, boundary_slot, root, 30_000, 77);
+    defer testing.allocator.free(body);
+    var seen: Inspector = .{};
+    net.link(0, 1).tap = seen.tap();
+    _ = try net.nodes[0].publish(next_payload, body, net.now());
+    for (1..3) |a| {
+        const receiver = stage.binding(a);
+        const shown = for (0..4_000) |_| {
+            if (receiver.nextBody()) |shown| break shown;
+            try net.pump();
+        } else return error.TestNoBody;
+        try testing.expectEqualSlices(u8, body, shown.bytes());
+        try testing.expectEqualSlices(u8, &topic_mod.validMessageId(next_payload, body, .{}), &shown.id);
+        try testing.expect(receiver.bodyDone(shown.token, .accepted, receiver.clock_ns));
+    }
+    // The inspector reads the old topic's chunks only: none was written after the boundary.
+    try testing.expectEqual(@as(usize, 0), seen.chunks);
+    try testing.expect(seen.stock > 0);
+    for (0..3) |a| {
+        try testing.expectEqual(@as(u64, 0), stage.binding(a).counters.chunks_malformed);
+        for (stage.binding(a).counters.penalties) |count| try testing.expectEqual(@as(u64, 0), count);
+    }
 }
 
 test "the binding's counters are written as families of their own" {

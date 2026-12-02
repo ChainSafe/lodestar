@@ -39,6 +39,7 @@ pub fn write(binding: *const Binding, w: *prom.Encoder) prom.Error!void {
     try w.enums(.{ .name = "gossipsub_seacast_penalties_total", .kind = .counter, .help = "Penalties the SEACAST node raised", .labels = &.{"reason"} }, seacast.PenaltyReason, &c.penalties);
     try w.scalar(.{ .name = "gossipsub_seacast_jobs_cancelled_total", .kind = .counter, .help = "Proof and decode jobs the SEACAST node stopped awaiting" }, c.jobs_cancelled);
     try w.scalar(.{ .name = "gossipsub_seacast_job_waits_total", .kind = .counter, .help = "Turns a job waited for pool slots or for room in the SEACAST node" }, c.job_waits);
+    try w.scalar(.{ .name = "gossipsub_seacast_topic_switches_total", .kind = .counter, .help = "Fork digest boundaries at which the segment topic changed" }, c.topic_switches);
     const free = try w.family(.{ .name = "gossipsub_seacast_pool_free_slots_count", .kind = .gauge, .help = "Free slots of the SEACAST frame pool", .labels = &.{"class"} });
     inline for (std.meta.fields(frame_pool.Class)) |class| {
         try free.sample(.{class.name}, binding.pool.freeCount(@enumFromInt(class.value)));
