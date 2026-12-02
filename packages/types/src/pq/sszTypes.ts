@@ -4,6 +4,7 @@ import {
   ByteVectorType,
   ContainerNodeStructType,
   ContainerType,
+  ListCompositeType,
   ProgressiveContainerType,
   ProgressiveListBasicType,
   ProgressiveListCompositeType,
@@ -14,12 +15,15 @@ import {
   MAX_ATTESTER_SLASHINGS_ELECTRA,
   MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
   MAX_COMMITTEES_PER_SLOT_PQ,
+  MAX_PROOF_CHUNK_SIZE,
   MAX_PROPOSER_SLASHINGS,
   MAX_STARK_PROOF_SIZE,
   MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
   MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD,
   MIN_SEED_LOOKAHEAD,
+  PROOF_CHUNK_INCLUSION_PROOF_DEPTH,
   SLOTS_PER_EPOCH,
+  TOTAL_PROOF_CHUNKS,
   VALIDATOR_REGISTRY_LIMIT,
   VRF_TREE_DEPTH,
   XMSS_SIGNATURE_SIZE,
@@ -200,6 +204,83 @@ export const SignedAggregateAndProof = new ContainerType(
     signature: XMSSSignature,
   },
   {typeName: "SignedAggregateAndProof", jsonCase: "eth2"}
+);
+
+/**
+ * `AggregateAndProof` with `proofChunksRoot` in place of the proof, so one leanXMSS signature
+ * commits to the aggregate and to each chunk of its proof:
+ * https://notes.ethereum.org/9UKySJrWQSiChqHlPDlLwg
+ */
+export const AggregateHeader = new ContainerType(
+  {
+    aggregatorIndex: ValidatorIndex,
+    aggregate: Attestation,
+    proofChunksRoot: Root,
+  },
+  {typeName: "AggregateHeader", jsonCase: "eth2", cachePermanentRootStruct: true}
+);
+
+export const SignedAggregateHeader = new ContainerType(
+  {
+    message: AggregateHeader,
+    signature: XMSSSignature,
+  },
+  {typeName: "SignedAggregateHeader", jsonCase: "eth2"}
+);
+
+/** A contiguous slice of a serialized `AttestationProof` */
+export const ProofChunkBytes = new ByteListType(MAX_PROOF_CHUNK_SIZE);
+
+/** A chunk of a proof with its inclusion proof against the `proofChunksRoot` of the header */
+export const ProofChunk = new ContainerType(
+  {
+    index: Uint8,
+    chunk: ProofChunkBytes,
+    chunkInclusionProof: new VectorCompositeType(Root, PROOF_CHUNK_INCLUSION_PROOF_DEPTH),
+  },
+  {typeName: "ProofChunk", jsonCase: "eth2"}
+);
+
+/** Identifies an aggregate on the waggle topic. Serializes to 48 bytes, the `objectID`. */
+export const AggregateId = new ContainerType(
+  {
+    slot: Slot,
+    aggregatorIndex: ValidatorIndex,
+    headerRoot: Root,
+  },
+  {typeName: "AggregateId", jsonCase: "eth2"}
+);
+
+export const ProofChunkBitmap = new BitVectorType(TOTAL_PROOF_CHUNKS);
+
+/** `have` marks the validated chunks a node holds, `request` the chunks it asks a peer to send */
+export const ProofChunkMetadata = new ContainerType(
+  {
+    have: ProofChunkBitmap,
+    request: ProofChunkBitmap,
+  },
+  {typeName: "ProofChunkMetadata", jsonCase: "eth2"}
+);
+
+/** One chunk of an aggregate's proof. `signedHeader` holds the header for peers that lack it. */
+export const AggregatePiece = new ContainerType(
+  {
+    signedHeader: new ListCompositeType(SignedAggregateHeader, 1),
+    chunk: ProofChunk,
+  },
+  {typeName: "AggregatePiece", jsonCase: "eth2"}
+);
+
+/**
+ * What an aggregator publishes to its beacon node: the signed header and the proof whose chunks
+ * its root commits to. Not a spec container, never hashed.
+ */
+export const SignedPqAggregate = new ContainerType(
+  {
+    signedAggregateHeader: SignedAggregateHeader,
+    proof: AttestationProof,
+  },
+  {typeName: "SignedPqAggregate", jsonCase: "eth2"}
 );
 
 export const Builder = new ContainerType(

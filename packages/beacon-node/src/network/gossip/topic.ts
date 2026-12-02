@@ -265,13 +265,14 @@ export function getCoreTopicsAtFork(
   // Common topics for all forks
   const topics: GossipTopicTypeMap[keyof GossipTopicTypeMap][] = [
     {type: GossipType.beacon_block},
-    {type: GossipType.beacon_aggregate_and_proof},
     {type: GossipType.proposer_slashing},
     {type: GossipType.attester_slashing},
   ];
 
-  // From pq a voluntary exit is an execution layer request
+  // From pq a voluntary exit is an execution layer request, and aggregates travel as chunked
+  // proofs on the waggle topic of the same name
   if (fork !== ForkName.pq) {
+    topics.push({type: GossipType.beacon_aggregate_and_proof});
     topics.push({type: GossipType.voluntary_exit});
   }
 

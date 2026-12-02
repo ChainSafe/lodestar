@@ -251,6 +251,10 @@ export class WorkerNetworkCore implements INetworkCore {
     return this.getApi().publishGossip(topic, data, opts);
   }
 
+  publishPqAggregate(headerBytes: Uint8Array, proofBytes: Uint8Array): Promise<void> {
+    return this.getApi().publishPqAggregate(headerBytes, proofBytes);
+  }
+
   // Custody
 
   setTargetGroupCount(count: number): Promise<void> {

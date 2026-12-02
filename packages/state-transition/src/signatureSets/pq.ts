@@ -101,6 +101,23 @@ export function getXmssAggregateAndProofSignatureSet(
   };
 }
 
+/** The header is signed at the same leaf and under the same domain as an `AggregateAndProof` */
+export function getXmssAggregateHeaderSignatureSet(
+  config: BeaconConfig,
+  getPubkey: XmssPubkeyGetter,
+  signedHeader: pq.SignedAggregateHeader
+): XmssSignatureSet {
+  const {message} = signedHeader;
+  const slot = message.aggregate.data.slot;
+  const domain = config.getDomain(slot, DOMAIN_AGGREGATE_AND_PROOF, slot);
+  return {
+    pubkey: getPubkey(message.aggregatorIndex),
+    leafIndex: computeXmssLeafIndex(slot, LEAF_OFFSET_AGGREGATE_AND_PROOF),
+    signingRoot: computeSigningRoot(ssz.pq.AggregateHeader, message, domain),
+    signature: signedHeader.signature,
+  };
+}
+
 /** A single attestation is signed at the leaf of its target epoch */
 export function getXmssAttestationSignatureSet(
   config: BeaconConfig,

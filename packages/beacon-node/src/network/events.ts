@@ -22,6 +22,16 @@ export enum NetworkEvent {
   gossipMessageValidationResult = "gossip.messageValidationResult",
   /** (Network -> App) The copies of pq aggregates gossip received and sent, by the second */
   pqAggregateTraffic = "gossip.pqAggregateTraffic",
+
+  // Waggle aggregate dissemination events
+  /** (Network -> App) An aggregate header arrived with a first chunk and needs validation */
+  pqAggregateHeaderToValidate = "waggle.pqAggregateHeaderToValidate",
+  /** (App -> Network) The verdict on a header */
+  pqAggregateHeaderValidationResult = "waggle.pqAggregateHeaderValidationResult",
+  /** (Network -> App) Every chunk of an aggregate arrived and its proof reassembled */
+  pqAggregateCompleted = "waggle.pqAggregateCompleted",
+  /** (App -> Network) A reassembled aggregate failed its full checks */
+  pqAggregateInvalid = "waggle.pqAggregateInvalid",
 }
 
 export type NetworkEventData = {
@@ -40,6 +50,15 @@ export type NetworkEventData = {
     acceptance: TopicValidatorResult;
   };
   [NetworkEvent.pqAggregateTraffic]: PqTrafficBatch;
+  [NetworkEvent.pqAggregateHeaderToValidate]: {aggregateKey: string; headerBytes: Uint8Array; from: PeerIdStr};
+  [NetworkEvent.pqAggregateHeaderValidationResult]: {aggregateKey: string; valid: boolean; reject: boolean};
+  [NetworkEvent.pqAggregateCompleted]: {
+    aggregateKey: string;
+    headerBytes: Uint8Array;
+    proofBytes: Uint8Array;
+    from: PeerIdStr;
+  };
+  [NetworkEvent.pqAggregateInvalid]: {aggregateKey: string};
 };
 
 export enum EventDirection {
@@ -56,6 +75,10 @@ export const networkEventDirection: Record<NetworkEvent, EventDirection> = {
   [NetworkEvent.pendingGossipsubMessage]: EventDirection.workerToMain,
   [NetworkEvent.gossipMessageValidationResult]: EventDirection.mainToWorker,
   [NetworkEvent.pqAggregateTraffic]: EventDirection.workerToMain,
+  [NetworkEvent.pqAggregateHeaderToValidate]: EventDirection.workerToMain,
+  [NetworkEvent.pqAggregateHeaderValidationResult]: EventDirection.mainToWorker,
+  [NetworkEvent.pqAggregateCompleted]: EventDirection.workerToMain,
+  [NetworkEvent.pqAggregateInvalid]: EventDirection.mainToWorker,
 };
 
 export type INetworkEventBus = StrictEventEmitterSingleArg<NetworkEventData>;

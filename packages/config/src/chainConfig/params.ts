@@ -359,6 +359,7 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     PREREGISTRATIONS_LIMIT: pqForkRelevant,
     PREREGISTRATION_EXPIRY_SLOTS: pqForkRelevant,
     MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE_PQ: false,
+    MAX_SIGNED_AGGREGATE_HEADER_SIZE: false,
     MAX_ATTESTER_SLASHING_SIZE_PQ: false,
     MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_PQ: false,
 

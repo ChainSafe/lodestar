@@ -70,6 +70,7 @@ export interface INetworkCore extends INetworkCorePublic {
   sendReqRespRequest(data: OutgoingRequestArgs): AsyncIterable<ResponseIncoming>;
   /** Publish gossip message to peers */
   publishGossip(topic: string, data: Uint8Array, opts?: PublishOpts): Promise<number>;
+  publishPqAggregate(headerBytes: Uint8Array, proofBytes: Uint8Array): Promise<void>;
 
   close(): Promise<void>;
   scrapeMetrics(): Promise<string>;
@@ -119,6 +120,7 @@ export type NetworkWorkerApi = INetworkCorePublic & {
 
   // sendReqRespRequest - implemented via events
   publishGossip(topic: string, data: Uint8Array, opts?: PublishOpts): Promise<number>;
+  publishPqAggregate(headerBytes: Uint8Array, proofBytes: Uint8Array): Promise<void>;
 
   close(): Promise<void>;
   scrapeMetrics(): Promise<string>;

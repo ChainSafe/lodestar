@@ -107,6 +107,15 @@ describe("data serialization through worker boundary", () => {
       windows: [{topic: "test-topic", startMonoNs: 1_000_000_000n, counts: [180_000, 1, 720_000, 4]}],
       lostWindows: 0,
     },
+    [NetworkEvent.pqAggregateHeaderToValidate]: {aggregateKey: ZERO_HASH_HEX, headerBytes: bytes, from: peer},
+    [NetworkEvent.pqAggregateHeaderValidationResult]: {aggregateKey: ZERO_HASH_HEX, valid: true, reject: false},
+    [NetworkEvent.pqAggregateCompleted]: {
+      aggregateKey: ZERO_HASH_HEX,
+      headerBytes: bytes,
+      proofBytes: bytes,
+      from: peer,
+    },
+    [NetworkEvent.pqAggregateInvalid]: {aggregateKey: ZERO_HASH_HEX},
   });
 
   const committeeSubscription: CommitteeSubscription = {
@@ -140,6 +149,7 @@ describe("data serialization through worker boundary", () => {
     updateStatus: [statusZero],
     addLocalProposalSlots: [[0]],
     publishGossip: ["test-topic", bytes, {allowPublishToZeroTopicPeers: true, ignoreDuplicatePublishError: true}],
+    publishPqAggregate: [bytes, bytes],
     close: [],
     scrapeMetrics: [],
     writeProfile: [0, ""],
@@ -212,6 +222,7 @@ describe("data serialization through worker boundary", () => {
     updateStatus: null,
     addLocalProposalSlots: null,
     publishGossip: 1,
+    publishPqAggregate: null,
     close: null,
     scrapeMetrics: "test-metrics",
     writeProfile: "",

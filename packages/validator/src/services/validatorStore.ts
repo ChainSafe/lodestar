@@ -27,6 +27,7 @@ import {
   blindedOrFullBlockHashTreeRoot,
   computeDomain,
   computeEpochAtSlot,
+  computeProofChunksRoot,
   computeSigningRoot,
   computeStartSlotAtEpoch,
   getGloasMessageTypes,
@@ -919,6 +920,42 @@ export class ValidatorStore {
       message: aggregateAndProof,
       signature: await this.getSignature(duty.pubkey, signingRoot, signingSlot, signableMessage),
     } as SignedAggregateAndProof;
+  }
+
+  /**
+   * The header holds the root committing to the chunks of the proof in place of the proof, so the
+   * one signature covers the aggregate and every chunk. It is signed where an `AggregateAndProof`
+   * was: under the same domain, at the aggregator's one leaf of the slot, so slashing protection
+   * refuses a second header of the slot with another root.
+   */
+  async signPqAggregateHeader(
+    duty: routes.validator.AttesterDuty,
+    aggregate: pq.AggregatedAttestation
+  ): Promise<pq.SignedAggregateHeader> {
+    const {data} = aggregate.aggregate;
+    this.validateAttestationDuty(duty, data);
+
+    this.assertDoppelgangerSafe(duty.pubkey);
+
+    const header: pq.AggregateHeader = {
+      aggregatorIndex: duty.validatorIndex,
+      aggregate: aggregate.aggregate,
+      proofChunksRoot: computeProofChunksRoot(aggregate.proof),
+    };
+
+    const signingSlot = data.slot;
+    const domain = this.config.getDomain(signingSlot, DOMAIN_AGGREGATE_AND_PROOF);
+    const signingRoot = computeSigningRoot(ssz.pq.AggregateHeader, header, domain);
+
+    const signableMessage = {
+      type: SignableMessageType.AGGREGATE_AND_PROOF_V2,
+      data: header,
+    } as unknown as SignableMessage;
+
+    return {
+      message: header,
+      signature: await this.getSignature(duty.pubkey, signingRoot, signingSlot, signableMessage),
+    };
   }
 
   async signSyncCommitteeSignature(

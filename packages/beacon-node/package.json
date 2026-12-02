@@ -126,6 +126,7 @@
     "@libp2p/prometheus-metrics": "^5.0.31",
     "@libp2p/tcp": "^11.0.30",
     "@libp2p/utils": "^7.4.6",
+    "@libp2p/waggle": "github:bomanaps/waggle-js#327be9ce9ec5d65fa6abc697b9181c26ddb7318b",
     "@lodestar/api": "workspace:^",
     "@lodestar/config": "workspace:^",
     "@lodestar/db": "workspace:^",

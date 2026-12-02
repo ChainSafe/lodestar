@@ -2,7 +2,7 @@ import {ApiClient, HttpStatusCode, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {ForkName, isForkPostElectra, isForkPostGloas} from "@lodestar/params";
 import {IClock, computeEpochAtSlot} from "@lodestar/state-transition";
-import {SignedAggregateAndProof, SingleAttestation, Slot, phase0, ssz} from "@lodestar/types";
+import {SignedAggregateAndProof, SingleAttestation, Slot, phase0, pq, ssz} from "@lodestar/types";
 import {prettyBytes, sleep, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
 import {PubkeyHex} from "../types.js";
@@ -298,6 +298,11 @@ export class AttestationService {
       .length;
     this.metrics?.numParticipantsInAggregate.observe(participants);
 
+    if ("proof" in aggregate) {
+      await this.signAndPublishPqAggregates(aggregate, duties, {...logCtx, participants}, aggregateDueMs);
+      return;
+    }
+
     const signedAggregateAndProofs: SignedAggregateAndProof[] = [];
 
     await Promise.all(
@@ -336,6 +341,46 @@ export class AttestationService {
         this.metrics?.publishedAggregates.inc(signedAggregateAndProofs.length);
       } catch (e) {
         this.logger.error("Error publishing aggregateAndProofs", logCtx, e as Error);
+      }
+    }
+  }
+
+  /**
+   * From pq an aggregator signs a header committing to the chunks of the proof, and the beacon
+   * node gets the proof along with it to disseminate in chunks over waggle.
+   */
+  private async signAndPublishPqAggregates(
+    aggregate: pq.AggregatedAttestation,
+    duties: AttDutyAndProof[],
+    logCtx: {slot: Slot; index: number; participants: number},
+    aggregateDueMs: number
+  ): Promise<void> {
+    const signedPqAggregates: pq.SignedPqAggregate[] = [];
+
+    await Promise.all(
+      duties.map(async ({duty, selectionProof}) => {
+        const logCtxValidator = {...logCtx, validatorIndex: duty.validatorIndex};
+        try {
+          if (selectionProof !== null) {
+            const signedAggregateHeader = await this.validatorStore.signPqAggregateHeader(duty, aggregate);
+            signedPqAggregates.push({signedAggregateHeader, proof: aggregate.proof});
+            this.logger.debug("Signed aggregate header", logCtxValidator);
+          }
+        } catch (e) {
+          this.logger.error("Error signing aggregate header", logCtxValidator, e as Error);
+        }
+      })
+    );
+
+    this.metrics?.attesterStepCallPublishAggregate.observe(this.clock.secFromSlot(logCtx.slot) - aggregateDueMs / 1000);
+
+    if (signedPqAggregates.length > 0) {
+      try {
+        (await this.api.validator.publishPqAggregates({signedPqAggregates})).assertOk();
+        this.logger.info("Published aggregate headers", {...logCtx, count: signedPqAggregates.length});
+        this.metrics?.publishedAggregates.inc(signedPqAggregates.length);
+      } catch (e) {
+        this.logger.error("Error publishing aggregate headers", logCtx, e as Error);
       }
     }
   }

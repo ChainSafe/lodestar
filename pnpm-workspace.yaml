@@ -21,6 +21,7 @@ catalog:
   vitest: "^4.0.7"
 
 allowBuilds:
+  "@libp2p/waggle": true
   "@parcel/watcher": true
   "@swc/core": true
   aws-sdk: true

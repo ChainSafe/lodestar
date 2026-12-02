@@ -265,6 +265,7 @@ export const SyncDutyListType = ArrayOf(SyncDutyType);
 export const SignedAggregateAndProofListPhase0Type = ArrayOf(ssz.phase0.SignedAggregateAndProof);
 export const SignedAggregateAndProofListElectraType = ArrayOf(ssz.electra.SignedAggregateAndProof);
 export const SignedAggregateAndProofListPqType = ArrayOf(ssz.pq.SignedAggregateAndProof);
+export const SignedPqAggregateListType = ArrayOf(ssz.pq.SignedPqAggregate);
 
 function signedAggregateAndProofListType(fork: ForkName): Type<SignedAggregateAndProofList> {
   return (
@@ -677,6 +678,18 @@ export type Endpoints = {
     "POST",
     {signedAggregateAndProofs: SignedAggregateAndProofList},
     {body: unknown; headers: {[MetaHeader.Version]: string}},
+    EmptyResponseData,
+    EmptyMeta
+  >;
+
+  /**
+   * Publish aggregates as a signed header committing to the chunks of the proof, with the proof.
+   * Verifies them and disseminates the proof in chunks on the waggle aggregate topic.
+   */
+  publishPqAggregates: Endpoint<
+    "POST",
+    {signedPqAggregates: pq.SignedPqAggregate[]},
+    {body: unknown},
     EmptyResponseData,
     EmptyMeta
   >;
@@ -1358,6 +1371,28 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
         schema: {
           body: Schema.ObjectArray,
           headers: {[MetaHeader.Version]: Schema.String},
+        },
+      },
+      resp: EmptyResponseCodec,
+    },
+    publishPqAggregates: {
+      url: "/eth/v1/validator/pq_aggregates",
+      method: "POST",
+      req: {
+        writeReqJson: ({signedPqAggregates}) => ({
+          body: SignedPqAggregateListType.toJson(signedPqAggregates),
+        }),
+        parseReqJson: ({body}) => ({
+          signedPqAggregates: SignedPqAggregateListType.fromJson(body),
+        }),
+        writeReqSsz: ({signedPqAggregates}) => ({
+          body: SignedPqAggregateListType.serialize(signedPqAggregates),
+        }),
+        parseReqSsz: ({body}) => ({
+          signedPqAggregates: SignedPqAggregateListType.deserialize(body),
+        }),
+        schema: {
+          body: Schema.ObjectArray,
         },
       },
       resp: EmptyResponseCodec,
