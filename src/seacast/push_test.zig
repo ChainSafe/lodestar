@@ -171,7 +171,7 @@ fn adaptive(peers: PeerId, k: u32) !World {
     try linkAll(&w, peers);
     for (1..peers + 1) |peer| {
         try relate(&w, peer);
-        w.node.setLinkSlow(peer, peer >= 6);
+        w.node.setLinkSlow(w.node.slots.stamp(peer), peer >= 6);
     }
     return w;
 }
@@ -223,7 +223,7 @@ fn pushedToSlow(slow_push_pct: u8) ![5]usize {
     try linkAll(&w, 4);
     for (1..5) |peer| {
         try relate(&w, peer);
-        w.node.setLinkSlow(peer, true);
+        w.node.setLinkSlow(w.node.slots.stamp(peer), true);
     }
     var pushed: [5]usize = @splat(0);
     for (0..8) |index| {
@@ -718,7 +718,7 @@ test "a source that follows its links stripes over those that keep up" {
         // The relation is peers 1 and 2, on slow links.
         for (1..3) |peer| {
             try relate(&w, peer);
-            w.node.setLinkSlow(peer, true);
+            w.node.setLinkSlow(w.node.slots.stamp(peer), true);
         }
         try publish(&w, group(1), 4);
         const spread = Spread.take(&w, 6);

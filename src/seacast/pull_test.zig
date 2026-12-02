@@ -280,7 +280,7 @@ test "the asks of one node are bounded, and given back as its tables are cleared
     w.offer(2, g, allBits(300));
     try testing.expectEqual(@as(u32, 128), w.node.accounts.count(2, .tried));
     try testing.expectEqual(@as(usize, 256), w.node.tried.len());
-    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(1), w.now);
     w.settle();
     try testing.expectEqual(@as(usize, 128), w.node.tried.len());
     try testing.expectEqual(@as(usize, 0), w.node.promises.len());
@@ -396,7 +396,7 @@ test "what a node is served of a group, and of a chunk, is its node's: connectin
     w.want(2, .initDirect(g, allBits(2)));
     try testing.expectEqual(@as(u32, 2), chunksOf(&w, 2, true).popcount());
     try testing.expectEqual(@as(usize, 2), w.node.servedOf(2, &g));
-    w.node.disconnectPeer(w.node.peerHandle(2), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(2), w.now);
     w.settle();
     try w.link(10);
     _ = w.take(10);
@@ -542,7 +542,7 @@ test "a routed request is passed on within the limit, its hops clamped, an attem
     // An attempt that finds nobody to pass the request to is counted
     // too: each costs a walk over the links.
     w.node.resetPeriod();
-    w.node.disconnectPeer(w.node.peerHandle(2), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(2), w.now);
     w.settle();
     want.bits = .singleton(5);
     w.want(1, want);
@@ -554,7 +554,7 @@ test "a routed request is passed on within the limit, its hops clamped, an attem
 
     // The count is the node's: another connection of it does not renew
     // it, and the period's reset does.
-    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(1), w.now);
     w.settle();
     try w.linkAs(9, .declared);
     want.bits = .singleton(7);
@@ -642,7 +642,7 @@ test "asks of a slow link stop at what a decode takes" {
         w.codec.k = case.k;
         if (case.later) w.policy.later = types.seconds(1);
         try linkAll(&w, 2);
-        w.node.setLinkSlow(1, case.slow);
+        w.node.setLinkSlow(w.node.slots.stamp(1), case.slow);
         const g = group(1);
         try testing.expect(w.recv(1, labChunk(g, 0, 0)));
         _ = w.take(1);
@@ -658,7 +658,7 @@ test "what an asker said it does not want is not answered by id" {
     const g = group(1);
     for (0..2) |index| try testing.expect(w.recv(1, labChunk(g, @intCast(index), 0)));
     _ = w.take(2);
-    try testing.expect(w.node.noteUnwanted(2, labChunk(g, 0, 0).cached_id));
+    try testing.expect(w.node.noteUnwanted(w.node.slots.stamp(2), labChunk(g, 0, 0).cached_id));
     w.want(2, .initDirect(g, allBits(2)));
     try testing.expect(chunksOf(&w, 2, true).eql(&Bitmap.singleton(1)));
     try testing.expect(w.node.mayBeAsked(2, &g, 5, w.catalog()));
@@ -679,10 +679,10 @@ test "an ask of a chunk its asker claimed is judged at its frame's end, by every
 
     // The ask in one part and its probe in the next: the frame probes the
     // chunk, whatever the order of its parts, and nobody is to blame.
-    const first = w.node.onFramePart(2, &plain, &.{}, false, w.now, w.catalog());
+    const first = w.node.onFramePart(w.node.slots.stamp(2), &plain, &.{}, false, w.now, w.catalog());
     try testing.expectEqual(@as(usize, 1), first.probes.suspect.len);
     try testing.expectEqual(@as(usize, 0), w.penalties());
-    const last = w.node.onFramePart(2, &probe, &first, true, w.now, w.catalog());
+    const last = w.node.onFramePart(w.node.slots.stamp(2), &probe, &first, true, w.now, w.catalog());
     try testing.expect(last.probes.suspect.isEmpty() and last.probes.probed.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.penalties());
     try testing.expectEqual(@as(u32, 1), chunksOf(&w, 2, true).popcount());
@@ -691,9 +691,9 @@ test "an ask of a chunk its asker claimed is judged at its frame's end, by every
     // frame has ended and not before.
     var claimed: World.NodeType.Rpc = .{};
     try claimed.wants.push(.initDirect(g, .singleton(1)));
-    const open = w.node.onFramePart(3, &claimed, &.{}, false, w.now, w.catalog());
+    const open = w.node.onFramePart(w.node.slots.stamp(3), &claimed, &.{}, false, w.now, w.catalog());
     try testing.expectEqual(@as(usize, 0), w.penalties());
-    _ = w.node.onFramePart(3, &none, &open, true, w.now, w.catalog());
+    _ = w.node.onFramePart(w.node.slots.stamp(3), &none, &open, true, w.now, w.catalog());
     try testing.expectEqual(types.PenaltyReason.asked_for_claimed_chunk, w.node.popPenalty().?.reason);
     try testing.expectEqual(@as(usize, 0), w.penalties());
     try testing.expectEqual(@as(u32, 0), chunksOf(&w, 3, true).popcount());
@@ -709,10 +709,10 @@ test "an ask of a chunk its asker claimed is judged at its frame's end, by every
         try many.wants.push(.initDirect(other, .singleton(0)));
         try w.store(other, 0, 10);
     }
-    const crowded = w.node.onFramePart(3, &many, &.{}, false, w.now, w.catalog());
+    const crowded = w.node.onFramePart(w.node.slots.stamp(3), &many, &.{}, false, w.now, w.catalog());
     try testing.expectEqual(kept_groups, crowded.probes.suspect.len);
     try testing.expectEqual(@as(usize, 0), w.penalties());
-    _ = w.node.onFramePart(3, &none, &crowded, true, w.now, w.catalog());
+    _ = w.node.onFramePart(w.node.slots.stamp(3), &none, &crowded, true, w.now, w.catalog());
     try testing.expectEqual(kept_groups, w.penalties());
     try testing.expectEqual(@as(u32, 0), chunksOf(&w, 3, true).popcount());
 }
@@ -791,7 +791,7 @@ test "asks of a slow link never stop short of what a decode takes" {
     w.codec.n = 8;
     w.codec.k = 6;
     try w.link(1);
-    w.node.setLinkSlow(1, true);
+    w.node.setLinkSlow(w.node.slots.stamp(1), true);
     const g = group(1);
     try testing.expect(w.recv(1, labChunk(g, 0, 0)));
     _ = w.take(1);
@@ -859,7 +859,7 @@ test "the probes kept while a claimant decodes are bounded, one an asker and gro
                 w.settle();
             },
             .closed => {
-                for (2..64) |peer| w.node.disconnectPeer(w.node.peerHandle(peer), w.now);
+                for (2..64) |peer| w.node.disconnectPeer(w.node.slots.stamp(peer), w.now);
                 w.settle();
             },
         }
@@ -893,7 +893,7 @@ test "an offer ahead of a group's first chunk is asked by half on a slow link, a
         // heartbeat: the peer is not parked for them.
         w.policy.type_params.promise = types.seconds(5);
         try linkAll(&w, 2);
-        w.node.setLinkSlow(1, true);
+        w.node.setLinkSlow(w.node.slots.stamp(1), true);
         const g = group(1);
         w.offer(1, g, allBits(8));
         const first = w.asksOf(1, g);
@@ -1136,7 +1136,7 @@ test "a budget of one, given again and again, gets through whatever the node has
     // Timers that fire into nothing, a heartbeat, a peer and a group to
     // clear.
     for (0..24) |index| try w.node.armLastResort(.init(group(60), @intCast(index)), w.now, w.now);
-    w.node.disconnectPeer(w.node.peerHandle(15), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(15), w.now);
     try w.node.endGroup(group(3), w.now);
     w.now += w.node.config.heartbeat;
 
@@ -1188,7 +1188,7 @@ test "timers that are always due keep neither the arrivals' work nor a pass from
     try testing.expect(w.recv(1, labChunk(g, 0, 0)));
     try leaveStanding(&w, g, 0, 4);
     for (0..300) |index| try w.node.armLastResort(.init(group(60), @intCast(index)), w.now, w.now);
-    w.node.disconnectPeer(w.node.peerHandle(14), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(14), w.now);
     w.node.onHeartbeat();
     try testing.expect(w.node.reclaim_pass.active);
     try testing.expect(w.node.upkeep.active);
@@ -1227,7 +1227,7 @@ test "a budget of sixteen or more is parted between the timers, the arrivals' wo
     // With both passes at work too: twelve of sixteen to the timers, two
     // to the arrivals' work, one to each pass.
     try leaveStanding(&w, g, 0, 4);
-    w.node.disconnectPeer(w.node.peerHandle(14), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(14), w.now);
     w.node.onHeartbeat();
     const standing_at = w.node.standing.rows.cursors[@intFromEnum(@import("collections.zig").Pass.prompt)];
     const parted = w.advance(0, 16);
@@ -1419,7 +1419,7 @@ test "an answer owed of a group of many chunks keeps what it was counted for: a 
     try testing.expect(w.node.serve_count.containsKey(.{ three, labChunk(g, 2, 0).cached_id }));
     try testing.expect(!w.node.serve_count.containsKey(.{ three, labChunk(g, 3, 0).cached_id }));
     // Owed still when its connection closes.
-    w.node.disconnectPeer(w.node.peerHandle(3), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(3), w.now);
     try testing.expect(!w.node.serve_count.containsKey(.{ three, labChunk(g, 6, 0).cached_id }));
     try testing.expect(!w.node.serve_count.containsKey(.{ three, labChunk(g, 2, 0).cached_id }));
     try testing.expectEqual(@as(usize, 1), w.node.serve_count.len());
@@ -1443,7 +1443,7 @@ test "an answer the frame's later parts could not be told of is not given before
     for (0..kept_groups + 1) |tag| {
         var part: World.NodeType.Rpc = .{};
         try part.wants.push(.initDirect(group(@intCast(10 + tag)), .singleton(0)));
-        result = w.node.onFramePart(2, &part, &result, false, w.now, w.catalog());
+        result = w.node.onFramePart(w.node.slots.stamp(2), &part, &result, false, w.now, w.catalog());
     }
     // The frame keeps no more groups: the answer past them waits for the
     // last part, where no later part can ask for it again.
@@ -1451,9 +1451,9 @@ test "an answer the frame's later parts could not be told of is not given before
     try testing.expect(!w.node.serve_count.containsKey(key));
     var again: World.NodeType.Rpc = .{};
     try again.wants.push(.initDirect(past, .singleton(0)));
-    result = w.node.onFramePart(2, &again, &result, false, w.now, w.catalog());
+    result = w.node.onFramePart(w.node.slots.stamp(2), &again, &result, false, w.now, w.catalog());
     try testing.expect(!w.node.serve_count.containsKey(key));
-    _ = w.node.onFramePart(2, &again, &result, true, w.now, w.catalog());
+    _ = w.node.onFramePart(w.node.slots.stamp(2), &again, &result, true, w.now, w.catalog());
     try testing.expectEqual(@as(u32, 1), w.node.serve_count.get(key).?.*);
     try testing.expectEqual(@as(u32, @intCast(kept_groups + 1)), w.node.servedNow(2));
     // A frame of one part is answered whole, however many its groups.
@@ -1481,9 +1481,9 @@ test "a chunk asked for in two parts of a frame, by either of its places, is ans
     var across: World.NodeType.Rpc = .{};
     try across.wants.push(.initDirect(row, .singleton(0)));
 
-    const first = w.node.onFramePart(2, &own, &.{}, false, w.now, w.catalog());
-    const second = w.node.onFramePart(2, &own, &first, false, w.now, w.catalog());
-    _ = w.node.onFramePart(2, &across, &second, true, w.now, w.catalog());
+    const first = w.node.onFramePart(w.node.slots.stamp(2), &own, &.{}, false, w.now, w.catalog());
+    const second = w.node.onFramePart(w.node.slots.stamp(2), &own, &first, false, w.now, w.catalog());
+    _ = w.node.onFramePart(w.node.slots.stamp(2), &across, &second, true, w.now, w.catalog());
     const key = .{ w.policy.nodeId(2), labChunk(g, 0, 0).cached_id };
     try testing.expectEqual(@as(u32, 1), w.node.serve_count.get(key).?.*);
     try testing.expectEqual(@as(u32, 1), w.node.servedNow(2));
@@ -1512,11 +1512,11 @@ test "a probe's mark excuses an ask of a claimed chunk only where its exemption 
     var probe: World.NodeType.Rpc = .{};
     try probe.wants.push(.initProbe(g, .singleton(1)));
     // Peer 3 was sent no claim: its probe is open to no exemption.
-    const first = w.node.onFramePart(3, &plain, &.{}, false, w.now, w.catalog());
-    const last = w.node.onFramePart(3, &probe, &first, false, w.now, w.catalog());
+    const first = w.node.onFramePart(w.node.slots.stamp(3), &plain, &.{}, false, w.now, w.catalog());
+    const last = w.node.onFramePart(w.node.slots.stamp(3), &probe, &first, false, w.now, w.catalog());
     try testing.expect(last.probes.probed.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.penalties());
-    _ = w.node.onFramePart(3, &.{}, &last, true, w.now, w.catalog());
+    _ = w.node.onFramePart(w.node.slots.stamp(3), &.{}, &last, true, w.now, w.catalog());
     try testing.expectEqual(types.PenaltyReason.asked_for_claimed_chunk, w.node.popPenalty().?.reason);
     try testing.expectEqual(@as(usize, 0), w.penalties());
 
@@ -1757,7 +1757,7 @@ test "an answer still waiting when its asker's connection closes gives back what
         }
         // The connection closes with none of them written: the node was
         // served nothing, and asks again on its next connection.
-        w.node.disconnectPeer(w.node.peerHandle(2), w.now);
+        w.node.disconnectPeer(w.node.slots.stamp(2), w.now);
         try testing.expectEqual(@as(usize, 0), w.node.serve_count.len());
         w.settle();
         try w.link(2);
@@ -2288,4 +2288,168 @@ test "a group whose asks were held while it had no record is taken up at the hea
     const ask: types.Ask = .init(g, 1);
     try testing.expect(w.node.reservedFor(ask) != null or w.node.retry_armed.containsKey(ask));
     try testing.expect(!w.node.held_groups.contains(g));
+}
+
+/// The strikes on the record of `peer`'s node now.
+fn strikesOf(w: *World, peer: PeerId) u8 {
+    const slot = w.node.accounts.bound(peer) orelse return 0;
+    return w.node.accounts.at(slot).strikesAt(w.now, w.node.config.strike_decay);
+}
+
+test "a node that ended a group it was asked for whole and lost an answer of another is not unreliable: a third group makes it so, until its record decays" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 2);
+    w.node.start(w.now);
+    const promise = w.policy.type_params.promise;
+    const threshold = w.node.config.unreliable_strikes;
+    try testing.expectEqual(@as(u8, 3), threshold);
+
+    // It offers a group, is asked for every chunk and has ended the group
+    // since: eight promises run out, and it is parked for the group once.
+    w.offer(1, group(1), allBits(8));
+    try testing.expectEqual(@as(u32, 8), w.asksOf(1, group(1)).popcount());
+    _ = w.advance(promise + types.millis(1), 1 << 20);
+    try testing.expect(w.node.parked(1, &group(1), w.now));
+    try testing.expectEqual(@as(u8, 1), strikesOf(&w, 1));
+
+    // Of another group it answers every ask but one, which was lost.
+    w.offer(1, group(2), allBits(8));
+    const asked = w.asksOf(1, group(2)).finite().?;
+    var answers = asked.iterator();
+    _ = answers.next().?;
+    while (answers.next()) |index| try testing.expect(w.recv(1, labChunk(group(2), index, 0)));
+    _ = w.advance(promise + types.millis(1), 1 << 20);
+    try testing.expect(w.node.parked(1, &group(2), w.now));
+    // Two strikes, below the three that make a node unreliable: it is
+    // asked for all it offers still.
+    try testing.expectEqual(@as(u8, 2), strikesOf(&w, 1));
+    try testing.expect(strikesOf(&w, 1) < threshold and !w.node.unreliable(1, w.now));
+    w.offer(1, group(3), allBits(8));
+    try testing.expectEqual(@as(u32, 8), w.asksOf(1, group(3)).popcount());
+
+    // A third group it leaves unanswered makes it unreliable: at first
+    // contact it is asked for its share of what it offers, one of eight.
+    _ = w.advance(promise + types.millis(1), 1 << 20);
+    try testing.expectEqual(threshold, strikesOf(&w, 1));
+    try testing.expect(w.node.unreliable(1, w.now));
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+    w.offer(1, group(4), allBits(8));
+    try testing.expectEqual(@as(u32, 1), w.asksOf(1, group(4)).popcount());
+    // Another node is asked for all it offers of the rest, at once.
+    w.offer(2, group(4), allBits(8));
+    try testing.expectEqual(@as(u32, 7), w.asksOf(2, group(4)).popcount());
+
+    // A strike lapses every `strike_decay`: the node is unreliable no
+    // more, and is asked as any other.
+    _ = w.advance(w.node.config.strike_decay, 1 << 20);
+    w.settle();
+    try testing.expect(strikesOf(&w, 1) < threshold and !w.node.unreliable(1, w.now));
+    w.offer(1, group(5), allBits(8));
+    try testing.expectEqual(@as(u32, 8), w.asksOf(1, group(5)).popcount());
+}
+
+test "an unreliable node is asked after every other announcer, whatever the order they offered in" {
+    for ([_]bool{ false, true }) |struck| {
+        var w = try World.init(gpa, roomy());
+        defer w.deinit(gpa);
+        try linkAll(&w, 2);
+        w.node.start(w.now);
+        if (struck) {
+            for (0..w.node.config.unreliable_strikes) |_| w.node.strike(1, w.now);
+        }
+        try testing.expectEqual(struck, w.node.unreliable(1, w.now));
+        // Both offer the group before anything may be asked for: the
+        // first to offer is first in the announcers' order.
+        const g = group(1);
+        w.domain.gate_open = false;
+        w.offer(1, g, allBits(8));
+        w.offer(2, g, allBits(8));
+        w.domain.gate_open = true;
+        try w.node.onGroupsAuthenticated(&.{g}, w.now, w.catalog());
+        w.settle();
+        const first = w.asksOf(1, g).popcount();
+        const second = w.asksOf(2, g).popcount();
+        // Two that keep their promises share the asks; one that does not
+        // is given none while the other can be asked.
+        try testing.expectEqual(@as(u32, if (struck) 0 else 4), first);
+        try testing.expectEqual(@as(u32, if (struck) 8 else 4), second);
+    }
+}
+
+test "an answer that waits for its verdict keeps its index from every other peer, however long the host takes, until the job is done with" {
+    for ([_]bool{ false, true }) |cancelled| {
+        var w = try World.init(gpa, roomy());
+        defer w.deinit(gpa);
+        try linkAll(&w, 2);
+        w.node.start(w.now);
+        w.codec.proof = .pending;
+        const g = group(1);
+        const ask: Ask = .init(g, 3);
+        w.offer(1, g, allBits(8));
+        w.offer(2, g, allBits(8));
+        try testing.expectEqual(@as(u32, 8), w.asksOf(1, g).popcount());
+        try testing.expect(w.recv(1, labChunk(g, 3, 0)));
+        const job = w.node.popUnverified().job;
+        // The host takes longer than the ask's window and its promise:
+        // the other asks move on to the next announcer, this one does
+        // not.
+        _ = w.advance(w.policy.type_params.promise + types.millis(50), 1 << 20);
+        _ = w.advance(types.millis(10), 1 << 20);
+        const moved = w.asksOf(2, g);
+        try testing.expect(moved.popcount() == 7 and !moved.has(3));
+        try testing.expect(w.node.reserved.get(ask).?.held.state == .verifying);
+        // The job ends without the chunk: by a verdict against it, or
+        // cancelled with its connection. The index is asked of another.
+        if (cancelled) {
+            w.node.disconnectPeer(w.node.slots.stamp(1), w.now);
+            w.settle();
+            try testing.expect(std.meta.eql(w.node.popCancelled().?.verify, job.job));
+        } else {
+            try testing.expectEqual(types.Validated.returned, w.node.onValidated(job.job, .reject, w.now, w.catalog()));
+        }
+        try testing.expect(!w.node.reserved.containsKey(ask));
+        _ = w.advance(w.node.config.scaledIwantWindow() + w.node.config.retry_slack, 1 << 20);
+        try testing.expect(w.asksOf(2, g).has(3));
+    }
+}
+
+test "a group whose asks found no place to wait in, and has no record to say so, is found again by the heartbeat" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 1);
+    w.node.start(w.now);
+    const g = group(1);
+    try testing.expect(w.node.addOffer(.init(g, 2), 1, w.now));
+    try testing.expect(w.node.groups.get(&g) == null);
+    // No place among the groups held, and no record.
+    for (0..w.node.held_groups.capacity()) |tag| _ = try w.node.held_groups.insert(support.groupOf(@intCast(tag), 7));
+    w.node.holdGroup(g);
+    try testing.expect(w.node.held_lost and !w.node.held_groups.contains(g));
+    // The heartbeat looks the offers through and holds the group again;
+    // the next asks for what was offered of it.
+    w.beat();
+    try testing.expect(!w.node.held_lost and w.node.held_groups.contains(g));
+    w.beat();
+    try testing.expect(w.asksOf(1, g).has(2));
+}
+
+test "a node that keeps its promises is not kept waiting by the places of unreliable ones among those a group's asks are spread over" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    try linkAll(&w, 5);
+    w.node.start(w.now);
+    for (1..5) |peer| {
+        for (0..w.node.config.unreliable_strikes) |_| w.node.strike(peer, w.now);
+    }
+    const g = group(1);
+    // Four unreliable nodes offer the group: each is asked its share, one
+    // of eight, and they have the four places.
+    for (1..5) |peer| {
+        w.offer(peer, g, allBits(8));
+        try testing.expectEqual(@as(u32, 1), w.asksOf(peer, g).popcount());
+    }
+    // A fifth that is not unreliable is asked for the rest at once.
+    w.offer(5, g, allBits(8));
+    try testing.expectEqual(@as(u32, 4), w.asksOf(5, g).popcount());
 }

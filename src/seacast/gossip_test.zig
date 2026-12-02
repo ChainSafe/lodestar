@@ -114,7 +114,7 @@ test "paced gossip leaves one peer a tick" {
     // One whose connection has closed is not told: the others are, a
     // tick each.
     const closed = w.node.slots.resolve(w.node.pace_queue.get(1).?.peer).?;
-    w.node.disconnectPeer(w.node.peerHandle(closed), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(closed), w.now);
     _ = w.advance(tick, 1 << 20);
     try testing.expectEqual(@as(usize, 1), offeredTo(&w, 1, 12));
     try testing.expect(w.node.pace_timer != null);
@@ -355,21 +355,21 @@ test "an unwanted id lapses, and a peer holds its share of them at most" {
     const g = group(1);
     try w.open(g);
     // Three a heartbeat, and four held: a sixteenth of the table.
-    for (0..3) |index| try testing.expect(w.node.noteUnwanted(1, support.chunkId(g, @intCast(index))));
-    try testing.expect(!w.node.noteUnwanted(1, support.chunkId(g, 3)));
+    for (0..3) |index| try testing.expect(w.node.noteUnwanted(w.node.slots.stamp(1), support.chunkId(g, @intCast(index))));
+    try testing.expect(!w.node.noteUnwanted(w.node.slots.stamp(1), support.chunkId(g, 3)));
     w.beat();
-    try testing.expect(w.node.noteUnwanted(1, support.chunkId(g, 3)));
-    try testing.expect(!w.node.noteUnwanted(1, support.chunkId(g, 4)));
+    try testing.expect(w.node.noteUnwanted(w.node.slots.stamp(1), support.chunkId(g, 3)));
+    try testing.expect(!w.node.noteUnwanted(w.node.slots.stamp(1), support.chunkId(g, 4)));
     try testing.expectEqual(@as(u32, 4), w.node.accounts.count(1, .unwanted));
     // Another peer's are its own.
-    try testing.expect(w.node.noteUnwanted(2, support.chunkId(g, 4)));
+    try testing.expect(w.node.noteUnwanted(w.node.slots.stamp(2), support.chunkId(g, 4)));
     try testing.expectEqual(@as(usize, 5), w.node.unwanted.len());
 
     w.beat();
     try testing.expectEqual(@as(usize, 2), w.node.unwanted.len());
     try testing.expectEqual(@as(u32, 1), w.node.accounts.count(1, .unwanted));
     // Said again, an id is kept on.
-    try testing.expect(!w.node.noteUnwanted(1, support.chunkId(g, 3)));
+    try testing.expect(!w.node.noteUnwanted(w.node.slots.stamp(1), support.chunkId(g, 3)));
     w.beat();
     try testing.expectEqual(@as(usize, 1), w.node.unwanted.len());
     try testing.expect(w.node.unwanted.containsKey(.{ 1, support.chunkId(g, 3) }));
@@ -378,8 +378,8 @@ test "an unwanted id lapses, and a peer holds its share of them at most" {
     try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .unwanted));
 
     // What is left when the connection closes goes with it.
-    try testing.expect(w.node.noteUnwanted(2, support.chunkId(g, 5)));
-    w.node.disconnectPeer(w.node.peerHandle(2), w.now);
+    try testing.expect(w.node.noteUnwanted(w.node.slots.stamp(2), support.chunkId(g, 5)));
+    w.node.disconnectPeer(w.node.slots.stamp(2), w.now);
     w.settle();
     try testing.expect(w.node.unwanted.isEmpty());
     try testing.expect(w.node.popPenalty() == null);
@@ -413,13 +413,13 @@ test "a duty left without a timer is armed again at the heartbeat" {
 fn graftIn(w: *World, peer: PeerId, colour: types.Colour) void {
     var rpc: Node.Rpc = .{};
     rpc.grafts.push(.{ .colour = colour, .direction = .in }) catch unreachable;
-    _ = w.node.onFrame(peer, &rpc, w.now, w.catalog());
+    _ = w.node.onFrame(w.node.slots.stamp(peer), &rpc, w.now, w.catalog());
 }
 
 fn pruneIn(w: *World, peer: PeerId, colour: types.Colour) void {
     var rpc: Node.Rpc = .{};
     rpc.prunes.push(.{ .colour = colour, .direction = .in }) catch unreachable;
-    _ = w.node.onFrame(peer, &rpc, w.now, w.catalog());
+    _ = w.node.onFrame(w.node.slots.stamp(peer), &rpc, w.now, w.catalog());
 }
 
 test "a peer that enters a relation is told what we hold at the next upkeep, once" {
@@ -478,10 +478,8 @@ test "a tie on a group never told of is dropped once its sender names it no more
     try w.open(known);
     for ([_]GroupId{ stale, known }) |g| {
         try testing.expect(w.node.admitGroup(1, &g));
-        _ = try w.node.tied.put(.{ 1, g, null }, .singleton(1));
-        _ = try w.node.tied_bits.put(.{ 1, g }, .singleton(1));
+        w.node.tie(1, g, 1, null);
     }
-    for (0..2) |_| try w.node.accounts.charge(1, .ties);
     w.beat();
     try testing.expectEqual(@as(usize, 2), w.node.tied.len());
     for (0..2) |_| {
@@ -529,7 +527,7 @@ test "what lapses is counted once, in passes of any size, while tables are clear
         try testing.expectEqual(@as(u32, 8), w.node.accounts.count(peer, .named));
     }
     w.node.start(w.now);
-    w.node.disconnectPeer(w.node.peerHandle(7), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(7), w.now);
     var more = w.advance(config.heartbeat, 1);
     try testing.expect(more.upkeep and more.reclaiming);
     var steps: usize = 0;
@@ -537,7 +535,7 @@ test "what lapses is counted once, in passes of any size, while tables are clear
         if (!more.upkeep and !more.reclaiming) break;
         // Entries come and go while the passes run.
         if (steps == 40) try testing.expect(w.node.admitGroup(1, &group(1)));
-        if (steps == 41) w.node.disconnectPeer(w.node.peerHandle(6), w.now);
+        if (steps == 41) w.node.disconnectPeer(w.node.slots.stamp(6), w.now);
         more = w.advance(0, 2);
         steps += 1;
     }

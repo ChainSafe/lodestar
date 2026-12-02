@@ -1202,8 +1202,11 @@ pub fn Methods(comptime Self: type) type {
             return !entry.isEmpty();
         }
 
-        /// The next entry to write to `peer` (seacast.md 4.11
-        /// `next_to_send`). `wait` and `empty` take the peer out of
+        /// The next entry to write to the connection `stamp` names
+        /// (seacast.md 4.11 `next_to_send`). `empty` for a connection
+        /// that closed since. The entry's chunk is lent until the host's
+        /// next call into the node: the writer copies or encodes it
+        /// before then (`host.zig`, Buffers). `wait` and `empty` take the peer out of
         /// `nextWritablePeer` until it has something to take again. A call
         /// looks at `writer_steps` items at most: with more to look at it
         /// answers `again`, the peer still ready and what is owed to it
@@ -1216,12 +1219,11 @@ pub fn Methods(comptime Self: type) type {
         /// The entry is made in one place, the result's, and every step
         /// works on it there: an entry is a few kilobytes, and no step
         /// copies one.
-        pub fn nextToSend(self: *Self, peer: PeerId, now: Timestamp, catalog: Catalog) Outcome {
-            assert(peer < self.slots.capacity());
+        pub fn nextToSend(self: *Self, stamp: GenerationPeerId, now: Timestamp, catalog: Catalog) Outcome {
             // What is written is what may be written at `now`, not at the
             // time of the call before.
             self.tick(now);
-            const stamp = self.slots.stamp(peer);
+            const peer = self.slots.resolve(stamp) orelse return .empty;
             const q = self.sends.queue.getMut(peer) orelse return .empty;
             assert(self.slots.contains(peer));
             assert(self.config.writer_steps > 0);

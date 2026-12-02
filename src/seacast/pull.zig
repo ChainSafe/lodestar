@@ -109,12 +109,12 @@ pub fn Methods(comptime Self: type) type {
         const D = Self.D;
         const Announcers = InlineVec(PeerId, max_inline_offers);
 
-        /// The host tells that the link to `peer` is slow, or no longer is.
-        /// Kept until the connection closes; read only under
-        /// `link_adaptive`.
-        pub fn setLinkSlow(self: *Self, peer: PeerId, slow: bool) void {
-            const slot = self.slots.getMut(peer) orelse return;
-            slot.slow = slow;
+        /// The host tells that the link of the connection `handle` names
+        /// is slow, or no longer is. Kept until the connection closes;
+        /// read only under `link_adaptive`.
+        pub fn setLinkSlow(self: *Self, handle: types.GenerationPeerId, slow: bool) void {
+            const peer = self.slots.resolve(handle) orelse return;
+            self.slots.getMut(peer).?.slow = slow;
         }
 
         pub fn linkSlow(self: *const Self, peer: PeerId) bool {
@@ -136,6 +136,44 @@ pub fn Methods(comptime Self: type) type {
             return kept.state == .parked and now < kept.until;
         }
 
+        /// The strikes on the record of the node whose account is in
+        /// `slot`, as of `now` (`NodeConfig.unreliable_strikes`).
+        fn strikesIn(self: *const Self, slot: u32, now: Timestamp) u8 {
+            if (self.config.unreliable_strikes == 0) return 0;
+            if (slot >= self.accounts.recs.cap or !self.accounts.recs.live[slot]) return 0;
+            return self.accounts.recs.slots[slot].value.strikesAt(now, self.config.strike_decay);
+        }
+
+        /// Whether the node whose account is in `slot` is unreliable now:
+        /// it was parked for `unreliable_strikes` groups and its record
+        /// has not decayed.
+        fn doubted(self: *const Self, slot: u32, now: Timestamp) bool {
+            const threshold = self.config.unreliable_strikes;
+            return threshold != 0 and strikesIn(self, slot, now) >= threshold;
+        }
+
+        /// The strikes on the record of `peer`'s node now.
+        pub fn strikesOf(self: *const Self, peer: PeerId, now: Timestamp) u8 {
+            if (!self.slots.contains(peer)) return 0;
+            return strikesIn(self, self.accounts.bound(peer) orelse return 0, now);
+        }
+
+        /// Whether `peer`'s node is unreliable now.
+        pub fn unreliable(self: *const Self, peer: PeerId, now: Timestamp) bool {
+            if (!self.slots.contains(peer)) return false;
+            return doubted(self, self.accounts.bound(peer) orelse return false, now);
+        }
+
+        /// `peer`'s node is parked for a group it was not parked for: a
+        /// strike on its record. Never for a second promise of a group
+        /// it is parked for already, so that a node that ended a group
+        /// it was asked for whole has one strike of it.
+        pub fn strike(self: *Self, peer: PeerId, now: Timestamp) void {
+            const threshold = self.config.unreliable_strikes;
+            const slot = self.accounts.bound(peer) orelse return;
+            self.accounts.at(slot).strike(now, self.config.strike_decay, threshold *| 2);
+        }
+
         fn stopped(self: *const Self, group: *const GroupId) bool {
             const record = self.groups.get(group) orelse return false;
             return record.stop_pull orelse false;
@@ -143,10 +181,15 @@ pub fn Methods(comptime Self: type) type {
 
         /// A group whose asks could not be made now is the next
         /// heartbeat's. With no room to say so the group's record says
-        /// it, and the heartbeat's pass over the groups finds it there.
+        /// it, and the heartbeat's pass over the groups finds it there;
+        /// with no record either the node says it, and the heartbeat
+        /// looks the offers through for the groups that have none
+        /// (`gossip.zig` `recoverHeld`).
         pub fn holdGroup(self: *Self, group: GroupId) void {
             _ = self.held_groups.insert(group) catch {
-                if (self.groups.getMut(&group)) |record| record.asks_held = true;
+                if (self.groups.getMut(&group)) |record| {
+                    record.asks_held = true;
+                } else self.held_lost = true;
             };
         }
 
@@ -251,6 +294,7 @@ pub fn Methods(comptime Self: type) type {
             while (indices.next()) |i| {
                 const ask: Ask = .init(g, i);
                 _ = self.addOffer(ask, peer, now);
+                if (!auth) record.asks_gated = true;
                 if (self.gated(ask) or !auth) continue;
                 if (self.tiedToRoot(peer, ask)) continue;
                 if (self.parked(peer, &g, now)) {
@@ -276,6 +320,13 @@ pub fn Methods(comptime Self: type) type {
                     if (self.held_back.hasRoom(place)) {
                         _ = self.held_back.put(place, ask) catch unreachable;
                     } else holdGroup(self, g);
+                } else if (overShare(self, ask, peer, now, catalog)) {
+                    // An unreliable node is given its share at first
+                    // contact too, not all it offers: the rest are asked
+                    // of it at its first chunk (`noteProven`), or of the
+                    // next to offer.
+                    record.asks_kept = true;
+                    retryLater(self, ask, now +| self.config.scaledIwantWindow() +| self.config.retry_slack, now);
                 } else if (self.mayAsk(ask, peer, now, catalog)) {
                     asks.push(ask) catch unreachable;
                     if (self.accounts.bound(peer)) |account| self.accounts.at(account).ihave_asked +|= 1;
@@ -283,6 +334,15 @@ pub fn Methods(comptime Self: type) type {
             }
             assert(asks.len <= candidates.len);
             return asks.constSlice();
+        }
+
+        /// Whether `peer`'s node is unreliable, has proved nothing of the
+        /// ask's group and has its share of the group's asks, the ask
+        /// not being its own already.
+        fn overShare(self: *const Self, ask: Ask, peer: PeerId, now: Timestamp, catalog: Catalog) bool {
+            if (!self.unreliable(peer, now) or providerClass(self, &ask.group, peer, now) == 0) return false;
+            if (self.reserved.containsKey(ask)) return false;
+            return spreadLoad(self, &ask.group, peer, now) >= unprovenShare(self, &ask.group, peer, catalog);
         }
 
         /// Our interest in `group` as we declared it to `peer` (seacast.md
@@ -1056,6 +1116,7 @@ pub fn Methods(comptime Self: type) type {
         /// not taken it, until the index is asked of another (`askOut`).
         fn askUntil(self: *Self, ask: Ask, now: Timestamp, catalog: Catalog) ?Timestamp {
             const held = self.reserved.getMut(ask) orelse return null;
+            if (held.held.state == .verifying) return now +| self.config.scaledIwantWindow();
             if (self.slots.resolve(held.peer)) |q| {
                 if (held.held.state == .promised) {
                     if (self.promises.contains(ask, q)) return @max(held.deadline, now +| 1);
@@ -1224,12 +1285,20 @@ pub fn Methods(comptime Self: type) type {
             return null;
         }
 
-        /// A place for a node `group`'s asks are not spread over yet: one
-        /// never used, or whose node had its window.
-        fn spreadFree(self: *const Self, record: *const Group, now: Timestamp) ?usize {
+        /// A place for `peer`'s node, which `group`'s asks are not spread
+        /// over yet: one never used, or whose node had its window. A
+        /// node that is not unreliable is not kept waiting by the place
+        /// of one that is: it takes it, and the asks made of the other
+        /// stay that one's, each index with one node.
+        fn spreadFree(self: *const Self, record: *const Group, peer: PeerId, now: Timestamp) ?usize {
             const window = self.config.scaledIwantWindow();
-            for (record.spread[0..spreadWidth(self)], 0..) |*entry, at| {
+            const places = record.spread[0..spreadWidth(self)];
+            for (places, 0..) |*entry, at| {
                 if (entry.count == 0 or now -| entry.at >= window) return at;
+            }
+            if (self.unreliable(peer, now)) return null;
+            for (places, 0..) |*entry, at| {
+                if (doubted(self, entry.account, now)) return at;
             }
             return null;
         }
@@ -1239,7 +1308,7 @@ pub fn Methods(comptime Self: type) type {
         /// there is a place for one more.
         fn spreadTakes(self: *const Self, group: *const GroupId, peer: PeerId, now: Timestamp) bool {
             const record = self.groups.get(group) orelse return true;
-            return spreadOf(self, record, peer, now) != null or spreadFree(self, record, now) != null;
+            return spreadOf(self, record, peer, now) != null or spreadFree(self, record, peer, now) != null;
         }
 
         /// The asks of `group` given to `peer`'s node within the window.
@@ -1258,7 +1327,7 @@ pub fn Methods(comptime Self: type) type {
                 record.spread[at].peer = peer;
                 return;
             }
-            const at = spreadFree(self, record, now) orelse return;
+            const at = spreadFree(self, record, peer, now) orelse return;
             record.spread[at] = .{ .account = account, .peer = peer, .count = 1, .at = now };
         }
 
@@ -1274,7 +1343,7 @@ pub fn Methods(comptime Self: type) type {
                 entry.at = now;
                 return;
             }
-            const at = spreadFree(self, record, now) orelse return;
+            const at = spreadFree(self, record, peer, now) orelse return;
             record.spread[at] = .{ .account = account, .peer = peer, .count = 1, .at = now };
         }
 
@@ -1314,6 +1383,44 @@ pub fn Methods(comptime Self: type) type {
             const kept = self.kept_parks.get(.{ slot.node_id, group.* }) orelse return 1;
             if (now >= kept.until) return 1;
             return if (kept.state == .proven) 0 else 2;
+        }
+
+        /// A copy of the chunk at `ask` waits for the host's verdict under
+        /// the job numbered `job`: the one ask of the index that is out
+        /// keeps it until the job is done with, so that no other peer is
+        /// asked for a chunk this node is verifying, however long the
+        /// host takes. Returns the place of the reservation, which the
+        /// job gives back (`endVerifying`). Null: no ask of the index is
+        /// out, or one is kept so already.
+        pub fn holdVerifying(self: *Self, ask: Ask, job: u64) ?u32 {
+            const slot: u32 = @intCast(self.reserved.slotOf(ask) orelse return null);
+            const held = &self.reserved.atSlot(slot).value;
+            if (held.held.state == .verifying) return null;
+            held.held.state = .verifying;
+            held.deadline = job;
+            return slot;
+        }
+
+        /// The job numbered `job` is done with, by a verdict or cancelled:
+        /// the ask in the place `slot` of `reserved`, if it is the one
+        /// the job kept, keeps its index no more. One whose promise is
+        /// open still goes on as promised; any other goes, and its retry
+        /// asks again where the chunk was not stored.
+        pub fn endVerifying(self: *Self, slot: u32, job: u64) void {
+            if (slot >= self.reserved.cap or !self.reserved.live[slot]) return;
+            const entry = self.reserved.atSlot(slot);
+            const held = &entry.value;
+            if (held.held.state != .verifying or held.deadline != job) return;
+            const ask = entry.key;
+            if (self.slots.resolve(held.peer)) |q| {
+                if (self.promises.get(ask, q)) |timer| {
+                    held.held.state = .promised;
+                    held.deadline = self.timers.deadlineOf(timer) orelse self.clock;
+                    return;
+                }
+            }
+            const gone = self.releaseAsk(ask);
+            assert(gone);
         }
 
         /// Whether `want`'s ask of `ask` may be written to `peer`: an
@@ -1382,7 +1489,10 @@ pub fn Methods(comptime Self: type) type {
                     const ask: Ask = .init(group, index);
                     _ = self.tried.remove(&self.accounts, ask, entry.peer);
                     if (self.held(ask)) continue;
-                    if (self.reservedFor(ask) == entry.peer) _ = self.releaseAsk(ask);
+                    if (self.reserved.get(ask)) |kept| {
+                        const ours = kept.held.state == .queued and self.slots.resolve(kept.peer) == entry.peer;
+                        if (ours) _ = self.releaseAsk(ask);
+                    }
                     self.retryOffer(ask, now, catalog);
                 }
             }
@@ -1467,15 +1577,24 @@ pub fn Methods(comptime Self: type) type {
             peer: ?PeerId = null,
             tried: ?Timestamp = null,
             rank: Rank = undefined,
-            order: struct { u8, u16 } = undefined,
+            order: Order = undefined,
 
-            fn offer(best: *Pick, q: PeerId, tried: ?Timestamp, rank: Rank, order: struct { u8, u16 }) void {
+            /// A provider of the group first; then by the strikes on a
+            /// node's record, fewest first; then one not asked yet before
+            /// one asked; then the one given fewest asks.
+            const Order = struct { u8, u8, u8, u16 };
+
+            fn offer(best: *Pick, q: PeerId, tried: ?Timestamp, rank: Rank, order: Order) void {
                 const better = if (best.peer == null)
                     true
                 else if (order[0] != best.order[0])
                     order[0] < best.order[0]
                 else if (order[1] != best.order[1])
                     order[1] < best.order[1]
+                else if (order[2] != best.order[2])
+                    order[2] < best.order[2]
+                else if (order[3] != best.order[3])
+                    order[3] < best.order[3]
                 else if ((tried == null) != (best.tried == null))
                     tried == null
                 else if (tried != null and tried.? != best.tried.?)
@@ -1493,11 +1612,15 @@ pub fn Methods(comptime Self: type) type {
         /// announcers' order. With more of them than the group's asks are
         /// spread over, one that has proved nothing is given no more than
         /// its share (`unprovenShare`): the rest are for the nodes of the
-        /// windows that follow.
+        /// windows that follow. Of those that have proved nothing of the
+        /// group, a node comes after every one with fewer strikes on its
+        /// record, and an unreliable one is given no more than its share
+        /// however few the announcers are.
         fn pickAnnouncer(self: *Self, ask: Ask, free: Free, now: Timestamp, catalog: Catalog) ?PeerId {
             var any: Pick = .{};
             var within: Pick = .{};
             var count: usize = 0;
+            var kept = false;
             var offering = announcers(self, ask);
             while (offering.next()) |q| {
                 if (!isFree(self, ask, q, free, now) or self.outstanding(q, ask)) continue;
@@ -1508,14 +1631,23 @@ pub fn Methods(comptime Self: type) type {
                 const tried = self.tried.get(ask, q);
                 const rank = announcerRank(self, ask, q);
                 const class = providerClass(self, &ask.group, q, now);
+                const lapsed = class != 0 and self.unreliable(q, now);
                 // A provider is asked whatever it has been given; among
                 // the others the asks go to the one given fewest.
                 const load: u16 = if (class == 0) 0 else spreadLoad(self, &ask.group, q, now);
-                any.offer(q, tried, rank, .{ class, load });
-                if (class != 0 and load >= unprovenShare(self, &ask.group, q, catalog)) continue;
-                within.offer(q, tried, rank, .{ class, load });
+                const strikes: u8 = if (class == 0) 0 else self.strikesOf(q, now);
+                const order: Pick.Order = .{ @intFromBool(class != 0), strikes, class, load };
+                const over = class != 0 and load >= unprovenShare(self, &ask.group, q, catalog);
+                if (lapsed and over) kept = true else any.offer(q, tried, rank, order);
+                if (over) continue;
+                within.offer(q, tried, rank, order);
             }
-            if (count <= spreadWidth(self)) return any.peer;
+            if (count <= spreadWidth(self)) {
+                if (any.peer == null and kept) {
+                    if (self.groups.getMut(&ask.group)) |record| record.asks_kept = true;
+                }
+                return any.peer;
+            }
             if (within.peer == null) {
                 // Kept from nodes that have proved nothing: asked of the
                 // first that proves itself, at its first chunk.
@@ -1588,13 +1720,23 @@ pub fn Methods(comptime Self: type) type {
             const dropped = bits.finite() orelse return;
             const key: PairKey = .{ peer, group };
             if (self.pairs.offered(key)) |offered| self.pairs.setOffered(key, offered.andNot(bits)) catch {};
+            var cancelled = bits.*;
             var indices = dropped.iterator();
             while (indices.next()) |index| {
                 const ask: Ask = .init(group, index);
                 _ = self.unlistOffer(ask, peer);
+                // Our probe of the peer's claim is no ask of an offer: its
+                // promise and its place in the queue are the claim's, and
+                // stay whatever becomes of the offer (seacast.md 4.6).
+                if (self.probeClaimant(&group, index)) |claimant| {
+                    if (claimant == peer) {
+                        cancelled.clear(index);
+                        continue;
+                    }
+                }
                 if (self.promises.remove(&self.accounts, ask, peer)) |timer| _ = self.timers.cancel(timer);
             }
-            self.sends.cancelAsks(peer, group, bits);
+            self.sends.cancelAsks(peer, group, &cancelled);
         }
 
         /// The indices of `group` with an offer on record that this node
@@ -1652,6 +1794,13 @@ pub fn Methods(comptime Self: type) type {
             if (self.promises.remove(&self.accounts, ask, peer) == null) return;
             assert(!self.promises.contains(ask, peer));
             if (now < due or self.ended(&ask.group)) return;
+            // Our probe of a claim has its verdict from the group's duty,
+            // once, which parks the claimant where it fails
+            // (`reconsider`).
+            if (self.probeClaimant(&ask.group, ask.index)) |claimant| {
+                if (claimant == peer) return;
+            }
+            const already = self.parked(peer, &ask.group, now);
             const key = .{ slot.node_id, ask.group };
             if (self.groups.getMut(&ask.group)) |record| {
                 if (record.provider) |node_id| {
@@ -1659,6 +1808,7 @@ pub fn Methods(comptime Self: type) type {
                 }
             }
             if (!self.putPark(key, .{ .state = .parked, .until = now +| self.config.park_ttl })) return;
+            if (!already) self.strike(peer, now);
             assert(self.parked(peer, &ask.group, now) or self.config.park_ttl == 0);
         }
 

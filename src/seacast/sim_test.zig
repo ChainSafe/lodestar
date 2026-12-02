@@ -26,6 +26,14 @@ fn seedCount(default: usize) usize {
     return std.fmt.parseInt(usize, text, 10) catch default;
 }
 
+/// The first seed run: `SEACAST_SIM_FROM`, to run one a longer run failed
+/// at, else zero.
+fn seedFirst() usize {
+    if (builtin.os.tag == .windows) return 0;
+    const text = testing.environ.getPosix("SEACAST_SIM_FROM") orelse return 0;
+    return std.fmt.parseInt(usize, text, 10) catch 0;
+}
+
 /// What a group may take from its publish to its object at every node,
 /// under `faulty`: its deadline.
 const deadline: Duration = types.seconds(8);
@@ -87,7 +95,7 @@ test "nodes on a faulty carrier with hostile peers: every group completes in tim
     const net = try gpa.create(Sim);
     defer gpa.destroy(net);
     var total: sim.Stats = .{};
-    for (0..seeds) |seed| {
+    for (seedFirst()..seedFirst() + seeds) |seed| {
         var fixed = std.heap.FixedBufferAllocator.init(arena);
         const stats = runSeed(net, fixed.allocator(), 0x5eac_0000 + seed) catch |err| {
             std.debug.print("seed {d}: {t} after {d} rounds\n", .{ seed, err, net.stats.rounds });
@@ -130,32 +138,54 @@ const Lie = enum {
     offers_never_honoured,
     /// Takes what it is pushed, and acknowledges nothing.
     never_acks,
+    /// Offers every chunk, and answers each ask with a copy that names a
+    /// root nobody installs.
+    offers_junk_root,
 };
 
 const honest: PeerId = 1;
 const slot_deadline: Duration = types.seconds(4);
 
+/// One node with one honest provider and `liars` neighbours that lie as
+/// `lie` says. `key`: what the node orders the announcers of a chunk and
+/// makes its draws by, which decides where the provider falls among them.
+/// `history`: the groups the node has had before the one measured, a slot
+/// each, of the same lie from the same liars and with the same provider.
+const Run = struct {
+    lie: Lie,
+    liars: usize,
+    later: bool = false,
+    key: u64 = 0,
+    history: usize = 0,
+};
+
 /// One node, `a`, with one honest provider that holds every chunk of a
-/// group and `liars` neighbours that lie as `lie` says, all in its
-/// relation, the liars' frames ahead of the provider's. Returns how long
-/// the node took to have what it decodes from and start its decode, or
-/// null if the deadline came first. `later`: the node keeps its decode for
-/// later, as one that leaves the repair to others does, and is done when
-/// its decode starts or nothing is left for it to rebuild.
-fn liveness(lie: Lie, liars: usize, later: bool, comptime shape: types.Shape) !?Duration {
-    const n = shape.n;
-    const peers = liars + 2;
-    var a = try World.init(gpa, sim.config(peers));
+/// group and neighbours that lie, all in its relation, the liars' frames
+/// ahead of the provider's. Returns how long the node took to have what it
+/// decodes from and start its decode, or null if the deadline came first.
+/// `later`: the node keeps its decode for later, as one that leaves the
+/// repair to others does, and is done when its decode starts or nothing is
+/// left for it to rebuild.
+fn liveness(run: Run, comptime shape: types.Shape) !?Duration {
+    const peers = run.liars + 2;
+    var config = sim.config(peers);
+    // A node's record of each neighbour and group, for the groups of
+    // `history`: as many a peer as the default has. And its share of the
+    // counts of what it is served, for a group and the one before it,
+    // whose counts go as the tables are cleared of it.
+    config.capacities.max_kept_parks = peers * 16;
+    config.capacities.max_seen_ids *= 3;
+    var keyed = config;
+    keyed.seed +%= run.key *% 0x9e37_79b9_7f4a_7c15;
+    std.mem.writeInt(u64, keyed.order_key[0..8], run.key, .little);
+    var a = try World.init(gpa, keyed);
     defer a.deinit(gpa);
-    var h = try World.init(gpa, sim.config(peers));
+    var h = try World.init(gpa, config);
     defer h.deinit(gpa);
-    const g = group(1);
-    const start: Timestamp = a.now;
     for ([_]*World{ &a, &h }) |w| {
-        w.codec.n = n;
+        w.codec.n = shape.n;
         w.codec.k = shape.k;
         w.policy.nodes = 64;
-        w.domain.ends_at = start + slot_deadline;
         w.node.start(w.now);
         for (1..peers) |peer| {
             try w.link(peer);
@@ -163,21 +193,40 @@ fn liveness(lie: Lie, liars: usize, later: bool, comptime shape: types.Shape) !?
             _ = try w.node.push_out.insert(.{ peer, object_type, 0, 0 });
         }
     }
-    if (later) a.policy.later = types.millis(500);
+    if (run.later) a.policy.later = types.millis(500);
     // The provider offers and does not push, but where the lie is about
     // pushes: the node has to ask for what it gets.
-    h.policy.type_params.eager = lie == .never_acks;
+    h.policy.type_params.eager = run.lie == .never_acks;
+    if (run.lie == .offers_junk_root) {
+        a.codec.per_copy = true;
+        a.codec.roots[0] = @splat(0);
+    }
+    var took: ?Duration = null;
+    for (0..run.history + 1) |turn| {
+        took = try slot(&a, &h, group(@intCast(1 + turn)), run, turn == run.history, shape);
+    }
+    return took;
+}
 
-    for (2..peers) |liar| switch (lie) {
+/// One group's slot at the node `a` and its provider `h`. A slot that is
+/// not `measured` runs to its end, so that what the liars left unanswered
+/// is on the node's record of them.
+fn slot(a: *World, h: *World, g: types.GroupId, run: Run, measured: bool, comptime shape: types.Shape) !?Duration {
+    const n = shape.n;
+    const peers = run.liars + 2;
+    const start: Timestamp = a.now;
+    for ([_]*World{ a, h }) |w| w.domain.ends_at = start + slot_deadline;
+    for (2..peers) |liar| switch (run.lie) {
         .false_holdings => a.holding(liar, g, allBits(n), false),
         .claim_then_silence => a.holding(liar, g, allBits(n), true),
-        .offers_never_honoured => a.offer(liar, g, allBits(n)),
+        .offers_never_honoured, .offers_junk_root => a.offer(liar, g, allBits(n)),
         .never_acks => {},
     };
     var shards: [n]support.Chunk = undefined;
     for (&shards, 0..) |*shard, index| shard.* = labChunk(g, @intCast(index), 0);
     try h.node.publish(g, shape, &shards, h.now, h.catalog());
 
+    var done: ?Duration = null;
     var now = start;
     const round = types.millis(5);
     for (0..slot_deadline / round) |_| {
@@ -185,45 +234,91 @@ fn liveness(lie: Lie, liars: usize, later: bool, comptime shape: types.Shape) !?
         a.now = now;
         h.now = now;
         // What the node writes its provider is carried; what either
-        // writes a liar is read and thrown away.
-        for ([_]*World{ &a, &h }) |from| {
-            const to = if (from == &a) &h else &a;
+        // writes a liar is read and thrown away, or answered with junk.
+        for ([_]*World{ a, h }) |from| {
+            const to = if (from == a) h else a;
             for (0..512) |_| {
-                const peer = from.node.nextWritablePeer() orelse break;
-                const entry = switch (from.node.nextToSend(peer, now, from.catalog())) {
+                const handle = from.node.nextWritablePeer() orelse break;
+                const peer = handle.peerId();
+                const entry = switch (from.node.nextToSend(handle, now, from.catalog())) {
                     .send => |entry| entry,
                     .again, .wait, .empty => continue,
                 };
-                if (peer != honest) continue;
+                if (peer != honest) {
+                    if (run.lie != .offers_junk_root or from != a) continue;
+                    for (entry.wants.constSlice()) |*want| {
+                        if (!want.track_promise or !want.group.eql(&g)) continue;
+                        var asked = want.bits.iterator();
+                        while (asked.next()) |index| _ = a.recv(peer, labChunk(g, index, 7));
+                    }
+                    continue;
+                }
                 var rpc = entry.intoRpc();
                 for (rpc.wants.slice()) |*want| want.track_promise = false;
-                _ = to.node.onFrame(honest, &rpc, now, to.catalog());
+                _ = to.node.onFrame(to.node.slots.stamp(honest), &rpc, now, to.catalog());
             }
         }
-        for ([_]*World{ &a, &h }) |w| {
+        for ([_]*World{ a, h }) |w| {
             for (0..8) |_| {
                 const due = w.node.nextDeadline() orelse break;
                 if (due > now) break;
                 _ = w.node.advance(now, 512, w.catalog());
             }
+            // The hosts let go of what the nodes are done with.
+            while (w.node.popCancelled()) |stopped| _ = w.node.onCancelled(stopped);
+            while (w.node.popRelease()) |_| {}
         }
         // Nothing is held against the provider, whatever the liars do.
         while (a.node.popPenalty()) |penalty| {
             if (penalty.peer.peerId() == honest) return error.HonestProviderPenalised;
         }
-        if (a.node.popDecodeJob(&a.inputs) != null) return now - start;
-        // A node that keeps its decode for later is done too once it
-        // holds every chunk, with nothing left to rebuild, or a claimant
-        // has proved its claim.
-        if (!later) continue;
-        const record = a.node.groups.get(&g) orelse continue;
-        const held = a.node.groups.bits(&g, .received) orelse continue;
-        if (held.popcount() == n or record.probe_ok == .passed) return now - start;
+        // A decode of an earlier group that came late is not this one's.
+        var decoding = false;
+        while (a.node.popDecodeJob(&a.inputs)) |job| decoding = decoding or job.token.group.eql(&g);
+        if (done != null) continue;
+        if (decoding) {
+            done = now - start;
+        } else if (run.later) {
+            // A node that keeps its decode for later is done too once it
+            // holds every chunk, with nothing left to rebuild, or a
+            // claimant has proved its claim.
+            const record = a.node.groups.get(&g) orelse continue;
+            const held = a.node.groups.bits(&g, .received) orelse continue;
+            if (held.popcount() == n or record.probe_ok == .passed) done = now - start;
+        }
+        if (done != null and measured) return done;
     }
-    return null;
+    return done;
 }
 
 const shapes = [_]types.Shape{ .{ .n = 8, .k = 4 }, .{ .n = 32, .k = 16 } };
+
+/// The liars a node with `max_peers` connections can have besides its one
+/// provider.
+const most_liars: usize = (types.CapacityConfig{}).max_peers - 2;
+
+/// The groups a node has had before a later one is measured: enough for
+/// the liars it asked in them to be on its record.
+const history_groups: usize = 8;
+
+const Spread = struct { worst: Duration = 0, total: Duration = 0, missed: usize = 0 };
+
+/// How long the node of `run` took under each of `keys` keys: the worst,
+/// their sum, and the keys the deadline came first under.
+fn spread(run: Run, keys: usize, comptime shape: types.Shape) !Spread {
+    var result: Spread = .{};
+    for (0..keys) |key| {
+        var keyed = run;
+        keyed.key = key;
+        const took = try liveness(keyed, shape) orelse {
+            result.missed += 1;
+            continue;
+        };
+        result.worst = @max(result.worst, took);
+        result.total += took;
+    }
+    return result;
+}
 
 test "one honest provider is enough: a node with every other neighbour lying starts its decode before the deadline" {
     // Well past a relation at its cap of `F_HI`: half of what
@@ -237,11 +332,59 @@ test "one honest provider is enough: a node with every other neighbour lying sta
                 var liars: usize = 1;
                 while (liars <= most) : (liars += 1) {
                     if (which != 0 and std.mem.indexOfScalar(usize, &few, liars) == null) continue;
-                    const took = try liveness(lie, liars, later, shape) orelse {
+                    const took = try liveness(.{ .lie = lie, .liars = liars, .later = later }, shape) orelse {
                         std.debug.print("{t}, later {}, n {d}: stalled with {d} liars\n", .{ lie, later, shape.n, liars });
                         return error.Stalled;
                     };
                     try testing.expect(took < slot_deadline);
+                }
+            }
+        }
+    }
+}
+
+test "with every other connection lying the worst of a set of keys is within the deadline, and a fraction of it once the liars have a record" {
+    // Where the provider falls among the announcers decides how long the
+    // node takes: the worst of a fixed set of keys is asserted, not one.
+    inline for (shapes, 0..) |shape, which| {
+        for ([_]Lie{ .offers_never_honoured, .offers_junk_root }) |lie| {
+            const first = try spread(.{ .lie = lie, .liars = most_liars }, 6, shape);
+            try testing.expectEqual(@as(usize, 0), first.missed);
+            try testing.expect(first.worst < slot_deadline);
+            // The liars that left an ask unanswered are asked after the
+            // provider from then on: of the small shape, which takes the
+            // longest.
+            if (which != 0) continue;
+            const run: Run = .{ .lie = lie, .liars = most_liars, .history = history_groups };
+            const after = try spread(run, 4, shape);
+            try testing.expectEqual(@as(usize, 0), after.missed);
+            try testing.expect(after.worst <= slot_deadline / 4);
+        }
+    }
+}
+
+test "how long one honest provider takes against the most liars, over many keys, measured by hand" {
+    // `SEACAST_LIVENESS_KEYS`: the keys tried of each lie, for a first
+    // group and for one after one other, after `history_groups` others
+    // and after `SEACAST_LIVENESS_HISTORY` others.
+    if (builtin.os.tag == .windows) return;
+    const text = testing.environ.getPosix("SEACAST_LIVENESS_KEYS") orelse return;
+    const keys = std.fmt.parseInt(usize, text, 10) catch return;
+    if (keys == 0) return;
+    const long = testing.environ.getPosix("SEACAST_LIVENESS_HISTORY") orelse "";
+    const longest = std.fmt.parseInt(usize, long, 10) catch history_groups;
+    inline for (shapes) |shape| {
+        for (std.enums.values(Lie)) |lie| {
+            for ([_]bool{ false, true }) |later| {
+                for ([_]usize{ 0, 1, history_groups, longest }) |history| {
+                    if (history == longest and longest == history_groups) continue;
+                    const run: Run = .{ .lie = lie, .liars = most_liars, .later = later, .history = history };
+                    const got = try spread(run, keys, shape);
+                    const made = keys - got.missed;
+                    std.debug.print("n={d} k={d} {t} later={} history={d}: worst {d} ms, mean {d} ms, missed {d} of {d}\n", .{
+                        shape.n,                     shape.k,                                                  lie,        later, history,
+                        got.worst / types.ns_per_ms, if (made == 0) 0 else got.total / made / types.ns_per_ms, got.missed, keys,
+                    });
                 }
             }
         }
@@ -260,7 +403,7 @@ test "the most liars one honest provider is enough against, measured by hand" {
                 var slowest: Duration = 0;
                 var liars: usize = 1;
                 while (liars <= most) : (liars += 1) {
-                    const took = try liveness(lie, liars, later, shape) orelse break;
+                    const took = try liveness(.{ .lie = lie, .liars = liars, .later = later }, shape) orelse break;
                     largest = liars;
                     slowest = @max(slowest, took);
                 }
@@ -304,6 +447,8 @@ const harder: sim.Options = .{
     .ack_rounds = 5,
     .stale_drop_pct = 50,
     .misplace_pct = 25,
+    .churn_permille = 30,
+    .junk_answer_pct = 50,
 };
 
 fn runHarder(net: *Sim, allocator: std.mem.Allocator, seed: u64) !sim.Stats {
@@ -355,7 +500,7 @@ fn runHarder(net: *Sim, allocator: std.mem.Allocator, seed: u64) !sim.Stats {
         // No job is left with a worker: each the hosts never answered was
         // cancelled, and each cancelled was said to have stopped.
         if (net.abandoned_decode[at] != null or net.acks_len[at] != 0) return error.JobsLeft;
-        if (w.node.popCancelled() != null) return error.JobsLeft;
+        if (w.node.popCancelled() != null or w.node.cancelsOutstanding() != 0) return error.CancelsLeft;
     }
     try net.drainAll();
     return net.stats;
@@ -368,7 +513,7 @@ test "the harder schedule: chunks of two groups at the limit of open groups, pro
     const net = try gpa.create(Sim);
     defer gpa.destroy(net);
     var total: sim.Stats = .{};
-    for (0..seeds) |seed| {
+    for (seedFirst()..seedFirst() + seeds) |seed| {
         var fixed = std.heap.FixedBufferAllocator.init(arena);
         const stats = runHarder(net, fixed.allocator(), 0x4a2d_0000 + seed) catch |err| {
             std.debug.print("harder seed {d}: {t} after {d} rounds\n", .{ seed, err, net.stats.rounds });
@@ -383,5 +528,7 @@ test "the harder schedule: chunks of two groups at the limit of open groups, pro
     try testing.expect(total.end_races > 0 and total.end_full > 0);
     try testing.expect(total.decode_abandoned > 0 and total.slow_acks > 0);
     try testing.expect(total.stale_drops > 0 and total.misplaced > 0);
+    try testing.expect(total.churns > 0 and total.acked_by_result > 0);
+    try testing.expect(total.junk_answers > 0 and total.wrong_installs > 0 and total.early_installs > 0);
     try testing.expectEqual(@as(u64, 0), total.penalties_real);
 }

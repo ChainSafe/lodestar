@@ -361,6 +361,21 @@ pub const NodeConfig = struct {
     retry_slack: Duration = millis(5),
     ask_uplink_bps: u64 = 50_000_000,
     park_ttl: Duration = seconds(30),
+    /// A node's record of the asks it left unanswered (`state.Account`):
+    /// a strike each time it is parked for a group, by a promise that ran
+    /// out or a probe that failed, one a group however many of the
+    /// group's promises ran out. Among the announcers of a chunk that
+    /// have proved nothing of its group, one is asked after every one
+    /// with fewer strikes. At `unreliable_strikes` the node is unreliable
+    /// until its record decays: this node puts no repair off for its
+    /// claim, asks it at first contact for no more than its share of
+    /// what it offers, and lets a node that is not unreliable take its
+    /// place among those a group's asks are spread over. No penalty
+    /// comes of the record. A strike lapses every `strike_decay`, and no
+    /// more than twice `unreliable_strikes` are kept. Zero: no record is
+    /// kept.
+    unreliable_strikes: u8 = 3,
+    strike_decay: Duration = seconds(60),
     offer_ttl: Duration = seconds(30),
     guard_grace: Duration = millis(200),
     fan_in: u32 = 2,
@@ -441,7 +456,8 @@ pub const NodeConfig = struct {
     /// Tells this node from every other the host makes with the same
     /// seeds, as one that replaces it: the tokens of its jobs bear it with
     /// `hash_seed`, and a result under a token of another node is stale.
-    instance: u64 = 0,
+    /// Not zero, and never the same twice: there is no default.
+    instance: u64,
     /// Seeds the hashing of the node's tables: with it a peer could aim
     /// keys at one run of a table. Drawn from a CSPRNG apart from `seed`,
     /// and not zero: there is no default.

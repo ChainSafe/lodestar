@@ -410,8 +410,10 @@ pub fn Methods(comptime Self: type) type {
                     self.settleProbe(group, .failed);
                     if (claimant) |q| {
                         _ = self.claims.remove(group, q);
+                        const already = self.parked(q, &group, now);
                         const park = .{ self.slots.get(q).?.node_id, group };
-                        _ = self.putPark(park, .{ .state = .parked, .until = now +| self.config.park_ttl });
+                        const kept = self.putPark(park, .{ .state = .parked, .until = now +| self.config.park_ttl });
+                        if (kept and !already) self.strike(q, now);
                         assert(!self.inSet(.{ .claims = group }, q));
                     }
                 } else self.settleProbe(group, .none);
@@ -450,7 +452,7 @@ pub fn Methods(comptime Self: type) type {
                 }
             }
 
-            if (room and !deferred and self.countOf(.{ .claims = group }) > 0) {
+            if (room and !deferred and reliableClaim(self, &group, now)) {
                 self.deferOnClaim(group, now, catalog);
                 return;
             }
@@ -530,14 +532,25 @@ pub fn Methods(comptime Self: type) type {
             if (!self.roomToWait(record, params, now)) return;
             const shape = record.hdr orelse return;
             const mine = self.groups.bits(&group, .mine) orelse Bitmap.empty;
-            if (!mine.isUnbounded() and mine.popcount() < shape.n) self.deferOnClaim(group, now, catalog);
+            if (mine.isUnbounded() or mine.popcount() >= shape.n) return;
+            if (reliableClaim(self, &group, now)) self.deferOnClaim(group, now, catalog);
         }
 
-        const Any = struct {
-            fn accepts(_: void, _: *const Self, _: PeerId) bool {
-                return true;
+        const Reliable = struct {
+            fn accepts(now: Timestamp, node: *const Self, q: PeerId) bool {
+                return !node.unreliable(q, now);
             }
         };
+
+        /// Whether a node that is not unreliable claims `group` whole: our
+        /// own repair is put off for the claim of no other.
+        fn reliableClaim(self: *const Self, group: *const GroupId, now: Timestamp) bool {
+            var claimants = self.peersOf(.{ .claims = group.* });
+            while (claimants.next()) |q| {
+                if (Reliable.accepts(now, self, q)) return true;
+            }
+            return false;
+        }
 
         /// Puts our decode off once for a claim, and verifies the claim by
         /// one ask of an index we lack (seacast.md 4.6 `defer_on_claim`).
@@ -561,7 +574,7 @@ pub fn Methods(comptime Self: type) type {
                 if (skip == 0) break i;
                 skip -= 1;
             } else unreachable;
-            const q = self.chooseOne(.{ .claims = group }, {}, Any.accepts) orelse return;
+            const q = self.chooseOne(.{ .claims = group }, now, Reliable.accepts) orelse return;
             const ask: Ask = .init(group, probe);
             const duty_at = record.reconsider_at orelse now;
             record.deferred = true;

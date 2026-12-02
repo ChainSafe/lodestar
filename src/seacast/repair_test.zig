@@ -130,7 +130,7 @@ test "a probe fails where it was written and its answer could be taken, and its 
         }
         switch (case) {
             .closed => {
-                w.node.disconnectPeer(w.node.peerHandle(2), w.now);
+                w.node.disconnectPeer(w.node.slots.stamp(2), w.now);
                 w.settle();
                 try testing.expectEqual(@as(?ProbeOutcome, .none), record.probe_ok);
                 try testing.expectEqual(@as(?types.Timestamp, duty_at), record.reconsider_at);
@@ -155,7 +155,7 @@ test "a probe fails where it was written and its answer could be taken, and its 
             // It claimed again, and then took its JOIN back.
             .left => {
                 w.holding(2, g, allBits(8), true);
-                w.node.onLeave(2, object_type);
+                w.node.onLeave(w.node.slots.stamp(2), object_type);
             },
         }
         try fireDuty(&w, g);
@@ -340,7 +340,7 @@ test "a sample this node has no room for, or nobody to ask, is no evidence of a 
         try sampled(&w, g, row);
         switch (lack) {
             .room => {},
-            .custodian => for ([_]PeerId{ 1, 3 }) |peer| w.node.disconnectPeer(w.node.peerHandle(peer), w.now),
+            .custodian => for ([_]PeerId{ 1, 3 }) |peer| w.node.disconnectPeer(w.node.slots.stamp(peer), w.now),
             .queue => for ([_]PeerId{ 1, 3 }) |peer| {
                 for (0..64) |_| {
                     if (!w.node.enqueue(peer, .fromHave(.initHolding(group(50), .singleton(0), false, false)), false)) break;
@@ -712,8 +712,8 @@ test "a peer answers for a sample only once the ask is written to it" {
     // marked for the scope, and nothing is held against it.
     const other = group(2);
     try w.linkAs(3, .derived);
-    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
-    w.node.disconnectPeer(w.node.peerHandle(2), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(1), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(2), w.now);
     w.settle();
     for (0..4096) |tag| {
         const holding: @import("message.zig").Have = .initHolding(group(@intCast(100 + tag % 100)), .singleton(1), false, false);
@@ -774,7 +774,7 @@ test "a claimant noted with a job is the job's: one that is disposed of leaves i
     const slot = w.node.verifying.get(chunk.cached_id).?.*;
     try testing.expectEqual(@as(u64, 2), w.node.verify_jobs.buf[slot].claimant.?.peerId());
     // The job goes unanswered with its sender.
-    w.node.disconnectPeer(w.node.peerHandle(3), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(3), w.now);
     try testing.expect(w.node.popUnverified() == .empty);
     try testing.expect(w.node.verifying.isEmpty() and w.node.verify_jobs.buf[slot].claimant == null);
     // A later job of the same chunk, from a third peer, passes nothing
@@ -877,9 +877,9 @@ test "the body of a chunk of an ended group is read where it answers a probe on 
     try w.node.endGroup(gone, w.now);
     try testing.expect(w.node.ended(&gone));
     const catalog = w.catalog();
-    try testing.expect(w.node.onChunkHead(2, &gone, index, null, w.now, catalog));
-    try testing.expect(!w.node.onChunkHead(1, &gone, index, null, w.now, catalog));
-    try testing.expect(!w.node.onChunkHead(2, &gone, (index + 1) % 8, null, w.now, catalog));
+    try testing.expect(w.node.onChunkHead(w.node.slots.stamp(2), &gone, index, null, w.now, catalog));
+    try testing.expect(!w.node.onChunkHead(w.node.slots.stamp(1), &gone, index, null, w.now, catalog));
+    try testing.expect(!w.node.onChunkHead(w.node.slots.stamp(2), &gone, (index + 1) % 8, null, w.now, catalog));
     try testing.expect(!w.recv(2, labChunk(gone, index, 0)));
     try testing.expect(record.probe_inconclusive);
     try fireDuty(&w, row);
@@ -1022,4 +1022,78 @@ test "a sample held back with no room in its scope keeps none behind it waiting,
     try testing.expect(calls < 16);
     try testing.expect(w.node.sample_armed.containsKey(.init(free, 0)));
     try testing.expectEqual(@as(usize, 3), w.node.held_samples.len - w.node.held_vacant);
+}
+
+test "a failed probe parks its claimant and is a strike on its record, though the offer the probe was listed under lapsed" {
+    var config = roomy();
+    config.offer_ttl = types.millis(500);
+    var w = try World.init(gpa, config);
+    defer w.deinit(gpa);
+    const g = group(1);
+    try later(&w, g, 2);
+    w.holding(2, g, allBits(8), true);
+    const record = w.node.groups.get(&g).?;
+    const ask: Ask = .init(g, record.probe.?);
+    try testing.expect(probeWritten(&w, 2));
+    try testing.expect(w.node.promises.get(ask, 2) != null and record.probe_sent);
+    // The offer the probe was listed under lapses before the promise is
+    // due: the promise is the claim's, and stays.
+    w.beat();
+    try testing.expect(w.node.promises.get(ask, 2) != null);
+    try testing.expect(!w.node.parked(2, &g, w.now));
+    try testing.expectEqual(@as(?ProbeOutcome, null), record.probe_ok);
+    try fireDuty(&w, g);
+    try testing.expectEqual(@as(?ProbeOutcome, .failed), record.probe_ok);
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+    try testing.expect(w.node.parked(2, &g, w.now));
+    try testing.expect(!w.node.inSet(.{ .claims = g }, 2));
+    try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
+    const account = w.node.accounts.at(w.node.accounts.bound(2).?);
+    try testing.expectEqual(@as(u8, 1), account.strikesAt(w.now, w.node.config.strike_decay));
+}
+
+test "no repair is put off for the claim of an unreliable node" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    const g = group(1);
+    try later(&w, g, 3);
+    for (0..w.node.config.unreliable_strikes) |_| w.node.strike(2, w.now);
+    try testing.expect(w.node.unreliable(2, w.now));
+    // Its claim is on record, and puts nothing off: no probe is made.
+    w.holding(2, g, allBits(8), true);
+    const record = w.node.groups.get(&g).?;
+    try testing.expect(w.node.inSet(.{ .claims = g }, 2));
+    try testing.expect(record.deferred == null and record.probe == null);
+    try testing.expect(!probeWritten(&w, 2));
+    // The claim of a node that keeps its promises does.
+    w.holding(3, g, allBits(8), true);
+    try testing.expect(record.deferred == true and record.probed.?.peerId() == 3);
+}
+
+test "a chunk of an ended group that names a root not installed answers no probe on its other axis" {
+    var w = try World.init(gpa, roomy());
+    defer w.deinit(gpa);
+    const column = group(1);
+    const row = group(9);
+    w.codec.cross_group = row;
+    w.domain.shaped = row;
+    w.domain.shape = .{ .n = 8, .k = 4 };
+    try later(&w, column, 2);
+    w.holding(2, row, allBits(8), true);
+    const record = w.node.groups.get(&row).?;
+    const index = record.probe.?;
+    try testing.expect(probeWritten(&w, 2));
+    // The claimant answers with the cell of a column that has ended, in a
+    // copy whose root nobody installed: this node could tell of the row,
+    // and the copy is one any peer can make.
+    w.codec.per_copy = true;
+    w.codec.roots[0] = @splat(0);
+    const gone = group(2);
+    try w.node.endGroup(gone, w.now);
+    try testing.expect(!w.recv(2, labChunk(gone, index, 7)));
+    try testing.expect(!record.probe_inconclusive);
+    try fireDuty(&w, row);
+    try testing.expectEqual(@as(?ProbeOutcome, .failed), record.probe_ok);
+    try testing.expect(w.node.parked(2, &row, w.now));
+    try testing.expectEqual(@as(usize, 0), w.penalties());
 }

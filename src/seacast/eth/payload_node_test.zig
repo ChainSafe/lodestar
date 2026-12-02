@@ -103,7 +103,7 @@ const Host = struct {
         };
         var rpc: Node.Rpc = .{};
         rpc.chunk = chunk;
-        if (self.node.onFrame(from, &rpc, now, self.parts.catalog()).chunk_kept) {
+        if (self.node.onFrame(self.node.slots.stamp(from), &rpc, now, self.parts.catalog()).chunk_kept) {
             try self.keep(frame);
         } else {
             gpa.free(frame);
@@ -211,9 +211,9 @@ const Net = struct {
         const sender = &self.hosts[from];
         const receiver = &self.hosts[to];
         for (0..256) |_| {
-            const peer = sender.node.nextWritablePeer() orelse break;
-            try testing.expectEqual(@as(PeerId, @intCast(to)), peer);
-            var rpc = switch (sender.node.nextToSend(peer, self.now, sender.parts.catalog())) {
+            const handle = sender.node.nextWritablePeer() orelse break;
+            try testing.expectEqual(@as(PeerId, @intCast(to)), handle.peerId());
+            var rpc = switch (sender.node.nextToSend(handle, self.now, sender.parts.catalog())) {
                 .send => |entry| entry.intoRpc(),
                 .again, .wait, .empty => continue,
             };
@@ -231,7 +231,7 @@ const Net = struct {
                     try receiver.receive(from, chunk.frame, self.now);
                 }
             }
-            if (!rpc.isEmpty()) _ = receiver.node.onFrame(from, &rpc, self.now, receiver.parts.catalog());
+            if (!rpc.isEmpty()) _ = receiver.node.onFrame(receiver.node.slots.stamp(from), &rpc, self.now, receiver.parts.catalog());
         }
     }
 
@@ -275,7 +275,7 @@ fn expectDelivery(options: Options) !void {
     }
 
     // The links: each subscribes, and each has the other in its mesh.
-    for (&net.hosts, 0..) |*host, i| try host.node.connectPeer(1 - i, true, net.now, host.parts.catalog());
+    for (&net.hosts, 0..) |*host, i| _ = try host.node.connectPeer(1 - i, true, net.now, host.parts.catalog());
     for (0..4) |_| try net.round();
     for (&net.hosts, 0..) |*host, i| {
         try testing.expect(host.node.isLinked(1 - i, payload.payload_type));
@@ -356,8 +356,8 @@ test "with the block installed after the chunks came" {
 fn chunksFor(host: *Host, peer: PeerId, now: Timestamp) !u32 {
     var indices: u32 = 0;
     for (0..256) |_| {
-        if (!host.node.hasPending(peer)) break;
-        const rpc = switch (host.node.nextToSend(peer, now, host.parts.catalog())) {
+        if (!host.node.hasPending(host.node.slots.stamp(peer))) break;
+        const rpc = switch (host.node.nextToSend(host.node.slots.stamp(peer), now, host.parts.catalog())) {
             .send => |entry| entry.intoRpc(),
             .again, .wait, .empty => continue,
         };
@@ -379,10 +379,10 @@ fn linkTwo(host: *Host, now: Timestamp) !void {
     const catalog = host.parts.catalog();
     host.node.start(now);
     for ([_]PeerId{ 0, 2 }) |peer| {
-        try host.node.connectPeer(peer, true, now, catalog);
+        _ = try host.node.connectPeer(peer, true, now, catalog);
         var rpc: Node.Rpc = .{};
         try rpc.joins.push(payload.topicJoin(payload.payload_type, fixtures.fork_digest));
-        _ = host.node.onFrame(peer, &rpc, now, catalog);
+        _ = host.node.onFrame(host.node.slots.stamp(peer), &rpc, now, catalog);
         try testing.expect(host.node.relationAdded(peer, payload.payload_type, 0, 0, now, catalog));
         _ = try chunksFor(host, peer, now);
     }
@@ -419,7 +419,7 @@ test "a copy that names a block not installed waits for that block: it is not fo
     try receiveNaming(&host, 0, &second, 1, now);
     try testing.expect(!host.node.accepted(&group, 1));
     try testing.expectEqual(@as(usize, 1), host.node.pending.len());
-    try testing.expect(host.node.tiedToRoot(0, .init(group, 1)));
+    try testing.expect(!host.node.tiedToRoot(0, .init(group, 1)));
     try testing.expectEqual(@as(u32, 0), try chunksFor(&host, 2, now));
     try testing.expectEqual(@as(u32, 0), try chunksFor(&host, 0, now));
     // The word on its group, which is told of already, does not let it in.

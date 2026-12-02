@@ -34,13 +34,13 @@ fn graft(w: *World, peer: PeerId, fam: FamilyId, colour: Colour, direction: Dire
         .answer = answer,
     };
     rpc.grafts.push(theirs) catch unreachable;
-    _ = w.node.onFrame(peer, &rpc, w.now, w.catalog());
+    _ = w.node.onFrame(w.node.slots.stamp(peer), &rpc, w.now, w.catalog());
 }
 
 fn prune(w: *World, peer: PeerId, fam: FamilyId, colour: Colour, direction: Direction) void {
     var rpc: Node.Rpc = .{};
     rpc.prunes.push(.{ .object_type = object_type, .family = fam, .colour = colour, .direction = direction }) catch unreachable;
-    _ = w.node.onFrame(peer, &rpc, w.now, w.catalog());
+    _ = w.node.onFrame(w.node.slots.stamp(peer), &rpc, w.now, w.catalog());
 }
 
 /// Fills `peer`'s queue with holdings, which are no relation's.
@@ -82,19 +82,19 @@ test "a join of a type not joined, or with another colour count or fork, leaves 
     // The peer's JOIN is answered with ours, once.
     var rpc: Node.Rpc = .{};
     try rpc.joins.push(ours);
-    _ = w.node.onFrame(1, &rpc, w.now, w.catalog());
+    _ = w.node.onFrame(w.node.slots.stamp(1), &rpc, w.now, w.catalog());
     try testing.expect(w.node.isLinked(1, object_type));
     try testing.expectEqual(@as(usize, 1), w.take(1).joins);
     var declared = ours;
     declared.interest = .declared;
-    _ = w.node.onFrame(1, &rpc, w.now, w.catalog());
+    _ = w.node.onFrame(w.node.slots.stamp(1), &rpc, w.now, w.catalog());
     rpc.joins.slice()[0] = declared;
-    _ = w.node.onFrame(1, &rpc, w.now, w.catalog());
+    _ = w.node.onFrame(w.node.slots.stamp(1), &rpc, w.now, w.catalog());
     try testing.expectEqual(@as(usize, 0), w.take(1).joins);
     try testing.expectEqual(types.InterestKind.declared, w.node.joinRecv(1, object_type).?.interest);
 
     // A JOIN on no connection is nothing.
-    _ = w.node.onFrame(2, &rpc, w.now, w.catalog());
+    _ = w.node.onFrame(w.node.slots.stamp(2), &rpc, w.now, w.catalog());
     w.node.onJoin(2, ours, w.catalog());
     try testing.expect(!w.node.isLinked(2, object_type));
 }
@@ -105,14 +105,14 @@ test "links follow the joins" {
     try linkAll(&w, 2);
     try testing.expectEqual(@as(usize, 2), w.node.countOf(w.node.links(object_type)));
     // Ours alone is no link.
-    try w.node.connectPeer(3, true, w.now, w.catalog());
+    _ = try w.node.connectPeer(3, true, w.now, w.catalog());
     try testing.expect(!w.node.isLinked(3, object_type));
     try testing.expectEqual(@as(usize, 1), w.take(3).joins);
     try w.join(3, w.policy.ourJoin(object_type));
     try testing.expect(w.node.isLinked(3, object_type));
     try testing.expectEqual(@as(usize, 0), w.take(3).joins);
 
-    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(1), w.now);
     var linked = w.node.peersOf(w.node.links(object_type));
     try testing.expectEqual(@as(?PeerId, 2), linked.next());
     try testing.expectEqual(@as(?PeerId, 3), linked.next());
@@ -126,7 +126,7 @@ test "a link waits for our join while a full queue owes it" {
     fillQueue(&w, 2);
     var rpc: Node.Rpc = .{};
     try rpc.joins.push(w.policy.ourJoin(object_type));
-    _ = w.node.onFrame(2, &rpc, w.now, w.catalog());
+    _ = w.node.onFrame(w.node.slots.stamp(2), &rpc, w.now, w.catalog());
     try testing.expect(w.node.joinSent(2, object_type) != null);
     try testing.expect(w.node.sends.joinOwed(2, object_type));
     try testing.expect(!w.node.isLinked(2, object_type));
@@ -450,8 +450,8 @@ test "a relation is kept only for a known family and colour of a type the link h
             try rpc.grafts.push(.{ .object_type = 9, .family = @intCast(fam), .colour = colour, .direction = .both });
             try rpc.prunes.push(.{ .object_type = 9, .family = @intCast(fam), .colour = colour, .direction = .both });
         }
-        _ = w.node.onFrame(1, &rpc, w.now, w.catalog());
-        _ = w.node.onFrame(2, &rpc, w.now, w.catalog());
+        _ = w.node.onFrame(w.node.slots.stamp(1), &rpc, w.now, w.catalog());
+        _ = w.node.onFrame(w.node.slots.stamp(2), &rpc, w.now, w.catalog());
         _ = w.take(1);
     }
     // The keys a direction holds are the policy's: two families of two
@@ -617,7 +617,7 @@ test "a join taken back ends the link and its relations" {
     _ = w.take(1);
     _ = w.take(2);
     try testing.expect(w.node.push_in.contains(relation) and w.node.push_out.contains(relation));
-    w.node.onLeave(1, object_type);
+    w.node.onLeave(w.node.slots.stamp(1), object_type);
     try testing.expect(!w.node.isLinked(1, object_type) and w.node.isLinked(2, object_type));
     // Its relations count no more, before the tables are cleared of them.
     try testing.expectEqual(@as(usize, 0), w.node.countOf(w.node.inPushers(object_type, 0, 0)));
@@ -677,7 +677,7 @@ test "a set of peers is read of the connections that are open" {
     try linkAll(&w, 3);
     for (1..4) |peer| graft(&w, @intCast(peer), 0, 0, .both, false);
     try testing.expectEqual(@as(usize, 3), w.node.countOf(w.node.inPushers(object_type, 0, 0)));
-    w.node.disconnectPeer(w.node.peerHandle(2), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(2), w.now);
     // The tables still hold the peer until they are cleared.
     try testing.expect(w.node.push_in.contains(.{ 2, object_type, 0, 0 }));
     try testing.expectEqual(@as(usize, 2), w.node.countOf(w.node.inPushers(object_type, 0, 0)));

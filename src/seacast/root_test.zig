@@ -113,7 +113,7 @@ test "a peer cannot overflow the tables" {
     // And the node goes on: its upkeep runs to the end, and what the peer
     // had it keep goes with the connection.
     w.beat();
-    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(1), w.now);
     w.settle();
     try testing.expect(w.node.named.isEmpty() and w.node.wanted_groups.isEmpty() and w.node.standing.isEmpty());
     try testing.expectEqual(@as(usize, 0), w.node.pairs.countOf(1));
@@ -170,7 +170,7 @@ test "a tie on a group the domain never tells of expires" {
     try testing.expect(w.node.tiedToRoot(1, .init(g, 0)));
     try testing.expect(w.node.groups.get(&g) == null);
     for (0..7) |_| w.beat();
-    try testing.expect(w.node.tied.isEmpty() and w.node.tied_bits.isEmpty());
+    try testing.expect(w.node.tied.isEmpty() and w.node.tied_of.isEmpty());
     try testing.expect(!w.node.tiedToRoot(1, .init(g, 0)));
     try testing.expect(w.node.pending.isEmpty() and w.node.buffers_kept == w.node.releases.len);
     try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .ties));
@@ -209,7 +209,7 @@ test "a sample's wait on a connection that closed parks nobody, though another h
     const g = group(1);
     w.node.sample(g, .singleton(3), w.now, w.catalog());
     try testing.expect(w.asksOf(1, g).has(3));
-    w.node.disconnectPeer(w.node.peerHandle(1), w.now);
+    w.node.disconnectPeer(w.node.slots.stamp(1), w.now);
     w.settle();
     try w.linkAs(1, .derived);
     _ = w.advance(w.policy.type_params.sample_retry, 64);
@@ -248,7 +248,7 @@ test "what is asked of a slow link is its share of the coded set" {
     defer w.deinit(gpa);
     w.codec.k = 4;
     try w.link(1);
-    w.node.setLinkSlow(1, true);
+    w.node.setLinkSlow(w.node.slots.stamp(1), true);
     const g = group(1);
     try testing.expect(w.recv(1, labChunk(g, 0, 0)));
     _ = w.take(1);
