@@ -1292,7 +1292,7 @@ pub const Store = struct {
     // --- on_attestation ---------------------------------------------------------------
 
     /// Spec `validate_on_attestation` without its last assertion, the one `onAttestation`
-    /// answers by queueing. An index 1 vote is accepted for a pre-Gloas block.
+    /// answers by queueing.
     pub fn validateOnAttestation(self: *const Store, data: *const AttestationData, is_from_block: bool) Error!void {
         const target = data.target;
         if (!is_from_block) {

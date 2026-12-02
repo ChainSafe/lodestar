@@ -384,7 +384,6 @@ export function initializeNativeForkChoice(
       justifiedCheckpoint: isFinalizedState ? state.currentJustifiedCheckpoint : justifiedCheckpoint,
       finalizedCheckpoint: isFinalizedState ? state.finalizedCheckpoint : finalizedCheckpoint,
       unfinalizedAncestors: isFinalizedState ? undefined : unfinalizedAncestors,
-      // A pre-Gloas block delivered the payload its state stands on
       payloadBlockHash: isPostGloasAnchor
         ? (anchorBid?.blockHash ?? null)
         : block.executionPayloadBlockHash === null
