@@ -1,8 +1,8 @@
 //! What the node asks of its host, and what it hands back (rules R3, R4).
 //!
 //! The host gives a catalog: a struct of three pointers, `codec`, `domain`
-//! and `policy`, to types of its own with the methods `assertCodec`,
-//! `assertDomain` and `assertPolicy` name. A method marked optional below
+//! and `policy`, to types of its own with the methods listed below
+//! (`Codec`, `Domain`, `Policy`). A method marked optional
 //! may be left out; `Dispatch` then answers as the protocol's default.
 //! Every method is synchronous, bounded, and calls nothing of the node.
 //!
@@ -169,39 +169,13 @@ pub const Families = InlineVec(FamilyId, collections.max_chunks);
 pub const LinkFloors = InlineVec(LinkFloor, collections.max_chunks);
 pub const RepairPeers = InlineVec(PeerId, collections.max_inline_peers);
 
-/// A slice of bytes, or a type with `len(*const Buffer) usize`.
-pub fn assertBuffer(comptime Buffer: type) void {
-    switch (@typeInfo(Buffer)) {
-        .pointer => |info| if (info.size != .slice) @compileError("a Buffer pointer must be a slice"),
-        .@"struct", .@"union", .@"enum" => requireMethod(Buffer, "len", 1, "Buffer"),
-        else => @compileError("Buffer must be a slice or a type with len()"),
-    }
-}
-
+/// The length of a buffer: a slice of bytes, or a type with
+/// `len(*const Buffer) usize`.
 pub fn bufferLen(comptime Buffer: type, buffer: *const Buffer) usize {
     return switch (@typeInfo(Buffer)) {
         .pointer => buffer.len,
         else => buffer.len(),
     };
-}
-
-fn requireMethod(comptime T: type, comptime name: []const u8, comptime params: usize, comptime part: []const u8) void {
-    if (!@hasDecl(T, name)) {
-        @compileError(part ++ " " ++ @typeName(T) ++ " lacks " ++ name ++ "()");
-    }
-    checkMethod(T, name, params, part);
-}
-
-fn optionalMethod(comptime T: type, comptime name: []const u8, comptime params: usize, comptime part: []const u8) void {
-    if (@hasDecl(T, name)) checkMethod(T, name, params, part);
-}
-
-fn checkMethod(comptime T: type, comptime name: []const u8, comptime params: usize, comptime part: []const u8) void {
-    const info = @typeInfo(@TypeOf(@field(T, name)));
-    if (info != .@"fn") @compileError(part ++ " " ++ @typeName(T) ++ "." ++ name ++ " is not a function");
-    if (info.@"fn".params.len != params) {
-        @compileError(part ++ " " ++ @typeName(T) ++ "." ++ name ++ " takes the wrong number of parameters");
-    }
 }
 
 /// What `codec.check` says of one copy of a chunk. `defer`: the copy names
@@ -229,154 +203,104 @@ pub const Deadline = union(enum) {
     }
 };
 
-/// The networking mechanics of the object types (`TypeCodec`). With `Chunk`
-/// for `ChunkMsg(Buffer)`:
-///
-/// - `shape(*const Codec, *const Chunk) ?Shape`
-/// - `check(*const Codec, *const Chunk) bool` or `Check`: level 1 but the
-///   proof, of this copy. `Check.defer` names what the copy waits for.
-/// - `checkProof(*Codec, *const Chunk) ValidationResult`: `pending` to have
-///   it checked off the chunk path (`popUnverified`, `onValidated`).
-/// - `headerId(*const Codec, *const Chunk) Bytes32`
-/// - `context(*const Codec, *const Chunk) []const u8`
-/// - optional `project(*const Codec, *const Chunk) Projected`
-/// - optional `cross(*const Codec, *const GroupId, u32) Projected`
-/// - optional `wireSize(*const Codec, *const Chunk, first_of_group: bool) usize`:
-///   what a write of the chunk takes of the window, the bytes the binding
-///   puts on the wire for it. Left out: `Chunk.wire_len`, which the host
-///   gives with the chunk or later (`Node.setWireLen`), or the frame's
-///   length where it gave none.
-/// - optional `maxFrameLen(*const Codec, TypeId) ?usize`: the most a frame
-///   of a chunk of the type takes in its buffer. What the node keeps free
-///   for the answer to each ask it has out; without it, or null,
-///   `chunk_bytes`.
-///
-/// Level 2 is the host's: it runs on a `DecodeJob` and answers `onDecoded`.
-pub fn assertCodec(comptime Codec: type) void {
-    requireMethod(Codec, "shape", 2, "codec");
-    requireMethod(Codec, "check", 2, "codec");
-    requireMethod(Codec, "checkProof", 2, "codec");
-    requireMethod(Codec, "headerId", 2, "codec");
-    requireMethod(Codec, "context", 2, "codec");
-    optionalMethod(Codec, "project", 2, "codec");
-    optionalMethod(Codec, "cross", 3, "codec");
-    optionalMethod(Codec, "wireSize", 3, "codec");
-    optionalMethod(Codec, "maxFrameLen", 2, "codec");
-}
+// The networking mechanics of the object types (`TypeCodec`). With `Chunk`
+// for `ChunkMsg(Buffer)`:
+//
+// - `shape(*const Codec, *const Chunk) ?Shape`
+// - `check(*const Codec, *const Chunk) Check`: level 1 but the proof, of
+//   this copy. `Check.defer` names what the copy waits for.
+// - `checkProof(*Codec, *const Chunk) ValidationResult`: `pending` to have
+//   it checked off the chunk path (`popUnverified`, `onValidated`).
+// - `headerId(*const Codec, *const Chunk) Bytes32`
+// - `context(*const Codec, *const Chunk) []const u8`
+// - optional `project(*const Codec, *const Chunk) Projected`
+// - optional `cross(*const Codec, *const GroupId, u32) Projected`
+// - optional `wireSize(*const Codec, *const Chunk, first_of_group: bool) usize`:
+//   what a write of the chunk takes of the window, the bytes the binding
+//   puts on the wire for it. Left out: `Chunk.wire_len`, which the host
+//   gives with the chunk or later (`Node.setWireLen`), or the frame's
+//   length where it gave none.
+// - optional `maxFrameLen(*const Codec, TypeId) ?usize`: the most a frame
+//   of a chunk of the type takes in its buffer. What the node keeps free
+//   for the answer to each ask it has out; without it, or null,
+//   `chunk_bytes`.
+//
+// Level 2 is the host's: it runs on a `DecodeJob` and answers `onDecoded`.
 
-/// What a group belongs to, and whether that is authentic (`Domain`):
-///
-/// - `authenticate(*Domain, *const GroupId, header_id: *const Bytes32, context: []const u8) ValidationResult`:
-///   `accept`, `reject`, `defer` (then `onGroupsAuthenticated`) or `ignore`.
-///   `defer`: the node cannot tell yet, and the sender has answered what
-///   it was asked. `ignore`: the chunk is of nothing the node takes part
-///   in; nobody is blamed for it, and it answers nothing the node asked.
-/// - `authenticable(*const Domain, *const GroupId) bool`
-/// - optional `deadline(*const Domain, *const GroupId, context: []const u8) ?Timestamp`
-///   or `Deadline`. Null is `Deadline.none`: a type whose groups have a
-///   live window answers `Deadline`, and `outside` for one not in it.
-/// - optional `sampleScope(*const Domain, *const GroupId) GroupId`
-/// - optional `shapeByGroup(*const Domain, *const GroupId) ?Shape`
-///
-/// What the node takes for granted of a domain whose groups a block
-/// commits (seacast-lite.md 4.2). The node asks `authenticate` once a
-/// group; of every copy it asks `codec.check`, which decides by the root
-/// the copy names:
-///
-/// 1. `authenticate` accepts a group only if its key is the one it
-///    recomputes from a descriptor that a block installed at the group's
-///    slot commits. `header_id` and `context` tell it where to look; it
-///    takes no key, and no part of one, from the chunk's header.
-/// 2. `codec.check` answers of the copy. One that names a root not
-///    installed is `defer` on that root, the copy's authority: it is kept
-///    waiting, not stored, forwarded or acknowledged, whatever is known of
-///    its group, until the host says the root is installed
-///    (`Node.onAuthorityInstalled`) or its time is up. One that names an
-///    installed root that does not commit the group at its slot is
-///    `reject`. The node asks again when a proof checked off the chunk
-///    path comes back, and acts on that answer.
-/// 3. An `accept` holds for as long as the node keeps the group's record:
-///    a host whose block leaves the chain calls `endGroup` for the groups
-///    that block alone committed. From that call on no job handed out for
-///    the group is acted on, whether or not the node had room to clear
-///    the group away (`Node.endGroup`).
-/// 4. `codec.check` and `codec.checkProof` bind every frame to the group's
-///    key: a frame that passes both is a chunk of the object the key
-///    commits to, whatever else its header says.
-/// 5. `deadline` depends on the group's slot and nothing else of the
-///    chunk: every chunk of a group gives the same one. A slot outside the
-///    live window is `Deadline.outside`, whether or not its block is
-///    installed, and nothing of the group is kept.
-///
-/// A type whose `check` answers `bool`, or never `defer`, is decided by
-/// the group alone, as its domain tells of it.
-pub fn assertDomain(comptime Domain: type) void {
-    requireMethod(Domain, "authenticate", 4, "domain");
-    requireMethod(Domain, "authenticable", 2, "domain");
-    optionalMethod(Domain, "deadline", 3, "domain");
-    optionalMethod(Domain, "sampleScope", 2, "domain");
-    optionalMethod(Domain, "shapeByGroup", 2, "domain");
-}
+// What a group belongs to, and whether that is authentic (`Domain`):
+//
+// - `authenticate(*Domain, *const GroupId, header_id: *const Bytes32, context: []const u8) ValidationResult`:
+//   `accept`, `reject`, `defer` (then `onGroupsAuthenticated`) or `ignore`.
+//   `defer`: the node cannot tell yet, and the sender has answered what
+//   it was asked. `ignore`: the chunk is of nothing the node takes part
+//   in; nobody is blamed for it, and it answers nothing the node asked.
+// - `authenticable(*const Domain, *const GroupId) bool`
+// - optional `deadline(*const Domain, *const GroupId, context: []const u8) Deadline`:
+//   `outside` for a group not in the type's live window.
+// - optional `sampleScope(*const Domain, *const GroupId) GroupId`
+// - optional `shapeByGroup(*const Domain, *const GroupId) ?Shape`
+//
+// What the node takes for granted of a domain whose groups a block
+// commits (seacast-lite.md 4.2). The node asks `authenticate` once a
+// group; of every copy it asks `codec.check`, which decides by the root
+// the copy names:
+//
+// 1. `authenticate` accepts a group only if its key is the one it
+//    recomputes from a descriptor that a block installed at the group's
+//    slot commits. `header_id` and `context` tell it where to look; it
+//    takes no key, and no part of one, from the chunk's header.
+// 2. `codec.check` answers of the copy. One that names a root not
+//    installed is `defer` on that root, the copy's authority: it is kept
+//    waiting, not stored, forwarded or acknowledged, whatever is known of
+//    its group, until the host says the root is installed
+//    (`Node.onAuthorityInstalled`) or its time is up. One that names an
+//    installed root that does not commit the group at its slot is
+//    `reject`. The node asks again when a proof checked off the chunk
+//    path comes back, and acts on that answer.
+// 3. An `accept` holds for as long as the node keeps the group's record:
+//    a host whose block leaves the chain calls `endGroup` for the groups
+//    that block alone committed. From that call on no job handed out for
+//    the group is acted on, whether or not the node had room to clear
+//    the group away (`Node.endGroup`).
+// 4. `codec.check` and `codec.checkProof` bind every frame to the group's
+//    key: a frame that passes both is a chunk of the object the key
+//    commits to, whatever else its header says.
+// 5. `deadline` depends on the group's slot and nothing else of the
+//    chunk: every chunk of a group gives the same one. A slot outside the
+//    live window is `Deadline.outside`, whether or not its block is
+//    installed, and nothing of the group is kept.
+//
+// A type whose `check` never answers `defer` is decided by the group
+// alone, as its domain tells of it.
 
-/// What this node takes part in and how (`Policy`):
-///
-/// - `joinedTypes(*const Policy) []const TypeId`: at most `max_joined_types`.
-/// - `params(*const Policy, TypeId) *const TypeParams`: asked of joined types only.
-/// - `ourJoin(*const Policy, TypeId) Join`: asked of joined types only.
-/// - `tiebreak(*const Policy, *const ChunkId, PeerId) u64`
-/// - `nodeId(*const Policy, PeerId) NodeId`
-/// - optional `family(*const Policy, *const GroupId) FamilyId`
-/// - optional `families(*const Policy, TypeId) Families`: every family of the
-///   type, those of `familiesWithDuty` among them. A relation is kept for
-///   these alone, so their number times the type's `M`, over the joined
-///   types, is at most `max_relation_keys`: asserted when a peer connects
-///   and at every upkeep.
-/// - optional `derivedInterest(*const Policy, *const GroupId, ?Shape, PeerId, *const NodeId, *const Join) Bitmap`
-/// - optional `ownInterest(*const Policy, *const GroupId) Bitmap`
-/// - optional `familiesWithDuty(*const Policy, TypeId) Families`
-/// - optional `wantsFamily(*const Policy, TypeId, FamilyId) bool`
-/// - optional `holdsFamily(*const Policy, TypeId, FamilyId, PeerId, *const NodeId, *const Join) bool`
-/// - optional `highCustody(*const Policy, TypeId, *const Join) bool`
-/// - optional `linkFloors(*const Policy, TypeId) LinkFloors`
-/// - optional `dutyFor(*const Policy, *const GroupId) Duty`
-/// - optional `decodeAtK(*const Policy, *const GroupId) bool`
-/// - optional `decodeLater(*Policy, *const GroupId, draw: u64) ?Duration`:
-///   `draw` is the node's, for a jitter.
-/// - optional `repairTo(*const Policy, *const GroupId) ?RepairPeers`
-pub fn assertPolicy(comptime Policy: type) void {
-    requireMethod(Policy, "joinedTypes", 1, "policy");
-    requireMethod(Policy, "params", 2, "policy");
-    requireMethod(Policy, "ourJoin", 2, "policy");
-    requireMethod(Policy, "tiebreak", 3, "policy");
-    requireMethod(Policy, "nodeId", 2, "policy");
-    optionalMethod(Policy, "family", 2, "policy");
-    optionalMethod(Policy, "families", 2, "policy");
-    optionalMethod(Policy, "derivedInterest", 6, "policy");
-    optionalMethod(Policy, "ownInterest", 2, "policy");
-    optionalMethod(Policy, "familiesWithDuty", 2, "policy");
-    optionalMethod(Policy, "wantsFamily", 3, "policy");
-    optionalMethod(Policy, "holdsFamily", 6, "policy");
-    optionalMethod(Policy, "highCustody", 3, "policy");
-    optionalMethod(Policy, "linkFloors", 2, "policy");
-    optionalMethod(Policy, "dutyFor", 2, "policy");
-    optionalMethod(Policy, "decodeAtK", 2, "policy");
-    optionalMethod(Policy, "decodeLater", 3, "policy");
-    optionalMethod(Policy, "repairTo", 2, "policy");
-}
+// What this node takes part in and how (`Policy`):
+//
+// - `joinedTypes(*const Policy) []const TypeId`: at most `max_joined_types`.
+// - `params(*const Policy, TypeId) *const TypeParams`: asked of joined types only.
+// - `ourJoin(*const Policy, TypeId) Join`: asked of joined types only.
+// - `tiebreak(*const Policy, *const ChunkId, PeerId) u64`
+// - `nodeId(*const Policy, PeerId) NodeId`
+// - optional `family(*const Policy, *const GroupId) FamilyId`
+// - optional `families(*const Policy, TypeId) Families`: every family of the
+//   type, those of `familiesWithDuty` among them. A relation is kept for
+//   these alone, so their number times the type's `M`, over the joined
+//   types, is at most `max_relation_keys`: asserted when a peer connects
+//   and at every upkeep.
+// - optional `derivedInterest(*const Policy, *const GroupId, ?Shape, PeerId, *const NodeId, *const Join) Bitmap`
+// - optional `ownInterest(*const Policy, *const GroupId) Bitmap`
+// - optional `familiesWithDuty(*const Policy, TypeId) Families`
+// - optional `wantsFamily(*const Policy, TypeId, FamilyId) bool`
+// - optional `holdsFamily(*const Policy, TypeId, FamilyId, PeerId, *const NodeId, *const Join) bool`
+// - optional `highCustody(*const Policy, TypeId, *const Join) bool`
+// - optional `linkFloors(*const Policy, TypeId) LinkFloors`
+// - optional `dutyFor(*const Policy, *const GroupId) Duty`
+// - optional `decodeAtK(*const Policy, *const GroupId) bool`
+// - optional `decodeLater(*Policy, *const GroupId, draw: u64) ?Duration`:
+//   `draw` is the node's, for a jitter.
+// - optional `repairTo(*const Policy, *const GroupId) ?RepairPeers`
 
 fn PartOf(comptime CatalogType: type, comptime name: []const u8) type {
-    if (!@hasField(CatalogType, name)) @compileError("a catalog has a field " ++ name);
-    const info = @typeInfo(@FieldType(CatalogType, name));
-    if (info != .pointer or info.pointer.size != .one) {
-        @compileError("catalog." ++ name ++ " is a pointer to the host's type");
-    }
-    return info.pointer.child;
-}
-
-pub fn assertCatalog(comptime CatalogType: type) void {
-    assertCodec(PartOf(CatalogType, "codec"));
-    assertDomain(PartOf(CatalogType, "domain"));
-    assertPolicy(PartOf(CatalogType, "policy"));
+    return @typeInfo(@FieldType(CatalogType, name)).pointer.child;
 }
 
 /// The catalog of three host types.
@@ -392,9 +316,6 @@ pub fn Catalog(comptime Codec: type, comptime Domain: type, comptime Policy: typ
 /// no host method unless the node has joined the type (rule R8): for
 /// another the answer is the one that keeps nothing and sends nothing.
 pub fn Dispatch(comptime Buffer: type, comptime CatalogType: type) type {
-    comptime assertBuffer(Buffer);
-    comptime assertCatalog(CatalogType);
-
     return struct {
         pub const Chunk = message.ChunkMsg(Buffer);
         const Codec = PartOf(CatalogType, "codec");
@@ -438,9 +359,7 @@ pub fn Dispatch(comptime Buffer: type, comptime CatalogType: type) type {
 
         pub fn check(catalog: CatalogType, chunk: *const Chunk) Check {
             if (!joined(catalog, chunk.group.type_id)) return .reject;
-            const told = catalog.codec.check(chunk);
-            if (@TypeOf(told) == Check) return told;
-            return if (told) .accept else .reject;
+            return catalog.codec.check(chunk);
         }
 
         pub fn checkProof(catalog: CatalogType, chunk: *const Chunk) ValidationResult {
@@ -513,9 +432,7 @@ pub fn Dispatch(comptime Buffer: type, comptime CatalogType: type) type {
 
         pub fn deadline(catalog: CatalogType, group: *const GroupId, group_context: []const u8) Deadline {
             if (!@hasDecl(Domain, "deadline") or !joined(catalog, group.type_id)) return .none;
-            const told = catalog.domain.deadline(group, group_context);
-            if (@TypeOf(told) == Deadline) return told;
-            return if (told) |end| .{ .at = end } else .none;
+            return catalog.domain.deadline(group, group_context);
         }
 
         pub fn sampleScope(catalog: CatalogType, group: *const GroupId) GroupId {

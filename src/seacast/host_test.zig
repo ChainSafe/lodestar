@@ -89,8 +89,8 @@ const WideCodec = struct {
     pub fn shape(_: *const WideCodec, _: *const message.ChunkMsg([]const u8)) ?types.Shape {
         return null;
     }
-    pub fn check(_: *const WideCodec, _: *const message.ChunkMsg([]const u8)) bool {
-        return true;
+    pub fn check(_: *const WideCodec, _: *const message.ChunkMsg([]const u8)) host.Check {
+        return .accept;
     }
     pub fn checkProof(_: *WideCodec, _: *const message.ChunkMsg([]const u8)) types.ValidationResult {
         return .accept;
@@ -130,13 +130,4 @@ test "a codec's own methods are used, and what it projects is cut to what can be
     try testing.expectEqual(@as(usize, 112), Dw.wireSize(catalog, &chunk, true));
     try testing.expectEqual(@as(usize, 12), Dw.wireSize(catalog, &chunk, false));
     try testing.expectEqual(@as(usize, 12), host.bufferLen([]const u8, &chunk.frame));
-}
-
-test "the parts of the test catalog pass the checks" {
-    comptime host.assertCodec(support.Codec);
-    comptime host.assertDomain(support.Domain);
-    comptime host.assertPolicy(support.Policy);
-    comptime host.assertCatalog(support.Catalog);
-    comptime host.assertBuffer(support.TestBuffer);
-    comptime host.assertBuffer([]const u8);
 }

@@ -51,8 +51,8 @@ pub const Codec = struct {
         return .{ .n = self.n, .k = self.k };
     }
 
-    pub fn check(self: *const Codec, chunk: *const Chunk) bool {
-        return chunk.index < self.n;
+    pub fn check(self: *const Codec, chunk: *const Chunk) host.Check {
+        return if (chunk.index < self.n) .accept else .reject;
     }
 
     pub fn checkProof(self: *Codec, _: *const Chunk) ValidationResult {
@@ -81,8 +81,8 @@ pub const Domain = struct {
         return self.verdict != .@"defer";
     }
 
-    pub fn deadline(self: *const Domain, _: *const GroupId, _: []const u8) ?Timestamp {
-        return self.ends_at;
+    pub fn deadline(self: *const Domain, _: *const GroupId, _: []const u8) host.Deadline {
+        return if (self.ends_at) |end| .{ .at = end } else .none;
     }
 };
 
@@ -135,8 +135,8 @@ pub const RichCodec = struct {
         return .{ .n = self.n, .k = self.k };
     }
 
-    pub fn check(self: *const RichCodec, chunk: *const Chunk) bool {
-        return chunk.index < self.n;
+    pub fn check(self: *const RichCodec, chunk: *const Chunk) host.Check {
+        return if (chunk.index < self.n) .accept else .reject;
     }
 
     pub fn checkProof(_: *RichCodec, _: *const Chunk) ValidationResult {

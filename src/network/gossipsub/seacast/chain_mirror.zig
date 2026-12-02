@@ -1,5 +1,5 @@
 //! What the SEACAST payload type asks of the chain (`seacast.eth.payload`
-//! `assertChain`), answered from tables the network thread owns: a ring of the
+//! "PayloadHost"), answered from tables the network thread owns: a ring of the
 //! blocks the host installed, the groups admitted, the slot clock and the node
 //! id of each core peer id.
 //!
@@ -255,10 +255,6 @@ pub const ChainMirror = struct {
         self.next_group = (self.next_group + 1) % self.groups.len;
     }
 };
-
-comptime {
-    payload.assertChain(ChainMirror);
-}
 
 test {
     _ = @import("chain_mirror_test.zig");

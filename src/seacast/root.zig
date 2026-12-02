@@ -33,7 +33,6 @@ pub const Want = message.Want;
 pub const Cancelled = host.Cancelled;
 pub const Catalog = host.Catalog;
 pub const FrameResult = host.FrameResult;
-pub const assertDomain = host.assertDomain;
 
 pub const Node = node.Node;
 

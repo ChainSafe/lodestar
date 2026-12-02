@@ -199,26 +199,17 @@ pub const Commitment = union(enum) {
     committed: struct { slot: u64, group_id: Bytes32 },
 };
 
-/// What the payload asks of the chain (`PayloadHost`). Every method is
-/// synchronous, bounded, and calls nothing of the node. A root, a key and a
-/// slot it is asked of may be a peer's: any value at all.
-///
-/// - `commitment(*const Chain, beacon_block_root: *const Bytes32) Commitment`
-/// - `commits(*const Chain, key: *const Bytes32) bool`: whether an installed
-///   block commits the group of this key.
-/// - `deadline(*const Chain, slot: u64) ?Timestamp`: when the slot leaves
-///   the live window. Null: it is outside it, and nothing of a group of
-///   the slot is kept, whether or not its block is installed.
-/// - `nodeId(*const Chain, PeerId) NodeId`
-pub fn assertChain(comptime Chain: type) void {
-    inline for (.{ .{ "commitment", 2 }, .{ "commits", 2 }, .{ "deadline", 2 }, .{ "nodeId", 2 } }) |method| {
-        if (!@hasDecl(Chain, method[0])) @compileError("chain " ++ @typeName(Chain) ++ " lacks " ++ method[0] ++ "()");
-        const info = @typeInfo(@TypeOf(@field(Chain, method[0])));
-        if (info != .@"fn" or info.@"fn".params.len != method[1]) {
-            @compileError("chain " ++ @typeName(Chain) ++ "." ++ method[0] ++ " is not a function of its parameters");
-        }
-    }
-}
+// What the payload asks of the chain (`PayloadHost`). Every method is
+// synchronous, bounded, and calls nothing of the node. A root, a key and a
+// slot it is asked of may be a peer's: any value at all.
+//
+// - `commitment(*const Chain, beacon_block_root: *const Bytes32) Commitment`
+// - `commits(*const Chain, key: *const Bytes32) bool`: whether an installed
+//   block commits the group of this key.
+// - `deadline(*const Chain, slot: u64) ?Timestamp`: when the slot leaves
+//   the live window. Null: it is outside it, and nothing of a group of
+//   the slot is kept, whether or not its block is installed.
+// - `nodeId(*const Chain, PeerId) NodeId`
 
 pub const DecodeError = error{
     /// No chunk, or one whose frame does not split or is not of the group
@@ -230,9 +221,6 @@ pub const DecodeError = error{
 /// of bytes, or a type with `bytes(*const Buffer) []const u8` beside the
 /// `len` the node asks for: the whole frame.
 pub fn Codec(comptime Buffer: type, comptime Chain: type) type {
-    comptime host.assertBuffer(Buffer);
-    comptime assertChain(Chain);
-
     return struct {
         chain: *const Chain,
         object_type: TypeId = payload_type,
@@ -462,8 +450,6 @@ pub fn Codec(comptime Buffer: type, comptime Chain: type) type {
 /// The payload's domain: a group is authentic where an installed block's
 /// bid commits its descriptor at the block's slot.
 pub fn Domain(comptime Chain: type) type {
-    comptime assertChain(Chain);
-
     return struct {
         chain: *const Chain,
         object_type: TypeId = payload_type,
@@ -524,8 +510,6 @@ pub fn topicJoin(object_type: TypeId, fork_digest: ForkDigest) Join {
 
 /// The payload's policy: one type, joined on every link.
 pub fn Policy(comptime Chain: type) type {
-    comptime assertChain(Chain);
-
     return struct {
         chain: *const Chain,
         joined: [1]TypeId = .{payload_type},

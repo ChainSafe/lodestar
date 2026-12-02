@@ -53,10 +53,6 @@ pub const DevnetFirstSeenDomain = struct {
     }
 };
 
-comptime {
-    seacast.assertDomain(DevnetFirstSeenDomain);
-}
-
 test {
     _ = @import("devnet_domain_test.zig");
 }

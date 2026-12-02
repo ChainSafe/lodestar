@@ -171,7 +171,6 @@ test "the wire's lengths" {
     try testing.expectEqual(@as(usize, 135), payload.chunk_fixed);
     try testing.expectEqual(@as(usize, 33_351), payload.max_frame_bytes);
     try testing.expectEqual(@as(usize, 56), payload.message_id_bytes);
-    comptime host.assertCatalog(Parts.Catalog);
 }
 
 test "a frame is the SSZ of Chunk, field by field, and its id the group's key, its index and its content id" {
@@ -889,7 +888,6 @@ test "a buffer that is a handle is read through its bytes" {
     var fixture = try Fixture.init(40_000);
     defer fixture.deinit();
     const HandleCodec = payload.Codec(Handle, TestChain);
-    comptime host.assertCatalog(payload.Parts(Handle, TestChain).Catalog);
     var codec = HandleCodec.init(fixture.chain, topic);
     const good = &fixture.frames.chunks[1];
     const chunk = codec.read(.{ .at = good.frame.ptr, .size = @intCast(good.frame.len) }, 0).?;

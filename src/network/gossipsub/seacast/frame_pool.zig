@@ -359,10 +359,6 @@ pub const FramePool = struct {
     }
 };
 
-comptime {
-    seacast.host.assertBuffer(Buffer);
-}
-
 test {
     _ = @import("frame_pool_test.zig");
 }
