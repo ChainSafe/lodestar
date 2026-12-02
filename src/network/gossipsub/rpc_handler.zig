@@ -207,8 +207,8 @@ fn onIwant(self: *Gossipsub, index: u16, iwant: protobuf.IdList, now: Now) void 
     var it = iwant.ids();
     while (it.next() catch return) |id_bytes| {
         if (examined >= constants.max_iwant_ids_per_rpc) break;
-        if (self.seacast != null and seacast_control.isSeacast(id_bytes)) continue;
         examined += 1;
+        if (self.seacast != null and seacast_control.isSeacast(id_bytes)) continue;
         if (id_bytes.len != constants.message_id_length) continue;
         const id: MessageId = id_bytes[0..constants.message_id_length].*;
         const outcome: IwantOutcome = switch (self.messages.serve(&self.sessions.rows[index].io.tx, self.logical(index), id, Gossipsub.delivery_limits, now.millis())) {
