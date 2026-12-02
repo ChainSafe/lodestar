@@ -1306,7 +1306,14 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
               metrics?.opPool.payloadAttestationPool.gossipInsertOutcome.inc({insertOutcome});
             }
           } catch (e) {
-            logger.debug("Error adding to payloadAttestation pool", {}, e as Error);
+            logger.debug(
+              "Error adding to payloadAttestation pool",
+              {
+                slot: payloadAttestationMessage.data.slot,
+                root: toRootHex(payloadAttestationMessage.data.beaconBlockRoot),
+              },
+              e as Error
+            );
           }
 
           // Gossip accepts adjacent slots within the clock disparity but fork choice only counts the current slot
