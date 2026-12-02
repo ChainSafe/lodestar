@@ -20,6 +20,8 @@ pub fn gossip(chain: *const ChainConfig) !gossip_options.Options {
     const slot_ms = chain.SLOT_DURATION_MS;
     if (slot_ms == 0 or slot_ms > 86_400_000) return error.InvalidNetworkConfig;
     const epoch_ms = slot_ms * p.SLOTS_PER_EPOCH;
+    var topic_params: [topics.kind_count]score.TopicPolicy = @splat(.{ .params = unscored });
+    topic_params[@intFromEnum(Kind.execution_payload_segment)] = .{ .params = segmentScore(slot_ms) };
     return .{
         .heartbeat_interval_ms = 700,
         .iwant_followup_ms = 12_000,
@@ -43,7 +45,7 @@ pub fn gossip(chain: *const ChainConfig) !gossip_options.Options {
             .decay_to_zero = 0.01,
             .topic = .{ .weight = 0 },
         },
-        .topic_params = @splat(.{ .params = unscored }),
+        .topic_params = topic_params,
     };
 }
 
@@ -123,6 +125,41 @@ const plan: [limits.kind_count]Plan = blk: {
     for (entries) |entry| result[@intFromEnum(entry[0])] = .{ .items = entry[1], .mib = entry[2], .execution_items = entry[3], .execution_bytes = entry[4] };
     break :blk result;
 };
+
+/// The most a peer's topics add to its score with the host's weights: the cap of time in
+/// mesh and of first deliveries, over the weights of every scored kind
+/// (`scoringParameters.ts` `maxPositiveScore`).
+const max_positive_score: f64 = (10.0 + 40.0) * 2.85;
+/// The weight of the execution payload's topic, whose segments these are.
+const segment_weight: f64 = 0.5;
+
+/// The execution payload segment topic, which no host configures. An invalid message
+/// costs what it does on the other topics: one takes back the most a peer's topics add.
+/// A chunk reaches few of a mesh by design and never enters the stock message path, so
+/// nothing is scored for what is delivered, first or in the mesh.
+fn segmentScore(slot_ms: u64) score.TopicParams {
+    const mesh_cap: f64 = 3_600_000.0 / @as(f64, @floatFromInt(slot_ms));
+    const invalid_decay_intervals: f64 = 50 * p.SLOTS_PER_EPOCH;
+    return .{
+        .weight = segment_weight,
+        .time_in_mesh_weight = 10.0 / mesh_cap,
+        .time_in_mesh_cap = mesh_cap,
+        .time_in_mesh_quantum_ms = slot_ms,
+        .first_delivery_weight = 0,
+        .first_delivery_cap = 0,
+        .first_delivery_decay = 0,
+        .mesh_delivery_weight = 0,
+        .mesh_delivery_threshold = 0,
+        .mesh_delivery_cap = 0,
+        .mesh_delivery_decay = 0,
+        .mesh_delivery_activation_ms = 0,
+        .mesh_delivery_window_ms = 0,
+        .mesh_failure_weight = 0,
+        .mesh_failure_decay = 0,
+        .invalid_weight = -max_positive_score / segment_weight,
+        .invalid_decay = std.math.pow(f64, 0.01, 1.0 / invalid_decay_intervals),
+    };
+}
 
 const unscored: score.TopicParams = .{
     .weight = 0,

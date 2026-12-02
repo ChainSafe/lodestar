@@ -25,8 +25,9 @@ pub const DevnetFirstSeenDomain = struct {
         _ = header_id;
         if (group.type_id != self.object_type or group.index != 0) return .reject;
         const named = payload.Context.fromBytes(group_context) orelse return .reject;
+        // A peer that has not the block cannot tell, and passes the chunk on in good faith.
         if (self.chain.blockSlot(&named.beacon_block_root)) |slot| {
-            if (slot != named.slot) return .reject;
+            if (slot != named.slot) return .ignore;
         }
         if (self.chain.admitted(&group.key)) return .accept;
         if (self.chain.deadline(named.slot) == null) return .ignore;

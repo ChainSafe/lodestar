@@ -990,3 +990,91 @@ test "the node's timers are held for unread input no longer than the hold, and n
     binding.turnEnded(inSlot(10, 401), false);
     try testing.expectEqual(inSlot(10, 401).nanos(), binding.timers_ns);
 }
+
+const application_policy = @import("../application_policy.zig");
+const beacon_config = @import("config");
+
+test "under the application's score policy an invalid segment message lowers its sender's score and what an honest peer sends does not" {
+    const old_segment = "/eth2/05060708/execution_payload_segment/ssz_snappy";
+    var earlier = topic_fixture.segments(.{ 5, 6, 7, 8 });
+    var current = topic_fixture.segments(digest);
+    earlier.epoch = 0;
+    current.epoch = 1;
+    const policy = [_]@import("topic_policy.zig").Boundary{ earlier, current };
+    var options = try application_policy.gossip(&beacon_config.mainnet.config.chain);
+    options.random_seed = 1;
+    options.connected_capacity = 4;
+    options.topic_policy = &policy;
+    options.seacast = enabled;
+    options.seacast.?.domain = .devnet_first_seen;
+    options.initial_slot = 10 * @import("preset").preset.SLOTS_PER_EPOCH;
+    const slot = options.initial_slot;
+
+    var g = try Gossipsub.init(testing.allocator, options);
+    defer g.deinit();
+    const binding = g.seacast.?;
+    defer binding.audit();
+    try test_support.subscribe(&g, segment_topic);
+    try test_support.subscribe(&g, old_segment);
+    try testing.expectEqual(g.overlay.findTopic(segment_topic).?, binding.topic);
+    const params = g.peers.scores.topic_params[binding.topic];
+    try testing.expect(params.weight > 0 and params.invalid_weight < 0);
+    try testing.expectEqual(@as(f64, 0), params.mesh_delivery_weight + params.mesh_failure_weight + params.first_delivery_weight);
+    // One invalid message takes back the most a peer's topics add under the host's weights.
+    try testing.expectApproxEqAbs(@as(f64, -142.5), params.weight * params.invalid_weight, 1e-9);
+
+    var now = inSlot(slot, 100);
+    g.last_now_ms = now.millis();
+    binding.advance(now);
+    var peers: [3]u16 = undefined;
+    for (&peers, 0..) |*peer, at| {
+        peer.* = test_support.addPeer(&g, .{ .index = @intCast(at), .generation = 1 }, .v1_2).?.index;
+        joinSegment(&g, peer.*);
+    }
+    const honest = g.logical(peers[0]);
+    const faulty = g.logical(peers[1]);
+    var body: [60_000]u8 = undefined;
+    seacast_fixture.fill(9, &body);
+    var encoded = try seacast_fixture.Encoded.init(testing.allocator, &body, slot, @splat(1));
+    defer encoded.deinit(testing.allocator);
+    var data: seacast_fixture.Data = undefined;
+
+    // A chunk, its duplicate from the same peer and from another, and its offer and holding again.
+    for ([_]u16{ peers[0], peers[0], peers[2], peers[0] }) |peer| {
+        try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(&g, peer, .{ .data = encoded.message(0, &data), .topic = segment_topic }, now));
+    }
+    try testing.expect(binding.node.accepted(&encoded.id(), 0));
+    // A chunk of a block this node has at another slot, as a peer without the block passes on.
+    binding.blockInstalled(@splat(2), slot - 1, .none, now.nanos());
+    var misnamed = try seacast_fixture.Encoded.init(testing.allocator, body[0..30_000], slot, @splat(2));
+    defer misnamed.deinit(testing.allocator);
+    try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(&g, peers[0], .{ .data = misnamed.message(0, &data), .topic = segment_topic }, now));
+    try testing.expect(!binding.node.accepted(&misnamed.id(), 0));
+    // A chunk on the topic of the fork digest before.
+    try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(&g, peers[0], .{ .data = encoded.message(1, &data), .topic = old_segment }, now));
+    try testing.expect(!binding.node.accepted(&encoded.id(), 1));
+    // Chunks of slots that are over, and of one too far ahead.
+    for ([_]u64{ slot - enabled.live_slots, slot + 2 }) |other| {
+        var away = try seacast_fixture.Encoded.init(testing.allocator, body[0..20_000], other, @splat(3));
+        defer away.deinit(testing.allocator);
+        try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(&g, peers[0], .{ .data = away.message(0, &data), .topic = segment_topic }, now));
+    }
+    // A chunk that comes once its group's slot is no longer live.
+    now = inSlot(slot + enabled.live_slots, 100);
+    g.last_now_ms = now.millis();
+    binding.advance(now);
+    try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(&g, peers[0], .{ .data = encoded.message(2, &data), .topic = segment_topic }, now));
+    seacast_inbound.drain(&g, binding);
+    try noScore(&g);
+    for (binding.counters.penalties) |count| try testing.expectEqual(@as(u64, 0), count);
+    try testing.expectEqual(@as(u64, 0), binding.counters.chunks_malformed);
+    try testing.expect(g.peers.score(honest, now.millis()) >= 0);
+
+    // A message that is no chunk.
+    const before = g.peers.score(faulty, now.millis());
+    try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(&g, peers[1], .{ .data = "not snappy", .topic = segment_topic }, now));
+    try testing.expectEqual(@as(u64, 1), binding.counters.chunks_malformed);
+    const after = g.peers.score(faulty, now.millis());
+    try testing.expect(after < before and after <= -142);
+    try testing.expect(g.peers.score(honest, now.millis()) >= 0);
+}

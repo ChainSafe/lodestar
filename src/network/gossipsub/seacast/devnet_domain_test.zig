@@ -43,8 +43,9 @@ test "the first groups seen for a live slot are authentic and no others" {
     try testing.expect(!domain.authenticable(&groupOf(4)));
 
     mirror.installBlock(@splat(9), 10, null);
-    try testing.expectEqual(ValidationResult.reject, domain.authenticate(&groupOf(5), &header, &context(9, 9)));
-    try testing.expectEqual(ValidationResult.reject, domain.authenticate(&groupOf(1), &header, &context(11, 9)));
+    // A block at another slot than the frame says: no group of it, and no fault of a sender without the block.
+    try testing.expectEqual(ValidationResult.ignore, domain.authenticate(&groupOf(5), &header, &context(9, 9)));
+    try testing.expectEqual(ValidationResult.ignore, domain.authenticate(&groupOf(1), &header, &context(11, 9)));
     try testing.expectEqual(ValidationResult.accept, domain.authenticate(&groupOf(5), &header, &context(9, 8)));
 
     try testing.expectEqual(ValidationResult.reject, domain.authenticate(&groupOf(6), &header, context(9, 8)[0..39]));
