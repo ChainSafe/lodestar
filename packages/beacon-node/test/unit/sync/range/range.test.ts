@@ -1,7 +1,7 @@
 import {beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
-import {ForkName} from "@lodestar/params";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {IBeaconStateView, IBeaconStateViewGloas} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
@@ -306,5 +306,38 @@ describe("sync / range / column header signature mismatch", () => {
     expect(chain.seenBlockInputCache.remove.mock.calls.map(([root]) => root)).toEqual(
       removed.map((name) => removedRoots[name])
     );
+  });
+});
+
+describe("sync / range / head payload of the first batch", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([
+    {headSlot: SLOTS_PER_EPOCH - 1, hasParentPayload: false},
+    {headSlot: SLOTS_PER_EPOCH, hasParentPayload: true},
+  ])("headSlot=$headSlot, hasParentPayload=$hasParentPayload", ({headSlot, hasParentPayload}) => {
+    const gloasConfig = createChainForkConfig({...config, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 1});
+    const chain = getMockedBeaconChain({config: gloasConfig});
+    const latestBlockHeader = ssz.phase0.BeaconBlockHeader.defaultValue();
+    latestBlockHeader.slot = headSlot;
+    latestBlockHeader.stateRoot = Buffer.alloc(32, 0x01);
+    chain.getHeadState.mockReturnValue({
+      forkName: ForkName.gloas,
+      latestBlockHeader,
+      latestExecutionPayloadBid: ssz.gloas.ExecutionPayloadBid.defaultValue(),
+    } as IBeaconStateViewGloas);
+    const rangeSync = new RangeSync({
+      chain,
+      network: getMockedNetwork(),
+      config: chain.config,
+      logger: chain.logger,
+      metrics: null,
+    });
+    const localStatus = ssz.fulu.Status.defaultValue();
+    rangeSync.addPeer(validPeerIdStr, localStatus, {...localStatus, finalizedEpoch: 3});
+
+    expect(vi.mocked(SyncChain).mock.calls[0][5] !== undefined).toBe(hasParentPayload);
   });
 });
