@@ -993,3 +993,29 @@ test "maintenance replaces an expired incumbent but preserves later authenticate
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
     }
 }
+
+test "maintenance keeps its PING interval while other responses refresh liveness" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const remote = try record(2, 1);
+    const peer = test_support.endpoint(&remote);
+    _ = try core.confirmPeer(&peer, &remote, 0);
+    test_support.installSession(&core, peer, 0x55);
+    var controller: Maintenance = undefined;
+    try controller.init(0, .{ .probe_interval_ms = 1, .retry_interval_ms = 1, .stale_after_ms = 100, .reprobe_interval_ms = 100 }, .ip4);
+    defer controller.cancel(&core);
+    var out: [1280]u8 = undefined;
+    _ = try core.confirmPeer(&peer, &remote, 90);
+    try std.testing.expect((try start(&controller, &core, &out, 1, 99)) == null);
+    try std.testing.expect((try start(&controller, &core, &out, 2, 100)) != null);
+    const pong: message.Message = .{ .pong = .{
+        .request_id = try .init(&.{2}),
+        .enr_sequence = 1,
+        .recipient_ip = .{ .ip4 = .{ 203, 1, 1, 1 } },
+        .recipient_port = 9_001,
+    } };
+    try respond(&core, &controller, &remote, &pong, 101, 20);
+    _ = try core.confirmPeer(&peer, &remote, 190);
+    try std.testing.expect((try start(&controller, &core, &out, 3, 199)) == null);
+    try std.testing.expect((try start(&controller, &core, &out, 4, 200)) != null);
+}
