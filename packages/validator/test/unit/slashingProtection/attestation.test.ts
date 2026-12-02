@@ -113,6 +113,15 @@ describe("SlashingProtection attestation min-span lookback", () => {
     );
   });
 
+  it("does not lower the interchange lower bound when importing older attestations", async () => {
+    await importInterchange([[1_000, 1_001]]);
+    await importInterchange([[500, 501]]);
+
+    await rejectsWith(sign(600, 601), InvalidAttestationErrorCode.SOURCE_LESS_THAN_LOWER_BOUND);
+    await rejectsWith(sign(1_000, 1_000), InvalidAttestationErrorCode.TARGET_LESS_THAN_OR_EQ_LOWER_BOUND);
+    await expect(sign(1_001, 1_002)).resolves.toBeUndefined();
+  });
+
   it("rejects a double vote for a target recorded by an interchange import", async () => {
     await sign(10, 11);
     await sign(11, 12);
