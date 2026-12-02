@@ -10,7 +10,7 @@
       "Bash(pnpm --filter * check-types)",
       "Bash(pnpm test:unit)",
       "Bash(pnpm vitest *)",
-      "Bash(pnpm download-spec-tests)",
+      "Bash(zig build run:download_spec_tests)",
       "Bash(pnpm test:spec)",
       "Bash(git status *)",
       "Bash(git diff *)",

@@ -12,7 +12,7 @@ const lookup_delay: std.Io.Clock.Duration = .{ .raw = .fromSeconds(1), .clock = 
 const max_api_response_bytes = 4 * 1024 * 1024;
 
 /// Read by the TypeScript spec tests to pick this run over the pinned release.
-const nightly_marker = spec_test_options.spec_test_out_dir ++ "/nightly.txt";
+const nightly_marker = "test/spec/nightly.txt";
 
 pub fn main(init: std.process.Init) !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
@@ -44,6 +44,9 @@ pub fn main(init: std.process.Init) !void {
 
     const artifacts_url = try std.fmt.allocPrint(allocator, "{s}/repos/{s}/actions/runs/{d}/artifacts", .{ api_url, repo, run.id });
     const run_artifacts = try github_actions.parseArtifacts(allocator, try httpGet(allocator, io, artifacts_url, &headers));
+
+    const out_dir_lock = try fixture_archive.lock(io, spec_test_options.spec_test_out_dir);
+    defer out_dir_lock.close(io);
 
     const version = try std.fmt.allocPrint(allocator, "nightly-{d}", .{run.id});
     var downloaded: usize = 0;

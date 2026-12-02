@@ -37,6 +37,23 @@ addon in `bindings/`. Run Zig commands from the repository root.
   If code and documentation conflict, report both the behavior and the documentation gap.
 - Document enduring preconditions beside their owning API.
 
+## Test data
+
+Spec tests and era files are several GB and are downloaded only by the Zig build:
+`zig build run:download_spec_tests`, `run:download_comptests`, `run:download_nightly_spec_tests`
+and `run:download_era_files`. The TypeScript and Zig tests read the same copy.
+
+- Do not download them again per worktree. Set `LODESTAR_TEST_DATA_DIR` to a directory outside
+  the checkout, shared by every checkout (for example `~/.cache/lodestar-test-data`). Spec tests
+  go to `<dir>/spec_tests`, era files to `<dir>/era`. Unset, they go to `test/spec/spec_tests`
+  and `fixtures/era` inside the checkout.
+- Before downloading in a new worktree, check whether the variable is set or another checkout
+  already has the data, and reuse it.
+- Set the variable for every command that touches the data: downloads, `zig build run:write_*`,
+  `zig build test:*`, `pnpm test:spec` and the binding tests.
+- Directories are keyed by fixture version and downloads take a lock, so checkouts pinned to
+  different versions and concurrent downloads can share one directory.
+
 ## Project overview
 
 Lodestar is a TypeScript implementation of the Ethereum consensus client
@@ -113,8 +130,8 @@ pnpm vitest run --project unit test/unit/path/to/test.test.ts
 # Run tests matching a pattern
 pnpm vitest run --project unit -t "pattern"
 
-# Run spec tests (requires downloading first). Fixture tags are pinned under
-# spec_test_options in build.zig.zon and land in test/spec/spec_tests
+# Run spec tests (requires downloading first, see "Test data"). Fixture tags are pinned
+# under spec_test_options in build.zig.zon
 zig build run:download_spec_tests
 pnpm test:spec
 

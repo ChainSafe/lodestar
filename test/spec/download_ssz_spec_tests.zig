@@ -2,6 +2,9 @@ const std = @import("std");
 const options = @import("spec_test_options");
 
 pub fn main(init: std.process.Init) !void {
+    const out_dir_lock = try @import("fixture_archive.zig").lock(init.io, options.spec_test_out_dir);
+    defer out_dir_lock.close(init.io);
+
     try download(std.heap.page_allocator, init.io);
 }
 

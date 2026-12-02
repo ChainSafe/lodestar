@@ -7,12 +7,16 @@ const consensus_version = spec_test_options.spec_test_version;
 const consensus_releases = spec_test_options.spec_test_url ++ "/releases/download/";
 
 /// Written by the nightly downloader to point the TypeScript spec tests at an unreleased
-/// consensus-specs run. Downloading the pinned release puts them back on the pin.
-const nightly_marker = out_dir ++ "/nightly.txt";
+/// consensus-specs run. Downloading the pinned release puts them back on the pin. It lives in
+/// the checkout, not in `out_dir`, so checkouts sharing `out_dir` choose independently.
+const nightly_marker = "test/spec/nightly.txt";
 
 pub fn main(init: std.process.Init) !void {
     const allocator = std.heap.smp_allocator;
     const io = init.io;
+
+    const out_dir_lock = try fixture_archive.lock(io, out_dir);
+    defer out_dir_lock.close(io);
 
     inline for (.{ "general", "minimal", "mainnet" }) |name| {
         try fixture_archive.fetch(

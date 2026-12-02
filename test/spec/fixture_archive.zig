@@ -8,6 +8,14 @@ const archive_name = "archive.download";
 
 pub const Headers = []const std.http.Header;
 
+/// Serializes downloaders that share `out_dir`, as checkouts pointing `LODESTAR_TEST_DATA_DIR`
+/// at one directory do. Closing the returned file releases the lock.
+pub fn lock(io: std.Io, out_dir: []const u8) !std.Io.File {
+    var dir = try std.Io.Dir.cwd().createDirPathOpen(io, out_dir, .{});
+    defer dir.close(io);
+    return dir.createFile(io, ".lock", .{ .lock = .exclusive });
+}
+
 /// Downloads the gzip tarball at `url` and extracts it into `out_dir`, unless `out_dir` exists.
 ///
 /// The archive lands in a sibling `<out_dir>.extracting` directory that is renamed into place only
