@@ -226,14 +226,6 @@ pub const ChainMirror = struct {
         return .admitted;
     }
 
-    /// Whether a group not yet seen would be admitted at the wall slot now.
-    pub fn admits(self: *const ChainMirror) bool {
-        const wall = self.wall_slot orelse return false;
-        var of_slot: usize = 0;
-        for (self.groups) |*group| of_slot += @intFromBool(group.slot == wall);
-        return of_slot < self.config.groups_per_slot;
-    }
-
     /// Admits the group of a body this node publishes, whatever its slot holds.
     pub fn admitOwn(self: *ChainMirror, key: Bytes32, slot: u64) void {
         assert(slot != unset_slot);

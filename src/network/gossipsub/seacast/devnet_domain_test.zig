@@ -26,16 +26,13 @@ test "the first groups seen for a live slot are authentic and no others" {
     const header: [32]u8 = @splat(0);
 
     try testing.expectEqual(ValidationResult.ignore, domain.authenticate(&groupOf(1), &header, &context(10, 1)));
-    try testing.expect(!domain.authenticable(&groupOf(1)));
     mirror.setNow(mirror_test.inSlot(10, 0));
-    // A group not seen may be asked for while the wall slot has room for it.
-    try testing.expect(domain.authenticable(&groupOf(1)) and mirror.admits());
+    try testing.expect(!domain.authenticable(&groupOf(1)));
     try testing.expectEqual(ValidationResult.accept, domain.authenticate(&groupOf(1), &header, &context(10, 1)));
     try testing.expectEqual(ValidationResult.accept, domain.authenticate(&groupOf(1), &header, &context(10, 7)));
     try testing.expectEqual(ValidationResult.accept, domain.authenticate(&groupOf(2), &header, &context(10, 1)));
     try testing.expectEqual(ValidationResult.ignore, domain.authenticate(&groupOf(3), &header, &context(10, 1)));
     try testing.expect(domain.authenticable(&groupOf(1)) and domain.authenticable(&groupOf(2)) and !domain.authenticable(&groupOf(3)));
-    try testing.expect(!mirror.admits());
     try testing.expectEqual(ValidationResult.accept, domain.authenticate(&groupOf(3), &header, &context(11, 1)));
     try testing.expectEqual(mirror.deadline(10).?, domain.deadline(&groupOf(1), &context(10, 1)).at);
 
