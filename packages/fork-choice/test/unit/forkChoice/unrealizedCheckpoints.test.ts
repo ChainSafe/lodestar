@@ -52,8 +52,7 @@ function setup(): {
     {...makeStore(), currentSlot: blockSlot},
     protoArray,
     VALIDATOR_COUNT,
-    null,
-    {computeUnrealized: true}
+    null
   );
   return {forkChoice, state, computeUnrealizedCheckpoints};
 }

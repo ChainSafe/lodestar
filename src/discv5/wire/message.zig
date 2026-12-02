@@ -225,7 +225,7 @@ fn decodeFindNode(data: []const u8, scratch: *DecodeScratch) Error!FindNode {
     var distances_count: usize = 0;
     while (!distances.atEnd()) {
         const distance = try readUint(&distances);
-        if (distance > types.distance_max) return error.InvalidMessage;
+        if (distance > types.distance_max) continue;
         const index: usize = @intCast(distance);
         if (seen.isSet(index)) continue;
         seen.set(index);

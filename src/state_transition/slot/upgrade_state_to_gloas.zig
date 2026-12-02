@@ -50,7 +50,7 @@ pub fn upgradeStateToGloas(allocator: Allocator, io: std.Io, config: *const Beac
     bid.gas_limit = header.gas_limit;
     bid.builder_index = c.BUILDER_INDEX_SELF_BUILD;
     bid.slot = try block_header.get("slot");
-    try ct.gloas.ExecutionRequests.hashTreeRoot(allocator, &ct.gloas.ExecutionRequests.default_value, &bid.execution_requests_root);
+    try ct.gloas.ExecutionRequests.hashTreeRoot(&ct.gloas.ExecutionRequests.default_value, &bid.execution_requests_root);
     try state.inner.setValue("latest_execution_payload_bid", &bid);
     try state.inner.setValue("latest_block_hash", &header.block_hash);
     var availability = try state.inner.get("execution_payload_availability");

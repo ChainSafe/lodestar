@@ -274,7 +274,11 @@ fn gatherWritable(self: *Connection) void {
         const next = c.quiche_conn_stream_writable_next(conn);
         if (next < 0) break;
         const id: u64 = @intCast(next);
-        const entry_index = self.table.find(id) orelse continue;
+        const entry_index = self.table.find(id) orelse {
+            self.reportStop(id);
+            continue;
+        };
+        if (self.table.entries[entry_index].fin_sent) self.reportStop(id);
         if (!self.table.matches(entry_index, id)) continue;
         const entry = &self.table.entries[entry_index];
         if (!entry.stopped and !entry.fin_sent and self.capacityNative(entry_index, id) == c.QUICHE_ERR_STREAM_STOPPED) continue;
@@ -289,6 +293,13 @@ fn gatherWritable(self: *Connection) void {
         const available = self.capacityNative(entry_index, entry.id);
         if (available < 0 or available >= entry.write_lowat) self.table.markReady(entry_index, .{ .writable = true });
     }
+}
+
+/// quiche keeps a finished stream, and the stream credit it owes the peer, until a STOP_SENDING
+/// that arrived after the last write is reported. No owner writes to such a stream again.
+fn reportStop(self: *Connection, id: u64) void {
+    var code: u64 = 0;
+    _ = c.quiche_conn_stream_capacity_with_error(self.conn.?, id, &code);
 }
 
 pub fn checkStreamInvariants(self: *const Connection) void {

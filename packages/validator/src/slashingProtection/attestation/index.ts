@@ -238,11 +238,15 @@ export class SlashingProtectionAttestationService {
         await this.minMaxSurround.insertAttestation(pubkey, attestation);
       }
 
-      // Pre-compute and store lower-bound
+      // Pre-compute and store lower-bound, never lowering an existing one
       const minSourceEpoch = minEpoch(attestations.map((attestation) => attestation.sourceEpoch));
       const minTargetEpoch = minEpoch(attestations.map((attestation) => attestation.targetEpoch));
       if (minSourceEpoch != null && minTargetEpoch != null) {
-        await this.attestationLowerBound.set(pubkey, {minSourceEpoch, minTargetEpoch});
+        const prevLowerBound = await this.attestationLowerBound.get(pubkey);
+        await this.attestationLowerBound.set(pubkey, {
+          minSourceEpoch: Math.max(minSourceEpoch, prevLowerBound?.minSourceEpoch ?? 0),
+          minTargetEpoch: Math.max(minTargetEpoch, prevLowerBound?.minTargetEpoch ?? 0),
+        });
       }
     } finally {
       resolve();
