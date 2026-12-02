@@ -2225,6 +2225,9 @@ export class ForkChoice implements IForkChoice {
   }
 
   /**
+   * Add a validator's latest message to the tracked votes.
+   * Keep voteCurrentIndices and voteNextIndices the same length, as required by computeDeltas().
+   *
    * A queued vote whose root was pruned can still supersede an older vote.
    * Passing null lets computeDeltas remove the old weight without adding weight to another node.
    */
