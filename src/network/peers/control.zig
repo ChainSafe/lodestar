@@ -61,6 +61,8 @@ pub const Control = struct {
         starts_per_turn_max: u16 = 8,
         inbound_status_grace_ms: u64 = 15_000,
         qualification_timeout_ms: u64 = 30_000,
+        /// How long a due probe may find the peer's stream credit exhausted before the connection,
+        /// which can open no stream, closes as `stream_credit_exhausted`.
         probe_start_timeout_ms: u64 = 10_000,
         status_interval_ms: u64 = 300_000,
         ping_inbound_ms: u64 = 15_000,
@@ -265,7 +267,7 @@ pub const Control = struct {
     }
     fn goodbyeReason(reason: t.DisconnectReason) u64 {
         return switch (reason) {
-            .host, .shutdown, .remote_goodbye, .gossip_unavailable, .gossip_send_timeout => 1,
+            .host, .shutdown, .remote_goodbye, .gossip_unavailable, .gossip_send_timeout, .stream_credit_exhausted => 1,
             .capacity, .count_pruning => 129,
             .reputation => 250,
             .banned => 251,
@@ -417,11 +419,13 @@ pub const Control = struct {
                     row.retry_ms = now.millis() +| self.options.local_retry_ms;
                     if (err == error.StreamLimit and healthProbe(protocol) != null) {
                         const since = row.stream_blocked_since_ms orelse now.millis();
-                        row.stream_blocked_since_ms = since;
                         const deadline = since +| self.options.probe_start_timeout_ms;
+                        if (row.stream_blocked_since_ms == null) std.log.scoped(.network_peers).debug("peer_probe_blocked connection={d}:{d} probe={s} reason=stream_credit_exhausted close_in_ms={d}", .{ row.conn.index, row.conn.generation, @tagName(healthProbe(protocol).?), self.options.probe_start_timeout_ms });
+                        row.stream_blocked_since_ms = since;
+                        // The peer's stream credit says nothing about its health: no probe was sent.
                         if (now.millis() >= deadline) {
                             row.stream_blocked_since_ms = null;
-                            self.healthFailure(catalog, row, healthProbe(protocol).?, .timeout, now);
+                            _ = self.disconnect(catalog, peer, row.conn, .stream_credit_exhausted, now);
                         } else row.retry_ms = @min(row.retry_ms, deadline);
                     } else row.stream_blocked_since_ms = null;
                 };
