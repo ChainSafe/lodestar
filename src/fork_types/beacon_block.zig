@@ -1,4 +1,3 @@
-const std = @import("std");
 const ForkSeq = @import("config").ForkSeq;
 
 const BlockType = @import("./block_type.zig").BlockType;
@@ -72,11 +71,11 @@ pub fn BeaconBlockBody(comptime bt: BlockType, comptime f: ForkSeq) type {
         pub const block_type = bt;
         pub const fork_seq = f;
 
-        pub inline fn hashTreeRoot(self: *const Self, allocator: std.mem.Allocator, out: *[32]u8) !void {
+        pub inline fn hashTreeRoot(self: *const Self, out: *[32]u8) !void {
             if (bt == .full) {
-                return ForkTypes(f).BeaconBlockBody.hashTreeRoot(allocator, &self.inner, out);
+                return ForkTypes(f).BeaconBlockBody.hashTreeRoot(&self.inner, out);
             }
-            return ForkTypes(f).BlindedBeaconBlockBody.hashTreeRoot(allocator, &self.inner, out);
+            return ForkTypes(f).BlindedBeaconBlockBody.hashTreeRoot(&self.inner, out);
         }
 
         pub inline fn eth1Data(self: *const Self) *const ForkTypes(f).Eth1Data.Type {

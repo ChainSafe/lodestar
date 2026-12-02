@@ -15,7 +15,6 @@ const BeaconBlock = @import("fork_types").BeaconBlock;
 const ForkSeq = @import("config").ForkSeq;
 const types = @import("consensus_types");
 const Root = types.primitive.Root.Type;
-const ValidatorIndex = types.primitive.ValidatorIndex.Type;
 const preset = @import("preset").preset;
 const BlockExternalData = @import("../state_transition.zig").BlockExternalData;
 const Withdrawals = types.capella.Withdrawals.Type;
@@ -65,7 +64,7 @@ pub fn processBlock(
     // Build slashings cache against the *current* latest_block_header slot (pre-header update).
     try buildSlashingsCacheIfNeeded(allocator, state, slashings_cache);
     var timer = time.start(io);
-    try processBlockHeader(fork, allocator, epoch_cache, state, block_type, block);
+    try processBlockHeader(fork, epoch_cache, state, block_type, block);
     try metrics.state_transition.process_block_step.observe(
         .{ .step = .processBlockHeader },
         time.durationSeconds(time.since(io, timer)),
@@ -86,15 +85,11 @@ pub fn processBlock(
                 timer = time.start(io);
                 var withdrawals_buf: [preset.MAX_WITHDRAWALS_PER_PAYLOAD]types.capella.Withdrawal.Type = undefined;
                 var withdrawals_result = WithdrawalsResult{ .withdrawals = Withdrawals.initBuffer(&withdrawals_buf) };
-                var withdrawal_balances = std.AutoHashMap(ValidatorIndex, usize).init(allocator);
-                defer withdrawal_balances.deinit();
-
                 try getExpectedWithdrawals(
                     fork,
                     epoch_cache,
                     state,
                     &withdrawals_result,
-                    &withdrawal_balances,
                 );
 
                 const payload_withdrawals_root = switch (block_type) {
@@ -108,12 +103,12 @@ pub fn processBlock(
                             );
                         }
                         var root: Root = undefined;
-                        try types.capella.Withdrawals.hashTreeRoot(allocator, &actual_withdrawals, &root);
+                        try types.capella.Withdrawals.hashTreeRoot(&actual_withdrawals, &root);
                         break :blk root;
                     },
                     .blinded => block.body().executionPayloadHeader().inner.withdrawals_root,
                 };
-                try processWithdrawals(fork, allocator, state, withdrawals_result, payload_withdrawals_root, opts.diagnostics);
+                try processWithdrawals(fork, state, withdrawals_result, payload_withdrawals_root, opts.diagnostics);
                 try metrics.state_transition.process_block_step.observe(
                     .{ .step = .processWithdrawals },
                     time.durationSeconds(time.since(io, timer)),

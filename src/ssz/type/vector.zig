@@ -528,18 +528,18 @@ pub fn VariableVectorType(comptime ST: type, comptime _length: comptime_int) typ
             }
         }
 
-        pub fn hashTreeRoot(allocator: std.mem.Allocator, value: *const Type, out: *[32]u8) !void {
+        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
             if (comptime chunk_count <= 64) {
                 var chunks = [_][32]u8{[_]u8{0} ** 32} ** ((chunk_count + 1) / 2 * 2);
                 for (value, 0..) |*element, i| {
-                    try Element.hashTreeRoot(allocator, element, &chunks[i]);
+                    try Element.hashTreeRoot(element, &chunks[i]);
                 }
                 return merkleize(@ptrCast(&chunks), chunk_depth, out);
             }
             var accumulator = @import("hashing").MerkleAccumulator.init(chunk_depth);
             for (value) |*element| {
                 var chunk: [32]u8 = undefined;
-                try Element.hashTreeRoot(allocator, element, &chunk);
+                try Element.hashTreeRoot(element, &chunk);
                 try accumulator.append(&chunk);
             }
             try accumulator.finish(out);
@@ -611,13 +611,13 @@ pub fn VariableVectorType(comptime ST: type, comptime _length: comptime_int) typ
                 }
             }
 
-            pub fn hashTreeRoot(allocator: std.mem.Allocator, data: []const u8, out: *[32]u8) !void {
+            pub fn hashTreeRoot(data: []const u8, out: *[32]u8) !void {
                 if (comptime chunk_count <= 64) {
                     var chunks = [_][32]u8{[_]u8{0} ** 32} ** ((chunk_count + 1) / 2 * 2);
                     var elements = try VariableElementIterator(Self).init(data);
                     var i: usize = 0;
                     while (try elements.next()) |element_bytes| : (i += 1) {
-                        try Element.serialized.hashTreeRoot(allocator, element_bytes, &chunks[i]);
+                        try Element.serialized.hashTreeRoot(element_bytes, &chunks[i]);
                     }
                     std.debug.assert(i == length);
 
@@ -628,7 +628,7 @@ pub fn VariableVectorType(comptime ST: type, comptime _length: comptime_int) typ
                 var i: usize = 0;
                 while (try elements.next()) |element_bytes| : (i += 1) {
                     var chunk: [32]u8 = undefined;
-                    try Element.serialized.hashTreeRoot(allocator, element_bytes, &chunk);
+                    try Element.serialized.hashTreeRoot(element_bytes, &chunk);
                     try accumulator.append(&chunk);
                 }
                 std.debug.assert(i == length);

@@ -20,7 +20,6 @@ const CachedBeaconState = state_transition.CachedBeaconState;
 const BeaconBlock = fork_types.BeaconBlock;
 const BeaconBlockBody = fork_types.BeaconBlockBody;
 const AnyBeaconState = fork_types.AnyBeaconState;
-const ValidatorIndex = types.primitive.ValidatorIndex.Type;
 const Withdrawals = types.capella.Withdrawals.Type;
 const WithdrawalsResult = state_transition.WithdrawalsResult;
 const BlockExternalData = state_transition.BlockExternalData;
@@ -37,10 +36,9 @@ fn ProcessBlockHeaderBench(comptime fork: ForkSeq) type {
     return struct {
         block: *const BeaconBlock(.full, fork),
 
-        pub fn run(self: *@This(), allocator: std.mem.Allocator) void {
+        pub fn run(self: *@This(), _: std.mem.Allocator) void {
             state_transition.processBlockHeader(
                 fork,
-                allocator,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 .full,
@@ -54,14 +52,11 @@ fn ProcessWithdrawalsBench(comptime fork: ForkSeq) type {
     return struct {
         body: *const BeaconBlockBody(.full, fork),
 
-        pub fn run(self: *@This(), allocator: std.mem.Allocator) void {
+        pub fn run(self: *@This(), _: std.mem.Allocator) void {
             var withdrawals_buf: [preset.MAX_WITHDRAWALS_PER_PAYLOAD]types.capella.Withdrawal.Type = undefined;
             var withdrawals_result = WithdrawalsResult{
                 .withdrawals = Withdrawals.initBuffer(&withdrawals_buf),
             };
-
-            var withdrawal_balances = std.AutoHashMap(ValidatorIndex, usize).init(allocator);
-            defer withdrawal_balances.deinit();
 
             const state = BenchState.cloned_cached_state.state.castToFork(fork);
             state_transition.getExpectedWithdrawals(
@@ -69,16 +64,14 @@ fn ProcessWithdrawalsBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.epoch_cache,
                 state,
                 &withdrawals_result,
-                &withdrawal_balances,
             ) catch unreachable;
 
             const actual_withdrawals = self.body.executionPayload().inner.withdrawals;
             var payload_withdrawals_root: [32]u8 = undefined;
-            types.capella.Withdrawals.hashTreeRoot(allocator, &actual_withdrawals, &payload_withdrawals_root) catch unreachable;
+            types.capella.Withdrawals.hashTreeRoot(&actual_withdrawals, &payload_withdrawals_root) catch unreachable;
 
             state_transition.processWithdrawals(
                 fork,
-                allocator,
                 state,
                 withdrawals_result,
                 payload_withdrawals_root,
@@ -307,7 +300,6 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
             const header_start = time.start(io);
             state_transition.processBlockHeader(
                 fork,
-                allocator,
                 epoch_cache,
                 state,
                 .full,
@@ -322,21 +314,17 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                 var withdrawals_result = WithdrawalsResult{
                     .withdrawals = Withdrawals.initBuffer(&withdrawals_buf),
                 };
-                var withdrawal_balances = std.AutoHashMap(ValidatorIndex, usize).init(allocator);
-                defer withdrawal_balances.deinit();
                 state_transition.getExpectedWithdrawals(
                     fork,
                     epoch_cache,
                     state,
                     &withdrawals_result,
-                    &withdrawal_balances,
                 ) catch unreachable;
                 const actual_withdrawals = self.body.executionPayload().inner.withdrawals;
                 var payload_withdrawals_root: [32]u8 = undefined;
-                types.capella.Withdrawals.hashTreeRoot(allocator, &actual_withdrawals, &payload_withdrawals_root) catch unreachable;
+                types.capella.Withdrawals.hashTreeRoot(&actual_withdrawals, &payload_withdrawals_root) catch unreachable;
                 state_transition.processWithdrawals(
                     fork,
-                    allocator,
                     state,
                     withdrawals_result,
                     payload_withdrawals_root,

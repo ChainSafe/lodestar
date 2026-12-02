@@ -97,17 +97,17 @@ const HashStateNoAlloc = struct {
 
 const HashStateOneshot = struct {
     state: *BeaconState.Type,
-    pub fn run(self: *HashStateOneshot, allocator: std.mem.Allocator) void {
+    pub fn run(self: *HashStateOneshot, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        BeaconState.hashTreeRoot(allocator, self.state, &out) catch unreachable;
+        BeaconState.hashTreeRoot(self.state, &out) catch unreachable;
     }
 };
 
 const HashStateSerialized = struct {
     bytes: []const u8,
-    pub fn run(self: *HashStateSerialized, allocator: std.mem.Allocator) void {
+    pub fn run(self: *HashStateSerialized, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        BeaconState.serialized.hashTreeRoot(allocator, self.bytes, &out) catch unreachable;
+        BeaconState.serialized.hashTreeRoot(self.bytes, &out) catch unreachable;
     }
 };
 
