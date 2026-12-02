@@ -505,6 +505,49 @@ describe("LightClientServer.updateHead", () => {
     expect(input.finalizedCheckpoint.root).not.toBe(finalizedCheckpoint.root);
   });
 
+  it("recovers a complete history in the period after a skipped anchor", async () => {
+    const periodSlots = EPOCHS_PER_SYNC_COMMITTEE_PERIOD * SLOTS_PER_EPOCH;
+    const period = 1;
+    const midSlot = period * periodSlots + 100;
+    const nextPeriodStart = (period + 1) * periodSlots;
+    const {server, deleteBestUpdate} = createServer(null);
+    const stored = new Map<number, LightClientUpdate>([
+      [period, ssz.altair.LightClientUpdate.defaultValue()],
+      [period + 1, ssz.altair.LightClientUpdate.defaultValue()],
+    ]);
+    const db = server["db"].bestLightClientUpdate as unknown as {get: unknown};
+    db.get = vi.fn(async (p: number) => stored.get(p) ?? null);
+
+    // No anchor: collection starts mid period with an uncollected parent
+    const roots = await importChain(server, [
+      {slot: midSlot, parentBlockSlot: midSlot - 1},
+      {slot: midSlot + 1},
+      {slot: nextPeriodStart},
+      {slot: nextPeriodStart + 1},
+    ]);
+    const head = roots[3];
+
+    expect(server["blockData"].get(toRootHex(roots[0]))?.hasCompleteHistory).toBe(false);
+    expect(server["blockData"].get(toRootHex(roots[2]))?.hasCompleteHistory).toBe(true);
+
+    await server.updateHead(head, {epoch: 0, root: new Uint8Array(32)});
+
+    expect(deleteBestUpdate.mock.calls.map((call) => call[0])).toEqual([period + 1]);
+  });
+
+  it("treats the first collected block of a period as complete after a restart at the boundary", async () => {
+    const periodSlots = EPOCHS_PER_SYNC_COMMITTEE_PERIOD * SLOTS_PER_EPOCH;
+    const {server} = createServer(null);
+
+    // First block after the restart opens period 2, its parent in period 1 was never collected
+    const [first] = await importChain(server, [{slot: 2 * periodSlots + 3, parentBlockSlot: 2 * periodSlots - 2}]);
+    // First block after the restart in the middle of period 2
+    const [mid] = await importChain(server, [{slot: 2 * periodSlots + 9, parentBlockSlot: 2 * periodSlots + 8}]);
+
+    expect(server["blockData"].get(toRootHex(first))?.hasCompleteHistory).toBe(true);
+    expect(server["blockData"].get(toRootHex(mid))?.hasCompleteHistory).toBe(false);
+  });
+
   it("bounds the cache on import, without updateHead", async () => {
     const {server} = createServer(null);
     const blockSlot = gloasSlot + MAX_CACHED_SLOTS + 16;
@@ -689,6 +732,29 @@ describe("LightClientServer.updateHead", () => {
     expect(remaining.sort((a, b) => a - b)).toEqual([headSlot - MAX_CACHED_SLOTS, headSlot]);
   });
 });
+
+/**
+ * Import a chain of stub blocks through `onImportBlock`. Each block's parent is the previous one,
+ * except the first, whose parent was never collected. Returns the block roots.
+ */
+async function importChain(
+  server: LightClientServer,
+  blocks: {slot: number; parentBlockSlot?: number}[]
+): Promise<Uint8Array[]> {
+  const roots: Uint8Array[] = [];
+  let parentRoot: Uint8Array = new Uint8Array(32).fill(0x55);
+  let parentSlot = 0;
+  for (const {slot, parentBlockSlot} of blocks) {
+    const block = createStubBlock(slot);
+    block.parentRoot = parentRoot;
+    await server.onImportBlock(block, createStubState(), parentBlockSlot ?? parentSlot);
+    const root = ssz.phase0.BeaconBlockHeader.hashTreeRoot(blockToLightClientHeader(ForkName.gloas, block).beacon);
+    roots.push(root);
+    parentRoot = root;
+    parentSlot = slot;
+  }
+  return roots;
+}
 
 function createStubBlock(slot: number): BeaconBlock<ForkPostAltair> {
   const block = ssz.gloas.BeaconBlock.defaultValue() as BeaconBlock<ForkPostAltair>;

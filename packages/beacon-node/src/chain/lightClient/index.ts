@@ -101,8 +101,9 @@ export type BlockLightClientCache = {
   finalizedCheckpoint: phase0.Checkpoint;
   finalityBranch: Uint8Array[];
   /**
-   * Whether every ancestor down to the anchor was collected. Without it, the best update along this
-   * branch only covers part of the period and must not replace or remove what is served.
+   * Whether every block of this block's sync committee period on its branch, up to this block, was
+   * collected. Without it, the best update along this branch only covers part of the period and must
+   * not replace or remove what is served.
    */
   hasCompleteHistory: boolean;
 };
@@ -136,9 +137,10 @@ const MAX_CACHED_FINALIZED_HEADERS = 3;
  * is 32768 slots, about 4.5 days, around 20 MB when full, in line with fork choice keeping every
  * non-finalized block during the same period.
  *
- * Blocks pruned by this bound break `hasCompleteHistory` for their descendants. `updateHead` then
- * only replaces served updates with better ones and never removes them, so a deep reorg during
- * stalled finality may keep serving older data until finality resumes.
+ * A block collected after its parent was pruned by this bound has an incomplete history for the rest
+ * of its period. `updateHead` then only replaces served updates of that period with better ones and
+ * never removes them, so a deep reorg during stalled finality may keep serving older data until
+ * finality resumes.
  */
 const MAX_CACHED_SYNC_PERIODS = 4;
 const MAX_CACHED_SLOTS = MAX_CACHED_SYNC_PERIODS * EPOCHS_PER_SYNC_COMMITTEE_PERIOD * SLOTS_PER_EPOCH;
@@ -598,7 +600,9 @@ export class LightClientServer {
       latestSignatureSlot: candidate.latestSignatureSlot,
       finalizedCheckpoint,
       finalityBranch: input.finalityBranch,
-      hasCompleteHistory: parentData?.hasCompleteHistory ?? false,
+      // A period's best update only depends on blocks of that period, so the first block of a period
+      // starts a complete history even when its parent was never collected
+      hasCompleteHistory: parentBlockPeriod < period || (parentData?.hasCompleteHistory ?? false),
     });
 
     // Bounds the cache in production while the server is initialized, see `MAX_CACHED_SYNC_PERIODS`.
