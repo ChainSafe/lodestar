@@ -155,6 +155,8 @@ pub fn Methods(comptime Self: type) type {
                 while (named.next()) |index| _ = self.sends.windowRelease(peer, group, index, &self.timers);
                 return;
             }
+            const params = D.params(catalog, group.type_id).?;
+            if (!have.bits.allBelow(@min(params.max_indices, max_bitmap_bits))) return;
             if (!self.validHave(&have)) {
                 self.penalise(peer, .invalid_have_bitmap);
                 return;

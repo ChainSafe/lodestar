@@ -216,6 +216,13 @@ pub fn Methods(comptime Self: type) type {
             return &entry.value;
         }
 
+        /// One past the last index a group of type `t` can have: zero for a
+        /// type the node has not joined.
+        fn indexBound(catalog: Catalog, t: types.TypeId) u32 {
+            const params = D.params(catalog, t) orelse return 0;
+            return @min(params.max_indices, max_bitmap_bits);
+        }
+
         /// Arms the one timer of `group`'s delayed decode duty at `at`
         /// (`arm(g, at)`), in place of one armed before. `error.Full`: the
         /// group has no record and can have none, or no timer is free; the
@@ -309,7 +316,7 @@ pub fn Methods(comptime Self: type) type {
         ) bool {
             self.tick(now);
             const peer = self.slots.resolve(handle) orelse return false;
-            if (index >= max_bitmap_bits or !D.joined(catalog, group.type_id)) return false;
+            if (index >= indexBound(catalog, group.type_id)) return false;
             // The body of a chunk of an ended group is read where it may
             // answer what this node asked on another axis: `takeUp` then
             // notes the answer, which gets no verdict (rule R10).
@@ -341,7 +348,7 @@ pub fn Methods(comptime Self: type) type {
             assert(self.slots.contains(peer));
             assert(self.clock == now);
             const group = chunk.group;
-            if (chunk.index >= max_bitmap_bits or !D.joined(catalog, group.type_id)) return false;
+            if (chunk.index >= indexBound(catalog, group.type_id)) return false;
             if (!GroupId.ofChunkId(&chunk.cached_id).eql(&group)) return false;
             // Nothing is done for a group past its lifetime or the domain's
             // window (rule R5): but a chunk of it may answer a probe of
@@ -768,7 +775,7 @@ pub fn Methods(comptime Self: type) type {
             const group = place[0];
             const index = place[1];
             var axis: Axis = .{ .group = group, .index = index };
-            if (index >= max_bitmap_bits or !D.joined(catalog, group.type_id)) return axis;
+            if (index >= indexBound(catalog, group.type_id)) return axis;
             if (self.ended(&group) or self.dropped(&group)) return axis;
             if (self.groups.get(&group)) |held| {
                 axis.shape = held.hdr;

@@ -225,6 +225,7 @@ pub fn Methods(comptime Self: type) type {
             const g = have.group;
             const params = D.params(catalog, g.type_id) orelse return none;
             if (!self.slots.contains(peer) or self.ended(&g)) return none;
+            if (!have.bits.allBelow(@min(params.max_indices, max_bitmap_bits))) return none;
             // An offer naming an index the group does not have is ignored
             // and counts against its sender (seacast-lite.md 8.2).
             if (!self.validHave(have)) {

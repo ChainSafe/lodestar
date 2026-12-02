@@ -453,6 +453,25 @@ test "a chunk that waited from a peer that left can still come from another" {
     try testing.expect(w.node.accepted(&g, 0));
 }
 
+test "an index past its type's count is taken from no chunk, offer or holding" {
+    var w = try World.init(gpa, support.smallConfig());
+    defer w.deinit(gpa);
+    try w.link(1);
+    w.policy.type_params.max_indices = 4;
+    w.codec.n = 8;
+    const g = group(1);
+    try testing.expect(!w.recv(1, labChunk(g, 4, 0)));
+    try testing.expect(w.node.groups.get(&g) == null and w.node.seen_ids.isEmpty());
+    w.offer(1, g, .singleton(4));
+    w.holding(1, g, .singleton(4), false);
+    try testing.expect(w.node.pairs.offered(.{ 1, g }) == null and w.node.pairs.peerHas(.{ 1, g }) == null);
+    try testing.expect(w.node.named.isEmpty());
+    try testing.expectEqual(@as(usize, 0), w.penalties());
+    w.offer(1, g, .singleton(3));
+    try testing.expect(w.node.pairs.offered(.{ 1, g }).?.has(3));
+    try testing.expect(w.recv(1, labChunk(g, 3, 0)));
+}
+
 test "a duplicate is settled by its head, and the body of a copy that waits is read" {
     var w = try World.init(gpa, support.smallConfig());
     defer w.deinit(gpa);
