@@ -529,6 +529,8 @@ export interface NativeResolvedLimits {
   readonly incomingCapacity: number;
   /** Shortest configured slot duration, also the maximum lifetime of queued publications. */
   readonly publicationMaxWaitMs: number;
+  /** SEACAST runs: the option was given and a scheduled fork has the execution payload segment topic. */
+  readonly seacast: boolean;
 }
 
 export interface GossipMessage {
@@ -646,6 +648,15 @@ export interface NativeNetwork {
   updateStatus(status: NetworkStatusUpdate): Promise<void>;
   /** Copies `root` before returning. Throws InvalidNetworkBytes unless it is a 32-byte Uint8Array. */
   blockImported(root: Uint8Array): void;
+  /**
+   * Tells SEACAST of an imported block whose payload segments it may now take. `segmentCommitment` is the 32-byte
+   * segment group id the block's bid commits, or null for a bid that commits none, as the Gloas and Heze bids:
+   * such a block authenticates no group, and only the devnet first-seen domain then takes segments.
+   * Rejects with NetworkSeacastDisabled unless `limits.seacast`.
+   */
+  seacastBlockInstalled(root: Uint8Array, slot: bigint, segmentCommitment: Uint8Array | null): Promise<void>;
+  /** The block left the live window or the chain: a segment group it alone committed ends. */
+  seacastBlockRemoved(root: Uint8Array): Promise<void>;
   /**
    * Supply only the origin captured with the reported work. Omit it when unknown; a current peer snapshot cannot
    * establish where earlier work came from. Identity-only reports never acquire endpoint attribution.

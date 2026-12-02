@@ -80,7 +80,7 @@ function fixture() {
     blockImported: vi.fn(),
     dropQueuedGossip: vi.fn(),
     reportPeer: vi.fn(),
-    limits: {peerCapacity: 64, incomingCapacity: 32, publicationMaxWaitMs: 12000},
+    limits: {peerCapacity: 64, incomingCapacity: 32, publicationMaxWaitMs: 12000, seacast: false},
     waitForPublicationCapacity: vi.fn<NativeNetwork["waitForPublicationCapacity"]>(),
   };
   const gossip = new NativeGossip(network, config, defaultNetworkOptions, vi.fn(), new NativePeerReports(network));

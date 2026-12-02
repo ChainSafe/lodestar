@@ -166,11 +166,11 @@ test "a copy that names a block not installed waits for it and is admitted when 
     try testing.expect(!binding.node.accepted(&group, 0));
 
     // A block that commits another group lets none of them in.
-    binding.blockInstalled(@splat(5), slot, @splat(6), bench.ns());
+    binding.blockInstalled(@splat(5), slot, .{ .group_id = @splat(6) }, bench.ns());
     for (0..4) |_| bench.turn(20);
     try testing.expect(!binding.node.accepted(&group, 0));
 
-    binding.blockInstalled(root, slot, encoded.groupId(), bench.ns());
+    binding.blockInstalled(root, slot, .{ .group_id = encoded.groupId() }, bench.ns());
     for (0..64) |_| {
         if (binding.node.accepted(&group, 0) and binding.node.accepted(&group, 1) and binding.node.accepted(&group, 2)) break;
         bench.turn(5);

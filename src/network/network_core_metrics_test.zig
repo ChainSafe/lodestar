@@ -755,3 +755,27 @@ test "core metrics aggregate subnets and count distinct mesh peers" {
     const again = metrics.Context.init(&pair.client, pair.client.last_now);
     try std.testing.expectEqualDeep(context.population, again.population);
 }
+
+test "block commands are SEACAST's only at a node that runs it" {
+    var off = try Fixture.init(&.{topic_fixture.bytes(.{ 1, 2, 3, 4 })});
+    defer off.deinit();
+    try std.testing.expectError(error.SeacastDisabled, off.node.seacastBlockInstalled(@splat(1), 3, .none, off.node.last_now));
+    try std.testing.expectError(error.SeacastDisabled, off.node.seacastBlockRemoved(@splat(1), off.node.last_now));
+
+    const node = try std.testing.allocator.create(NetworkCore);
+    defer std.testing.allocator.destroy(node);
+    const key = try KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{94}));
+    var options = core_test.networkOptions(&key);
+    const boundaries = [_]policy.Boundary{topic_fixture.segments(.{ 1, 2, 3, 4 })};
+    options.resolved.core.protocols.gossipsub.topic_policy = &boundaries;
+    options.resolved.core.protocols.gossipsub.seacast = .{ .uplink_bps = 50_000_000, .clock = .{ .genesis_time_sec = 1_000, .slot_duration_ms = 6_000, .slots_per_epoch = 8 }, .executor = .stepped };
+    try node.init(std.testing.allocator, std.testing.io, &options.resolved, options.startup);
+    defer node.deinit(std.testing.io);
+    const binding = node.protocols.gossipsub.seacast.?;
+    const root: [32]u8 = @splat(7);
+    try node.seacastBlockInstalled(root, 3, .none, node.last_now);
+    try std.testing.expectEqual(@as(?u64, 3), binding.mirror.blockSlot(&root));
+    try std.testing.expect(binding.mirror.commitment(&root) == .none);
+    try node.seacastBlockRemoved(root, node.last_now);
+    try std.testing.expectEqual(@as(?u64, null), binding.mirror.blockSlot(&root));
+}

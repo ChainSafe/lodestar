@@ -24,7 +24,7 @@ const payload_topic = "/eth2/01020304/execution_payload/ssz_snappy";
 const slot: u64 = 10;
 const root: [32]u8 = @splat(0x42);
 
-fn steppedOptions(domain: @TypeOf(gossip_test.enabled.domain)) Gossipsub.Options {
+pub fn steppedOptions(domain: @TypeOf(gossip_test.enabled.domain)) Gossipsub.Options {
     var options = gossip_test.enabledOptions();
     options.seacast.?.domain = domain;
     options.seacast.?.executor = .stepped;
@@ -32,14 +32,14 @@ fn steppedOptions(domain: @TypeOf(gossip_test.enabled.domain)) Gossipsub.Options
     return options;
 }
 
-const Stage = struct {
+pub const Stage = struct {
     net: Net = .{},
     body: []u8 = &.{},
     /// The body's group, as its publisher encodes it.
     encoded: fixture.Encoded = undefined,
 
     /// `count` nodes, every pair connected, meshed on the segment topic and frozen.
-    fn init(self: *Stage, count: usize, options: Gossipsub.Options, whole: bool, seed: u64) !void {
+    pub fn init(self: *Stage, count: usize, options: Gossipsub.Options, whole: bool, seed: u64) !void {
         return self.initBody(count, options, whole, seed, 40_000);
     }
 
@@ -59,22 +59,22 @@ const Stage = struct {
         self.net.freeze();
     }
 
-    fn deinit(self: *Stage) void {
+    pub fn deinit(self: *Stage) void {
         self.encoded.deinit(testing.allocator);
         testing.allocator.free(self.body);
         self.net.deinit();
     }
 
-    fn binding(self: *Stage, a: usize) *Binding {
+    pub fn binding(self: *Stage, a: usize) *Binding {
         return self.net.nodes[a].seacast.?;
     }
 
-    fn publish(self: *Stage, a: usize) !void {
+    pub fn publish(self: *Stage, a: usize) !void {
         _ = try self.net.nodes[a].publish(payload_topic, self.body, self.net.now());
     }
 
     /// Pumps until `a` has a decoded body to show, for at most `ms` of the nodes' clock.
-    fn awaitBody(self: *Stage, a: usize, ms: usize) !*const binding_mod.Body {
+    pub fn awaitBody(self: *Stage, a: usize, ms: usize) !*const binding_mod.Body {
         for (0..ms) |_| {
             if (self.binding(a).nextBody()) |body| return body;
             try self.net.pump();
@@ -93,7 +93,7 @@ const Stage = struct {
         try testing.expect(self.binding(a).nextBody() == null);
     }
 
-    fn quiet(self: *Stage) !void {
+    pub fn quiet(self: *Stage) !void {
         for (self.net.nodes[0..self.net.count]) |*g| {
             for (g.peers.scores.penalties) |count| try testing.expectEqual(@as(u64, 0), count);
             try testing.expectEqual(@as(f64, 0), test_support.invalidDeliveries(g));
@@ -232,7 +232,7 @@ test "copies that name a block not yet installed wait for it, and the payload is
     const group = stage.encoded.id();
     const publisher = stage.binding(0);
     const receiver = stage.binding(1);
-    publisher.blockInstalled(root, slot, stage.encoded.groupId(), publisher.clock_ns);
+    publisher.blockInstalled(root, slot, .{ .group_id = stage.encoded.groupId() }, publisher.clock_ns);
     try stage.publish(0);
     try stage.net.pumpFor(200);
     try testing.expectEqual(@as(u64, 1), publisher.counters.published);
@@ -242,7 +242,7 @@ test "copies that name a block not yet installed wait for it, and the payload is
     const waiting = receiver.pool.accounting().frames_held;
     try testing.expect(waiting > 0);
 
-    receiver.blockInstalled(root, slot, stage.encoded.groupId(), receiver.clock_ns);
+    receiver.blockInstalled(root, slot, .{ .group_id = stage.encoded.groupId() }, receiver.clock_ns);
     try stage.expectBody(1, 6_000);
     try stage.quiet();
     try testing.expectEqual(@as(usize, 0), receiver.chores_len);

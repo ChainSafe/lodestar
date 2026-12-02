@@ -60,6 +60,8 @@ export interface NetworkTestRuntime
   reportGossip(handle: NativeGossipHandle, verdict: NativeGossipVerdict): void;
   classifyGossip(handle: NativeGossipHandle, available: boolean): void;
   notifyBlock(root: Uint8Array): void;
+  seacastBlockInstalled: NativeNetwork["seacastBlockInstalled"];
+  seacastBlockRemoved: NativeNetwork["seacastBlockRemoved"];
   dropQueuedGossip(): void;
   reportPeer(peerId: PeerIdStr, action: NativePeerAction, context?: NativePeerReportContext): void;
   close(): Promise<NativeRuntimeCloseResult>;

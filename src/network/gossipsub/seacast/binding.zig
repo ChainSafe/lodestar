@@ -168,6 +168,14 @@ comptime {
     assert(wire.chunk_rpc_max + ihave_rpc_max + idontwant_rpc_max + 4096 <= write_bytes);
 }
 
+/// What an installed block's bid commits of its payload's segments. `none`: the bid
+/// carries no descriptor, as the Gloas and Heze bids do: under the `committed` domain no
+/// group of the block is authentic.
+pub const Commitment = union(enum) {
+    none,
+    group_id: seacast.Bytes32,
+};
+
 pub const Params = struct {
     /// Gossipsub's session rows.
     sessions: u16,
@@ -1426,9 +1434,13 @@ pub const Binding = struct {
 
     // The chain (seacast-lite.md 4.2)
 
-    /// The host validated and applied the block `root` of `slot`, whose bid commits the
-    /// descriptor with `group_id`, if any: the copies that named it are taken up.
-    pub fn blockInstalled(self: *Binding, root: seacast.Bytes32, slot: u64, group_id: ?seacast.Bytes32, now_ns: Timestamp) void {
+    /// The host validated and applied the block `root` of `slot`, with what its bid commits
+    /// of its payload's segments: the copies that named it are taken up.
+    pub fn blockInstalled(self: *Binding, root: seacast.Bytes32, slot: u64, commitment: Commitment, now_ns: Timestamp) void {
+        const group_id: ?seacast.Bytes32 = switch (commitment) {
+            .none => null,
+            .group_id => |id| id,
+        };
         self.mirror.installBlock(root, slot, group_id);
         if (self.config.domain != .committed) return;
         _ = self.stamp(now_ns);
@@ -1584,6 +1596,7 @@ pub const Binding = struct {
 };
 
 test {
+    _ = @import("binding_delivery_test.zig");
     _ = @import("binding_net_test.zig");
     _ = @import("binding_receive_test.zig");
     _ = @import("binding_test.zig");

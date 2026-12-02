@@ -343,6 +343,17 @@ pub const NetworkCore = struct {
     pub fn cancelValidation(self: *NetworkCore, handle: gossip.Gossipsub.ValidationHandle, now: Now) bool {
         return self.protocols.gossipsub.cancel(handle, now);
     }
+    /// The host imported the block `root` of `slot`. `commitment`: what its bid commits of
+    /// its payload's segments.
+    pub fn seacastBlockInstalled(self: *NetworkCore, root: [32]u8, slot: u64, commitment: gossip.seacast.binding.Commitment, now: Now) error{SeacastDisabled}!void {
+        const binding = self.protocols.gossipsub.seacast orelse return error.SeacastDisabled;
+        binding.blockInstalled(root, slot, commitment, now.nanos());
+    }
+    /// The block `root` left the live window or the chain.
+    pub fn seacastBlockRemoved(self: *NetworkCore, root: [32]u8, now: Now) error{SeacastDisabled}!void {
+        const binding = self.protocols.gossipsub.seacast orelse return error.SeacastDisabled;
+        binding.blockRemoved(root, now.nanos());
+    }
     pub const PeerScore = struct {
         identity: t.PeerId,
         score: f64,

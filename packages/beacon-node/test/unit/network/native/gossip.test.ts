@@ -26,7 +26,7 @@ const topic = stringifyGossipTopic(config, {
 async function fixture(attach = true) {
   const peer = await generateKeyPair("secp256k1");
   const network = {
-    limits: {peerCapacity: 64, incomingCapacity: 32, publicationMaxWaitMs: 12000},
+    limits: {peerCapacity: 64, incomingCapacity: 32, publicationMaxWaitMs: 12000, seacast: false},
     waitForPublicationCapacity: vi.fn<NativeNetwork["waitForPublicationCapacity"]>(),
     publish: vi.fn<NativeNetwork["publish"]>(async () => ({
       queued: 1,

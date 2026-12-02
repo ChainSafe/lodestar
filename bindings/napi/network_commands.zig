@@ -126,6 +126,11 @@ pub const Input = union(enum) {
     addDirectPeer: Dial,
     removeDirectPeer: n.PeerId,
     getMetrics,
+    /// A block the host imported, for SEACAST's chain mirror. `commitment`: what its bid
+    /// commits of its payload's segments.
+    seacastBlockInstalled: struct { root: [32]u8, slot: u64, commitment: n.gossipsub.seacast.binding.Commitment },
+    /// A block that left the live window or the chain.
+    seacastBlockRemoved: [32]u8,
 };
 
 const Runtime = @import("network_runtime.zig").Runtime;
@@ -193,6 +198,8 @@ fn executeOne(self: *Runtime, index: usize, timestamp: n.Now) !void {
         .reStatusPeers => |*targets| for (targets.peers[0..targets.count]) |*identity| {
             _ = core.reStatusPeer(identity, timestamp);
         },
+        .seacastBlockInstalled => |*block| core.seacastBlockInstalled(block.root, block.slot, block.commitment, timestamp) catch return error.NetworkSeacastDisabled,
+        .seacastBlockRemoved => |root| core.seacastBlockRemoved(root, timestamp) catch return error.NetworkSeacastDisabled,
     }
 }
 pub fn completeConnects(self: *Runtime, events: []const n.Event, timestamp: n.Now) void {
