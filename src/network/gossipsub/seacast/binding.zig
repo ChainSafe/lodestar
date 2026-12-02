@@ -16,6 +16,13 @@
 //!   holdings of an RPC are kept until then, those of one group as one: the node
 //!   adds a holding to what it has of the peer, so their union is what it takes.
 //!
+//! - The node's entries leave by gossipsub's out stream, one at a time
+//!   (`writeBegin`, `writeNext`). An entry `Node.nextToSend` gave is committed
+//!   (`seacast.host` "Writes"): it is encoded at once into the session's frame
+//!   buffer, its asks kept where they do not all fit, and is on the wire whole
+//!   before its deadline or its peer is disconnected from the node
+//!   (`writeAborted`).
+//!
 //! Everything is allocated in `create`. The binding keeps no allocator.
 //!
 //! The node's clock is the binding's: every call into the node bears the
@@ -30,6 +37,8 @@ const control = @import("control.zig");
 const frame_pool = @import("frame_pool.zig");
 const wire = @import("wire.zig");
 const PeerRef = @import("../peer_book.zig").Ref;
+const topic_mod = @import("../topic.zig");
+const active_send = @import("../active_send.zig");
 const DevnetFirstSeenDomain = @import("devnet_domain.zig").DevnetFirstSeenDomain;
 const time = @import("../../time.zig");
 const Schedule = @import("../../schedule.zig").Schedule;
@@ -127,6 +136,22 @@ pub const frame_holdings: usize = 8;
 /// Blocks installed or removed that the node had no room to take up yet.
 const chores_max: usize = 8;
 
+/// The session's frame buffer an entry is encoded into.
+pub const write_bytes: usize = active_send.small_frame_bytes;
+pub const WriteBuffer = [write_bytes]u8;
+
+/// A run of whole RPC frames in a session's frame buffer.
+pub const Segment = struct { start: u32, end: u32 };
+
+const ihave_rpc_max: usize = 32 + 2 + topic_mod.topic_max_len + seacast.max_entry_control * (3 + control.string_max);
+const idontwant_rpc_max: usize = 32 + seacast.max_entry_control * (3 + control.string_max);
+
+comptime {
+    // A chunk, every offer and every holding of an entry fit the buffer together, with room
+    // for a frame of asks: only an entry's asks ever wait for a later fill.
+    assert(wire.chunk_rpc_max + ihave_rpc_max + idontwant_rpc_max + 4096 <= write_bytes);
+}
+
 pub const Params = struct {
     /// Gossipsub's session rows.
     sessions: u16,
@@ -175,6 +200,19 @@ pub const Counters = struct {
     /// Penalties for a peer whose row the score table holds no more.
     penalties_stale: u64 = 0,
     chores_dropped: u64 = 0,
+    entries_taken: u64 = 0,
+    /// Entries that are whole on the wire.
+    entries_written: u64 = 0,
+    /// Entries with nothing gossipsub writes: a JOIN, or holdings for a session that has no IDONTWANT.
+    entries_silent: u64 = 0,
+    chunks_sent: u64 = 0,
+    chunk_bytes_sent: u64 = 0,
+    offers_sent: u64 = 0,
+    wants_sent: u64 = 0,
+    holdings_sent: u64 = 0,
+    holdings_unsent: u64 = 0,
+    /// Entries committed and not written whole: their peer was disconnected from the node.
+    writes_aborted: u64 = 0,
 };
 
 /// What became of a segment message.
@@ -204,6 +242,29 @@ const Frame = struct {
     holdings_len: u8 = 0,
 };
 
+/// The entry a session is writing.
+const Write = struct {
+    active: bool = false,
+    /// The asks not yet encoded: the indices still set.
+    wants: seacast.InlineVec(seacast.Want, seacast.max_entry_control) = .{},
+    /// The chunk's RPC, which leaves last.
+    chunk: ?Segment = null,
+    /// Where the control frames are encoded, past the chunk's.
+    base: u32 = 0,
+    deadline_ms: u64 = 0,
+};
+
+pub const Begun = union(enum) {
+    /// The entry's first frames, to write whole.
+    segment: Segment,
+    /// An entry was taken that writes nothing: the next may be asked for.
+    silent,
+    /// The node looked at its bound of items: ask again.
+    again,
+    /// Nothing waits for the peer, or it waits for the window.
+    idle,
+};
+
 const Chore = union(enum) {
     authority: seacast.Bytes32,
     authenticated: seacast.GroupId,
@@ -220,6 +281,8 @@ const Slot = struct {
     want_meshed: bool = false,
     joined: bool = false,
     related: bool = false,
+    /// The node was told the session's writer is busy: its out stream takes no entry.
+    blocked: bool = false,
 
     fn settled(self: *const Slot) bool {
         if (!self.open) return self.core == null;
@@ -250,6 +313,7 @@ pub const Sizes = struct {
         var type_params = payload.payloadParams();
         type_params.max_indices = maxIndices(params.body_bytes);
         type_params.max_groups_per_slot = config.groups_per_slot;
+        if (@as(u64, config.write_timeout_ms) * std.time.ns_per_ms > type_params.promise / 2) return error.InvalidLimits;
         const mirror: chain_mirror.Config = .{
             .clock = config.clock,
             .mode = config.domain,
@@ -301,6 +365,9 @@ pub const Binding = struct {
     handles: []seacast.GenerationPeerId,
     refs: []PeerRef,
     frames: []Frame,
+    writes: []Write,
+    topic_name: [topic_mod.topic_max_len]u8 = undefined,
+    topic_len: u8 = 0,
     chores: [chores_max]Chore = undefined,
     chores_len: usize = 0,
     clock_ns: Timestamp = 0,
@@ -348,6 +415,12 @@ pub const Binding = struct {
         self.frames = try allocator.alloc(Frame, params.sessions);
         errdefer allocator.free(self.frames);
         @memset(self.frames, .{});
+        self.writes = try allocator.alloc(Write, params.sessions);
+        errdefer allocator.free(self.writes);
+        @memset(self.writes, .{});
+        if (params.topic_name.len > topic_mod.topic_max_len) return error.InvalidLimits;
+        self.topic_len = @intCast(params.topic_name.len);
+        @memcpy(self.topic_name[0..self.topic_len], params.topic_name);
 
         self.codec = .{ .inner = .init(&self.mirror, params.topic_name), .awaits_blocks = config.domain == .committed };
         self.policy = .init(&self.mirror, params.fork_digest);
@@ -370,6 +443,7 @@ pub const Binding = struct {
         assert(self.pool.freeCount(.frame) == self.pool.slotCount(.frame));
         assert(self.pool.freeCount(.body) == self.pool.slotCount(.body));
         self.node.deinit(allocator);
+        allocator.free(self.writes);
         allocator.free(self.frames);
         allocator.free(self.refs);
         allocator.free(self.handles);
@@ -470,6 +544,7 @@ pub const Binding = struct {
         assert(!slot.open and slot.core == null);
         slot.* = .{ .open = true, .ref = ref };
         self.frames[session] = .{};
+        self.writes[session] = .{};
         std.crypto.hash.sha2.Sha256.hash(identity, &slot.node_id, .{});
         self.counters.peers_opened +|= 1;
         self.reconcile(session, self.stamp(now_ns));
@@ -486,6 +561,7 @@ pub const Binding = struct {
         }
         slot.* = .{};
         self.frames[session] = .{};
+        self.writes[session] = .{};
         self.counters.peers_closed +|= 1;
     }
 
@@ -649,6 +725,179 @@ pub const Binding = struct {
             return .{ .ref = null, .reason = penalty.reason };
         }
         return .{ .ref = self.refs[id], .reason = penalty.reason };
+    }
+
+    // The writer's side (seacast-lite.md 7, `seacast.host` "Writes")
+
+    fn topicName(self: *const Binding) []const u8 {
+        return self.topic_name[0..self.topic_len];
+    }
+
+    /// The next peer the node has an entry for and whose writer it takes to be free.
+    pub fn nextWritable(self: *Binding) ?u16 {
+        const peer = self.node.nextWritablePeer() orelse return null;
+        const session = self.session_of[@intCast(peer)];
+        assert(session != no_session);
+        return session;
+    }
+
+    /// Tells the node whether `session`'s out stream takes no entry now: blocked, or gone.
+    pub fn setBlocked(self: *Binding, session: u16, is_blocked: bool) void {
+        const slot = &self.slots[session];
+        if (slot.core == null or slot.blocked == is_blocked) return;
+        slot.blocked = is_blocked;
+        if (!self.writes[session].active) self.node.setWriting(slot.handle, is_blocked);
+    }
+
+    pub fn blocked(self: *const Binding, session: u16) bool {
+        return self.slots[session].blocked;
+    }
+
+    pub fn writing(self: *const Binding, session: u16) bool {
+        return self.writes[session].active;
+    }
+
+    pub fn writeDeadline(self: *const Binding, session: u16) u64 {
+        assert(self.writes[session].active);
+        return self.writes[session].deadline_ms;
+    }
+
+    /// Takes `session`'s next entry from the node and encodes it into `out`, which no
+    /// entry of the session's is being written from: the chunk's RPC, kept for last, then
+    /// the offers, the holdings where the session `holdings` an IDONTWANT, and the asks
+    /// that fit. The entry is committed from here: `writeNext` after each segment is
+    /// written whole until it answers null, or `writeAborted`.
+    pub fn writeBegin(self: *Binding, session: u16, out: *WriteBuffer, holdings: bool, now_ns: Timestamp, deadline_ms: u64) Begun {
+        const slot = &self.slots[session];
+        const write = &self.writes[session];
+        assert(!write.active);
+        const core = slot.core orelse return .idle;
+        var outcome = self.node.nextToSend(core, self.stamp(now_ns), self.catalog());
+        const entry = switch (outcome) {
+            .send => |*entry| entry,
+            .again => return .again,
+            .wait, .empty => return .idle,
+        };
+        self.counters.entries_taken +|= 1;
+        write.* = .{ .active = true, .wants = entry.wants, .deadline_ms = deadline_ms };
+        const haves = entry.haves;
+        if (entry.chunk) |*lent| {
+            const group = lent.group;
+            const index = lent.index;
+            const frame = wire.writeChunk(out[0..wire.chunk_rpc_max], self.topicName(), lent.frame.bytes()) orelse {
+                self.writeAborted(session, now_ns);
+                return .idle;
+            };
+            const start: u32 = @intCast(@intFromPtr(frame.ptr) - @intFromPtr(out));
+            write.chunk = .{ .start = start, .end = start + @as(u32, @intCast(frame.len)) };
+            write.base = wire.chunk_rpc_max;
+            // The lend of the chunk ends here: the frame was read above.
+            _ = self.node.setWireLen(&group, index, @intCast(frame.len));
+            self.counters.chunks_sent +|= 1;
+            self.counters.chunk_bytes_sent +|= frame.len;
+        }
+
+        var at: usize = write.base;
+        var string: [control.string_max]u8 = undefined;
+        var offers = wire.ControlFrame.begin(out[at..], wire.field_ihave, self.topicName()).?;
+        for (haves.constSlice()) |*have| {
+            if (!have.offer) continue;
+            const added = offers.add(control.writeOffer(have, &string));
+            assert(added);
+            self.counters.offers_sent +|= 1;
+        }
+        if (offers.finish()) |frame| at += frame.len;
+        var told = wire.ControlFrame.begin(out[at..], wire.field_idontwant, null).?;
+        for (haves.constSlice()) |*have| {
+            if (have.offer) continue;
+            if (!holdings) {
+                self.counters.holdings_unsent +|= 1;
+                continue;
+            }
+            const added = told.add(control.writeHolding(have, &string));
+            assert(added);
+            self.counters.holdings_sent +|= 1;
+        }
+        if (told.finish()) |frame| at += frame.len;
+        at = self.fillWants(write, out, at);
+        if (at > write.base) {
+            self.node.setWriting(slot.handle, true);
+            return .{ .segment = .{ .start = write.base, .end = @intCast(at) } };
+        }
+        if (write.chunk) |last| {
+            write.chunk = null;
+            self.node.setWriting(slot.handle, true);
+            return .{ .segment = last };
+        }
+        write.* = .{};
+        self.counters.entries_silent +|= 1;
+        return .silent;
+    }
+
+    /// Encodes the asks still set into frames from `out[from..]`, while frames fit,
+    /// and returns where they end.
+    fn fillWants(self: *Binding, write: *Write, out: *WriteBuffer, from: usize) usize {
+        var at = from;
+        const frames_max = write_bytes / 64;
+        for (0..frames_max) |_| {
+            if (write.wants.isEmpty()) break;
+            var frame = wire.ControlFrame.begin(out[at..], wire.field_iwant, null) orelse break;
+            fill: for (0..seacast.max_entry_control) |_| {
+                if (write.wants.isEmpty()) break;
+                const asked = &write.wants.slice()[write.wants.len - 1];
+                for (0..seacast.max_bitmap_bits + 1) |_| {
+                    const index = asked.bits.firstIndex() orelse break;
+                    if (!frame.add(&control.writeWant(asked, index))) break :fill;
+                    asked.bits.clear(index);
+                    self.counters.wants_sent +|= 1;
+                } else unreachable;
+                write.wants.len -= 1;
+            }
+            const written = frame.finish() orelse break;
+            at += written.len;
+        }
+        assert(at <= write_bytes);
+        return at;
+    }
+
+    /// The segment last given was written whole. The entry's next segment, or null: the
+    /// entry is whole on the wire.
+    pub fn writeNext(self: *Binding, session: u16, out: *WriteBuffer) ?Segment {
+        const write = &self.writes[session];
+        assert(write.active);
+        const end = self.fillWants(write, out, write.base);
+        if (end > write.base) return .{ .start = write.base, .end = @intCast(end) };
+        assert(write.wants.isEmpty());
+        if (write.chunk) |last| {
+            write.chunk = null;
+            return last;
+        }
+        write.* = .{};
+        self.counters.entries_written +|= 1;
+        const slot = &self.slots[session];
+        self.node.setWriting(slot.handle, slot.blocked);
+        return null;
+    }
+
+    /// `session`'s out stream was reset or closed. An entry that was not whole on the wire
+    /// can be neither handed back nor written in part: its peer is disconnected from the
+    /// node, and connected again as a new one.
+    pub fn writeAborted(self: *Binding, session: u16, now_ns: Timestamp) void {
+        const slot = &self.slots[session];
+        if (!self.writes[session].active) return;
+        self.writes[session] = .{};
+        self.counters.writes_aborted +|= 1;
+        const core = slot.core.?;
+        const now = self.stamp(now_ns);
+        self.node.disconnectPeer(slot.handle, now);
+        self.session_of[@intCast(core)] = no_session;
+        self.pushFreeId(core);
+        slot.core = null;
+        slot.joined = false;
+        slot.related = false;
+        slot.blocked = false;
+        self.frames[session] = .{};
+        self.reconcile(session, now);
     }
 
     // The chain (seacast-lite.md 4.2)

@@ -27,6 +27,7 @@ const trace = @import("trace.zig");
 const PeerId = @import("../wire/peer_id.zig").PeerId;
 const seacast_binding = @import("seacast/binding.zig");
 const seacast_inbound = @import("seacast/inbound.zig");
+const seacast_writer = @import("seacast/writer.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -310,9 +311,9 @@ pub fn logical(self: *const Gossipsub, index: u16) peers_mod.Ref {
 pub fn connectionClosed(self: *Gossipsub, conn: Handle) void {
     const index = self.sessions.find(conn) orelse return;
     _ = self.sessions.resetRx(index);
+    if (self.seacast) |binding| binding.peerClosed(index, self.last_now_ms *| std.time.ns_per_ms);
     self.cancelWrites(self.sessions.ref(index));
     const ref = self.logical(index);
-    if (self.seacast) |binding| binding.peerClosed(index, self.last_now_ms *| std.time.ns_per_ms);
     self.peers.disconnect(ref, self.last_now_ms);
     const context = self.overlayContext(self.last_now_ms);
     self.overlay.peerDisconnected(&context, index);
@@ -327,6 +328,7 @@ pub fn cancelWrites(self: *Gossipsub, session: sessions_mod.SessionRef) void {
     if (!self.sessions.matches(session)) return;
     const tx = &self.sessions.rows[session.index].io.tx;
     self.delivery_metrics.cancelled(&tx.data.origins);
+    if (self.seacast) |binding| binding.writeAborted(session.index, self.last_now_ms *| std.time.ns_per_ms);
     tx.cancelStream();
     _ = self.cancelPromises(session.index, false);
 }
@@ -586,6 +588,7 @@ pub fn writeCompleted(self: *Gossipsub, session: sessions_mod.SessionRef, comple
     switch (completion) {
         .control => |receipt| self.controlSent(peer, receipt.token, now_ms),
         .data => |receipt| self.delivery_metrics.completed(receipt, now_ms),
+        .seacast => seacast_writer.written(self, self.seacast.?, peer),
     }
 }
 
@@ -680,7 +683,10 @@ pub fn runTurn(self: *Gossipsub, router: *Router, engine: *Engine, turn: *Turn) 
     const now = turn.now;
     self.expireSessions(router, engine, turn);
     const heartbeat_due = self.tick(now);
-    if (self.seacast) |binding| binding.advance(now);
+    if (self.seacast) |binding| {
+        binding.advance(now);
+        seacast_writer.wake(self, binding);
+    }
     const marked = @min(self.sessions.ready.len, self.options.peers_per_pump);
     var openings: usize = 0;
     for (0..marked) |_| {
@@ -704,7 +710,10 @@ pub fn runTurn(self: *Gossipsub, router: *Router, engine: *Engine, turn: *Turn) 
             if (row.outStream() != null and row.io.tx.ready and row.io.tx.pending()) row.io.write_budget_deferred +|= 1;
         }
     }
-    if (self.seacast) |binding| seacast_inbound.drain(self, binding);
+    if (self.seacast) |binding| {
+        seacast_writer.wake(self, binding);
+        seacast_inbound.drain(self, binding);
+    }
     self.finishPump(now);
     // Received messages and local refusals can forgive promises before this heartbeat's sweep.
     if (heartbeat_due) self.expirePromises(now.millis());

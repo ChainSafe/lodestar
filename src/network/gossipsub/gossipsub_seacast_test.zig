@@ -298,6 +298,22 @@ pub const RpcBuilder = struct {
         try out.appendSlice(testing.allocator, value);
     }
 
+    pub fn subscribe(self: *RpcBuilder, topic: []const u8, on: bool) !void {
+        self.scratch.clearRetainingCapacity();
+        try self.scratch.appendSlice(testing.allocator, &.{ 1 << 3, @intFromBool(on) });
+        try field(&self.scratch, 2, topic);
+        try field(&self.rpc, 1, self.scratch.items);
+    }
+
+    /// The RPC so far as a frame: its length ahead of it.
+    pub fn frame(self: *RpcBuilder, out: *std.ArrayList(u8)) ![]const u8 {
+        const rpc = try self.bytes();
+        out.clearRetainingCapacity();
+        try varint(out, rpc.len);
+        try out.appendSlice(testing.allocator, rpc);
+        return out.items;
+    }
+
     pub fn publish(self: *RpcBuilder, topic: []const u8, data: []const u8) !void {
         self.scratch.clearRetainingCapacity();
         try field(&self.scratch, 2, data);
@@ -622,4 +638,132 @@ test "with the option off a segment message is of no topic and nothing of SEACAS
     try testing.expect(g.seacast == null);
     try noScore(&g);
     for (g.peers.scores.topic_params) |params| try testing.expectEqual(g.options.score_params.topic, params);
+}
+
+const quic_support = @import("../quic/test_support.zig");
+
+/// The devnet options on a slot clock that reads slot 10 at the QUIC pair's wall time.
+pub fn quicOptions() Gossipsub.Options {
+    var options = devnetOptions();
+    options.seacast.?.clock.genesis_time_sec = @intCast(quic_support.now_unix - 60);
+    return options;
+}
+
+const QuicScene = struct {
+    pair: Pair = .{},
+    encoded: seacast_fixture.Encoded = undefined,
+    to_server: u16 = 0,
+    to_client: u16 = 0,
+    /// A session row of the client's binding with no gossipsub session: a peer the test speaks for.
+    source: u16 = 0,
+
+    fn init(self: *QuicScene, stream_window: ?u64, seed: u64) !void {
+        self.* = .{};
+        try self.pair.initWindow(quicOptions(), quicOptions(), stream_window);
+        errdefer self.pair.deinit();
+        const client = self.pair.shared.client.gossipsub;
+        const server = self.pair.shared.server.gossipsub;
+        self.to_server = client.sessions.find(self.pair.shared.handles.client).?;
+        self.to_client = server.sessions.find(self.pair.shared.handles.server).?;
+        try test_support.subscribe(client, segment_topic);
+        try test_support.subscribe(server, segment_topic);
+        try pumpMany(&self.pair, 20);
+        self.pair.shared.pair.advance(constants.heartbeat_interval_ms + 1);
+        try pumpMany(&self.pair, 20);
+        try testing.expect(client.seacast.?.related(self.to_server) and server.seacast.?.related(self.to_client));
+        self.source = if (self.to_server == 0) 1 else 0;
+        const identity: [39]u8 = @splat(0xee);
+        client.seacast.?.peerOpened(self.source, &identity, .{ .index = 0, .generation = std.math.maxInt(u64) }, self.pair.shared.pair.now.nanos());
+        var body: [60_000]u8 = undefined;
+        seacast_fixture.fill(seed, &body);
+        self.encoded = try seacast_fixture.Encoded.init(testing.allocator, &body, 10, @splat(1));
+    }
+
+    fn deinit(self: *QuicScene) void {
+        const client = self.pair.shared.client.gossipsub;
+        client.seacast.?.peerClosed(self.source, client.seacast.?.clock_ns);
+        self.encoded.deinit(testing.allocator);
+        self.pair.deinit();
+    }
+
+    fn chunk(self: *QuicScene, index: u32) !void {
+        const binding = self.pair.shared.client.gossipsub.seacast.?;
+        var data: seacast_fixture.Data = undefined;
+        try testing.expect(binding.chunk(self.source, self.encoded.message(index, &data), binding.clock_ns) == .kept);
+        binding.frameEnd(self.source, binding.clock_ns);
+    }
+};
+
+test "over QUIC streams a chunk leaves by the outbox lane and is read into its peer's node" {
+    var scene: QuicScene = .{};
+    try scene.init(null, 1);
+    defer scene.deinit();
+    const client = scene.pair.shared.client.gossipsub;
+    const server = scene.pair.shared.server.gossipsub;
+    const group = scene.encoded.id();
+    for (0..scene.encoded.k()) |index| try scene.chunk(@intCast(index));
+    for (0..40) |_| {
+        try pumpMany(&scene.pair, 1);
+        scene.pair.shared.pair.advance(1);
+    }
+    for (0..scene.encoded.k()) |index| try testing.expect(server.seacast.?.node.accepted(&group, @intCast(index)));
+    try testing.expectEqual(@as(u64, scene.encoded.k()), client.seacast.?.counters.chunks_sent);
+    try testing.expectEqual(@as(u64, scene.encoded.k()), server.seacast.?.counters.chunks_kept);
+    try testing.expectEqual(@as(u64, 0), client.seacast.?.counters.writes_aborted);
+    try testing.expectEqual(client.seacast.?.counters.entries_taken, client.seacast.?.counters.entries_written + client.seacast.?.counters.entries_silent);
+    // What the server holds it tells the client, in the RPC's last part.
+    scene.pair.shared.pair.advance(constants.heartbeat_interval_ms + 1);
+    try pumpMany(&scene.pair, 20);
+    try testing.expect(server.seacast.?.counters.holdings_sent > 0);
+    try testing.expectEqual(server.seacast.?.counters.holdings_sent, client.seacast.?.counters.holdings_received);
+    try testing.expect(!client.seacast.?.frames[scene.to_server].touched);
+    inline for (.{ client, server }) |g| {
+        try noScore(g);
+        try testing.expectEqual(@as(usize, 0), g.resourceSnapshot().store_entries);
+        try testing.expectEqual(@as(u16, 0), g.sessions.rows[0].io.idontwant_recv + g.sessions.rows[0].io.ihave_recv);
+    }
+}
+
+test "over QUIC streams a peer that stops reading has its entry's stream reset at the entry's deadline" {
+    var scene: QuicScene = .{};
+    try scene.init(4096, 2);
+    defer scene.deinit();
+    const shared = &scene.pair.shared;
+    const client = shared.client.gossipsub;
+    const binding = client.seacast.?;
+    const before = binding.coreId(scene.to_server).?;
+    for (0..scene.encoded.k()) |index| try scene.chunk(@intCast(index));
+    // Only the client runs: the server reads nothing, and its stream credit runs out.
+    for (0..8) |_| {
+        try shared.pair.pump();
+        _ = shared.processClient(.{});
+        try shared.pair.pump();
+        binding.audit();
+        shared.pair.advance(1);
+    }
+    try testing.expect(binding.writing(scene.to_server));
+    try testing.expect(client.sessions.rows[scene.to_server].io.tx.active == .seacast);
+    try testing.expectEqual(@as(u64, 0), binding.counters.writes_aborted);
+    try testing.expectEqual(@as(u64, 1), binding.counters.entries_taken - binding.counters.entries_silent - binding.counters.entries_written);
+
+    shared.pair.advance(binding.config.write_timeout_ms);
+    for (0..4) |_| {
+        try shared.pair.pump();
+        _ = shared.processClient(.{});
+        try shared.pair.pump();
+        binding.audit();
+    }
+    try testing.expectEqual(@as(u64, 1), binding.counters.writes_aborted);
+    try testing.expect(client.sessions.rows[scene.to_server].outbound == .send_timeout);
+    try testing.expect(client.deliveryStatus(shared.handles.client) == .send_timeout);
+    try testing.expect(binding.coreId(scene.to_server).? != before);
+    try testing.expect(!binding.writing(scene.to_server));
+    for (0..20) |_| {
+        try shared.pair.pump();
+        _ = shared.processClient(.{});
+        shared.pair.advance(5);
+        binding.audit();
+    }
+    try testing.expectEqual(@as(u64, 1), binding.counters.writes_aborted);
+    try testing.expectEqual(@as(usize, 0), client.sessions.ready.len);
 }

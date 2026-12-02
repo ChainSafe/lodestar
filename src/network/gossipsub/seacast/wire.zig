@@ -128,7 +128,7 @@ pub const ControlFrame = struct {
         return true;
     }
 
-    /// The frame, in `out`. Null: no ID was added.
+    /// The frame, from the start of `out`. Null: no ID was added.
     pub fn finish(self: *const ControlFrame) ?[]const u8 {
         if (self.ids == 0) return null;
         const control_len = pb.bytesFieldSize(self.field, self.entry_len);
@@ -140,10 +140,10 @@ pub const ControlFrame = struct {
         writer.varint(control_len);
         writer.tag(self.field, pb.wire_len);
         writer.varint(self.entry_len);
-        const start = lead - writer.len;
-        @memcpy(self.out[start..lead], writer.written());
         assert(writer.len + self.entry_len == pb.varintLen(rpc_len) + rpc_len);
-        return self.out[start .. lead + self.entry_len];
+        @memcpy(self.out[0..writer.len], writer.written());
+        std.mem.copyForwards(u8, self.out[writer.len..][0..self.entry_len], self.out[lead..][0..self.entry_len]);
+        return self.out[0 .. writer.len + self.entry_len];
     }
 };
 

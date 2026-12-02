@@ -172,7 +172,7 @@ test "a control RPC takes IDs only while they fit its bytes and its list" {
     try testing.expectEqual(@as(usize, (512 - 17) / 45), taken);
     try testing.expect(!frame.add(&id));
     const written = frame.finish().?;
-    try testing.expect(written.len <= out.len and @intFromPtr(written.ptr) >= @intFromPtr(out.ptr));
+    try testing.expect(written.len <= out.len and written.ptr == out.ptr);
     try testing.expect(std.mem.allEqual(u8, guarded[512..], 0x5a));
 
     var large: [wire.ids_per_rpc * 45 + 4096]u8 = undefined;

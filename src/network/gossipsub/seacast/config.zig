@@ -24,6 +24,10 @@ pub const Config = struct {
     body_slots: u8 = 4,
     /// The node's work in one gossipsub turn (`Node.advance`).
     advance_budget: u32 = 256,
+    /// The longest an entry the node gave may take to be whole on the wire before its
+    /// stream is reset and its peer disconnected (`seacast.host` "Writes"): half the
+    /// payload type's `promise` at most.
+    write_timeout_ms: u16 = 200,
 
     pub fn validate(self: *const Config) error{InvalidLimits}!void {
         if (self.uplink_bps < uplink_bps_min or self.uplink_bps > uplink_bps_max) return error.InvalidLimits;
@@ -31,5 +35,6 @@ pub const Config = struct {
         if (self.live_slots == 0 or self.live_slots > 8 or self.groups_per_slot == 0 or self.groups_per_slot > 8) return error.InvalidLimits;
         if (self.deferred_chunks == 0 or self.unverified_chunks == 0 or self.body_slots == 0) return error.InvalidLimits;
         if (self.advance_budget < 16 or self.advance_budget > 65_536) return error.InvalidLimits;
+        if (self.write_timeout_ms == 0) return error.InvalidLimits;
     }
 };

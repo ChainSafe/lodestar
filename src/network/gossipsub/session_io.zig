@@ -16,6 +16,7 @@ const assert = std.debug.assert;
 const logging = @import("../logging.zig");
 const outbox = @import("outbox.zig");
 const seacast_inbound = @import("seacast/inbound.zig");
+const seacast_writer = @import("seacast/writer.zig");
 
 const Handle = Engine.Handle;
 const StreamHandle = Engine.StreamHandle;
@@ -336,6 +337,7 @@ fn flush(self: *Gossipsub, engine: *Engine, index: u16, io: *PeerIo, turn: *Turn
     const stream = self.sessions.rows[index].outStream() orelse return;
     for (0..self.options.calls_per_peer) |_| {
         if (peer.output == 0 or turn.budget.output == 0 or peer.calls == 0 or turn.budget.calls == 0) return;
+        if (self.seacast) |binding| seacast_writer.prepare(self, binding, index, turn, peer);
         const segment = self.writeSegment(self.sessions.ref(index));
         if (segment.len == 0) return;
         const take = @min(peer.output, turn.budget.output, segment.len);
