@@ -363,7 +363,7 @@ test "public routing quota counts pending contacts while LAN contacts remain adm
     _ = try table.upsertVerified(&test_support.endpoint(&restored), &restored, 4, .outgoing);
     const public_update = fakeRecord(local.node_id, rejected.endpoint().?, 2);
     try std.testing.expectError(error.AddressLimit, table.upsertVerified(&test_support.endpoint(&public_update), &public_update, 5, .outgoing));
-    try std.testing.expectEqualDeep(test_support.endpoint(&local), table.get(&local.node_id).?.peer);
+    try std.testing.expect(!table.contains(&local.node_id));
     try std.testing.expectEqual(@as(usize, 1), table.pendingCount());
 }
 
@@ -380,10 +380,16 @@ test "public pending contact reserves the second bucket subnet slot" {
     try expectPending(try table.upsertVerified(&test_support.endpoint(&pending), &pending, 1, .outgoing), &nodeAtDistance(256, 1));
     const id = nodeAtDistance(256, 2);
     const before = table.get(&id).?;
+    const same_sequence = fakeRecord(id, address4(198, 51, 100, 3, 9000), 1);
+    _ = try table.upsertVerified(&test_support.endpoint(&same_sequence), &same_sequence, 2, .outgoing);
+    try std.testing.expectEqualDeep(before.peer, table.get(&id).?.peer);
     const rejected = fakeRecord(id, address4(198, 51, 100, 3, 9000), 2);
     try std.testing.expectError(error.AddressLimit, table.upsertVerified(&test_support.endpoint(&rejected), &rejected, 2, .outgoing));
-    try std.testing.expectEqualDeep(before, table.get(&id).?);
-    try std.testing.expectEqual(@as(usize, 1), table.pendingCount());
+    try std.testing.expect(!table.contains(&id));
+    try std.testing.expect(table.contains(&pending.node_id));
+    try std.testing.expectEqual(RoutingTable.bucket_size, table.count());
+    try std.testing.expectEqual(@as(usize, 0), table.pendingCount());
+    try expectRoutingInvariants(&table);
 }
 
 test "routing table compresses distances one through 240 into one bucket" {
@@ -1025,6 +1031,51 @@ test "replacing a moved node releases its current subnet quota" {
             try table.upsertVerified(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 5, .outgoing),
         );
     }
+}
+
+test "a signed move into a full subnet removes the entry its record supersedes" {
+    for ([_]enum { resident, incumbent, candidate }{ .resident, .incumbent, .candidate }) |role| {
+        var table: RoutingTable = undefined;
+        try table.init(std.testing.allocator, @splat(0));
+        defer table.deinit(std.testing.allocator);
+        const moved = nodeAtDistance(255, 1);
+        const old_address = address4(1, 2, 3, 4, 20302);
+        const new_address = address4(1, 2, 4, 4, 20302);
+        const replacement = nodeAtDistance(255, 40);
+        if (role != .candidate) try putVerified(&table, moved, old_address);
+        for (2..5) |salt| try putVerified(&table, nodeAtDistance(255, @intCast(salt)), address4(1, 2, if (salt == 4) 3 else 4, @intCast(salt + 10), 20302));
+        if (role != .resident) {
+            for (5..RoutingTable.bucket_size + 1 + @intFromBool(role == .candidate)) |salt| {
+                try putVerified(&table, nodeAtDistance(255, @intCast(salt)), address4(10, 0, 0, @intCast(salt), 9000));
+            }
+            try std.testing.expectEqual(RoutingTable.bucket_size, table.count());
+            if (role == .incumbent) {
+                try putVerified(&table, replacement, address4(10, 0, 1, 1, 9000));
+                try std.testing.expectEqual(moved, table.revalidationTarget().?.peer.node_id);
+            } else try putVerified(&table, moved, old_address);
+            try std.testing.expectEqual(@as(usize, 1), table.pendingCount());
+        }
+        const residents = table.count();
+        const pending = table.pendingCount();
+        for ([_]u64{ 0, 1 }) |sequence| {
+            _ = try table.upsertContact(&.{ .node_id = moved, .address = new_address }, &fakeRecord(moved, new_address, sequence));
+            try std.testing.expectEqual(residents, table.count());
+            try std.testing.expectEqual(pending, table.pendingCount());
+        }
+        try std.testing.expectError(
+            error.AddressLimit,
+            table.upsertContact(&.{ .node_id = moved, .address = new_address }, &fakeRecord(moved, new_address, 2)),
+        );
+        try std.testing.expect(!table.contains(&moved));
+        try std.testing.expectEqual(@as(usize, 0), table.pendingCount());
+        try std.testing.expectEqual(role == .incumbent, table.contains(&replacement));
+        try putVerified(&table, nodeAtDistance(255, 50), address4(1, 2, 3, 6, 20302));
+        try expectRoutingInvariants(&table);
+    }
+}
+
+fn putVerified(table: *RoutingTable, node_id: types.NodeId, address: types.Address) !void {
+    _ = try table.upsertVerified(&.{ .node_id = node_id, .address = address }, &fakeRecord(node_id, address, 1), 0, .outgoing);
 }
 
 test "randomized routing updates preserve membership and subnet quota invariants" {
