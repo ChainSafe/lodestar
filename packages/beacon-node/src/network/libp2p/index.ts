@@ -176,9 +176,9 @@ export async function createNodeJsLibp2p(
       maxParallelDials: 100,
       maxPeerAddrsToDial: 4,
       dialTimeout: 30_000,
-      // the maximum number of pending connections libp2p will accept before it starts rejecting incoming connections.
-      // make it the same to backlog option above
       maxIncomingPendingConnections: 5,
+      // Peers behind one NAT can upgrade concurrently while leaving a slot for another IP.
+      maxIncomingPendingConnectionsPerHost: 4,
       // Prefer dialing QUIC > TCP for a peer address if QUIC is enabled
       addressSorter: quicEnabled ? quicFirstAddressSorter : undefined,
     },

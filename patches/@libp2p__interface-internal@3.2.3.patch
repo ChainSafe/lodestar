@@ -1,0 +1,32 @@
+diff --git a/dist/src/connection-manager.d.ts b/dist/src/connection-manager.d.ts
+index ea60543dec1e4dcd576c7b602f3d5e5c1a0cc5ed..e93122476207ae74fb572febe72e89dbf196041b 100644
+--- a/dist/src/connection-manager.d.ts
++++ b/dist/src/connection-manager.d.ts
+@@ -107,9 +107,9 @@ export interface ConnectionManager {
+      */
+     acceptIncomingConnection(maConn: MultiaddrConnection): boolean;
+     /**
+-     * Invoked after upgrading an inbound multiaddr connection has finished
++     * Release the connection passed to acceptIncomingConnection when its upgrade finishes
+      */
+-    afterUpgradeInbound(): void;
++    afterUpgradeInbound(maConn: MultiaddrConnection): void;
+     /**
+      * Return the list of in-progress or queued dials
+      *
+diff --git a/src/connection-manager.ts b/src/connection-manager.ts
+index a80934fab881d30d3b611837b720c33e55e78238..c69e1d03f15def1c84e3408d4fa8daa7dccbf5fe 100644
+--- a/src/connection-manager.ts
++++ b/src/connection-manager.ts
+@@ -119,9 +119,9 @@ export interface ConnectionManager {
+   acceptIncomingConnection(maConn: MultiaddrConnection): boolean
+ 
+   /**
+-   * Invoked after upgrading an inbound multiaddr connection has finished
++   * Release the connection passed to acceptIncomingConnection when its upgrade finishes
+    */
+-  afterUpgradeInbound(): void
++  afterUpgradeInbound(maConn: MultiaddrConnection): void
+ 
+   /**
+    * Return the list of in-progress or queued dials

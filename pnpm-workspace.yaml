@@ -46,4 +46,6 @@ overrides:
   sigstore: "4.0.0"
 
 patchedDependencies:
+  "@libp2p/interface-internal@3.2.3": patches/@libp2p__interface-internal@3.2.3.patch
+  libp2p@3.5.2: patches/libp2p@3.5.2.patch
   sigstore@4.0.0: patches/sigstore@4.0.0.patch
