@@ -20,7 +20,7 @@ test "a dialed connection keeps the local address it was given and sends from it
     try std.testing.expectEqualDeep(other_client, initial.from);
     try std.testing.expectEqualDeep(server_address, initial.to);
     try std.testing.expectEqualDeep(@as(?types.Address, other_client), pair.client.localAddress(handle));
-    const ip6: types.Address = .{ .ip6 = .{ .octets = .{0} ** 15 ++ .{1}, .port = 4_001 } };
+    const ip6: types.Address = .{ .ip6 = .{ .octets = @as([15]u8, @splat(0)) ++ .{1}, .port = 4_001 } };
     try std.testing.expectError(error.AddressFamilyUnsupported, pair.client.dial(&server_address, &ip6, pair.server_ctx.local_peer_id, pair.now));
 }
 
@@ -42,7 +42,7 @@ test "a datagram sent to another local address is dropped before quiche and answ
     try std.testing.expect(!pair.client.dialAnswered(handle));
     try std.testing.expectEqual(@as(usize, 0), slot.receivedPackets());
     try std.testing.expect(!slot.pending_link.linked and !slot.dirty_link.linked);
-    const ip6: types.Address = .{ .ip6 = .{ .octets = .{0} ** 15 ++ .{1}, .port = 4_001 } };
+    const ip6: types.Address = .{ .ip6 = .{ .octets = @as([15]u8, @splat(0)) ++ .{1}, .port = 4_001 } };
     try std.testing.expectEqual(Engine.ReceiveOutcome.dropped, pair.client.receive(answer.retry, &server_address, &ip6, pair.now, &out));
 
     try std.testing.expectEqual(handle, pair.client.receive(answer.retry, &server_address, &client_address, pair.now, &out).accepted);

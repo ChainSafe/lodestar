@@ -89,10 +89,10 @@ test "reqresp rejects non-null status context then completes a status round trip
     try std.testing.expect(exchange.done);
     try std.testing.expectEqual(@as(u32, 1), exchange.chunks);
     try std.testing.expect(exchange.failed == null);
-    try std.testing.expectEqual(@as(u64, 1), setup.shared.client.control_reqresp.protocol_counters[@intFromEnum(Protocol.status_v1)].outgoing);
-    try std.testing.expectEqual(@as(u64, 1), setup.shared.server.control_reqresp.protocol_counters[@intFromEnum(Protocol.status_v1)].incoming);
-    try std.testing.expectEqual(@as(u64, 1), setup.shared.client.control_reqresp.protocol_counters[@intFromEnum(Protocol.status_v1)].outgoing_time.count);
-    try std.testing.expectEqual(@as(u64, 1), setup.shared.server.control_reqresp.protocol_counters[@intFromEnum(Protocol.status_v1)].incoming_time.count);
+    try std.testing.expectEqual(@as(u64, 1), setup.shared.client.control_reqresp.protocol_counters[@backingInt(Protocol.status_v1)].outgoing);
+    try std.testing.expectEqual(@as(u64, 1), setup.shared.server.control_reqresp.protocol_counters[@backingInt(Protocol.status_v1)].incoming);
+    try std.testing.expectEqual(@as(u64, 1), setup.shared.client.control_reqresp.protocol_counters[@backingInt(Protocol.status_v1)].outgoing_time.count);
+    try std.testing.expectEqual(@as(u64, 1), setup.shared.server.control_reqresp.protocol_counters[@backingInt(Protocol.status_v1)].incoming_time.count);
     try setup.pumpOnce();
     try std.testing.expectEqual(@as(u16, 0), setup.shared.client.control_reqresp.pendingCounts().outbound);
     try std.testing.expectEqual(@as(u16, 0), setup.shared.server.control_reqresp.pendingCounts().inbound);
@@ -110,7 +110,7 @@ test "reqresp completes ping and metadata round trips" {
     var ping_sink: [8]u8 = undefined;
     _ = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &ping_request, &ping_sink, .{}, setup.shared.pair.now);
 
-    var metadata_reply = [_]u8{0} ** 17;
+    var metadata_reply = @as([17]u8, @splat(0));
     metadata_reply[0] = 8;
     metadata_reply[16] = 0x0f;
     var metadata_sink: [17]u8 = undefined;

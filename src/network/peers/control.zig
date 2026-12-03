@@ -18,7 +18,7 @@ const Router = @import("../router.zig").Router;
 const Engine = @import("../quic/Engine.zig");
 const preset = @import("preset").preset;
 
-const health_probe_count = @typeInfo(Control.HealthProbe).@"enum".fields.len;
+const health_probe_count = @typeInfo(Control.HealthProbe).@"enum".field_names.len;
 const ConnectionState = struct {
     request: ?rr.ReqResp.RequestHandle = null,
     protocol: rr.Protocol = .ping_v1,
@@ -91,7 +91,7 @@ pub const Control = struct {
     pub const Counters = struct {
         started: u64 = 0,
         deferred: u64 = 0,
-        closed: [@typeInfo(t.DisconnectReason).@"enum".fields.len]u64 = @splat(0),
+        closed: [@typeInfo(t.DisconnectReason).@"enum".field_names.len]u64 = @splat(0),
         health_failures: [health_probe_count]u64 = @splat(0),
         events: control_metrics.Counters = .{},
     };
@@ -150,7 +150,7 @@ pub const Control = struct {
         now: Now,
     ) void {
         std.debug.assert(peer.index < self.connections.len);
-        self.counters.events.connected[@intFromEnum(direction)] +|= 1;
+        self.counters.events.connected[@backingInt(direction)] +|= 1;
         assert(self.connections[peer.index].request == null);
         self.connections[peer.index] = .{
             .direction = direction,
@@ -529,7 +529,7 @@ pub const Control = struct {
         const row = self.connectionState(peer, conn) orelse return null;
         const evidence: Catalog.CloseEvidence = .{ .ready = row.evidence != .pending, .rejection = row.rejection };
         self.retire(peer, conn);
-        self.counters.closed[@intFromEnum(reason)] +|= 1;
+        self.counters.closed[@backingInt(reason)] +|= 1;
         return evidence;
     }
     fn acceptStatus(
@@ -747,7 +747,7 @@ pub const Control = struct {
                     self.healthFailure(catalog, row, probe, .empty_response, now);
                     return;
                 }
-                row.health_failures[@intFromEnum(probe)] = 0;
+                row.health_failures[@backingInt(probe)] = 0;
                 if (row.after_ready and probe != .metadata) {
                     row.evidence = .proven;
                     catalog.clearHealthStrikes(row.peer.?, row.conn);
@@ -760,7 +760,7 @@ pub const Control = struct {
     }
 
     fn healthFailure(self: *Control, catalog: *Catalog, row: *ConnectionState, probe: Control.HealthProbe, failure: rr.ReqResp.Failure, now: Now) void {
-        const failures = &row.health_failures[@intFromEnum(probe)];
+        const failures = &row.health_failures[@backingInt(probe)];
         failures.* +|= 1;
         const at_limit = failures.* >= self.options.health_failures_max;
         self.countHealthFailure(row, probe, failure, if (at_limit) .at_limit else .none);
@@ -774,8 +774,8 @@ pub const Control = struct {
     /// Counts a failed probe once and logs it with the probe's streak and the close it causes:
     /// none, the streak's limit, or an immediate one for a refused probe, which skips the streak.
     fn countHealthFailure(self: *Control, row: *const ConnectionState, probe: Control.HealthProbe, failure: rr.ReqResp.Failure, closes: enum { none, at_limit, immediate }) void {
-        self.counters.health_failures[@intFromEnum(probe)] +|= 1;
-        std.log.scoped(.network_peers).debug("peer_health_failure connection={d}:{d} probe={s} reason={s} failures={d} limit={d} close={s}", .{ row.conn.index, row.conn.generation, @tagName(probe), @tagName(failure), row.health_failures[@intFromEnum(probe)], self.options.health_failures_max, @tagName(closes) });
+        self.counters.health_failures[@backingInt(probe)] +|= 1;
+        std.log.scoped(.network_peers).debug("peer_health_failure connection={d}:{d} probe={s} reason={s} failures={d} limit={d} close={s}", .{ row.conn.index, row.conn.generation, @tagName(probe), @tagName(failure), row.health_failures[@backingInt(probe)], self.options.health_failures_max, @tagName(closes) });
     }
     pub fn schedule(self: *const Control, catalog: *const Catalog, now: Now) types.Schedule {
         if (builtin.is_test) self.checkDeadlines(catalog, now.millis());

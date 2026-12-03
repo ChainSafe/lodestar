@@ -39,10 +39,10 @@ test "gossip full pending kind refuses admission without evicting history" {
     store.limits = limits;
     var history = try History.init(std.testing.allocator, gossip_limits.items(&limits), 1, gossip_limits.kind_count);
     defer history.deinit(std.testing.allocator);
-    const payload = [_]u8{9} ** (storage.inline_bytes + 1);
+    const payload = @as([storage.inline_bytes + 1]u8, @splat(9));
     var pending: [2 * gossip_limits.kind_count]storage.Handle = undefined;
     for (names, 0..) |name, i| {
-        try std.testing.expectEqual(@as(topic.Kind, @enumFromInt(i)), topic.parseCanonical(name).?.name.kind);
+        try std.testing.expectEqual(@as(topic.Kind, @fromBackingInt(@intCast(i))), topic.parseCanonical(name).?.name.kind);
         for (0..2) |j| {
             const cached = store.put(topic.parseCanonical(name).?.name.kind, @splat(@intCast(4 * i + 2 * j)), name, &payload).?;
             history.put(&store, cached, @intCast(i), 0);
@@ -143,27 +143,27 @@ test "gossip history covers the full namespace independently of message capacity
 test "seen cache dedupes, evicts oldest when full, and expires by ttl" {
     var cache = try SeenCache.init(std.testing.allocator, 4, 1_000);
     defer cache.deinit(std.testing.allocator);
-    const a = [_]u8{1} ** 20;
-    const b = [_]u8{2} ** 20;
+    const a = @as([20]u8, @splat(1));
+    const b = @as([20]u8, @splat(2));
     try std.testing.expect(cache.add(a, 0));
     try std.testing.expect(!cache.add(a, 0));
     try std.testing.expect(cache.contains(a, 400));
     try std.testing.expect(cache.add(b, 100));
     // fill past capacity: a evicts
-    try std.testing.expect(cache.add([_]u8{3} ** 20, 200));
-    try std.testing.expect(cache.add([_]u8{4} ** 20, 300));
-    try std.testing.expect(cache.add([_]u8{5} ** 20, 400));
+    try std.testing.expect(cache.add(@as([20]u8, @splat(3)), 200));
+    try std.testing.expect(cache.add(@as([20]u8, @splat(4)), 300));
+    try std.testing.expect(cache.add(@as([20]u8, @splat(5)), 400));
     try std.testing.expect(!cache.contains(a, 400));
     try std.testing.expect(cache.contains(b, 400));
     // ttl expiry from the tail
-    try std.testing.expect(cache.add([_]u8{6} ** 20, 1_500));
+    try std.testing.expect(cache.add(@as([20]u8, @splat(6)), 1_500));
     try std.testing.expect(!cache.contains(b, 400));
 }
 
 test "gossip seen TTL applies to duplicate only traffic" {
     var cache = try SeenCache.init(std.testing.allocator, 4, 10);
     defer cache.deinit(std.testing.allocator);
-    const id = [_]u8{1} ** 20;
+    const id = @as([20]u8, @splat(1));
     try std.testing.expect(cache.add(id, 1));
     try std.testing.expect(!cache.add(id, 10));
     try std.testing.expect(!cache.contains(id, 11));
@@ -175,8 +175,8 @@ test "gossip history indexed replacement keeps FIFO age and invalidates old hand
     defer store.deinit(std.testing.allocator);
     var history = try History.init(std.testing.allocator, 2, constants.retained_peers_cap, 2);
     defer history.deinit(std.testing.allocator);
-    const a = [_]u8{1} ** 20;
-    const b = [_]u8{2} ** 20;
+    const a = @as([20]u8, @splat(1));
+    const b = @as([20]u8, @splat(2));
     const first = store.put(.beacon_block, a, "a", "old").?;
     history.put(&store, first, 0, 0);
     store.seal(first);
@@ -357,14 +357,14 @@ test "gossip failed admission preserves history borrowed by validation" {
     var handles: [2]storage.Handle = undefined;
     for (&handles, 0..) |*handle, i| {
         const id: MessageId = @splat(@intCast(i));
-        handle.* = history.admitPayload(&store, .beacon_block, id, "topic", &([_]u8{1} ** (storage.inline_bytes + 1))).?;
+        handle.* = history.admitPayload(&store, .beacon_block, id, "topic", &(@as([storage.inline_bytes + 1]u8, @splat(1)))).?;
         history.put(&store, handle.*, 0, 0);
         store.seal(handle.*);
         store.retainValidation(handle.*);
     }
     defer for (handles) |handle| store.releaseValidation(handle);
     try std.testing.expectEqual(@as(usize, 2), history.count);
-    try std.testing.expect(history.admitPayload(&store, .beacon_block, @splat(9), "topic", &([_]u8{1} ** (storage.inline_bytes + 1))) == null);
+    try std.testing.expect(history.admitPayload(&store, .beacon_block, @splat(9), "topic", &(@as([storage.inline_bytes + 1]u8, @splat(1)))) == null);
     try std.testing.expectEqual(@as(usize, 2), history.count);
     try std.testing.expectEqual(@as(usize, 0), store.free_pages);
 }
@@ -415,8 +415,8 @@ test "gossip retention reclaims its own kind's old copies however many other mes
     const attestation = "/eth2/01020304/beacon_attestation_1/ssz_snappy";
     const exit = "/eth2/01020304/voluntary_exit/ssz_snappy";
     var limits: limits_mod.Limits = @splat(.{ .items = 2, .bytes = storage.page_bytes });
-    limits[@intFromEnum(topic.Kind.beacon_attestation)].items = 9000;
-    limits[@intFromEnum(topic.Kind.voluntary_exit)].items = 8;
+    limits[@backingInt(topic.Kind.beacon_attestation)].items = 9000;
+    limits[@backingInt(topic.Kind.voluntary_exit)].items = 8;
     // The old 8,192-entry history and one holding the whole retention window admit the same exits:
     // the smaller one ages the first exits out by capacity, the larger reclaims one by retention.
     for ([_]usize{ 8192, 8300 }, [_]usize{ 8192, 8264 }) |capacity, retained| {

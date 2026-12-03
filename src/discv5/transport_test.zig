@@ -85,7 +85,7 @@ test "transport refuses exhausted packet admission before receive entropy" {
         const source = address4(192, 0, 2, @intCast(i), 9_000);
         try std.testing.expect(pair.transport_a.engine.channel.admission.allow(.packet, &source, 0));
     }
-    setup_io.datagram = .{ .from = pair.transport_b.localAddress(), .bytes = &([_]u8{0} ** 63) };
+    setup_io.datagram = .{ .from = pair.transport_b.localAddress(), .bytes = &(@as([63]u8, @splat(0))) };
     var host = fault_io{ .base = setup_io.io(), .entropy = .{} };
     var expired: [4]CallTable.Expired = undefined;
     const result = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
@@ -311,7 +311,7 @@ test "transport cancels a discovery call dropped by local pressure without recor
     try std.testing.expectError(error.SystemResources, pair.transport_a.startCall(faults.io(), endpoint(&pair.record_b), &pair.record_b, &request, try Transport.monotonicMilliseconds(faults.io())));
     try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
     try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
-    const pressure = @intFromEnum(SocketPair.SendDrops.Reason.system_resources);
+    const pressure = @backingInt(SocketPair.SendDrops.Reason.system_resources);
     try std.testing.expectEqual(@as(u64, 1), pair.transport_a.send_drops.datagrams[pressure]);
     try std.testing.expect(pair.transport_a.send_drops.bytes[pressure] > 0);
     var expired: [4]CallTable.Expired = undefined;

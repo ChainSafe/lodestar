@@ -238,11 +238,11 @@ test "topic policy all 794 resident names keep the live subscription limit at 51
     var buffer: [topic_mod.topic_max_len]u8 = undefined;
     var names: usize = 0;
     for (&boundaries) |*b| {
-        inline for (@typeInfo(p.Kind).@"enum".fields) |field| {
-            const kind: p.Kind = @enumFromInt(field.value);
-            for (0..b.rules[field.value].count) |subnet| {
+        inline for (comptime std.enums.values(p.Kind)) |field| {
+            const kind: p.Kind = field;
+            for (0..b.rules[@backingInt(field)].count) |subnet| {
                 var short: [topic_mod.name_max_len]u8 = undefined;
-                const part = if (kind.countMax() == 1) field.name else try std.fmt.bufPrint(&short, field.name ++ "_{d}", .{subnet});
+                const part = if (kind.countMax() == 1) @tagName(field) else try std.fmt.bufPrint(&short, @tagName(field) ++ "_{d}", .{subnet});
                 const topic_name = topic_mod.build(b.digest, part, &buffer);
                 try std.testing.expect(g.overlay.namespace.lookup(topic_name) != null);
                 if (names < 512) {

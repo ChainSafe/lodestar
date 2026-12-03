@@ -18,7 +18,7 @@ const protobuf = @import("protobuf.zig");
 
 fn publicationLimits() !Gossipsub.Options {
     var limits: gossip_limits.Limits = @splat(.{ .items = 2, .bytes = 4096 });
-    limits[@intFromEnum(topic_mod.Kind.beacon_block)] = .{ .items = 8, .bytes = 24 * 1024 * 1024 };
+    limits[@backingInt(topic_mod.Kind.beacon_block)] = .{ .items = 8, .bytes = 24 * 1024 * 1024 };
     var options: Gossipsub.Options = .{ .random_seed = 1, .connected_capacity = 5, .retained_capacity = 11, .retained_outbound_reserve = 1 };
     try options.setPayloadLimits(&limits);
     return options;
@@ -27,7 +27,7 @@ fn publicationLimits() !Gossipsub.Options {
 test "publication uses history capacity while remote block validation is full" {
     var options = try publicationLimits();
     var boundary: topic_policy.Boundary = .{ .digest = .{ 1, 2, 3, 4 } };
-    boundary.rules[@intFromEnum(topic_mod.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 4096 };
+    boundary.rules[@backingInt(topic_mod.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 4096 };
     options.topic_policy = &.{boundary};
     var g = try support.init(std.testing.allocator, options);
     defer g.deinit();
@@ -53,7 +53,7 @@ test "publication uses history capacity while remote block validation is full" {
 test "publication queues despite a full ordinary block allowance" {
     var options = try publicationLimits();
     var boundary: topic_policy.Boundary = .{ .digest = .{ 1, 2, 3, 4 } };
-    boundary.rules[@intFromEnum(topic_mod.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 4096 };
+    boundary.rules[@backingInt(topic_mod.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 4096 };
     options.topic_policy = &.{boundary};
     var g = try support.init(std.testing.allocator, options);
     defer g.deinit();
@@ -171,9 +171,9 @@ test "publication recipient policy tops up without graft and accounts unique sha
 
 test "publication failed history admission retains payloads and recovery attribution" {
     var limits: gossip_limits.Limits = @splat(.{ .items = 2, .bytes = message_store.page_bytes });
-    limits[@intFromEnum(topic_mod.Kind.beacon_block)] = .{ .items = 80, .bytes = 80 * message_store.page_bytes };
+    limits[@backingInt(topic_mod.Kind.beacon_block)] = .{ .items = 80, .bytes = 80 * message_store.page_bytes };
     var boundary: topic_policy.Boundary = .{ .digest = .{ 1, 2, 3, 4 } };
-    boundary.rules[@intFromEnum(topic_mod.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 64 * message_store.page_bytes };
+    boundary.rules[@backingInt(topic_mod.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 64 * message_store.page_bytes };
     var g = try support.init(std.testing.allocator, .{ .random_seed = 1, .topic_policy = &.{boundary}, .payload_limits = limits, .validation_capacity = gossip_limits.items(&limits) });
     defer g.deinit();
     const conn: Engine.Handle = .{ .index = 0, .generation = 1 };
@@ -316,17 +316,17 @@ test "delivery recipients count refused frames and completions by origin" {
     writer.bytesField(1, &id);
     support.control(&g, peer.index, .{ .iwant = .{ .body = writer.written() } }, Now.fromMilliseconds(.{ .mono_ms = 3, .unix_s = 0 }));
     const recipients = &g.delivery_metrics.recipients;
-    try std.testing.expectEqual(@as(u64, 1), recipients[@intFromEnum(Origin.publication)][@intFromEnum(Outcome.pressured)]);
-    try std.testing.expectEqual(@as(u64, 1), recipients[@intFromEnum(Origin.iwant)][@intFromEnum(Outcome.pressured)]);
-    try std.testing.expectEqual(@as(u64, 2), io.tx.drops[@intFromEnum(outbox.DropReason.data_descriptors)]);
+    try std.testing.expectEqual(@as(u64, 1), recipients[@backingInt(Origin.publication)][@backingInt(Outcome.pressured)]);
+    try std.testing.expectEqual(@as(u64, 1), recipients[@backingInt(Origin.iwant)][@backingInt(Outcome.pressured)]);
+    try std.testing.expectEqual(@as(u64, 2), io.tx.drops[@backingInt(outbox.DropReason.data_descriptors)]);
     // The first queued frame was the publication.
     for (0..16) |_| {
         const segment = io.tx.segment(&g.messages.store, 0);
         g.advanceWrite(g.sessions.ref(peer.index), segment.len, 40);
-        if (recipients[@intFromEnum(Origin.publication)][@intFromEnum(Outcome.completed)] == 1) break;
+        if (recipients[@backingInt(Origin.publication)][@backingInt(Outcome.completed)] == 1) break;
     }
-    try std.testing.expectEqual(@as(u64, 1), recipients[@intFromEnum(Origin.publication)][@intFromEnum(Outcome.completed)]);
-    try std.testing.expectEqual(@as(u64, 0), recipients[@intFromEnum(Origin.forward)][@intFromEnum(Outcome.completed)]);
+    try std.testing.expectEqual(@as(u64, 1), recipients[@backingInt(Origin.publication)][@backingInt(Outcome.completed)]);
+    try std.testing.expectEqual(@as(u64, 0), recipients[@backingInt(Origin.forward)][@backingInt(Outcome.completed)]);
     io.tx.cancelStream();
 }
 
@@ -348,7 +348,7 @@ test "publication priority belongs to each attempt: an IWANT for our publication
     support.control(&g, peer.index, .{ .iwant = .{ .body = writer.written() } }, Now.fromMilliseconds(.{ .mono_ms = 2, .unix_s = 0 }));
     try std.testing.expectEqual(@as(usize, 1), io.tx.data.classCount(.local));
     try std.testing.expectEqual(@as(usize, 1), io.tx.data.classCount(.ordinary));
-    try std.testing.expectEqual(@as(usize, 1), io.tx.data.origins[@intFromEnum(Origin.iwant)]);
+    try std.testing.expectEqual(@as(usize, 1), io.tx.data.origins[@backingInt(Origin.iwant)]);
     // Both frames complete, the local one first; a later publication is cancelled by a reset.
     for (0..16) |_| {
         const segment = io.tx.segment(&g.messages.store, 0);
@@ -360,11 +360,11 @@ test "publication priority belongs to each attempt: an IWANT for our publication
     g.cancelWrites(g.sessions.ref(peer.index));
     try std.testing.expectEqual(@as(u64, 3), io.tx.rpc_sent.message);
     const recipients = &g.delivery_metrics.recipients;
-    const publication = recipients[@intFromEnum(Origin.publication)];
-    const iwant = recipients[@intFromEnum(Origin.iwant)];
+    const publication = recipients[@backingInt(Origin.publication)];
+    const iwant = recipients[@backingInt(Origin.iwant)];
     for ([_]Outcome{ .selected, .queued, .completed, .cancelled, .pressured, .unavailable }, [_]u64{ 2, 2, 1, 1, 0, 0 }, [_]u64{ 1, 1, 1, 0, 0, 0 }) |outcome, local, ordinary| {
-        try std.testing.expectEqual(local, publication[@intFromEnum(outcome)]);
-        try std.testing.expectEqual(ordinary, iwant[@intFromEnum(outcome)]);
+        try std.testing.expectEqual(local, publication[@backingInt(outcome)]);
+        try std.testing.expectEqual(ordinary, iwant[@backingInt(outcome)]);
     }
 }
 

@@ -111,10 +111,10 @@ test "gossip protobuf schema bounds individual and aggregate ID lists" {
     const list = try std.testing.allocator.alloc(u8, (count + 1) * wire.bytesFieldSize(1, constants.message_id_length));
     defer std.testing.allocator.free(list);
     var writer = pb.Writer.init(list);
-    for (0..count) |_| writer.bytesField(1, &([_]u8{7} ** constants.message_id_length));
+    for (0..count) |_| writer.bytesField(1, &(@as([constants.message_id_length]u8, @splat(7))));
     try schema.validate(.iwant, writer.written());
     try paged(.iwant, writer.written(), null);
-    writer.bytesField(1, &([_]u8{7} ** constants.message_id_length));
+    writer.bytesField(1, &(@as([constants.message_id_length]u8, @splat(7))));
     try std.testing.expectError(error.OccurrenceLimit, schema.validate(.iwant, writer.written()));
     const list_bytes = list[0 .. list.len - 22];
     const rpc = try std.testing.allocator.alloc(u8, list_bytes.len * 4 + 64);

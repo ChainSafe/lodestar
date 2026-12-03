@@ -247,7 +247,7 @@ pub const Header = struct {
         std.debug.assert(token_len <= token.len);
         return .{
             .version = version,
-            .packet_type = @enumFromInt(packet_type),
+            .packet_type = @fromBackingInt(@intCast(packet_type)),
             .scid = Cid.fromSlice(scid[0..scid_len]),
             .dcid = Cid.fromSlice(dcid[0..dcid_len]),
             .token = token[0..token_len],

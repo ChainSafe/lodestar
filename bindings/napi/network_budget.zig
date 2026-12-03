@@ -1,7 +1,7 @@
 const std = @import("std");
 
 pub const Owner = enum { incoming, outgoing, publication, urgent_publication };
-const count = @typeInfo(Owner).@"enum".fields.len;
+const count = @typeInfo(Owner).@"enum".field_names.len;
 pub const Diagnostics = struct {
     limitBytes: usize = 0,
     usedBytes: usize = 0,
@@ -25,9 +25,9 @@ pub const Budget = struct {
         return .{
             .limitBytes = self.limit,
             .usedBytes = self.used,
-            .incomingMinimumBytes = self.minimum[@intFromEnum(Owner.incoming)],
-            .outgoingMinimumBytes = self.minimum[@intFromEnum(Owner.outgoing)],
-            .publicationMinimumBytes = self.minimum[@intFromEnum(Owner.urgent_publication)],
+            .incomingMinimumBytes = self.minimum[@backingInt(Owner.incoming)],
+            .outgoingMinimumBytes = self.minimum[@backingInt(Owner.outgoing)],
+            .publicationMinimumBytes = self.minimum[@backingInt(Owner.urgent_publication)],
         };
     }
 
@@ -42,17 +42,17 @@ pub const Budget = struct {
         std.debug.assert(self.used <= self.limit);
         var protected: usize = 0;
         for (self.minimum, self.owned, 0..) |minimum, owned, i| {
-            if (i != @intFromEnum(owner)) protected += minimum -| owned;
+            if (i != @backingInt(owner)) protected += minimum -| owned;
         }
         if (amount > self.limit - self.used -| protected) return error.NetworkBridgeFull;
         self.used += amount;
-        self.owned[@intFromEnum(owner)] += amount;
+        self.owned[@backingInt(owner)] += amount;
     }
 
     pub fn release(self: *Budget, owner: Owner, amount: usize) void {
-        std.debug.assert(amount <= self.used and amount <= self.owned[@intFromEnum(owner)]);
+        std.debug.assert(amount <= self.used and amount <= self.owned[@backingInt(owner)]);
         self.used -= amount;
-        self.owned[@intFromEnum(owner)] -= amount;
+        self.owned[@backingInt(owner)] -= amount;
         if (amount > 0) self.release_revision += 1;
         if (self.waiting and amount > 0) {
             self.waiting = false;

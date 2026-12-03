@@ -1,7 +1,7 @@
 const std = @import("std");
 
 pub const Resource = enum { bridge_slots, bridge_bytes, requests, negotiations, publication_slots, command_slots };
-pub const count = @typeInfo(Resource).@"enum".fields.len;
+pub const count = @typeInfo(Resource).@"enum".field_names.len;
 pub const token_max = 64;
 pub const Token = struct {
     instance: u64,
@@ -9,7 +9,7 @@ pub const Token = struct {
     revision: u64,
 
     pub fn format(self: Token, buffer: *[token_max]u8) []const u8 {
-        return std.fmt.bufPrint(buffer, "{x}:{d}:{x}", .{ self.instance, @intFromEnum(self.resource), self.revision }) catch unreachable;
+        return std.fmt.bufPrint(buffer, "{x}:{d}:{x}", .{ self.instance, @backingInt(self.resource), self.revision }) catch unreachable;
     }
 
     pub fn parse(text: []const u8) error{InvalidNetworkCapacityToken}!Token {
@@ -19,7 +19,7 @@ pub const Token = struct {
         const resource = std.fmt.parseInt(u8, parts.next() orelse return error.InvalidNetworkCapacityToken, 10) catch return error.InvalidNetworkCapacityToken;
         const revision = std.fmt.parseInt(u64, parts.next() orelse return error.InvalidNetworkCapacityToken, 16) catch return error.InvalidNetworkCapacityToken;
         if (parts.next() != null or resource >= count) return error.InvalidNetworkCapacityToken;
-        return .{ .instance = instance, .resource = @enumFromInt(resource), .revision = revision };
+        return .{ .instance = instance, .resource = @fromBackingInt(@intCast(resource)), .revision = revision };
     }
 };
 
@@ -31,11 +31,11 @@ pub const Tracker = struct {
     pending: bool = false,
 
     pub fn token(self: *const Tracker, resource: Resource) Token {
-        return .{ .instance = self.instance, .resource = resource, .revision = self.revisions[@intFromEnum(resource)] };
+        return .{ .instance = self.instance, .resource = resource, .revision = self.revisions[@backingInt(resource)] };
     }
 
     pub fn update(self: *Tracker, resource: Resource, revision: u64) void {
-        const index = @intFromEnum(resource);
+        const index = @backingInt(resource);
         std.debug.assert(revision >= self.revisions[index]);
         if (revision == self.revisions[index]) return;
         self.revisions[index] = revision;
@@ -47,7 +47,7 @@ pub const Tracker = struct {
 
     pub fn watch(self: *Tracker, since: Token) error{InvalidNetworkCapacityToken}!bool {
         if (since.instance != self.instance) return error.InvalidNetworkCapacityToken;
-        const index = @intFromEnum(since.resource);
+        const index = @backingInt(since.resource);
         if (since.revision > self.revisions[index]) return error.InvalidNetworkCapacityToken;
         if (since.revision != self.revisions[index]) return true;
         self.armed.set(index);

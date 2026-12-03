@@ -227,7 +227,7 @@ pub const FileCPStateDatastore = struct {
     dir: ?std.Io.Dir,
 
     pub fn init(allocator: Allocator, data_dir: []const u8) !FileCPStateDatastore {
-        const dir_path = try std.fs.path.join(allocator, &.{ data_dir, SUBDIR });
+        const dir_path = try std.Io.Dir.path.join(allocator, &.{ data_dir, SUBDIR });
         return .{ .allocator = allocator, .dir_path = dir_path, .dir = null };
     }
 

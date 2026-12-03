@@ -153,7 +153,7 @@ pub const Link = struct {
         self.base = std.testing.io;
         self.vtable = self.base.vtable.*;
         self.vtable.now = clockHook;
-        self.vtable.netSend = sendHook;
+        self.vtable.operate = sendHook;
         self.vtable.random = randomHook;
         self.vtable.randomSecure = secureHook;
         self.entropy = .init(@splat(3));
@@ -280,18 +280,21 @@ pub const Link = struct {
     }
 
     /// Captures what the QUIC sockets send; other sockets send for real.
-    fn sendHook(_: ?*anyopaque, socket: net.Socket.Handle, messages: []net.OutgoingMessage, flags: net.SendFlags) struct { ?net.Socket.SendError, usize } {
+    fn sendHook(_: ?*anyopaque, operation: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
         const self = active.?;
+        if (operation != .net_send) return self.base.vtable.operate(self.base.userdata, operation);
+        const socket = operation.net_send.socket_handle;
+        const messages = operation.net_send.messages;
         const from_client = self.client_sockets[0] == socket or self.client_sockets[1] == socket;
         const from_server = self.server_sockets[0] == socket or self.server_sockets[1] == socket;
-        if (!from_client and !from_server) return self.base.vtable.netSend(self.base.userdata, socket, messages, flags);
+        if (!from_client and !from_server) return self.base.vtable.operate(self.base.userdata, operation);
         for (messages) |message| {
             std.debug.assert(message.data_len <= constants.datagram_size_max);
-            const datagram = self.sent.addOne(std.testing.allocator) catch return .{ error.SystemResources, 0 };
+            const datagram = self.sent.addOne(std.testing.allocator) catch return .{ .net_send = .{ error.SystemResources, 0 } };
             datagram.* = .{ .from_client = from_client, .to = types.Address.fromNetwork(message.address.*), .len = message.data_len, .bytes = undefined };
             @memcpy(datagram.bytes[0..message.data_len], message.data_ptr[0..message.data_len]);
         }
-        return .{ null, messages.len };
+        return .{ .net_send = .{ null, messages.len } };
     }
 
     fn randomHook(_: ?*anyopaque, bytes: []u8) void {
@@ -355,11 +358,11 @@ pub const Setup = struct {
         resolved.core.protocols.reqresp.forks = self.forks[0..count];
         resolved.core.protocols.control_reqresp.forks = self.forks[0..count];
         const io = self.pair.io();
-        const client_key = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{1}));
+        const client_key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{1}));
         try self.client.init(std.testing.allocator, io, &resolved, .{ .host = &client_key, .bind = .{ .ip4 = .loopback(0) }, .local = local, .clock = slot_clock, .discovery = self.client_discovery });
         self.initialized[0] = true;
         self.client_inbox.attach(self.client.protocols.gossipsub);
-        const server_key = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{2}));
+        const server_key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{2}));
         try self.server.init(std.testing.allocator, io, &resolved, .{ .host = &server_key, .bind = .{ .ip4 = .loopback(0) }, .local = local, .clock = slot_clock });
         self.initialized[1] = true;
         self.server_inbox.attach(self.server.protocols.gossipsub);

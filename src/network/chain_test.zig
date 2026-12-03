@@ -93,16 +93,16 @@ test "network chain activates Gloas and Heze" {
     }
     for (derived.topics[0..derived.boundary_count]) |boundary| {
         const gloas = boundary.fork.?.gte(.gloas);
-        const inclusion_list = boundary.rules[@intFromEnum(topics.Kind.inclusion_list)];
+        const inclusion_list = boundary.rules[@backingInt(topics.Kind.inclusion_list)];
         try std.testing.expectEqual(@as(u16, @intFromBool(boundary.fork.? == .heze)), inclusion_list.count);
         if (boundary.fork.? == .heze) try std.testing.expectEqual(preset.preset.MAX_SIGNED_INCLUSION_LIST_SIZE, inclusion_list.ssz_max);
         inline for (.{ topics.Kind.execution_payload, topics.Kind.payload_attestation_message, topics.Kind.execution_payload_bid, topics.Kind.proposer_preferences }) |kind|
-            try std.testing.expectEqual(@as(u16, @intFromBool(gloas)), boundary.rules[@intFromEnum(kind)].count);
+            try std.testing.expectEqual(@as(u16, @intFromBool(gloas)), boundary.rules[@backingInt(kind)].count);
         if (!gloas) continue;
-        try std.testing.expectEqual(preset.preset.MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE, boundary.rules[@intFromEnum(topics.Kind.beacon_aggregate_and_proof)].ssz_max);
-        try std.testing.expectEqual(preset.preset.MAX_ATTESTER_SLASHING_SIZE, boundary.rules[@intFromEnum(topics.Kind.attester_slashing)].ssz_max);
-        try std.testing.expectEqual(preset.preset.MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE, boundary.rules[@intFromEnum(topics.Kind.execution_payload_bid)].ssz_max);
-        try std.testing.expectEqual(@as(u32, 56 + 40 * 2096), boundary.rules[@intFromEnum(topics.Kind.data_column_sidecar)].ssz_max);
+        try std.testing.expectEqual(preset.preset.MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE, boundary.rules[@backingInt(topics.Kind.beacon_aggregate_and_proof)].ssz_max);
+        try std.testing.expectEqual(preset.preset.MAX_ATTESTER_SLASHING_SIZE, boundary.rules[@backingInt(topics.Kind.attester_slashing)].ssz_max);
+        try std.testing.expectEqual(preset.preset.MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE, boundary.rules[@backingInt(topics.Kind.execution_payload_bid)].ssz_max);
+        try std.testing.expectEqual(@as(u32, 56 + 40 * 2096), boundary.rules[@backingInt(topics.Kind.data_column_sidecar)].ssz_max);
     }
     const request = derived.requestPolicy();
     var requests = try rr.init(std.testing.allocator, .{ .forks = derived.forks[0..derived.boundary_count], .admission = try rr.Options.Admission.defaults(&request, 1) });
@@ -128,7 +128,7 @@ test "network chain derives fixed request storage independently of BPO" {
         try std.testing.expectEqual(bytes, requests.memoryPlan().total_bytes);
     }
     const fulu_topics = chain_config.topics[2].rules;
-    try std.testing.expectEqual(@as(u16, 128), fulu_topics[@intFromEnum(topics.Kind.data_column_sidecar)].count);
+    try std.testing.expectEqual(@as(u16, 128), fulu_topics[@backingInt(topics.Kind.data_column_sidecar)].count);
 }
 
 test "network chain validates schedule and chain namespace before owner allocation" {
@@ -245,7 +245,7 @@ fn applyScheduled(g: *gossip.Gossipsub, chain_config: *const chain.Config, epoch
         if (epoch < boundary.epoch -| 2 or (i + 1 < chain_config.boundary_count and epoch >= chain_config.boundaries[i + 1].epoch +| 2)) continue;
         desired[count] = .{ .digest = boundary.digest };
         for (boundary.rules, 0..) |rule, k| {
-            const kind: topics.Kind = @enumFromInt(k);
+            const kind: topics.Kind = @fromBackingInt(@intCast(k));
             if (!chain_config.serve_light_clients and (kind == .light_client_finality_update or kind == .light_client_optimistic_update)) continue;
             desired[count].lengths[k] = @intCast((rule.count + 7) / 8);
             for (0..rule.count) |subnet| desired[count].mask(kind)[subnet / 8] |= @as(u8, 1) << @intCast(subnet % 8);
@@ -295,7 +295,7 @@ test "network chain namespace capacity preserves retired scores and backoffs acr
 test "network column size bounds follow each configured blob boundary" {
     const cfg = config.BeaconConfig.init(fixture(), @splat(0));
     const derived = try chain.Config.init(&cfg, true);
-    const column = @intFromEnum(topics.Kind.data_column_sidecar);
+    const column = @backingInt(topics.Kind.data_column_sidecar);
     const per_blob = consensus_types.fulu.Cell.fixed_size + consensus_types.primitive.KZGCommitment.fixed_size + consensus_types.primitive.KZGProof.fixed_size;
     for ([_]struct { index: usize, blobs: usize }{ .{ .index = 2, .blobs = 33 }, .{ .index = 3, .blobs = 40 } }) |case| {
         try std.testing.expectEqual(consensus_types.fulu.DataColumnSidecar.min_size + case.blobs * per_blob, derived.topics[case.index].rules[column].ssz_max);

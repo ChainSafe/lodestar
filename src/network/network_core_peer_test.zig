@@ -151,7 +151,7 @@ test "core native control timeout releases owners independent of public output" 
 }
 
 test "core native control disconnects only after consecutive health failures" {
-    const status = @intFromEnum(control.Control.HealthProbe.status);
+    const status = @backingInt(control.Control.HealthProbe.status);
     const Case = struct { failure: rr.ReqResp.Failure, reason: ?t.DisconnectReason };
     for ([_]Case{
         .{ .failure = .stream_closed, .reason = .health_error },
@@ -198,13 +198,13 @@ test "core native control retries a failed probe on the turn its retry deadline 
     for (0..50) |_| try setup.step(0);
     const peer = setup.client.peer_manager.catalog.find(&setup.server.peerId()).?;
     const row = &setup.client.peer_manager.control.connections[peer.index];
-    const status = @intFromEnum(control.Control.HealthProbe.status);
+    const status = @backingInt(control.Control.HealthProbe.status);
     try failStatusRound(&setup, .timeout);
     try std.testing.expectEqual(@as(u8, 1), row.health_failures[status]);
     const retry = row.retry_ms;
     try std.testing.expectEqual(setup.pair.now.millis() + setup.client.peer_manager.control.options.failure_retry_ms, retry);
     try std.testing.expectEqual(retry, schedule_test_support.wakeupMilliseconds(setup.client.peer_manager.control.schedule(&setup.client.peer_manager.catalog, setup.pair.now), setup.pair.now.millis()).?);
-    const counter = &setup.client.protocols.control_reqresp.protocol_counters[@intFromEnum(rr.Protocol.status_v1)].outgoing;
+    const counter = &setup.client.protocols.control_reqresp.protocol_counters[@backingInt(rr.Protocol.status_v1)].outgoing;
     const started = counter.*;
     const visits = setup.client.peer_manager.control.visits;
     setup.pair.now.monotonic = time.milliseconds(retry - 1);
@@ -224,7 +224,7 @@ test "core native control success clears a health failure streak" {
     defer setup.deinit();
     for (0..50) |_| try setup.step(0);
     const peer = setup.client.peer_manager.catalog.find(&setup.server.peerId()).?;
-    const status = @intFromEnum(control.Control.HealthProbe.status);
+    const status = @backingInt(control.Control.HealthProbe.status);
     const limit = setup.client.peer_manager.control.options.health_failures_max;
     for (0..2) |_| {
         for (0..limit - 1) |_| {
@@ -299,7 +299,7 @@ test "core native saturated app requests retain partitioned borrows while contro
     var snapshots: [4]t.Snapshot = undefined;
     _ = setup.client.peer_manager.snapshots(&snapshots);
     const server_id = setup.server.peerId();
-    const bytes = [_]u8{0} ** 8 ++ [_]u8{1} ++ [_]u8{0} ** 7 ++ [_]u8{20} ++ [_]u8{0} ** 7;
+    const bytes = @as([8]u8, @splat(0)) ++ [_]u8{1} ++ @as([7]u8, @splat(0)) ++ [_]u8{20} ++ @as([7]u8, @splat(0));
     const sink_size = rr.Protocol.blocks_by_range_v2.info().response_max;
     const sinks = try std.testing.allocator.alloc(u8, sink_size * 8);
     defer std.testing.allocator.free(sinks);
@@ -337,7 +337,7 @@ test "core native saturated app requests retain partitioned borrows while contro
         setup.client.sendReqRespRequest(
             &server_id,
             .ping_v1,
-            &([_]u8{0} ** 8),
+            &(@as([8]u8, @splat(0))),
             sinks[0..sink_size],
             .{},
             setup.pair.now,
@@ -536,7 +536,7 @@ test "core native Goodbye immediately removes relevance and delayed Status canno
     var event: [1]t.Event = undefined;
     try std.testing.expectEqual(@as(usize, 1), setup.client.peer_manager.catalog.pollEvents(&event));
     try std.testing.expectEqual(t.DisconnectReason.reputation, event[0].closed.reason);
-    const fault = @intFromEnum(goodbye.Reason.bad_score);
+    const fault = @backingInt(goodbye.Reason.bad_score);
     try std.testing.expectEqual(@as(u64, 1), setup.server.peer_manager.control.counters.events.goodbyes[fault]);
     for (0..4) |_| try setup.step(0);
     try std.testing.expectEqual(@as(u16, 0), setup.client.peer_manager.peerCounts().connected);

@@ -134,7 +134,7 @@ test "reqresp response FIN stops complete written responses but do not hide an e
         var pair: Pair = .{};
         try pair.init(.{}, .{});
         defer pair.deinit();
-        const payload = [_]u8{7} ** 8;
+        const payload = @as([8]u8, @splat(7));
         var sink: [8]u8 = undefined;
         const request = try pair.shared.client.control_reqresp.request(&pair.shared.pair.client, &pair.shared.client.router, pair.shared.handles.client, .ping_v1, &payload, &sink, .{}, pair.shared.pair.now);
         var incoming: ?rr.RequestHandle = null;
@@ -249,7 +249,7 @@ test "reqresp half close preserves early metadata and nonempty request responses
                 var pair: Pair = .{};
                 try pair.init(.{ .outbound_max = 1, .serving_max = 1 }, .{});
                 defer pair.deinit();
-                const bytes = [_]u8{7} ** 25;
+                const bytes = @as([25]u8, @splat(7));
                 var sink: [25]u8 = undefined;
                 const request = try negotiate(&pair, method, bytes[0..method.info().request_min], &sink, .{});
                 const response = bytes[0..method.info().response_min];
@@ -271,7 +271,7 @@ test "reqresp half close accepts a later response and releases the request buffe
     var pair: Pair = .{};
     try pair.init(.{ .outbound_max = 1, .serving_max = 1 }, .{});
     defer pair.deinit();
-    const bytes = [_]u8{7} ** 8;
+    const bytes = @as([8]u8, @splat(7));
     var sink: [8]u8 = undefined;
     const request = try negotiate(&pair, .ping_v1, &bytes, &sink, .{});
     pair.shared.pair.server.shutdown(request.remote, .read, 0);
@@ -333,7 +333,7 @@ test "reqresp half close without a response retains the transfer deadline" {
         try std.testing.expectEqual(@as(usize, 0), (try pump(&pair)).len);
         pair.shared.pair.advance(1);
         try expectFailure(&pair, .timeout);
-        try std.testing.expectEqual(@as(u64, 1), pair.shared.client.control_reqresp.outgoing_error_reasons[@intFromEnum(ErrorReason.REQUEST_ERROR_RESP_TIMEOUT)]);
+        try std.testing.expectEqual(@as(u64, 1), pair.shared.client.control_reqresp.outgoing_error_reasons[@backingInt(ErrorReason.REQUEST_ERROR_RESP_TIMEOUT)]);
     }
 }
 
@@ -352,7 +352,7 @@ test "reqresp half close cancellation frees the only slot for a subsequent reque
     const second = try negotiate(&pair, .metadata_v3, &.{}, &sink, .{});
     try std.testing.expectEqual(first.handle.index, second.handle.index);
     try std.testing.expect(second.handle.generation > first.handle.generation);
-    const bytes = [_]u8{0} ** 25;
+    const bytes = @as([25]u8, @splat(0));
     try reply(&pair, second, 0, &bytes, true);
     pair.shared.pair.server.shutdown(second.remote, .read, 0);
     try expectDone(&pair, second, &bytes);
@@ -364,10 +364,10 @@ test "reqresp half close preserves context and successive response chunks" {
     defer pair.deinit();
     const sink = try std.testing.allocator.alloc(u8, protocol.Protocol.blocks_by_root_v2.info().response_max);
     defer std.testing.allocator.free(sink);
-    const roots = [_]u8{7} ** 64;
+    const roots = @as([64]u8, @splat(7));
     const request = try negotiate(&pair, .blocks_by_root_v2, &roots, sink, .{});
     pair.shared.pair.server.shutdown(request.remote, .read, 0);
-    const block = [_]u8{7} ** 4000;
+    const block = @as([4000]u8, @splat(7));
     var wire: [codec.frame_scratch_max]u8 = undefined;
     const encoded = try codec.encodeChunk(0, harness.deneb_digest, &block, &wire);
     var chunks: u32 = 0;
@@ -418,12 +418,12 @@ test "reqresp FIN before the first chunk fails single-response methods with empt
         var pair: Pair = .{};
         try pair.init(.{ .outbound_max = 1, .serving_max = 1 }, .{});
         defer pair.deinit();
-        const bytes = [_]u8{7} ** 25;
+        const bytes = @as([25]u8, @splat(7));
         var sink: [25]u8 = undefined;
         const request = try negotiate(&pair, method, bytes[0..method.info().request_min], &sink, .{});
         _ = try pair.shared.pair.server.write(request.remote, &.{}, true);
         try expectFailure(&pair, .empty_response);
-        try std.testing.expectEqual(@as(u64, 1), pair.shared.client.control_reqresp.outgoing_error_reasons[@intFromEnum(ErrorReason.REQUEST_ERROR_EMPTY_RESPONSE)]);
+        try std.testing.expectEqual(@as(u64, 1), pair.shared.client.control_reqresp.outgoing_error_reasons[@backingInt(ErrorReason.REQUEST_ERROR_EMPTY_RESPONSE)]);
     }
 }
 

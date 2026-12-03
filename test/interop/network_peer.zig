@@ -9,8 +9,8 @@ const ReqResp = network.reqresp.ReqResp;
 const max_payload = 10 * 1024 * 1024;
 const topic = "/eth2/01000000/beacon_block/ssz_snappy";
 const ping = [_]u8{ 1, 0, 0, 0, 0, 0, 0, 0 };
-const identify_status = [_]u8{1} ++ [_]u8{0} ** 91;
-const range = [_]u8{0} ** 8 ++ ping ++ ping;
+const identify_status = [_]u8{1} ++ @as([91]u8, @splat(0));
+const range = @as([8]u8, @splat(0)) ++ ping ++ ping;
 const config = @import("config");
 
 /// A gossip message admitted through the sink, reported after the protocol turn.
@@ -329,7 +329,7 @@ pub fn main(init: std.process.Init) !void {
     const peer = try a.create(Peer);
     defer a.destroy(peer);
     peer.* = .{ .application = application, .allocator = a, .io = init.io, .protocols = undefined, .sink = undefined, .response = undefined };
-    const key = try network.wire.keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ .{31}));
+    const key = try network.wire.keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{31}));
     try peer.transport.init(a, init.io, .{ .host = &key, .bind = .{ .ip4 = .{ .bytes = .{ 127, 0, 0, 1 }, .port = 0 } }, .limits = .{ .connections_max = 4, .handshaking_max = 4, .dialing_max = 2, .outbound_max = 3 } });
     defer peer.transport.deinit(init.io);
     const forks: []const network.types.ForkEntry = &.{.{ .digest = if (application) applicationDigest() else .{ 1, 0, 0, 0 }, .fork = .deneb }};

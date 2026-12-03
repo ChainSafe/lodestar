@@ -54,7 +54,7 @@ test "IWANT ignores IDONTWANT while preserving retransmission and queue limits" 
     }
     support.control(&g, peer.index, .{ .iwant = .{ .body = ids(&body, 1, &.{known[1]}) } }, now);
     for ([_]IwantOutcome{ .miss, .limited, .queued, .refused }, [_]u64{ 1, 1, 4, 1 }) |outcome, count| {
-        try std.testing.expectEqual(count, g.iwant_outcomes[@intFromEnum(outcome)]);
+        try std.testing.expectEqual(count, g.iwant_outcomes[@backingInt(outcome)]);
     }
     g.cancelWrites(g.sessions.ref(peer.index));
 }
@@ -85,7 +85,7 @@ test "gossip counts each consumed message once by topic kind and never on a work
     try std.testing.expectEqual(@as(f64, 1), support.invalidDeliveries(&g));
     inbox.full = true;
     try std.testing.expectEqual(@as(?usize, 0), try testMessage(&g, peer.index, "refused", 1));
-    try std.testing.expectEqual(@as(u64, 1), g.messages.storage_refusals[@intFromEnum(StorageRefusal.processor_capacity)]);
+    try std.testing.expectEqual(@as(u64, 1), g.messages.storage_refusals[@backingInt(StorageRefusal.processor_capacity)]);
     try std.testing.expectEqual(@as(u64, 4), counts.received);
     try std.testing.expectEqual(@as(u64, 1), counts.duplicate);
     const unsubscribed = "/eth2/01020304/voluntary_exit/ssz_snappy";

@@ -56,7 +56,7 @@ const MaintenancePeers = struct {
         var initialized: usize = 0;
         errdefer for (nodes[0..initialized]) |*node| node.deinit(std.testing.io);
         for (nodes, 0..) |*node, index| {
-            const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{@as(u8, @intCast(80 + index))}));
+            const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{@as(u8, @intCast(80 + index))}));
             var opts = options(&key);
             opts.resolved.core.peers.target_peers = 3;
             opts.resolved.core.peers.max_peers = 4;
@@ -69,7 +69,7 @@ const MaintenancePeers = struct {
             initialized += 1;
         }
         const hub = &nodes[0];
-        errdefer |err| std.debug.print("maintenance bootstrap failed: {t}, peers={any}, operations={any}, requests={any}\n", .{ err, hub.peerCounts(), core_test.controlOperations(hub), hub.protocols.reqresp.pendingCounts() });
+        errdefer std.debug.print("maintenance bootstrap failed: peers={any}, operations={any}, requests={any}\n", .{ hub.peerCounts(), core_test.controlOperations(hub), hub.protocols.reqresp.pendingCounts() });
         for (nodes[1..]) |*remote| try hub.connectUntil(&remote.peerId(), &.{remote.transport.localAddress()}, hub.last_now, time.milliseconds(hub.last_now.millis() +| Dialing.connect_timeout_ms));
         for (0..3000) |_| {
             try step(&.{ &nodes[0], &nodes[1], &nodes[2], &nodes[3] });
@@ -101,7 +101,7 @@ const MaintenancePeers = struct {
 };
 
 test "core rejects incomplete serving state before startup allocation" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{1}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{1}));
     var opts = options(&key);
     var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
     var node: NetworkCore = undefined;
@@ -119,7 +119,7 @@ test "core maintenance isolates slow peers and full application capacity" {
     var fixture = try MaintenancePeers.init(backing_hub.allocator());
     defer fixture.deinit();
     const hub = &fixture.nodes[0];
-    errdefer |err| std.debug.print("maintenance isolation failed: {t}, peers={any}, operations={any}, requests={any}\n", .{ err, hub.peerCounts(), core_test.controlOperations(hub), hub.protocols.reqresp.pendingCounts() });
+    errdefer std.debug.print("maintenance isolation failed: peers={any}, operations={any}, requests={any}\n", .{ hub.peerCounts(), core_test.controlOperations(hub), hub.protocols.reqresp.pendingCounts() });
     const healthy = &fixture.nodes[3];
     const slow = hub.peer_manager.catalog.find(&fixture.nodes[1].peerId()).?;
     const healthy_peer = hub.peer_manager.catalog.find(&healthy.peerId()).?;
@@ -131,7 +131,7 @@ test "core maintenance isolates slow peers and full application capacity" {
         std.testing.allocator.free(sinks);
     }
     const calls = backing_hub.allocations;
-    for (0..2) |index| _ = try hub.sendReqRespRequest(&fixture.nodes[1].peerId(), .blocks_by_root_v2, &([_]u8{1} ** 32), sinks[index * size ..][0..size], .{}, hub.last_now);
+    for (0..2) |index| _ = try hub.sendReqRespRequest(&fixture.nodes[1].peerId(), .blocks_by_root_v2, &(@as([32]u8, @splat(1))), sinks[index * size ..][0..size], .{}, hub.last_now);
     for (0..10) |_| _ = try hub.protocols.router.beginMeshsub(&hub.transport.engine, conn, hub.last_now);
     try std.testing.expectError(error.NegotiationTableFull, hub.protocols.router.beginMeshsub(&hub.transport.engine, conn, hub.last_now));
     var status = healthy.localState().status;
@@ -158,7 +158,7 @@ test "core maintenance isolates slow peers and full application capacity" {
 }
 
 test "core validates capacities and current application fork before allocation" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{1}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{1}));
     var node: NetworkCore = undefined;
     var opts = options(&key);
     opts.resolved.core.peers.capacity = 5;
@@ -173,7 +173,7 @@ test "core validates capacities and current application fork before allocation" 
 
 test "core loads at most 256 remembered peers and snapshots them" {
     const remembered = @import("peers/remembered.zig");
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{1}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{1}));
     var node: NetworkCore = undefined;
     var opts = options(&key);
     const now = try Now.read(std.testing.io);
@@ -191,11 +191,11 @@ test "core loads at most 256 remembered peers and snapshots them" {
     var out: [remembered.capacity]remembered.Record = undefined;
     try std.testing.expectError(error.OutputTooSmall, node.rememberedPeers(node.last_now, out[0 .. remembered.capacity - 1]));
     try std.testing.expectEqual(@as(usize, 2), try node.rememberedPeers(node.last_now, &out));
-    try std.testing.expectEqual(@as(u64, 2), node.peer_manager.catalog.remembered.counters.seeds[@intFromEnum(remembered.Seed.loaded)]);
+    try std.testing.expectEqual(@as(u64, 2), node.peer_manager.catalog.remembered.counters.seeds[@backingInt(remembered.Seed.loaded)]);
 }
 
 test "core metrics copy peer processing work without advancing it" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{1}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{1}));
     var node: NetworkCore = undefined;
     const opts = options(&key);
     try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
@@ -216,8 +216,8 @@ test "core metrics copy peer processing work without advancing it" {
 }
 
 test "core signed bootstrap reaches relevant peer with zero and one outputs" {
-    const key_a = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{11}));
-    const key_b = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{12}));
+    const key_a = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{11}));
+    const key_b = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{12}));
     var opts_b = options(&key_b);
     opts_b.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) } };
     var b: NetworkCore = undefined;
@@ -322,7 +322,7 @@ fn applicationAndFork(a: *NetworkCore, b: *NetworkCore, b_inbox: *Inbox) !void {
     var handles: [4]rr.ReqResp.RequestHandle = undefined;
     for (&handles, 0..) |*handle, i| {
         const protocol: rr.Protocol = if (i < 2) .blocks_by_range_v2 else .blocks_by_root_v2;
-        handle.* = try a.sendReqRespRequest(&b.peerId(), protocol, if (i < 2) &request else &([_]u8{0} ** 32), sinks[i * sink_size ..][0..sink_size], .{ .expected_chunks = 1 }, now);
+        handle.* = try a.sendReqRespRequest(&b.peerId(), protocol, if (i < 2) &request else &(@as([32]u8, @splat(0))), sinks[i * sink_size ..][0..sink_size], .{ .expected_chunks = 1 }, now);
     }
     try std.testing.expectError(error.TooManyRequests, a.sendReqRespRequest(&b.peerId(), .blocks_by_range_v2, &request, sinks[0..sink_size], .{}, now));
     a.peer_manager.reStatusPeers(now);
@@ -332,7 +332,7 @@ fn applicationAndFork(a: *NetworkCore, b: *NetworkCore, b_inbox: *Inbox) !void {
         _ = driver.step(a, std.testing.io, tick, .{}, .deadlineOnly(time.optionalMilliseconds(tick.millis() +| 1)));
         _ = driver.step(b, std.testing.io, tick, .{}, .deadlineOnly(time.optionalMilliseconds(tick.millis() +| 1)));
     }
-    const response = [_]u8{9} ** consensus_types.fulu.SignedBeaconBlock.min_size;
+    const response = @as([consensus_types.fulu.SignedBeaconBlock.min_size]u8, @splat(9));
     var app: [1]rr.ReqResp.Event = undefined;
     var peer_events: [1]t.Event = undefined;
     var done: usize = 0;
@@ -404,7 +404,7 @@ fn applicationAndFork(a: *NetworkCore, b: *NetworkCore, b_inbox: *Inbox) !void {
 }
 
 test "core every allocation prefix cleans up and reservations count owned storage" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{21}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{21}));
     var opts = options(&key);
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) } };
 
@@ -436,7 +436,7 @@ test "core every allocation prefix cleans up and reservations count owned storag
 }
 
 test "core demand persists until replacement and reaches discovery after selection" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{23}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{23}));
     var opts = options(&key);
     opts.resolved.core.peers.target_peers = 0;
     opts.resolved.core.peers.min_outbound = 0;
@@ -480,8 +480,8 @@ test "core demand persists until replacement and reaches discovery after selecti
 }
 
 test "core fails a dial the host refuses without failing the turn or penalizing the peer" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{24}));
-    const remote = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{25}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{24}));
+    const remote = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{25}));
     var node: NetworkCore = undefined;
     const opts = options(&key);
     try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
@@ -508,8 +508,8 @@ test "core fails a dial the host refuses without failing the turn or penalizing 
 }
 
 test "core socket faults preserve the other owner and local dial refusal is deferred" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{22}));
-    const remote_key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{23}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{22}));
+    const remote_key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{23}));
     var opts = options(&key);
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) } };
     var node: NetworkCore = undefined;
@@ -563,7 +563,7 @@ test "core socket faults preserve the other owner and local dial refusal is defe
 }
 
 test "core discovery advancement does not wait for datagrams" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{26}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{26}));
     var opts = options(&key);
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) } };
     var node: NetworkCore = undefined;
@@ -577,7 +577,7 @@ test "core discovery advancement does not wait for datagrams" {
     const now = try Now.read(std.testing.io);
     const received = driver.step(&node, faults.io(), now, .{}, .deadlineOnly(time.optionalMilliseconds(now.millis())));
     try std.testing.expect(received.failure == null);
-    const rejected = &node.discovery.?.datagram_rejections[@intFromEnum(d.types.RejectReason.malformed_packet)];
+    const rejected = &node.discovery.?.datagram_rejections[@backingInt(d.types.RejectReason.malformed_packet)];
     try std.testing.expectEqual(@as(u64, 1), rejected.*);
     const after_datagram = faults.receive_calls;
     try std.testing.expectEqual(@as(usize, 1), after_datagram);
@@ -611,7 +611,7 @@ fn failureAndReplacement(a: *NetworkCore, b: *NetworkCore) !void {
         _ = driver.step(b, std.testing.io, now, .{}, .deadlineOnly(time.optionalMilliseconds(now.millis())));
         if (a.peerCounts().connected == 0) break;
     }
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{24}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{24}));
     var opts = options(&key);
     opts.startup.local = a.localState();
     opts.startup.schedule = a.fork_schedule;
@@ -635,7 +635,7 @@ fn failureAndReplacement(a: *NetworkCore, b: *NetworkCore) !void {
 }
 
 test "core receive capacities measure reservations and unwind byte exhaustion" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{21}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{21}));
     for ([_]usize{ 32 * 1024 * 1024, 128 * 1024 * 1024 }) |receive_bytes| {
         var ledger: CountingAllocator = .{ .backing = std.testing.allocator };
         var request: configuration.Options = .{ .gossip = .{ .topic_policy = comptime &.{topic_fixture.blocks(.{ 1, 2, 3, 4 })}, .receive_arena_bytes = receive_bytes }, .seed = 1, .forks = &.{.{ .digest = @splat(0), .fork = .phase0 }}, .admission_policy = policy_fixture.config() };
@@ -672,7 +672,7 @@ test "core cleans every failed allocation prefix" {
 }
 
 fn coreAllocationFailures(a: std.mem.Allocator) !void {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{22}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{22}));
     const resolved = try configuration.resolve(core_test.options());
     var node: NetworkCore = undefined;
     try node.init(a, std.testing.io, &resolved, .{ .host = &key, .bind = .{ .ip4 = .loopback(0) }, .local = core_test.localState(.{}), .clock = core_test.slot_clock });
@@ -680,7 +680,7 @@ fn coreAllocationFailures(a: std.mem.Allocator) !void {
 }
 
 test "core BPO duplicate digest validation precedes allocation" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{1}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{1}));
     var node: NetworkCore = undefined;
     var opts = options(&key);
     opts.resolved.core.protocols.reqresp.forks = &.{
@@ -692,9 +692,9 @@ test "core BPO duplicate digest validation precedes allocation" {
 }
 
 test "core targeted Status serves two current connections and immediate close is local" {
-    const key_a = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{31}));
-    const key_b = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{32}));
-    const key_c = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{33}));
+    const key_a = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{31}));
+    const key_b = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{32}));
+    const key_c = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{33}));
     var a: NetworkCore = undefined;
     var b: NetworkCore = undefined;
     var c: NetworkCore = undefined;
@@ -771,7 +771,7 @@ test "core targeted Status serves two current connections and immediate close is
 fn recycledPeerOperations(a: *NetworkCore, b: *NetworkCore, c: *NetworkCore, previous: *const t.Snapshot) !void {
     // Fill the spare established slot before requiring the disconnected generation to be reclaimed.
     for (0..2) |attempt| {
-        const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{@as(u8, @intCast(34 + attempt))}));
+        const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{@as(u8, @intCast(34 + attempt))}));
         var replacement: NetworkCore = undefined;
         const opts = options(&key);
         try replacement.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
@@ -812,12 +812,12 @@ fn recycledPeerOperations(a: *NetworkCore, b: *NetworkCore, c: *NetworkCore, pre
 test "application transport borrow authenticates while remote Status remains unavailable" {
     const capability = @import("capabilities.zig");
     const rr = @import("reqresp/root.zig");
-    const key_a = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{51}));
-    const key_b = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{52}));
+    const key_a = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{51}));
+    const key_b = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{52}));
     var opts_b = options(&key_b);
     var active: capability.Set = .initEmpty();
     for (0..rr.Protocol.count) |i| {
-        const protocol: rr.Protocol = @enumFromInt(i);
+        const protocol: rr.Protocol = @fromBackingInt(@intCast(i));
         if (protocol == .status_v1 or protocol == .status_v2) continue;
         active.insert(.{ .reqresp = protocol });
     }
@@ -852,7 +852,7 @@ test "application transport borrow authenticates while remote Status remains una
 }
 
 test "compact peer scores include all 512 occupied disconnected rows" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{1}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{1}));
     var opts = options(&key);
     opts.resolved.core.peers.capacity = 512;
     opts.resolved.core.protocols.gossipsub.retained_capacity = 512;
@@ -887,7 +887,7 @@ test "compact peer scores include all 512 occupied disconnected rows" {
 }
 
 test "dual-stack runtime signs both bound discovery and QUIC endpoints" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{25}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{25}));
     var opts = options(&key);
     opts.startup.bind = .{ .dual = .{ .ip4 = .loopback(0), .ip6 = .loopback(0) } };
     opts.startup.discovery = .{ .bind = opts.startup.bind };
@@ -907,8 +907,8 @@ test "dual-stack runtime signs both bound discovery and QUIC endpoints" {
 }
 
 test "core candidate identities do not expose admitted APIs or enlarge score capacity" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{31}));
-    const remote = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{32}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{31}));
+    const remote = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{32}));
     var node: NetworkCore = undefined;
     const opts = options(&key);
     try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
@@ -927,7 +927,7 @@ test "core candidate identities do not expose admitted APIs or enlarge score cap
 }
 
 test "core discovery config bounds session capacity and idle lifetime" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{41}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{41}));
     var opts = options(&key);
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) } };
     var node: NetworkCore = undefined;
@@ -941,7 +941,7 @@ test "core discovery config bounds session capacity and idle lifetime" {
 }
 
 test "core cancellation releases every selected dial without blaming unstarted peers" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{121}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{121}));
     var node: NetworkCore = undefined;
     var opts = options(&key);
     opts.resolved.core.dial.concurrent_max = 3;
@@ -951,7 +951,7 @@ test "core cancellation releases every selected dial without blaming unstarted p
     const now = try Now.read(std.testing.io);
     var peers: [3]t.PeerId = undefined;
     for (&peers, 122..) |*peer, seed| {
-        const remote = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{@as(u8, @intCast(seed))}));
+        const remote = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{@as(u8, @intCast(seed))}));
         peer.* = t.PeerId.fromPublicKey(&remote.publicKey());
         try node.connectUntil(peer, &.{.{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 19003 } }}, now, time.milliseconds(now.millis() + 30_000));
     }
@@ -974,7 +974,7 @@ test "core cancellation releases every selected dial without blaming unstarted p
         try std.testing.expectEqual(@as(u8, 0), row.dial.address_index);
         try std.testing.expectEqual(@as(f64, 0), row.reputation.score);
     }
-    try std.testing.expectEqual(@as(u64, 0), node.peer_manager.dialing.outcomes[@intFromEnum(t.DialOutcome.expired)]);
+    try std.testing.expectEqual(@as(u64, 0), node.peer_manager.dialing.outcomes[@backingInt(t.DialOutcome.expired)]);
 }
 
 test "core unreachable destination backs off and rotates to its alternate address" {
@@ -987,7 +987,7 @@ test "core unreachable destination backs off and rotates to its alternate addres
     const now = setup.pair.now;
     const peer = setup.server.peerId();
     try node.connectUntil(&peer, &.{
-        .{ .ip6 = .{ .octets = .{0} ** 15 ++ .{1}, .port = 19003 } },
+        .{ .ip6 = .{ .octets = @as([15]u8, @splat(0)) ++ .{1}, .port = 19003 } },
         .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 19003 } },
     }, now, time.milliseconds(now.millis() +| Dialing.connect_timeout_ms));
     const refused = try setup.turn(node, .{});

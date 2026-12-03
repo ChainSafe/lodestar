@@ -424,7 +424,7 @@ test "a command queued after wait planning executes in the turn whose poll obser
     defer owner.threaded.deinit();
     const io = owner.threaded.io();
     runtime.owner = owner;
-    const key = try n.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{71}));
+    const key = try n.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{71}));
     const beacon_config = @import("config");
     const chain_base = if (@import("preset").active_preset == .minimal) beacon_config.minimal.chain_config else beacon_config.mainnet.chain_config;
     const beacon = beacon_config.BeaconConfig.init(chain_base, @splat(0));
@@ -541,7 +541,7 @@ test "queued request and disconnect share the protocol turn clock while latency 
     defer testing.destroy(owner);
     owner.* = .{};
     runtime.owner = owner;
-    const key = try n.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{71}));
+    const key = try n.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{71}));
     const resolved = try n.configuration.resolve(.{
         .seed = 1,
         .gossip = .{ .topic_policy = &test_support.topic_policy },
@@ -555,7 +555,7 @@ test "queued request and disconnect share the protocol turn clock while latency 
         .local = .{ .metadata = .{ .custody_group_count = 1 }, .status = .{ .earliest_available_slot = 0 } },
     });
     defer owner.core.deinit(std.testing.io);
-    const remote_key = try n.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{73}));
+    const remote_key = try n.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{73}));
     var remote: n.Transport = .{};
     try remote.init(testing, std.testing.io, .{ .host = &remote_key, .bind = .{ .ip4 = .loopback(0) } });
     defer remote.deinit(std.testing.io);
@@ -591,7 +591,7 @@ test "queued request and disconnect share the protocol turn clock while latency 
     runtime.bridge.requests = try requests_mod.Table.init(testing, 1, &runtime.bridge.payload_budget);
     defer runtime.bridge.requests.?.deinit();
 
-    const peer_key = try n.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{72}));
+    const peer_key = try n.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{72}));
     const connect = try runtime.bridge.commands.reserve(.connect);
     defer runtime.bridge.commands.retire(connect);
     const command = runtime.bridge.commands.get(connect);
@@ -641,7 +641,7 @@ test "queued request and disconnect share the protocol turn clock while latency 
     try std.testing.expectEqual(@as(usize, 1), counts.application);
     try std.testing.expectEqual(requests_mod.State.terminal, request_cell.state);
     try std.testing.expectEqual(n.reqresp.ReqResp.Failure{ .negotiation_failed = .stream_closed }, request_cell.terminal.?.failed.reason);
-    const counters = &owner.core.protocols.reqresp.protocol_counters[@intFromEnum(n.reqresp.Protocol.blocks_by_root_v2)];
+    const counters = &owner.core.protocols.reqresp.protocol_counters[@backingInt(n.reqresp.Protocol.blocks_by_root_v2)];
     try std.testing.expectEqual(@as(u64, 1), counters.outgoing_time.count);
     try std.testing.expectEqual(@as(u128, 0), counters.outgoing_time.sum);
 }

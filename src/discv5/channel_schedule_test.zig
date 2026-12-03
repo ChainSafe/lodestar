@@ -121,8 +121,8 @@ test "invalid crossed handshake preserves both read generations for a genuine re
     try pair.init();
     defer pair.deinit();
     pair.nodes[1].sessions.install(pair.peer(0), &.{
-        .read_key = [_]u8{0xA1} ** 16,
-        .write_key = [_]u8{0xA2} ** 16,
+        .read_key = @as([16]u8, @splat(0xA1)),
+        .write_key = @as([16]u8, @splat(0xA2)),
     }, 1);
     try pair.advance(0, 0, 2);
     try pair.advance(1, 0, 3);

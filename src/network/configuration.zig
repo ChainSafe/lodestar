@@ -200,8 +200,8 @@ pub fn validate(limits: Engine.Limits, options: Core) !void {
 }
 
 fn applyOverrides(options: anytype, overrides: anytype) void {
-    inline for (std.meta.fields(@TypeOf(overrides))) |field| {
-        if (@field(overrides, field.name)) |value| @field(options, field.name) = value;
+    inline for (@typeInfo(@TypeOf(overrides)).@"struct".field_names) |name| {
+        if (@field(overrides, name)) |value| @field(options, name) = value;
     }
 }
 

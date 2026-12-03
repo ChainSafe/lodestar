@@ -17,7 +17,7 @@ const phase0: ForkEntry = .{ .digest = .{ 9, 10, 11, 12 }, .fork = .phase0 };
 /// Admission refusals for `reason`, summed over every method.
 fn refusals(owner: *const reqresp, reason: reqresp.metrics.AdmissionRefusal) u64 {
     var total: u64 = 0;
-    for (owner.protocol_counters) |counts| total += counts.admission_refusals[@intFromEnum(reason)];
+    for (owner.protocol_counters) |counts| total += counts.admission_refusals[@backingInt(reason)];
     return total;
 }
 
@@ -38,9 +38,9 @@ test "reqresp active new methods enforce request ceilings through real exchanges
     defer setup.deinit();
     inline for (cases) |case| {
         for ([_]ForkEntry{ first, second }) |context| {
-            var bytes = [_]u8{0} ** case[1];
+            var bytes = @as([case[1]]u8, @splat(0));
             if (case[0] == .blocks_by_head_v1) std.mem.writeInt(u64, bytes[32..40], 2, .little);
-            var payload = [_]u8{0} ** (case[3] + 1);
+            var payload = @as([case[3] + 1]u8, @splat(0));
             const sink = try std.testing.allocator.alloc(u8, case[0].info().response_max);
             defer std.testing.allocator.free(sink);
             try std.testing.expectError(error.InvalidRequestOptions, request(&setup, case[0], &bytes, sink, .{ .expected_chunks = case[2] + 1 }));
@@ -210,9 +210,9 @@ test "reqresp active zero ceiling rejects malicious success and permits remote e
         const which = protocol.Protocol.light_client_updates_by_range_v1;
         const sink = try std.testing.allocator.alloc(u8, which.info().response_max);
         defer std.testing.allocator.free(sink);
-        const bytes = [_]u8{0} ** 16;
+        const bytes = @as([16]u8, @splat(0));
         _ = try request(&setup, which, &bytes, sink, .{});
-        const payload = [_]u8{0} ** ct.fulu.LightClientUpdate.min_size;
+        const payload = @as([ct.fulu.LightClientUpdate.min_size]u8, @splat(0));
         var encoded: [codec.encodedLengthMax(payload.len)]u8 = undefined;
         const chunk = try codec.encodeChunk(result, if (result == 0) harness.fulu_digest else null, if (result == 0) &payload else "unavailable", &encoded);
         var failed = false;
@@ -249,8 +249,8 @@ test "reqresp active zero ceiling rejects malicious success and permits remote e
 
 test "reqresp active inbound invalid head range and no-body requests never reach application" {
     const cases = .{
-        .{ protocol.Protocol.blocks_by_head_v1, &([_]u8{0} ** 40) },
-        .{ protocol.Protocol.light_client_updates_by_range_v1, &([_]u8{0xff} ** 16) },
+        .{ protocol.Protocol.blocks_by_head_v1, &(@as([40]u8, @splat(0))) },
+        .{ protocol.Protocol.light_client_updates_by_range_v1, &(@as([16]u8, @splat(0xff))) },
         .{ protocol.Protocol.light_client_finality_update_v1, "\x00" },
         .{ protocol.Protocol.light_client_optimistic_update_v1, "\x00" },
     };
@@ -313,7 +313,7 @@ test "reqresp active light client traffic preserves control reserve and cancella
     for (0..2) |_| {
         const a = try owner.request(&pair.client, &router, handles.client, which, "", sink[0..capacity], .{ .expected_chunks = 0 }, pair.now);
         const b = try owner.request(&pair.client, &router, handles.client, .light_client_optimistic_update_v1, "", sink[capacity..], .{}, pair.now);
-        try std.testing.expectError(error.SlotsExhausted, owner.request(&pair.client, &router, handles.client, .light_client_updates_by_range_v1, &([_]u8{0} ** 16), sink, .{}, pair.now));
+        try std.testing.expectError(error.SlotsExhausted, owner.request(&pair.client, &router, handles.client, .light_client_updates_by_range_v1, &(@as([16]u8, @splat(0))), sink, .{}, pair.now));
         var ping: [8]u8 = @splat(0);
         const control = try control_owner.request(&pair.client, &router, handles.client, .ping_v1, &ping, &ping, .{}, pair.now);
         try std.testing.expect(owner.cancel(&pair.client, &router, a, pair.now));
@@ -454,7 +454,7 @@ test "reqresp request admission empty success quota waiting malformed attempts a
     try emptyExchange(&setup, .blocks_by_root_v2, &.{}, true, 0);
     try emptyExchange(&setup, .blocks_by_root_v2, &.{}, false, 139);
     try emptyExchange(&setup, .blocks_by_root_v2, &.{0}, false, 1);
-    var bytes = [_]u8{0} ** 24;
+    var bytes = @as([24]u8, @splat(0));
     std.mem.writeInt(u64, bytes[8..16], 3, .little);
     try emptyExchange(&setup, .blocks_by_range_v2, &bytes, true, 0);
     std.mem.writeInt(u64, bytes[8..16], 1, .little);
@@ -505,7 +505,7 @@ test "reqresp malformed requests without a paid source or global start cannot re
         const source = owner.admission.sourceRow(setup.shared.handles.server);
         const before = limiter.rows[source];
         const global_before = limiter.global_starts_ns;
-        var bytes = [_]u8{0} ** 28;
+        var bytes = @as([28]u8, @splat(0));
         std.mem.writeInt(u64, bytes[8..16], 1, .little);
         try emptyExchange(&setup, .data_column_sidecars_by_range_v1, bytes[0..20], false, 1);
         try std.testing.expectEqualDeep(before, limiter.rows[source]);
@@ -526,7 +526,7 @@ test "reqresp request admission outbound validation ceiling and owner fork snaps
     defer setup.deinit();
     const sink = try std.testing.allocator.alloc(u8, protocol.Protocol.blocks_by_root_v2.info().response_max);
     defer std.testing.allocator.free(sink);
-    var roots = [_]u8{0} ** (129 * 32);
+    var roots = @as([129 * 32]u8, @splat(0));
     try std.testing.expectError(error.InvalidRequest, request(&setup, .blocks_by_root_v2, roots[0..1], sink, .{}));
     try std.testing.expectEqual(@as(u16, 0), setup.shared.client.reqresp.pendingCounts().outbound);
     try std.testing.expectError(error.InvalidRequestOptions, request(&setup, .blocks_by_root_v2, &roots, sink, .{ .expected_chunks = 130 }));
@@ -602,7 +602,7 @@ fn changeClientIdentity(setup: *harness.Pair, seed: u8) !void {
     const keys = @import("../wire/keys.zig");
     const tls = @import("../tls/context.zig");
     const Engine = @import("../quic/Engine.zig");
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{seed}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{seed}));
     const ctx = try tls.Context.init(&key, support.now_unix, @splat(seed));
     const replacement = Engine.init(std.testing.allocator, .{
         .tls = ctx,

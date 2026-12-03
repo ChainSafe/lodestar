@@ -7,7 +7,7 @@ const SessionStore = @import("SessionStore.zig");
 const types = @import("types.zig");
 
 pub fn keyPair(seed: u8) !crypto.KeyPair {
-    return crypto.keyPairFromSecret(&([_]u8{seed} ** 32));
+    return crypto.keyPairFromSecret(&(@as([32]u8, @splat(seed))));
 }
 
 pub fn address4(a: u8, b: u8, c: u8, d: u8, port: u16) types.Address {
@@ -27,7 +27,7 @@ pub fn endpoint(rec: *const enr.Record) types.Endpoint {
 }
 
 pub fn fakeEndpoint(id: u8, port: u16) types.Endpoint {
-    return .{ .node_id = [_]u8{id} ** 32, .address = loopback(id, port) };
+    return .{ .node_id = @as([32]u8, @splat(id)), .address = loopback(id, port) };
 }
 
 pub fn fakeRecord(node_id: types.NodeId, address: types.Address, sequence: u64) enr.Record {
@@ -48,32 +48,32 @@ pub fn fakeRecord(node_id: types.NodeId, address: types.Address, sequence: u64) 
 }
 
 pub fn installSession(core: *Engine, peer: types.Endpoint, key_byte: u8) void {
-    const key = [_]u8{key_byte} ** 16;
+    const key = @as([16]u8, @splat(key_byte));
     const active = SessionStore.Session{ .read_key = key, .write_key = key };
     core.channel.sessions.install(peer, &active, 0);
 }
 
 pub fn sealEntropy(seed: u8) Channel.SealEntropy {
     return .{
-        .masking_iv = [_]u8{seed} ** 16,
-        .nonce = [_]u8{seed +% 1} ** 12,
-        .nonce_tail = [_]u8{seed +% 2} ** 8,
-        .sessionless_key = [_]u8{seed +% 3} ** 16,
+        .masking_iv = @as([16]u8, @splat(seed)),
+        .nonce = @as([12]u8, @splat(seed +% 1)),
+        .nonce_tail = @as([8]u8, @splat(seed +% 2)),
+        .sessionless_key = @as([16]u8, @splat(seed +% 3)),
     };
 }
 
 pub fn challengeEntropy(seed: u8) Channel.ChallengeEntropy {
     return .{
-        .masking_iv = [_]u8{seed} ** 16,
-        .id_nonce = [_]u8{seed +% 1} ** 16,
+        .masking_iv = @as([16]u8, @splat(seed)),
+        .id_nonce = @as([16]u8, @splat(seed +% 1)),
     };
 }
 
 pub fn handshakeEntropy(seed: u8) Channel.HandshakeEntropy {
     return .{
-        .masking_iv = [_]u8{seed} ** 16,
-        .nonce_tail = [_]u8{seed +% 1} ** 8,
-        .ephemeral_secret = [_]u8{seed +% 2} ** 32,
+        .masking_iv = @as([16]u8, @splat(seed)),
+        .nonce_tail = @as([8]u8, @splat(seed +% 1)),
+        .ephemeral_secret = @as([32]u8, @splat(seed +% 2)),
     };
 }
 
@@ -122,7 +122,7 @@ pub const ManualIo = struct {
             value.netBindIp = bind;
             value.netClose = close;
             value.randomSecure = random;
-            value.netSend = send;
+            value.operate = send;
             value.batchAwaitConcurrent = receive;
             value.batchCancel = cancel;
             break :blk value;
@@ -144,9 +144,10 @@ pub const ManualIo = struct {
         return error.SystemResources;
     }
 
-    fn close(context: ?*anyopaque, handles: []const std.Io.net.Socket.Handle) void {
+    fn close(context: ?*anyopaque, sockets: []const std.Io.net.Socket) void {
         const self: *ManualIo = @ptrCast(@alignCast(context.?));
-        for (handles) |handle| {
+        for (sockets) |socket| {
+            const handle = socket.handle;
             std.debug.assert(handle > 0 and handle <= self.sockets.len);
             const live = &self.sockets[@intCast(handle - 1)];
             std.debug.assert(live.*);
@@ -163,8 +164,9 @@ pub const ManualIo = struct {
         @memset(bytes, 0x11);
     }
 
-    fn send(_: ?*anyopaque, _: std.Io.net.Socket.Handle, messages: []std.Io.net.OutgoingMessage, _: std.Io.net.SendFlags) struct { ?std.Io.net.Socket.SendError, usize } {
-        return .{ null, messages.len };
+    fn send(context: ?*anyopaque, operation: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
+        if (operation != .net_send) return std.Io.failingOperate(context, operation);
+        return .{ .net_send = .{ null, operation.net_send.messages.len } };
     }
 
     fn receive(context: ?*anyopaque, batch: *std.Io.Batch, timeout: std.Io.Timeout) std.Io.Batch.AwaitConcurrentError!void {

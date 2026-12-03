@@ -12,7 +12,7 @@ const server_address = support.server_address;
 const connectPair = support.connectPair;
 
 const rebound_address = types.Address{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 4_003 } };
-const bulk = [_]u8{0x5a} ** 2_000;
+const bulk = @as([2_000]u8, @splat(0x5a));
 
 fn expectPathChanged(event: Engine.Event, conn: Engine.Handle) !types.Address {
     switch (event) {

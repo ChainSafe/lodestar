@@ -21,7 +21,7 @@ pub const ActiveRpc = struct {
 };
 
 pub const Deadlines = struct {
-    values: [@typeInfo(TimeoutReason).@"enum".fields.len]?u64 = @splat(null),
+    values: [@typeInfo(TimeoutReason).@"enum".field_names.len]?u64 = @splat(null),
 
     pub fn next(self: *const Deadlines) ?u64 {
         var result: ?u64 = null;
@@ -33,7 +33,7 @@ pub const Deadlines = struct {
 
     pub fn expired(self: *const Deadlines, now_ms: u64) ?TimeoutReason {
         for (self.values, 0..) |value, index| if (value) |deadline| {
-            if (now_ms >= deadline) return @enumFromInt(index);
+            if (now_ms >= deadline) return @fromBackingInt(@intCast(index));
         };
         return null;
     }
@@ -135,17 +135,17 @@ pub const PeerIo = struct {
     }
     pub fn deadlines(self: *const PeerIo, options: *const options_mod.Options) Deadlines {
         var result: Deadlines = .{};
-        if (self.tx.subscription_since) |since| result.values[@intFromEnum(TimeoutReason.subscriptions)] = since +| options.pressure_timeout_ms;
+        if (self.tx.subscription_since) |since| result.values[@backingInt(TimeoutReason.subscriptions)] = since +| options.pressure_timeout_ms;
         if (self.frame_since) |since| {
-            result.values[@intFromEnum(TimeoutReason.receive_frame)] = if (self.rpc == null)
+            result.values[@backingInt(TimeoutReason.receive_frame)] = if (self.rpc == null)
                 @min(since +| (if ((self.reader.declaredLen() orelse 0) > self.body.len) options.large_frame_timeout_ms else options.pressure_timeout_ms), self.progress_ms +| options.large_frame_timeout_ms)
             else
                 since +| options.pressure_timeout_ms;
         }
         if (self.tx.controlOldest()) |since| {
-            result.values[@intFromEnum(TimeoutReason.send_queue)] = since +| options.tx_timeout_ms;
+            result.values[@backingInt(TimeoutReason.send_queue)] = since +| options.tx_timeout_ms;
         }
-        result.values[@intFromEnum(TimeoutReason.active_send)] = self.tx.active_deadline_ms;
+        result.values[@backingInt(TimeoutReason.active_send)] = self.tx.active_deadline_ms;
         return result;
     }
 };
