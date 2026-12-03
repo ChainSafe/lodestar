@@ -53,7 +53,7 @@ describe("Forkchoice / isHeadWeak", () => {
     });
 
     it("adds back the weight of equivocating validators in the block's committees", () => {
-      // 10 attester votes is weak on its own, but 1 equivocating validator adds 150 back, clearing 120
+      // 10 attester votes is weak on its own, but 1 equivocating validator adds 150 back, clearing 30
       const store = makeStore({equivocatingIndices: new Set([0]), state: mockState()});
       const {forkChoice, headRoot} = setup({isGloas: false, config: defaultConfig, headVotes: 10, store});
       expect(isHeadWeak(forkChoice, headRoot)).toBe(false);
@@ -79,7 +79,7 @@ describe("Forkchoice / isHeadWeak", () => {
     });
 
     it("adds back the weight of equivocating validators in the block's committees", () => {
-      // 10 attester votes is weak on its own, but 1 equivocating validator adds 150 back, clearing 120
+      // 10 attester votes is weak on its own, but 1 equivocating validator adds 150 back, clearing 30
       const store = makeStore({equivocatingIndices: new Set([0]), state: mockState()});
       const {forkChoice, headRoot} = setup({isGloas: true, config: gloasConfig, headVotes: 10, store});
       expect(isHeadWeak(forkChoice, headRoot)).toBe(false);
