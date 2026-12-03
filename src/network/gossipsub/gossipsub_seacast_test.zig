@@ -1054,13 +1054,13 @@ test "under the application's score policy an invalid segment message lowers its
     try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(&g, peers[0], .{ .data = encoded.message(1, &data), .topic = old_segment }, now));
     try testing.expect(!binding.node.accepted(&encoded.id(), 1));
     // Chunks of slots that are over, and of one too far ahead.
-    for ([_]u64{ slot - enabled.live_slots, slot + 2 }) |other| {
+    for ([_]u64{ slot - seacast_config.live_slots, slot + 2 }) |other| {
         var away = try seacast_fixture.Encoded.init(testing.allocator, body[0..20_000], other, @splat(3));
         defer away.deinit(testing.allocator);
         try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(&g, peers[0], .{ .data = away.message(0, &data), .topic = segment_topic }, now));
     }
     // A chunk that comes once its group's slot is no longer live.
-    now = inSlot(slot + enabled.live_slots, 100);
+    now = inSlot(slot + seacast_config.live_slots, 100);
     g.last_now_ms = now.millis();
     binding.advance(now);
     try testing.expectEqual(@as(?usize, 0), test_support.receiveMessage(&g, peers[0], .{ .data = encoded.message(2, &data), .topic = segment_topic }, now));

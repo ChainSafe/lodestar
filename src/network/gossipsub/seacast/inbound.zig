@@ -151,10 +151,7 @@ pub fn drain(g: *Gossipsub, binding: *Binding) void {
     for (0..bound + 1) |_| {
         const penalty = binding.popPenalty() orelse break;
         const ref = penalty.ref orelse continue;
-        if (!g.peers.matches(ref)) {
-            binding.counters.penalties_stale +|= 1;
-            continue;
-        }
+        if (!g.peers.matches(ref)) continue;
         switch (penalty.reason) {
             .invalid_chunk_level1 => g.peers.invalid(ref, binding.topic),
             .invalid_have_bitmap => g.peers.penalize(ref, .malformed_rpc),

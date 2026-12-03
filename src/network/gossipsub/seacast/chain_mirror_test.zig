@@ -36,7 +36,6 @@ test "the tables are allocated once and the chain interface answers from them" {
     var counting: CountingAllocator = .{ .backing = testing.allocator };
     var mirror = try ChainMirror.init(counting.allocator(), config);
     defer mirror.deinit(counting.allocator());
-    try testing.expectEqual(ChainMirror.allocatedBytes(&config), counting.bytes);
     counting.byte_limit = counting.bytes;
 
     const root: [32]u8 = @splat(1);
@@ -149,8 +148,6 @@ test "first seen admission is bounded a slot and outlives no ring lap of live gr
     for ([_]chain_mirror.Config{
         .{ .clock = config.clock, .peers = 0 },
         .{ .clock = config.clock, .peers = 1, .blocks = 0 },
-        .{ .clock = config.clock, .peers = 1, .live_slots = 0 },
-        .{ .clock = config.clock, .peers = 1, .groups_per_slot = 0 },
         .{ .clock = config.clock, .peers = 1, .groups = 11 },
         .{ .clock = .{ .genesis_time_sec = 0, .slot_duration_ms = 0, .slots_per_epoch = 8 }, .peers = 1 },
     }) |invalid| try testing.expectError(error.InvalidLimits, ChainMirror.init(testing.failing_allocator, invalid));

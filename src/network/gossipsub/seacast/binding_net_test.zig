@@ -520,7 +520,7 @@ test "a body whose envelope names a slot outside the live window is not publishe
         try stage.init(2, steppedOptions(domain), false, 15);
         defer stage.deinit();
         const publisher = stage.binding(0);
-        for ([_]u64{ std.math.maxInt(u64), std.math.maxInt(u64) - 1, slot + 2, slot - gossip_test.enabled.live_slots, 0 }, 0..) |named, at| {
+        for ([_]u64{ std.math.maxInt(u64), std.math.maxInt(u64) - 1, slot + 2, slot - @import("config.zig").live_slots, 0 }, 0..) |named, at| {
             const body = try envelope_test.serialized(testing.allocator, named, root, 2_000, 40 + at);
             defer testing.allocator.free(body);
             _ = try stage.net.nodes[0].publish(payload_topic, body, stage.net.now());

@@ -25,7 +25,8 @@ const PeerId = seacast.PeerId;
 const Timestamp = seacast.Timestamp;
 const payload = seacast.eth.payload;
 
-pub const Mode = @import("config.zig").Domain;
+const config_mod = @import("config.zig");
+pub const Mode = config_mod.Domain;
 
 pub const Config = struct {
     clock: clock.ClockConfig,
@@ -33,27 +34,22 @@ pub const Config = struct {
     peers: u32,
     blocks: u16 = 64,
     groups: u16 = 256,
-    /// A group's slot is live for this many slots from its own start.
-    live_slots: u8 = 2,
-    /// `devnet_first_seen`: the groups admitted for one slot.
-    groups_per_slot: u8 = 2,
 
     pub fn validate(self: *const Config) error{InvalidLimits}!void {
         self.clock.validate() catch return error.InvalidLimits;
-        if (self.peers == 0 or self.blocks == 0 or self.live_slots == 0 or self.groups_per_slot == 0) return error.InvalidLimits;
-        if (self.groups < 2 * @as(usize, self.groups_per_slot) * self.trackedSlots()) return error.InvalidLimits;
-    }
-
-    /// The slots a group may be kept for at one time: the live ones and
-    /// those ahead of the wall slot.
-    pub fn trackedSlots(self: *const Config) usize {
-        return @as(usize, self.live_slots) + future_slots;
+        if (self.peers == 0 or self.blocks == 0) return error.InvalidLimits;
+        if (self.groups < 2 * @as(usize, groups_per_slot) * tracked_slots) return error.InvalidLimits;
     }
 };
+
+const live_slots = config_mod.live_slots;
+const groups_per_slot = config_mod.groups_per_slot;
 
 /// A slot this far ahead of the wall slot is taken: a peer's clock may run
 /// ahead of ours within the gossip disparity.
 pub const future_slots: u8 = 1;
+/// The slots a group may be kept for at one time: the live ones and those ahead of the wall slot.
+pub const tracked_slots: usize = @as(usize, live_slots) + future_slots;
 
 const resync_ns: u64 = 500 * std.time.ns_per_ms;
 const unset_slot: u64 = std.math.maxInt(u64);
@@ -108,10 +104,6 @@ pub const ChainMirror = struct {
         allocator.free(self.groups);
         allocator.free(self.blocks);
         self.* = undefined;
-    }
-
-    pub fn allocatedBytes(config: *const Config) usize {
-        return @as(usize, config.blocks) * @sizeOf(Block) + @as(usize, config.groups) * @sizeOf(Group) + @as(usize, config.peers) * @sizeOf(NodeId);
     }
 
     /// Reads both clocks of one sample. The monotonic time of a wall time is
@@ -195,8 +187,8 @@ pub const ChainMirror = struct {
         const wall = self.wall_slot orelse return null;
         const anchor = self.anchor orelse return null;
         if (slot > wall and slot - wall > future_slots) return null;
-        if (slot < wall and wall - slot >= self.config.live_slots) return null;
-        const end_slot = std.math.add(u64, slot, self.config.live_slots) catch return null;
+        if (slot < wall and wall - slot >= live_slots) return null;
+        const end_slot = std.math.add(u64, slot, live_slots) catch return null;
         const end_ms = clock.slot_math.slotStartMs(self.config.clock, end_slot);
         if (end_ms <= self.unix_ms) return null;
         return monoAt(anchor.mono_ns, anchor.unix_ms, end_ms);
@@ -233,7 +225,7 @@ pub const ChainMirror = struct {
             const theirs = if (sender) |*id| (if (group.admitter) |*other| std.mem.eql(u8, other, id) else false) else false;
             unproven += @intFromBool(theirs and !group.proven);
         }
-        if (of_slot >= self.config.groups_per_slot) return .full;
+        if (of_slot >= groups_per_slot) return .full;
         if (unproven > 0) return .full;
         self.groups[self.next_group] = .{ .key = key, .slot = slot, .admitter = sender };
         self.next_group = (self.next_group + 1) % self.groups.len;

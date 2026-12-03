@@ -12,13 +12,16 @@ pub const uplink_bps_max: u64 = 100_000_000_000;
 /// descriptor. `devnet_first_seen`: the stand-in for devnets whose bids commit none.
 pub const Domain = enum { committed, devnet_first_seen };
 
+/// A group's slot is live for this many slots from its own start.
+pub const live_slots: u8 = 2;
+/// The groups of one slot: what the payload type keeps, and what `devnet_first_seen` admits.
+pub const groups_per_slot: u8 = 2;
+
 pub const Config = struct {
     /// The node's uplink in bits per second (`NodeConfig.uplink_bps`).
     uplink_bps: u64,
     domain: Domain = .committed,
     clock: clock.ClockConfig,
-    live_slots: u8 = 2,
-    groups_per_slot: u8 = 2,
     deferred_chunks: u16 = 256,
     unverified_chunks: u16 = 32,
     /// What waits for one peer at one time (`CapacityConfig.max_queue_entries_per_peer`),
@@ -32,14 +35,10 @@ pub const Config = struct {
     /// with the application. Two at least: bodies being published never hold the last,
     /// so that a decode has one whatever is published meanwhile.
     body_slots: u8 = 3,
-    /// The node's work in one gossipsub turn (`Node.advance`).
-    advance_budget: u32 = 256,
     /// Where proofs, level 2 and a publisher's encoding run. `stepped`: on the network
     /// thread, `job_steps` bounded steps a turn, for tests.
     executor: enum { worker, stepped } = .worker,
     job_steps: u16 = 16,
-    /// How often the network thread looks for a worker's result.
-    job_poll_ms: u16 = 1,
     /// A chunk's proof is checked as a job, off the chunk path.
     defer_proofs: bool = false,
     /// The longest an entry the node gave may take to be whole on the wire before its
@@ -55,10 +54,8 @@ pub const Config = struct {
     pub fn validate(self: *const Config) error{InvalidLimits}!void {
         if (self.uplink_bps < uplink_bps_min or self.uplink_bps > uplink_bps_max) return error.InvalidLimits;
         self.clock.validate() catch return error.InvalidLimits;
-        if (self.live_slots == 0 or self.live_slots > 8 or self.groups_per_slot == 0 or self.groups_per_slot > 8) return error.InvalidLimits;
         if (self.deferred_chunks == 0 or self.unverified_chunks == 0 or self.body_slots < 2) return error.InvalidLimits;
-        if (self.advance_budget < 16 or self.advance_budget > 65_536) return error.InvalidLimits;
-        if (self.write_timeout_ms == 0 or self.job_steps == 0 or self.job_poll_ms == 0) return error.InvalidLimits;
+        if (self.write_timeout_ms == 0 or self.job_steps == 0) return error.InvalidLimits;
         if (self.queue_entries < 64 or self.queue_entries > 4096) return error.InvalidLimits;
     }
 };
