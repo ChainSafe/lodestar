@@ -12,7 +12,7 @@ pub const Counters = struct {
     stream_data_blocked_recv_count: u64 = 0,
 
     pub fn add(self: *Counters, stats: *const c.quiche_stats) void {
-        inline for (std.meta.fields(Counters)) |field| @field(self, field.name) +|= @field(stats, field.name);
+        inline for (@typeInfo(Counters).@"struct".field_names) |name| @field(self, name) +|= @field(stats, name);
     }
 
     pub fn retire(self: *Counters, conn: *c.quiche_conn) void {

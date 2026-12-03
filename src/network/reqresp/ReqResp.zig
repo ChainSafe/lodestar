@@ -195,7 +195,7 @@ pub fn resourceSnapshot(self: *const ReqResp) Resources {
         if (slot.request.terminalEvent() != null) result.pending_terminals += 1;
     }
     for (self.inbound) |*slot| {
-        if (slot.occupancy()) |phase| result.inbound_phases[@intFromEnum(phase)] += 1;
+        if (slot.occupancy()) |phase| result.inbound_phases[@backingInt(phase)] += 1;
         if (slot.request.pendingEvent() != null) result.pending_events += 1;
         if (slot.request.terminalEvent() != null) result.pending_terminals += 1;
     }
@@ -203,8 +203,8 @@ pub fn resourceSnapshot(self: *const ReqResp) Resources {
 }
 
 pub fn recordAdmissionRefusal(self: *ReqResp, stream: StreamHandle, which: Protocol, reason: metrics.AdmissionRefusal, cost: u128) void {
-    const reason_index = @intFromEnum(reason);
-    const counts = &self.protocol_counters[@intFromEnum(which)];
+    const reason_index = @backingInt(reason);
+    const counts = &self.protocol_counters[@backingInt(which)];
     counts.admission_refusals[reason_index] +|= 1;
     std.log.scoped(.network_reqresp_errors).debug("request_admission_refused connection={d}:{d} stream={d} method={s} reason={s} cost={d}", .{ stream.conn.index, stream.conn.generation, stream.id, @tagName(which), @tagName(reason), cost });
 }
@@ -393,7 +393,7 @@ pub fn request(
         .chunks_max = chunks_max,
     }, now);
     self.outbound_by_connection[conn.index].append(self.outbound, "conn_link", index);
-    self.protocol_counters[@intFromEnum(which)].outgoing +|= 1;
+    self.protocol_counters[@backingInt(which)].outgoing +|= 1;
     std.log.scoped(.network_reqresp).debug("request_started direction=outbound request={d}:{d} connection={d}:{d} stream={d} method={s} bytes={d} max_chunks={d}", .{ index, slot.request.generation, conn.index, conn.generation, stream.id, @tagName(which), request_ssz.len, chunks_max });
     self.settle(index);
     return slot.request.handle(index);
@@ -449,7 +449,7 @@ pub fn accept(
     const which = accepted.protocol;
     const slot = &self.inbound[index];
     slot.acceptPrepared(stream, ready, &accepted, self.request_fork, now);
-    self.protocol_counters[@intFromEnum(which)].incoming +|= 1;
+    self.protocol_counters[@backingInt(which)].incoming +|= 1;
     std.log.scoped(.network_reqresp).debug("request_started direction=inbound request={d}:{d} connection={d}:{d} stream={d} method={s}", .{ index, slot.request.generation, stream.conn.index, stream.conn.generation, stream.id, @tagName(which) });
     if (slot.admission.start_pending) std.log.scoped(.network_reqresp_errors).debug("request_start_wait request={d}:{d} connection={d}:{d} stream={d} method={s} due_in_ms={d}", .{ index, slot.request.generation, stream.conn.index, stream.conn.generation, stream.id, @tagName(which), slot.admission.eligible_ms - now.millis() });
     // A stream that is already gone fails on the slot's first read.
@@ -740,7 +740,7 @@ pub fn complete(owner: *ReqResp, engine: *Engine, router: *Router, record: *Requ
     }
     if (!record.terminate(engine, router, terminal)) return;
     owner.settleSlot(record.direction, index);
-    const counts = &owner.protocol_counters[@intFromEnum(record.protocol)];
+    const counts = &owner.protocol_counters[@backingInt(record.protocol)];
     if (record.direction == .outbound and owner.outbound[index].phase != .negotiation) counts.outgoing_closed +|= 1;
     assert(now.millis() >= record.started_ms);
     const duration_ms = now.millis() - record.started_ms;
@@ -754,7 +754,7 @@ pub fn complete(owner: *ReqResp, engine: *Engine, router: *Router, record: *Requ
 
 fn recordFailure(owner: *ReqResp, record: *const RequestState, index: u16, event: Event, info: CompletionInfo, duration_ms: u64) void {
     const reason = event.failed.reason;
-    const counts = &owner.protocol_counters[@intFromEnum(record.protocol)];
+    const counts = &owner.protocol_counters[@backingInt(record.protocol)];
     const request_detail = info.rejection;
     if (reason == .cancelled) {
         std.log.scoped(.network_reqresp).debug("request_cancelled direction={s} request={d}:{d} connection={d}:{d} method={s} request_detail={s} chunks={d} elapsed_ms={d}", .{ @tagName(record.direction), index, record.generation, record.conn.index, record.conn.generation, @tagName(record.protocol), if (request_detail) |err| @errorName(err) else "", record.chunks, duration_ms });
@@ -768,7 +768,7 @@ fn recordFailure(owner: *ReqResp, record: *const RequestState, index: u16, event
         std.log.scoped(.network_reqresp_errors).debug("request_failed direction={s} request={d}:{d} connection={d}:{d} method={s} phase={s} reason={s} detail={s} request_detail={s} peer_code={d} chunks={d} elapsed_ms={d}", .{ @tagName(record.direction), index, record.generation, record.conn.index, record.conn.generation, @tagName(record.protocol), info.phase_name, @tagName(reason), detail, if (request_detail) |err| @errorName(err) else "", peer_code, record.chunks, duration_ms });
         if (record.direction == .outbound) {
             counts.outgoing_errors +|= 1;
-            owner.outgoing_error_reasons[@intFromEnum(metrics.ErrorReason.fromFailure(reason, event.failed.phase.?))] +|= 1;
+            owner.outgoing_error_reasons[@backingInt(metrics.ErrorReason.fromFailure(reason, event.failed.phase.?))] +|= 1;
         } else counts.incoming_errors +|= 1;
     }
 }

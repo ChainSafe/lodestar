@@ -38,7 +38,7 @@ pub const ErrorReason = enum {
         };
     }
 };
-pub const error_reason_count = @typeInfo(ErrorReason).@"enum".fields.len;
+pub const error_reason_count = @typeInfo(ErrorReason).@"enum".field_names.len;
 
 pub const AdmissionRefusal = enum {
     connection_capacity,
@@ -47,10 +47,10 @@ pub const AdmissionRefusal = enum {
     address_quota,
     global_quota,
 };
-pub const admission_refusal_count = @typeInfo(AdmissionRefusal).@"enum".fields.len;
+pub const admission_refusal_count = @typeInfo(AdmissionRefusal).@"enum".field_names.len;
 
 pub const InboundPhase = enum { receiving_request, waiting_start, ready, waiting_host, writing_response, terminal };
-pub const inbound_phase_count = @typeInfo(InboundPhase).@"enum".fields.len;
+pub const inbound_phase_count = @typeInfo(InboundPhase).@"enum".field_names.len;
 
 pub const ProtocolCounters = struct {
     outgoing: u64 = 0,

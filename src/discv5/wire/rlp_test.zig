@@ -26,7 +26,7 @@ test "RLP round-trips strings integers and nested lists" {
 }
 
 test "RLP writer leaves state unchanged when capacity is exhausted" {
-    var buffer = [_]u8{0xa5} ** 4;
+    var buffer = @as([4]u8, @splat(0xa5));
     var writer = rlp.Writer.init(&buffer);
     try writer.writeBytes(&.{0x01});
     const length_before = writer.bytes().len;

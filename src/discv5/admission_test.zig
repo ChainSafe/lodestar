@@ -22,7 +22,7 @@ test "discovery admission ignores ports and separates challenge and verification
 test "discovery admission groups IPv6 prefixes and shares global credit across families" {
     var admission = try Admission.init(std.testing.allocator);
     defer admission.deinit(std.testing.allocator);
-    var source = types.Address{ .ip6 = .{ .octets = .{ 0x20, 1, 0xd, 0xb8 } ++ .{0} ** 12, .port = 1 } };
+    var source = types.Address{ .ip6 = .{ .octets = .{ 0x20, 1, 0xd, 0xb8 } ++ @as([12]u8, @splat(0)), .port = 1 } };
     for (0..Admission.source_quota.burst) |i| {
         source.ip6.octets[15] = @intCast(i);
         try std.testing.expect(admission.allow(.handshake, &source, 0));
@@ -65,7 +65,7 @@ test "discovery admission refuses full source accounting until credit has replen
     for (0..Admission.source_capacity) |i| {
         const source = types.Address{ .ip4 = .{ .octets = .{ 192, 0, @intCast(i / 256), @intCast(i % 256) }, .port = 0 } };
         admission.sources.putAssumeCapacityNoClobber(source, .{});
-        admission.sources.getPtr(source).?.buckets[@intFromEnum(Admission.Stage.handshake)].charged_until_ms = 250;
+        admission.sources.getPtr(source).?.buckets[@backingInt(Admission.Stage.handshake)].charged_until_ms = 250;
     }
     const other = types.Address{ .ip4 = .{ .octets = .{ 192, 1, 0, 1 }, .port = 0 } };
     try std.testing.expect(!admission.allowChallenge(.open, &other, 249));
@@ -92,7 +92,7 @@ test "record verification charges records rather than packets without spending r
 test "packet quotas admit full response bursts and bound repeated traffic from established sources" {
     var admission = try Admission.init(std.testing.allocator);
     defer admission.deinit(std.testing.allocator);
-    var address = types.Address{ .ip6 = .{ .octets = .{ 0x20, 1, 0xd, 0xb8 } ++ .{0} ** 12, .port = 1 } };
+    var address = types.Address{ .ip6 = .{ .octets = .{ 0x20, 1, 0xd, 0xb8 } ++ @as([12]u8, @splat(0)), .port = 1 } };
     inline for (.{ Admission.Stage.packet, Admission.Stage.response }) |stage| {
         for (0..Admission.packet_source_quota.burst) |i| {
             address.ip6.port = @intCast(i + 1);
@@ -125,9 +125,9 @@ test "source refusals preserve global credit and accounting stays fixed through 
     defer admission.deinit(std.testing.allocator);
     const source = types.Address{ .ip4 = .{ .octets = .{ 192, 0, 2, 1 }, .port = 1 } };
     for (0..Admission.packet_source_quota.burst) |_| try std.testing.expect(admission.allow(.packet, &source, 0));
-    const global_before = admission.global[@intFromEnum(Admission.Stage.packet)].charged_until_ms;
+    const global_before = admission.global[@backingInt(Admission.Stage.packet)].charged_until_ms;
     for (0..100) |_| try std.testing.expect(!admission.allow(.packet, &source, 0));
-    try std.testing.expectEqual(global_before, admission.global[@intFromEnum(Admission.Stage.packet)].charged_until_ms);
+    try std.testing.expectEqual(global_before, admission.global[@backingInt(Admission.Stage.packet)].charged_until_ms);
 
     const capacity = admission.sources.capacity();
     for (0..Admission.source_capacity * 2) |i| {

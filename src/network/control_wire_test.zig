@@ -9,8 +9,8 @@ const status: t.Status = .{
     .head_slot = 0x1817161514131211,
     .earliest_available_slot = 0x2827262524232221,
 };
-const status_vector = [_]u8{ 1, 2, 3, 4 } ++ [_]u8{0x11} ** 32 ++
-    [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 } ++ [_]u8{0x22} ** 32 ++
+const status_vector = [_]u8{ 1, 2, 3, 4 } ++ @as([32]u8, @splat(0x11)) ++
+    [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 } ++ @as([32]u8, @splat(0x22)) ++
     [_]u8{ 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18 } ++
     [_]u8{ 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28 };
 test "peer control wire independent exact status v1 v2 vectors and lengths" {

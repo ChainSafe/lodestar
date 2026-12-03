@@ -10,7 +10,7 @@ pub const Node = struct {
     transport: Transport = .{},
 
     pub fn init(self: *Node, seed: u8) !void {
-        const key = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{seed}));
+        const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{seed}));
         try self.transport.init(std.testing.allocator, std.testing.io, .{
             .host = &key,
             .bind = .{ .ip4 = .loopback(0) },

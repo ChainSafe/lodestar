@@ -23,10 +23,9 @@ test "protocol ids follow the specification form and round trip" {
         "/eth2/beacon_chain/req/data_column_sidecars_by_root/1/ssz_snappy",
         Protocol.data_column_sidecars_by_root_v1.id(),
     );
-    inline for (@typeInfo(Protocol).@"enum".fields) |field| {
-        const value: Protocol = @enumFromInt(field.value);
+    inline for (comptime std.enums.values(Protocol)) |value| {
         try std.testing.expectEqual(value, Protocol.fromId(value.id()).?);
-        try std.testing.expectEqualStrings(value.id(), protocol.ids[field.value]);
+        try std.testing.expectEqualStrings(value.id(), protocol.ids[@backingInt(value)]);
     }
     try std.testing.expect(Protocol.fromId("/eth2/beacon_chain/req/status/3/ssz_snappy") == null);
     try std.testing.expect(Protocol.fromId("/eth2/beacon_chain/req/status/1/ssz") == null);
@@ -56,18 +55,18 @@ test "protocol info sizes follow the consensus types" {
 }
 
 test "reqresp active head request bounds count before admission" {
-    var bytes = [_]u8{0} ** 40;
+    var bytes = @as([40]u8, @splat(0));
     try std.testing.expectError(error.InvalidRequest, chunkLimit(.blocks_by_head_v1, &bytes));
     for ([_]u64{ 1, 128, 129, std.math.maxInt(u64) }) |count| {
         std.mem.writeInt(u64, bytes[32..40], count, .little);
         try std.testing.expectEqual(@as(u32, @intCast(@min(count, 128))), try chunkLimit(.blocks_by_head_v1, &bytes));
     }
     try std.testing.expectError(error.InvalidRequest, chunkLimit(.blocks_by_head_v1, bytes[0..39]));
-    try std.testing.expectError(error.InvalidRequest, chunkLimit(.blocks_by_head_v1, &([_]u8{0} ** 41)));
+    try std.testing.expectError(error.InvalidRequest, chunkLimit(.blocks_by_head_v1, &(@as([41]u8, @splat(0)))));
 }
 
 test "reqresp active light client range allows an exact empty stream" {
-    var bytes = [_]u8{0} ** 16;
+    var bytes = @as([16]u8, @splat(0));
     for ([_]u64{ 0, 1, 128, 129, std.math.maxInt(u64) }) |count| {
         std.mem.writeInt(u64, bytes[8..16], count, .little);
         try std.testing.expectEqual(@as(u32, @intCast(@min(count, 128))), try chunkLimit(.light_client_updates_by_range_v1, &bytes));
@@ -76,7 +75,7 @@ test "reqresp active light client range allows an exact empty stream" {
     std.mem.writeInt(u64, bytes[8..16], 1, .little);
     try std.testing.expectError(error.InvalidRequest, chunkLimit(.light_client_updates_by_range_v1, &bytes));
     try std.testing.expectError(error.InvalidRequest, chunkLimit(.light_client_updates_by_range_v1, bytes[0..15]));
-    try std.testing.expectError(error.InvalidRequest, chunkLimit(.light_client_updates_by_range_v1, &([_]u8{0} ** 17)));
+    try std.testing.expectError(error.InvalidRequest, chunkLimit(.light_client_updates_by_range_v1, &(@as([17]u8, @splat(0)))));
 }
 
 test "reqresp active literal ids shapes and application partition" {
