@@ -17,7 +17,7 @@ pub fn main(init: std.process.Init) !void {
     const allocator = arena.allocator();
     const io = init.io;
 
-    const fixtures_path = try std.fs.path.join(allocator, &.{
+    const fixtures_path = try std.Io.Dir.path.join(allocator, &.{
         options.spec_test_out_dir,
         "ssz",
         options.ssz_spec_test_version,
@@ -59,7 +59,7 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
         try writer.print(
-            \\    const path = try std.fs.path.join(std.testing.allocator, &.{{ options.spec_test_out_dir, "ssz", options.ssz_spec_test_version, "fixtures/{f}" }});
+            \\    const path = try std.Io.Dir.path.join(std.testing.allocator, &.{{ options.spec_test_out_dir, "ssz", options.ssz_spec_test_version, "fixtures/{f}" }});
             \\    defer std.testing.allocator.free(path);
             \\    try test_case.{s}(
         , .{ std.zig.fmtString(path), runner });
@@ -179,7 +179,7 @@ const yaml_categories = [_][]const u8{
 };
 
 fn writeYamlTests(allocator: std.mem.Allocator, io: std.Io, writer: *std.Io.Writer) !usize {
-    const cases_path = try std.fs.path.join(allocator, &.{
+    const cases_path = try std.Io.Dir.path.join(allocator, &.{
         options.spec_test_out_dir,
         options.ssz_generic_spec_test_version,
         yaml_cases_path,
@@ -190,7 +190,7 @@ fn writeYamlTests(allocator: std.mem.Allocator, io: std.Io, writer: *std.Io.Writ
     var count: usize = 0;
     for (yaml_categories) |category| {
         for ([_]bool{ true, false }) |valid| {
-            const sub_path = try std.fs.path.join(allocator, &.{ category, if (valid) "valid" else "invalid" });
+            const sub_path = try std.Io.Dir.path.join(allocator, &.{ category, if (valid) "valid" else "invalid" });
             var dir = try cases_dir.openDir(io, sub_path, .{ .iterate = true });
             defer dir.close(io);
 
@@ -263,7 +263,7 @@ fn getTypeName(test_dir_name: []const u8, test_name: []const u8) []const u8 {
 fn writeYamlTest(writer: *std.Io.Writer, valid: bool, category: []const u8, test_name: []const u8, type_name: []const u8) !void {
     try writer.print(
         \\test "{s} - {s}" {{
-        \\    const test_dir_name = try std.fs.path.join(std.testing.allocator, &.{{
+        \\    const test_dir_name = try std.Io.Dir.path.join(std.testing.allocator, &.{{
         \\        options.spec_test_out_dir,
         \\        options.ssz_generic_spec_test_version,
         \\        "{s}/{s}/{s}/{s}",

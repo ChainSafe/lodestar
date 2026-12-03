@@ -298,7 +298,7 @@ pub fn runGindex(comptime ST: type, comptime path: []const u8, backing_allocator
 }
 
 fn expectGindex(expected: []const u8, actual: Gindex) !void {
-    try std.testing.expectEqual(try std.fmt.parseInt(Gindex.Uint, expected, 10), @intFromEnum(actual));
+    try std.testing.expectEqual(try std.fmt.parseInt(Gindex.Uint, expected, 10), @backingInt(actual));
 }
 
 /// A valid proof matches the one the library creates and rebuilds the root; an invalid one does not.

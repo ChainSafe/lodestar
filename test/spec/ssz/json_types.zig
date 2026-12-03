@@ -56,8 +56,8 @@ pub fn ProgressiveContainer(comptime Fields: type, comptime active_fields: []con
 }
 
 fn allFixed(comptime Fields: type) bool {
-    for (@typeInfo(Fields).@"struct".fields) |field| {
-        if (!ssz.isFixedType(field.type)) return false;
+    for (@typeInfo(Fields).@"struct".field_types) |FieldType| {
+        if (!ssz.isFixedType(FieldType)) return false;
     }
     return true;
 }
