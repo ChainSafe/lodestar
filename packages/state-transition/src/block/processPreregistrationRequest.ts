@@ -1,7 +1,8 @@
-import {PREREGISTRATIONS_LIMIT, PREREGISTRATION_EXPIRY_SLOTS} from "@lodestar/params";
+import {PREREGISTRATIONS_LIMIT, PREREGISTRATION_EXPIRY_EPOCHS} from "@lodestar/params";
 import {pq, ssz} from "@lodestar/types";
 import {byteArrayEquals} from "@lodestar/utils";
 import {CachedBeaconStatePq} from "../types.js";
+import {computeEpochAtSlot} from "../util/epoch.js";
 import {computeDepositPubkey} from "../util/pq.js";
 
 // A preregistration binds a new public key to withdrawal credentials, and for a validator to a VRF
@@ -18,29 +19,16 @@ function getList(state: CachedBeaconStatePq, kind: Kind) {
   return list;
 }
 
-/** A preregistration is in force until the parent payload, whose requests a block applies, reaches its expiry slot */
-function isActive(state: CachedBeaconStatePq, preregistration: Preregistration): boolean {
-  return state.latestExecutionPayloadBid.slot < preregistration.expirySlot;
-}
-
-function getStoredIndex(state: CachedBeaconStatePq, kind: Kind, pubkey: pq.XMSSPubkey): number | null {
-  const stored = getList(state, kind).getAllReadonlyValues();
-  for (let i = 0; i < stored.length; i++) {
-    if (byteArrayEquals(stored[i].pubkey, pubkey)) return i;
-  }
-  return null;
-}
-
-/** The unexpired preregistration of `pubkey`, if any */
-export function getActivePreregistration<K extends Kind>(
+/** The preregistration of `pubkey`, if any */
+export function getPreregistration<K extends Kind>(
   state: CachedBeaconStatePq,
   kind: K,
   pubkey: pq.XMSSPubkey
 ): Stored<K> | null {
-  const index = getStoredIndex(state, kind, pubkey);
-  if (index === null) return null;
-  const preregistration = getList(state, kind).getReadonly(index).toValue();
-  return isActive(state, preregistration) ? (preregistration as Stored<K>) : null;
+  for (const preregistration of getList(state, kind).getAllReadonlyValues()) {
+    if (byteArrayEquals(preregistration.pubkey, pubkey)) return preregistration as Stored<K>;
+  }
+  return null;
 }
 
 function retain(state: CachedBeaconStatePq, kind: Kind, keep: (preregistration: Preregistration) => boolean): void {
@@ -58,10 +46,16 @@ export function removePreregistration(state: CachedBeaconStatePq, kind: Kind, pu
   retain(state, kind, (preregistration) => !byteArrayEquals(preregistration.pubkey, pubkey));
 }
 
-/** Drops expired preregistrations. They were already unenforced. */
+/**
+ * Drops the preregistrations that expired by the epoch of the latest payload. Its execution requests are
+ * applied by the next block, so a preregistration stays until every payload before its expiry epoch has had
+ * its requests checked against it, even across empty epochs.
+ */
 export function processPreregistrationExpiry(state: CachedBeaconStatePq): void {
-  retain(state, "validator", (preregistration) => isActive(state, preregistration));
-  retain(state, "builder", (preregistration) => isActive(state, preregistration));
+  const latestPayloadEpoch = computeEpochAtSlot(state.latestExecutionPayloadBid.slot);
+  const isUnexpired = (preregistration: Preregistration): boolean => latestPayloadEpoch < preregistration.expiryEpoch;
+  retain(state, "validator", isUnexpired);
+  retain(state, "builder", isUnexpired);
 }
 
 function isPendingValidator(state: CachedBeaconStatePq, pubkey: pq.XMSSPubkey): boolean {
@@ -72,41 +66,27 @@ function isPendingValidator(state: CachedBeaconStatePq, pubkey: pq.XMSSPubkey): 
   return false;
 }
 
-/** Whether another binding fits: the limit counts active records, so the sweep's timing does not matter */
-function hasCapacity(state: CachedBeaconStatePq, kind: Kind): boolean {
-  let active = 0;
-  for (const preregistration of getList(state, kind).getAllReadonlyValues()) {
-    if (isActive(state, preregistration)) active++;
-  }
-  return active < PREREGISTRATIONS_LIMIT;
-}
-
 export function processValidatorPreregistrationRequest(
   state: CachedBeaconStatePq,
   request: pq.ValidatorPreregistrationRequest
 ): void {
   const {pubkey} = request;
 
-  if (getActivePreregistration(state, "validator", pubkey) !== null) return;
+  if (getList(state, "validator").length >= PREREGISTRATIONS_LIMIT) return;
+  if (getPreregistration(state, "validator", pubkey) !== null) return;
   // The pubkey cache is shared between states: only an index inside this state's registry counts
   const validatorIndex = state.epochCtx.getValidatorIndex(pubkey);
   if (validatorIndex !== null && validatorIndex < state.validators.length) return;
   if (isPendingValidator(state, pubkey)) return;
-  if (!hasCapacity(state, "validator")) return;
 
-  const preregistration = ssz.pq.ValidatorPreregistration.toViewDU({
-    pubkey,
-    withdrawalCredentials: request.withdrawalCredentials,
-    vrfRoot: request.vrfRoot,
-    expirySlot: state.slot + PREREGISTRATION_EXPIRY_SLOTS,
-  });
-  // An expired record of the key is replaced in place
-  const index = getStoredIndex(state, "validator", pubkey);
-  if (index !== null) {
-    state.validatorPreregistrations.set(index, preregistration);
-  } else {
-    state.validatorPreregistrations.push(preregistration);
-  }
+  state.validatorPreregistrations.push(
+    ssz.pq.ValidatorPreregistration.toViewDU({
+      pubkey,
+      withdrawalCredentials: request.withdrawalCredentials,
+      vrfRoot: request.vrfRoot,
+      expiryEpoch: computeEpochAtSlot(state.slot) + PREREGISTRATION_EXPIRY_EPOCHS,
+    })
+  );
 }
 
 export function processBuilderPreregistrationRequest(
@@ -115,22 +95,18 @@ export function processBuilderPreregistrationRequest(
 ): void {
   const {pubkey} = request;
 
-  if (getActivePreregistration(state, "builder", pubkey) !== null) return;
+  if (getList(state, "builder").length >= PREREGISTRATIONS_LIMIT) return;
+  if (getPreregistration(state, "builder", pubkey) !== null) return;
   state.builders.commit();
   for (const builder of state.builders.getAllReadonlyValues()) {
     if (byteArrayEquals(builder.pubkey, pubkey)) return;
   }
-  if (!hasCapacity(state, "builder")) return;
 
-  const preregistration = ssz.pq.BuilderPreregistration.toViewDU({
-    pubkey,
-    withdrawalCredentials: request.withdrawalCredentials,
-    expirySlot: state.slot + PREREGISTRATION_EXPIRY_SLOTS,
-  });
-  const index = getStoredIndex(state, "builder", pubkey);
-  if (index !== null) {
-    state.builderPreregistrations.set(index, preregistration);
-  } else {
-    state.builderPreregistrations.push(preregistration);
-  }
+  state.builderPreregistrations.push(
+    ssz.pq.BuilderPreregistration.toViewDU({
+      pubkey,
+      withdrawalCredentials: request.withdrawalCredentials,
+      expiryEpoch: computeEpochAtSlot(state.slot) + PREREGISTRATION_EXPIRY_EPOCHS,
+    })
+  );
 }

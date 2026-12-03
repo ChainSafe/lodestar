@@ -42,7 +42,7 @@ pub fn processBuilderDepositRequestWithIndex(
     // accepted, and it consumes the binding.
     if (comptime fork == .pq) {
         const xmss_pubkey = pubkey[16..48];
-        if (try preregistrations.getActivePreregistration(.builder, state, xmss_pubkey)) |preregistration| {
+        if (try preregistrations.getPreregistration(.builder, state, xmss_pubkey)) |preregistration| {
             if (!std.mem.eql(u8, &request.withdrawal_credentials, &preregistration.withdrawal_credentials)) return;
             try preregistrations.removePreregistration(.builder, allocator, state, xmss_pubkey);
         }
