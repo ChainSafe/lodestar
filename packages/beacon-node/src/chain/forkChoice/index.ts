@@ -13,7 +13,7 @@ import {
   ProtoBlock,
   ForkChoiceOpts as RawForkChoiceOpts,
 } from "@lodestar/fork-choice";
-import {ForkSeq, SLOTS_PER_HISTORICAL_ROOT, ZERO_HASH_HEX} from "@lodestar/params";
+import {ForkSeq, SLOTS_PER_HISTORICAL_ROOT, ZERO_HASH_HEX, isForkPostGloas} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
   IBeaconStateView,
@@ -135,7 +135,7 @@ export function initializeForkChoiceFromFinalizedState(
   // production code use ForkChoice constructor directly
   const forkchoiceConstructor = opts.forkchoiceConstructor ?? ForkChoice;
 
-  const isForkPostGloas = computeEpochAtSlot(state.slot) >= config.GLOAS_FORK_EPOCH;
+  const isPostGloasAnchor = isStatePostGloas(state) && isForkPostGloas(config.getForkName(blockHeader.slot));
 
   return new forkchoiceConstructor(
     config,
@@ -184,15 +184,20 @@ export function initializeForkChoiceFromFinalizedState(
               // TODO GLOAS: executionPayloadNumber/GasLimit are not tracked in BeaconState post-gloas
               // (EIP-7732 removed latestExecutionPayloadHeader). Using 0 as unavailable fallback —
               // see initializeForkChoiceFromUnfinalizedState for the same caveat on validation.
+              // A pre-Gloas anchor's gas limit is kept in the state's bid by the upgrade.
               executionPayloadNumber: isStatePostGloas(state) ? 0 : state.payloadBlockNumber,
-              executionPayloadGasLimit: isStatePostGloas(state) ? 0 : state.latestExecutionPayloadHeader.gasLimit,
+              executionPayloadGasLimit: isPostGloasAnchor
+                ? 0
+                : isStatePostGloas(state)
+                  ? Number(state.latestExecutionPayloadBid.gasLimit)
+                  : state.latestExecutionPayloadHeader.gasLimit,
               executionStatus: blockHeader.slot === GENESIS_SLOT ? ExecutionStatus.Valid : ExecutionStatus.Syncing,
             }
           : {executionPayloadBlockHash: null, executionStatus: ExecutionStatus.PreMerge}),
 
         dataAvailabilityStatus: DataAvailabilityStatus.PreData,
-        payloadStatus: isForkPostGloas ? PayloadStatus.PENDING : PayloadStatus.FULL,
-        parentBlockHash: isStatePostGloas(state) ? toRootHex(state.latestBlockHash) : null,
+        payloadStatus: isPostGloasAnchor ? PayloadStatus.PENDING : PayloadStatus.FULL,
+        parentBlockHash: isPostGloasAnchor ? toRootHex(state.latestBlockHash) : null,
       },
       currentSlot
     ),
@@ -431,7 +436,7 @@ export function initializeForkChoiceFromUnfinalizedState(
   // this is not the justified state, but there is no other ways to get justified balances
   const justifiedBalances = unfinalizedState.getEffectiveBalanceIncrementsZeroInactive();
 
-  const isForkPostGloas = computeEpochAtSlot(unfinalizedState.slot) >= config.GLOAS_FORK_EPOCH;
+  const isPostGloasAnchor = isStatePostGloas(unfinalizedState) && isForkPostGloas(config.getForkName(blockHeader.slot));
 
   const store = new ForkChoiceStore(
     currentSlot,
@@ -484,17 +489,20 @@ export function initializeForkChoiceFromUnfinalizedState(
           // PENDING/EMPTY convention), so gossip bids that reference the head's *own* payload
           // hash won't match this variant anyway and will IGNORE until `onExecutionPayload`
           // upgrades the head to FULL with real values.
+          // A pre-Gloas anchor's gas limit is kept in the state's bid by the upgrade.
           executionPayloadNumber: isStatePostGloas(unfinalizedState) ? 0 : unfinalizedState.payloadBlockNumber,
-          executionPayloadGasLimit: isStatePostGloas(unfinalizedState)
+          executionPayloadGasLimit: isPostGloasAnchor
             ? 0
-            : unfinalizedState.latestExecutionPayloadHeader.gasLimit,
+            : isStatePostGloas(unfinalizedState)
+              ? Number(unfinalizedState.latestExecutionPayloadBid.gasLimit)
+              : unfinalizedState.latestExecutionPayloadHeader.gasLimit,
           executionStatus: blockHeader.slot === GENESIS_SLOT ? ExecutionStatus.Valid : ExecutionStatus.Syncing,
         }
       : {executionPayloadBlockHash: null, executionStatus: ExecutionStatus.PreMerge}),
 
     dataAvailabilityStatus: DataAvailabilityStatus.PreData,
-    payloadStatus: isForkPostGloas ? PayloadStatus.PENDING : PayloadStatus.FULL,
-    parentBlockHash: isStatePostGloas(unfinalizedState) ? toRootHex(unfinalizedState.latestBlockHash) : null,
+    payloadStatus: isPostGloasAnchor ? PayloadStatus.PENDING : PayloadStatus.FULL,
+    parentBlockHash: isPostGloasAnchor ? toRootHex(unfinalizedState.latestBlockHash) : null,
   };
 
   const parentSlot = blockHeader.slot - 1;
