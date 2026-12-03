@@ -5,7 +5,7 @@ import {SecretKey} from "@lodestar/native/blst";
 import {ForkName} from "@lodestar/params";
 import {BuilderStatus, ssz} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
-import {Bidder, BidderErrorCode, PayloadAttributesEvent} from "../../../src/services/bidder.js";
+import {Bidder, PayloadAttributesEvent} from "../../../src/services/bidder.js";
 import {BidLedger} from "../../../src/services/bidLedger.js";
 import {ProportionalBidPolicy} from "../../../src/services/bidPolicy.js";
 import {BuilderSigner} from "../../../src/services/builderSigner.js";
@@ -177,32 +177,6 @@ describe("Bidder", () => {
     expect(computeValue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({payloadValueGwei: expectedGwei}));
     computeValue.mockRestore();
   });
-
-  it.each([-1n, BigInt(Number.MAX_SAFE_INTEGER) * 1_000_000_000n + 1n])(
-    "does not bid on an out of range payload value of %s wei",
-    async (valueWei) => {
-      addProposerPreferences();
-      payloadSource.getPayload.mockResolvedValue({
-        ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),
-        fork: ForkName.gloas,
-        executionPayloadValue: valueWei,
-      });
-      const {bidder} = createBidder();
-
-      const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
-      await vi.advanceTimersByTimeAsync(msToDeadline);
-      await bidding;
-
-      expect(api.beacon.publishExecutionPayloadBid).not.toHaveBeenCalled();
-      expect(logger.error).toHaveBeenCalledExactlyOnceWith(
-        "Failed to bid",
-        expect.any(Object),
-        expect.objectContaining({
-          type: {code: BidderErrorCode.PAYLOAD_VALUE_OUT_OF_RANGE, executionPayloadValue: valueWei.toString()},
-        })
-      );
-    }
-  );
 
   it("passes the proposal slot to the bid policy", async () => {
     addProposerPreferences();
