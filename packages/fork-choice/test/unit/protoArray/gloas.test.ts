@@ -493,6 +493,108 @@ describe("Gloas Fork Choice", () => {
     });
   });
 
+  describe("findHead()", () => {
+    it("returns the justified EMPTY node, not PENDING, when no node is viable", () => {
+      const protoArray = new ProtoArray({
+        pruneThreshold: 0,
+        justifiedEpoch: genesisEpoch,
+        justifiedRoot: genesisRoot,
+        finalizedEpoch: genesisEpoch,
+        finalizedRoot: genesisRoot,
+      });
+      const justifiedRoot = "0x02";
+      protoArray.onBlock(createTestBlock(gloasForkSlot, justifiedRoot, genesisRoot, genesisRoot), gloasForkSlot, null);
+      protoArray.onExecutionPayload(
+        justifiedRoot,
+        gloasForkSlot,
+        justifiedRoot,
+        gloasForkSlot,
+        30000000,
+        null,
+        ExecutionStatus.Valid,
+        DataAvailabilityStatus.Available
+      );
+
+      // The justified block's own voting source is older than the store's justified checkpoint
+      // and more than two epochs back, so neither its EMPTY nor its FULL node is viable
+      const currentSlot = computeStartSlotAtEpoch(gloasForkEpoch + 3);
+      protoArray.applyScoreChanges({
+        attestationDeltas: new Array<number>(protoArray.nodes.length).fill(0),
+        proposerBoost: null,
+        justifiedEpoch: gloasForkEpoch,
+        justifiedRoot,
+        finalizedEpoch: genesisEpoch,
+        finalizedRoot: genesisRoot,
+        currentSlot,
+      });
+
+      const head = protoArray.findHead(justifiedRoot, currentSlot);
+      expect(head.blockRoot).toBe(justifiedRoot);
+      expect(head.payloadStatus).toBe(PayloadStatus.EMPTY);
+    });
+
+    it("returns the justified EMPTY node when the best descendant is a heavier non-viable FULL node", () => {
+      const protoArray = new ProtoArray({
+        pruneThreshold: 0,
+        justifiedEpoch: genesisEpoch,
+        justifiedRoot: genesisRoot,
+        finalizedEpoch: genesisEpoch,
+        finalizedRoot: genesisRoot,
+      });
+      const justifiedRoot = "0x02";
+      protoArray.onBlock(createTestBlock(gloasForkSlot, justifiedRoot, genesisRoot, genesisRoot), gloasForkSlot, null);
+      protoArray.onExecutionPayload(
+        justifiedRoot,
+        gloasForkSlot,
+        justifiedRoot,
+        gloasForkSlot,
+        30000000,
+        null,
+        ExecutionStatus.Valid,
+        DataAvailabilityStatus.Available
+      );
+      const pendingIndex = protoArray.getNodeIndexByRootAndStatus(justifiedRoot, PayloadStatus.PENDING) as number;
+      const emptyIndex = protoArray.getNodeIndexByRootAndStatus(justifiedRoot, PayloadStatus.EMPTY) as number;
+      const fullIndex = protoArray.getNodeIndexByRootAndStatus(justifiedRoot, PayloadStatus.FULL) as number;
+
+      const deltas = (emptyDelta: number, fullDelta: number): number[] => {
+        const attestationDeltas = new Array<number>(protoArray.nodes.length).fill(0);
+        attestationDeltas[emptyIndex] = emptyDelta;
+        attestationDeltas[fullIndex] = fullDelta;
+        return attestationDeltas;
+      };
+
+      // While viable, the heavier EMPTY node is the best child
+      protoArray.applyScoreChanges({
+        attestationDeltas: deltas(10, 0),
+        proposerBoost: null,
+        justifiedEpoch: genesisEpoch,
+        justifiedRoot: genesisRoot,
+        finalizedEpoch: genesisEpoch,
+        finalizedRoot: genesisRoot,
+        currentSlot: gloasForkSlot + 2,
+      });
+      expect(protoArray.nodes[pendingIndex].bestChild).toBe(emptyIndex);
+
+      // Both siblings become non-viable and FULL overtakes EMPTY, so FULL is kept as best child
+      const currentSlot = computeStartSlotAtEpoch(gloasForkEpoch + 3);
+      protoArray.applyScoreChanges({
+        attestationDeltas: deltas(0, 20),
+        proposerBoost: null,
+        justifiedEpoch: gloasForkEpoch,
+        justifiedRoot,
+        finalizedEpoch: genesisEpoch,
+        finalizedRoot: genesisRoot,
+        currentSlot,
+      });
+      expect(protoArray.nodes[pendingIndex].bestChild).toBe(fullIndex);
+
+      const head = protoArray.findHead(justifiedRoot, currentSlot);
+      expect(head.blockRoot).toBe(justifiedRoot);
+      expect(head.payloadStatus).toBe(PayloadStatus.EMPTY);
+    });
+  });
+
   describe("onExecutionPayload()", () => {
     let protoArray: ProtoArray;
 

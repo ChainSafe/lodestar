@@ -69,16 +69,15 @@ pub fn finish(self: *Writer, allocator: std.mem.Allocator, io: std.Io) ![]const 
     }
     self.file.close(io);
 
-    const new_base = try std.fmt.allocPrint(
-        allocator,
+    const new_base = try allocator.print(
         "{s}-{d:0>5}-{s}.era",
         .{ self.config.chain.CONFIG_NAME, self.era_number, self.state.finished_group.short_era_root },
     );
     defer allocator.free(new_base);
 
-    const new_path = try std.fs.path.join(
+    const new_path = try std.Io.Dir.path.join(
         allocator,
-        &[_][]const u8{ std.fs.path.dirname(self.path) orelse ".", new_base },
+        &[_][]const u8{ std.Io.Dir.path.dirname(self.path) orelse ".", new_base },
     );
     errdefer allocator.free(new_path);
     try std.Io.Dir.rename(.cwd(), self.path, .cwd(), new_path, io);

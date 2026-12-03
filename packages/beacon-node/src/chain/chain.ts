@@ -2055,7 +2055,19 @@ export class BeaconChain implements IBeaconChain {
     }
 
     if (headState) {
-      this.opPool.pruneAll(blockResult.block, headState);
+      // The finalized checkpoint state may be loaded from disk, it is only needed to prune voluntary exits
+      let finalizedState: IBeaconStateView | Uint8Array | null = null;
+      if (this.opPool.voluntaryExitsSize > 0) {
+        finalizedState = await this.regen.getCheckpointStateOrBytes({epoch: cp.epoch, rootHex: cp.rootHex});
+        if (finalizedState === null) {
+          // A newer finalization can prune this checkpoint state while this handler awaits, its handler prunes exits
+          this.logger.debug("Finalized checkpoint state not available, skip pruning voluntary exits", {
+            epoch: cp.epoch,
+            root: cp.rootHex,
+          });
+        }
+      }
+      this.opPool.pruneAll(blockResult.block, headState, finalizedState);
     }
 
     if (headState === null) {
