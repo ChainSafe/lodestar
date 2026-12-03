@@ -269,34 +269,6 @@ test "a cancelled phase stops before its end and the worker's thread ends at sto
     }
 }
 
-test "proofs are checked in a batch, each chunk by its own frame" {
-    for ([_]?u32{ 2, null }) |stepped| {
-        var rig: Rig = undefined;
-        try rig.init(stepped);
-        defer rig.deinit();
-        var body: [60_000]u8 = undefined;
-        fixture.fill(16, &body);
-        var encoded = try fixture.Encoded.init(testing.allocator, &body, 10, @splat(3));
-        defer encoded.deinit(testing.allocator);
-        var inputs: [max_indices]jobs.Chunk = undefined;
-        const job = rig.begin(.verify);
-        for (0..max_indices) |at| {
-            inputs[at] = rig.chunk(&encoded, @intCast(at));
-            job.proofs[at] = .{ .token = .{ .node = 1, .slot = @intCast(at), .generation = 1 }, .chunk = inputs[at] };
-        }
-        job.proofs_len = max_indices;
-        // A proof that leads elsewhere, and a chunk whose memo is not its data's.
-        rig.pool.writable(&inputs[3].frame)[payload.chunk_fixed] ^= 1;
-        job.proofs[6].chunk.memo[0] ^= 1;
-        try rig.run(false);
-        for (job.proofs[0..max_indices], 0..) |*proof, at| {
-            const expected: seacast.ValidationResult = if (at == 3 or at == 6) .reject else .accept;
-            try testing.expectEqual(expected, proof.verdict);
-        }
-        rig.release(&inputs);
-    }
-}
-
 test "the workspace is sized for the type's widest group" {
     for ([_]struct { u32, usize, usize }{
         .{ 8, 8 * 32_768, 4 * 32_768 },

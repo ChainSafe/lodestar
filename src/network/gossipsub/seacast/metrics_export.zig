@@ -37,7 +37,7 @@ pub fn write(binding: *const Binding, w: *prom.Encoder) prom.Error!void {
     try publishes.sample(.{"refused"}, c.publishes_refused);
     try w.scalar(.{ .name = "gossipsub_seacast_writes_aborted_total", .kind = .counter, .help = "Entries not written whole, whose peer was disconnected from the SEACAST node" }, c.writes_aborted);
     try w.enums(.{ .name = "gossipsub_seacast_penalties_total", .kind = .counter, .help = "Penalties the SEACAST node raised", .labels = &.{"reason"} }, seacast.PenaltyReason, &c.penalties);
-    try w.scalar(.{ .name = "gossipsub_seacast_jobs_cancelled_total", .kind = .counter, .help = "Proof and decode jobs the SEACAST node stopped awaiting" }, c.jobs_cancelled);
+    try w.scalar(.{ .name = "gossipsub_seacast_jobs_cancelled_total", .kind = .counter, .help = "Decode jobs the SEACAST node stopped awaiting" }, c.jobs_cancelled);
     try w.scalar(.{ .name = "gossipsub_seacast_job_waits_total", .kind = .counter, .help = "Turns a job waited for pool slots or for room in the SEACAST node" }, c.job_waits);
     try w.scalar(.{ .name = "gossipsub_seacast_topic_switches_total", .kind = .counter, .help = "Fork digest boundaries at which the segment topic changed" }, c.topic_switches);
     const free = try w.family(.{ .name = "gossipsub_seacast_pool_free_slots_count", .kind = .gauge, .help = "Free slots of the SEACAST frame pool", .labels = &.{"class"} });
@@ -48,6 +48,6 @@ pub fn write(binding: *const Binding, w: *prom.Encoder) prom.Error!void {
     const record = binding.strikes();
     try w.scalar(.{ .name = "gossipsub_seacast_peer_strikes_count", .kind = .gauge, .help = "Strikes on the records of the connected peers" }, record.strikes);
     try w.scalar(.{ .name = "gossipsub_seacast_unreliable_peers_count", .kind = .gauge, .help = "Connected peers the SEACAST node takes to be unreliable" }, record.unreliable);
-    try w.scalar(.{ .name = "gossipsub_seacast_jobs_queued_count", .kind = .gauge, .help = "Jobs in hand or waiting: a proof batch, a decode, or an envelope to encode" }, binding.jobsQueued());
+    try w.scalar(.{ .name = "gossipsub_seacast_jobs_queued_count", .kind = .gauge, .help = "Jobs in hand or waiting: a decode, or an envelope to encode" }, binding.jobsQueued());
     try w.scalar(.{ .name = "gossipsub_seacast_reserved_bytes", .kind = .gauge, .help = "Memory the SEACAST binding reserved at startup", .unit = .bytes }, binding.allocated_bytes);
 }

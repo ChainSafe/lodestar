@@ -1,5 +1,5 @@
-//! The work SEACAST does off the chunk path (`seacast.host` "Jobs"): a chunk's proof where the
-//! codec defers it, a group's level 2, and the encoding of a body this node publishes. One job runs
+//! The work SEACAST does off the chunk path (`seacast.host` "Jobs"): a group's level 2, and the
+//! encoding of a body this node publishes. A chunk's proof is checked on the chunk path. One job runs
 //! at a time, over one workspace, as bounded steps in two phases: `solve` rebuilds or encodes the
 //! group, the network thread then takes the slots the result needs, and `write` fills them. The
 //! steps run on a worker's thread, or a few on each poll on the network thread: for tests. Nothing
@@ -20,9 +20,6 @@ const segment = seacast.codec.segment;
 pub const Codec = payload.Codec(Buffer, chain_mirror.ChainMirror);
 pub const Chunk = Codec.Chunk;
 
-/// The proofs one job checks.
-pub const verify_batch: usize = 16;
-
 /// The workspace's bytes for groups of at most `max_indices` chunks: every data chunk and every
 /// parity chunk at the longest a segment is.
 pub fn groupLimits(max_indices: u32) segment.Limits {
@@ -31,14 +28,8 @@ pub fn groupLimits(max_indices: u32) segment.Limits {
     return .{ .data_bytes = data * segment.max_segment_size, .parity_bytes = parity * segment.max_segment_size };
 }
 
-pub const Kind = enum { verify, decode, encode };
+pub const Kind = enum { decode, encode };
 pub const Phase = enum { solve, write };
-
-pub const Proof = struct {
-    token: seacast.types.JobToken,
-    chunk: Chunk,
-    verdict: seacast.ValidationResult = .reject,
-};
 
 /// A slot the network thread took for a frame the job writes.
 pub const Output = struct {
@@ -47,16 +38,13 @@ pub const Output = struct {
 };
 
 pub const Job = struct {
-    kind: Kind = .verify,
+    kind: Kind = .decode,
     phase: Phase = .solve,
     began: bool = false,
     cursor: u32 = 0,
     /// The phase ended without its result: the group is inconsistent, or the body is none this node
     /// takes.
     failed: bool = false,
-
-    proofs: [verify_batch]Proof = undefined,
-    proofs_len: usize = 0,
 
     token: seacast.types.DecodeToken = undefined,
     /// A decode's chunks, in index order.
@@ -85,13 +73,6 @@ pub fn step(bench: *Bench) Step {
     const job = &bench.job;
     const group = &bench.group;
     assert(!job.failed);
-    if (job.kind == .verify) {
-        assert(job.cursor < job.proofs_len);
-        const proof = &job.proofs[job.cursor];
-        proof.verdict = bench.codec.verify(&proof.chunk);
-        job.cursor += 1;
-        return if (job.cursor == job.proofs_len) .done else .more;
-    }
     switch (job.phase) {
         .solve => {
             if (!job.began) {

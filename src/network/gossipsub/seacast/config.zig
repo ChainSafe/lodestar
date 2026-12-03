@@ -35,8 +35,6 @@ pub const Config = struct {
     /// `job_steps` bounded steps a turn, for tests.
     executor: enum { worker, stepped } = .worker,
     job_steps: u16 = 16,
-    /// A chunk's proof is checked as a job, off the chunk path.
-    defer_proofs: bool = false,
     /// The longest an entry the node gave may take to be whole on the wire before its peer is
     /// disconnected from the node (`seacast.host` "Writes"): half the payload type's `promise` at
     /// most. The stream and the session stay: the stock active-send timeout alone ends a stream

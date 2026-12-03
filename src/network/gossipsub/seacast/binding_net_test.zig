@@ -332,10 +332,9 @@ test "a decode the node awaits no more is stopped and acknowledged, and a body t
     try testing.expect(judge.nextBody() == null);
 }
 
-test "proofs checked as jobs and a worker's thread give the same payload, and a binding shuts down under a job" {
+test "a worker's thread gives the same payload, and a binding shuts down under a job" {
     var options = steppedOptions(.devnet_first_seen);
     options.seacast.?.executor = .worker;
-    options.seacast.?.defer_proofs = true;
     var stage: Stage = .{};
     try stage.init(3, options, false, 11);
     defer stage.deinit();
@@ -349,7 +348,6 @@ test "proofs checked as jobs and a worker's thread give the same payload, and a 
             std.Thread.yield() catch {};
         } else return error.TestNoBody;
         try stage.expectBody(a, 1);
-        try testing.expect(stage.binding(a).counters.proofs_checked >= stage.encoded.k());
     }
     try stage.quiet();
 

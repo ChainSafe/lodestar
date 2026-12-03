@@ -10,7 +10,7 @@
 //!   its end and given last, after the asks.
 //! - An entry `Node.nextToSend` gave is committed: it is whole on the wire before its deadline, or
 //!   its peer is disconnected from the node (`writeAborted`), which is all a missed deadline costs.
-//! - Proofs the codec defers, level 2 and a publisher's encoding are jobs (`jobs.zig`), one at a time.
+//! - Level 2 and a publisher's encoding are jobs (`jobs.zig`), one at a time.
 //! - The segment topic follows the chain's fork digest (`Params.later`, `followFork`).
 //!
 //! Everything is allocated in `create`. Every call into the node bears the latest time any caller
@@ -161,7 +161,6 @@ pub const Counters = struct {
     holdings_sent: u64 = 0,
     holdings_unsent: u64 = 0,
     writes_aborted: u64 = 0,
-    proofs_checked: u64 = 0,
     decodes_started: u64 = 0,
     decodes_taken: u64 = 0,
     decodes_failed: u64 = 0,
@@ -447,9 +446,6 @@ pub const Binding = struct {
     /// The node awaits the job at hand no more.
     job_cancel: bool = false,
     job_ack: ?seacast.Cancelled = null,
-    /// Proofs of the batch at hand the node cancelled.
-    proof_acks: [jobs.verify_batch]seacast.types.JobToken = undefined,
-    proof_acks_len: usize = 0,
     /// A decode's body slot, or the body an encode reads: the binding's.
     job_body: ?Buffer = null,
     job_pinned: u32 = 0,
@@ -515,7 +511,6 @@ pub const Binding = struct {
             .bodies = undefined,
             .later = undefined,
         };
-        self.codec.proofs_deferred = config.defer_proofs;
         self.policy.type_params = sizes.type_params;
 
         self.pool = try FramePool.init(allocator, sizes.pool);
@@ -572,7 +567,6 @@ pub const Binding = struct {
             _ = self.node.onCancelled(cancelled);
         } else unreachable;
         if (self.job_ack) |cancelled| _ = self.node.onCancelled(cancelled);
-        for (self.proof_acks[0..self.proof_acks_len]) |token| _ = self.node.onCancelled(.{ .verify = token });
         self.releaseJob();
         for (self.publishes[0..self.publishes_len]) |*waiting| self.pool.release(waiting.body);
         for (self.bodies[0..self.bodies_len]) |*body| self.pool.release(body.buffer);
@@ -760,7 +754,7 @@ pub const Binding = struct {
             self.pool.release(buffer);
             return .dropped;
         }
-        if (!self.codec.proofs_deferred) self.mirror.markProven(&key);
+        self.mirror.markProven(&key);
         self.counters.chunks_kept +|= 1;
         return .kept;
     }
@@ -1078,29 +1072,15 @@ pub const Binding = struct {
     }
 
     fn holdsJob(self: *Binding, cancelled: *const seacast.Cancelled) bool {
-        if (self.job_stage == .idle) return false;
+        if (self.job_stage == .idle or cancelled.* != .decode) return false;
         const job = &self.bench.job;
-        switch (cancelled.*) {
-            .decode => |token| {
-                if (job.kind != .decode or job.token.job != token.job or job.token.generation != token.generation) return false;
-                if (!job.token.group.eql(&token.group)) return false;
-                assert(self.job_ack == null);
-                self.job_cancel = true;
-                self.job_ack = cancelled.*;
-                return true;
-            },
-            .verify => |token| {
-                if (job.kind != .verify) return false;
-                for (job.proofs[0..job.proofs_len]) |*proof| {
-                    if (proof.token.slot != token.slot or proof.token.generation != token.generation) continue;
-                    assert(self.proof_acks_len < jobs.verify_batch);
-                    self.proof_acks[self.proof_acks_len] = token;
-                    self.proof_acks_len += 1;
-                    return true;
-                }
-                return false;
-            },
-        }
+        const token = &cancelled.decode;
+        if (job.kind != .decode or job.token.job != token.job or job.token.generation != token.generation) return false;
+        if (!job.token.group.eql(&token.group)) return false;
+        assert(self.job_ack == null);
+        self.job_cancel = true;
+        self.job_ack = cancelled.*;
+        return true;
     }
 
     fn startJob(self: *Binding) void {
@@ -1110,24 +1090,6 @@ pub const Binding = struct {
         job.* = .{ .outputs = self.bench.outputs, .rebuilt = self.bench.rebuilt, .body_cap = self.pool.capacity(.body) };
         self.job_tries = 0;
         self.job_began_ns = self.clock_ns;
-        if (self.codec.proofs_deferred) {
-            const rounds = self.node.config.capacities.max_unverified_chunks / seacast.node.pop_unverified_bound + jobs.verify_batch + 2;
-            for (0..rounds) |_| {
-                if (job.proofs_len == jobs.verify_batch) break;
-                switch (self.node.popUnverified()) {
-                    .job => |unverified| {
-                        job.proofs[job.proofs_len] = .{ .token = unverified.job, .chunk = unverified.chunk };
-                        job.proofs_len += 1;
-                    },
-                    .again => {},
-                    .empty => break,
-                }
-            }
-            if (job.proofs_len > 0) {
-                job.kind = .verify;
-                return self.startPhase();
-            }
-        }
         if (self.node.popDecodeJob(self.bench.inputs)) |decode| {
             for (decode.chunks) |*lent| self.pool.pin(&lent.frame);
             self.job_pinned = @intCast(decode.chunks.len);
@@ -1155,7 +1117,6 @@ pub const Binding = struct {
 
     fn phaseEnded(self: *Binding) void {
         const job = &self.bench.job;
-        if (job.kind == .verify) return self.answerProofs();
         if (self.job_cancel) return self.endJob();
         if (job.failed) {
             if (job.kind == .decode) return self.answerDecode();
@@ -1216,22 +1177,6 @@ pub const Binding = struct {
             self.job_body = null;
             job.body_out = &.{};
         }
-    }
-
-    fn answerProofs(self: *Binding) void {
-        const job = &self.bench.job;
-        const now_ns = self.clock_ns;
-        for (job.proofs[0..job.proofs_len]) |*proof| {
-            self.counters.proofs_checked +|= 1;
-            if (proof.verdict == .accept) self.mirror.markProven(&proof.chunk.group.key);
-            switch (self.node.onValidated(proof.token, proof.verdict, now_ns, self.catalog())) {
-                .kept, .stale => {},
-                .returned => self.pool.release(proof.chunk.frame),
-            }
-        }
-        for (self.proof_acks[0..self.proof_acks_len]) |token| _ = self.node.onCancelled(.{ .verify = token });
-        self.proof_acks_len = 0;
-        self.endJob();
     }
 
     fn answerDecode(self: *Binding) void {
@@ -1603,9 +1548,7 @@ pub const Binding = struct {
         self.payload_topic = next.payload_topic;
         self.topic_len = next.name_len;
         @memcpy(self.topic_name[0..next.name_len], next.name[0..next.name_len]);
-        const proofs_deferred = self.codec.proofs_deferred;
         self.codec = .init(&self.mirror, next.name[0..next.name_len]);
-        self.codec.proofs_deferred = proofs_deferred;
         self.whole = .init(&self.mirror, next.payload_name[0..next.payload_name_len]);
         self.policy.join = payload.topicJoin(next.fork_digest);
         self.switch_due = false;
@@ -1673,7 +1616,7 @@ pub const Binding = struct {
         for (self.bench.outputs) |*output| own += @intFromBool(output.buffer != null);
         assert(accounting.held() == self.node.buffers_kept + own);
         assert(accounting.pinned == self.job_pinned and accounting.released_pinned == 0);
-        if (self.job_stage == .idle) assert(self.job_pinned == 0 and self.job_body == null and self.job_ack == null and self.proof_acks_len == 0);
+        if (self.job_stage == .idle) assert(self.job_pinned == 0 and self.job_body == null and self.job_ack == null);
         var open: usize = 0;
         for (self.slots, 0..) |*slot, session| {
             if (slot.core) |core| {
