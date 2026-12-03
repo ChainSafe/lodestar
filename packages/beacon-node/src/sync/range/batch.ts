@@ -366,9 +366,13 @@ export class Batch {
         }
 
         const needsEnvelope = !parentPayloadInput?.hasPayloadEnvelope();
+        // The parent precedes the batch, so it can be outside the DA window even when the batch is inside it
+        const parentPayload = this.getParentPayload();
         const missingColumns = parentPayloadInput
           ? parentPayloadInput.getMissingSampledColumnMeta().missing
-          : this.custodyConfig.sampledColumns;
+          : isDaOutOfRange(this.config, parentPayload.forkName, parentPayload.slot, this.clock.currentEpoch)
+            ? []
+            : this.custodyConfig.sampledColumns;
 
         if (needsEnvelope || missingColumns.length > 0) {
           requests.parentPayloadRequest = {
@@ -428,6 +432,19 @@ export class Batch {
    */
   getPeerAttributableAttempts(): FailedAttempt[] {
     return [...this.failedProcessingAttempts, ...this.executionErrorAttempts].filter((a) => a.peerAttributable);
+  }
+
+  /**
+   * How many failed processing/execution attempts each peer took part in, peer-attributable or not
+   */
+  getTriedPeerCounts(): Map<PeerIdStr, number> {
+    const counts = new Map<PeerIdStr, number>();
+    for (const attempt of [...this.failedProcessingAttempts, ...this.executionErrorAttempts]) {
+      for (const peer of attempt.peers) {
+        counts.set(peer, (counts.get(peer) ?? 0) + 1);
+      }
+    }
+    return counts;
   }
 
   /**
@@ -631,6 +648,26 @@ export class Batch {
       blocks: this.state.blocks,
       payloadEnvelopes: this.state.payloadEnvelopes,
     };
+  }
+
+  /**
+   * Downloading -> AwaitingDownload
+   *
+   * The batch may hold an evicted invalid block, drop every downloaded block and request the whole batch again
+   */
+  downloadingInvalidBlock(peer: PeerIdStr): void {
+    if (this.state.status !== BatchStatus.Downloading) {
+      throw new BatchError(this.wrongStatusErrorType(BatchStatus.Downloading));
+    }
+
+    this.failedDownloadAttempts.push(peer);
+    if (this.failedDownloadAttempts.length > MAX_BATCH_DOWNLOAD_ATTEMPTS) {
+      throw new BatchError(this.errorType({code: BatchErrorCode.MAX_DOWNLOAD_ATTEMPTS}));
+    }
+
+    this.successfulDownloads.clear();
+    this.state = {status: BatchStatus.AwaitingDownload, blocks: [], payloadEnvelopes: null};
+    this.resetRequests();
   }
 
   /**

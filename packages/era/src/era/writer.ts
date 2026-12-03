@@ -96,7 +96,7 @@ export class EraWriter {
       eraNumber: this.state.eraNumber,
       currentOffset: this.state.currentOffset + E2STORE_HEADER_SIZE,
       blockOffsets: [],
-      lastSlot: computeStartBlockSlotFromEraNumber(this.state.eraNumber) - 1,
+      lastSlot: this.state.eraNumber === 0 ? -1 : computeStartBlockSlotFromEraNumber(this.state.eraNumber) - 1,
     };
   }
 
@@ -167,7 +167,7 @@ export class EraWriter {
     if (this.state.type !== WriterStateType.WriteGroup) {
       throw new Error("Cannot write blocks after writing canonical state");
     }
-    if (this.eraNumber === 0) {
+    if (this.state.eraNumber === 0) {
       throw new Error("Genesis era (era 0) does not contain blocks");
     }
 

@@ -3,6 +3,7 @@ import {AttesterSlashing, BeaconBlock, Epoch, IndexedAttestation, Root, RootHex,
 import {
   BlockExecutionStatus,
   LVHExecResponse,
+  LVHVerdictResult,
   PayloadExecutionStatus,
   PayloadStatus,
   ProtoBlock,
@@ -77,8 +78,6 @@ export type ShouldOverrideForkChoiceUpdateResult =
   | {shouldOverrideFcu: false; reason: NotReorgedReason};
 
 export interface IForkChoice {
-  irrecoverableError?: Error;
-
   /**
    * Returns the ancestor node of `block_root` at the given `slot`. (Note: `slot` refers
    * to the block that is *returned*, not the one that is supplied.)
@@ -212,7 +211,7 @@ export interface IForkChoice {
   ): void;
   /**
    * Notify fork choice that an execution payload has arrived (Gloas fork)
-   * Creates the FULL variant of a Gloas block when the payload becomes available
+   * Creates the FULL variant of a Gloas block when the payload becomes available and refreshes the cached head
    *
    * ## Specification
    *
@@ -282,6 +281,8 @@ export interface IForkChoice {
   shouldExtendPayload(blockRoot: RootHex): boolean;
   /** Spec: should_build_on_full(store, head, slot) */
   shouldBuildOnFull(head: ProtoBlock, slot: Slot): boolean;
+  /** Spec: is_proposer_equivocation(store, root) */
+  isProposerEquivocation(block: ProtoBlock): boolean;
   /** Inclusion list verdict for the payload of `blockRoot`, as reported by the execution engine. True if it changed */
   recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean): boolean;
   /** True once the payload is delivered and not recorded unsatisfied */
@@ -295,7 +296,8 @@ export interface IForkChoice {
    * Returns true if the `descendantRoot` has an ancestor with `ancestorRoot`.
    *
    * Always returns `false` if either input roots are unknown.
-   * Still returns `true` if `ancestorRoot===descendantRoot` (and the roots are known)
+   * Still returns `true` if `ancestorRoot===descendantRoot` and the ancestor payload status is `PENDING` or equal
+   * to the descendant payload status (and both nodes are known)
    */
   isDescendant(
     ancestorRoot: RootHex,
@@ -361,9 +363,9 @@ export interface IForkChoice {
   getCommonAncestorDepth(prevBlock: ProtoBlock, newBlock: ProtoBlock): AncestorResult;
   /**
    * Apply an execution engine verdict with a latest valid hash, see `ProtoArray.validateLatestHash`.
-   * Returns whether any execution status changed. A consensus failure is recorded in `irrecoverableError`.
+   * Returns whether any execution status changed, and if not, why.
    */
-  validateLatestHash(execResponse: LVHExecResponse, opts?: {strict?: boolean}): boolean;
+  validateLatestHash(execResponse: LVHExecResponse): LVHVerdictResult;
 
   /**
    * A dependent root is the block root of the last block before the state transition that decided a specific shuffling

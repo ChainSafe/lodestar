@@ -478,7 +478,7 @@ test "state transition should preserve withdrawal diagnostics after failure" {
     block.message.proposer_index = test_state.cached_state.epoch_cache.proposers[slot % preset.SLOTS_PER_EPOCH];
     block.message.parent_root = (try latest_header.hashTreeRoot()).*;
     var expected_root: [32]u8 = undefined;
-    try types.capella.Withdrawals.hashTreeRoot(allocator, &types.capella.Withdrawals.default_value, &expected_root);
+    try types.capella.Withdrawals.hashTreeRoot(&types.capella.Withdrawals.default_value, &expected_root);
     block.message.body.execution_payload_header.withdrawals_root = expected_root;
     block.message.body.execution_payload_header.withdrawals_root[0] ^= 1;
     const actual_root = block.message.body.execution_payload_header.withdrawals_root;
@@ -502,6 +502,7 @@ test "state transition should preserve withdrawal diagnostics after failure" {
     defer types.electra.SignedBeaconBlock.deinit(allocator, &full_block);
     full_block.message.slot = slot;
     full_block.message.proposer_index = test_state.cached_state.epoch_cache.proposers[slot % preset.SLOTS_PER_EPOCH];
+    latest_header = try state.latestBlockHeader();
     full_block.message.parent_root = (try latest_header.hashTreeRoot()).*;
     try full_block.message.body.execution_payload.withdrawals.append(
         allocator,

@@ -39,6 +39,8 @@ function setup(fork: ForkName.fulu | ForkName.gloas | ForkName.heze = ForkName.f
     parentBlock,
     randaoReveal: new Uint8Array(96).fill(2),
     graffiti: new Uint8Array(32).fill(3),
+    parentState: state,
+    parentStateWithPayload: state,
   };
   const {
     executionPayload: _executionPayload,
@@ -66,7 +68,7 @@ describe("supported proposal body fields", () => {
     for (const blockType of [BlockType.Full, BlockType.Blinded]) {
       it(`${fork} ${blockType} includes selected operations and the parent sync aggregate`, async () => {
         const {state, modules, chain, attrs, common, parentBlockRoot} = setup(fork);
-        const body = await produceCommonBlockBody.call(chain, blockType, state, attrs);
+        const body = await produceCommonBlockBody.call(chain, blockType, attrs);
         expect(body).toEqual({
           randaoReveal: attrs.randaoReveal,
           graffiti: attrs.graffiti,
@@ -102,7 +104,7 @@ describe("Fulu builder body", () => {
     context.modules.chain.executionBuilder.getHeader = vi.fn().mockResolvedValue(response);
     context.modules.chain.executionBuilder.getValidatorRegistration = vi.fn();
     const produce = () =>
-      produceBlockBody.call(context.chain, BlockType.Blinded, context.state, {
+      produceBlockBody.call(context.chain, BlockType.Blinded, {
         ...context.attrs,
         proposerIndex: 0,
         proposerPubKey: new Uint8Array(48),
@@ -150,7 +152,7 @@ describe("Fulu engine body", () => {
         blobsBundle: ssz.fulu.BlobsBundle.defaultValue(),
         executionRequests: ssz.electra.ExecutionRequests.defaultValue(),
       });
-      const result = await produceBlockBody.call(chain, BlockType.Full, state, {
+      const result = await produceBlockBody.call(chain, BlockType.Full, {
         ...attrs,
         feeRecipient: requested ? requestedRecipient : undefined,
         proposerIndex: 0,
@@ -202,7 +204,11 @@ describe("Fulu engine body", () => {
       feeRecipient
     );
 
-    expect(result).toEqual({prepType: PayloadPreparationType.Cached, payloadId: "0x1234"});
+    expect(result).toEqual({
+      prepType: PayloadPreparationType.Cached,
+      payloadId: "0x1234",
+      preparedAtMs: expect.any(Number),
+    });
     expect(modules.chain.executionEngine.notifyForkchoiceUpdate).not.toHaveBeenCalled();
   });
 });
@@ -249,13 +255,14 @@ describe("Gloas engine body", () => {
     ["cached", false, false, cachedRecipient],
   ] as const) {
     it(`uses the ${source} fee recipient for payload preparation`, async () => {
-      const {state, modules, chain, attrs, common} = setupGloas(pooled);
-      await produceBlockBody.call(chain, BlockType.Full, state, {
+      const {modules, chain, attrs, common} = setupGloas(pooled);
+      await produceBlockBody.call(chain, BlockType.Full, {
         ...attrs,
         feeRecipient: requested ? requestedRecipient : undefined,
         proposerIndex: 0,
         proposerPubKey: new Uint8Array(48),
         commonBlockBodyPromise: Promise.resolve(common),
+        parentExecutionRequests: ssz.gloas.ExecutionRequests.defaultValue(),
       });
       expect(modules.chain.executionEngine.notifyForkchoiceUpdate).toHaveBeenCalledExactlyOnceWith(
         ForkName.gloas,
@@ -267,6 +274,41 @@ describe("Gloas engine body", () => {
       );
     });
   }
+
+  it("waits out the remaining generation time for a payload prepared right before production", async () => {
+    const {config, state, modules, chain, attrs, common} = setupGloas(false);
+    vi.useFakeTimers();
+    try {
+      // Prepared 100ms ago, e.g. re-prepared on the PTC verdict at the end of the previous slot
+      modules.chain.executionEngine.payloadIdCache.add(
+        {
+          headBlockHash: toRootHex(state.latestExecutionPayloadBid.parentBlockHash),
+          timestamp: numToQuantity(computeTimeAtSlot(config, state.slot, state.genesisTime)),
+          prevRandao: toHex(state.getRandaoMix(state.epoch)),
+          suggestedFeeRecipient: cachedRecipient,
+        },
+        "0x1234"
+      );
+      vi.advanceTimersByTime(100);
+
+      const producing = produceBlockBody.call(chain, BlockType.Full, {
+        ...attrs,
+        feeRecipient: undefined,
+        proposerIndex: 0,
+        proposerPubKey: new Uint8Array(48),
+        commonBlockBodyPromise: Promise.resolve(common),
+        parentExecutionRequests: ssz.gloas.ExecutionRequests.defaultValue(),
+      });
+      await vi.advanceTimersByTimeAsync(399);
+      expect(modules.chain.executionEngine.getPayload).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(modules.chain.executionEngine.getPayload).toHaveBeenCalledExactlyOnceWith(ForkName.gloas, "0x1234");
+      await producing;
+      expect(modules.chain.executionEngine.notifyForkchoiceUpdate).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("supported payload attributes", () => {

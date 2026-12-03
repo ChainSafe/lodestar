@@ -7,10 +7,69 @@ const TestCachedBeaconState = @import("../test_utils/root.zig").TestCachedBeacon
 const SyncCommitteeCache = @import("sync_committee_cache.zig").SyncCommitteeCache;
 const EpochCache = @import("epoch_cache.zig").EpochCache;
 const SyncCommitteeCacheRc = @import("sync_committee_cache.zig").SyncCommitteeCacheRc;
+const SyncCommitteeValidatorIndices = @import("sync_committee_cache.zig").SyncCommitteeValidatorIndices;
 const EffectiveBalanceIncrementsRc = @import("effective_balance_increments.zig").EffectiveBalanceIncrementsRc;
 const effectiveBalanceIncrementsInit = @import("effective_balance_increments.zig").effectiveBalanceIncrementsInit;
 const SLOTS_PER_EPOCH = @import("preset").preset.SLOTS_PER_EPOCH;
 const TARGET_COMMITTEE_SIZE = @import("preset").preset.TARGET_COMMITTEE_SIZE;
+const SYNC_COMMITTEE_SIZE = @import("preset").preset.SYNC_COMMITTEE_SIZE;
+const BeaconConfig = @import("config").BeaconConfig;
+const upgradeStateToFulu = @import("../slot/upgrade_state_to_fulu.zig").upgradeStateToFulu;
+
+test "proposers_next_epoch is set by createFromState and finalProcessEpoch pre-Fulu" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 500_000 });
+    defer pool.deinit();
+
+    var test_state = try TestCachedBeaconState.init(allocator, &pool, 256);
+    defer test_state.deinit();
+    const epoch_cache = test_state.cached_state.epoch_cache;
+
+    try std.testing.expect(epoch_cache.proposers_next_epoch != null);
+    try std.testing.expect(epoch_cache.getBeaconProposer((epoch_cache.epoch + 1) * SLOTS_PER_EPOCH) != error.NullNextProposersPreFulu);
+
+    try epoch_cache.finalProcessEpoch(std.testing.io, test_state.cached_state.state);
+    try std.testing.expect(epoch_cache.proposers_next_epoch != null);
+}
+
+test "proposers_next_epoch matches proposer_lookahead after finalProcessEpoch and createFromState post-Fulu" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 500_000 });
+    defer pool.deinit();
+
+    var test_state = try TestCachedBeaconState.init(allocator, &pool, 256);
+    defer test_state.deinit();
+
+    const fulu_state = try upgradeStateToFulu(
+        std.testing.io,
+        test_state.cached_state.config,
+        test_state.cached_state.epoch_cache,
+        try test_state.cached_state.state.tryCastToFork(.electra),
+    );
+    test_state.cached_state.state.* = .{ .fulu = fulu_state.inner };
+    const state = test_state.cached_state.state;
+
+    var expected: [SLOTS_PER_EPOCH]ct.primitive.ValidatorIndex.Type = undefined;
+    var lookahead = try state.proposerLookahead();
+    for (0..SLOTS_PER_EPOCH) |i| expected[i] = try lookahead.get(SLOTS_PER_EPOCH + i);
+
+    const epoch_cache = test_state.cached_state.epoch_cache;
+    try epoch_cache.finalProcessEpoch(std.testing.io, state);
+    try std.testing.expect(epoch_cache.proposers_next_epoch != null);
+    try std.testing.expectEqualSlices(ct.primitive.ValidatorIndex.Type, &expected, &epoch_cache.proposers_next_epoch.?);
+
+    const fulu_config = BeaconConfig.init(
+        test_state.config.chain.merge(.{ .FULU_FORK_EPOCH = epoch_cache.epoch }),
+        (try state.genesisValidatorsRoot()).*,
+    );
+    const cache = try EpochCache.createFromState(allocator, std.testing.io, state, .{
+        .config = &fulu_config,
+        .pubkey_cache = test_state.pubkey_cache,
+    }, .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = true });
+    defer cache.deinit();
+    try std.testing.expect(cache.proposers_next_epoch != null);
+    try std.testing.expectEqualSlices(ct.primitive.ValidatorIndex.Type, &expected, &cache.proposers_next_epoch.?);
+}
 
 test "memory_safety: createFromState releases shuffling inputs on every allocation failure" {
     const allocator = std.testing.allocator;
@@ -29,14 +88,15 @@ test "memory_safety: createFromState releases shuffling inputs on every allocati
         .skip_sync_pubkeys = true,
     };
 
-    var counting = std.testing.FailingAllocator.init(allocator, .{});
+    // Keep allocation paths independent of the backing allocator's in-place growth.
+    var counting = std.testing.FailingAllocator.init(allocator, .{ .resize_fail_index = 0 });
     const cache = try EpochCache.createFromState(counting.allocator(), std.testing.io, state, immutable_data, options);
     cache.deinit();
     const allocation_count = counting.alloc_index;
     try std.testing.expectEqual(counting.allocated_bytes, counting.freed_bytes);
 
     for (0..allocation_count) |fail_index| {
-        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index });
+        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index, .resize_fail_index = 0 });
         try std.testing.expectError(
             error.OutOfMemory,
             EpochCache.createFromState(failing.allocator(), std.testing.io, state, immutable_data, options),
@@ -49,8 +109,8 @@ test "memory_safety: createFromState releases shuffling inputs on every allocati
 test "memory_safety: setSyncCommitteesIndexed should release each cache once on allocation failure" {
     const allocator = std.testing.allocator;
     const ValidatorIndex = ct.primitive.ValidatorIndex.Type;
-    const indices = [_]ValidatorIndex{ 0, 0, 2 };
-    var counting_allocator = std.testing.FailingAllocator.init(allocator, .{});
+    const indices = [_]ValidatorIndex{ 0, 0, 2 } ++ @as([SYNC_COMMITTEE_SIZE - 3]ValidatorIndex, @splat(0));
+    var counting_allocator = std.testing.FailingAllocator.init(allocator, .{ .resize_fail_index = 0 });
     var cache = try SyncCommitteeCache.initValidatorIndices(counting_allocator.allocator(), &indices);
     const cache_allocations = counting_allocator.alloc_index;
     cache.deinit();
@@ -58,7 +118,7 @@ test "memory_safety: setSyncCommitteesIndexed should release each cache once on 
     // Fail either RC allocation or the first allocation after the next cache transfers to its RC.
     const failure_indices = [_]usize{ cache_allocations, cache_allocations + 1, 2 * cache_allocations + 1 };
     for (failure_indices) |fail_index| {
-        var failing_allocator = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index });
+        var failing_allocator = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index, .resize_fail_index = 0 });
         var epoch_cache: EpochCache = undefined;
         epoch_cache.allocator = failing_allocator.allocator();
         epoch_cache.current_sync_committee_indexed = try SyncCommitteeCacheRc.create(allocator, .initEmpty());
@@ -84,13 +144,13 @@ test "memory_safety: setSyncCommitteesIndexed should release each cache once on 
 
 test "memory_safety: setSyncCommitteesIndexed should preserve caches on every OOM" {
     const ValidatorIndex = ct.primitive.ValidatorIndex.Type;
-    const indices = [_]ValidatorIndex{ 0, 0, 2 };
+    const indices = [_]ValidatorIndex{ 0, 0, 2 } ++ @as([SYNC_COMMITTEE_SIZE - 3]ValidatorIndex, @splat(0));
     var accounting = std.testing.FailingAllocator.init(std.testing.allocator, .{});
 
     try std.testing.checkAllAllocationFailures(accounting.allocator(), struct {
         fn run(
             allocator: std.mem.Allocator,
-            input: []const ValidatorIndex,
+            input: *const SyncCommitteeValidatorIndices,
             counter: *const std.testing.FailingAllocator,
         ) !void {
             var epoch_cache: EpochCache = undefined;
@@ -136,8 +196,8 @@ test "memory_safety: setSyncCommitteesIndexed should preserve caches on every OO
 test "memory_safety: rotateSyncCommitteeIndexed should preserve shared caches on allocation failure" {
     const allocator = std.testing.allocator;
     const ValidatorIndex = ct.primitive.ValidatorIndex.Type;
-    const indices = [_]ValidatorIndex{ 0, 0, 2 };
-    var counting_allocator = std.testing.FailingAllocator.init(allocator, .{});
+    const indices = [_]ValidatorIndex{ 0, 0, 2 } ++ @as([SYNC_COMMITTEE_SIZE - 3]ValidatorIndex, @splat(0));
+    var counting_allocator = std.testing.FailingAllocator.init(allocator, .{ .resize_fail_index = 0 });
     var cache = try SyncCommitteeCache.initValidatorIndices(counting_allocator.allocator(), &indices);
     const cache_allocations = counting_allocator.alloc_index;
     cache.deinit();
@@ -157,7 +217,7 @@ test "memory_safety: rotateSyncCommitteeIndexed should preserve shared caches on
 
     // Fail the initial allocation and the RC allocation after the raw cache is complete.
     for ([_]usize{ 0, cache_allocations }) |fail_index| {
-        var failing_allocator = std.testing.FailingAllocator.init(allocator, .{});
+        var failing_allocator = std.testing.FailingAllocator.init(allocator, .{ .resize_fail_index = 0 });
         {
             const candidate = try pre_cache.clone(failing_allocator.allocator());
             defer candidate.deinit();
@@ -231,7 +291,7 @@ test "memory_safety: afterProcessEpoch releases copied indices when RC allocatio
         failing.fail_index = failing.alloc_index + 1;
         try std.testing.expectError(
             error.OutOfMemory,
-            epoch_cache.afterProcessEpoch(test_state.cached_state.state, transition_cache),
+            epoch_cache.afterProcessEpoch(std.testing.io, test_state.cached_state.state, transition_cache),
         );
         try std.testing.expect(failing.has_induced_failure);
         const copied_bytes = transition_cache.next_shuffling_active_indices.len * @sizeOf(u32);
@@ -267,6 +327,7 @@ test "memory_safety: afterProcessEpoch should preserve shuffling state when deci
     try std.testing.expectError(
         error.SlotTooBig,
         epoch_cache.afterProcessEpoch(
+            std.testing.io,
             test_state.cached_state.state,
             test_state.epoch_transition_cache,
         ),
@@ -308,8 +369,8 @@ test "effectiveBalanceIncrementsAppend grows in place only when the list is not 
 }
 
 test "memory_safety: attesting indices belong to the caller's allocator, not the cache's" {
-    var cache_allocator_state: std.heap.DebugAllocator(.{}) = .init;
-    defer std.debug.assert(cache_allocator_state.deinit() == .ok);
+    var cache_allocator_state: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+    defer std.debug.assert(cache_allocator_state.deinit() == 0);
     const cache_allocator = cache_allocator_state.allocator();
     const caller_allocator = std.testing.allocator;
 
