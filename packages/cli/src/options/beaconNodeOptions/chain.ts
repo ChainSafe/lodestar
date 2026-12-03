@@ -25,7 +25,6 @@ export type ChainArgs = {
   "chain.preaggregateSlotDistance"?: number;
   "chain.singleAttestationIgnoreProposalDuty"?: boolean;
   "chain.attDataCacheSlotDistance"?: number;
-  "chain.computeUnrealized"?: boolean;
   "chain.fastConfirmation"?: boolean;
   "chain.maxSkipSlots"?: number;
   "chain.disableProposerSlashings"?: boolean;
@@ -71,7 +70,6 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs): IBeaconNodeOpti
     preaggregateSlotDistance: args["chain.preaggregateSlotDistance"],
     singleAttestationIgnoreProposalDuty: args["chain.singleAttestationIgnoreProposalDuty"],
     attDataCacheSlotDistance: args["chain.attDataCacheSlotDistance"],
-    computeUnrealized: args["chain.computeUnrealized"],
     fastConfirmation: args["chain.fastConfirmation"],
     maxSkipSlots: args["chain.maxSkipSlots"],
     disableProposerSlashings: args["chain.disableProposerSlashings"],
@@ -270,14 +268,6 @@ Will double processing times. Use only for debugging purposes.",
     hidden: true,
     type: "number",
     description: "Only cache AttestationData since clockSlot - attDataCacheSlotDistance",
-    group: "chain",
-  },
-
-  "chain.computeUnrealized": {
-    hidden: true,
-    type: "boolean",
-    description: "Compute unrealized checkpoints and use it in fork choice or not",
-    defaultDescription: String(defaultOptions.chain.computeUnrealized),
     group: "chain",
   },
 

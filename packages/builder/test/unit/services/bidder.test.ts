@@ -7,6 +7,7 @@ import {BuilderStatus, ssz} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
 import {Bidder, PayloadAttributesEvent} from "../../../src/services/bidder.js";
 import {BidLedger} from "../../../src/services/bidLedger.js";
+import {ProportionalBidPolicy} from "../../../src/services/bidPolicy.js";
 import {BuilderSigner} from "../../../src/services/builderSigner.js";
 import {HeadTracker} from "../../../src/services/headTracker.js";
 import {PayloadStore} from "../../../src/services/payloadStore.js";
@@ -150,6 +151,44 @@ describe("Bidder", () => {
     expect(payloadStore.has(blockHash)).toBe(true);
     expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(true);
     expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {valueWei: 0n, expectedGwei: 0},
+    {valueWei: 1n, expectedGwei: 1},
+    {valueWei: 999_999_999n, expectedGwei: 1},
+    {valueWei: 1_000_000_000n, expectedGwei: 1},
+    {valueWei: 1_000_000_001n, expectedGwei: 2},
+    {valueWei: 6_329_500_415_070_042n, expectedGwei: 6_329_501},
+  ])("rounds a payload value of $valueWei wei up to $expectedGwei gwei", async ({valueWei, expectedGwei}) => {
+    addProposerPreferences();
+    payloadSource.getPayload.mockResolvedValue({
+      ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),
+      fork: ForkName.gloas,
+      executionPayloadValue: valueWei,
+    });
+    const computeValue = vi.spyOn(ProportionalBidPolicy.prototype, "computeValue");
+    const {bidder} = createBidder();
+
+    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(msToDeadline);
+    await bidding;
+
+    expect(computeValue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({payloadValueGwei: expectedGwei}));
+    computeValue.mockRestore();
+  });
+
+  it("passes the proposal slot to the bid policy", async () => {
+    addProposerPreferences();
+    const computeValue = vi.spyOn(ProportionalBidPolicy.prototype, "computeValue");
+    const {bidder} = createBidder();
+
+    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(msToDeadline);
+    await bidding;
+
+    expect(computeValue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({slot}));
+    computeValue.mockRestore();
   });
 
   it("takes the dependent root from the tracked parent head instead of fetching proposer duties", async () => {

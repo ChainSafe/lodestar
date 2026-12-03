@@ -113,6 +113,7 @@ describe("unknown parent gossip block", () => {
       forkChoice: {
         getFinalizedCheckpoint: () => ({epoch: 0}),
         getBlockHexDefaultStatus: () => null,
+        hasBlockHexUnsafe: () => false,
       },
       seenBlockProposers: new SeenBlockProposers(),
       seenBlockInputCache: {

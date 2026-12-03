@@ -27,8 +27,8 @@ test "Heze block wrappers preserve bid fields and reject legacy accessors" {
     try std.testing.expectEqual(17, block.slot());
     var expected: [32]u8 = undefined;
     var actual: [32]u8 = undefined;
-    try ct.heze.BeaconBlock.hashTreeRoot(allocator, &value.message, &expected);
-    try block.hashTreeRoot(allocator, &actual);
+    try ct.heze.BeaconBlock.hashTreeRoot(&value.message, &expected);
+    try block.hashTreeRoot(&actual);
     try std.testing.expectEqualSlices(u8, &expected, &actual);
     const body = block.beaconBlockBody();
     try std.testing.expectEqualSlices(u8, &value.message.body.signed_execution_payload_bid.message.block_hash, try body.signedExecutionPayloadBidBlockHash());
@@ -63,12 +63,12 @@ fn testBlockSanity(Block: type) !void {
 
     var out: [32]u8 = undefined;
     // all phases
-    try beacon_block.hashTreeRoot(allocator, &out);
+    try beacon_block.hashTreeRoot(&out);
     try expect(!std.mem.eql(u8, &[_]u8{0} ** 32, &out));
     const block_body = beacon_block.beaconBlockBody();
     try expect(block_body.forkSeq() == .electra);
     out = [_]u8{0} ** 32;
-    try block_body.hashTreeRoot(allocator, &out);
+    try block_body.hashTreeRoot(&out);
     try expect(!std.mem.eql(u8, &[_]u8{0} ** 32, &out));
 
     try std.testing.expectEqualSlices(u8, &[_]u8{1} ** 96, try block_body.randaoReveal());

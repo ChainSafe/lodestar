@@ -14,13 +14,11 @@ const ForkTypes = @import("fork_types").ForkTypes;
 const c = @import("constants");
 const pq = @import("../utils/pq.zig");
 const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRoot;
-const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
 const AggregatedSignatureSet = @import("../utils/signature_sets.zig").AggregatedSignatureSet;
 const createAggregateSignatureSetFromComponents = @import("../utils/signature_sets.zig").createAggregateSignatureSetFromComponents;
 
 pub fn getAttestationDataSigningRoot(config: *const BeaconConfig, state_epoch: Epoch, data: *const AttestationData, out: *[32]u8) !void {
-    const slot = computeStartSlotAtEpoch(data.target.epoch);
-    const domain = try config.getDomain(state_epoch, c.DOMAIN_BEACON_ATTESTER, slot);
+    const domain = try config.getDomainAtEpoch(state_epoch, c.DOMAIN_BEACON_ATTESTER, data.target.epoch);
 
     try computeSigningRoot(types.phase0.AttestationData, data, domain, out);
 }
@@ -85,4 +83,21 @@ pub fn getIndexedAttestationSignatureSet(
         indexed_attestation.signature,
         indexed_attestation.attesting_indices.items,
     );
+}
+
+test "getAttestationDataSigningRoot selects the domain from the target epoch" {
+    const config = @import("config").mainnet.config;
+    const state_epoch = config.chain.ELECTRA_FORK_EPOCH;
+    inline for (.{
+        .{ std.math.maxInt(Epoch), ForkSeq.electra },
+        .{ state_epoch - 1, ForkSeq.deneb },
+    }) |case| {
+        var data = types.phase0.AttestationData.default_value;
+        data.target.epoch = case[0];
+        var expected: Root = undefined;
+        try computeSigningRoot(types.phase0.AttestationData, &data, try config.domain_cache.get(case[1], c.DOMAIN_BEACON_ATTESTER), &expected);
+        var actual: Root = undefined;
+        try getAttestationDataSigningRoot(&config, state_epoch, &data, &actual);
+        try std.testing.expectEqualSlices(u8, &expected, &actual);
+    }
 }

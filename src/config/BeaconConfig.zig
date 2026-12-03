@@ -315,15 +315,19 @@ pub fn getInclusionListDueMs(self: *const BeaconConfig, fork: ForkSeq) u64 {
 /// using the previous fork sequence (per spec rules around fork boundaries).
 pub fn getDomain(self: *const BeaconConfig, state_epoch: Epoch, domain_type: DomainType, message_slot: ?Slot) !*const [32]u8 {
     const epoch = if (message_slot) |s| @divFloor(s, preset.SLOTS_PER_EPOCH) else state_epoch;
+    return self.getDomainAtEpoch(state_epoch, domain_type, epoch);
+}
+
+pub fn getDomainAtEpoch(self: *const BeaconConfig, state_epoch: Epoch, domain_type: DomainType, message_epoch: Epoch) !*const [32]u8 {
     const state_fork_info = self.forkInfoAtEpoch(state_epoch);
-    const fork_seq = if (epoch < state_fork_info.epoch) state_fork_info.prev_fork_seq else state_fork_info.fork_seq;
+    const fork_seq = if (message_epoch < state_fork_info.epoch) state_fork_info.prev_fork_seq else state_fork_info.fork_seq;
 
     return self.domain_cache.get(fork_seq, domain_type);
 }
 
-pub fn getDomainForVoluntaryExit(self: *const BeaconConfig, state_epoch: Epoch, message_slot: ?Slot) !*const [32]u8 {
+pub fn getDomainForVoluntaryExit(self: *const BeaconConfig, state_epoch: Epoch, message_epoch: Epoch) !*const [32]u8 {
     if (state_epoch < self.chain.DENEB_FORK_EPOCH) {
-        return self.getDomain(state_epoch, DOMAIN_VOLUNTARY_EXIT, message_slot);
+        return self.getDomainAtEpoch(state_epoch, DOMAIN_VOLUNTARY_EXIT, message_epoch);
     } else {
         return self.domain_cache.get(.capella, DOMAIN_VOLUNTARY_EXIT);
     }

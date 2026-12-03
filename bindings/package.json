@@ -1,6 +1,6 @@
 {
   "name": "@lodestar/native",
-  "version": "1.50.1",
+  "version": "2.0.0",
   "description": "Native consensus modules for Lodestar",
   "files": [
     "src/"
@@ -106,7 +106,7 @@
   },
   "devDependencies": {
     "@chainsafe/benchmark": "2.1.0",
-    "@chainsafe/ssz": "^1.9.1"
+    "@chainsafe/ssz": "^1.9.2"
   },
   "publishConfig": {
     "access": "public"

@@ -31,6 +31,7 @@ const getSeed = @import("../utils/seed.zig").getSeed;
 const computeProposers = @import("../utils/seed.zig").computeProposers;
 const SyncCommitteeCacheRc = @import("./sync_committee_cache.zig").SyncCommitteeCacheRc;
 const SyncCommitteeCacheAllForks = @import("./sync_committee_cache.zig").SyncCommitteeCache;
+const SyncCommitteeValidatorIndices = @import("./sync_committee_cache.zig").SyncCommitteeValidatorIndices;
 const computeSyncParticipantReward = @import("../utils/sync_committee.zig").computeSyncParticipantReward;
 const computeBaseRewardPerIncrement = @import("../utils/sync_committee.zig").computeBaseRewardPerIncrement;
 const computeSyncPeriodAtEpoch = @import("../utils/epoch.zig").computeSyncPeriodAtEpoch;
@@ -332,11 +333,12 @@ pub const EpochCache = struct {
             switch (fork_seq) {
                 inline else => |f| {
                     var proposer_lookahead = try state.castToFork(f).proposerLookahead();
-                    next_proposers = undefined;
+                    var next: [preset.SLOTS_PER_EPOCH]ValidatorIndex = undefined;
                     for (0..preset.SLOTS_PER_EPOCH) |i| {
                         proposers[i] = @intCast(try proposer_lookahead.get(i));
-                        next_proposers.?[i] = @intCast(try proposer_lookahead.get(preset.SLOTS_PER_EPOCH + i));
+                        next[i] = @intCast(try proposer_lookahead.get(preset.SLOTS_PER_EPOCH + i));
                     }
+                    next_proposers = next;
                 },
             }
         }
@@ -370,7 +372,7 @@ pub const EpochCache = struct {
                         &next_proposer_seed,
                     ),
                 }
-                next_proposers = undefined;
+                var next: [preset.SLOTS_PER_EPOCH]ValidatorIndex = undefined;
                 const next_fork_seq = config.forkSeqAtEpoch(next_epoch);
                 switch (next_fork_seq) {
                     inline else => |f| try computeProposers(
@@ -380,9 +382,10 @@ pub const EpochCache = struct {
                         next_epoch,
                         next_shuffling_rc.get().active_indices,
                         effective_balance_increments,
-                        &next_proposers.?,
+                        &next,
                     ),
                 }
+                next_proposers = next;
             }
         }
 
@@ -662,11 +665,12 @@ pub const EpochCache = struct {
                     // field which we already processed in `processProposerLookahead`.
                     // Proposers are to be computed pre-fulu to be cached within `self`.
                     var proposer_lookahead = try fork_state.proposerLookahead();
-                    self.proposers_next_epoch = undefined;
+                    var next: [preset.SLOTS_PER_EPOCH]ValidatorIndex = undefined;
                     for (0..preset.SLOTS_PER_EPOCH) |i| {
                         self.proposers[i] = @intCast(try proposer_lookahead.get(i));
-                        self.proposers_next_epoch.?[i] = @intCast(try proposer_lookahead.get(preset.SLOTS_PER_EPOCH + i));
+                        next[i] = @intCast(try proposer_lookahead.get(preset.SLOTS_PER_EPOCH + i));
                     }
+                    self.proposers_next_epoch = next;
                 } else {
                     var upcoming_proposer_seed: [32]u8 = undefined;
                     try getSeed(
@@ -689,7 +693,7 @@ pub const EpochCache = struct {
                     if (next_epoch_indices.len > 0) {
                         var next_proposer_seed: [32]u8 = undefined;
                         try getSeed(fork, fork_state, self.epoch + 1, c.DOMAIN_BEACON_PROPOSER, &next_proposer_seed);
-                        self.proposers_next_epoch = undefined;
+                        var next: [preset.SLOTS_PER_EPOCH]ValidatorIndex = undefined;
                         const next_fork_seq = self.config.forkSeqAtEpoch(self.epoch + 1);
                         switch (next_fork_seq) {
                             inline else => |f| try computeProposers(
@@ -699,9 +703,10 @@ pub const EpochCache = struct {
                                 self.epoch + 1,
                                 next_epoch_indices,
                                 self.effective_balance_increments.get(),
-                                &self.proposers_next_epoch.?,
+                                &next,
                             ),
                         }
+                        self.proposers_next_epoch = next;
                     } else {
                         self.proposers_next_epoch = null;
                     }
@@ -932,7 +937,7 @@ pub const EpochCache = struct {
         }
     }
 
-    pub fn rotateSyncCommitteeIndexed(self: *EpochCache, next_sync_committee_indices: []const ValidatorIndex) !void {
+    pub fn rotateSyncCommitteeIndexed(self: *EpochCache, next_sync_committee_indices: *const SyncCommitteeValidatorIndices) !void {
         var next_sync_committee_indexed = try SyncCommitteeCacheAllForks.initValidatorIndices(self.allocator, next_sync_committee_indices);
         errdefer next_sync_committee_indexed.deinit();
 
@@ -947,7 +952,7 @@ pub const EpochCache = struct {
     }
 
     /// this is used at fork boundary from phase0 to altair
-    pub fn setSyncCommitteesIndexed(self: *EpochCache, next_sync_committee_indices: []const ValidatorIndex) !void {
+    pub fn setSyncCommitteesIndexed(self: *EpochCache, next_sync_committee_indices: *const SyncCommitteeValidatorIndices) !void {
         // both current and next sync committee are set to the same value at fork boundary
         const next_sync_committee_indexed_rc = blk: {
             var next_sync_committee_indexed = try SyncCommitteeCacheAllForks.initValidatorIndices(self.allocator, next_sync_committee_indices);

@@ -2,6 +2,7 @@ const std = @import("std");
 const TypeKind = @import("type_kind.zig").TypeKind;
 const UintType = @import("uint.zig").UintType;
 const hexToBytes = @import("hex").hexToBytes;
+const hasOxPrefix = @import("hex").hasOxPrefix;
 const hexByteLen = @import("hex").hexByteLen;
 const bytesToHex = @import("hex").bytesToHex;
 const merkleize = @import("hashing").merkleize;
@@ -168,6 +169,7 @@ pub fn ByteVectorType(comptime _length: comptime_int) type {
                 .string => |v| v,
                 else => return error.InvalidJson,
             };
+            if (!hasOxPrefix(hex_bytes)) return error.InvalidJson;
 
             if (hexByteLen(hex_bytes) != length) {
                 return error.InvalidJson;

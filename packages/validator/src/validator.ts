@@ -512,11 +512,12 @@ export class Validator {
       throw new Error(`Validator pubkey ${publicKey} not found in state`);
     }
 
+    const currentSlot = getCurrentSlot(this.config, this.clock.genesisTime);
     if (exitEpoch === undefined) {
-      exitEpoch = computeEpochAtSlot(getCurrentSlot(this.config, this.clock.genesisTime));
+      exitEpoch = computeEpochAtSlot(currentSlot);
     }
 
-    return this.validatorStore.signVoluntaryExit(publicKey, validator.index, exitEpoch);
+    return this.validatorStore.signVoluntaryExit(publicKey, validator.index, exitEpoch, currentSlot);
   }
 }
 

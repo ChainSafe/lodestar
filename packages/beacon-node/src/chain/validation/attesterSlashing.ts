@@ -61,9 +61,11 @@ export async function validateAttesterSlashing(
     });
   }
 
-  const verifiedDomains = getAttesterSlashingSignatureDomains(chain.config, state.slot, attesterSlashing);
+  // Head state may lag behind a fork transition, verify against the fork of the clock slot
+  const currentSlot = chain.clock.currentSlot;
+  const verifiedDomains = getAttesterSlashingSignatureDomains(chain.config, currentSlot, attesterSlashing);
   if (
-    !(await verifyAttesterSlashingSignatures(chain.config, chain.bls, chain.pq, state.slot, attesterSlashing, {
+    !(await verifyAttesterSlashingSignatures(chain.config, chain.bls, chain.pq, currentSlot, attesterSlashing, {
       batchable: true,
       priority: prioritizeBls,
     }))

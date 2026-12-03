@@ -208,7 +208,11 @@ export class RestApiServer {
         this.logger.warn("REST API server is exposed, ensure untrusted traffic cannot reach this API");
       }
     } catch (e) {
-      this.logger.error("Error starting REST api server", this.opts, e as Error);
+      this.logger.error(
+        "Error starting REST api server",
+        {address: this.opts.address, port: this.opts.port},
+        e as Error
+      );
       throw e;
     }
   }

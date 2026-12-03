@@ -30,4 +30,5 @@ export {
   externalSignerPostSignature,
   externalSignerUpCheck,
 } from "./util/externalSignerClient.js";
+export {getVoluntaryExitDomainSlot} from "./util/voluntaryExit.js";
 export {Validator, type ValidatorOptions} from "./validator.js";

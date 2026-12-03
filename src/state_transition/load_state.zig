@@ -969,7 +969,7 @@ test "memory_safety: loadState releases new inactivity scores on failure" {
         defer loaded.state.deinit();
         defer allocator.free(loaded.modified_validators);
         var expected_root: [32]u8 = undefined;
-        try types.altair.BeaconState.hashTreeRoot(allocator, &target_value, &expected_root);
+        try types.altair.BeaconState.hashTreeRoot(&target_value, &expected_root);
         try std.testing.expectEqualSlices(u8, &expected_root, try loaded.state.hashTreeRoot());
     }
     try std.testing.expectEqual(baseline, pool.getNodesInUse());
@@ -1015,7 +1015,7 @@ test "loadState shares compatible field schemas across forks and refuses incompa
             defer allocator.free(bytes);
             _ = Target.serializeIntoBytes(target_value, bytes);
             var expected_root: [32]u8 = undefined;
-            try Target.hashTreeRoot(allocator, target_value, &expected_root);
+            try Target.hashTreeRoot(target_value, &expected_root);
             var result = try loadStateForFork(allocator, &pool, forks[1], &seed, Target, bytes, null);
             defer result.state.deinit();
             defer allocator.free(result.modified_validators);

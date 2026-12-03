@@ -50,7 +50,7 @@ pub fn processExecutionPayloadBid(
 
         if (!(try canBuilderCoverBid(fork, state, builder_index, amount))) return error.BuilderInsufficientBalance;
 
-        if (verify_signature and !(try verifyExecutionPayloadBidSignature(fork, allocator, config, &builder.pubkey, signed_bid))) return error.InvalidBidSignature;
+        if (verify_signature and !(try verifyExecutionPayloadBidSignature(fork, config, &builder.pubkey, signed_bid))) return error.InvalidBidSignature;
     }
 
     if (bid.slot != state_slot) return error.BidSlotMismatch;
@@ -87,12 +87,11 @@ pub fn processExecutionPayloadBid(
 
 fn verifyExecutionPayloadBidSignature(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     config: *const BeaconConfig,
     pubkey: *const @FieldType(ForkTypes(fork).Builder.Type, "pubkey"),
     signed_bid: *const ForkTypes(fork).SignedExecutionPayloadBid.Type,
 ) !bool {
-    const signing_root = try getExecutionPayloadBidSigningRoot(fork, allocator, config, &signed_bid.message);
+    const signing_root = try getExecutionPayloadBidSigningRoot(fork, config, &signed_bid.message);
     if (comptime fork == .pq) {
         const leaf_index = pq.signatureLeafIndex(&signed_bid.signature);
         if (!pq.isBuilderBidLeafIndex(leaf_index)) return false;

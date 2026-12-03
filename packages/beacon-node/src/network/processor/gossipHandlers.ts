@@ -1355,21 +1355,29 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         try {
           const delaySec = chain.clock.secFromSlot(payloadAttestationMessage.data.slot, seenTimestampSec);
           metrics?.gossipPayloadAttestationMessage.elapsedTimeTillReceived.observe({source: OpSource.gossip}, delaySec);
-          const nextSlotProposer = chain.getHeadState().getBeaconProposer(payloadAttestationMessage.data.slot + 1);
-          const isNextSlotProposer = chain.beaconProposerCache.has(nextSlotProposer);
-
-          // A pq block carries no payload attestations: they reach fork choice only
-          if (isNextSlotProposer && config.getForkName(payloadAttestationMessage.data.slot) !== ForkName.pq) {
-            try {
+          try {
+            const nextSlotProposer = chain.getHeadState().getBeaconProposer(payloadAttestationMessage.data.slot + 1);
+            // A pq block carries no payload attestations: they reach fork choice only
+            if (
+              chain.beaconProposerCache.has(nextSlotProposer) &&
+              config.getForkName(payloadAttestationMessage.data.slot) !== ForkName.pq
+            ) {
               const insertOutcome = chain.payloadAttestationPool.add(
                 payloadAttestationMessage,
                 validationResult.attDataRootHex,
                 validationResult.validatorCommitteeIndices
               );
               metrics?.opPool.payloadAttestationPool.gossipInsertOutcome.inc({insertOutcome});
-            } catch (e) {
-              logger.debug("Error adding to payloadAttestation pool", {}, e as Error);
             }
+          } catch (e) {
+            logger.debug(
+              "Error adding to payloadAttestation pool",
+              {
+                slot: payloadAttestationMessage.data.slot,
+                root: toRootHex(payloadAttestationMessage.data.beaconBlockRoot),
+              },
+              e as Error
+            );
           }
 
           // Gossip accepts adjacent slots within the clock disparity but fork choice only counts the current slot

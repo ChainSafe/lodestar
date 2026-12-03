@@ -446,8 +446,8 @@ export class Network implements INetwork {
   }
 
   async publishVoluntaryExit(voluntaryExit: phase0.SignedVoluntaryExit): Promise<number> {
-    const epoch = voluntaryExit.message.epoch;
-    const boundary = this.config.getForkBoundaryAtEpoch(epoch);
+    // An exit stays valid indefinitely but peers unsubscribe from the topics of previous forks
+    const boundary = this.config.getForkBoundaryAtEpoch(this.clock.currentEpoch);
 
     return this.publishGossip<GossipType.voluntary_exit>({type: GossipType.voluntary_exit, boundary}, voluntaryExit);
   }
@@ -477,8 +477,8 @@ export class Network implements INetwork {
   }
 
   async publishProposerSlashing(proposerSlashing: phase0.ProposerSlashing): Promise<number> {
-    const epoch = computeEpochAtSlot(Number(proposerSlashing.signedHeader1.message.slot as bigint));
-    const boundary = this.config.getForkBoundaryAtEpoch(epoch);
+    // The slashed headers can be from a previous fork but peers unsubscribe from the topics of previous forks
+    const boundary = this.config.getForkBoundaryAtEpoch(this.clock.currentEpoch);
 
     return this.publishGossip<GossipType.proposer_slashing>(
       {type: GossipType.proposer_slashing, boundary},
@@ -487,8 +487,8 @@ export class Network implements INetwork {
   }
 
   async publishAttesterSlashing(attesterSlashing: AttesterSlashing): Promise<number> {
-    const epoch = computeEpochAtSlot(Number(attesterSlashing.attestation1.data.slot as bigint));
-    const boundary = this.config.getForkBoundaryAtEpoch(epoch);
+    // The slashed attestations can be from a previous fork but peers unsubscribe from the topics of previous forks
+    const boundary = this.config.getForkBoundaryAtEpoch(this.clock.currentEpoch);
 
     return this.publishGossip<GossipType.attester_slashing>(
       {type: GossipType.attester_slashing, boundary},

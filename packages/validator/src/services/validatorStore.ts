@@ -62,6 +62,7 @@ import {PubkeyHex} from "../types.js";
 import {SignableMessage, SignableMessageType, externalSignerPostSignature} from "../util/externalSignerClient.js";
 import {isValidatePubkeyHex} from "../util/format.js";
 import {LoggerVc} from "../util/logger.js";
+import {getVoluntaryExitDomainSlot} from "../util/voluntaryExit.js";
 import {DoppelgangerService} from "./doppelgangerService.js";
 import {IndicesService} from "./indices.js";
 import {XmssSigner, getXmssSigningTarget} from "./xmssSigner.js";
@@ -1112,9 +1113,10 @@ export class ValidatorStore {
   async signVoluntaryExit(
     pubkey: BLSPubkeyMaybeHex,
     validatorIndex: number,
-    exitEpoch: Epoch
+    exitEpoch: Epoch,
+    currentSlot: Slot
   ): Promise<phase0.SignedVoluntaryExit> {
-    const signingSlot = computeStartSlotAtEpoch(exitEpoch);
+    const signingSlot = getVoluntaryExitDomainSlot(this.config, exitEpoch, currentSlot);
     const domain = this.config.getDomainForVoluntaryExit(signingSlot);
 
     const voluntaryExit: phase0.VoluntaryExit = {epoch: exitEpoch, validatorIndex};

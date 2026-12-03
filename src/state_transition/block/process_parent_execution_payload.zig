@@ -27,13 +27,11 @@ pub fn processParentExecutionPayload(
     block: *const BeaconBlock(.full, fork),
 ) !void {
     const bid = &block.body().inner.signed_execution_payload_bid.message;
-    var parent_bid = ForkTypes(fork).ExecutionPayloadBid.default_value;
-    defer ForkTypes(fork).ExecutionPayloadBid.deinit(allocator, &parent_bid);
-    try state.inner.getValue(allocator, "latest_execution_payload_bid", &parent_bid);
+    const parent_bid = try state.inner.getReadonly("latest_execution_payload_bid");
 
     const requests = &block.body().inner.parent_execution_requests;
     try validateExecutionRequests(fork, requests);
-    const is_parent_block_full = std.mem.eql(u8, &bid.parent_block_hash, &parent_bid.block_hash);
+    const is_parent_block_full = std.mem.eql(u8, &bid.parent_block_hash, try parent_bid.getFieldRoot("block_hash"));
     if (!is_parent_block_full) {
         if (requests.deposits.items.len != 0 or
             requests.withdrawals.items.len != 0 or
@@ -55,8 +53,8 @@ pub fn processParentExecutionPayload(
     }
 
     var requests_root: [32]u8 = undefined;
-    try ForkTypes(fork).ExecutionRequests.hashTreeRoot(allocator, requests, &requests_root);
-    if (!std.mem.eql(u8, &requests_root, &parent_bid.execution_requests_root)) {
+    try ForkTypes(fork).ExecutionRequests.hashTreeRoot(requests, &requests_root);
+    if (!std.mem.eql(u8, &requests_root, try parent_bid.getFieldRoot("execution_requests_root"))) {
         return error.ParentExecutionRequestsRootMismatch;
     }
 
@@ -73,9 +71,9 @@ pub fn applyParentExecutionPayload(
     requests: *const ForkTypes(fork).ExecutionRequests.Type,
 ) !void {
     try validateExecutionRequests(fork, requests);
-    var parent_bid = ForkTypes(fork).ExecutionPayloadBid.default_value;
-    defer ForkTypes(fork).ExecutionPayloadBid.deinit(allocator, &parent_bid);
-    try state.inner.getValue(allocator, "latest_execution_payload_bid", &parent_bid);
+    const parent_bid = try state.inner.getReadonly("latest_execution_payload_bid");
+    const parent_block_hash = (try parent_bid.getFieldRoot("block_hash")).*;
+    const parent_bid_value = try parent_bid.get("value");
     const parent_slot = try state.latestBlockHeaderSlot();
     const parent_epoch = computeEpochAtSlot(parent_slot);
     const current_epoch = computeEpochAtSlot(try state.slot());
@@ -84,13 +82,14 @@ pub fn applyParentExecutionPayload(
         try settleBuilderPayment(fork, allocator, state, preset.SLOTS_PER_EPOCH + (parent_slot % preset.SLOTS_PER_EPOCH));
     } else if (parent_epoch + 1 == current_epoch) {
         try settleBuilderPayment(fork, allocator, state, parent_slot % preset.SLOTS_PER_EPOCH);
-    } else if (parent_bid.value > 0) {
-        var builder_pending_withdrawals = try state.inner.get("builder_pending_withdrawals");
-        const withdrawal = ForkTypes(fork).BuilderPendingWithdrawal.Type{
-            .fee_recipient = parent_bid.fee_recipient,
-            .amount = parent_bid.value,
-            .builder_index = parent_bid.builder_index,
+    } else if (parent_bid_value > 0) {
+        var withdrawal = ForkTypes(fork).BuilderPendingWithdrawal.Type{
+            .fee_recipient = undefined,
+            .amount = parent_bid_value,
+            .builder_index = try parent_bid.get("builder_index"),
         };
+        try parent_bid.getValue(allocator, "fee_recipient", &withdrawal.fee_recipient);
+        var builder_pending_withdrawals = try state.inner.get("builder_pending_withdrawals");
         try builder_pending_withdrawals.pushValue(&withdrawal);
         try state.inner.set("builder_pending_withdrawals", builder_pending_withdrawals);
     }
@@ -129,7 +128,7 @@ pub fn applyParentExecutionPayload(
     var execution_payload_availability = try state.inner.get("execution_payload_availability");
     try execution_payload_availability.set(parent_slot % preset.SLOTS_PER_HISTORICAL_ROOT, true);
     try state.inner.set("execution_payload_availability", execution_payload_availability);
-    try state.inner.setValue("latest_block_hash", &parent_bid.block_hash);
+    try state.inner.setValue("latest_block_hash", &parent_block_hash);
 }
 
 fn settleBuilderPayment(comptime fork: ForkSeq, allocator: Allocator, state: *BeaconState(fork), payment_index: u64) !void {

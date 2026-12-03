@@ -40,10 +40,15 @@ pub const Entry = struct {
 pub const SlotIndex = struct {
     /// First slot covered by this index (era * SLOTS_PER_HISTORICAL_ROOT)
     start_slot: u64,
-    /// File positions where data can be found. Length varies by index type.
+    /// Offsets relative to the start of this record.
     offsets: []i64,
     /// File position where this index record starts
     record_start: u64,
+
+    /// Empty block slots store zero or a relative offset pointing to byte zero.
+    pub fn isEmptyBlockOffset(self: SlotIndex, offset: i64) bool {
+        return offset == 0 or (offset < 0 and @abs(offset) == self.record_start);
+    }
 
     /// Serialize a SlotIndex into a byte array.
     ///
