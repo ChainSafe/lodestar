@@ -366,38 +366,34 @@ pub fn Methods(comptime Self: type) type {
 
             // The peer will push us the colour.
             if (asked.direction.includesOut()) {
-                // The yes to our "push me", or a GRAFT that crossed it.
-                const ours = self.grafted_in.remove(key);
-                if (self.push_in.contains(key)) {
-                    if (!ours and !asked.answer) answer(self, peer, &asked, .in, true);
-                } else if (self.countOf(.{ .in = set }) < params.f_hi and
-                    D.wantsFamily(catalog, t, fam) and self.push_in.hasRoom(key))
-                {
-                    _ = self.push_in.insert(key) catch unreachable;
-                    if (!ours) answer(self, peer, &asked, .in, true);
-                } else {
-                    answer(self, peer, &asked, .in, false);
-                }
+                const may = self.countOf(.{ .in = set }) < params.f_hi and D.wantsFamily(catalog, t, fam);
+                _ = takeGraft(self, peer, &asked, .in, may);
             }
-
             // The peer asks us to push it the colour.
             if (asked.direction.includesIn()) {
-                const ours = self.grafted_out.remove(key);
                 const duty_families = D.familiesWithDuty(catalog, t);
-                const has_duty = our_duty == .forward and
-                    std.mem.indexOfScalar(FamilyId, duty_families.constSlice(), fam) != null;
-                if (self.push_out.contains(key)) {
-                    if (!ours and !asked.answer) answer(self, peer, &asked, .out, true);
-                } else if (has_duty and self.countOf(.{ .out = set }) < params.d_out_max and
-                    self.push_out.hasRoom(key))
-                {
-                    if (!ours) answer(self, peer, &asked, .out, true);
-                    _ = self.push_out.insert(key) catch unreachable;
-                    onRelationJoin(self, peer, t, fam, colour);
-                } else {
-                    answer(self, peer, &asked, .out, false);
-                }
+                const may = our_duty == .forward and
+                    std.mem.indexOfScalar(FamilyId, duty_families.constSlice(), fam) != null and
+                    self.countOf(.{ .out = set }) < params.d_out_max;
+                if (takeGraft(self, peer, &asked, .out, may)) onRelationJoin(self, peer, t, fam, colour);
             }
+        }
+
+        /// One direction of a GRAFT, named from our side: kept if it `may` be and the table has
+        /// room, and answered, but for the yes to ours or a GRAFT that crossed it. Returns whether
+        /// the relation is newly held.
+        fn takeGraft(self: *Self, peer: PeerId, asked: *const Graft, d: Direction, may: bool) bool {
+            const key: RelationKey = .{ peer, asked.object_type, asked.family, asked.colour };
+            const held = if (d == .in) &self.push_in else &self.push_out;
+            const ours = if (d == .in) self.grafted_in.remove(key) else self.grafted_out.remove(key);
+            if (held.contains(key)) {
+                if (!ours and !asked.answer) answer(self, peer, asked, d, true);
+                return false;
+            }
+            const taken = may and held.hasRoom(key);
+            if (taken) _ = held.insert(key) catch unreachable;
+            if (!taken or !ours) answer(self, peer, asked, d, taken);
+            return taken;
         }
 
         /// `on_prune` (seacast.md 4.1): the peer's no, or its end of the relation. Ours ends too,
