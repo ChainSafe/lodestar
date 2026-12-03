@@ -31,6 +31,7 @@ test "memory_safety: processRewardsAndPenalties - sanity" {
         test_state.cached_state.state.castToFork(.electra),
         test_state.epoch_transition_cache,
         null,
+        null,
     );
 }
 
@@ -61,6 +62,7 @@ test "processRewardsAndPenalties maps compact slashing penalties to validator in
         state,
         cache,
         &.{slashing_penalty},
+        null,
     );
 
     const rewards = cache.validator_scratch;
@@ -80,7 +82,7 @@ fn signedPendingDeposit(
 ) !types.electra.PendingDeposit.Type {
     const message = types.phase0.DepositMessage.Type{
         .pubkey = pubkey.*,
-        .withdrawal_credentials = [_]u8{0} ** 32,
+        .withdrawal_credentials = @as([32]u8, @splat(0)),
         .amount = 2_000_000_000,
     };
     var domain: types.primitive.Domain.Type = undefined;
@@ -129,6 +131,7 @@ test "cached balances should match state after pending deposits fill the headroo
         state,
         cache,
         null,
+        null,
     );
     try processPendingDeposits(
         .electra,
@@ -138,6 +141,7 @@ test "cached balances should match state after pending deposits fill the headroo
         cached_state.epoch_cache,
         state,
         cache,
+        null,
     );
 
     const cached_balances = cache.balances.?;
