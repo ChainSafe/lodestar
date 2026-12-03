@@ -664,9 +664,11 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
   getValidatorsByStatus(statuses: Set<string>, currentEpoch: Epoch): phase0.Validator[] {
     const validators: phase0.Validator[] = [];
     const validatorsArr = this.cachedState.validators.getAllReadonlyValues();
+    const balances = this.cachedState.balances.getAll();
 
-    for (const validator of validatorsArr) {
-      const validatorStatus = getValidatorStatus(validator, currentEpoch);
+    for (let i = 0; i < validatorsArr.length; i++) {
+      const validator = validatorsArr[i];
+      const validatorStatus = getValidatorStatus(validator, balances[i], currentEpoch);
       if (statuses.has(validatorStatus) || statuses.has(mapToGeneralStatus(validatorStatus))) {
         validators.push(validator);
       }
@@ -922,6 +924,8 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
     const stateCopy = this.cachedState.clone(true) as CachedBeaconStateGloas;
 
     applyParentExecutionPayload(stateCopy, executionRequests);
+    // Getters such as executionPayloadAvailability read committed nodes
+    stateCopy.commit();
 
     const stateView = new BeaconStateView(stateCopy);
     if (!isStatePostGloas(stateView)) {

@@ -12,11 +12,13 @@ import {BuilderSigner} from "../../src/services/builderSigner.js";
 import {BuilderStatusTracker} from "../../src/services/builderStatusTracker.js";
 import {HeadTracker} from "../../src/services/headTracker.js";
 import {PayloadStore} from "../../src/services/payloadStore.js";
+import {ProposerDutiesTracker} from "../../src/services/proposerDutiesTracker.js";
 import {ProposerPreferencesTracker} from "../../src/services/proposerPreferencesTracker.js";
 import {getApiClientStub, mockApiResponse} from "./utils/apiStub.js";
 import {biddingOptions, createBiddingModules, getPayloadSourceStub} from "./utils/bidding.js";
 import {ClockMock} from "./utils/clock.js";
 import {getMockedLogger} from "./utils/logger.js";
+import {mockGetStateBuildersResponse, mockPendingPayments} from "./utils/mocks.js";
 import {mockBuiltPayload} from "./utils/payload.js";
 
 const {EventType} = routes.events;
@@ -61,9 +63,11 @@ describe("Builder", () => {
       blockObserver: new BlockObserver(config, logger, api),
       proposerPreferencesTracker,
       headTracker,
+      proposerDutiesTracker: new ProposerDutiesTracker(api, clock, logger),
       clock,
       index: 1,
       payloadStore,
+      builderApi: null,
       ...createBiddingModules({
         api,
         config,
@@ -319,7 +323,18 @@ describe("Builder", () => {
     });
   });
 
+  it("prefetches proposer duties on epoch ticks", async () => {
+    vi.spyOn(modules.builderStatusTracker, "poll").mockResolvedValue(true);
+    const prefetch = vi.spyOn(modules.proposerDutiesTracker, "prefetch").mockResolvedValue();
+    new Builder(modules);
+
+    await clock.tickEpochFns(2, controller.signal);
+
+    expect(prefetch).toHaveBeenCalledExactlyOnceWith(2);
+  });
+
   it("tracks announced heads", () => {
+    const onHead = vi.spyOn(modules.proposerDutiesTracker, "onHead");
     new Builder(modules);
     const {onEvent} = api.events.eventstream.mock.calls[0][0];
 
@@ -336,25 +351,167 @@ describe("Builder", () => {
     onEvent({type: EventType.headV2, message: {version: ForkName.gloas, data: head}});
     expect(modules.headTracker.getDependentRoot(head.block, 1)).toBe(head.currentEpochDependentRoot);
     expect(modules.headTracker.getDependentRoot(head.block, SLOTS_PER_EPOCH)).toBe(head.nextEpochDependentRoot);
+    expect(onHead).toHaveBeenCalledExactlyOnceWith(head);
   });
 
-  it("settles and prunes won bids on slot ticks", async () => {
-    const signedBid = ssz.gloas.SignedExecutionPayloadBid.defaultValue();
-    signedBid.message.slot = 1;
-    signedBid.message.parentBlockHash = Buffer.alloc(32, 2);
-    signedBid.message.parentBlockRoot = Buffer.alloc(32, 3);
-    signedBid.message.blockHash = Buffer.alloc(32, 4);
-    signedBid.message.value = 5;
-    const bid = modules.ledger.recordBid({signedBid, signedBidRoot: toRootHex(Buffer.alloc(32, 5))});
-    modules.ledger.recordWin(bid, toRootHex(Buffer.alloc(32, 6)));
-    new Builder(modules);
+  describe("payment reconciliation", () => {
+    const stateRoot = (slot: number) => toRootHex(Buffer.alloc(32, 100 + slot));
 
-    await clock.tickSlotFns(bid.slot + 3 * SLOTS_PER_EPOCH, controller.signal);
-    expect(modules.ledger.getUnsettledValueGwei(0)).toBe(signedBid.message.value);
+    function recordWonBid(slot: number, value: number): void {
+      const signedBid = ssz.gloas.SignedExecutionPayloadBid.defaultValue();
+      signedBid.message.slot = slot;
+      signedBid.message.parentBlockHash = Buffer.alloc(32, 2);
+      signedBid.message.parentBlockRoot = Buffer.alloc(32, 3);
+      signedBid.message.blockHash = Buffer.alloc(32, 4);
+      signedBid.message.value = value;
+      const bid = modules.ledger.recordBid({signedBid, signedBidRoot: toRootHex(Buffer.alloc(32, slot))});
+      modules.ledger.recordWin(bid, toRootHex(Buffer.alloc(32, slot)));
+    }
 
-    await clock.tickSlotFns(bid.slot + 3 * SLOTS_PER_EPOCH + 1, controller.signal);
-    expect(modules.ledger.getUnsettledValueGwei(0)).toBe(0);
-    expect(modules.ledger.getBidsForSlot(bid.slot)).toEqual([]);
+    function announceHead(onEvent: (event: routes.events.BeaconEvent) => void, slot: number): void {
+      onEvent({
+        type: EventType.headV2,
+        message: {
+          version: ForkName.gloas,
+          data: {
+            slot,
+            block: toRootHex(Buffer.alloc(32, slot)),
+            state: stateRoot(slot),
+            payloadStatus: "empty",
+            epochTransition: false,
+            currentEpochDependentRoot: toRootHex(Buffer.alloc(32, 3)),
+            nextEpochDependentRoot: toRootHex(Buffer.alloc(32, 4)),
+            executionOptimistic: false,
+          },
+        },
+      });
+    }
+
+    beforeEach(() => {
+      api.beacon.getStateBuilders.mockResolvedValue(mockGetStateBuildersResponse(modules.index));
+      mockPendingPayments(api);
+    });
+
+    it("releases the bids won up to the head the builder is polled from", async () => {
+      recordWonBid(1, 5);
+      recordWonBid(2, 6);
+      // The block of slot 3 is not imported yet, the polled state does not account for its payment
+      recordWonBid(3, 7);
+      new Builder(modules);
+      const {onEvent} = api.events.eventstream.mock.calls[0][0];
+      announceHead(onEvent, 2);
+
+      await clock.tickEpochFns(1, controller.signal);
+
+      expect(modules.ledger.getUnsettledValueGwei(1)).toBe(7);
+      const stateId = stateRoot(2);
+      expect(api.beacon.getBuilderPendingPayments).toHaveBeenCalledExactlyOnceWith({stateId});
+      expect(api.beacon.getBuilderPendingWithdrawals).toHaveBeenCalledExactlyOnceWith({stateId});
+      expect(api.beacon.getStateBuilders).toHaveBeenCalledExactlyOnceWith({stateId, builderIds: [modules.index]});
+
+      await clock.tickSlotFns(2 + 3 * SLOTS_PER_EPOCH + 1, controller.signal);
+      expect(modules.ledger.getBidsForSlot(2)).toEqual([]);
+      expect(modules.ledger.getBidsForSlot(3)).toHaveLength(1);
+    });
+
+    it("does not release a bid won at a head announced while the builder is polled", async () => {
+      recordWonBid(2, 6);
+      recordWonBid(3, 7);
+      const pendingPayments = await api.beacon.getBuilderPendingPayments({stateId: "head"});
+      const polling = defer<typeof pendingPayments>();
+      api.beacon.getBuilderPendingPayments.mockReset().mockReturnValue(polling.promise);
+      new Builder(modules);
+      const {onEvent} = api.events.eventstream.mock.calls[0][0];
+      announceHead(onEvent, 2);
+
+      const tick = clock.tickEpochFns(1, controller.signal);
+      announceHead(onEvent, 3);
+      polling.resolve(pendingPayments);
+      await tick;
+
+      expect(modules.ledger.getUnsettledValueGwei(1)).toBe(7);
+      expect(api.beacon.getBuilderPendingWithdrawals).toHaveBeenCalledExactlyOnceWith({stateId: stateRoot(2)});
+      expect(api.beacon.getStateBuilders).toHaveBeenCalledExactlyOnceWith({
+        stateId: stateRoot(2),
+        builderIds: [modules.index],
+      });
+    });
+
+    it("does not poll the builder while it is polled", async () => {
+      recordWonBid(1, 5);
+      recordWonBid(2, 6);
+      const pendingPayments = await api.beacon.getBuilderPendingPayments({stateId: "head"});
+      const polling = defer<typeof pendingPayments>();
+      // The poll that failed before leaves the builder to be polled in the next slot
+      api.beacon.getBuilderPendingPayments.mockReset().mockRejectedValueOnce(Error("not available"));
+      api.beacon.getBuilderPendingPayments.mockReturnValue(polling.promise);
+      new Builder(modules);
+      const {onEvent} = api.events.eventstream.mock.calls[0][0];
+      announceHead(onEvent, 1);
+      await clock.tickEpochFns(1, controller.signal);
+
+      const epochPoll = clock.tickEpochFns(2, controller.signal);
+      announceHead(onEvent, 2);
+      // Would complete first and be overwritten with the balance of the older state
+      await clock.tickSlotFns(2 * SLOTS_PER_EPOCH + 1, controller.signal);
+      polling.resolve(pendingPayments);
+      await epochPoll;
+
+      expect(api.beacon.getBuilderPendingPayments).toHaveBeenCalledTimes(2);
+      expect(api.beacon.getBuilderPendingPayments).toHaveBeenLastCalledWith({stateId: stateRoot(1)});
+      expect(modules.ledger.getUnsettledValueGwei(2)).toBe(6);
+    });
+
+    it("polls the state of the head block before the first announced head", async () => {
+      recordWonBid(1, 5);
+      recordWonBid(3, 7);
+      const header = ssz.phase0.SignedBeaconBlockHeader.defaultValue();
+      header.message.slot = 2;
+      header.message.stateRoot = Buffer.alloc(32, 102);
+      const headerResponse = {
+        data: {root: Buffer.alloc(32, 2), canonical: true, header},
+        meta: {executionOptimistic: false, finalized: false},
+      };
+      api.beacon.getBlockHeader
+        .mockResolvedValueOnce(mockApiResponse(headerResponse))
+        .mockRejectedValueOnce(Error("not available"))
+        .mockResolvedValue(mockApiResponse(headerResponse));
+      new Builder(modules);
+
+      await clock.tickEpochFns(1, controller.signal);
+      const stateId = stateRoot(2);
+      expect(api.beacon.getBuilderPendingPayments).toHaveBeenCalledExactlyOnceWith({stateId});
+      expect(api.beacon.getBuilderPendingWithdrawals).toHaveBeenCalledExactlyOnceWith({stateId});
+      expect(api.beacon.getStateBuilders).toHaveBeenCalledExactlyOnceWith({stateId, builderIds: [modules.index]});
+      expect(modules.ledger.getUnsettledValueGwei(1)).toBe(7);
+
+      // A failed head block fetch leaves the builder to be polled in the next slot
+      await clock.tickEpochFns(2, controller.signal);
+      expect(api.beacon.getBuilderPendingPayments).toHaveBeenCalledOnce();
+      await clock.tickSlotFns(2 * SLOTS_PER_EPOCH + 1, controller.signal);
+      expect(api.beacon.getBuilderPendingPayments).toHaveBeenCalledTimes(2);
+    });
+
+    it("polls again in the next slot if the pending payments can not be polled", async () => {
+      recordWonBid(1, 5);
+      const pendingPayments = await api.beacon.getBuilderPendingPayments({stateId: "head"});
+      api.beacon.getBuilderPendingPayments.mockReset().mockRejectedValueOnce(Error("not available"));
+      api.beacon.getBuilderPendingPayments.mockResolvedValue(pendingPayments);
+      new Builder(modules);
+      const {onEvent} = api.events.eventstream.mock.calls[0][0];
+      announceHead(onEvent, 2);
+
+      await clock.tickEpochFns(1, controller.signal);
+      expect(modules.ledger.getUnsettledValueGwei(1)).toBe(5);
+
+      await clock.tickSlotFns(SLOTS_PER_EPOCH + 1, controller.signal);
+      expect(api.beacon.getBuilderPendingPayments).toHaveBeenCalledTimes(2);
+      expect(modules.ledger.getUnsettledValueGwei(1)).toBe(0);
+
+      // Polled once per epoch again after a successful poll
+      await clock.tickSlotFns(SLOTS_PER_EPOCH + 2, controller.signal);
+      expect(api.beacon.getBuilderPendingPayments).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("does not block preferences while a block consumer is pending", async () => {
