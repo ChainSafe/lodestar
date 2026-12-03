@@ -49,6 +49,7 @@ pub const Candidate = struct {
     state: State,
     eligible_families: u2,
     attempted_families: u2 = 0,
+    resident: bool = false,
 };
 
 /// The caller keeps context at a stable address until the lookup is cancelled or finished.
@@ -160,6 +161,7 @@ pub fn startNext(
         entropy,
     );
     candidate.attempted_families |= familyBit(candidate.peer.address);
+    candidate.resident = core.routing.contains(&candidate.peer.node_id);
     candidate.state = .{ .waiting = started.handle };
     self.waiting_count += 1;
     self.queries_started += 1;
@@ -168,7 +170,8 @@ pub fn startNext(
 }
 
 /// Adds discovered records as candidates and, on the terminal fragment, confirms the responder
-/// in routing.
+/// in routing. A responder whose routing entry was removed while the call was in flight stays
+/// out: its newer record superseded that entry.
 pub fn onEvent(
     self: *Lookup,
     core: *Engine,
@@ -196,6 +199,7 @@ pub fn onEvent(
     self.candidates[index].state = .succeeded;
     self.waiting_count -= 1;
     const candidate = &self.candidates[index];
+    if (candidate.resident and !core.routing.contains(&candidate.peer.node_id)) return result;
     _ = core.confirmPeer(
         &candidate.peer,
         &candidate.record,

@@ -836,3 +836,29 @@ test "lookup ignores a signed NODES record without an IP address" {
         try std.testing.expect(!std.mem.eql(u8, &candidate.peer.node_id, &unaddressed.node_id));
     }
 }
+
+test "a lookup response does not bring back an entry its newer record superseded" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const seed = fakeEntry(2);
+    try std.testing.expectEqual(RoutingTable.PutResult.inserted, try core.routing.upsertContact(&seed.peer, &seed.record));
+    for (3..3 + RoutingTable.bucket_subnet_limit) |k| {
+        const id = nodeId(@intCast(k));
+        const address = address4(198, 51, 100, @intCast(k), 9_000);
+        _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 0, .outgoing);
+    }
+    var candidates: Lookup.Candidates = undefined;
+    var lookup: Lookup = undefined;
+    try lookup.init(&candidates, core.localRecord().node_id, seed.peer.node_id, &.{core.peerRecord(&seed.peer.node_id).?}, .ip4);
+    defer lookup.cancel(&core);
+    var out: [1280]u8 = undefined;
+    const id = try message.RequestId.init(&.{1});
+    const started = (try lookup.startNext(&core, &out, id, 1, &sealEntropy(1))).?;
+
+    const full = address4(198, 51, 100, 9, 9_000);
+    try std.testing.expectError(error.AddressLimit, core.routing.upsertContact(&.{ .node_id = seed.peer.node_id, .address = full }, &fakeRecord(seed.peer.node_id, full, 2)));
+    try std.testing.expect(!core.routing.contains(&seed.peer.node_id));
+
+    try completeNodes(&core, &lookup, started, id, &.{}, 2);
+    try std.testing.expect(!core.routing.contains(&seed.peer.node_id));
+}

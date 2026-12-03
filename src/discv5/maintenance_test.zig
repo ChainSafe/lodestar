@@ -1377,3 +1377,102 @@ test "peers obtain a raised ENR sequence while lookups keep every routing entry 
         try std.testing.expectEqual(@as(u64, 2), entry.record.sequence);
     }
 }
+
+test "a PONG to a probe in flight does not bring back an entry its newer record superseded" {
+    for ([_]u64{ 1, 2 }) |advertised_sequence| {
+        var core = try initEngine();
+        defer core.deinit(std.testing.allocator);
+        const key = try test_support.keyPair(2);
+        const old = try record(2, 1);
+        const old_peer = test_support.endpoint(&old);
+        const local_peer = test_support.endpoint(core.localRecord());
+        try std.testing.expectEqual(RoutingTable.PutResult.inserted, try core.routing.upsertContact(&old_peer, &old));
+        for (1..RoutingTable.bucket_subnet_limit + 1) |salt| {
+            var id = old.node_id;
+            id[31] ^= @intCast(salt);
+            const address = test_support.address4(198, 51, 100, @intCast(salt), 9_000);
+            _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 10, .outgoing);
+        }
+        test_support.installSession(&core, old_peer, 0x55);
+
+        var controller: Maintenance = undefined;
+        try controller.init(0, .{ .probe_interval_ms = 10, .stale_after_ms = 100_000, .retry_interval_ms = 5 }, .dual);
+        defer controller.cancel(&core);
+        var out: [1_280]u8 = undefined;
+        const ping_id = try message.RequestId.init(&.{1});
+        const probe = (try controller.startNext(&core, &out, ping_id, 10, &sealEntropy(1))).?;
+        try std.testing.expectEqual(old_peer, probe.peer);
+
+        const new_address = test_support.address4(198, 51, 100, 9, 9_500);
+        const moved = try enr.Record.create(&key, 2, new_address);
+        var remote: Engine = undefined;
+        try remote.init(std.testing.allocator, key, moved, test_support.engineConfig());
+        defer remote.deinit(std.testing.allocator);
+        var to_core: [1_280]u8 = undefined;
+        var to_remote: [1_280]u8 = undefined;
+        var scratch: Engine.Scratch = .{};
+        var remote_scratch: Engine.Scratch = .{};
+        const request: message.Message = .{ .ping = .{ .request_id = try .init(&.{7}), .enr_sequence = 2 } };
+        const cold = try remote.startCall(&to_core, local_peer, core.localRecord(), &request, 11, &sealEntropy(0x10));
+        const challenge = try core.receive(&to_remote, to_core[0..cold.packet_length], new_address, test_support.receiveArgs(11, 0x30), &scratch);
+        const handshake = try remote.receive(&to_core, to_remote[0..challenge.accepted.packet_length], local_peer.address, test_support.receiveArgs(12, 0x40), &remote_scratch);
+        const inbound = try core.receive(&to_remote, to_core[0..handshake.accepted.packet_length], new_address, test_support.receiveArgs(13, 0x50), &scratch);
+        try std.testing.expect(inbound.accepted.event == .request);
+        try std.testing.expect(!core.routing.contains(&old.node_id));
+
+        const pong = message.Message{ .pong = .{
+            .request_id = ping_id,
+            .enr_sequence = advertised_sequence,
+            .recipient_ip = .{ .ip4 = .{ 203, 1, 1, 1 } },
+            .recipient_port = 9_001,
+        } };
+        try respond(&core, &controller, &old, &pong, 14, 20);
+        try std.testing.expect(!core.routing.contains(&old.node_id));
+        try std.testing.expect(controller.pending == null);
+        try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    }
+}
+
+test "NODES to an ENR fetch in flight does not bring back an entry its newer record superseded" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const old = try record(2, 1);
+    const peer = test_support.endpoint(&old);
+    _ = try core.confirmPeer(&peer, &old, 0);
+    for (1..RoutingTable.bucket_subnet_limit + 1) |salt| {
+        var id = old.node_id;
+        id[31] ^= @intCast(salt);
+        const address = test_support.address4(198, 51, 100, @intCast(salt), 9_000);
+        _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 5, .outgoing);
+    }
+    test_support.installSession(&core, peer, 0x55);
+    var controller: Maintenance = undefined;
+    try controller.init(0, testConfig(), .dual);
+    defer controller.cancel(&core);
+    var out: [1_280]u8 = undefined;
+    const ping_id = try message.RequestId.init(&.{1});
+    const probe = (try controller.startNext(&core, &out, ping_id, 10, &sealEntropy(1))).?;
+    try std.testing.expectEqual(peer, probe.peer);
+    const pong = message.Message{ .pong = .{
+        .request_id = ping_id,
+        .enr_sequence = 3,
+        .recipient_ip = .{ .ip4 = .{ 203, 1, 1, 1 } },
+        .recipient_port = 9_001,
+    } };
+    try respond(&core, &controller, &old, &pong, 11, 20);
+    const nodes_id = try message.RequestId.init(&.{2});
+    const fetch = (try controller.startNext(&core, &out, nodes_id, 11, &sealEntropy(2))).?;
+    try std.testing.expectEqual(peer, fetch.peer);
+
+    const full = test_support.address4(198, 51, 100, 9, 9_500);
+    try std.testing.expectError(error.AddressLimit, core.routing.upsertContact(&.{ .node_id = old.node_id, .address = full }, &test_support.fakeRecord(old.node_id, full, 2)));
+    try std.testing.expect(!core.routing.contains(&old.node_id));
+
+    const returned = try record(2, 3);
+    const raw = [_][]const u8{returned.slice()};
+    const nodes = message.Message{ .nodes = .{ .request_id = nodes_id, .total = 1, .enrs = &raw } };
+    try respond(&core, &controller, &returned, &nodes, 12, 21);
+    try std.testing.expect(!core.routing.contains(&old.node_id));
+    try std.testing.expect(controller.pending == null);
+    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+}

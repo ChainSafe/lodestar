@@ -354,6 +354,12 @@ fn onProbeResponse(
 ) void {
     const pending = &self.pending.?;
     std.debug.assert(pending.entry.peer.eql(&response.peer));
+    // Every probe targets a routing entry. One removed mid-call was superseded by its own
+    // newer record, and a reply to the old call must not bring it back.
+    if (!core.routing.contains(&response.peer.node_id)) {
+        if (response.matched.terminal) self.pending = null;
+        return;
+    }
     switch (pending.kind) {
         .ping => {
             std.debug.assert(response.matched.response == .pong);
