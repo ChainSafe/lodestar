@@ -393,6 +393,26 @@ describe("block commitment limit", () => {
     ],
   });
 
+  it("accepts a pre-Deneb block without consulting a blob schedule", () => {
+    const block = ssz.phase0.SignedBeaconBlock.defaultValue();
+    expect(validateBlockByRangeResponse(config, {startSlot: 0, count: 1, step: 1}, [block]).result).toHaveLength(1);
+  });
+
+  it("uses the bid commitments for a Gloas block", () => {
+    const gloasConfig = createChainForkConfig({
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+      BLOB_SCHEDULE: [{EPOCH: 0, MAX_BLOBS_PER_BLOCK: 1}],
+    });
+    const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+    block.message.body.signedExecutionPayloadBid.message.blobKzgCommitments = [new Uint8Array(48), new Uint8Array(48)];
+    expect(() => validateBlockByRangeResponse(gloasConfig, {startSlot: 0, count: 1, step: 1}, [block])).toThrowError(
+      expect.objectContaining({
+        type: {code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS, slot: 0, count: 2, limit: 1},
+      })
+    );
+  });
+
   it("applies the blob schedule at the block's own slot", () => {
     const block = ssz.fulu.SignedBeaconBlock.defaultValue();
     const request = {startSlot: 0, count: 1, step: 1};
