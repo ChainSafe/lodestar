@@ -200,7 +200,7 @@ describe("gossip block validation", () => {
       expect(chain.seenBlockProposers.getConflictingBlockRoots(clockSlot, proposerIndex, blockRoot)).toEqual([]);
     });
 
-    it("verifies the proposer signature of a block whose root is known with another signature", async () => {
+    it("rejects a block whose root is known with another signature without verifying it", async () => {
       const forkTypes = gloasConfig.getForkTypes(clockSlot);
       const signedBlock = forkTypes.SignedBeaconBlock.defaultValue();
       signedBlock.message.slot = clockSlot;
@@ -220,13 +220,12 @@ describe("gossip block validation", () => {
       const conflictingHeader = signedBlockToSignedHeader(gloasConfig, conflictingBlock);
       conflictingHeader.signature = Buffer.alloc(96, 1);
       chain.seenBlockProposers.observeBlockRoot(clockSlot, proposerIndex, conflictingBlockRoot, conflictingHeader);
-      verifySignature.mockResolvedValue(false);
 
       await expectRejectedWithLodestarError(
         validateGossipBlock(gloasConfig, chain, conflictingBlock, ForkName.gloas),
         BlockErrorCode.PROPOSAL_SIGNATURE_INVALID
       );
-      expect(verifySignature).toHaveBeenCalledOnce();
+      expect(verifySignature).not.toHaveBeenCalled();
     });
 
     it("skips proposer signature verification of a block whose root is known with the same signature", async () => {

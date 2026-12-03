@@ -19,6 +19,15 @@ describe("SeenDataColumnSidecars", () => {
     expect(cache.isRepeatProposal(slot + 1, proposerIndex, 0, otherBlockRoot), "other slot").toBe(false);
   });
 
+  it("knows a column index only for the block root it was added with", () => {
+    const cache = new SeenDataColumnSidecars();
+    cache.add(slot, proposerIndex, 0, blockRoot);
+
+    expect(cache.isKnown(slot, proposerIndex, 0, blockRoot), "same block root").toBe(true);
+    expect(cache.isKnown(slot, proposerIndex, 0, otherBlockRoot), "other block root").toBe(false);
+    expect(cache.isKnown(slot, proposerIndex, 1, blockRoot), "other column index").toBe(false);
+  });
+
   it("keeps the first block root seen for a column index", () => {
     const cache = new SeenDataColumnSidecars();
     cache.add(slot, proposerIndex, 0, blockRoot);

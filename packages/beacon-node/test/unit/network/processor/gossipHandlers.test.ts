@@ -474,6 +474,17 @@ describe("fulu data column sidecar gossip", () => {
     expect(validateGossipFuluDataColumnSidecar).toHaveBeenCalledTimes(2);
   });
 
+  it("ignores the same sidecar again after its block input was pruned", async () => {
+    const {sendColumn} = setup();
+
+    await sendColumn(1, 0);
+    await expect(sendColumn(1, 0)).rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.ALREADY_KNOWN},
+    });
+    expect(validateGossipFuluDataColumnSidecar).toHaveBeenCalledTimes(1);
+  });
+
   it("accepts a sidecar of another block if the first one failed validation", async () => {
     const {sendColumn} = setup();
     vi.mocked(validateGossipFuluDataColumnSidecar).mockRejectedValueOnce(Error("invalid sidecar"));

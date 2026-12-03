@@ -379,6 +379,23 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       }
     }
 
+    // The block input may have been pruned before the block was imported
+    if (
+      chain.seenDataColumnSidecars.isKnown(
+        slot,
+        dataColumnBlockHeader.proposerIndex,
+        dataColumnSidecar.index,
+        blockRootHex
+      )
+    ) {
+      metrics?.peerDas.dataColumnSidecarProcessingSkip.inc();
+      throw new DataColumnSidecarGossipError(GossipAction.IGNORE, {
+        code: DataColumnSidecarErrorCode.ALREADY_KNOWN,
+        columnIndex: dataColumnSidecar.index,
+        slot,
+      });
+    }
+
     if (isRepeatColumnProposal(chain, dataColumnSidecar, blockRootHex)) {
       await observeRepeatColumnProposal(chain, dataColumnSidecar, blockRootHex);
       throw repeatColumnProposalError(dataColumnSidecar, blockRootHex);
