@@ -5,7 +5,7 @@ const ForkSeq = @import("config").ForkSeq;
 const Version = @import("gossipsub/protocol.zig").Version;
 
 pub const protocol_count = Protocol.count;
-const Bits = std.meta.Int(.unsigned, protocol_count);
+const Bits = @Int(.unsigned, protocol_count);
 
 pub const Set = struct {
     bits: Bits = 0,
