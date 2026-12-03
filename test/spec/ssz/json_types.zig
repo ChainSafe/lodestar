@@ -16,10 +16,11 @@ pub const ByteVector = ssz.ByteVectorType;
 pub const ByteList = ssz.ByteListType;
 pub const CompatibleUnion = ssz.CompatibleUnionType;
 
-/// Only used as an element: a list of `Byte` is a byte list.
+/// Only used as an element: a list of `Byte` is a byte list, and a vector a byte vector.
 pub const Byte = opaque {};
 
 pub fn Vector(comptime Element: type, comptime length: comptime_int) type {
+    if (Element == Byte) return ssz.ByteVectorType(length);
     if (ssz.isFixedType(Element)) return ssz.FixedVectorType(Element, length, .{});
     return ssz.VariableVectorType(Element, length);
 }

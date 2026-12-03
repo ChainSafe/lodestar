@@ -2,6 +2,8 @@ const std = @import("std");
 const ssz = @import("ssz");
 const hex = @import("hex");
 const Node = @import("persistent_merkle_tree").Node;
+const Gindex = @import("persistent_merkle_tree").Gindex;
+const proof = @import("persistent_merkle_tree").proof;
 const Allocator = std.mem.Allocator;
 
 fn containsUnion(comptime ST: type) bool {
@@ -78,10 +80,14 @@ const Fixture = struct {
     rejected: bool,
 };
 
-fn loadFixture(fixture_allocator: Allocator, file: []const u8) !Fixture {
+fn loadCase(fixture_allocator: Allocator, file: []const u8) !std.json.ObjectMap {
     const content = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, file, fixture_allocator, .limited(16 * 1024 * 1024));
     const parsed = try std.json.parseFromSlice(std.json.Value, fixture_allocator, content, .{});
-    const case = parsed.value.object;
+    return parsed.value.object;
+}
+
+fn loadFixture(fixture_allocator: Allocator, file: []const u8) !Fixture {
+    const case = try loadCase(fixture_allocator, file);
     return .{
         .value = case.get("value") orelse .null,
         .bytes = try decodeHex(fixture_allocator, case.get("serialized").?.string),
@@ -258,6 +264,79 @@ fn runLayout(comptime ST: type, backing_allocator: Allocator, file: []const u8) 
     if (comptime !containsUnion(ST) and @hasDecl(ST, "TreeView")) {
         try expectViewRoundTrip(ST, backing_allocator, fixture_allocator, &pool, node, fixture.bytes, &root);
     }
+}
+
+/// A valid document parses to the fixture's bytes and is written back unchanged.
+pub fn runJson(comptime ST: type, backing_allocator: Allocator, file: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(backing_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const case = try loadCase(allocator, file);
+    const document = try std.json.Stringify.valueAlloc(allocator, case.get("document").?, .{});
+
+    var scanner = std.json.Scanner.initCompleteInput(allocator, document);
+    var value = ST.init;
+    const parsed: anyerror!void = if (comptime ssz.isFixedType(ST))
+        ST.deserializeFromJson(&scanner, &value)
+    else
+        ST.deserializeFromJson(allocator, &scanner, &value);
+    if (!case.get("valid").?.bool) return expectInvalid(parsed);
+    try parsed;
+    try expectValueSerializesTo(ST, allocator, &value, try decodeHex(allocator, case.get("serialized").?.string));
+
+    var written = std.Io.Writer.Allocating.init(allocator);
+    var writer: std.json.Stringify = .{ .writer = &written.writer };
+    if (comptime ssz.isFixedType(ST)) try ST.serializeIntoJson(&writer, &value) else try ST.serializeIntoJson(allocator, &writer, &value);
+    try std.testing.expectEqualStrings(document, written.written());
+}
+
+pub fn runGindex(comptime ST: type, comptime path: []const u8, backing_allocator: Allocator, file: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(backing_allocator);
+    defer arena.deinit();
+    const case = try loadCase(arena.allocator(), file);
+    try expectGindex(case.get("gindex").?.string, ssz.getPathGindex(ST, path));
+}
+
+fn expectGindex(expected: []const u8, actual: Gindex) !void {
+    try std.testing.expectEqual(try std.fmt.parseInt(Gindex.Uint, expected, 10), @intFromEnum(actual));
+}
+
+/// A valid proof matches the one the library creates and rebuilds the root; an invalid one does not.
+pub fn runProof(comptime ST: type, comptime path: []const u8, backing_allocator: Allocator, file: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(backing_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const case = try loadCase(allocator, file);
+    const valid = case.get("valid").?.bool;
+    const gindex = ssz.getPathGindex(ST, path);
+    try expectGindex(case.get("index").?.string, gindex);
+
+    var pool = try Node.Pool.init(.{ .allocator = backing_allocator, .page_allocator = backing_allocator, .pool_size = 100_000 });
+    defer pool.deinit();
+    const tree = try ST.tree.deserializeFromBytes(&pool, try decodeHex(allocator, case.get("serialized").?.string));
+    defer pool.unref(tree);
+    const created = proof.createSingleProof(allocator, &pool, tree, gindex);
+
+    // Without a leaf, the value's tree has no node at the index.
+    const leaf_json = case.get("leaf") orelse {
+        return if (created) |_| error.ExpectedInvalidProof else |err| expectInvalid(err);
+    };
+    const leaf = try parseRoot(leaf_json.string);
+    const branch_json = case.get("branch").?.array.items;
+    const branch = try allocator.alloc([32]u8, branch_json.len);
+    for (branch, branch_json) |*node, json| node.* = try parseRoot(json.string);
+
+    if (valid) {
+        const single = try created;
+        try std.testing.expectEqual(leaf, single.leaf);
+        try std.testing.expectEqualSlices([32]u8, branch, single.witnesses);
+    }
+    const rebuilt = proof.createNodeFromSingleProof(&pool, gindex, leaf, branch) catch |err| {
+        return if (valid) err else expectInvalid(err);
+    };
+    defer pool.unref(rebuilt);
+    const root = try parseRoot(case.get("root").?.string);
+    try std.testing.expectEqual(valid, std.mem.eql(u8, &root, rebuilt.getRoot(&pool)));
 }
 
 test "expectInvalid should preserve resource errors" {

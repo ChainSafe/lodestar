@@ -26,7 +26,7 @@ import {
 export type SszTypeDescriptor = {
   kind: string;
   length: number;
-  limit: number;
+  limit?: number;
   elementType: SszTypeDescriptor;
   fields: {name: string; type: SszTypeDescriptor}[];
   activeFields: number[];
@@ -34,7 +34,7 @@ export type SszTypeDescriptor = {
 };
 
 export function getSszSpecTestType(descriptor: SszTypeDescriptor): Type<unknown> {
-  const {kind, length, limit} = descriptor;
+  const {kind, length, limit = 0} = descriptor;
   switch (kind) {
     case "Boolean":
       return new BooleanType();
@@ -61,6 +61,7 @@ export function getSszSpecTestType(descriptor: SszTypeDescriptor): Type<unknown>
     case "ByteList":
       return new ByteListType(limit);
     case "Vector": {
+      if (descriptor.elementType.kind === "Byte") return new ByteVectorType(length);
       const element = getSszSpecTestType(descriptor.elementType);
       return isBasicType(element)
         ? new VectorBasicType(element, length)

@@ -1,6 +1,15 @@
 const std = @import("std");
 const options = @import("spec_test_options");
 
+/// The function in json_test_case.zig that runs each fixture format. The other formats do not fit the
+/// library: it only has compact multiproofs, and `ssz_type_rejection` cases would be compile errors.
+const runners = std.StaticStringMap([]const u8).initComptime(.{
+    .{ "ssz", "run" },
+    .{ "ssz_json", "runJson" },
+    .{ "ssz_gindex", "runGindex" },
+    .{ "proof", "runProof" },
+});
+
 pub fn main(init: std.process.Init) !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
@@ -38,7 +47,7 @@ pub fn main(init: std.process.Init) !void {
     const index = try readJson(allocator, io, fixtures, "index.json");
     for (index.get("cases").?.array.items) |entry| {
         const path = entry.object.get("path").?.string;
-        if (!std.mem.startsWith(u8, path, "ssz/")) continue;
+        const runner = runners.get(std.mem.sliceTo(path, '/')) orelse continue;
         total += 1;
 
         const case = try readJson(allocator, io, fixtures, path);
@@ -51,9 +60,10 @@ pub fn main(init: std.process.Init) !void {
         try writer.print(
             \\    const path = try std.fs.path.join(std.testing.allocator, &.{{ options.spec_test_out_dir, "ssz", options.ssz_spec_test_version, "fixtures/{f}" }});
             \\    defer std.testing.allocator.free(path);
-            \\    try test_case.run(
-        , .{std.zig.fmtString(path)});
+            \\    try test_case.{s}(
+        , .{ std.zig.fmtString(path), runner });
         try writeType(writer, descriptor);
+        if (case.get("path")) |steps| try writePath(writer, steps.array.items);
         try writer.writeAll(", std.testing.allocator, path);\n}\n\n");
     }
     if (total == 0) return error.EmptyFixtures;
@@ -77,8 +87,36 @@ fn readJson(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, path: []c
 
 fn skipReason(case: std.json.ObjectMap, descriptor: std.json.ObjectMap) ?[]const u8 {
     if (case.contains("stricterThanSpec")) return "The fixture is stricter than the spec.";
-    if (std.mem.eql(u8, descriptor.get("kind").?.string, "Byte")) return "The library has no Byte type.";
+    const kind = descriptor.get("kind").?.string;
+    if (std.mem.eql(u8, kind, "Byte")) return "The library has no Byte type.";
+    if (std.mem.startsWith(u8, kind, "Progressive") and descriptor.contains("limit")) return "Progressive types have no limit in the spec.";
+
+    const steps = (case.get("path") orelse return null).array.items;
+    if (!case.contains("gindex") and !case.contains("index")) return "An invalid path is a compile error, or is valid when written as a dotted path.";
+    if (std.mem.eql(u8, kind, "CompatibleUnion")) return "ssz.getPathGindex does not step into a union.";
+    if (std.mem.eql(u8, kind, "ProgressiveContainer") and isMixin(steps[0])) return "ssz.getPathGindex does not name active fields.";
     return null;
+}
+
+fn isMixin(step: std.json.Value) bool {
+    return step == .object and step.object.contains("mixin");
+}
+
+/// Writes a fixture path as the dotted path `ssz.getPathGindex` takes. The only mixin left is the length.
+fn writePath(writer: *std.Io.Writer, steps: []const std.json.Value) !void {
+    try writer.writeAll(", \"");
+    for (steps, 0..) |step, i| {
+        if (i > 0) try writer.writeAll(".");
+        // `proof` fixtures wrap each step: {"field": "root"} or {"position": 3}.
+        const name = if (step == .object) step.object.values()[0] else step;
+        if (isMixin(step)) {
+            try writer.writeAll("length");
+        } else switch (name) {
+            .string, .number_string => |text| try writer.print("{f}", .{std.zig.fmtString(text)}),
+            else => return error.InvalidFixture,
+        }
+    }
+    try writer.writeAll("\"");
 }
 
 /// Writes the type a `typeDescriptor` declares, e.g. `types.List(types.Uint64, 8)`.
@@ -110,9 +148,7 @@ fn writeType(writer: *std.Io.Writer, descriptor: std.json.ObjectMap) !void {
         try writer.writeAll("})");
     } else {
         const element = descriptor.get("elementType");
-        // Progressive types have no capacity in the spec, so a declared limit is ignored.
-        const progressive = std.mem.startsWith(u8, kind, "Progressive");
-        const capacity = if (progressive) null else descriptor.get("length") orelse descriptor.get("limit");
+        const capacity = descriptor.get("length") orelse descriptor.get("limit");
         if (element == null and capacity == null) return;
 
         try writer.writeAll("(");
