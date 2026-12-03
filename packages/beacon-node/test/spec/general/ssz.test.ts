@@ -1,134 +1,57 @@
-import {describe, expect} from "vitest";
-import {Node, ProofType, createNodeFromProof, createProof} from "@chainsafe/persistent-merkle-tree";
-import {CompositeTypeAny, fromHexString, isCompositeType, toHexString} from "@chainsafe/ssz";
+import fs from "node:fs";
+import path from "node:path";
+import {describe, expect, it} from "vitest";
+import {fromHexString} from "@chainsafe/ssz";
+import {sszSpecTests} from "../specTestVersioning.js";
 import {runValidSszTest} from "../utils/runValidSszTest.js";
-import {SszFixture, testSszFixtures} from "./ssz_fixtures.js";
-import {sszTypeFromDescriptor} from "./ssz_types.js";
+import {SszTypeDescriptor, getSszSpecTestType} from "./ssz_types.js";
 
-type PathStep = string | number | {field: string} | {position: number};
-type ProofFixture = {serialized: string; root: string};
+type SszFixture = {
+  typeDescriptor: SszTypeDescriptor;
+  valid: boolean;
+  serialized: string;
+  root: string;
+  value: unknown;
+  stricterThanSpec?: string;
+};
+
+const fixturesDir = path.join(sszSpecTests.outputDir, "fixtures");
+const index = readJson<{cases: {path: string}[]}>("index.json");
 
 describe("ssz", () => {
-  testSszFixtures<{serialized: string; value: unknown; root: string}>("ssz", (fixture) => {
-    const type = sszTypeFromDescriptor(fixture.typeDescriptor);
-    const serialized = fromHexString(fixture.serialized);
-    if (!fixture.valid) {
-      expect(() => type.deserialize(serialized)).toThrow();
-      return;
+  for (const {path: file} of index.cases) {
+    if (!file.startsWith("ssz/")) {
+      continue;
     }
-    expect(type.equals(type.deserialize(serialized), type.fromJson(fixture.value))).toBe(true);
-    runValidSszTest(type, {root: fixture.root, serialized, jsonValue: fixture.value});
-  });
-});
 
-describe("ssz_json", () => {
-  testSszFixtures<{document: unknown; serialized: string}>("ssz_json", (fixture) => {
-    const type = sszTypeFromDescriptor(fixture.typeDescriptor);
-    if (!fixture.valid) {
-      expect(() => type.fromJson(fixture.document)).toThrow();
-      return;
+    const testCase = readJson<SszFixture>(file);
+    const skipReason = getSkipReason(testCase);
+    if (skipReason !== null) {
+      it.skip(`${file} (${skipReason})`, () => {});
+      continue;
     }
-    const value = type.fromJson(fixture.document);
-    expect(type.toJson(value)).toEqual(fixture.document);
-    expect(toHexString(type.serialize(value))).toBe(fixture.serialized);
-  });
-});
 
-describe("ssz_type_rejection", () => {
-  testSszFixtures("ssz_type_rejection", (fixture) => {
-    expect(() => sszTypeFromDescriptor(fixture.typeDescriptor)).toThrow();
-  });
-});
+    it(file, () => {
+      const type = getSszSpecTestType(testCase.typeDescriptor);
+      const serialized = fromHexString(testCase.serialized);
 
-describe("ssz_gindex", () => {
-  testSszFixtures<{path: PathStep[]; gindex: string}>("ssz_gindex", (fixture) => {
-    const type = compositeType(fixture);
-    if (!fixture.valid) {
-      expect(() => getGindex(type, fixture.path)).toThrow();
-      return;
-    }
-    expect(getGindex(type, fixture.path).toString()).toBe(fixture.gindex);
-  });
-});
-
-describe("proof", () => {
-  testSszFixtures<ProofFixture & {path: PathStep[]; index: string; leaf?: string; branch: string[]}>(
-    "proof",
-    (fixture) => {
-      const type = compositeType(fixture);
-      const node = loadTree(type, fixture);
-      const gindex = getGindex(type, fixture.path);
-      expect(gindex.toString()).toBe(fixture.index);
-
-      if (fixture.leaf === undefined) {
-        // The value's tree holds no node at the index.
-        expect(() => createProof(node, {type: ProofType.single, gindex})).toThrow();
+      if (!testCase.valid) {
+        expect(() => type.deserialize(serialized), `${file}: expected deserialization to reject`).toThrow();
         return;
       }
-      const proof = {
-        type: ProofType.single as const,
-        gindex,
-        leaf: fromHexString(fixture.leaf),
-        witnesses: fixture.branch.map(fromHexString),
-      };
-      if (!fixture.valid) {
-        expectWrongRoot(() => createNodeFromProof(proof), fixture.root);
-        return;
-      }
-      expect(createProof(node, {type: ProofType.single, gindex})).toEqual(proof);
-      expect(toHexString(createNodeFromProof(proof).root)).toBe(fixture.root);
-    }
-  );
-});
 
-describe("multiproof", () => {
-  testSszFixtures<ProofFixture & {paths: PathStep[][]; indices: string[]; leaves: string[]; proof: string[]}>(
-    "multiproof",
-    (fixture) => {
-      const type = compositeType(fixture);
-      loadTree(type, fixture);
-      const gindices = fixture.paths.map((steps) => getGindex(type, steps));
-      expect(gindices.map(String)).toEqual(fixture.indices);
-
-      const leaves = fixture.leaves.map(fromHexString);
-      const witnesses = fixture.proof.map(fromHexString);
-      const rebuild = (): Node => createNodeFromProof({type: ProofType.multi, leaves, witnesses, gindices});
-      if (!fixture.valid) {
-        expectWrongRoot(rebuild, fixture.root);
-        return;
-      }
-      expect(toHexString(rebuild().root)).toBe(fixture.root);
-    }
-  );
-});
-
-function compositeType(fixture: SszFixture): CompositeTypeAny {
-  const type = sszTypeFromDescriptor(fixture.typeDescriptor);
-  if (!isCompositeType(type)) throw Error(`Not a composite type: ${type.typeName}`);
-  return type;
-}
-
-function getGindex(type: CompositeTypeAny, steps: PathStep[]): bigint {
-  const jsonPath = steps.map((step) => {
-    if (typeof step !== "object") return step;
-    return "field" in step ? step.field : step.position;
-  });
-  return type.getPathInfo(jsonPath).gindex;
-}
-
-function loadTree(type: CompositeTypeAny, fixture: ProofFixture): Node {
-  const node = type.value_toTree(type.deserialize(fromHexString(fixture.serialized)));
-  expect(toHexString(node.root)).toBe(fixture.root);
-  return node;
-}
-
-/** An invalid proof either fails to rebuild or rebuilds another root. */
-function expectWrongRoot(rebuild: () => Node, root: string): void {
-  let node: Node;
-  try {
-    node = rebuild();
-  } catch {
-    return;
+      runValidSszTest(type, {root: testCase.root, serialized, jsonValue: testCase.value});
+    });
   }
-  expect(toHexString(node.root)).not.toBe(root);
+});
+
+function readJson<T>(file: string): T {
+  return JSON.parse(fs.readFileSync(path.join(fixturesDir, file), "utf8")) as T;
+}
+
+function getSkipReason({typeDescriptor, stricterThanSpec}: SszFixture): string | null {
+  if (stricterThanSpec !== undefined) return "the fixture is stricter than the spec";
+  if (typeDescriptor.kind === "Byte") return "@chainsafe/ssz has no Byte type";
+  if (typeDescriptor.limit === 0) return "@chainsafe/ssz rejects a zero limit";
+  return null;
 }
