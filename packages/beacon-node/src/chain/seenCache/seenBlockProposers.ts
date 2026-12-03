@@ -44,7 +44,12 @@ export class SeenBlockProposers {
     return this.signedBlockHeadersBySlot.get(blockSlot)?.get(proposerIndex)?.has(blockRoot) === true;
   }
 
-  hasBlockSignature(blockSlot: Slot, proposerIndex: ValidatorIndex, blockRoot: RootHex, signature: Uint8Array): boolean {
+  hasBlockSignature(
+    blockSlot: Slot,
+    proposerIndex: ValidatorIndex,
+    blockRoot: RootHex,
+    signature: Uint8Array
+  ): boolean {
     const signedBlockHeader = this.signedBlockHeadersBySlot.get(blockSlot)?.get(proposerIndex)?.get(blockRoot);
     return signedBlockHeader !== undefined && byteArrayEquals(signedBlockHeader.signature, signature);
   }

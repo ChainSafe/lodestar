@@ -1081,12 +1081,10 @@ async function runBeaconBlockRepeatProposal(
   if (recorded) {
     // observeBlockRoot runs only after the proposer signature is verified, so hasBlockRoot(root)
     // being true is the handler's proof the signature was checked (the 2nd distinct block)
-    seenBlockProposers.observeBlockRoot(
-      signedBlock.message.slot,
-      signedBlock.message.proposerIndex,
-      blockRootHex,
-      {...ssz.phase0.SignedBeaconBlockHeader.defaultValue(), signature: recordedSignature}
-    );
+    seenBlockProposers.observeBlockRoot(signedBlock.message.slot, signedBlock.message.proposerIndex, blockRootHex, {
+      ...ssz.phase0.SignedBeaconBlockHeader.defaultValue(),
+      signature: recordedSignature,
+    });
   }
 
   const processBlock = vi.fn().mockResolvedValue(undefined);
