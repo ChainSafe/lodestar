@@ -128,16 +128,16 @@ test "chunked progressive tree reads should expand implicit zeros and reject pla
     defer pool.deinit();
 
     // 50 chunks reach subtree 3, which a zero contents root leaves implicit.
-    const zeros = try pool.createBranch(@enumFromInt(0), try pool.createLeafFromUint(200));
+    const zeros = try pool.createBranch(@fromBackingInt(0), try pool.createLeafFromUint(200));
     defer pool.unref(zeros);
     var out: Chunked.Type = .empty;
     defer out.deinit(allocator);
     try Chunked.tree.toValue(allocator, zeros, &pool, &out);
-    try std.testing.expectEqualSlices(u64, &([_]u64{0} ** 200), out.items);
+    try std.testing.expectEqualSlices(u64, &(@as([200]u64, @splat(0))), out.items);
     var bytes: [1600]u8 = @splat(0xff);
     const size = try Chunked.tree.serializeIntoBytes(zeros, &pool, &bytes);
     try std.testing.expectEqual(bytes.len, size);
-    try std.testing.expectEqualSlices(u8, &([_]u8{0} ** 1600), &bytes);
+    try std.testing.expectEqualSlices(u8, &(@as([1600]u8, @splat(0))), &bytes);
 
     var value: Plain.Type = .empty;
     defer value.deinit(allocator);
@@ -189,12 +189,12 @@ test "memory_safety: chunked progressive tree.toValue should reject malformed tr
     defer pool.deinit();
 
     const bad_terminator = try pool.createLeafFromUint(1);
-    const contents = try pool.createBranch(@enumFromInt(0), bad_terminator);
+    const contents = try pool.createBranch(@fromBackingInt(0), bad_terminator);
     const bad_root = try pool.createBranch(contents, try pool.createLeafFromUint(1));
     defer pool.unref(bad_root);
 
     const huge_root = try pool.createBranch(
-        @enumFromInt(0),
+        @fromBackingInt(0),
         try pool.createLeafFromUint(std.math.maxInt(usize)),
     );
     defer pool.unref(huge_root);
@@ -389,7 +389,7 @@ test "fixed progressive list tree size should reject a length over the limit" {
     defer pool.deinit();
 
     const length_leaf = try pool.createLeafFromUint(std.math.maxInt(usize) / 8 + 1);
-    const root = try pool.createBranch(@enumFromInt(0), length_leaf);
+    const root = try pool.createBranch(@fromBackingInt(0), length_leaf);
     defer pool.unref(root);
 
     try std.testing.expectError(error.LengthOverLimit, List.tree.serializedSize(root, &pool));
@@ -456,7 +456,7 @@ test "memory_safety: progressive list tree.toValue should reject a leaf contents
     });
     defer pool.deinit();
 
-    const invalid_contents = try pool.createLeaf(&([_]u8{0} ** 32));
+    const invalid_contents = try pool.createLeaf(&(@as([32]u8, @splat(0))));
     errdefer pool.unref(invalid_contents);
     const length = try pool.createLeafFromUint(2);
     errdefer pool.unref(length);
@@ -581,20 +581,20 @@ test "fixed progressive tree serialization checks terminators and expands implic
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 64 });
     defer pool.deinit();
     const length = try pool.createLeafFromUint(65);
-    const root = try pool.createBranch(@enumFromInt(0), length);
+    const root = try pool.createBranch(@fromBackingInt(0), length);
     defer pool.unref(root);
     var out: [65]u8 = @splat(0xff);
     try std.testing.expectEqual(out.len, try List.tree.serializeIntoBytes(root, &pool, &out));
-    try std.testing.expectEqual([_]u8{0} ** 65, out);
+    try std.testing.expectEqual(@as([65]u8, @splat(0)), out);
 
     const bad_terminator = try pool.createLeafFromUint(1);
-    const contents = try pool.createBranch(@enumFromInt(0), bad_terminator);
+    const contents = try pool.createBranch(@fromBackingInt(0), bad_terminator);
     const bad_root = try pool.createBranch(contents, try pool.createLeafFromUint(1));
     defer pool.unref(bad_root);
     try std.testing.expectError(error.InvalidTerminatorNode, List.tree.serializeIntoBytes(bad_root, &pool, &out));
 }
 
-test "progressive list hashing streams packed and composite values without allocation" {
+test "progressive list hashing streams packed and composite values" {
     const allocator = std.testing.allocator;
     const Pair = FixedContainerType(struct { a: UintType(64), b: UintType(64) });
     inline for (.{ UintType(8), UintType(64), BoolType(), Pair }) |Element| {
@@ -633,13 +633,11 @@ fn expectStreamingProgressiveHash(comptime ST: type, value: *const ST.Type) !voi
     const bytes = try allocator.alloc(u8, ST.serializedSize(value));
     defer allocator.free(bytes);
     _ = ST.serializeIntoBytes(value, bytes);
-    var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
     var actual: [32]u8 = undefined;
-    try ST.hashTreeRoot(failing.allocator(), value, &actual);
+    try ST.hashTreeRoot(value, &actual);
     try std.testing.expectEqualSlices(u8, root.getRoot(&pool), &actual);
-    try ST.serialized.hashTreeRoot(failing.allocator(), bytes, &actual);
+    try ST.serialized.hashTreeRoot(bytes, &actual);
     try std.testing.expectEqualSlices(u8, root.getRoot(&pool), &actual);
-    try std.testing.expect(!failing.has_induced_failure);
 }
 
 test "progressive tree construction streams packed and nested values" {
@@ -679,7 +677,7 @@ fn expectStreamingProgressiveConstruction(comptime ST: type, value: *const ST.Ty
     defer allocator.free(bytes);
     _ = ST.serializeIntoBytes(value, bytes);
     var expected: [32]u8 = undefined;
-    try ST.hashTreeRoot(allocator, value, &expected);
+    try ST.hashTreeRoot(value, &expected);
     var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = failing.allocator(), .pool_size = 8192 });
     defer pool.deinit();
@@ -723,7 +721,7 @@ test "memory_safety: progressive streaming decoder cleans up malformed elements 
         };
         const root = try Outer.tree.deserializeFromBytes(&pool, bytes[0..len]);
         var expected: [32]u8 = undefined;
-        try Outer.hashTreeRoot(allocator, &value, &expected);
+        try Outer.hashTreeRoot(&value, &expected);
         try std.testing.expectEqualSlices(u8, &expected, root.getRoot(&pool));
         pool.unref(root);
         try std.testing.expectEqual(baseline, pool.getNodesInUse());
@@ -803,7 +801,7 @@ test "progressive tree reads should reject a nonzero terminator" {
         const good = try List.tree.fromValue(&pool, &value);
         defer pool.unref(good);
         const bad_leaf = try pool.createLeafFromUint(1);
-        const bad = try good.setNode(&pool, @enumFromInt(5), bad_leaf);
+        const bad = try good.setNode(&pool, @fromBackingInt(5), bad_leaf);
         defer pool.unref(bad);
         var out = List.default_value;
         defer List.deinit(allocator, &out);
@@ -913,7 +911,7 @@ test "FixedProgressiveListType zeros should build a canonical sparse spine witho
             try expected.resize(allocator, len);
             @memset(expected.items, 0);
             var hash: [32]u8 = undefined;
-            try List.hashTreeRoot(allocator, &expected, &hash);
+            try List.hashTreeRoot(&expected, &hash);
             try std.testing.expectEqualSlices(u8, &hash, root.getRoot(&pool));
             try std.testing.expectEqual(len, try List.tree.length(root, &pool));
             pool.unref(root);
@@ -940,7 +938,7 @@ test "memory_safety: FixedProgressiveListType fromNodes should borrow element ro
         defer source.deinit();
         const source_root = (try source.hashTreeRoot()).*;
         var expected_root: [32]u8 = undefined;
-        try After.hashTreeRoot(allocator, &value, &expected_root);
+        try After.hashTreeRoot(&value, &expected_root);
         const source_count = pool.getNodesInUse();
         var saw_failure = false;
         for (0..130) |available| {
@@ -961,7 +959,7 @@ test "memory_safety: FixedProgressiveListType fromNodes should borrow element ro
             pool.free(held.items);
             const migrated = try After.TreeView.init(allocator, &pool, root);
             try std.testing.expectEqualSlices(u8, &expected_root, try migrated.hashTreeRoot());
-            try std.testing.expectEqual(first, try root.getNode(&pool, @enumFromInt(4)));
+            try std.testing.expectEqual(first, try root.getNode(&pool, @fromBackingInt(4)));
             migrated.deinit();
             try std.testing.expectEqual(source_count, pool.getNodesInUse());
             try std.testing.expect(saw_failure);
@@ -999,7 +997,7 @@ test "progressive limits should reject longer inputs before allocating" {
     var pool = try Node.Pool.init(.{ .allocator = std.testing.allocator, .page_allocator = std.testing.allocator, .pool_size = 16 });
     defer pool.deinit();
     const leaf = try pool.createLeafFromUint(2);
-    const root = try pool.createBranch(@enumFromInt(0), leaf);
+    const root = try pool.createBranch(@fromBackingInt(0), leaf);
     defer pool.unref(root);
     inline for (.{ Fixed, Variable }) |ST| try std.testing.expectError(error.LengthOverLimit, ST.tree.length(root, &pool));
 
@@ -1023,8 +1021,8 @@ test "progressive limits should not change merkleization or serialization" {
     try value.appendSlice(allocator, &.{ 1, 2, 3 });
     var limited_root: [32]u8 = undefined;
     var unlimited_root: [32]u8 = undefined;
-    try Limited.hashTreeRoot(allocator, &value, &limited_root);
-    try Unlimited.hashTreeRoot(allocator, &value, &unlimited_root);
+    try Limited.hashTreeRoot(&value, &limited_root);
+    try Unlimited.hashTreeRoot(&value, &unlimited_root);
     try std.testing.expectEqualSlices(u8, &unlimited_root, &limited_root);
 
     var bytes: [3]u8 = undefined;

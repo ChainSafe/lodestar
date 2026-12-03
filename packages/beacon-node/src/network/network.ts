@@ -442,14 +442,14 @@ export class Network implements INetwork {
   }
 
   async publishVoluntaryExit(voluntaryExit: phase0.SignedVoluntaryExit): Promise<number> {
-    const epoch = voluntaryExit.message.epoch;
-    const boundary = this.config.getForkBoundaryAtEpoch(epoch);
+    // An exit stays valid indefinitely but peers unsubscribe from the topics of previous forks
+    const boundary = this.config.getForkBoundaryAtEpoch(this.clock.currentEpoch);
 
     return this.publishGossip<GossipType.voluntary_exit>({type: GossipType.voluntary_exit, boundary}, voluntaryExit);
   }
 
   async publishBlsToExecutionChange(blsToExecutionChange: capella.SignedBLSToExecutionChange): Promise<number> {
-    const publishChanges = [];
+    const publishChanges: Promise<number>[] = [];
     for (const boundary of getActiveForkBoundaries(this.config, this.clock.currentEpoch)) {
       const fork = ForkSeq[boundary.fork];
 
@@ -465,12 +465,16 @@ export class Network implements INetwork {
     if (publishChanges.length === 0) {
       throw Error("No capella+ fork active yet to publish blsToExecutionChange");
     }
-    return Promise.any(publishChanges);
+    try {
+      return await Promise.any(publishChanges);
+    } finally {
+      await Promise.allSettled(publishChanges);
+    }
   }
 
   async publishProposerSlashing(proposerSlashing: phase0.ProposerSlashing): Promise<number> {
-    const epoch = computeEpochAtSlot(Number(proposerSlashing.signedHeader1.message.slot as bigint));
-    const boundary = this.config.getForkBoundaryAtEpoch(epoch);
+    // The slashed headers can be from a previous fork but peers unsubscribe from the topics of previous forks
+    const boundary = this.config.getForkBoundaryAtEpoch(this.clock.currentEpoch);
 
     return this.publishGossip<GossipType.proposer_slashing>(
       {type: GossipType.proposer_slashing, boundary},
@@ -479,8 +483,8 @@ export class Network implements INetwork {
   }
 
   async publishAttesterSlashing(attesterSlashing: AttesterSlashing): Promise<number> {
-    const epoch = computeEpochAtSlot(Number(attesterSlashing.attestation1.data.slot as bigint));
-    const boundary = this.config.getForkBoundaryAtEpoch(epoch);
+    // The slashed attestations can be from a previous fork but peers unsubscribe from the topics of previous forks
+    const boundary = this.config.getForkBoundaryAtEpoch(this.clock.currentEpoch);
 
     return this.publishGossip<GossipType.attester_slashing>(
       {type: GossipType.attester_slashing, boundary},
@@ -614,7 +618,8 @@ export class Network implements INetwork {
         request
       ),
       request,
-      this.chain.serializedCache
+      this.chain.serializedCache,
+      () => this.reportInvalidResponse(peerId)
     );
   }
 
@@ -629,7 +634,8 @@ export class Network implements INetwork {
       ),
       request.length,
       responseSszTypeByMethod[ReqRespMethod.BeaconBlocksByRoot],
-      this.chain.serializedCache
+      this.chain.serializedCache,
+      () => this.reportInvalidResponse(peerId)
     );
   }
 
@@ -641,28 +647,32 @@ export class Network implements INetwork {
       this.sendReqRespRequest(peerId, ReqRespMethod.BeaconBlocksByHead, [Version.V1], request),
       Math.min(request.count, this.config.MAX_REQUEST_BLOCKS_DENEB),
       responseSszTypeByMethod[ReqRespMethod.BeaconBlocksByHead],
-      this.chain.serializedCache
+      this.chain.serializedCache,
+      () => this.reportInvalidResponse(peerId)
     );
   }
 
   async sendLightClientBootstrap(peerId: PeerIdStr, request: Root): Promise<LightClientBootstrap> {
     return collectExactOneTyped(
       this.sendReqRespRequest(peerId, ReqRespMethod.LightClientBootstrap, [Version.V1], request),
-      responseSszTypeByMethod[ReqRespMethod.LightClientBootstrap]
+      responseSszTypeByMethod[ReqRespMethod.LightClientBootstrap],
+      () => this.reportInvalidResponse(peerId)
     );
   }
 
   async sendLightClientOptimisticUpdate(peerId: PeerIdStr): Promise<LightClientOptimisticUpdate> {
     return collectExactOneTyped(
       this.sendReqRespRequest(peerId, ReqRespMethod.LightClientOptimisticUpdate, [Version.V1], null),
-      responseSszTypeByMethod[ReqRespMethod.LightClientOptimisticUpdate]
+      responseSszTypeByMethod[ReqRespMethod.LightClientOptimisticUpdate],
+      () => this.reportInvalidResponse(peerId)
     );
   }
 
   async sendLightClientFinalityUpdate(peerId: PeerIdStr): Promise<LightClientFinalityUpdate> {
     return collectExactOneTyped(
       this.sendReqRespRequest(peerId, ReqRespMethod.LightClientFinalityUpdate, [Version.V1], null),
-      responseSszTypeByMethod[ReqRespMethod.LightClientFinalityUpdate]
+      responseSszTypeByMethod[ReqRespMethod.LightClientFinalityUpdate],
+      () => this.reportInvalidResponse(peerId)
     );
   }
 
@@ -673,7 +683,9 @@ export class Network implements INetwork {
     return collectMaxResponseTyped(
       this.sendReqRespRequest(peerId, ReqRespMethod.LightClientUpdatesByRange, [Version.V1], request),
       request.count,
-      responseSszTypeByMethod[ReqRespMethod.LightClientUpdatesByRange]
+      responseSszTypeByMethod[ReqRespMethod.LightClientUpdatesByRange],
+      undefined,
+      () => this.reportInvalidResponse(peerId)
     );
   }
 
@@ -684,7 +696,9 @@ export class Network implements INetwork {
     return collectMaxResponseTyped(
       this.sendReqRespRequest(peerId, ReqRespMethod.DataColumnSidecarsByRange, [Version.V1], request),
       request.count * request.columns.length,
-      responseSszTypeByMethod[ReqRespMethod.DataColumnSidecarsByRange]
+      responseSszTypeByMethod[ReqRespMethod.DataColumnSidecarsByRange],
+      undefined,
+      () => this.reportInvalidResponse(peerId)
     );
   }
 
@@ -696,7 +710,8 @@ export class Network implements INetwork {
       this.sendReqRespRequest(peerId, ReqRespMethod.DataColumnSidecarsByRoot, [Version.V1], request),
       request.reduce((total, {columns}) => total + columns.length, 0),
       responseSszTypeByMethod[ReqRespMethod.DataColumnSidecarsByRoot],
-      this.chain.serializedCache
+      this.chain.serializedCache,
+      () => this.reportInvalidResponse(peerId)
     );
   }
 
@@ -707,7 +722,9 @@ export class Network implements INetwork {
     return collectMaxResponseTyped(
       this.sendReqRespRequest(peerId, ReqRespMethod.ExecutionPayloadEnvelopesByRange, [Version.V1], request),
       request.count,
-      responseSszTypeByMethod[ReqRespMethod.ExecutionPayloadEnvelopesByRange]
+      responseSszTypeByMethod[ReqRespMethod.ExecutionPayloadEnvelopesByRange],
+      undefined,
+      () => this.reportInvalidResponse(peerId)
     );
   }
 
@@ -719,8 +736,17 @@ export class Network implements INetwork {
       this.sendReqRespRequest(peerId, ReqRespMethod.ExecutionPayloadEnvelopesByRoot, [Version.V1], request),
       request.length,
       responseSszTypeByMethod[ReqRespMethod.ExecutionPayloadEnvelopesByRoot],
-      this.chain.serializedCache
+      this.chain.serializedCache,
+      () => this.reportInvalidResponse(peerId)
     );
+  }
+
+  private async reportInvalidResponse(peerId: PeerIdStr): Promise<void> {
+    try {
+      await this.core.reportPeer(peerId, PeerAction.LowToleranceError, "InvalidResponseSsz");
+    } catch (error) {
+      this.logger.debug("Failed to report invalid response", {peerId}, error as Error);
+    }
   }
 
   private sendReqRespRequest<Req>(

@@ -1,5 +1,4 @@
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const types = @import("consensus_types");
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
@@ -12,7 +11,6 @@ const getBeaconProposer = @import("../cache/get_beacon_proposer.zig").getBeaconP
 
 pub fn processBlockHeader(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     epoch_cache: *const EpochCache,
     state: *BeaconState(fork),
     comptime block_type: BlockType,
@@ -45,7 +43,7 @@ pub fn processBlockHeader(
     }
 
     var body_root: [32]u8 = undefined;
-    try block.body().hashTreeRoot(allocator, &body_root);
+    try block.body().hashTreeRoot(&body_root);
     // cache current block as the new latest block
     const latest_block_header: BeaconBlockHeader = .{
         .slot = slot,

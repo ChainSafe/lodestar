@@ -83,7 +83,7 @@ test "memory_safety: progressive bit list tree.fromValue reclaims unpublished no
     try expectProgressiveFromValuePoolExhaustionReclaimsNodes(Bits, &value, 32);
 }
 
-test "progressive bitlist hashing streams delimiter boundaries without allocation" {
+test "progressive bitlist hashing streams delimiter boundaries" {
     const allocator = std.testing.allocator;
     const Bits = ProgressiveBitListType(.{});
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 8192 });
@@ -99,18 +99,16 @@ test "progressive bitlist hashing streams delimiter boundaries without allocatio
         defer allocator.free(bytes_before);
         const root = try Bits.tree.fromValue(&pool, &value);
         defer pool.unref(root);
-        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
         var actual: [32]u8 = undefined;
-        try Bits.hashTreeRoot(failing.allocator(), &value, &actual);
+        try Bits.hashTreeRoot(&value, &actual);
         try std.testing.expectEqualSlices(u8, root.getRoot(&pool), &actual);
-        try Bits.serialized.hashTreeRoot(failing.allocator(), bytes, &actual);
+        try Bits.serialized.hashTreeRoot(bytes, &actual);
         try std.testing.expectEqualSlices(u8, root.getRoot(&pool), &actual);
         try std.testing.expectEqualSlices(u8, bytes_before, bytes);
-        try std.testing.expect(!failing.has_induced_failure);
     }
     var actual: [32]u8 = undefined;
-    try std.testing.expectError(error.InvalidSize, Bits.serialized.hashTreeRoot(allocator, &.{}, &actual));
-    try std.testing.expectError(error.noPaddingBit, Bits.serialized.hashTreeRoot(allocator, &.{0}, &actual));
+    try std.testing.expectError(error.InvalidSize, Bits.serialized.hashTreeRoot(&.{}, &actual));
+    try std.testing.expectError(error.noPaddingBit, Bits.serialized.hashTreeRoot(&.{0}, &actual));
 }
 
 test "progressive bitlist tree construction streams delimiter boundaries" {
@@ -126,7 +124,7 @@ test "progressive bitlist tree construction streams delimiter boundaries" {
         const bytes_before = try allocator.dupe(u8, bytes);
         defer allocator.free(bytes_before);
         var expected: [32]u8 = undefined;
-        try Bits.hashTreeRoot(allocator, &value, &expected);
+        try Bits.hashTreeRoot(&value, &expected);
         var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
         var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = failing.allocator(), .pool_size = 8192 });
         defer pool.deinit();
@@ -191,7 +189,7 @@ test "memory_safety: progressive bitlist tree reads should reject malformed term
         const good = try Bits.tree.fromValue(&pool, &source);
         defer pool.unref(good);
         const bad_leaf = try pool.createLeafFromUint(1);
-        const terminator: @import("persistent_merkle_tree").Gindex = @enumFromInt(@as(u64, if (len == 0) 2 else if (len <= 256) 5 else 11));
+        const terminator: @import("persistent_merkle_tree").Gindex = @fromBackingInt(@as(u64, if (len == 0) 2 else if (len <= 256) 5 else 11));
         const bad = try good.setNode(&pool, terminator, bad_leaf);
         defer pool.unref(bad);
         var out = Bits.default_value;

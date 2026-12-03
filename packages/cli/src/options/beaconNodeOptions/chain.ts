@@ -25,7 +25,6 @@ export type ChainArgs = {
   "chain.preaggregateSlotDistance"?: number;
   "chain.singleAttestationIgnoreProposalDuty"?: boolean;
   "chain.attDataCacheSlotDistance"?: number;
-  "chain.computeUnrealized"?: boolean;
   "chain.fastConfirmation"?: boolean;
   "chain.maxSkipSlots"?: number;
   "chain.disableProposerSlashings"?: boolean;
@@ -68,7 +67,6 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs): IBeaconNodeOpti
     preaggregateSlotDistance: args["chain.preaggregateSlotDistance"],
     singleAttestationIgnoreProposalDuty: args["chain.singleAttestationIgnoreProposalDuty"],
     attDataCacheSlotDistance: args["chain.attDataCacheSlotDistance"],
-    computeUnrealized: args["chain.computeUnrealized"],
     fastConfirmation: args["chain.fastConfirmation"],
     maxSkipSlots: args["chain.maxSkipSlots"],
     disableProposerSlashings: args["chain.disableProposerSlashings"],
@@ -249,14 +247,6 @@ Will double processing times. Use only for debugging purposes.",
     group: "chain",
   },
 
-  "chain.computeUnrealized": {
-    hidden: true,
-    type: "boolean",
-    description: "Compute unrealized checkpoints and use it in fork choice or not",
-    defaultDescription: String(defaultOptions.chain.computeUnrealized),
-    group: "chain",
-  },
-
   "chain.fastConfirmation": {
     type: "boolean",
     description: "Enable Fast Confirmation Rule for faster block confirmation",
@@ -315,7 +305,8 @@ Will double processing times. Use only for debugging purposes.",
 
   "chain.archiveDataEpochs": {
     alias: "chain.archiveBlobEpochs",
-    description: "Number of epochs to retain finalized data columns (minimum of the MIN_BLOB_DATA_RETENTION_MS window)",
+    description:
+      "Number of epochs to retain finalized data columns (minimum of MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS)",
     type: "number",
     group: "chain",
   },

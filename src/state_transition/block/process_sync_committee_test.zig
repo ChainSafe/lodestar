@@ -36,7 +36,7 @@ test "process sync aggregate - sanity" {
     var signing_root: Root = undefined;
     try computeSigningRoot(types.primitive.Root, root_signed, domain, &signing_root);
 
-    const committee_indices = @as(*const [preset.SYNC_COMMITTEE_SIZE]ValidatorIndex, @ptrCast(try epoch_cache.current_sync_committee_indexed.get().getValidatorIndices()));
+    const committee_indices = try epoch_cache.current_sync_committee_indexed.get().getValidatorIndices();
     // validator 0 signs
     const sig0 = try test_utils.interopSign(committee_indices[0], &signing_root);
     // validator 1 signs
@@ -112,7 +112,7 @@ test "process sync aggregate - proposer penalty floors at zero" {
         const fork_state = state.castToFork(.electra);
 
         const proposer_index = try getBeaconProposer(.electra, epoch_cache, fork_state, try state.slot());
-        const committee_indices = @as(*const [preset.SYNC_COMMITTEE_SIZE]ValidatorIndex, @ptrCast(try epoch_cache.current_sync_committee_indexed.get().getValidatorIndices()));
+        const committee_indices = try epoch_cache.current_sync_committee_indexed.get().getValidatorIndices();
 
         var sync_aggregate: types.electra.SyncAggregate.Type = types.electra.SyncAggregate.default_value;
         var proposer_positions: usize = 0;
@@ -152,4 +152,58 @@ test "process sync aggregate - proposer penalty floors at zero" {
     }
 
     if (!penalty_path_exercised) return error.SkipZigTest;
+}
+
+test "process sync aggregate - proposer balance overflow is an error" {
+    const allocator = std.testing.allocator;
+
+    const Case = struct { name: []const u8, proposer_participates: bool };
+    const cases = [_]Case{
+        .{ .name = "proposer participant reward", .proposer_participates = true },
+        .{ .name = "proposer reward", .proposer_participates = false },
+    };
+
+    for (cases) |case| {
+        var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 180_000 });
+        defer pool.deinit();
+
+        var test_state = try TestCachedBeaconState.init(allocator, &pool, 256);
+        defer test_state.deinit();
+
+        const state = test_state.cached_state.state;
+        const config = test_state.cached_state.config;
+        const epoch_cache = test_state.cached_state.epoch_cache;
+        const fork_state = state.castToFork(.electra);
+
+        try std.testing.expect(epoch_cache.sync_participant_reward > 0);
+        try std.testing.expect(epoch_cache.sync_proposer_reward > 0);
+
+        const proposer_index = try getBeaconProposer(.electra, epoch_cache, fork_state, try state.slot());
+        const committee_indices = try epoch_cache.current_sync_committee_indexed.get().getValidatorIndices();
+
+        // An earlier non-participating proposer position would apply a penalty before the overflowing add.
+        const position = if (case.proposer_participates)
+            std.mem.findScalar(ValidatorIndex, committee_indices, proposer_index) orelse return error.SkipZigTest
+        else if (committee_indices[0] != proposer_index) 0 else return error.SkipZigTest;
+
+        var sync_aggregate: types.electra.SyncAggregate.Type = types.electra.SyncAggregate.default_value;
+        try sync_aggregate.sync_committee_bits.set(position, true);
+
+        var balances = try fork_state.balances();
+        try balances.set(proposer_index, std.math.maxInt(u64));
+
+        std.testing.expectError(error.Overflow, processSyncAggregate(
+            .electra,
+            std.testing.io,
+            config,
+            epoch_cache,
+            fork_state,
+            &test_state.cached_state.proposer_rewards,
+            &sync_aggregate,
+            false,
+        )) catch |err| {
+            std.debug.print("case: {s}\n", .{case.name});
+            return err;
+        };
+    }
 }

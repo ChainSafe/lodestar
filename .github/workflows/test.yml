@@ -442,6 +442,9 @@ jobs:
       - name: Run swap-or-not-shuffle tests for the release CPU baseline
         run: |
           zig build test:swap_or_not_shuffle -Dcpu=baseline
+      - name: Run execution-block-hash tests
+        run: |
+          zig build test:execution_block_hash
       - name: Run state-transition tests
         run: |
           zig build test:state_transition
@@ -454,6 +457,17 @@ jobs:
       - name: Run ere_verifier tests
         run: |
           zig build test:ere_verifier
+
+      - name: Add loopback addresses for the UDP source tests
+        if: matrix.os == 'macos-latest'
+        run: |
+          sudo ifconfig lo0 alias 127.0.0.2
+          sudo ifconfig lo0 alias 127.0.0.3
+
+      - name: Run discovery and network tests
+        run: |
+          zig build test:fault_io
+          zig build test:udp
 
       - name: Build benchmarks
         run: |
@@ -606,7 +620,7 @@ jobs:
           path: test/spec
       - name: Run ssz_static spec tests
         run: |
-          zig build test:ssz_static_spec_tests -Dpreset=${{ matrix.preset }} -Doptimize=ReleaseSafe -Dbuild_options.expensive_safety_checks=true
+          zig build test:ssz_static_spec_tests -Dpreset=${{ matrix.preset }} -Doptimize=safe -Dbuild_options.expensive_safety_checks=true
 
   zig-spec-tests:
     name: Zig spec tests (${{ matrix.preset }}, ${{ matrix.runner }})
@@ -628,9 +642,9 @@ jobs:
           - merkle_proof
         include:
           - preset: minimal
-            optimize: Debug
+            optimize: debug
           - preset: mainnet
-            optimize: ReleaseSafe
+            optimize: safe
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -679,13 +693,13 @@ jobs:
             llvm-config-18 --version
           fi
       - name: Build fuzz harnesses
-        # ReleaseSafe, as Dockerfile.fuzz: the harnesses' asserts and Zig's
+        # `-Doptimize=safe`, as Dockerfile.fuzz: the harnesses' asserts and Zig's
         # bounds/overflow checks must stay compiled in, or fuzzing cannot see
-        # those bugs. Not Debug: Zig 0.16's `sanitize_c = .full` emits
+        # those bugs. Not `debug`: `sanitize_c = .full` emits
         # `__ubsan_handle_*` calls into blst's C objects that `afl-cc` can't
         # resolve without `libubsan`.
         run: |
-          cd test/fuzz && zig build -Doptimize=ReleaseSafe
+          cd test/fuzz && zig build -Doptimize=safe
 
   bindings-artifacts:
     name: Native platform builds
