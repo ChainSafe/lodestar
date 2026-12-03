@@ -73,7 +73,7 @@ pub fn computeProposers(
     var errors: [preset.SLOTS_PER_EPOCH]?ComputeIndexUtils.ComputeCommitteeIndicesError = .{null} ** preset.SLOTS_PER_EPOCH;
     const slots: ProposerSlots(fork_seq) = .{
         .epoch_seed = epoch_seed,
-        .start_slot = computeStartSlotAtEpoch(epoch),
+        .start_slot = try computeStartSlotAtEpoch(epoch),
         .active_indices = active_indices,
         .effective_balance_increments = effective_balance_increments.items,
         .out = out,
@@ -143,7 +143,7 @@ pub fn computePayloadTimelinessCommitteesForEpoch(
 ) ![preset.SLOTS_PER_EPOCH][preset.PTC_SIZE]ValidatorIndex {
     var epoch_seed: [32]u8 = undefined;
     try getSeed(fork, state, epoch, c.DOMAIN_PTC_ATTESTER, &epoch_seed);
-    const start_slot = computeStartSlotAtEpoch(epoch);
+    const start_slot = try computeStartSlotAtEpoch(epoch);
     var seed_input: [40]u8 = undefined;
     @memcpy(seed_input[0..32], &epoch_seed);
     var result: [preset.SLOTS_PER_EPOCH][preset.PTC_SIZE]ValidatorIndex = undefined;

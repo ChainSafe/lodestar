@@ -165,7 +165,7 @@ test "FileCPStateDatastore readLatestSafe returns the winner's full bytes" {
     const ds = fx.datastore();
     try ds.initStore(io);
 
-    const slot = computeStartSlotAtEpoch(10);
+    const slot = try computeStartSlotAtEpoch(10);
     const head = try makeStateBytes(allocator, slot, slot);
     defer allocator.free(head);
     // A tail beyond the prefix length, so a prefix-only return fails the comparison.
@@ -341,7 +341,7 @@ test "readLatestSafe skips a fork epoch (two roots at one epoch is ambiguous)" {
     const ds = store.datastore();
 
     // Two checkpoints at epoch 3 → can't tell which is canonical → readLatestSafe skips the epoch.
-    const slot3 = computeStartSlotAtEpoch(3);
+    const slot3 = try computeStartSlotAtEpoch(3);
     for ([_]u8{ 0x31, 0x32 }) |tag| {
         const bytes = try makeStateBytes(allocator, slot3, slot3);
         defer allocator.free(bytes);
@@ -360,7 +360,7 @@ test "readLatestSafe accepts a PRCS (last processed slot is boundary - 1)" {
     const ds = store.datastore();
 
     // PRCS: the state's last-processed slot is one below its epoch boundary.
-    const slot4 = computeStartSlotAtEpoch(4);
+    const slot4 = try computeStartSlotAtEpoch(4);
     const bytes = try makeStateBytes(allocator, slot4, slot4 - 1);
     defer allocator.free(bytes);
 
@@ -379,9 +379,9 @@ test "readLatestSafe returns the highest safe boundary, skipping a fork and an o
     defer store.deinit();
     const ds = store.datastore();
 
-    const slot7 = computeStartSlotAtEpoch(7);
-    const slot6 = computeStartSlotAtEpoch(6);
-    const slot5 = computeStartSlotAtEpoch(5);
+    const slot7 = try computeStartSlotAtEpoch(7);
+    const slot6 = try computeStartSlotAtEpoch(6);
+    const slot5 = try computeStartSlotAtEpoch(5);
 
     // epoch 7: a fork (two roots) → skipped despite being newest.
     for ([_]u8{ 0x71, 0x72 }) |tag| {
