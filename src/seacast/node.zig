@@ -2725,6 +2725,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const holdingReleases = push_methods.holdingReleases;
         pub const guardFails = push_methods.guardFails;
         pub const notePush = push_methods.notePush;
+        pub const pushOrOwe = push_methods.pushOrOwe;
         pub const announce = push_methods.announce;
         pub const announceServed = push_methods.announceServed;
         pub const unpush = push_methods.unpush;

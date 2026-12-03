@@ -14,7 +14,6 @@ const max_bitmap_bits = bitmap.max_bitmap_bits;
 const collections = @import("collections.zig");
 const message = @import("message.zig");
 const Have = message.Have;
-const Queued = message.Queued;
 const Want = message.Want;
 const rng_mod = @import("rng.zig");
 const state = @import("state.zig");
@@ -652,12 +651,7 @@ pub fn Methods(comptime Self: type) type {
                         continue;
                     }
                     if (!self.chunks.containsKey(.{ group, lack.source })) continue;
-                    const item: Queued = .{ .chunk = .{ .group = group, .index = lack.source, .solicited = false } };
-                    if (self.enqueue(q, item, false)) {
-                        self.notePush(q, across, lack.index, now, catalog);
-                    } else {
-                        self.owe(q, across, .singleton(lack.index)) catch {};
-                    }
+                    self.pushOrOwe(q, .{ group, lack.source }, .{ across, lack.index }, now, catalog);
                 }
             }
         }
@@ -679,7 +673,6 @@ pub fn Methods(comptime Self: type) type {
             const budget = self.config.rNode();
             for (items) |*item| {
                 if (!item.group.eql(&across) or !self.chunks.containsKey(.{ group, item.source })) continue;
-                const entry: Queued = .{ .chunk = .{ .group = group, .index = item.source, .solicited = false } };
                 // Each chunk in an order of its own, from the same start.
                 self.shuffle_scratch.clear();
                 for (self.peer_scratch.constSlice()) |q| self.shuffle_scratch.push(q) catch unreachable;
@@ -696,11 +689,7 @@ pub fn Methods(comptime Self: type) type {
                         continue;
                     }
                     pushed += 1;
-                    if (self.enqueue(q, entry, false)) {
-                        self.notePush(q, across, item.index, now, catalog);
-                    } else {
-                        self.owe(q, across, .singleton(item.index)) catch {};
-                    }
+                    self.pushOrOwe(q, .{ group, item.source }, .{ across, item.index }, now, catalog);
                 }
             }
         }

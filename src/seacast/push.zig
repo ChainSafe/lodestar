@@ -275,14 +275,7 @@ pub fn Methods(comptime Self: type) type {
             const budget = if (params.eager) self.config.rNode() -| holding else 0;
             const accepts = Forwarded.accepts;
             const targets = choosePush(self, chunk, &group, pushees, &filter, accepts, budget, false, now, catalog);
-            const item: Queued = .{ .chunk = .{ .group = group, .index = index, .solicited = false } };
-            for (targets) |q| {
-                if (self.enqueue(q, item, false)) {
-                    self.notePush(q, group, index, now, catalog);
-                } else {
-                    self.owe(q, group, .singleton(index)) catch {};
-                }
-            }
+            for (targets) |q| self.pushOrOwe(q, .{ group, index }, .{ group, index }, now, catalog);
 
             self.shuffle_scratch.clear();
             var rest = self.peersOf(pushees);
@@ -292,6 +285,17 @@ pub fn Methods(comptime Self: type) type {
             }
             for (self.shuffle_scratch.constSlice()) |q| self.announce(q, group, .singleton(index), catalog);
             announceExtra(self, group, index, catalog);
+        }
+
+        /// Queues the chunk at `source` for `q` as a push of the place `at` it fills, or owes the
+        /// place as an offer where the queue is full.
+        pub fn pushOrOwe(self: *Self, q: PeerId, source: GroupIndex, at: GroupIndex, now: Timestamp, catalog: Catalog) void {
+            const item: Queued = .{ .chunk = .{ .group = source[0], .index = source[1], .solicited = false } };
+            if (self.enqueue(q, item, false)) {
+                self.notePush(q, at[0], at[1], now, catalog);
+            } else {
+                self.owe(q, at[0], .singleton(at[1])) catch {};
+            }
         }
 
         /// `choose_push` (seacast-lite.md 5.3): up to `budget` of the peers of `set` that `cand`
