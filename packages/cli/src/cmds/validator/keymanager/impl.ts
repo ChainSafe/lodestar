@@ -286,6 +286,9 @@ export class KeymanagerApi implements Api {
   }: {
     remoteSigners: RemoteSignerDefinition[];
   }): ReturnType<Api["importRemoteKeys"]> {
+    // Keys of earlier entries in this request, so a repeated key is a duplicate even while the first is being imported
+    const pubkeysInRequest = new Set<PubkeyHex>();
+
     const importPromises = remoteSigners.map(async ({pubkey, url}): Promise<ResponseStatus<ImportRemoteKeyStatus>> => {
       try {
         if (!isValidatePubkeyHex(pubkey)) {
@@ -295,10 +298,11 @@ export class KeymanagerApi implements Api {
           throw new ApiError(400, `Invalid URL ${url}`);
         }
 
-        // Check if key exists
-        if (this.validator.validatorStore.hasVotingPubkey(pubkey)) {
+        // Check if key exists or is imported by an earlier entry of this request
+        if (this.validator.validatorStore.hasVotingPubkey(pubkey) || pubkeysInRequest.has(pubkey)) {
           return {status: ImportRemoteKeyStatus.duplicate};
         }
+        pubkeysInRequest.add(pubkey);
 
         // Else try to add it
 

@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from "vitest";
 import {routes} from "@lodestar/api";
-import {PubkeyHex} from "@lodestar/api/keymanager";
+import {ImportRemoteKeyStatus, PubkeyHex} from "@lodestar/api/keymanager";
 import {Validator} from "@lodestar/validator";
 import {KeymanagerApi} from "../../../../../src/cmds/validator/keymanager/impl.js";
 import {IPersistedKeysBackend} from "../../../../../src/cmds/validator/keymanager/interface.js";
@@ -64,5 +64,38 @@ describe("KeymanagerApi", () => {
       },
     });
     expect(() => JSON.stringify(response)).not.toThrow();
+  });
+
+  it("imports a remote key repeated in one request once and reports the repeat as duplicate", async () => {
+    const pubkeyA = `0x${"11".repeat(48)}` as PubkeyHex;
+    const pubkeyB = `0x${"22".repeat(48)}` as PubkeyHex;
+    const url = "http://localhost:9000";
+    const signers = new Set<string>();
+    const validator = {
+      validatorStore: {
+        hasVotingPubkey: vi.fn().mockImplementation((pubkey: string) => signers.has(pubkey)),
+        addSigner: vi.fn().mockImplementation(async ({pubkey}: {pubkey: string}) => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          signers.add(pubkey);
+        }),
+      },
+    } as unknown as Validator;
+    const persistedKeysBackend = {writeRemoteKey: vi.fn()} as unknown as IPersistedKeysBackend;
+    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal);
+
+    const response = await api.importRemoteKeys({
+      remoteSigners: [
+        {pubkey: pubkeyA, url},
+        {pubkey: pubkeyB, url},
+        {pubkey: pubkeyB, url},
+      ],
+    });
+
+    expect(response.data).toEqual([
+      {status: ImportRemoteKeyStatus.imported},
+      {status: ImportRemoteKeyStatus.imported},
+      {status: ImportRemoteKeyStatus.duplicate},
+    ]);
+    expect(persistedKeysBackend.writeRemoteKey).toHaveBeenCalledTimes(2);
   });
 });
