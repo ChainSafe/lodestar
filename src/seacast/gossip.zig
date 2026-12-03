@@ -103,11 +103,7 @@ pub fn Methods(comptime Self: type) type {
             pass.due = false;
             pass.step = .counters;
             pass.entered = false;
-            // The heartbeat's gossip, taken as the pass begins, in the
-            // place of the pass three before.
-            const at = pass.beat % self.gossip_batches.len;
-            self.gossip_history.gossipGroupBits(&self.gossip_batches.buf[at]);
-            self.gossip_beats[at] = pass.beat;
+            self.gossip_history.gossipGroupBits(&self.gossip_batch.buf[0]);
             self.gossip_history.shift();
         }
 
@@ -365,9 +361,10 @@ pub fn Methods(comptime Self: type) type {
         /// relation with this node, `D_LAZY` or the gossip factor's share,
         /// whichever is more (seacast.md 4.8).
         fn pickGossip(self: *Self, budget: *u32, now: Timestamp) void {
-            const pass = &self.upkeep;
             charge(budget, 1 + self.slots.capacity() / 8);
-            if (self.gossip_batches.buf[pass.beat % self.gossip_batches.len].isEmpty()) return;
+            self.pace_queue.clear();
+            self.pace_at = now;
+            if (self.gossip_batch.buf[0].isEmpty()) return;
             self.peer_scratch.clear();
             for (0..self.linked.width()) |w| {
                 var joined: u64 = 0;
@@ -381,24 +378,8 @@ pub fn Methods(comptime Self: type) type {
             const share = eligible.len * self.config.gossip_factor_percent / 100;
             const told = @min(eligible.len, @max(self.config.d_lazy, share));
             rng_mod.sampleInPlace(&self.rng, PeerId, eligible, told);
-            for (eligible[0..told]) |q| {
-                const stamp = self.slots.stamp(q);
-                self.pace_queue.pushBack(.{ .peer = stamp, .beat = pass.beat, .at = now }) catch break;
-            }
+            for (eligible[0..told]) |q| self.pace_queue.pushBack(self.slots.stamp(q)) catch break;
             armPace(self, now);
-        }
-
-        /// Sends the gossip of the peer at the head of the line, if its
-        /// connection is still open, the gossip no older than a heartbeat
-        /// and its pass's batch still kept. Returns whether it was sent.
-        fn sendNext(self: *Self, now: Timestamp, catalog: Catalog) bool {
-            const paced = self.pace_queue.popFront() orelse return false;
-            const peer = self.slots.resolve(paced.peer) orelse return false;
-            if (now -| paced.at >= self.config.heartbeat) return false;
-            const at = paced.beat % self.gossip_batches.len;
-            if (self.gossip_beats[at] != paced.beat) return false;
-            self.sendGossip(peer, self.gossip_batches.buf[at].constSlice(), catalog);
-            return true;
         }
 
         fn armPace(self: *Self, now: Timestamp) void {
@@ -406,14 +387,16 @@ pub fn Methods(comptime Self: type) type {
             self.pace_timer = self.timers.armReserved(now +| self.config.heartbeat / 16, .pace_tick);
         }
 
-        /// Sends one peer's paced gossip (seacast-lite.md 6.4
-        /// `on_pace_tick`). The tick's timer has fired and `pace_timer` is
-        /// null.
+        /// Tells the next of those picked that is still connected the pass's gossip
+        /// (seacast-lite.md 6.4 `on_pace_tick`); none once the pick is a heartbeat old. The tick's
+        /// timer has fired and `pace_timer` is null.
         pub fn onPaceTick(self: *Self, now: Timestamp, catalog: Catalog) void {
             assert(self.pace_timer == null);
-            const bound = self.pace_queue.len;
-            for (0..bound) |_| {
-                if (sendNext(self, now, catalog)) break;
+            if (now -| self.pace_at >= self.config.heartbeat) self.pace_queue.clear();
+            for (0..self.pace_queue.len) |_| {
+                const peer = self.slots.resolve(self.pace_queue.popFront().?) orelse continue;
+                self.sendGossip(peer, self.gossip_batch.buf[0].constSlice(), catalog);
+                break;
             }
             armPace(self, now);
         }

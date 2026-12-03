@@ -384,7 +384,7 @@ test "an ended group is unsendable at once and cleared in steps" {
     try w.node.held_samples.pushBack(.{ .scope = kept, .group = kept, .index = 1 });
     w.node.gossip_history.put(dead, 1);
     w.node.gossip_history.put(kept, 1);
-    w.node.gossip_batches.buf[0] = .fromSlice(&.{ .{ .group = dead, .bits = .singleton(1) }, .{ .group = kept, .bits = .singleton(1) } });
+    w.node.gossip_batch.buf[0] = .fromSlice(&.{ .{ .group = dead, .bits = .singleton(1) }, .{ .group = kept, .bits = .singleton(1) } });
     try w.node.armRetry(.init(dead, 5), w.now + types.seconds(9), w.now);
     try w.node.armPromise(.init(dead, 5), 2, w.now + types.seconds(9), w.now);
     try w.node.arm(dead, w.now + types.seconds(9), w.now);
@@ -427,7 +427,7 @@ test "an ended group is unsendable at once and cleared in steps" {
     // A sample held for it is struck out where it waits.
     try testing.expect(w.node.held_samples.get(0).?.* == null and w.node.held_samples.get(1).?.* != null);
     try testing.expectEqual(@as(usize, 1), w.node.gossip_history.len());
-    try testing.expectEqual(@as(usize, 1), w.node.gossip_batches.buf[0].len);
+    try testing.expectEqual(@as(usize, 1), w.node.gossip_batch.buf[0].len);
     try testing.expect(w.node.retry_armed.isEmpty() and w.node.promises.isEmpty());
     try testing.expectEqual(@as(usize, 1), w.node.timers.len());
     try testing.expect(w.node.timers.isArmed(w.node.sends.sent.get(.{ 1, kept, 0 }).?.timer));
@@ -745,9 +745,7 @@ test "the node's memory at the default configuration is 57.9 MB, all of it from 
     const footprint = try support.memoryFootprint(std.heap.page_allocator, config, 64 << 20);
     try testing.expect(footprint > 56_000_000);
     try testing.expect(footprint < 59_000_000);
-    // What waits for a peer's gossip pace is three words, not a batch, and
-    // the node itself is small enough to be moved.
-    try testing.expect(@sizeOf(@import("node.zig").PacedGossip) <= 24);
+    // The node itself is small enough to be moved.
     try testing.expect(@sizeOf(Node) < 16 << 10);
 }
 

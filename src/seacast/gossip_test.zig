@@ -94,7 +94,7 @@ test "the gossip is drawn from every link, past a word of the bitmask" {
     const share = 150 * @as(usize, w.node.config.gossip_factor_percent) / 100;
     try testing.expectEqual(share, w.node.pace_queue.len);
     var beyond: usize = 0;
-    for (0..share) |at| beyond += @intFromBool(w.node.pace_queue.get(at).?.peer.peerId() >= 64);
+    for (0..share) |at| beyond += @intFromBool(w.node.pace_queue.get(at).?.peerId() >= 64);
     try testing.expect(beyond > 0);
 }
 
@@ -114,7 +114,7 @@ test "paced gossip leaves one peer a tick" {
     const tick = w.node.config.heartbeat / 16;
     // One whose connection has closed is not told: the others are, a
     // tick each.
-    const closed = w.node.slots.resolve(w.node.pace_queue.get(1).?.peer).?;
+    const closed = w.node.slots.resolve(w.node.pace_queue.get(1).?.*).?;
     w.node.disconnectPeer(w.node.slots.stamp(closed), w.now);
     _ = w.advance(tick, 1 << 20);
     try testing.expectEqual(@as(usize, 1), offeredTo(&w, 1, 12));
@@ -124,10 +124,9 @@ test "paced gossip leaves one peer a tick" {
     try testing.expect(w.node.pace_queue.isEmpty() and w.node.pace_timer == null);
 
     // Gossip a heartbeat old is not sent.
-    const beat = w.node.upkeep.beat;
-    try testing.expect(!w.node.gossip_batches.buf[beat % w.node.gossip_batches.len].isEmpty());
-    const stamp = w.node.slots.stamp(1);
-    try w.node.pace_queue.pushBack(.{ .peer = stamp, .beat = beat, .at = w.now - w.node.config.heartbeat });
+    try testing.expect(!w.node.gossip_batch.buf[0].isEmpty());
+    try w.node.pace_queue.pushBack(w.node.slots.stamp(1));
+    w.node.pace_at = w.now - w.node.config.heartbeat;
     w.node.onPaceTick(w.now, w.catalog());
     try testing.expect(w.node.pace_queue.isEmpty() and w.node.pace_timer == null);
     try testing.expectEqual(@as(usize, 0), offeredTo(&w, 1, 12));
@@ -533,31 +532,6 @@ test "what lapses is counted once, in passes of any size, while tables are clear
         try testing.expectEqual(@as(u32, 0), w.node.accounts.count(peer, .wanted));
     }
     try testing.expect(w.node.named.len() <= 1);
-}
-
-test "a paced send names its pass's gossip, and is dropped once the batch is another pass's" {
-    var config = roomy(16);
-    config.d_lazy = 2;
-    var w = try World.init(gpa, config);
-    defer w.deinit(gpa);
-    w.policy.type_params.d_out = 0;
-    w.policy.type_params.f_lo = 0;
-    try linkAll(&w, 6);
-    try gossiped(&w, group(1), 0);
-    w.beat();
-    try testing.expectEqual(@as(usize, 2), w.node.pace_queue.len);
-    const beat = w.node.upkeep.beat;
-    const at = beat % w.node.gossip_batches.len;
-    try testing.expectEqual(beat, w.node.pace_queue.get(0).?.beat);
-    try testing.expectEqual(beat, w.node.gossip_beats[at]);
-    try testing.expectEqual(@as(usize, 1), w.node.gossip_batches.buf[at].len);
-    // The third pass after takes the batch's place: what still waits of
-    // the first is not sent as the later one's.
-    w.node.gossip_beats[at] = beat + 3;
-    _ = w.advance(config.heartbeat / 16, 1 << 20);
-    _ = w.advance(config.heartbeat / 16, 1 << 20);
-    try testing.expect(w.node.pace_queue.isEmpty());
-    try testing.expectEqual(@as(usize, 0), offeredTo(&w, 1, 6));
 }
 
 test "a peer that enters a relation is told what we hold by an advance that is due at once" {

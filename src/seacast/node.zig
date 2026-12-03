@@ -77,16 +77,6 @@ const TimerEvent = types.TimerEvent;
 const Timestamp = types.Timestamp;
 const TypeId = types.TypeId;
 
-pub const PacedGossip = struct {
-    peer: GenerationPeerId,
-    beat: u32,
-    at: Timestamp,
-};
-
-/// A paced send is dropped a heartbeat after it was queued, and the third pass after its
-/// own begins no sooner.
-pub const gossip_batch_count: usize = 3;
-
 pub const Reservation = state.Reservation;
 
 pub const JobState = enum { free, queued, void, out, cancelling, cancelled };
@@ -130,7 +120,7 @@ const Size = enum {
     pace_queue,
     rebuilt,
     relation_words,
-    gossip_batches,
+    one,
     decode_jobs,
     deliveries,
     penalties,
@@ -163,7 +153,7 @@ const Size = enum {
             .pace_queue => try mul(cap.max_peers, 4),
             .rebuilt => max_bitmap_bits * collections.max_projected,
             .relation_words => cap.max_relation_keys / 64 + 1,
-            .gossip_batches => gossip_batch_count,
+            .one => 1,
             .decode_jobs => cap.max_decode_jobs orelse cap.max_groups,
             .deliveries => cap.max_deliveries,
             .penalties => cap.max_penalties,
@@ -268,7 +258,7 @@ const tables = [_]struct { []const u8, Size }{
     .{ "pool_scratch", .bits },
     .{ "lack_scratch", .bits },
     .{ "axis_scratch", .bits },
-    .{ "gossip_batches", .gossip_batches },
+    .{ "gossip_batch", .one },
     .{ "decode_in_scratch", .bits },
     .{ "decode_jobs", .decode_jobs },
     .{ "decode_out", .groups },
@@ -301,7 +291,6 @@ const Reclaim = struct {
     step: usize = 0,
     active: bool = false,
     queue_cursor: usize = 0,
-    batch_cursor: usize = 0,
     gossip_cursor: GossipHistory.Cursor = .{},
     unverified: collections.DequeSweep = .{},
     held_samples: collections.DequeSweep = .{},
@@ -448,10 +437,11 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         wanted_groups: PreallocMap(PairKey, Timestamp),
 
         gossip_history: GossipHistory,
-        /// The gossip of pass `beat` is at `beat % gossip_batch_count`.
-        gossip_batches: PreallocVec(GossipBatch),
-        gossip_beats: [gossip_batch_count]u32 = @splat(0),
-        pace_queue: PreallocDeque(PacedGossip),
+        /// The one batch the last pass took, off the node's own bytes.
+        gossip_batch: PreallocVec(GossipBatch),
+        /// Those picked for the batch and not yet told, and when they were picked.
+        pace_queue: PreallocDeque(GenerationPeerId),
+        pace_at: Timestamp = 0,
         pace_timer: ?Token = null,
         upkeep: gossip.Upkeep = .{},
 
@@ -590,8 +580,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 made += 1;
             }
 
-            for (self.gossip_batches.buf) |*batch| batch.* = .{};
-            self.gossip_batches.len = gossip_batch_count;
+            self.gossip_batch.push(.{}) catch unreachable;
             for (self.verify_jobs.buf, 0..) |*job, i| {
                 job.* = .{};
                 self.verify_free.push(@intCast(self.verify_jobs.buf.len - 1 - i)) catch unreachable;
@@ -2547,11 +2536,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                         return !node.groupGone(&entry.group);
                     }
                 };
-                while (pass.batch_cursor < gossip_batch_count) : (pass.batch_cursor += 1) {
-                    if (!pass.afford(budget, batchCost())) return false;
-                    self.gossip_batches.buf[pass.batch_cursor].retain(self, Step.keep);
-                }
-                pass.batch_cursor = 0;
+                if (!pass.afford(budget, batchCost())) return false;
+                self.gossip_batch.buf[0].retain(self, Step.keep);
                 return true;
             } else if (comptime eql(u8, name, "groups")) {
                 const Step = struct {
@@ -2643,7 +2629,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             var cost = slots + slots / 64 + steps;
             cost += self.held_samples.capacity() + self.unverified.capacity() + self.verify_jobs.len;
             cost += self.gossip_history.windows.len * self.gossip_history.windows[0].capacity();
-            cost += gossip_batch_count * batchCost();
+            cost += batchCost();
             const q = &self.sends.queue.slots[0];
             const owed = 2 * (self.sends.owed.share + q.owed_single.capacity());
             cost += self.sends.queue.capacity() * (2 + (q.urgent.capacity() + q.normal.capacity() + owed) / 8);
