@@ -17,7 +17,10 @@ import {ProposerPreferencesTracker} from "./proposerPreferencesTracker.js";
 export type PayloadAttributesEvent = routes.events.EventData[routes.events.EventType.payloadAttributes];
 
 export type BidderOptions = {
-  /** Point within the slot before the proposal slot at which the payload is retrieved and bid on, in basis points */
+  /**
+   * Point within the slot before the proposal slot at which the payload is retrieved and bid on, in basis points.
+   * Payload attributes that can only be bid on later are bid on until the attestation deadline of the proposal slot
+   */
   deadlineBps: number;
   /** Do not bid while the builder balance is below this value */
   minOperatingBalanceGwei: number;
@@ -41,6 +44,12 @@ export type BidderModules = {
   metrics: Metrics | null;
   signal: AbortSignal;
 };
+
+/**
+ * Minimum time in milliseconds the execution client is given to build a payload. Applies to payload attributes that
+ * can only be bid on close to or after the time the payload is retrieved at
+ */
+export const MIN_BUILD_TIME = 500;
 
 /** Maximum payload attributes kept while the proposer preferences of their slot are not known */
 export const MAX_PENDING_PAYLOAD_ATTRIBUTES = 16;
@@ -76,8 +85,8 @@ export class Bidder {
     const parentBlockHash = toRootHex(data.parentBlockHash);
     const logCtx = {slot, parentBlockRoot, parentBlockHash};
 
-    if (slot <= clock.getCurrentSlot()) {
-      logger.debug("Ignoring payload attributes for past slot", logCtx);
+    if (this.getMsToGetPayload(slot) === null) {
+      logger.debug("Ignoring payload attributes for slot that can no longer be bid on", logCtx);
       return;
     }
 
@@ -101,7 +110,7 @@ export class Bidder {
         (await this.getDependentRoot(parentBlockRoot, slot, logCtx));
       const proposerPreferences = proposerPreferencesTracker.get(slot, dependentRoot);
       if (proposerPreferences === null) {
-        // Emitted once per parent, the proposer preferences can still arrive before the bid deadline
+        // Emitted once per parent, the proposer preferences can still arrive while the slot can be bid on
         if (!this.pendingPayloadAttributes.has(buildId)) {
           this.prunePendingPayloadAttributes();
           if (this.pendingPayloadAttributes.size >= MAX_PENDING_PAYLOAD_ATTRIBUTES) {
@@ -118,8 +127,13 @@ export class Bidder {
       this.pendingPayloadAttributes.delete(buildId);
       const {feeRecipient, targetGasLimit} = proposerPreferences.message;
 
-      const msToDeadline = this.getMsToDeadline(slot);
-      logger.verbose("Preparing payload build", {...logCtx, msToDeadline, targetGasLimit});
+      // Resolving the dependent root takes time, the head may have moved on to the proposal slot by now
+      const msToGetPayload = this.getMsToGetPayload(slot);
+      if (msToGetPayload === null || this.isSlotProposed(slot)) {
+        logger.debug("Slot can no longer be bid on", logCtx);
+        return;
+      }
+      logger.verbose("Preparing payload build", {...logCtx, msToGetPayload, targetGasLimit});
 
       const payload = await orchestrator.run({
         id: buildId,
@@ -136,8 +150,14 @@ export class Bidder {
             targetGasLimit,
           },
         },
-        getPayloadAt: Date.now() + msToDeadline,
+        getPayloadAt: Date.now() + msToGetPayload,
       });
+
+      // The beacon node only accepts a bid that builds on its head
+      if (this.isSlotProposed(slot)) {
+        logger.debug("Block of slot was proposed, not bidding", logCtx);
+        return;
+      }
 
       if (this.modules.headTracker.isHeadOptimistic()) {
         logger.warn("Beacon node head is optimistic, not bidding", logCtx);
@@ -225,25 +245,41 @@ export class Bidder {
     await Promise.all(events.map((event) => this.onPayloadAttributes(event)));
   }
 
-  /** Drops the pending payload attributes of slots that can no longer be bid on, their bid deadline has passed */
+  /** Drops the pending payload attributes of slots that can no longer be bid on */
   private prunePendingPayloadAttributes(): void {
     for (const [buildId, {event}] of this.pendingPayloadAttributes) {
-      if (this.getMsToDeadline(event.data.proposalSlot) <= 0) {
+      if (this.getMsToGetPayload(event.data.proposalSlot) === null) {
         this.pendingPayloadAttributes.delete(buildId);
       }
     }
   }
 
-  /** Time in milliseconds until the bid deadline of a proposal slot, negative once it has passed */
-  private getMsToDeadline(slot: Slot): number {
+  /**
+   * Time in milliseconds until the payload of a proposal slot is retrieved and bid on, null if the slot can no
+   * longer be bid on. The payload is retrieved at `deadlineBps` of the slot before the proposal slot. Past that
+   * point it is retrieved as soon as the execution client had time to build it, until the attestation deadline
+   * of the proposal slot. The beacon node accepts bids for the current slot, and a proposer that has not
+   * proposed by then can still select the bid, a block proposed after the deadline is not attested.
+   */
+  private getMsToGetPayload(slot: Slot): number | null {
     const {clock, config} = this.modules;
+    const msToSlot = clock.msToSlot(slot);
     // The payload is retrieved in the slot before the proposal slot, use the timing of that slot
     const buildFork = config.getForkName(slot - 1);
-    return (
-      clock.msToSlot(slot) -
+    const msToDeadline =
+      msToSlot -
       config.getSlotDurationMs(buildFork) +
-      config.getSlotComponentDurationMs(buildFork, this.opts.deadlineBps)
-    );
+      config.getSlotComponentDurationMs(buildFork, this.opts.deadlineBps);
+    const msToCutoff = msToSlot + config.getAttestationDueMs(config.getForkName(slot));
+
+    const msToGetPayload = Math.max(msToDeadline, MIN_BUILD_TIME);
+    return msToGetPayload <= msToCutoff ? msToGetPayload : null;
+  }
+
+  /** Whether the beacon node announced a head of the proposal slot or later, a bid for the slot is of no use */
+  private isSlotProposed(slot: Slot): boolean {
+    const headSlot = this.modules.headTracker.getHeadSlot();
+    return headSlot !== null && headSlot >= slot;
   }
 
   /**
