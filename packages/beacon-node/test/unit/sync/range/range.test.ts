@@ -10,7 +10,7 @@ import {BlockInputSource} from "../../../../src/chain/blocks/blockInput/types.js
 import {PayloadError, PayloadErrorCode, PayloadErrorType} from "../../../../src/chain/blocks/importExecutionPayload.js";
 import {PayloadEnvelopeInput} from "../../../../src/chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {PayloadEnvelopeInputSource} from "../../../../src/chain/blocks/payloadEnvelopeInput/types.js";
-import {DataColumnSidecarErrorCode} from "../../../../src/chain/errors/index.js";
+import {BlockError, BlockErrorCode, DataColumnSidecarErrorCode} from "../../../../src/chain/errors/index.js";
 import {ZERO_HASH} from "../../../../src/constants/index.js";
 import {ExecutionPayloadStatus} from "../../../../src/execution/index.js";
 import {Batch, BatchStatus} from "../../../../src/sync/range/batch.js";
@@ -49,6 +49,48 @@ vi.mock("../../../../src/sync/utils/downloadByRange.js", async (importActual) =>
 describe("sync / range / per-block processing", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it.each([true, false])("evicts a rejected block only if it is still the cached input: %s", async (stillCached) => {
+    const chain = getMockedBeaconChain({config: gloasForkConfig});
+    const state = {
+      forkName: ForkName.gloas,
+      latestBlockHeader: ssz.phase0.BeaconBlockHeader.defaultValue(),
+      latestExecutionPayloadBid: ssz.gloas.ExecutionPayloadBid.defaultValue(),
+    } as IBeaconStateViewGloas;
+    chain.getHeadState.mockReturnValue(state);
+    const rangeSync = new RangeSync({
+      chain,
+      network: getMockedNetwork(),
+      config: chain.config,
+      logger: chain.logger,
+      metrics: null,
+    });
+    const status = ssz.fulu.Status.defaultValue();
+    rangeSync.addPeer(validPeerIdStr, status, {...status, finalizedEpoch: 1});
+    const {processChainSegment} = vi.mocked(SyncChain).mock.calls[0][3];
+
+    const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+    const props = {
+      block,
+      blockRootHex: toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block.message)),
+      forkName: ForkName.gloas,
+      daOutOfRange: false,
+      source: BlockInputSource.byRange,
+      seenTimestampSec: 0,
+    } as const;
+    const input = BlockInputNoData.createFromBlock(props);
+    const replacement = BlockInputNoData.createFromBlock({...props, block: ssz.gloas.SignedBeaconBlock.clone(block)});
+    chain.seenBlockInputCache.get.mockReturnValue(stillCached ? input : replacement);
+    const error = new BlockError(block, {code: BlockErrorCode.INVALID_SIGNATURE, state});
+    chain.processChainSegment = vi.fn().mockRejectedValue(error);
+
+    await expect(processChainSegment([input], new Map(), RangeSyncType.Head)).rejects.toBe(error);
+    if (stillCached) {
+      expect(chain.seenBlockInputCache.remove).toHaveBeenCalledExactlyOnceWith(input.blockRootHex);
+    } else {
+      expect(chain.seenBlockInputCache.remove).not.toHaveBeenCalled();
+    }
   });
 
   it.each([
