@@ -254,8 +254,6 @@ const tables = [_]struct { []const u8, Size }{
     .{ "answers_scratch", .bits },
     .{ "credits_scratch", .bits },
     .{ "index_scratch", .bits },
-    .{ "pool_scratch", .bits },
-    .{ "lack_scratch", .bits },
     .{ "axis_scratch", .bits },
     .{ "gossip_batch", .one },
     .{ "decode_in_scratch", .bits },
@@ -292,7 +290,6 @@ const Reclaim = struct {
     queue_cursor: usize = 0,
     gossip_cursor: GossipHistory.Cursor = .{},
     unverified: collections.DequeSweep = .{},
-    held_samples: collections.DequeSweep = .{},
     jobs_cursor: u32 = 0,
     jobs_dirty: bool = false,
     /// Budget put by for a step that is done whole or not at all.
@@ -379,9 +376,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// wait in (`mayAsk`).
         proofs_async: bool = false,
         samples_wake: bool = false,
-        samples_pass: collections.DequeSweep = .{},
-        samples_trim: bool = false,
-        held_vacant: usize = 0,
+        /// The samples held back that the pass under way has still to look at.
+        samples_left: usize = 0,
         standing_due: u64 = 0,
         standing_lap: ?u64 = null,
         standing_done: u64 = 0,
@@ -395,8 +391,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         probe_answers: PreallocMap(queue.SentKey, GroupToken),
         sampled_from: PreallocMap(struct { GroupId, PeerId }, Timestamp),
         samples_in_flight: PreallocMap(GroupId, usize),
-        /// Null where the reclaim pass struck out a sample of an ended group.
-        held_samples: PreallocDeque(?HeldSample),
+        held_samples: PreallocDeque(HeldSample),
         forwarded: PreallocMap(struct { NodeId, TypeId }, usize),
         rsample_asked: PreallocSet(struct { GroupId, u32, PeerId }),
         rsamples: PreallocMap(GroupId, SampleIndices),
@@ -456,8 +451,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         answers_scratch: PreallocVec(GroupIndex),
         credits_scratch: PreallocVec(message.ServeCredit),
         index_scratch: PreallocVec(u32),
-        pool_scratch: PreallocVec(u32),
-        lack_scratch: PreallocVec(repair.IndexPair),
         axis_scratch: PreallocVec(groups_mod.Axis),
         decode_in_scratch: PreallocVec(Chunk),
 
@@ -972,8 +965,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         }
 
         pub fn promptDue(self: *const Self) bool {
-            if (!self.busy.isEmpty() or self.auth_pass.active or self.samples_wake) return true;
-            if (self.samples_pass.running or self.samples_trim) return true;
+            if (!self.busy.isEmpty() or self.auth_pass.active) return true;
+            if (self.samples_wake or self.samples_left > 0) return true;
             if (self.joins_pass or self.joins.containsKey(.entered)) return true;
             if (self.standing_done != self.standing_due) return true;
             return !self.ready_groups.isEmpty() and !self.decode_jobs.isFull();
@@ -2474,15 +2467,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             } else if (comptime eql(u8, name, "promises")) {
                 return self.sweepAskPeers("promises", budget, true);
             } else if (comptime eql(u8, name, "held_samples")) {
-                const Step = struct {
-                    fn visit(node: *Self, waiting: *?HeldSample) void {
-                        const held_sample = waiting.* orelse return;
-                        if (!node.groupGone(&held_sample.group) and !node.groupGone(&held_sample.scope)) return;
-                        waiting.* = null;
-                        node.held_vacant += 1;
-                    }
-                };
-                return pass.held_samples.step(&self.held_samples, budget, self, Step.visit);
+                // `wakeSamples` drops those of a group that has ended.
+                self.samples_wake = self.samples_wake or !self.held_samples.isEmpty();
+                return true;
             } else if (comptime eql(u8, name, "pending")) {
                 const Step = struct {
                     fn keep(node: *Self, _: *const ChunkId, deferred: *Deferred) bool {
@@ -2624,7 +2611,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 steps += 1;
             }
             var cost = slots + slots / 64 + steps;
-            cost += self.held_samples.capacity() + self.unverified.capacity() + self.verify_jobs.len;
+            cost += self.unverified.capacity() + self.verify_jobs.len;
             cost += self.gossip_history.windows.len * self.gossip_history.windows[0].capacity();
             cost += batchCost();
             const q = &self.sends.queue.slots[0];

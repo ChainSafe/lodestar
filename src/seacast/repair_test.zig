@@ -674,7 +674,6 @@ test "a second-phase sample that ends with its group frees its scope's place, an
     try testing.expect(w.node.sample_armed.containsKey(.init(held, held_index)));
     try testing.expectEqual(@as(usize, 1), w.node.samples_in_flight.get(scope).?.*);
     try testing.expect(w.node.held_samples.isEmpty());
-    try testing.expectEqual(@as(usize, 0), w.node.held_vacant);
     try testing.expect(w.asksOf(1, held).bitOr(&w.asksOf(2, held)).has(held_index));
 }
 
@@ -716,36 +715,6 @@ test "a peer answers for a sample only once the ask is written to it" {
     _ = w.advance(w.policy.type_params.sample_retry, 64);
     try testing.expect(!w.node.parked(3, &other, w.now));
     try testing.expectEqual(@as(usize, 0), w.penalties());
-}
-
-test "a place the reclaim pass left vacant among the samples held back is used again" {
-    var config = roomy();
-    config.sample_outstanding = 1;
-    var w = try World.init(gpa, config);
-    defer w.deinit(gpa);
-    w.policy.interest = .empty;
-    w.policy.declared = true;
-    const scope = group(77);
-    w.domain.scope = scope;
-    try w.linkAs(1, .all);
-    // The line is full: a sample that waits at its head, and behind it
-    // places the pass struck out.
-    const room = w.node.held_samples.capacity();
-    try w.node.held_samples.pushBack(.{ .scope = group(78), .group = group(50), .index = 0 });
-    for (1..room) |_| try w.node.held_samples.pushBack(null);
-    w.node.held_vacant = room - 1;
-    _ = try w.node.samples_in_flight.put(scope, 1);
-    const g = group(1);
-    w.node.sample(g, .singleton(2), w.now, w.catalog());
-    _ = w.advance(w.policy.type_params.sample_retry, 64);
-    try testing.expect(w.node.popUnreachable() == null);
-    try testing.expectEqual(room - 2, w.node.held_vacant);
-    var found = false;
-    for (0..room) |at| {
-        const item = w.node.held_samples.get(at).?.* orelse continue;
-        found = found or (item.group.eql(&g) and item.index == 2);
-    }
-    try testing.expect(found);
 }
 
 test "a claimant noted with a job is the job's: one that is disposed of leaves it to no later job of the chunk" {
@@ -988,7 +957,7 @@ test "a sample's timer asks a bounded number of the samples held back, and advan
     w.node.samples_wake = true;
     const wait = w.node.sample_armed.get(.init(g, 3)).?;
     w.node.resample(.init(g, 3), wait.token, w.now + 1, w.catalog());
-    try testing.expectEqual(@as(usize, waits - @import("repair.zig").sample_burst), w.node.held_samples.len - w.node.held_vacant);
+    try testing.expectEqual(@as(usize, waits - @import("repair.zig").sample_burst), w.node.held_samples.len);
     try testing.expect(w.node.promptDue());
     w.settle();
     try testing.expect(w.node.held_samples.isEmpty() and !w.node.promptDue());
@@ -1012,7 +981,7 @@ test "a sample held back with no room in its scope keeps none behind it waiting,
     while (calls < 16 and w.node.promptDue()) : (calls += 1) _ = w.advance(0, 1);
     try testing.expect(calls < 16);
     try testing.expect(w.node.sample_armed.containsKey(.init(free, 0)));
-    try testing.expectEqual(@as(usize, 3), w.node.held_samples.len - w.node.held_vacant);
+    try testing.expectEqual(@as(usize, 3), w.node.held_samples.len);
 }
 
 test "a failed probe parks its claimant and is a strike on its record, though the offer the probe was listed under lapsed" {

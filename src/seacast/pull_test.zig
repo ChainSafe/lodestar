@@ -1056,8 +1056,8 @@ test "a budget of one, given again and again, gets through whatever the node has
     try testing.expectEqual(@as(usize, 13 * 4), holdersOf(&w, said, 4));
     try testing.expect(w.node.groups.get(&held).?.asks_next == null);
     try testing.expectEqual(@as(u32, 4), w.node.accounts.count(3, .asked));
-    try testing.expectEqual(@as(usize, 1), w.node.held_samples.len - w.node.held_vacant);
-    try testing.expect(w.node.held_samples.front().?.*.?.group.eql(&stuck));
+    try testing.expectEqual(@as(usize, 1), w.node.held_samples.len);
+    try testing.expect(w.node.held_samples.front().?.group.eql(&stuck));
     try testing.expect(w.node.sample_armed.containsKey(.init(free, 0)));
     try testing.expect(w.node.ready_groups.isEmpty());
     try testing.expect(w.node.peerFree(15) and w.node.expiring.isEmpty());

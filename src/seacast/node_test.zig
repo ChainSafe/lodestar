@@ -382,6 +382,7 @@ test "an ended group is unsendable at once and cleared in steps" {
     _ = try w.node.rsamples.put(dead, .fromSlice(&.{ 1, 2 }));
     try w.node.held_samples.pushBack(.{ .scope = dead, .group = dead, .index = 1 });
     try w.node.held_samples.pushBack(.{ .scope = kept, .group = kept, .index = 1 });
+    _ = try w.node.samples_in_flight.put(kept, 255);
     w.node.gossip_history.put(dead, 1);
     w.node.gossip_history.put(kept, 1);
     w.node.gossip_batch.buf[0] = .fromSlice(&.{ .{ .group = dead, .bits = .singleton(1) }, .{ .group = kept, .bits = .singleton(1) } });
@@ -424,8 +425,9 @@ test "an ended group is unsendable at once and cleared in steps" {
     try testing.expect(w.node.pairs.peerHas(.{ 2, kept }) != null);
     try testing.expectEqual(@as(usize, 2), w.node.pairs.len());
     try testing.expect(!w.node.holders.containsKey(.{ dead, 1 }));
-    // A sample held for it is struck out where it waits.
-    try testing.expect(w.node.held_samples.get(0).?.* == null and w.node.held_samples.get(1).?.* != null);
+    // A sample held for it goes, and no other.
+    w.settle();
+    try testing.expect(w.node.held_samples.len == 1 and w.node.held_samples.front().?.group.eql(&kept));
     try testing.expectEqual(@as(usize, 1), w.node.gossip_history.len());
     try testing.expectEqual(@as(usize, 1), w.node.gossip_batch.buf[0].len);
     try testing.expect(w.node.retry_armed.isEmpty() and w.node.promises.isEmpty());

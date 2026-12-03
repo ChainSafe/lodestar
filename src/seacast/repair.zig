@@ -44,8 +44,6 @@ pub const Rebuilt = struct {
     source: u32,
 };
 
-pub const IndexPair = struct { index: u32, source: u32 };
-
 /// The samples held back that one sample's timer has asked before it
 /// leaves the rest to `advance`, which is due at once for them.
 pub const sample_burst: u32 = 8;
@@ -330,7 +328,7 @@ pub fn Methods(comptime Self: type) type {
             if (!self.rsamples.hasRoom(group)) return .not_repaired;
             const existing = self.rsamples.get(group);
             var want = steps[k][0] -| (if (existing) |sampled| sampled.len else 0);
-            const pool = &self.pool_scratch;
+            const pool = &self.index_scratch;
             pool.clear();
             for (0..n) |at| {
                 const i: u32 = @intCast(at);
@@ -690,14 +688,15 @@ pub fn Methods(comptime Self: type) type {
                 if (known.isUnbounded() or known.popcount() >= k) continue;
                 const short = k - known.popcount();
                 const wanted = self.interestOfPeer(q, &across, catalog);
-                const lacks = &self.lack_scratch;
+                const lacks = &self.index_scratch;
                 lacks.clear();
-                for (items) |*item| {
+                for (items, 0..) |*item, at| {
                     if (!item.group.eql(&across) or known.has(item.index) or !wanted.has(item.index)) continue;
-                    lacks.push(.{ .index = item.index, .source = item.source }) catch break;
+                    lacks.push(@intCast(at)) catch break;
                 }
-                rng_mod.shuffle(&self.rng, IndexPair, lacks.slice());
-                for (lacks.constSlice()[0..@min(short, lacks.len)]) |lack| {
+                rng_mod.shuffle(&self.rng, u32, lacks.slice());
+                for (lacks.constSlice()[0..@min(short, lacks.len)]) |at| {
+                    const lack = &items[at];
                     if (!params.eager) {
                         self.announce(q, across, .singleton(lack.index), catalog);
                         continue;
@@ -865,21 +864,6 @@ pub fn Methods(comptime Self: type) type {
             return if (first) params.sample_retry else params.sample_retry2;
         }
 
-        /// Holds a second-phase sample back until its scope has room, in a
-        /// place the reclaim pass left vacant if the line is full.
-        fn holdSample(self: *Self, held: node_mod.HeldSample) bool {
-            if (self.held_samples.pushBack(held)) |_| return true else |_| {}
-            if (self.held_vacant == 0) return false;
-            for (0..self.held_samples.len) |at| {
-                const item = self.held_samples.getMut(at).?;
-                if (item.* != null) continue;
-                item.* = held;
-                self.held_vacant -= 1;
-                return true;
-            }
-            unreachable;
-        }
-
         /// One sample to one peer, never one asked for another sample of
         /// the scope: a link of ordinary custody that serves it, else a
         /// routed request through a forwarding link, else, after the first
@@ -899,9 +883,9 @@ pub fn Methods(comptime Self: type) type {
             const in_flight = if (self.samples_in_flight.get(scope)) |count| count.* else 0;
             if (!first and in_flight >= @max(1, self.config.sample_outstanding)) {
                 // Asked when a second-phase ask ends.
-                if (!holdSample(self, .{ .scope = scope, .group = group, .index = index })) {
+                self.held_samples.pushBack(.{ .scope = scope, .group = group, .index = index }) catch {
                     unreachableSample(self, group, index);
-                }
+                };
                 return;
             }
             var asked: Sampled = .{
@@ -1007,51 +991,25 @@ pub fn Methods(comptime Self: type) type {
             self.wakeSamples(&burst, now, catalog);
         }
 
-        /// The samples held back whose scope has room in flight are asked,
-        /// a unit of `budget` each one seen. A pass sees each that waited
-        /// when it began, from where the call before left it, and then
-        /// gives up the places left vacant at the head of the line, a
-        /// unit each: one that cannot be asked yet keeps none behind it
-        /// waiting, whatever the budget.
+        /// Each sample held back when the pass began is looked at once, a unit of `budget`
+        /// each: one whose scope has room in flight is asked, one whose group has ended goes,
+        /// and the rest wait on at the back of the line, so that one that cannot be asked yet
+        /// keeps none behind it waiting, whatever the budget.
         pub fn wakeSamples(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) void {
-            const Step = struct {
-                node: *Self,
-                now: Timestamp,
-                catalog: Catalog,
-
-                fn visit(step: @This(), item: *?node_mod.HeldSample) void {
-                    const node = step.node;
-                    const held = item.* orelse return;
-                    const most = @max(1, node.config.sample_outstanding);
-                    const in_flight = if (node.samples_in_flight.get(held.scope)) |count| count.* else 0;
-                    if (in_flight >= most) return;
-                    item.* = null;
-                    node.held_vacant += 1;
-                    askSample(node, held.group, held.index, false, step.now, step.catalog);
-                }
-            };
-            const pass = &self.samples_pass;
-            for (0..2) |_| {
-                if (!pass.running and !self.samples_trim) {
-                    if (!self.samples_wake) return;
-                    self.samples_wake = false;
-                }
-                if (!self.samples_trim) {
-                    const step: Step = .{ .node = self, .now = now, .catalog = catalog };
-                    if (!pass.step(&self.held_samples, budget, step, Step.visit)) return;
-                    self.samples_trim = true;
-                }
-                for (0..self.held_samples.len) |_| {
-                    const head = self.held_samples.front() orelse break;
-                    if (head.* != null) break;
-                    if (budget.* == 0) return;
-                    budget.* -= 1;
-                    _ = self.held_samples.popFront();
-                    self.held_vacant -= 1;
-                }
-                self.samples_trim = false;
-                assert(self.held_vacant <= self.held_samples.len);
-                assert(self.held_samples.isEmpty() or self.held_samples.front().?.* != null);
+            if (self.samples_left == 0) {
+                if (!self.samples_wake) return;
+                self.samples_wake = false;
+                self.samples_left = self.held_samples.len;
+            }
+            while (self.samples_left > 0) : (self.samples_left -= 1) {
+                if (budget.* == 0) return;
+                budget.* -= 1;
+                const held = self.held_samples.popFront().?;
+                if (self.ended(&held.group) or self.ended(&held.scope)) continue;
+                const in_flight = if (self.samples_in_flight.get(held.scope)) |count| count.* else 0;
+                if (in_flight < @max(1, self.config.sample_outstanding)) {
+                    askSample(self, held.group, held.index, false, now, catalog);
+                } else self.held_samples.pushBack(held) catch unreachable;
             }
         }
     };
