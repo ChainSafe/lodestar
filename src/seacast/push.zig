@@ -42,10 +42,7 @@ pub const tell_burst: u32 = 16;
 pub const PublishError = Error || error{Ended};
 
 /// The peers one chunk of a published group is pushed to.
-pub const Planned = struct {
-    peers: [max_plan_targets]u32 = undefined,
-    len: u8 = 0,
-};
+pub const Planned = collections.InlineVec(u32, max_plan_targets);
 
 fn colourOf(params: *const TypeParams, index: u32) Colour {
     return @intCast(index % @max(1, params.m));
@@ -461,7 +458,6 @@ pub fn Methods(comptime Self: type) type {
             const fam = D.family(catalog, &group);
             const colour = colourOf(params, index);
             const source = self.groups.hasBits(&group, .origin);
-            if (source) _ = self.plan_refused.insert(.{ peer, group, index }) catch {};
             const pooled = source and self.inSet(self.sourcePool(t, fam, colour), peer);
             if (pooled or self.inSet(self.outPushees(t, fam, colour), peer)) {
                 self.owe(peer, group, .singleton(index)) catch {};
@@ -642,7 +638,7 @@ pub fn Methods(comptime Self: type) type {
             if (!params.eager) {
                 self.groups.putBits(group, .origin, every) catch unreachable;
                 self.tell(group, catalog);
-                offerPools(self, group, &every, .at_publish, catalog);
+                offerPools(self, group, &every, catalog);
                 return;
             }
             self.groups.putBits(group, .origin, .empty) catch unreachable;
@@ -665,10 +661,9 @@ pub fn Methods(comptime Self: type) type {
                 const accepts = Wanted.accepts;
                 const chosen = choosePush(self, chunk, &group, pool, &filter, accepts, self.config.r, true, now, catalog);
                 for (chosen[0..@min(chosen.len, max_plan_targets)]) |q| {
-                    plan[i].peers[plan[i].len] = @intCast(q);
-                    plan[i].len += 1;
+                    plan[i].push(@intCast(q)) catch unreachable;
+                    self.notePush(q, group, index, now, catalog);
                 }
-                for (plan[i].peers[0..plan[i].len]) |q| self.notePush(q, group, index, now, catalog);
                 copies = @max(copies, plan[i].len);
             }
 
@@ -677,7 +672,7 @@ pub fn Methods(comptime Self: type) type {
                 for (0..n) |i| {
                     if (copy >= plan[i].len) continue;
                     const index: u32 = @intCast(i);
-                    const q: PeerId = plan[i].peers[copy];
+                    const q: PeerId = plan[i].data[copy];
                     const slot = self.slots.getMut(q) orelse continue;
                     if (slot.mark != self.mark) {
                         slot.mark = self.mark;
@@ -693,18 +688,10 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
-        const Offering = enum { at_publish, at_ack };
-
         /// What of `bits` of a group we publish `peer` is offered: the
-        /// indices whose colour's source pool it is in.
-        fn poolBits(
-            self: *const Self,
-            peer: PeerId,
-            group: *const GroupId,
-            bits: *const Bitmap,
-            when: Offering,
-            catalog: Catalog,
-        ) Bitmap {
+        /// indices whose colour's source pool it is in, but those an offer
+        /// written to it named: a push it had no room for was owed as one.
+        fn poolBits(self: *const Self, peer: PeerId, group: *const GroupId, bits: *const Bitmap, catalog: Catalog) Bitmap {
             var out: Bitmap = .empty;
             const t = group.type_id;
             const params = D.params(catalog, t) orelse return out;
@@ -716,30 +703,27 @@ pub fn Methods(comptime Self: type) type {
                 if (!self.inSet(self.sourcePool(t, fam, @intCast(c)), peer)) continue;
                 var index: u32 = @intCast(c);
                 while (index < n) : (index += colours) {
-                    if (!bits.has(index)) continue;
-                    // A refused push is owed, and not offered again.
-                    if (when == .at_ack and self.plan_refused.contains(.{ peer, group.*, index })) continue;
-                    out.set(index);
+                    if (bits.has(index)) out.set(index);
                 }
             }
-            return out;
+            return out.andNot(&(self.pairs.offeredTo(.{ peer, group.* }) orelse Bitmap.empty));
         }
 
         /// Offers `bits` of a group we publish to the source pools of
         /// their colours, one offer a peer (`offer_at_publish`,
         /// `origin_acked`); `announce` leaves out a push that was made. At
         /// the publish, to `offer_peers` at most.
-        fn offerPools(self: *Self, group: GroupId, bits: *const Bitmap, when: Offering, catalog: Catalog) void {
+        fn offerPools(self: *Self, group: GroupId, bits: *const Bitmap, catalog: Catalog) void {
             assert(!bits.isUnbounded());
             self.shuffle_scratch.clear();
             // Every pool is within the links.
             var linked = self.peersOf(self.links(group.type_id));
             while (linked.next()) |q| {
-                if (poolBits(self, q, &group, bits, when, catalog).isEmpty()) continue;
+                if (poolBits(self, q, &group, bits, catalog).isEmpty()) continue;
                 self.shuffle_scratch.push(q) catch unreachable;
             }
             for (self.shuffle_scratch.constSlice()) |q| {
-                self.announce(q, group, poolBits(self, q, &group, bits, when, catalog), catalog);
+                self.announce(q, group, poolBits(self, q, &group, bits, catalog), catalog);
             }
         }
 
@@ -759,7 +743,7 @@ pub fn Methods(comptime Self: type) type {
             origin.bitOrAssign(&fresh);
             self.groups.putBits(group, .origin, origin) catch unreachable;
             self.tell(group, catalog);
-            offerPools(self, group, &fresh, .at_ack, catalog);
+            offerPools(self, group, &fresh, catalog);
         }
 
         /// A holding of `peer` names `bits` of `group`: the window bytes of

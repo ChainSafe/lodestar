@@ -238,7 +238,6 @@ test "a push that is not made is owed as an offer to a peer of the relation" {
     w.node.unpush(1, g, 1 << 20, catalog);
     try testing.expect(w.node.sends.hasOwedOffers(1) and !w.node.sends.hasOwedOffers(2));
     try testing.expect(w.take(1).offered.has(1));
-    try testing.expect(w.node.plan_refused.isEmpty());
     try testing.expect(w.node.popPenalty() == null);
     w.node.auditBuffers();
 }
@@ -540,7 +539,6 @@ test "a push a source planned and could not make is owed, and not offered again"
     // Two chunks to each of two peers, whose queues take the holding and
     // one chunk.
     try publish(&w, g, 2);
-    try testing.expectEqual(@as(usize, 2), w.node.plan_refused.len());
     for (1..3) |peer| {
         try testing.expectEqual(@as(usize, 1), w.node.pairs.pushedBits(.{ peer, g }).popcount());
         const sent = w.take(peer);

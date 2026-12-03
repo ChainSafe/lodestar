@@ -225,7 +225,6 @@ const tables = [_]struct { []const u8, Size }{
     .{ "samples_in_flight", .groups },
     .{ "held_samples", .asks },
     .{ "forwarded", .forwarded },
-    .{ "plan_refused", .stored },
     .{ "rsample_asked", .rsample_asked },
     .{ "rsamples", .rsamples },
     .{ "seen_ids", .seen_ids },
@@ -399,7 +398,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         /// Null where the reclaim pass struck out a sample of an ended group.
         held_samples: PreallocDeque(?HeldSample),
         forwarded: PreallocMap(struct { NodeId, TypeId }, usize),
-        plan_refused: PreallocSet(queue.SentKey),
         rsample_asked: PreallocSet(struct { GroupId, u32, PeerId }),
         rsamples: PreallocMap(GroupId, SampleIndices),
 
@@ -2327,7 +2325,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             "known_id",
             "probe_asks",
             "sampled_from",
-            "plan_refused",
             "rsample_asked",
             "rsamples",
             "seen_ids",
