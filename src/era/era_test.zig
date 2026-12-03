@@ -101,7 +101,7 @@ test "readAllGroupIndices - groups with empty slots are ordered oldest first" {
     defer tmp_dir.cleanup();
     const tmp_dir_path = try tmp_dir.dir.realPathFileAlloc(io, ".", allocator);
     defer allocator.free(tmp_dir_path);
-    const out_path = try std.fs.path.join(allocator, &[_][]const u8{ tmp_dir_path, "out.era" });
+    const out_path = try std.Io.Dir.path.join(allocator, &[_][]const u8{ tmp_dir_path, "out.era" });
     defer allocator.free(out_path);
 
     const first_era: u64 = 2;
@@ -125,7 +125,7 @@ test "readAllGroupIndices - groups with empty slots are ordered oldest first" {
         defer last_group.deinit(allocator);
         const blocks_index = last_group.blocks_index orelse return error.MissingBlockIndex;
         const first_offset_position = blocks_index.record_start + e2s.header_size + @sizeOf(u64);
-        try file.writePositionalAll(io, &([_]u8{0} ** @sizeOf(i64)), first_offset_position);
+        try file.writePositionalAll(io, &@as([@sizeOf(i64)]u8, @splat(0)), first_offset_position);
     }
 
     var reader = try Reader.open(allocator, io, c.mainnet.config, era_path);

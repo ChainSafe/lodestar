@@ -1,4 +1,5 @@
 const std = @import("std");
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const Allocator = std.mem.Allocator;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
@@ -15,7 +16,7 @@ const G2_POINT_AT_INFINITY = @import("constants").G2_POINT_AT_INFINITY;
 const c = @import("constants");
 const bls = @import("bls");
 const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRoot;
-const verifyAggregatedSignatureSet = @import("../utils/signature_sets.zig").verifyAggregatedSignatureSet;
+const validateAggregatedSignatureSet = @import("../utils/signature_sets.zig").validateAggregatedSignatureSet;
 const getBeaconProposer = @import("../cache/get_beacon_proposer.zig").getBeaconProposer;
 const balance_utils = @import("../utils/balance.zig");
 const getBlockRootAtSlot = @import("../utils/block_root.zig").getBlockRootAtSlot;
@@ -32,7 +33,9 @@ pub fn processSyncAggregate(
     proposer_rewards: *ProposerRewards,
     sync_aggregate: *const SyncAggregate,
     verify_signatures: bool,
+    diag: ?*Diagnostics,
 ) !void {
+    errdefer Diagnostics.fallback(diag, "operation=processSyncAggregate epoch={d}", .{epoch_cache.epoch});
     const committee_indices = try epoch_cache.current_sync_committee_indexed.get().getValidatorIndices();
     const sync_committee_bits = sync_aggregate.sync_committee_bits;
     const signature = sync_aggregate.sync_committee_signature;
@@ -49,15 +52,12 @@ pub fn processSyncAggregate(
         // When there's no participation we cons ider the signature valid and just ignore it
         if (participant_indices.len > 0) {
             const previous_slot = @max(try state.slot(), 1) - 1;
-            const root_signed = try getBlockRootAtSlot(fork, state, previous_slot);
+            const root_signed = try getBlockRootAtSlot(fork, state, previous_slot, diag);
             const domain = try config.getDomain(epoch_cache.epoch, c.DOMAIN_SYNC_COMMITTEE, previous_slot);
 
             var pubkeys_buf: [preset.SYNC_COMMITTEE_SIZE]bls.PublicKey = undefined;
             const pubkeys = pubkeys_buf[0..participant_indices.len];
-            epoch_cache.pubkey_cache.getPubkeys(io, participant_indices, pubkeys) catch |err| switch (err) {
-                error.InvalidIndex => return error.PubkeyNotFound,
-                else => return err,
-            };
+            try epoch_cache.pubkey_cache.getParticipantPubkeys(io, participant_indices, pubkeys, diag);
 
             var signing_root: Root = undefined;
             try computeSigningRoot(types.primitive.Root, root_signed, domain, &signing_root);
@@ -68,19 +68,22 @@ pub fn processSyncAggregate(
                 .signature = signature,
             };
 
-            if (!try verifyAggregatedSignatureSet(&signature_set)) {
-                return error.SyncCommitteeSignatureInvalid;
-            }
+            try validateAggregatedSignatureSet(&signature_set, previous_slot, error.SyncCommitteeSignatureInvalid, "sync_aggregate.signature", diag);
         } else {
             if (!std.mem.eql(u8, &signature, &c.G2_POINT_AT_INFINITY)) {
-                return error.EmptySyncCommitteeSignatureIsNotInfinity;
+                try Diagnostics.fail(
+                    diag,
+                    error.EmptySyncCommitteeSignatureIsNotInfinity,
+                    "participants=0 expected=point_at_infinity actual=0x{x}",
+                    .{&signature},
+                );
             }
         }
     }
 
     const sync_participant_reward = epoch_cache.sync_participant_reward;
     const sync_proposer_reward = epoch_cache.sync_proposer_reward;
-    const proposer_index = try getBeaconProposer(fork, epoch_cache, state, try state.slot());
+    const proposer_index = try getBeaconProposer(fork, epoch_cache, state, try state.slot(), diag);
     var balances = try state.balances();
     var proposer_balance = try balances.get(proposer_index);
 
@@ -123,7 +126,9 @@ pub fn getSyncCommitteeSignatureSet(
     block_slot: u64,
     block_parent_root: *const Root,
     participant_indices: ?[]const ValidatorIndex,
+    diag: ?*Diagnostics,
 ) !?AggregatedSignatureSet {
+    errdefer Diagnostics.fallback(diag, "operation=getSyncCommitteeSignatureSet slot={d}", .{block_slot});
     const signature = sync_aggregate.sync_committee_signature;
 
     var participant_buf: [preset.SYNC_COMMITTEE_SIZE]ValidatorIndex = undefined;
@@ -140,7 +145,12 @@ pub fn getSyncCommitteeSignatureSet(
         if (std.mem.eql(u8, &signature, &G2_POINT_AT_INFINITY)) {
             return null;
         }
-        return error.EmptySyncCommitteeSignatureIsNotInfinity;
+        try Diagnostics.fail(
+            diag,
+            error.EmptySyncCommitteeSignatureIsNotInfinity,
+            "slot={d} participants=0 expected=point_at_infinity actual=0x{x}",
+            .{ block_slot, &signature },
+        );
     }
 
     // The spec uses the state to get the previous slot
@@ -164,10 +174,7 @@ pub fn getSyncCommitteeSignatureSet(
 
     const pubkeys = try allocator.alloc(bls.PublicKey, participant_indices_.len);
     errdefer allocator.free(pubkeys);
-    epoch_cache.pubkey_cache.getPubkeys(io, participant_indices_, pubkeys) catch |err| switch (err) {
-        error.InvalidIndex => return error.PubkeyNotFound,
-        else => return err,
-    };
+    try epoch_cache.pubkey_cache.getParticipantPubkeys(io, participant_indices_, pubkeys, diag);
     var signing_root: Root = undefined;
     try computeSigningRoot(types.primitive.Root, block_parent_root, domain, &signing_root);
 

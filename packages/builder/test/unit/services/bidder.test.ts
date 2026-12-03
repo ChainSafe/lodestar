@@ -155,6 +155,31 @@ describe("Bidder", () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {valueWei: 0n, expectedGwei: 0},
+    {valueWei: 1n, expectedGwei: 1},
+    {valueWei: 999_999_999n, expectedGwei: 1},
+    {valueWei: 1_000_000_000n, expectedGwei: 1},
+    {valueWei: 1_000_000_001n, expectedGwei: 2},
+    {valueWei: 6_329_500_415_070_042n, expectedGwei: 6_329_501},
+  ])("rounds a payload value of $valueWei wei up to $expectedGwei gwei", async ({valueWei, expectedGwei}) => {
+    addProposerPreferences();
+    payloadSource.getPayload.mockResolvedValue({
+      ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),
+      fork: ForkName.gloas,
+      executionPayloadValue: valueWei,
+    });
+    const computeValue = vi.spyOn(ProportionalBidPolicy.prototype, "computeValue");
+    const {bidder} = createBidder();
+
+    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(msToDeadline);
+    await bidding;
+
+    expect(computeValue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({payloadValueGwei: expectedGwei}));
+    computeValue.mockRestore();
+  });
+
   it("passes the proposal slot to the bid policy", async () => {
     addProposerPreferences();
     const computeValue = vi.spyOn(ProportionalBidPolicy.prototype, "computeValue");
