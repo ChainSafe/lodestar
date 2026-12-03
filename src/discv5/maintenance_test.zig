@@ -1058,6 +1058,37 @@ test "a peer that moves during a probe and answers at its new endpoint stays ver
     try std.testing.expect(controller.pending == null);
 }
 
+test "a peer that moves away and back during a probe still earns one more attempt" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const home = try record(2, 1);
+    const home_peer = test_support.endpoint(&home);
+    _ = try core.confirmPeer(&home_peer, &home, 0);
+    var controller: Maintenance = undefined;
+    try controller.init(0, testConfig(), .dual);
+    defer controller.cancel(&core);
+    var out: [1_280]u8 = undefined;
+    var now_ms: u64 = 10;
+    var probes: u8 = 0;
+    for (0..2 * Maintenance.probe_attempts_max) |_| {
+        const probe = (try start(&controller, &core, &out, probes + 1, now_ms)) orelse break;
+        probes += 1;
+        try std.testing.expectEqual(home_peer, probe.peer);
+        if (probes == 1) {
+            const away = try enr.Record.create(&try test_support.keyPair(2), 2, test_support.address4(203, 2, 1, 1, 9_100));
+            _ = try core.routing.upsertContact(&test_support.endpoint(&away), &away);
+            const back = try record(2, 3);
+            _ = try core.routing.upsertContact(&home_peer, &back);
+            try std.testing.expectEqual(home_peer, core.peerRecord(&home.node_id).?.peer);
+            try std.testing.expectEqual(@as(?u64, null), core.peerRecord(&home.node_id).?.last_verified_ms);
+        }
+        try std.testing.expect(controller.onFailure(&core, probe.call.handle, now_ms + 100, .expired));
+        now_ms = controller.next_start_ms.?;
+    }
+    try std.testing.expectEqual(Maintenance.probe_attempts_max + 1, probes);
+    try std.testing.expectEqual(now_ms + controller.config.reprobe_interval_ms, core.peerRecord(&home.node_id).?.probe_after_ms);
+}
+
 fn dualRecord(sequence: u64) !enr.Record {
     const key = try test_support.keyPair(2);
     const public_key = crypto.compressedPublicKey(&key);

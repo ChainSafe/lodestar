@@ -603,6 +603,77 @@ test "a request from another listed address moves an entry that is not verified"
     try std.testing.expectEqual(@as(?u64, null), table.get(&id).?.last_verified_ms);
 }
 
+test "an endpoint move without a response sends the entry to the front of its bucket" {
+    var table: RoutingTable = undefined;
+    try table.init(std.testing.allocator, @splat(0));
+    defer table.deinit(std.testing.allocator);
+    const first = fakeRecord(nodeAtDistance(256, 1), address4(192, 0, 2, 1, 9000), 1);
+    const second = fakeRecord(nodeAtDistance(256, 2), address4(198, 51, 100, 2, 9000), 1);
+    _ = try table.upsertVerified(&test_support.endpoint(&first), &first, 1, .outgoing);
+    _ = try table.upsertVerified(&test_support.endpoint(&second), &second, 2, .outgoing);
+    var cursor: usize = 0;
+    var iterator = table.iterate(&cursor);
+    try std.testing.expectEqual(first.node_id, iterator.next().?.peer.node_id);
+
+    const moved = fakeRecord(second.node_id, address4(203, 0, 113, 2, 9000), 2);
+    try std.testing.expectEqual(RoutingTable.PutResult.updated, try table.upsertContact(&test_support.endpoint(&moved), &moved));
+    cursor = 0;
+    iterator = table.iterate(&cursor);
+    const front = iterator.next().?;
+    try std.testing.expectEqual(second.node_id, front.peer.node_id);
+    try std.testing.expectEqual(@as(?u64, null), front.last_verified_ms);
+    try std.testing.expectEqual(first.node_id, iterator.next().?.peer.node_id);
+}
+
+test "an older record that omits the stored endpoint does not remove the entry" {
+    var table: RoutingTable = undefined;
+    try table.init(std.testing.allocator, @splat(0));
+    defer table.deinit(std.testing.allocator);
+    const id = nodeAtDistance(256, 1);
+    const ip4 = address4(192, 0, 2, 1, 9000);
+    const ip6 = address6(.{ 0x20, 1, 0x0d, 0xb8, 0, 1 } ++ @as([9]u8, @splat(0)) ++ .{1}, 9001);
+    var record = fakeRecord(id, ip4, 2);
+    record.ip6 = ip6.ip6.octets;
+    record.udp6 = ip6.port();
+    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1, .outgoing);
+    for (2..2 + RoutingTable.bucket_subnet_limit) |salt| {
+        const neighbour = address6(.{ 0x20, 1, 0x0d, 0xb8, 0, 1 } ++ @as([9]u8, @splat(0)) ++ .{@as(u8, @intCast(salt))}, 9001);
+        try putVerified(&table, nodeAtDistance(256, @intCast(salt)), neighbour);
+    }
+
+    const older = fakeRecord(id, ip6, 1);
+    try std.testing.expectError(error.AddressLimit, table.upsertVerified(&.{ .node_id = id, .address = ip6 }, &older, 2, .outgoing));
+    const kept = table.get(&id).?;
+    try std.testing.expectEqualDeep(ip4, kept.peer.address);
+    try std.testing.expectEqual(@as(u64, 2), kept.record.sequence);
+    try std.testing.expectEqual(@as(?u64, 1), kept.last_verified_ms);
+}
+
+test "a PING to another endpoint or without a response does not postpone the next PING" {
+    var table: RoutingTable = undefined;
+    try table.init(std.testing.allocator, @splat(0));
+    defer table.deinit(std.testing.allocator);
+    const id = nodeAtDistance(256, 1);
+    const ip4 = address4(192, 0, 2, 1, 9000);
+    const ip6 = address6(.{ 0x20, 1, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1}, 9001);
+    var record = fakeRecord(id, ip4, 1);
+    record.ip6 = ip6.ip6.octets;
+    record.udp6 = ip6.port();
+    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1, .outgoing);
+    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 600, .outgoing);
+    var cursor: usize = 0;
+
+    table.notePing(&.{ .node_id = id, .address = ip6 }, 700);
+    try std.testing.expectEqual(id, table.maintenanceTarget(&cursor, 1_100, 1_000).?.peer.node_id);
+
+    table.notePing(&.{ .node_id = id, .address = ip4 }, 700);
+    cursor = 0;
+    try std.testing.expect(table.maintenanceTarget(&cursor, 1_100, 1_000) == null);
+    try std.testing.expect(table.maintenanceTarget(&cursor, 1_599, 1_000) == null);
+    cursor = 0;
+    try std.testing.expectEqual(id, table.maintenanceTarget(&cursor, 1_600, 1_000).?.peer.node_id);
+}
+
 test "routing table preflights endpoint refresh quotas before changing entries or replacements" {
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, @splat(0));

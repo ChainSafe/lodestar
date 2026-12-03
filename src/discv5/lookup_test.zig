@@ -922,6 +922,30 @@ test "a candidate with one family is failed after its second local failure" {
     try std.testing.expectEqual(@as(u16, 2), lookup.statistics().queries_started);
 }
 
+test "a candidate requeued after a local failure adopts a newer record from NODES" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const responder = fakeEntry(2);
+    const requeued = fakeEntry(3);
+    installSession(&core, responder.peer, 0x55);
+    var candidates: Lookup.Candidates = undefined;
+    var lookup: Lookup = undefined;
+    try lookup.init(&candidates, core.localRecord().node_id, responder.peer.node_id, &.{ responder, requeued }, .dual);
+    defer lookup.cancel(&core);
+    var out: [1280]u8 = undefined;
+    const id = try message.RequestId.init(&.{1});
+    const asked = (try lookup.startNext(&core, &out, id, 1, &sealEntropy(1))).?;
+    try std.testing.expectEqualDeep(responder.peer, asked.peer);
+    const refused = (try lookup.startNext(&core, &out, try .init(&.{2}), 2, &sealEntropy(2))).?;
+    try std.testing.expectEqualDeep(requeued.peer, refused.peer);
+    try std.testing.expect(lookup.onLocalFailure(&core, refused.call.handle));
+
+    const newer = fakeRecord(requeued.peer.node_id, address4(203, 3, 1, 9, 9_100), 2);
+    try completeNodes(&core, &lookup, asked, id, &.{newer}, 3);
+    const retried = (try lookup.startNext(&core, &out, try .init(&.{3}), 4, &sealEntropy(3))).?;
+    try std.testing.expectEqualDeep(test_support.endpoint(&newer), retried.peer);
+}
+
 test "local failures on both families requeue a candidate once on each before it fails" {
     const record = try dualRecord(.{ 203, 0, 113, 9 }, .{ 0x26, 6, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{9}, 9000);
     var core = try initEngine();
