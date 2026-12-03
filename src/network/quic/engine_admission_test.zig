@@ -15,12 +15,12 @@ const server_address = support.server_address;
 const connectPair = support.connectPair;
 const expectClosed = support.expectClosed;
 
-const client_ip6: types.Address = .{ .ip6 = .{ .octets = .{ 0x20, 1, 0xd, 0xb8 } ++ .{0} ** 11 ++ .{1}, .port = 4_001 } };
-const server_ip6: types.Address = .{ .ip6 = .{ .octets = .{0} ** 15 ++ .{1}, .port = 4_002 } };
+const client_ip6: types.Address = .{ .ip6 = .{ .octets = .{ 0x20, 1, 0xd, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1}, .port = 4_001 } };
+const server_ip6: types.Address = .{ .ip6 = .{ .octets = @as([15]u8, @splat(0)) ++ .{1}, .port = 4_002 } };
 const admission_now: Engine.Now = Now.fromMilliseconds(.{ .mono_ms = 1_000, .unix_s = support.now_unix });
 
 fn initAdmissionEngine(seed: u8) !Engine {
-    const key = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{seed}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{seed}));
     var context = try tls.Context.init(&key, support.now_unix, @splat(seed));
     errdefer context.deinit();
 
@@ -353,7 +353,7 @@ test "engine drops version negotiation packets instead of reflecting them" {
     try pair.init(.{}, .{});
     defer pair.deinit();
 
-    var packet = [_]u8{0} ** limits.client_initial_min;
+    var packet = @as([limits.client_initial_min]u8, @splat(0));
     packet[0] = 0xc0;
     packet[5] = 0x08;
     @memset(packet[6..14], 0xaa);
@@ -378,7 +378,7 @@ test "engine answers unsupported versions and drops unroutable packets" {
     try pair.init(.{}, .{});
     defer pair.deinit();
 
-    var initial = [_]u8{0} ** limits.client_initial_min;
+    var initial = @as([limits.client_initial_min]u8, @splat(0));
     initial[0] = 0xc3;
     initial[1] = 0xba;
     initial[2] = 0xba;
@@ -402,7 +402,7 @@ test "engine answers unsupported versions and drops unroutable packets" {
         else => return error.TestUnexpectedResult,
     }
 
-    var short = [_]u8{0x40} ++ [_]u8{0xcc} ** limits.local_cid_length ++ [_]u8{0} ** 20;
+    var short = [_]u8{0x40} ++ @as([limits.local_cid_length]u8, @splat(0xcc)) ++ @as([20]u8, @splat(0));
     try std.testing.expectEqual(Engine.ReceiveOutcome.dropped, pair.server.receive(
         &short,
         &client_address,
@@ -411,7 +411,7 @@ test "engine answers unsupported versions and drops unroutable packets" {
         &response,
     ));
 
-    var tiny = [_]u8{ 0xc3, 0, 0, 0, 1, 0x08 } ++ [_]u8{0xaa} ** 8 ++ [_]u8{0x04} ++ [_]u8{0xbb} ** 4 ++ [_]u8{0x00};
+    var tiny = [_]u8{ 0xc3, 0, 0, 0, 1, 0x08 } ++ @as([8]u8, @splat(0xaa)) ++ [_]u8{0x04} ++ @as([4]u8, @splat(0xbb)) ++ [_]u8{0x00};
     try std.testing.expectEqual(Engine.ReceiveOutcome.dropped, pair.server.receive(
         &tiny,
         &client_address,

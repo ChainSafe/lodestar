@@ -85,7 +85,7 @@ test "QUIC Retry validates a token received after a longer foreign token" {
 }
 
 fn initialWithToken(packet: []u8, token: []const u8) []u8 {
-    const header = [_]u8{ 0xc3, 0, 0, 0, 1, 8 } ++ [_]u8{0xaa} ** 8 ++ [_]u8{8} ++ [_]u8{0xbb} ** 8;
+    const header = [_]u8{ 0xc3, 0, 0, 0, 1, 8 } ++ @as([8]u8, @splat(0xaa)) ++ [_]u8{8} ++ @as([8]u8, @splat(0xbb));
     std.debug.assert(token.len <= 1024);
     std.debug.assert(packet.len >= limits.client_initial_min);
     @memset(packet[0..limits.client_initial_min], 0);

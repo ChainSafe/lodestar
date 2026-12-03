@@ -73,13 +73,13 @@ const Pins = struct {
     pinned: [8]bool = undefined,
     len: usize = 0,
 
-    fn send(context: ?*anyopaque, handle: net.Socket.Handle, messages: []net.OutgoingMessage, flags: net.SendFlags) struct { ?net.Socket.SendError, usize } {
+    fn send(context: ?*anyopaque, operation: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
         const self: *Pins = @ptrCast(@alignCast(context.?));
-        for (messages) |outgoing| {
+        if (operation == .net_send) for (operation.net_send.messages) |outgoing| {
             self.pinned[self.len] = outgoing.control.len > 0;
             self.len += 1;
-        }
-        return io.vtable.netSend(io.userdata, handle, messages, flags);
+        };
+        return io.vtable.operate(io.userdata, operation);
     }
 };
 
@@ -122,7 +122,7 @@ test "requests leave the source to the kernel and replies pin it" {
     defer nodes.deinit();
     var pins: Pins = .{};
     var vtable = io.vtable.*;
-    vtable.netSend = Pins.send;
+    vtable.operate = Pins.send;
     const recorded: std.Io = .{ .userdata = &pins, .vtable = &vtable };
     const now_ms = try Transport.monotonicMilliseconds(io);
     _ = try nodes.transports[0].startCall(recorded, endpoint(&nodes.records[1]), &nodes.records[1], &try ping(0x44, 1), now_ms);
