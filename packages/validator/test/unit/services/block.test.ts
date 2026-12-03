@@ -309,6 +309,135 @@ describe("BlockDutiesService", () => {
     }
   );
 
+  function setupExecutionOnlyProposal(
+    builderIndex = BUILDER_INDEX_SELF_BUILD,
+    includePayload = false,
+    matchingEnvelope = true
+  ) {
+    const gloasConfig = createChainForkConfig({...mainnetConfig, GLOAS_FORK_EPOCH: 0});
+    api.validator.getProposerDuties.mockResolvedValue(
+      mockApiResponse({
+        data: [{slot: 0, validatorIndex: 0, pubkey: pubkeys[0]}],
+        meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false},
+      })
+    );
+
+    const logger = {...loggerVc, error: vi.fn()};
+    const clock = new ClockMock();
+    const dutiesService = new BlockDutiesService(
+      gloasConfig,
+      logger,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      null
+    );
+    const blockService = new BlockProposingService(
+      gloasConfig,
+      logger,
+      api,
+      clock,
+      validatorStore,
+      dutiesService,
+      null,
+      {
+        broadcastValidation: routes.beacon.BroadcastValidation.consensus,
+        blindedLocal: false,
+        payloadLocal: !includePayload,
+      }
+    );
+
+    const signedBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
+    signedBlock.message.body.signedExecutionPayloadBid.message.builderIndex = builderIndex;
+    // Only the envelope recipient earns fees for a zero-value self-build bid.
+    if (!matchingEnvelope) signedBlock.message.body.signedExecutionPayloadBid.message.feeRecipient = recipientBytes;
+    const contents = ssz.gloas.BlockContents.defaultValue();
+    contents.block = signedBlock.message;
+    if (matchingEnvelope) contents.executionPayloadEnvelope.payload.feeRecipient = recipientBytes;
+    api.validator.getExecutionPayloadEnvelope.mockResolvedValue(
+      mockApiResponse({data: contents.executionPayloadEnvelope, meta: {version: ForkName.gloas}})
+    );
+    validatorStore.signExecutionPayloadEnvelope.mockResolvedValue(
+      ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue()
+    );
+    api.beacon.publishExecutionPayloadEnvelope.mockResolvedValue(mockApiResponse({}));
+    validatorStore.signRandao.mockResolvedValue(signedBlock.message.body.randaoReveal);
+    validatorStore.signBlock.mockResolvedValue(signedBlock);
+    validatorStore.getBuilderSelectionParams.mockReturnValue({
+      selection: routes.validator.BuilderSelection.ExecutionOnly,
+      boostFactor: BigInt(0),
+    });
+    validatorStore.getBuilderMinBid.mockReturnValue(0n);
+    validatorStore.getGraffiti.mockReturnValue("aaaa");
+    validatorStore.getFeeRecipient.mockReturnValue(feeRecipient);
+    validatorStore.strictFeeRecipientCheck.mockReturnValue(true);
+
+    api.validator.produceBlockV4.mockResolvedValue(
+      mockApiResponse({
+        data: includePayload ? contents : signedBlock.message,
+        meta: {
+          version: ForkName.gloas,
+          executionPayloadValue: BigInt(1),
+          consensusBlockValue: BigInt(1),
+          executionPayloadIncluded: includePayload,
+        },
+      })
+    );
+
+    api.beacon.publishBlockV2.mockResolvedValue(mockApiResponse({}));
+
+    return {
+      propose: () => blockService["dutiesService"]["notifyBlockProductionFn"](1, [pubkeys[0]]),
+      signedBlock,
+      logger,
+    };
+  }
+
+  it("reports a local envelope fetch failure before signing the block", async () => {
+    const {propose, logger} = setupExecutionOnlyProposal();
+    api.validator.getExecutionPayloadEnvelope.mockRejectedValueOnce(new Error("Envelope unavailable"));
+    propose();
+
+    await vi.waitFor(() =>
+      expect(logger.error).toHaveBeenCalledWith(
+        "Error on block duties",
+        {slot: 1},
+        expect.objectContaining({
+          message: expect.stringMatching(
+            /^Envelope unavailable - Failed to get execution payload envelope slot=1 blockRoot=0x[0-9a-f]{64}$/
+          ),
+        })
+      )
+    );
+    expect(validatorStore.signBlock).not.toHaveBeenCalled();
+    expect(api.beacon.publishBlockV2).not.toHaveBeenCalled();
+    expect(validatorStore.signExecutionPayloadEnvelope).not.toHaveBeenCalled();
+    expect(api.beacon.publishExecutionPayloadEnvelope).not.toHaveBeenCalled();
+  });
+
+  it("reports an envelope publish failure after publishing the signed block", async () => {
+    const {propose, logger} = setupExecutionOnlyProposal();
+    api.beacon.publishExecutionPayloadEnvelope.mockRejectedValueOnce(new Error("Publication failed"));
+    propose();
+
+    await vi.waitFor(() =>
+      expect(logger.error).toHaveBeenCalledWith(
+        "Error on block duties",
+        {slot: 1},
+        expect.objectContaining({
+          message: expect.stringMatching(
+            /^Publication failed - Failed to publish execution payload envelope slot=1 blockRoot=0x[0-9a-f]{64} flow=stateful$/
+          ),
+        })
+      )
+    );
+    expect(validatorStore.signBlock).toHaveBeenCalledOnce();
+    expect(api.beacon.publishBlockV2).toHaveBeenCalledOnce();
+    expect(validatorStore.signExecutionPayloadEnvelope).toHaveBeenCalledOnce();
+    expect(api.beacon.publishExecutionPayloadEnvelope).toHaveBeenCalledOnce();
+  });
+
   it.each([
     {builderIndex: 1, includePayload: false, matchingEnvelope: true, published: false},
     {builderIndex: BUILDER_INDEX_SELF_BUILD, includePayload: false, matchingEnvelope: true, published: true},
@@ -318,80 +447,8 @@ describe("BlockDutiesService", () => {
   ])(
     "checks executiononly builderIndex=$builderIndex includePayload=$includePayload matchingEnvelope=$matchingEnvelope",
     async ({builderIndex, includePayload, matchingEnvelope, published}) => {
-      const gloasConfig = createChainForkConfig({...mainnetConfig, GLOAS_FORK_EPOCH: 0});
-      api.validator.getProposerDuties.mockResolvedValue(
-        mockApiResponse({
-          data: [{slot: 0, validatorIndex: 0, pubkey: pubkeys[0]}],
-          meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false},
-        })
-      );
-
-      const clock = new ClockMock();
-      const dutiesService = new BlockDutiesService(
-        gloasConfig,
-        loggerVc,
-        api,
-        clock,
-        validatorStore,
-        chainHeaderTracker,
-        null
-      );
-      const blockService = new BlockProposingService(
-        gloasConfig,
-        loggerVc,
-        api,
-        clock,
-        validatorStore,
-        dutiesService,
-        null,
-        {
-          broadcastValidation: routes.beacon.BroadcastValidation.consensus,
-          blindedLocal: false,
-          payloadLocal: !includePayload,
-        }
-      );
-
-      const signedBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
-      signedBlock.message.body.signedExecutionPayloadBid.message.builderIndex = builderIndex;
-      // Only the envelope recipient earns fees for a zero-value self-build bid.
-      if (!matchingEnvelope) signedBlock.message.body.signedExecutionPayloadBid.message.feeRecipient = recipientBytes;
-      const contents = ssz.gloas.BlockContents.defaultValue();
-      contents.block = signedBlock.message;
-      if (matchingEnvelope) contents.executionPayloadEnvelope.payload.feeRecipient = recipientBytes;
-      api.validator.getExecutionPayloadEnvelope.mockResolvedValue(
-        mockApiResponse({data: contents.executionPayloadEnvelope, meta: {version: ForkName.gloas}})
-      );
-      validatorStore.signExecutionPayloadEnvelope.mockResolvedValue(
-        ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue()
-      );
-      api.beacon.publishExecutionPayloadEnvelope.mockResolvedValue(mockApiResponse({}));
-      validatorStore.signRandao.mockResolvedValue(signedBlock.message.body.randaoReveal);
-      validatorStore.signBlock.mockResolvedValue(signedBlock);
-      validatorStore.getBuilderSelectionParams.mockReturnValue({
-        selection: routes.validator.BuilderSelection.ExecutionOnly,
-        boostFactor: BigInt(0),
-      });
-      validatorStore.getBuilderMinBid.mockReturnValue(0n);
-      validatorStore.getGraffiti.mockReturnValue("aaaa");
-      validatorStore.getFeeRecipient.mockReturnValue(feeRecipient);
-      validatorStore.strictFeeRecipientCheck.mockReturnValue(true);
-
-      api.validator.produceBlockV4.mockResolvedValue(
-        mockApiResponse({
-          data: includePayload ? contents : signedBlock.message,
-          meta: {
-            version: ForkName.gloas,
-            executionPayloadValue: BigInt(1),
-            consensusBlockValue: BigInt(1),
-            executionPayloadIncluded: includePayload,
-          },
-        })
-      );
-
-      api.beacon.publishBlockV2.mockResolvedValue(mockApiResponse({}));
-
-      const notifyBlockProductionFn = blockService["dutiesService"]["notifyBlockProductionFn"];
-      notifyBlockProductionFn(1, [pubkeys[0]]);
+      const {propose, signedBlock} = setupExecutionOnlyProposal(builderIndex, includePayload, matchingEnvelope);
+      propose();
       await sleep(20, controller.signal);
 
       expect(validatorStore.getResolvedBuilderEntries).not.toHaveBeenCalled();
