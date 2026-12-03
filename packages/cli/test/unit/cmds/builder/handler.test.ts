@@ -43,6 +43,7 @@ describe("cmds / builder / args handler", () => {
       "params.GLOAS_FORK_EPOCH": String(chainConfig.FULU_FORK_EPOCH + 1),
       "bidding.shareBps": defaultOptions.bidding.shareBps,
       "bidding.fixedCostGwei": defaultOptions.bidding.fixedCostGwei,
+      "bidding.subsidyGwei": defaultOptions.bidding.subsidyGwei,
       "bidding.minValueGwei": defaultOptions.bidding.minValueGwei,
       "bidding.deadlineBps": defaultOptions.bidding.deadlineBps,
       "bidding.getPayloadTimeout": defaultOptions.bidding.getPayloadTimeout,
@@ -53,6 +54,7 @@ describe("cmds / builder / args handler", () => {
       {option: "bidding.deadlineBps", value: 0},
       {option: "bidding.deadlineBps", value: 10_000},
       {option: "bidding.deadlineBps", value: 9500.5},
+      {option: "bidding.deadlineBps", value: chainConfig.PAYLOAD_ATTESTATION_DUE_BPS - 1},
       {option: "reveal.cutoffBps", value: 0},
       {option: "reveal.cutoffBps", value: 10_000},
       {option: "reveal.cutoffBps", value: Number.NaN},
@@ -61,6 +63,8 @@ describe("cmds / builder / args handler", () => {
       {option: "bidding.minOperatingBalanceGwei", value: -1},
       {option: "bidding.shareBps", value: 10_001},
       {option: "bidding.fixedCostGwei", value: -1},
+      {option: "bidding.subsidyGwei", value: -1},
+      {option: "bidding.subsidyUntilSlot", value: -1},
       {option: "bidding.maxValueGwei", value: defaultOptions.bidding.minValueGwei - 1},
     ])("Should reject $option=$value", async ({option, value}) => {
       // The bid policy reports its options without the group
@@ -73,6 +77,12 @@ describe("cmds / builder / args handler", () => {
     it("Should accept the default options", async () => {
       // Fails on the missing keystore, which is only loaded after the options are validated
       await expect(runBuilderHandler(validArgs)).rejects.not.toThrow(/^Invalid/);
+    });
+
+    it("Should accept a bid deadline at the payload attestation deadline", async () => {
+      await expect(
+        runBuilderHandler({...validArgs, "bidding.deadlineBps": chainConfig.PAYLOAD_ATTESTATION_DUE_BPS})
+      ).rejects.not.toThrow(/^Invalid/);
     });
   });
 });

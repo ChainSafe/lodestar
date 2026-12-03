@@ -25,6 +25,8 @@ export type IBuilderCliArgs = LogArgs & {
 
   "bidding.shareBps": number;
   "bidding.fixedCostGwei": number;
+  "bidding.subsidyGwei": number;
+  "bidding.subsidyUntilSlot"?: number;
   "bidding.minValueGwei": number;
   "bidding.maxValueGwei"?: number;
   "bidding.deadlineBps": number;
@@ -107,7 +109,7 @@ export const builderOptions: CliCommandOptions<IBuilderCliArgs> = {
   "execution.retryDelay": {
     description: "Delay time in milliseconds between retries when retrying calls to the execution engine API",
     type: "number",
-    default: defaultExecutionEngineHttpOpts.retryDelay,
+    default: defaultOptions.execution.retryDelay,
     group: "execution",
   },
 
@@ -134,6 +136,20 @@ export const builderOptions: CliCommandOptions<IBuilderCliArgs> = {
     group: "bidding",
   },
 
+  "bidding.subsidyGwei": {
+    description: "Fixed amount in gwei added on top of the proposer share of every bid, paid from the builder balance",
+    type: "number",
+    default: defaultOptions.bidding.subsidyGwei,
+    group: "bidding",
+  },
+
+  "bidding.subsidyUntilSlot": {
+    description:
+      "Only add the subsidy to bids for proposal slots up to and including this slot, e.g. the first slot of a fork, the subsidy applies to every bid if unset",
+    type: "number",
+    group: "bidding",
+  },
+
   "bidding.minValueGwei": {
     description: "Never bid below this value in gwei",
     type: "number",
@@ -149,7 +165,7 @@ export const builderOptions: CliCommandOptions<IBuilderCliArgs> = {
 
   "bidding.deadlineBps": {
     description:
-      "Point within the slot before the proposal slot at which the payload is retrieved and the bid is published, in basis points",
+      "Point within the slot before the proposal slot at which the payload is retrieved and the bid is published, in basis points, not below PAYLOAD_ATTESTATION_DUE_BPS",
     type: "number",
     default: defaultOptions.bidding.deadlineBps,
     group: "bidding",

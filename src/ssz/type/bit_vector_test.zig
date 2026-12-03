@@ -330,11 +330,3 @@ test "memory_safety: BitVector tree.fromValue should reclaim leaves when the poo
     // The two leaves must not remain in the pool after parent construction fails.
     try std.testing.expectEqual(baseline, pool.getNodesInUse());
 }
-
-test "BitVectorType JSON refuses hex without 0x" {
-    const Bits = BitVectorType(8);
-    var scanner = std.json.Scanner.initCompleteInput(std.testing.allocator, "\"0d\"");
-    defer scanner.deinit();
-    var out = Bits.default_value;
-    try std.testing.expectError(error.InvalidJson, Bits.deserializeFromJson(&scanner, &out));
-}

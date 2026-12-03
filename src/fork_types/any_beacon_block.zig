@@ -449,22 +449,22 @@ pub const AnyBeaconBlock = union(enum) {
         };
     }
 
-    pub fn hashTreeRoot(self: *const AnyBeaconBlock, allocator: std.mem.Allocator, out: *[32]u8) !void {
+    pub fn hashTreeRoot(self: *const AnyBeaconBlock, out: *[32]u8) !void {
         switch (self.*) {
-            .phase0 => |block| try ct.phase0.BeaconBlock.hashTreeRoot(allocator, block, out),
-            .altair => |block| try ct.altair.BeaconBlock.hashTreeRoot(allocator, block, out),
-            .full_bellatrix => |block| try ct.bellatrix.BeaconBlock.hashTreeRoot(allocator, block, out),
-            .blinded_bellatrix => |block| try ct.bellatrix.BlindedBeaconBlock.hashTreeRoot(allocator, block, out),
-            .full_capella => |block| try ct.capella.BeaconBlock.hashTreeRoot(allocator, block, out),
-            .blinded_capella => |block| try ct.capella.BlindedBeaconBlock.hashTreeRoot(allocator, block, out),
-            .full_deneb => |block| try ct.deneb.BeaconBlock.hashTreeRoot(allocator, block, out),
-            .blinded_deneb => |block| try ct.deneb.BlindedBeaconBlock.hashTreeRoot(allocator, block, out),
-            .full_electra => |block| try ct.electra.BeaconBlock.hashTreeRoot(allocator, block, out),
-            .blinded_electra => |block| try ct.electra.BlindedBeaconBlock.hashTreeRoot(allocator, block, out),
-            .full_fulu => |block| try ct.fulu.BeaconBlock.hashTreeRoot(allocator, block, out),
-            .blinded_fulu => |block| try ct.fulu.BlindedBeaconBlock.hashTreeRoot(allocator, block, out),
-            .full_gloas => |block| try ct.gloas.BeaconBlock.hashTreeRoot(allocator, block, out),
-            .full_heze => |block| try ct.heze.BeaconBlock.hashTreeRoot(allocator, block, out),
+            .phase0 => |block| try ct.phase0.BeaconBlock.hashTreeRoot(block, out),
+            .altair => |block| try ct.altair.BeaconBlock.hashTreeRoot(block, out),
+            .full_bellatrix => |block| try ct.bellatrix.BeaconBlock.hashTreeRoot(block, out),
+            .blinded_bellatrix => |block| try ct.bellatrix.BlindedBeaconBlock.hashTreeRoot(block, out),
+            .full_capella => |block| try ct.capella.BeaconBlock.hashTreeRoot(block, out),
+            .blinded_capella => |block| try ct.capella.BlindedBeaconBlock.hashTreeRoot(block, out),
+            .full_deneb => |block| try ct.deneb.BeaconBlock.hashTreeRoot(block, out),
+            .blinded_deneb => |block| try ct.deneb.BlindedBeaconBlock.hashTreeRoot(block, out),
+            .full_electra => |block| try ct.electra.BeaconBlock.hashTreeRoot(block, out),
+            .blinded_electra => |block| try ct.electra.BlindedBeaconBlock.hashTreeRoot(block, out),
+            .full_fulu => |block| try ct.fulu.BeaconBlock.hashTreeRoot(block, out),
+            .blinded_fulu => |block| try ct.fulu.BlindedBeaconBlock.hashTreeRoot(block, out),
+            .full_gloas => |block| try ct.gloas.BeaconBlock.hashTreeRoot(block, out),
+            .full_heze => |block| try ct.heze.BeaconBlock.hashTreeRoot(block, out),
         }
     }
 
@@ -581,22 +581,22 @@ pub const AnyBeaconBlockBody = union(enum) {
         };
     }
 
-    pub fn hashTreeRoot(self: *const AnyBeaconBlockBody, allocator: std.mem.Allocator, out: *[32]u8) !void {
+    pub fn hashTreeRoot(self: *const AnyBeaconBlockBody, out: *[32]u8) !void {
         return switch (self.*) {
-            .phase0 => |body| try ct.phase0.BeaconBlockBody.hashTreeRoot(allocator, body, out),
-            .altair => |body| try ct.altair.BeaconBlockBody.hashTreeRoot(allocator, body, out),
-            .full_bellatrix => |body| try ct.bellatrix.BeaconBlockBody.hashTreeRoot(allocator, body, out),
-            .blinded_bellatrix => |body| try ct.bellatrix.BlindedBeaconBlockBody.hashTreeRoot(allocator, body, out),
-            .full_capella => |body| try ct.capella.BeaconBlockBody.hashTreeRoot(allocator, body, out),
-            .blinded_capella => |body| try ct.capella.BlindedBeaconBlockBody.hashTreeRoot(allocator, body, out),
-            .full_deneb => |body| try ct.deneb.BeaconBlockBody.hashTreeRoot(allocator, body, out),
-            .blinded_deneb => |body| try ct.deneb.BlindedBeaconBlockBody.hashTreeRoot(allocator, body, out),
-            .full_electra => |body| try ct.electra.BeaconBlockBody.hashTreeRoot(allocator, body, out),
-            .blinded_electra => |body| try ct.electra.BlindedBeaconBlockBody.hashTreeRoot(allocator, body, out),
-            .full_fulu => |body| try ct.fulu.BeaconBlockBody.hashTreeRoot(allocator, body, out),
-            .blinded_fulu => |body| try ct.fulu.BlindedBeaconBlockBody.hashTreeRoot(allocator, body, out),
-            .full_gloas => |body| try ct.gloas.BeaconBlockBody.hashTreeRoot(allocator, body, out),
-            .full_heze => |body| try ct.heze.BeaconBlockBody.hashTreeRoot(allocator, body, out),
+            .phase0 => |body| try ct.phase0.BeaconBlockBody.hashTreeRoot(body, out),
+            .altair => |body| try ct.altair.BeaconBlockBody.hashTreeRoot(body, out),
+            .full_bellatrix => |body| try ct.bellatrix.BeaconBlockBody.hashTreeRoot(body, out),
+            .blinded_bellatrix => |body| try ct.bellatrix.BlindedBeaconBlockBody.hashTreeRoot(body, out),
+            .full_capella => |body| try ct.capella.BeaconBlockBody.hashTreeRoot(body, out),
+            .blinded_capella => |body| try ct.capella.BlindedBeaconBlockBody.hashTreeRoot(body, out),
+            .full_deneb => |body| try ct.deneb.BeaconBlockBody.hashTreeRoot(body, out),
+            .blinded_deneb => |body| try ct.deneb.BlindedBeaconBlockBody.hashTreeRoot(body, out),
+            .full_electra => |body| try ct.electra.BeaconBlockBody.hashTreeRoot(body, out),
+            .blinded_electra => |body| try ct.electra.BlindedBeaconBlockBody.hashTreeRoot(body, out),
+            .full_fulu => |body| try ct.fulu.BeaconBlockBody.hashTreeRoot(body, out),
+            .blinded_fulu => |body| try ct.fulu.BlindedBeaconBlockBody.hashTreeRoot(body, out),
+            .full_gloas => |body| try ct.gloas.BeaconBlockBody.hashTreeRoot(body, out),
+            .full_heze => |body| try ct.heze.BeaconBlockBody.hashTreeRoot(body, out),
         };
     }
 

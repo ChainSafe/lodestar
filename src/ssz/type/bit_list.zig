@@ -56,7 +56,7 @@ pub fn BitListType(comptime _limit: comptime_int) type {
             return (value.bit_len + 255) / 256;
         }
 
-        pub fn hashTreeRoot(_: std.mem.Allocator, value: *const Type, out: *[32]u8) !void {
+        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
             const data = value.data.items;
             std.debug.assert(value.bit_len <= limit);
             std.debug.assert(data.len == (std.math.divCeil(usize, value.bit_len, 8) catch unreachable));
@@ -184,7 +184,7 @@ pub fn BitListType(comptime _limit: comptime_int) type {
                 return (try parse(data)).bit_len;
             }
 
-            pub fn hashTreeRoot(_: std.mem.Allocator, data: []const u8, out: *[32]u8) !void {
+            pub fn hashTreeRoot(data: []const u8, out: *[32]u8) !void {
                 const parsed = try parse(data);
                 // A 32-byte final chunk can still contain the delimiter.
                 const full_chunk_count = parsed.bit_len / 256;
@@ -384,7 +384,6 @@ pub fn BitListType(comptime _limit: comptime_int) type {
                 .string => |v| v,
                 else => return error.InvalidJson,
             };
-            // The JSON mapping refuses a bitfield written without 0x.
             if (!hasOxPrefix(hex_bytes)) return error.InvalidJson;
             const bytes = try allocator.alloc(u8, hexByteLen(hex_bytes));
             defer allocator.free(bytes);

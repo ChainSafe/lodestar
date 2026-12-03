@@ -174,7 +174,6 @@ pub fn BitVectorType(comptime _length: comptime_int) type {
                 .string => |v| v,
                 else => return error.InvalidJson,
             };
-            // The JSON mapping refuses a bitfield written without 0x.
             if (!hasOxPrefix(hex_bytes)) return error.InvalidJson;
             const written = try hexToBytes(&out.data, hex_bytes);
             if (written.len != fixed_size) {

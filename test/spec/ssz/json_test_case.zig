@@ -135,16 +135,6 @@ fn deserializeFromBytes(comptime ST: type, fixture_allocator: Allocator, bytes: 
     return ST.deserializeFromBytes(fixture_allocator, bytes, out);
 }
 
-fn hashTreeRoot(comptime ST: type, fixture_allocator: Allocator, value: *const ST.Type, out: *[32]u8) !void {
-    if (comptime ssz.isFixedType(ST)) return ST.hashTreeRoot(value, out);
-    return ST.hashTreeRoot(fixture_allocator, value, out);
-}
-
-fn serializedHashTreeRoot(comptime ST: type, fixture_allocator: Allocator, bytes: []const u8, out: *[32]u8) !void {
-    if (comptime ssz.isFixedType(ST)) return ST.serialized.hashTreeRoot(bytes, out);
-    return ST.serialized.hashTreeRoot(fixture_allocator, bytes, out);
-}
-
 fn serializedSize(comptime ST: type, value: *const ST.Type) usize {
     return if (comptime ssz.isFixedType(ST)) ST.fixed_size else ST.serializedSize(value);
 }
@@ -197,11 +187,11 @@ fn expectBytesDeserializeTo(comptime ST: type, fixture_allocator: Allocator, byt
 
 /// Merkleization of the value and of the serialized bytes both match the
 /// fixture's root.
-fn expectHashTreeRoot(comptime ST: type, fixture_allocator: Allocator, value: *const ST.Type, bytes: []const u8, root: *const [32]u8) !void {
+fn expectHashTreeRoot(comptime ST: type, value: *const ST.Type, bytes: []const u8, root: *const [32]u8) !void {
     var actual: [32]u8 = undefined;
-    try hashTreeRoot(ST, fixture_allocator, value, &actual);
+    try ST.hashTreeRoot(value, &actual);
     try std.testing.expectEqualSlices(u8, root, &actual);
-    try serializedHashTreeRoot(ST, fixture_allocator, bytes, &actual);
+    try ST.serialized.hashTreeRoot(bytes, &actual);
     try std.testing.expectEqualSlices(u8, root, &actual);
 }
 
@@ -304,7 +294,7 @@ fn runLayout(
     const root = try parseRoot(fixture.root_hex);
     try expectValueSerializesTo(ST, fixture_allocator, expected, fixture.bytes);
     try expectBytesDeserializeTo(ST, fixture_allocator, fixture.bytes, expected);
-    try expectHashTreeRoot(ST, fixture_allocator, expected, fixture.bytes, &root);
+    try expectHashTreeRoot(ST, expected, fixture.bytes, &root);
     const node = try expectTreeRoundTrip(ST, fixture_allocator, &pool, expected, fixture.bytes, &root);
     defer pool.unref(node);
 

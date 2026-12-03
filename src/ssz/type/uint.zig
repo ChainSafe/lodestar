@@ -3,16 +3,6 @@ const TypeKind = @import("type_kind.zig").TypeKind;
 const Node = @import("persistent_merkle_tree").Node;
 
 pub fn UintType(comptime bits: comptime_int) type {
-    return Uint(bits, .decimal);
-}
-
-/// `Byte` serializes and hashes as `Uint8`, but it is opaque data rather than a number, so its
-/// JSON is a hex byte string.
-pub fn ByteType() type {
-    return Uint(8, .hex);
-}
-
-fn Uint(comptime bits: comptime_int, comptime json: enum { decimal, hex }) type {
     const NativeType = switch (bits) {
         8 => u8,
         16 => u16,
@@ -130,25 +120,15 @@ fn Uint(comptime bits: comptime_int, comptime json: enum { decimal, hex }) type 
         };
 
         pub fn serializeIntoJson(writer: anytype, in: *const Type) !void {
-            switch (json) {
-                .decimal => try writer.print("\"{d}\"", .{in.*}),
-                .hex => try writer.print("\"0x{x:0>2}\"", .{in.*}),
-            }
+            try writer.print("\"{d}\"", .{in.*});
         }
 
         pub fn deserializeFromJson(scanner: *std.json.Scanner, out: *Type) !void {
-            const text = switch (try scanner.next()) {
-                .string => |v| v,
-                else => return error.invalidJson,
-            };
-            out.* = switch (json) {
-                .decimal => try std.fmt.parseInt(Type, text, 10),
-                .hex => blk: {
-                    if (text.len != 4 or !std.mem.startsWith(u8, text, "0x")) return error.invalidJson;
-                    var byte: [1]u8 = undefined;
-                    _ = try std.fmt.hexToBytes(&byte, text[2..]);
-                    break :blk byte[0];
+            try switch (try scanner.next()) {
+                .string => |v| {
+                    out.* = try std.fmt.parseInt(Type, v, 10);
                 },
+                else => error.invalidJson,
             };
         }
     };
