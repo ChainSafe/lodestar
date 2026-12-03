@@ -30,7 +30,7 @@ type SszFixture = {
   proof: string[];
 };
 
-const fixturesDir = path.join(sszSpecTests.outputDir, "fixtures");
+const fixturesDir = sszSpecTests.fixturesDir;
 const index = readJson<{cases: {id: string; path: string}[]}>("index.json");
 
 const runners: Record<string, (testCase: SszFixture) => void> = {
