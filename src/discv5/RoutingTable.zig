@@ -79,7 +79,7 @@ pub fn init(
         .local_id = local_id,
         .entries = entries,
         .pending = pending,
-        .counts = [_]u8{0} ** bucket_count,
+        .counts = @as([bucket_count]u8, @splat(0)),
         .total = 0,
     };
 }
@@ -397,7 +397,7 @@ pub fn findNodes(
 ) Error![]enr.Record {
     std.debug.assert(std.mem.eql(u8, &local_record.node_id, &self.local_id));
     if (distances.len > types.distance_count) return error.TooManyDistances;
-    var requested = [_]bool{false} ** types.distance_count;
+    var requested = @as([types.distance_count]bool, @splat(false));
     for (distances) |distance| {
         if (distance > types.distance_max) return error.InvalidDistance;
         requested[distance] = true;

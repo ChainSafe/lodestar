@@ -171,7 +171,7 @@ pub const Table = struct {
     }
     /// Whether any completion awaits settlement. O(1); debug builds check it against a scan.
     pub fn anyTerminal(self: *const Table) bool {
-        if (builtin.mode == .Debug) for (0..capacity_max) |i| std.debug.assert(self.terminal.isSet(i) == (i < self.cells.len and self.cells[i].state == .terminal));
+        if (builtin.mode == .debug) for (0..capacity_max) |i| std.debug.assert(self.terminal.isSet(i) == (i < self.cells.len and self.cells[i].state == .terminal));
         return self.terminal.findFirstSet() != null;
     }
     pub fn close(self: *Table, failure: anyerror) void {

@@ -47,7 +47,7 @@ test "gossip processor backing bytes match allocations at page boundaries" {
     for (capacities) |capacity| {
         for ([_]u32{ page, 2 * page }) |kind_bytes| {
             var limits: p.limits.Limits = @splat(.{ .items = capacity.items, .bytes = kind_bytes });
-            limits[@intFromEnum(p.limits.Kind.beacon_attestation)].items = capacity.attestations;
+            limits[@backingInt(p.limits.Kind.beacon_attestation)].items = capacity.attestations;
             var measured = t.FailingAllocator.init(t.allocator, .{});
             {
                 var table = try p.GossipProcessor.init(measured.allocator(), .{ .limits = limits });
@@ -98,7 +98,7 @@ test "gossip processor isolates kinds and bounds dependency waiting" {
     const checks = table.claimChecks(1, p.GossipProcessor.batch_max);
     for (checks.tokens[0..checks.len]) |token| try t.expect(table.classify(token, false));
     try t.expectEqual(@as(usize, 2), table.snapshot(1).waiting);
-    try t.expectEqual(@as(u64, 2), table.refusals[@intFromEnum(p.limits.Kind.beacon_attestation)][@intFromEnum(p.GossipProcessor.Refusal.dependency_full)]);
+    try t.expectEqual(@as(u64, 2), table.refusals[@backingInt(p.limits.Kind.beacon_attestation)][@backingInt(p.GossipProcessor.Refusal.dependency_full)]);
     try t.expectEqual([_]u64{ 0, 2, 0, 0 }, table.occupancy(.beacon_attestation));
     const block = try add(&table, .beacon_block, null);
     const batch = table.claimDemand(1, .{ .ordinary = false });
@@ -217,7 +217,7 @@ test "gossip processor deferral leaves per-source capacity" {
     try t.expectEqual(@as(usize, 2), table.snapshot(1).waiting);
     table.notifyBlock(root);
     table.maintain(1, 0);
-    try t.expectEqual(@as(u16, 0), table.sources[0].waiting[@intFromEnum(p.limits.Kind.beacon_attestation)]);
+    try t.expectEqual(@as(u16, 0), table.sources[0].waiting[@backingInt(p.limits.Kind.beacon_attestation)]);
 }
 
 test "gossip processor new attestation groups cannot postpone a mature group" {
@@ -431,7 +431,7 @@ test "gossip processor groups attestation data across subnets only within the sa
 
 fn blockOptions(block: p.limits.Limit) p.GossipProcessor.Options {
     var limits: p.limits.Limits = @splat(.{ .items = 2, .bytes = 4096 });
-    limits[@intFromEnum(p.limits.Kind.beacon_block)] = block;
+    limits[@backingInt(p.limits.Kind.beacon_block)] = block;
     return .{ .limits = limits, .execution = limits };
 }
 
@@ -540,7 +540,7 @@ test "gossip processor claims skip fatal peers before their prune pass reaches t
 test "gossip processor fatal reports preserve unrelated work at full source capacity" {
     const capacity = @import("../gossipsub/peer_book.zig").capacity;
     var limits: p.limits.Limits = @splat(.{ .items = 8, .bytes = 4096 });
-    limits[@intFromEnum(p.limits.Kind.sync_committee)].items = capacity;
+    limits[@backingInt(p.limits.Kind.sync_committee)].items = capacity;
     var allocator = t.FailingAllocator.init(t.allocator, .{});
     var table = try p.GossipProcessor.init(allocator.allocator(), .{ .limits = limits });
     defer table.deinit();
@@ -630,7 +630,7 @@ test "gossip processor fatal cutoff does not transfer across source generations"
     table.dropPeer(&old.identity());
     try t.expectEqual(@as(usize, 0), table.prune_remaining);
     try t.expect(!table.report(delivered, .reject, 102));
-    try t.expectEqual(@as(usize, 1), table.sources[0].items[@intFromEnum(p.limits.Kind.beacon_block)]);
+    try t.expectEqual(@as(usize, 1), table.sources[0].items[@backingInt(p.limits.Kind.beacon_block)]);
     const next = table.claim(102);
     try t.expectEqualSlices(p.GossipProcessor.Token, &.{fresh}, next.tokens[0..next.len]);
     table.finish(&next);

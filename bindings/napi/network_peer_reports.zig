@@ -39,7 +39,7 @@ pub const Table = struct {
             self.rows[i] = .{ .occupied = true, .report = report.* };
             break :found i;
         };
-        const counted = &self.rows[row_index].counts[@intFromEnum(report.action)];
+        const counted = &self.rows[row_index].counts[@backingInt(report.action)];
         // A hundred of the smallest penalty already reaches the score floor.
         const added = @min(count, report_max - counted.*);
         counted.* += added;
@@ -58,7 +58,7 @@ pub const Table = struct {
                 count.* -= 1;
                 self.pending -= 1;
                 var report = row.report;
-                report.action = @enumFromInt(action);
+                report.action = @fromBackingInt(@intCast(action));
                 if (std.mem.allEqual(u8, &row.counts, 0)) {
                     row.* = .{};
                 }

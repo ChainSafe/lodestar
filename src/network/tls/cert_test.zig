@@ -7,7 +7,7 @@ const c = @import("quiche_zig:quiche");
 const now_unix: i64 = 1_700_000_000;
 
 fn hostPair() !keys.KeyPair {
-    return keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{1}));
+    return keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{1}));
 }
 
 test "certificate is self-signed and carries a critical libp2p extension" {

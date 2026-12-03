@@ -142,7 +142,7 @@ test "gossipsub graylist refuses bulk reception and releases an idle partial fra
         var wire: [1024]u8 = undefined;
         var writer = protobuf.Writer.init(&wire);
         writer.varint(constants.GOSSIP_MAX_SIZE);
-        writer.bytes(&([_]u8{0} ** 128));
+        writer.bytes(&(@as([128]u8, @splat(0))));
         if (!partial) support.penalize(g, row.conn, 50);
         try std.testing.expectEqual(writer.len, try setup.shared.pair.client.write(setup.clientStream(), writer.written(), false));
         for (0..8) |_| try setup.pumpOnce();
@@ -197,8 +197,8 @@ test "gossipsub malformed framing and RPCs penalize authenticated sources across
             try std.testing.expect(client.sessions.rows[client_index].outStream() != null);
         }
     }
-    try std.testing.expectEqual(@as(u64, 1), g.peers.scores.penalties[@intFromEnum(Penalty.malformed_rpc)]);
-    try std.testing.expectEqual(@as(u64, 1), g.peers.scores.penalties[@intFromEnum(Penalty.malformed_frame)]);
+    try std.testing.expectEqual(@as(u64, 1), g.peers.scores.penalties[@backingInt(Penalty.malformed_rpc)]);
+    try std.testing.expectEqual(@as(u64, 1), g.peers.scores.penalties[@backingInt(Penalty.malformed_frame)]);
 }
 
 test "gossip graylist drops an RPC before decoding or admitting messages" {
@@ -249,7 +249,7 @@ test "gossip IWANT admits 5000 IDs and rejects larger envelopes before service" 
         } else {
             try std.testing.expectError(error.OccurrenceLimit, result);
         }
-        try std.testing.expectEqual(@as(u64, constants.max_iwant_ids_per_rpc), g.iwant_outcomes[@intFromEnum(IwantOutcome.miss)]);
+        try std.testing.expectEqual(@as(u64, constants.max_iwant_ids_per_rpc), g.iwant_outcomes[@backingInt(IwantOutcome.miss)]);
         try std.testing.expectEqual(@as(usize, 0), emitted);
         _ = g.sessions.finishFrame(io);
     }

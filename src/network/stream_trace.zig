@@ -110,7 +110,7 @@ pub const Capture = struct {
         return @intCast(@max(0, std.Io.Timestamp.now(self.io, .real).nanoseconds));
     }
     fn lock(self: *Capture) void {
-        std.Io.Threaded.mutexLock(&self.mutex);
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
     }
     fn unlock(self: *Capture) void {
         std.Io.Threaded.mutexUnlock(&self.mutex);

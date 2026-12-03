@@ -19,7 +19,7 @@ const Peers = struct {
         var initialized: usize = 0;
         errdefer for (nodes[0..initialized]) |*node| node.deinit(std.testing.allocator, std.testing.io);
         for (nodes, 0..) |*node, i| {
-            const key = try d.identity.crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{@as(u8, @intCast(100 + i))}));
+            const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{@as(u8, @intCast(100 + i))}));
             var sockets = try SocketPair.bind(std.testing.io, .{ .ip4 = .{ .bytes = .{ 127, 1, @intCast(i), 1 }, .port = 0 } });
             errdefer sockets.close(std.testing.io);
             const record = try d.identity.enr.Record.create(&key, 1, d.types.Address.fromNetwork(sockets.primary().address));
@@ -65,7 +65,7 @@ test "address-less discovery learns from ten authenticated prefixes and updates 
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var peers = try Peers.init();
     defer peers.deinit();
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{92}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{92}));
     var opts = core_test.networkOptions(&key);
     opts.resolved.core.protocols.identify = .{};
     opts.resolved.core.peers.target_peers = 0;
@@ -101,7 +101,7 @@ test "failed learned endpoint publication preserves the previous ENR and Identif
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var peers = try Peers.init();
     defer peers.deinit();
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{93}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{93}));
     var opts = core_test.networkOptions(&key);
     opts.resolved.core.protocols.identify = .{};
     opts.resolved.core.peers.target_peers = 0;
@@ -125,7 +125,7 @@ test "core constructs complete dual-family Identify with existing address preced
         .{ .ip4 = .{ .octets = .{ 127, 2, 3, 4 }, .port = 19001 } },
         .{ .ip6 = .{ .octets = std.Io.net.Ip6Address.loopback(19002).bytes, .port = 19002 } },
     };
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{94}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{94}));
     for (0..4) |case| {
         var opts = core_test.networkOptions(&key);
         opts.resolved.core.protocols.identify = .{ .agent = "complete", .addresses = if (case == 0) &.{} else &explicit };

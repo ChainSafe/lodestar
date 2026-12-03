@@ -45,7 +45,7 @@ test "gossip history covers the processor retention allowance and the memory pla
     const limits: gossip_limits.Limits = @splat(.{ .items = 4, .bytes = 4096 });
     const total = gossip_limits.items(&limits);
     var boundary: topic_policy.Boundary = .{ .digest = .{ 1, 2, 3, 4 } };
-    boundary.rules[@intFromEnum(topic_mod.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 1024 };
+    boundary.rules[@backingInt(topic_mod.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 1024 };
     for ([_]usize{ 16, total + 1 }, [_]usize{ total, total + 1 }) |floor, expected| {
         var ledger: CountingAllocator = .{ .backing = std.testing.allocator };
         var g = try support.init(ledger.allocator(), .{ .random_seed = 1, .topic_policy = &.{boundary}, .mcache_capacity = floor, .validation_capacity = total, .payload_limits = limits });
@@ -79,7 +79,7 @@ test "gossip history at capacity serves IWANT until each message's sixth heartbe
     _ = try g.publish(name, "one more", Now.fromMilliseconds(.{ .mono_ms = 10, .unix_s = 0 }));
     try std.testing.expectEqual(history.entries.len, history.count);
     try std.testing.expect(history.get(&g.messages.store, ids[0][0]) == null);
-    const misses = &g.iwant_outcomes[@intFromEnum(IwantOutcome.miss)];
+    const misses = &g.iwant_outcomes[@backingInt(IwantOutcome.miss)];
     const unknown = misses.*;
     requestOne(&g, peer.index, &ids[0][0]);
     try std.testing.expectEqual(unknown + 1, misses.*);
@@ -101,12 +101,12 @@ test "gossip history at capacity serves IWANT until each message's sixth heartbe
 test "gossip retention makes room from its own kind's oldest copy despite queued sends" {
     const limits: gossip_limits.Limits = @splat(.{ .items = 4, .bytes = 4096 });
     var boundary: topic_policy.Boundary = .{ .digest = .{ 1, 2, 3, 4 } };
-    boundary.rules[@intFromEnum(topic_mod.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 1024 };
+    boundary.rules[@backingInt(topic_mod.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 1024 };
     var g = try support.init(std.testing.allocator, .{ .random_seed = 1, .topic_policy = &.{boundary}, .validation_capacity = gossip_limits.items(&limits), .payload_limits = limits });
     defer g.deinit();
     const peer = support.addPeer(&g, .{ .index = 0, .generation = 1 }, .v1_2).?;
     const name = "/eth2/01020304/beacon_block/ssz_snappy";
-    const kind = @intFromEnum(topic_mod.Kind.beacon_block);
+    const kind = @backingInt(topic_mod.Kind.beacon_block);
     for (0..4) |i| _ = try g.publish(name, &[_]u8{@intCast(i)}, Now.fromMilliseconds(.{ .mono_ms = 1, .unix_s = 0 }));
     try std.testing.expectEqual(@as(usize, 4), g.messages.store.retained_entries_by_kind[kind]);
     _ = try g.publish(name, "fifth", Now.fromMilliseconds(.{ .mono_ms = 2, .unix_s = 0 }));
@@ -129,10 +129,10 @@ test "gossip retention reclaims queued pages for larger and inline mixed histori
     const block = topic_mod.Kind.beacon_block;
     const exit = topic_mod.Kind.voluntary_exit;
     var limits: limits_mod.Limits = @splat(.{ .items = 4, .bytes = storage.page_bytes });
-    limits[@intFromEnum(block)].bytes = 2 * storage.page_bytes;
+    limits[@backingInt(block)].bytes = 2 * storage.page_bytes;
     var boundary: topic_policy.Boundary = .{ .digest = .{ 1, 2, 3, 4 } };
-    boundary.rules[@intFromEnum(block)] = .{ .count = 1, .ssz_max = 6000 };
-    boundary.rules[@intFromEnum(exit)] = .{ .count = 1, .ssz_max = 3000 };
+    boundary.rules[@backingInt(block)] = .{ .count = 1, .ssz_max = 6000 };
+    boundary.rules[@backingInt(exit)] = .{ .count = 1, .ssz_max = 3000 };
     var g = try support.init(std.testing.allocator, .{ .random_seed = 1, .topic_policy = &.{boundary}, .validation_capacity = limits_mod.items(&limits), .payload_limits = limits });
     defer g.deinit();
     const peer = support.addPeer(&g, .{ .index = 0, .generation = 1 }, .v1_2).?;
@@ -158,8 +158,8 @@ test "gossip retention reclaims queued pages for larger and inline mixed histori
         try std.testing.expect(g.messages.store.get(handles[case.queued]) == null);
         try std.testing.expect(history.get(&g.messages.store, topic_mod.validMessageId(case.name, case.replacement, .{})) != null);
     }
-    try std.testing.expectEqual(@as(u64, 0), g.messages.retention_refusals[@intFromEnum(block)]);
-    try std.testing.expectEqual(@as(u64, 0), g.messages.retention_refusals[@intFromEnum(exit)]);
+    try std.testing.expectEqual(@as(u64, 0), g.messages.retention_refusals[@backingInt(block)]);
+    try std.testing.expectEqual(@as(u64, 0), g.messages.retention_refusals[@backingInt(exit)]);
     g.cancelWrites(g.sessions.ref(peer.index));
 }
 
@@ -190,9 +190,9 @@ test "gossip history expiry frees payloads and cancels unstarted sends without a
 test "gossip retention forwards fresh messages while slow recipients queue the oldest 64 or all 256" {
     for ([_]usize{ 1, 4 }) |recipients| {
         var limits: gossip_limits.Limits = @splat(.{ .items = 2, .bytes = storage.page_bytes });
-        limits[@intFromEnum(topic_mod.Kind.data_column_sidecar)].items = 256;
+        limits[@backingInt(topic_mod.Kind.data_column_sidecar)].items = 256;
         var boundary: topic_policy.Boundary = .{ .digest = .{ 1, 2, 3, 4 } };
-        boundary.rules[@intFromEnum(topic_mod.Kind.data_column_sidecar)] = .{ .count = 1, .ssz_max = 1024 };
+        boundary.rules[@backingInt(topic_mod.Kind.data_column_sidecar)] = .{ .count = 1, .ssz_max = 1024 };
         var g = try support.init(std.testing.allocator, .{
             .random_seed = 1,
             .connected_capacity = 6,
@@ -226,7 +226,7 @@ test "gossip retention forwards fresh messages while slow recipients queue the o
         try std.testing.expectEqual(@as(?usize, 1), receiveForTest(&g, source.index, .{ .topic = name, .data = compressed[0..size] }, now));
         try std.testing.expectEqual(Gossipsub.ReportOutcome{ .applied = .accept }, g.report(inbox.last().handle, .accept, now));
         try std.testing.expect(g.messages.store.get(oldest) == null);
-        try std.testing.expectEqual(@as(u64, 0), g.messages.retention_refusals[@intFromEnum(topic_mod.Kind.data_column_sidecar)]);
+        try std.testing.expectEqual(@as(u64, 0), g.messages.retention_refusals[@backingInt(topic_mod.Kind.data_column_sidecar)]);
         const tx = &g.sessions.rows[destination.index].io.tx;
         try std.testing.expectEqual(@as(usize, 1), tx.data.count);
         const fresh = (tx.data.next(&g.messages.store, g.last_now_ms, g.options.tx_timeout_ms)).?.message;
@@ -236,8 +236,8 @@ test "gossip retention forwards fresh messages while slow recipients queue the o
             if (segment.len == 0) break;
             g.advanceWrite(destination, segment.len, now.millis());
         }
-        const metrics = &g.delivery_metrics.recipients[@intFromEnum(delivery.Origin.forward)];
-        try std.testing.expectEqual(@as(u64, 1), metrics[@intFromEnum(Delivery.Outcome.completed)]);
+        const metrics = &g.delivery_metrics.recipients[@backingInt(delivery.Origin.forward)];
+        try std.testing.expectEqual(@as(u64, 1), metrics[@backingInt(Delivery.Outcome.completed)]);
         try std.testing.expectEqual(@as(usize, 0), tx.data.count);
     }
 }
@@ -299,17 +299,17 @@ test "gossipsub cache eviction skips pending frames and preserves active frames"
             try std.testing.expectEqual(stream, peer.outStream().?);
             try std.testing.expectEqualDeep(before, g.peers.scores.penalties);
             try std.testing.expectEqual(@as(usize, if (stage == .partial) 1 else 0), g.recovery.len);
-            const metrics = &g.delivery_metrics.recipients[@intFromEnum(delivery.Origin.publication)];
-            try std.testing.expectEqual(@as(u64, 2), metrics[@intFromEnum(Delivery.Outcome.queued)]);
+            const metrics = &g.delivery_metrics.recipients[@backingInt(delivery.Origin.publication)];
+            try std.testing.expectEqual(@as(u64, 2), metrics[@backingInt(Delivery.Outcome.queued)]);
             const cancelled: u64 = switch (stage) {
                 .unstarted => 1,
                 .partial => 0,
                 .complete => 0,
             };
-            try std.testing.expectEqual(cancelled, metrics[@intFromEnum(Delivery.Outcome.cancelled)]);
-            try std.testing.expectEqual(2 - cancelled, metrics[@intFromEnum(Delivery.Outcome.completed)]);
+            try std.testing.expectEqual(cancelled, metrics[@backingInt(Delivery.Outcome.cancelled)]);
+            try std.testing.expectEqual(2 - cancelled, metrics[@backingInt(Delivery.Outcome.completed)]);
             g.cancelWrites(g.sessions.ref(index));
-            try std.testing.expectEqual(@as(u64, 2), metrics[@intFromEnum(Delivery.Outcome.cancelled)] + metrics[@intFromEnum(Delivery.Outcome.completed)]);
+            try std.testing.expectEqual(@as(u64, 2), metrics[@backingInt(Delivery.Outcome.cancelled)] + metrics[@backingInt(Delivery.Outcome.completed)]);
         }
     }
 }

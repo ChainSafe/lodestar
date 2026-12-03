@@ -12,7 +12,7 @@ const step_options = transport_driver.Options{ .wait_max = .fromMilliseconds(10)
 const payload_len = 64 * 1024;
 
 fn initTransport(target: *Transport, seed: u8) !void {
-    const key = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{seed}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{seed}));
     try target.init(std.testing.allocator, std.testing.io, .{
         .host = &key,
         .bind = .{ .ip4 = .loopback(0) },
@@ -103,9 +103,9 @@ test "transport refuses to dial a multiaddr without a peer id" {
 
 test "dual-stack transport authenticates both families through one connection budget" {
     for ([_]bool{ false, true }) |inbound| {
-        const hub_key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{101}));
-        const key4 = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{102}));
-        const key6 = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{103}));
+        const hub_key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{101}));
+        const key4 = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{102}));
+        const key6 = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{103}));
         const limits: Engine.Limits = .{ .connections_max = 2, .handshaking_max = 2, .dialing_max = 2, .outbound_max = 2 };
         var hub: Transport = .{};
         try hub.init(std.testing.allocator, std.testing.io, .{ .host = &hub_key, .bind = .{ .dual = .{ .ip4 = .loopback(0), .ip6 = .loopback(0) } }, .limits = limits });
@@ -145,7 +145,7 @@ test "dual-stack transport authenticates both families through one connection bu
 }
 
 test "transport validates socket work limits before startup allocation" {
-    const key = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{27}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{27}));
     const invalid = [_]Transport.WorkLimits{
         .{ .send_per_turn_max = 0 },
         .{ .send_per_turn_max = Transport.send_burst_max + 1 },
@@ -168,7 +168,7 @@ test "transport validates socket work limits before startup allocation" {
 
 test "transport requests configured socket buffers and records the kernel's sizes" {
     const Buffers = @import("udp").SocketPair.Buffers;
-    const key = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{31}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{31}));
     const invalid = [_]Buffers{
         .{ .receive = Buffers.bytes_min - 1, .send = Buffers.bytes_min },
         .{ .receive = Buffers.bytes_min, .send = Buffers.bytes_max + 1 },

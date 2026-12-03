@@ -19,7 +19,7 @@ test "gossipsub large frame deadline releases receive pages despite byte progres
     var prefix: [128]u8 = undefined;
     var w = protobuf.Writer.init(&prefix);
     w.varint(65536);
-    w.bytes(&([_]u8{'x'} ** 65));
+    w.bytes(&(@as([65]u8, @splat('x'))));
     try std.testing.expectEqual(w.len, try setup.shared.pair.client.write(setup.clientStream(), w.written(), false));
     for (0..4) |_| try setup.pumpOnce();
     try std.testing.expect(setup.shared.server.gossipsub.sessions.rows[server_peer].io.reader.declaredLen() != null);
@@ -37,7 +37,7 @@ test "gossipsub large frame deadline releases receive pages despite byte progres
     try std.testing.expect(setup.shared.server.gossipsub.sessions.rows[server_peer].io.overflow.pages == 0);
     const logical = setup.shared.server.gossipsub.sessions.rows[server_peer].logical;
     try std.testing.expect(setup.shared.server.gossipsub.peers.rows[logical.index].large_frame_denied_until > setup.shared.pair.now.millis());
-    try std.testing.expectEqual(@as(u64, 1), setup.shared.server.gossipsub.counters.receive_discards[@intFromEnum(Gossipsub.ReceiveDiscard.timeout)]);
+    try std.testing.expectEqual(@as(u64, 1), setup.shared.server.gossipsub.counters.receive_discards[@backingInt(Gossipsub.ReceiveDiscard.timeout)]);
     setup.shared.pair.advance(300);
     try setup.pumpOnce();
     try std.testing.expectEqual(@as(usize, 0), setup.shared.server.gossipsub.receiveTimeouts().len);
@@ -72,7 +72,7 @@ test "gossipsub completed frame expiry releases pages without blaming the peer" 
     try std.testing.expect(peer.io.rpc != null);
     try std.testing.expectEqual(@as(u32, 1), peer.io.overflow.pages);
     const began = peer.io.frame_since.?;
-    try std.testing.expectEqual(@as(?u64, began + 100), peer.io.deadlines(&g.options).values[@intFromEnum(TimeoutReason.receive_frame)]);
+    try std.testing.expectEqual(@as(?u64, began + 100), peer.io.deadlines(&g.options).values[@backingInt(TimeoutReason.receive_frame)]);
     try g.recovery.add(&g.peers, @splat(1), peer.logical, peer.conn, 1, began + 1000);
     setup.shared.pair.advance(100);
     try setup.pumpOnce();
@@ -163,7 +163,7 @@ test "gossipsub receive expiry with buffered or transport unread bytes has no pe
         var prefix: [128]u8 = undefined;
         var writer = protobuf.Writer.init(&prefix);
         writer.varint(65536);
-        writer.bytes(&([_]u8{0} ** 65));
+        writer.bytes(&(@as([65]u8, @splat(0))));
         try std.testing.expectEqual(writer.len, try setup.shared.pair.client.write(setup.clientStream(), writer.written(), false));
         for (0..4) |_| try setup.pumpOnce();
         try std.testing.expectEqual(@as(u32, 1), peer.io.overflow.pages);
@@ -179,7 +179,7 @@ test "gossipsub receive expiry with buffered or transport unread bytes has no pe
         setup.shared.pair.advance(100);
         try setup.pumpOnce();
         try std.testing.expectEqual(@as(usize, 0), g.receiveTimeouts().len);
-        try std.testing.expectEqual(@as(u64, 1), g.counters.receive_discards[@intFromEnum(Gossipsub.ReceiveDiscard.unattributed_timeout)]);
+        try std.testing.expectEqual(@as(u64, 1), g.counters.receive_discards[@backingInt(Gossipsub.ReceiveDiscard.unattributed_timeout)]);
         try std.testing.expectEqual(@as(u64, 0), g.peers.rows[peer.logical.index].large_frame_denied_until);
         for (g.peers.scores.penalties) |count| try std.testing.expectEqual(@as(u64, 0), count);
         try std.testing.expectEqual(g.sessions.receive_pool.next.len, g.sessions.receive_pool.free_pages);

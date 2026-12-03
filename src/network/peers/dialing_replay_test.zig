@@ -21,7 +21,7 @@ fn at(ms: u64) Now {
 }
 
 fn funnel(c: *const Catalog, origin: remembered.Origin) [3]u64 {
-    return c.remembered.counters.funnel[@intFromEnum(origin)];
+    return c.remembered.counters.funnel[@backingInt(origin)];
 }
 
 fn rememberedAt(c: *Catalog, now_ms: u64) []remembered.Record {

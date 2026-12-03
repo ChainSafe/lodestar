@@ -9,7 +9,7 @@ pub const Counters = struct {
 
     /// A received Goodbye; unknown wire codes share one reason.
     pub fn goodbyeReceived(self: *Counters, code: u64) void {
-        self.goodbyes[@intFromEnum(goodbye.reason(code))] +|= 1;
+        self.goodbyes[@backingInt(goodbye.reason(code))] +|= 1;
     }
 
     pub fn write(self: *const Counters, w: *prom.Encoder) prom.Error!void {
@@ -28,8 +28,8 @@ pub const Counters = struct {
             .help = "Decoded peer Goodbye requests",
             .labels = &.{"reason"},
         });
-        inline for (@typeInfo(goodbye.Reason).@"enum".fields) |field|
-            try goodbyes.sample(.{goodbyeLabel(@enumFromInt(field.value))}, self.goodbyes[field.value]);
+        inline for (comptime std.enums.values(goodbye.Reason)) |field|
+            try goodbyes.sample(.{goodbyeLabel(field)}, self.goodbyes[@backingInt(field)]);
     }
 };
 
@@ -51,8 +51,8 @@ test "peer event metrics bound unknown Goodbye reasons" {
     var counters: Counters = .{};
     counters.goodbyeReceived(129);
     counters.goodbyeReceived(std.math.maxInt(u64));
-    try std.testing.expectEqual(@as(u64, 1), counters.goodbyes[@intFromEnum(goodbye.Reason.too_many_peers)]);
-    try std.testing.expectEqual(@as(u64, 1), counters.goodbyes[@intFromEnum(goodbye.Reason.unknown)]);
+    try std.testing.expectEqual(@as(u64, 1), counters.goodbyes[@backingInt(goodbye.Reason.too_many_peers)]);
+    try std.testing.expectEqual(@as(u64, 1), counters.goodbyes[@backingInt(goodbye.Reason.unknown)]);
     var buffer: [4096]u8 = undefined;
     var writer = std.Io.Writer.fixed(&buffer);
     var encoder: prom.Encoder = .{ .writer = &writer };

@@ -392,7 +392,7 @@ fn writeHeader(
     std.debug.assert(authdata.len <= std.math.maxInt(u16));
     @memcpy(out[0..protocol_id.len], protocol_id);
     std.mem.writeInt(u16, out[6..8], version, .big);
-    out[8] = @intFromEnum(flag);
+    out[8] = @backingInt(flag);
     @memcpy(out[9..21], nonce);
     std.mem.writeInt(u16, out[21..23], @intCast(authdata.len), .big);
     @memcpy(out[constants.static_header_size..header_size], authdata);

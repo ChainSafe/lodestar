@@ -6,7 +6,7 @@ const peer_id = @import("../wire/peer_id.zig");
 const root: [32]u8 = @splat(7);
 
 fn record(tag: u8) !remembered.Record {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{tag}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{tag}));
     return .{ .peer = peer_id.PeerId.fromPublicKey(&key.publicKey()), .address = .{ .ip4 = .{ .octets = .{ 127, 0, 0, tag }, .port = 9000 } }, .qualified_at_s = 12345 };
 }
 
@@ -14,7 +14,7 @@ test "remembered file round trips both address families and maximum record count
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
     var records: [remembered.capacity]remembered.Record = @splat(try record(1));
-    records[1].address = .{ .ip6 = .{ .octets = .{ 0x20, 1 } ++ .{0} ** 13 ++ .{1}, .port = 9001 } };
+    records[1].address = .{ .ip6 = .{ .octets = .{ 0x20, 1 } ++ @as([13]u8, @splat(0)) ++ .{1}, .port = 9001 } };
     records[1].qualified_at_s = std.math.maxInt(u64);
     try file.write(std.testing.io, temporary.dir, &root, &records);
     var out: [remembered.capacity]remembered.Record = undefined;

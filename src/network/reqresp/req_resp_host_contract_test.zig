@@ -23,7 +23,7 @@ test "reqresp host readiness distinguishes notification pressure terminal race a
     var pair: Pair = .{};
     try pair.init(.{}, .{});
     defer pair.deinit();
-    const bytes = [_]u8{9} ** 8;
+    const bytes = @as([8]u8, @splat(9));
     var sink: [8]u8 = undefined;
     const handle = try request(&pair, &bytes, &sink);
     const owner = &pair.shared.server.control_reqresp;
@@ -69,7 +69,7 @@ test "reqresp queued chunk acknowledgement precedes cancellation terminal after 
     var pair: Pair = .{};
     try pair.init(.{}, .{});
     defer pair.deinit();
-    const bytes = [_]u8{7} ** 8;
+    const bytes = @as([8]u8, @splat(7));
     var sink: [8]u8 = undefined;
     const handle = try request(&pair, &bytes, &sink);
     const owner = &pair.shared.server.control_reqresp;
@@ -98,7 +98,7 @@ test "reqresp finish while writing retains its independent host operation contra
     var pair: Pair = .{};
     try pair.init(.{}, .{});
     defer pair.deinit();
-    const bytes = [_]u8{4} ** 8;
+    const bytes = @as([8]u8, @splat(4));
     var sink: [8]u8 = undefined;
     const handle = try request(&pair, &bytes, &sink);
     const owner = &pair.shared.server.control_reqresp;
@@ -125,7 +125,7 @@ test "reqresp abandonment releases negotiating request buffers and ignores stale
     const owner = &pair.shared.client.control_reqresp;
     const engine = &pair.shared.pair.client;
     const router = &pair.shared.client.router;
-    var bytes = [_]u8{1} ** 8;
+    var bytes = @as([8]u8, @splat(1));
     var sink: [8]u8 = undefined;
     const first = try owner.request(engine, router, pair.shared.handles.client, .ping_v1, &bytes, &sink, .{}, pair.shared.pair.now);
     try std.testing.expect(owner.outbound[first.index].request.stream_owner == .router);
@@ -148,7 +148,7 @@ test "reqresp abandonment returns recorded peer faults exactly once" {
     var pair: Pair = .{};
     try pair.init(.{}, .{});
     defer pair.deinit();
-    const bytes = [_]u8{7} ** 8;
+    const bytes = @as([8]u8, @splat(7));
     var sink: [8]u8 = undefined;
     const owner = &pair.shared.client.control_reqresp;
     const engine = &pair.shared.pair.client;
@@ -158,11 +158,11 @@ test "reqresp abandonment returns recorded peer faults exactly once" {
     slot.request.peer_fault = .protocol;
     slot.fail(owner, engine, router, handle.index, .{ .negotiation_failed = .malformed }, pair.shared.pair.now);
     const recorded = slot.request.terminalEvent().?.peerFault().?.*;
-    const before = owner.protocol_counters[@intFromEnum(Protocol.ping_v1)];
+    const before = owner.protocol_counters[@backingInt(Protocol.ping_v1)];
     const fault = owner.abandon(engine, router, handle, pair.shared.pair.now).?;
     try std.testing.expectEqualDeep(recorded, fault);
     try std.testing.expect(owner.abandon(engine, router, handle, pair.shared.pair.now) == null);
-    try std.testing.expectEqualDeep(before, owner.protocol_counters[@intFromEnum(Protocol.ping_v1)]);
+    try std.testing.expectEqualDeep(before, owner.protocol_counters[@backingInt(Protocol.ping_v1)]);
     var events: [1]rr.Event = undefined;
     try std.testing.expectEqual(@as(usize, 0), owner.pump(engine, router, pair.shared.pair.now, &events));
 }
@@ -172,7 +172,7 @@ test "reqresp abandonment ends queued and delivered outbound chunk borrows" {
         var pair: Pair = .{};
         try pair.init(.{}, .{});
         defer pair.deinit();
-        const bytes = [_]u8{5} ** 8;
+        const bytes = @as([8]u8, @splat(5));
         var sink: [8]u8 = undefined;
         const incoming = try request(&pair, &bytes, &sink);
         const owner = &pair.shared.client.control_reqresp;
@@ -198,7 +198,7 @@ test "reqresp abandonment ends queued and delivered outbound chunk borrows" {
         try std.testing.expect(owner.abandon(engine, router, handle, pair.shared.pair.now) == null);
         @memset(&sink, 99);
         try std.testing.expectEqual(@as(usize, 0), owner.pump(engine, router, pair.shared.pair.now, &events));
-        try std.testing.expectEqualSlices(u8, &([_]u8{99} ** 8), &sink);
+        try std.testing.expectEqualSlices(u8, &(@as([8]u8, @splat(99))), &sink);
         try std.testing.expect(client.request.available());
     }
 }

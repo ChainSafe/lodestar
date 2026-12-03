@@ -12,24 +12,24 @@ pub const Protocol = union(Kind) {
 
     pub fn index(self: Protocol) u8 {
         return switch (self) {
-            .reqresp => |which| @intFromEnum(which),
-            .meshsub => |version| reqresp.Protocol.count + @intFromEnum(version),
+            .reqresp => |which| @backingInt(which),
+            .meshsub => |version| reqresp.Protocol.count + @backingInt(version),
             .identify => count - 1,
         };
     }
 
     pub fn fromIndex(value: u8) Protocol {
         std.debug.assert(value < count);
-        if (value < reqresp.Protocol.count) return .{ .reqresp = @enumFromInt(value) };
+        if (value < reqresp.Protocol.count) return .{ .reqresp = @fromBackingInt(@intCast(value)) };
         if (value == count - 1) return .identify;
-        return .{ .meshsub = @enumFromInt(value - reqresp.Protocol.count) };
+        return .{ .meshsub = @fromBackingInt(@intCast(value - reqresp.Protocol.count)) };
     }
 
     pub fn id(self: Protocol) []const u8 {
         return switch (self) {
             .identify => "/ipfs/id/1.0.0",
             .reqresp => |which| which.id(),
-            .meshsub => |version| meshsub.ids[meshsub.ids.len - 1 - @intFromEnum(version)],
+            .meshsub => |version| meshsub.ids[meshsub.ids.len - 1 - @backingInt(version)],
         };
     }
 
@@ -38,7 +38,7 @@ pub const Protocol = union(Kind) {
         if (reqresp.Protocol.fromId(id_bytes)) |which| return .{ .reqresp = which };
         for (meshsub.ids, 0..) |id_string, position| {
             if (std.mem.eql(u8, id_string, id_bytes)) return .{
-                .meshsub = @enumFromInt(meshsub.ids.len - 1 - position),
+                .meshsub = @fromBackingInt(@intCast(meshsub.ids.len - 1 - position)),
             };
         }
         return null;

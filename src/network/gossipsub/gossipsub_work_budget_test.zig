@@ -173,8 +173,8 @@ test "gossipsub IWANT work preflight defers all replies and resumes exactly once
     try std.testing.expect(peer.work < g.options.decompress_per_peer_bytes);
     try std.testing.expect(io.rpc.?.item == null);
     try std.testing.expectEqual(@as(usize, 2), io.tx.data.count);
-    try std.testing.expectEqual(@as(u64, 2), g.iwant_outcomes[@intFromEnum(IwantOutcome.queued)]);
-    try std.testing.expectEqual(@as(u64, 1), g.iwant_outcomes[@intFromEnum(IwantOutcome.miss)]);
+    try std.testing.expectEqual(@as(u64, 2), g.iwant_outcomes[@backingInt(IwantOutcome.queued)]);
+    try std.testing.expectEqual(@as(u64, 1), g.iwant_outcomes[@backingInt(IwantOutcome.miss)]);
     for (ids[0..2]) |id| {
         const slot = g.messages.history.get(&g.messages.store, id).?;
         try std.testing.expect(!g.messages.history.iwantAllowed(slot, g.sessions.rows[session.index].logical, 1));
@@ -182,7 +182,7 @@ test "gossipsub IWANT work preflight defers all replies and resumes exactly once
     }
     try std.testing.expectEqual(Progress.done, try session_io.processRpc(&g, session.index, &turn, &peer));
     try std.testing.expectEqual(@as(usize, 2), io.tx.data.count);
-    try std.testing.expectEqual(@as(u64, 2), g.iwant_outcomes[@intFromEnum(IwantOutcome.queued)]);
+    try std.testing.expectEqual(@as(u64, 2), g.iwant_outcomes[@backingInt(IwantOutcome.queued)]);
     try std.testing.expectEqual(@as(u64, 1), g.rpc_received.count);
     try std.testing.expectEqual(@as(u64, 2), io.tx.rpc_sent.message);
 }
@@ -212,13 +212,13 @@ test "gossipsub maximum IWANT shares oversized allowance with data and makes pro
     try std.testing.expectEqual(Progress.credits, try session_io.processRpc(&g, session.index, &turn, &peer));
     try std.testing.expect(turn.large_used);
     try std.testing.expect(io.rpc.?.item != null);
-    try std.testing.expectEqual(@as(u64, constants.max_iwant_ids_per_rpc), g.iwant_outcomes[@intFromEnum(IwantOutcome.miss)]);
+    try std.testing.expectEqual(@as(u64, constants.max_iwant_ids_per_rpc), g.iwant_outcomes[@backingInt(IwantOutcome.miss)]);
     try std.testing.expectEqual(@as(usize, 0), inbox.count);
     turn = Gossipsub.beginPump(&g, Now.fromMilliseconds(.{ .mono_ms = 2, .unix_s = 0 }));
     peer = Credits.peer(&g.options);
     try std.testing.expectEqual(Progress.done, try session_io.processRpc(&g, session.index, &turn, &peer));
     try std.testing.expect(turn.large_used);
-    try std.testing.expectEqual(@as(u64, constants.max_iwant_ids_per_rpc), g.iwant_outcomes[@intFromEnum(IwantOutcome.miss)]);
+    try std.testing.expectEqual(@as(u64, constants.max_iwant_ids_per_rpc), g.iwant_outcomes[@backingInt(IwantOutcome.miss)]);
     try std.testing.expectEqual(@as(usize, 1), inbox.count);
     try std.testing.expectEqualStrings("payload", inbox.last().bytes);
 }

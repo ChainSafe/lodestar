@@ -78,7 +78,7 @@ test "gossipsub configured IDONTWANT uses admitted compressed wire bytes" {
         try std.testing.expectEqual(@as(?usize, 0), receiveForTest(&g, source.index, .{ .topic = name, .data = compressed[0..len] }, Now.fromMilliseconds(.{ .mono_ms = 1, .unix_s = 0 })));
         try std.testing.expectEqual(@as(usize, 0), g.sessions.rows[destination.index].io.tx.control.used);
     }
-    const len = try snappy.raw.compress(&([_]u8{0} ** 256), &compressed);
+    const len = try snappy.raw.compress(&(@as([256]u8, @splat(0))), &compressed);
     try std.testing.expect(len < 128);
     try std.testing.expectEqual(@as(?usize, 1), receiveForTest(&g, source.index, .{ .topic = name, .data = compressed[0..len] }, Now.fromMilliseconds(.{ .mono_ms = 1, .unix_s = 0 })));
     try std.testing.expectEqual(@as(usize, 0), g.sessions.rows[destination.index].io.tx.control.used);

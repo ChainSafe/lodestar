@@ -79,10 +79,10 @@ test "gossip queue residence measures completion and excludes cancellations" {
     delivery.completed(.{ .origin = .forward, .kind = .beacon_block, .enqueued_ms = 100 }, 400);
     delivery.completed(.{ .origin = .iwant, .kind = .beacon_attestation, .enqueued_ms = 900 }, 1000);
     delivery.cancelled(&.{ 2, 0, 0 });
-    const blocks = delivery.residence[@intFromEnum(policy.Kind.beacon_block)];
+    const blocks = delivery.residence[@backingInt(policy.Kind.beacon_block)];
     try std.testing.expectEqual(@as(u64, 1), blocks.count);
     try std.testing.expectEqual(@as(u128, 300), blocks.sum);
-    const attestations = delivery.residence[@intFromEnum(policy.Kind.beacon_attestation)];
+    const attestations = delivery.residence[@backingInt(policy.Kind.beacon_attestation)];
     try std.testing.expectEqual(@as(u64, 1), attestations.count);
     try std.testing.expectEqual(@as(u128, 100), attestations.sum);
 }

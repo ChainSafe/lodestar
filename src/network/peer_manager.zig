@@ -575,7 +575,7 @@ pub const PeerManager = struct {
         memory.load(records, &self.local_identity, peers.remembered.seconds(now), self.catalog.random.random());
         const seeds = &memory.counters.seeds;
         const Seed = peers.remembered.Seed;
-        std.log.scoped(.network_peers).info("remembered_peers_loaded loaded={d} expired={d} duplicate={d} invalid={d}", .{ seeds[@intFromEnum(Seed.loaded)], seeds[@intFromEnum(Seed.expired)], seeds[@intFromEnum(Seed.duplicate)], seeds[@intFromEnum(Seed.invalid)] });
+        std.log.scoped(.network_peers).info("remembered_peers_loaded loaded={d} expired={d} duplicate={d} invalid={d}", .{ seeds[@backingInt(Seed.loaded)], seeds[@backingInt(Seed.expired)], seeds[@backingInt(Seed.duplicate)], seeds[@backingInt(Seed.invalid)] });
     }
     /// Refreshes the records of connections that qualify now, then copies every unexpired record.
     pub fn rememberedPeers(self: *PeerManager, now: Now, out: []peers.remembered.Record) usize {

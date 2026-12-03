@@ -290,11 +290,11 @@ test "gossip local publications lead each turn for a bounded run and cannot star
     const expected = [_]Origin{ .publication, .publication, .publication, .publication, .forward, .publication, .publication, .publication, .publication, .forward, .forward, .iwant, .forward, .forward };
     for (expected) |origin| {
         var before: [3]u64 = undefined;
-        for (&before, g.delivery_metrics.recipients) |*count, outcomes| count.* = outcomes[@intFromEnum(metrics.Delivery.Outcome.completed)];
+        for (&before, g.delivery_metrics.recipients) |*count, outcomes| count.* = outcomes[@backingInt(metrics.Delivery.Outcome.completed)];
         _ = gossip_test.pumpTurn(g, &setup.shared.pair.client, setup.shared.pair.now);
         for (before, g.delivery_metrics.recipients, 0..) |count, outcomes, o| {
-            const completed = outcomes[@intFromEnum(metrics.Delivery.Outcome.completed)] - count;
-            try std.testing.expectEqual(@as(u64, @intFromBool(o == @intFromEnum(origin))), completed);
+            const completed = outcomes[@backingInt(metrics.Delivery.Outcome.completed)] - count;
+            try std.testing.expectEqual(@as(u64, @intFromBool(o == @backingInt(origin))), completed);
         }
     }
     try std.testing.expect(!io.tx.pending());

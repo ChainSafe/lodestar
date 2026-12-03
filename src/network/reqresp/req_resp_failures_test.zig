@@ -104,7 +104,7 @@ test "reqresp answers a malformed request with an invalid request error" {
     const raw = try setup.openRaw(.status_v1);
     try setup.awaitRawSelection(raw, .status_v1);
     var rounds: usize = 0;
-    const garbage = [_]u8{0x80} ** 11;
+    const garbage = @as([11]u8, @splat(0x80));
     try std.testing.expectEqual(garbage.len, try setup.shared.pair.client.write(raw, &garbage, true));
     var served: ?u32 = null;
     rounds = 0;
@@ -136,8 +136,8 @@ test "reqresp retains all 256 bytes of a peer error" {
     var setup: Pair = .{};
     try setup.init(.{}, .{});
     defer setup.deinit();
-    const request = [_]u8{0} ** 8;
-    const message = [_]u8{'e'} ** 256;
+    const request = @as([8]u8, @splat(0));
+    const message = @as([256]u8, @splat('e'));
     var sink: [8]u8 = undefined;
     _ = try setup.shared.client.control_reqresp.request(
         &setup.shared.pair.client,
@@ -175,7 +175,7 @@ test "reqresp preserves pending chunk and reports connection closure without out
     var setup: Pair = .{};
     try setup.init(.{}, .{});
     defer setup.deinit();
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     const handle = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
     try waitForRequest(&setup);

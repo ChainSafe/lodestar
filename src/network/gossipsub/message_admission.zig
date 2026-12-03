@@ -36,7 +36,7 @@ pub const Admission = struct {
         if (!self.context.peers.canRetain(self.source.peer)) return self.refuse(.peer_retention);
         const pending = &self.messages.validation;
         const source = self.source.peer.index;
-        const k = @intFromEnum(self.kind());
+        const k = @backingInt(self.kind());
         if (self.context.options.payload_limits) |limits| {
             const limit = limits[k];
             const maximum = validation.Validation.chargedBytes(self.maximum_compressed);
@@ -58,7 +58,7 @@ pub const Admission = struct {
 
     pub fn room(self: *const Admission) Room {
         const owner = self.messages;
-        const k = @intFromEnum(self.kind());
+        const k = @backingInt(self.kind());
         return .{
             .available = owner.validation.available_entries.len,
             .payload = owner.store.room(),
@@ -90,7 +90,7 @@ pub const Admission = struct {
     pub fn fits(self: *Admission, resources: *const Room) bool {
         if (!self.context.peers.canRetain(self.source.peer)) return self.refuse(.peer_retention);
         if (self.context.options.payload_limits) |limits| {
-            const limit = limits[@intFromEnum(self.kind())];
+            const limit = limits[@backingInt(self.kind())];
             if (resources.kind_entries >= limit.items) return self.refuse(.kind_validations);
             if (storage.Store.pagesFor(self.compressed.len) > limit.bytes / storage.page_bytes -| resources.kind_pages) return self.refuse(.kind_payload);
         }

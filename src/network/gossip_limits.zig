@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const Kind = @import("gossipsub/topic.zig").Kind;
-pub const kind_count = @typeInfo(Kind).@"enum".fields.len;
+pub const kind_count = @typeInfo(Kind).@"enum".field_names.len;
 pub const capacity_max = 65535;
 pub const Limit = struct { items: u32, bytes: u32 };
 pub const Limits = [kind_count]Limit;
@@ -34,8 +34,8 @@ comptime {
     std.debug.assert(priority.len == kind_count);
     var seen = std.StaticBitSet(kind_count).empty;
     for (priority) |kind| {
-        std.debug.assert(!seen.isSet(@intFromEnum(kind)));
-        seen.set(@intFromEnum(kind));
+        std.debug.assert(!seen.isSet(@backingInt(kind)));
+        seen.set(@backingInt(kind));
     }
 }
 

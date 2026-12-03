@@ -201,7 +201,7 @@ pub const Table = struct {
     }
     /// Whether the completion of any cell is due. O(1); debug builds check it against a scan.
     pub fn anyDue(self: *const Table) bool {
-        if (builtin.mode == .Debug) for (0..capacity_max) |i| std.debug.assert(self.due.isSet(i) == (i < self.cells.len and completionReady(&self.cells[i])));
+        if (builtin.mode == .debug) for (0..capacity_max) |i| std.debug.assert(self.due.isSet(i) == (i < self.cells.len and completionReady(&self.cells[i])));
         return self.due.findFirstSet() != null;
     }
     /// Pins the due cell at `index` for delivery, with what is due of its acknowledgement, close and permission.

@@ -33,7 +33,7 @@ pub const Probe = struct {
     replay_bytes: std.atomic.Value(usize) = .init(0),
     pending_events: std.atomic.Value(u64) = .init(0),
     sent_bytes: std.atomic.Value(u64) = .init(0),
-    errors: [std.meta.fields(ErrorKind).len]std.atomic.Value(u64) = @splat(.init(0)),
+    errors: [@typeInfo(ErrorKind).@"enum".field_names.len]std.atomic.Value(u64) = @splat(.init(0)),
     snapshot_required: bool = false,
 
     pub fn allocatedBytesFor(connections: u16) usize {
@@ -99,11 +99,11 @@ pub const Probe = struct {
         try out.scalar(.{ .name = "lodestar_xray_sent_bytes_total", .help = "Encoded bytes submitted to the collector", .kind = .counter, .unit = .bytes }, self.sent_bytes.load(.monotonic));
         try out.scalar(.{ .name = "lodestar_xray_connected", .help = "Collector handshake complete", .kind = .gauge }, @intFromBool(self.attached.load(.acquire)));
         const family = try out.family(.{ .name = "lodestar_xray_errors_total", .help = "Collector failures and capture gaps", .kind = .counter, .labels = &.{"code"} });
-        inline for (std.meta.fields(ErrorKind), &self.errors) |kind, *count| try family.sample(.{kind.name}, count.load(.monotonic));
+        inline for (comptime std.enums.values(ErrorKind), &self.errors) |kind, *count| try family.sample(.{@tagName(kind)}, count.load(.monotonic));
     }
 
     fn report(self: *Probe, kind: ErrorKind) void {
-        _ = self.errors[@intFromEnum(kind)].fetchAdd(1, .monotonic);
+        _ = self.errors[@backingInt(kind)].fetchAdd(1, .monotonic);
     }
 
     fn run(self: *Probe) void {

@@ -39,5 +39,5 @@ test "peer id rejects malformed input" {
     try std.testing.expectError(error.InvalidText, peer_id.PeerId.fromText("16Uiu2HAkutTMoTzDw1tCvSRtu6YoixJwS46S1ZFxW8hSx9fWHiP0"));
     try std.testing.expectError(error.InvalidText, peer_id.PeerId.fromText(""));
     try std.testing.expectError(error.InvalidPeerId, peer_id.PeerId.fromText("1111"));
-    try std.testing.expectError(error.InvalidText, peer_id.PeerId.fromText("1" ** 60));
+    try std.testing.expectError(error.InvalidText, peer_id.PeerId.fromText(&@as([60]u8, @splat('1'))));
 }

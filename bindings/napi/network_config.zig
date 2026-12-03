@@ -147,8 +147,8 @@ fn parseGossip(value: Value, beacon: *const BeaconConfig, out: *Config) !void {
     if (try (try decode.get(policy, "activeSendItems")).typeof() != .undefined) {
         const active_items = try decode.get(policy, "activeSendItems");
         try decode.object(active_items, &topic_kind_names);
-        inline for (std.meta.fields(n.gossipsub.topic.Kind), 0..) |field, index| {
-            if (try active_items.hasNamedProperty(field.name)) out.gossip.active_send_items[index] = @intCast(try decode.integer(try decode.get(active_items, field.name), n.gossipsub.constants.peers_cap));
+        inline for (comptime std.enums.values(n.gossipsub.topic.Kind), 0..) |field, index| {
+            if (try active_items.hasNamedProperty(@tagName(field))) out.gossip.active_send_items[index] = @intCast(try decode.integer(try decode.get(active_items, @tagName(field)), n.gossipsub.constants.peers_cap));
         }
     }
 }
@@ -184,9 +184,9 @@ fn parseScore(value: Value, out: *n.gossipsub.Gossipsub.Options) !void {
     inline for (score_fields) |field| @field(out.score_params, field[1]) = try decode.number(try decode.get(value, field[0]));
     const topics = try decode.get(value, "topics");
     try decode.object(topics, &topic_kind_names);
-    inline for (std.meta.fields(n.gossipsub.topic.Kind), 0..) |kind, index| {
-        if (try topics.hasNamedProperty(kind.name)) {
-            const row = try decode.get(topics, kind.name);
+    inline for (comptime std.enums.values(n.gossipsub.topic.Kind), 0..) |kind, index| {
+        if (try topics.hasNamedProperty(@tagName(kind))) {
+            const row = try decode.get(topics, @tagName(kind));
             const params = &out.topic_params.?[index].params;
             inline for (topic_score_fields) |field| {
                 const entry = try decode.get(row, field[0]);
@@ -198,7 +198,7 @@ fn parseScore(value: Value, out: *n.gossipsub.Gossipsub.Options) !void {
 
 pub const topic_kind_names = blk: {
     var names: [n.gossipsub.topic_policy.kind_count][]const u8 = undefined;
-    for (std.meta.fieldNames(n.gossipsub.topic.Kind), 0..) |name, i| names[i] = name;
+    for (@typeInfo(n.gossipsub.topic.Kind).@"enum".field_names, 0..) |name, i| names[i] = name;
     break :blk names;
 };
 

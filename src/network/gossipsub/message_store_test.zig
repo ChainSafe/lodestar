@@ -12,7 +12,7 @@ const std = @import("std");
 test "gossip store independent retains pages and stale handles" {
     var store = try Store.init(std.testing.allocator, 1, 3 * page_bytes);
     defer store.deinit(std.testing.allocator);
-    const h = store.put(.beacon_block, [_]u8{1} ** 20, "topic", &([_]u8{9} ** (page_bytes + 1))).?;
+    const h = store.put(.beacon_block, @as([20]u8, @splat(1)), "topic", &(@as([page_bytes + 1]u8, @splat(9)))).?;
     store.retainValidation(h);
     store.retainHistory(h);
     store.seal(h);
@@ -24,7 +24,7 @@ test "gossip store independent retains pages and stale handles" {
     try std.testing.expectEqualSlices(u8, &.{9}, store.segment(h, c));
     store.releaseValidation(h);
     try std.testing.expectEqual(@as(usize, 3), store.free_pages);
-    const replacement = store.put(.beacon_block, [_]u8{2} ** 20, "next", "x").?;
+    const replacement = store.put(.beacon_block, @as([20]u8, @splat(2)), "next", "x").?;
     try std.testing.expect(store.get(h) == null);
     try std.testing.expect(replacement.generation != h.generation);
     store.seal(replacement);
@@ -36,9 +36,9 @@ test "gossip store small messages use startup inline storage and roll back alloc
     var store = try Store.init(a, 2048, page_bytes);
     defer store.deinit(a);
     for (0..2048) |i| {
-        var id = [_]u8{0} ** 20;
+        var id = @as([20]u8, @splat(0));
         std.mem.writeInt(u64, id[0..8], i, .little);
-        const h = store.put(.beacon_block, id, "t", &([_]u8{1} ** 200)).?;
+        const h = store.put(.beacon_block, id, "t", &(@as([200]u8, @splat(1)))).?;
         store.retainValidation(h);
         store.seal(h);
     }
