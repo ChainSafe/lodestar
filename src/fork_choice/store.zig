@@ -430,6 +430,11 @@ pub const StateProvider = struct {
         /// Members of every beacon committee of `slot`, taken from the state of block `root`
         /// (spec `is_head_weak`). Appended to `out`.
         slotCommitteeMembers: *const fn (ctx: *anyopaque, allocator: Allocator, root: Root, slot: Slot, out: *std.ArrayList(ValidatorIndex)) anyerror!void,
+        /// Effective balance increments of `validators` in the state of block `root`, written
+        /// to `out`. `is_head_weak` reads it for an equivocator the justified balances carry
+        /// as zero, for a provider whose justified balances zero slashed and inactive
+        /// validators; a provider with the spec's raw balances leaves it null.
+        stateBalanceIncrements: ?*const fn (ctx: *anyopaque, allocator: Allocator, root: Root, validators: []const ValidatorIndex, out: []u16) anyerror!void = null,
         /// Fast confirmation only: the state at `checkpoint` (spec `store.checkpoint_states`).
         checkpointBalanceSource: ?*const fn (ctx: *anyopaque, allocator: Allocator, checkpoint: Checkpoint) anyerror!BalanceSource = null,
         /// Fast confirmation only: the state of block `root`, advanced to the start of `epoch`
@@ -443,6 +448,13 @@ pub const StateProvider = struct {
 
     pub fn slotCommitteeMembers(self: StateProvider, allocator: Allocator, root: Root, slot: Slot, out: *std.ArrayList(ValidatorIndex)) !void {
         return self.vtable.slotCommitteeMembers(self.ctx, allocator, root, slot, out);
+    }
+
+    /// False when the provider has no `stateBalanceIncrements`.
+    pub fn stateBalanceIncrements(self: StateProvider, allocator: Allocator, root: Root, validators: []const ValidatorIndex, out: []u16) !bool {
+        const get = self.vtable.stateBalanceIncrements orelse return false;
+        try get(self.ctx, allocator, root, validators, out);
+        return true;
     }
 
     pub fn checkpointBalanceSource(self: StateProvider, allocator: Allocator, checkpoint: Checkpoint) !BalanceSource {
@@ -716,7 +728,7 @@ pub const Store = struct {
             .bid_block_hash = if (gloas_anchor) anchor.payload_block_hash else constants.ZERO_HASH,
             .bid_parent_block_hash = anchor.bid_parent_block_hash,
             .own_payload = anchor_payload,
-            .inclusion_list_satisfaction = .unknown,
+            .inclusion_list_satisfaction = .satisfied,
         });
         // `get_head` starts at the justified block and `on_block` checks the finalized one.
         for ([_]Checkpoint{ checkpoints.justified, checkpoints.finalized }) |checkpoint| {

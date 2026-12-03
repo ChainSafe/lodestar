@@ -480,10 +480,23 @@ pub fn isHeadWeak(store: *Store, block: BlockIndex) !bool {
         defer members.deinit(store.allocator);
         try store.provider.slotCommitteeMembers(store.allocator, store.blockRoot(block), store.blockSlot(block), &members);
         const increments = store.justified_balances.effective_balance_increments;
+        var unknown: std.ArrayList(store_mod.ValidatorIndex) = .empty;
+        defer unknown.deinit(store.allocator);
         for (members.items) |member| {
             if (!store.isEquivocating(member)) continue;
-            if (member >= increments.len) continue;
-            head_weight += @as(u64, increments[member]) * preset.EFFECTIVE_BALANCE_INCREMENT;
+            const increment = if (member < increments.len) increments[member] else 0;
+            if (increment == 0) {
+                try unknown.append(store.allocator, member);
+            } else {
+                head_weight += @as(u64, increment) * preset.EFFECTIVE_BALANCE_INCREMENT;
+            }
+        }
+        if (unknown.items.len > 0) {
+            const state_increments = try store.allocator.alloc(u16, unknown.items.len);
+            defer store.allocator.free(state_increments);
+            if (try store.provider.stateBalanceIncrements(store.allocator, store.blockRoot(block), unknown.items, state_increments)) {
+                for (state_increments) |increment| head_weight += @as(u64, increment) * preset.EFFECTIVE_BALANCE_INCREMENT;
+            }
         }
     }
     return head_weight < reorg_threshold;

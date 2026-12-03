@@ -1022,6 +1022,12 @@ test "payload decisions: a Heze payload failing its inclusion list loses its own
 
     try testing.expect(store.recordInclusionListSatisfaction(block, true));
     try testing.expectEqual(fullOf(&store, 0x20), try store.getHead());
+
+    // The anchor starts satisfied, as `get_forkchoice_store` has it since v1.7.0-beta.5.
+    var anchored = try Store.initFromSummary(allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .heze }), 0, Provider.stateProvider());
+    defer anchored.deinit();
+    try anchored.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try testing.expect(anchored.isPayloadInclusionListSatisfied(0));
 }
 
 test "payload decisions: before Heze a delivered payload satisfies, and a pre-Gloas head builds on full" {
@@ -1082,6 +1088,45 @@ test "votes: a Gloas vote signals a pre-Gloas block's payload present, a Gloas b
     try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
     try store.onAttestation(.{ .electra = &gloas_vote }, false);
     try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, store.latestMessage(1).?.block);
+}
+
+/// Justified balances with validator 0 zeroed, as a slashed validator's are, and validator 0
+/// the head's only committee member.
+const SlashedEquivocatorProvider = struct {
+    fn justifiedBalances(ctx: *anyopaque, allocator: std.mem.Allocator, checkpoint: Checkpoint) anyerror!JustifiedBalances {
+        var balances = try Provider.justifiedBalances(ctx, allocator, checkpoint);
+        balances.effective_balance_increments[0] = 0;
+        return balances;
+    }
+
+    fn slotCommitteeMembers(_: *anyopaque, allocator: std.mem.Allocator, _: store_mod.Root, _: store_mod.Slot, out: *std.ArrayList(store_mod.ValidatorIndex)) anyerror!void {
+        try out.append(allocator, 0);
+    }
+
+    fn stateBalanceIncrements(_: *anyopaque, _: std.mem.Allocator, _: store_mod.Root, _: []const store_mod.ValidatorIndex, out: []u16) anyerror!void {
+        @memset(out, 32);
+    }
+
+    const without_state_balances: StateProvider.VTable = .{ .justifiedBalances = justifiedBalances, .slotCommitteeMembers = slotCommitteeMembers };
+    const with_state_balances: StateProvider.VTable = .{ .justifiedBalances = justifiedBalances, .slotCommitteeMembers = slotCommitteeMembers, .stateBalanceIncrements = stateBalanceIncrements };
+};
+
+test "proposer head: a slashed equivocator counts at its head state balance" {
+    const allocator = testing.allocator;
+    const config = &@import("config").mainnet.config;
+    for ([_]struct { vtable: *const StateProvider.VTable, weak: bool }{
+        .{ .vtable = &SlashedEquivocatorProvider.without_state_balances, .weak = true },
+        .{ .vtable = &SlashedEquivocatorProvider.with_state_balances, .weak = false },
+    }) |case| {
+        var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0 }), 0, .{ .ctx = &Provider.instance, .vtable = case.vtable });
+        defer store.deinit();
+        try store.onTick(store.slotStartMs(1));
+        try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
+        try store.equivocating_indices.resize(allocator, 1, false);
+        store.equivocating_indices.set(0);
+        try head_mod.ensureComputed(&store);
+        try testing.expectEqual(case.weak, try head_mod.isHeadWeak(&store, store.blockIndex(tagRoot(0x20)).?));
+    }
 }
 
 test "optimistic sync: a zero latest valid hash invalidates through the merge block" {
