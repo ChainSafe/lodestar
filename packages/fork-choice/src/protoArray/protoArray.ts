@@ -1431,12 +1431,8 @@ export class ProtoArray {
       });
     }
 
-    // The best descendant can still be set if no child is viable, so check its viability too
-    const hasViableDescendant =
-      bestDescendantIndex !== justifiedIndex && this.nodeIsViableForHead(bestNode, currentSlot);
-
     // Spec get_head returns the justified EMPTY node if no node is viable, never a PENDING node
-    if (justifiedNode.payloadStatus === PayloadStatus.PENDING && !hasViableDescendant) {
+    if (justifiedNode.payloadStatus === PayloadStatus.PENDING && justifiedNode.bestDescendant === undefined) {
       const emptyNode = this.getNode(justifiedRoot, PayloadStatus.EMPTY);
       if (emptyNode === undefined) {
         throw new ProtoArrayError({
@@ -1454,7 +1450,7 @@ export class ProtoArray {
      * blocks = get_filtered_block_tree(store)
      * head = store.justified_checkpoint.root
      */
-    if (bestDescendantIndex !== justifiedIndex && !hasViableDescendant) {
+    if (bestDescendantIndex !== justifiedIndex && !this.nodeIsViableForHead(bestNode, currentSlot)) {
       throw new ProtoArrayError({
         code: ProtoArrayErrorCode.INVALID_BEST_NODE,
         startRoot: justifiedRoot,
@@ -1672,7 +1668,11 @@ export class ProtoArray {
             newChildAndDescendant = noChange;
             break outer;
           }
-          // Both nodes lead to viable heads (or both don't), need to pick winner
+          if (!childLeadsToViableHead && !bestChildLeadsToViableHead) {
+            newChildAndDescendant = changeToNull;
+            break outer;
+          }
+          // Both nodes lead to viable heads, need to pick winner
 
           // Pre-fulu we pick whichever has higher weight, tie-breaker by root
           // Post-fulu we pick whichever has higher weight, then tie-breaker by root, then tie-breaker by `getPayloadStatusTiebreaker`
