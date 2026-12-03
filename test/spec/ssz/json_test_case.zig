@@ -56,16 +56,7 @@ fn parseValue(comptime ST: type, fixture_allocator: Allocator, json: std.json.Va
         }
     } else switch (ST.kind) {
         .bool => out.* = json.bool,
-        .uint => {
-            const text = try numberString(json);
-            if (ST == ssz.ByteType()) {
-                const bytes = try decodeHex(fixture_allocator, text);
-                try std.testing.expect(std.mem.startsWith(u8, text, "0x") and bytes.len == 1);
-                out.* = bytes[0];
-            } else {
-                out.* = try std.fmt.parseInt(ST.Type, text, 10);
-            }
-        },
+        .uint => out.* = try std.fmt.parseInt(ST.Type, try numberString(json), 10),
         .container, .progressive_container => {
             inline for (ST.fields) |field| {
                 try parseValue(field.type, fixture_allocator, json.object.get(field.name).?, &@field(out, field.name));

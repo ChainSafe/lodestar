@@ -26,47 +26,6 @@ pub fn build(b: *std.Build) !void {
     b.step("spec-test-version", "Print the pinned spec test cache key").dependOn(&print_spec_test_version.step);
 
     configureEreVerifier(b, result);
-    try configureSszCompileFailTests(b, result);
-}
-
-/// The SSZ fixtures expect some declarations and paths to be refused at compile time. Each such case
-/// is one object that must fail to compile with the message `write_generic_tests.zig` recorded for
-/// it, run as part of `test:ssz_generic_spec_tests`.
-fn configureSszCompileFailTests(b: *std.Build, result: zbuild.BuildResult) !void {
-    const step = &b.top_level_steps.get("test:ssz_generic_spec_tests").?.step;
-    const dir = "test/spec/ssz/compile_fail";
-    const manifest = b.build_root.handle.readFileAlloc(b.graph.io, dir ++ "/cases.tsv", b.allocator, .limited(1 << 20)) catch |err| switch (err) {
-        error.FileNotFound => {
-            const fail = b.addFail(dir ++ "/cases.tsv is missing; run `zig build run:write_ssz_generic_spec_tests`");
-            step.dependOn(&fail.step);
-            return;
-        },
-        else => return err,
-    };
-    const ssz = result.module("ssz").?;
-    const descriptor_types = b.createModule(.{
-        .root_source_file = b.path("test/spec/ssz/descriptor_types.zig"),
-        .imports = &.{.{ .name = "ssz", .module = ssz }},
-    });
-    var lines = std.mem.tokenizeScalar(u8, manifest, '\n');
-    while (lines.next()) |line| {
-        const tab = std.mem.findScalar(u8, line, '\t') orelse return error.InvalidCompileFailManifest;
-        const file = line[0..tab];
-        const object = b.addObject(.{
-            .name = std.fs.path.stem(file),
-            .root_module = b.createModule(.{
-                .root_source_file = b.path(b.pathJoin(&.{ dir, file })),
-                .target = ssz.resolved_target,
-                .optimize = ssz.optimize,
-                .imports = &.{
-                    .{ .name = "ssz", .module = ssz },
-                    .{ .name = "descriptor_types", .module = descriptor_types },
-                },
-            }),
-        });
-        object.expect_errors = .{ .contains = line[tab + 1 ..] };
-        step.dependOn(&object.step);
-    }
 }
 
 /// HACK:

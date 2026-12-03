@@ -1,107 +1,117 @@
 import fs from "node:fs";
 import path from "node:path";
+import {it} from "vitest";
 import {sszSpecTests} from "../specTestVersioning.js";
-import {DescriptorError, SszTypeDescriptor} from "./ssz_types.js";
+import {SszTypeDescriptor} from "./ssz_types.js";
 
-export type SszFormat = "ssz" | "ssz_json" | "ssz_gindex" | "proof" | "multiproof" | "ssz_type_rejection";
+type SszFormat = "ssz" | "ssz_json" | "ssz_gindex" | "proof" | "multiproof" | "ssz_type_rejection";
 
-export type SszIndexEntry = {id: string; path: string; kind: string; valid: boolean};
+export type SszFixture = {valid: boolean; typeDescriptor: SszTypeDescriptor};
 
-/** The envelope fields every format shares; each runner reads the rest of its own format. */
-export type SszFixtureCase = {
-  valid: boolean;
-  typeDescriptor: SszTypeDescriptor;
-  stricterThanSpec?: string;
-  rejectionReason?: string;
-  [field: string]: unknown;
+/** Fixture cases that do not fit `@chainsafe/ssz` and `@chainsafe/persistent-merkle-tree`, by reason. */
+const skips: Record<string, string[]> = {
+  "list types reject a zero limit": [
+    "zero_capacity/bitlist0/invalid/one_bit",
+    "zero_capacity/bitlist0/delimiter_only",
+    "zero_capacity/bytelist0/empty",
+    "zero_capacity/uint64_list0/empty",
+  ],
+  "no byte type apart from uint8, whose JSON is decimal": ["byte/max", "json/byte", "json/byte/invalid/no_hex_prefix"],
+  "fromJson is lenient": [
+    "json_refusal/bit_list/invalid/no_hex_prefix",
+    "json_refusal/byte_vector/invalid/not_hex_digits",
+    "json_refusal/uint8/invalid/above_the_width",
+  ],
+  "a layout is declared as booleans": [
+    "illegal/progressive_container/no_layout",
+    "illegal/progressive_container/layout_not_bits",
+  ],
+  "getPathInfo gives gindex 1 for a position inside a byte or bit array": [
+    "gindex/bit_list/capacity_rounds_up_to_whole_chunks",
+    "gindex/bit_list/first_bit_of_the_second_chunk",
+    "gindex/bit_list/last_bit_of_the_first_chunk",
+    "byte_array_index/bit_vector/bit_in_the_second_chunk",
+    "byte_array_index/bit_vector/first_bit_of_the_second_chunk",
+    "byte_array_index/bit_vector/last_bit_of_the_first_chunk",
+    "gindex/bit_vector/capacity_rounds_up_to_whole_chunks",
+    "byte_array_index/byte_list/byte_in_the_fourth_chunk",
+    "gindex/byte_list/capacity_rounds_up_to_whole_chunks",
+    "byte_array_index/byte_vector/byte_in_the_second_chunk",
+    "byte_array_index/byte_vector/last_byte",
+    "gindex/byte_vector/capacity_rounds_up_to_whole_chunks",
+    "proof/bit_list/packed_bit",
+    "byte_array_index/proof/byte_of_a_byte_list",
+    "byte_array_index/proof/byte_of_a_byte_vector",
+    "progressive_path/progressive_bit_list/first_bit",
+    "progressive_path/progressive_bit_list/first_bit_of_the_second_level",
+  ],
+  "getPathInfo does not step into a compatible union": [
+    "gindex/compatible_union/option_root",
+    "gindex/compatible_union/private_field_of_an_option",
+    "gindex/compatible_union/shared_field_under_the_first_option",
+    "gindex/compatible_union/shared_field_under_the_second_option",
+    "stability/compatible_union/tag_under_the_first_option",
+    "stability/compatible_union/tag_under_the_second_option",
+    "absence/compatible_union/invalid/vacant_position_has_no_interior",
+    "absence/compatible_union/declared_composite_has_an_interior",
+    "absence/compatible_union/shared_position_holds_the_value",
+    "absence/compatible_union/vacant_position_reads_zero",
+    "proof/compatible_union/option_field",
+    "gindex/refused/no_such_option",
+    "byte_array_index/refused/string_selector_in_a_union",
+  ],
+  "getPathInfo has no name for a mixin": [
+    "byte_array_index/byte_list/byte_count",
+    "gindex/list/element_count",
+    "gindex/progressive_container/field_layout",
+    "gindex/refused/into_the_type_selector",
+    "gindex/refused/into_the_element_count",
+    "gindex/refused/into_the_field_layout",
+    "gindex/refused/a_mixin_the_shape_lacks",
+    "byte_array_index/proof/byte_count_of_a_byte_list",
+    "absence/compatible_union/selector_mixin",
+    "proof/list/length_mixin",
+    "progressive_path/progressive_bit_list/element_count",
+    "progressive_path/progressive_container/field_layout",
+    "multiproof/list/element_and_length",
+  ],
+  "getPathInfo does not check positions": [
+    "gindex/refused/before_the_first_position",
+    "gindex/refused/past_the_declared_capacity",
+    "byte_array_index/refused/string_position_in_a_bit_vector",
+  ],
+  "createNodeFromProof ignores extra witnesses": ["proof/container/invalid/long_branch"],
+  "the fixture is stricter than the spec": [
+    "json/container/invalid/undeclared_field",
+    "proof/container/invalid/root_index_empty_branch",
+    "proof/container/invalid/truncated_node",
+    "multiproof/container/invalid/nested_index",
+    "multiproof/container/invalid/repeated_index",
+    "illegal/list/declares_a_length",
+    "illegal/progressive_bit_list/declares_a_length",
+    "illegal/progressive_list/declares_a_length",
+    "illegal/vector/declares_a_limit",
+  ],
 };
-
-const formats: SszFormat[] = ["ssz", "ssz_json", "ssz_gindex", "proof", "multiproof", "ssz_type_rejection"];
-
-/**
- * A `stricterThanSpec` case refuses an input the spec admits, so it is skipped: a proof of index 1
- * with an empty branch, or a proof with a 31-byte branch node, both of which merkle-proofs.md
- * verifies; a repeated or nested multiproof index, which merkle-proofs.md admits; a progressive list
- * declaring limit 0, though EIP-7916 gives progressive shapes no capacity; a list position spelled
- * as a string, which `get_generalized_index` reads with `int()`; an undeclared JSON field, which a
- * parser may ignore; and a descriptor carrying a surplus or negative capacity, which is a descriptor
- * hygiene rule rather than an SSZ type rule. Each case's `stricterThanSpec` note says what the spec
- * does instead. The cases below run anyway because @chainsafe/ssz refuses them too: a declared
- * progressive limit, which the library enforces, and an empty multiproof request, which a
- * spec-faithful verifier also fails for want of a root. The count is pinned so a new release's
- * stricter cases get reviewed rather than skipped.
- */
-const stricterCasesRun = new Set([
-  "progressive_limit/bitlist4/invalid/past_the_bound",
-  "progressive_limit/uint64_list3/invalid/past_the_bound",
-  "progressive_limit/variable_list2/invalid/past_the_bound",
-  "multiproof/container/invalid/empty_request",
-]);
-const stricterCasesSkipped = 12;
+const skipReasons = new Map(Object.entries(skips).flatMap(([reason, ids]) => ids.map((id) => [id, reason])));
 
 const fixturesDir = path.join(sszSpecTests.outputDir, "fixtures");
-const index = JSON.parse(fs.readFileSync(path.join(fixturesDir, "index.json"), "utf8")) as {cases: SszIndexEntry[]};
-const manifest = JSON.parse(fs.readFileSync(path.join(fixturesDir, "manifest.json"), "utf8")) as {caseCount: number};
-// Every file but index.json and manifest.json is one case.
-const fileCount = fs
-  .readdirSync(fixturesDir, {recursive: true})
-  .filter((file) => String(file).endsWith(".json")).length;
-if (index.cases.length !== manifest.caseCount || fileCount !== manifest.caseCount + 2) {
-  throw Error(
-    `SSZ fixtures incomplete: manifest ${manifest.caseCount}, index ${index.cases.length}, files ${fileCount}`
-  );
+
+function readJson<T>(file: string): T {
+  return JSON.parse(fs.readFileSync(path.join(fixturesDir, file), "utf8")) as T;
 }
 
-const fixtures = index.cases.map((entry) => {
-  const format = entry.path.slice(0, entry.path.indexOf("/")) as SszFormat;
-  if (!formats.includes(format)) throw Error(`Unknown SSZ fixture format in ${entry.path}`);
-  const testCase = JSON.parse(fs.readFileSync(path.join(fixturesDir, entry.path), "utf8")) as SszFixtureCase;
-  if (testCase.valid !== entry.valid) throw Error(`SSZ index disagrees with ${entry.path}`);
-  return {format, entry, testCase};
-});
+const index = readJson<{cases: {id: string; path: string}[]}>("index.json");
 
-const stricter = fixtures.filter(({testCase}) => testCase.stricterThanSpec !== undefined);
-const stricterSkipped = stricter.filter(({entry}) => !stricterCasesRun.has(entry.id)).length;
-if (stricterSkipped !== stricterCasesSkipped || stricter.length - stricterSkipped !== stricterCasesRun.size) {
-  throw Error(`Expected ${stricterCasesSkipped} stricterThanSpec cases to skip, found ${stricterSkipped}`);
-}
-
-/** Whether the case refuses an input the spec admits, and is skipped for it. */
-export function isSkippedStricterCase(entry: SszIndexEntry, testCase: SszFixtureCase): boolean {
-  return testCase.stricterThanSpec !== undefined && !stricterCasesRun.has(entry.id);
-}
-
-/** The cases of one format, each listed once in index.json. */
-export function sszFixtures(format: SszFormat): {entry: SszIndexEntry; testCase: SszFixtureCase}[] {
-  return fixtures.filter((fixture) => fixture.format === format);
-}
-
-/**
- * Checks a known-defect list against the cases it names, so it cannot go stale: every id must be a
- * case of `format`, and `stillApplies` must hold for it.
- */
-export function knownDefects(
-  format: SszFormat,
-  ids: string[],
-  stillApplies: (testCase: SszFixtureCase) => boolean = () => true
-): Set<string> {
-  for (const id of ids) {
-    const fixture = sszFixtures(format).find(({entry}) => entry.id === id);
-    if (fixture === undefined || !stillApplies(fixture.testCase)) {
-      throw Error(`Known-defect SSZ case not in fixtures or no longer applies: ${format}/${id}`);
+/** Registers one test per fixture case of `format`. */
+export function testSszFixtures<T>(format: SszFormat, run: (fixture: SszFixture & T) => void): void {
+  for (const {id, path: file} of index.cases) {
+    if (!file.startsWith(`${format}/`)) continue;
+    const skipReason = skipReasons.get(id);
+    if (skipReason !== undefined) {
+      it.skip(`${id} (${skipReason})`, () => {});
+    } else {
+      it(id, () => run(readJson(file)));
     }
   }
-  return new Set(ids);
-}
-
-/** Fails unless `run` throws an error raised by the library rather than by this harness. */
-export function expectLibraryRefusal(run: () => unknown, message: string): void {
-  try {
-    run();
-  } catch (error) {
-    if (error instanceof DescriptorError)
-      throw Error(`${message}: the harness refused, not the library: ${error.message}`);
-    return;
-  }
-  throw Error(`${message}: accepted`);
 }

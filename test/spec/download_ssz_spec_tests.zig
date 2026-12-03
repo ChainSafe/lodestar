@@ -70,7 +70,6 @@ pub fn download(gpa: std.mem.Allocator, io: std.Io) !void {
     try std.tar.pipeToFileSystem(io, staging, &decompressor.reader, .{});
     var fixtures = try staging.openDir(io, "fixtures/ssz", .{});
     fixtures.close(io);
-    _ = try staging.statFile(io, "fixtures/index.json", .{});
 
     const digest_file = try staging.createFile(io, "archive.sha256", .{});
     defer digest_file.close(io);
