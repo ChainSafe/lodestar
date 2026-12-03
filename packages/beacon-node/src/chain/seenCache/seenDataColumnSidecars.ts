@@ -9,6 +9,7 @@ export class SeenDataColumnSidecars {
   private readonly columnIndicesBySlot = new MapDef<Slot, MapDef<ValidatorIndex, MapDef<RootHex, Set<ColumnIndex>>>>(
     () => new MapDef(() => new MapDef(() => new Set()))
   );
+  private readonly evidenceChecksBySlot = new MapDef<Slot, Set<ValidatorIndex>>(() => new Set());
   private finalizedSlot: Slot = 0;
 
   isRepeatProposal(slot: Slot, proposerIndex: ValidatorIndex, columnIndex: ColumnIndex, blockRoot: RootHex): boolean {
@@ -31,11 +32,28 @@ export class SeenDataColumnSidecars {
     this.columnIndicesBySlot.getOrDefault(slot).getOrDefault(proposerIndex).getOrDefault(blockRoot).add(columnIndex);
   }
 
+  markEvidenceCheck(slot: Slot, proposerIndex: ValidatorIndex): boolean {
+    if (slot < this.finalizedSlot) {
+      return false;
+    }
+    const proposers = this.evidenceChecksBySlot.getOrDefault(slot);
+    if (proposers.has(proposerIndex)) {
+      return false;
+    }
+    proposers.add(proposerIndex);
+    return true;
+  }
+
   prune(finalizedSlot: Slot): void {
     this.finalizedSlot = finalizedSlot;
     for (const slot of this.columnIndicesBySlot.keys()) {
       if (slot < finalizedSlot) {
         this.columnIndicesBySlot.delete(slot);
+      }
+    }
+    for (const slot of this.evidenceChecksBySlot.keys()) {
+      if (slot < finalizedSlot) {
+        this.evidenceChecksBySlot.delete(slot);
       }
     }
   }

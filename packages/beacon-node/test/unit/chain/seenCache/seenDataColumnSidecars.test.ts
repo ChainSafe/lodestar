@@ -40,4 +40,22 @@ describe("SeenDataColumnSidecars", () => {
     cache.add(slot, proposerIndex, 0, blockRoot);
     expect(cache.isRepeatProposal(slot, proposerIndex, 0, otherBlockRoot)).toBe(false);
   });
+
+  it("allows one evidence check per slot and proposer", () => {
+    const cache = new SeenDataColumnSidecars();
+
+    expect(cache.markEvidenceCheck(slot, proposerIndex)).toBe(true);
+    expect(cache.markEvidenceCheck(slot, proposerIndex)).toBe(false);
+    expect(cache.markEvidenceCheck(slot, proposerIndex + 1)).toBe(true);
+    expect(cache.markEvidenceCheck(slot + 1, proposerIndex)).toBe(true);
+  });
+
+  it("does not allow evidence checks before the finalized slot", () => {
+    const cache = new SeenDataColumnSidecars();
+    cache.markEvidenceCheck(slot + 1, proposerIndex);
+    cache.prune(slot + 1);
+
+    expect(cache.markEvidenceCheck(slot, proposerIndex)).toBe(false);
+    expect(cache.markEvidenceCheck(slot + 1, proposerIndex)).toBe(false);
+  });
 });

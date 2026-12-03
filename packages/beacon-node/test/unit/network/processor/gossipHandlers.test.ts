@@ -530,6 +530,41 @@ describe("fulu data column sidecar gossip", () => {
     });
     expect(chain.processProposerEquivocation).not.toHaveBeenCalled();
   });
+
+  it("verifies at most one repeated proposal header per slot and proposer if verification fails", async () => {
+    const {chain, sendColumn} = setup();
+    vi.mocked(chain.bls.verifySignatureSets).mockResolvedValue(false);
+
+    await sendColumn(1, 0);
+    for (const bodyRootSeed of [2, 3, 4]) {
+      await expect(sendColumn(bodyRootSeed, 0)).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
+      });
+    }
+    expect(chain.bls.verifySignatureSets).toHaveBeenCalledTimes(1);
+    expect(chain.processProposerEquivocation).not.toHaveBeenCalled();
+  });
+
+  it("verifies at most one repeated proposal header per slot and proposer while verification is pending", async () => {
+    const {chain, sendColumn} = setup();
+    const verification = defer<boolean>();
+    vi.mocked(chain.bls.verifySignatureSets).mockReturnValueOnce(verification.promise);
+
+    await sendColumn(1, 0);
+    const first = sendColumn(2, 0);
+    await expect(sendColumn(3, 0)).rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
+    });
+    verification.resolve(true);
+    await expect(first).rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
+    });
+    expect(chain.bls.verifySignatureSets).toHaveBeenCalledTimes(1);
+    expect(chain.processProposerEquivocation).toHaveBeenCalledWith(1, 1);
+  });
 });
 
 describe("getGossipHandlers", () => {

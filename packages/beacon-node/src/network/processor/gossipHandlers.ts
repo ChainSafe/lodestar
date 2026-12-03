@@ -1721,7 +1721,8 @@ async function observeRepeatColumnProposal(
   // Only needed as slashing evidence, so verify at most one conflicting header per slot and proposer
   if (
     chain.seenBlockProposers.hasBlockRoot(slot, proposerIndex, blockRootHex) ||
-    chain.seenBlockProposers.isEquivocating(slot, proposerIndex)
+    chain.seenBlockProposers.isEquivocating(slot, proposerIndex) ||
+    !chain.seenDataColumnSidecars.markEvidenceCheck(slot, proposerIndex)
   ) {
     return;
   }
