@@ -27,7 +27,7 @@ fn download_era_file(
     try std.Io.Dir.createDirPath(.cwd(), io, out_dir);
 
     // If the file already exists, return early
-    const out_path = try std.fs.path.join(allocator, &[_][]const u8{ out_dir, era_file });
+    const out_path = try std.Io.Dir.path.join(allocator, &[_][]const u8{ out_dir, era_file });
     defer allocator.free(out_path);
 
     if (std.Io.Dir.openFile(.cwd(), io, out_path, .{})) |f| {
@@ -43,7 +43,7 @@ fn download_era_file(
         base_url,
     });
 
-    const url = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ base_url, era_file });
+    const url = try allocator.print("{s}/{s}", .{ base_url, era_file });
     defer allocator.free(url);
 
     var client: std.http.Client = .{ .allocator = allocator, .io = io };

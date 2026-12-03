@@ -194,7 +194,7 @@ pub const AnyBeaconState = union(ForkSeq) {
     /// Get a Merkle proof for a node at the given generalized index.
     pub fn getSingleProof(self: *AnyBeaconState, allocator: Allocator, gindex_value: u64) !SingleProof {
         try self.commit();
-        const gindex: Gindex = @enumFromInt(gindex_value);
+        const gindex: Gindex = @fromBackingInt(gindex_value);
         return switch (self.*) {
             inline else => |state| try createSingleProof(
                 allocator,
@@ -218,6 +218,13 @@ pub const AnyBeaconState = union(ForkSeq) {
     pub fn hashTreeRoot(self: *AnyBeaconState) !*const [32]u8 {
         return switch (self.*) {
             inline else => |state| try state.hashTreeRoot(),
+        };
+    }
+
+    /// `hashTreeRoot`, with lazy chunked leaves hashed in parallel on `io`.
+    pub fn hashTreeRootParallel(self: *AnyBeaconState, io: std.Io) !*const [32]u8 {
+        return switch (self.*) {
+            inline else => |state| try state.hashTreeRootParallel(io),
         };
     }
 

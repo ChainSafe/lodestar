@@ -33,6 +33,9 @@ describe("BidPublisher", () => {
     expect(ledger.recordWin({...bidIdentity(bid), signedBidRoot}, toRootHex(Buffer.alloc(32, 8)))?.blockHash).toBe(
       blockHash
     );
+    const {slot, parentBlockHash, parentBlockRoot} = bidIdentity(bid);
+    expect(ledger.getSignedBid(slot, parentBlockHash, parentBlockRoot)).toBe(signedBid);
+    expect(ledger.getPublishedSignedBid(slot, parentBlockHash, parentBlockRoot)).toBe(signedBid);
   });
 
   it("signs all Heze bid fields under the Heze fork", async () => {
@@ -198,6 +201,9 @@ describe("BidPublisher", () => {
       expect.objectContaining({status: HttpStatusCode.BAD_REQUEST})
     );
     expect(ledger.hasSubmitted(bid.slot, toRootHex(bid.parentBlockHash), toRootHex(bid.parentBlockRoot))).toBe(true);
+    expect(
+      ledger.getPublishedSignedBid(bid.slot, toRootHex(bid.parentBlockHash), toRootHex(bid.parentBlockRoot))
+    ).toBeNull();
   });
 });
 

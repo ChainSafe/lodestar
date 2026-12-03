@@ -31,6 +31,7 @@ const getSeed = @import("../utils/seed.zig").getSeed;
 const computeProposers = @import("../utils/seed.zig").computeProposers;
 const SyncCommitteeCacheRc = @import("./sync_committee_cache.zig").SyncCommitteeCacheRc;
 const SyncCommitteeCacheAllForks = @import("./sync_committee_cache.zig").SyncCommitteeCache;
+const SyncCommitteeValidatorIndices = @import("./sync_committee_cache.zig").SyncCommitteeValidatorIndices;
 const computeSyncParticipantReward = @import("../utils/sync_committee.zig").computeSyncParticipantReward;
 const computeBaseRewardPerIncrement = @import("../utils/sync_committee.zig").computeBaseRewardPerIncrement;
 const computeSyncPeriodAtEpoch = @import("../utils/epoch.zig").computeSyncPeriodAtEpoch;
@@ -139,6 +140,7 @@ pub const EpochCache = struct {
     /// Takes ownership of `active_indices` on success; the caller retains ownership on failure.
     fn initEpochShufflingRc(
         allocator: Allocator,
+        io: std.Io,
         state: *AnyBeaconState,
         active_indices: []u32,
         epoch: Epoch,
@@ -146,7 +148,7 @@ pub const EpochCache = struct {
         const rc = try allocator.create(EpochShufflingRc);
         errdefer allocator.destroy(rc);
 
-        const epoch_shuffling = try computeEpochShuffling(allocator, state, active_indices, epoch);
+        const epoch_shuffling = try computeEpochShuffling(allocator, io, state, active_indices, epoch);
         rc.init(allocator, epoch_shuffling);
         return rc;
     }
@@ -219,7 +221,7 @@ pub const EpochCache = struct {
         // needs a fully populated pubkey cache.
         const skip_sync_pubkeys = if (option) |opt| opt.skip_sync_pubkeys else false;
         if (!skip_sync_pubkeys) {
-            try pubkey_cache.syncPubkeys(io, validators);
+            try pubkey_cache.syncPubkeys(allocator, io, validators);
         }
 
         const effective_balance_increments_rc = try initEffectiveBalanceIncrementsRc(allocator, validator_count);
@@ -281,7 +283,7 @@ pub const EpochCache = struct {
             const active_indices = try previous_active_indices_array_list.toOwnedSlice(allocator);
             errdefer allocator.free(active_indices);
 
-            break :blk try initEpochShufflingRc(allocator, state, active_indices, previous_epoch);
+            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, previous_epoch);
         };
         errdefer previous_shuffling_rc.unref();
 
@@ -289,7 +291,7 @@ pub const EpochCache = struct {
             const active_indices = try current_active_indices_array_list.toOwnedSlice(allocator);
             errdefer allocator.free(active_indices);
 
-            break :blk try initEpochShufflingRc(allocator, state, active_indices, current_epoch);
+            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, current_epoch);
         };
         errdefer current_shuffling_rc.unref();
 
@@ -297,12 +299,12 @@ pub const EpochCache = struct {
             const active_indices = try next_active_indices_array_list.toOwnedSlice(allocator);
             errdefer allocator.free(active_indices);
 
-            break :blk try initEpochShufflingRc(allocator, state, active_indices, next_epoch);
+            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, next_epoch);
         };
         errdefer next_shuffling_rc.unref();
 
         const fork_seq = config.forkSeqAtEpoch(current_epoch);
-        var proposers = [_]ValidatorIndex{0} ** preset.SLOTS_PER_EPOCH;
+        var proposers = @as([preset.SLOTS_PER_EPOCH]ValidatorIndex, @splat(0));
         var next_proposers: ?[preset.SLOTS_PER_EPOCH]ValidatorIndex = null;
 
         // Post-Fulu (EIP-7917): proposer_lookahead is the source of truth for proposers.
@@ -311,11 +313,12 @@ pub const EpochCache = struct {
             switch (fork_seq) {
                 inline else => |f| {
                     var proposer_lookahead = try state.castToFork(f).proposerLookahead();
-                    next_proposers = undefined;
+                    var next: [preset.SLOTS_PER_EPOCH]ValidatorIndex = undefined;
                     for (0..preset.SLOTS_PER_EPOCH) |i| {
                         proposers[i] = @intCast(try proposer_lookahead.get(i));
-                        next_proposers.?[i] = @intCast(try proposer_lookahead.get(preset.SLOTS_PER_EPOCH + i));
+                        next[i] = @intCast(try proposer_lookahead.get(preset.SLOTS_PER_EPOCH + i));
                     }
+                    next_proposers = next;
                 },
             }
         }
@@ -329,7 +332,7 @@ pub const EpochCache = struct {
                 switch (fork_seq) {
                     inline else => |f| try computeProposers(
                         f,
-                        allocator,
+                        io,
                         current_proposer_seed,
                         current_epoch,
                         current_shuffling_rc.get().active_indices,
@@ -349,19 +352,20 @@ pub const EpochCache = struct {
                         &next_proposer_seed,
                     ),
                 }
-                next_proposers = undefined;
+                var next: [preset.SLOTS_PER_EPOCH]ValidatorIndex = undefined;
                 const next_fork_seq = config.forkSeqAtEpoch(next_epoch);
                 switch (next_fork_seq) {
                     inline else => |f| try computeProposers(
                         f,
-                        allocator,
+                        io,
                         next_proposer_seed,
                         next_epoch,
                         next_shuffling_rc.get().active_indices,
                         effective_balance_increments,
-                        &next_proposers.?,
+                        &next,
                     ),
                 }
+                next_proposers = next;
             }
         }
 
@@ -571,7 +575,7 @@ pub const EpochCache = struct {
         return self.effective_balance_increments.get();
     }
 
-    pub fn afterProcessEpoch(self: *EpochCache, state: *AnyBeaconState, epoch_transition_cache: *const EpochTransitionCache) !void {
+    pub fn afterProcessEpoch(self: *EpochCache, io: std.Io, state: *AnyBeaconState, epoch_transition_cache: *const EpochTransitionCache) !void {
         const upcoming_epoch = self.epoch + 1;
         const epoch_after_upcoming = upcoming_epoch + 1;
         const slot = try state.slot();
@@ -582,10 +586,11 @@ pub const EpochCache = struct {
             const next_shuffling_active_indices = try self.allocator.alloc(u32, epoch_transition_cache.next_shuffling_active_indices.len);
             errdefer self.allocator.free(next_shuffling_active_indices);
 
-            std.mem.copyForwards(u32, next_shuffling_active_indices, epoch_transition_cache.next_shuffling_active_indices);
+            @memmove(next_shuffling_active_indices, epoch_transition_cache.next_shuffling_active_indices);
 
             break :blk try initEpochShufflingRc(
                 self.allocator,
+                io,
                 state,
                 next_shuffling_active_indices,
                 epoch_after_upcoming,
@@ -629,7 +634,7 @@ pub const EpochCache = struct {
     }
 
     /// At fork boundary, this runs post-fork logic and after `upgradeState*`.
-    pub fn finalProcessEpoch(self: *EpochCache, state: *AnyBeaconState) !void {
+    pub fn finalProcessEpoch(self: *EpochCache, io: std.Io, state: *AnyBeaconState) !void {
         self.proposers_prev_epoch = self.proposers;
         switch (state.forkSeq()) {
             inline else => |fork| {
@@ -639,11 +644,12 @@ pub const EpochCache = struct {
                     // field which we already processed in `processProposerLookahead`.
                     // Proposers are to be computed pre-fulu to be cached within `self`.
                     var proposer_lookahead = try fork_state.proposerLookahead();
-                    self.proposers_next_epoch = undefined;
+                    var next: [preset.SLOTS_PER_EPOCH]ValidatorIndex = undefined;
                     for (0..preset.SLOTS_PER_EPOCH) |i| {
                         self.proposers[i] = @intCast(try proposer_lookahead.get(i));
-                        self.proposers_next_epoch.?[i] = @intCast(try proposer_lookahead.get(preset.SLOTS_PER_EPOCH + i));
+                        next[i] = @intCast(try proposer_lookahead.get(preset.SLOTS_PER_EPOCH + i));
                     }
+                    self.proposers_next_epoch = next;
                 } else {
                     var upcoming_proposer_seed: [32]u8 = undefined;
                     try getSeed(
@@ -655,7 +661,7 @@ pub const EpochCache = struct {
                     );
                     try computeProposers(
                         fork,
-                        self.allocator,
+                        io,
                         upcoming_proposer_seed,
                         self.epoch,
                         self.current_shuffling.get().active_indices,
@@ -666,19 +672,20 @@ pub const EpochCache = struct {
                     if (next_epoch_indices.len > 0) {
                         var next_proposer_seed: [32]u8 = undefined;
                         try getSeed(fork, fork_state, self.epoch + 1, c.DOMAIN_BEACON_PROPOSER, &next_proposer_seed);
-                        self.proposers_next_epoch = undefined;
+                        var next: [preset.SLOTS_PER_EPOCH]ValidatorIndex = undefined;
                         const next_fork_seq = self.config.forkSeqAtEpoch(self.epoch + 1);
                         switch (next_fork_seq) {
                             inline else => |f| try computeProposers(
                                 f,
-                                self.allocator,
+                                io,
                                 next_proposer_seed,
                                 self.epoch + 1,
                                 next_epoch_indices,
                                 self.effective_balance_increments.get(),
-                                &self.proposers_next_epoch.?,
+                                &next,
                             ),
                         }
+                        self.proposers_next_epoch = next;
                     } else {
                         self.proposers_next_epoch = null;
                     }
@@ -909,7 +916,7 @@ pub const EpochCache = struct {
         }
     }
 
-    pub fn rotateSyncCommitteeIndexed(self: *EpochCache, next_sync_committee_indices: []const ValidatorIndex) !void {
+    pub fn rotateSyncCommitteeIndexed(self: *EpochCache, next_sync_committee_indices: *const SyncCommitteeValidatorIndices) !void {
         var next_sync_committee_indexed = try SyncCommitteeCacheAllForks.initValidatorIndices(self.allocator, next_sync_committee_indices);
         errdefer next_sync_committee_indexed.deinit();
 
@@ -924,7 +931,7 @@ pub const EpochCache = struct {
     }
 
     /// this is used at fork boundary from phase0 to altair
-    pub fn setSyncCommitteesIndexed(self: *EpochCache, next_sync_committee_indices: []const ValidatorIndex) !void {
+    pub fn setSyncCommitteesIndexed(self: *EpochCache, next_sync_committee_indices: *const SyncCommitteeValidatorIndices) !void {
         // both current and next sync committee are set to the same value at fork boundary
         const next_sync_committee_indexed_rc = blk: {
             var next_sync_committee_indexed = try SyncCommitteeCacheAllForks.initValidatorIndices(self.allocator, next_sync_committee_indices);

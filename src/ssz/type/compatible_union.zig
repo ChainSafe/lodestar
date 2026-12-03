@@ -23,7 +23,7 @@ fn validateAndExtractSelector(data: []const u8, comptime options: anytype) !u8 {
 
 /// Creates a 32-byte padded array with the selector in the first byte
 fn selectorPadded(selector: u8) [32]u8 {
-    var result = [_]u8{0} ** 32;
+    var result = @as([32]u8, @splat(0));
     result[0] = selector;
     return result;
 }
@@ -52,7 +52,7 @@ fn UnionDataType(comptime options: anytype) type {
     // Build union fields from options
     comptime var union_names: [fields_count][:0]const u8 = undefined;
     comptime var union_types: [fields_count]type = undefined;
-    comptime var union_attrs: [fields_count]std.builtin.Type.UnionField.Attributes = undefined;
+    comptime var union_attrs: [fields_count]std.lang.Type.Union.FieldAttributes = undefined;
     inline for (options, 0..) |option, i| {
         const selector = option.@"0";
         const option_type = option.@"1";
@@ -200,7 +200,7 @@ pub fn CompatibleUnionType(comptime options: anytype) type {
 
         /// Get the selector value from a union value
         pub fn getSelector(value: *const Type) u8 {
-            return @intFromEnum(std.meta.activeTag(value.*));
+            return @backingInt(std.meta.activeTag(value.*));
         }
 
         /// Check if a selector is valid
@@ -302,7 +302,7 @@ pub fn CompatibleUnionType(comptime options: anytype) type {
         }
 
         /// Hash tree root: mix_in_selector(hash_tree_root(data), selector)
-        pub fn hashTreeRoot(allocator: std.mem.Allocator, value: *const Type, out: *[32]u8) !void {
+        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
             var data_root: [32]u8 = undefined;
             const selector = getSelector(value);
 
@@ -314,11 +314,7 @@ pub fn CompatibleUnionType(comptime options: anytype) type {
 
                     const data_ptr = &@field(value.*, field_name);
 
-                    if (comptime isFixedType(option_type)) {
-                        try option_type.hashTreeRoot(data_ptr, &data_root);
-                    } else {
-                        try option_type.hashTreeRoot(allocator, data_ptr, &data_root);
-                    }
+                    try option_type.hashTreeRoot(data_ptr, &data_root);
 
                     // Mix in selector: hash(data_root, selector_padded)
                     const selector_bytes = selectorPadded(selector);
@@ -414,7 +410,7 @@ pub fn CompatibleUnionType(comptime options: anytype) type {
                 }
             }
 
-            pub fn hashTreeRoot(allocator: std.mem.Allocator, data: []const u8, out: *[32]u8) !void {
+            pub fn hashTreeRoot(data: []const u8, out: *[32]u8) !void {
                 const selector = try validateAndExtractSelector(data, options);
                 var data_root: [32]u8 = undefined;
 
@@ -423,11 +419,7 @@ pub fn CompatibleUnionType(comptime options: anytype) type {
                     if (selector == option.@"0") {
                         const option_type = option.@"1";
 
-                        if (comptime isFixedType(option_type)) {
-                            try option_type.serialized.hashTreeRoot(data[1..], &data_root);
-                        } else {
-                            try option_type.serialized.hashTreeRoot(allocator, data[1..], &data_root);
-                        }
+                        try option_type.serialized.hashTreeRoot(data[1..], &data_root);
 
                         // Mix in selector
                         const selector_bytes = selectorPadded(selector);
@@ -690,7 +682,7 @@ test "CompatibleUnion - hash tree root with selector mix-in" {
     var square_value: Shape.Type = @unionInit(Shape.Type, "option_1", square_data);
 
     var root: [32]u8 = undefined;
-    try Shape.hashTreeRoot(std.testing.allocator, &square_value, &root);
+    try Shape.hashTreeRoot(&square_value, &root);
 
     // The root should not be all zeros
     var all_zero = true;

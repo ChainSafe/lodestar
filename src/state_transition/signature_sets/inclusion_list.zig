@@ -6,16 +6,13 @@ const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRoot;
 
 pub fn getInclusionListSigningRoot(
-    allocator: std.mem.Allocator,
     config: *const BeaconConfig,
     state_slot: u64,
     inclusion_list: *const ct.heze.InclusionList.Type,
 ) ![32]u8 {
     const domain = try config.getDomain(computeEpochAtSlot(state_slot), DOMAIN_INCLUSION_LIST_COMMITTEE, inclusion_list.slot);
-    var object_root: [32]u8 = undefined;
-    try ct.heze.InclusionList.hashTreeRoot(allocator, inclusion_list, &object_root);
     var out: [32]u8 = undefined;
-    try computeSigningRoot(ct.primitive.Root, &object_root, domain, &out);
+    try computeSigningRoot(ct.heze.InclusionList, inclusion_list, domain, &out);
     return out;
 }
 
@@ -36,7 +33,7 @@ test "Heze inclusion list signing root follows the message domain at the fork bo
     for ([_]u64{ fork_slot - 1, fork_slot, fork_slot + 1 }) |slot| {
         inclusion_list.slot = slot;
         var signing_data: ct.phase0.SigningData.Type = undefined;
-        try ct.heze.InclusionList.hashTreeRoot(std.testing.allocator, &inclusion_list, &signing_data.object_root);
+        try ct.heze.InclusionList.hashTreeRoot(&inclusion_list, &signing_data.object_root);
         try computeDomain(
             DOMAIN_INCLUSION_LIST_COMMITTEE,
             if (slot < fork_slot) chain.GLOAS_FORK_VERSION else chain.HEZE_FORK_VERSION,
@@ -45,7 +42,7 @@ test "Heze inclusion list signing root follows the message domain at the fork bo
         );
         var expected: [32]u8 = undefined;
         try ct.phase0.SigningData.hashTreeRoot(&signing_data, &expected);
-        const actual = try getInclusionListSigningRoot(std.testing.allocator, &config, fork_slot, &inclusion_list);
+        const actual = try getInclusionListSigningRoot(&config, fork_slot, &inclusion_list);
         try std.testing.expectEqualSlices(u8, &expected, &actual);
     }
 }
