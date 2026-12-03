@@ -45,16 +45,6 @@ describe("HeadTracker", () => {
     expect(tracker.getDependentRoot(root(2), SLOTS_PER_EPOCH + 4)).toBeNull();
   });
 
-  it("returns the slot of the latest head", () => {
-    const tracker = new HeadTracker();
-    expect(tracker.getHeadSlot()).toBeNull();
-
-    tracker.onHead(head(4, 1, 10, 11));
-    tracker.onHead(head(3, 2, 12, 13));
-
-    expect(tracker.getHeadSlot()).toBe(3);
-  });
-
   it("keeps the dependent roots of reorged heads", () => {
     const tracker = new HeadTracker();
     tracker.onHead(head(3, 1, 10, 11));

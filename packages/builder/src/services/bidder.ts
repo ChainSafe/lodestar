@@ -313,8 +313,8 @@ export class Bidder {
 
   /** Whether the beacon node announced a head of the proposal slot or later, a bid for the slot is of no use */
   private isSlotProposed(slot: Slot): boolean {
-    const headSlot = this.modules.headTracker.getHeadSlot();
-    return headSlot !== null && headSlot >= slot;
+    const head = this.modules.headTracker.getHead();
+    return head !== null && head.slot >= slot;
   }
 
   /**

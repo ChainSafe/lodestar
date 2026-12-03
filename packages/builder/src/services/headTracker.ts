@@ -20,25 +20,18 @@ type TrackedHead = {
 export class HeadTracker {
   private readonly heads = new Map<RootHex, TrackedHead>();
   private head: {slot: Slot; state: RootHex} | null = null;
-  private headSlot: Slot | null = null;
   private headOptimistic = false;
 
   onHead(data: HeadEvent["data"]): void {
     const {slot, block, state, currentEpochDependentRoot, nextEpochDependentRoot, executionOptimistic} = data;
     this.heads.set(block, {slot, currentEpochDependentRoot, nextEpochDependentRoot});
     this.head = {slot, state};
-    this.headSlot = slot;
     this.headOptimistic = executionOptimistic;
   }
 
   /** Slot and state root of the latest head announced by the beacon node, null before the first head event */
   getHead(): {slot: Slot; state: RootHex} | null {
     return this.head;
-  }
-
-  /** Slot of the latest head announced by the beacon node, null before the first head event */
-  getHeadSlot(): Slot | null {
-    return this.headSlot;
   }
 
   /**
