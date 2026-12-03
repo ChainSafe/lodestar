@@ -30,7 +30,7 @@ test "Heze inclusion list committees cycle across slot committees" {
         defer shuffling.deinit();
 
         for (0..preset.SLOTS_PER_EPOCH) |slot_index| {
-            const actual = try getInclusionListCommittee(shuffling, 2 * preset.SLOTS_PER_EPOCH + slot_index);
+            const actual = try getInclusionListCommittee(shuffling, 2 * preset.SLOTS_PER_EPOCH + slot_index, null);
             const start = count * slot_index / preset.SLOTS_PER_EPOCH;
             const end = count * (slot_index + 1) / preset.SLOTS_PER_EPOCH;
             for (actual, 0..) |validator_index, i| {
@@ -38,7 +38,7 @@ test "Heze inclusion list committees cycle across slot committees" {
                 try std.testing.expectEqual(expected, validator_index);
             }
         }
-        try std.testing.expectError(error.ShufflingEpochMismatch, getInclusionListCommittee(shuffling, preset.SLOTS_PER_EPOCH));
-        try std.testing.expectError(error.ShufflingEpochMismatch, getInclusionListCommittee(shuffling, 3 * preset.SLOTS_PER_EPOCH));
+        try std.testing.expectError(error.ShufflingEpochMismatch, getInclusionListCommittee(shuffling, preset.SLOTS_PER_EPOCH, null));
+        try std.testing.expectError(error.ShufflingEpochMismatch, getInclusionListCommittee(shuffling, 3 * preset.SLOTS_PER_EPOCH, null));
     }
 }

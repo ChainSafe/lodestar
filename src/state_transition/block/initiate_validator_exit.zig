@@ -1,5 +1,6 @@
 const std = @import("std");
 const ForkTypes = @import("fork_types").ForkTypes;
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
 const BeaconState = @import("fork_types").BeaconState;
@@ -11,7 +12,7 @@ const computeExitEpochAndUpdateChurn = @import("../utils/epoch.zig").computeExit
 
 /// Initiate the exit of the validator with index ``index``
 ///
-/// NOTE: This function takes a `validator` as argument instead of the validator index.
+/// NOTE: Callers pass the existing `validator` view alongside its index.
 /// SSZ TreeViews have a dangerous edge case that may break the code here in a non-obvious way.
 /// When running `state.validators[i]` you get a SubTree of that validator with a hook to the state.
 /// Then, when a property of `validator` is set it propagates the changes upwards to the parent tree up to the state.
@@ -34,6 +35,8 @@ pub fn initiateValidatorExit(
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     validator: *ForkTypes(fork).Validator.TreeView,
+    validator_index: types.primitive.ValidatorIndex.Type,
+    diag: ?*Diagnostics,
 ) !void {
     // return if validator already initiated exit
     if ((try validator.get("exit_epoch")) != FAR_FUTURE_EPOCH) {
@@ -64,8 +67,9 @@ pub fn initiateValidatorExit(
         );
     }
 
-    try validator.set(
-        "withdrawable_epoch",
-        try std.math.add(u64, try validator.get("exit_epoch"), config.chain.MIN_VALIDATOR_WITHDRAWABILITY_DELAY),
-    );
+    const exit_epoch = try validator.get("exit_epoch");
+    const delay = config.chain.MIN_VALIDATOR_WITHDRAWABILITY_DELAY;
+    const withdrawable_epoch = std.math.add(u64, exit_epoch, delay) catch
+        try Diagnostics.fail(diag, error.Overflow, "validator_index={d} exit_epoch={d} min_validator_withdrawability_delay={d}", .{ validator_index, exit_epoch, delay });
+    try validator.set("withdrawable_epoch", withdrawable_epoch);
 }

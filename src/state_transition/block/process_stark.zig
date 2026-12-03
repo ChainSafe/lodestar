@@ -20,7 +20,7 @@ pub fn processStark(
     var claims: std.ArrayList(pq.Claim) = .empty;
     defer claims.deinit(allocator);
     for (attestations) |*attestation| {
-        var attesting_indices = try epoch_cache.getAttestingIndices(fork, allocator, attestation);
+        var attesting_indices = try epoch_cache.getAttestingIndices(fork, allocator, attestation, null);
         defer attesting_indices.deinit(allocator);
         try appendAttestationClaims(allocator, io, config, epoch_cache, &attestation.data, attesting_indices.items, &claims);
     }

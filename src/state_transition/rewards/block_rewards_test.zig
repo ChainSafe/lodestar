@@ -42,6 +42,7 @@ test "computeBlockRewards - totals and attestation reward" {
         test_state.cached_state,
         &fork_block,
         null,
+        null,
     );
 
     try std.testing.expectEqual(signed_block.message.proposer_index, rewards.proposer_index);
@@ -74,6 +75,7 @@ test "computeBlockRewards - reuses cached proposer rewards" {
         test_state.cached_state,
         &fork_block,
         cached,
+        null,
     );
 
     try std.testing.expectEqual(@as(u64, 111), rewards.attestations);
@@ -113,6 +115,7 @@ test "computeBlockRewards - slashing rewards" {
         test_state.cached_state,
         &fork_block,
         ProposerRewards{ .attestations = 1, .sync_aggregate = 1 },
+        null,
     );
 
     const expected = @divFloor(
@@ -145,6 +148,7 @@ test "computeBlockRewardsAny - dispatches to the block's fork" {
         test_state.cached_state,
         any_signed.beaconBlock(),
         cached,
+        null,
     );
 
     const fork_block = BeaconBlock(.full, .electra){ .inner = signed_block.message };
@@ -156,6 +160,7 @@ test "computeBlockRewardsAny - dispatches to the block's fork" {
         test_state.cached_state,
         &fork_block,
         cached,
+        null,
     );
 
     try std.testing.expectEqual(direct, via_any);

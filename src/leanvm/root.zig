@@ -165,7 +165,7 @@ fn hostHasBaseline() bool {
         const hwcap_pmull = 1 << 4;
         const wanted = hwcap_aes | hwcap_pmull;
         // libc's: Zig's own reads a vector only its startup code sets, which a library never runs
-        return std.c.getauxval(std.elf.AT_HWCAP) & wanted == wanted;
+        return std.c.getauxval(std.elf.AT.HWCAP) & wanted == wanted;
     }
     const host = std.zig.system.resolveTargetQuery(std.Io.Threaded.global_single_threaded.io(), .{}) catch return false;
     return switch (builtin.cpu.arch) {

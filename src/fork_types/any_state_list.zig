@@ -9,7 +9,7 @@ fn StateListUnion(comptime field: []const u8, comptime iterator: bool) type {
     var names: [ForkSeq.count][:0]const u8 = undefined;
     var tags: [ForkSeq.count]u8 = undefined;
     var payloads: [ForkSeq.count]type = undefined;
-    var attributes: [ForkSeq.count]std.builtin.Type.UnionField.Attributes = undefined;
+    var attributes: [ForkSeq.count]std.lang.Type.Union.FieldAttributes = undefined;
     var count: usize = 0;
     for (std.meta.tags(ForkSeq)) |fork| {
         const State = ForkTypes(fork).BeaconState;
@@ -20,7 +20,7 @@ fn StateListUnion(comptime field: []const u8, comptime iterator: bool) type {
         }
         const Payload = if (iterator) List.TreeView.ReadonlyIterator else *List.TreeView;
         names[count] = @tagName(fork);
-        tags[count] = @intFromEnum(fork);
+        tags[count] = @backingInt(fork);
         payloads[count] = Payload;
         attributes[count] = .{ .@"align" = @alignOf(Payload) };
         count += 1;
@@ -38,7 +38,7 @@ fn StateListUnion(comptime field: []const u8, comptime iterator: bool) type {
 /// elements through the fork-typed state.
 pub fn AnyStateList(comptime field: []const u8) type {
     const Payload = StateListUnion(field, false);
-    const FirstView = @typeInfo(Payload).@"union".fields[0].type;
+    const FirstView = @typeInfo(Payload).@"union".field_types[0];
     const List = @typeInfo(FirstView).pointer.child.SszType;
     return struct {
         inner: Payload,
@@ -49,7 +49,7 @@ pub fn AnyStateList(comptime field: []const u8) type {
 
         /// Whether the list of the fork behind `tag` has the common element type.
         fn common(comptime tag: std.meta.Tag(Payload)) bool {
-            const fork: ForkSeq = @enumFromInt(@intFromEnum(tag));
+            const fork: ForkSeq = @fromBackingInt(@intCast(@backingInt(tag)));
             const Variant = ForkTypes(fork).BeaconState.getFieldType(field);
             return Variant.Element == List.Element and Variant.Type == Value and Variant.TreeView.Element == Element;
         }
@@ -59,7 +59,7 @@ pub fn AnyStateList(comptime field: []const u8) type {
         }
 
         pub fn forkSeq(self: Self) ForkSeq {
-            return @enumFromInt(@intFromEnum(std.meta.activeTag(self.inner)));
+            return @fromBackingInt(@backingInt(std.meta.activeTag(self.inner)));
         }
 
         pub fn unwrap(self: Self, comptime Schema: type) error{IncompatibleListType}!*Schema.TreeView {

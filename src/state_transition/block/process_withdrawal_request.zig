@@ -1,5 +1,6 @@
 const std = @import("std");
 const pq = @import("../utils/pq.zig");
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
 const BeaconState = @import("fork_types").BeaconState;
@@ -23,6 +24,7 @@ pub fn processWithdrawalRequest(
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     withdrawal_request: *const WithdrawalRequest,
+    diag: ?*Diagnostics,
 ) !void {
     if (comptime fork == .pq) {
         if (pq.isLegacyPubkey(&withdrawal_request.validator_pubkey)) return;
@@ -64,7 +66,7 @@ pub fn processWithdrawalRequest(
     if (is_full_exit_request) {
         // only exit validator if it has no pending withdrawals in the queue
         if (pending_balance_to_withdraw == 0) {
-            try initiateValidatorExit(fork, config, epoch_cache, state, validator);
+            try initiateValidatorExit(fork, config, epoch_cache, state, validator, validator_index, diag);
         }
         return;
     }
