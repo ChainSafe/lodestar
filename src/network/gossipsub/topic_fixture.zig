@@ -89,7 +89,7 @@ pub fn subscriptionsInto(names: []const []const u8, out: *[topic_policy.boundary
         const entry = &out[index];
         const byte = parsed.name.subnet / 8;
         entry.mask(parsed.name.kind)[byte] |= @as(u8, 1) << @intCast(parsed.name.subnet % 8);
-        const k = @intFromEnum(parsed.name.kind);
+        const k = @backingInt(parsed.name.kind);
         entry.lengths[k] = @max(entry.lengths[k], @as(u8, @intCast(byte + 1)));
     }
     return out[0..len];

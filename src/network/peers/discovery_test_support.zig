@@ -28,7 +28,7 @@ pub const Node = struct {
         var sockets = try SocketPair.bind(io, options.bindings);
         errdefer sockets.close(io);
         const address = sockets.localAddress();
-        const key = try d.identity.crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{scalar}));
+        const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{scalar}));
         const local = adapter.LocalAdvertisement{
             .fork = .{ .digest = options.fork.digest, .next_version = @splat(0), .next_epoch = std.math.maxInt(u64) },
             .ip4 = switch (address) {
@@ -77,11 +77,11 @@ pub fn handoff(candidate: *const adapter.Candidate) !void {
     try std.testing.expectEqual(@as(u16, 1), core.discoveredBatch(gossipsub, &.{candidate.*}, pair.now).accepted);
     try std.testing.expectEqual(@as(usize, 0), core.selectDials(gossipsub, &pair.client, pair.now, &intents));
     for (3..6) |scalar| {
-        const key = try KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{@as(u8, @intCast(scalar))}));
+        const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{@as(u8, @intCast(scalar))}));
         const identity = types.PeerId.fromPublicKey(&key.publicKey());
         try core.connect(&identity, candidate.addresses[0..candidate.address_count], pair.now);
     }
-    const key = try KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{6}));
+    const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{6}));
     try std.testing.expectError(error.Capacity, core.connect(&types.PeerId.fromPublicKey(&key.publicKey()), candidate.addresses[0..candidate.address_count], pair.now));
     try std.testing.expectEqual(@as(u16, 1), core.discoveredBatch(gossipsub, &.{candidate.*}, pair.now).accepted);
     const count = core.selectDials(gossipsub, &pair.client, pair.now, &intents);

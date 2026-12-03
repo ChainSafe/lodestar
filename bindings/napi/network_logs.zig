@@ -37,7 +37,7 @@ pub fn level(value: Value) !?std.log.Level {
     const len = decode.text(value, &buffer) catch return error.InvalidNetworkLogLevel;
     const text = buffer[0..len];
     inline for (.{ "error", "warn", "info", "debug", "off" }, 0..) |name, index| {
-        if (std.mem.eql(u8, text, name)) return if (index == 4) null else @enumFromInt(index);
+        if (std.mem.eql(u8, text, name)) return if (index == 4) null else @fromBackingInt(@intCast(index));
     }
     return error.InvalidNetworkLogLevel;
 }

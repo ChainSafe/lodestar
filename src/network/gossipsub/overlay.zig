@@ -70,11 +70,11 @@ const MeshReason = enum {
 /// Committed mesh membership changes by topic kind and reason. GRAFT and PRUNE controls that
 /// change no membership do not count.
 pub const MeshChanges = struct {
-    counts: [topic_policy.kind_count + 1][std.meta.fields(MeshReason).len]u64 = @splat(@splat(0)),
+    counts: [topic_policy.kind_count + 1][@typeInfo(MeshReason).@"enum".field_names.len]u64 = @splat(@splat(0)),
 
     fn record(self: *MeshChanges, kind: ?topic_mod.Kind, reason: MeshReason) void {
-        const index = if (kind) |known| @intFromEnum(known) else topic_policy.kind_count;
-        self.counts[index][@intFromEnum(reason)] +|= 1;
+        const index = if (kind) |known| @backingInt(known) else topic_policy.kind_count;
+        self.counts[index][@backingInt(reason)] +|= 1;
     }
 
     /// `segments`: the node runs SEACAST. Without it the segment topic's kind has no series.
@@ -206,7 +206,7 @@ pub const Overlay = struct {
             if (boundaries.isSet(boundary_index)) return error.DuplicateBoundary;
             boundaries.set(boundary_index);
             for (ns.boundaries[boundary_index].rules, ns.offsets[boundary_index], 0..) |rule, start, k| {
-                const mask = subscription.maskConst(@enumFromInt(k));
+                const mask = subscription.maskConst(@fromBackingInt(@intCast(k)));
                 if (subscription.lengths[k] > (rule.count + 7) / 8) return error.InvalidTopic;
                 for (mask, 0..) |bits, byte| {
                     var remaining = bits;
@@ -285,9 +285,9 @@ pub const Overlay = struct {
         var result: topic_policy.Subnets = .{};
         for (self.namespace.boundaries, self.namespace.offsets) |*boundary, *starts| {
             if (!std.mem.eql(u8, &boundary.digest, &digest)) continue;
-            result.column_subnet_count = boundary.rules[@intFromEnum(topic_mod.Kind.data_column_sidecar)].count;
+            result.column_subnet_count = boundary.rules[@backingInt(topic_mod.Kind.data_column_sidecar)].count;
             inline for (.{ topic_mod.Kind.beacon_attestation, topic_mod.Kind.sync_committee, topic_mod.Kind.data_column_sidecar }) |kind| {
-                const k = @intFromEnum(kind);
+                const k = @backingInt(kind);
                 for (0..boundary.rules[k].count) |subnet| {
                     const row = &self.rows[starts[k] + subnet];
                     if (if (peer) |index| row.subscribers.isSet(index) else row.subscribed)
@@ -631,7 +631,7 @@ pub const Overlay = struct {
 test "gossip policy review I3 shuffle budget holds at empty singleton and capacity" {
     var members: [c.peers_cap]u16 = undefined;
     for ([_]usize{ 0, 1, 3, c.peers_cap }) |len| {
-        var mesh = try Overlay.init(std.testing.allocator, 17, &.{.{ .digest = @splat(0), .rules = .{topic_policy.Rule{ .count = 1 }} ++ .{topic_policy.Rule{}} ** (topic_policy.kind_count - 1) }});
+        var mesh = try Overlay.init(std.testing.allocator, 17, &.{.{ .digest = @splat(0), .rules = .{topic_policy.Rule{ .count = 1 }} ++ @as([topic_policy.kind_count - 1]topic_policy.Rule, @splat(.{})) }});
         defer mesh.deinit(std.testing.allocator);
         var expected = mesh.rng;
         for (0..len -| 1) |_| _ = expected.next();
@@ -644,7 +644,7 @@ test "gossip policy review I3 shuffle budget holds at empty singleton and capaci
             seen.set(peer);
         }
     }
-    var mesh = try Overlay.init(std.testing.allocator, 17, &.{.{ .digest = @splat(0), .rules = .{topic_policy.Rule{ .count = 1 }} ++ .{topic_policy.Rule{}} ** (topic_policy.kind_count - 1) }});
+    var mesh = try Overlay.init(std.testing.allocator, 17, &.{.{ .digest = @splat(0), .rules = .{topic_policy.Rule{ .count = 1 }} ++ @as([topic_policy.kind_count - 1]topic_policy.Rule, @splat(.{})) }});
     defer mesh.deinit(std.testing.allocator);
     var ordered = [_]u16{ 0, 1, 2, 3, 4, 5, 6, 7 };
     mesh.shuffle(&ordered);

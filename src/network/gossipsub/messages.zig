@@ -82,7 +82,7 @@ pub const InvalidReason = enum { signed, compressed_size, ssz_size, snappy };
 pub const Refusal = union(enum) { identified: MessageId, unidentified };
 pub const Received = union(enum) { ignored, invalid: InvalidReason, duplicate: MessageId, admitted: struct { id: MessageId, topic_index: u16 }, refused: Refusal, deferred };
 pub const StorageRefusal = enum { kind_validations, kind_payload, peer_validations, validation_capacity, payload_capacity, processor_capacity, peer_retention };
-pub const StorageRefusals = [std.meta.fields(StorageRefusal).len]u64;
+pub const StorageRefusals = [@typeInfo(StorageRefusal).@"enum".field_names.len]u64;
 pub const Applied = struct {
     verdict: Verdict,
     id: topic_mod.MessageId,
@@ -248,7 +248,7 @@ pub const Messages = struct {
         assert(!self.known(id, now));
         const handle = self.history.admitPublication(&self.store, kind, id, name, compressed, topic, epoch) catch |err| {
             if (err == error.Retention) {
-                self.retention_refusals[@intFromEnum(kind)] +|= 1;
+                self.retention_refusals[@backingInt(kind)] +|= 1;
             }
             return null;
         };
@@ -343,12 +343,12 @@ pub const Messages = struct {
 
     fn retain(self: *Messages, message: storage.Handle) bool {
         if (self.history.makeRoom(&self.store, message)) return true;
-        self.retention_refusals[@intFromEnum(self.store.get(message).?.kind)] +|= 1;
+        self.retention_refusals[@backingInt(self.store.get(message).?.kind)] +|= 1;
         return false;
     }
 
     fn refuseStorage(self: *Messages, reason: StorageRefusal, id: ?MessageId) Received {
-        self.storage_refusals[@intFromEnum(reason)] +|= 1;
+        self.storage_refusals[@backingInt(reason)] +|= 1;
         return .{ .refused = if (id) |message_id| .{ .identified = message_id } else .unidentified };
     }
 

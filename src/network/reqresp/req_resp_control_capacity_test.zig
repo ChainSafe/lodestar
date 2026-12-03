@@ -116,7 +116,7 @@ test "reqresp control capacity protects outbound slots and retains terminal owne
         &router,
         handles.client,
         .blocks_by_range_v2,
-        &([_]u8{0} ** 8 ++ [_]u8{1} ++ [_]u8{0} ** 15),
+        &(@as([8]u8, @splat(0)) ++ [_]u8{1} ++ @as([15]u8, @splat(0))),
         sinks[size..][0..size],
         .{},
         pair.now,
@@ -140,7 +140,7 @@ test "reqresp control capacity protects outbound slots and retains terminal owne
         &router,
         handles.client,
         .ping_v1,
-        &([_]u8{0} ** 8),
+        &(@as([8]u8, @splat(0))),
         &pong,
         .{},
         pair.now,
@@ -211,7 +211,7 @@ test "reqresp bounds application requests per connection across protocols" {
         &router,
         handles.client,
         .blocks_by_range_v2,
-        &([_]u8{0} ** 8 ++ [_]u8{1} ++ [_]u8{0} ** 15),
+        &(@as([8]u8, @splat(0)) ++ [_]u8{1} ++ @as([15]u8, @splat(0))),
         sinks[size..][0..size],
         .{},
         pair.now,
@@ -235,7 +235,7 @@ test "reqresp bounds application requests per connection across protocols" {
         &router,
         handles.client,
         .ping_v1,
-        &([_]u8{0} ** 8),
+        &(@as([8]u8, @splat(0))),
         &pong,
         .{},
         pair.now,
@@ -355,11 +355,11 @@ test "reqresp admission refusals distinguish capacity and concurrency without fa
             .leftover = &.{},
             .fin = false,
         }, pair.now));
-        const counts = requests.protocol_counters[@intFromEnum(case.refused)];
-        try std.testing.expectEqual(@as(u64, 1), counts.admission_refusals[@intFromEnum(case.reason)]);
+        const counts = requests.protocol_counters[@backingInt(case.refused)];
+        try std.testing.expectEqual(@as(u64, 1), counts.admission_refusals[@backingInt(case.reason)]);
         try std.testing.expectEqual(@as(u64, 1), @reduce(.Add, @as(@Vector(rr.metrics.admission_refusal_count, u64), counts.admission_refusals)));
         const resources = requests.resourceSnapshot();
-        try std.testing.expectEqual(@as(usize, case.held), resources.inbound_phases[@intFromEnum(rr.metrics.InboundPhase.receiving_request)]);
+        try std.testing.expectEqual(@as(usize, case.held), resources.inbound_phases[@backingInt(rr.metrics.InboundPhase.receiving_request)]);
     }
 }
 
@@ -444,7 +444,7 @@ test "reqresp available slots preserve admission rollback" {
             &router,
             handles.client,
             .blocks_by_range_v2,
-            &([_]u8{0} ** 8 ++ [_]u8{1} ++ [_]u8{0} ** 15),
+            &(@as([8]u8, @splat(0)) ++ [_]u8{1} ++ @as([15]u8, @splat(0))),
             sinks[index * size ..][0..size],
             .{},
             pair.now,
@@ -459,7 +459,7 @@ test "reqresp available slots preserve admission rollback" {
             &router,
             handles.client,
             .ping_v1,
-            &([_]u8{0} ** 8),
+            &(@as([8]u8, @splat(0))),
             &pong,
             .{},
             pair.now,
@@ -596,8 +596,8 @@ test "reqresp control replies preserve blocked writes and decoded requests throu
     defer requests.deinit();
     defer requests.cancelAll(&pair.server, &router, pair.now);
 
-    const first_bytes = [_]u8{0x31} ** status_size;
-    const second_bytes = [_]u8{0x72} ** status_size;
+    const first_bytes = @as([status_size]u8, @splat(0x31));
+    const second_bytes = @as([status_size]u8, @splat(0x72));
     const first = try receiveControlRequest(&pair, &requests, &router, handles.client, &first_bytes);
     var response: [status_size]u8 = undefined;
     for (&response, 0..) |*byte, index| byte.* = @intCast(index);
@@ -613,7 +613,7 @@ test "reqresp control replies preserve blocked writes and decoded requests throu
 
     const second = try receiveControlRequest(&pair, &requests, &router, handles.client, &second_bytes);
     try std.testing.expect(first.incoming.request.index != second.incoming.request.index);
-    const expected_second = [_]u8{0xa7} ** status_size;
+    const expected_second = @as([status_size]u8, @splat(0xa7));
     try requests.respond(second.incoming.request, &expected_second, null, pair.now);
     try std.testing.expect(requests.finish(second.incoming.request, pair.now));
     try expectControlReply(&pair, &requests, &router, &second, 0, &expected_second);

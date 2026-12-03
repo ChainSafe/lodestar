@@ -65,7 +65,7 @@ test "incoming submission recognizes a genuine native terminal awaiting output c
         pair.shared.client.reqresp.cancelAll(&pair.shared.pair.client, &pair.shared.client.router, pair.shared.pair.now);
         std.testing.allocator.free(sink);
     }
-    const query = [_]u8{0} ** 32;
+    const query = @as([32]u8, @splat(0));
     _ = try pair.shared.client.reqresp.request(&pair.shared.pair.client, &pair.shared.client.router, pair.shared.handles.client, .blocks_by_root_v2, &query, sink, .{}, pair.shared.pair.now);
     var handle: ?rr.ReqResp.RequestHandle = null;
     for (0..20) |_| {
@@ -81,7 +81,7 @@ test "incoming submission recognizes a genuine native terminal awaiting output c
     pair.server_event_capacity = 0;
     try pair.pumpOnce();
     try std.testing.expectEqual(@as(usize, 0), pair.serverEvents().len);
-    const response = [_]u8{0} ** 4000;
+    const response = @as([4000]u8, @splat(0));
     try std.testing.expectError(error.Terminal, pair.shared.server.reqresp.respond(request, &response, .{ .digest = rr.testing.deneb_digest, .fork = .deneb }, pair.shared.pair.now));
     try std.testing.expectEqual(.terminal, pair.shared.server.reqresp.responseReadiness(request));
     var stale = request;
@@ -196,7 +196,7 @@ test "sent responses wait for next-chunk credit and can close while waiting" {
         const sink = try std.testing.allocator.alloc(u8, response_max);
         defer std.testing.allocator.free(sink);
         defer pair.shared.client.reqresp.cancelAll(&pair.shared.pair.client, &pair.shared.client.router, pair.shared.pair.now);
-        const query = [_]u8{0} ** 64;
+        const query = @as([64]u8, @splat(0));
         _ = try pair.shared.client.reqresp.request(&pair.shared.pair.client, &pair.shared.client.router, pair.shared.handles.client, .blocks_by_root_v2, &query, sink, .{}, pair.shared.pair.now);
         var handle: ?rr.ReqResp.RequestHandle = null;
         var events: [16]rr.ReqResp.Event = undefined;

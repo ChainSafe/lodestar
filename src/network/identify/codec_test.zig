@@ -261,17 +261,17 @@ test "identify maximum key envelope and advertisement respect all exact local bo
     const pb = @import("../wire/protobuf.zig");
     var writer = pb.Writer.init(&envelope);
     writer.bytes(&key);
-    writer.bytesField(9, &([_]u8{0} ** 216));
+    writer.bytesField(9, &(@as([216]u8, @splat(0))));
     try std.testing.expectEqual(@as(usize, 256), writer.len);
     var frame: [codec.encoded_frame_max]u8 = undefined;
     var decoder = codec.Decoder.init(&peer);
     try decoder.feed(fieldFrame(&frame, 1, writer.written(), 1), true);
-    const malformed = [_]u8{ 8, 2, 18, 33 } ++ [_]u8{0} ** 33;
+    const malformed = [_]u8{ 8, 2, 18, 33 } ++ @as([33]u8, @splat(0));
     decoder = codec.Decoder.init(&peer);
     try std.testing.expectError(error.InvalidKey, decoder.feed(fieldFrame(&frame, 1, &malformed, 1), true));
-    const address: types.Address = .{ .ip6 = .{ .octets = .{0} ** 15 ++ .{1}, .port = 9000 } };
+    const address: types.Address = .{ .ip6 = .{ .octets = @as([15]u8, @splat(0)) ++ .{1}, .port = 9000 } };
     const addresses: [9]types.Address = @splat(address);
-    var local = try codec.Local.init(&peer, &([_]u8{'a'} ** 256), &([_]u8{'v'} ** 64), addresses[0..8]);
+    var local = try codec.Local.init(&peer, &(@as([256]u8, @splat('a'))), &(@as([64]u8, @splat('v'))), addresses[0..8]);
     var protocols: capabilities.Set = .initEmpty();
     protocols.insert(.identify);
     for (std.enums.values(protocol.Protocol)) |which| protocols.insert(.{ .reqresp = which });
@@ -310,7 +310,7 @@ test "identify includes the current observed QUIC endpoint" {
 
 test "identify rejects scoped listen and observed addresses without changing local advertisement" {
     const peer = try identity();
-    const endpoint: types.Address = .{ .ip6 = .{ .octets = .{ 0xfe, 0x80 } ++ .{0} ** 13 ++ .{1}, .port = 9000, .interface = 7 } };
+    const endpoint: types.Address = .{ .ip6 = .{ .octets = .{ 0xfe, 0x80 } ++ @as([13]u8, @splat(0)) ++ .{1}, .port = 9000, .interface = 7 } };
     var local = try codec.Local.init(&peer, "stock", "ipfs/0.1.0", &.{});
     const previous = local;
     try std.testing.expectError(error.InvalidAddress, codec.Local.validate("stock", "ipfs/0.1.0", &.{endpoint}));

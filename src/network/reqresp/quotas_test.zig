@@ -38,7 +38,7 @@ test "reqresp quotas preserve every protocol rate across chain configurations an
         for (std.enums.values(config.ForkSeq)) |fork| {
             const era: usize = if (fork.gte(.electra)) 2 else if (fork.gte(.deneb)) 1 else 0;
             for (cases, 0..) |case, index| {
-                try std.testing.expectEqual(index, @intFromEnum(case.protocol));
+                try std.testing.expectEqual(index, @backingInt(case.protocol));
                 const group = limits.source.get(case.protocol, fork);
                 const global = limits.global.get(case.protocol, fork);
                 const period_ms = case.period_ms orelse chain.getSlotDurationMs(fork);

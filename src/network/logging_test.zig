@@ -34,7 +34,7 @@ test "native logging bounds records, sanitizes text and isolates sinks" {
     try std.testing.expectEqual(@as(u16, 0), second.len);
     try std.testing.expectEqual(@as(usize, 1), first.peek(&records).count);
     first.commit(1);
-    first.write(.info, .network_core, 10, 20, "{s}", .{&([_]u8{'x'} ** (message_capacity + 1))});
+    first.write(.info, .network_core, 10, 20, "{s}", .{&(@as([message_capacity + 1]u8, @splat('x')))});
     _ = first.peek(&records);
     try std.testing.expectEqual(@as(u64, 1), first.snapshot().total("truncated"));
     try std.testing.expectEqual(@as(u16, message_capacity), records[0].len);
@@ -134,7 +134,7 @@ test "native logging exports every loss kind" {
     var sink: Sink = .{};
     sink.configure(.debug);
     for (0..capacity) |i| sink.write(.debug, .network_gossip, i * 1000, 0, "busy", .{});
-    for (0..129) |_| sink.write(.info, .network_core, capacity * 1000, 0, "{s}", .{&([_]u8{'x'} ** (message_capacity + 1))});
+    for (0..129) |_| sink.write(.info, .network_core, capacity * 1000, 0, "{s}", .{&(@as([message_capacity + 1]u8, @splat('x')))});
     var bytes: [32 * 1024]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&bytes);
     var encoder: prom.Encoder = .{ .writer = &writer };

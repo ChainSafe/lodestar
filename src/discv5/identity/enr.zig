@@ -138,7 +138,7 @@ pub const Record = struct {
         var node_id: types.NodeId = undefined;
         Keccak256.hash(uncompressed[1..], &node_id, .{});
         var record = Record{
-            .bytes = [_]u8{0} ** constants.enr_size_max,
+            .bytes = @as([constants.enr_size_max]u8, @splat(0)),
             .length = @intCast(data.len),
             .sequence = parsed.sequence,
             .public_key = parsed.public_key,

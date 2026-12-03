@@ -238,7 +238,7 @@ test "engine closes a dial the server never answers no later than the handshake 
         Engine.CloseReason.dial_unanswered,
         try expectClosed(client_events[0], handle, .outbound, null),
     );
-    try std.testing.expectEqual(@as(u64, 1), pair.client.connection_metrics.closed[1][@intFromEnum(Engine.CloseReason.dial_unanswered)]);
+    try std.testing.expectEqual(@as(u64, 1), pair.client.connection_metrics.closed[1][@backingInt(Engine.CloseReason.dial_unanswered)]);
     try std.testing.expectEqual(@as(u64, 0), pair.client.connection_metrics.established[1]);
     try std.testing.expectEqual(@as(usize, 0), pair.events(&pair.client, &storage).len);
     try std.testing.expectEqual(@as(u16, 0), pair.client.registry.handshaking);
@@ -249,8 +249,8 @@ test "engine rejects a forged certificate with tls_failed" {
     try pair.init(.{}, .{});
     defer pair.deinit();
 
-    const server_key = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{2}));
-    const other = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{9}));
+    const server_key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{2}));
+    const other = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{9}));
     const server_public = server_key.publicKey();
     const context = &pair.server.tls;
     try test_support.forgeHostSignature(&context.certificate, &server_public, &other);
@@ -423,7 +423,7 @@ test "engine abandons an unanswered dial at the unanswered timeout" {
         Engine.CloseReason.dial_unanswered,
         try expectClosed(client_events[0], handle, .outbound, null),
     );
-    try std.testing.expectEqual(@as(u64, 1), pair.client.connection_metrics.closed[1][@intFromEnum(Engine.CloseReason.dial_unanswered)]);
+    try std.testing.expectEqual(@as(u64, 1), pair.client.connection_metrics.closed[1][@backingInt(Engine.CloseReason.dial_unanswered)]);
     try std.testing.expectEqual(@as(u16, 0), pair.client.registry.dialing);
 }
 
@@ -538,8 +538,8 @@ test "engine send failures reject stale handles and count each close once" {
     try std.testing.expect(!pair.client.failSend(first));
     try std.testing.expectEqual(replacement, pair.client.sendOwner(replacement.index).?);
     try std.testing.expectEqual(@as(usize, 0), pair.client.pollEvents(&events));
-    const direction = @intFromEnum(Engine.Direction.outbound);
-    const reason = @intFromEnum(Engine.CloseReason.send_failed);
+    const direction = @backingInt(Engine.Direction.outbound);
+    const reason = @backingInt(Engine.CloseReason.send_failed);
     try std.testing.expectEqual(@as(u64, 1), pair.client.connection_metrics.closed[direction][reason]);
     try std.testing.expect(pair.client.failSend(replacement));
     try std.testing.expectEqual(@as(u64, 2), pair.client.connection_metrics.closed[direction][reason]);

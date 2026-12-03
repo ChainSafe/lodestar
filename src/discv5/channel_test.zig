@@ -223,7 +223,7 @@ test "failed handshake retries and challenge resends keep the original expiry" {
         const resent = try pair.node_b.challenge(
             &pair.b_to_a,
             pair.peerA(),
-            &([_]u8{0x99} ** constants.nonce_size),
+            &(@as([constants.nonce_size]u8, @splat(0x99))),
             pair.identityA(),
             .open,
             &challengeEntropy(0x50),
@@ -316,7 +316,7 @@ test "resending a challenge cannot replenish its verification budget" {
             _ = try pair.node_b.challenge(
                 &pair.b_to_a,
                 pair.peerA(),
-                &([_]u8{0x99} ** constants.nonce_size),
+                &(@as([constants.nonce_size]u8, @splat(0x99))),
                 pair.identityA(),
                 .open,
                 &challengeEntropy(0x50),
@@ -335,7 +335,7 @@ test "resending a challenge cannot replenish its verification budget" {
 fn handshakeCharge(pair: *const Pair) u64 {
     var group = pair.address_a;
     group.ip4.port = 0;
-    return pair.node_b.admission.sources.get(group).?.buckets[@intFromEnum(admission.Stage.handshake)].charged_until_ms;
+    return pair.node_b.admission.sources.get(group).?.buckets[@backingInt(admission.Stage.handshake)].charged_until_ms;
 }
 
 test "challenge admission shares source credit across ports and node identities" {
@@ -344,7 +344,7 @@ test "challenge admission shares source credit across ports and node identities"
     defer pair.deinit();
 
     var peer = pair.peerA();
-    const nonce = [_]u8{0x12} ** constants.nonce_size;
+    const nonce = @as([constants.nonce_size]u8, @splat(0x12));
     const entropy = challengeEntropy(0x20);
     for (0..admission.source_quota.burst) |i| {
         peer.node_id[0] = @intCast(i);
@@ -475,10 +475,10 @@ test "a pending challenge is resent unchanged without admission credit" {
     );
     var first: [constants.whoareyou_packet_size]u8 = undefined;
     @memcpy(&first, pair.b_to_a[0..first_length]);
-    const challenge_stage = @intFromEnum(admission.Stage.challenge);
+    const challenge_stage = @backingInt(admission.Stage.challenge);
     const charged_until_ms = pair.node_b.admission.global[challenge_stage].charged_until_ms;
 
-    const other_nonce = [_]u8{0x99} ** constants.nonce_size;
+    const other_nonce = @as([constants.nonce_size]u8, @splat(0x99));
     @memset(&pair.b_to_a, 0);
     const resent_length = try pair.node_b.challenge(
         &pair.b_to_a,
@@ -499,7 +499,7 @@ test "handshake rejects a request that cannot fit beside the local record" {
     try pair.init();
     defer pair.deinit();
 
-    const plaintext = [_]u8{0x55} ** 1_100;
+    const plaintext = @as([1_100]u8, @splat(0x55));
     const who = try pair.challenge(&plaintext, null, 1);
     const entropy = handshakeEntropy(0x30);
     try std.testing.expectError(
@@ -812,12 +812,12 @@ test "official ordinary PING vector authenticates through an installed session" 
     var node: VectorNode = undefined;
     try node.init();
     defer node.deinit();
-    const session = SessionStore.Session{ .read_key = [_]u8{0} ** 16, .write_key = [_]u8{1} ** 16 };
+    const session = SessionStore.Session{ .read_key = @as([16]u8, @splat(0)), .write_key = @as([16]u8, @splat(1)) };
     node.channel.sessions.install(vector_peer_a, &session, 0);
     const inbound = node.channel.receive(&raw, vector_peer_a.address, 1, &node.scratch);
     try expectVectorPing(inbound, 2);
     try std.testing.expect(inbound.authenticated.record == null);
-    try std.testing.expectEqual([_]u8{0xff} ** constants.nonce_size, inbound.authenticated.nonce);
+    try std.testing.expectEqual(@as([constants.nonce_size]u8, @splat(0xff)), inbound.authenticated.nonce);
 }
 
 test "official WHOAREYOU vector yields its challenge data and sequence" {
@@ -927,7 +927,7 @@ const VectorNode = struct {
     ) !void {
         var out: [constants.whoareyou_packet_size]u8 = undefined;
         const entropy: Channel.ChallengeEntropy = .{
-            .masking_iv = [_]u8{0} ** 16,
+            .masking_iv = @as([16]u8, @splat(0)),
             .id_nonce = hexBytes(16, "0102030405060708090a0b0c0d0e0f10"),
         };
         const nonce = hexBytes(12, "0102030405060708090a0b0c");

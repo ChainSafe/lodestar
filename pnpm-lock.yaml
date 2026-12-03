@@ -150,15 +150,15 @@ importers:
   bindings:
     dependencies:
       '@chainsafe/zapi':
-        specifier: 4.5.0
-        version: 4.5.0
+        specifier: 5.0.0
+        version: 5.0.0
     devDependencies:
       '@chainsafe/benchmark':
         specifier: 2.1.0
         version: 2.1.0(encoding@0.1.13)
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.2
+        version: 1.9.2
       '@libp2p/crypto':
         specifier: 5.1.23
         version: 5.1.23
@@ -175,8 +175,8 @@ importers:
         specifier: ^1.3.1
         version: 1.3.1
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.2
+        version: 1.9.2
       '@lodestar/config':
         specifier: workspace:^
         version: link:../config
@@ -236,8 +236,8 @@ importers:
         specifier: ^0.5.2
         version: 0.5.2
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.2
+        version: 1.9.2
       '@chainsafe/threads':
         specifier: ^1.11.3
         version: 1.11.3
@@ -411,8 +411,8 @@ importers:
   packages/builder:
     dependencies:
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.2
+        version: 1.9.2
       '@lodestar/api':
         specifier: workspace:^
         version: link:../api
@@ -460,8 +460,8 @@ importers:
         specifier: ^1.3.1
         version: 1.3.1
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.2
+        version: 1.9.2
       '@chainsafe/threads':
         specifier: ^1.11.3
         version: 1.11.3
@@ -593,8 +593,8 @@ importers:
         specifier: ^1.2.5
         version: 1.2.5
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.2
+        version: 1.9.2
       '@lodestar/params':
         specifier: workspace:^
         version: link:../params
@@ -608,8 +608,8 @@ importers:
   packages/db:
     dependencies:
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.2
+        version: 1.9.2
       '@lodestar/config':
         specifier: workspace:^
         version: link:../config
@@ -648,8 +648,8 @@ importers:
   packages/fork-choice:
     dependencies:
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.2
+        version: 1.9.2
       '@lodestar/config':
         specifier: workspace:^
         version: link:../config
@@ -685,8 +685,8 @@ importers:
         version: 4.6.0
     devDependencies:
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.2
+        version: 1.9.2
       '@chainsafe/threads':
         specifier: ^1.11.3
         version: 1.11.3
@@ -743,8 +743,8 @@ importers:
         version: 3.0.2
     devDependencies:
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.2
+        version: 1.9.2
       '@libp2p/crypto':
         specifier: ^5.2.0
         version: 5.2.0
@@ -767,8 +767,8 @@ importers:
         specifier: ^0.5.2
         version: 0.5.2
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.2
+        version: 1.9.2
       '@lodestar/types':
         specifier: workspace:^
         version: link:../types
@@ -788,8 +788,8 @@ importers:
         specifier: ^1.3.1
         version: 1.3.1
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.2
+        version: 1.9.2
       '@lodestar/config':
         specifier: workspace:^
         version: link:../config
@@ -853,8 +853,8 @@ importers:
   packages/types:
     dependencies:
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.2
+        version: 1.9.2
       '@lodestar/params':
         specifier: workspace:^
         version: link:../params
@@ -893,8 +893,8 @@ importers:
   packages/validator:
     dependencies:
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.2
+        version: 1.9.2
       '@lodestar/api':
         specifier: workspace:^
         version: link:../api
@@ -1357,14 +1357,14 @@ packages:
   '@chainsafe/snappy-wasm@0.5.2':
     resolution: {integrity: sha512-RcjdySH0LuUgCv4tx+FsS3YBbVOc5lIXklWR6HItbriGpEcPSxuHsH8RNw1vqaSDvkA0C18Kl8Tk3kECJnAvUQ==}
 
-  '@chainsafe/ssz@1.9.1':
-    resolution: {integrity: sha512-DFiJbxnuimgnyHAVlHmWX4QgjsALF+Ixzb9kMRnm3SbdZsp+wDDEgXuxiCZr+qx56hOvzGjpT5/xPzGQ7e9evg==}
+  '@chainsafe/ssz@1.9.2':
+    resolution: {integrity: sha512-Or2W1XwVCQY77iTcSBd1RR7mPW3FV7LnXH+kEbvLoax0Z1twtWhrJiaV2srdH3JpJxAuQVlJ0Z963ArtOd77AA==}
 
   '@chainsafe/threads@1.11.3':
     resolution: {integrity: sha512-wTIHTOOJ3MMRFtnJJT6KJCuauyv8pgs79m5ipspyPjHdKM9HJnkeZcoo06G3qArx2xMvd6MqNj1TLfnh5iFvaQ==}
 
-  '@chainsafe/zapi@4.5.0':
-    resolution: {integrity: sha512-mElQsSjOupKibf07ywLS/62ZSpiY4BOrNhG/VsCip/bUuYFnnhOpuV3bm0LW6WK8BTrWzhftWh9jhRGcqQQenw==}
+  '@chainsafe/zapi@5.0.0':
+    resolution: {integrity: sha512-bZ+cAWu73KM/d5mC/c//0kEy/B7chCUfuszScifE6rpTaTNOycaH4nhlwO9MjaNdepHFeVIlFhoBTKXFkunNOA==}
     hasBin: true
 
   '@colors/colors@1.5.0':
@@ -6874,7 +6874,7 @@ snapshots:
 
   '@chainsafe/snappy-wasm@0.5.2': {}
 
-  '@chainsafe/ssz@1.9.1':
+  '@chainsafe/ssz@1.9.2':
     dependencies:
       '@chainsafe/as-sha256': 1.2.5
       '@chainsafe/persistent-merkle-tree': 1.3.1
@@ -6890,7 +6890,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@chainsafe/zapi@4.5.0': {}
+  '@chainsafe/zapi@5.0.0': {}
 
   '@colors/colors@1.5.0': {}
 
@@ -7931,7 +7931,7 @@ snapshots:
   '@lodestar/config@1.51.0':
     dependencies:
       '@chainsafe/as-sha256': 1.2.5
-      '@chainsafe/ssz': 1.9.1
+      '@chainsafe/ssz': 1.9.2
       '@lodestar/params': 1.51.0
       '@lodestar/types': 1.51.0
       '@lodestar/utils': 1.51.0
@@ -7958,7 +7958,7 @@ snapshots:
 
   '@lodestar/types@1.51.0':
     dependencies:
-      '@chainsafe/ssz': 1.9.1
+      '@chainsafe/ssz': 1.9.2
       '@lodestar/params': 1.51.0
       ethereum-cryptography: 2.2.1
 

@@ -4,7 +4,7 @@ const n = @import("network");
 
 pub const topic_policy = blk: {
     var boundary: n.gossipsub.topic_policy.Boundary = .{ .digest = @splat(0) };
-    boundary.rules[@intFromEnum(n.gossipsub.topic.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 100 };
+    boundary.rules[@backingInt(n.gossipsub.topic.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 100 };
     break :blk [_]n.gossipsub.topic_policy.Boundary{boundary};
 };
 

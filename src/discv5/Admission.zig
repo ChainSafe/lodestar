@@ -4,7 +4,7 @@ const Admission = @This();
 
 pub const Stage = enum { challenge, handshake, packet, response, record };
 const Outcome = enum { allowed, source_limit, global_limit, source_capacity };
-const stage_count = std.meta.fields(Stage).len;
+const stage_count = @typeInfo(Stage).@"enum".field_names.len;
 
 const Quota = struct {
     interval_ms: u64,
@@ -66,7 +66,7 @@ const Source = struct {
 
 sources: std.AutoHashMapUnmanaged(types.Address, Source),
 global: [stage_count]Bucket = @splat(.{}),
-challenge_shares: [std.meta.fields(ChallengeShare).len]Bucket = @splat(.{}),
+challenge_shares: [@typeInfo(ChallengeShare).@"enum".field_names.len]Bucket = @splat(.{}),
 
 pub fn init(allocator: std.mem.Allocator) std.mem.Allocator.Error!Admission {
     var sources: std.AutoHashMapUnmanaged(types.Address, Source) = .empty;
@@ -85,7 +85,7 @@ pub fn allow(self: *Admission, stage: Stage, address: *const types.Address, now_
 }
 
 pub fn allowChallenge(self: *Admission, share: ChallengeShare, address: *const types.Address, now_ms: u64) bool {
-    const bucket = &self.challenge_shares[@intFromEnum(share)];
+    const bucket = &self.challenge_shares[@backingInt(share)];
     const share_next = bucket.next(challenge_share_quota, 1, now_ms) orelse return false;
     if (!self.allowCost(.challenge, address, 1, now_ms)) return false;
     bucket.charged_until_ms = share_next;
@@ -102,7 +102,7 @@ fn allowCost(self: *Admission, stage: Stage, address: *const types.Address, cost
 }
 
 fn charge(self: *Admission, stage: Stage, address: *const types.Address, cost: u16, now_ms: u64) Outcome {
-    const index = @intFromEnum(stage);
+    const index = @backingInt(stage);
     const limits = quotas(stage);
     const global_next = self.global[index].next(limits.global, cost, now_ms) orelse return .global_limit;
     const source = self.findSource(address, now_ms) orelse return .source_capacity;
@@ -144,8 +144,8 @@ fn findSource(self: *Admission, address: *const types.Address, now_ms: u64) ?*So
 comptime {
     std.debug.assert(source_quota.interval_ms * source_quota.burst == 1_000);
     std.debug.assert(global_quota.interval_ms * global_quota.burst == 1_000);
-    std.debug.assert(challenge_share_quota.burst * std.meta.fields(ChallengeShare).len == global_quota.burst);
-    std.debug.assert(challenge_share_quota.interval_ms == global_quota.interval_ms * std.meta.fields(ChallengeShare).len);
+    std.debug.assert(challenge_share_quota.burst * @typeInfo(ChallengeShare).@"enum".field_names.len == global_quota.burst);
+    std.debug.assert(challenge_share_quota.interval_ms == global_quota.interval_ms * @typeInfo(ChallengeShare).@"enum".field_names.len);
     std.debug.assert(@sizeOf(Source) <= 40);
     std.debug.assert(source_capacity <= 2_048);
 }

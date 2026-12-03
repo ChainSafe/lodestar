@@ -195,11 +195,11 @@ test "gossip direct processor admission drains paged RPCs while the host queue s
             else => return err,
         };
         try pair.pumpOnce();
-        if (sent == wire.len and g.messages.storage_refusals[@intFromEnum(messages.StorageRefusal.processor_capacity)] > 0 and row.io.rpc == null) break;
+        if (sent == wire.len and g.messages.storage_refusals[@backingInt(messages.StorageRefusal.processor_capacity)] > 0 and row.io.rpc == null) break;
     }
     try t.expectEqual(wire.len, sent);
     try t.expectEqual(@as(usize, 2), table.diag.occupied);
-    try t.expectEqual(@as(u64, 1), g.messages.storage_refusals[@intFromEnum(messages.StorageRefusal.processor_capacity)]);
+    try t.expectEqual(@as(u64, 1), g.messages.storage_refusals[@backingInt(messages.StorageRefusal.processor_capacity)]);
     try t.expectEqual(@as(usize, 2), g.resourceSnapshot().pending_validations);
     try t.expectEqual(g.sessions.receive_pool.next.len, g.sessions.receive_pool.free_pages);
     try t.expect(row.io.rpc == null and row.in_stream != null);
@@ -244,7 +244,7 @@ test "gossip full processor preserves duplicate attribution without runtime allo
     try t.expectEqual(@as(f64, 0), support.invalidDeliveries(&g));
     try t.expectEqual(Gossipsub.ReportOutcome{ .applied = .reject }, g.report(handle, .reject, Now.fromMilliseconds(.{ .mono_ms = 2, .unix_s = 0 })));
     try t.expectEqual(@as(f64, 2), support.invalidDeliveries(&g));
-    try t.expectEqual(@as(u64, 2), g.messages.storage_refusals[@intFromEnum(messages.StorageRefusal.processor_capacity)]);
+    try t.expectEqual(@as(u64, 2), g.messages.storage_refusals[@backingInt(messages.StorageRefusal.processor_capacity)]);
     try t.expectEqual(allocations, backing.allocations);
 }
 
@@ -306,13 +306,13 @@ test "gossip admission rejects ineligible candidates without replacing work and 
     const free_pages = g.messages.store.free_pages;
     vote(&bytes, 8, 1);
     try receive(&g, 0, attestation, &bytes);
-    try t.expectEqual(@as(u64, 1), g.messages.storage_refusals[@intFromEnum(messages.StorageRefusal.peer_validations)]);
+    try t.expectEqual(@as(u64, 1), g.messages.storage_refusals[@backingInt(messages.StorageRefusal.peer_validations)]);
     try t.expectEqual(@as(u64, 0), table.diag.cancelled);
     try t.expect(table.get(victim) != null);
     vote(&bytes, 9, 1000);
     try receive(&g, 2, attestation, &bytes);
     try t.expectEqual(@as(u64, 1), table.diag.slotRefusals);
-    try t.expectEqual(@as(u64, 1), table.refusals[@intFromEnum(processor.limits.Kind.beacon_attestation)][@intFromEnum(processor.GossipProcessor.Refusal.ineligible)]);
+    try t.expectEqual(@as(u64, 1), table.refusals[@backingInt(processor.limits.Kind.beacon_attestation)][@backingInt(processor.GossipProcessor.Refusal.ineligible)]);
     try t.expect(table.get(victim) != null);
     try t.expectEqual(@as(usize, 4), g.resourceSnapshot().pending_validations);
     try t.expectEqual(free_pages, g.messages.store.free_pages);
@@ -568,9 +568,9 @@ test "gossip identified receipts settle only their IWANT ID across providers des
                 try t.expectEqual(@as(usize, 1), f.g.recovery.len);
             },
             .ineligible, .cached => try t.expectEqual(@as(u64, 1), f.table.diag.slotRefusals),
-            .source_items => try t.expectEqual(@as(u64, 1), f.g.messages.storage_refusals[@intFromEnum(messages.StorageRefusal.peer_validations)]),
-            .processor_source, .processor_bytes => try t.expectEqual(@as(u64, 1), f.table.refusals[@intFromEnum(processor.limits.Kind.beacon_attestation)][@intFromEnum(processor.GossipProcessor.Refusal.source_full)]),
-            .validation_capacity => try t.expectEqual(@as(u64, 1), f.g.messages.storage_refusals[@intFromEnum(messages.StorageRefusal.validation_capacity)]),
+            .source_items => try t.expectEqual(@as(u64, 1), f.g.messages.storage_refusals[@backingInt(messages.StorageRefusal.peer_validations)]),
+            .processor_source, .processor_bytes => try t.expectEqual(@as(u64, 1), f.table.refusals[@backingInt(processor.limits.Kind.beacon_attestation)][@backingInt(processor.GossipProcessor.Refusal.source_full)]),
+            .validation_capacity => try t.expectEqual(@as(u64, 1), f.g.messages.storage_refusals[@backingInt(messages.StorageRefusal.validation_capacity)]),
         }
         try f.expire(1, 0);
     }
@@ -776,7 +776,7 @@ test "gossip replacement keeps original arrival age across dependency promotion"
     try t.expectEqual(first, promoted.tokens[0]);
     try t.expect(f.table.classify(first, true));
     try t.expectEqual(deadline, f.table.get(first).?.deadline);
-    const queued = f.table.queues[@intFromEnum(processor.limits.Kind.beacon_attestation)][@intFromEnum(processor.GossipProcessor.State.queued)];
+    const queued = f.table.queues[@backingInt(processor.limits.Kind.beacon_attestation)][@backingInt(processor.GossipProcessor.State.queued)];
     try t.expectEqual(first.index, queued.tail);
     try t.expect(queued.head != first.index);
     vote(&data, 9, 95);
@@ -906,7 +906,7 @@ test "gossip replacement preflights compressed and decoded pages across multiple
         const index = table.expiry.tail;
         tokens[i] = .{ .index = @intCast(index), .generation = table.cells[index].generation };
     }
-    const k = @intFromEnum(processor.limits.Kind.beacon_attestation);
+    const k = @backingInt(processor.limits.Kind.beacon_attestation);
     try t.expectEqual(@as(usize, 8192), table.used_bytes[k]);
     try t.expectEqual(@as(usize, 2), g.messages.store.pending_by_kind[k]);
     random.random().bytes(&data);
@@ -925,7 +925,7 @@ test "gossip replacement preflights compressed and decoded pages across multiple
 
 test "gossip processor pending validation quota preserves room for another peer and refunds completed work" {
     var boundary: topic_policy.Boundary = .{ .digest = .{ 1, 2, 3, 4 } };
-    boundary.rules[@intFromEnum(topic_mod.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 1024 };
+    boundary.rules[@backingInt(topic_mod.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 1024 };
     for ([_]bool{ false, true }) |planned| {
         var g = try support.init(std.testing.allocator, .{ .random_seed = 1, .topic_policy = &.{boundary}, .validation_capacity = if (planned) 4 * processor.limits.kind_count else 4, .payload_limits = if (planned) @as(processor.limits.Limits, @splat(.{ .items = 4, .bytes = 4096 })) else null });
         defer g.deinit();
@@ -947,7 +947,7 @@ test "gossip processor pending validation quota preserves room for another peer 
         table.finish(&batch);
         try std.testing.expectEqual(@as(?usize, 1), try support.message(&g, first.index, "second", 2));
         try std.testing.expectEqual(@as(?usize, 0), try support.message(&g, first.index, "third", 3));
-        try std.testing.expectEqual(@as(u64, 1), g.messages.storage_refusals[@intFromEnum(messages.StorageRefusal.peer_validations)]);
+        try std.testing.expectEqual(@as(u64, 1), g.messages.storage_refusals[@backingInt(messages.StorageRefusal.peer_validations)]);
         try std.testing.expectEqual(@as(f64, 0), g.peers.score(g.sessions.rows[first.index].logical, 3));
         try std.testing.expectEqual(@as(?usize, 1), try support.message(&g, second.index, "other peer", 4));
         try t.expect(table.report(token, .ignore, 5));
@@ -961,7 +961,7 @@ test "gossip processor pending validation quota preserves room for another peer 
 test "gossip protocol expiry frees compressed storage while host work retains processor charges" {
     const limits: processor.limits.Limits = @splat(.{ .items = 4, .bytes = 8192 });
     var boundary: topic_policy.Boundary = .{ .digest = .{ 1, 2, 3, 4 } };
-    boundary.rules[@intFromEnum(topic_mod.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 6000 };
+    boundary.rules[@backingInt(topic_mod.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 6000 };
     var opts = options;
     opts.topic_policy = &.{boundary};
     opts.payload_limits = limits;
@@ -978,7 +978,7 @@ test "gossip protocol expiry frees compressed storage while host work retains pr
     try support.subscribe(&g, block);
     for (0..2) |i| _ = support.addPeer(&g, .{ .index = @intCast(i), .generation = 1 }, .v1_2).?;
 
-    const kind = @intFromEnum(processor.limits.Kind.beacon_block);
+    const kind = @backingInt(processor.limits.Kind.beacon_block);
     var random = std.Random.DefaultPrng.init(913);
     var payload: [4097]u8 = undefined;
     random.random().bytes(&payload);
@@ -999,9 +999,9 @@ test "gossip protocol expiry frees compressed storage while host work retains pr
     const message: protobuf.Message = .{ .topic = block, .data = compressed[0..len] };
     try t.expect(table.hasCapacity(.beacon_block, payload.len));
     try t.expectEqual(@as(?usize, 0), support.receiveMessage(&g, 1, message, Now.fromMilliseconds(.{ .mono_ms = 2, .unix_s = 0 })));
-    try t.expectEqual(@as(u64, 1), g.messages.storage_refusals[@intFromEnum(messages.StorageRefusal.kind_payload)]);
+    try t.expectEqual(@as(u64, 1), g.messages.storage_refusals[@backingInt(messages.StorageRefusal.kind_payload)]);
     try t.expectEqual(@as(u64, 0), table.diag.capacityRefusals);
-    try t.expectEqual(@as(u64, 0), table.refusals[kind][@intFromEnum(processor.GossipProcessor.Refusal.store_full)]);
+    try t.expectEqual(@as(u64, 0), table.refusals[kind][@backingInt(processor.GossipProcessor.Refusal.store_full)]);
 
     g.messages.expire(&g.peers, 101);
     table.expire(101);
@@ -1010,7 +1010,7 @@ test "gossip protocol expiry frees compressed storage while host work retains pr
     try t.expectEqual(@as(usize, 1), table.used_items[kind]);
     try t.expectEqual(@as(usize, payload.len), table.executing_bytes[kind]);
     try t.expectEqual(@as(?usize, 0), support.receiveMessage(&g, 0, message, Now.fromMilliseconds(.{ .mono_ms = 102, .unix_s = 0 })));
-    try t.expectEqual(@as(u64, 1), table.refusals[kind][@intFromEnum(processor.GossipProcessor.Refusal.source_full)]);
+    try t.expectEqual(@as(u64, 1), table.refusals[kind][@backingInt(processor.GossipProcessor.Refusal.source_full)]);
     try t.expectEqual(@as(?usize, 1), support.receiveMessage(&g, 1, message, Now.fromMilliseconds(.{ .mono_ms = 103, .unix_s = 0 })));
     try t.expectEqual(@as(usize, 0), table.claim(103).len);
     try t.expect(!table.report(token, .accept, 104));
@@ -1034,8 +1034,8 @@ test "gossip processor ignores unsearchable unknown roots after checking while r
     _ = support.addPeer(&g, .{ .index = 0, .generation = 1 }, .v1_2).?;
     try support.subscribe(&g, attestation);
     table.maintain(1, consumer.slot);
-    const k = @intFromEnum(processor.limits.Kind.beacon_attestation);
-    const refusal = @intFromEnum(processor.GossipProcessor.Refusal.dependency_unsearchable);
+    const k = @backingInt(processor.limits.Kind.beacon_attestation);
+    const refusal = @backingInt(processor.GossipProcessor.Refusal.dependency_unsearchable);
     const cases = [_]struct { slot: u64, available: bool, state: processor.GossipProcessor.State }{
         .{ .slot = 29, .available = false, .state = .completion_pending },
         .{ .slot = 30, .available = false, .state = .waiting },
@@ -1062,5 +1062,5 @@ test "gossip processor ignores unsearchable unknown roots after checking while r
         }
     }
     try t.expectEqual(@as(usize, 2), table.waiting_items[k]);
-    try t.expectEqual(@as(u64, 0), table.refusals[k][@intFromEnum(processor.GossipProcessor.Refusal.dependency_full)]);
+    try t.expectEqual(@as(u64, 0), table.refusals[k][@backingInt(processor.GossipProcessor.Refusal.dependency_full)]);
 }

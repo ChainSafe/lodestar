@@ -65,7 +65,7 @@ test "gossipsub IHAVE security ignores unknown and unsubscribed topics through R
         var bytes: [256]u8 = undefined;
         var writer = protobuf.Writer.init(&bytes);
         protobuf.beginIhaveRpc(&writer, name, 1, constants.message_id_length);
-        protobuf.writeIhaveId(&writer, &([_]u8{7} ** 20));
+        protobuf.writeIhaveId(&writer, &(@as([20]u8, @splat(7))));
         const io = &g.sessions.rows[peer.index].io;
         io.startRpc(writer.written());
         var items: usize = 128;
@@ -82,7 +82,7 @@ test "gossip policy reconnect retains authenticated penalty" {
     });
     defer g.deinit();
     const metadata: peers_mod.Metadata = .{
-        .identity = .{ .bytes = [_]u8{1} ** peer_id.length },
+        .identity = .{ .bytes = @as([peer_id.length]u8, @splat(1)) },
         .address = .unspecified,
         .direction = .inbound,
     };
@@ -184,12 +184,12 @@ test "gossip policy combined transport calls respect one shared peer allowance" 
 test "gossip policy sent promise survives reconnect without token rearming" {
     var g = try support.init(std.testing.allocator, .{ .random_seed = 1 });
     defer g.deinit();
-    const metadata: peers_mod.Metadata = .{ .identity = .{ .bytes = [_]u8{1} ** peer_id.length }, .address = .unspecified, .direction = .inbound };
+    const metadata: peers_mod.Metadata = .{ .identity = .{ .bytes = @as([peer_id.length]u8, @splat(1)) }, .address = .unspecified, .direction = .inbound };
     const now: Now = Now.fromMilliseconds(.{ .mono_ms = 1, .unix_s = 0 });
     const conn: Handle = .{ .index = 0, .generation = 1 };
     const first = g.addPeer(conn, &metadata, now).admitted;
     const ref = g.sessions.rows[first.index].logical;
-    try g.recovery.add(&g.peers, [_]u8{1} ** 20, g.sessions.rows[first.index].logical, g.sessions.rows[first.index].conn, 9, 30_000);
+    try g.recovery.add(&g.peers, @as([20]u8, @splat(1)), g.sessions.rows[first.index].logical, g.sessions.rows[first.index].conn, 9, 30_000);
     g.recovery.controlSent(g.sessions.rows[first.index].conn, 9, g.options.iwant_followup_ms, 10);
     g.connectionClosed(conn);
     try std.testing.expectEqual(@as(usize, 1), g.recovery.len);
@@ -204,7 +204,7 @@ test "gossip policy sent promise survives reconnect without token rearming" {
 test "gossip policy duplicate connections preserve one logical owner and direct deliveries" {
     var g = try support.init(std.testing.allocator, .{ .random_seed = 1 });
     defer g.deinit();
-    var metadata: peers_mod.Metadata = .{ .identity = .{ .bytes = [_]u8{1} ** peer_id.length }, .address = .unspecified, .direction = .outbound };
+    var metadata: peers_mod.Metadata = .{ .identity = .{ .bytes = @as([peer_id.length]u8, @splat(1)) }, .address = .unspecified, .direction = .outbound };
     const now: Now = Now.fromMilliseconds(.{ .mono_ms = 1, .unix_s = 0 });
     const conn: Handle = .{ .index = 0, .generation = 1 };
     const first = g.addPeer(conn, &metadata, now).admitted;

@@ -22,7 +22,7 @@ test "multistream messages are varint length prefixed lines" {
     try std.testing.expectError(error.TooLong, multistream.decodeMessage(&.{ 0xff, 0x01 }));
     var small: [4]u8 = undefined;
     try std.testing.expectError(error.BufferTooSmall, multistream.encodeMessage(multistream.header, &small));
-    try std.testing.expectError(error.TooLong, multistream.encodeMessage("x" ** 129, &buffer));
+    try std.testing.expectError(error.TooLong, multistream.encodeMessage(&@as([129]u8, @splat('x')), &buffer));
 }
 
 test "multistream dialer and listener agree on a protocol" {
@@ -78,7 +78,7 @@ test "multistream listener answers na and bounds proposals" {
     var bad: [2 * multistream.message_length_max]u8 = undefined;
     const bad_len = (try multistream.encodeMessage(other, &bad)).len;
     try std.testing.expectError(error.Malformed, wrong_header.feed(bad[0..bad_len]));
-    try std.testing.expectError(error.TooLong, multistream.Dialer.init("x" ** 129));
+    try std.testing.expectError(error.TooLong, multistream.Dialer.init(&@as([129]u8, @splat('x'))));
 }
 
 test "multistream listener checks live support when a fragmented proposal completes" {
@@ -106,7 +106,7 @@ test "multistream listener bounds the support table before consuming input" {
     var request: [2 * multistream.message_length_max]u8 = undefined;
     const hello = try dialer.initialWrite(&request);
     var reply: [multistream.listener_write_max]u8 = undefined;
-    var offered = [_]multistream.Protocol{supported[0]} ** 65;
+    var offered = @as([65]multistream.Protocol, @splat(supported[0]));
     offered[63] = supported[1];
     try std.testing.expectError(error.TooManyProtocols, listener.feed(hello, &offered, &reply));
     try std.testing.expect(!listener.header_seen);

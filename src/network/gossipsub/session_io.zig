@@ -285,7 +285,7 @@ fn readPeer(self: *Gossipsub, engine: *Engine, index: u16, io: *PeerIo, turn: *T
             const take = @min(io.unread_end - io.unread_start, peer.input, turn.budget.input);
             const result = io.feedUnread(&self.sessions.receive_pool, take, now.millis()) catch |err| {
                 if (err == error.ReceiveCapacity) {
-                    self.counters.receive_discards[@intFromEnum(Gossipsub.ReceiveDiscard.capacity)] += 1;
+                    self.counters.receive_discards[@backingInt(Gossipsub.ReceiveDiscard.capacity)] += 1;
                     const victim = self.sessions.receiveVictim(index) orelse index;
                     const work = discardInboundFrame(self, victim) + self.sessions.rows.len;
                     if (victim != index) self.settle(victim);
@@ -476,7 +476,7 @@ pub fn expireSession(self: *Gossipsub, router: *Router, engine: *Engine, index: 
             },
             .receive_frame => {
                 if (io.rpc != null) {
-                    g.counters.receive_discards[@intFromEnum(Gossipsub.ReceiveDiscard.unattributed_timeout)] += 1;
+                    g.counters.receive_discards[@backingInt(Gossipsub.ReceiveDiscard.unattributed_timeout)] += 1;
                     turn.budget.work -|= discardInboundFrame(self, index);
                     continue;
                 }
@@ -490,10 +490,10 @@ pub fn expireSession(self: *Gossipsub, router: *Router, engine: *Engine, index: 
                         .origin = .{ .connection = peer.conn, .endpoint = engine.receiveEndpoint(peer.conn) },
                     };
                     g.receive_timeouts_len += 1;
-                    g.counters.receive_discards[@intFromEnum(Gossipsub.ReceiveDiscard.timeout)] += 1;
+                    g.counters.receive_discards[@backingInt(Gossipsub.ReceiveDiscard.timeout)] += 1;
                     g.peers.rows[peer.logical.index].large_frame_denied_until = now_ms +| g.options.pressure_timeout_ms;
                 } else {
-                    if (!io.discarding) g.counters.receive_discards[@intFromEnum(Gossipsub.ReceiveDiscard.unattributed_timeout)] += 1;
+                    if (!io.discarding) g.counters.receive_discards[@backingInt(Gossipsub.ReceiveDiscard.unattributed_timeout)] += 1;
                     turn.budget.work -|= self.cancelPromises(index, true);
                     if (io.discarding) g.counters.local_pressure_resets += 1;
                 }
@@ -520,7 +520,7 @@ fn logSendPressure(row: *Session, identity: *const PeerId, now_ms: u64) void {
     if (!io.tx.pressure_pending or now_ms < io.tx.pressure_log_due_ms) return;
     io.tx.pressure_pending = false;
     io.tx.pressure_log_due_ms = now_ms +| 1_000;
-    std.log.scoped(.network_gossip_errors).debug("gossip_send_pressure peer={f} connection={d}:{d} reason={s} kind={s} total={d} data_queued={d}/{d} data_bytes={d}/{d} control_frames={d} control_bytes={d} oldest_ms={d} write_blocked_ms={d} write_zero={d} budget_deferred={d}", .{ logging.peer(identity), row.conn.index, row.conn.generation, @tagName(io.tx.last_drop), if (io.tx.last_drop_kind) |kind| @tagName(kind) else "control", io.tx.drops[@intFromEnum(io.tx.last_drop)], io.tx.data.count, outbox.data_capacity, io.tx.data.bytes, constants.tx_peer_bytes, io.tx.control.count, io.tx.control.used, if (io.tx.oldest()) |oldest| now_ms -| oldest else 0, if (io.tx.blocked_since) |since| now_ms -| since else 0, io.write_zero, io.write_budget_deferred });
+    std.log.scoped(.network_gossip_errors).debug("gossip_send_pressure peer={f} connection={d}:{d} reason={s} kind={s} total={d} data_queued={d}/{d} data_bytes={d}/{d} control_frames={d} control_bytes={d} oldest_ms={d} write_blocked_ms={d} write_zero={d} budget_deferred={d}", .{ logging.peer(identity), row.conn.index, row.conn.generation, @tagName(io.tx.last_drop), if (io.tx.last_drop_kind) |kind| @tagName(kind) else "control", io.tx.drops[@backingInt(io.tx.last_drop)], io.tx.data.count, outbox.data_capacity, io.tx.data.bytes, constants.tx_peer_bytes, io.tx.control.count, io.tx.control.used, if (io.tx.oldest()) |oldest| now_ms -| oldest else 0, if (io.tx.blocked_since) |since| now_ms -| since else 0, io.write_zero, io.write_budget_deferred });
 }
 
 fn logIoTimeout(row: *const Session, identity: *const PeerId, reason: []const u8, now_ms: u64) void {

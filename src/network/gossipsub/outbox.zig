@@ -19,7 +19,7 @@ pub const critical_frames = 2 * constants.topics_cap;
 pub const critical_bytes = critical_frames * (32 + topic.topic_max_len);
 pub const QueueResult = enum { queued, full };
 pub const DropReason = enum { data_descriptors, data_pool, data_bytes, control_frames, control_bytes, critical_frames, critical_bytes, token_exhausted, active_capacity, data_kind_descriptors, data_kind_bytes };
-pub const drop_reason_count = @typeInfo(DropReason).@"enum".fields.len;
+pub const drop_reason_count = @typeInfo(DropReason).@"enum".field_names.len;
 /// Storage for encoding one control frame, which the gossip owner shares across its outboxes.
 pub const ControlScratch = [32 + topic.topic_max_len + constants.gossip_ids_max * (constants.message_id_length + 2)]u8;
 
@@ -330,7 +330,7 @@ pub const Outbox = struct {
         self.rpc_sent.record(@intCast(reader.varint() catch unreachable), counts);
     }
     fn dropped(self: *Outbox, reason: DropReason) void {
-        self.drops[@intFromEnum(reason)] +|= 1;
+        self.drops[@backingInt(reason)] +|= 1;
         self.pressure_pending = true;
         self.last_drop = reason;
         self.last_drop_kind = null;
@@ -490,7 +490,7 @@ test "gossip transmit never interleaves control into partial data" {
     var deliveries = try delivery.Pool.init(std.testing.allocator, 1, data_capacity);
     defer deliveries.deinit(std.testing.allocator);
     var io: Outbox = .{ .data = .{ .pool = &deliveries }, .control = .{ .bytes = &normal }, .critical = .{ .bytes = &critical } };
-    const h = store.put(.beacon_block, [_]u8{1} ** 20, "topic", "payload").?;
+    const h = store.put(.beacon_block, @as([20]u8, @splat(1)), "topic", "payload").?;
     store.retainHistory(h);
     store.seal(h);
     try std.testing.expectEqual(QueueResult.queued, io.queueData(&store, h, .forward, .{ .bytes = 8192 }, 0));
@@ -530,7 +530,7 @@ test "gossip critical capacity and data queue pressure are independent and relea
     var deliveries = try delivery.Pool.init(std.testing.allocator, 1, data_capacity);
     defer deliveries.deinit(std.testing.allocator);
     var io: Outbox = .{ .data = .{ .pool = &deliveries }, .control = .{ .bytes = &normal }, .critical = .{ .bytes = &critical } };
-    const h = store.put(.beacon_block, [_]u8{1} ** 20, "t", "x").?;
+    const h = store.put(.beacon_block, @as([20]u8, @splat(1)), "t", "x").?;
     store.retainHistory(h);
     store.seal(h);
     for (0..data_capacity) |_| try std.testing.expectEqual(QueueResult.queued, io.queueData(&store, h, .forward, .{ .bytes = 8192 }, 0));
@@ -542,8 +542,8 @@ test "gossip critical capacity and data queue pressure are independent and relea
     io.cancelStream();
     try std.testing.expectEqual(@as(usize, 0), store.used_entries);
     try std.testing.expectEqual(@as(usize, 1), store.free_pages);
-    try std.testing.expectEqual(@as(u64, 1), io.drops[@intFromEnum(DropReason.data_descriptors)]);
-    try std.testing.expectEqual(@as(u64, 1), io.drops[@intFromEnum(DropReason.control_bytes)]);
+    try std.testing.expectEqual(@as(u64, 1), io.drops[@backingInt(DropReason.data_descriptors)]);
+    try std.testing.expectEqual(@as(u64, 1), io.drops[@backingInt(DropReason.control_bytes)]);
     try std.testing.expect(!io.pressure_pending);
 }
 
@@ -561,7 +561,7 @@ test "gossip queues a full validation burst in order and preserves byte bounds" 
     var writer = protobuf.Writer.init(&expected);
     for (0..burst) |i| {
         const payload = [_]u8{@intCast(i)};
-        const h = store.put(.beacon_block, [_]u8{@intCast(i)} ** 20, "topic", &payload).?;
+        const h = store.put(.beacon_block, @as([20]u8, @splat(@intCast(i))), "topic", &payload).?;
         store.retainHistory(h);
         store.seal(h);
         try std.testing.expectEqual(QueueResult.queued, io.queueData(&store, h, .forward, .{ .bytes = burst }, 0));
@@ -582,8 +582,8 @@ test "gossip queues a full validation burst in order and preserves byte bounds" 
     try std.testing.expectEqualSlices(u8, writer.written(), actual[0..used]);
     try std.testing.expectEqual(@as(usize, burst), store.used_entries);
     try std.testing.expectEqual(@as(usize, burst), store.free_pages);
-    try std.testing.expectEqual(@as(u64, 1), io.drops[@intFromEnum(DropReason.data_bytes)]);
-    try std.testing.expectEqual(@as(u64, 0), io.drops[@intFromEnum(DropReason.data_descriptors)]);
+    try std.testing.expectEqual(@as(u64, 1), io.drops[@backingInt(DropReason.data_bytes)]);
+    try std.testing.expectEqual(@as(u64, 0), io.drops[@backingInt(DropReason.data_descriptors)]);
 }
 
 test "gossip control receipts survive partial writes ring reuse and refused frames" {
@@ -692,7 +692,7 @@ test "gossip critical queue holds a full subscription snapshot and full PRUNE bu
     }
     try std.testing.expectEqual(critical_frames, tx.critical.count);
     try std.testing.expect(tx.submit(&.{ .prune = .{ .topic = name, .backoff_s = 60 } }, &sessions.control_scratch, 3) == null);
-    try std.testing.expectEqual(@as(u64, 1), tx.drops[@intFromEnum(DropReason.critical_frames)]);
+    try std.testing.expectEqual(@as(u64, 1), tx.drops[@backingInt(DropReason.critical_frames)]);
     for (0..critical_frames) |_| {
         const first = tx.critical.segment();
         try std.testing.expect(tx.critical.advance(1) == null);
@@ -741,7 +741,7 @@ test "gossip active capacity refusal drops pending data and immediately serves c
     var critical: [32]u8 = undefined;
     var tx: Outbox = .{ .data = .{ .pool = &pool }, .control = .{ .bytes = &normal }, .critical = .{ .bytes = &critical } };
     defer tx.cancelStream();
-    const message = store.put(.beacon_block, @splat(1), "topic", &([_]u8{9} ** 70_000)).?;
+    const message = store.put(.beacon_block, @splat(1), "topic", &(@as([70_000]u8, @splat(9)))).?;
     store.retainHistory(message);
     store.seal(message);
     try tx.data.append(&store, message, .publication, .{ .bytes = 100_000 }, 1);
@@ -749,7 +749,7 @@ test "gossip active capacity refusal drops pending data and immediately serves c
     tx.control_burst = 4;
     try std.testing.expectEqualStrings("control", tx.segment(&store, 2));
     try std.testing.expectEqual(@as(usize, 0), tx.data.count);
-    try std.testing.expectEqual(@as(u64, 1), tx.drops[@intFromEnum(DropReason.active_capacity)]);
+    try std.testing.expectEqual(@as(u64, 1), tx.drops[@backingInt(DropReason.active_capacity)]);
     try std.testing.expectEqual(@as(?topic.Kind, .beacon_block), tx.last_drop_kind);
     try std.testing.expectEqual(@as(u16, 0), store.get(message).?.senders);
     try std.testing.expectEqual(@as(?u64, 6002), tx.active_deadline_ms);

@@ -106,8 +106,8 @@ fn intent(node: *const NetworkCore, subscriptions: []const local_intent.Boundary
 test "a host publication submitted after wait planning leaves in the turn that observes the wake" {
     if (!NetworkCore.wait.supported) return error.SkipZigTest;
     const topic = "/eth2/00000000/beacon_block/ssz_snappy";
-    const key_a = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{61}));
-    const key_b = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{62}));
+    const key_a = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{61}));
+    const key_b = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{62}));
     const pair = try std.testing.allocator.create(Pair);
     defer std.testing.allocator.destroy(pair);
     pair.* = .{};
@@ -194,7 +194,7 @@ test "a host publication submitted after wait planning leaves in the turn that o
 
 test "a host applies only on its wake, a carried-over cap or its deadline" {
     if (!NetworkCore.wait.supported) return error.SkipZigTest;
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{63}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{63}));
     const opts = options(&key);
     var node: NetworkCore = undefined;
     try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
@@ -288,7 +288,7 @@ fn datagramsCounted(node: *const NetworkCore) u64 {
 
 test "discovery returns to polling after each datagram within a bounded network turn" {
     if (!NetworkCore.wait.supported) return error.SkipZigTest;
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{64}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{64}));
     var opts = options(&key);
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) } };
     var node: NetworkCore = undefined;
@@ -322,7 +322,7 @@ test "discovery returns to polling after each datagram within a bounded network 
 
 test "discovery readiness with other work due runs a full turn" {
     if (!NetworkCore.wait.supported) return error.SkipZigTest;
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{65}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{65}));
     var opts = options(&key);
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) } };
     var node: NetworkCore = undefined;
@@ -347,7 +347,7 @@ test "discovery readiness with other work due runs a full turn" {
 }
 
 fn initOwner(node: *NetworkCore) !void {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{94}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{94}));
     const resolved = try configuration.resolve(.{ .gossip = .{ .topic_policy = comptime &.{topic_fixture.blocks(.{ 1, 2, 3, 4 })} }, .seed = 7, .forks = &.{.{ .digest = @splat(0), .fork = .phase0 }}, .admission_policy = policy_fixture.config() });
     try node.init(std.testing.allocator, std.testing.io, &resolved, .{
         .host = &key,
@@ -372,7 +372,7 @@ test "an idle owner waits until the host deadline" {
 
 test "a continuous QUIC flood on both families shares each receive quota and leaves the host progressing" {
     if (!NetworkCore.wait.supported) return error.SkipZigTest;
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{66}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{66}));
     var opts = options(&key);
     opts.startup.bind = .{ .dual = .{ .ip4 = .loopback(0), .ip6 = .loopback(0) } };
     var node: NetworkCore = undefined;
@@ -443,8 +443,8 @@ test "owner applies host work for a due host deadline and again for work the app
 }
 
 test "network owner progresses and shuts down while UDP sends are under local pressure" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{125}));
-    const remote = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{126}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{125}));
+    const remote = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{126}));
     const identity = PeerId.fromPublicKey(&remote.publicKey());
     const opts = options(&key);
     var node: NetworkCore = undefined;
@@ -457,7 +457,7 @@ test "network owner progresses and shuts down while UDP sends are under local pr
     try std.testing.expect(progress.failure == null);
     try std.testing.expect(faults.send_calls > 0 and faults.send_calls <= transport.Transport.send_burst_max);
     try std.testing.expect(node.phase() == .running);
-    try std.testing.expect(node.transport.send_drops.datagrams[@intFromEnum(SocketPair.SendDrops.Reason.system_resources)] > 0);
+    try std.testing.expect(node.transport.send_drops.datagrams[@backingInt(SocketPair.SendDrops.Reason.system_resources)] > 0);
     node.shutdown(node.last_now);
     const sends = faults.send_calls;
     node.deinit(faults.io());

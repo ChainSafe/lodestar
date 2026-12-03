@@ -47,10 +47,10 @@ test "reqresp fails a request whose peer stops making progress" {
     try setup.pumpOnce();
     try std.testing.expectEqual(@as(u16, 0), setup.shared.client.control_reqresp.pendingCounts().outbound);
     try std.testing.expectEqual(@as(u16, 0), setup.shared.server.control_reqresp.pendingCounts().inbound);
-    const counts = &setup.shared.client.control_reqresp.protocol_counters[@intFromEnum(Protocol.status_v1)];
+    const counts = &setup.shared.client.control_reqresp.protocol_counters[@backingInt(Protocol.status_v1)];
     try std.testing.expectEqual(@as(u64, 1), counts.outgoing_time.count);
     try std.testing.expect(counts.outgoing_time.sum >= 2500);
-    try std.testing.expectEqual(@as(u64, 1), setup.shared.client.control_reqresp.outgoing_error_reasons[@intFromEnum(reqresp.metrics.ErrorReason.REQUEST_ERROR_RESP_TIMEOUT)]);
+    try std.testing.expectEqual(@as(u64, 1), setup.shared.client.control_reqresp.outgoing_error_reasons[@backingInt(reqresp.metrics.ErrorReason.REQUEST_ERROR_RESP_TIMEOUT)]);
 }
 
 test "reqresp negotiated handoff starts a fresh progress interval" {
@@ -58,7 +58,7 @@ test "reqresp negotiated handoff starts a fresh progress interval" {
     try setup.init(.{ .progress_timeout_ms = 1000 }, .{});
     defer setup.deinit();
     _ = setup.shared.client.control_reqresp.pump(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.pair.now, &.{});
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     const handle = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
     var ready = false;
@@ -87,11 +87,11 @@ test "reqresp negotiated handoff starts a fresh progress interval" {
 
 test "reqresp admission wait expires as local policy and not peer timeout" {
     var admission = try reqresp.Options.Admission.defaults(&policy_fixture.config(), 2);
-    admission.limits.source.protocols[@intFromEnum(Protocol.ping_v1)] = .{ .tokens = 1, .period_ms = 5000 };
+    admission.limits.source.protocols[@backingInt(Protocol.ping_v1)] = .{ .tokens = 1, .period_ms = 5000 };
     var setup: Pair = .{};
     try setup.init(.{}, .{ .quota_timeout_ms = 1000, .admission = admission });
     defer setup.deinit();
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sinks: [2][8]u8 = undefined;
     for (&sinks) |*sink| _ = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, sink, .{}, setup.shared.pair.now);
     var requested: u32 = 0;
@@ -126,13 +126,13 @@ test "reqresp blocked response writes expire and do not advertise ready local wo
     var setup: Pair = .{};
     try setup.init(.{}, .{ .progress_timeout_ms = 2000 });
     defer setup.deinit();
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     _ = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
     try waitForRequest(&setup);
     const incoming = setup.serverEvents()[0].request.request;
     const stream = setup.shared.server.control_reqresp.inbound[incoming.index].request.stream;
-    const padding = [_]u8{0} ** 65536;
+    const padding = @as([65536]u8, @splat(0));
     var blocked = false;
     for (0..1024) |_| {
         _ = setup.shared.pair.server.write(stream, &padding, false) catch |err| switch (err) {
@@ -188,7 +188,7 @@ test "reqresp absolute request phase expires under real stream backpressure" {
     defer setup.deinit();
     setup.shared.pair.now.monotonic.raw.nanoseconds += 900_000;
     _ = setup.shared.client.control_reqresp.pump(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.pair.now, &.{});
-    const request = [_]u8{0} ** 8;
+    const request = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     const handle = try setup.shared.client.control_reqresp.request(
         &setup.shared.pair.client,
@@ -226,7 +226,7 @@ test "reqresp absolute request phase expires under real stream backpressure" {
     }
     try std.testing.expect(negotiated);
     const stream = setup.shared.client.control_reqresp.outbound[handle.index].request.stream;
-    const padding = [_]u8{0} ** 65536;
+    const padding = @as([65536]u8, @splat(0));
     var blocked = false;
     for (0..1024) |_| {
         _ = setup.shared.pair.client.write(stream, &padding, false) catch |err| switch (err) {
@@ -336,8 +336,8 @@ test "reqresp absolute response includes paused host time without renewing at ch
         defer setup.deinit();
         const sink = try std.testing.allocator.alloc(u8, Protocol.blocks_by_root_v2.info().response_max);
         defer std.testing.allocator.free(sink);
-        const block = [_]u8{7} ** 4000;
-        const roots = [_]u8{0} ** 64;
+        const block = @as([4000]u8, @splat(7));
+        const roots = @as([64]u8, @splat(0));
         const handle = try setup.shared.client.reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .blocks_by_root_v2, &roots, sink, .{ .timeouts = .{ .negotiation = .fromMilliseconds(5000), .request = .fromMilliseconds(5000), .response = .fromMilliseconds(1000) } }, setup.shared.pair.now);
         var held = false;
         for (0..80) |_| {

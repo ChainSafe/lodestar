@@ -109,7 +109,7 @@ test "engine reconnects with the same TLS contexts" {
     try std.testing.expectEqual(@as(usize, 1), server_events.len);
     _ = try expectConnected(server_events[0], .inbound, &pair.client_ctx);
     try std.testing.expectEqual(@as(u64, 2), pair.client.connection_metrics.established[1]);
-    try std.testing.expectEqual(@as(u64, 1), pair.client.connection_metrics.closed[1][@intFromEnum(Engine.CloseReason.host)]);
+    try std.testing.expectEqual(@as(u64, 1), pair.client.connection_metrics.closed[1][@backingInt(Engine.CloseReason.host)]);
 }
 
 test "engine reports connection metadata through handles" {
@@ -155,8 +155,8 @@ test "engine receive windows stay within the configured budget" {
 }
 
 fn standaloneEngine(seed: u8, engine_limits: Engine.Limits) !Engine {
-    const host = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{seed}));
-    var ctx = try tls.Context.init(&host, now_unix, [_]u8{seed} ** 8);
+    const host = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{seed}));
+    var ctx = try tls.Context.init(&host, now_unix, @as([8]u8, @splat(seed)));
     errdefer ctx.deinit();
     return Engine.init(std.testing.allocator, .{
         .tls = ctx,

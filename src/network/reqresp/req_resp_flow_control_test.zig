@@ -48,7 +48,7 @@ fn pumpRawServer(setup: *Pair, comptime reply: RawReply) !usize {
 
 fn replyMetadataEarly(setup: *Pair, stream: Engine.StreamHandle) !void {
     var out: [256]u8 = undefined;
-    const metadata = [_]u8{5} ** ct.altair.MetaDataV2.fixed_size;
+    const metadata = @as([ct.altair.MetaDataV2.fixed_size]u8, @splat(5));
     const chunk = try codec.encodeChunk(0, null, &metadata, &out);
     try std.testing.expectEqual(chunk.len, try setup.shared.pair.server.write(stream, chunk, true));
 }
@@ -80,7 +80,7 @@ fn finishAfterNotification(delay_ms: u64) !void {
     var setup: Pair = .{};
     try setup.init(.{}, .{});
     defer setup.deinit();
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     _ = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
     try waitForRequest(&setup);
@@ -165,7 +165,7 @@ test "reqresp holds the next chunk until the host consumes the previous one" {
     defer std.testing.allocator.free(sink);
     var request_storage_10: [24]u8 = undefined;
     _ = try requestBlocks(&setup, &request_storage_10, 2, sink);
-    const blocks = [2][3_000]u8{ [_]u8{1} ** 3_000, [_]u8{2} ** 3_000 };
+    const blocks = [2][3_000]u8{ @as([3_000]u8, @splat(1)), @as([3_000]u8, @splat(2)) };
     var held: ?reqresp.RequestHandle = null;
     var chunks: u32 = 0;
     var served = false;
@@ -242,7 +242,7 @@ test "reqresp decodes response bytes that arrive with the multistream echo" {
         .{},
         setup.shared.pair.now,
     );
-    const expected = [_]u8{5} ** ct.altair.MetaDataV2.fixed_size;
+    const expected = @as([ct.altair.MetaDataV2.fixed_size]u8, @splat(5));
     const leftover = try expectSingleChunk(&setup, replyMetadataEarly, &expected);
     try std.testing.expect(leftover > 0);
 }
@@ -289,7 +289,7 @@ test "reqresp retires a consumed terminal stream without FIN or event space" {
     var pair: Pair = .{};
     try pair.init(.{}, .{});
     defer pair.deinit();
-    var request_bytes: [8]u8 = [_]u8{0} ** 8;
+    var request_bytes: [8]u8 = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     const h = try pair.shared.client.control_reqresp.request(
         &pair.shared.pair.client,
@@ -338,7 +338,7 @@ test "reqresp refuses serving actions until the request notification is delivere
     var setup: Pair = .{};
     try setup.init(.{}, .{});
     defer setup.deinit();
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     setup.server_event_capacity = 0;
     _ = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
@@ -393,7 +393,7 @@ test "reqresp narrowed chunks retire without FIN after a host pause" {
     const reply = try std.testing.allocator.alloc(u8, ct.deneb.SignedBeaconBlock.min_size);
     defer std.testing.allocator.free(reply);
     @memset(reply, 0);
-    const handle = try setup.shared.client.reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .blocks_by_root_v2, &([_]u8{0} ** 32), sink, .{ .expected_chunks = 1 }, setup.shared.pair.now);
+    const handle = try setup.shared.client.reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .blocks_by_root_v2, &(@as([32]u8, @splat(0))), sink, .{ .expected_chunks = 1 }, setup.shared.pair.now);
     var held = false;
     for (0..30) |_| {
         try setup.pumpOnce();

@@ -43,16 +43,16 @@ pub fn writeCounters(g: *const Gossipsub, w: *prom.Encoder) prom.Error!void {
         .name = "gossipsub_iwant_rcv_dont_have_msgids_total",
         .kind = .counter,
         .help = "Requested IWANT message IDs absent from history",
-    }, g.iwant_outcomes[@intFromEnum(IwantOutcome.miss)]);
+    }, g.iwant_outcomes[@backingInt(IwantOutcome.miss)]);
     const iwant = try w.family(.{
         .name = "gossipsub_iwant_known_msgids_total",
         .kind = .counter,
         .help = "Requested IWANT message IDs present in history by response outcome",
         .labels = &.{"outcome"},
     });
-    inline for (std.meta.fields(IwantOutcome)) |outcome| {
-        if (comptime outcome.value != @intFromEnum(IwantOutcome.miss))
-            try iwant.sample(.{outcome.name}, g.iwant_outcomes[outcome.value]);
+    inline for (comptime std.enums.values(IwantOutcome)) |outcome| {
+        if (comptime @backingInt(outcome) != @backingInt(IwantOutcome.miss))
+            try iwant.sample(.{@tagName(outcome)}, g.iwant_outcomes[@backingInt(outcome)]);
     }
     try w.scalar(.{
         .name = "gossipsub_iwant_promise_broken",

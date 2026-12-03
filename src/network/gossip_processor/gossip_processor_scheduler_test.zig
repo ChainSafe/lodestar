@@ -49,7 +49,7 @@ fn verify(table: *const p.GossipProcessor) !void {
         var count: usize = 0;
         for (0..table.cells.len) |_| {
             if (next == lists.none) break;
-            try t.expectEqual(state, @intFromEnum(table.cells[next].state));
+            try t.expectEqual(state, @backingInt(table.cells[next].state));
             next = table.cells[next].state_link.next;
             count += 1;
         }
@@ -164,7 +164,7 @@ test "gossip scheduler indexes survive bounded randomized lifecycle interleaving
         if (step % 13 == 0) table.expire(now + 1);
         table.finish(&batch);
         for (kinds) |selected| {
-            const queue = table.queues[@intFromEnum(selected)][@intFromEnum(p.GossipProcessor.State.delivered)];
+            const queue = table.queues[@backingInt(selected)][@backingInt(p.GossipProcessor.State.delivered)];
             if (queue.head != lists.none and step % 4 != 0) _ = table.report(.{ .index = @intCast(queue.head), .generation = table.cells[queue.head].generation }, .accept, now);
         }
         for (0..p.GossipProcessor.batch_max) |_| table.retire(table.nextCompletion() orelse break);
@@ -236,7 +236,7 @@ test "gossip dependency waiting room belongs to the peer generation" {
         try t.expect(table.classify(token.*, false));
         try t.expectEqual(p.GossipProcessor.State.waiting, table.get(token.*).?.state);
     }
-    const kind = @intFromEnum(Kind.beacon_attestation);
+    const kind = @backingInt(Kind.beacon_attestation);
     try t.expectEqual(@as(u16, 1), table.sources[0].waiting[kind]);
     table.retire(tokens[0]);
     try t.expectEqual(@as(u16, 1), table.sources[0].waiting[kind]);
@@ -257,7 +257,7 @@ test "gossip scheduler prefilter permits replacement only for eligible queued ki
     try t.expectEqual(newest, batch.tokens[0]);
     table.finish(&batch);
     // Protect delivered execution and copying simultaneously.
-    table.execution[@intFromEnum(Kind.beacon_attestation)].items = 2;
+    table.execution[@backingInt(Kind.beacon_attestation)].items = 2;
     const copying = table.claimDemand(2, .{ .items = 1 });
     try t.expectEqual(oldest, copying.tokens[0]);
     try t.expect(!table.checkAdmissionCapacity(.beacon_attestation, 1));
@@ -276,7 +276,7 @@ test "gossip readiness reports checks and executable urgent and ordinary jobs" {
     defer table.deinit();
     defer table.close();
     const Work = p.GossipProcessor.Work;
-    table.execution[@intFromEnum(Kind.data_column_sidecar)].items = 1;
+    table.execution[@backingInt(Kind.data_column_sidecar)].items = 1;
     try t.expectEqual(Work{}, table.readiness());
     _ = try add(&table, .voluntary_exit, 1, .{});
     try t.expectEqual(Work{ .ordinary = true }, table.readiness());

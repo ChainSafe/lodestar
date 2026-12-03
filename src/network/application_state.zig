@@ -167,7 +167,7 @@ pub const State = struct {
             const set = &subscriptions[count];
             set.* = .{ .digest = boundary.digest };
             for (topic.rules, 0..) |rule, k| {
-                const kind: topics.Kind = @enumFromInt(k);
+                const kind: topics.Kind = @fromBackingInt(@intCast(k));
                 for (0..rule.count) |subnet| {
                     const subscribed = switch (kind) {
                         .beacon_attestation => att & (@as(u64, 1) << @intCast(subnet)) != 0,

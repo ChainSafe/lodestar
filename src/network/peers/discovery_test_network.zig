@@ -22,7 +22,7 @@ pub fn io(self: *Network) std.Io {
         value.randomSecure = entropy;
         value.netBindIp = bind;
         value.netClose = close;
-        value.netSend = send;
+        value.operate = send;
         value.batchAwaitConcurrent = receive;
         value.batchCancel = cancel;
         break :blk value;
@@ -56,9 +56,9 @@ fn bind(userdata: ?*anyopaque, address: *const std.Io.net.IpAddress, options: st
     return error.SystemResources;
 }
 
-fn close(userdata: ?*anyopaque, handles: []const std.Io.net.Socket.Handle) void {
+fn close(userdata: ?*anyopaque, sockets: []const std.Io.net.Socket) void {
     const self = context(userdata);
-    for (handles) |handle| self.liveSocket(handle).* = .{};
+    for (sockets) |socket| self.liveSocket(socket.handle).* = .{};
 }
 
 fn liveSocket(self: *Network, handle: std.Io.net.Socket.Handle) *Socket {
@@ -68,9 +68,11 @@ fn liveSocket(self: *Network, handle: std.Io.net.Socket.Handle) *Socket {
     return result;
 }
 
-fn send(userdata: ?*anyopaque, handle: std.Io.net.Socket.Handle, messages: []std.Io.net.OutgoingMessage, _: std.Io.net.SendFlags) struct { ?std.Io.net.Socket.SendError, usize } {
+fn send(userdata: ?*anyopaque, operation: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
+    if (operation != .net_send) return std.Io.failingOperate(userdata, operation);
     const self = context(userdata);
-    const from = self.liveSocket(handle).address.?;
+    const messages = operation.net_send.messages;
+    const from = self.liveSocket(operation.net_send.socket_handle).address.?;
     assert(messages.len <= 32);
     for (messages) |message| {
         assert(message.data_len <= 1280);
@@ -87,7 +89,7 @@ fn send(userdata: ?*anyopaque, handle: std.Io.net.Socket.Handle, messages: []std
             break;
         }
     }
-    return .{ null, messages.len };
+    return .{ .net_send = .{ null, messages.len } };
 }
 
 fn receive(userdata: ?*anyopaque, batch: *std.Io.Batch, _: std.Io.Timeout) std.Io.Batch.AwaitConcurrentError!void {

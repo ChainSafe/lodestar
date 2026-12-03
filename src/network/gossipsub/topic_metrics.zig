@@ -36,29 +36,29 @@ pub fn write(g: *const Gossipsub, digest: [4]u8, w: *prom.Encoder) prom.Error!vo
                 const fork = boundary.fork orelse continue;
                 var label_buffer: [48]u8 = undefined;
                 const boundary_label = std.fmt.bufPrint(&label_buffer, "{s}_{d}", .{ @tagName(fork), boundary.epoch }) catch unreachable;
-                inline for (std.meta.fields(policy.Kind)) |kind| {
-                    const selected_suffix = comptime switch (@as(policy.Kind, @enumFromInt(kind.value))) {
+                inline for (comptime std.enums.values(policy.Kind)) |kind| {
+                    const selected_suffix = comptime switch (@as(policy.Kind, kind)) {
                         .beacon_attestation => "beacon_attestation_subnet",
                         .sync_committee => "sync_committee_subnet",
                         .data_column_sidecar => "data_column_subnet",
                         else => "type",
                     };
                     if (comptime !std.mem.eql(u8, suffix, selected_suffix)) continue;
-                    const count = boundary.rules[kind.value].count;
+                    const count = boundary.rules[@backingInt(kind)].count;
                     var total: usize = 0;
                     for (0..count) |subnet| {
-                        const ordinal = starts[kind.value] + subnet;
+                        const ordinal = starts[@backingInt(kind)] + subnet;
                         const value: usize = if (comptime std.mem.eql(u8, group, "mesh")) mesh[ordinal] else overlay.subscribers(@intCast(ordinal)).count();
                         if (comptime std.mem.eql(u8, suffix, "type")) {
                             total += value;
                         } else {
                             var subnet_buffer: [5]u8 = undefined;
-                            const label = std.fmt.bufPrint(&subnet_buffer, if (kind.value == @intFromEnum(policy.Kind.beacon_attestation)) "{d:0>2}" else "{d}", .{subnet}) catch unreachable;
+                            const label = std.fmt.bufPrint(&subnet_buffer, if (@backingInt(kind) == @backingInt(policy.Kind.beacon_attestation)) "{d:0>2}" else "{d}", .{subnet}) catch unreachable;
                             try metric.sample(.{ label, boundary_label }, value);
                         }
                     }
                     if (comptime std.mem.eql(u8, suffix, "type")) {
-                        if (count > 0) try metric.sample(.{ kind.name, boundary_label }, total);
+                        if (count > 0) try metric.sample(.{ @tagName(kind), boundary_label }, total);
                     }
                 }
             }
@@ -73,11 +73,11 @@ pub fn write(g: *const Gossipsub, digest: [4]u8, w: *prom.Encoder) prom.Error!vo
         });
         for (ns.boundaries, ns.offsets, 0..) |*boundary, starts, index| {
             if (!visible.isSet(index)) continue;
-            inline for (std.meta.fields(policy.Kind)) |kind| {
-                for (0..boundary.rules[kind.value].count) |subnet| {
-                    const ordinal = starts[kind.value] + subnet;
+            inline for (comptime std.enums.values(policy.Kind)) |kind| {
+                for (0..boundary.rules[@backingInt(kind)].count) |subnet| {
+                    const ordinal = starts[@backingInt(kind)] + subnet;
                     var name: [gossip.topic.topic_max_len]u8 = undefined;
-                    const topic = gossip.topic.buildCanonical(.{ .digest = boundary.digest, .name = .{ .kind = @enumFromInt(kind.value), .subnet = @intCast(subnet) } }, &name);
+                    const topic = gossip.topic.buildCanonical(.{ .digest = boundary.digest, .name = .{ .kind = kind, .subnet = @intCast(subnet) } }, &name);
                     try metric.sample(.{topic}, if (comptime std.mem.eql(u8, group, "mesh")) mesh[ordinal] else if (comptime std.mem.eql(u8, group, "topic")) overlay.subscribers(@intCast(ordinal)).count() else @intFromBool(subscribed.isSet(ordinal)));
                 }
             }

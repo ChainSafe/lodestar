@@ -32,7 +32,7 @@ const Fixture = struct {
     fn initWith(boundaries: []const policy.Boundary, discovery: ?NetworkCore.DiscoveryOptions) !Fixture {
         const node = try std.testing.allocator.create(NetworkCore);
         errdefer std.testing.allocator.destroy(node);
-        const key = try KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{93}));
+        const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{93}));
         var options = core_test.networkOptions(&key);
         if (boundaries.len > 0) options.resolved.core.protocols.gossipsub.topic_policy = boundaries;
         options.startup.discovery = discovery;
@@ -298,26 +298,26 @@ test "metrics read owner counters exactly without consuming them" {
     const node = f.node;
     node.counters.transport_failures = std.math.maxInt(u64);
     node.peer_manager.control.counters.closed[0] = 17;
-    node.protocols.control_reqresp.protocol_counters[@intFromEnum(protocol.status_v1)].outgoing = 4;
-    node.protocols.control_reqresp.protocol_counters[@intFromEnum(protocol.status_v2)].outgoing = 5;
-    node.protocols.control_reqresp.protocol_counters[@intFromEnum(protocol.status_v1)].outgoing_opened = 3;
-    node.protocols.control_reqresp.protocol_counters[@intFromEnum(protocol.status_v2)].outgoing_opened = 4;
-    node.protocols.control_reqresp.protocol_counters[@intFromEnum(protocol.status_v1)].outgoing_closed = 2;
-    node.protocols.control_reqresp.protocol_counters[@intFromEnum(protocol.status_v2)].outgoing_closed = 1;
-    node.protocols.reqresp.outgoing_error_reasons[@intFromEnum(ErrorReason.REQUEST_ERROR_DIAL_ERROR)] = 2;
-    node.protocols.control_reqresp.outgoing_error_reasons[@intFromEnum(ErrorReason.REQUEST_ERROR_DIAL_TIMEOUT)] = 3;
-    node.protocols.control_reqresp.protocol_counters[@intFromEnum(protocol.status_v1)].admission_refusals[@intFromEnum(AdmissionRefusal.peer_quota)] = 2;
-    node.protocols.control_reqresp.protocol_counters[@intFromEnum(protocol.status_v2)].admission_refusals[@intFromEnum(AdmissionRefusal.global_quota)] = 3;
-    node.protocols.control_reqresp.protocol_counters[@intFromEnum(protocol.status_v2)].admission_refusals[@intFromEnum(AdmissionRefusal.connection_capacity)] = 7;
-    node.protocols.control_reqresp.protocol_counters[@intFromEnum(protocol.status_v1)].outgoing_time.observe(100);
-    node.protocols.control_reqresp.protocol_counters[@intFromEnum(protocol.status_v2)].outgoing_time.observe(200);
-    node.protocols.reqresp.protocol_counters[@intFromEnum(protocol.blocks_by_range_v2)].outgoing = 6;
+    node.protocols.control_reqresp.protocol_counters[@backingInt(protocol.status_v1)].outgoing = 4;
+    node.protocols.control_reqresp.protocol_counters[@backingInt(protocol.status_v2)].outgoing = 5;
+    node.protocols.control_reqresp.protocol_counters[@backingInt(protocol.status_v1)].outgoing_opened = 3;
+    node.protocols.control_reqresp.protocol_counters[@backingInt(protocol.status_v2)].outgoing_opened = 4;
+    node.protocols.control_reqresp.protocol_counters[@backingInt(protocol.status_v1)].outgoing_closed = 2;
+    node.protocols.control_reqresp.protocol_counters[@backingInt(protocol.status_v2)].outgoing_closed = 1;
+    node.protocols.reqresp.outgoing_error_reasons[@backingInt(ErrorReason.REQUEST_ERROR_DIAL_ERROR)] = 2;
+    node.protocols.control_reqresp.outgoing_error_reasons[@backingInt(ErrorReason.REQUEST_ERROR_DIAL_TIMEOUT)] = 3;
+    node.protocols.control_reqresp.protocol_counters[@backingInt(protocol.status_v1)].admission_refusals[@backingInt(AdmissionRefusal.peer_quota)] = 2;
+    node.protocols.control_reqresp.protocol_counters[@backingInt(protocol.status_v2)].admission_refusals[@backingInt(AdmissionRefusal.global_quota)] = 3;
+    node.protocols.control_reqresp.protocol_counters[@backingInt(protocol.status_v2)].admission_refusals[@backingInt(AdmissionRefusal.connection_capacity)] = 7;
+    node.protocols.control_reqresp.protocol_counters[@backingInt(protocol.status_v1)].outgoing_time.observe(100);
+    node.protocols.control_reqresp.protocol_counters[@backingInt(protocol.status_v2)].outgoing_time.observe(200);
+    node.protocols.reqresp.protocol_counters[@backingInt(protocol.blocks_by_range_v2)].outgoing = 6;
     node.protocols.gossipsub.messages.storage_refusals[0] = 11;
     node.peer_manager.selection.deficits.outbound = 7;
     const original = node.peer_manager.counters;
     const output = try f.render();
     try contains(output, "lodestar_network_transport_failures_total 18446744073709551615\n");
-    const closed = @tagName(@as(types.DisconnectReason, @enumFromInt(0)));
+    const closed = @tagName(@as(types.DisconnectReason, @fromBackingInt(@intCast(0))));
     var line: [128]u8 = undefined;
     const closes = try std.fmt.bufPrint(&line, "lodestar_peer_closes_total{{reason=\"{s}\"}} 17\n", .{closed});
     try contains(output, closes);
@@ -561,7 +561,7 @@ test "metrics report the kernel's buffer sizes and drops for every UDP socket" {
 test "metrics label redials after a health close in the dial retries contract series" {
     var f = try Fixture.init(&.{});
     defer f.deinit();
-    f.node.peer_manager.dialing.retries[@intFromEnum(types.DialFailure.health)] = 2;
+    f.node.peer_manager.dialing.retries[@backingInt(types.DialFailure.health)] = 2;
     try contains(try f.render(), "lodestar_peer_dial_retries_total{previous=\"health\"} 2\n");
 }
 
@@ -569,7 +569,7 @@ test "metrics export cumulative dial time by outcome in seconds" {
     var f = try Fixture.init(&.{});
     defer f.deinit();
     const dialing = &f.node.peer_manager.dialing;
-    const connected = @intFromEnum(types.DialOutcome.connected);
+    const connected = @backingInt(types.DialOutcome.connected);
     dialing.durations[connected].observe(180);
     dialing.outcomes[connected] = 1;
     for (0..2) |_| {
@@ -592,7 +592,7 @@ test "metrics export cumulative discovery lookups and datagram rejections" {
     coordinator.counters.lookup_time.observe(2_500);
     coordinator.counters.lookup_time.observe(7_500);
     const d = @import("discv5");
-    coordinator.datagram_rejections[@intFromEnum(d.types.RejectReason.invalid_handshake)] = 3;
+    coordinator.datagram_rejections[@backingInt(d.types.RejectReason.invalid_handshake)] = 3;
     _ = coordinator.consume(&.{ .datagram = .{ .rejected = .record_admission_limited } }, &.{}, &.{});
     _ = coordinator.consume(&.{ .datagram = .{ .rejected = .admission_limited } }, &.{}, &.{});
     const output = try f.render();
@@ -657,11 +657,11 @@ test "metrics export gossip message, mesh change, penalty and promise counters t
     const peer = gossip_test.addPeer(g, .{ .index = 0, .generation = 1 }, .v1_2).?;
     const topic = g.overlay.peerSubscription(&g.overlayContext(0), peer.index, name, true).?;
     g.overlay.onGraft(&g.overlayContext(0), topic, peer.index);
-    const counts = &g.topic_metrics.counts[@intFromEnum(policy.Kind.beacon_block)];
+    const counts = &g.topic_metrics.counts[@backingInt(policy.Kind.beacon_block)];
     counts.received = 5;
     counts.duplicate = 2;
     g.topic_metrics.counts[policy.kind_count].published = std.math.maxInt(u64);
-    g.peers.scores.penalties[@intFromEnum(score.Penalty.graft_flood)] = 6;
+    g.peers.scores.penalties[@backingInt(score.Penalty.graft_flood)] = 6;
     g.recovery.armed = 9;
     const expected = [_][]const u8{
         "gossipsub_msg_received_prevalidation_total{topic=\"beacon_block\"} 5\n",

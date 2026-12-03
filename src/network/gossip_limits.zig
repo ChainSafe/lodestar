@@ -38,8 +38,8 @@ comptime {
     std.debug.assert(priority.len == kind_count);
     var seen = std.StaticBitSet(kind_count).empty;
     for (priority) |kind| {
-        std.debug.assert(!seen.isSet(@intFromEnum(kind)));
-        seen.set(@intFromEnum(kind));
+        std.debug.assert(!seen.isSet(@backingInt(kind)));
+        seen.set(@backingInt(kind));
     }
 }
 

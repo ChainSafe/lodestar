@@ -49,7 +49,7 @@ test "command identities never wrap" {
 }
 
 test "authenticated connect completion latches before a later close in the borrowed batch" {
-    const key = try n.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{2}));
+    const key = try n.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{2}));
     const peer = n.PeerId.fromPublicKey(&key.publicKey());
     const handle: n.Handle = .{ .index = 3, .generation = 7 };
     const events = [_]n.Event{

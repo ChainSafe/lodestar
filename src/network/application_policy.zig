@@ -57,7 +57,7 @@ pub fn processor(boundaries: []const topics.Boundary, validators: u64) !limits.L
         const compressed_max = 32 + maximum + maximum / 6;
         result[i] = .{ .items = entry.items, .bytes = std.mem.alignForward(u32, @max(compressed_max, entry.mib * mib), 4096) };
     }
-    const att = @intFromEnum(Kind.beacon_attestation);
+    const att = @backingInt(Kind.beacon_attestation);
     const other_items = limits.items(&result) - result[att].items;
     const attesters = @ceil(@as(f64, @floatFromInt(validators)) / p.SLOTS_PER_EPOCH * 1.1);
     result[att].items = @intFromFloat(@min(@as(f64, @floatFromInt(limits.capacity_max - other_items)), @max(@as(f64, @floatFromInt(result[att].items)), attesters)));
@@ -122,7 +122,7 @@ const plan: [limits.kind_count]Plan = blk: {
         .{ Kind.proposer_preferences, 128, 1, 1, 1 },
         .{ Kind.inclusion_list, 128, 2, 2, 1 },
     };
-    for (entries) |entry| result[@intFromEnum(entry[0])] = .{ .items = entry[1], .mib = entry[2], .execution_items = entry[3], .execution_bytes = entry[4] };
+    for (entries) |entry| result[@backingInt(entry[0])] = .{ .items = entry[1], .mib = entry[2], .execution_items = entry[3], .execution_bytes = entry[4] };
     break :blk result;
 };
 

@@ -97,7 +97,7 @@ test "route table repairs clusters longer than the probe limit" {
     var found: usize = 0;
     for (0..1_000_000) |nonce| {
         if (found == cids.len) break;
-        var raw: [16]u8 = [_]u8{0} ** 16;
+        var raw: [16]u8 = @as([16]u8, @splat(0));
         std.mem.writeInt(u64, raw[0..8], @intCast(nonce), .little);
         const cid = Cid.fromSlice(&raw);
         const desired: usize = if (found < 64) 0 else found - 63;

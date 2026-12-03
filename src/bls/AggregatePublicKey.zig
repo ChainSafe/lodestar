@@ -39,7 +39,7 @@ pub fn subtractAggregate(self: *Self, other: *const Self) void {
 pub const batch_add_max: usize = 512;
 
 /// Below this threshold, a batch costs more than adding them one at a time.
-/// Measured with `aggregatePublicKeys` on an M2 Pro, ReleaseSafe: against the one-at-a-time
+/// Measured with `aggregatePublicKeys` on an M2 Pro, `-Doptimize=safe`: against the one-at-a-time
 /// loop, batching was 5% slower at 32 keys, even at 40 and 6% faster at 48.
 const batch_add_threshold: usize = 48;
 

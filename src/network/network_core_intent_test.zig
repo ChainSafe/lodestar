@@ -144,7 +144,7 @@ const BoundaryUnion = struct {
         for (&self.entries, [_][4]u8{ @splat(0), .{ 1, 2, 3, 4 }, .{ 5, 6, 7, 8 } }) |*entry, digest| {
             entry.* = .{ .digest = digest };
             for (0..topic_policy.kind_count) |k| {
-                const kind: topic_mod.Kind = @enumFromInt(k);
+                const kind: topic_mod.Kind = @fromBackingInt(@intCast(k));
                 const count: u16 = switch (kind) {
                     .data_column_sidecar => columns,
                     .execution_payload_segment => 0,
@@ -159,7 +159,7 @@ const BoundaryUnion = struct {
 };
 
 test "core local transaction sequences no-op schedule and rollback" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{1}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{1}));
     var opts = options(&key);
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) } };
     var node: NetworkCore = undefined;
@@ -195,7 +195,7 @@ test "core local transaction sequences no-op schedule and rollback" {
 }
 
 test "core sequence exhaustion rolls back and future fork hints stay advisory" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{22}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{22}));
     var opts = options(&key);
     opts.startup.local.metadata.seq_number = std.math.maxInt(u64);
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) }, .sequence = std.math.maxInt(u64) };
@@ -220,7 +220,7 @@ test "core sequence exhaustion rolls back and future fork hints stay advisory" {
 }
 
 test "core explicit advertisement is independent and atomic" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{21}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{21}));
     var opts = options(&key);
     opts.startup.bind = .{ .ip4 = .{ .bytes = @splat(0), .port = 0 } };
     opts.startup.discovery = .{ .bind = opts.startup.bind };
@@ -246,19 +246,19 @@ test "core explicit advertisement is independent and atomic" {
     try std.testing.expectEqual(@as(u64, 0), node.localState().metadata.seq_number);
     for ([_]advertisement.Endpoints{
         .{ .ip4 = .{ 0, 1, 2, 3 }, .udp = 19000, .quic = 19001 },
-        .{ .ip6 = .{ 0xfe, 0x80 } ++ .{0} ** 13 ++ .{1}, .udp6 = 19000, .quic6 = 19001 },
+        .{ .ip6 = .{ 0xfe, 0x80 } ++ @as([13]u8, @splat(0)) ++ .{1}, .udp6 = 19000, .quic6 = 19001 },
     }) |invalid| try std.testing.expectError(error.InvalidAdvertisement, updateLocalWithEndpoints(&node, &local, .{}, invalid, now));
     const privileged: advertisement.Endpoints = .{ .ip4 = .{ 127, 0, 0, 1 }, .udp = 443, .quic = 443 };
     try std.testing.expect(try updateLocalWithEndpoints(&node, &local, .{}, privileged, now));
     try std.testing.expectEqual(@as(u16, 443), node.advertisementEndpoints().?.quic.?);
-    const ipv6: advertisement.Endpoints = .{ .ip6 = .{0} ** 15 ++ .{1}, .udp6 = 19000, .quic6 = 19001 };
+    const ipv6: advertisement.Endpoints = .{ .ip6 = @as([15]u8, @splat(0)) ++ .{1}, .udp6 = 19000, .quic6 = 19001 };
     const previous = node.localRecord().?.*;
     try std.testing.expectError(error.InvalidAdvertisement, updateLocalWithEndpoints(&node, &local, .{}, ipv6, now));
     try std.testing.expectEqualSlices(u8, previous.slice(), node.localRecord().?.slice());
 }
 
 test "core subscriptions use copied startup policy and reject atomically" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{1}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{1}));
     var opts = options(&key);
     opts.resolved.core.protocols.gossipsub.topic_policy = &topic_fixture.churn;
     opts.resolved.core.protocols.gossipsub.topic_params = @splat(.{ .params = .{ .weight = 2 } });
@@ -293,7 +293,7 @@ test "core subscriptions use copied startup policy and reject atomically" {
 test "core BPO same-fork digest transition updates status and advertisement" {
     const first: ForkEntry = .{ .digest = .{ 1, 2, 3, 4 }, .fork = .fulu };
     const second: ForkEntry = .{ .digest = .{ 5, 6, 7, 8 }, .fork = .fulu };
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{1}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{1}));
     const resolved = try configuration.resolve(.{ .gossip = .{ .topic_policy = comptime &.{topic_fixture.blocks(.{ 1, 2, 3, 4 })} }, .seed = 1, .forks = &.{ first, second }, .admission_policy = policy_fixture.config() });
     var node: NetworkCore = undefined;
     try node.init(std.testing.allocator, std.testing.io, &resolved, .{
@@ -337,7 +337,7 @@ test "core BPO same-fork digest transition updates status and advertisement" {
 }
 
 test "core request admission selector commits with validated local fork" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{23}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{23}));
     var opts = options(&key);
     opts.resolved.core.protocols.reqresp.request_fork = .gloas;
     var node: NetworkCore = undefined;
@@ -359,7 +359,7 @@ test "core request admission selector commits with validated local fork" {
 
 test "core capabilities activation rolls back all owners on rejected candidates" {
     const caps = @import("capabilities.zig");
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{24}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{24}));
     var opts = options(&key);
     opts.resolved.core.protocols.router.meshsub_versions = &.{.v1_2};
     opts.resolved.core.protocols.identify = .{ .agent = "capability-rollback" };
@@ -403,7 +403,7 @@ test "core capabilities activation rolls back all owners on rejected candidates"
 
 test "core capabilities activation commits fork BPO and copied directional values" {
     const caps = @import("capabilities.zig");
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{25}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{25}));
     var opts = options(&key);
     opts.startup.local.metadata.custody_group_count = 1;
     const quotas = admission_fixture.quotas(2048, 1000);
@@ -471,7 +471,7 @@ test "core capabilities activation commits fork BPO and copied directional value
 }
 
 test "identify advertisement follows committed endpoints and rejected updates preserve it" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{24}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{24}));
     var opts = options(&key);
     opts.resolved.core.protocols.identify = .{ .agent = "core", .addresses = &.{.{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 19009 } }} };
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) } };
@@ -494,7 +494,7 @@ test "identify advertisement follows committed endpoints and rejected updates pr
 }
 
 test "core complete local intent rejects invalid last topic atomically" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{41}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{41}));
     var opts = options(&key);
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) } };
     opts.resolved.core.protocols.identify = .{ .agent = "local-intent" };
@@ -526,7 +526,7 @@ test "core complete local intent rejects invalid last topic atomically" {
 }
 
 test "core Status-only update preserves local owners and permits a regressing head" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{44}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{44}));
     var opts = options(&key);
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) }, .sequence = std.math.maxInt(u64) };
     opts.startup.local.metadata.seq_number = std.math.maxInt(u64);
@@ -568,7 +568,7 @@ test "core Status-only update preserves local owners and permits a regressing he
 }
 
 test "core Status-only validation preserves accepted local state" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{45}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{45}));
     var opts = options(&key);
     opts.startup.local.fork = .{ .fork = .fulu, .digest = .{ 1, 2, 3, 4 } };
     opts.startup.local.status.fork_digest = opts.startup.local.fork.digest;
@@ -593,7 +593,7 @@ test "core Status-only validation preserves accepted local state" {
 }
 
 test "core local intent demand candidate sequence and stopped refusals" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{42}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{42}));
     for (0..2) |exhausted| {
         var opts = options(&key);
         opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) }, .sequence = if (exhausted == 0) std.math.maxInt(u64) else 1 };
@@ -629,7 +629,7 @@ test "core local intent demand candidate sequence and stopped refusals" {
 }
 
 test "core local intent topic demand no-op preserves Status scheduling and counters" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{43}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{43}));
     var opts = options(&key);
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) } };
     opts.resolved.core.protocols.gossipsub.topic_policy = &.{topic_fixture.full(.{ 1, 2, 3, 4 })};
@@ -675,8 +675,8 @@ test "core local intent fork BPO announcements remembered peer and event borrows
     const old = "/eth2/00000000/beacon_block/ssz_snappy";
     const active = "/eth2/01020304/beacon_block/ssz_snappy";
     const bpo = "/eth2/05060708/beacon_block/ssz_snappy";
-    const key_a = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{44}));
-    const key_b = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{45}));
+    const key_a = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{44}));
+    const key_b = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{45}));
     const pair = try std.testing.allocator.create(IntentPair);
     defer std.testing.allocator.destroy(pair);
     pair.* = .{};
@@ -793,7 +793,7 @@ test "core local intent fork BPO announcements remembered peer and event borrows
 
 test "core local intent three boundaries fit and all-column overlap refuses atomically" {
     const full = @import("gossipsub/topic_fixture.zig").full;
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{46}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{46}));
     var opts = options(&key);
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) } };
     opts.resolved.core.protocols.gossipsub.topic_policy = &.{ full(@splat(0)), full(.{ 1, 2, 3, 4 }), full(.{ 5, 6, 7, 8 }) };

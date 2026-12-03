@@ -105,7 +105,7 @@ test "core shutdown discards an undelivered request result on deinit" {
     const sink = try std.testing.allocator.alloc(u8, rr.Protocol.blocks_by_root_v2.info().response_max);
     defer std.testing.allocator.free(sink);
     defer core.deinit(setup.pair.io());
-    _ = try core.sendReqRespRequest(&setup.server.peerId(), .blocks_by_root_v2, &([_]u8{0} ** 32), sink, .{}, setup.pair.now);
+    _ = try core.sendReqRespRequest(&setup.server.peerId(), .blocks_by_root_v2, &(@as([32]u8, @splat(0))), sink, .{}, setup.pair.now);
     core.shutdown(setup.pair.now);
     try std.testing.expectEqual(.stopped, core.phase());
     try std.testing.expect(core.protocols.reqresp.pendingCounts().outbound > 0);
@@ -125,7 +125,7 @@ test "core shutdown discards retained host serving work without a release" {
     const sink = try std.testing.allocator.alloc(u8, rr.Protocol.blocks_by_root_v2.info().response_max);
     defer std.testing.allocator.free(sink);
     defer setup.client.deinit(setup.pair.io());
-    _ = try setup.client.sendReqRespRequest(&setup.server.peerId(), .blocks_by_root_v2, &([_]u8{0} ** 32), sink, .{}, setup.pair.now);
+    _ = try setup.client.sendReqRespRequest(&setup.server.peerId(), .blocks_by_root_v2, &(@as([32]u8, @splat(0))), sink, .{}, setup.pair.now);
     const core = &setup.server;
     var output: [1]rr.ReqResp.Event = undefined;
     var serving: ?rr.ReqResp.ServingHandle = null;

@@ -13,7 +13,7 @@ const lists = @import("../index_list.zig");
 const Groups = @import("groups.zig").Groups;
 const Dependencies = @import("dependencies.zig").Dependencies;
 const none = lists.none;
-const state_count = @typeInfo(State).@"enum".fields.len;
+const state_count = @typeInfo(State).@"enum".field_names.len;
 const metadata_mod = @import("metadata.zig");
 const Kind = limits_mod.Kind;
 const assert = std.debug.assert;
@@ -145,11 +145,11 @@ pub const Diagnostics = struct {
 /// Host-visible states exported per kind: queued for the host, waiting for a dependency,
 /// awaiting a host dependency check, and executing on the host.
 pub const Occupancy = enum { queued, waiting, checking, executing };
-pub const occupancy_count = @typeInfo(Occupancy).@"enum".fields.len;
+pub const occupancy_count = @typeInfo(Occupancy).@"enum".field_names.len;
 /// Why the processor refused a message: its kind's items, bytes or cells, the shared payload
 /// store, its source's share, slot or fork eligibility, or dependency waiting room.
 pub const Refusal = enum { kind_full, store_full, source_full, ineligible, dependency_full, dependency_unsearchable };
-pub const refusal_count = @typeInfo(Refusal).@"enum".fields.len;
+pub const refusal_count = @typeInfo(Refusal).@"enum".field_names.len;
 pub const Job = struct { kind: Kind, start: usize, len: usize, grouped: bool };
 pub const Batch = struct {
     tokens: [batch_max]Token = undefined,
@@ -175,7 +175,7 @@ pub fn init(backing: std.mem.Allocator, options: Options) !GossipProcessor {
     const cells = try backing.alloc(Cell, capacity);
     errdefer backing.free(cells);
     @memset(cells, .{});
-    var groups = try Groups.init(backing, limits[@intFromEnum(Kind.beacon_attestation)].items);
+    var groups = try Groups.init(backing, limits[@backingInt(Kind.beacon_attestation)].items);
     errdefer groups.deinit(backing);
     var dependencies = try Dependencies.init(backing, capacity);
     errdefer dependencies.deinit(backing);
@@ -191,15 +191,15 @@ pub fn init(backing: std.mem.Allocator, options: Options) !GossipProcessor {
             k += 1;
             end += limits[k].items;
         }
-        cell.kind = @enumFromInt(k);
-        self.queues[k][@intFromEnum(State.free)].append(cells, "state_link", @intCast(i));
+        cell.kind = @fromBackingInt(@intCast(k));
+        self.queues[k][@backingInt(State.free)].append(cells, "state_link", @intCast(i));
     }
     return self;
 }
 pub fn backingBytes(options: *const Options) usize {
     const capacity = limits_mod.items(&options.limits);
     const bytes = limits_mod.bytes(&options.limits);
-    return capacity * @sizeOf(Cell) + Groups.backingBytes(options.limits[@intFromEnum(Kind.beacon_attestation)].items) + Dependencies.backingBytes(capacity) + storage.Store.metadataBytes(capacity, bytes) + bytes / storage.page_bytes * storage.page_bytes;
+    return capacity * @sizeOf(Cell) + Groups.backingBytes(options.limits[@backingInt(Kind.beacon_attestation)].items) + Dependencies.backingBytes(capacity) + storage.Store.metadataBytes(capacity, bytes) + bytes / storage.page_bytes * storage.page_bytes;
 }
 /// All readers must have returned. Teardown may discard a delivery JavaScript could not finish.
 pub fn deinit(self: *GossipProcessor) void {
@@ -221,10 +221,10 @@ pub fn trim(self: *GossipProcessor) void {
     self.cells = &.{};
 }
 fn queue(self: *GossipProcessor, kind: Kind, state: State) *lists.List {
-    return &self.queues[@intFromEnum(kind)][@intFromEnum(state)];
+    return &self.queues[@backingInt(kind)][@backingInt(state)];
 }
 fn queueValue(self: *const GossipProcessor, kind: Kind, state: State) lists.List {
-    return self.queues[@intFromEnum(kind)][@intFromEnum(state)];
+    return self.queues[@backingInt(kind)][@backingInt(state)];
 }
 fn token(self: *const GossipProcessor, index: u32) Token {
     return .{ .index = @intCast(index), .generation = self.cells[index].generation };
@@ -240,7 +240,7 @@ fn indexOf(self: *const GossipProcessor, cell: *const Cell) u32 {
 pub fn hasCapacity(self: *const GossipProcessor, kind: Kind, len: usize) bool {
     assert(len <= payload_max);
     if (self.closed or self.order == std.math.maxInt(u64)) return false;
-    const k = @intFromEnum(kind);
+    const k = @backingInt(kind);
     const pages = storage.Store.pagesFor(len);
     if (self.used_items[k] >= self.limits[k].items or pages * storage.page_bytes > self.limits[k].bytes - self.used_bytes[k]) return false;
     return self.queueValue(kind, .free).len > 0 and pages <= self.store.free_pages and self.store.used_entries + self.store.retired_entries < self.store.entries.len;
@@ -260,11 +260,11 @@ pub fn checkAdmissionCapacity(self: *GossipProcessor, kind: Kind, len: usize) bo
     return false;
 }
 pub fn refuse(self: *GossipProcessor, kind: Kind, reason: Refusal) void {
-    self.refusals[@intFromEnum(kind)][@intFromEnum(reason)] +|= 1;
+    self.refusals[@backingInt(kind)][@backingInt(reason)] +|= 1;
 }
 /// Counts a capacity refusal against the kind's own limits, or the shared store when the kind has room.
 pub fn refuseCapacity(self: *GossipProcessor, kind: Kind, len: usize) void {
-    const k = @intFromEnum(kind);
+    const k = @backingInt(kind);
     const pages = storage.Store.pagesFor(len);
     const room = self.used_items[k] < self.limits[k].items and pages * storage.page_bytes <= self.limits[k].bytes - self.used_bytes[k] and self.queueValue(kind, .free).len > 0;
     self.refuse(kind, if (room) .store_full else .kind_full);
@@ -274,7 +274,7 @@ pub fn occupancy(self: *const GossipProcessor, kind: Kind) [occupancy_count]u64 
         self.queueValue(kind, .queued).len,
         self.queueValue(kind, .waiting).len,
         self.queueValue(kind, .needs_check).len + self.queueValue(kind, .checking).len,
-        self.executing_items[@intFromEnum(kind)],
+        self.executing_items[@backingInt(kind)],
     };
 }
 /// Source accounting and peer drops require `message.source`. Its generation must retain
@@ -284,7 +284,7 @@ pub fn capture(self: *GossipProcessor, message: *const native.Gossipsub.MessageE
     const len = message.bytes.len;
     assert(len <= payload_max and message.topic.len <= topic_max);
     if (self.closed or !self.sourceRoom(message.source, kind, len)) return error.NetworkGossipFull;
-    const k = @intFromEnum(kind);
+    const k = @backingInt(kind);
     const pages = storage.Store.pagesFor(len);
     if (self.used_items[k] >= self.limits[k].items or pages * storage.page_bytes > self.limits[k].bytes - self.used_bytes[k]) return error.NetworkGossipFull;
     const index = self.queueValue(kind, .free).head;
@@ -352,7 +352,7 @@ pub fn sourceRoom(self: *const GossipProcessor, source: ?Source, kind: Kind, len
     const limits = self.limits;
     const peer = source orelse return true;
     const usage = &self.sources[peer.index];
-    const k = @intFromEnum(kind);
+    const k = @backingInt(kind);
     const items = if (usage.generation == peer.generation) usage.items[k] else 0;
     const bytes = if (usage.generation == peer.generation) usage.bytes[k] else 0;
     const maximum = chargedBytes(@min(self.source_maximum[k], limits[k].bytes));
@@ -361,7 +361,7 @@ pub fn sourceRoom(self: *const GossipProcessor, source: ?Source, kind: Kind, len
 fn transition(self: *GossipProcessor, index: u32, state: State) void {
     const cell = &self.cells[index];
     const previous = cell.state;
-    const k = @intFromEnum(cell.kind);
+    const k = @backingInt(cell.kind);
     if (previous == .queued) {
         if (cell.group_index != none) self.groups.leave(self.cells, index, self.last_now) else self.ready[k].remove(self.cells, "ready_link", index);
     }
@@ -422,13 +422,13 @@ pub fn copyPayload(self: *const GossipProcessor, cell: *const Cell, destination:
 
 fn releasePayload(self: *GossipProcessor, cell: *Cell) void {
     if (cell.input.handle) |handle| self.store.releaseValidation(handle);
-    self.used_bytes[@intFromEnum(cell.kind)] -= storage.Store.pagesFor(cell.input.len) * storage.page_bytes;
+    self.used_bytes[@backingInt(cell.kind)] -= storage.Store.pagesFor(cell.input.len) * storage.page_bytes;
     self.diag.payloadBytes -= cell.input.len;
     cell.input = .{};
 }
 fn releaseExecution(self: *GossipProcessor, cell: *Cell) void {
     if (!cell.executing) return;
-    const k = @intFromEnum(cell.kind);
+    const k = @backingInt(cell.kind);
     self.executing_items[k] -= 1;
     self.executing_bytes[k] -= cell.execution_bytes;
     self.diag.executing -= 1;
@@ -442,13 +442,13 @@ pub fn retire(self: *GossipProcessor, handle: Token) void {
     self.releasePayload(cell);
     self.releaseExecution(cell);
     self.transition(handle.index, .free);
-    self.used_items[@intFromEnum(cell.kind)] -= 1;
+    self.used_items[@backingInt(cell.kind)] -= 1;
     if (cell.source_charge > 0) {
         const source = cell.source.?;
         const usage = &self.sources[source.index];
         if (usage.generation == source.generation) {
-            usage.items[@intFromEnum(cell.kind)] -= 1;
-            usage.bytes[@intFromEnum(cell.kind)] -= cell.source_charge;
+            usage.items[@backingInt(cell.kind)] -= 1;
+            usage.bytes[@backingInt(cell.kind)] -= cell.source_charge;
         }
     }
     const state = cell.state;
@@ -542,11 +542,11 @@ pub const Claim = struct { items: usize = batch_max, bytes: usize = batch_bytes,
 /// Whether the kind's execution limits admit `cell`.
 fn executable(self: *const GossipProcessor, cell: *const Cell) bool {
     const execution = &self.execution;
-    const k = @intFromEnum(cell.kind);
+    const k = @backingInt(cell.kind);
     return self.executing_items[k] < execution[k].items and cell.input.len <= execution[k].bytes - self.executing_bytes[k];
 }
 fn nextKind(self: *const GossipProcessor, kind: Kind) u32 {
-    const ready = self.ready[@intFromEnum(kind)];
+    const ready = self.ready[@backingInt(kind)];
     const index = if (limits_mod.newestFirst(kind)) ready.tail else ready.head;
     if (kind != .beacon_attestation or self.groups.ready.tail == none) return index;
     const group = self.groups.rows[self.groups.ready.tail].members.tail;
@@ -604,8 +604,8 @@ fn append(self: *GossipProcessor, batch: *Batch, index: u32, size: *usize, limit
     self.transition(index, .copying);
     cell.executing = true;
     cell.execution_bytes = cell.input.len;
-    self.executing_items[@intFromEnum(cell.kind)] += 1;
-    self.executing_bytes[@intFromEnum(cell.kind)] += cell.input.len;
+    self.executing_items[@backingInt(cell.kind)] += 1;
+    self.executing_bytes[@backingInt(cell.kind)] += cell.input.len;
     self.diag.executing += 1;
     self.diag.executingBytes += cell.input.len;
     batch.tokens[batch.len] = self.token(index);
@@ -652,7 +652,7 @@ pub fn classify(self: *GossipProcessor, handle: Token, available: bool) bool {
         self.cancel(cell);
         self.refuse(cell.kind, .dependency_unsearchable);
     } else {
-        const k = @intFromEnum(cell.kind);
+        const k = @backingInt(cell.kind);
         const peer_full = if (cell.source) |source|
             self.sources[source.index].generation == source.generation and self.sources[source.index].waiting[k] >= @max(1, self.limits[k].items / 4)
         else

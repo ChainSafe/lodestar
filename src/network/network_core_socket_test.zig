@@ -26,7 +26,7 @@ fn delayedRuntimeDatagram(sender: std.Io.net.Socket, address: std.Io.net.IpAddre
 
 test "core native readiness wakes for either delayed protocol socket" {
     if (!NetworkCore.wait.supported) return error.SkipZigTest;
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{31}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{31}));
     var opts = options(&key);
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) } };
     var node: NetworkCore = undefined;
@@ -60,7 +60,7 @@ test "core native readiness wakes for either delayed protocol socket" {
 
 test "core native host wake validates rollback stays attached through shutdown and preserves bytes" {
     if (!NetworkCore.wait.supported) return error.SkipZigTest;
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{32}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{32}));
     var opts = options(&key);
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) } };
     var node: NetworkCore = undefined;
@@ -99,7 +99,7 @@ test "core native host wake validates rollback stays attached through shutdown a
 
 test "core native wait source failure retains completed protocol progress" {
     if (!NetworkCore.wait.supported) return error.SkipZigTest;
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{34}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{34}));
     var opts = options(&key);
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) } };
     var node: NetworkCore = undefined;
@@ -131,7 +131,7 @@ test "core native wait source failure retains completed protocol progress" {
 
 test "core native wait honors engine timers and pending lifecycle work" {
     if (!NetworkCore.wait.supported) return error.SkipZigTest;
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{35}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{35}));
     var opts = options(&key);
     opts.resolved.limits.handshake_timeout_ms = 80;
     var node: NetworkCore = undefined;
@@ -165,8 +165,8 @@ test "core native wait honors engine timers and pending lifecycle work" {
 }
 
 test "core flushes a protocol reply in the turn that wrote it" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{36}));
-    const spoke_key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{37}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{36}));
+    const spoke_key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{37}));
     var opts = options(&key);
     var node: NetworkCore = undefined;
     try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
@@ -218,7 +218,7 @@ test "core flushes a protocol reply in the turn that wrote it" {
 }
 
 test "core beacon idle scans do not manufacture immediate deadlines" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{11}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{11}));
     const resolved = try configuration.resolve(.{ .gossip = .{ .topic_policy = comptime &.{topic_fixture.blocks(.{ 1, 2, 3, 4 })} }, .seed = 7, .forks = &.{.{ .digest = @splat(0), .fork = .phase0 }}, .admission_policy = policy_fixture.config() });
     var node: NetworkCore = undefined;
     var backing_node = std.testing.FailingAllocator.init(std.testing.allocator, .{});
@@ -241,8 +241,8 @@ test "core beacon idle scans do not manufacture immediate deadlines" {
 }
 
 test "core idle turns with pending negotiations are never due for reqresp or negotiation" {
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{38}));
-    const spoke_key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{39}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{38}));
+    const spoke_key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{39}));
     var opts = options(&key);
     var node: NetworkCore = undefined;
     try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);

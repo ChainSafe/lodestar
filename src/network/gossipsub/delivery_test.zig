@@ -152,7 +152,7 @@ test "gossip delivery bounds local preference by frames and bytes" {
     const small = store.put(.beacon_block, @splat(1), "topic", "local").?;
     const other = store.put(.beacon_block, @splat(2), "topic", "ordinary").?;
     // Larger than the 64 KiB byte run.
-    const large = store.put(.beacon_block, @splat(3), "topic", &([_]u8{9} ** (70 * 1024))).?;
+    const large = store.put(.beacon_block, @splat(3), "topic", &(@as([70 * 1024]u8, @splat(9)))).?;
     for ([_]storage.Handle{ small, other, large }) |h| {
         store.retainHistory(h);
         store.seal(h);
@@ -225,7 +225,7 @@ test "memory_safety: gossip queued handles survive payload and page reuse withou
     defer store.deinit(a);
     var queue: Queue = .{ .pool = &pool };
     defer queue.reset();
-    const old = store.put(.beacon_block, @splat(1), "topic", &([_]u8{7} ** 600)).?;
+    const old = store.put(.beacon_block, @splat(1), "topic", &(@as([600]u8, @splat(7)))).?;
     store.retainHistory(old);
     store.seal(old);
     try queue.append(&store, old, .publication, .{ .bytes = 8192 }, 1);
@@ -234,7 +234,7 @@ test "memory_safety: gossip queued handles survive payload and page reuse withou
     try std.testing.expectEqual(@as(usize, 0), store.used_entries);
     try std.testing.expectEqual(store.next.len, store.free_pages);
 
-    const fresh = store.put(.beacon_block, @splat(2), "topic", &([_]u8{9} ** 700)).?;
+    const fresh = store.put(.beacon_block, @splat(2), "topic", &(@as([700]u8, @splat(9)))).?;
     store.retainHistory(fresh);
     store.seal(fresh);
     try std.testing.expectEqual(old.index, fresh.index);
@@ -244,8 +244,8 @@ test "memory_safety: gossip queued handles survive payload and page reuse withou
     try std.testing.expectEqual(@as(usize, 1), queue.count);
     try std.testing.expectEqual(@as(usize, 700), queue.bytes);
     try std.testing.expectEqual(@as(usize, 0), queue.local_bytes);
-    try std.testing.expectEqual(@as(usize, 1), queue.ordinary_kind_entries[@intFromEnum(store.get(fresh).?.kind)]);
-    try std.testing.expectEqual(@as(usize, 700), queue.ordinary_kind_bytes[@intFromEnum(store.get(fresh).?.kind)]);
+    try std.testing.expectEqual(@as(usize, 1), queue.ordinary_kind_entries[@backingInt(store.get(fresh).?.kind)]);
+    try std.testing.expectEqual(@as(usize, 700), queue.ordinary_kind_bytes[@backingInt(store.get(fresh).?.kind)]);
     try std.testing.expectEqual(Origin.forward, complete(&queue, &store).origin);
     try std.testing.expectEqual(@as(usize, 0), queue.count);
     try std.testing.expectEqual(pool.slots.len, pool.available);
