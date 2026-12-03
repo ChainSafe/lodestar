@@ -32,6 +32,7 @@ export type PqTrafficBatch = {
  * It lives where gossip does, and holds numbers alone: what it counted is taken once a second.
  */
 export class PqTrafficObserver {
+  private readonly topics: string[];
   private readonly topicIndexes = new Map<string, number>();
   private readonly originMonoNs: bigint;
   private readonly completed: {window: number; counts: Float64Array}[] = [];
@@ -40,11 +41,13 @@ export class PqTrafficObserver {
   private lostWindows = 0;
 
   constructor(
-    private readonly topics: string[],
+    topics: string[],
     private readonly now: () => bigint = () => process.hrtime.bigint()
   ) {
-    for (const [index, topic] of topics.entries()) this.topicIndexes.set(topic, index);
-    this.current = new Float64Array(topics.length * TRAFFIC_BUCKETS * FIELDS);
+    // The fork boundaries of one fork share its topic: a blob schedule entry at the epoch of a fork is a second one
+    this.topics = Array.from(new Set(topics));
+    for (const [index, topic] of this.topics.entries()) this.topicIndexes.set(topic, index);
+    this.current = new Float64Array(this.topics.length * TRAFFIC_BUCKETS * FIELDS);
     this.originMonoNs = now();
   }
 
