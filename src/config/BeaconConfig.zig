@@ -315,9 +315,9 @@ pub fn getDomainAtEpoch(self: *const BeaconConfig, state_epoch: Epoch, domain_ty
     return self.domain_cache.get(fork_seq, domain_type);
 }
 
-pub fn getDomainForVoluntaryExit(self: *const BeaconConfig, state_epoch: Epoch, message_slot: ?Slot) !*const [32]u8 {
+pub fn getDomainForVoluntaryExit(self: *const BeaconConfig, state_epoch: Epoch, message_epoch: Epoch) !*const [32]u8 {
     if (state_epoch < self.chain.DENEB_FORK_EPOCH) {
-        return self.getDomain(state_epoch, DOMAIN_VOLUNTARY_EXIT, message_slot);
+        return self.getDomainAtEpoch(state_epoch, DOMAIN_VOLUNTARY_EXIT, message_epoch);
     } else {
         return self.domain_cache.get(.capella, DOMAIN_VOLUNTARY_EXIT);
     }
