@@ -140,12 +140,12 @@
             },
             .ssz_spec_test_version = .{
                 .type = .string,
-                .default = "v0.0.1.dev2",
+                .default = "v0.2.0",
                 .description = "SSZ generic JSON fixture tag.",
             },
             .ssz_spec_test_sha256 = .{
                 .type = .string,
-                .default = "d83a63d7dd39a843eeffbe073562d89c4e2448c85e9df0bbcee857bd9ad63d19",
+                .default = "a4431f19f99b6f153517cc53c96a0aba6e0713255e7283f795452b13ca91a776",
                 .description = "SHA-256 of the pinned SSZ fixture archive.",
             },
             .bls_spec_test_url = .{

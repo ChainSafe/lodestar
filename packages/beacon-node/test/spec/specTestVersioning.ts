@@ -14,7 +14,7 @@ export const ethereumConsensusSpecsTests = {
 };
 
 export const sszSpecTests = {
-  fixturesDir: path.join(specFixturesDir, "ssz", pinned.ssz, "fixtures", "ssz", "ssz"),
+  fixturesDir: path.join(specFixturesDir, "ssz", pinned.ssz, "fixtures"),
 };
 
 export const blsSpecTests = {

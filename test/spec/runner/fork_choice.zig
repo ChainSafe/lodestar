@@ -510,7 +510,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                 &indexed,
                 self.bls_setting.verify(),
                 error.InvalidIndexedAttestation,
-                "indexed_attestation",
+                "attestation",
                 null,
             );
             const any = @unionInit(AnyIndexedAttestation, anyIndexedAttestationVariant(fork), &indexed);
@@ -541,7 +541,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                     attestation,
                     self.bls_setting.verify(),
                     error.InvalidIndexedAttestation,
-                    "indexed_attestation",
+                    "attester_slashing.attestation",
                     null,
                 );
             }
@@ -569,10 +569,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                 indexed.attesting_indices.items.len = 1;
                 indexed.data = data.*;
                 indexed.signature = message.signature;
-                state_transition.validateIndexedPayloadAttestation(fork, self.io, state.config, state.epoch_cache, &indexed, true, null) catch |err| switch (err) {
-                    error.InvalidPayloadAttestation => return error.InvalidPayloadAttestationSignature,
-                    else => return err,
-                };
+                try state_transition.validateIndexedPayloadAttestation(fork, self.io, state.config, state.epoch_cache, &indexed, true, null);
             }
             try self.store.onPayloadAttestationMessage(data, message.validator_index, &ptc, false);
         }
