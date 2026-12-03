@@ -449,6 +449,10 @@ export class OpPool {
    * Call after finalizing
    * Prune if validator has already exited in the finalized state, so an exit included only in a block that is later
    * orphaned stays in the pool. The finalized state may be serialized bytes if it is not in memory.
+   *
+   * Exits are not pruned by fork: from Deneb the signature domain is fixed to Capella (EIP-7044), so a fork transition
+   * cannot invalidate an exit verified at a Deneb+ state. Exits verified with a pre-Capella domain before crossing into
+   * Deneb are not handled, as only chains that cross the Deneb fork are affected.
    */
   private pruneVoluntaryExits(finalizedState: IBeaconStateView | Uint8Array): void {
     for (const [key, voluntaryExit] of this.voluntaryExits.entries()) {
