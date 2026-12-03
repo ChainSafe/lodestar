@@ -1,6 +1,12 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {BUILDER_INDEX_SELF_BUILD, ForkPostGloas, ForkPreGloas, isForkPostGloas} from "@lodestar/params";
+import {
+  BUILDER_INDEX_SELF_BUILD,
+  ForkPostGloas,
+  ForkPreGloas,
+  isForkPostBellatrix,
+  isForkPostGloas,
+} from "@lodestar/params";
 import {IClock} from "@lodestar/state-transition";
 import {
   BLSPubkey,
@@ -13,9 +19,20 @@ import {
   SignedBlindedBeaconBlock,
   SignedBlockContents,
   Slot,
+  bellatrix,
+  gloas,
   isBlindedSignedBeaconBlock,
 } from "@lodestar/types";
-import {extendError, prettyBytes, prettyGweiToEth, prettyWeiToEth, toPubkeyHex, toRootHex} from "@lodestar/utils";
+import {
+  LodestarError,
+  extendError,
+  prettyBytes,
+  prettyGweiToEth,
+  prettyWeiToEth,
+  toHex,
+  toPubkeyHex,
+  toRootHex,
+} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
 import {PubkeyHex} from "../types.js";
 import {LoggerVc} from "../util/index.js";
@@ -179,7 +196,8 @@ export class BlockProposingService {
    * 1. Produce the beacon block, which commits to an execution payload bid. When self-building with
    *    the stateless flow (`payloadLocal=false`), the response also includes the full block contents
    *    (execution payload envelope, KZG proofs and blobs).
-   * 2. Sign and publish the beacon block.
+   * 2. When strict fee recipient checks are enabled, verify the builder bid or self-built payload.
+   *    Sign and publish the beacon block.
    * 3. Reveal the execution payload envelope:
    *    - Self-build: the proposer signs and publishes the envelope
    *      - Stateless (`payloadLocal=false`): envelope and blobs are already available from step 1,
@@ -266,16 +284,18 @@ export class BlockProposingService {
     const blockOrContents = blockRes.value();
     const blockMeta = blockRes.meta();
     const {executionPayloadIncluded} = blockMeta;
-    const block = executionPayloadIncluded
-      ? (blockOrContents as BlockContents<ForkPostGloas>).block
-      : (blockOrContents as BeaconBlock<ForkPostGloas>);
-    const {builderIndex} = block.body.signedExecutionPayloadBid.message;
+    const contents = executionPayloadIncluded ? (blockOrContents as BlockContents<ForkPostGloas>) : undefined;
+    const block = contents?.block ?? (blockOrContents as BeaconBlock<ForkPostGloas>);
+    const {builderIndex, feeRecipient: bidFeeRecipient} = block.body.signedExecutionPayloadBid.message;
     const isSelfBuild = builderIndex === BUILDER_INDEX_SELF_BUILD;
     if (isExecutionOnly && !isSelfBuild) {
       this.metrics?.blockProposingErrors.inc({error: "produce"});
       throw Error(
         `Block not produced as per desired builderSelection=${builderSelection} builderIndex=${builderIndex}`
       );
+    }
+    if (strictFeeRecipientCheck && !isSelfBuild) {
+      assertFeeRecipient(feeRecipient, bidFeeRecipient, this.metrics?.blockProposingErrors);
     }
     const beaconBlockRoot = this.config.getForkTypes(slot).BeaconBlock.hashTreeRoot(block);
     const blockRootHex = toRootHex(beaconBlockRoot);
@@ -289,6 +309,22 @@ export class BlockProposingService {
       blockRoot: blockRootHex,
     });
     this.metrics?.blocksProduced.inc();
+
+    const getLocalEnvelope = async (): Promise<gloas.ExecutionPayloadEnvelope> => {
+      const res = await this.api.validator.getExecutionPayloadEnvelope({slot, beaconBlockRoot}).catch((e: Error) => {
+        this.metrics?.payloadEnvelopeProposingErrors.inc({error: "produce"});
+        throw extendError(e, `Failed to get execution payload envelope slot=${slot} blockRoot=${blockRootHex}`);
+      });
+      this.logger.debug("Retrieved execution payload envelope", debugLogCtx);
+      return res.value();
+    };
+
+    let envelope = contents?.executionPayloadEnvelope;
+    if (strictFeeRecipientCheck && isSelfBuild) {
+      // A self-build bid pays zero. Check the payload recipient that receives the execution fees.
+      envelope ??= await getLocalEnvelope();
+      assertFeeRecipient(feeRecipient, envelope.payload.feeRecipient, this.metrics?.payloadEnvelopeProposingErrors);
+    }
 
     // Step 2: Sign and publish the beacon block
     const signedBlock = await this.validatorStore.signBlock(pubkey, block, slot, this.logger);
@@ -325,70 +361,29 @@ export class BlockProposingService {
     if (isSelfBuild) {
       // Self-build: proposer is responsible for building and publishing the execution payload envelope
       const flow = executionPayloadIncluded ? "stateless" : "stateful";
-      if (executionPayloadIncluded) {
-        // Stateless flow: envelope and blobs are already available from block production
-        const {executionPayloadEnvelope, kzgProofs, blobs} = blockOrContents as BlockContents<ForkPostGloas>;
-
-        // Step 3: Sign and publish the envelope with blobs and KZG proofs
-        const signedEnvelope = await this.validatorStore.signExecutionPayloadEnvelope(
-          pubkey,
-          executionPayloadEnvelope,
-          slot,
-          this.logger
-        );
-
-        (
-          await this.api.beacon
-            .publishExecutionPayloadEnvelope({
-              signedEnvelopeOrContents: {signedExecutionPayloadEnvelope: signedEnvelope, kzgProofs, blobs},
-              broadcastValidation,
-            })
-            .catch((e: Error) => {
-              this.metrics?.payloadEnvelopeProposingErrors.inc({error: "publish"});
-              throw extendError(
-                e,
-                `Failed to publish execution payload envelope slot=${slot} blockRoot=${blockRootHex} flow=${flow}`
-              );
-            })
-        ).assertOk();
-      } else {
-        // Stateful flow: fetch the envelope from the same beacon node that produced the block
-        const envelopeRes = await this.api.validator
-          .getExecutionPayloadEnvelope({
-            slot,
-            beaconBlockRoot,
+      envelope ??= await getLocalEnvelope();
+      const signedEnvelope = await this.validatorStore.signExecutionPayloadEnvelope(
+        pubkey,
+        envelope,
+        slot,
+        this.logger
+      );
+      (
+        await this.api.beacon
+          .publishExecutionPayloadEnvelope({
+            signedEnvelopeOrContents: contents
+              ? {signedExecutionPayloadEnvelope: signedEnvelope, kzgProofs: contents.kzgProofs, blobs: contents.blobs}
+              : signedEnvelope,
+            broadcastValidation,
           })
           .catch((e: Error) => {
-            this.metrics?.payloadEnvelopeProposingErrors.inc({error: "produce"});
-            throw extendError(e, `Failed to get execution payload envelope slot=${slot} blockRoot=${blockRootHex}`);
-          });
-        const envelope = envelopeRes.value();
-
-        this.logger.debug("Retrieved execution payload envelope", debugLogCtx);
-
-        // Step 3: Sign and publish the envelope, beacon node attaches blobs and KZG proofs from its cache
-        const signedEnvelope = await this.validatorStore.signExecutionPayloadEnvelope(
-          pubkey,
-          envelope,
-          slot,
-          this.logger
-        );
-
-        (
-          await this.api.beacon
-            .publishExecutionPayloadEnvelope({
-              signedEnvelopeOrContents: signedEnvelope,
-              broadcastValidation,
-            })
-            .catch((e: Error) => {
-              this.metrics?.payloadEnvelopeProposingErrors.inc({error: "publish"});
-              throw extendError(
-                e,
-                `Failed to publish execution payload envelope slot=${slot} blockRoot=${blockRootHex} flow=${flow}`
-              );
-            })
-        ).assertOk();
-      }
+            this.metrics?.payloadEnvelopeProposingErrors.inc({error: "publish"});
+            throw extendError(
+              e,
+              `Failed to publish execution payload envelope slot=${slot} blockRoot=${blockRootHex} flow=${flow}`
+            );
+          })
+      ).assertOk();
 
       this.logger.info("Published execution payload envelope", {
         ...logCtx,
@@ -427,7 +422,7 @@ export class BlockProposingService {
   };
 
   private produceBlockWrapper = async (
-    _config: ChainForkConfig,
+    config: ChainForkConfig,
     slot: Slot,
     randaoReveal: BLSSignature,
     graffiti: string | undefined,
@@ -460,8 +455,26 @@ export class BlockProposingService {
       api: "produceBlockV3",
     };
 
-    return parseProduceBlockResponse({data: res.value(), ...meta}, debugLogCtx, builderSelection);
+    const result = parseProduceBlockResponse({data: res.value(), ...meta}, debugLogCtx, builderSelection);
+    if (strictFeeRecipientCheck && feeRecipient && isForkPostBellatrix(config.getForkName(slot))) {
+      if (!result.executionPayloadBlinded) {
+        const block = result.blockContents.block as bellatrix.BeaconBlock;
+        assertFeeRecipient(feeRecipient, block.body.executionPayload.feeRecipient);
+      } else if (result.executionPayloadSource !== ProducedBlockSource.builder) {
+        // Only locally blinded headers identify the proposer fee recipient. A relay can pay by transaction.
+        assertFeeRecipient(feeRecipient, result.block.body.executionPayloadHeader.feeRecipient);
+      }
+    }
+    return result;
   };
+}
+
+function assertFeeRecipient(expected: string, recipient: Uint8Array, errors?: Metrics["blockProposingErrors"]): void {
+  const actual = toHex(recipient);
+  if (actual !== expected.toLowerCase()) {
+    errors?.inc({error: "produce"});
+    throw new LodestarError({code: "FEE_RECIPIENT_MISMATCH", expected, actual});
+  }
 }
 
 function parseProduceBlockResponse(

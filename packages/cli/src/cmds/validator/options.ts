@@ -245,7 +245,7 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
   },
 
   strictFeeRecipientCheck: {
-    description: "Enable strict checking of the validator's `feeRecipient` with the one returned by engine",
+    description: "Check the configured fee recipient before signing local proposals and, from Gloas, builder bids",
     type: "boolean",
   },
 
