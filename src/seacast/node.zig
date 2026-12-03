@@ -54,7 +54,6 @@ const Pairs = state.Pairs;
 const Peer = state.Peer;
 const PushCand = state.PushCand;
 const RelationKey = state.RelationKey;
-const RelationSet = state.RelationSet;
 const Relations = state.Relations;
 const timers_mod = @import("timers.zig");
 const Token = timers_mod.Token;
@@ -85,12 +84,6 @@ pub const no_job: u32 = std.math.maxInt(u32);
 
 /// Stale jobs one `popUnverified` disposes of before it answers.
 pub const pop_unverified_bound: usize = 32;
-
-pub const HeldSample = struct {
-    scope: GroupId,
-    group: GroupId,
-    index: u32,
-};
 
 pub const Announcers = InlineVec(PeerId, max_inline_offers);
 pub const SampleIndices = InlineVec(u32, max_bitmap_bits);
@@ -391,7 +384,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         probe_answers: PreallocMap(queue.SentKey, GroupToken),
         sampled_from: PreallocMap(struct { GroupId, PeerId }, Timestamp),
         samples_in_flight: PreallocMap(GroupId, usize),
-        held_samples: PreallocDeque(HeldSample),
+        held_samples: PreallocDeque(Ask),
         forwarded: PreallocMap(struct { NodeId, TypeId }, usize),
         rsample_asked: PreallocSet(struct { GroupId, u32, PeerId }),
         rsamples: PreallocMap(GroupId, SampleIndices),

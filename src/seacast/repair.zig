@@ -12,16 +12,13 @@ const bitmap = @import("bitmap.zig");
 const Bitmap = bitmap.Bitmap;
 const max_bitmap_bits = bitmap.max_bitmap_bits;
 const collections = @import("collections.zig");
-const InlineVec = collections.InlineVec;
 const message = @import("message.zig");
-const node_mod = @import("node.zig");
 const Have = message.Have;
 const Queued = message.Queued;
 const Want = message.Want;
 const rng_mod = @import("rng.zig");
 const state = @import("state.zig");
 const PairKey = state.PairKey;
-const PeerSet = state.PeerSet;
 const ProbeOutcome = state.ProbeOutcome;
 const Token = @import("timers.zig").Token;
 const types = @import("types.zig");
@@ -32,7 +29,6 @@ const GroupIndex = types.GroupIndex;
 const PeerId = types.PeerId;
 const RepairVerdict = types.RepairVerdict;
 const Timestamp = types.Timestamp;
-const TypeId = types.TypeId;
 const TypeParams = types.TypeParams;
 
 /// A place a rebuilt chunk fills, with the index it was rebuilt at.
@@ -817,9 +813,7 @@ pub fn Methods(comptime Self: type) type {
             const in_flight = if (self.samples_in_flight.get(scope)) |count| count.* else 0;
             if (!first and in_flight >= @max(1, self.config.sample_outstanding)) {
                 // Asked when a second-phase ask ends.
-                self.held_samples.pushBack(.{ .scope = scope, .group = group, .index = index }) catch {
-                    unreachableSample(self, group, index);
-                };
+                self.held_samples.pushBack(ask) catch unreachableSample(self, group, index);
                 return;
             }
             var asked: Sampled = .{
@@ -915,9 +909,9 @@ pub fn Methods(comptime Self: type) type {
             self.wakeSamples(&burst, now, catalog);
         }
 
-        /// Each sample held back when the pass began is looked at once, a unit of `budget`
-        /// each: one whose scope has room in flight is asked, one whose group has ended goes,
-        /// and the rest wait on at the back of the line, so that one that cannot be asked yet
+        /// Each sample held back when the pass began is taken up once, a unit of `budget` each: one
+        /// whose scope has room in flight is asked, one whose group has ended goes, and the rest
+        /// wait on at the back of the line (`askSample`), so that one that cannot be asked yet
         /// keeps none behind it waiting, whatever the budget.
         pub fn wakeSamples(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) void {
             if (self.samples_left == 0) {
@@ -929,11 +923,7 @@ pub fn Methods(comptime Self: type) type {
                 if (budget.* == 0) return;
                 budget.* -= 1;
                 const held = self.held_samples.popFront().?;
-                if (self.ended(&held.group) or self.ended(&held.scope)) continue;
-                const in_flight = if (self.samples_in_flight.get(held.scope)) |count| count.* else 0;
-                if (in_flight < @max(1, self.config.sample_outstanding)) {
-                    askSample(self, held.group, held.index, false, now, catalog);
-                } else self.held_samples.pushBack(held) catch unreachable;
+                askSample(self, held.group, held.index, false, now, catalog);
             }
         }
     };

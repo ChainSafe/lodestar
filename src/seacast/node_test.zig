@@ -380,8 +380,8 @@ test "an ended group is unsendable at once and cleared in steps" {
     try testing.expect(w.node.putPark(.{ w.policy.nodeId(2), dead }, .{ .state = .parked, .until = w.now + types.seconds(60) }));
     try testing.expect(w.node.putPark(.{ w.policy.nodeId(2), kept }, .{ .state = .parked, .until = w.now + types.seconds(60) }));
     _ = try w.node.rsamples.put(dead, .fromSlice(&.{ 1, 2 }));
-    try w.node.held_samples.pushBack(.{ .scope = dead, .group = dead, .index = 1 });
-    try w.node.held_samples.pushBack(.{ .scope = kept, .group = kept, .index = 1 });
+    try w.node.held_samples.pushBack(.init(dead, 1));
+    try w.node.held_samples.pushBack(.init(kept, 1));
     _ = try w.node.samples_in_flight.put(kept, 255);
     w.node.gossip_history.put(dead, 1);
     w.node.gossip_history.put(kept, 1);

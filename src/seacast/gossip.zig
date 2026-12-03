@@ -25,7 +25,6 @@ const types = @import("types.zig");
 const Ask = types.Ask;
 const Colour = types.Colour;
 const GroupId = types.GroupId;
-const GroupIndex = types.GroupIndex;
 const PeerId = types.PeerId;
 const Timestamp = types.Timestamp;
 

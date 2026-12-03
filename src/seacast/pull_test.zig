@@ -1022,8 +1022,8 @@ test "a budget of one, given again and again, gets through whatever the node has
     const stuck = group(50);
     const free = group(51);
     _ = try w.node.samples_in_flight.put(stuck, 1);
-    try w.node.held_samples.pushBack(.{ .scope = stuck, .group = stuck, .index = 0 });
-    try w.node.held_samples.pushBack(.{ .scope = free, .group = free, .index = 0 });
+    try w.node.held_samples.pushBack(.init(stuck, 0));
+    try w.node.held_samples.pushBack(.init(free, 0));
     w.node.samples_wake = true;
     // A group whose offers the heartbeat takes up, an index at a time.
     const held = group(70);

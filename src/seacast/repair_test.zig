@@ -952,7 +952,7 @@ test "a sample's timer asks a bounded number of the samples held back, and advan
     const waits = 12;
     for (0..waits) |tag| {
         const of = group(@intCast(100 + tag));
-        try w.node.held_samples.pushBack(.{ .scope = of, .group = of, .index = 1 });
+        try w.node.held_samples.pushBack(.init(of, 1));
     }
     w.node.samples_wake = true;
     const wait = w.node.sample_armed.get(.init(g, 3)).?;
@@ -974,8 +974,8 @@ test "a sample held back with no room in its scope keeps none behind it waiting,
     const stuck = group(50);
     const free = group(51);
     _ = try w.node.samples_in_flight.put(stuck, 1);
-    for (0..3) |index| try w.node.held_samples.pushBack(.{ .scope = stuck, .group = stuck, .index = @intCast(index) });
-    try w.node.held_samples.pushBack(.{ .scope = free, .group = free, .index = 0 });
+    for (0..3) |index| try w.node.held_samples.pushBack(.init(stuck, @intCast(index)));
+    try w.node.held_samples.pushBack(.init(free, 0));
     w.node.samples_wake = true;
     var calls: usize = 0;
     while (calls < 16 and w.node.promptDue()) : (calls += 1) _ = w.advance(0, 1);
