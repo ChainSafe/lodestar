@@ -19,6 +19,7 @@ export enum BidResult {
   noProposerPreferences = "no_proposer_preferences",
   optimisticHead = "optimistic_head",
   inactive = "inactive",
+  unknownBalance = "unknown_balance",
   lowBalance = "low_balance",
   policyDeclined = "policy_declined",
   error = "error",

@@ -128,9 +128,14 @@ export class Bidder {
 
       const {status, balance, pendingPaymentsGwei} = this.modules.getBuilderStatus();
 
-      if (status !== "active" || balance === undefined) {
+      if (status !== "active") {
         logger.warn("Builder is not active, not bidding", {...logCtx, status});
         metrics?.bids.total.inc({result: BidResult.inactive});
+        return;
+      }
+      if (balance === undefined) {
+        logger.warn("Builder balance is unknown, not bidding", logCtx);
+        metrics?.bids.total.inc({result: BidResult.unknownBalance});
         return;
       }
       if (balance < this.opts.minOperatingBalanceGwei) {
