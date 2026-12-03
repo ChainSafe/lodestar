@@ -57,7 +57,7 @@
             .hash = "zio-0.20.1-xHbVVI0wLwDgE2dXWDCWH0UfCQYEhnBYHs1Td12oAGeR",
         },
         .quiche_zig = .{
-            .url = "git+https://github.com/chainsafe/quiche-zig#59c96452403aad14e3e5a07cf46feb076a7214f6",
+            .url = "git+https://github.com/chainsafe/quiche-zig#028593dc4e9b08b5c0fb1645201268c8de08d134",
             .hash = "quiche-0.1.0-rnTCo3AmAAAHn-dyLYo-chkCpdnfTy4Yf3yoMAs1Uy3x",
         },
         .ere = .{
