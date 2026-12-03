@@ -147,6 +147,44 @@ describe("chain / rewards / blockRewards", () => {
     });
   }
 
+  it("Attester slashing with validators that are not slashable", async () => {
+    const state = generatePerfTestCachedStateAltair({vc: validatorCount, goBackOneSlot: false});
+    const block = getBlockAltair(state, {...testCases[0].opts, attestationLen: 0, syncCommitteeBitsLen: 0});
+    const [proposerSlashing] = block.message.body.proposerSlashings;
+    const [firstSlashing, secondSlashing] = block.message.body.attesterSlashings;
+
+    // The first attester slashing also covers the validator of the proposer slashing
+    const proposerSlashingIndex = proposerSlashing.signedHeader1.message.proposerIndex;
+    const firstIndices = [proposerSlashingIndex, ...firstSlashing.attestation1.attestingIndices];
+    firstSlashing.attestation1.attestingIndices = firstIndices;
+    firstSlashing.attestation2.attestingIndices = firstIndices;
+
+    // The second attester slashing covers a validator slashed before the block
+    const alreadySlashedIndex = secondSlashing.attestation1.attestingIndices[0];
+    state.validators.get(alreadySlashedIndex).slashed = true;
+    state.commit();
+
+    const {proposerSlashings, attesterSlashings} = await computeBlockRewards(
+      config,
+      block.message,
+      state as CachedBeaconStateAllForks
+    );
+
+    const postState = new BeaconStateView(state as CachedBeaconStateAllForks).stateTransition(
+      {block},
+      {
+        executionPayloadStatus: ExecutionPayloadStatus.valid,
+        dataAvailabilityStatus: DataAvailabilityStatus.Available,
+        verifyProposer: false,
+        verifySignatures: false,
+        verifyStateRoot: false,
+      },
+      {}
+    );
+
+    expect(proposerSlashings + attesterSlashings).toBe(postState.proposerRewards.slashing);
+  });
+
   // Check if `computeBlockRewards` consults reward cache in the post state first
   it("Check reward cache", async () => {
     const preState = generatePerfTestCachedStateAltair({vc: validatorCount, goBackOneSlot: false});
