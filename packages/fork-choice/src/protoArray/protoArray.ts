@@ -1393,7 +1393,8 @@ export class ProtoArray {
    *
    * Returns the ProtoNode representing the head.
    * For pre-Gloas forks, only FULL variants exist (payload embedded).
-   * For Gloas, returns an EMPTY or FULL variant, the justified EMPTY node if no descendant is viable.
+   * For Gloas, once applyScoreChanges has refreshed the best-descendant links, returns an EMPTY or FULL variant,
+   * or the justified EMPTY node if no descendant is viable.
    */
   findHead(justifiedRoot: RootHex, currentSlot: Slot): ProtoNode {
     // Get canonical node: FULL for pre-Gloas, PENDING for Gloas
