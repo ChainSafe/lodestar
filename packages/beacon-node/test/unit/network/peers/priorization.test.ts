@@ -755,6 +755,34 @@ describe("network / peers / priorization", async () => {
     expect(result.custodyGroupQueries.has(0)).toBe(false);
   });
 
+  it.each([ExcessPeerDisconnectReason.TOO_GROUPED_SUBNET, ExcessPeerDisconnectReason.FIND_BETTER_PEERS])(
+    "retains the outbound minimum when pruning for %s",
+    (reason) => {
+      const connected = peers.slice(0, 4).map((id, i) => ({
+        id,
+        direction: i === 0 ? ("outbound" as const) : ("inbound" as const),
+        status,
+        attnets: getAttnets(reason === ExcessPeerDisconnectReason.TOO_GROUPED_SUBNET && i > 0 ? [0, i] : [i]),
+        syncnets: none,
+        samplingGroups: null,
+        score: i === 0 ? -1 : 0,
+      }));
+      const result = prioritizePeers(
+        connected,
+        [],
+        [],
+        undefined,
+        {...defaultOpts, targetPeers: 3, maxPeers: 4, outboundPeersRatio: 0.25},
+        config,
+        null
+      );
+
+      const pruned = result.peersToDisconnect.get(reason);
+      expect(pruned).toHaveLength(1);
+      expect(pruned).not.toContain(peers[0]);
+    }
+  );
+
   it("uses supplied subscriber coverage without metadata", () => {
     const connectedPeers = peers.slice(0, 6).map((id) => ({
       id,
