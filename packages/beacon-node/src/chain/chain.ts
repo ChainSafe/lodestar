@@ -188,7 +188,7 @@ export class BeaconChain implements IBeaconChain {
   readonly bufferPool: BufferPool;
 
   readonly anchorStateLatestBlockSlot: Slot;
-  private readonly anchorState: IBeaconStateView;
+  private anchorState: IBeaconStateView | null;
 
   readonly bls: IBlsVerifier;
   readonly forkChoice: IForkChoice;
@@ -589,10 +589,17 @@ export class BeaconChain implements IBeaconChain {
   async init(): Promise<void> {
     await this.archiveStore.init();
     await this.loadFromDisk();
+    const {lightClientServer, anchorState} = this;
+    // The anchor state is only needed here, do not retain it for the node lifetime
+    this.anchorState = null;
     // Registries are only written once blocks are processed, so the anchor must be in place before
     // `Network.init()` starts importing
-    if (this.lightClientServer) {
-      await this.initLightClientAnchor(this.lightClientServer, this.anchorState);
+    if (lightClientServer && anchorState) {
+      try {
+        await this.initLightClientAnchor(lightClientServer, anchorState);
+      } catch (e) {
+        this.logger.error("Error initializing light client anchor", {slot: anchorState.slot}, e as Error);
+      }
     }
   }
 
