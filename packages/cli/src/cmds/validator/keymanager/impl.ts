@@ -28,6 +28,8 @@ import {parseFeeRecipient} from "../../../util/index.js";
 import {DecryptKeystoresThreadPool} from "./decryptKeystores/index.js";
 import {IPersistedKeysBackend} from "./interface.js";
 
+const ZERO_ADDRESS = "0x" + "0".repeat(40);
+
 export class KeymanagerApi implements Api {
   constructor(
     private readonly validator: Validator,
@@ -51,7 +53,11 @@ export class KeymanagerApi implements Api {
   async setFeeRecipient({pubkey, ethaddress}: FeeRecipientData): ReturnType<Api["setFeeRecipient"]> {
     this.checkIfProposerWriteEnabled();
     this.assertValidKnownPubkey(pubkey);
-    this.validator.validatorStore.setFeeRecipient(pubkey, parseFeeRecipient(ethaddress));
+    const feeRecipient = parseFeeRecipient(ethaddress);
+    if (feeRecipient === ZERO_ADDRESS) {
+      throw new ApiError(400, "Cannot specify the 0x00 fee recipient address");
+    }
+    this.validator.validatorStore.setFeeRecipient(pubkey, feeRecipient);
     this.persistedKeysBackend.writeProposerConfig(pubkey, this.validator.validatorStore.getProposerConfig(pubkey));
     return {status: 202};
   }
@@ -238,7 +244,10 @@ export class KeymanagerApi implements Api {
       }
     }
 
-    const pubkeysBytes = pubkeys.map((pubkeyHex) => fromHex(pubkeyHex));
+    // Slashing protection data must only be returned for keys with a `deleted` or `not_active` status
+    const pubkeysBytes = pubkeys
+      .filter((_, i) => statuses[i]?.status !== DeletionStatus.error)
+      .map((pubkeyHex) => fromHex(pubkeyHex));
 
     const interchangeV5 = await this.validator.exportInterchange(pubkeysBytes, {
       version: "5",

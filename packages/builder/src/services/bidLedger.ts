@@ -31,6 +31,8 @@ type MutableBidLedgerRecord = SubmittedBid & {
   identity: BidIdentity;
   /** Value of the signed bid when it is recorded, later changes to the signed bid do not affect the liability */
   valueGwei: number;
+  /** Whether the beacon node accepted the bid for publishing */
+  published: boolean;
   wonBlockRoots: Set<RootHex>;
   paymentSettled: boolean;
 };
@@ -132,6 +134,7 @@ export class BidLedger {
       signedBidRoot,
       identity,
       valueGwei,
+      published: false,
       wonBlockRoots: new Set<RootHex>(),
       paymentSettled: false,
     };
@@ -250,9 +253,30 @@ export class BidLedger {
     return total;
   }
 
+  /** Marks the bid recorded for the slot and parent as accepted by the beacon node for publishing */
+  recordBidPublished(slot: Slot, parentBlockHash: RootHex, parentBlockRoot: RootHex): void {
+    const record = this.getBid(slot, parentBlockHash, parentBlockRoot);
+    if (record !== null) {
+      record.published = true;
+    }
+  }
+
   /** Returns the signed bid recorded for the slot and parent, null if no bid was recorded for it */
   getSignedBid(slot: Slot, parentBlockHash: RootHex, parentBlockRoot: RootHex): gloas.SignedExecutionPayloadBid | null {
     return this.getBid(slot, parentBlockHash, parentBlockRoot)?.signedBid ?? null;
+  }
+
+  /**
+   * Returns the signed bid recorded for the slot and parent if the beacon node accepted it for publishing.
+   * A bid that was rejected, e.g. because the builder cannot cover it, makes a block that includes it invalid.
+   */
+  getPublishedSignedBid(
+    slot: Slot,
+    parentBlockHash: RootHex,
+    parentBlockRoot: RootHex
+  ): gloas.SignedExecutionPayloadBid | null {
+    const record = this.getBid(slot, parentBlockHash, parentBlockRoot);
+    return record?.published ? record.signedBid : null;
   }
 
   getBidsForSlot(slot: Slot): BidLedgerRecord[] {
