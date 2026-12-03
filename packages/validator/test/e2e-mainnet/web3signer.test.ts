@@ -156,6 +156,11 @@ describe("web3signer signature test", () => {
     await assertSameSignature("signVoluntaryExit", pubkeyBytes, validatorIndex, epoch, computeStartSlotAtEpoch(epoch));
   });
 
+  it("signVoluntaryExit for a pre-Capella epoch post-Deneb", async () => {
+    const currentSlot = computeStartSlotAtEpoch(config.DENEB_FORK_EPOCH);
+    await assertSameSignature("signVoluntaryExit", pubkeyBytes, validatorIndex, epoch, currentSlot);
+  });
+
   it("signExecutionPayloadEnvelope", async ({skip}) => {
     if (ForkSeq.gloas > externalSigner.supportedForkSeq) {
       skip();
