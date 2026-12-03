@@ -58,9 +58,8 @@ pub fn processBlock(
     const diag = opts.diagnostics;
     if (diag) |d| d.* = .{};
     var step: []const u8 = "processParentExecutionPayload";
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation={s} fork={s} slot={d} proposer_index={d}",
         .{ step, @tagName(fork), block.slot(), block.proposerIndex() },
     );

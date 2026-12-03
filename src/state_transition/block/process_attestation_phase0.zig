@@ -26,9 +26,8 @@ pub fn processAttestationPhase0(
     verify_signature: bool,
     diag: ?*Diagnostics,
 ) !void {
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=processAttestation slot={d} target_epoch={d}",
         .{ attestation.data.slot, attestation.data.target.epoch },
     );

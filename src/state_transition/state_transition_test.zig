@@ -428,8 +428,9 @@ test "state transition should reset diagnostics before success or allocation fai
         null,
     ));
     var buffer: [Diagnostics.max_message_len]u8 = undefined;
-    const allocation_detail = try std.fmt.bufPrint(&buffer, "{f}", .{&diagnostics.detail.?});
-    try testing.expect(std.mem.startsWith(u8, allocation_detail, "OutOfMemory operation=cloneState fork=electra block_slot="));
+    var writer = std.Io.Writer.fixed(&buffer);
+    try diagnostics.write(error.OutOfMemory, &writer);
+    try testing.expect(std.mem.startsWith(u8, writer.buffered(), "OutOfMemory operation=cloneState fork=electra block_slot="));
 
     diagnostics.detail = stale_detail;
     const post = try stateTransition(

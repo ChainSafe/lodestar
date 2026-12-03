@@ -567,9 +567,8 @@ pub const EpochTransitionCache = struct {
         switch (validators_view.inner) {
             inline else => |view| {
                 const Validators = @TypeOf(view.*).SszType;
-                errdefer |err| Diagnostics.fallback(
+                errdefer Diagnostics.fallback(
                     diag,
-                    err,
                     "operation=sync_validator_cache validators={d} limit={d}",
                     .{ validator_count, Validators.limit },
                 );
@@ -818,9 +817,8 @@ pub const EpochTransitionCache = struct {
     pub fn joinShuffling(self: *EpochTransitionCache, diag: ?*Diagnostics) !*EpochShuffling {
         var job = self.shuffling_job orelse try Diagnostics.fail(diag, error.ShufflingJobNotStarted, "cache_epoch={d}", .{self.current_epoch});
         self.shuffling_job = null;
-        errdefer |err| Diagnostics.fallback(
+        errdefer Diagnostics.fallback(
             diag,
-            err,
             "operation=shuffle_validators cache_epoch={d} active_validators={d}",
             .{ self.current_epoch, self.next_shuffling_active_indices.len },
         );

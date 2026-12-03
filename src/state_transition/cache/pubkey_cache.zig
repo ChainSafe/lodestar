@@ -357,7 +357,7 @@ pub const PubkeyCache = struct {
         index: u64,
         diag: ?*Diagnostics,
     ) !void {
-        errdefer |err| Diagnostics.fallback(diag, err, "operation=append_validator_pubkey validator_index={d} pubkey=0x{x}", .{ index, &pubkey });
+        errdefer Diagnostics.fallback(diag, "operation=append_validator_pubkey validator_index={d} pubkey=0x{x}", .{ index, &pubkey });
         const affine = try bls.PublicKey.uncompress(&pubkey);
 
         try self.lock.lock(io);

@@ -361,12 +361,14 @@ fn expectConsensusInvalid(err: anyerror) !void {
 
 pub fn expectConsensusDiagnostic(err: anyerror, diagnostics: *const state_transition.Diagnostics) !void {
     try expectConsensusInvalid(err);
-    const detail = if (diagnostics.detail) |*d| d else {
+    if (diagnostics.detail == null) {
         std.debug.print("Missing STF diagnostic for {s}\n", .{@errorName(err)});
         return error.MissingTransitionDiagnostic;
-    };
+    }
     var buffer: [state_transition.Diagnostics.max_message_len]u8 = undefined;
-    const message = try std.fmt.bufPrint(&buffer, "{f}", .{detail});
+    var writer = std.Io.Writer.fixed(&buffer);
+    try diagnostics.write(err, &writer);
+    const message = writer.buffered();
     const code = @errorName(err);
     try std.testing.expect(message.len > code.len + 1 and message[code.len] == ' ');
     try std.testing.expectEqualStrings(code, message[0..code.len]);

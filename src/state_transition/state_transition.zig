@@ -67,15 +67,14 @@ pub fn processSlots(
     const state = cached_state.state;
 
     var step: []const u8 = "readStateSlot";
-    errdefer |err| Diagnostics.fallback(diag, err, "operation={s} fork={s} target_slot={d}", .{ step, @tagName(state.forkSeq()), slot });
+    errdefer Diagnostics.fallback(diag, "operation={s} fork={s} target_slot={d}", .{ step, @tagName(state.forkSeq()), slot });
     const state_slot = try state.slot();
     if (state_slot > slot) try Diagnostics.fail(diag, error.outdatedSlot, "state_slot={d} target_slot={d}", .{ state_slot, slot });
 
     var current_slot = state_slot;
     while (current_slot < slot) {
-        errdefer |err| Diagnostics.fallback(
+        errdefer Diagnostics.fallback(
             diag,
-            err,
             "operation={s} fork={s} state_slot={d} target_slot={d}",
             .{ step, @tagName(state.forkSeq()), current_slot, slot },
         );
@@ -239,7 +238,7 @@ pub fn stateTransition(
     const block = signed_block.beaconBlock();
     const block_slot = block.slot();
     var step: []const u8 = "cloneState";
-    errdefer |err| Diagnostics.fallback(diag, err, "operation={s} fork={s} block_slot={d}", .{ step, @tagName(block.forkSeq()), block_slot });
+    errdefer Diagnostics.fallback(diag, "operation={s} fork={s} block_slot={d}", .{ step, @tagName(block.forkSeq()), block_slot });
 
     var post_cached_state = try cached_state.clone(
         allocator,

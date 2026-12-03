@@ -35,7 +35,7 @@ pub fn processSyncAggregate(
     verify_signatures: bool,
     diag: ?*Diagnostics,
 ) !void {
-    errdefer |err| Diagnostics.fallback(diag, err, "operation=processSyncAggregate epoch={d}", .{epoch_cache.epoch});
+    errdefer Diagnostics.fallback(diag, "operation=processSyncAggregate epoch={d}", .{epoch_cache.epoch});
     const committee_indices = try epoch_cache.current_sync_committee_indexed.get().getValidatorIndices();
     const sync_committee_bits = sync_aggregate.sync_committee_bits;
     const signature = sync_aggregate.sync_committee_signature;
@@ -128,7 +128,7 @@ pub fn getSyncCommitteeSignatureSet(
     participant_indices: ?[]const ValidatorIndex,
     diag: ?*Diagnostics,
 ) !?AggregatedSignatureSet {
-    errdefer |err| Diagnostics.fallback(diag, err, "operation=getSyncCommitteeSignatureSet slot={d}", .{block_slot});
+    errdefer Diagnostics.fallback(diag, "operation=getSyncCommitteeSignatureSet slot={d}", .{block_slot});
     const signature = sync_aggregate.sync_committee_signature;
 
     var participant_buf: [preset.SYNC_COMMITTEE_SIZE]ValidatorIndex = undefined;

@@ -17,7 +17,7 @@ pub fn computeSyncCommitteeRewards(
     diag: ?*Diagnostics,
 ) ![]SyncCommitteeReward {
     if (diag) |d| d.* = .{};
-    errdefer |err| Diagnostics.fallback(diag, err, "operation=compute_sync_committee_rewards epoch={d}", .{pre_state.epoch_cache.epoch});
+    errdefer Diagnostics.fallback(diag, "operation=compute_sync_committee_rewards epoch={d}", .{pre_state.epoch_cache.epoch});
     if (pre_state.state.forkSeq() == .phase0) try Diagnostics.fail(
         diag,
         error.SyncCommitteeRewardsUnsupportedFork,

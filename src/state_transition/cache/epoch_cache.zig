@@ -206,9 +206,8 @@ pub const EpochCache = struct {
         const pubkey_cache = immutable_data.pubkey_cache;
 
         const current_epoch = computeEpochAtSlot(try state.slot());
-        errdefer |err| Diagnostics.fallback(
+        errdefer Diagnostics.fallback(
             diag,
-            err,
             "operation=initialize_epoch_cache epoch={d} fork={s}",
             .{ current_epoch, @tagName(state.forkSeq()) },
         );

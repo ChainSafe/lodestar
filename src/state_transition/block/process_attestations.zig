@@ -30,9 +30,8 @@ pub fn processAttestations(
     verify_signatures: bool,
     diag: ?*Diagnostics,
 ) !void {
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=processAttestations fork={s} epoch={d} attestations={d}",
         .{ @tagName(fork), epoch_cache.epoch, attestations.len },
     );
@@ -47,7 +46,7 @@ pub fn processAttestations(
     try buildSlashingsCacheIfNeeded(allocator, state, slashings_cache);
     if (comptime fork == .phase0) {
         for (attestations, 0..) |*attestation, i| {
-            errdefer |e| Diagnostics.fallback(diag, e, "operation=attestation index={d} slot={d}", .{ i, attestation.data.slot });
+            errdefer Diagnostics.fallback(diag, "operation=attestation index={d} slot={d}", .{ i, attestation.data.slot });
             try processAttestationPhase0(
                 allocator,
                 io,

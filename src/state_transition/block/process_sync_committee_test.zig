@@ -66,10 +66,12 @@ test "process sync aggregate - sanity" {
             &diag,
         ));
         var expected: [256]u8 = undefined;
-        var actual: [256]u8 = undefined;
+        var actual_buf: [256]u8 = undefined;
+        var actual = std.Io.Writer.fixed(&actual_buf);
+        try diag.write(case.err, &actual);
         try std.testing.expectEqualStrings(
             try std.fmt.bufPrint(&expected, "{s} sync_aggregate.signature slot={d} participants=1 signing_root=0x{x}", .{ @errorName(case.err), previous_slot, &signing_root }),
-            try std.fmt.bufPrint(&actual, "{f}", .{&diag.detail.?}),
+            actual.buffered(),
         );
     }
     sync_aggregate.sync_committee_signature = signature;
@@ -195,7 +197,7 @@ test "process sync aggregate - proposer balance overflow is an error" {
         try std.testing.expect(epoch_cache.sync_participant_reward > 0);
         try std.testing.expect(epoch_cache.sync_proposer_reward > 0);
 
-        const proposer_index = try getBeaconProposer(.electra, epoch_cache, fork_state, try state.slot());
+        const proposer_index = try getBeaconProposer(.electra, epoch_cache, fork_state, try state.slot(), null);
         const committee_indices = try epoch_cache.current_sync_committee_indexed.get().getValidatorIndices();
 
         // An earlier non-participating proposer position would apply a penalty before the overflowing add.
@@ -218,6 +220,7 @@ test "process sync aggregate - proposer balance overflow is an error" {
             &test_state.cached_state.proposer_rewards,
             &sync_aggregate,
             false,
+            null,
         )) catch |err| {
             std.debug.print("case: {s}\n", .{case.name});
             return err;

@@ -33,9 +33,8 @@ pub fn processAttesterSlashing(
     verify_signature: bool,
     diag: ?*Diagnostics,
 ) !void {
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=processAttesterSlashing epoch={d} slot_1={d} slot_2={d}",
         .{ current_epoch, attester_slashing.attestation_1.data.slot, attester_slashing.attestation_2.data.slot },
     );

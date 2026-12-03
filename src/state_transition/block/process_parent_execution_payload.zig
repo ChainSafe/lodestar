@@ -27,9 +27,8 @@ pub fn processParentExecutionPayload(
     diag: ?*Diagnostics,
 ) !void {
     const bid = &block.body().inner.signed_execution_payload_bid.message;
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=process_parent_execution_payload block_slot={d} parent_hash=0x{x}",
         .{ block.slot(), &bid.parent_block_hash },
     );
@@ -80,7 +79,7 @@ pub fn applyParentExecutionPayload(
     requests: *const ForkTypes(fork).ExecutionRequests.Type,
     diag: ?*Diagnostics,
 ) !void {
-    errdefer |err| Diagnostics.fallback(diag, err, "operation=apply_parent_execution_payload fork={s}", .{@tagName(fork)});
+    errdefer Diagnostics.fallback(diag, "operation=apply_parent_execution_payload fork={s}", .{@tagName(fork)});
     try validateExecutionRequests(fork, requests, diag);
     const parent_bid = try state.inner.getReadonly("latest_execution_payload_bid");
     const parent_block_hash = (try parent_bid.getFieldRoot("block_hash")).*;
@@ -106,17 +105,17 @@ pub fn applyParentExecutionPayload(
     }
 
     for (requests.deposits.items, 0..) |*deposit, i| {
-        errdefer |err| Diagnostics.fallback(diag, err, "operation=deposits index={d} parent_slot={d}", .{ i, parent_slot });
+        errdefer Diagnostics.fallback(diag, "operation=deposits index={d} parent_slot={d}", .{ i, parent_slot });
         try processDepositRequest(fork, state, deposit);
     }
 
     for (requests.withdrawals.items, 0..) |*withdrawal, i| {
-        errdefer |err| Diagnostics.fallback(diag, err, "operation=withdrawals index={d} parent_slot={d}", .{ i, parent_slot });
+        errdefer Diagnostics.fallback(diag, "operation=withdrawals index={d} parent_slot={d}", .{ i, parent_slot });
         try processWithdrawalRequest(fork, io, config, epoch_cache, state, withdrawal, diag);
     }
 
     for (requests.consolidations.items, 0..) |*consolidation, i| {
-        errdefer |err| Diagnostics.fallback(diag, err, "operation=consolidations index={d} parent_slot={d}", .{ i, parent_slot });
+        errdefer Diagnostics.fallback(diag, "operation=consolidations index={d} parent_slot={d}", .{ i, parent_slot });
         try processConsolidationRequest(fork, io, config, epoch_cache, state, consolidation);
     }
 
@@ -124,11 +123,11 @@ pub fn applyParentExecutionPayload(
         var indexed = try IndexedBuilderState(fork).init(allocator, io, state);
         defer indexed.deinit();
         for (requests.builder_deposits.items, 0..) |*request, i| {
-            errdefer |err| Diagnostics.fallback(diag, err, "operation=builder_deposits index={d} parent_slot={d}", .{ i, parent_slot });
+            errdefer Diagnostics.fallback(diag, "operation=builder_deposits index={d} parent_slot={d}", .{ i, parent_slot });
             try processBuilderDepositRequest(fork, allocator, config, state, request, &indexed);
         }
         for (requests.builder_exits.items, 0..) |*request, i| {
-            errdefer |err| Diagnostics.fallback(diag, err, "operation=builder_exits index={d} parent_slot={d}", .{ i, parent_slot });
+            errdefer Diagnostics.fallback(diag, "operation=builder_exits index={d} parent_slot={d}", .{ i, parent_slot });
             try processBuilderExitRequest(fork, allocator, config, state, request, &indexed);
         }
     }

@@ -52,10 +52,8 @@ pub fn validateAggregatedSignatureSet(
 ) !void {
     const fmt = field ++ " slot={d} participants={d} signing_root=0x{x}";
     const args = .{ slot, set.pubkeys.len, &set.signing_root };
-    const valid = verifyAggregatedSignatureSet(set) catch |err| {
-        Diagnostics.fallback(diag, err, fmt, args);
-        return err;
-    };
+    errdefer Diagnostics.fallback(diag, fmt, args);
+    const valid = try verifyAggregatedSignatureSet(set);
     if (!valid) try Diagnostics.fail(diag, invalid, fmt, args);
 }
 

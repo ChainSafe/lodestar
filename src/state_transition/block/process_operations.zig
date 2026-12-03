@@ -39,7 +39,7 @@ pub fn processOperations(
     body: *const BeaconBlockBody(block_type, fork),
     opts: ProcessBlockOpts,
 ) !void {
-    errdefer |err| Diagnostics.fallback(opts.diagnostics, err, "operation=processOperations fork={s} epoch={d}", .{ @tagName(fork), epoch_cache.epoch });
+    errdefer Diagnostics.fallback(opts.diagnostics, "operation=processOperations fork={s} epoch={d}", .{ @tagName(fork), epoch_cache.epoch });
     if (comptime fork.gte(.gloas)) {
         inline for (.{
             .{ "proposer_slashings", preset.MAX_PROPOSER_SLASHINGS },
@@ -74,7 +74,7 @@ pub fn processOperations(
     {
         const timer = time.start(io);
         for (body.inner.proposer_slashings.items, 0..) |*proposer_slashing, i| {
-            errdefer |e| Diagnostics.fallback(opts.diagnostics, e, "operation=proposer_slashings index={d}", .{i});
+            errdefer Diagnostics.fallback(opts.diagnostics, "operation=proposer_slashings index={d}", .{i});
             try processProposerSlashing(fork, allocator, io, config, epoch_cache, state, proposer_rewards, slashings_cache, proposer_slashing, opts.verify_signature, opts.diagnostics);
         }
         try metrics.state_transition.process_operations_step.observe(
@@ -86,7 +86,7 @@ pub fn processOperations(
     {
         const timer = time.start(io);
         for (body.inner.attester_slashings.items, 0..) |*attester_slashing, i| {
-            errdefer |e| Diagnostics.fallback(opts.diagnostics, e, "operation=attester_slashings index={d}", .{i});
+            errdefer Diagnostics.fallback(opts.diagnostics, "operation=attester_slashings index={d}", .{i});
             try processAttesterSlashing(
                 fork,
                 allocator,
@@ -120,7 +120,7 @@ pub fn processOperations(
     if (comptime fork.lt(.heze)) {
         const timer = time.start(io);
         for (body.inner.deposits.items, 0..) |*deposit, i| {
-            errdefer |e| Diagnostics.fallback(opts.diagnostics, e, "operation=deposits index={d}", .{i});
+            errdefer Diagnostics.fallback(opts.diagnostics, "operation=deposits index={d}", .{i});
             try processDeposit(fork, io, config, epoch_cache, state, deposit, opts.diagnostics);
         }
         try metrics.state_transition.process_operations_step.observe(
@@ -132,7 +132,7 @@ pub fn processOperations(
     {
         const timer = time.start(io);
         for (body.inner.voluntary_exits.items, 0..) |*voluntary_exit, i| {
-            errdefer |e| Diagnostics.fallback(opts.diagnostics, e, "operation=voluntary_exits index={d}", .{i});
+            errdefer Diagnostics.fallback(opts.diagnostics, "operation=voluntary_exits index={d}", .{i});
             try processVoluntaryExit(fork, io, config, epoch_cache, state, voluntary_exit, opts.verify_signature, opts.diagnostics);
         }
         try metrics.state_transition.process_operations_step.observe(
@@ -144,7 +144,7 @@ pub fn processOperations(
     if (comptime fork.gte(.capella)) {
         const timer = time.start(io);
         for (body.inner.bls_to_execution_changes.items, 0..) |*bls_to_execution_change, i| {
-            errdefer |e| Diagnostics.fallback(opts.diagnostics, e, "operation=bls_to_execution_changes index={d}", .{i});
+            errdefer Diagnostics.fallback(opts.diagnostics, "operation=bls_to_execution_changes index={d}", .{i});
             try processBlsToExecutionChange(fork, config, state, bls_to_execution_change, opts.diagnostics);
         }
         try metrics.state_transition.process_operations_step.observe(
@@ -155,7 +155,7 @@ pub fn processOperations(
 
     if (comptime fork.gte(.gloas)) {
         for (body.inner.payload_attestations.items, 0..) |*attestation, i| {
-            errdefer |e| Diagnostics.fallback(opts.diagnostics, e, "operation=payload_attestations index={d}", .{i});
+            errdefer Diagnostics.fallback(opts.diagnostics, "operation=payload_attestations index={d}", .{i});
             try processPayloadAttestation(fork, io, config, epoch_cache, state, attestation, opts.verify_signature, opts.diagnostics);
         }
     }
@@ -166,7 +166,7 @@ pub fn processOperations(
         {
             const timer = time.start(io);
             for (execution_requests.deposits.items, 0..) |*deposit_request, i| {
-                errdefer |e| Diagnostics.fallback(opts.diagnostics, e, "operation=deposits index={d}", .{i});
+                errdefer Diagnostics.fallback(opts.diagnostics, "operation=deposits index={d}", .{i});
                 try processDepositRequest(fork, state, deposit_request);
             }
             try metrics.state_transition.process_operations_step.observe(
@@ -178,7 +178,7 @@ pub fn processOperations(
         {
             const timer = time.start(io);
             for (execution_requests.withdrawals.items, 0..) |*withdrawal_request, i| {
-                errdefer |e| Diagnostics.fallback(opts.diagnostics, e, "operation=withdrawals index={d}", .{i});
+                errdefer Diagnostics.fallback(opts.diagnostics, "operation=withdrawals index={d}", .{i});
                 try processWithdrawalRequest(fork, io, config, epoch_cache, state, withdrawal_request, opts.diagnostics);
             }
             try metrics.state_transition.process_operations_step.observe(
@@ -190,7 +190,7 @@ pub fn processOperations(
         {
             const timer = time.start(io);
             for (execution_requests.consolidations.items, 0..) |*consolidation_request, i| {
-                errdefer |e| Diagnostics.fallback(opts.diagnostics, e, "operation=consolidations index={d}", .{i});
+                errdefer Diagnostics.fallback(opts.diagnostics, "operation=consolidations index={d}", .{i});
                 try processConsolidationRequest(fork, io, config, epoch_cache, state, consolidation_request);
             }
             try metrics.state_transition.process_operations_step.observe(

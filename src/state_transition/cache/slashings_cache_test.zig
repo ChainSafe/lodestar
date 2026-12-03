@@ -111,7 +111,7 @@ test "SlashingsCache - clone creates independent copy" {
     try std.testing.expect(!cloned.isSlashed(2));
 
     // Resizing and freeing the clone must use its own allocator, not the original's.
-    try cloned.recordValidatorSlashing(10, 128);
+    try cloned.recordValidatorSlashing(10, 128, null);
     try std.testing.expect(cloned.isSlashed(128));
     try std.testing.expect(!original.isSlashed(128));
 }

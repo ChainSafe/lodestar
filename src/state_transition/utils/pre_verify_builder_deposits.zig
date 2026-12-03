@@ -39,9 +39,8 @@ pub fn preVerifyBuilderDepositsPreGloas(
     diag: ?*Diagnostics,
 ) !PreVerifyBuilderDepositsResult {
     if (diag) |d| d.* = .{};
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=pre_verify_builder_deposits fork={s} max_deposits={d}",
         .{ @tagName(state.state.forkSeq()), max_deposits },
     );

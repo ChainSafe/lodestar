@@ -25,10 +25,10 @@ pub fn processRandao(
     const epoch = epoch_cache.epoch;
     const randao_reveal = body.randaoReveal();
 
-    errdefer |err| Diagnostics.fallback(diag, err, "operation=process_randao proposer_index={d} epoch={d}", .{ proposer_idx, epoch });
+    errdefer Diagnostics.fallback(diag, "operation=process_randao proposer_index={d} epoch={d}", .{ proposer_idx, epoch });
     // verify RANDAO reveal
     if (verify_signature) {
-        errdefer |err| Diagnostics.fallback(diag, err, "operation=verify_randao proposer_index={d} epoch={d}", .{ proposer_idx, epoch });
+        errdefer Diagnostics.fallback(diag, "operation=verify_randao proposer_index={d} epoch={d}", .{ proposer_idx, epoch });
         if (!try verifyRandaoSignature(
             io,
             beacon_config,

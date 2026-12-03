@@ -41,7 +41,7 @@ pub fn processEpoch(
     diag: ?*Diagnostics,
 ) !void {
     var step: []const u8 = "process_epoch";
-    errdefer |err| Diagnostics.fallback(diag, err, "step={s} epoch={d} fork={s}", .{ step, cache.current_epoch, @tagName(fork) });
+    errdefer Diagnostics.fallback(diag, "step={s} epoch={d} fork={s}", .{ step, cache.current_epoch, @tagName(fork) });
     if (comptime fork.gte(.fulu)) {
         step = "start_proposer_lookahead_shuffling";
         try startProposerLookaheadShuffling(fork, io, epoch_cache, state, cache);

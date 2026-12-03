@@ -66,9 +66,8 @@ pub fn processDeposit(
     deposit: *const types.phase0.Deposit.Type,
     diag: ?*Diagnostics,
 ) !void {
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=process_deposit pubkey=0x{x} amount={d}",
         .{ &deposit.data.pubkey, deposit.data.amount },
     );
@@ -167,7 +166,7 @@ pub fn addValidatorToRegistry(
     amount: u64,
     diag: ?*Diagnostics,
 ) !void {
-    errdefer |err| Diagnostics.fallback(diag, err, "operation=add_validator pubkey=0x{x} amount={d}", .{ pubkey, amount });
+    errdefer Diagnostics.fallback(diag, "operation=add_validator pubkey=0x{x} amount={d}", .{ pubkey, amount });
     var validators = try state.validators();
     // add validator and balance entries
     const effective_balance = @min(

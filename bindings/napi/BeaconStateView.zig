@@ -1495,7 +1495,7 @@ pub fn processSlots(self: *BeaconStateView, slot_arg: js.Number, options: ?js.Va
         }
     }
     const post_state = cached_state.clone(allocator, .{ .transfer_cache = transfer_cache }) catch |err| {
-        st.Diagnostics.fallback(&diagnostics, err, "operation=cloneState target_slot={d}", .{slot_value});
+        st.Diagnostics.fallback(&diagnostics, "operation=cloneState target_slot={d}", .{slot_value});
         return throwStfError(&diagnostics, err);
     };
     errdefer {
@@ -1571,7 +1571,6 @@ pub fn stateTransition(
     const signed_block = AnySignedBeaconBlock.deserialize(allocator, block_type, fork_seq, bytes) catch |err| {
         st.Diagnostics.fallback(
             &diagnostics,
-            err,
             "operation=decodeBlock fork={s} block_type={s} slot={d} bytes={d}",
             .{ @tagName(fork_seq), @tagName(block_type), block_slot, bytes.len },
         );
@@ -2241,10 +2240,10 @@ fn throwStfError(diagnostics: *const st.Diagnostics, err: anyerror) anyerror {
 
 fn throwStfErrorAs(diagnostics: *const st.Diagnostics, err: anyerror, code: [:0]const u8) anyerror {
     var buffer: [st.Diagnostics.max_message_len + 1]u8 = undefined;
-    const message = if (diagnostics.detail) |*detail|
-        std.fmt.bufPrintSentinel(&buffer, "{f}", .{detail}, 0) catch unreachable
-    else
-        @errorName(err);
+    var writer = std.Io.Writer.fixed(buffer[0..st.Diagnostics.max_message_len]);
+    diagnostics.write(err, &writer) catch unreachable;
+    buffer[writer.end] = 0;
+    const message = buffer[0..writer.end :0];
     js.env().throwError(code, message) catch |js_err| return js_err;
     return error.PendingException;
 }

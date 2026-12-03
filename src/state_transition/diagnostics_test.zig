@@ -52,10 +52,12 @@ test "diagnostics should record withdrawal length mismatch" {
 
 test "fallback keeps the innermost operation and never needs an allocator" {
     var diag: Diagnostics = .{};
-    Diagnostics.fallback(&diag, error.OutOfMemory, "operation=shuffling epoch={d}", .{9});
-    Diagnostics.fallback(&diag, error.OutOfMemory, "operation=processSlots", .{});
+    Diagnostics.fallback(&diag, "operation=shuffling epoch={d}", .{9});
+    Diagnostics.fallback(&diag, "operation=processSlots", .{});
     var buf: [Diagnostics.max_message_len]u8 = undefined;
-    try std.testing.expectEqualStrings("OutOfMemory operation=shuffling epoch=9", try std.fmt.bufPrint(&buf, "{f}", .{&diag.detail.?}));
+    var writer = std.Io.Writer.fixed(&buf);
+    try diag.write(error.OutOfMemory, &writer);
+    try std.testing.expectEqualStrings("OutOfMemory operation=shuffling epoch=9", writer.buffered());
 
     try std.testing.expectError(error.BadIndex, Diagnostics.fail(null, error.BadIndex, "index={d}", .{5}));
     try std.testing.expectError(error.BadIndex, Diagnostics.fail(&diag, error.BadIndex, "index={d}", .{5}));
@@ -64,8 +66,8 @@ test "fallback keeps the innermost operation and never needs an allocator" {
 
 test "oversized diagnostics preserve the error and a bounded prefix" {
     var diag: Diagnostics = .{};
-    const long = "x" ** (2 * Diagnostics.max_message_len);
-    try std.testing.expectError(error.InvalidData, Diagnostics.fail(&diag, error.InvalidData, "input={s}", .{long}));
+    const long: [2 * Diagnostics.max_message_len]u8 = @splat('x');
+    try std.testing.expectError(error.InvalidData, Diagnostics.fail(&diag, error.InvalidData, "input={s}", .{&long}));
     var buf: [Diagnostics.max_message_len]u8 = undefined;
     const text = try std.fmt.bufPrint(&buf, "{f}", .{&diag.detail.?});
     try std.testing.expect(std.mem.startsWith(u8, text, "InvalidData input="));

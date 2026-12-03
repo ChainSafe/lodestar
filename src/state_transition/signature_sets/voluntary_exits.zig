@@ -83,7 +83,7 @@ test "getVoluntaryExitSignatureSet uses the Capella domain for the max exit epoc
 
     var signed_exit = types.phase0.SignedVoluntaryExit.default_value;
     signed_exit.message.epoch = std.math.maxInt(u64);
-    const signature_set = try getVoluntaryExitSignatureSet(std.testing.io, cached.config, cached.epoch_cache, &signed_exit);
+    const signature_set = try getVoluntaryExitSignatureSet(std.testing.io, cached.config, cached.epoch_cache, &signed_exit, null);
 
     var expected: [32]u8 = undefined;
     const domain = try cached.config.domain_cache.get(.capella, @import("constants").DOMAIN_VOLUNTARY_EXIT);

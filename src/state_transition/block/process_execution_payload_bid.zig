@@ -31,7 +31,7 @@ pub fn processExecutionPayloadBid(
     const bid = &signed_bid.message;
     const builder_index = bid.builder_index;
     const amount = bid.value;
-    errdefer |err| Diagnostics.fallback(diag, err, "operation=process_execution_payload_bid builder_index={d} bid_slot={d}", .{ builder_index, bid.slot });
+    errdefer Diagnostics.fallback(diag, "operation=process_execution_payload_bid builder_index={d} bid_slot={d}", .{ builder_index, bid.slot });
     const state_slot = try state.slot();
     const current_epoch = computeEpochAtSlot(state_slot);
     const max_blobs_per_block = config.getMaxBlobsPerBlock(current_epoch);

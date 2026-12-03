@@ -49,7 +49,7 @@ pub fn computeAttestationsRewards(
     diag: ?*Diagnostics,
 ) !AttestationsRewards {
     if (diag) |d| d.* = .{};
-    errdefer |err| Diagnostics.fallback(diag, err, "operation=compute_attestations_rewards epoch={d}", .{pre_state.epoch_cache.epoch});
+    errdefer Diagnostics.fallback(diag, "operation=compute_attestations_rewards epoch={d}", .{pre_state.epoch_cache.epoch});
     const fork = pre_state.state.forkSeq();
     if (fork == .phase0) try Diagnostics.fail(
         diag,

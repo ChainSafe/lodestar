@@ -189,7 +189,7 @@ pub fn computeBlockRewardsAny(
     diag: ?*Diagnostics,
 ) !BlockRewards {
     if (diag) |d| d.* = .{};
-    errdefer |err| Diagnostics.fallback(diag, err, "operation=compute_block_rewards fork={s} block_slot={d}", .{ @tagName(block.forkSeq()), block.slot() });
+    errdefer Diagnostics.fallback(diag, "operation=compute_block_rewards fork={s} block_slot={d}", .{ @tagName(block.forkSeq()), block.slot() });
     return switch (block.forkSeq()) {
         inline else => |f| switch (block.blockType()) {
             inline else => |bt| if (comptime (bt == .blinded and f.lt(.bellatrix)) or (bt == .blinded and f.gte(.gloas)))

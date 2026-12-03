@@ -33,9 +33,8 @@ pub fn processVoluntaryExit(
         );
     }
 
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=initiate_voluntary_exit validator_index={d} exit_epoch={d}",
         .{ signed_voluntary_exit.message.validator_index, signed_voluntary_exit.message.epoch },
     );
@@ -79,9 +78,8 @@ pub fn getVoluntaryExitValidity(
 ) !VoluntaryExitValidity {
     const voluntary_exit = signed_voluntary_exit.message;
 
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=validate_voluntary_exit validator_index={d} exit_epoch={d}",
         .{ voluntary_exit.validator_index, voluntary_exit.epoch },
     );
@@ -125,9 +123,8 @@ pub fn getVoluntaryExitValidity(
 
     // verify signature
     if (verify_signature) {
-        errdefer |err| Diagnostics.fallback(
+        errdefer Diagnostics.fallback(
             diag,
-            err,
             "operation=verify_voluntary_exit validator_index={d} exit_epoch={d}",
             .{ voluntary_exit.validator_index, voluntary_exit.epoch },
         );

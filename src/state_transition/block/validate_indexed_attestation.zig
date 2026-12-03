@@ -21,9 +21,8 @@ pub fn validateIndexedAttestation(
     comptime field: []const u8,
     diag: ?*Diagnostics,
 ) !void {
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         field ++ " slot={d} participants={d}",
         .{ indexed_attestation.data.slot, indexed_attestation.attesting_indices.items.len },
     );

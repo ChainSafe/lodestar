@@ -88,7 +88,6 @@ pub fn computeProposers(
         if (maybe_err) |err| {
             Diagnostics.fallback(
                 diag,
-                err,
                 "operation=select_proposer slot={d} active_validators={d} rounds={d}",
                 .{ slots.start_slot + i, active_indices.len, preset.SHUFFLE_ROUND_COUNT },
             );
@@ -99,9 +98,8 @@ pub fn computeProposers(
 
 pub fn getNextSyncCommitteeIndices(comptime fork: ForkSeq, allocator: Allocator, io: std.Io, state: *BeaconState(fork), active_indices: []const u32, effective_balance_increments: EffectiveBalanceIncrements, out: *[preset.SYNC_COMMITTEE_SIZE]ValidatorIndex, diag: ?*Diagnostics) !void {
     const epoch = computeEpochAtSlot(try state.slot()) + 1;
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=select_sync_committee epoch={d} active_validators={d} rounds={d}",
         .{ epoch, active_indices.len, preset.SHUFFLE_ROUND_COUNT },
     );
@@ -194,5 +192,7 @@ test "proposer selection reports the first failed slot after joining workers" {
     var expected_buf: [128]u8 = undefined;
     const expected = try std.fmt.bufPrint(&expected_buf, "InvalidIndexCount operation=select_proposer slot={d} active_validators=0 rounds={d}", .{ 2 * preset.SLOTS_PER_EPOCH, preset.SHUFFLE_ROUND_COUNT });
     var actual_buf: [128]u8 = undefined;
-    try std.testing.expectEqualStrings(expected, try std.fmt.bufPrint(&actual_buf, "{f}", .{&diag.detail.?}));
+    var actual = std.Io.Writer.fixed(&actual_buf);
+    try diag.write(error.InvalidIndexCount, &actual);
+    try std.testing.expectEqualStrings(expected, actual.buffered());
 }

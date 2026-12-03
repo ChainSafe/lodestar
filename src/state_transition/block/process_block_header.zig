@@ -18,9 +18,8 @@ pub fn processBlockHeader(
     block: *const BeaconBlock(block_type, fork),
     diag: ?*Diagnostics,
 ) !void {
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=process_block_header block_slot={d} proposer_index={d}",
         .{ block.slot(), block.proposerIndex() },
     );

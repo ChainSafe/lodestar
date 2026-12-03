@@ -40,7 +40,7 @@ pub fn loadState(
     diag: ?*Diagnostics,
 ) !MigrateStateOutput {
     if (diag) |d| d.* = .{};
-    errdefer |err| Diagnostics.fallback(diag, err, "operation=load_state seed_fork={s} bytes={d}", .{ @tagName(seed_state.forkSeq()), state_bytes.len });
+    errdefer Diagnostics.fallback(diag, "operation=load_state seed_fork={s} bytes={d}", .{ @tagName(seed_state.forkSeq()), state_bytes.len });
     const fork = try ssz_bytes.getForkFromStateBytes(config, state_bytes, diag);
     const pool = seed_state.nodePool();
 
@@ -106,7 +106,7 @@ fn loadStateForFork(
     seed_validators_bytes: ?[]const u8,
     diag: ?*Diagnostics,
 ) !MigrateStateOutput {
-    errdefer |err| Diagnostics.fallback(diag, err, "operation=load_state fork={s} bytes={d}", .{ @tagName(out_fork), state_bytes.len });
+    errdefer Diagnostics.fallback(diag, "operation=load_state fork={s} bytes={d}", .{ @tagName(out_fork), state_bytes.len });
     const ranges = try StateST.readFieldRanges(state_bytes);
 
     const validators_field_index = comptime StateST.getFieldIndex("validators");

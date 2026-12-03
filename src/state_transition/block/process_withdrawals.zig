@@ -53,9 +53,8 @@ pub fn processWithdrawals(
     const expected_withdrawals = expected_withdrawals_result.withdrawals.items;
     const num_withdrawals = expected_withdrawals.len;
 
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=process_withdrawals fork={s} withdrawals={d}",
         .{ @tagName(fork), num_withdrawals },
     );
@@ -118,7 +117,7 @@ pub fn getExpectedWithdrawals(
     withdrawals_result: *WithdrawalsResult,
     diag: ?*Diagnostics,
 ) !void {
-    errdefer |err| Diagnostics.fallback(diag, err, "operation=get_expected_withdrawals fork={s}", .{@tagName(fork)});
+    errdefer Diagnostics.fallback(diag, "operation=get_expected_withdrawals fork={s}", .{@tagName(fork)});
     if (comptime fork.gte(.gloas)) return gloas_withdrawals.getExpectedWithdrawals(fork, epoch_cache, state, withdrawals_result, diag);
 
     std.debug.assert(withdrawals_result.withdrawals.capacity == preset.MAX_WITHDRAWALS_PER_PAYLOAD);

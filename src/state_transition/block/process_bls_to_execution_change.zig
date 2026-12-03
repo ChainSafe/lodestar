@@ -21,9 +21,8 @@ pub fn processBlsToExecutionChange(
 
     try isValidBlsToExecutionChange(fork, config, state, signed_bls_to_execution_change, true, diag);
 
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=update_withdrawal_credentials validator_index={d}",
         .{address_change.validator_index},
     );
@@ -48,7 +47,7 @@ pub fn isValidBlsToExecutionChange(
 ) !void {
     const address_change = signed_bls_to_execution_change.message;
     const validator_index = address_change.validator_index;
-    errdefer |err| Diagnostics.fallback(diag, err, "operation=validate_bls_to_execution_change validator_index={d}", .{validator_index});
+    errdefer Diagnostics.fallback(diag, "operation=validate_bls_to_execution_change validator_index={d}", .{validator_index});
     var validators = try state.validators();
     const validators_len = try validators.length();
     if (validator_index >= validators_len) {
@@ -85,7 +84,7 @@ pub fn isValidBlsToExecutionChange(
     }
 
     if (verify_signature) {
-        errdefer |err| Diagnostics.fallback(diag, err, "operation=verify_bls_to_execution_change validator_index={d}", .{validator_index});
+        errdefer Diagnostics.fallback(diag, "operation=verify_bls_to_execution_change validator_index={d}", .{validator_index});
         if (!try verifyBlsToExecutionChangeSignature(config, signed_bls_to_execution_change)) {
             try Diagnostics.fail(
                 diag,

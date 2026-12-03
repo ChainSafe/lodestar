@@ -19,7 +19,7 @@ pub fn processPayloadAttestation(
     verify_signature: bool,
     diag: ?*Diagnostics,
 ) !void {
-    errdefer |err| Diagnostics.fallback(diag, err, "operation=processPayloadAttestation slot={d}", .{payload_attestation.data.slot});
+    errdefer Diagnostics.fallback(diag, "operation=processPayloadAttestation slot={d}", .{payload_attestation.data.slot});
     const data = &payload_attestation.data;
 
     var latest_block_header = try state.latestBlockHeader();

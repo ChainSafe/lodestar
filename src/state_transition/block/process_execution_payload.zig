@@ -36,9 +36,8 @@ pub fn processExecutionPayload(
         },
     };
 
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=process_execution_payload fork={s} timestamp={d} parent_hash=0x{x}",
         .{ @tagName(fork), timestamp, parent_hash },
     );

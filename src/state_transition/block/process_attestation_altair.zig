@@ -50,9 +50,8 @@ pub fn processAttestationsAltair(
     verify_signature: bool,
     diag: ?*Diagnostics,
 ) !void {
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=processAttestations fork={s} epoch={d} attestations={d}",
         .{ @tagName(fork), epoch_cache.epoch, attestations.len },
     );
@@ -87,7 +86,7 @@ pub fn processAttestationsAltair(
     defer previous_participation.deinit();
 
     for (attestations, 0..) |*attestation, i| {
-        errdefer |e| Diagnostics.fallback(diag, e, "operation=attestation index={d} slot={d}", .{ i, attestation.data.slot });
+        errdefer Diagnostics.fallback(diag, "operation=attestation index={d} slot={d}", .{ i, attestation.data.slot });
         const data = &attestation.data;
         try validateAttestation(fork, epoch_cache, state, attestation, diag);
 

@@ -27,9 +27,8 @@ pub fn processProposerSlashing(
     verify_signatures: bool,
     diag: ?*Diagnostics,
 ) !void {
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=process_proposer_slashing proposer_index={d} slot={d}",
         .{ proposer_slashing.signed_header_1.message.proposer_index, proposer_slashing.signed_header_1.message.slot },
     );
@@ -52,9 +51,8 @@ pub fn assertValidProposerSlashing(
     const header_1 = proposer_slashing.signed_header_1.message;
     const header_2 = proposer_slashing.signed_header_2.message;
 
-    errdefer |err| Diagnostics.fallback(
+    errdefer Diagnostics.fallback(
         diag,
-        err,
         "operation=validate_proposer_slashing proposer_index={d} slot={d}",
         .{ header_1.proposer_index, header_1.slot },
     );
@@ -122,9 +120,8 @@ pub fn assertValidProposerSlashing(
             diag,
         );
         for (&signature_sets, 0..) |*signature_set, index| {
-            errdefer |err| Diagnostics.fallback(
+            errdefer Diagnostics.fallback(
                 diag,
-                err,
                 "operation=verify_proposer_slashing header={d} slot={d} proposer_index={d}",
                 .{ index + 1, header_1.slot, header_1.proposer_index },
             );
