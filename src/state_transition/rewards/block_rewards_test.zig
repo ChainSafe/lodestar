@@ -89,6 +89,11 @@ test "computeBlockRewards - slashing rewards" {
     var test_state = try TestCachedBeaconState.init(allocator, &pool, 256);
     defer test_state.deinit();
 
+    var validators = try test_state.cached_state.state.validators();
+    var slashed = try validators.get(9);
+    try slashed.set("slashed", true);
+    try test_state.cached_state.state.commit();
+
     var signed_block = types.electra.SignedBeaconBlock.default_value;
     try generateElectraBlock(allocator, test_state.cached_state, &signed_block);
     defer types.electra.SignedBeaconBlock.deinit(allocator, &signed_block);
@@ -98,9 +103,12 @@ test "computeBlockRewards - slashing rewards" {
     proposer_slashing.signed_header_2.message.proposer_index = 3;
     try signed_block.message.body.proposer_slashings.append(allocator, proposer_slashing);
 
+    // 3 is slashed by the proposer slashing and 9 before the block, so only 7 earns a reward
     var attester_slashing = types.electra.AttesterSlashing.default_value;
-    try attester_slashing.attestation_1.attesting_indices.append(allocator, 7);
-    try attester_slashing.attestation_2.attesting_indices.append(allocator, 7);
+    for ([_]u64{ 3, 7, 9 }) |index| {
+        try attester_slashing.attestation_1.attesting_indices.append(allocator, index);
+        try attester_slashing.attestation_2.attesting_indices.append(allocator, index);
+    }
     try signed_block.message.body.attester_slashings.append(allocator, attester_slashing);
 
     const fork_block = BeaconBlock(.full, .electra){ .inner = signed_block.message };

@@ -18,6 +18,7 @@ const processAttestationsAltair = @import("../block/process_attestation_altair.z
 const processParentExecutionPayload = @import("../block/process_parent_execution_payload.zig").processParentExecutionPayload;
 const findAttesterSlashableIndices = @import("../utils/attestation.zig").findAttesterSlashableIndices;
 const findAttesterSlashableIndicesFromSlices = @import("../utils/attestation.zig").findAttesterSlashableIndicesFromSlices;
+const isSlashableValidator = @import("../utils/validator.zig").isSlashableValidator;
 
 const ValidatorIndex = types.primitive.ValidatorIndex.Type;
 
@@ -74,19 +75,31 @@ pub fn computeBlockRewards(
     else
         try computeSyncAggregateReward(fork, block_type, pre_state, body);
 
+    // Validators that an earlier slashing of this block slashes are not slashable again
+    var slashed_indices: std.AutoHashMapUnmanaged(ValidatorIndex, void) = .empty;
+    defer slashed_indices.deinit(allocator);
+
     var proposer_slashings: u64 = 0;
     for (body.inner.proposer_slashings.items) |*slashing| {
         const offender = slashing.signed_header_1.message.proposer_index;
         proposer_slashings += @divFloor(try effectiveBalance(fork, allocator, fork_state, offender), quotient);
+        try slashed_indices.put(allocator, offender, {});
     }
 
+    const current_epoch = pre_state.epoch_cache.epoch;
+    var validators = try fork_state.validators();
     var attester_slashings: u64 = 0;
     for (body.inner.attester_slashings.items) |*slashing| {
         var indices: std.ArrayList(ValidatorIndex) = .empty;
         defer indices.deinit(allocator);
         try findAttesterSlashableIndicesFromSlices(allocator, slashing.attestation_1.attesting_indices.items, slashing.attestation_2.attesting_indices.items, &indices);
         for (indices.items) |offender| {
-            attester_slashings += @divFloor(try effectiveBalance(fork, allocator, fork_state, offender), quotient);
+            var validator: types.phase0.Validator.Type = undefined;
+            try validators.getValue(allocator, offender, &validator);
+            // Only validators that `process_attester_slashing` slashes earn the proposer a reward
+            if (slashed_indices.contains(offender) or !isSlashableValidator(&validator, current_epoch)) continue;
+            try slashed_indices.put(allocator, offender, {});
+            attester_slashings += @divFloor(validator.effective_balance, quotient);
         }
     }
 
