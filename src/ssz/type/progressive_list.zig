@@ -113,7 +113,7 @@ pub fn FixedProgressiveListType(comptime ST: type, comptime _opts: TypeOpts) typ
             return chunk;
         }
 
-        pub fn hashTreeRoot(_: std.mem.Allocator, value: *const Type, out: *[32]u8) !void {
+        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
             var accumulator = try progressive.MerkleAccumulator.init(chunkCount(value));
             if (comptime isBasicType(Element)) {
                 var chunks = std.mem.window(Element.Type, value.items, items_per_chunk, items_per_chunk);
@@ -202,7 +202,7 @@ pub fn FixedProgressiveListType(comptime ST: type, comptime _opts: TypeOpts) typ
                 return len;
             }
 
-            pub fn hashTreeRoot(_: std.mem.Allocator, data: []const u8, out: *[32]u8) !void {
+            pub fn hashTreeRoot(data: []const u8, out: *[32]u8) !void {
                 const len = try length(data);
                 var accumulator = try progressive.MerkleAccumulator.init(chunkCountForLength(len));
                 if (comptime isBasicType(Element)) {
@@ -225,20 +225,20 @@ pub fn FixedProgressiveListType(comptime ST: type, comptime _opts: TypeOpts) typ
 
         pub const tree = struct {
             pub fn default(pool: *Node.Pool) !Node.Id {
-                return try pool.createBranch(@enumFromInt(0), @enumFromInt(0));
+                return try pool.createBranch(@fromBackingInt(0), @fromBackingInt(0));
             }
 
             /// Returns `len` zero elements without materializing them.
             pub fn zeros(pool: *Node.Pool, len: usize) !Node.Id {
                 comptime std.debug.assert(isBasicType(Element));
                 if (len > limit) return error.LengthOverLimit;
-                var contents: Node.Id = @enumFromInt(0);
+                var contents: Node.Id = @fromBackingInt(0);
                 errdefer pool.unref(contents);
 
                 var subtree_i = progressive.subtreeCount(chunkCountForLength(len));
                 while (subtree_i > 0) {
                     subtree_i -= 1;
-                    contents = try pool.createBranch(@enumFromInt(progressive.subtreeDepth(subtree_i)), contents);
+                    contents = try pool.createBranch(@fromBackingInt(progressive.subtreeDepth(subtree_i)), contents);
                 }
 
                 const length_leaf = try pool.createLeafFromUint(len);
@@ -537,11 +537,11 @@ pub fn VariableProgressiveListType(comptime ST: type, comptime _opts: TypeOpts) 
             return value.items.len;
         }
 
-        pub fn hashTreeRoot(allocator: std.mem.Allocator, value: *const Type, out: *[32]u8) !void {
+        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
             var accumulator = try progressive.MerkleAccumulator.init(value.items.len);
             for (value.items) |*element| {
                 var chunk: [32]u8 = undefined;
-                try Element.hashTreeRoot(allocator, element, &chunk);
+                try Element.hashTreeRoot(element, &chunk);
                 try accumulator.append(&chunk);
             }
             try accumulator.finish(out);
@@ -597,12 +597,12 @@ pub fn VariableProgressiveListType(comptime ST: type, comptime _opts: TypeOpts) 
                 return elements.len;
             }
 
-            pub fn hashTreeRoot(allocator: std.mem.Allocator, data: []const u8, out: *[32]u8) !void {
+            pub fn hashTreeRoot(data: []const u8, out: *[32]u8) !void {
                 var elements = try VariableElementIterator(Self).init(data);
                 var accumulator = try progressive.MerkleAccumulator.init(elements.len);
                 while (try elements.next()) |element_bytes| {
                     var chunk: [32]u8 = undefined;
-                    try Element.serialized.hashTreeRoot(allocator, element_bytes, &chunk);
+                    try Element.serialized.hashTreeRoot(element_bytes, &chunk);
                     try accumulator.append(&chunk);
                 }
                 try accumulator.finish(out);
@@ -612,7 +612,7 @@ pub fn VariableProgressiveListType(comptime ST: type, comptime _opts: TypeOpts) 
 
         pub const tree = struct {
             pub fn default(pool: *Node.Pool) !Node.Id {
-                return try pool.createBranch(@enumFromInt(0), @enumFromInt(0));
+                return try pool.createBranch(@fromBackingInt(0), @fromBackingInt(0));
             }
 
             /// Builds a list from borrowed element roots; see `progressive.contentsFromNodes`.

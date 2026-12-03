@@ -14,7 +14,7 @@ const config = @import("config");
 // CPU: Intel(R) Xeon(R) E-2386G CPU @ 3.50GHz
 // CPUs: 12
 // Memory: 31Gi
-// zig build run:bench_ssz_attestation -Doptimize=ReleaseSafe -Dcpu=baseline
+// zig build run:bench_ssz_attestation -Doptimize=safe -Dcpu=baseline
 //
 // benchmark                                 runs     total time     time/run (avg ± σ)    (min ... max)                p75        p99        p995
 // ------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -33,6 +33,7 @@ const SerializeAttestation = struct {
     attestation: *Attestation.Type,
     pub fn run(self: *SerializeAttestation, allocator: std.mem.Allocator) void {
         const out = allocator.alloc(u8, Attestation.serializedSize(self.attestation)) catch unreachable;
+        defer allocator.free(out);
         _ = Attestation.serializeIntoBytes(self.attestation, out);
     }
 };
@@ -99,17 +100,17 @@ const HashAttestationNoAlloc = struct {
 
 const HashAttestationOneshot = struct {
     attestation: *Attestation.Type,
-    pub fn run(self: *HashAttestationOneshot, allocator: std.mem.Allocator) void {
+    pub fn run(self: *HashAttestationOneshot, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        Attestation.hashTreeRoot(allocator, self.attestation, &out) catch unreachable;
+        Attestation.hashTreeRoot(self.attestation, &out) catch unreachable;
     }
 };
 
 const HashAttestationSerialized = struct {
     bytes: []const u8,
-    pub fn run(self: *HashAttestationSerialized, allocator: std.mem.Allocator) void {
+    pub fn run(self: *HashAttestationSerialized, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        Attestation.serialized.hashTreeRoot(allocator, self.bytes, &out) catch unreachable;
+        Attestation.serialized.hashTreeRoot(self.bytes, &out) catch unreachable;
     }
 };
 
@@ -127,7 +128,7 @@ pub fn main(init: std.process.Init) !void {
     var bench = zbench.Benchmark.init(allocator, .{});
     defer bench.deinit();
 
-    const era_path = try std.fs.path.join(
+    const era_path = try std.Io.Dir.path.join(
         allocator,
         &[_][]const u8{ download_era_options.era_out_dir, download_era_options.era_files[1] },
     );

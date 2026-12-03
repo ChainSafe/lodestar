@@ -53,7 +53,6 @@ MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST: u64,
 // Time parameters
 SECONDS_PER_SLOT: u64,
 SLOT_DURATION_MS: u64,
-SLOT_DURATION_MS_HEZE: u64,
 SECONDS_PER_ETH1_BLOCK: u64,
 MIN_VALIDATOR_WITHDRAWABILITY_DELAY: u64,
 SHARD_COMMITTEE_PERIOD: u64,
@@ -73,6 +72,7 @@ MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA: u64,
 PROPOSER_SCORE_BOOST: u64,
 REORG_HEAD_WEIGHT_THRESHOLD: u64,
 REORG_PARENT_WEIGHT_THRESHOLD: u64,
+CONFIRMATION_BYZANTINE_THRESHOLD: u64,
 REORG_MAX_EPOCHS_SINCE_FINALIZATION: u64,
 PROPOSER_REORG_CUTOFF_BPS: u64,
 
@@ -97,6 +97,16 @@ DEPOSIT_NETWORK_ID: u64,
 DEPOSIT_CONTRACT_ADDRESS: [20]u8,
 
 // Networking
+SUBNETS_PER_NODE: u64 = 2,
+EPOCHS_PER_SUBNET_SUBSCRIPTION: u64 = 256,
+MAXIMUM_GOSSIP_CLOCK_DISPARITY: u64 = 500,
+MAX_PAYLOAD_SIZE: u64 = 10 * 1024 * 1024,
+MAX_REQUEST_BLOCKS: u64 = 1024,
+MAX_REQUEST_BLOCKS_DENEB: u64 = 128,
+MAX_REQUEST_PAYLOADS: u64 = 128,
+MAX_REQUEST_DATA_COLUMN_SIDECARS: u64 = 16384,
+DATA_COLUMN_SIDECAR_SUBNET_COUNT: u64 = 128,
+NUMBER_OF_CUSTODY_GROUPS: u64 = 128,
 MIN_EPOCHS_FOR_BLOCK_REQUESTS: u64,
 MIN_EPOCHS_FOR_BLOB_SIDECARS_REQUESTS: u64,
 MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS: u64,
@@ -137,9 +147,9 @@ pub const OptionalChainConfig = Optional(ChainConfig);
 /// Otherwise the original value is kept. Precedence is always given to `overrides`.
 pub fn merge(config: *const ChainConfig, overrides: OptionalChainConfig) ChainConfig {
     var merged = config.*;
-    inline for (std.meta.fields(@TypeOf(overrides))) |field| {
-        if (@field(overrides, field.name)) |value| {
-            @field(merged, field.name) = value;
+    inline for (@typeInfo(@TypeOf(overrides)).@"struct".field_names) |field| {
+        if (@field(overrides, field)) |value| {
+            @field(merged, field) = value;
         }
     }
     return merged;
@@ -151,13 +161,13 @@ fn Optional(comptime T: type) type {
     if (type_info != .@"struct") {
         @compileError("Optional can only be used with struct types");
     }
-    const t_fields = type_info.@"struct".fields;
+    const t_fields = type_info.@"struct".field_names;
     var names: [t_fields.len][:0]const u8 = undefined;
     var types: [t_fields.len]type = undefined;
-    var attrs: [t_fields.len]std.builtin.Type.StructField.Attributes = undefined;
+    var attrs: [t_fields.len]std.lang.Type.Struct.FieldAttributes = undefined;
     inline for (t_fields, 0..) |field, i| {
-        const optional_type = ?field.type;
-        names[i] = field.name;
+        const optional_type = ?type_info.@"struct".field_types[i];
+        names[i] = field;
         types[i] = optional_type;
         attrs[i] = .{
             .default_value_ptr = &@as(optional_type, null),

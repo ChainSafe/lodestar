@@ -153,7 +153,12 @@ describe("web3signer signature test", () => {
   });
 
   it("signVoluntaryExit", async () => {
-    await assertSameSignature("signVoluntaryExit", pubkeyBytes, validatorIndex, epoch);
+    await assertSameSignature("signVoluntaryExit", pubkeyBytes, validatorIndex, epoch, computeStartSlotAtEpoch(epoch));
+  });
+
+  it("signVoluntaryExit for a pre-Capella epoch post-Deneb", async () => {
+    const currentSlot = computeStartSlotAtEpoch(config.DENEB_FORK_EPOCH);
+    await assertSameSignature("signVoluntaryExit", pubkeyBytes, validatorIndex, epoch, currentSlot);
   });
 
   it("signExecutionPayloadEnvelope", async ({skip}) => {
@@ -243,7 +248,7 @@ describe("web3signer signature test", () => {
   async function getValidatorStore(signer: Signer): Promise<ValidatorStore> {
     const logger = testLogger();
     const api = getClient({baseUrl: "http://localhost:9596"}, {config});
-    const genesisValidatorsRoot = fromHex(genesisData.mainnet.genesisValidatorsRoot);
+    const genesisValidatorsRoot = fromHex(genesisData.mainnet.genesisValidatorsRoot as string);
     const metrics = null;
     const doppelgangerService = null;
     const valProposerConfig = undefined;

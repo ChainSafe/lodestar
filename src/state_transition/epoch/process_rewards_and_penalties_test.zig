@@ -22,10 +22,12 @@ test "memory_safety: processRewardsAndPenalties - sanity" {
 
     try processRewardsAndPenalties(
         .electra,
+        std.testing.io,
         test_state.cached_state.config,
         test_state.cached_state.epoch_cache,
         test_state.cached_state.state.castToFork(.electra),
         test_state.epoch_transition_cache,
+        null,
         null,
     );
 }
@@ -51,11 +53,13 @@ test "processRewardsAndPenalties maps compact slashing penalties to validator in
 
     try processRewardsAndPenalties(
         .electra,
+        std.testing.io,
         test_state.cached_state.config,
         test_state.cached_state.epoch_cache,
         state,
         cache,
         &.{slashing_penalty},
+        null,
     );
 
     const rewards = cache.validator_scratch;
@@ -94,10 +98,12 @@ test "cached balances should match state after pending deposits fill the headroo
 
     try processRewardsAndPenalties(
         .electra,
+        std.testing.io,
         cached_state.config,
         cached_state.epoch_cache,
         state,
         cache,
+        null,
         null,
     );
     try processPendingDeposits(
@@ -108,6 +114,7 @@ test "cached balances should match state after pending deposits fill the headroo
         cached_state.epoch_cache,
         state,
         cache,
+        null,
     );
 
     const cached_balances = cache.balances.?;

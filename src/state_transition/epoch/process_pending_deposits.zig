@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const types = @import("consensus_types");
 const Allocator = std.mem.Allocator;
@@ -28,6 +29,7 @@ pub fn processPendingDeposits(
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     cache: *EpochTransitionCache,
+    diag: ?*Diagnostics,
 ) !void {
     const next_epoch = epoch_cache.epoch + 1;
     const deposit_balance_to_consume = try state.depositBalanceToConsume();
@@ -121,6 +123,7 @@ pub fn processPendingDeposits(
             deposit,
             deposit_signature_valid,
             cache,
+            diag,
         );
     }
 
@@ -151,6 +154,7 @@ fn applyPendingDeposit(
     deposit: PendingDeposit,
     signature_valid: ?bool,
     cache: *EpochTransitionCache,
+    diag: ?*Diagnostics,
 ) !void {
     const validator_index = epoch_cache.pubkey_cache.get(io, deposit.pubkey);
     const pubkey = &deposit.pubkey;
@@ -165,7 +169,7 @@ fn applyPendingDeposit(
         }
         // Validators are only ever added, so an unknown pubkey now was unknown at the start too.
         if (signature_valid orelse return error.MissingDepositSignatureCheck) {
-            try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, amount);
+            try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, amount, diag);
             cache.appendCompoundingValidatorFlag(hasCompoundingWithdrawalCredential(withdrawal_credentials));
             // set balance, so that the next deposit of same pubkey will increase the balance correctly
             // this is to fix the double deposit issue found in mekong
@@ -186,7 +190,7 @@ fn applyPendingDeposit(
             }
         } else {
             // should not happen since we checked in isValidatorKnown() above
-            return error.UnexpectedNullValidatorIndex;
+            try Diagnostics.fail(diag, error.UnexpectedNullValidatorIndex, "pubkey=0x{x} deposit_slot={d}", .{ pubkey, deposit.slot });
         }
     }
 }
