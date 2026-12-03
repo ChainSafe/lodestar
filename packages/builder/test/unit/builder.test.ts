@@ -442,14 +442,31 @@ describe("Builder", () => {
       expect(modules.ledger.getUnsettledValueGwei(2)).toBe(6);
     });
 
-    it("keeps won bids reserved without a known head", async () => {
+    it("polls the state of the head block before the first announced head", async () => {
       recordWonBid(1, 5);
+      recordWonBid(3, 7);
+      const header = ssz.phase0.SignedBeaconBlockHeader.defaultValue();
+      header.message.slot = 2;
+      header.message.stateRoot = Buffer.alloc(32, 102);
+      api.beacon.getBlockHeader.mockRejectedValueOnce(Error("not available"));
+      api.beacon.getBlockHeader.mockResolvedValue(
+        mockApiResponse({
+          data: {root: Buffer.alloc(32, 2), canonical: true, header},
+          meta: {executionOptimistic: false, finalized: false},
+        })
+      );
       new Builder(modules);
 
       await clock.tickEpochFns(1, controller.signal);
+      expect(api.beacon.getBuilderPendingPayments).not.toHaveBeenCalled();
+      expect(modules.ledger.getUnsettledValueGwei(1)).toBe(12);
 
-      expect(modules.ledger.getUnsettledValueGwei(1)).toBe(5);
-      expect(api.beacon.getBuilderPendingPayments).toHaveBeenCalledExactlyOnceWith({stateId: "head"});
+      await clock.tickSlotFns(SLOTS_PER_EPOCH + 1, controller.signal);
+      const stateId = stateRoot(2);
+      expect(api.beacon.getBuilderPendingPayments).toHaveBeenCalledExactlyOnceWith({stateId});
+      expect(api.beacon.getBuilderPendingWithdrawals).toHaveBeenCalledExactlyOnceWith({stateId});
+      expect(api.beacon.getStateBuilders).toHaveBeenCalledExactlyOnceWith({stateId, builderIds: [modules.index]});
+      expect(modules.ledger.getUnsettledValueGwei(1)).toBe(7);
     });
 
     it("polls again in the next slot if the pending payments can not be polled", async () => {

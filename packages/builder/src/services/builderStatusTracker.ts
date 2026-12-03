@@ -1,6 +1,6 @@
 import {ApiClient, routes} from "@lodestar/api";
-import {BuilderIndex, BuilderStatus, Epoch} from "@lodestar/types";
-import {Logger, isErrorAborted, prettyGweiToEth} from "@lodestar/utils";
+import {BuilderIndex, BuilderStatus, Epoch, RootHex, Slot} from "@lodestar/types";
+import {Logger, isErrorAborted, prettyGweiToEth, toRootHex} from "@lodestar/utils";
 import {getBuilderStatus} from "../identity.js";
 import {Metrics, builderStatusValue} from "../metrics.js";
 
@@ -60,6 +60,19 @@ export class BuilderStatusTracker {
     this.metrics?.builderBalance.set(builderStatus.balance);
     this.metrics?.builderPendingPayments.set(pendingPaymentsGwei);
     return true;
+  }
+
+  /** Slot and state root of the head block, polling its state root keeps all requests of a poll on one state */
+  async fetchHead(): Promise<{slot: Slot; state: RootHex} | null> {
+    try {
+      const {header} = (await this.api.beacon.getBlockHeader({blockId: "head"})).value();
+      return {slot: header.message.slot, state: toRootHex(header.message.stateRoot)};
+    } catch (e) {
+      if (!isErrorAborted(e)) {
+        this.logger.warn("Couldn't fetch the head block header", {}, e as Error);
+      }
+      return null;
+    }
   }
 
   getStatus(): {status: BuilderStatus | undefined; balance: number | undefined; pendingPaymentsGwei: number} {

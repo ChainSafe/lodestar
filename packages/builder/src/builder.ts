@@ -182,7 +182,10 @@ export class Builder {
     );
 
     const builderStatusTracker = new BuilderStatusTracker(api, logger, index, opts.metrics);
-    await builderStatusTracker.poll(clock.getCurrentEpoch());
+    const head = await builderStatusTracker.fetchHead();
+    if (head !== null) {
+      await builderStatusTracker.poll(clock.getCurrentEpoch(), head.state);
+    }
     const blockObserver = new BlockObserver(config, logger, api);
     const proposerPreferencesTracker = new ProposerPreferencesTracker();
     const headTracker = new HeadTracker();
@@ -286,8 +289,8 @@ export class Builder {
    * Reconciles the bid ledger with the polled builder state. The payment of a won bid is part of the state from
    * the block that selected it. It is a pending payment at first, becomes a pending withdrawal with the next block
    * built on the payload or at the end of the following epoch, and is then debited from the balance. Balance,
-   * pending payments and pending withdrawals are read from the state of the head announced before the poll, and
-   * the ledger stops reserving the bids won up to the slot of that head.
+   * pending payments and pending withdrawals are read from the state of the head announced before the poll, or of
+   * the head block before the first announced head, and the ledger stops reserving the bids won up to its slot.
    */
   private async pollBuilderStatus(epoch: Epoch): Promise<void> {
     // One poll at a time, a poll completing after a later one would bring back the balance of an older state
@@ -297,10 +300,14 @@ export class Builder {
 
     this.builderStatusPolling = true;
     try {
-      const head = this.headTracker.getHead();
-      const polled = await this.builderStatusTracker.poll(epoch, head?.state);
+      const head = this.headTracker.getHead() ?? (await this.builderStatusTracker.fetchHead());
+      if (head === null) {
+        this.builderStatusStale = true;
+        return;
+      }
+      const polled = await this.builderStatusTracker.poll(epoch, head.state);
       this.builderStatusStale = !polled;
-      if (polled && head !== null) {
+      if (polled) {
         this.ledger.settlePayments(head.slot);
       }
     } finally {

@@ -11,6 +11,7 @@ export function getApiClientStub(): ApiClientStub {
       getBuilderPendingPayments: vi.fn(),
       getBuilderPendingWithdrawals: vi.fn(),
       getBlockV2: vi.fn(),
+      getBlockHeader: vi.fn(),
       getProposerPreferences: vi.fn(),
       publishExecutionPayloadBid: vi.fn(),
       publishExecutionPayloadEnvelope: vi.fn(),
