@@ -32,7 +32,7 @@ pub fn initialize(runtime: *Runtime, app: *const application_cfg.Config) !void {
     var response_max: usize = 0;
     var request_max: usize = 0;
     for (0..n.reqresp.Protocol.count) |i| {
-        const protocol: n.reqresp.Protocol = @enumFromInt(i);
+        const protocol: n.reqresp.Protocol = @fromBackingInt(@intCast(i));
         if (!limits.protocols.contains(protocol)) continue;
         response_max = @max(response_max, protocol.info().response_max);
         request_max = @max(request_max, protocol.info().request_max);

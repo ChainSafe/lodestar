@@ -7,7 +7,7 @@ const network_js = @import("network_js.zig");
 const bytes = @import("network_js.zig").bytes;
 fn weights(env: napi.Env, value: anytype) !Value {
     const object = try env.createObject();
-    inline for (std.meta.fields(@TypeOf(value.*))) |field| try object.setNamedProperty(field.name, try env.createDouble(@field(value, field.name)));
+    inline for (@typeInfo(@TypeOf(value.*)).@"struct".field_names) |name| try object.setNamedProperty(name, try env.createDouble(@field(value, name)));
     return object;
 }
 

@@ -28,8 +28,8 @@ test "production peer lane preserves closed generations at capacity" {
 test "full production lane leaves catalog close pending until output resumes" {
     var catalog = try n.peers.Catalog.init(std.testing.allocator, .{ .capacity = 2, .outbound_reserve = 0, .target_peers = 1, .max_peers = 2, .min_outbound = 0 }, 1024, 0);
     defer catalog.deinit(std.testing.allocator);
-    const local_key = try n.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{1}));
-    const remote_key = try n.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{2}));
+    const local_key = try n.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{1}));
+    const remote_key = try n.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{2}));
     const local = n.PeerId.fromPublicKey(&local_key.publicKey());
     const remote = n.PeerId.fromPublicKey(&remote_key.publicKey());
     const handle: t.Handle = .{ .index = 0, .generation = 7 };

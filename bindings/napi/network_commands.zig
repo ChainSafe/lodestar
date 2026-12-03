@@ -99,7 +99,7 @@ pub const Table = struct {
     }
     /// Whether any completion awaits delivery. O(1); debug builds check it against a scan.
     pub fn anyTerminal(self: *const Table) bool {
-        if (builtin.mode == .Debug) for (&self.cells, 0..) |*cell, i| std.debug.assert(self.terminal.isSet(i) == (cell.state == .terminal));
+        if (builtin.mode == .debug) for (&self.cells, 0..) |*cell, i| std.debug.assert(self.terminal.isSet(i) == (cell.state == .terminal));
         return self.terminal.findFirstSet() != null;
     }
 };

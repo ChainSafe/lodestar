@@ -164,7 +164,7 @@ fn admit(runtime: *Runtime, kind: Kind, root: ?[32]u8, payload: []const u8) !g.T
 fn queueRequest(runtime: *Runtime) !incoming.Token {
     const table = &runtime.bridge.incoming.?;
     const token = try table.reserve(.blocks_by_root_v2, 32);
-    try table.allocate(token, &(.{7} ** 32));
+    try table.allocate(token, &(@as([32]u8, @splat(7))));
     const cell = table.get(token).?;
     cell.native = true;
     table.refresh(cell);
@@ -439,8 +439,8 @@ test "a 128-column burst reaches the host within two exchanges under saturated o
     runtime.bridge.incoming = try incoming.Table.init(std.testing.allocator, incoming.capacity_max, &runtime.bridge.payload_budget);
     defer runtime.bridge.incoming.?.deinit();
     var limits: limits_mod.Limits = @splat(.{ .items = 2, .bytes = 4096 });
-    limits[@intFromEnum(Kind.data_column_sidecar)] = .{ .items = 256, .bytes = 4 << 20 };
-    limits[@intFromEnum(Kind.voluntary_exit)] = .{ .items = 1024, .bytes = 1 << 20 };
+    limits[@backingInt(Kind.data_column_sidecar)] = .{ .items = 256, .bytes = 4 << 20 };
+    limits[@backingInt(Kind.voluntary_exit)] = .{ .items = 1024, .bytes = 1 << 20 };
     runtime.bridge.gossip = try g.Table.init(std.testing.allocator, .{ .limits = limits, .execution = limits });
     defer runtime.bridge.gossip.?.deinit();
     const table = &runtime.bridge.gossip.?;

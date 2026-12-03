@@ -145,7 +145,7 @@ pub const Runtime = struct {
         if (self.bridge.gossip) |*table| into.captureProcessor(table);
     }
     pub fn lock(self: *Runtime) void {
-        std.Io.Threaded.mutexLock(&self.bridge.mutex);
+        std.Io.Threaded.mutexLockUncancelable(&self.bridge.mutex);
     }
     pub fn unlock(self: *Runtime) void {
         self.refreshBridgeCapacityLocked();
@@ -236,8 +236,8 @@ pub const Runtime = struct {
         };
     }
     pub fn hasDeliveryLocked(self: *Runtime) bool {
-        inline for (@typeInfo(DeliveryKind).@"enum".fields) |field| {
-            if (self.deliverableLocked(@enumFromInt(field.value))) return true;
+        inline for (comptime std.enums.values(DeliveryKind)) |field| {
+            if (self.deliverableLocked(field)) return true;
         }
         return false;
     }
