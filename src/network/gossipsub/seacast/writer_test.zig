@@ -459,7 +459,7 @@ test "an entry is encoded chunk first, then offers, holdings and asks, as whole 
     defer sender.pool.release(buffer);
     @memcpy(sender.pool.writable(&buffer), plain);
 
-    var entry: binding_mod.Node.Entry = .{ .chunk = sender.codec.inner.read(buffer, 0).? };
+    var entry: binding_mod.Node.Entry = .{ .chunk = sender.codec.read(buffer, 0).? };
     entry.haves.push(.initHolding(group, .singleton(3), false, true)) catch unreachable;
     entry.haves.push(.initOffer(group, .singleton(4))) catch unreachable;
     entry.haves.push(.initOffer(payload.topicGroup(object_type, @splat(9)), .singleton(0))) catch unreachable;

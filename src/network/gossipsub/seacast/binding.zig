@@ -61,7 +61,6 @@ const PeerRef = @import("../peer_book.zig").Ref;
 const CountingAllocator = @import("../../counting_allocator.zig").CountingAllocator;
 const topic_mod = @import("../topic.zig");
 const active_send = @import("../active_send.zig");
-const DevnetFirstSeenDomain = @import("devnet_domain.zig").DevnetFirstSeenDomain;
 const time = @import("../../time.zig");
 const timing = @import("../../metrics/timing.zig");
 const topics_max = @import("../topic_policy.zig").boundary_max;
@@ -78,76 +77,9 @@ const payload = seacast.eth.payload;
 const segment = seacast.codec.segment;
 
 pub const Buffer = frame_pool.Buffer;
-pub const PayloadCodec = payload.Codec(Buffer, ChainMirror);
+pub const Codec = payload.Codec(Buffer, ChainMirror);
 pub const Policy = payload.Policy(ChainMirror);
-
-/// The payload's domain, by the operator's choice.
-pub const Domain = union(config_mod.Domain) {
-    committed: payload.Domain(ChainMirror),
-    devnet_first_seen: DevnetFirstSeenDomain,
-
-    pub fn authenticate(self: *Domain, group: *const seacast.GroupId, header_id: *const seacast.Bytes32, group_context: []const u8) seacast.ValidationResult {
-        return switch (self.*) {
-            inline else => |*domain| domain.authenticate(group, header_id, group_context),
-        };
-    }
-
-    pub fn authenticable(self: *const Domain, group: *const seacast.GroupId) bool {
-        return switch (self.*) {
-            inline else => |*domain| domain.authenticable(group),
-        };
-    }
-
-    pub fn deadline(self: *const Domain, group: *const seacast.GroupId, group_context: []const u8) seacast.host.Deadline {
-        return switch (self.*) {
-            inline else => |*domain| domain.deadline(group, group_context),
-        };
-    }
-};
-
-/// The payload's codec. `devnet_first_seen`: no block commits a group, so a copy waits for
-/// none: what the frame says of itself is all of level 1 but the proof, and the domain
-/// admits the group.
-pub const Codec = struct {
-    inner: PayloadCodec,
-    awaits_blocks: bool,
-    mirror: *ChainMirror,
-
-    pub const Chunk = PayloadCodec.Chunk;
-
-    pub fn shape(self: *const Codec, chunk: *const Chunk) ?seacast.Shape {
-        return self.inner.shape(chunk);
-    }
-
-    pub fn check(self: *const Codec, chunk: *const Chunk) seacast.host.Check {
-        const told = self.inner.check(chunk);
-        if (told == .@"defer" and !self.awaits_blocks) return .accept;
-        return told;
-    }
-
-    pub fn checkProof(self: *Codec, chunk: *const Chunk) seacast.ValidationResult {
-        const told = self.inner.checkProof(chunk);
-        if (told == .accept) self.mirror.markProven(&chunk.group.key);
-        return told;
-    }
-
-    pub fn headerId(self: *const Codec, chunk: *const Chunk) seacast.Bytes32 {
-        return self.inner.headerId(chunk);
-    }
-
-    pub fn context(self: *const Codec, chunk: *const Chunk) []const u8 {
-        return self.inner.context(chunk);
-    }
-
-    pub fn wireSize(self: *const Codec, chunk: *const Chunk, first_of_group: bool) usize {
-        return self.inner.wireSize(chunk, first_of_group);
-    }
-
-    pub fn maxFrameLen(self: *const Codec, t: seacast.TypeId) ?usize {
-        return self.inner.maxFrameLen(t);
-    }
-};
-
+pub const Domain = @import("devnet_domain.zig").Domain;
 pub const Catalog = seacast.Catalog(Codec, Domain, Policy);
 pub const Node = seacast.Node(Buffer, Catalog);
 
@@ -592,7 +524,7 @@ pub const Binding = struct {
     topic_len: u8 = 0,
     payload_topic: u16,
     /// Hashes a body as a message of the whole payload's topic.
-    whole: PayloadCodec,
+    whole: Codec,
     bench: jobs.Bench,
     job_stage: JobStage = .idle,
     /// The node awaits the job at hand no more.
@@ -723,22 +655,19 @@ pub const Binding = struct {
         self.bodies = try allocator.alloc(Body, config.body_slots);
         errdefer allocator.free(self.bodies);
 
-        self.codec = .{ .inner = .init(&self.mirror, params.topic_name), .awaits_blocks = config.domain == .committed, .mirror = &self.mirror };
-        self.codec.inner.proofs_deferred = config.defer_proofs;
+        self.codec = .init(&self.mirror, params.topic_name);
+        self.codec.proofs_deferred = config.defer_proofs;
         self.whole = .init(&self.mirror, params.payload_topic_name);
         self.policy = .init(&self.mirror, params.fork_digest);
         self.policy.type_params = sizes.type_params;
-        self.domain = switch (config.domain) {
-            .committed => .{ .committed = .{ .chain = &self.mirror } },
-            .devnet_first_seen => .{ .devnet_first_seen = .{ .chain = &self.mirror } },
-        };
+        self.domain = .{ .chain = &self.mirror };
         self.node = try Node.init(allocator, sizes.node);
         errdefer self.node.deinit(allocator);
         self.bench.init(allocator, .{
             .max_indices = sizes.type_params.max_indices,
             .stepped = if (config.executor == .stepped) config.job_steps else null,
             .waker = params.waker,
-        }, &self.codec.inner, &self.whole) catch |err| switch (err) {
+        }, &self.codec, &self.whole) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.InvalidLimits,
         };
@@ -958,11 +887,12 @@ pub const Binding = struct {
             },
         };
         var part: Node.Rpc = .{};
-        part.chunk = self.codec.inner.read(buffer, 0) orelse {
+        part.chunk = self.codec.read(buffer, 0) orelse {
             self.pool.release(buffer);
             self.counters.chunks_malformed +|= 1;
             return .malformed;
         };
+        const key = part.chunk.?.group.key;
         self.mirror.sender = self.slots[session].node_id;
         self.takePart(session, &part, now_ns);
         self.mirror.sender = null;
@@ -970,6 +900,7 @@ pub const Binding = struct {
             self.pool.release(buffer);
             return .dropped;
         }
+        if (!self.codec.proofs_deferred) self.mirror.markProven(&key);
         self.counters.chunks_kept +|= 1;
         return .kept;
     }
@@ -1293,7 +1224,7 @@ pub const Binding = struct {
     // Jobs (`seacast.host` "Jobs", "Cancellation")
 
     fn jobContext(self: *Binding) jobs.Context {
-        return .{ .group = &self.bench.group, .codec = &self.codec.inner, .whole = &self.whole };
+        return .{ .group = &self.bench.group, .codec = &self.codec, .whole = &self.whole };
     }
 
     /// Whether a job is with the executor or waits on the network thread.
@@ -1362,7 +1293,7 @@ pub const Binding = struct {
         job.* = .{ .outputs = self.bench.outputs, .rebuilt = self.bench.rebuilt, .body_cap = self.pool.capacity(.body) };
         self.job_tries = 0;
         self.job_began_ns = self.clock_ns;
-        if (self.codec.inner.proofs_deferred) {
+        if (self.codec.proofs_deferred) {
             const rounds = self.node.config.capacities.max_unverified_chunks / seacast.node.pop_unverified_bound + jobs.verify_batch + 2;
             for (0..rounds) |_| {
                 if (job.proofs_len == jobs.verify_batch) break;
@@ -1901,9 +1832,9 @@ pub const Binding = struct {
         self.payload_topic = next.payload_topic;
         self.topic_len = next.name_len;
         @memcpy(self.topic_name[0..next.name_len], next.name[0..next.name_len]);
-        const proofs_deferred = self.codec.inner.proofs_deferred;
-        self.codec.inner = .init(&self.mirror, next.name[0..next.name_len]);
-        self.codec.inner.proofs_deferred = proofs_deferred;
+        const proofs_deferred = self.codec.proofs_deferred;
+        self.codec = .init(&self.mirror, next.name[0..next.name_len]);
+        self.codec.proofs_deferred = proofs_deferred;
         self.whole = .init(&self.mirror, next.payload_name[0..next.payload_name_len]);
         self.policy.join = payload.topicJoin(object_type, next.fork_digest);
         self.switch_due = false;

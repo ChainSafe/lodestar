@@ -174,7 +174,7 @@ pub const ChainMirror = struct {
     }
 
     pub fn commitment(self: *const ChainMirror, root: *const Bytes32) payload.Commitment {
-        if (self.config.mode == .devnet_first_seen) return .unknown;
+        if (self.config.mode == .devnet_first_seen) return .any;
         const block = self.findBlock(root) orelse return .unknown;
         const group_id = block.group_id orelse return .none;
         return .{ .committed = .{ .slot = block.slot, .group_id = group_id } };

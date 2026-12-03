@@ -308,7 +308,7 @@ test "offers, asks and holdings reach the node in parts, the holdings at the fra
     // A chunk's ID in an IDONTWANT is its sender's not wanting it.
     var frame: fixture.Frame = undefined;
     const whole = encoded.frame(0, &frame);
-    const id = payload.messageId(&binding.codec.inner.chunkId(&encoded.key(), 0, whole));
+    const id = payload.messageId(&binding.codec.chunkId(&encoded.key(), 0, whole));
     binding.holding(1, &id);
     try testing.expectEqual(@as(u64, 1), binding.counters.unwanted_noted);
     binding.holding(1, &(.{7} ** 56));

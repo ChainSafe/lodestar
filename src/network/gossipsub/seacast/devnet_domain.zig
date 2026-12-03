@@ -16,17 +16,19 @@ const ChainMirror = @import("chain_mirror.zig").ChainMirror;
 
 const Bytes32 = seacast.Bytes32;
 const GroupId = seacast.GroupId;
-const TypeId = seacast.TypeId;
 const ValidationResult = seacast.ValidationResult;
 const payload = seacast.eth.payload;
 
-pub const DevnetFirstSeenDomain = struct {
+/// The payload's domain, by the operator's choice (`ChainMirror.Config.mode`).
+pub const Domain = struct {
     chain: *ChainMirror,
-    object_type: TypeId = payload.payload_type,
 
-    pub fn authenticate(self: *DevnetFirstSeenDomain, group: *const GroupId, header_id: *const Bytes32, group_context: []const u8) ValidationResult {
-        _ = header_id;
-        if (group.type_id != self.object_type or group.index != 0) return .reject;
+    pub fn authenticate(self: *Domain, group: *const GroupId, header_id: *const Bytes32, group_context: []const u8) ValidationResult {
+        if (self.chain.config.mode == .committed) {
+            var committed: payload.Domain(ChainMirror) = .{ .chain = self.chain };
+            return committed.authenticate(group, header_id, group_context);
+        }
+        if (group.type_id != payload.payload_type or group.index != 0) return .reject;
         const named = payload.Context.fromBytes(group_context) orelse return .reject;
         // A peer that has not the block cannot tell, and passes the chunk on in good faith.
         if (self.chain.blockSlot(&named.beacon_block_root)) |slot| {
@@ -40,12 +42,12 @@ pub const DevnetFirstSeenDomain = struct {
         };
     }
 
-    pub fn authenticable(self: *const DevnetFirstSeenDomain, group: *const GroupId) bool {
-        if (group.type_id != self.object_type or group.index != 0) return false;
-        return self.chain.admitted(&group.key);
+    pub fn authenticable(self: *const Domain, group: *const GroupId) bool {
+        if (group.type_id != payload.payload_type or group.index != 0) return false;
+        return self.chain.commits(&group.key);
     }
 
-    pub fn deadline(self: *const DevnetFirstSeenDomain, group: *const GroupId, group_context: []const u8) seacast.host.Deadline {
+    pub fn deadline(self: *const Domain, group: *const GroupId, group_context: []const u8) seacast.host.Deadline {
         _ = group;
         const named = payload.Context.fromBytes(group_context) orelse return .outside;
         const end = self.chain.deadline(named.slot) orelse return .outside;

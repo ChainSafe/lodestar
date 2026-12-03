@@ -138,7 +138,7 @@ test "first seen admission is bounded a slot and outlives no ring lap of live gr
     try testing.expectEqual(chain_mirror.Admission.admitted, mirror.admit(c, 6, null));
     try testing.expect(mirror.commits(&a) and mirror.commits(&b) and mirror.commits(&c));
     mirror.installBlock(a, 5, b);
-    try testing.expectEqual(payload.Commitment.unknown, mirror.commitment(&a));
+    try testing.expectEqual(payload.Commitment.any, mirror.commitment(&a));
     for (7..14) |slot| for (0..2) |i| {
         var key: [32]u8 = @splat(@intCast(slot));
         key[1] = @intCast(i);

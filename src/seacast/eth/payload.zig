@@ -197,6 +197,9 @@ pub const Commitment = union(enum) {
     none,
     /// The block's own slot, and the group id its bid commits.
     committed: struct { slot: u64, group_id: Bytes32 },
+    /// No bid of this chain commits a group: a copy waits for no block, and the domain
+    /// alone admits its group.
+    any,
 };
 
 // What the payload asks of the chain (`PayloadHost`). Every method is
@@ -330,6 +333,7 @@ pub fn Codec(comptime Buffer: type, comptime Chain: type) type {
             const parts = self.checkFrame(chunk) orelse return .reject;
             switch (self.chain.commitment(&parts.context.beacon_block_root)) {
                 .unknown => return .{ .@"defer" = parts.context.beacon_block_root },
+                .any => return .accept,
                 .none => return .reject,
                 .committed => |block| {
                     const committed = block.slot == parts.context.slot and
@@ -339,7 +343,7 @@ pub fn Codec(comptime Buffer: type, comptime Chain: type) type {
             }
         }
 
-        pub fn checkProof(self: *Self, chunk: *const Chunk) ValidationResult {
+        pub fn checkProof(self: *const Self, chunk: *const Chunk) ValidationResult {
             if (self.proofs_deferred) return .pending;
             return self.verify(chunk);
         }
@@ -464,7 +468,7 @@ pub fn Domain(comptime Chain: type) type {
             const named = Context.fromBytes(group_context) orelse return .reject;
             switch (self.chain.commitment(&named.beacon_block_root)) {
                 .unknown => return if (self.chain.deadline(named.slot) == null) .ignore else .@"defer",
-                .none => return .reject,
+                .none, .any => return .reject,
                 .committed => |block| {
                     if (block.slot != named.slot) return .reject;
                     const committed = topicGroup(self.object_type, groupKey(&block.group_id, block.slot));

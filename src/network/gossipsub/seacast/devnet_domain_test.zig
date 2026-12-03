@@ -2,7 +2,7 @@ const std = @import("std");
 const seacast = @import("seacast");
 const chain_mirror = @import("chain_mirror.zig");
 const mirror_test = @import("chain_mirror_test.zig");
-const DevnetFirstSeenDomain = @import("devnet_domain.zig").DevnetFirstSeenDomain;
+const Domain = @import("devnet_domain.zig").Domain;
 
 const testing = std.testing;
 const payload = seacast.eth.payload;
@@ -22,7 +22,7 @@ test "the first groups seen for a live slot are authentic and no others" {
     config.mode = .devnet_first_seen;
     var mirror = try chain_mirror.ChainMirror.init(testing.allocator, config);
     defer mirror.deinit(testing.allocator);
-    var domain: DevnetFirstSeenDomain = .{ .chain = &mirror };
+    var domain: Domain = .{ .chain = &mirror };
     const header: [32]u8 = @splat(0);
 
     try testing.expectEqual(ValidationResult.ignore, domain.authenticate(&groupOf(1), &header, &context(10, 1)));

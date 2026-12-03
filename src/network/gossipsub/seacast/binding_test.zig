@@ -119,7 +119,6 @@ test "a session is a core peer, its subscription a JOIN and its mesh membership 
         binding.destroy(counting.allocator());
         std.debug.assert(counting.bytes == 0);
     }
-    try testing.expect(binding.domain == .committed);
 
     binding.peerOpened(0, &identity(1), ref(0), ns(0));
     binding.peerOpened(2, &identity(2), ref(2), ns(0));
@@ -278,7 +277,6 @@ test "create frees what it took when any allocation fails" {
             try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
             continue;
         };
-        try testing.expect(binding.domain == .devnet_first_seen);
         try testing.expect(fail_index > 8);
         binding.audit();
         binding.destroy(failing.allocator());
@@ -305,7 +303,7 @@ test "at mainnet sizes the binding allocates what its parts account for, under 2
     try testing.expectEqual(counting.bytes, binding.allocated_bytes);
     const slab = try sizes.pool.slabBytes();
     const workspace = @import("jobs.zig").Bench.sizedBytes(747);
-    try testing.expectEqual(@as(usize, 747 * 32_768 + 128 * 32_768), workspace - 747 * (2 * @sizeOf(binding_mod.PayloadCodec.Chunk) + @sizeOf(@import("jobs.zig").Output)));
+    try testing.expectEqual(@as(usize, 747 * 32_768 + 128 * 32_768), workspace - 747 * (2 * @sizeOf(binding_mod.Codec.Chunk) + @sizeOf(@import("jobs.zig").Output)));
     // The slab, the node, the job workspace, and under 4 MiB of tables by session and by
     // core peer id with the group's tree and scratch.
     const rest = binding.allocated_bytes - slab - node_bytes - workspace;

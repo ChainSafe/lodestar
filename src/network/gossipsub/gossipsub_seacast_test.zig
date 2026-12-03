@@ -506,7 +506,7 @@ test "an RPC in Prysm's packing is taken whole: one RPC, WANT version 1, chunk I
     var holding_bytes: [seacast_control.string_max]u8 = undefined;
     var data: seacast_fixture.Data = undefined;
     var frame: seacast_fixture.Frame = undefined;
-    const chunk_id = seacast.eth.payload.messageId(&binding.codec.inner.chunkId(&f.encoded.key(), 0, f.encoded.frame(0, &frame)));
+    const chunk_id = seacast.eth.payload.messageId(&binding.codec.chunkId(&f.encoded.key(), 0, f.encoded.frame(0, &frame)));
     var want_v1: [seacast_control.want_v1_bytes]u8 = undefined;
     want_v1[0..5].* = "WANT\x01".*;
     want_v1[5..37].* = f.encoded.key();
