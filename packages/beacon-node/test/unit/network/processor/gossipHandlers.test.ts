@@ -479,13 +479,17 @@ describe("getGossipHandlers", () => {
   );
 
   it("imports a signature-verified REPEAT_PROPOSAL gloas block whose parent payload is known", async () => {
-    const {processBlock, threw, getBlockHexAndBlockHash} = await runBeaconBlockRepeatProposal(gloasConfig, {
-      recorded: true,
-    });
+    const {processBlock, threw, getBlockHexAndBlockHash, addPayloadInput} = await runBeaconBlockRepeatProposal(
+      gloasConfig,
+      {recorded: true}
+    );
     expect(getBlockHexAndBlockHash).toHaveBeenCalledExactlyOnceWith(
       toRootHex(Buffer.alloc(32, 0)),
       toRootHex(Buffer.alloc(32, 0xaa))
     );
+    expect(addPayloadInput).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({forkName: ForkName.gloas}), {
+      unvalidated: false,
+    });
 
     expect(processBlock).toHaveBeenCalledOnce();
     expect(threw).toBe(true);
@@ -828,6 +832,7 @@ async function runBeaconBlockRepeatProposal(
   threw: boolean;
   getByBlock: ReturnType<typeof vi.fn>;
   getBlockHexAndBlockHash: ReturnType<typeof vi.fn>;
+  addPayloadInput: ReturnType<typeof vi.fn>;
 }> {
   const logger = testLogger();
   const peerIdStr = "16Uiu2HAmTestGossipPeer" as PeerIdStr;
@@ -893,6 +898,7 @@ async function runBeaconBlockRepeatProposal(
   const processBlock = vi.fn().mockResolvedValue(undefined);
   const getByBlock = vi.fn().mockReturnValue(blockInput);
   const getBlockHexAndBlockHash = vi.fn().mockReturnValue(parentPayloadKnown ? {} : null);
+  const addPayloadInput = vi.fn();
   const chain = {
     clock: new ClockStopped(1),
     custodyConfig: {sampledColumns: [], custodyColumns: []} as unknown as CustodyConfig,
@@ -914,7 +920,7 @@ async function runBeaconBlockRepeatProposal(
       prune: vi.fn(),
     } as unknown as SeenBlockInput,
     seenPayloadEnvelopeInputCache: {
-      add: vi.fn(),
+      add: addPayloadInput,
       get: vi.fn().mockReturnValue(undefined),
       remove: vi.fn(),
     } as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
@@ -955,7 +961,7 @@ async function runBeaconBlockRepeatProposal(
   await new Promise((resolve) => setTimeout(resolve, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
 
-  return {processBlock, threw, getByBlock, getBlockHexAndBlockHash};
+  return {processBlock, threw, getByBlock, getBlockHexAndBlockHash, addPayloadInput};
 }
 
 async function runBeaconBlockUnknownParent(

@@ -384,6 +384,34 @@ describe("SeenPayloadEnvelopeInput", () => {
       expect(cache.get(unvalidatedRoots.at(-1) as string)).toBeDefined();
     });
 
+    it.each([
+      {order: "by-root then gossip", first: {unvalidated: true}, second: undefined},
+      {order: "gossip then by-root", first: undefined, second: {unvalidated: true}},
+      {order: "by-root then explicit ordinary", first: {unvalidated: true}, second: {unvalidated: false}},
+      {order: "explicit ordinary then by-root", first: {unvalidated: false}, second: {unvalidated: true}},
+    ])("keeps an entry at normal priority after $order", ({first, second}) => {
+      const {block, rootHex} = generateBlock({forkName: ForkName.gloas, slot: GLOAS_SLOT});
+      const props = {
+        blockRootHex: rootHex,
+        block,
+        forkName: ForkName.gloas,
+        sampledColumns: [],
+        custodyColumns: [],
+        seenTimestampSec: Date.now() / 1000,
+        source: PayloadEnvelopeInputSource.gossip,
+      };
+      const input = cache.add(props, first);
+      expect(cache.add(props, second)).toBe(input);
+      const unvalidatedRoots: string[] = [];
+      for (let i = 1; i <= MAX; i++) {
+        unvalidatedRoots.push(addPayloadInput(GLOAS_SLOT + i, {unvalidated: true}));
+      }
+
+      expect(cache.size()).toBe(MAX);
+      expect(cache.get(rootHex)).toBe(input);
+      expect(cache.get(unvalidatedRoots[0])).toBeUndefined();
+    });
+
     it("evicts an unvalidated entry by insertion order once its block is imported", () => {
       const imported = addPayloadInput(GLOAS_SLOT, {unvalidated: true});
       const pending = addPayloadInput(GLOAS_SLOT + 1, {unvalidated: true});

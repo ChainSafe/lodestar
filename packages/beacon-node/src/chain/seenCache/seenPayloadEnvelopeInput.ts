@@ -130,11 +130,15 @@ export class SeenPayloadEnvelopeInput {
 
   /**
    * Set `unvalidated` for a block of which only the proposer signature is verified, e.g. one retained for unknown
-   * parent sync. Such entries are evicted first when the cache is over its max size, until the block is imported.
+   * parent sync. Such entries are evicted first when the cache is over its max size, until the block passes gossip
+   * validation or is imported. Adding an existing entry without `unvalidated` promotes it without replacing it.
    */
   add(props: Omit<CreateFromBlockProps, "daOutOfRange">, opts?: {unvalidated?: boolean}): PayloadEnvelopeInput {
     const existing = this.payloadInputs.get(props.blockRootHex);
     if (existing !== undefined) {
+      if (!opts?.unvalidated) {
+        this.unvalidatedRoots.delete(props.blockRootHex);
+      }
       this.logger?.verbose("SeenPayloadEnvelopeInput.add reused existing entry", {
         slot: existing.slot,
         root: props.blockRootHex,

@@ -727,7 +727,8 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
             e.type.root,
             topic.boundary.fork,
             peerIdStr,
-            seenTimestampSec
+            seenTimestampSec,
+            {unvalidated: false}
           );
           // We're returning IGNORE (thrown below), so this block is not forwarded to peers. Unlike the
           // happy path there is no rush to forward, so we don't need to wrap in callInNextEventLoop.
