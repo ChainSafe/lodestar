@@ -27,7 +27,6 @@ pub fn computeSyncCommitteeRewards(
 
     const committee = pre_state.epoch_cache.current_sync_committee_indexed.get();
     const indices = try committee.getValidatorIndices();
-    std.debug.assert(indices.len == preset.SYNC_COMMITTEE_SIZE);
     const positions_by_validator = try committee.getValidatorIndexMap();
     const participant_reward: i64 = @intCast(pre_state.epoch_cache.sync_participant_reward);
     var rewards: [preset.SYNC_COMMITTEE_SIZE]SyncCommitteeReward = undefined;

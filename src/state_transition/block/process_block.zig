@@ -15,7 +15,6 @@ const BeaconBlock = @import("fork_types").BeaconBlock;
 const ForkSeq = @import("config").ForkSeq;
 const types = @import("consensus_types");
 const Root = types.primitive.Root.Type;
-const ValidatorIndex = types.primitive.ValidatorIndex.Type;
 const preset = @import("preset").preset;
 const BlockExternalData = @import("../state_transition.zig").BlockExternalData;
 const Withdrawals = types.capella.Withdrawals.Type;
@@ -97,16 +96,12 @@ pub fn processBlock(
                 timer = time.start(io);
                 var withdrawals_buf: [preset.MAX_WITHDRAWALS_PER_PAYLOAD]types.capella.Withdrawal.Type = undefined;
                 var withdrawals_result = WithdrawalsResult{ .withdrawals = Withdrawals.initBuffer(&withdrawals_buf) };
-                var withdrawal_balances = std.AutoHashMap(ValidatorIndex, usize).init(allocator);
-                defer withdrawal_balances.deinit();
-
                 step = "getExpectedWithdrawals";
                 try getExpectedWithdrawals(
                     fork,
                     epoch_cache,
                     state,
                     &withdrawals_result,
-                    &withdrawal_balances,
                     diag,
                 );
 

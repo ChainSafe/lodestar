@@ -11,6 +11,7 @@ import {
   EraIndices,
   computeEraNumberFromBlockSlot,
   getEraGroupStart,
+  isEmptyBlockOffset,
   parseEraName,
   readAllEraIndices,
   readSlotFromBeaconStateBytes,
@@ -97,12 +98,12 @@ export class EraReader {
     }
     // Calculate offset within the index
     const indexOffset = slot - index.blocksIndex.startSlot;
-    const offset = index.blocksIndex.recordStart + index.blocksIndex.offsets[indexOffset];
-    if (offset === 0) {
-      return null; // Empty slot
+    const offset = index.blocksIndex.offsets[indexOffset];
+    if (isEmptyBlockOffset(offset, index.blocksIndex.recordStart)) {
+      return null;
     }
 
-    const entry = await readEntry(this.fh, offset);
+    const entry = await readEntry(this.fh, index.blocksIndex.recordStart + offset);
     if (entry.type !== EntryType.CompressedSignedBeaconBlock) {
       throw new Error(`Expected CompressedSignedBeaconBlock, got ${EntryType[entry.type] ?? "unknown"}`);
     }
