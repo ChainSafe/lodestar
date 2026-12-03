@@ -2,9 +2,7 @@
 //! Callers bound keys, values, batch sizes, and traversal work before entering this API.
 //! Constructors report null C handles as OutOfMemory; C++ allocation failure can still abort.
 const std = @import("std");
-const leveldb = @cImport({
-    @cInclude("leveldb/c.h");
-});
+const leveldb = @import("leveldb_c");
 
 pub const Error = error{
     Corruption,

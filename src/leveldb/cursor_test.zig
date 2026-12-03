@@ -404,7 +404,7 @@ test "seek retains snapshot and consumed limit across repositions and exhaustion
     try testing.expectError(error.CursorClosed, cursor.seek("a", null));
     var invalid = try fixture.db.cursor(.{}, null);
     defer invalid.close();
-    const target = [_]u8{0} ** (leveldb.max_key_bytes + 1);
+    const target: [leveldb.max_key_bytes + 1]u8 = @splat(0);
     try testing.expectError(error.KeyTooLarge, invalid.seek(&target, null));
     try testing.expect(invalid.closed);
 }

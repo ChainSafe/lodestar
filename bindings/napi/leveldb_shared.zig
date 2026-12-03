@@ -12,7 +12,7 @@ pub const Database = struct {
     multithreading: bool,
 
     pub fn open(path: [:0]const u8, options: leveldb.Options, multithreading: bool, diagnostics: *leveldb.Diagnostics) !*Database {
-        std.Io.Threaded.mutexLock(&mutex);
+        std.Io.Threaded.mutexLockUncancelable(&mutex);
         defer std.Io.Threaded.mutexUnlock(&mutex);
         var resolved = try canonicalPath(path, diagnostics);
         errdefer if (resolved) |key| allocator.free(key);
@@ -44,7 +44,7 @@ pub const Database = struct {
 
     /// Release this handle only after its work and cursors retire.
     pub fn release(self: *Database) void {
-        std.Io.Threaded.mutexLock(&mutex);
+        std.Io.Threaded.mutexLockUncancelable(&mutex);
         defer std.Io.Threaded.mutexUnlock(&mutex);
         std.debug.assert(self.references > 0);
         std.debug.assert(databases.get(self.path).? == self);
@@ -65,7 +65,7 @@ pub const Database = struct {
 };
 
 pub fn destroy(path: [:0]const u8, diagnostics: *leveldb.Diagnostics) !void {
-    std.Io.Threaded.mutexLock(&mutex);
+    std.Io.Threaded.mutexLockUncancelable(&mutex);
     defer std.Io.Threaded.mutexUnlock(&mutex);
     if (try canonicalPath(path, diagnostics)) |key| {
         defer allocator.free(key);

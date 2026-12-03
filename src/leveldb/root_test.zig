@@ -456,7 +456,7 @@ test "owned getMany validation failures null all bounded result slots" {
     var results = [_]?[]const u8{ "sentinel", "sentinel" };
     try testing.expectError(error.BatchTooLarge, fixture.db.getManyOwned(&.{"a"}, &results, 1, 1, true, null));
     for (results) |value| try testing.expectEqual(null, value);
-    const oversized_key = [_]u8{'k'} ** (leveldb.max_key_bytes + 1);
+    const oversized_key: [leveldb.max_key_bytes + 1]u8 = @splat('k');
     try testing.expectError(error.KeyTooLarge, fixture.db.getManyOwned(&.{ "a", &oversized_key }, &results, 1, 1, true, null));
     for (results) |value| try testing.expectEqual(null, value);
 }
@@ -574,7 +574,7 @@ test "maintenance compact estimate property and destroy operate on real disk" {
     var fixture: helpers.Fixture = undefined;
     try fixture.init(allocator);
     defer fixture.deinit();
-    try fixture.put("key", &([_]u8{'x'} ** 8192), true);
+    try fixture.put("key", &@as([8192]u8, @splat('x')), true);
     try fixture.db.compactRange(null, null);
     try testing.expect(try fixture.db.approximateSize("", "z") > 0);
     try testing.expectEqual(@as(u64, 0), try fixture.db.approximateSize("key", "key"));

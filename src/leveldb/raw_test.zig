@@ -441,7 +441,7 @@ test "sync batch persists binary keys and values through reopen" {
     batch.put("ignored", "discarded");
     batch.clear();
     const key = "\x00\xff\x00";
-    const value = [_]u8{0xff} ** (16 * 1024);
+    const value: [16 * 1024]u8 = @splat(0xff);
     batch.put(key, "superseded");
     batch.delete(key);
     batch.put(key, &value);
@@ -507,7 +507,7 @@ fn corruptTable(tmp_dir: *std.testing.TmpDir) !void {
 
         const size = (try file.stat(io)).size;
         try std.testing.expect(size >= 8);
-        try file.writePositionalAll(io, &([_]u8{0} ** 8), size - 8);
+        try file.writePositionalAll(io, &@as([8]u8, @splat(0)), size - 8);
         corrupted += 1;
     } else return error.TooManyDatabaseFiles;
     try std.testing.expectEqual(@as(usize, 1), corrupted);
