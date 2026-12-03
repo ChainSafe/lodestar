@@ -35,8 +35,7 @@ const snappy = @import("snappy.zig");
 pub const unit = profile.unit;
 pub const max_chunks = profile.max_chunks;
 
-/// The most chunks of a plain group: the indices a bitmap names.
-pub const max_plain_chunks: u32 = profile.interop.max_plain_chunks;
+pub const max_plain_chunks = profile.max_plain_chunks;
 
 pub const max_segment_size = profile.max_segment_size;
 
@@ -122,32 +121,20 @@ pub const Descriptor = struct {
         return merkle.proofLen(self.count);
     }
 
-    /// `valid_descriptor`, checked before anything is kept for the group,
-    /// under the profile the node runs (`profile.interop`).
+    /// `valid_descriptor` under the profile the node runs (`profile.zig`), checked before
+    /// anything is kept for the group.
     pub fn isValid(self: *const Descriptor) bool {
-        return self.conforms(&profile.interop);
-    }
-
-    /// `valid_descriptor` under `rules`. Only `isValid` says what a `Group`
-    /// holds.
-    pub fn conforms(self: *const Descriptor, rules: *const profile.Rules) bool {
         if (self.hash_id != 0) return false;
         if (self.segment_size == 0 or self.segment_size > max_segment_size) return false;
         if (self.total_length == 0) return false;
         if (self.encoding > encoding_snappy) return false;
         const data_chunks = self.k();
         assert(data_chunks > 0);
-        switch (self.version) {
-            version_coded => {
-                if (rules.encoding_by_version and self.encoding != encoding_snappy) return false;
-                return self.count <= max_chunks and self.count == 2 * @as(u64, data_chunks);
-            },
-            version_plain => {
-                if (rules.encoding_by_version and self.encoding != encoding_raw) return false;
-                return self.count == data_chunks and self.count <= rules.max_plain_chunks;
-            },
-            else => return false,
-        }
+        return switch (self.version) {
+            version_coded => self.count <= max_chunks and self.count == 2 * @as(u64, data_chunks),
+            version_plain => self.count == data_chunks and self.count <= max_plain_chunks,
+            else => false,
+        };
     }
 };
 
@@ -467,6 +454,18 @@ pub const Group = struct {
         }
         assert(kept == self.k);
 
+        if (!self.plan(0, self.k, .data)) self.planParity();
+        return .more;
+    }
+
+    fn planParity(self: *Group) void {
+        assert(self.coded());
+        if (!self.plan(self.k, self.n, .parity)) self.phase = .hash;
+    }
+
+    /// Plans the chunks of `from..to` that are not filled, each from the first `K` that are,
+    /// and enters `phase`. False: every one is filled.
+    fn plan(self: *Group, from: usize, to: usize, phase: Phase) bool {
         const scratch = self.scratch;
         var held: [max_data]u8 = undefined;
         var targets: [max_data]u8 = undefined;
@@ -474,10 +473,11 @@ pub const Group = struct {
         var cols: usize = 0;
         for (0..self.n) |index| {
             if (self.filled.isSet(index)) {
+                if (cols == self.k) continue;
                 held[cols] = @intCast(index);
                 scratch.srcs[cols] = self.slot(index);
                 cols += 1;
-            } else if (index < self.k) {
+            } else if (index >= from and index < to) {
                 targets[rows] = @intCast(index);
                 scratch.targets[rows] = @intCast(index);
                 scratch.dsts[rows] = self.slot(index);
@@ -485,42 +485,12 @@ pub const Group = struct {
             }
         }
         assert(cols == self.k);
-        if (rows == 0) {
-            self.planParity();
-            return .more;
-        }
+        if (rows == 0) return false;
         scratch.plan.set(held[0..cols], targets[0..rows]);
         scratch.combine.reset();
         self.rows = rows;
-        self.phase = .data;
-        return .more;
-    }
-
-    fn planParity(self: *Group) void {
-        assert(self.coded());
-        const scratch = self.scratch;
-        var held: [max_data]u8 = undefined;
-        var targets: [max_data]u8 = undefined;
-        var rows: usize = 0;
-        for (0..self.k) |index| {
-            held[index] = @intCast(index);
-            scratch.srcs[index] = self.slot(index);
-        }
-        for (self.k..self.n) |index| {
-            if (self.filled.isSet(index)) continue;
-            targets[rows] = @intCast(index);
-            scratch.targets[rows] = @intCast(index);
-            scratch.dsts[rows] = self.slot(index);
-            rows += 1;
-        }
-        if (rows == 0) {
-            self.phase = .hash;
-            return;
-        }
-        scratch.plan.set(held[0..self.k], targets[0..rows]);
-        scratch.combine.reset();
-        self.rows = rows;
-        self.phase = .parity;
+        self.phase = phase;
+        return true;
     }
 
     fn combineStep(self: *Group) bool {

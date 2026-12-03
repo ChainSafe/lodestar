@@ -3,7 +3,6 @@ const testing = std.testing;
 
 const Bytes32 = @import("../types.zig").Bytes32;
 const merkle = @import("merkle.zig");
-const profile = @import("profile.zig");
 const reed_solomon = @import("reed_solomon.zig");
 const segment = @import("segment.zig");
 const Descriptor = segment.Descriptor;
@@ -642,40 +641,21 @@ test "a raw group longer than the longest body has no body" {
     try testing.expectEqual(@as(?usize, segment.max_plain_body), group.bodyInto(out));
 }
 
-test "the profile run departs from the specification's in the encoding a version takes and in the chunks of a plain group, and in nothing else" {
-    try testing.expect(!profile.interop.encoding_by_version and profile.spec.encoding_by_version);
-    try testing.expectEqual(@as(u32, 1024), profile.interop.max_plain_chunks);
-    try testing.expectEqual(@as(u32, 8192), profile.spec.max_plain_chunks);
-    try testing.expectEqual(@as(usize, 16 * 1024 * 1024), profile.max_body);
-    try testing.expectEqual(profile.max_body, segment.max_plain_body);
-    try testing.expectEqual(profile.interop.max_plain_chunks, segment.max_plain_chunks);
-
-    var both: usize = 0;
-    var ours: usize = 0;
-    var theirs: usize = 0;
+test "the profile run takes either encoding with either version, and a plain group of at most 1,024 chunks" {
+    try testing.expectEqual(@as(u32, 1024), segment.max_plain_chunks);
+    try testing.expectEqual(@as(usize, 16 * 1024 * 1024), segment.max_plain_body);
+    var taken: usize = 0;
     for ([_]u8{ 0, 1, 2, 3 }) |version| {
         for ([_]u8{ 0, 1, 2 }) |encoding| {
             for ([_]u32{ 1, 2, 256, 257, 258, 1024, 1025, 1026, 8192, 8193 }) |count| {
                 for ([_]u32{ 1, 2 }) |per| {
                     const d: Descriptor = .{ .version = version, .encoding = encoding, .count = count, .segment_size = 7, .total_length = 7 * @as(u64, count / per) };
-                    const here = d.isValid();
-                    const there = d.conforms(&profile.spec);
-                    try testing.expectEqual(here, d.conforms(&profile.interop));
-                    const paired = (version == 2 and encoding == 1) or (version == 1 and encoding == 0);
-                    const wide = version == 1 and count > 1024;
-                    if (here and there) {
-                        try testing.expect(paired and !wide);
-                        both += 1;
-                    } else if (here) {
-                        try testing.expect(!paired and !wide);
-                        ours += 1;
-                    } else if (there) {
-                        try testing.expect(paired and wide and count <= 8192);
-                        theirs += 1;
-                    }
+                    const shaped = if (version == 2) per == 2 and count % 2 == 0 and count <= 256 else version == 1 and per == 1 and count <= 1024;
+                    try testing.expectEqual(shaped and encoding <= 1, d.isValid());
+                    taken += @intFromBool(d.isValid());
                 }
             }
         }
     }
-    try testing.expect(both > 0 and ours > 0 and theirs > 0);
+    try testing.expectEqual(@as(usize, 2 * (2 + 6)), taken);
 }
