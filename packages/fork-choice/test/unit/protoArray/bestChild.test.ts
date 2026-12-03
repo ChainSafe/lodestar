@@ -99,10 +99,13 @@ describe.each([false, true])("best child selection (gloas=%s)", (gloas) => {
       [10, 10],
     ]) {
       it(`retains the viable parent on the first update (initial=${initiallyBest}, weights=${weights})`, () => {
+        const context = `gloas=${gloas}, initiallyBest=${initiallyBest}, weights=${weights}`;
         const protoArray = setup(gloas);
         const initialWeights = initiallyBest === 0 ? [10, 5] : [5, 10];
         update(protoArray, gloas, startSlot + 4, 3, initialWeights);
-        expect(protoArray.findHead(justifiedRoot, startSlot + 4).blockRoot).toBe(childRoots[initiallyBest]);
+        expect(protoArray.findHead(justifiedRoot, startSlot + 4).blockRoot, `${context}: initial head`).toBe(
+          childRoots[initiallyBest]
+        );
 
         update(
           protoArray,
@@ -113,14 +116,16 @@ describe.each([false, true])("best child selection (gloas=%s)", (gloas) => {
         );
 
         const parent = protoArray.getNode(parentRoot, PayloadStatus.FULL);
-        expect(parent?.bestChild).toBeUndefined();
-        expect(parent?.bestDescendant).toBeUndefined();
+        expect(parent?.bestChild, `${context}: parent best child`).toBeUndefined();
+        expect(parent?.bestDescendant, `${context}: parent best descendant`).toBeUndefined();
         const head = protoArray.findHead(justifiedRoot, currentSlot);
-        expect(head.blockRoot).toBe(parentRoot);
-        expect(head.payloadStatus).toBe(PayloadStatus.FULL);
+        expect(head.blockRoot, `${context}: viable head root`).toBe(parentRoot);
+        expect(head.payloadStatus, `${context}: viable head payload status`).toBe(PayloadStatus.FULL);
 
         update(protoArray, gloas, currentSlot, 4, [0, 0]);
-        expect(protoArray.findHead(justifiedRoot, currentSlot)).toBe(head);
+        expect(protoArray.findHead(justifiedRoot, currentSlot), `${context}: stable head after zero-delta update`).toBe(
+          head
+        );
       });
     }
   }
