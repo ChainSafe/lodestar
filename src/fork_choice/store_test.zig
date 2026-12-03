@@ -697,7 +697,7 @@ const FlakyProvider = struct {
     };
 };
 
-test "updateCheckpoints keeps the old justified checkpoint when its balances fail to load, so a retry reloads them" {
+test "updateCheckpoints keeps the old justified checkpoint when the new one's balances fail to load, so a retry reloads them" {
     var provider: FlakyProvider = .{};
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
     var store = try Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, .{ .ctx = &provider, .vtable = &FlakyProvider.vtable });
@@ -1900,7 +1900,7 @@ test "onBlockSummary justifies the checkpoint block of an unfinalized anchor's e
     try testing.expectEqual(pendingOf(&store, 0x20), try store.getHead());
 }
 
-test "initFromUnfinalizedSummary rejects ancestors that are unordered, repeated or missing a checkpoint" {
+test "initFromUnfinalizedSummary rejects ancestors that are too many, unordered, repeated, zero-rooted or missing a checkpoint" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const provider = Provider.stateProvider();
