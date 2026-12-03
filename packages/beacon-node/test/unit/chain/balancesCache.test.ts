@@ -3,6 +3,7 @@ import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconStateView, IBeaconStateView} from "@lodestar/state-transition";
 import {toRootHex} from "@lodestar/utils";
 import {CheckpointBalancesCache} from "../../../src/chain/balancesCache.js";
+import {CheckpointHex} from "../../../src/chain/stateCache/types.js";
 import {generateCachedState} from "../../utils/state.js";
 
 describe("CheckpointBalancesCache", () => {
@@ -27,13 +28,15 @@ describe("CheckpointBalancesCache", () => {
   it("empty boundary slot: caches checkpoint state balances, not post-block state balances", () => {
     const checkpointState = getState(boundarySlot, false, rootR);
     const postState = getState(boundarySlot + 1, true, rootR);
-    const cache = new CheckpointBalancesCache();
-    const requested: {epoch: number; rootHex: string}[] = [];
-
-    cache.processState(toRootHex(new Uint8Array(32).fill(0xcc)), postState, (cp) => {
-      requested.push(cp);
-      return cp.epoch === epoch && cp.rootHex === toRootHex(rootR) ? checkpointState : null;
+    const requested: CheckpointHex[] = [];
+    const cache = new CheckpointBalancesCache({
+      get: (cp: CheckpointHex) => {
+        requested.push(cp);
+        return cp.epoch === epoch && cp.rootHex === toRootHex(rootR) ? checkpointState : null;
+      },
     });
+
+    cache.processState(toRootHex(new Uint8Array(32).fill(0xcc)), postState);
 
     expect(requested).toEqual([{epoch, rootHex: toRootHex(rootR)}]);
     const balances = cache.get({epoch, root: rootR, rootHex: toRootHex(rootR)});
@@ -43,20 +46,22 @@ describe("CheckpointBalancesCache", () => {
 
   it("empty boundary slot: does not cache when the checkpoint state is unavailable", () => {
     const postState = getState(boundarySlot + 1, true, rootR);
-    const cache = new CheckpointBalancesCache();
+    const cache = new CheckpointBalancesCache({get: () => null});
 
-    cache.processState(toRootHex(new Uint8Array(32).fill(0xcc)), postState, () => null);
+    cache.processState(toRootHex(new Uint8Array(32).fill(0xcc)), postState);
 
     expect(cache.get({epoch, root: rootR, rootHex: toRootHex(rootR)})).toBeUndefined();
   });
 
   it("block at boundary slot: caches its post-state balances", () => {
     const postState = getState(boundarySlot, true, rootB);
-    const cache = new CheckpointBalancesCache();
-
-    cache.processState(toRootHex(rootB), postState, () => {
-      throw Error("checkpoint state lookup not expected");
+    const cache = new CheckpointBalancesCache({
+      get: () => {
+        throw Error("checkpoint state lookup not expected");
+      },
     });
+
+    cache.processState(toRootHex(rootB), postState);
 
     const balances = cache.get({epoch, root: rootB, rootHex: toRootHex(rootB)});
     expect(balances).toEqual(postState.getEffectiveBalanceIncrementsZeroInactive());
@@ -65,7 +70,6 @@ describe("CheckpointBalancesCache", () => {
 
   it("empty boundary slot: entry does not depend on which epoch block is imported first", () => {
     const checkpointState = getState(boundarySlot, false, rootR);
-    const getCheckpointState = (): IBeaconStateView => checkpointState;
     const withSlashing = getState(boundarySlot + 1, true, rootR);
     const withoutSlashing = getState(boundarySlot + 1, false, rootR);
 
@@ -73,9 +77,9 @@ describe("CheckpointBalancesCache", () => {
       [withSlashing, withoutSlashing],
       [withoutSlashing, withSlashing],
     ].map((order) => {
-      const cache = new CheckpointBalancesCache();
+      const cache = new CheckpointBalancesCache({get: () => checkpointState});
       for (const [i, state] of order.entries()) {
-        cache.processState(toRootHex(new Uint8Array(32).fill(i + 1)), state, getCheckpointState);
+        cache.processState(toRootHex(new Uint8Array(32).fill(i + 1)), state);
       }
       return cache.get({epoch, root: rootR, rootHex: toRootHex(rootR)});
     });
@@ -87,10 +91,12 @@ describe("CheckpointBalancesCache", () => {
   it("empty boundary slot: later block adds the entry once the checkpoint state is available", () => {
     const checkpointState = getState(boundarySlot, false, rootR);
     const postState = getState(boundarySlot + 1, true, rootR);
-    const cache = new CheckpointBalancesCache();
+    let available: IBeaconStateView | null = null;
+    const cache = new CheckpointBalancesCache({get: () => available});
 
-    cache.processState(toRootHex(new Uint8Array(32).fill(0xcc)), postState, () => null);
-    cache.processState(toRootHex(new Uint8Array(32).fill(0xdd)), postState, () => checkpointState);
+    cache.processState(toRootHex(new Uint8Array(32).fill(0xcc)), postState);
+    available = checkpointState;
+    cache.processState(toRootHex(new Uint8Array(32).fill(0xdd)), postState);
 
     expect(cache.get({epoch, root: rootR, rootHex: toRootHex(rootR)})).toEqual(
       checkpointState.getEffectiveBalanceIncrementsZeroInactive()

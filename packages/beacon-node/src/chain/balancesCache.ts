@@ -2,7 +2,7 @@ import {CheckpointWithHex} from "@lodestar/fork-choice";
 import {EffectiveBalanceIncrements, IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {Epoch, RootHex} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
-import {CheckpointHex} from "./stateCache/types.js";
+import {CheckpointStateCache} from "./stateCache/types.js";
 
 /** The number of validator balance sets that are cached within `CheckpointBalancesCache`. */
 const MAX_BALANCE_CACHE_SIZE = 4;
@@ -19,16 +19,14 @@ type BalancesCacheItem = {
 export class CheckpointBalancesCache {
   private readonly items: BalancesCacheItem[] = [];
 
+  constructor(private readonly checkpointStateCache: Pick<CheckpointStateCache, "get">) {}
+
   /**
    * Inspect the given `state` and determine the root of the block at the first slot of
    * `state.current_epoch`. If there is not already some entry for the given block root, then
    * add the effective balances of the checkpoint state to the cache.
    */
-  processState(
-    blockRootHex: RootHex,
-    state: IBeaconStateView,
-    getCheckpointState: (checkpoint: CheckpointHex) => IBeaconStateView | null
-  ): void {
+  processState(blockRootHex: RootHex, state: IBeaconStateView): void {
     const epoch = state.epoch;
     const epochBoundarySlot = computeStartSlotAtEpoch(epoch);
     const isEpochBoundaryBlock = epochBoundarySlot === state.slot;
@@ -41,7 +39,9 @@ export class CheckpointBalancesCache {
       return;
     }
 
-    const checkpointState = isEpochBoundaryBlock ? state : getCheckpointState({epoch, rootHex: epochBoundaryRoot});
+    const checkpointState = isEpochBoundaryBlock
+      ? state
+      : this.checkpointStateCache.get({epoch, rootHex: epochBoundaryRoot});
     if (checkpointState === null) {
       return;
     }

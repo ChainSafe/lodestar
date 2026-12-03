@@ -132,7 +132,7 @@ export async function importBlock(
   // 2. Import block to fork choice
 
   // Should compute checkpoint balances before forkchoice.onBlock
-  this.checkpointBalancesCache.processState(blockRootHex, postState, (cp) => this.regen.getCheckpointStateSync(cp));
+  this.checkpointBalancesCache.processState(blockRootHex, postState);
   const importDelayMs = this.clock.msFromSlot(blockSlot);
   let blockSummary: ProtoBlock;
   try {
