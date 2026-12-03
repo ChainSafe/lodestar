@@ -269,40 +269,103 @@ const max_attesting = preset.MAX_VALIDATORS_PER_COMMITTEE * preset.MAX_COMMITTEE
 /// Validator indices the seen sets cover beyond the anchor's registry.
 const seen_index_headroom = 1 << 16;
 
-/// Attesters seen for one target epoch, shared by every reader. A set lives until the writer and
-/// every context referencing it let go.
-const SeenAttesters = struct {
+const aggregate_shards = 16;
+
+const AggregateKey = struct {
+    data_root: [32]u8,
+    committees: u64,
+};
+
+/// Gossip seen caches for one target epoch, shared by every reader: an attester bitset and the
+/// aggregation bits accepted per attestation data. They live until the writer and every context
+/// referencing them let go.
+const SeenCaches = struct {
     allocator: std.mem.Allocator,
     epoch: u64,
     words: []std.atomic.Value(u64),
+    aggregates: [aggregate_shards]AggregateShard = @splat(.{}),
     refs: std.atomic.Value(u32),
 
-    fn create(allocator: std.mem.Allocator, epoch: u64, capacity: usize) !*SeenAttesters {
+    const AggregateShard = struct {
+        mutex: std.Io.Mutex = .init,
+        accepted: std.AutoHashMapUnmanaged(AggregateKey, std.ArrayList([]u8)) = .empty,
+    };
+
+    fn create(allocator: std.mem.Allocator, epoch: u64, capacity: usize) !*SeenCaches {
         const words = try allocator.alloc(std.atomic.Value(u64), std.math.divCeil(usize, capacity, 64) catch unreachable);
         errdefer allocator.free(words);
         @memset(words, .init(0));
-        const self = try allocator.create(SeenAttesters);
+        const self = try allocator.create(SeenCaches);
         self.* = .{ .allocator = allocator, .epoch = epoch, .words = words, .refs = .init(1) };
         return self;
     }
 
-    fn ref(self: *SeenAttesters) *SeenAttesters {
+    fn deinitAggregates(self: *SeenCaches) void {
+        for (&self.aggregates) |*shard| {
+            var it = shard.accepted.valueIterator();
+            while (it.next()) |list| {
+                for (list.items) |bits| self.allocator.free(bits);
+                list.deinit(self.allocator);
+            }
+            shard.accepted.deinit(self.allocator);
+        }
+    }
+
+    /// The post-signature step of aggregate dedup: unless an accepted aggregate for `key` already
+    /// covers `bits`, stores them and returns a sequence number taken while the key's shard is
+    /// locked. Check and insert must be one critical section, or two workers accept the same
+    /// aggregate.
+    fn acceptAggregate(self: *SeenCaches, io: std.Io, key: AggregateKey, bits: []const u8, seq: *std.atomic.Value(u64)) !?u64 {
+        const shard = &self.aggregates[@intCast(std.hash.Wyhash.hash(0, std.mem.asBytes(&key)) % aggregate_shards)];
+        shard.mutex.lockUncancelable(io);
+        defer shard.mutex.unlock(io);
+        const entry = try shard.accepted.getOrPut(self.allocator, key);
+        if (!entry.found_existing) entry.value_ptr.* = .empty;
+        for (entry.value_ptr.items) |accepted| {
+            if (covers(accepted, bits)) return null;
+        }
+        const copy = try self.allocator.dupe(u8, bits);
+        errdefer self.allocator.free(copy);
+        try entry.value_ptr.append(self.allocator, copy);
+        return seq.fetchAdd(1, .monotonic);
+    }
+
+    fn acceptedAggregates(self: *SeenCaches) usize {
+        var count: usize = 0;
+        for (&self.aggregates) |*shard| {
+            var it = shard.accepted.valueIterator();
+            while (it.next()) |list| count += list.items.len;
+        }
+        return count;
+    }
+
+    fn ref(self: *SeenCaches) *SeenCaches {
         _ = self.refs.fetchAdd(1, .monotonic);
         return self;
     }
 
-    fn unref(self: *SeenAttesters) void {
+    fn unref(self: *SeenCaches) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        self.deinitAggregates();
         self.allocator.free(self.words);
         self.allocator.destroy(self);
     }
 
     /// Marks `index` and returns whether this call was the first to do so.
-    fn markFirst(self: *SeenAttesters, index: u64) bool {
+    fn markFirst(self: *SeenCaches, index: u64) bool {
         const mask = @as(u64, 1) << @intCast(index % 64);
         return self.words[@intCast(index / 64)].fetchOr(mask, .monotonic) & mask == 0;
     }
 };
+
+/// Whether every bit set in `bits` is set in `superset`, for bit lists of the same committees.
+fn covers(superset: []const u8, bits: []const u8) bool {
+    if (superset.len != bits.len) return false;
+    for (superset, bits) |a, b| {
+        if (a & b != b) return false;
+    }
+    return true;
+}
 
 const Facts = struct {
     known: bool = false,
@@ -345,8 +408,8 @@ const GossipContext = struct {
     /// the preloaded blocks, which outlive every reader.
     attestations: []Attestation,
     expected: []AttestationResult,
-    seen_previous: *SeenAttesters,
-    seen_current: *SeenAttesters,
+    seen_previous: *SeenCaches,
+    seen_current: *SeenCaches,
     sync_committee: *SyncCommitteeRc,
     sync_messages: []SyncMessage,
     sync_expected: []SyncResult,
@@ -367,7 +430,7 @@ const GossipContext = struct {
         allocator.destroy(self);
     }
 
-    fn seen(self: *const GossipContext, epoch: u64) *SeenAttesters {
+    fn seen(self: *const GossipContext, epoch: u64) *SeenCaches {
         return if (epoch == self.epoch) self.seen_current else self.seen_previous;
     }
 
@@ -659,8 +722,8 @@ fn buildContext(
     chain: []const ChainNode,
     forks: []const ChainNode,
     block_attestations: []const Attestation,
-    seen_previous: *SeenAttesters,
-    seen_current: *SeenAttesters,
+    seen_previous: *SeenCaches,
+    seen_current: *SeenCaches,
     next_block: *const fork_types.AnySignedBeaconBlock,
     counts: *ResultCounts,
 ) !*GossipContext {
@@ -831,11 +894,11 @@ const ResultCounts = struct {
 /// The writer's own reference to every epoch's seen set.
 const SeenSets = struct {
     capacity: usize,
-    sets: std.ArrayList(*SeenAttesters) = .empty,
+    sets: std.ArrayList(*SeenCaches) = .empty,
 
-    fn get(self: *SeenSets, allocator: std.mem.Allocator, epoch: u64) !*SeenAttesters {
+    fn get(self: *SeenSets, allocator: std.mem.Allocator, epoch: u64) !*SeenCaches {
         for (self.sets.items) |set| if (set.epoch == epoch) return set;
-        const set = try SeenAttesters.create(allocator, epoch, self.capacity);
+        const set = try SeenCaches.create(allocator, epoch, self.capacity);
         errdefer set.unref();
         try self.sets.append(allocator, set);
         return set;
@@ -880,6 +943,45 @@ const SeenSets = struct {
     }
 };
 
+const AcceptedAggregate = struct {
+    seq: u64,
+    epoch: u64,
+    key: AggregateKey,
+    /// Borrowed from the preloaded blocks.
+    bits: []const u8,
+
+    fn lessThan(_: void, a: AcceptedAggregate, b: AcceptedAggregate) bool {
+        return a.seq < b.seq;
+    }
+};
+
+/// Replays every reader's accepted aggregates in the order their shard locks granted them: an
+/// aggregate must never be accepted while an earlier accepted one for the same data covers it,
+/// and the caches must hold exactly the accepted ones. Returns whether the check failed.
+fn checkAggregates(allocator: std.mem.Allocator, readers: []const Reader, sets: []const *SeenCaches, out: *std.Io.Writer) !bool {
+    var log: std.ArrayList(AcceptedAggregate) = .empty;
+    defer log.deinit(allocator);
+    var duplicates: u64 = 0;
+    for (readers) |reader| {
+        try log.appendSlice(allocator, reader.accepted.items);
+        duplicates += reader.aggregate_duplicates;
+    }
+    std.mem.sort(AcceptedAggregate, log.items, {}, AcceptedAggregate.lessThan);
+    var violations: u64 = 0;
+    for (log.items, 0..) |later, i| {
+        if (i > 0 and log.items[i - 1].seq == later.seq) violations += 1;
+        for (log.items[0..i]) |earlier| {
+            if (earlier.epoch == later.epoch and std.meta.eql(earlier.key, later.key) and covers(earlier.bits, later.bits)) violations += 1;
+        }
+    }
+    var stored: usize = 0;
+    for (sets) |set| stored += set.acceptedAggregates();
+    try out.print("aggregates: {} accepted, {} ignored as already seen, {} stored\n", .{ log.items.len, duplicates, stored });
+    if (violations == 0 and stored == log.items.len) return false;
+    try out.print("AGGREGATE DEDUP MISMATCH: {} violations, {} stored for {} accepted\n", .{ violations, stored, log.items.len });
+    return true;
+}
+
 const Mismatch = struct {
     slot: u64,
     what: []const u8,
@@ -905,10 +1007,14 @@ const Reader = struct {
     first_marks: [max_epochs]u64 = @splat(0),
     marked: [max_epochs]?[]u64 = @splat(null),
     indices_buf: [max_attesting]u64 = undefined,
+    aggregate_seq: *std.atomic.Value(u64),
+    accepted: std.ArrayList(AcceptedAggregate) = .empty,
+    aggregate_duplicates: u64 = 0,
     long_holds: u64 = 0,
     rechecks: u64 = 0,
     slots_seen: u64 = 0,
     last_slot: u64 = 0,
+    burst_slot: u64 = 0,
     mismatch: ?Mismatch = null,
     failed: std.atomic.Value(bool) = .init(false),
 
@@ -920,6 +1026,20 @@ const Reader = struct {
             defer self.snapshots.release(self.id);
             const view = StateView.init(self.pool, pinned.root);
             const ctx: *const GossipContext = @ptrCast(@alignCast(pinned.attachment.?));
+
+            // Every reader polls for new roots, so they all reach a fresh context together. Offer
+            // its valid aggregates for dedup right away, skipping the signature check the slow
+            // path does, so readers race on the same keys.
+            if (ctx.slot != self.burst_slot) {
+                self.burst_slot = ctx.slot;
+                for (ctx.attestations, ctx.expected) |*att, expected| {
+                    if (!expected.valid) continue;
+                    self.acceptAggregate(ctx.seen(att.data.target.epoch), att) catch |err| {
+                        self.fail(ctx.slot, @errorName(err));
+                        return;
+                    };
+                }
+            }
 
             // Holding the pin while the writer moves on checks that a pinned tree does not change
             // underneath. A long hold lasts until the writer runs out of retired slots and stalls
@@ -998,7 +1118,11 @@ const Reader = struct {
             const got = try workerAttestation(ctx, att, self.beacon_config, self.pubkey_cache, self.io, &self.indices_buf);
             if (!got.eql(ctx.expected[i])) return self.fail(ctx.slot, "attestation result");
             self.attestation_checks += 1;
-            if (got.valid) try self.markSeen(ctx.seen(att.data.target.epoch), self.indices_buf[0..got.attesting_len]);
+            if (got.valid) {
+                const seen = ctx.seen(att.data.target.epoch);
+                try self.markSeen(seen, self.indices_buf[0..got.attesting_len]);
+                try self.acceptAggregate(seen, att);
+            }
         }
         const i = random.uintLessThan(usize, ctx.sync_messages.len);
         const got = try workerSync(ctx, &ctx.sync_messages[i], self.beacon_config, self.pubkey_cache, self.io);
@@ -1006,7 +1130,7 @@ const Reader = struct {
         self.sync_checks += 1;
     }
 
-    fn markSeen(self: *Reader, seen: *SeenAttesters, indices: []const u64) !void {
+    fn markSeen(self: *Reader, seen: *SeenCaches, indices: []const u64) !void {
         const e: usize = @intCast(seen.epoch - self.first_epoch);
         if (e >= max_epochs) return error.TooManyEpochs;
         const marked = self.marked[e] orelse blk: {
@@ -1021,7 +1145,22 @@ const Reader = struct {
         }
     }
 
+    fn acceptAggregate(self: *Reader, seen: *SeenCaches, att: *const Attestation) !void {
+        var key: AggregateKey = .{ .data_root = undefined, .committees = 0 };
+        try consensus_types.phase0.AttestationData.hashTreeRoot(&att.data, &key.data_root);
+        var committee_indices: [preset.MAX_COMMITTEES_PER_SLOT]usize = undefined;
+        const committee_count = try att.committee_bits.getTrueBitIndexes(&committee_indices);
+        for (committee_indices[0..committee_count]) |i| key.committees |= @as(u64, 1) << @intCast(i);
+        const bits = att.aggregation_bits.data.items[0 .. (att.aggregation_bits.bit_len + 7) / 8];
+        const seq = try seen.acceptAggregate(self.io, key, bits, self.aggregate_seq) orelse {
+            self.aggregate_duplicates += 1;
+            return;
+        };
+        try self.accepted.append(std.heap.c_allocator, .{ .seq = seq, .epoch = seen.epoch, .key = key, .bits = bits });
+    }
+
     fn deinit(self: *Reader) void {
+        self.accepted.deinit(std.heap.c_allocator);
         for (self.marked) |marked| if (marked) |words| std.heap.c_allocator.free(words);
     }
 
@@ -1139,6 +1278,7 @@ pub fn main(init: std.process.Init) !void {
 
     var stop: std.atomic.Value(bool) = .init(false);
     var writer_blocked: std.atomic.Value(u64) = .init(0);
+    var aggregate_seq: std.atomic.Value(u64) = .init(0);
     const readers = try allocator.alloc(Reader, reader_count);
     defer allocator.free(readers);
     const threads = try allocator.alloc(std.Thread, reader_count);
@@ -1163,6 +1303,7 @@ pub fn main(init: std.process.Init) !void {
             .pubkey_cache = &pubkey_cache,
             .io = io,
             .first_epoch = first_epoch,
+            .aggregate_seq = &aggregate_seq,
         };
         thread.* = try std.Thread.spawn(.{}, Reader.run, .{reader});
         spawned += 1;
@@ -1251,6 +1392,7 @@ pub fn main(init: std.process.Init) !void {
     });
     defer for (readers) |*reader| reader.deinit();
     if (try seen_sets.check(readers, first_epoch, stdout)) failed = true;
+    if (try checkAggregates(allocator, readers, seen_sets.sets.items, stdout)) failed = true;
     for (readers) |reader| {
         try stdout.print("reader {}: checks {} rechecks {} attestation checks {} sync checks {} long holds {} slots seen {}", .{ reader.id, reader.checks, reader.rechecks, reader.attestation_checks, reader.sync_checks, reader.long_holds, reader.slots_seen });
         if (reader.mismatch) |m| {
