@@ -152,7 +152,7 @@ export class ClTelemetry {
   }
 
   now(): TimePoint {
-    return this.session.nowPaired();
+    return this.session.now();
   }
 
   newRef(kind: string): Ref {

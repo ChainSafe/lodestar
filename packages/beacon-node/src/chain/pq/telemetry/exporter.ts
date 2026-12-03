@@ -12,7 +12,7 @@ import {Logger} from "@lodestar/utils";
 import {ClEvent, DropReason, PqEvent, PqTelemetryExporter, TelemetryEvent, TelemetryRecord} from "./types.js";
 
 export const INSTRUMENTATION_SCOPE = "lodestar-pq-telemetry";
-export const INSTRUMENTATION_VERSION = "3";
+export const INSTRUMENTATION_VERSION = "4";
 
 /**
  * Records admitted and not yet handed to a collector. Kept below the queue of the batch processor,

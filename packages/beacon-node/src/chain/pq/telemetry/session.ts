@@ -49,27 +49,26 @@ export class TelemetrySession {
     }
   }
 
-  now(): TimePoint {
-    return this.timeAt(process.hrtime.bigint());
-  }
-
-  /**
-   * The time point of a reading of the monotonic clock of the process, `process.hrtime.bigint()`,
-   * taken on any of its threads since this began. Its wall time is that of the one pair of
-   * readings this began with, so it does not follow a step of the wall clock.
-   */
-  timeAt(hrtimeNs: bigint): TimePoint {
-    const monoNs = hrtimeNs - this.originMonoNs;
-    return {process_id: this.processId, unix_ns: String(this.originWallNs + monoNs), mono_ns: String(monoNs)};
-  }
-
   /** Now on both clocks, each read where this is called: the wall clock with its steps, to the millisecond */
-  nowPaired(): TimePoint {
+  now(): TimePoint {
     return {
       process_id: this.processId,
       unix_ns: String(BigInt(Date.now()) * 1_000_000n),
       mono_ns: String(process.hrtime.bigint() - this.originMonoNs),
     };
+  }
+
+  /**
+   * The label of a nominal boundary on the monotonic clock of the process, `process.hrtime.bigint()`
+   * as any of its threads reads it. Its wall time is mapped from the one pair of readings this began
+   * with and does not follow a step of the wall clock: for the windows of traffic alone, which no
+   * clock was read at. Every other point is a reading, `now`.
+   *
+   * https://github.com/ethDreamer/pq-measurement-spec/blob/2e1e2be6d7f1afe32c5259a969d5e5c791d57f9f/spec/pq.md#short-aggregate-traffic-buckets
+   */
+  timeAt(hrtimeNs: bigint): TimePoint {
+    const monoNs = hrtimeNs - this.originMonoNs;
+    return {process_id: this.processId, unix_ns: String(this.originWallNs + monoNs), mono_ns: String(monoNs)};
   }
 
   newRef(kind: string): Ref {

@@ -101,6 +101,28 @@ describe("PqTelemetry", () => {
     expect(records.map((record) => record.event_seq)).toEqual(records.map((_, i) => i));
   }
 
+  it("reads the wall clock and the monotonic clock at every point, and derives neither", () => {
+    const realNow = Date.now;
+    try {
+      const first = telemetry.now();
+      // A step of the wall clock back by an hour
+      const steppedMs = realNow() - 3_600_000;
+      Date.now = () => steppedMs;
+      const second = telemetry.now();
+      expect(second.unix_ns).toBe(String(BigInt(steppedMs) * 1_000_000n));
+      expect(BigInt(second.unix_ns)).toBeLessThan(BigInt(first.unix_ns));
+      expect(BigInt(second.mono_ns)).toBeGreaterThan(BigInt(first.mono_ns));
+
+      telemetry.committeeDuty(10, 1, 160, 2);
+      const {data, timestamp_unix_ns} = records[1];
+      expect(timestamp_unix_ns).toBe(second.unix_ns);
+      expect((data.known as {unix_ns: string}).unix_ns).toBe(second.unix_ns);
+    } finally {
+      Date.now = realNow;
+    }
+    expectValid();
+  });
+
   it("starts with its context, and its counters at zero", async () => {
     expect(records.map((record) => record.event_name)).toEqual([PqEvent.context]);
     expectValid();
@@ -471,12 +493,14 @@ describe("PqTelemetry", () => {
       tx: {payload_bytes: 0, message_copies: 0},
     });
 
-    // A second after its start, on the one mapping from the monotonic clock every record has
+    // A second after its start, both labelled on the one mapping from the monotonic clock the windows have
     expect(BigInt(timestamp_unix_ns) - BigInt(windowStart.unix_ns)).toBe(1_000_000_000n);
-    const now = telemetry.now();
-    expect(BigInt(windowStart.unix_ns) - BigInt(windowStart.mono_ns)).toBe(BigInt(now.unix_ns) - BigInt(now.mono_ns));
     expect(telemetry.timeAt(startMonoNs)).toMatchObject(windowStart);
-    expect(BigInt(now.mono_ns)).toBeGreaterThan(BigInt(windowStart.mono_ns));
+    const later = telemetry.timeAt(startMonoNs + 5_000_000_000n);
+    expect(BigInt(later.unix_ns) - BigInt(later.mono_ns)).toBe(
+      BigInt(windowStart.unix_ns) - BigInt(windowStart.mono_ns)
+    );
+    expect(BigInt(telemetry.now().mono_ns)).toBeGreaterThan(BigInt(windowStart.mono_ns));
 
     expect(counters.counts.get(`generated ${PqEvent.aggregateTraffic}`)).toBe(1);
     expect(counters.counts.get(`lost ${PqEvent.aggregateTraffic} capacity`)).toBe(2);
