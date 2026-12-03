@@ -34,10 +34,22 @@ test "BitListTreeView get/set roundtrip" {
     expected.setAssumeCapacity(10, true);
     expected.setAssumeCapacity(11, false);
 
+    var bytes: [2]u8 = undefined;
+    try std.testing.expectEqual(bytes.len, try view.serializedSize());
+    try std.testing.expectEqual(bytes.len, try view.toBytes(&bytes));
+    try std.testing.expectEqualSlices(u8, &.{ 0x01, 0x16 }, &bytes);
+
+    try view.set(11, true);
+    expected.setAssumeCapacity(11, true);
+    var actual = Bits.init;
+    defer Bits.value.deinit(allocator, &actual);
+    try view.toValue(allocator, &actual);
+    try std.testing.expect(Bits.value.equals(&expected, &actual));
+
     var expected_root: [32]u8 = undefined;
     var view_root: [32]u8 = undefined;
     try Bits.value.hashTreeRoot(&expected, &expected_root);
-    try view.hashTreeRoot(&view_root);
+    try view.hashTreeRootInto(&view_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
 }
 
@@ -272,7 +284,7 @@ test "BitListTreeView multi-chunk" {
     var expected_root: [32]u8 = undefined;
     var view_root: [32]u8 = undefined;
     try Bits.value.hashTreeRoot(&value, &expected_root);
-    try view.hashTreeRoot(&view_root);
+    try view.hashTreeRootInto(&view_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
 }
 
@@ -351,7 +363,7 @@ test "BitListTreeView remainder edge cases (1 and 255)" {
         var expected_root: [32]u8 = undefined;
         var view_root: [32]u8 = undefined;
         try Bits.value.hashTreeRoot(&value, &expected_root);
-        try view.hashTreeRoot(&view_root);
+        try view.hashTreeRootInto(&view_root);
         try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
     }
 }
@@ -395,7 +407,7 @@ test "BitListTreeView full-chunk edge cases (remainder=0)" {
         var expected_root: [32]u8 = undefined;
         var view_root: [32]u8 = undefined;
         try Bits.value.hashTreeRoot(&value, &expected_root);
-        try view.hashTreeRoot(&view_root);
+        try view.hashTreeRootInto(&view_root);
         try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
     }
 }

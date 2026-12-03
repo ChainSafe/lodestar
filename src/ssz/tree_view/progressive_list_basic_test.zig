@@ -54,7 +54,7 @@ test "ProgressiveListBasicTreeView with chunked leaves should match value roots 
             try expectRoot(ST, view, &value);
             const bytes = try allocator.alloc(u8, try view.serializedSize());
             defer allocator.free(bytes);
-            _ = try view.serializeIntoBytes(bytes);
+            _ = try view.toBytes(bytes);
             const restored = try ST.TreeView.fromBytes(allocator, &pool, bytes);
             defer restored.deinit();
             try expectRoot(ST, restored, &value);
@@ -265,7 +265,7 @@ test "ProgressiveListBasicTreeView with chunked leaves should not allocate for w
         try view.commit();
         failing.fail_index = failing.alloc_index;
         var bytes: [4096]u8 = undefined;
-        _ = try view.serializeIntoBytes(&bytes);
+        _ = try view.toBytes(&bytes);
         var iterator = view.iteratorReadonly(400);
         for (400..420) |i| try std.testing.expectEqual(@as(?u64, i), try iterator.next());
         try std.testing.expect(!failing.has_induced_failure);
@@ -376,7 +376,7 @@ test "ProgressiveListBasicTreeView clone should drop transferred writes" {
         try std.testing.expectEqual(@as(usize, 6), try view.length());
         try std.testing.expectEqual(@as(usize, 5), try copy.length());
         var bytes: [48]u8 = undefined;
-        _ = try transferred.serializeIntoBytes(&bytes);
+        _ = try transferred.toBytes(&bytes);
         const restored = try List.TreeView.fromBytes(allocator, &pool, &bytes);
         defer restored.deinit();
         try std.testing.expectEqualSlices(u8, try transferred.hashTreeRoot(), try restored.hashTreeRoot());
@@ -435,7 +435,7 @@ test "ProgressiveListBasicTreeView should work as an ordinary container field" {
             defer copy.deinit();
             try std.testing.expectEqual(@as(u64, 11), try (try copy.get("values")).get(600));
             var bytes: [4 + 601 * 8]u8 = undefined;
-            _ = try copy.serializeIntoBytes(&bytes);
+            _ = try copy.toBytes(&bytes);
             try std.testing.expectEqual(@as(u64, 11), std.mem.readInt(u64, bytes[4 + 600 * 8 ..][0..8], .little));
             try std.testing.expectEqual(@as(u64, 22), try child.get(600));
         }

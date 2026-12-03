@@ -312,13 +312,13 @@ test "ArrayBasicTreeView - serialize (uint64 vector)" {
         defer view.deinit();
 
         var view_serialized: [VecU64Type.fixed_size]u8 = undefined;
-        const written = try view.serializeIntoBytes(&view_serialized);
+        const written = try view.toBytes(&view_serialized);
         try std.testing.expectEqual(view_serialized.len, written);
 
         try std.testing.expectEqualSlices(u8, tc.expected_serialized, &view_serialized);
         try std.testing.expectEqualSlices(u8, &value_serialized, &view_serialized);
 
-        const view_size = view.serializedSize();
+        const view_size = try view.serializedSize();
         try std.testing.expectEqual(tc.expected_serialized.len, view_size);
 
         var hash_root: [32]u8 = undefined;
@@ -346,12 +346,12 @@ test "ArrayBasicTreeView - serialize (uint8 vector)" {
     defer view.deinit();
 
     var view_serialized: [VecU8Type.fixed_size]u8 = undefined;
-    const written = try view.serializeIntoBytes(&view_serialized);
+    const written = try view.toBytes(&view_serialized);
     try std.testing.expectEqual(view_serialized.len, written);
 
     try std.testing.expectEqualSlices(u8, &value, &view_serialized);
 
-    const view_size = view.serializedSize();
+    const view_size = try view.serializedSize();
     try std.testing.expectEqual(@as(usize, 8), view_size);
 }
 
@@ -378,7 +378,7 @@ test "ArrayBasicTreeView - get and set" {
     try std.testing.expectEqual(@as(u64, 999), try view.get(1));
 
     var serialized: [VecU64Type.fixed_size]u8 = undefined;
-    const written = try view.serializeIntoBytes(&serialized);
+    const written = try view.toBytes(&serialized);
     try std.testing.expectEqual(serialized.len, written);
 
     const expected = [4]u64{ 100, 999, 300, 400 };

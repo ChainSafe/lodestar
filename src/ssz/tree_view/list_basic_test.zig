@@ -658,7 +658,7 @@ test "ListBasicTreeView - serialize (uint8 list)" {
         const view_size = try view.serializedSize();
         const view_serialized = try allocator.alloc(u8, view_size);
         defer allocator.free(view_serialized);
-        const written = try view.serializeIntoBytes(view_serialized);
+        const written = try view.toBytes(view_serialized);
         try std.testing.expectEqual(view_size, written);
 
         try std.testing.expectEqualSlices(u8, tc.expected_serialized, view_serialized);
@@ -722,7 +722,7 @@ test "ListBasicTreeView - serialize (uint64 list)" {
         const view_size = try view.serializedSize();
         const view_serialized = try allocator.alloc(u8, view_size);
         defer allocator.free(view_serialized);
-        const written = try view.serializeIntoBytes(view_serialized);
+        const written = try view.toBytes(view_serialized);
         try std.testing.expectEqual(view_size, written);
 
         try std.testing.expectEqualSlices(u8, tc.expected_serialized, view_serialized);
@@ -760,7 +760,7 @@ test "ListBasicTreeView - push and serialize" {
     const size = try view.serializedSize();
     const serialized = try allocator.alloc(u8, size);
     defer allocator.free(serialized);
-    const written = try view.serializeIntoBytes(serialized);
+    const written = try view.toBytes(serialized);
     try std.testing.expectEqual(size, written);
 
     try std.testing.expectEqualSlices(u8, &[_]u8{ 1, 2, 3, 4 }, serialized);
@@ -800,7 +800,7 @@ test "ListBasicTreeView - sliceTo and serialize" {
     const size = try sliced.serializedSize();
     const serialized = try allocator.alloc(u8, size);
     defer allocator.free(serialized);
-    const written = try sliced.serializeIntoBytes(serialized);
+    const written = try sliced.toBytes(serialized);
     try std.testing.expectEqual(size, written);
 
     try std.testing.expectEqualSlices(u8, &[_]u8{ 1, 2 }, serialized);

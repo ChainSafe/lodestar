@@ -115,13 +115,13 @@ pub fn ArrayBasicTreeView(comptime ST: type) type {
 
         /// Serialize the tree view into a provided buffer.
         /// Returns the number of bytes written.
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
             return try ST.tree.toBytes(self.chunks.state.root, self.chunks.state.pool, out);
         }
 
         /// Get the serialized size of this tree view.
-        pub fn serializedSize(_: *Self) usize {
+        pub fn serializedSize(_: *Self) !usize {
             return ST.fixed_size;
         }
     };

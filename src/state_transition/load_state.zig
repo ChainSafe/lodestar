@@ -238,7 +238,7 @@ fn loadValidators(
         const size = try seed_validators.serializedSize();
         const out = try allocator.alloc(u8, size);
         serialized_seed = out;
-        _ = try seed_validators.serializeIntoBytes(out);
+        _ = try seed_validators.toBytes(out);
         break :blk out;
     };
 
@@ -299,7 +299,7 @@ fn findModifiedAndAppendedValidators(
     const old_bytes = seed_bytes_opt orelse blk: {
         const bytes = try allocator.alloc(u8, try validators.serializedSize());
         allocated = bytes;
-        _ = try validators.serializeIntoBytes(bytes);
+        _ = try validators.toBytes(bytes);
         break :blk bytes;
     };
     if (old_bytes.len % element_size != 0 or old_bytes.len / element_size < common_count) return error.InvalidSize;
@@ -337,7 +337,7 @@ fn buildScoresDiffContext(
     const old_bytes = try allocator.alloc(u8, old_size);
     errdefer allocator.free(old_bytes);
 
-    _ = try migrated_scores.serializeIntoBytes(old_bytes);
+    _ = try migrated_scores.toBytes(old_bytes);
 
     return .{
         .old_bytes = old_bytes,
@@ -666,7 +666,7 @@ test "loadState scenarios" {
             var mv = try migrated_validators.get(exp.index);
             // mv is borrowed from migrated_validators; do not deinit.
             var mv_bytes: [types.phase0.Validator.fixed_size]u8 = undefined;
-            _ = try mv.serializeIntoBytes(&mv_bytes);
+            _ = try mv.toBytes(&mv_bytes);
             try std.testing.expectEqualSlices(u8, mutated_bytes[base .. base + types.phase0.Validator.fixed_size], mv_bytes[0..]);
         }
 

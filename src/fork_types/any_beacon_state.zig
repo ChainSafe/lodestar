@@ -102,55 +102,55 @@ pub const AnyBeaconState = union(ForkSeq) {
             .phase0 => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .altair => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .bellatrix => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .capella => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .deneb => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .electra => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .fulu => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .gloas => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .heze => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
         }

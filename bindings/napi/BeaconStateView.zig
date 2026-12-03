@@ -278,7 +278,7 @@ pub fn previousEpochParticipation(self: *BeaconStateView) !js.Uint8Array {
 
     const size = try view.serializedSize();
     const result = try js.Uint8Array.alloc(size);
-    _ = try view.serializeIntoBytes(try result.toSlice());
+    _ = try view.toBytes(try result.toSlice());
     return result;
 }
 
@@ -289,7 +289,7 @@ pub fn currentEpochParticipation(self: *BeaconStateView) !js.Uint8Array {
 
     const size = try view.serializedSize();
     const result = try js.Uint8Array.alloc(size);
-    _ = try view.serializeIntoBytes(try result.toSlice());
+    _ = try view.toBytes(try result.toSlice());
     return result;
 }
 
@@ -473,7 +473,7 @@ pub fn pendingDeposits(self: *BeaconStateView) !js.Uint8Array {
     };
 
     const result = try js.Uint8Array.alloc(size);
-    _ = pending_deposits.serializeIntoBytes(try result.toSlice()) catch {
+    _ = pending_deposits.toBytes(try result.toSlice()) catch {
         return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to serialize pendingDeposits");
     };
 
@@ -501,7 +501,7 @@ pub fn pendingPartialWithdrawals(self: *BeaconStateView) !js.Uint8Array {
     };
 
     const result = try js.Uint8Array.alloc(size);
-    _ = pending_partial_withdrawals.serializeIntoBytes(try result.toSlice()) catch {
+    _ = pending_partial_withdrawals.toBytes(try result.toSlice()) catch {
         return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to serialize pendingPartialWithdrawals");
     };
     return result;
@@ -527,7 +527,7 @@ pub fn pendingConsolidations(self: *BeaconStateView) !js.Uint8Array {
     };
 
     const result = try js.Uint8Array.alloc(size);
-    _ = pending_consolidations.serializeIntoBytes(try result.toSlice()) catch {
+    _ = pending_consolidations.toBytes(try result.toSlice()) catch {
         return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to serialize pendingConsolidations");
     };
 
@@ -1422,7 +1422,7 @@ pub fn serializeToBytes(self: *BeaconStateView, output: js.Value, offset: js.Num
         inline else => |state| blk: {
             const size = try state.serializedSize();
             if (output_slice.len - off < size) return error.OutputBufferTooSmall;
-            break :blk try state.serializeIntoBytes(output_slice[off..][0..size]);
+            break :blk try state.toBytes(output_slice[off..][0..size]);
         },
     };
 
@@ -1436,7 +1436,7 @@ pub fn serializeValidators(self: *BeaconStateView) !js.Uint8Array {
 
     const size = try validators_view.serializedSize();
     const result = try js.Uint8Array.alloc(size);
-    _ = try validators_view.serializeIntoBytes(try result.toSlice());
+    _ = try validators_view.toBytes(try result.toSlice());
     return result;
 }
 
@@ -1462,7 +1462,7 @@ pub fn serializeValidatorsToBytes(self: *BeaconStateView, output: js.Value, offs
     var validators_view = try cached_state.state.validators();
     const size = try validators_view.serializedSize();
     if (output_slice.len - off < size) return error.OutputBufferTooSmall;
-    const bytes_written = try validators_view.serializeIntoBytes(output_slice[off..][0..size]);
+    const bytes_written = try validators_view.toBytes(output_slice[off..][0..size]);
     return js.Number.from(bytes_written);
 }
 

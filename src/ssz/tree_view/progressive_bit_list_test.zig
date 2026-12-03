@@ -20,6 +20,9 @@ test "ProgressiveBitListTreeView should match value roots across subtree boundar
         }
         var root: [32]u8 = undefined;
         try ST.value.hashTreeRoot(&expected, &root);
+        var view_root: [32]u8 = undefined;
+        try view.hashTreeRootInto(&view_root);
+        try std.testing.expectEqualSlices(u8, &root, &view_root);
         try std.testing.expectEqualSlices(u8, &root, try view.hashTreeRoot());
         const copy = try view.clone(.{});
         defer copy.deinit();
@@ -31,7 +34,7 @@ test "ProgressiveBitListTreeView should match value roots across subtree boundar
         try std.testing.expect(try transferred.get(0));
         const bytes = try allocator.alloc(u8, try view.serializedSize());
         defer allocator.free(bytes);
-        _ = try view.serializeIntoBytes(bytes);
+        _ = try view.toBytes(bytes);
         const decoded = try ST.TreeView.fromBytes(allocator, &pool, bytes);
         defer decoded.deinit();
         try std.testing.expectEqualSlices(u8, &root, try decoded.hashTreeRoot());

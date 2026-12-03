@@ -581,7 +581,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
             return self._len * ST.Element.fixed_size;
         }
 
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
             return ST.tree.toBytes(self.state.root, self.state.pool, out);
         }

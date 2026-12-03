@@ -339,7 +339,7 @@ test "ArrayCompositeTreeView - serialize (ByteVector32 vector)" {
     defer view.deinit();
 
     var view_serialized: [VecRootsType.fixed_size]u8 = undefined;
-    const written = try view.serializeIntoBytes(&view_serialized);
+    const written = try view.toBytes(&view_serialized);
     try std.testing.expectEqual(view_serialized.len, written);
 
     try std.testing.expectEqualSlices(u8, &value_serialized, &view_serialized);
@@ -382,7 +382,7 @@ test "ArrayCompositeTreeView - serialize (Container vector)" {
     defer view.deinit();
 
     var view_serialized: [VecContainerType.fixed_size]u8 = undefined;
-    const written = try view.serializeIntoBytes(&view_serialized);
+    const written = try view.toBytes(&view_serialized);
     try std.testing.expectEqual(view_serialized.len, written);
 
     try std.testing.expectEqualSlices(u8, &value_serialized, &view_serialized);
@@ -426,7 +426,7 @@ test "ArrayCompositeTreeView - get and set" {
     var elem0 = try view.get(0);
     // no need to deinit elem0 as it's borrowed from view
     var bytes0: [Root32.fixed_size]u8 = undefined;
-    const bytes0_written = try elem0.serializeIntoBytes(&bytes0);
+    const bytes0_written = try elem0.toBytes(&bytes0);
     try std.testing.expectEqual(bytes0.len, bytes0_written);
     try std.testing.expectEqualSlices(u8, &value[0], &bytes0);
 
@@ -438,7 +438,7 @@ test "ArrayCompositeTreeView - get and set" {
     var elem1 = try view.get(1);
     // no need to deinit elem1 as it's borrowed from view
     var bytes1: [Root32.fixed_size]u8 = undefined;
-    const bytes1_written = try elem1.serializeIntoBytes(&bytes1);
+    const bytes1_written = try elem1.toBytes(&bytes1);
     try std.testing.expectEqual(bytes1.len, bytes1_written);
     try std.testing.expectEqualSlices(u8, &new_val, &bytes1);
 }

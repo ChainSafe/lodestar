@@ -324,7 +324,7 @@ pub fn ContainerTreeView(comptime ST: type) type {
 
         /// Serialize the tree view into a provided buffer.
         /// Returns the number of bytes written.
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
             return try ST.tree.toBytes(self.root, self.pool, out);
         }
@@ -622,12 +622,12 @@ pub fn StructContainerTreeView(comptime ST: type) type {
             try self.set(field_name, value.*);
         }
 
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
             return ST.value.toBytes(&self.value, out);
         }
 
-        pub fn serializedSize(_: *const Self) usize {
+        pub fn serializedSize(_: *const Self) !usize {
             return ST.fixed_size;
         }
     };

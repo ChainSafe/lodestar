@@ -68,9 +68,13 @@ pub fn BitVectorTreeView(comptime ST: type) type {
             self.data.clearCache();
         }
 
-        pub fn hashTreeRoot(self: *Self, out: *[32]u8) !void {
+        pub fn hashTreeRoot(self: *Self) !*const [32]u8 {
             try self.commit();
-            out.* = self.data.state.root.getRoot(self.data.state.pool).*;
+            return self.data.state.root.getRoot(self.data.state.pool);
+        }
+
+        pub fn hashTreeRootInto(self: *Self, out: *[32]u8) !void {
+            out.* = (try self.hashTreeRoot()).*;
         }
 
         pub fn getRoot(self: *const Self) Node.Id {
@@ -88,6 +92,15 @@ pub fn BitVectorTreeView(comptime ST: type) type {
         pub fn toValue(self: *Self, _: Allocator, out: *ST.Type) !void {
             try self.commit();
             try ST.tree.toValue(self.data.state.root, self.data.state.pool, out);
+        }
+
+        pub fn toBytes(self: *Self, out: []u8) !usize {
+            try self.commit();
+            return ST.tree.toBytes(self.data.state.root, self.data.state.pool, out);
+        }
+
+        pub fn serializedSize(_: *const Self) !usize {
+            return ST.fixed_size;
         }
 
         /// Caller must free the returned slice.

@@ -629,7 +629,7 @@ test "ContainerTreeView - serialize (basic fields)" {
         defer view.deinit();
 
         var view_serialized: [TestContainer.fixed_size]u8 = undefined;
-        const written = try view.serializeIntoBytes(&view_serialized);
+        const written = try view.toBytes(&view_serialized);
         try std.testing.expectEqual(view_serialized.len, written);
 
         try std.testing.expectEqualSlices(u8, tc.expected_serialized, &view_serialized);
@@ -669,7 +669,7 @@ test "ContainerTreeView - get and set basic fields" {
     try std.testing.expectEqual(@as(u64, 999), try view.get("a"));
 
     var serialized: [TestContainer.fixed_size]u8 = undefined;
-    const written = try view.serializeIntoBytes(&serialized);
+    const written = try view.toBytes(&serialized);
     try std.testing.expectEqual(serialized.len, written);
 
     const expected: TestContainer.Type = .{ .a = 999, .b = 200 };
@@ -709,7 +709,7 @@ test "ContainerTreeView - serialize (with nested list)" {
     const view_size = try view.serializedSize();
     const view_serialized = try allocator.alloc(u8, view_size);
     defer allocator.free(view_serialized);
-    const written = try view.serializeIntoBytes(view_serialized);
+    const written = try view.toBytes(view_serialized);
     try std.testing.expectEqual(view_size, written);
 
     // Expected: offset (4 bytes) + b (8 bytes) + empty list data (0 bytes)
@@ -1039,7 +1039,7 @@ test "ContainerTreeView should commit and clone a sparse progressive container a
 
         const bytes = try allocator.alloc(u8, try view.serializedSize());
         defer allocator.free(bytes);
-        _ = try view.serializeIntoBytes(bytes);
+        _ = try view.toBytes(bytes);
         const restored = try ST.TreeView.fromBytes(allocator, &pool, bytes);
         defer restored.deinit();
         try std.testing.expectEqualSlices(u8, &root, try restored.hashTreeRoot());

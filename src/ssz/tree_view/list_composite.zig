@@ -384,7 +384,7 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
 
         /// Serialize the tree view into a provided buffer.
         /// Returns the number of bytes written.
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
             return try ST.tree.toBytes(self.chunks.state.root, self.chunks.state.pool, out);
         }

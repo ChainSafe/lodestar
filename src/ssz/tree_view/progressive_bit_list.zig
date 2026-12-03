@@ -99,6 +99,10 @@ pub fn ProgressiveBitListTreeView(comptime ST: type) type {
             return self.root.getRoot(self.pool);
         }
 
+        pub fn hashTreeRootInto(self: *Self, out: *[32]u8) !void {
+            out.* = (try self.hashTreeRoot()).*;
+        }
+
         pub fn toBoolArrayInto(self: *Self, out: []bool) !void {
             const value = try self.getValue();
             if (out.len != value.bit_len) return error.InvalidSize;
@@ -117,7 +121,7 @@ pub fn ProgressiveBitListTreeView(comptime ST: type) type {
             try ST.tree.toValue(allocator, self.root, self.pool, out);
         }
 
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
             return ST.tree.toBytes(self.root, self.pool, out);
         }

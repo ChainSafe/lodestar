@@ -198,9 +198,9 @@ pub fn AnyStateList(comptime field: []const u8) type {
             };
         }
 
-        pub fn serializeIntoBytes(self: Self, out: []u8) !usize {
+        pub fn toBytes(self: Self, out: []u8) !usize {
             return switch (self.inner) {
-                inline else => |view| view.serializeIntoBytes(out),
+                inline else => |view| view.toBytes(out),
             };
         }
 
