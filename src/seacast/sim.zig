@@ -1,30 +1,10 @@
-//! A network of nodes on an in-memory carrier, for the tests of the whole
-//! node: every node's writers are handed to the node they write to, every
-//! node's host does the jobs it is given, and a seeded schedule loses,
-//! repeats and holds up what is carried, closes and opens links, and has
-//! peers that are no node send what no node would.
+//! A network of nodes on an in-memory carrier, for the tests of the whole node: every node's
+//! writers are handed to the node they write to, every node's host does the jobs it is given, and a
+//! seeded schedule (`Options`) loses, repeats and holds up what is carried, closes and opens links,
+//! and has peers that are no node send what no node would.
 //!
-//! Node `j` is peer id `j` at every node. A ghost is a peer id past the
-//! nodes': it joined the type, reads nothing it is written and sends what
-//! `hostile` makes up.
-//!
-//! The harder schedule (`Options.pairs` and what follows it) has ghosts
-//! send chunks that pass, each filling two groups, and chunks of groups no
-//! node publishes, in any number; hosts that never answer a ghost's job;
-//! a node whose `advance` is given a budget of one; decodes answered
-//! twice, under tokens of other jobs and after their group ended; a ghost
-//! that is a second connection of another's node; and nodes that keep
-//! their decode for later. And, each by an option of its own: copies that
-//! name a root no host installed, or one a host installs later; a domain
-//! that ends a group whose first proof a host has, with no room left to
-//! clear it; a decode no host answers until it is cancelled, and hosts
-//! slow to say their workers stopped; verdicts of level 3 under tokens
-//! that are not good; and rebuilt chunks at each other's places. And
-//! ghosts whose connections close and open again while the hosts are slow
-//! to say their workers stopped; ghosts that answer what they are asked
-//! with copies that name a root no host ever installs; a root a host
-//! installs that commits another group than the copies that name it; and
-//! hosts that say a root is installed before their catalog answers so.
+//! Node `j` is peer id `j` at every node. A ghost is a peer id past the nodes': it joined the type,
+//! reads nothing it is written and sends what `hostile` makes up.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -65,90 +45,83 @@ pub const Options = struct {
     n: u32 = 8,
     k: u32 = 4,
     round: Duration = types.millis(10),
-    /// Of a hundred frames between nodes: those lost, and those delivered
-    /// twice.
+    /// Of a hundred frames between nodes: those lost, and those delivered twice.
     loss_pct: u8 = 0,
     dup_pct: u8 = 0,
     /// Of a hundred writers in a round, those whose transport is busy.
     stall_pct: u8 = 0,
-    /// Of a thousand rounds, those in which a link closes, to open again
-    /// some rounds later.
+    /// Of a thousand rounds, those in which a link closes, to open again some rounds later.
     flap_permille: u16 = 0,
     /// Of a hundred rounds, those in which a ghost sends a frame.
     hostile_pct: u8 = 0,
-    /// The most rounds a verdict and a decode take, and of a hundred
-    /// verdicts those the host gives up on (`ignore`), and of a hundred
-    /// results those it delivers twice.
+    /// The most rounds a verdict and a decode take, and of a hundred verdicts those the host gives
+    /// up on (`ignore`), and of a hundred results those it delivers twice.
     verify_rounds: u32 = 0,
     decode_rounds: u32 = 0,
     ignore_pct: u8 = 0,
     repeat_pct: u8 = 0,
-    /// The groups of two that ghosts send chunks of whose proof passes:
-    /// each fills its group and that group's twin (`LabCodec.twins_from`).
+    /// The groups of two that ghosts send chunks of whose proof passes: each fills its group and
+    /// that group's twin (`LabCodec.twins_from`).
     pairs: u8 = 0,
-    /// Of a hundred hostile frames, those that are a burst of forged
-    /// chunks, each of a group of its own.
+    /// Of a hundred hostile frames, those that are a burst of forged chunks, each of a group of its
+    /// own.
     flood_pct: u8 = 0,
-    /// Of a hundred jobs for a ghost's chunk, those the host never
-    /// answers.
+    /// Of a hundred jobs for a ghost's chunk, those the host never answers.
     abandon_pct: u8 = 0,
     /// Of a hundred calls of `advance`, those given a budget of one.
     tiny_budget_pct: u8 = 0,
     /// A node whose every `advance` is given a budget of one.
     tiny_node: ?usize = null,
-    /// Of a hundred decodes of a group no node published, those whose
-    /// group the domain ends, at every node, before the result comes.
+    /// Of a hundred decodes of a group no node published, those whose group the domain ends, at
+    /// every node, before the result comes.
     end_first_pct: u8 = 0,
     /// The last ghost is a second connection of the first ghost's node.
     twin_ghost: bool = false,
     /// The last nodes, this many, keep their decode for later.
     later_nodes: usize = 0,
-    /// Of a hundred passing chunks of a ghost's, those that name
-    /// `late_root`. Not zero: a copy is decided by the root it names
-    /// (`LabCodec.per_copy`), and of a thousand rounds a node's host
+    /// Of a hundred passing chunks of a ghost's, those that name `late_root`. Not zero: a copy is
+    /// decided by the root it names (`LabCodec.per_copy`), and of a thousand rounds a node's host
     /// installs `late_root` in `install_permille`.
     unknown_root_pct: u8 = 0,
     install_permille: u16 = 0,
-    /// Of a hundred jobs for a chunk of a group no node published, those
-    /// whose group the domain ends as the host takes the job, with the
-    /// node's room to clear groups taken up first: once a node.
+    /// Of a hundred jobs for a chunk of a group no node published, those whose group the domain
+    /// ends as the host takes the job, with the node's room to clear groups taken up first: once a
+    /// node.
     end_race_pct: u8 = 0,
-    /// Of a hundred decodes of a group no node published, those the host
-    /// never answers: one at a time a node.
+    /// Of a hundred decodes of a group no node published, those the host never answers: one at a
+    /// time a node.
     decode_abandon_pct: u8 = 0,
-    /// The most rounds a host takes to say a cancelled job's worker
-    /// stopped.
+    /// The most rounds a host takes to say a cancelled job's worker stopped.
     ack_rounds: u32 = 0,
-    /// Of a hundred deliveries, those the host follows with verdicts of
-    /// level 3 under tokens that are not good.
+    /// Of a hundred deliveries, those the host follows with verdicts of level 3 under tokens that
+    /// are not good.
     stale_drop_pct: u8 = 0,
-    /// Of a hundred decode results, those given first with two chunks at
-    /// each other's places.
+    /// Of a hundred decode results, those given first with two chunks at each other's places.
     misplace_pct: u8 = 0,
-    /// Of a thousand rounds, those in which a ghost's connection to a
-    /// node closes; it opens again once the node has cleared it.
+    /// Of a thousand rounds, those in which a ghost's connection to a node closes; it opens again
+    /// once the node has cleared it.
     churn_permille: u16 = 0,
-    /// Of a hundred asks written to a ghost, where a copy is decided by
-    /// the root it names, those the ghost answers with a copy that names
-    /// `never_root`.
+    /// Of a hundred asks written to a ghost, where a copy is decided by the root it names, those
+    /// the ghost answers with a copy that names `never_root`.
     junk_answer_pct: u8 = 0,
 };
 
 /// The root a ghost's copies name that a host installs late or never.
 pub const late_root: u8 = 0x77;
-/// A root ghosts name that no host installs, and one a host installs that
-/// commits none of the groups whose copies name it.
+/// A root ghosts name that no host installs, and one a host installs that commits none of the
+/// groups whose copies name it.
 pub const never_root: u8 = 0x66;
 pub const wrong_root: u8 = 0x55;
 
-/// The first byte of the key of the groups ghosts send passing chunks of,
-/// and of those they send once `Sim.overload` is set.
+/// The first byte of the key of the groups ghosts send passing chunks of, and of those they send
+/// once `Sim.overload` is set.
 pub const pair_tag: u8 = 200;
 pub const overload_tag: u8 = 224;
 
+const decoded_object: support.TestBuffer = .{ .tag = 0xaa, .size = 16 };
+
 pub const Stats = struct {
     rounds: u64 = 0,
-    frames: u64 = 0,
     lost: u64 = 0,
     repeated: u64 = 0,
     hostile: u64 = 0,
@@ -161,25 +134,23 @@ pub const Stats = struct {
     cancelled: u64 = 0,
     tiny_advances: u64 = 0,
     ended_first: u64 = 0,
-    /// Chunks that passed and were kept nowhere, the open groups being at
-    /// their limit.
+    /// Chunks that passed and were kept nowhere, the open groups being at their limit.
     full_refusals: u64 = 0,
     /// Chunks kept at both of the groups they fill.
     kept_twice: u64 = 0,
     /// Copies sent that named `late_root`, and those of them kept.
     late_named: u64 = 0,
     late_kept: u64 = 0,
-    /// Groups ended as their first proof was taken, and of them those the
-    /// node had no room to clear.
+    /// Groups ended as their first proof was taken, and of them those the node had no room to
+    /// clear.
     end_races: u64 = 0,
     end_full: u64 = 0,
     decode_abandoned: u64 = 0,
     /// Cancelled jobs whose host was slow to say so.
     slow_acks: u64 = 0,
     acked_by_result: u64 = 0,
-    /// Ghosts' connections closed, answers that named `never_root`, roots
-    /// installed that commit another group, and roots said to be
-    /// installed before the catalog answered so.
+    /// Ghosts' connections closed, answers that named `never_root`, roots installed that commit
+    /// another group, and roots said to be installed before the catalog answered so.
     churns: u64 = 0,
     junk_answers: u64 = 0,
     wrong_installs: u64 = 0,
@@ -203,7 +174,6 @@ const Verifying = struct {
     at: u64,
     verdict: ValidationResult,
     chunk: Chunk,
-    /// The domain ended the job's group since the host took it.
     fenced: bool = false,
 };
 
@@ -225,9 +195,8 @@ pub fn config(peers: usize) NodeConfig {
     made.capacities.max_stored_chunks = 256;
     made.capacities.max_asks = 512;
     made.capacities.max_ask_peers = 512;
-    // A node's share of the counts of what it is served covers a whole
-    // group of the largest shape the simulations run, and its group's
-    // count: 33 keys.
+    // A node's share of the counts of what it is served covers a whole group of the largest shape
+    // the simulations run, and its group's count: 33 keys.
     made.capacities.max_seen_ids = @max(512, made.capacities.fillQuorum() * 40);
     made.capacities.max_sent = 256;
     made.capacities.max_queue_entries_per_peer = 64;
@@ -255,8 +224,8 @@ pub const Sim = struct {
     published: [max_published]Published = undefined,
     published_len: usize = 0,
     quiet: bool = false,
-    /// Ghosts send passing chunks of more groups than a node has open
-    /// places for: no group is promised its object from now on.
+    /// Ghosts send passing chunks of more groups than a node has open places for: no group is
+    /// promised its object from now on.
     overload: bool = false,
     /// A decode's token each node's host answered, to answer again.
     answered: [max_nodes]?DecodeToken = @splat(null),
@@ -270,8 +239,8 @@ pub const Sim = struct {
     spent: [max_nodes]?types.DeliveryToken = @splat(null),
     late_installed: [max_nodes]bool = @splat(false),
     wrong_installed: [max_nodes]bool = @splat(false),
-    /// A node's host said `late_root` was installed before its catalog
-    /// answered so, and has still to say the groups it commits.
+    /// A node's host said `late_root` was installed before its catalog answered so, and has still
+    /// to say the groups it commits.
     early: [max_nodes]bool = @splat(false),
     raced: [max_nodes]bool = @splat(false),
     stats: Stats = .{},
@@ -317,8 +286,6 @@ pub const Sim = struct {
         return pct > 0 and rng_mod.below(&self.rng, of) < pct;
     }
 
-    /// Every node connects to every other and to the ghosts, and the JOINs
-    /// cross.
     pub fn linkUp(self: *Sim) !void {
         const count = self.options.nodes;
         for (self.nodes(), 0..) |*w, i| {
@@ -339,11 +306,10 @@ pub const Sim = struct {
 
     pub fn publish(self: *Sim, source: usize, tag: u8) !GroupId {
         const g = support.group(tag);
-        var shards: [64]Chunk = undefined;
+        var buf: [64]Chunk = undefined;
         const count = self.options.n;
-        for (shards[0..count], 0..) |*shard, index| shard.* = support.labChunk(g, @intCast(index), 0);
         const w = &self.worlds[source];
-        try w.node.publish(g, .{ .n = count, .k = self.options.k }, shards[0..count], self.now, w.catalog());
+        try w.node.publish(g, .{ .n = count, .k = self.options.k }, self.chunksOf(g, &buf), self.now, w.catalog());
         self.kept[source] += count;
         self.published[self.published_len] = .{ .group = g, .at = self.now, .source = source };
         self.published[self.published_len].done_at[source] = self.now;
@@ -351,7 +317,6 @@ pub const Sim = struct {
         return g;
     }
 
-    /// Whether every node has the object of every group published.
     pub fn allDelivered(self: *const Sim) bool {
         for (self.published[0..self.published_len]) |*entry| {
             for (entry.done_at[0..self.options.nodes]) |done| {
@@ -361,8 +326,7 @@ pub const Sim = struct {
         return true;
     }
 
-    /// The longest any node took for any group, or null if one has not
-    /// its object.
+    /// The longest any node took for any group; null if one has not its object.
     pub fn slowest(self: *const Sim) ?Duration {
         var longest: Duration = 0;
         for (self.published[0..self.published_len]) |*entry| {
@@ -373,15 +337,22 @@ pub const Sim = struct {
         return longest;
     }
 
+    /// Every chunk of `group`, as its source has them and a decode rebuilds them.
+    fn chunksOf(self: *const Sim, group: GroupId, buf: *[64]Chunk) []Chunk {
+        const chunks = buf[0..self.options.n];
+        for (chunks, 0..) |*made, index| made.* = support.labChunk(group, @intCast(index), 0);
+        return chunks;
+    }
+
     fn deliver(self: *Sim, to: usize, from: PeerId, rpc: *const Rpc) void {
         const w = &self.worlds[to];
         const result = w.node.onFrame(w.node.slots.stamp(from), rpc, self.now, w.catalog());
         if (result.chunk_kept) self.kept[to] += 1;
     }
 
-    /// A ghost answers the asks written to it with copies that name a
-    /// root no host installs. Such a copy is no answer where the domain
-    /// has told of its group: the promise it would close stays open.
+    /// A ghost answers the asks written to it with copies that name a root no host installs. Such a
+    /// copy is no answer where the domain has told of its group: the promise it would close stays
+    /// open.
     fn junkAnswers(self: *Sim, at: usize, ghost: PeerId, entry: *const Entry) void {
         const w = &self.worlds[at];
         if (!w.codec.per_copy or self.silent(ghost)) return;
@@ -404,7 +375,6 @@ pub const Sim = struct {
     }
 
     fn carry(self: *Sim, from: usize, peer: PeerId, entry: *const Entry) void {
-        self.stats.frames += 1;
         if (peer >= self.options.nodes) return self.junkAnswers(from, peer, entry);
         const to: usize = @intCast(peer);
         if (!self.up[from][to]) return;
@@ -424,8 +394,8 @@ pub const Sim = struct {
         }
     }
 
-    /// A ghost that never reads what it is written, while the schedule
-    /// runs: the upper half of them.
+    /// A ghost that never reads what it is written, while the schedule runs: the upper half of
+    /// them.
     fn silent(self: *const Sim, peer: PeerId) bool {
         return !self.quiet and peer >= self.options.nodes + (self.options.ghosts + 1) / 2;
     }
@@ -446,8 +416,8 @@ pub const Sim = struct {
         }
     }
 
-    /// The places of `chunk` in groups that have not ended or failed, and
-    /// of them those that hold a chunk.
+    /// The places of `chunk` in groups that have not ended or failed, and of them those that hold a
+    /// chunk.
     fn placesHeld(self: *Sim, at: usize, chunk: *const Chunk) [2]usize {
         const w = &self.worlds[at];
         const places = w.codec.project(chunk);
@@ -473,8 +443,8 @@ pub const Sim = struct {
         switch (did) {
             .kept => {
                 assert(result == .accept and after[0] > 0 and after[1] == after[0]);
-                // No copy is kept under a root its host did not install,
-                // nor under a place the domain withdrew.
+                // No copy is kept under a root its host did not install, nor under a place the
+                // domain withdrew.
                 assert(w.codec.check(chunk) == .accept and !fenced);
                 if (after[0] == 2) self.stats.kept_twice += 1;
                 if (chunk.memo[0] == late_root) self.stats.late_kept += 1;
@@ -493,8 +463,6 @@ pub const Sim = struct {
         }
     }
 
-    /// Whether the result was taken: not while the node has no room for
-    /// it.
     fn isPublished(self: *const Sim, group: *const GroupId) bool {
         for (self.published[0..self.published_len]) |*entry| {
             if (entry.group.eql(group)) return true;
@@ -502,8 +470,7 @@ pub const Sim = struct {
         return false;
     }
 
-    /// A result under a token that names no decode the host has: nothing
-    /// of it is taken (rule R5).
+    /// A result under a token that names no decode the host has: nothing of it is taken (rule R5).
     fn staleDecode(self: *Sim, at: usize, token: DecodeToken, object: support.TestBuffer, rebuilt: []const Chunk) void {
         const w = &self.worlds[at];
         const kept = w.node.buffers_kept;
@@ -515,22 +482,22 @@ pub const Sim = struct {
 
     fn decoded(self: *Sim, at: usize, token: DecodeToken) bool {
         const w = &self.worlds[at];
-        var rebuilt: [64]Chunk = undefined;
-        const count = self.options.n;
-        for (rebuilt[0..count], 0..) |*made, index| made.* = support.labChunk(token.group, @intCast(index), 0);
-        const object: support.TestBuffer = .{ .tag = 0xaa, .size = 16 };
+        var buf: [64]Chunk = undefined;
+        const rebuilt = self.chunksOf(token.group, &buf);
+        const count = rebuilt.len;
+        const object = decoded_object;
         if (!self.isPublished(&token.group) and self.chance(self.options.end_first_pct, 100)) {
-            // At every node: a claimant alone in having ended a group it
-            // claimed would fail its neighbours' probes.
+            // At every node: a claimant alone in having ended a group it claimed would fail its
+            // neighbours' probes.
             for (self.nodes()) |*other| other.node.endGroup(token.group, self.now) catch {};
             self.more = @splat(true);
             self.stats.ended_first += 1;
         }
         if (self.options.end_first_pct > 0) {
-            // Out of order: the result of a job answered before, and
-            // results under tokens the node gave to no job.
+            // Out of order: the result of a job answered before, and results under tokens the node
+            // gave to no job.
             if (self.answered[at]) |old| {
-                if (self.chance(30, 100)) self.staleDecode(at, old, object, rebuilt[0..count]);
+                if (self.chance(30, 100)) self.staleDecode(at, old, object, rebuilt);
             }
             var other = token;
             switch (rng_mod.below(&self.rng, 8)) {
@@ -539,12 +506,12 @@ pub const Sim = struct {
                 2 => other.node +%= 1,
                 else => {},
             }
-            if (!std.meta.eql(other, token)) self.staleDecode(at, other, object, rebuilt[0..count]);
+            if (!std.meta.eql(other, token)) self.staleDecode(at, other, object, rebuilt);
         }
         if (count >= 2 and self.chance(self.options.misplace_pct, 100)) {
             const kept = w.node.buffers_kept;
             std.mem.swap(Chunk, &rebuilt[0], &rebuilt[1]);
-            if (w.node.onDecoded(token, object, rebuilt[0..count], self.now, w.catalog())) |wrong| {
+            if (w.node.onDecoded(token, object, rebuilt, self.now, w.catalog())) |wrong| {
                 assert(!wrong.taken and !wrong.object and wrong.chunks.isEmpty());
             } else |err| {
                 if (err == error.Malformed) self.stats.misplaced += 1;
@@ -553,7 +520,7 @@ pub const Sim = struct {
             assert(w.node.buffers_kept == kept);
         }
         const over = w.node.ended(&token.group);
-        const result = w.node.onDecoded(token, object, rebuilt[0..count], self.now, w.catalog()) catch return false;
+        const result = w.node.onDecoded(token, object, rebuilt, self.now, w.catalog()) catch return false;
         assert(!over or !result.taken);
         self.answered[at] = token;
         if (result.taken) {
@@ -561,31 +528,27 @@ pub const Sim = struct {
             assert(result.object);
         }
         if (self.chance(self.options.repeat_pct, 100)) {
-            const again = w.node.onDecoded(token, object, rebuilt[0..count], self.now, w.catalog()) catch unreachable;
+            const again = w.node.onDecoded(token, object, rebuilt, self.now, w.catalog()) catch unreachable;
             assert(!again.taken and !again.object and again.chunks.isEmpty());
             self.stats.stale_results += 1;
         }
         return true;
     }
 
-    /// A result for a job the node cancelled changes nothing and moves no
-    /// buffer.
+    /// A result for a job the node cancelled changes nothing and moves no buffer.
     fn lateResult(self: *Sim, at: usize, stopped: host_mod.Cancelled) void {
         const w = &self.worlds[at];
         switch (stopped) {
             .verify => |token| assert(w.node.onValidated(token, .accept, self.now, w.catalog()) == .stale),
             .decode => |token| {
-                var rebuilt: [64]Chunk = undefined;
-                const count = self.options.n;
-                for (rebuilt[0..count], 0..) |*made, index| made.* = support.labChunk(token.group, @intCast(index), 0);
-                self.staleDecode(at, token, .{ .tag = 0xaa, .size = 16 }, rebuilt[0..count]);
+                var buf: [64]Chunk = undefined;
+                self.staleDecode(at, token, decoded_object, self.chunksOf(token.group, &buf));
             },
         }
     }
 
-    /// The worker of a job the node cancelled has stopped: the host says
-    /// so, or gives the job's result, which says as much; whichever comes
-    /// second changes nothing.
+    /// The host says the cancelled job's worker stopped, or gives the job's result, which says as
+    /// much; whichever comes second changes nothing.
     fn acknowledge(self: *Sim, at: usize, stopped: host_mod.Cancelled) void {
         const w = &self.worlds[at];
         const before = w.node.cancelsOutstanding();
@@ -602,9 +565,8 @@ pub const Sim = struct {
         self.stats.cancelled += 1;
     }
 
-    /// The jobs the node awaits no more: the worker of each stops, at once
-    /// or some rounds on, or never ran, and nothing more is answered for
-    /// it.
+    /// The jobs the node awaits no more: the worker of each stops, at once or some rounds on, and
+    /// nothing more is answered for it.
     fn cancelled(self: *Sim, at: usize) void {
         const w = &self.worlds[at];
         const held_acks = &self.acks[at];
@@ -656,9 +618,8 @@ pub const Sim = struct {
         }
     }
 
-    /// The domain ends `token`'s group at a node whose host has just taken
-    /// a job of it, the node's room to clear groups being taken up first:
-    /// the group's place is given up there and then, room or none.
+    /// The domain ends `token`'s group as the host takes a job of it, the node's room to clear
+    /// groups being taken up first: the group's place is given up there and then, room or none.
     fn endRace(self: *Sim, at: usize, token: *const types.GroupToken) void {
         const w = &self.worlds[at];
         for (0..64) |_| {
@@ -668,8 +629,8 @@ pub const Sim = struct {
             if (!w.node.canRetire(&junk)) break;
             w.node.endGroup(junk, self.now) catch unreachable;
         }
-        // With no room to clear it the group ends in place, or its end
-        // waits in the node's line: the fence does not wait.
+        // With no room to clear it the group ends in place, or its end waits in the node's line:
+        // the fence does not wait.
         self.stats.end_full += @intFromBool(!w.node.canRetire(&token.group));
         w.node.endGroup(token.group, self.now) catch {};
         assert(!w.node.tokenLive(token));
@@ -678,9 +639,9 @@ pub const Sim = struct {
         self.stats.end_races += 1;
     }
 
-    /// Verdicts of level 3 that are not good: under a token of another
-    /// node, of another record, one a verdict was given under before, and,
-    /// of a group no node published, the delivery's own a second time.
+    /// Verdicts of level 3 that are not good: under a token of another node, of another record, one
+    /// a verdict was given under before, and, of a group no node published, the delivery's own a
+    /// second time.
     fn staleDrops(self: *Sim, at: usize, token: types.DeliveryToken) void {
         const w = &self.worlds[at];
         var other = token;
@@ -699,13 +660,10 @@ pub const Sim = struct {
         self.stats.stale_drops += 1;
     }
 
-    /// A node's host installs `late_root`: the copies that waited for it
-    /// are taken up.
-    /// Half the hosts say so before their catalog answers for the root:
-    /// the copies wait on, and are taken up when the host says the groups
-    /// the root commits, a round later. And a node's host installs
-    /// `wrong_root`, which commits none of the groups whose copies name
-    /// it: they are refused, and their senders become no announcers.
+    /// A node's host installs `late_root`: the copies that waited for it are taken up. Half the
+    /// hosts say so before their catalog answers for the root: the copies wait on until the host
+    /// says the groups the root commits, a round later. And a node's host installs `wrong_root`,
+    /// which commits none of the groups whose copies name it: they are refused.
     fn install(self: *Sim, at: usize) void {
         const w = &self.worlds[at];
         if (self.options.hostile_pct == 0) return;
@@ -740,15 +698,12 @@ pub const Sim = struct {
         self.more[at] = true;
     }
 
-    /// A ghost's connection to a node closes, with whatever of its the
-    /// node's host is verifying, and opens again as soon as the node has
-    /// cleared it: connecting again gives its node nothing back that a
-    /// job the host has not let go of still holds.
+    /// A ghost's connection to a node closes, with whatever of its the node's host is verifying,
+    /// and opens again as soon as the node has cleared it.
     fn churn(self: *Sim) void {
         const count = self.options.nodes;
         if (self.options.ghosts == 0 or self.options.churn_permille == 0) return;
-        // While the ghosts send: none closes once the schedule's faults
-        // have stopped.
+        // While the ghosts send: none closes once the schedule's faults have stopped.
         if (self.options.hostile_pct > 0 and self.chance(self.options.churn_permille, 1000)) {
             const at: usize = @intCast(rng_mod.below(&self.rng, count));
             const ghost: PeerId = count + rng_mod.below(&self.rng, self.options.ghosts);
@@ -855,8 +810,8 @@ pub const Sim = struct {
             }
             if (self.chance(self.options.stale_drop_pct, 100)) self.staleDrops(at, delivery.token);
         }
-        // A node that keeps its decode for later has done its part once
-        // it holds what it would decode from.
+        // A node that keeps its decode for later has done its part once it holds what it would
+        // decode from.
         if (w.policy.later != null) {
             for (self.published[0..self.published_len]) |*entry| {
                 if (entry.done_at[at] != null) continue;
@@ -874,8 +829,8 @@ pub const Sim = struct {
         while (w.node.popUnreachable()) |_| {}
     }
 
-    /// The host's loop: `advance` when it is due, and again while it says
-    /// that a pass of its own goes on.
+    /// The host's loop: `advance` when it is due, and again while it says a pass of its own goes
+    /// on.
     fn tick(self: *Sim, at: usize) void {
         const w = &self.worlds[at];
         const budgets = [_]u32{ 3, 64, 512 };
@@ -940,9 +895,8 @@ pub const Sim = struct {
         return bits;
     }
 
-    /// A burst of forged chunks from one ghost, each of a group of its
-    /// own that no node has heard of: each asks for a place among the
-    /// groups whose first proof is awaited.
+    /// A burst of forged chunks from one ghost, each of a group of its own that no node has heard
+    /// of.
     fn flood(self: *Sim, to: usize, ghost: PeerId) void {
         for (0..6) |_| {
             var key: types.Bytes32 = undefined;
@@ -958,9 +912,8 @@ pub const Sim = struct {
         self.stats.floods += 1;
     }
 
-    /// A chunk from a ghost whose proof passes, of a group of two: it
-    /// fills its group and the group's twin. With `overload`, of any of
-    /// more groups than a node has open places for.
+    /// A chunk from a ghost whose proof passes: it fills its group and the group's twin. With
+    /// `overload`, of any of more groups than a node has open places for.
     fn passing(self: *Sim, to: usize, ghost: PeerId) void {
         var tag: u8 = pair_tag + 2 * @as(u8, @intCast(rng_mod.below(&self.rng, self.options.pairs)));
         if (self.overload) tag = overload_tag + @as(u8, @intCast(rng_mod.below(&self.rng, 30)));
@@ -1039,15 +992,15 @@ pub const Sim = struct {
         self.deliver(to, ghost, &rpc);
     }
 
-    /// Every buffer a node says it holds is one its host gave it and has
-    /// not had back, and every table that holds one agrees.
+    /// Every buffer a node says it holds is one its host gave it and has not had back, and every
+    /// table that holds one agrees.
     pub fn check(self: *Sim) !void {
         for (self.nodes(), 0..) |*w, at| {
             w.node.auditBuffers();
             w.node.accounts.assertSound();
             if (self.kept[at] != w.node.buffers_kept) return error.BufferCount;
-            // A place among the groups whose first proof is awaited is
-            // kept, and charged, for no group without a job.
+            // A place among the groups whose first proof is awaited is kept, and charged, for no
+            // group without a job.
             var places = w.node.provisional.iterator();
             while (places.next()) |entry| {
                 if (entry.value.jobs == 0) return error.PlaceWithoutJob;
@@ -1075,10 +1028,8 @@ pub const Sim = struct {
         try self.check();
     }
 
-    /// The schedule's faults stop, the links open again, every ghost
-    /// reads, and the rounds run until what waited is written and done;
-    /// then the window's timeouts run out. Every node's window is then
-    /// empty.
+    /// The schedule's faults stop, every ghost reads, and the rounds run until what waited is
+    /// written and done; then the window's timeouts run out, and every node's window is empty.
     pub fn quiesce(self: *Sim) !void {
         self.options.loss_pct = 0;
         self.options.dup_pct = 0;
@@ -1099,12 +1050,11 @@ pub const Sim = struct {
         try self.checkWakeups();
     }
 
-    /// No live offer is left without a wakeup: of every group a node has
-    /// a record of, alive, its pull open and its gate too, each index it
-    /// lacks and wants that a connected peer offers, not tied to a chunk
-    /// that waits, has a timer of its own armed, or its group has its one
-    /// timer armed, a walk under way or due, or the mark that no table had
-    /// room for it. Holds between any two calls into the node.
+    /// No live offer is left without a wakeup: of every live group whose pull and gate are open,
+    /// each index the node lacks and wants that a connected peer offers, not tied to a chunk that
+    /// waits, has a timer of its own armed, or its group has its one timer armed, a walk under way
+    /// or due, or the mark that no table had room for it. Holds between any two calls into the
+    /// node.
     pub fn checkWakeups(self: *Sim) !void {
         const D = World.NodeType.D;
         for (self.nodes()) |*w| {
@@ -1165,22 +1115,21 @@ pub const Sim = struct {
         return true;
     }
 
-    /// The domain ends every group published: what the nodes hold of them
-    /// goes, and every buffer comes back.
+    /// The domain ends every group published: what the nodes hold of them goes, and every buffer
+    /// comes back.
     pub fn endAll(self: *Sim) !void {
         for (self.published[0..self.published_len]) |*entry| {
             for (self.nodes()) |*w| w.node.endGroup(entry.group, self.now) catch {};
         }
         self.more = @splat(true);
         for (0..64) |passed| {
-            // And every group a ghost had a node open, while the last of
-            // their chunks get their verdicts.
+            // And every group a ghost had a node open, while the last of their chunks get their
+            // verdicts.
             if (self.options.pairs > 0 and passed < 24) self.endGhostGroups();
             try self.round();
         }
-        // A node that ended more groups than it has room to clear at once
-        // (`endRace`) clears the rest in place, as its upkeep comes to
-        // them: later, and not past this bound.
+        // A node that ended more groups than it has room to clear at once (`endRace`) clears the
+        // rest in place, as its upkeep comes to them: later, and not past this bound.
         for (0..192) |_| {
             if (self.clearedAll()) break;
             try self.round();
@@ -1193,8 +1142,7 @@ pub const Sim = struct {
         }
     }
 
-    /// Shutdown: every buffer a node still holds comes back to its host,
-    /// each once, and they are as many as the host counted. Nothing but
+    /// Shutdown: every buffer a node still holds comes back to its host, each once. Nothing but
     /// `deinit` follows.
     pub fn drainAll(self: *Sim) !void {
         for (self.nodes(), 0..) |*w, at| {

@@ -1,6 +1,5 @@
-//! A catalog and a world for the tests of the node: one object type, a
-//! buffer that is a tag and a length, and host parts whose answers a test
-//! sets.
+//! A catalog and a world for the tests of the node: one object type, a buffer that is a tag and a
+//! length, and host parts whose answers a test sets.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -86,14 +85,13 @@ pub const Domain = struct {
     }
 };
 
-/// Asserts that it is asked of the one type it has joined and no other: a
-/// type id from a peer must not reach it (rule R8).
+/// Asserts that it is asked of the one type it has joined and no other: a type id from a peer must
+/// not reach it (rule R8).
 pub const Policy = struct {
     type_params: TypeParams = .{},
     joined: [1]TypeId = .{object_type},
     join: Join = .{ .object_type = object_type, .custody_count = 1 },
-    /// Mixed into every node id, so that a test can give two peer ids one
-    /// node.
+    /// Mixed into every node id, so that a test can give two peer ids one node.
     same_node: bool = false,
 
     pub fn joinedTypes(self: *const Policy) []const TypeId {
@@ -124,42 +122,8 @@ pub const Policy = struct {
     }
 };
 
-/// A codec whose chunks may fill a second group.
-pub const RichCodec = struct {
-    n: u32 = 8,
-    k: u32 = 8,
-    /// A group every index also fills, as a cell fills its row and column.
-    cross_group: ?GroupId = null,
-
-    pub fn shape(self: *const RichCodec, _: *const Chunk) ?Shape {
-        return .{ .n = self.n, .k = self.k };
-    }
-
-    pub fn check(self: *const RichCodec, chunk: *const Chunk) host.Check {
-        return if (chunk.index < self.n) .accept else .reject;
-    }
-
-    pub fn checkProof(_: *RichCodec, _: *const Chunk) ValidationResult {
-        return .accept;
-    }
-
-    pub fn headerId(_: *const RichCodec, chunk: *const Chunk) Bytes32 {
-        return chunk.memo;
-    }
-
-    pub fn context(_: *const RichCodec, _: *const Chunk) []const u8 {
-        return &.{};
-    }
-
-    pub fn cross(self: *const RichCodec, _: *const GroupId, index: u32) host.Projected {
-        const across = self.cross_group orelse return .{};
-        return .singleton(.{ across, index });
-    }
-};
-
-/// A policy with families, floors and more than one type: a group's family
-/// is its `index`. As `Policy`, it asserts that it is asked of the types it
-/// has joined and no other.
+/// A policy with families, floors and more than one type: a group's family is its `index`. As
+/// `Policy`, it asserts that it is asked of the types it has joined and no other.
 pub const RichPolicy = struct {
     type_params: TypeParams = .{},
     joined: []const TypeId = &.{object_type},
@@ -235,8 +199,8 @@ pub const RichPolicy = struct {
     }
 };
 
-/// A codec whose every answer a test sets. A chunk's `memo` is the root it
-/// names: its header id and its context.
+/// A codec whose every answer a test sets. A chunk's `memo` is the root it names: its header id and
+/// its context.
 pub const LabCodec = struct {
     n: u32 = 8,
     k: u32 = 8,
@@ -246,17 +210,15 @@ pub const LabCodec = struct {
     max_frame: ?usize = null,
     /// A frame of this tag fails the checks that read no data.
     bad_tag: ?u32 = null,
-    /// A second index every chunk is said to fill, as a faulty `project`
-    /// would.
+    /// A second index every chunk is said to fill, as a faulty `project` would.
     stray_index: ?u32 = null,
-    /// A group every chunk of another also fills, as a cell fills its row
-    /// and its column.
+    /// A group every chunk of another also fills, as a cell fills its row and its column.
     cross_group: ?GroupId = null,
-    /// A group whose key begins with an even byte at or past this one is
-    /// filled together with its twin, whose key begins with the next.
+    /// A group whose key begins with an even byte at or past this one is filled together with its
+    /// twin, whose key begins with the next.
     twins_from: ?u8 = null,
-    /// With `per_copy` a copy is decided by the root it names: one of
-    /// `roots` passes, `refused` fails, and any other waits for its root.
+    /// With `per_copy` a copy is decided by the root it names: one of `roots` passes, `refused`
+    /// fails, and any other waits for its root.
     per_copy: bool = false,
     roots: [2]?Bytes32 = .{ null, null },
     refused: ?Bytes32 = null,
@@ -324,8 +286,7 @@ pub const LabCodec = struct {
     }
 };
 
-/// A domain that takes a group whose chunks name the root installed, or
-/// any while none is set.
+/// A domain that takes a group whose chunks name the root installed, or any while none is set.
 pub const LabDomain = struct {
     installed: ?Bytes32 = null,
     too_early: bool = false,
@@ -386,8 +347,7 @@ pub const LabPolicy = struct {
     /// The node joins as a sampler does, and rebuilds nothing.
     declared: bool = false,
     derived: bool = false,
-    /// The delay to a decode the node keeps for later, if it does not
-    /// decode at `K`.
+    /// The delay to a decode the node keeps for later, if it does not decode at `K`.
     later: ?types.Duration = null,
     /// Peer ids this many apart are connections of one node.
     nodes: u64 = 1 << 32,
@@ -444,8 +404,7 @@ pub const LabPolicy = struct {
     }
 };
 
-/// A chunk that names the root `root`: its id is the place's and the
-/// root's.
+/// A chunk that names the root `root`: its id is the place's and the root's.
 pub fn labChunk(of: GroupId, index: u32, root: u8) Chunk {
     var chunk = chunkOf(of, index, 100);
     chunk.memo = @splat(root);
@@ -458,7 +417,7 @@ pub fn allBits(n: u32) FiniteBitmap {
 }
 
 pub const World = WorldOf(Codec, Policy);
-pub const RichWorld = WorldOf(RichCodec, RichPolicy);
+pub const RichWorld = WorldOf(LabCodec, RichPolicy);
 pub const LabWorld = WorldWith(LabCodec, LabDomain, LabPolicy);
 pub const Catalog = World.CatalogType;
 pub const Node = World.NodeType;
@@ -518,8 +477,7 @@ pub fn smallConfig() NodeConfig {
     return config;
 }
 
-/// What a peer's writer was given: the indices pushed, offered and held are
-/// of any group.
+/// What a peer's writer was given: the indices pushed, offered and held are of any group.
 pub const Sent = struct {
     joins: usize = 0,
     chunks: usize = 0,
@@ -533,8 +491,8 @@ pub const Sent = struct {
     prunes: InlineVec(message.Prune, 64) = .{},
 };
 
-/// The bytes `Node.init` allocates with `config`, with what their
-/// alignment costs: all the node ever allocates.
+/// The bytes `Node.init` allocates with `config`, with what their alignment costs: all the node
+/// ever allocates.
 pub fn memoryFootprint(backing: Allocator, config: NodeConfig, limit: usize) !usize {
     const arena = try backing.alloc(u8, limit);
     defer backing.free(arena);
@@ -589,8 +547,7 @@ pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime P
             _ = self.drain(peer);
         }
 
-        /// Connects `peer` and has the JOINs cross for the one type, the
-        /// peer's as ours is.
+        /// Connects `peer` and has the JOINs cross for the one type, the peer's as ours is.
         pub fn link(self: *Self, peer: PeerId) !void {
             try self.connect(peer);
             try self.join(peer, self.policy.ourJoin(object_type));
@@ -643,8 +600,8 @@ pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime P
             return count + @as(usize, @intCast(self.node.penalties_dropped));
         }
 
-        /// The indices of `of` asked of `peer` in what its writer is given,
-        /// with the chunks written.
+        /// The indices of `of` asked of `peer` in what its writer is given, with the chunks
+        /// written.
         pub fn asksOf(self: *Self, peer: PeerId, of: GroupId) Bitmap {
             var bits: Bitmap = .empty;
             for (0..4096) |_| {
@@ -660,8 +617,8 @@ pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime P
             unreachable;
         }
 
-        /// The host's verdict on the next chunk it was given to verify.
-        /// Null: none waits. Else whether the node kept the buffer.
+        /// The host's verdict on the next chunk it was given to verify. Null: none waits. Else
+        /// whether the node kept the buffer.
         pub fn verifyNext(self: *Self, result: ValidationResult) ?bool {
             const job = switch (self.node.popUnverified()) {
                 .job => |job| job,
@@ -670,9 +627,8 @@ pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime P
             return self.node.onValidated(job.job, result, self.now, self.catalog()) == .kept;
         }
 
-        /// The host's level 2 of the next group it was given: with `K`
-        /// chunks every chunk is rebuilt, each naming the root the first
-        /// names; with fewer the group is inconsistent.
+        /// The host's level 2 of the next group it was given: with `K` chunks every chunk is
+        /// rebuilt, each naming the root the first names; with fewer the group is inconsistent.
         pub fn decodeNext(self: *Self) ?NodeType.Decoded {
             const job = self.node.popDecodeJob(&self.inputs) orelse return null;
             const token = job.token;
@@ -718,15 +674,7 @@ pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime P
 
         /// Writes everything `peer` has to take. Returns the chunks written.
         pub fn drain(self: *Self, peer: PeerId) usize {
-            var chunks: usize = 0;
-            for (0..4096) |_| {
-                switch (self.next(peer)) {
-                    .send => |entry| chunks += @intFromBool(entry.chunk != null),
-                    .again => {},
-                    .wait, .empty => return chunks,
-                }
-            }
-            unreachable;
+            return self.take(peer).chunks;
         }
 
         /// Writes everything `peer` has to take, and tells what it was.
@@ -773,8 +721,7 @@ pub fn WorldWith(comptime CodecType: type, comptime DomainType: type, comptime P
             unreachable;
         }
 
-        /// A heartbeat, and its upkeep to the end. Starts the node if it
-        /// has not been.
+        /// A heartbeat, and its upkeep to the end. Starts the node if it has not been.
         pub fn beat(self: *Self) void {
             if (self.node.heartbeat_timer == null) self.node.start(self.now);
             _ = self.advance(self.node.config.heartbeat, 1 << 20);
