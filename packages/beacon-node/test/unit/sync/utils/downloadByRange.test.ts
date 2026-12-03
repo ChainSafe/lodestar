@@ -1,6 +1,7 @@
 import {beforeEach, describe, expect, it} from "vitest";
+import {createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
-import {ForkName} from "@lodestar/params";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {RootHex, gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {
@@ -382,6 +383,35 @@ describe("getBlocksForDataValidation", () => {
 //   it("should handle far future slot requests");
 // });
 // });
+
+describe("block commitment limit", () => {
+  const forkConfig = createChainForkConfig({
+    FULU_FORK_EPOCH: 0,
+    BLOB_SCHEDULE: [
+      {EPOCH: 0, MAX_BLOBS_PER_BLOCK: 1},
+      {EPOCH: 1, MAX_BLOBS_PER_BLOCK: 2},
+    ],
+  });
+
+  it("applies the blob schedule at the block's own slot", () => {
+    const block = ssz.fulu.SignedBeaconBlock.defaultValue();
+    const request = {startSlot: 0, count: 1, step: 1};
+    block.message.body.blobKzgCommitments.push(new Uint8Array(48));
+    expect(validateBlockByRangeResponse(forkConfig, request, [block]).result).toHaveLength(1);
+
+    block.message.body.blobKzgCommitments.push(new Uint8Array(48));
+    expect(() => validateBlockByRangeResponse(forkConfig, request, [block])).toThrowError(
+      expect.objectContaining({
+        type: {code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS, slot: 0, count: 2, limit: 1},
+      })
+    );
+
+    block.message.slot = SLOTS_PER_EPOCH;
+    expect(
+      validateBlockByRangeResponse(forkConfig, {...request, startSlot: SLOTS_PER_EPOCH}, [block]).result
+    ).toHaveLength(1);
+  });
+});
 
 describe("0-block epoch", () => {
   const blocksRequest = {startSlot: 64, count: 32, step: 1};
