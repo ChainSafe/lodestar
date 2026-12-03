@@ -111,19 +111,16 @@ pub fn idontwant(g: *Gossipsub, binding: *Binding, index: u16, item: protobuf.Id
     const now = turn.now;
     const workspace = turn.workspace(peer);
     if (!workspace.chargeWork(&g.options, controlWork(item.body.len))) return .credits;
-    var probe = item.ids();
-    const any = for (0..ids_max + 1) |_| {
-        const id = (probe.next() catch break false) orelse break false;
-        if (control.isSeacast(id)) break true;
-    } else false;
-    if (!any) return .done;
-    begin(g, binding, index, now.nanos());
+    var begun = false;
     var ids = item.ids();
     for (0..ids_max + 1) |_| {
         const id = (ids.next() catch break) orelse break;
-        if (control.isSeacast(id)) binding.holding(index, id);
+        if (!control.isSeacast(id)) continue;
+        if (!begun) begin(g, binding, index, now.nanos());
+        begun = true;
+        binding.holding(index, id);
     }
-    end(g, binding, index, now.nanos());
+    if (begun) end(g, binding, index, now.nanos());
     return .done;
 }
 

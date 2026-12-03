@@ -1540,8 +1540,7 @@ pub const Binding = struct {
     pub fn schedule(self: *const Binding) Schedule {
         if (!self.started) return .{ .runnable = true };
         const idle = self.job_stage == .idle;
-        var result: Schedule = .{ .runnable = self.more or (idle and self.publishes_len > 0 and !self.switch_due) };
-        result.runnable = result.runnable or (idle and self.switch_due);
+        var result: Schedule = .{ .runnable = self.more or (idle and (self.publishes_len > 0 or self.switch_due)) };
         if (self.node.nextDeadline()) |deadline| {
             result.runnable = result.runnable or deadline <= self.clock_ns;
             result.deadline = .{ .clock = .awake, .raw = .fromNanoseconds(deadline) };
