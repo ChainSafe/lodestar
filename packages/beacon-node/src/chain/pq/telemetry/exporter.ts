@@ -178,6 +178,8 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
     const unixNs = BigInt(record.timestamp_unix_ns);
     this.provider.getLogger(INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION).emit({
       eventName: record.event_name,
+      // The SDK sends a missing body as an empty value, which the contract refuses as a structured body
+      body: record.event_name,
       timestamp: [Number(unixNs / 1_000_000_000n), Number(unixNs % 1_000_000_000n)],
       severityNumber: SeverityNumber.INFO,
       attributes: toLogAttributes(record),

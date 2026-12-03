@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
+import type {ReadableLogRecord} from "@opentelemetry/sdk-logs";
 import Ajv2020Pkg from "ajv/dist/2020.js";
 import {beforeEach, describe, expect, it} from "vitest";
 import {BitArray} from "@chainsafe/ssz";
@@ -11,6 +12,7 @@ import {pq, ssz} from "@lodestar/types";
 import {AttestationError, AttestationErrorCode, GossipAction} from "../../../../../src/chain/errors/index.js";
 import {InsertOutcome} from "../../../../../src/chain/opPools/types.js";
 import {
+  OtlpPqTelemetryExporter,
   PqEvent,
   PqTelemetry,
   PqTelemetryExporter,
@@ -537,6 +539,28 @@ describe("PqTelemetry", () => {
     expect(attributes["pq.proof_parameters"]).toEqual({log_inverse_rate: 2});
     expect(attributes["error.type"]).toBeUndefined();
     expect(attributes["pq.data"]).toBeUndefined();
+  });
+
+  it("exports a record with its event name and a display string as its body", async () => {
+    const exported: ReadableLogRecord[] = [];
+    const exporter = new OtlpPqTelemetryExporter(
+      {nodeId: "lodestar-1", serviceName: "lodestar-bn", protocol: "grpc", resourceAttributes: {}},
+      "process-1",
+      null,
+      testLogger(),
+      {
+        export: (logs, done) => {
+          exported.push(...logs);
+          done({code: 0});
+        },
+        shutdown: async () => {},
+        forceFlush: async () => {},
+      }
+    );
+    exporter.export(records[0]);
+    await exporter.close();
+    expect(exported).toHaveLength(1);
+    expect(exported[0]).toMatchObject({eventName: PqEvent.context, body: PqEvent.context});
   });
 });
 
