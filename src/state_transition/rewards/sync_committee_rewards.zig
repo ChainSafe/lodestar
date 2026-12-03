@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const types = @import("consensus_types");
 const preset = @import("preset").preset;
@@ -13,8 +14,16 @@ pub fn computeSyncCommitteeRewards(
     allocator: std.mem.Allocator,
     pre_state: *const CachedBeaconState,
     sync_aggregate: *const types.altair.SyncAggregate.Type,
+    diag: ?*Diagnostics,
 ) ![]SyncCommitteeReward {
-    if (pre_state.state.forkSeq() == .phase0) return error.SyncCommitteeRewardsUnsupportedFork;
+    if (diag) |d| d.* = .{};
+    errdefer Diagnostics.fallback(diag, "operation=compute_sync_committee_rewards epoch={d}", .{pre_state.epoch_cache.epoch});
+    if (pre_state.state.forkSeq() == .phase0) try Diagnostics.fail(
+        diag,
+        error.SyncCommitteeRewardsUnsupportedFork,
+        "fork={s} first_supported=altair",
+        .{@tagName(pre_state.state.forkSeq())},
+    );
 
     const committee = pre_state.epoch_cache.current_sync_committee_indexed.get();
     const indices = try committee.getValidatorIndices();

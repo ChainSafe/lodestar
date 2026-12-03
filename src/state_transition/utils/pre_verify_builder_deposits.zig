@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const bls = @import("bls");
 const time = @import("time");
@@ -35,8 +36,15 @@ pub fn preVerifyBuilderDepositsPreGloas(
     state: *CachedBeaconState,
     max_deposits: usize,
     max_duration_ms: u64,
+    diag: ?*Diagnostics,
 ) !PreVerifyBuilderDepositsResult {
-    if (state.state.forkSeq() != .fulu) return error.ExpectedFuluState;
+    if (diag) |d| d.* = .{};
+    errdefer Diagnostics.fallback(
+        diag,
+        "operation=pre_verify_builder_deposits fork={s} max_deposits={d}",
+        .{ @tagName(state.state.forkSeq()), max_deposits },
+    );
+    if (state.state.forkSeq() != .fulu) try Diagnostics.fail(diag, error.ExpectedFuluState, "expected=fulu actual={s}", .{@tagName(state.state.forkSeq())});
     const started = time.start(io);
     const cache_rc = state.epoch_cache.builder_deposit_signature_cache;
     const cache = &cache_rc.instance;

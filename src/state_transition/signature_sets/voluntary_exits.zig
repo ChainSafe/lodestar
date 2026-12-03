@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
@@ -15,12 +16,14 @@ pub fn verifyVoluntaryExitSignature(
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
     signed_voluntary_exit: *const SignedVoluntaryExit,
+    diag: ?*Diagnostics,
 ) !bool {
     const signature_set = try getVoluntaryExitSignatureSet(
         io,
         config,
         epoch_cache,
         signed_voluntary_exit,
+        diag,
     );
     return try verifySingleSignatureSet(&signature_set);
 }
@@ -30,6 +33,7 @@ pub fn getVoluntaryExitSignatureSet(
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
     signed_voluntary_exit: *const SignedVoluntaryExit,
+    diag: ?*Diagnostics,
 ) !SingleSignatureSet {
     const domain = try config.getDomainForVoluntaryExit(epoch_cache.epoch, signed_voluntary_exit.message.epoch);
     var signing_root: [32]u8 = undefined;
@@ -37,7 +41,12 @@ pub fn getVoluntaryExitSignatureSet(
 
     return .{
         .pubkey = epoch_cache.pubkey_cache.getPubkey(io, signed_voluntary_exit.message.validator_index) orelse
-            return error.PubkeyNotFound,
+            try Diagnostics.fail(
+                diag,
+                error.PubkeyNotFound,
+                "epoch={d} validator_index={d}",
+                .{ signed_voluntary_exit.message.epoch, signed_voluntary_exit.message.validator_index },
+            ),
         .signing_root = signing_root,
         .signature = signed_voluntary_exit.signature,
     };
@@ -57,6 +66,7 @@ pub fn voluntaryExitsSignatureSets(
             config,
             epoch_cache,
             signed_voluntary_exit,
+            null,
         );
         try out.append(allocator, signature_set);
     }
@@ -73,7 +83,7 @@ test "getVoluntaryExitSignatureSet uses the Capella domain for the max exit epoc
 
     var signed_exit = types.phase0.SignedVoluntaryExit.default_value;
     signed_exit.message.epoch = std.math.maxInt(u64);
-    const signature_set = try getVoluntaryExitSignatureSet(std.testing.io, cached.config, cached.epoch_cache, &signed_exit);
+    const signature_set = try getVoluntaryExitSignatureSet(std.testing.io, cached.config, cached.epoch_cache, &signed_exit, null);
 
     var expected: [32]u8 = undefined;
     const domain = try cached.config.domain_cache.get(.capella, @import("constants").DOMAIN_VOLUNTARY_EXIT);

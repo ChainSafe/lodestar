@@ -1,4 +1,5 @@
 const std = @import("std");
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const types = @import("consensus_types");
 pub const bls = @import("bls");
 const PublicKey = bls.PublicKey;
@@ -40,6 +41,20 @@ pub fn verifyAggregatedSignatureSet(set: *const AggregatedSignatureSet) !bool {
         &signature,
         .{ .sig_groupcheck = true },
     );
+}
+
+pub fn validateAggregatedSignatureSet(
+    set: *const AggregatedSignatureSet,
+    slot: u64,
+    comptime invalid: anytype,
+    comptime field: []const u8,
+    diag: ?*Diagnostics,
+) !void {
+    const fmt = field ++ " slot={d} participants={d} signing_root=0x{x}";
+    const args = .{ slot, set.pubkeys.len, &set.signing_root };
+    errdefer Diagnostics.fallback(diag, fmt, args);
+    const valid = try verifyAggregatedSignatureSet(set);
+    if (!valid) try Diagnostics.fail(diag, invalid, fmt, args);
 }
 
 pub fn createSingleSignatureSetFromComponents(pubkey: *const PublicKey, signing_root: SigningRoot, signature: BLSSignature) SingleSignatureSet {

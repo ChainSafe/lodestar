@@ -5,6 +5,8 @@
 const std = @import("std");
 const ct = @import("consensus_types");
 const bounded_array = @import("bounded_array");
+const ChainConfig = @import("config").ChainConfig;
+const preset = @import("preset").preset;
 
 const Slot = ct.primitive.Slot.Type;
 
@@ -55,5 +57,13 @@ pub const ClockConfig = struct {
 
     pub fn transitions(self: *const ClockConfig) []const DurationTransition {
         return self.duration_transitions.constSlice();
+    }
+
+    pub fn fromChainConfig(chain: *const ChainConfig, genesis_time_sec: u64) ClockConfig {
+        return .{
+            .genesis_time_sec = genesis_time_sec,
+            .slot_duration_ms = chain.SLOT_DURATION_MS,
+            .slots_per_epoch = preset.SLOTS_PER_EPOCH,
+        };
     }
 };
