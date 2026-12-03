@@ -115,7 +115,6 @@ export function initializeForkChoiceFromFinalizedState(
   // production code use ForkChoice constructor directly
   const forkchoiceConstructor = opts.forkchoiceConstructor ?? ForkChoice;
 
-  // A state upgraded to Gloas through skipped slots still holds a pre-Gloas block, which carried its own payload
   const isPostGloasAnchor = isStatePostGloas(state) && isForkPostGloas(config.getForkName(blockHeader.slot));
 
   return new forkchoiceConstructor(
@@ -223,7 +222,6 @@ export function initializeForkChoiceFromUnfinalizedState(
   // this is not the justified state, but there is no other ways to get justified balances
   const justifiedBalances = unfinalizedState.getEffectiveBalanceIncrementsZeroInactive();
 
-  // A state upgraded to Gloas through skipped slots still holds a pre-Gloas block, which carried its own payload
   const isPostGloasAnchor = isStatePostGloas(unfinalizedState) && isForkPostGloas(config.getForkName(blockHeader.slot));
 
   const store = new ForkChoiceStore(

@@ -310,16 +310,16 @@ describe("sync / range / column header signature mismatch", () => {
   });
 });
 
-describe("sync / range / head payload of the first batch", () => {
+describe("sync / range / envelope of the head block before the first batch", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   const gloasStartSlot = computeStartSlotAtEpoch(gloasForkConfig.GLOAS_FORK_EPOCH);
-  it.each([
-    {headFork: ForkName.fulu, headSlot: gloasStartSlot - 1, requestsHeadEnvelope: false},
-    {headFork: ForkName.gloas, headSlot: gloasStartSlot, requestsHeadEnvelope: true},
-  ])("$headFork head, requestsHeadEnvelope=$requestsHeadEnvelope", ({headSlot, requestsHeadEnvelope}) => {
+  it.each<[string, number, boolean]>([
+    ["should not request an envelope for a Fulu head block", gloasStartSlot - 1, false],
+    ["should request the envelope of a Gloas head block before processing the batch", gloasStartSlot, true],
+  ])("%s", (_, headSlot, requestsHeadEnvelope) => {
     const chain = getMockedBeaconChain({config: gloasForkConfig});
     const latestBlockHeader = ssz.phase0.BeaconBlockHeader.defaultValue();
     latestBlockHeader.slot = headSlot;
