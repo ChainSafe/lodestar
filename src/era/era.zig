@@ -14,7 +14,7 @@ pub const EraFileName = struct {
         if (!std.mem.endsWith(u8, path, ".era")) {
             return error.InvalidEraFileName;
         }
-        var it = std.mem.splitScalar(u8, std.fs.path.stem(path), '-');
+        var it = std.mem.splitScalar(u8, std.Io.Dir.path.stem(path), '-');
         const config_name = it.next() orelse return error.InvalidEraFileName;
         const era_number = try std.fmt.parseUnsigned(u64, it.next() orelse return error.InvalidEraFileName, 10);
         var short_era_root: [8]u8 = undefined;
@@ -161,7 +161,7 @@ pub fn getShortEraRoot(allocator: std.mem.Allocator, state: fork_types.AnyBeacon
         try last.toValue(allocator, &era_root);
     }
 
-    _ = try std.fmt.bufPrint(&short_era_root, "{x}", .{era_root[0..4]});
+    _ = try std.mem.print(&short_era_root, "{x}", .{era_root[0..4]});
     return short_era_root;
 }
 
