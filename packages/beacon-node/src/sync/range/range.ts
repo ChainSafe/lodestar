@@ -523,9 +523,9 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
           validatedEpochs: syncChain.validatedEpochs,
         });
 
-        // Re-status peers from successful chain. Potentially trigger a Head sync
+        // Refresh peer targets so a head sync can pick up from the finalized chain.
         this.network
-          .reStatusPeers(syncChain.getPeers())
+          .reStatusPeers(syncChain.getPeersToReStatus())
           .catch((e) => this.logger.error("Error resyncing peers", {}, e));
       }
     }

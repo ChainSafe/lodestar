@@ -168,6 +168,53 @@ describe("sync / range / peerBalancer", () => {
       });
     }
 
+    it("waits for an untried capable peer, and retries an available peer if that alternative leaves", () => {
+      const config = createChainForkConfig(chainConfig);
+      const batch = new Batch(1, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
+      batch.startDownloading(peer1);
+      batch.downloadingError(peer1.peerId);
+      const target = {slot: batch.startSlot, root: ZERO_HASH};
+      const attempted = {...peer1, target};
+      const alternative = {...peer2, target};
+      const behind = {...peer3, target: {...target, slot: batch.startSlot - 1}};
+      const busy = new Batch(2, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
+      busy.startDownloading(peer2);
+
+      expect(
+        new ChainPeersBalancer(
+          [attempted, alternative],
+          [batch, busy],
+          custodyConfig,
+          RangeSyncType.Finalized,
+          1
+        ).bestPeerToRetryBatch(batch)
+      ).toBeUndefined();
+      expect(
+        new ChainPeersBalancer(
+          [attempted, {...alternative, rateLimited: true}],
+          [batch],
+          custodyConfig,
+          RangeSyncType.Finalized
+        ).bestPeerToRetryBatch(batch)
+      ).toBeUndefined();
+      expect(
+        new ChainPeersBalancer(
+          [attempted, alternative],
+          [batch],
+          custodyConfig,
+          RangeSyncType.Finalized
+        ).bestPeerToRetryBatch(batch)?.peerId
+      ).toBe(peer2.peerId);
+      expect(
+        new ChainPeersBalancer(
+          [attempted, behind],
+          [batch],
+          custodyConfig,
+          RangeSyncType.Finalized
+        ).bestPeerToRetryBatch(batch)?.peerId
+      ).toBe(peer1.peerId);
+    });
+
     it("should not retry with a peer that already returned a (partial) success for this batch (#9357)", async () => {
       const config = createChainForkConfig({...chainConfig, FULU_FORK_EPOCH: 0});
       const batch0 = new Batch(1, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
