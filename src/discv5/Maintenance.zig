@@ -247,7 +247,9 @@ pub fn onFailure(
                         return true;
                     }
                     pending.follow(&current.?);
-                    if (reason == .expired and pending.attempts < pending.attemptsMax()) {
+                    // Only a probe makes an unverified entry relayable again, so a local
+                    // failure retries it within the same attempt bound before deferring.
+                    if ((reason == .expired or pending.entry.last_verified_ms == null) and pending.attempts < pending.attemptsMax()) {
                         pending.handle = null;
                         pending.ready_ms = now_ms +| self.config.retry_interval_ms;
                         self.next_start_ms = pending.ready_ms;

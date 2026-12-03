@@ -64,7 +64,7 @@ test "maintenance stale failure cannot erase newly verified seed liveness" {
     try std.testing.expect(controller.pending == null);
 }
 
-test "maintenance local seed failure backs off without consuming remote retries" {
+test "maintenance retries a local seed failure within the attempt bound before backing off" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
     const remote = try record(2, 1);
@@ -74,12 +74,39 @@ test "maintenance local seed failure backs off without consuming remote retries"
     try controller.init(0, testConfig(), .dual);
     defer controller.cancel(&core);
     var out: [1280]u8 = undefined;
-    const first = try start(&controller, &core, &out, 1, 10);
-    try std.testing.expect(first != null);
-    try std.testing.expect(controller.onFailure(&core, first.?.call.handle, 11, .local));
+    var now_ms: u64 = 10;
+    for (0..Maintenance.probe_attempts_max) |attempt| {
+        const probe = (try start(&controller, &core, &out, @intCast(attempt + 1), now_ms)).?;
+        try std.testing.expectEqual(peer, probe.peer);
+        try std.testing.expect(controller.onFailure(&core, probe.call.handle, now_ms + 1, .local));
+        try std.testing.expectEqual(attempt + 1 < Maintenance.probe_attempts_max, controller.pending != null);
+        now_ms += 1 + controller.config.retry_interval_ms;
+        if (controller.pending != null) try std.testing.expectEqual(@as(?u64, now_ms), controller.next_start_ms);
+    }
+    const deferred = core.peerRecord(&peer.node_id).?;
+    try std.testing.expectEqual(@as(?u64, null), deferred.last_verified_ms);
+    try std.testing.expectEqual(now_ms - controller.config.retry_interval_ms + controller.config.reprobe_interval_ms, deferred.probe_after_ms);
+    try std.testing.expect((try start(&controller, &core, &out, 3, 1000)) == null);
+    try std.testing.expect((try start(&controller, &core, &out, 4, deferred.probe_after_ms)) != null);
+}
+
+test "a local failure defers a verified entry without a retry and keeps its liveness" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const remote = try record(2, 1);
+    const peer = test_support.endpoint(&remote);
+    _ = try core.confirmPeer(&peer, &remote, 0);
+    var controller: Maintenance = undefined;
+    try controller.init(0, testConfig(), .dual);
+    defer controller.cancel(&core);
+    var out: [1280]u8 = undefined;
+    const first = (try start(&controller, &core, &out, 1, 10)).?;
+    try std.testing.expect(controller.onFailure(&core, first.call.handle, 11, .local));
     try std.testing.expect(controller.pending == null);
+    const deferred = core.peerRecord(&peer.node_id).?;
+    try std.testing.expectEqual(@as(?u64, 0), deferred.last_verified_ms);
+    try std.testing.expectEqual(11 + controller.config.reprobe_interval_ms, deferred.probe_after_ms);
     try std.testing.expect((try start(&controller, &core, &out, 2, 1000)) == null);
-    try std.testing.expect((try start(&controller, &core, &out, 3, 300_011)) != null);
 }
 
 test "maintenance probes a quiet partial table on its explicit timer and retries only twice" {
