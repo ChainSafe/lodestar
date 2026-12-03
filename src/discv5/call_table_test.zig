@@ -144,6 +144,32 @@ test "response matching validates type ID and NODES packet count before mutation
     try std.testing.expectEqual(@as(usize, 0), table.count());
 }
 
+test "a NODES total above the packet cap is clamped to the cap" {
+    var table: CallTable = undefined;
+    try table.init(std.testing.allocator, 1);
+    defer table.deinit(std.testing.allocator);
+    const peer = fakeEndpoint(1, 9_001);
+    const request = message.Message{ .find_node = .{
+        .request_id = try message.RequestId.init(&.{0x01}),
+        .distances = &.{256},
+    } };
+    const handle = try begin(&table, peer, &request, 100);
+    try table.markSent(handle, &([_]u8{0x11} ** 12), 100);
+    const first = try accept(&table, peer, &nodesResponse(1, types.findnode_response_packets_max + 1), 1, &.{});
+    try std.testing.expect(!first.matched.terminal);
+    try std.testing.expectError(
+        error.InvalidResponseCount,
+        accept(&table, peer, &nodesResponse(1, types.findnode_response_packets_max - 1), 2, &.{}),
+    );
+    try std.testing.expectError(error.InvalidResponseCount, accept(&table, peer, &nodesResponse(1, 0), 2, &.{}));
+    for (2..types.findnode_response_packets_max + 1) |fragment| {
+        try std.testing.expectEqual(@as(usize, 1), table.count());
+        const result = try accept(&table, peer, &nodesResponse(1, std.math.maxInt(u64)), fragment, &.{});
+        try std.testing.expectEqual(fragment == types.findnode_response_packets_max, result.matched.terminal);
+    }
+    try std.testing.expectEqual(@as(usize, 0), table.count());
+}
+
 test "expiry is bounded by caller output and removes exact generations" {
     var table: CallTable = undefined;
     try table.init(std.testing.allocator, 2);

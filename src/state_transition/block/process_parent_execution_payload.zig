@@ -43,7 +43,7 @@ pub fn processParentExecutionPayload(
     }
 
     var requests_root: [32]u8 = undefined;
-    try ForkTypes(fork).ExecutionRequests.hashTreeRoot(allocator, requests, &requests_root);
+    try ForkTypes(fork).ExecutionRequests.hashTreeRoot(requests, &requests_root);
     if (!std.mem.eql(u8, &requests_root, try parent_bid.getFieldRoot("execution_requests_root"))) {
         return error.ParentExecutionRequestsRootMismatch;
     }

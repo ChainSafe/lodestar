@@ -112,7 +112,7 @@ pub fn processEpoch(
 
     if (comptime fork.gte(.fulu)) {
         timer = time.start(io);
-        try processProposerLookahead(fork, allocator, io, epoch_cache, state, cache);
+        try processProposerLookahead(fork, io, epoch_cache, state, cache);
         try observeEpochTransitionStep(.{ .step = .process_proposer_lookahead }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
     }
     if (comptime fork.gte(.gloas)) {

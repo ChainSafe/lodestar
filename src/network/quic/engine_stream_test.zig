@@ -3,6 +3,7 @@ const binding = @import("binding.zig");
 const Engine = @import("Engine.zig");
 const limits = @import("limits.zig");
 const trace = @import("../stream_trace.zig");
+const types = @import("../types.zig");
 const support = @import("test_support.zig");
 
 const Event = Engine.Event;
@@ -481,6 +482,190 @@ test "engine bounds streams per connection" {
     const server_events = pair.events(&pair.server, &storage);
     try std.testing.expectEqual(@as(usize, limits.peer_streams_bidi), server_events.len);
     for (server_events) |event| _ = try expectStreamOpened(event, handles.server);
+}
+
+test "engine returns stream credit when the peer stops a stream after its last write" {
+    const Finished = enum { released, closing, open };
+    for (std.enums.values(Finished)) |finished| {
+        var pair: Pair = .{};
+        try pair.init(.{}, .{});
+        defer pair.deinit();
+        const handles = try connectPair(&pair);
+
+        var storage: [8]Event = undefined;
+        var buffer: [8]u8 = undefined;
+        for (0..3 * limits.peer_streams_bidi) |_| {
+            const stream = try pair.client.openStream(handles.client);
+            try std.testing.expectEqual(@as(usize, 1), try pair.client.write(stream, "x", true));
+            try pair.pump();
+            const inbound = try expectStreamOpened(pair.events(&pair.server, &storage)[0], handles.server);
+            if (finished != .open) try std.testing.expect((try pair.server.read(inbound, &buffer)).fin);
+            try std.testing.expectEqual(@as(usize, 1), try pair.server.write(inbound, "y", true));
+            if (finished == .released) _ = pair.events(&pair.server, &storage);
+
+            pair.client.closeStream(stream, 0);
+            try pair.pump();
+            pair.server.closeStream(inbound, 0);
+            try pair.pump();
+            _ = pair.events(&pair.client, &storage);
+            _ = pair.events(&pair.server, &storage);
+        }
+    }
+}
+
+const CloseShape = enum {
+    /// The acceptor resets a stream whose data it never read.
+    acceptor_unread,
+    /// The opener resets before its first flight leaves.
+    opener_reset_early,
+    /// The acceptor stops reading and finishes its answer; the opener's next write is refused.
+    acceptor_stops_reading,
+    /// The acceptor resets with the request half read.
+    acceptor_partial_read,
+    /// The opener closes behind its FIN while the unread answer and its FIN are in flight.
+    opener_ignores_answer,
+    /// Both sides reset in the same flight.
+    crossed_resets,
+    /// The acceptor takes the stream only after the opener reset it.
+    acceptor_late,
+};
+
+fn claimedStreams(engine: *const Engine, handle: Engine.Handle) usize {
+    var count: usize = 0;
+    for (&engine.registry.slots[handle.index].table.entries) |*entry| count += @intFromBool(entry.claimed);
+    return count;
+}
+
+fn closeOpened(pair: *Pair, engine: *Engine, storage: []Event) void {
+    for (pair.events(engine, storage)) |event| switch (event) {
+        .stream_opened => |stream| engine.closeStream(stream, 0),
+        else => {},
+    };
+}
+
+/// A side whose every earlier stream was collected by both ends holds exactly its peer's limit of
+/// open streams.
+fn expectStreamCreditRestored(pair: *Pair, client: Engine.Handle, server: Engine.Handle) !void {
+    var storage: [limits.streams_per_connection]Event = undefined;
+    const Side = struct { opener: *Engine, conn: Engine.Handle, acceptor: *Engine, peer: Engine.Handle };
+    for ([_]Side{
+        .{ .opener = &pair.client, .conn = client, .acceptor = &pair.server, .peer = server },
+        .{ .opener = &pair.server, .conn = server, .acceptor = &pair.client, .peer = client },
+    }) |side| {
+        try std.testing.expectEqual(@as(usize, 0), claimedStreams(side.opener, side.conn));
+        try std.testing.expectEqual(@as(usize, 0), claimedStreams(side.acceptor, side.peer));
+        var held: [limits.peer_streams_bidi]Engine.StreamHandle = undefined;
+        for (&held, 0..) |*stream, opened| {
+            errdefer std.debug.print("opened={d}\n", .{opened});
+            stream.* = try side.opener.openStream(side.conn);
+            try std.testing.expectEqual(@as(usize, 1), try side.opener.write(stream.*, "x", false));
+            try pair.pump();
+        }
+        try std.testing.expectError(error.StreamLimit, side.opener.openStream(side.conn));
+        for (held) |stream| side.opener.closeStream(stream, 0);
+        try pair.pump();
+        closeOpened(pair, side.acceptor, &storage);
+        try pair.pump();
+        _ = pair.events(side.opener, &storage);
+        _ = pair.events(side.acceptor, &storage);
+    }
+}
+
+test "engine returns stream credit for every way a stream is abandoned" {
+    for (std.enums.values(CloseShape)) |shape| {
+        errdefer std.debug.print("shape={t}\n", .{shape});
+        var pair: Pair = .{};
+        try pair.init(.{}, .{});
+        defer pair.deinit();
+        const handles = try connectPair(&pair);
+
+        var storage: [limits.streams_per_connection]Event = undefined;
+        var buffer: [8]u8 = undefined;
+        for (0..3 * limits.peer_streams_bidi) |_| {
+            const stream = try pair.client.openStream(handles.client);
+            const fin = shape == .acceptor_partial_read or shape == .opener_ignores_answer;
+            try std.testing.expectEqual(@as(usize, 6), try pair.client.write(stream, "abcdef", fin));
+            if (shape == .opener_reset_early) pair.client.closeStream(stream, 2);
+            try pair.pump();
+            if (shape == .acceptor_late) {
+                pair.client.closeStream(stream, 6);
+                try pair.pump();
+            }
+            const opened = pair.events(&pair.server, &storage);
+            if (shape != .opener_reset_early) try std.testing.expect(opened.len > 0);
+            if (opened.len > 0) {
+                const inbound = try expectStreamOpened(opened[0], handles.server);
+                switch (shape) {
+                    .acceptor_unread, .opener_reset_early, .acceptor_late => pair.server.closeStream(inbound, 1),
+                    .acceptor_stops_reading => {
+                        pair.server.shutdown(inbound, .read, 3);
+                        try std.testing.expectEqual(@as(usize, 1), try pair.server.write(inbound, "y", true));
+                        try pair.pump();
+                        try std.testing.expectError(error.StreamStopped, pair.client.write(stream, "g", true));
+                        try std.testing.expect((try pair.client.read(stream, &buffer)).fin);
+                    },
+                    .acceptor_partial_read => {
+                        try std.testing.expectEqual(@as(usize, 3), (try pair.server.read(inbound, buffer[0..3])).len);
+                        pair.server.closeStream(inbound, 4);
+                    },
+                    .opener_ignores_answer => {
+                        try std.testing.expect((try pair.server.read(inbound, &buffer)).fin);
+                        try std.testing.expectEqual(@as(usize, 1), try pair.server.write(inbound, "y", true));
+                        pair.client.closeStream(stream, 5);
+                    },
+                    .crossed_resets => {
+                        pair.client.closeStream(stream, 7);
+                        pair.server.closeStream(inbound, 7);
+                    },
+                }
+            }
+            try pair.pump();
+            pair.client.closeStream(stream, 0);
+            closeOpened(&pair, &pair.server, &storage);
+            try pair.pump();
+            _ = pair.events(&pair.client, &storage);
+            closeOpened(&pair, &pair.server, &storage);
+        }
+        try pair.pump();
+        try expectStreamCreditRestored(&pair, handles.client, handles.server);
+    }
+}
+
+test "engine returns the stream credit of streams refused by a full stream table" {
+    var pair: Pair = .{};
+    try pair.init(.{}, .{});
+    defer pair.deinit();
+    const handles = try connectPair(&pair);
+
+    var storage: [limits.streams_per_connection]Event = undefined;
+    var held: [limits.peer_streams_bidi]Engine.StreamHandle = undefined;
+    for (&held) |*stream| {
+        stream.* = try pair.client.openStream(handles.client);
+        try std.testing.expectEqual(@as(usize, 1), try pair.client.write(stream.*, "x", false));
+    }
+    try pair.pump();
+    // The undrained close events keep the server's peer half full after quiche collects the streams.
+    closeOpened(&pair, &pair.server, &storage);
+    for (held) |stream| pair.client.closeStream(stream, 0);
+    try pair.pump();
+    _ = pair.events(&pair.client, &storage);
+    try std.testing.expectEqual(@as(usize, limits.peer_streams_bidi), activePeerStreams(&pair.server, handles.server));
+
+    for (&held) |*stream| {
+        stream.* = try pair.client.openStream(handles.client);
+        try std.testing.expectEqual(@as(usize, 1), try pair.client.write(stream.*, "x", false));
+        try pair.pump();
+    }
+    var buffer: [8]u8 = undefined;
+    for (held) |stream| {
+        const refused = try pair.client.read(stream, &buffer);
+        try std.testing.expectEqual(@as(?u64, types.app_error_stream_table_full), refused.reset_code);
+        pair.client.closeStream(stream, 0);
+    }
+    try pair.pump();
+    for (pair.events(&pair.server, &storage)) |event| try std.testing.expect(event == .stream_closed);
+    _ = pair.events(&pair.client, &storage);
+    try expectStreamCreditRestored(&pair, handles.client, handles.server);
 }
 
 test "engine keeps received data readable after a local close" {

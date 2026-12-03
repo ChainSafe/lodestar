@@ -72,6 +72,8 @@ pub const Catalog = struct {
         node_id: ?[32]u8 = null,
         connection: ?t.Handle = null,
         closing_reason: ?t.DisconnectReason = null,
+        /// The connection held a relevant Status when its close was scheduled, which clears it.
+        closing_relevant: bool = false,
         direction: t.Direction = .inbound,
         endpoint: t.Address = .unspecified,
         /// The endpoint the connection was dialed to, kept after its attempt retires; null for an
@@ -613,6 +615,7 @@ pub const Catalog = struct {
         if (row.node_id == null) row.node_id = options.node_id;
         row.connection = conn;
         row.closing_reason = null;
+        row.closing_relevant = false;
         row.direction = options.direction;
         row.endpoint = options.endpoint;
         row.dialed = null;
@@ -680,7 +683,7 @@ pub const Catalog = struct {
         self.settleRejections(ref, row, evidence, now_ms);
         if (evidence.ready)
             self.serve(row, servedUntil(reason) and (evidence.rejection == null or evidence.rejection == .shutdown), now);
-        std.log.scoped(.network_peers).debug("peer_disconnected peer={f} connection={d}:{d} reason={s} connected_ms={d} relevant={any} agent={f}", .{ logging.peer(&row.identity), conn.index, conn.generation, @tagName(reason), now_ms -| row.connected_at_ms, row.status != null, std.json.fmt(client.agent(&row.identify), .{}) });
+        std.log.scoped(.network_peers).debug("peer_disconnected peer={f} connection={d}:{d} reason={s} connected_ms={d} relevant={any} agent={f}", .{ logging.peer(&row.identity), conn.index, conn.generation, @tagName(reason), now_ms -| row.connected_at_ms, row.status != null or row.closing_relevant, std.json.fmt(client.agent(&row.identify), .{}) });
         self.selection_dirty = true;
         self.by_connection[conn.index] = null;
         self.connected_count -= 1;
@@ -805,6 +808,7 @@ pub const Catalog = struct {
         if (row.closing_reason != null) return true;
         self.selection_dirty = true;
         row.closing_reason = reason;
+        row.closing_relevant = row.status != null;
         row.status = null;
         row.pending_update = row.published;
         self.syncEvent(ref.index);
@@ -1014,7 +1018,7 @@ pub const Catalog = struct {
 fn servedUntil(reason: t.DisconnectReason) bool {
     return switch (reason) {
         .host, .shutdown, .transport_closed, .capacity, .remote_goodbye, .count_pruning => true,
-        .incompatible_fork, .future_head, .finalized_mismatch, .missing_availability, .invalid_status, .invalid_metadata, .health_timeout, .reputation, .banned, .gossip_unavailable, .gossip_send_timeout, .health_error => false,
+        .incompatible_fork, .future_head, .finalized_mismatch, .missing_availability, .invalid_status, .invalid_metadata, .health_timeout, .reputation, .banned, .gossip_unavailable, .gossip_send_timeout, .health_error, .stream_credit_exhausted => false,
     };
 }
 

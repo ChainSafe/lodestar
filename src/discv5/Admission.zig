@@ -16,6 +16,10 @@ const Quota = struct {
 };
 pub const source_quota: Quota = .{ .interval_ms = 250, .burst = 4 };
 pub const global_quota: Quota = .{ .interval_ms = 50, .burst = 20 };
+// Each share is half of the node-wide challenge budget, so spoofed sources cannot spend the
+// half kept for routing entries at their recorded endpoint.
+pub const challenge_share_quota: Quota = .{ .interval_ms = 2 * global_quota.interval_ms, .burst = global_quota.burst / 2 };
+pub const ChallengeShare = enum { open, routed };
 // Packet and expected-response stages each permit two complete NODES exchanges per burst.
 pub const packet_source_quota: Quota = .{ .interval_ms = 25, .burst = 2 * (types.findnode_response_packets_max + 2) };
 pub const packet_global_quota: Quota = .{ .interval_ms = 10, .burst = 4 * packet_source_quota.burst };
@@ -62,6 +66,7 @@ const Source = struct {
 
 sources: std.AutoHashMapUnmanaged(types.Address, Source),
 global: [stage_count]Bucket = @splat(.{}),
+challenge_shares: [std.meta.fields(ChallengeShare).len]Bucket = @splat(.{}),
 
 pub fn init(allocator: std.mem.Allocator) std.mem.Allocator.Error!Admission {
     var sources: std.AutoHashMapUnmanaged(types.Address, Source) = .empty;
@@ -75,7 +80,16 @@ pub fn deinit(self: *Admission, allocator: std.mem.Allocator) void {
 }
 
 pub fn allow(self: *Admission, stage: Stage, address: *const types.Address, now_ms: u64) bool {
+    std.debug.assert(stage != .challenge);
     return self.allowCost(stage, address, 1, now_ms);
+}
+
+pub fn allowChallenge(self: *Admission, share: ChallengeShare, address: *const types.Address, now_ms: u64) bool {
+    const bucket = &self.challenge_shares[@intFromEnum(share)];
+    const share_next = bucket.next(challenge_share_quota, 1, now_ms) orelse return false;
+    if (!self.allowCost(.challenge, address, 1, now_ms)) return false;
+    bucket.charged_until_ms = share_next;
+    return true;
 }
 
 pub fn allowRecords(self: *Admission, address: *const types.Address, count: u8, now_ms: u64) bool {
@@ -130,6 +144,8 @@ fn findSource(self: *Admission, address: *const types.Address, now_ms: u64) ?*So
 comptime {
     std.debug.assert(source_quota.interval_ms * source_quota.burst == 1_000);
     std.debug.assert(global_quota.interval_ms * global_quota.burst == 1_000);
+    std.debug.assert(challenge_share_quota.burst * std.meta.fields(ChallengeShare).len == global_quota.burst);
+    std.debug.assert(challenge_share_quota.interval_ms == global_quota.interval_ms * std.meta.fields(ChallengeShare).len);
     std.debug.assert(@sizeOf(Source) <= 40);
     std.debug.assert(source_capacity <= 2_048);
 }

@@ -89,11 +89,12 @@ fn takeNegotiated(self: *Gossipsub, engine: *Engine, index: u16, outcome: Router
         return;
     }
     if (outcome.direction == .outbound) {
-        const pending = switch (session.outbound) {
-            .negotiating => |stream| stream,
-            else => return,
+        const awaited = switch (session.outbound) {
+            .negotiating => |stream| std.meta.eql(stream, outcome.stream),
+            else => false,
         };
-        if (!std.meta.eql(pending, outcome.stream)) return;
+        // The negotiator has let go of the stream, so one the session stopped waiting for has no owner.
+        if (!awaited) return engine.closeStream(outcome.stream, 0);
     }
     if (outcome.result != .ready) std.log.scoped(.network_gossip_errors).debug("gossip_negotiation_failed connection={d}:{d} stream={d} direction={s} reason={s}", .{ outcome.stream.conn.index, outcome.stream.conn.generation, outcome.stream.id, @tagName(outcome.direction), if (outcome.result == .failed) @tagName(outcome.result.failed) else "rejected" });
     if (outcome.direction == .outbound) {

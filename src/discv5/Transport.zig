@@ -104,8 +104,11 @@ pub fn startLookup(self: *Transport, io: std.Io, lookup: *Lookup, now_ms: u64) (
     defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
     const started = try lookup.startNext(&self.engine, &self.output, try Transport.requestId(io), now_ms, &entropy) orelse return .{};
     self.transmit(io, started.peer.address, null, self.output[0..started.call.packet_length]) catch |err| {
-        const failed = lookup.onFailure(&self.engine, started.call.handle);
-        std.debug.assert(failed);
+        const released = if (err == error.DestinationUnreachable)
+            lookup.onFailure(&self.engine, started.call.handle)
+        else
+            lookup.onLocalFailure(&self.engine, started.call.handle);
+        std.debug.assert(released);
         return .{ .started = true, .failure = err };
     };
     return .{ .started = true };
@@ -208,19 +211,22 @@ fn processDatagram(
     datagram: SocketPair.Datagram,
     result: *AdvanceResult,
 ) Error!void {
-    if (!self.engine.admitDatagram(&datagram.from, result.now_ms)) {
-        result.datagram = .{ .rejected = .admission_limited };
-        return;
-    }
-    var entropy = try receiveEntropy(io);
-    defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
-    const accepted = switch (try self.engine.receiveAdmitted(
-        &self.output,
-        datagram.bytes,
-        datagram.from,
-        .{ .now_ms = result.now_ms, .entropy = entropy },
-        &self.scratch,
-    )) {
+    const outcome = try self.engine.receiveEstablished(datagram.bytes, datagram.from, result.now_ms, &self.scratch) orelse admitted: {
+        if (!self.engine.admitDatagram(&datagram.from, result.now_ms)) {
+            result.datagram = .{ .rejected = .admission_limited };
+            return;
+        }
+        var entropy = try receiveEntropy(io);
+        defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
+        break :admitted try self.engine.receiveAdmitted(
+            &self.output,
+            datagram.bytes,
+            datagram.from,
+            .{ .now_ms = result.now_ms, .entropy = entropy },
+            &self.scratch,
+        );
+    };
+    const accepted = switch (outcome) {
         .accepted => |accepted| accepted,
         .rejected => |reason| {
             result.datagram = .{ .rejected = reason };
