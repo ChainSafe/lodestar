@@ -267,25 +267,25 @@ describe("Bidder", () => {
     }
   );
 
-  it("does not bid a zero value while the balance does not cover the pending payments", async () => {
+  it.each([
+    {pendingPaymentsGwei: 1_500_000_000, bids: false},
+    // The balance covers the pending payments exactly, `can_builder_cover_bid` accepts a zero-value bid
+    {pendingPaymentsGwei: 1_000_000_000, bids: true},
+  ])("bids a zero value with pending payments of $pendingPaymentsGwei: $bids", async ({pendingPaymentsGwei, bids}) => {
     addProposerPreferences();
     payloadSource.getPayload.mockResolvedValue({
       ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),
       fork: ForkName.gloas,
       executionPayloadValue: 0n,
     });
-    const {bidder, ledger} = createBidder(() => ({
-      status: "active",
-      balance: 2_000_000_000,
-      pendingPaymentsGwei: 1_500_000_000,
-    }));
+    const {bidder, ledger} = createBidder(() => ({status: "active", balance: 2_000_000_000, pendingPaymentsGwei}));
 
     const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
     await vi.advanceTimersByTimeAsync(msToDeadline);
     await bidding;
 
-    expect(api.beacon.publishExecutionPayloadBid).not.toHaveBeenCalled();
-    expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(false);
+    expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledTimes(bids ? 1 : 0);
+    expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(bids);
   });
 
   it("does not bid while the beacon node head is optimistic", async () => {

@@ -448,25 +448,28 @@ describe("Builder", () => {
       const header = ssz.phase0.SignedBeaconBlockHeader.defaultValue();
       header.message.slot = 2;
       header.message.stateRoot = Buffer.alloc(32, 102);
-      api.beacon.getBlockHeader.mockRejectedValueOnce(Error("not available"));
-      api.beacon.getBlockHeader.mockResolvedValue(
-        mockApiResponse({
-          data: {root: Buffer.alloc(32, 2), canonical: true, header},
-          meta: {executionOptimistic: false, finalized: false},
-        })
-      );
+      const headerResponse = {
+        data: {root: Buffer.alloc(32, 2), canonical: true, header},
+        meta: {executionOptimistic: false, finalized: false},
+      };
+      api.beacon.getBlockHeader
+        .mockResolvedValueOnce(mockApiResponse(headerResponse))
+        .mockRejectedValueOnce(Error("not available"))
+        .mockResolvedValue(mockApiResponse(headerResponse));
       new Builder(modules);
 
       await clock.tickEpochFns(1, controller.signal);
-      expect(api.beacon.getBuilderPendingPayments).not.toHaveBeenCalled();
-      expect(modules.ledger.getUnsettledValueGwei(1)).toBe(12);
-
-      await clock.tickSlotFns(SLOTS_PER_EPOCH + 1, controller.signal);
       const stateId = stateRoot(2);
       expect(api.beacon.getBuilderPendingPayments).toHaveBeenCalledExactlyOnceWith({stateId});
       expect(api.beacon.getBuilderPendingWithdrawals).toHaveBeenCalledExactlyOnceWith({stateId});
       expect(api.beacon.getStateBuilders).toHaveBeenCalledExactlyOnceWith({stateId, builderIds: [modules.index]});
       expect(modules.ledger.getUnsettledValueGwei(1)).toBe(7);
+
+      // A failed head block fetch leaves the builder to be polled in the next slot
+      await clock.tickEpochFns(2, controller.signal);
+      expect(api.beacon.getBuilderPendingPayments).toHaveBeenCalledOnce();
+      await clock.tickSlotFns(2 * SLOTS_PER_EPOCH + 1, controller.signal);
+      expect(api.beacon.getBuilderPendingPayments).toHaveBeenCalledTimes(2);
     });
 
     it("polls again in the next slot if the pending payments can not be polled", async () => {
