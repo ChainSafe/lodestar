@@ -44,6 +44,7 @@ test "a deposit after the one adding its validator is a top-up despite its check
         cached_state.epoch_cache,
         state,
         test_state.epoch_transition_cache,
+        null,
     );
 
     try std.testing.expectEqual(validator_count + 1, try state.validatorsCount());
@@ -97,6 +98,7 @@ test "a new pubkey with an invalid signature is skipped between valid ones" {
         cached_state.epoch_cache,
         state,
         test_state.epoch_transition_cache,
+        null,
     );
 
     try std.testing.expectEqual(validator_count + 2, try state.validatorsCount());
@@ -148,6 +150,7 @@ test "a pubkey cached beyond the state's validators is added as a new validator"
         cached_state.epoch_cache,
         state,
         test_state.epoch_transition_cache,
+        null,
     );
 
     try std.testing.expectEqual(validator_count + 1, try state.validatorsCount());
