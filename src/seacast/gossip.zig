@@ -1,11 +1,9 @@
-//! The heartbeat, its upkeep and its gossip (seacast.md 4.8,
-//! seacast-lite.md 6.4).
+//! The heartbeat, its upkeep and its gossip (seacast.md 4.8, seacast-lite.md 6.4).
 //!
-//! The heartbeat's timer does one thing: it begins a pass of the upkeep.
-//! `advance` then runs the pass in steps, within its budget, each step with
-//! its place in the table it walks (rule R9). A heartbeat that fires while a
-//! pass runs is followed by another pass, so under load the passes are
-//! fewer than the heartbeats and what lives in heartbeats lives longer.
+//! The heartbeat's timer only begins a pass of the upkeep; `advance` runs the pass in steps within
+//! its budget, each step keeping its place in the table it walks (rule R9). A heartbeat that fires
+//! while a pass runs is followed by another pass, so under load the passes are fewer than the
+//! heartbeats and what lives in heartbeats lives longer.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -31,16 +29,13 @@ const GroupIndex = types.GroupIndex;
 const PeerId = types.PeerId;
 const Timestamp = types.Timestamp;
 
-/// A pass of the heartbeat's upkeep, and where it is.
 pub const Upkeep = struct {
-    /// The passes begun: what lives in heartbeats is kept with the pass it
-    /// lapses at.
+    /// The passes begun: what lives in heartbeats is kept with the pass it lapses at.
     beat: u32 = 0,
     active: bool = false,
     /// A heartbeat fired while the pass ran.
     due: bool = false,
     step: Step = .counters,
-    /// Whether the step has begun.
     entered: bool = false,
     /// Where `expireGroups` is: the deferred chunks, the groups, the
     /// tombstones.
@@ -48,11 +43,10 @@ pub const Upkeep = struct {
     type_index: usize = 0,
     family_index: usize = 0,
     colour: Colour = 0,
-    /// A tie's indices were more than the budget had: the step that drops
-    /// the stale ties sees it again.
+    /// A tie's indices were more than the budget had: `dropStaleTies` runs again.
     cut: bool = false,
-    /// This pass looks the offers through for the groups whose asks found
-    /// no place to wait in (`Node.held_lost`).
+    /// This pass looks the offers through for the groups whose asks found no place to wait in
+    /// (`Node.held_lost`).
     recover: bool = false,
 
     pub const Step = enum {
@@ -78,20 +72,17 @@ pub const Upkeep = struct {
     const step_count = @typeInfo(Step).@"enum".fields.len;
 };
 
-/// Where a peer that entered a relation we push in stands with what it is to be told of what
-/// this node holds: to be told by the next pass, by the pass that runs, or once its writer has
-/// room. A row of peers each: no insert is refused.
+/// Where a peer that entered a relation we push in stands with being told what this node holds: by
+/// the next pass, by the pass that runs, or once its writer has room. A row of peers each, so no
+/// insert is refused.
 pub const JoinStage = enum { entered, telling, unserved };
 
-/// The node's part of the heartbeat. `Self` is a `Node`.
 pub fn Methods(comptime Self: type) type {
     return struct {
         const Catalog = Self.Catalog;
         const D = Self.D;
 
-        /// The heartbeat fired (seacast.md 4.8 `on_heartbeat`): its upkeep
-        /// begins, or follows the pass still running. The next heartbeat is
-        /// armed already.
+        /// `on_heartbeat` (seacast.md 4.8): the upkeep begins, or follows the pass still running.
         pub fn onHeartbeat(self: *Self) void {
             if (self.upkeep.active) {
                 self.upkeep.due = true;
@@ -112,8 +103,7 @@ pub fn Methods(comptime Self: type) type {
             self.gossip_history.shift();
         }
 
-        /// Runs the upkeep while `budget` lasts, a unit a table entry seen
-        /// or a message made.
+        /// A unit of `budget` a table entry seen or a message made.
         pub fn runUpkeep(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) void {
             const pass = &self.upkeep;
             for (0..2 * Upkeep.step_count) |_| {
@@ -130,14 +120,13 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
-        /// One step of the pass. `true` when it has seen all it walks.
+        /// `true` when the step has seen all it walks.
         fn runStep(self: *Self, step: Upkeep.Step, budget: *u32, now: Timestamp, catalog: Catalog) bool {
             switch (step) {
                 .counters => {
                     charge(budget, 1 + self.accounts.recs.capacity() / 8);
-                    // What a node may be served, may say and may have
-                    // asked of it in a heartbeat is its account's: a new
-                    // connection renews none of it.
+                    // What a node may be served, may say and may have asked of it in a heartbeat is
+                    // its account's: a new connection renews none of it.
                     self.accounts.resetBeat();
                     return true;
                 },
@@ -163,9 +152,9 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
-        /// A group's asks were due with no record to say so (`holdGroup`): every group that has an
-        /// offer listed and no record is given one, and `rearmDuties` takes its asks up. One that
-        /// has no room for a record has the node say so again.
+        /// A group's asks were due with no record to say so (`holdGroup`): every group with an
+        /// offer listed and no record is given one, and `rearmDuties` takes its asks up. One with
+        /// no room for a record has the node say so again.
         fn recoverHeld(self: *Self, budget: *u32) bool {
             const pass = &self.upkeep;
             if (!pass.entered) {
@@ -188,11 +177,8 @@ pub fn Methods(comptime Self: type) type {
             return true;
         }
 
-        /// Drops the ties on a group that has no state and that its sender
-        /// no longer names: one the domain never told of (seacast-lite.md
-        /// 4.2 `drop_stale_waits`). A tie on a group with state goes at its
-        /// expiry. An index a unit of `budget` (`dropTie`): a tie the
-        /// budget cut short is seen again.
+        /// `drop_stale_waits` (seacast-lite.md 4.2): drops the ties on a group that has no state
+        /// and that its sender no longer names. A tie on a group with state goes at its expiry.
         fn dropStaleTies(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
             const Step = struct {
                 node: *Self,
@@ -222,10 +208,9 @@ pub fn Methods(comptime Self: type) type {
             return done;
         }
 
-        /// A delayed decode duty whose time is on record and whose timer is
-        /// not, the timers having had no room when it was armed, is armed
-        /// again; and so is the pace of the gossip.
-        /// A group at `K` whose claim had no room is taken up again.
+        /// Arms again a duty whose time is on record and whose timer is not, the timers having had
+        /// no room, and the pace of the gossip; takes up again a group at `K` whose claim had no
+        /// room.
         fn rearmDuties(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
             const Step = struct {
                 node: *Self,
@@ -251,8 +236,8 @@ pub fn Methods(comptime Self: type) type {
             return true;
         }
 
-        /// `maintain_relations` for every type whose relations the node
-        /// keeps, a family and colour a unit.
+        /// `maintain_relations` for every type whose relations the node keeps, a family and colour
+        /// a unit.
         fn maintain(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
             const pass = &self.upkeep;
             if (!pass.entered) {
@@ -287,10 +272,9 @@ pub fn Methods(comptime Self: type) type {
             return pass.type_index >= joined.len;
         }
 
-        /// The relations a direction may hold are within its table: the
-        /// host's part of what bounds a walk over them (rule R9). Asserted
-        /// when a peer connects, before any frame of its is taken, and at
-        /// every upkeep: no peer's frame is the first to find it out.
+        /// The relations a direction may hold are within its table: the host's part of what bounds
+        /// a walk over them (rule R9). Asserted when a peer connects and at every upkeep, so that
+        /// no peer's frame is the first to find it out.
         pub fn assertRelationKeys(self: *const Self, catalog: Catalog) void {
             var keys: usize = 0;
             for (D.joinedTypes(catalog)) |t| {
@@ -300,12 +284,11 @@ pub fn Methods(comptime Self: type) type {
             assert(keys <= self.config.capacities.max_relation_keys);
         }
 
-        /// Tells the peers that entered a relation we push in what this node holds of the
-        /// relation's colours that they were not offered (seacast-lite.md 5.4 `on_mesh_join`).
-        /// A pass of its own, in steps, for those that had entered when it began: however
-        /// many enter, and however often, the groups are walked once a pass (rule R9). A peer
-        /// with no room for an offer is told the rest once its writer has taken everything
-        /// (`joinsDrained`).
+        /// `on_mesh_join` (seacast-lite.md 5.4): tells the peers that entered a relation we push in
+        /// what this node holds of the relation's colours that they were not offered. A pass of its
+        /// own, in steps, for those that had entered when it began: however many enter, and however
+        /// often, the groups are walked once a pass (rule R9). A peer with no room for an offer is
+        /// told the rest once its writer has taken everything (`joinsDrained`).
         pub fn announceJoins(self: *Self, budget: *u32, catalog: Catalog) void {
             if (budget.* == 0) return;
             if (!self.joins_pass) {
@@ -362,9 +345,8 @@ pub fn Methods(comptime Self: type) type {
             if (self.joins.remove(.unserved, peer)) self.joins.insert(.entered, peer) catch unreachable;
         }
 
-        /// Picks who is told the heartbeat's gossip: of the links in no
-        /// relation with this node, `D_LAZY` or the gossip factor's share,
-        /// whichever is more (seacast.md 4.8).
+        /// Picks who is told the heartbeat's gossip (seacast.md 4.8): of the links in no relation
+        /// with this node, `D_LAZY` or the gossip factor's share, whichever is more.
         fn pickGossip(self: *Self, budget: *u32, now: Timestamp) void {
             charge(budget, 1 + self.slots.capacity() / 8);
             self.pace_queue.clear();
@@ -392,9 +374,9 @@ pub fn Methods(comptime Self: type) type {
             self.pace_timer = self.timers.armReserved(now +| self.config.heartbeat / 16, .pace_tick);
         }
 
-        /// Tells the next of those picked that is still connected the pass's gossip
-        /// (seacast-lite.md 6.4 `on_pace_tick`); none once the pick is a heartbeat old. The tick's
-        /// timer has fired and `pace_timer` is null.
+        /// `on_pace_tick` (seacast-lite.md 6.4): tells the next of those picked that is still
+        /// connected; none once the pick is a heartbeat old. The tick's timer has fired and
+        /// `pace_timer` is null.
         pub fn onPaceTick(self: *Self, now: Timestamp, catalog: Catalog) void {
             assert(self.pace_timer == null);
             if (now -| self.pace_at >= self.config.heartbeat) self.pace_queue.clear();
@@ -406,8 +388,7 @@ pub fn Methods(comptime Self: type) type {
             armPace(self, now);
         }
 
-        /// Offers `group_bits` to `peer`, of the types whose chunks are
-        /// gossiped (`send_gossip(q, ids)`).
+        /// `send_gossip(q, ids)`, of the types whose chunks are gossiped.
         pub fn sendGossip(self: *Self, peer: PeerId, group_bits: []const GroupBitmap, catalog: Catalog) void {
             assert(group_bits.len <= state.max_gossip_groups);
             for (group_bits) |*item| {
@@ -417,8 +398,8 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
-        /// Counts down what lives in heartbeats and drops what ran out of them or of its time
-        /// (seacast-lite.md 8.1), a table a step.
+        /// Drops what ran out of its heartbeats or of its time (seacast-lite.md 8.1), a table a
+        /// step.
         fn expireTable(self: *Self, table: Upkeep.Step, now: Timestamp, budget: *u32, catalog: Catalog) bool {
             const Context = struct {
                 node: *Self,
@@ -438,7 +419,6 @@ pub fn Methods(comptime Self: type) type {
                     return self.sampled_from.sweep(.periodic, budget, now, Step.keep);
                 },
                 .named => {
-                    // Groups a peer named and has not named since.
                     const Step = struct {
                         fn keep(ctx: Context, key: *const PairKey, until: *u32) bool {
                             if (until.* > ctx.node.upkeep.beat) return true;
@@ -449,9 +429,9 @@ pub fn Methods(comptime Self: type) type {
                     return self.named.sweep(.periodic, budget, context, Step.keep);
                 },
                 .wanted_groups => {
-                    // A WANT place past its lifetime goes with the asker's
-                    // standing requests, route marks and interest bits for
-                    // the group (seacast.md 4.5 `release_wanted_groups`).
+                    // `release_wanted_groups` (seacast.md 4.5): a WANT place past its lifetime goes
+                    // with the asker's standing requests, route marks and interest bits for the
+                    // group.
                     const Step = struct {
                         fn keep(ctx: Context, key: *const PairKey, until: *Timestamp) bool {
                             if (until.* > ctx.now) return true;
@@ -487,11 +467,9 @@ pub fn Methods(comptime Self: type) type {
                     return self.tried.sweep(&self.accounts, .periodic, budget, context, Step.keep);
                 },
                 .reserved => {
-                    // An ask's reservation lives to its deadline, and
-                    // while its promise is open: no charge is given back
-                    // under an ask that is written and not yet answered
-                    // for. One never written goes from its peer's queue
-                    // with it.
+                    // An ask's reservation lives to its deadline, and while its promise is open: no
+                    // charge is given back under an ask that is written and not yet answered for.
+                    // One never written goes from its peer's queue with it.
                     const Step = struct {
                         fn keep(ctx: Context, ask: *const Ask, held: *state.Reservation) bool {
                             const node = ctx.node;
@@ -532,10 +510,9 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
-        /// `HAVE_TTL` and `PUSH_TTL` count down, and offers `OFFER_TTL`
-        /// after the announcer's last of the group go. A holding that
-        /// lapses takes the peer out of the holders of what it held and
-        /// out of the group's claimants.
+        /// `HAVE_TTL` and `PUSH_TTL` count down, and offers go `OFFER_TTL` after the announcer's
+        /// last of the group. A holding that lapses takes the peer out of the holders of what it
+        /// held and out of the group's claimants.
         fn expirePairs(self: *Self, now: Timestamp, budget: *u32) bool {
             const Lapsed = struct { peer: PeerId, group: GroupId, bits: Bitmap };
             const Batch = InlineVec(Lapsed, 16);
@@ -546,7 +523,6 @@ pub fn Methods(comptime Self: type) type {
                 fn expired(take: *@This(), peer: PeerId, group: GroupId, what: Pairs.Expired) void {
                     switch (what) {
                         .holding => |bits| {
-                            // The claim goes with the holding that made it.
                             _ = take.node.claims.remove(group, peer);
                             const held = bits.finite() orelse return;
                             var indices = held.iterator();

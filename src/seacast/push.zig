@@ -1,5 +1,4 @@
-//! Push: forwarding, holdings and publishing (seacast.md 4.2, 4.7, 4.9;
-//! seacast-lite.md 5).
+//! Push: forwarding, holdings and publishing (seacast.md 4.2, 4.7, 4.9; seacast-lite.md 5).
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -34,22 +33,20 @@ const TypeParams = types.TypeParams;
 /// with room above it.
 pub const max_plan_targets: usize = 8;
 
-/// The peers of a group's scope one call tells our holding before it leaves
-/// the rest to `advance`, which is due at once for them.
+/// Peers of a group's scope one call tells our holding; `advance` tells the rest.
 pub const tell_burst: u32 = 16;
 
 /// `error.Ended`: the group has ended and is kept out.
 pub const PublishError = Error || error{Ended};
 
-/// The peers one chunk of a published group is pushed to.
 pub const Planned = collections.InlineVec(u32, max_plan_targets);
 
 fn colourOf(params: *const TypeParams, index: u32) Colour {
     return @intCast(index % @max(1, params.m));
 }
 
-/// The proven before the unproven, those that know
-/// less first, the larger tiebreak first: a total order.
+/// The proven before the unproven, those that know less first, the larger tiebreak first: a total
+/// order.
 fn pushBefore(_: void, a: PushCand, b: PushCand) bool {
     if (a.unproven != b.unproven) return !a.unproven;
     if (a.known != b.known) return a.known < b.known;
@@ -59,15 +56,14 @@ fn pushBefore(_: void, a: PushCand, b: PushCand) bool {
     return a.peer < b.peer;
 }
 
-/// The node's part of push. `Self` is a `Node`.
 pub fn Methods(comptime Self: type) type {
     return struct {
         const Catalog = Self.Catalog;
         const Chunk = Self.Chunk;
         const D = Self.D;
 
-        /// Whether `peer` is projected to reach `K` of `group` without
-        /// further unsolicited pushes (seacast.md 4.9 `projected(p, g)`).
+        /// `projected(p, g)` (seacast.md 4.9): whether `peer` reaches `K` of `group` without
+        /// further unsolicited pushes.
         pub fn projected(self: *const Self, peer: PeerId, group: *const GroupId) bool {
             const record = self.groups.get(group) orelse return false;
             const shape = record.hdr orelse return false;
@@ -80,32 +76,28 @@ pub fn Methods(comptime Self: type) type {
             return @as(u64, has.popcount()) + @as(u64, self.config.fan_in) * unconfirmed.popcount() >= shape.k;
         }
 
-        /// Whom a source pushes below `STRIPE_UPLINK`, and offers to: the
-        /// relation, or with none in the family for the colour, the links
-        /// (seacast.md 4.7 `source_pool`).
+        /// `source_pool` (seacast.md 4.7): the relation, or with none in the family for the colour,
+        /// the links.
         pub fn sourcePool(self: *const Self, t: TypeId, fam: FamilyId, colour: Colour) PeerSet {
             const relation = self.outPushees(t, fam, colour);
             return if (self.countOf(relation) == 0) self.links(t) else relation;
         }
 
-        /// Marks `bits` of `group` as owed to `peer` for the next write
-        /// (`owe(p, g, bits)`). `error.Full`: past the peer's share.
+        /// `error.Full`: past the peer's share.
         pub fn owe(self: *Self, peer: PeerId, group: GroupId, bits: Bitmap) Error!void {
             return self.sends.owe(peer, group, bits, self.singleChunk(&group));
         }
 
-        /// The peers that may push `group`'s family to us (seacast.md 4.2
-        /// `suppression_scope`).
+        /// `suppression_scope` (seacast.md 4.2): the peers that may push `group`'s family to us.
         pub fn suppressionScope(_: *const Self, group: *const GroupId, catalog: Catalog) PeerSet {
             const t = group.type_id;
             const colours: Colour = if (D.params(catalog, t)) |params| @max(1, params.m) else 1;
             return .{ .scope = .{ t, D.family(catalog, group), colours } };
         }
 
-        /// Tells the peers that may push us `group`'s family what this
-        /// node holds of it: `tell_burst` of them now, the rest by
-        /// `advance` (`tellStep`). Told again from the first while a
-        /// telling is under way: every peer hears the latest.
+        /// Tells the peers that may push us `group`'s family what this node holds of it:
+        /// `tell_burst` now, the rest by `advance`. Told again from the first while a telling is
+        /// under way: every peer hears the latest.
         pub fn tell(self: *Self, group: GroupId, catalog: Catalog) void {
             const record = self.groups.getMut(&group) orelse return;
             record.tell_next = 0;
@@ -118,8 +110,8 @@ pub fn Methods(comptime Self: type) type {
             };
         }
 
-        /// Tells the peers of `group`'s scope from `record.tell_next` on,
-        /// a unit of `budget` a peer. Returns whether the last was told.
+        /// From `record.tell_next` on, a unit of `budget` a peer. Returns whether the last was
+        /// told.
         fn tellStep(self: *Self, group: GroupId, record: *state.Group, budget: *u32, catalog: Catalog) bool {
             var from = record.tell_next orelse return true;
             const set = self.suppressionScope(&group, catalog);
@@ -133,8 +125,7 @@ pub fn Methods(comptime Self: type) type {
                     from = (w + 1) * 64;
                     continue;
                 }
-                // The first is told whatever is left of the budget: a
-                // call goes forward.
+                // The first is told whatever is left of the budget: a call goes forward.
                 if (told > 0 and budget.* == 0) {
                     record.tell_next = from;
                     return false;
@@ -149,9 +140,8 @@ pub fn Methods(comptime Self: type) type {
             return true;
         }
 
-        /// The work arrivals left of the groups of `busy`: their scopes
-        /// are told, the standing requests past their counts go, and the
-        /// asks that had no room when they were due are made.
+        /// What arrivals left of the groups of `busy`: scopes to tell, standing requests past their
+        /// counts, imports, and asks that had no room when they were due.
         pub fn runChores(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) void {
             if (self.busy.isEmpty() or budget.* == 0) return;
             const Step = struct {
@@ -185,8 +175,7 @@ pub fn Methods(comptime Self: type) type {
             _ = self.busy.sweep(.prompt, budget, &step, Step.keep);
         }
 
-        /// Sends a holding of `group` on the urgent lane (`send_have(p,
-        /// g)`). Nothing of a group that has ended.
+        /// `send_have(p, g)`, on the urgent lane. Nothing of a group that has ended.
         pub fn sendHave(self: *Self, peer: PeerId, group: GroupId, catalog: Catalog) void {
             if (self.expired(&group)) return;
             const holding = self.holdingOf(group, self.haveBits(&group), catalog);
@@ -196,8 +185,7 @@ pub fn Methods(comptime Self: type) type {
             _ = self.enqueue(peer, .fromHave(holding), true);
         }
 
-        /// The holding of `bits` of `group` as it is sent, with its
-        /// `claim_all` and `complete` (`holding_of`).
+        /// `holding_of`: the holding of `bits` as it is sent, with its `claim_all` and `complete`.
         pub fn holdingOf(self: *const Self, group: GroupId, bits: Bitmap, catalog: Catalog) Have {
             const record = self.groups.get(&group);
             const shape = (if (record) |held| held.hdr else null) orelse D.shapeByGroup(catalog, &group);
@@ -207,17 +195,14 @@ pub fn Methods(comptime Self: type) type {
                 const all_sent = n > 0 and sent.popcount() >= n;
                 return .initHolding(group, sent, all_sent, all_sent);
             }
-            // A decoding node claims what it can produce, which may be less
-            // than all.
+            // A decoding node claims what it can produce, which may be less than all.
             const mine = self.groups.bits(&group, .mine) orelse Bitmap.empty;
             const whole = n > 0 and !mine.isUnbounded() and mine.popcount() >= n;
             const done = if (record) |held| held.stop_pull orelse false else false;
             return .initHolding(group, sent, whole, done);
         }
 
-        /// What our holding says of `group` (seacast-lite.md 4.2
-        /// `have_bits`): as a source what was acknowledged, else what we
-        /// hold.
+        /// `have_bits` (seacast-lite.md 4.2): as a source what was acknowledged, else what we hold.
         pub fn haveBits(self: *const Self, group: *const GroupId) Bitmap {
             return self.groups.bits(group, .origin) orelse self.groups.bits(group, .mine) orelse .empty;
         }
@@ -249,10 +234,9 @@ pub fn Methods(comptime Self: type) type {
             }
         };
 
-        /// Forwards a chunk along each axis it was kept at, where we have
-        /// duty (seacast.md 4.4 `forward`): pushed to its budget of the
-        /// relation, offered to the rest. `from_peer`: who sent it, if a
-        /// peer did. Only axes that were stored are given (rule R7).
+        /// `forward` (seacast.md 4.4), along each axis the chunk was kept at where we have duty:
+        /// pushed to its budget of the relation, offered to the rest. Only axes that were stored
+        /// are given (rule R7).
         pub fn forward(
             self: *Self,
             chunk: *const Chunk,
@@ -310,10 +294,8 @@ pub fn Methods(comptime Self: type) type {
             announceExtra(self, group, index, catalog);
         }
 
-        /// Up to `budget` of the peers of `set` that `cand` accepts, to
-        /// push `chunk` of `group` to (seacast-lite.md 5.3 `choose_push`).
-        /// They are in the node's peer scratch, to be read before anything
-        /// else fills it.
+        /// `choose_push` (seacast-lite.md 5.3): up to `budget` of the peers of `set` that `cand`
+        /// accepts. They are in the node's peer scratch, to be read before anything else fills it.
         fn choosePush(
             self: *Self,
             chunk: *const Chunk,
@@ -350,8 +332,8 @@ pub fn Methods(comptime Self: type) type {
             const order = self.push_scratch.slice();
             std.mem.sortUnstable(PushCand, order, {}, pushBefore);
             if (!at_source) {
-                // Of the proven, those at or under the median of what they
-                // know are drawn at random, ahead of the rest.
+                // Of the proven, those at or under the median of what they know are drawn at
+                // random, ahead of the rest.
                 var proven: usize = 0;
                 for (order) |candidate| {
                     if (candidate.unproven) break;
@@ -372,9 +354,8 @@ pub fn Methods(comptime Self: type) type {
             return self.peer_scratch.constSlice();
         }
 
-        /// The proof guard (seacast-lite.md 5.3 `guard_fails`): `peer` has
-        /// been pushed `R_NODE` chunks of `group`, the first more than
-        /// `GUARD_GRACE` ago, and has sent no holding of it.
+        /// `guard_fails` (seacast-lite.md 5.3): pushed `R_NODE` chunks of `group`, the first more
+        /// than `GUARD_GRACE` ago, and no holding of it from the peer.
         pub fn guardFails(self: *const Self, peer: PeerId, group: *const GroupId, now: Timestamp) bool {
             const key: PairKey = .{ peer, group.* };
             const pushed = self.pairs.pushed(key) orelse return false;
@@ -383,10 +364,8 @@ pub fn Methods(comptime Self: type) type {
             return pushed.popcount() >= self.config.rNode() and now -| first > self.config.guard_grace;
         }
 
-        /// Records a push of `(group, index)` to `peer` under every group
-        /// the chunk fills (seacast.md 4.4 `note_push`): a chunk sent
-        /// through one axis is not offered or repaired to that peer through
-        /// another.
+        /// `note_push` (seacast.md 4.4), under every group the chunk fills: a chunk sent through
+        /// one axis is not offered or repaired to that peer through another.
         pub fn notePush(
             self: *Self,
             peer: PeerId,
@@ -409,15 +388,14 @@ pub fn Methods(comptime Self: type) type {
             self.pairs.setPushed(.{ peer, group }, entry) catch {};
         }
 
-        /// Offers `bits` of `group` to `peer`, but what it holds, was
-        /// pushed or does not want (seacast.md 4.4 `announce`). Owed where
-        /// the queue is full.
+        /// `announce` (seacast.md 4.4): offers `bits`, but what the peer holds, was pushed or does
+        /// not want. Owed where the queue is full.
         pub fn announce(self: *Self, peer: PeerId, group: GroupId, bits: Bitmap, catalog: Catalog) void {
             _ = self.announceServed(peer, group, bits, catalog);
         }
 
-        /// `announce`. `false`: there was something to offer, and neither
-        /// the queue nor what is owed had room for it.
+        /// `false`: there was something to offer, and neither the queue nor what is owed had room
+        /// for it.
         pub fn announceServed(self: *Self, peer: PeerId, group: GroupId, bits: Bitmap, catalog: Catalog) bool {
             if (self.expired(&group) or self.dropped(&group)) return true;
             const key: PairKey = .{ peer, group };
@@ -430,8 +408,7 @@ pub fn Methods(comptime Self: type) type {
             return true;
         }
 
-        /// Offers `(group, index)` to the links outside the relation, where
-        /// the type asks for it (`announce_extra`).
+        /// `announce_extra`: to the links outside the relation, where the type asks for it.
         fn announceExtra(self: *Self, group: GroupId, index: u32, catalog: Catalog) void {
             const t = group.type_id;
             const params = D.params(catalog, t) orelse return;
@@ -444,10 +421,8 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
-        /// Takes back a push of `(group, index)` to `peer` that was not
-        /// written: owed as an offer to a relation peer, or at a source to
-        /// a peer of the pool the push was planned from (seacast.md 4.9
-        /// `unpush`).
+        /// `unpush` (seacast.md 4.9): a push that was not written is owed as an offer to a relation
+        /// peer, or at a source to a peer of the pool it was planned from.
         pub fn unpush(self: *Self, peer: PeerId, group: GroupId, index: u32, catalog: Catalog) void {
             const t = group.type_id;
             const params = D.params(catalog, t) orelse return;
@@ -470,11 +445,8 @@ pub fn Methods(comptime Self: type) type {
             self.pairs.setPushed(.{ peer, group }, entry) catch unreachable;
         }
 
-        /// The peers a source's pushes of `chunk` are chosen from, before
-        /// their interest is looked at (seacast.md 4.7
-        /// `candidates_for_source`). A node that follows its links takes
-        /// every link at any uplink: `choosePush` takes those not slow
-        /// first.
+        /// `candidates_for_source` (seacast.md 4.7), before their interest is looked at: every link
+        /// at `STRIPE_UPLINK`, else the colour's pool.
         fn sourceSet(self: *const Self, chunk: *const Chunk, catalog: Catalog) PeerSet {
             const group = &chunk.group;
             const t = group.type_id;
@@ -490,10 +462,8 @@ pub fn Methods(comptime Self: type) type {
             self.gossip_history.put(group, index);
         }
 
-        /// Takes a place for every shard's chunk, id, buffer and dedup
-        /// mark, or none (rule R7): a table may refuse one key and not
-        /// another. Returns the indices whose place is new; null if a
-        /// place was refused, with nothing kept.
+        /// Takes a place for every shard's chunk, id, buffer and dedup mark, or none (rule R7).
+        /// Returns the indices whose place is new; null if a place was refused, with nothing kept.
         fn reserveShards(self: *Self, group: *const GroupId, shards: []const Chunk) ?Bitmap {
             var fresh: [4]Bitmap = @splat(.empty);
             const taken = for (shards) |*shard| {
@@ -526,11 +496,9 @@ pub fn Methods(comptime Self: type) type {
             return null;
         }
 
-        /// Keeps `shard` at its place of `group`, which `reserveShards`
-        /// took. The node keeps the shard's buffer: as the one buffer of
-        /// its id, or, where the id is stored already under another
-        /// handle, to give it straight back (`popRelease`). A chunk of
-        /// another id that held the place goes.
+        /// Keeps `shard` at the place `reserveShards` took. The node keeps the shard's buffer: as
+        /// the one buffer of its id, or, where the id is stored already under another handle, to
+        /// give it straight back (`popRelease`). A chunk of another id that held the place goes.
         fn storeShard(self: *Self, group: GroupId, shard: *const Chunk, fresh: bool) void {
             const at: GroupIndex = .{ group, shard.index };
             const held = self.stored.getMut(shard.cached_id).?;
@@ -552,20 +520,13 @@ pub fn Methods(comptime Self: type) type {
             assert(self.stored.get(shard.cached_id).?.places > 0);
         }
 
-        /// Publishes a group as its source (seacast.md 4.7 `publish`):
-        /// each chunk is pushed to `R` of its pool, and the rest of the
-        /// pool is offered it once a copy is known to have arrived, or now
-        /// (`source_offers`). `shards` are of `group`, each at its own
-        /// index below `shape.n`, of a type the node has joined.
+        /// `publish` (seacast.md 4.7). `shards` are of `group`, each at its own index below
+        /// `shape.n`, of a type the node has joined; with fewer than `n`, only the indices held are
+        /// told, offered and pushed.
         ///
-        /// With fewer shards than the group has indices, only the indices
-        /// the node holds a chunk at are told, offered and pushed: none it
-        /// could not serve.
-        ///
-        /// `error.Ended` also for a group outside its domain's window.
-        /// `error.Full` or `error.Ended`: nothing was kept, and every
-        /// buffer is still the host's. Otherwise the node keeps the buffer
-        /// of every shard.
+        /// `error.Ended` also for a group outside its domain's window. On an error nothing was kept
+        /// and every buffer is still the host's; otherwise the node keeps the buffer of every
+        /// shard.
         pub fn publish(
             self: *Self,
             group: GroupId,
@@ -624,12 +585,10 @@ pub fn Methods(comptime Self: type) type {
             }
             const mine = named.bitOr(&(self.groups.bits(&group, .mine) orelse Bitmap.empty));
             self.groups.putBits(group, .mine, mine) catch unreachable;
-            // Standing WANTs that came ahead of the publish are answered
-            // now.
             for (shards) |*shard| self.serveStanding(group, shard.index, now, catalog);
 
-            // A type that is not pushed gets no acknowledgement: its
-            // holding names every chunk, and every chunk is offered now.
+            // A type that is not pushed gets no acknowledgement: its holding names every chunk, and
+            // every chunk is offered now.
             var every: Bitmap = .empty;
             for (0..n) |i| {
                 const index: u32 = @intCast(i);
@@ -645,9 +604,8 @@ pub fn Methods(comptime Self: type) type {
             pushPlanned(self, group, n, now, catalog);
         }
 
-        /// Plans each chunk's pushes, then queues them a copy of every
-        /// chunk at a time, so that the first copy of each leaves before
-        /// the second of any. A peer's first is led by our holding.
+        /// Queues a copy of every chunk at a time, so that the first copy of each leaves before the
+        /// second of any. A peer's first is led by our holding.
         fn pushPlanned(self: *Self, group: GroupId, n: u32, now: Timestamp, catalog: Catalog) void {
             assert(n <= self.plan_scratch.capacity());
             const plan = self.plan_scratch.buf[0..n];
@@ -688,9 +646,9 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
-        /// What of `bits` of a group we publish `peer` is offered: the
-        /// indices whose colour's source pool it is in, but those an offer
-        /// written to it named: a push it had no room for was owed as one.
+        /// What of `bits` of a group we publish `peer` is offered: the indices whose colour's
+        /// source pool it is in, but those an offer written to it named, as a push it had no room
+        /// for was owed.
         fn poolBits(self: *const Self, peer: PeerId, group: *const GroupId, bits: *const Bitmap, catalog: Catalog) Bitmap {
             var out: Bitmap = .empty;
             const t = group.type_id;
@@ -709,10 +667,8 @@ pub fn Methods(comptime Self: type) type {
             return out.andNot(&(self.pairs.offeredTo(.{ peer, group.* }) orelse Bitmap.empty));
         }
 
-        /// Offers `bits` of a group we publish to the source pools of
-        /// their colours, one offer a peer (`offer_at_publish`,
-        /// `origin_acked`); `announce` leaves out a push that was made. At
-        /// the publish, to `offer_peers` at most.
+        /// `offer_at_publish`, `origin_acked`: one offer a peer; `announce` leaves out a push that
+        /// was made.
         fn offerPools(self: *Self, group: GroupId, bits: *const Bitmap, catalog: Catalog) void {
             assert(!bits.isUnbounded());
             self.shuffle_scratch.clear();
@@ -727,13 +683,9 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
-        /// Chunks of a group we publish are known to have arrived
-        /// somewhere: a holding of the peer one was written to names it, or
-        /// the room of its first copy timed out (seacast.md 4.7
-        /// `origin_acked`). Those not acknowledged before join our holding,
-        /// told once to the peers that may push us the family, and the
-        /// pools' peers they were not planned for are offered them, one
-        /// offer a peer.
+        /// `origin_acked` (seacast.md 4.7): chunks we publish are known to have arrived somewhere.
+        /// Those not acknowledged before join our holding, told once, and are offered to the pools'
+        /// peers they were not pushed to.
         pub fn originAcked(self: *Self, group: GroupId, acked: *const Bitmap, catalog: Catalog) void {
             assert(!acked.isUnbounded());
             if (self.expired(&group)) return;
@@ -746,11 +698,10 @@ pub fn Methods(comptime Self: type) type {
             offerPools(self, group, &fresh, catalog);
         }
 
-        /// A holding of `peer` names `bits` of `group`: the window bytes of
-        /// what was written to it are free, and as a source the indices so
-        /// freed are acknowledged (seacast.md 4.3, 4.7). An index no write
-        /// to the peer is tracked for acknowledges nothing: a holding costs
-        /// its sender nothing, and would have the pool offered for it.
+        /// A holding of `peer` names `bits`: the window bytes of what was written to it are free,
+        /// and as a source the indices so freed are acknowledged (seacast.md 4.3, 4.7). An index no
+        /// write to the peer is tracked for acknowledges nothing: a holding costs its sender
+        /// nothing.
         pub fn holdingReleases(
             self: *Self,
             peer: PeerId,
@@ -761,8 +712,8 @@ pub fn Methods(comptime Self: type) type {
             var acked: Bitmap = .empty;
             var named = bits.iterator();
             while (named.next()) |index| {
-                // The bytes are free whatever became of the group; only a
-                // write under the group's record of now acknowledges.
+                // The bytes are free whatever became of the group; only a write under the group's
+                // record of now acknowledges.
                 const generation = self.sends.windowRelease(peer, group, index, &self.timers) orelse continue;
                 if (self.writtenUnder(&group, generation)) acked.set(index);
             }

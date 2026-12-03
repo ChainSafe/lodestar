@@ -1,10 +1,9 @@
 //! Links and push relations (seacast.md 1.3, 4.1).
 //!
-//! A relation is kept only for a colour below its type's `M` and a family
-//! the policy names for the type (`families`), on a link that has joined
-//! the type. So a direction of the relations has at most
-//! `sum(families(T).len * T.M)` keys over the joined types, which the host
-//! keeps within `max_relation_keys`, and no peer adds one.
+//! A relation is kept only for a colour below its type's `M` and a family the policy names for the
+//! type (`families`), on a link that has joined the type. So a direction of the relations has at
+//! most `sum(families(T).len * T.M)` keys over the joined types, which the host keeps within
+//! `max_relation_keys`, and no peer adds one.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -29,8 +28,8 @@ const PeerId = types.PeerId;
 const Timestamp = types.Timestamp;
 const TypeId = types.TypeId;
 
-/// The peers of a `PeerSet`, in peer id order, read a word at a time: a
-/// change made to the set meanwhile counts for the words not yet read.
+/// In peer id order, read a word at a time: a change made to the set meanwhile counts for the words
+/// not yet read.
 pub fn SetIterator(comptime Self: type) type {
     return struct {
         node: *const Self,
@@ -52,27 +51,21 @@ pub fn SetIterator(comptime Self: type) type {
     };
 }
 
-/// The node's part of links and relations. `Self` is a `Node`.
 pub fn Methods(comptime Self: type) type {
     return struct {
         const Catalog = Self.Catalog;
         const D = Self.D;
 
-        /// The peers that have completed a JOIN both ways for `t`
-        /// (`links(T)`).
         pub fn links(_: *const Self, t: TypeId) PeerSet {
             return .{ .links = t };
         }
 
-        /// The peers we push `colour` of a type and family
-        /// (`out_pushees(T, fam, c)`).
         pub fn outPushees(_: *const Self, t: TypeId, fam: FamilyId, colour: Colour) PeerSet {
             return .{ .out = .{ t, fam, colour } };
         }
 
-        /// Word `w` of `set`. Of the peers connected: one that closed is in
-        /// no set, though the tables still hold it. And a relation counts
-        /// on a link only: one of a type its peer took its JOIN back for is
+        /// Of the peers connected: one that closed is in no set, though the tables still hold it.
+        /// And a relation counts on a link only: one of a type its peer took its JOIN back for is
         /// in no set from then on (`onLeave`).
         pub fn setWord(self: *const Self, set: PeerSet, w: usize) u64 {
             assert(w < self.linked.width());
@@ -111,16 +104,13 @@ pub fn Methods(comptime Self: type) type {
             return self.inSet(.{ .links = t }, peer);
         }
 
-        /// Whether `peer` is in any push relation, either way. A walk over
-        /// the relations' keys.
         pub fn isRelated(self: *const Self, peer: PeerId) bool {
             const w: usize = @intCast(peer / 64);
             if (w >= self.linked.width()) return false;
             return self.relatedWord(w) & (@as(u64, 1) << @intCast(peer % 64)) != 0;
         }
 
-        /// Word `w` of the peers in any push relation, either way. A walk
-        /// over the relations' keys.
+        /// Word `w` of the peers in any push relation, either way. A walk over the relations' keys.
         pub fn relatedWord(self: *const Self, w: usize) u64 {
             var result: u64 = 0;
             inline for (.{ &self.push_in, &self.push_out }) |relations_of| {
@@ -130,9 +120,8 @@ pub fn Methods(comptime Self: type) type {
             return result & self.slots.live_words[w];
         }
 
-        /// A peer's JOIN for a type (seacast.md 4.1 `on_join`). One for a
-        /// type the node has not joined, or with another colour count or
-        /// fork than ours, leaves nothing.
+        /// `on_join` (seacast.md 4.1). One for a type the node has not joined, or with another
+        /// colour count or fork than ours, leaves nothing.
         pub fn onJoin(self: *Self, peer: PeerId, join: Join, catalog: Catalog) void {
             const t = join.object_type;
             const params = D.params(catalog, t) orelse return;
@@ -153,8 +142,7 @@ pub fn Methods(comptime Self: type) type {
             self.relink(peer, t);
         }
 
-        /// What `peer` is to receive of `group`, as far as we know
-        /// (`interest_of_peer`).
+        /// `interest_of_peer`: what `peer` is to receive of `group`, as far as we know.
         pub fn interestOfPeer(self: *const Self, peer: PeerId, group: *const GroupId, catalog: Catalog) Bitmap {
             const slot = self.slots.get(peer) orelse return .empty;
             const join = slot.join_recv.get(group.type_id) orelse return .empty;
@@ -168,8 +156,7 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
-        /// What `peer` wants of `group` that this node may send it
-        /// (`wants_from_me`).
+        /// `wants_from_me`: what `peer` wants of `group` that this node may send it.
         pub fn wantsFromMe(self: *const Self, peer: PeerId, group: *const GroupId, catalog: Catalog) Bitmap {
             const key: state.PairKey = .{ peer, group.* };
             var held: Bitmap = .empty;
@@ -181,8 +168,7 @@ pub fn Methods(comptime Self: type) type {
             return interest.andNot(&held).andNot(&self.pairs.pushedBits(key));
         }
 
-        /// Whether a relation of `(t, fam, colour)` may be kept: the type
-        /// has the colour and the policy names the family.
+        /// Whether a relation may be kept: the type has the colour and the policy names the family.
         pub fn knownRelation(_: *const Self, t: TypeId, fam: FamilyId, colour: Colour, catalog: Catalog) bool {
             const params = D.params(catalog, t) orelse return false;
             if (colour >= params.m) return false;
@@ -190,18 +176,16 @@ pub fn Methods(comptime Self: type) type {
             return std.mem.indexOfScalar(FamilyId, families.constSlice(), fam) != null;
         }
 
-        /// Whether this node grafts and prunes the relations of `t` itself:
-        /// it has duty for the type (seacast.md 1.2) and the relations are
-        /// not the host's.
+        /// Whether this node grafts and prunes the relations of `t` itself: it has duty for the
+        /// type (seacast.md 1.2) and the relations are not the host's.
         pub fn keepsRelations(_: *const Self, t: TypeId, catalog: Catalog) bool {
             const params = D.params(catalog, t) orelse return false;
             const ours = D.ourJoin(catalog, t).?;
             return ours.duty == .forward and !params.host_relations;
         }
 
-        /// Keeps the relations of type `t` within their bounds (seacast.md
-        /// 4.1 `maintain_relations`). The heartbeat's upkeep does the same
-        /// a family and colour at a time (`maintainRelation`).
+        /// `maintain_relations` (seacast.md 4.1). The upkeep does the same a family and colour at a
+        /// time (`maintainRelation`).
         pub fn maintainRelations(self: *Self, t: TypeId, now: Timestamp, catalog: Catalog) void {
             if (!self.keepsRelations(t, catalog)) return;
             const params = D.params(catalog, t).?;
@@ -211,8 +195,8 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
-        /// `maintain_relations` for one family the node has duty in and one
-        /// colour. `t` is a type whose relations the node keeps.
+        /// For one family the node has duty in and one colour, of a type whose relations the node
+        /// keeps.
         pub fn maintainRelation(
             self: *Self,
             t: TypeId,
@@ -227,8 +211,8 @@ pub fn Methods(comptime Self: type) type {
             const set: state.RelationSet = .{ t, fam, colour };
             const ins = self.countOf(.{ .in = set });
             if (params.symmetric) {
-                // Kept as gossipsub keeps its mesh: below the floor grafted
-                // up to `D_OUT`, at the cap pruned down to it at random.
+                // Kept as gossipsub keeps its mesh: below the floor grafted up to `D_OUT`, at the
+                // cap pruned down to it at random.
                 if (ins < params.f_lo) {
                     graftCandidates(self, t, fam, colour, .both, params.d_out -| ins, now, catalog);
                 } else if (ins >= params.f_hi) {
@@ -239,8 +223,8 @@ pub fn Methods(comptime Self: type) type {
                     rng_mod.sampleInPlace(&self.rng, PeerId, self.peer_scratch.slice(), pruned);
                     for (self.peer_scratch.constSlice()[0..pruned]) |q| prune(self, q, t, fam, colour, .both);
                 }
-                // Held one way only, by lost state: grafted again at any
-                // count, and the other end makes it whole or refuses it.
+                // Held one way only, by lost state: grafted again at any count, and the other end
+                // makes it whole or refuses it.
                 var halves = self.peersOf(.{ .one_way = set });
                 while (halves.next()) |q| {
                     const key: RelationKey = .{ q, t, fam, colour };
@@ -267,7 +251,7 @@ pub fn Methods(comptime Self: type) type {
             graftCandidates(self, t, fam, colour, .out, short, now, catalog);
         }
 
-        /// GRAFTs the first `n` candidates of a relation, in peer id order.
+        /// The first `n` candidates, in peer id order.
         fn graftCandidates(
             self: *Self,
             t: TypeId,
@@ -288,9 +272,8 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
-        /// Our GRAFT: nothing is counted until the peer answers it
-        /// (`graft`). One that cannot be recorded or sent is not made, and
-        /// upkeep makes it again.
+        /// `graft`: nothing is counted until the peer answers it. One that cannot be recorded or
+        /// sent is not made, and upkeep makes it again.
         fn graft(self: *Self, q: PeerId, t: TypeId, fam: FamilyId, colour: Colour, d: Direction) void {
             const key: RelationKey = .{ q, t, fam, colour };
             if (d.includesIn() and !self.grafted_in.hasRoom(key)) return;
@@ -301,7 +284,7 @@ pub fn Methods(comptime Self: type) type {
             if (d.includesOut()) _ = self.grafted_out.insert(key) catch unreachable;
         }
 
-        /// Our PRUNE: the relation ends at our end at once (`prune`).
+        /// `prune`: the relation ends at our end at once.
         fn prune(self: *Self, q: PeerId, t: TypeId, fam: FamilyId, colour: Colour, d: Direction) void {
             const key: RelationKey = .{ q, t, fam, colour };
             if (d.includesIn()) {
@@ -316,8 +299,7 @@ pub fn Methods(comptime Self: type) type {
             _ = self.sends.sendRelation(q, .{ .prune = ours });
         }
 
-        /// The answer to a GRAFT, from our side: a GRAFT is yes, a PRUNE no
-        /// (`yes`, `no`).
+        /// The answer to a GRAFT, from our side: a GRAFT is yes, a PRUNE no.
         fn answer(self: *Self, peer: PeerId, asked: *const Graft, d: Direction, yes: bool) void {
             const t = asked.object_type;
             const fam = asked.family;
@@ -329,12 +311,10 @@ pub fn Methods(comptime Self: type) type {
             _ = self.sends.sendRelation(peer, reply);
         }
 
-        /// A peer's GRAFT (seacast.md 4.1 `on_graft`): each direction is
-        /// answered, and one that is the yes to ours, or crossed it, is
-        /// not. One for a relation that is not known is answered no, and
-        /// leaves nothing. One for a type the link has not joined, or a
-        /// pair past the link's `MAX_RELATIONS`, known or not, leaves
-        /// nothing and gets no answer.
+        /// `on_graft` (seacast.md 4.1): each direction is answered, but one that is the yes to
+        /// ours, or crossed it. One for a relation that is not known is answered no, and leaves
+        /// nothing. One for a type the link has not joined, or a pair past the link's
+        /// `MAX_RELATIONS`, leaves nothing and gets no answer.
         pub fn onGraft(self: *Self, peer: PeerId, asked: Graft, now: Timestamp, catalog: Catalog) void {
             self.tick(now);
             const t = asked.object_type;
@@ -343,10 +323,8 @@ pub fn Methods(comptime Self: type) type {
             const fam = asked.family;
             const colour = asked.colour;
             if (!self.knownRelation(t, fam, colour, catalog)) {
-                // A family or a colour the type does not have here: the
-                // answer is no, each direction named from our side, and
-                // nothing is kept (seacast.md 4.1). One that waits for the
-                // relation already is not said twice (`sendRelation`).
+                // The no names each direction from our side. One that waits for the relation
+                // already is not said twice (`sendRelation`).
                 const ours: Direction = switch (asked.direction) {
                     .out => .in,
                     .in => .out,
@@ -398,8 +376,6 @@ pub fn Methods(comptime Self: type) type {
                     _ = self.push_in.insert(key) catch unreachable;
                     if (!ours) answer(self, peer, &asked, .in, true);
                 } else {
-                    // "Stop pushing me": the no names its direction from
-                    // our side.
                     answer(self, peer, &asked, .in, false);
                 }
             }
@@ -419,17 +395,15 @@ pub fn Methods(comptime Self: type) type {
                     _ = self.push_out.insert(key) catch unreachable;
                     onRelationJoin(self, peer, t, fam, colour);
                 } else {
-                    // "I will not push you".
                     answer(self, peer, &asked, .out, false);
                 }
             }
         }
 
-        /// A peer's PRUNE (seacast.md 4.1 `on_prune`): its no, or its end
-        /// of the relation. Ours ends too, with our GRAFT for it still
-        /// unanswered, and is not grafted again before the backoff has run.
-        /// The backoff is kept only for a relation this node held or had
-        /// asked for: a peer's PRUNEs of others make it keep nothing.
+        /// `on_prune` (seacast.md 4.1): the peer's no, or its end of the relation. Ours ends too,
+        /// with our GRAFT for it still unanswered, and is not grafted again before the backoff has
+        /// run. The backoff is kept only for a relation this node held or had asked for: a peer's
+        /// PRUNEs of others make it keep nothing.
         pub fn onPrune(self: *Self, peer: PeerId, pruned: Prune, now: Timestamp, catalog: Catalog) void {
             self.tick(now);
             const t = pruned.object_type;
@@ -440,16 +414,14 @@ pub fn Methods(comptime Self: type) type {
             if (!self.knownRelation(t, fam, colour, catalog)) return;
             const key: RelationKey = .{ peer, t, fam, colour };
             const until = now +| params.prune_backoff;
-            // A symmetric relation ends both ways.
             const d: Direction = if (params.symmetric) .both else pruned.direction;
-            // "I stop pushing you", "I will not push you": our "push me"
-            // waits.
+            // Our "push me" waits.
             if (d.includesOut()) {
                 const held = self.push_in.remove(key);
                 const ours = self.grafted_in.remove(key);
                 if (held or ours) _ = self.backoff.put(.{ peer, t, fam, colour, true }, until) catch {};
             }
-            // "Stop pushing me": our "I will push you" waits.
+            // Our "I will push you" waits.
             if (d.includesIn()) {
                 const held = self.push_out.remove(key);
                 const ours = self.grafted_out.remove(key);
@@ -457,12 +429,10 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
-        /// The host's word that `peer` is in the relation of `(t, fam,
-        /// colour)`, both ways, for a type whose relations are the host's
-        /// (`host_relations`): on gossipsub's wires, that it is in the
-        /// topic's mesh (seacast.md 4.1, 7). `false`: the link has not
-        /// joined the type or the relation is not known, and the host
-        /// leaves the peer out of its mesh.
+        /// The host's word that `peer` is in the relation both ways, for a type whose relations are
+        /// the host's (`host_relations`): on gossipsub's wires, that it is in the topic's mesh
+        /// (seacast.md 4.1, 7). `false`: the link has not joined the type or the relation is not
+        /// known, and the host leaves the peer out of its mesh.
         pub fn relationAdded(
             self: *Self,
             peer: PeerId,
@@ -484,9 +454,8 @@ pub fn Methods(comptime Self: type) type {
             return true;
         }
 
-        /// The host's word that its relation of `(t, fam, colour)` with
-        /// `peer` has ended: a PRUNE sent or received. A closed connection
-        /// needs none.
+        /// The host's word that the relation has ended: a PRUNE sent or received. A closed
+        /// connection needs none.
         pub fn relationRemoved(self: *Self, peer: PeerId, t: TypeId, fam: FamilyId, colour: Colour) void {
             assert(peer < self.slots.capacity());
             const key: RelationKey = .{ peer, t, fam, colour };
@@ -501,8 +470,8 @@ pub fn Methods(comptime Self: type) type {
             self.joins.insert(.entered, peer) catch unreachable;
         }
 
-        /// Whether `peer`'s interest holds every index of the groups of
-        /// `fam` (seacast.md 1.3 `link_cover`).
+        /// `link_cover` (seacast.md 1.3): whether `peer`'s interest holds every index of the groups
+        /// of `fam`.
         pub fn linkCovers(self: *const Self, peer: PeerId, t: TypeId, fam: FamilyId, catalog: Catalog) bool {
             const slot = self.slots.get(peer) orelse return false;
             const join = slot.join_recv.get(t) orelse return false;
@@ -518,10 +487,8 @@ pub fn Methods(comptime Self: type) type {
             return until.* > now;
         }
 
-        /// The links a relation may be grafted on: a peer with duty whose
-        /// interest holds the family, not in the relation, with no GRAFT of
-        /// ours for it unanswered and none refused within the backoff, with
-        /// `both` in neither direction (`candidates`).
+        /// `candidates`: a peer with duty whose interest holds the family, not in the relation,
+        /// with no GRAFT of ours for it unanswered and none refused within the backoff.
         fn relationCandidate(
             self: *Self,
             q: PeerId,
@@ -547,25 +514,20 @@ pub fn Methods(comptime Self: type) type {
             return true;
         }
 
-        /// Whether the link holds the pair in a table: a relation either
-        /// way, a GRAFT of ours not yet answered, or a backoff not run out.
+        /// A relation either way, a GRAFT of ours not yet answered, or a backoff not run out.
         fn pairKept(self: *const Self, key: RelationKey, now: Timestamp) bool {
             return self.push_in.contains(key) or self.push_out.contains(key) or
                 self.grafted_in.contains(key) or self.grafted_out.contains(key) or
                 backedOff(self, key, true, now) or backedOff(self, key, false, now);
         }
 
-        /// Whether `(fam, colour)` has relation state on `(peer, t)`
-        /// already, or the link has fewer pairs of `t` than `MAX_RELATIONS`:
-        /// relations, our GRAFTs not yet answered, backoffs not run out,
-        /// and our GRAFTs and PRUNEs still owed (seacast.md 4.1
-        /// `relation_room`). The pairs are counted over the known relations
-        /// of the type, and only where those are more than the limit: one
-        /// pass over them and one over what is owed, each pair marked in
-        /// the node's scratch so that it counts once. A pair the type does
-        /// not have is kept nowhere but in a PRUNE owed, the no to its
-        /// GRAFT: each such PRUNE owed counts as a pair, and a pair that is
-        /// not known has room only among them and the pairs kept.
+        /// `relation_room` (seacast.md 4.1): whether the pair has relation state on the link
+        /// already, or the link has fewer pairs of `t` than `MAX_RELATIONS`, counting relations,
+        /// our GRAFTs not yet answered, backoffs not run out, and our GRAFTs and PRUNEs still owed.
+        /// Counted only where the type's known relations are more than the limit: one pass over
+        /// them and one over what is owed, each pair marked in the node's scratch so that it counts
+        /// once. A pair the type does not have is kept nowhere but in a PRUNE owed, the no to its
+        /// GRAFT: each such PRUNE counts as a pair.
         pub fn relationRoom(
             self: *Self,
             peer: PeerId,
@@ -619,13 +581,11 @@ pub fn Methods(comptime Self: type) type {
             return held < params.max_relations;
         }
 
-        /// Reports each family of `t` in which this node has fewer links
-        /// than a floor asks for, with the number missing: the relation
-        /// floor's `F_LO` links per family it has duty in (seacast.md 4.1
-        /// `keep_floor`), and the policy's floors (`linkFloors`, as
-        /// `keep_coverage` counts them). A link counts where its peer's
-        /// interest holds the family. The node opens no link: the host
-        /// does. A family short of two floors is reported for each.
+        /// Reports each family of `t` in which this node has fewer links than a floor asks for,
+        /// with the number missing: `F_LO` links per family it has duty in (seacast.md 4.1
+        /// `keep_floor`), and the policy's floors (`linkFloors`, as `keep_coverage` counts them). A
+        /// link counts where its peer's interest holds the family. The node opens no link: the host
+        /// does.
         pub fn linkDeficits(
             self: *const Self,
             t: TypeId,
