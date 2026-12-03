@@ -35,12 +35,12 @@ test "computeSyncCommitteeRewards - signed deltas, duplicate positions, ordering
     var failing_allocator = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
     try std.testing.expectError(
         error.OutOfMemory,
-        computeSyncCommitteeRewards(failing_allocator.allocator(), state, &aggregate),
+        computeSyncCommitteeRewards(failing_allocator.allocator(), state, &aggregate, null),
     );
     try std.testing.expect(failing_allocator.has_induced_failure);
     try std.testing.expectEqual(root_before, (try state.state.hashTreeRoot()).*);
 
-    const rewards = try computeSyncCommitteeRewards(allocator, state, &aggregate);
+    const rewards = try computeSyncCommitteeRewards(allocator, state, &aggregate, null);
     defer allocator.free(rewards);
     const expected = [_]SyncCommitteeReward{
         .{ .validator_index = 9, .reward = 0 },
@@ -68,6 +68,6 @@ test "computeSyncCommitteeRewards - phase0 unsupported" {
 
     try std.testing.expectError(
         error.SyncCommitteeRewardsUnsupportedFork,
-        computeSyncCommitteeRewards(allocator, test_state.cached_state, &types.altair.SyncAggregate.default_value),
+        computeSyncCommitteeRewards(allocator, test_state.cached_state, &types.altair.SyncAggregate.default_value, null),
     );
 }

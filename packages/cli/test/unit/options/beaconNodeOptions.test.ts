@@ -194,6 +194,7 @@ describe("options / beaconNodeOptions", () => {
         graffitiAppend: false,
         nHistoricalStatesFileDataStore: true,
         nativeStateTransition: true,
+        nativeForkChoice: false,
         maxBlockStates: 100,
         maxCPStateEpochsInMemory: 100,
         maxCPStateEpochsOnDisk: 1000,

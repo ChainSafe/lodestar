@@ -153,7 +153,7 @@ test computeCommitteeCount {
 pub fn calculateDecisionRoot(state: *AnyBeaconState, epoch: Epoch) ![32]u8 {
     const pivot_slot = computeStartSlotAtEpoch(epoch -| 1) -| 1;
     const block_root = switch (state.forkSeq()) {
-        inline else => |f| try getBlockRootAtSlot(f, state.castToFork(f), pivot_slot),
+        inline else => |f| try getBlockRootAtSlot(f, state.castToFork(f), pivot_slot, null),
     };
 
     return block_root.*;
