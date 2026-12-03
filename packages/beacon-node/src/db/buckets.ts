@@ -74,6 +74,7 @@ export enum Bucket {
   gloas_executionPayloadEnvelopeArchive = 60, // GLOAS Slot -> SignedExecutionPayloadEnvelope, or 0x00 + SignedExecutionPayloadHeaderEnvelope
   earliestAvailableSlot = 61, // singleton -> Slot
   gloas_proposerPreferences = 62, // Slot || DependentRoot -> SignedProposerPreferences
+  custodyUpdateSlot = 63, // singleton -> Slot
 }
 
 export function getBucketNameByValue<T extends Bucket>(enumValue: T): keyof typeof Bucket {

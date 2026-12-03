@@ -43,7 +43,7 @@ export async function* onDataColumnSidecarsByRoot(
       continue;
     }
 
-    if (slot < chain.earliestAvailableSlot) {
+    if (slot < chain.earliestCustodiedSlot) {
       chain.logger.verbose("Peer did not respect earliestAvailableSlot for DataColumnSidecarsByRoot", {
         peer: prettyPrintPeerId(peerId),
         client: peerClient,

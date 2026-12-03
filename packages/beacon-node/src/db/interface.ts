@@ -3,6 +3,7 @@ import {Slot} from "@lodestar/types";
 import type {IDataColumnStore} from "./dataColumnStore.js";
 import type {FlatFileStoreMetrics} from "./flatFileStore/metrics.js";
 import {CheckpointStateRepository} from "./repositories/checkpointState.js";
+import {CustodyUpdateSlotRepository} from "./repositories/custodyUpdateSlot.js";
 import {EarliestAvailableSlotRepository} from "./repositories/earliestAvailableSlot.js";
 import {
   AttesterSlashingRepository,
@@ -49,6 +50,7 @@ export interface IBeaconDb {
   // checkpoint states
   checkpointState: CheckpointStateRepository;
   earliestAvailableSlot: EarliestAvailableSlotRepository;
+  custodyUpdateSlot: CustodyUpdateSlotRepository;
 
   // op pool
   voluntaryExit: VoluntaryExitRepository;

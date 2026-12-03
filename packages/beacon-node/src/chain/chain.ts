@@ -266,6 +266,8 @@ export class BeaconChain implements IBeaconChain {
   private abortController = new AbortController();
   private processShutdownCallback: ProcessShutdownCallback;
   private _earliestAvailableSlot: Slot;
+  /** First slot from which data columns of the current custody groups are persisted */
+  private custodyUpdateSlot: Slot;
 
   get earliestAvailableSlot(): Slot {
     return this._earliestAvailableSlot;
@@ -276,6 +278,14 @@ export class BeaconChain implements IBeaconChain {
       this._earliestAvailableSlot = slot;
       this.emitter.emit(ChainEvent.updateStatus);
     }
+  }
+
+  /**
+   * Earliest slot from which the node holds the blocks and the data columns of all its custody groups,
+   * this is what Status advertises as `earliest_available_slot`
+   */
+  get earliestCustodiedSlot(): Slot {
+    return Math.max(this._earliestAvailableSlot, this.custodyUpdateSlot);
   }
 
   constructor(
@@ -296,6 +306,7 @@ export class BeaconChain implements IBeaconChain {
       anchorState,
       isAnchorStateFinalized,
       earliestAvailableSlot,
+      custodyUpdateSlot,
       executionEngine,
       executionBuilder,
       builderApiClientOpts,
@@ -316,6 +327,7 @@ export class BeaconChain implements IBeaconChain {
       anchorState: IBeaconStateView;
       isAnchorStateFinalized: boolean;
       earliestAvailableSlot: Slot;
+      custodyUpdateSlot?: Slot | null;
       executionEngine: IExecutionEngine;
       executionBuilder?: IExecutionBuilder;
       builderApiClientOpts?: BuilderApiClientOpts;
@@ -384,6 +396,7 @@ export class BeaconChain implements IBeaconChain {
     });
 
     this._earliestAvailableSlot = earliestAvailableSlot;
+    this.custodyUpdateSlot = custodyUpdateSlot ?? 0;
 
     this.shufflingCache = new ShufflingCache(metrics, logger, this.opts, [
       {
@@ -1399,7 +1412,7 @@ export class BeaconChain implements IBeaconChain {
       // TODO: PERFORMANCE: Memoize to prevent re-computing every time
       headRoot: fromHex(head.blockRoot),
       headSlot: head.slot,
-      earliestAvailableSlot: this._earliestAvailableSlot,
+      earliestAvailableSlot: this.earliestCustodiedSlot,
     };
   }
 
@@ -2148,6 +2161,15 @@ export class BeaconChain implements IBeaconChain {
         targetCustodyGroupCount,
       });
       this.emitter.emit(ChainEvent.updateTargetCustodyGroupCount, targetCustodyGroupCount);
+
+      // Only blocks imported after the update persist the columns of the new custody groups,
+      // the block of the current slot may already be imported with the previous custody columns
+      const custodyUpdateSlot = this.clock.currentSlot + 1;
+      if (isForkPostFulu(this.config.getForkName(custodyUpdateSlot))) {
+        this.custodyUpdateSlot = custodyUpdateSlot;
+        this.emitter.emit(ChainEvent.updateStatus);
+        await this.db.custodyUpdateSlot.set(custodyUpdateSlot);
+      }
     }
   }
 

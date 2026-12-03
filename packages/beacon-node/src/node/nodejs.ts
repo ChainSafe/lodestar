@@ -288,6 +288,7 @@ export class BeaconNode {
       anchorState,
       isAnchorStateFinalized,
       earliestAvailableSlot,
+      custodyUpdateSlot: await db.custodyUpdateSlot.get(),
       executionEngine: initializeExecutionEngine(executionEngineOpts, {
         metrics,
         signal,
