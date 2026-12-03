@@ -402,7 +402,10 @@ describe("SeenPayloadEnvelopeInput", () => {
       expect(cache.size()).toBe(MAX);
     });
 
-    it("increments pruned{reason:cap} on a cap eviction", () => {
+    it.each([
+      {unvalidated: false, reason: "cap"},
+      {unvalidated: true, reason: "capUnvalidated"},
+    ])("increments pruned{reason:$reason} on a cap eviction with unvalidated=$unvalidated", ({unvalidated, reason}) => {
       const prunedInc = vi.fn();
       const metrics = {
         seenCache: {
@@ -430,19 +433,22 @@ describe("SeenPayloadEnvelopeInput", () => {
 
       for (let i = MAX; i >= 0; i--) {
         const {block, rootHex} = generateBlock({forkName: ForkName.gloas, slot: GLOAS_SLOT + i});
-        cacheWithMetrics.add({
-          blockRootHex: rootHex,
-          block,
-          forkName: ForkName.gloas,
-          sampledColumns: [],
-          custodyColumns: [],
-          seenTimestampSec: Date.now() / 1000,
-          source: PayloadEnvelopeInputSource.gossip,
-        });
+        cacheWithMetrics.add(
+          {
+            blockRootHex: rootHex,
+            block,
+            forkName: ForkName.gloas,
+            sampledColumns: [],
+            custodyColumns: [],
+            seenTimestampSec: Date.now() / 1000,
+            source: PayloadEnvelopeInputSource.gossip,
+          },
+          {unvalidated}
+        );
       }
 
       expect(cacheWithMetrics.size()).toBe(MAX);
-      expect(prunedInc).toHaveBeenCalledWith({reason: "cap"});
+      expect(prunedInc.mock.calls).toEqual([[{reason}]]);
     });
   });
 });

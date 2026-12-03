@@ -324,7 +324,7 @@ export class SeenPayloadEnvelopeInput {
         this.unvalidatedRoots.delete(blockRootHex);
         continue;
       }
-      this.evictPayloadInput(input, "cap");
+      this.evictPayloadInput(input, "capUnvalidated");
       evicted++;
     }
     for (const input of this.payloadInputs.values()) {
