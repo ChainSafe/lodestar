@@ -1,0 +1,86 @@
+diff --git a/lib/service/service.js b/lib/service/service.js
+index 9f1f186a1a3783ec55ad66c7ca4ae2e1306128b2..b11c7866977e434fadbc49481276d6ccaeeaa6b4 100644
+--- a/lib/service/service.js
++++ b/lib/service/service.js
+@@ -10,7 +10,7 @@ import { createDiscv5Metrics } from "../metrics.js";
+ import { MAX_PACKET_SIZE } from "../packet/index.js";
+ import { RateLimiter } from "../rateLimit/index.js";
+ import { ConnectionDirection, RequestErrorType, ResponseErrorType, SessionService } from "../session/index.js";
+-import { createNodeContact, getNodeAddress, getNodeId, } from "../session/nodeInfo.js";
++import { createNodeContact, getNodeAddress, } from "../session/nodeInfo.js";
+ import { UDPTransportService } from "../transport/index.js";
+ import { CodeError } from "../util/index.js";
+ import { getSocketAddressMultiaddrOnENR, getSocketAddressOnENR, getSocketAddressOnENRByFamily, isEqualSocketAddress, multiaddrFromSocketAddress, multiaddrToSocketAddress, normalizeIp, setSocketAddressOnENR, } from "../util/ip.js";
+@@ -570,7 +570,7 @@ export class Discv5 extends EventEmitter {
+     /**
+      * Processes discovered peers from a query
+      */
+-    discovered(srcId, enrs, lookupId) {
++    discovered(responder, enrs, lookupId) {
+         const localId = this.enr.nodeId;
+         const others = [];
+         for (const enr of enrs) {
+@@ -579,7 +579,7 @@ export class Discv5 extends EventEmitter {
+             }
+             // send the discovered event
+             //if (this.config.reportDiscoveredPeers)
+-            this.emit("discovered", enr);
++            this.emit("discovered", enr, responder.socketAddr);
+             // ignore peers that don't pass the table filter
+             // if (this.config.tableFilter(enr)) {}
+             // If any of the discovered nodes are in the routing table,
+@@ -608,8 +608,8 @@ export class Discv5 extends EventEmitter {
+                         lookup.untrustedEnrs[enrNodeId] = enr;
+                     }
+                 }
+-                log("%d peers found for lookup Id: %d, Node: %s", others.length, lookupId, srcId);
+-                lookup.onSuccess(srcId, others.map((enr) => enr.nodeId));
++                log("%d peers found for lookup Id: %d, Node: %s", others.length, lookupId, responder.nodeId);
++                lookup.onSuccess(responder.nodeId, others.map((enr) => enr.nodeId));
+             }
+         }
+     }
+@@ -854,7 +854,7 @@ export class Discv5 extends EventEmitter {
+         }
+         log("Received NODES response of length: %d, total: %d, from node: %o", message.enrs.length, message.total, nodeAddr);
+         this.activeNodesResponses.delete(bytesToBigint(message.id));
+-        this.discovered(nodeAddr.nodeId, message.enrs, lookupId);
++        this.discovered(nodeAddr, message.enrs, lookupId);
+         return true;
+     }
+     handleTalkResp = (nodeAddr, _activeRequest, message) => {
+@@ -872,7 +872,8 @@ export class Discv5 extends EventEmitter {
+         }
+         const { request, contact, lookupId, callbackPromise } = req;
+         this.activeRequests.delete(bytesToBigint(request.id));
+-        const nodeId = getNodeId(contact);
++        const nodeAddr = getNodeAddress(contact);
++        const { nodeId } = nodeAddr;
+         // If a failed FindNodes Request, ensure we haven't partially received responses.
+         // If so, process the partially found nodes
+         if (request.type === MessageType.FINDNODE) {
+@@ -882,7 +883,7 @@ export class Discv5 extends EventEmitter {
+                 if (nodesResponse.enrs.length) {
+                     log("NODES response failed, but was partially processed from Node: %s", nodeId);
+                     // If its a query, mark it as a success, to process the partial collection of its peers
+-                    this.discovered(nodeId, nodesResponse.enrs, lookupId);
++                    this.discovered(nodeAddr, nodesResponse.enrs, lookupId);
+                 }
+             }
+             else {
+diff --git a/lib/service/types.d.ts b/lib/service/types.d.ts
+index 15b79269c323274bda5e9426efded5a2424b168d..6e298ce5f47ca2a9f2f3f9e133763b5cdc15af92 100644
+--- a/lib/service/types.d.ts
++++ b/lib/service/types.d.ts
+@@ -10,9 +10,9 @@ export interface IDiscv5Events {
+     /**
+      * A node has been discovered from a FINDNODES request.
+      *
+-     * The ENR of the node is returned.
++     * The responder is the observed UDP address of the peer that supplied the record.
+      */
+-    discovered: (enr: ENR) => void;
++    discovered: (enr: ENR, responder: Multiaddr) => void;
+     /**
+      * A new ENR was added to the routing table
+      */

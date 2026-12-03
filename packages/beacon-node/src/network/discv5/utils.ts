@@ -1,3 +1,5 @@
+import type {Multiaddr} from "@multiformats/multiaddr";
+import ipaddr from "ipaddr.js";
 import {ENR} from "@chainsafe/enr";
 import {BeaconConfig} from "@lodestar/config";
 import {IClock} from "../../util/clock.js";
@@ -12,19 +14,58 @@ export enum ENRRelevance {
   relevant = "relevant",
 }
 
-export function enrRelevance(enr: ENR, config: BeaconConfig, clock: IClock): ENRRelevance {
-  // We are not interested in peers that don't advertise at least one transport (tcp or quic).
-  let multiaddrTCP: ReturnType<ENR["getLocationMultiaddr"]>;
-  let multiaddrQUIC: ReturnType<ENR["getLocationMultiaddr"]>;
-  // Malformed ENR endpoint fields can make multiaddr conversion throw.
-  // Treat endpoints that cannot be converted as unusable.
-  try {
-    multiaddrTCP = enr.getLocationMultiaddr(ENRKey.tcp);
-    multiaddrQUIC = enr.getLocationMultiaddr(ENRKey.quic);
-  } catch {
-    return ENRRelevance.no_transport;
+export enum AddressScope {
+  Public,
+  Private,
+  Loopback,
+}
+
+export function getAddressScope(ip: string): AddressScope | undefined {
+  switch (ipaddr.process(ip).range()) {
+    case "unicast":
+      return AddressScope.Public;
+    case "private":
+    case "uniqueLocal":
+    case "linkLocal":
+    case "carrierGradeNat":
+      return AddressScope.Private;
+    case "loopback":
+      return AddressScope.Loopback;
+    default:
+      return undefined;
   }
-  if (!multiaddrTCP && !multiaddrQUIC) {
+}
+
+/** Explicitly configured ENRs may use any endpoint. Referrals must stay within the responder's scope. */
+export function getENRMultiaddr(
+  enr: ENR,
+  transport: "tcp" | "quic",
+  responderScope?: AddressScope
+): Multiaddr | undefined {
+  const protocols = transport === "tcp" ? (["tcp4", "tcp6"] as const) : (["quic4", "quic6"] as const);
+  for (const protocol of protocols) {
+    try {
+      const addr = enr.getLocationMultiaddr(protocol);
+      const ip = addr?.getComponents()[0]?.value;
+      if (addr && ip) {
+        if (responderScope === undefined) return addr;
+        const scope = getAddressScope(ip);
+        if (scope !== undefined && scope <= responderScope) return addr;
+      }
+    } catch {
+      // A malformed endpoint in one family does not invalidate the other family's endpoint.
+    }
+  }
+  return undefined;
+}
+
+export function enrRelevance(
+  enr: ENR,
+  config: BeaconConfig,
+  clock: IClock,
+  responderScope?: AddressScope
+): ENRRelevance {
+  if (!getENRMultiaddr(enr, "tcp", responderScope) && !getENRMultiaddr(enr, "quic", responderScope)) {
     return ENRRelevance.no_transport;
   }
 

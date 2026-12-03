@@ -11,6 +11,7 @@ import {getCustodyGroups} from "../../util/dataColumns.js";
 import {NetworkCoreMetrics} from "../core/metrics.js";
 import {Discv5Worker} from "../discv5/index.js";
 import {LodestarDiscv5Opts} from "../discv5/types.js";
+import {type AddressScope, getENRMultiaddr} from "../discv5/utils.js";
 import {Libp2p} from "../interface.js";
 import {getLibp2pError} from "../libp2p/error.js";
 import {ENRKey, SubnetType} from "../metadata.js";
@@ -89,6 +90,7 @@ export type SubnetDiscvQueryMs = {
 
 type CachedENR = {
   peerId: PeerId;
+  isReferral: boolean;
   multiaddrTCP?: Multiaddr;
   multiaddrQUIC?: Multiaddr;
   subnets: Record<SubnetType, boolean[]>;
@@ -407,14 +409,14 @@ export class PeerDiscovery {
   /**
    * Progressively called by discv5 as a result of any query.
    */
-  private onDiscoveredENR = async (enr: ENR): Promise<void> => {
+  private onDiscoveredENR = async (enr: ENR, responderScope?: AddressScope): Promise<void> => {
     if (this.randomNodeQuery.code === QueryStatusCode.Active) {
       this.randomNodeQuery.count++;
     }
     const peerId = enr.peerId;
     // At least one transport is known to be present, checked inside the worker
-    const multiaddrTCP = enr.getLocationMultiaddr(ENRKey.tcp);
-    const multiaddrQUIC = enr.getLocationMultiaddr(ENRKey.quic);
+    const multiaddrTCP = getENRMultiaddr(enr, "tcp", responderScope);
+    const multiaddrQUIC = getENRMultiaddr(enr, "quic", responderScope);
     if (!multiaddrTCP && !multiaddrQUIC) {
       this.logger.warn("Discv5 worker sent enr without any transport multiaddr", {enr: enr.encodeTxt()});
       this.metrics?.discovery.discoveredStatus.inc({status: DiscoveredPeerStatus.no_multiaddrs});
@@ -440,7 +442,15 @@ export class PeerDiscovery {
     const syncnets = syncnetsBytes ? deserializeEnrSubnets(syncnetsBytes, SYNC_COMMITTEE_SUBNET_COUNT) : zeroSyncnets;
     const custodyGroupCount = custodyGroupCountBytes ? bytesToInt(custodyGroupCountBytes, "be") : undefined;
 
-    const status = this.handleDiscoveredPeer(peerId, multiaddrTCP, multiaddrQUIC, attnets, syncnets, custodyGroupCount);
+    const status = this.handleDiscoveredPeer(
+      peerId,
+      multiaddrTCP,
+      multiaddrQUIC,
+      attnets,
+      syncnets,
+      custodyGroupCount,
+      responderScope !== undefined
+    );
     this.logger.debug("Discovered peer via discv5", {
       peer: prettyPrintPeerId(peerId),
       status,
@@ -458,7 +468,8 @@ export class PeerDiscovery {
     multiaddrQUIC: Multiaddr | undefined,
     attnets: boolean[],
     syncnets: boolean[],
-    custodySubnetCount?: number
+    custodySubnetCount?: number,
+    isReferral = false
   ): DiscoveredPeerStatus {
     const nodeId = computeNodeId(peerId);
     this.logger.debug("handleDiscoveredPeer", {nodeId: toHex(nodeId), peerId: peerId.toString()});
@@ -502,6 +513,7 @@ export class PeerDiscovery {
       // Should dial peer?
       const cachedPeer: CachedENR = {
         peerId,
+        isReferral,
         multiaddrTCP,
         multiaddrQUIC,
         subnets: {attnets, syncnets},
@@ -603,21 +615,20 @@ export class PeerDiscovery {
 
     const {peerId, multiaddrTCP, multiaddrQUIC} = cachedPeer;
 
-    // Must add the multiaddrs array to the address book before dialing
-    // https://github.com/libp2p/js-libp2p/blob/aec8e3d3bb1b245051b60c2a890550d262d5b062/src/index.js#L638
-    const peer = await this.libp2p.peerStore.merge(peerId, {
-      multiaddrs: [multiaddrQUIC, multiaddrTCP].filter(Boolean) as Multiaddr[],
-    });
-    if (peer.addresses.length === 0) {
+    const multiaddrs = [multiaddrQUIC, multiaddrTCP].filter((addr) => addr !== undefined);
+    // Dial a referral by its eligible addresses. Dialing by peer ID also consults unrelated peer-store addresses.
+    const dialAddrs = cachedPeer.isReferral
+      ? multiaddrs.map((addr) => addr.encapsulate(`/p2p/${peerId}`))
+      : (await this.libp2p.peerStore.merge(peerId, {multiaddrs})).addresses.map((a) => a.multiaddr);
+    if (dialAddrs.length === 0) {
       this.metrics?.discovery.notDialReason.inc({reason: NotDialReason.no_multiaddrs});
       return;
     }
 
-    // Note: PeerDiscovery adds the multiaddrs beforehand
     const peerIdShort = prettyPrintPeerId(peerId);
     this.logger.debug("Dialing discovered peer", {
       peer: peerIdShort,
-      addresses: peer.addresses.map((a) => a.multiaddr.toString()).join(", "),
+      addresses: dialAddrs.map((addr) => addr.toString()).join(", "),
     });
 
     this.metrics?.discovery.dialAttempts.inc();
@@ -626,7 +637,7 @@ export class PeerDiscovery {
     // Note: `libp2p.dial()` is what libp2p.connectionManager autoDial calls
     // Note: You must listen to the connected events to listen for a successful conn upgrade
     try {
-      await this.libp2p.dial(peerId);
+      await this.libp2p.dial(cachedPeer.isReferral ? dialAddrs : peerId);
       timer?.({status: "success"});
       this.logger.debug("Dialed discovered peer", {peer: peerIdShort});
     } catch (e) {

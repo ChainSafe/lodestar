@@ -46,4 +46,5 @@ overrides:
   sigstore: "4.0.0"
 
 patchedDependencies:
+  "@chainsafe/discv5@12.0.2": patches/@chainsafe__discv5@12.0.2.patch
   sigstore@4.0.0: patches/sigstore@4.0.0.patch

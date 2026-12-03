@@ -8,6 +8,7 @@ import {BeaconConfig, chainConfigFromJson, chainConfigToJson} from "@lodestar/co
 import {LoggerNode} from "@lodestar/logger/node";
 import {NetworkCoreMetrics} from "../core/metrics.js";
 import {Discv5WorkerApi, Discv5WorkerData, LodestarDiscv5Opts} from "./types.js";
+import type {AddressScope} from "./utils.js";
 
 export type Discv5Opts = {
   privateKey: PrivateKey;
@@ -19,7 +20,7 @@ export type Discv5Opts = {
 };
 
 export type Discv5Events = {
-  discovered: (enr: ENR) => void;
+  discovered: (enr: ENR, responderScope: AddressScope) => void;
 };
 
 /**
@@ -35,7 +36,9 @@ export class Discv5Worker extends (EventEmitter as {new (): StrictEventEmitter<E
   ) {
     super();
 
-    this.subscription = workerApi.discovered().subscribe((enrObj) => this.onDiscovered(enrObj));
+    this.subscription = workerApi
+      .discovered()
+      .subscribe(({enr, responderScope}) => this.onDiscovered(enr, responderScope));
   }
 
   static async init(opts: Discv5Opts): Promise<Discv5Worker> {
@@ -71,10 +74,10 @@ export class Discv5Worker extends (EventEmitter as {new (): StrictEventEmitter<E
     await Thread.terminate(this.workerApi as unknown as Thread);
   }
 
-  onDiscovered(obj: ENRData): void {
+  onDiscovered(obj: ENRData, responderScope: AddressScope): void {
     const enr = this.decodeEnr(obj);
     if (enr) {
-      this.emit("discovered", enr);
+      this.emit("discovered", enr, responderScope);
     }
   }
 

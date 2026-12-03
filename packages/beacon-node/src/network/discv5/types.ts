@@ -3,6 +3,7 @@ import {ENRData, SignableENRData} from "@chainsafe/enr";
 import {Observable} from "@chainsafe/threads/observable";
 import {ChainConfig} from "@lodestar/config";
 import {LoggerNodeOpts} from "@lodestar/logger/node";
+import type {AddressScope} from "./utils.js";
 
 // TODO export IDiscv5Config so we don't need this convoluted type
 type Discv5Config = Parameters<(typeof Discv5)["create"]>[0]["config"];
@@ -60,7 +61,7 @@ export type Discv5WorkerApi = {
   /** Begin a random search through the DHT, return discovered ENRs */
   findRandomNode(): Promise<ENRData[]>;
   /** Stream of discovered ENRs */
-  discovered(): Observable<ENRData>;
+  discovered(): Observable<{enr: ENRData; responderScope: AddressScope}>;
 
   /** Prometheus metrics string */
   scrapeMetrics(): Promise<string>;

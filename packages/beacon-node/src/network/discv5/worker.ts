@@ -14,7 +14,7 @@ import {collectNodeJSMetrics} from "../../metrics/nodeJsMetrics.js";
 import {Clock} from "../../util/clock.js";
 import {ProfileThread, profileThread, writeHeapSnapshot} from "../../util/profile.js";
 import {Discv5WorkerApi, Discv5WorkerData} from "./types.js";
-import {ENRRelevance, enrRelevance} from "./utils.js";
+import {AddressScope, ENRRelevance, enrRelevance, getAddressScope} from "./utils.js";
 
 // This discv5 worker will start discv5 on initialization (there is no `start` function to call)
 // A consumer _should_ call `close` before terminating the worker to cleanly exit discv5 before destroying the thread
@@ -60,23 +60,31 @@ const discv5 = Discv5.create({
 }) as Discv5 & Discv5EventEmitter;
 
 // Load boot enrs
-for (const bootEnr of workerData.bootEnrs) {
+const bootEnrs = new Set(workerData.bootEnrs);
+for (const bootEnr of bootEnrs) {
   discv5.addEnr(bootEnr);
 }
 
 /** Used to push discovered ENRs */
-const subject = new Subject<ENRData>();
+const subject = new Subject<{enr: ENRData; responderScope: AddressScope}>();
+const referralScopes = new WeakMap<ENR, AddressScope>();
 
 /** Define a new clock */
 const abortController = new AbortController();
 const clock = new Clock({config, genesisTime: workerData.genesisTime, signal: abortController.signal});
 
-const onDiscovered = (enr: ENR): void => {
-  const status = enrRelevance(enr, config, clock);
+const emitENR = (enr: ENR, responderScope: AddressScope): void => {
+  const status = enrRelevance(enr, config, clock, responderScope);
   enrRelevanceMetric?.inc({status});
   if (status === ENRRelevance.relevant) {
-    subject.next(enr.toObject());
+    subject.next({enr: enr.toObject(), responderScope});
   }
+};
+const onDiscovered = (enr: ENR, responder?: Multiaddr): void => {
+  const ip = responder?.getComponents()[0]?.value;
+  const scope = ip === undefined ? AddressScope.Public : (getAddressScope(ip) ?? AddressScope.Public);
+  referralScopes.set(enr, scope);
+  emitENR(enr, scope);
 };
 discv5.addListener("discovered", onDiscovered);
 
@@ -94,7 +102,11 @@ const module: Discv5WorkerApi = {
     return discv5.kadValues().map((enr: ENR) => enr.toObject());
   },
   async discoverKadValues(): Promise<void> {
-    discv5.kadValues().map(onDiscovered);
+    for (const enr of discv5.kadValues()) {
+      const scope =
+        referralScopes.get(enr) ?? (bootEnrs.has(enr.encodeTxt()) ? AddressScope.Loopback : AddressScope.Public);
+      emitENR(enr, scope);
+    }
   },
   async findRandomNode(): Promise<ENRData[]> {
     return (await discv5.findRandomNode()).map((enr: ENR) => enr.toObject());

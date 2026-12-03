@@ -28,6 +28,7 @@ overrides:
   sigstore: 4.0.0
 
 patchedDependencies:
+  '@chainsafe/discv5@12.0.2': 8185b4ab2002e3a6ced42d3de5dca2b776be682c13f96b3a45fa2cb510e3dc04
   sigstore@4.0.0: 0d9fa39ff088202d74fca3bec0d7bc1c2822b4bddcab7cd31627235b21b52b32
 
 importers:
@@ -207,7 +208,7 @@ importers:
         version: 1.2.5
       '@chainsafe/discv5':
         specifier: ^12.0.2
-        version: 12.0.2
+        version: 12.0.2(patch_hash=8185b4ab2002e3a6ced42d3de5dca2b776be682c13f96b3a45fa2cb510e3dc04)
       '@chainsafe/enr':
         specifier: ^6.0.2
         version: 6.0.2
@@ -334,6 +335,9 @@ importers:
       interface-datastore:
         specifier: ^10.0.1
         version: 10.0.1
+      ipaddr.js:
+        specifier: ^2.5.0
+        version: 2.5.0
       jwt-simple:
         specifier: 0.5.6
         version: 0.5.6
@@ -443,7 +447,7 @@ importers:
         version: 3.1.0
       '@chainsafe/discv5':
         specifier: ^12.0.2
-        version: 12.0.2
+        version: 12.0.2(patch_hash=8185b4ab2002e3a6ced42d3de5dca2b776be682c13f96b3a45fa2cb510e3dc04)
       '@chainsafe/enr':
         specifier: ^6.0.2
         version: 6.0.2
@@ -6451,7 +6455,7 @@ snapshots:
       execa: 6.1.0
       globby: 13.2.2
 
-  '@chainsafe/discv5@12.0.2':
+  '@chainsafe/discv5@12.0.2(patch_hash=8185b4ab2002e3a6ced42d3de5dca2b776be682c13f96b3a45fa2cb510e3dc04)':
     dependencies:
       '@chainsafe/enr': 6.0.2
       '@ethereumjs/rlp': 10.1.3
