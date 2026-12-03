@@ -110,7 +110,7 @@ test "memory_safety: setSyncCommitteesIndexed should release each cache once on 
     const allocator = std.testing.allocator;
     const ValidatorIndex = ct.primitive.ValidatorIndex.Type;
     const indices = [_]ValidatorIndex{ 0, 0, 2 } ++ @as([SYNC_COMMITTEE_SIZE - 3]ValidatorIndex, @splat(0));
-    var counting_allocator = std.testing.FailingAllocator.init(allocator, .{});
+    var counting_allocator = std.testing.FailingAllocator.init(allocator, .{ .resize_fail_index = 0 });
     var cache = try SyncCommitteeCache.initValidatorIndices(counting_allocator.allocator(), &indices);
     const cache_allocations = counting_allocator.alloc_index;
     cache.deinit();
@@ -118,7 +118,7 @@ test "memory_safety: setSyncCommitteesIndexed should release each cache once on 
     // Fail either RC allocation or the first allocation after the next cache transfers to its RC.
     const failure_indices = [_]usize{ cache_allocations, cache_allocations + 1, 2 * cache_allocations + 1 };
     for (failure_indices) |fail_index| {
-        var failing_allocator = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index });
+        var failing_allocator = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_index, .resize_fail_index = 0 });
         var epoch_cache: EpochCache = undefined;
         epoch_cache.allocator = failing_allocator.allocator();
         epoch_cache.current_sync_committee_indexed = try SyncCommitteeCacheRc.create(allocator, .initEmpty());
@@ -197,7 +197,7 @@ test "memory_safety: rotateSyncCommitteeIndexed should preserve shared caches on
     const allocator = std.testing.allocator;
     const ValidatorIndex = ct.primitive.ValidatorIndex.Type;
     const indices = [_]ValidatorIndex{ 0, 0, 2 } ++ @as([SYNC_COMMITTEE_SIZE - 3]ValidatorIndex, @splat(0));
-    var counting_allocator = std.testing.FailingAllocator.init(allocator, .{});
+    var counting_allocator = std.testing.FailingAllocator.init(allocator, .{ .resize_fail_index = 0 });
     var cache = try SyncCommitteeCache.initValidatorIndices(counting_allocator.allocator(), &indices);
     const cache_allocations = counting_allocator.alloc_index;
     cache.deinit();
@@ -217,7 +217,7 @@ test "memory_safety: rotateSyncCommitteeIndexed should preserve shared caches on
 
     // Fail the initial allocation and the RC allocation after the raw cache is complete.
     for ([_]usize{ 0, cache_allocations }) |fail_index| {
-        var failing_allocator = std.testing.FailingAllocator.init(allocator, .{});
+        var failing_allocator = std.testing.FailingAllocator.init(allocator, .{ .resize_fail_index = 0 });
         {
             const candidate = try pre_cache.clone(failing_allocator.allocator());
             defer candidate.deinit();
