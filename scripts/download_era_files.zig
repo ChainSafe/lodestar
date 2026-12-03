@@ -85,12 +85,14 @@ fn download_era_file(
 
     var write_buf: [16 * 1024]u8 = undefined;
     var file_writer = file.writer(io, &write_buf);
+    const content_length = response.head.content_length;
     var body_reader = response.reader(&.{});
     const bytes_count = body_reader.streamRemaining(&file_writer.interface) catch |err| switch (err) {
         error.ReadFailed => return response.bodyErr().?,
         else => |e| return e,
     };
     try file_writer.end();
+    if (content_length) |expected| if (bytes_count != expected) return error.DownloadTruncated;
     try std.Io.Dir.rename(.cwd(), partial_path, .cwd(), out_path, io);
 
     std.log.info("Written {s}: {d} bytes", .{

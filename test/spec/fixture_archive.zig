@@ -68,7 +68,7 @@ fn extractTarball(io: std.Io, dir: std.Io.Dir, name: []const u8) !void {
     var file_reader = archive.reader(io, &read_buffer);
     var decompress_buffer: [std.compress.flate.max_window_len]u8 = undefined;
     var decompressor = std.compress.flate.Decompress.init(&file_reader.interface, .gzip, &decompress_buffer);
-    try std.tar.pipeToFileSystem(io, dir, &decompressor.reader, .{});
+    try std.tar.extract(io, dir, &decompressor.reader, .{});
     try dir.deleteFile(io, name);
 }
 
@@ -80,10 +80,11 @@ fn download(allocator: Allocator, io: std.Io, url: []const u8, dir: std.Io.Dir, 
     defer client.deinit();
     var req = try client.request(.GET, try std.Uri.parse(url), .{});
     defer req.deinit();
-    if (req.connection) |connection| try enableKeepalive(connection.stream_reader.stream.socket.handle);
     try req.sendBodiless();
     var redirect_buffer: [8 * 1024]u8 = undefined;
     var response = try req.receiveHead(&redirect_buffer);
+    // Redirects replace the connection, so enable keepalive on the one that carries the body
+    if (req.connection) |connection| try enableKeepalive(connection.stream_reader.stream.socket.handle);
     if (response.head.status.class() != .success) {
         std.log.err("{s}: HTTP {d} {s}", .{ url, @backingInt(response.head.status), response.head.status.phrase() orelse "" });
         return error.DownloadFailed;

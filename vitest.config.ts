@@ -58,6 +58,7 @@ export default defineConfig({
       },
     ],
     exclude: [
+      "**/spec_tests/**",
       "**/*.browser.test.ts",
       "**/node_modules/**",
       "**/dist/**",
