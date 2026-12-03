@@ -61,7 +61,7 @@ import {
 import {IChainOptions} from "./options.js";
 import {AssembledBlockType, BlockAttributes, BlockType, ProduceResult} from "./produceBlock/produceBlockBody.js";
 import {ProposerTracker} from "./proposerTracker.js";
-import {IStateRegenerator, RegenCaller} from "./regen/index.js";
+import {IStateRegenerator, RegenCaller, StateRegenerationOpts} from "./regen/index.js";
 import {ReprocessController} from "./reprocess.js";
 import {
   SeenAggregators,
@@ -187,7 +187,7 @@ export interface IBeaconChain {
 
   getHeadState(): IBeaconStateView;
   getHeadStateAtCurrentEpoch(regenCaller: RegenCaller): Promise<IBeaconStateView>;
-  getHeadStateAtEpoch(epoch: Epoch, regenCaller: RegenCaller): Promise<IBeaconStateView>;
+  getHeadStateAtEpoch(epoch: Epoch, regenCaller: RegenCaller, opts?: StateRegenerationOpts): Promise<IBeaconStateView>;
 
   getHistoricalStateBySlot(
     slot: Slot

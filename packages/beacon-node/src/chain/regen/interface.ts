@@ -28,6 +28,7 @@ export enum RegenCaller {
   validateGossipPayloadAttestationMessage = "validateGossipPayloadAttestationMessage",
   validateGossipProposerPreferences = "validateGossipProposerPreferences",
   onForkChoiceFinalized = "onForkChoiceFinalized",
+  fastConfirmation = "fastConfirmation",
   restApi = "restApi",
 }
 
