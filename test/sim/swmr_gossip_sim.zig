@@ -17,6 +17,11 @@
 //! `PubkeyCache`, and a BLS check. The writer's reference instead walks the state's `block_roots`,
 //! takes attesting indices from its epoch cache and verifies with per-validator pubkeys.
 //!
+//! Readers also validate the next block's sync aggregate, and synthetic ones signed over another
+//! root, as gossip validates sync committee contributions: participants from the published sync
+//! committee cache, pubkeys from the shared `PubkeyCache`. The writer's reference instead
+//! verifies against the pubkeys stored in the state's `current_sync_committee`.
+//!
 //! Readers that accept an attestation also mark its attesting validators in a shared per-epoch
 //! seen set, as gossip deduplicates attesters across workers. The sets are published with the
 //! context and outlive every reader that can reach them; at the end, the first-seen marks the
@@ -50,6 +55,8 @@ const AttestationData = consensus_types.phase0.AttestationData.Type;
 const PubkeyCache = state_transition.PubkeyCache;
 const ShufflingRc = @typeInfo(@FieldType(state_transition.EpochCache, "current_shuffling")).pointer.child;
 const EpochShuffling = @typeInfo(@FieldType(ShufflingRc, "instance")).pointer.child;
+const SyncCommitteeRc = @typeInfo(@FieldType(state_transition.EpochCache, "current_sync_committee_indexed")).pointer.child;
+const SyncAggregate = consensus_types.altair.SyncAggregate.Type;
 
 const fork: config.ForkSeq = .fulu;
 const max_slots = 8192;
@@ -340,6 +347,9 @@ const GossipContext = struct {
     expected: []AttestationResult,
     seen_previous: *SeenAttesters,
     seen_current: *SeenAttesters,
+    sync_committee: *SyncCommitteeRc,
+    sync_messages: []SyncMessage,
+    sync_expected: []SyncResult,
 
     fn release(attachment: *anyopaque) void {
         const self: *GossipContext = @ptrCast(@alignCast(attachment));
@@ -348,6 +358,9 @@ const GossipContext = struct {
         self.current_shuffling.unref();
         self.seen_previous.unref();
         self.seen_current.unref();
+        self.sync_committee.unref();
+        allocator.free(self.sync_messages);
+        allocator.free(self.sync_expected);
         self.projection.deinit(allocator);
         allocator.free(self.expected);
         allocator.free(self.attestations);
@@ -530,6 +543,105 @@ fn writerAttestation(
     return result;
 }
 
+/// A sync committee signature over `block_root` at `slot`, shaped like a gossip contribution
+/// covering the whole committee.
+const SyncMessage = struct {
+    slot: u64,
+    block_root: [32]u8,
+    /// Borrowed from the preloaded next block.
+    aggregate: *const SyncAggregate,
+};
+
+const SyncResult = struct {
+    known: bool = false,
+    participants: u32 = 0,
+    valid: bool = false,
+
+    fn eql(a: SyncResult, b: SyncResult) bool {
+        return a.known == b.known and a.participants == b.participants and a.valid == b.valid;
+    }
+};
+
+fn syncSigningRoot(beacon_config: *const config.BeaconConfig, state_epoch: u64, msg: *const SyncMessage) ![32]u8 {
+    const domain = try beacon_config.getDomain(state_epoch, constants.DOMAIN_SYNC_COMMITTEE, msg.slot);
+    var root: [32]u8 = undefined;
+    try state_transition.computeSigningRoot(consensus_types.primitive.Root, &msg.block_root, domain, &root);
+    return root;
+}
+
+/// Gossip worker side: participants from the published sync committee cache.
+fn workerSync(
+    ctx: *const GossipContext,
+    msg: *const SyncMessage,
+    beacon_config: *const config.BeaconConfig,
+    pubkey_cache: *const PubkeyCache,
+    io: std.Io,
+) !SyncResult {
+    var result: SyncResult = .{};
+    if (ctx.projection.find(&msg.block_root) == null) return result;
+    result.known = true;
+    var committee = ctx.sync_committee.get();
+    const members = try committee.getValidatorIndices();
+    var participants: [preset.SYNC_COMMITTEE_SIZE]u64 = undefined;
+    var len: usize = 0;
+    for (members, 0..) |validator_index, i| {
+        if (try msg.aggregate.sync_committee_bits.get(i)) {
+            participants[len] = validator_index;
+            len += 1;
+        }
+    }
+    result.participants = @intCast(len);
+    if (len == 0) return result;
+    const pubkey = try pubkey_cache.aggregateIndices(io, u64, participants[0..len]);
+    const signing_root = try syncSigningRoot(beacon_config, ctx.epoch, msg);
+    const signature = try bls.Signature.uncompress(&msg.aggregate.sync_committee_signature);
+    state_transition.bls.verify(&signing_root, &pubkey, &signature, .{ .sig_groupcheck = true }) catch return result;
+    result.valid = true;
+    return result;
+}
+
+/// Writer side reference: pubkeys straight from the state's current sync committee.
+fn writerSync(
+    io: std.Io,
+    beacon_config: *const config.BeaconConfig,
+    cached: *CachedBeaconState,
+    tree: OracleTree,
+    committee_pubkeys: []const bls.PublicKey,
+    msg: *const SyncMessage,
+) !SyncResult {
+    _ = io;
+    var result: SyncResult = .{};
+    if (tree.find(&msg.block_root) == null) return result;
+    result.known = true;
+    var participants: [preset.SYNC_COMMITTEE_SIZE]bls.PublicKey = undefined;
+    var len: usize = 0;
+    for (committee_pubkeys, 0..) |pubkey, i| {
+        if (try msg.aggregate.sync_committee_bits.get(i)) {
+            participants[len] = pubkey;
+            len += 1;
+        }
+    }
+    result.participants = @intCast(len);
+    if (len == 0) return result;
+    const signing_root = try syncSigningRoot(beacon_config, cached.epoch_cache.epoch, msg);
+    const signature = try bls.Signature.uncompress(&msg.aggregate.sync_committee_signature);
+    result.valid = try state_transition.bls.fastAggregateVerify(&signing_root, participants[0..len], &signature, .{ .sig_groupcheck = true });
+    return result;
+}
+
+fn committeePubkeys(allocator: std.mem.Allocator, cached: *CachedBeaconState) ![]bls.PublicKey {
+    var committee: consensus_types.altair.SyncCommittee.Type = undefined;
+    try cached.state.castToFork(fork).inner.getValue(allocator, "current_sync_committee", &committee);
+    const pubkeys = try allocator.alloc(bls.PublicKey, committee.pubkeys.len);
+    errdefer allocator.free(pubkeys);
+    for (&committee.pubkeys, pubkeys) |*bytes, *pubkey| pubkey.* = try bls.PublicKey.uncompress(bytes);
+    return pubkeys;
+}
+
+fn blockSyncAggregate(block: *const fork_types.AnySignedBeaconBlock) !*const SyncAggregate {
+    return block.beaconBlock().beaconBlockBody().syncAggregate();
+}
+
 fn blockAttestations(block: *const fork_types.AnySignedBeaconBlock) []const Attestation {
     const body = block.beaconBlock().beaconBlockBody();
     return switch (body.attestations().items()) {
@@ -549,6 +661,7 @@ fn buildContext(
     block_attestations: []const Attestation,
     seen_previous: *SeenAttesters,
     seen_current: *SeenAttesters,
+    next_block: *const fork_types.AnySignedBeaconBlock,
     counts: *ResultCounts,
 ) !*GossipContext {
     const state = cached.state.castToFork(fork);
@@ -573,6 +686,28 @@ fn buildContext(
         counts.add(result.*);
     }
 
+    // The next block's sync aggregate signs this head; synthetic ones claim a side fork or an
+    // unknown root with the same signature.
+    const next_sync_aggregate = try blockSyncAggregate(next_block);
+    const sync_slot = next_block.beaconBlock().slot() - 1;
+    const sync_messages = try allocator.alloc(SyncMessage, 3);
+    errdefer allocator.free(sync_messages);
+    sync_messages[0] = .{ .slot = sync_slot, .block_root = head.root, .aggregate = next_sync_aggregate };
+    sync_messages[1] = .{ .slot = sync_slot, .block_root = undefined, .aggregate = next_sync_aggregate };
+    rng.random().bytes(&sync_messages[1].block_root);
+    sync_messages[2] = sync_messages[0];
+    for (forks) |node| {
+        if (inWindow(node, head.slot)) sync_messages[2].block_root = node.root;
+    }
+    const committee_pubkeys = try committeePubkeys(allocator, cached);
+    defer allocator.free(committee_pubkeys);
+    const sync_expected = try allocator.alloc(SyncResult, sync_messages.len);
+    errdefer allocator.free(sync_expected);
+    for (sync_messages, sync_expected) |*msg, *result| {
+        result.* = try writerSync(io, beacon_config, cached, tree, committee_pubkeys, msg);
+        counts.addSync(result.*);
+    }
+
     var projection = try Projection.build(allocator, chain, forks);
     errdefer projection.deinit(allocator);
     const slot = try state.slot();
@@ -591,6 +726,9 @@ fn buildContext(
         .expected = expected,
         .seen_previous = seen_previous.ref(),
         .seen_current = seen_current.ref(),
+        .sync_committee = epoch_cache.current_sync_committee_indexed.ref(),
+        .sync_messages = sync_messages,
+        .sync_expected = sync_expected,
     };
     return ctx;
 }
@@ -659,6 +797,20 @@ const ResultCounts = struct {
     deferred: u32 = 0,
     valid: u32 = 0,
     invalid: u32 = 0,
+
+    sync_valid: u32 = 0,
+    sync_invalid: u32 = 0,
+    sync_unknown: u32 = 0,
+
+    fn addSync(self: *ResultCounts, r: SyncResult) void {
+        if (!r.known) {
+            self.sync_unknown += 1;
+        } else if (r.valid) {
+            self.sync_valid += 1;
+        } else {
+            self.sync_invalid += 1;
+        }
+    }
 
     fn add(self: *ResultCounts, r: AttestationResult) void {
         self.total += 1;
@@ -747,6 +899,7 @@ const Reader = struct {
     io: std.Io,
     checks: u64 = 0,
     attestation_checks: u64 = 0,
+    sync_checks: u64 = 0,
     /// First-seen marks and the indices this reader marked, per epoch since `first_epoch`.
     first_epoch: u64,
     first_marks: [max_epochs]u64 = @splat(0),
@@ -847,6 +1000,10 @@ const Reader = struct {
             self.attestation_checks += 1;
             if (got.valid) try self.markSeen(ctx.seen(att.data.target.epoch), self.indices_buf[0..got.attesting_len]);
         }
+        const i = random.uintLessThan(usize, ctx.sync_messages.len);
+        const got = try workerSync(ctx, &ctx.sync_messages[i], self.beacon_config, self.pubkey_cache, self.io);
+        if (!got.eql(ctx.sync_expected[i])) return self.fail(ctx.slot, "sync aggregate result");
+        self.sync_checks += 1;
     }
 
     fn markSeen(self: *Reader, seen: *SeenAttesters, indices: []const u64) !void {
@@ -975,7 +1132,7 @@ pub fn main(init: std.process.Init) !void {
     expected[0] = try writerExpected(allocator, io, &beacon_config, anchor);
     {
         const epoch = anchor.epoch_cache.epoch;
-        const ctx = try buildContext(allocator, io, &beacon_config, anchor, chain.items, forks.items, blockAttestations(&blocks.items[0]), try seen_sets.get(allocator, epoch -| 1), try seen_sets.get(allocator, epoch), &attestation_counts);
+        const ctx = try buildContext(allocator, io, &beacon_config, anchor, chain.items, forks.items, blockAttestations(&blocks.items[0]), try seen_sets.get(allocator, epoch -| 1), try seen_sets.get(allocator, epoch), &blocks.items[0], &attestation_counts);
         errdefer GossipContext.release(ctx);
         try snapshots.publishWith(anchor.state.root(), ctx);
     }
@@ -1048,7 +1205,7 @@ pub fn main(init: std.process.Init) !void {
         // Written before `publish`, whose seq_cst swap orders it before any reader's root load.
         expected[slot - first_slot] = e;
         const epoch = post.epoch_cache.epoch;
-        const ctx = try buildContext(allocator, io, &beacon_config, post, chain.items, forks.items, blockAttestations(gossip_block), try seen_sets.get(allocator, epoch - 1), try seen_sets.get(allocator, epoch), &attestation_counts);
+        const ctx = try buildContext(allocator, io, &beacon_config, post, chain.items, forks.items, blockAttestations(gossip_block), try seen_sets.get(allocator, epoch - 1), try seen_sets.get(allocator, epoch), gossip_block, &attestation_counts);
         var blocked = false;
         while (true) {
             snapshots.publishWith(post.state.root(), ctx) catch |err| switch (err) {
@@ -1083,6 +1240,7 @@ pub fn main(init: std.process.Init) !void {
     try stdout.print("blocks {} readers {} | max retired {} | writer stalls {} ({} RetiredFull retries) | exits:", .{ imported, reader_count, max_retired, writer_blocked.load(.monotonic), retired_full });
     var it = exit_counts.iterator();
     while (it.next()) |entry| if (entry.value.* > 0) try stdout.print(" {s}={}", .{ @tagName(entry.key), entry.value.* });
+    try stdout.print("\nsync aggregates: valid {} invalid {} unknown root {}", .{ attestation_counts.sync_valid, attestation_counts.sync_invalid, attestation_counts.sync_unknown });
     try stdout.print("\nattestations {}: valid {} invalid {} unknown head {} bad target {} deferred {}\n", .{
         attestation_counts.total,
         attestation_counts.valid,
@@ -1094,7 +1252,7 @@ pub fn main(init: std.process.Init) !void {
     defer for (readers) |*reader| reader.deinit();
     if (try seen_sets.check(readers, first_epoch, stdout)) failed = true;
     for (readers) |reader| {
-        try stdout.print("reader {}: checks {} rechecks {} attestation checks {} long holds {} slots seen {}", .{ reader.id, reader.checks, reader.rechecks, reader.attestation_checks, reader.long_holds, reader.slots_seen });
+        try stdout.print("reader {}: checks {} rechecks {} attestation checks {} sync checks {} long holds {} slots seen {}", .{ reader.id, reader.checks, reader.rechecks, reader.attestation_checks, reader.sync_checks, reader.long_holds, reader.slots_seen });
         if (reader.mismatch) |m| {
             failed = true;
             try stdout.print(" MISMATCH at slot {}: {s}", .{ m.slot, m.what });
