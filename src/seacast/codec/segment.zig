@@ -1,24 +1,15 @@
-//! A segmented group (seacast-lite.md 1): a body, compressed, cut into `K`
-//! data chunks, with `K` parity chunks where a code holds it, under a Merkle
-//! root its descriptor commits.
+//! A segmented group (seacast-lite.md 1): a body, compressed, cut into `K` data chunks, with `K`
+//! parity chunks where a code holds it, under a Merkle root its descriptor commits. `Group` is one
+//! group at a time: a publisher fills the data from a body (`beginEncode`), a receiver puts the
+//! chunks it holds (`beginDecode`, `put`), and `step` computes what is missing, hashes it and
+//! builds the tree: the publisher's root, or the receiver's verdict (level 2, seacast-lite.md 3).
 //!
-//! `Group` is one group at a time, kept where its chunks are written: the
-//! data chunks end to end in one area, the parity chunks in another, every
-//! one in a slot of `segment_size` bytes. A publisher fills the data from a
-//! body (`beginEncode`); a receiver puts the chunks it holds
-//! (`beginDecode`, `put`). `step` then computes what is missing, hashes it
-//! and builds the tree: the publisher's root, or the receiver's verdict
-//! (level 2, seacast-lite.md 3).
-//!
-//! Cost. Nothing here allocates after `init`; of what it calls, only the
-//! compressor does (`snappy.zig`). A `step` is one of: the choice of the
-//! chunks decoded from and their combination (at most 128 x 128
-//! coefficients), at most 2 MiB of byte products of the code, one leaf's
-//! hash (at most 32 KiB), or the tree (at most 2047 hashes of 65 bytes).
-//! The widest coded group takes some 400 steps, and tens of milliseconds
-//! in all: level 2 is for the host to spread over its turns or to run off
-//! the thread its network is on. `beginEncode` and `bodyInto` compress and
-//! decompress the whole body in one call, and are for such a thread too.
+//! Cost. Nothing here allocates after `init`; of what it calls, only the compressor does. A `step`
+//! is one of: the choice of the chunks decoded from and their combination (at most 128 x 128
+//! coefficients), at most 2 MiB of byte products of the code, one leaf's hash (at most 32 KiB), or
+//! the tree (at most 2047 hashes). The widest coded group takes some 400 steps and tens of
+//! milliseconds: level 2 is for the host to spread over its turns or to run off its network thread,
+//! as are `beginEncode` and `bodyInto`, which compress and decompress the whole body in one call.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -39,8 +30,7 @@ pub const max_plain_chunks = profile.max_plain_chunks;
 
 pub const max_segment_size = profile.max_segment_size;
 
-/// The longest body `beginEncode` takes, and the longest `bodyLen` and
-/// `bodyInto` give.
+/// The longest body `beginEncode` takes, and the longest `bodyLen` and `bodyInto` give.
 pub const max_plain_body: usize = profile.max_body;
 
 /// The longest body a coded group carries.
@@ -61,8 +51,8 @@ comptime {
     assert((max_chunks / 2) * (max_chunks / 2) <= reed_solomon.max_coefficients);
 }
 
-/// `SegmentDescriptor`: the header of a group, which the domain commits.
-/// One read from a frame is a peer's until `isValid` has passed.
+/// `SegmentDescriptor`: the header of a group, which the domain commits. One read from a frame is a
+/// peer's until `isValid` has passed.
 pub const Descriptor = struct {
     version: u8 = 0,
     hash_id: u8 = 0,
@@ -106,8 +96,8 @@ pub const Descriptor = struct {
         return std.math.cast(u32, chunks) orelse std.math.maxInt(u32);
     }
 
-    /// The bytes of chunk `index` (`segment_length`): of a valid descriptor
-    /// at most `max_segment_size`.
+    /// The bytes of chunk `index` (`segment_length`): of a valid descriptor at most
+    /// `max_segment_size`.
     pub fn segmentLength(self: *const Descriptor, index: u32) u64 {
         const data_chunks = self.k();
         if (data_chunks > 0 and index == data_chunks - 1) {
@@ -116,13 +106,12 @@ pub const Descriptor = struct {
         return self.segment_size;
     }
 
-    /// The digests in the proof of any chunk of the group.
     pub fn proofLen(self: *const Descriptor) usize {
         return merkle.proofLen(self.count);
     }
 
-    /// `valid_descriptor` under the profile the node runs (`profile.zig`), checked before
-    /// anything is kept for the group.
+    /// `valid_descriptor` under the profile the node runs (`profile.zig`), checked before anything
+    /// is kept for the group.
     pub fn isValid(self: *const Descriptor) bool {
         if (self.hash_id != 0) return false;
         if (self.segment_size == 0 or self.segment_size > max_segment_size) return false;
@@ -148,9 +137,8 @@ pub fn groupId(descriptor: *const Descriptor) Bytes32 {
     return digest;
 }
 
-/// The bytes a `Group` is allocated with. The defaults hold every group a
-/// valid descriptor describes; with less, a group past them is refused with
-/// `error.OverCapacity`.
+/// The bytes a `Group` is allocated with. The defaults hold every group a valid descriptor
+/// describes; with less, a group past them is refused with `error.OverCapacity`.
 pub const Limits = struct {
     data_bytes: usize = max_plain_chunks * max_segment_size,
     parity_bytes: usize = (max_chunks / 2) * max_segment_size,
@@ -163,8 +151,7 @@ pub const Step = enum {
     complete,
     /// Fewer chunks were put than the group decodes from. Not a verdict.
     too_few,
-    /// The chunks are not the group its descriptor commits: level 2 fails,
-    /// at every node.
+    /// The chunks are not the group its descriptor commits: level 2 fails, at every node.
     inconsistent,
 };
 
@@ -280,8 +267,8 @@ pub const Group = struct {
         return @intCast(self.descriptor.segmentLength(@intCast(index)));
     }
 
-    /// A receiver's group: the chunks it holds follow by `put`. The group
-    /// that was there is forgotten.
+    /// A receiver's group: the chunks it holds follow by `put`. The group that was there is
+    /// forgotten.
     pub fn beginDecode(self: *Group, descriptor: *const Descriptor) BeginError!void {
         self.phase = .idle;
         if (!descriptor.isValid()) return error.InvalidDescriptor;
@@ -290,9 +277,9 @@ pub const Group = struct {
         self.phase = .filling;
     }
 
-    /// Chunk `index` of the group begun, which passed level 1. `leaf_digest`
-    /// is its leaf digest where level 1 left it: the committed one, not computed
-    /// again. `error` leaves the group as it was.
+    /// Chunk `index` of the group begun, which passed level 1. `leaf_digest` is its leaf digest
+    /// where level 1 left it: the committed one, not computed again. `error` leaves the group as it
+    /// was.
     pub fn put(self: *Group, index: u32, bytes: []const u8, leaf_digest: ?*const Bytes32) PutError!void {
         assert(self.phase == .filling and !self.encoding_group);
         if (index >= self.n) return error.BadIndex;
@@ -309,10 +296,9 @@ pub const Group = struct {
         self.filled.set(index);
     }
 
-    /// A publisher's group from `body` (`build_group`): compressed, and
-    /// coded where `2 K` chunks are no more than a code has. Only where a
-    /// plain group's compression has more chunks than a group holds does
-    /// the body go as it is.
+    /// A publisher's group from `body` (`build_group`): compressed, and coded where `2 K` chunks
+    /// are no more than a code has. Only where a plain group's compression has more chunks than a
+    /// group holds does the body go as it is.
     pub fn beginEncode(self: *Group, body: []const u8) EncodeError!void {
         self.phase = .idle;
         if (body.len == 0) return error.Empty;
@@ -328,9 +314,9 @@ pub const Group = struct {
         return self.shape(compressed, body.len, encoding_snappy);
     }
 
-    /// `beginEncode` for a body of `body_len` bytes whose segmented bytes
-    /// are at hand: its compression (`encoding_snappy`) by whichever
-    /// compressor, or the body itself (`encoding_raw`).
+    /// `beginEncode` for a body of `body_len` bytes whose segmented bytes are at hand: its
+    /// compression (`encoding_snappy`) by whichever compressor, or the body itself
+    /// (`encoding_raw`).
     pub fn beginEncodeSegmented(self: *Group, segmented: []const u8, body_len: usize, encoding: u8) EncodeError!void {
         self.phase = .idle;
         assert(encoding <= encoding_snappy);
@@ -368,7 +354,6 @@ pub const Group = struct {
         self.phase = .filling;
     }
 
-    /// One bounded piece of the work (see the module's note on cost).
     pub fn step(self: *Group) Step {
         switch (self.phase) {
             .idle => unreachable,
@@ -376,9 +361,8 @@ pub const Group = struct {
             .data => {
                 if (!self.combineStep()) return .more;
                 const total: usize = @intCast(self.descriptor.total_length);
-                // The pad of a short last data chunk is zero whichever
-                // chunks were decoded from, so that the verdict is the same
-                // at every node (seacast-lite.md 3, level 2).
+                // The pad of a short last data chunk is zero whichever chunks were decoded from, so
+                // that the verdict is the same at every node (seacast-lite.md 3, level 2).
                 if (!std.mem.allEqual(u8, self.data[total .. self.k * self.size], 0)) return self.fail(.inconsistent);
                 self.planParity();
                 return .more;
@@ -416,7 +400,6 @@ pub const Group = struct {
         }
     }
 
-    /// `step` to its end.
     pub fn run(self: *Group) Step {
         for (0..max_steps) |_| {
             const result = self.step();
@@ -432,9 +415,9 @@ pub const Group = struct {
         return failure;
     }
 
-    /// Level 2 decodes from exactly `K` chunks and computes every other
-    /// one, held or not: a chunk held beyond the `K` is checked by the root
-    /// as one not held is, so the verdict does not depend on the holdings.
+    /// Level 2 decodes from exactly `K` chunks and computes every other one, held or not: a chunk
+    /// held beyond the `K` is checked by the root as one not held is, so the verdict does not
+    /// depend on the holdings.
     fn seal(self: *Group) Step {
         assert(self.phase == .filling);
         if (self.filled.count() < self.k) return self.fail(.too_few);
@@ -463,8 +446,8 @@ pub const Group = struct {
         if (!self.plan(self.k, self.n, .parity)) self.phase = .hash;
     }
 
-    /// Plans the chunks of `from..to` that are not filled, each from the first `K` that are,
-    /// and enters `phase`. False: every one is filled.
+    /// Plans the chunks of `from..to` that are not filled, each from the first `K` that are, and
+    /// enters `phase`. False: every one is filled.
     fn plan(self: *Group, from: usize, to: usize, phase: Phase) bool {
         const scratch = self.scratch;
         var held: [max_data]u8 = undefined;
@@ -509,7 +492,6 @@ pub const Group = struct {
         return self.phase == .complete;
     }
 
-    /// The bytes of chunk `index` of a complete group.
     pub fn chunk(self: *const Group, index: u32) []const u8 {
         assert(self.phase == .complete);
         return self.slot(index)[0..self.chunkLen(index)];
@@ -536,8 +518,8 @@ pub const Group = struct {
         return self.data[0..@intCast(self.descriptor.total_length)];
     }
 
-    /// The length of the body of a complete group. Null: its bytes say
-    /// none, or more than `max_plain_body`, whichever its encoding.
+    /// The length of the body of a complete group. Null: its bytes say none, or more than
+    /// `max_plain_body`, whichever its encoding.
     pub fn bodyLen(self: *const Group) ?usize {
         const bytes = self.segmentedBytes();
         const len = if (self.descriptor.encoding == encoding_raw)
@@ -547,9 +529,8 @@ pub const Group = struct {
         return if (len <= max_plain_body) len else null;
     }
 
-    /// Writes the body of a complete group at the start of `out` and
-    /// returns its length. Null: `bodyLen` is null or more than `out`
-    /// holds, or the bytes do not decompress.
+    /// Writes the body of a complete group at the start of `out` and returns its length. Null:
+    /// `bodyLen` is null or more than `out` holds, or the bytes do not decompress.
     pub fn bodyInto(self: *const Group, out: []u8) ?usize {
         const len = self.bodyLen() orelse return null;
         if (len > out.len) return null;

@@ -1,15 +1,10 @@
-//! What the SEACAST payload type asks of the chain (`seacast.eth.payload`
-//! "PayloadHost"), answered from tables the network thread owns: a ring of the
-//! blocks the host installed, the groups admitted, the slot clock and the node
-//! id of each core peer id.
-//!
-//! Every root, key and slot a method is asked of may be a peer's. Slots are
+//! What the SEACAST payload type asks of the chain, answered from tables the network thread owns: a
+//! ring of the blocks the host installed, the groups admitted, the slot clock and the node id of
+//! each core peer id. Every root, key and slot a method is asked of may be a peer's: slots are
 //! compared with the wall slot before any arithmetic on them.
 //!
-//! `mode`. `committed`: a block's bid commits its group's descriptor, and the
-//! host installs it with the block. `devnet_first_seen`: no bid commits one,
-//! every installed block is reported as unknown so that `Codec.check` refuses
-//! none for it, and `DevnetFirstSeenDomain` admits groups instead.
+//! `mode`. `committed`: a block's bid commits its group's descriptor, and the host installs it with
+//! the block. `devnet_first_seen`: no bid commits one, and `Domain` admits groups instead.
 
 const std = @import("std");
 const clock = @import("clock");
@@ -45,8 +40,8 @@ pub const Config = struct {
 const live_slots = config_mod.live_slots;
 const groups_per_slot = config_mod.groups_per_slot;
 
-/// A slot this far ahead of the wall slot is taken: a peer's clock may run
-/// ahead of ours within the gossip disparity.
+/// A slot this far ahead of the wall slot is taken: a peer's clock may run ahead of ours within the
+/// gossip disparity.
 pub const future_slots: u8 = 1;
 /// The slots a group may be kept for at one time: the live ones and those ahead of the wall slot.
 pub const tracked_slots: usize = @as(usize, live_slots) + future_slots;
@@ -66,7 +61,6 @@ const Group = struct {
     slot: u64 = unset_slot,
     /// The node whose chunk admitted the group. Null: a group this node published.
     admitter: ?NodeId = null,
-    /// A chunk of the group passed its proof.
     proven: bool = false,
 };
 
@@ -106,9 +100,9 @@ pub const ChainMirror = struct {
         self.* = undefined;
     }
 
-    /// Reads both clocks of one sample. The monotonic time of a wall time is
-    /// fixed when first read, and again only when the clocks part by more
-    /// than the gossip disparity, so a slot's deadline is one value.
+    /// Reads both clocks of one sample. The monotonic time of a wall time is fixed when first read,
+    /// and again only when the clocks part by more than the gossip disparity, so a slot's deadline
+    /// is one value.
     pub fn setNow(self: *ChainMirror, now: time.Now) void {
         const unix_ms = SlotClock.unixMilliseconds(now) catch return;
         const mono_ns = now.nanos();
@@ -143,8 +137,8 @@ pub const ChainMirror = struct {
         return null;
     }
 
-    /// A block the host validated and applied, with the group id its bid
-    /// commits, if any. The oldest installed gives way.
+    /// A block the host validated and applied, with the group id its bid commits, if any. The
+    /// oldest installed gives way.
     pub fn installBlock(self: *ChainMirror, root: Bytes32, slot: u64, group_id: ?Bytes32) void {
         assert(slot != unset_slot);
         const block = self.findBlock(&root) orelse next: {
@@ -156,7 +150,6 @@ pub const ChainMirror = struct {
         if (group_id) |id| block.key = payload.groupKey(&id, slot);
     }
 
-    /// The block left the chain.
     pub fn removeBlock(self: *ChainMirror, root: *const Bytes32) void {
         if (self.findBlock(root)) |block| block.* = .{};
     }
@@ -180,9 +173,8 @@ pub const ChainMirror = struct {
         return false;
     }
 
-    /// When `slot` leaves the live window, on the monotonic clock. Null: it
-    /// is outside it, behind or more than `future_slots` ahead, or no clock
-    /// was read yet.
+    /// When `slot` leaves the live window, on the monotonic clock. Null: it is outside it, behind
+    /// or more than `future_slots` ahead, or no clock was read yet.
     pub fn deadline(self: *const ChainMirror, slot: u64) ?Timestamp {
         const wall = self.wall_slot orelse return null;
         const anchor = self.anchor orelse return null;
@@ -206,13 +198,10 @@ pub const ChainMirror = struct {
         return false;
     }
 
-    /// Admits the group of `key` at `slot`, first told of by `sender`, unless the slot has
-    /// its `groups_per_slot` already or the sender has one of the slot admitted with no
-    /// chunk proven yet: so one identity does not spend a slot's admissions on groups
-    /// that carry nothing, and a place is left to another node. A group with a proven
-    /// chunk holds its sender back no more.
-    /// `slot` is inside the live window: the slots admitted to while a group is live
-    /// are fewer than twice the tracked ones, so the ring overwrites no live group.
+    /// Refused where the slot has its `groups_per_slot`, or `sender` has a group of the slot
+    /// admitted with no chunk proven yet: one identity does not spend a slot's admissions on groups
+    /// that carry nothing. `slot` is inside the live window: the slots admitted to while a group is
+    /// live are fewer than twice the tracked ones, so the ring overwrites no live group.
     pub fn admit(self: *ChainMirror, key: Bytes32, slot: u64, sender: ?NodeId) Admission {
         assert(slot != unset_slot);
         var of_slot: usize = 0;
@@ -232,7 +221,6 @@ pub const ChainMirror = struct {
         return .admitted;
     }
 
-    /// A chunk of the group of `key` passed its proof.
     pub fn markProven(self: *ChainMirror, key: *const Bytes32) void {
         for (self.groups) |*group| {
             if (group.slot != unset_slot and std.mem.eql(u8, &group.key, key)) group.proven = true;

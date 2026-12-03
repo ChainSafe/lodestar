@@ -1,18 +1,13 @@
-//! Gossipsub's out stream as the SEACAST node's writer (seacast-lite.md 7): the
-//! lane an entry leaves by, beside the stock critical, control and data lanes.
+//! Gossipsub's out stream as the SEACAST node's writer (seacast-lite.md 7): the lane an entry
+//! leaves by, beside the stock critical, control and data lanes. An entry is taken from the node
+//! only when the stream is free, takes writes and the turn has the output for a buffer of it, and
+//! then holds the stream until it is whole on the wire.
 //!
-//! An entry is taken from the node only when the stream is free, takes writes
-//! and the turn has the output for a buffer of it, and then holds the stream
-//! until it is whole on the wire: `Outbox.active` is `.seacast` from the entry's
-//! first byte to its last, under the stock deadline of an active frame.
-//!
-//! The entry has a deadline of its own beside it (`Config.write_timeout_ms`), which
-//! is the node's and no fault of the peer's: an entry not whole by it takes the peer
-//! out of the node (`Binding.writeAborted`), and no more. The frames already begun
-//! still go out whole, as stock frames do, and the stream, the session and the
-//! peer's score are as they were. The deadline is judged once the turn has written
-//! what the stream takes, so a host that was held up charges nobody for it. A
-//! stream that is reset under an entry takes the peer out of the node likewise.
+//! The entry has a deadline of its own (`Config.write_timeout_ms`), which is the node's and no
+//! fault of the peer's: an entry not whole by it takes the peer out of the node
+//! (`Binding.writeAborted`), and no more. The frames already begun still go out whole, and the
+//! stream, the session and the peer's score are as they were. The deadline is judged once the turn
+//! has written what the stream takes, so a host that was held up charges nobody for it.
 
 const std = @import("std");
 const seacast = @import("seacast");
@@ -35,8 +30,8 @@ fn takesEntry(g: *const Gossipsub, index: u16) bool {
     return row.active and row.outStream() != null and row.io.tx.ready;
 }
 
-/// Brings what the node takes of each session's writer in line with its out stream, and
-/// marks the sessions the node has entries for. Every session is looked at once.
+/// Brings what the node takes of each session's writer in line with its out stream, and marks the
+/// sessions the node has entries for. Every session is looked at once.
 pub fn wake(g: *Gossipsub, binding: *Binding) void {
     for (g.sessions.rows, 0..) |*row, position| {
         const index: u16 = @intCast(position);
@@ -62,8 +57,8 @@ pub fn wake(g: *Gossipsub, binding: *Binding) void {
     }
 }
 
-/// Before a segment is borrowed for `index`: with the stream free and the node's turn
-/// among the lanes, the next entry is encoded and becomes the active frame.
+/// Before a segment is borrowed for `index`: with the stream free and the node's turn among the
+/// lanes, the next entry is encoded and becomes the active frame.
 pub fn prepare(g: *Gossipsub, binding: *Binding, index: u16, turn: *Turn, peer: *Credits) void {
     const row = &g.sessions.rows[index];
     const tx = &row.io.tx;
@@ -100,8 +95,8 @@ pub fn prepare(g: *Gossipsub, binding: *Binding, index: u16, turn: *Turn, peer: 
     }
 }
 
-/// The active segment of `index` was written whole: the entry's next, if it has one,
-/// takes its place at once.
+/// The active segment of `index` was written whole: the entry's next, if it has one, takes its
+/// place at once.
 pub fn written(g: *Gossipsub, binding: *Binding, index: u16) void {
     const tx = &g.sessions.rows[index].io.tx;
     assert(tx.active == .none);
@@ -115,9 +110,8 @@ pub fn written(g: *Gossipsub, binding: *Binding, index: u16) void {
     tx.active_deadline_ms = g.last_now_ms +| tx.active_send_timeout_ms;
 }
 
-/// The deadline of the entry `index` writes passed. A stream that takes writes is written
-/// to first, and judged after (`flushed`): one that takes none cannot finish the entry in
-/// this turn.
+/// The deadline of the entry `index` writes passed. A stream that takes writes is written to first,
+/// and judged after (`flushed`): one that takes none cannot finish the entry in this turn.
 pub fn due(g: *Gossipsub, binding: *Binding, index: u16, now: Now) void {
     const tx = &g.sessions.rows[index].io.tx;
     assert(tx.seacast_deadline_ms != null and binding.writing(index));
@@ -125,16 +119,15 @@ pub fn due(g: *Gossipsub, binding: *Binding, index: u16, now: Now) void {
     if (!tx.ready) giveUp(g, binding, index, now);
 }
 
-/// After the turn's writes to `index`: an entry past its deadline and still not whole is
-/// given up.
+/// After the turn's writes to `index`: an entry past its deadline and still not whole is given up.
 pub fn flushed(g: *Gossipsub, binding: *Binding, index: u16, now: Now) void {
     if (!g.sessions.rows[index].active or !binding.writing(index)) return;
     if (now.millis() < binding.writeDeadline(index)) return;
     giveUp(g, binding, index, now);
 }
 
-/// The node hears no more of the entry: its peer is taken out of the node and connected
-/// again as a new one. The segment being written stays the stream's active frame.
+/// The node hears no more of the entry: its peer is taken out of the node and connected again as a
+/// new one. The segment being written stays the stream's active frame.
 fn giveUp(g: *Gossipsub, binding: *Binding, index: u16, now: Now) void {
     const tx = &g.sessions.rows[index].io.tx;
     assert(tx.active == .seacast);

@@ -1,9 +1,9 @@
-//! The work SEACAST does off the chunk path (`seacast.host` "Jobs"): a chunk's proof where
-//! the codec defers it, a group's level 2, and the encoding of a body this node publishes.
-//! One job runs at a time, over one workspace, as bounded steps in two phases: `solve`
-//! rebuilds or encodes the group, the network thread then takes the slots the result needs,
-//! and `write` fills them. The steps run on a worker's thread, or a few on each poll on the
-//! network thread: for tests. Nothing here allocates after `init`.
+//! The work SEACAST does off the chunk path (`seacast.host` "Jobs"): a chunk's proof where the
+//! codec defers it, a group's level 2, and the encoding of a body this node publishes. One job runs
+//! at a time, over one workspace, as bounded steps in two phases: `solve` rebuilds or encodes the
+//! group, the network thread then takes the slots the result needs, and `write` fills them. The
+//! steps run on a worker's thread, or a few on each poll on the network thread: for tests. Nothing
+//! here allocates after `init`.
 
 const std = @import("std");
 const seacast = @import("seacast");
@@ -23,8 +23,8 @@ pub const Chunk = Codec.Chunk;
 /// The proofs one job checks.
 pub const verify_batch: usize = 16;
 
-/// The workspace's bytes for groups of at most `max_indices` chunks: every data chunk
-/// and every parity chunk at the longest a segment is.
+/// The workspace's bytes for groups of at most `max_indices` chunks: every data chunk and every
+/// parity chunk at the longest a segment is.
 pub fn groupLimits(max_indices: u32) segment.Limits {
     const data: usize = @min(max_indices, segment.max_plain_chunks);
     const parity: usize = @min(max_indices / 2, segment.max_chunks / 2);
@@ -51,8 +51,8 @@ pub const Job = struct {
     phase: Phase = .solve,
     began: bool = false,
     cursor: u32 = 0,
-    /// The phase ended without its result: the group is inconsistent, or the body is
-    /// none this node takes.
+    /// The phase ended without its result: the group is inconsistent, or the body is none this node
+    /// takes.
     failed: bool = false,
 
     proofs: [verify_batch]Proof = undefined,
@@ -81,7 +81,6 @@ pub const Job = struct {
 
 pub const Step = enum { more, done };
 
-/// One bounded piece of the phase of `bench.job`.
 pub fn step(bench: *Bench) Step {
     const job = &bench.job;
     const group = &bench.group;
@@ -135,9 +134,9 @@ pub fn step(bench: *Bench) Step {
             }
             const written = group.bodyInto(job.body_out) orelse return fail(job);
             assert(written == job.body_len and written == job.body_out.len);
-            // The group's key binds the slot its chunks name, not the body's (seacast-lite.md 1):
-            // a body of another slot, or one that is no envelope, fails level 2. The block root
-            // a chunk names is bound by nothing here, and is not held against the group.
+            // The group's key binds the slot its chunks name, not the body's (seacast-lite.md 1): a
+            // body of another slot, or one that is no envelope, fails level 2. The block root a
+            // chunk names is bound by nothing here, and is not held against the group.
             const said = envelope.context(job.body_out) orelse return fail(job);
             if (said.slot != job.named.slot) return fail(job);
             job.body_id = bench.whole.contentId(job.body_out);
@@ -160,9 +159,9 @@ pub const Waker = struct {
     wake: *const fn (context: ?*anyopaque) void,
 };
 
-/// Runs a phase's steps on a thread of its own. While a phase runs, that thread alone reads
-/// the bench, the job's input frames and its output slots: the network thread only polls
-/// and sets the cancel flag.
+/// Runs a phase's steps on a thread of its own. While a phase runs, that thread alone reads the
+/// bench, the job's input frames and its output slots: the network thread only polls and sets the
+/// cancel flag.
 pub const Worker = struct {
     thread: std.Thread,
     state: std.atomic.Value(u32) = .init(idle),
@@ -200,7 +199,6 @@ pub const Worker = struct {
         }
     }
 
-    /// Stops the phase at hand, if any, and ends the thread.
     fn stop(self: *Worker) void {
         self.cancel.store(true, .release);
         for (0..std.math.maxInt(usize)) |_| {
@@ -214,7 +212,6 @@ pub const Worker = struct {
     }
 };
 
-/// The workspace, the job and what runs its phases: what the binding runs its jobs with.
 pub const Bench = struct {
     group: segment.Group,
     inputs: []Chunk,
@@ -235,8 +232,8 @@ pub const Bench = struct {
         waker: ?Waker = null,
     };
 
-    /// The bytes of `init` that grow with `max_indices`: the group's chunks and the job's
-    /// tables. The group's tree and scratch, some hundreds of kilobytes, come on top.
+    /// The bytes of `init` that grow with `max_indices`: the group's chunks and the job's tables.
+    /// The group's tree and scratch, some hundreds of kilobytes, come on top.
     pub fn sizedBytes(max_indices: u32) usize {
         const limits = groupLimits(max_indices);
         return limits.data_bytes + limits.parity_bytes + @as(usize, max_indices) * (2 * @sizeOf(Chunk) + @sizeOf(Output));
@@ -262,7 +259,6 @@ pub const Bench = struct {
         self.worker = worker;
     }
 
-    /// Begins the phase of `job`.
     pub fn start(self: *Bench) void {
         const worker = self.worker orelse return;
         assert(worker.state.load(.acquire) == Worker.idle);

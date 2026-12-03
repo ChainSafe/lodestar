@@ -1,28 +1,15 @@
-//! The buffers the SEACAST node holds (`seacast.host` "Buffers"): one slab,
-//! allocated once, cut into slots of three sizes.
+//! The buffers the SEACAST node holds (`seacast.host` "Buffers"): one slab, allocated once, cut
+//! into slots of three sizes. `frame` holds a frame of a chunk no longer than the unit a publisher
+//! cuts a body at, `large` a frame of any length, `body` one whole object. A frame that fits
+//! `frame` takes a `large` slot when no `frame` slot is free.
 //!
-//! - `frame`: one decompressed chunk frame of a chunk no longer than the unit a
-//!   publisher cuts a body at (`standard_frame_bytes`): every frame of a plain
-//!   group cut at the unit, and of a coded group whose segmented bytes are no
-//!   longer than its body.
-//! - `large`: one frame of any length a `Chunk` has: a coded group's whose
-//!   compression grew its body, and another publisher's with longer segments.
-//! - `body`: one whole object.
+//! A `Buffer` is a handle by value: the node copies and compares it and never reads it. It names
+//! one acquisition of one slot: the slot's generation changes when it is freed, so a handle used
+//! after its release, or released twice, fails an assertion in safe builds.
 //!
-//! A frame that fits the `frame` class takes a `large` slot when no `frame`
-//! slot is free, so the two classes together hold what either alone would.
-//!
-//! A `Buffer` is a handle by value. The node copies it, compares it by value
-//! and never reads it; the codec reads it through `bytes`. A handle names one
-//! acquisition of one slot: the slot's generation changes when it is freed, so
-//! a handle used after its release fails an assertion in safe builds, as does a
-//! second release.
-//!
-//! A pin keeps a slot's bytes in place while work off the node's calls reads
-//! them. A slot released while pinned is freed by its last unpin. The thread
-//! that reads a pinned slot reads its bytes and, of its header, the generation
-//! and the length, which nothing writes while a pin is held; the pins and the
-//! state are the owner's alone.
+//! A pin keeps a slot's bytes in place while work off the node's calls reads them; a slot released
+//! while pinned is freed by its last unpin. The thread that reads a pinned slot reads its bytes
+//! and, of its header, the generation and the length, which nothing writes while a pin is held.
 
 const std = @import("std");
 const seacast = @import("seacast");
@@ -35,8 +22,8 @@ const segment = seacast.codec.segment;
 pub const Class = enum(u8) { frame, large, body };
 const class_count = @typeInfo(Class).@"enum".fields.len;
 
-/// The longest frame of a chunk of `segment.unit` bytes: the fixed part, the deepest
-/// proof and the chunk.
+/// The longest frame of a chunk of `segment.unit` bytes: the fixed part, the deepest proof and the
+/// chunk.
 pub const standard_frame_bytes: u32 = payload.chunk_fixed + 32 * seacast.codec.merkle.max_proof_depth + segment.unit;
 pub const large_frame_bytes: u32 = payload.max_frame_bytes;
 
@@ -73,9 +60,9 @@ pub const Buffer = struct {
         return self.length;
     }
 
-    /// May be called for a pinned slot from another thread than the pool's owner: a
-    /// freed slot has another generation, so the state, which the owner writes when it
-    /// releases a pinned slot, is not read here.
+    /// May be called for a pinned slot from another thread than the pool's owner: a freed slot has
+    /// another generation, so the state, which the owner writes when it releases a pinned slot, is
+    /// not read here.
     pub fn bytes(self: *const Buffer) []const u8 {
         const header = headerOf(self.base);
         assert(header.generation == self.generation);
@@ -114,7 +101,6 @@ pub const Config = struct {
         return .{ self.frame_slots, self.large_slots, self.body_slots };
     }
 
-    /// The bytes `init` allocates, exactly.
     pub fn slabBytes(self: *const Config) error{Overflow}!usize {
         var total: usize = 0;
         for (self.capacities(), self.counts()) |capacity, count| {
@@ -193,8 +179,7 @@ pub const FramePool = struct {
         return @intCast(offset / slots.stride);
     }
 
-    /// The live header of a handle this pool gave: asserts the handle is not
-    /// stale.
+    /// The live header of a handle this pool gave: asserts the handle is not stale.
     fn live(self: *const FramePool, buffer: *const Buffer) *Header {
         const address = @intFromPtr(buffer.base);
         assert(address >= @intFromPtr(self.slab.ptr) + header_bytes and address < @intFromPtr(self.slab.ptr) + self.slab.len);
@@ -204,8 +189,8 @@ pub const FramePool = struct {
         return header;
     }
 
-    /// Whether `buffer` names a slot this pool holds for it still: false once
-    /// it was released and no pin keeps it.
+    /// Whether `buffer` names a slot this pool holds for it still: false once it was released and
+    /// no pin keeps it.
     pub fn isLive(self: *const FramePool, buffer: *const Buffer) bool {
         const address = @intFromPtr(buffer.base);
         if (address < @intFromPtr(self.slab.ptr) + header_bytes or address >= @intFromPtr(self.slab.ptr) + self.slab.len) return false;
@@ -225,8 +210,8 @@ pub const FramePool = struct {
         return self.classes[@intFromEnum(class)].free_count;
     }
 
-    /// A slot of `class` holding `length` bytes, to be written through
-    /// `writable`. Null: none is free, or `length` is over the class's slot.
+    /// A slot of `class` holding `length` bytes, to be written through `writable`. Null: none is
+    /// free, or `length` is over the class's slot.
     pub fn acquire(self: *FramePool, class: Class, length: usize) ?Buffer {
         const slots = &self.classes[@intFromEnum(class)];
         if (length > slots.capacity) return null;
@@ -245,8 +230,8 @@ pub const FramePool = struct {
         return .{ .base = self.baseAt(slots, index), .length = header.len, .generation = header.generation };
     }
 
-    /// A slot for a frame of `length` bytes: of the `frame` class where it fits and one
-    /// is free, else of the `large` class.
+    /// A slot for a frame of `length` bytes: of the `frame` class where it fits and one is free,
+    /// else of the `large` class.
     pub fn acquireFrame(self: *FramePool, length: usize) ?Buffer {
         if (length <= standard_frame_bytes) {
             if (self.acquire(.frame, length)) |buffer| return buffer;
@@ -254,7 +239,6 @@ pub const FramePool = struct {
         return self.acquire(.large, length);
     }
 
-    /// Every slot, of every class.
     pub fn slotTotal(self: *const FramePool) usize {
         var total: usize = 0;
         for (&self.classes) |*slots| total += slots.count;
@@ -286,7 +270,7 @@ pub const FramePool = struct {
         if (header.pins == 0 and header.state == .released) self.free(header, buffer.base);
     }
 
-    /// Gives the slot back. Once for each `acquire`.
+    /// Once for each `acquire`.
     pub fn release(self: *FramePool, buffer: Buffer) void {
         const header = self.live(&buffer);
         assert(header.state == .held);
@@ -310,8 +294,8 @@ pub const FramePool = struct {
         assert(slots.free_count <= slots.count);
     }
 
-    /// Counts every slot by its state and proves the free lists hold exactly
-    /// the free slots. Walks the whole pool: for tests.
+    /// Counts every slot by its state and proves the free lists hold exactly the free slots. Walks
+    /// the whole pool: for tests.
     pub fn accounting(self: *const FramePool) Accounting {
         var result: Accounting = .{};
         for (&self.classes, 0..) |*slots, class| {

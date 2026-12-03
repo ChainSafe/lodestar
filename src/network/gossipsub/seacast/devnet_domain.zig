@@ -1,13 +1,11 @@
-//! The devnet stand-in for the payload's domain. The devnet bid commits no
-//! segment descriptor, so nothing on chain says which group a block's payload
-//! is: the first `groups_per_slot` groups seen for a live slot are taken as
-//! authentic, as pq-silver and Prysm's interim authority take them. Not for a
-//! network whose bids commit descriptors: there `payload.Domain` decides.
+//! The payload's domain on this binding. `committed`: `payload.Domain` decides.
+//! `devnet_first_seen`, the stand-in for devnets whose bids commit no segment descriptor: the first
+//! `groups_per_slot` groups seen for a live slot are taken as authentic, as pq-silver and Prysm's
+//! interim authority take them.
 //!
-//! A group is admitted before its first chunk's proof is checked. So that one
-//! peer does not spend a slot's admissions on groups that carry nothing, a
-//! node has one group of a slot admitted with no chunk proven at a time
-//! (`ChainMirror.admit`). A peer whose groups do pass their proofs, or as
+//! A group is admitted before its first chunk's proof is checked. So that one peer does not spend a
+//! slot's admissions on groups that carry nothing, a node has one group of a slot admitted with no
+//! chunk proven at a time (`ChainMirror.admit`). A peer whose groups do pass their proofs, or as
 //! many identities as a slot has places, can still take them all.
 
 const std = @import("std");
@@ -19,7 +17,6 @@ const GroupId = seacast.GroupId;
 const ValidationResult = seacast.ValidationResult;
 const payload = seacast.eth.payload;
 
-/// The payload's domain, by the operator's choice (`ChainMirror.Config.mode`).
 pub const Domain = struct {
     chain: *ChainMirror,
 

@@ -1,10 +1,10 @@
-//! Gossipsub's hand-over of what it receives for SEACAST to the binding: the
-//! messages of the segment topic and the control IDs that are SEACAST's. None of
-//! it enters the stock message path, and none is counted against the stock
-//! per-heartbeat IHAVE and IDONTWANT quotas: the node has its own limits.
+//! Gossipsub's hand-over of what it receives for SEACAST to the binding: the messages of the
+//! segment topic and the control IDs that are SEACAST's. None of it enters the stock message path,
+//! and none is counted against the stock per-heartbeat IHAVE and IDONTWANT quotas: the node has its
+//! own limits.
 //!
-//! An item is charged to the turn's work before anything is changed, so one
-//! refused for credits is offered again whole.
+//! An item is charged to the turn's work before anything is changed, so one refused for credits is
+//! offered again whole.
 
 const std = @import("std");
 const seacast = @import("seacast");
@@ -48,7 +48,6 @@ fn belowGossip(g: *Gossipsub, index: u16, now_ms: u64) bool {
     return g.peers.score(g.logical(index), now_ms) < g.options.score_params.gossip_threshold;
 }
 
-/// A message on a segment topic.
 pub fn message(g: *Gossipsub, binding: *Binding, index: u16, topic: u16, data: []const u8, turn: *Turn, peer: *Credits) Progress {
     const now = turn.now;
     if (topic != binding.topic or !g.overlay.subscribed(topic)) return .done;
@@ -65,8 +64,8 @@ pub fn message(g: *Gossipsub, binding: *Binding, index: u16, topic: u16, data: [
     return .done;
 }
 
-/// An IHAVE. Null: not on a segment topic, and the stock handler's. One on a segment topic
-/// the binding does not follow, as that of the fork digest before, is taken and not read.
+/// An IHAVE. Null: not on a segment topic, and the stock handler's. One on a segment topic the
+/// binding does not follow, as that of the fork digest before, is taken and not read.
 pub fn ihave(g: *Gossipsub, binding: *Binding, index: u16, item: protobuf.IHave, turn: *Turn, peer: *Credits) ?Progress {
     const now = turn.now;
     const match = g.overlay.namespace.lookup(item.topic) orelse return null;
@@ -106,8 +105,8 @@ pub fn iwant(g: *Gossipsub, binding: *Binding, index: u16, item: protobuf.IdList
     end(g, binding, index, now.nanos());
 }
 
-/// The IDs of an IDONTWANT that are SEACAST's. The stock handler passes them over. The
-/// list is charged before it is read, whatever its IDs are.
+/// The IDs of an IDONTWANT that are SEACAST's. The stock handler passes them over. The list is
+/// charged before it is read, whatever its IDs are.
 pub fn idontwant(g: *Gossipsub, binding: *Binding, index: u16, item: protobuf.IdList, turn: *Turn, peer: *Credits) Progress {
     const now = turn.now;
     const workspace = turn.workspace(peer);
@@ -128,14 +127,13 @@ pub fn idontwant(g: *Gossipsub, binding: *Binding, index: u16, item: protobuf.Id
     return .done;
 }
 
-/// `index`'s RPC has no more items.
 pub fn frameEnd(g: *Gossipsub, binding: *Binding, index: u16, now_ns: u64) void {
     const rpc = &(g.sessions.rows[index].io.rpc orelse return);
     if (rpc.seacast) binding.frameEnd(index, now_ns);
 }
 
-/// After `Binding.advance`: where the segment topic changed, the binding is told what
-/// gossipsub holds of every session on the topic it follows now.
+/// After `Binding.advance`: where the segment topic changed, the binding is told what gossipsub
+/// holds of every session on the topic it follows now.
 pub fn resync(g: *Gossipsub, binding: *Binding, now_ms: u64) void {
     if (!binding.takeResync()) return;
     const context = g.overlayContext(now_ms);
@@ -144,8 +142,8 @@ pub fn resync(g: *Gossipsub, binding: *Binding, now_ms: u64) void {
     }
 }
 
-/// The turn's end: the node's penalties go to the peers' scores, and what else it
-/// hands back to the binding.
+/// The turn's end: the node's penalties go to the peers' scores, and what else it hands back to the
+/// binding.
 pub fn drain(g: *Gossipsub, binding: *Binding) void {
     const bound = binding.node.config.capacities.max_penalties;
     for (0..bound + 1) |_| {
@@ -155,14 +153,15 @@ pub fn drain(g: *Gossipsub, binding: *Binding) void {
         switch (penalty.reason) {
             .invalid_chunk_level1 => g.peers.invalid(ref, binding.topic),
             .invalid_have_bitmap => g.peers.penalize(ref, .malformed_rpc),
-            // An ask its asker's own holding overtook: counted, not scored, as pq-silver and Prysm do.
+            // An ask its asker's own holding overtook: counted, not scored, as pq-silver and Prysm
+            // do.
             .asked_for_claimed_chunk => {},
         }
     } else unreachable;
     binding.drain();
-    // A payload that came whole on its own topic is not delivered again. One delivered
-    // here is a duplicate there while its verdict is awaited, and known there for good
-    // only once it is accepted (`Gossipsub.reportBody`, seacast-bindings.md 4).
+    // A payload that came whole on its own topic is not delivered again. One delivered here is a
+    // duplicate there while its verdict is awaited, and known there for good only once it is
+    // accepted (`Gossipsub.reportBody`, seacast-bindings.md 4).
     const now_ms = g.last_now_ms;
     binding.expireBodies(now_ms);
     for (0..binding.bodies.len + 1) |_| {
@@ -183,10 +182,9 @@ pub fn drain(g: *Gossipsub, binding: *Binding) void {
     } else unreachable;
 }
 
-/// Offers a decoded body to the application as a message of the whole payload's topic,
-/// with the deadline a message validated there has. One it has no room for waits, the
-/// body's slot with it, and is offered again each turn until the deadline of its first
-/// offer.
+/// Offers a decoded body to the application as a message of the whole payload's topic, with the
+/// deadline a message validated there has. One it has no room for waits, the body's slot with it,
+/// and is offered again each turn until the deadline of its first offer.
 fn offer(g: *Gossipsub, binding: *Binding, context: *anyopaque, deliver: *const fn (*anyopaque, *const Gossipsub.DecodedMessage) Gossipsub.Delivered, body: *binding_mod.Body, now_ms: u64) Gossipsub.Delivered {
     const name = g.overlay.topicString(body.topic);
     const canonical = topic_mod.parseCanonical(name) orelse return .ignored;
