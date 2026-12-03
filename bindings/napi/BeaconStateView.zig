@@ -199,7 +199,7 @@ pub fn forkName(self: *BeaconStateView) !js.String {
 pub fn forkSeq(self: *BeaconStateView) !js.Number {
     const cached_state = try self.acquireState();
     defer self.finishState();
-    return js.Number.from(@intFromEnum(cached_state.state.forkSeq()));
+    return js.Number.from(@backingInt(cached_state.state.forkSeq()));
 }
 
 pub fn epoch(self: *BeaconStateView) !js.Number {
@@ -865,6 +865,7 @@ pub fn getAllBalances(self: *BeaconStateView) !js.Array {
 }
 
 /// Get validators whose status is in the provided Set<string>.
+/// A validator matches by its status or by its general status (pending, active, exited, withdrawal).
 /// Arguments:
 /// - statuses: JS Set<string>
 /// - currentEpoch: Epoch (number)
@@ -878,16 +879,24 @@ pub fn getValidatorsByStatus(self: *BeaconStateView, statuses_set: js.Value, cur
     const set_value = statuses_set.toValue();
     const has_fn = try set_value.getNamedProperty("has");
 
+    var wanted: std.EnumSet(st.ValidatorStatus) = .empty;
+    for (std.enums.values(st.ValidatorStatus)) |status| {
+        const status_str = try env.createStringUtf8(status.toString());
+        const category_str = try env.createStringUtf8(status.category());
+        if (try (try env.callFunction(has_fn, set_value, .{status_str})).getValueBool() or
+            try (try env.callFunction(has_fn, set_value, .{category_str})).getValueBool())
+        {
+            wanted.insert(status);
+        }
+    }
+
     const validators = try cached_state.state.validatorsSlice(allocator);
     defer allocator.free(validators);
 
     const result = try env.createArray();
     var out_idx: u32 = 0;
     for (validators) |*validator| {
-        const status = st.getValidatorStatus(validator, current_epoch);
-        const status_str = try env.createStringUtf8(status.toString());
-        const has_result = try env.callFunction(has_fn, set_value, .{status_str});
-        if (try has_result.getValueBool()) {
+        if (wanted.contains(st.getValidatorStatus(validator, current_epoch))) {
             const v_napi = try sszValueToNapiValue(env, ct.phase0.Validator, validator);
             try result.setElement(out_idx, v_napi);
             out_idx += 1;
@@ -1363,10 +1372,10 @@ pub fn preVerifyBuilderDepositsPreGloas(
     const thread_pool = @import("blst.zig").state.thread_pool orelse return error.ThreadPoolNotInitialized;
     const result = try st.preVerifyBuilderDepositsPreGloas(js.io(), thread_pool, cached_state, limit, duration);
     const object = try js.env().createObject();
-    inline for (@typeInfo(@TypeOf(result)).@"struct".fields) |field| {
+    inline for (@typeInfo(@TypeOf(result)).@"struct".field_names) |field| {
         try object.setNamedProperty(
-            comptime snakeToCamel(field.name),
-            try js.env().createDouble(@floatFromInt(@field(result, field.name))),
+            comptime snakeToCamel(field),
+            try js.env().createDouble(@floatFromInt(@field(result, field))),
         );
     }
     return js_types.wrap(js_types.PreVerifyBuilderDepositsResult, object);
@@ -1410,7 +1419,11 @@ pub fn serializeToBytes(self: *BeaconStateView, output: js.Value, offset: js.Num
     const cached_state = try self.acquireState();
     defer self.finishState();
     const bytes_written = switch (cached_state.state.*) {
-        inline else => |state| try state.serializeIntoBytes(output_slice[off..]),
+        inline else => |state| blk: {
+            const size = try state.serializedSize();
+            if (output_slice.len - off < size) return error.OutputBufferTooSmall;
+            break :blk try state.serializeIntoBytes(output_slice[off..][0..size]);
+        },
     };
 
     return js.Number.from(bytes_written);
@@ -1447,7 +1460,9 @@ pub fn serializeValidatorsToBytes(self: *BeaconStateView, output: js.Value, offs
     const cached_state = try self.acquireState();
     defer self.finishState();
     var validators_view = try cached_state.state.validators();
-    const bytes_written = try validators_view.serializeIntoBytes(output_slice[off..]);
+    const size = try validators_view.serializedSize();
+    if (output_slice.len - off < size) return error.OutputBufferTooSmall;
+    const bytes_written = try validators_view.serializeIntoBytes(output_slice[off..][0..size]);
     return js.Number.from(bytes_written);
 }
 
@@ -1551,7 +1566,7 @@ pub fn stateTransition(
     ) catch |err| {
         if (diagnostics.detail) |*detail| {
             var buffer: [256]u8 = undefined;
-            const message = std.fmt.bufPrintSentinel(&buffer, "{f}", .{detail}, 0) catch return err;
+            const message = std.mem.printSentinel(&buffer, "{f}", .{detail}, 0) catch return err;
             try js.env().throwError(@errorName(err), message);
             return error.PendingException;
         }
@@ -1725,6 +1740,16 @@ pub fn canBuilderCoverBid(self: *BeaconStateView, builder_index: js.Number, bid_
     const amount = bid_amount.toSafeInteger() catch return error.InvalidBidAmount;
     return switch (cached_state.state.forkSeq()) {
         inline .gloas, .heze => |f| js.Boolean.from(try st.canBuilderCoverBid(f, cached_state.state.castToFork(f), index, amount)),
+        else => error.InvalidAtFork,
+    };
+}
+
+pub fn getBuilderBidLimit(self: *BeaconStateView, builder_index: js.Number) !js.Number {
+    const cached_state = try self.acquireState();
+    defer self.finishState();
+    const index = builder_index.toSafeInteger() catch return error.InvalidBuilderIndex;
+    return switch (cached_state.state.forkSeq()) {
+        inline .gloas, .heze => |f| js.Number.from(try st.getBuilderBidLimit(f, cached_state.state.castToFork(f), index)),
         else => error.InvalidAtFork,
     };
 }
@@ -1944,7 +1969,7 @@ fn parseAttestationRewardFilters(allocator: std.mem.Allocator, value: ?js.Value)
             const hex = if (std.mem.startsWith(u8, text, "0x")) text[2..] else text;
             if (hex.len % 2 != 0) {
                 var buffer: [96]u8 = undefined;
-                const message = try std.fmt.bufPrintZ(&buffer, "hex string length {d} must be multiple of 2", .{hex.len});
+                const message = try std.mem.printSentinel(&buffer, "hex string length {d} must be multiple of 2", .{hex.len}, 0);
                 try js.env().throwError("INVALID_ARGUMENT", message);
                 return error.InvalidPubkeyHex;
             }
@@ -2089,10 +2114,8 @@ pub fn getExpectedWithdrawals(self: *BeaconStateView) !js.Value {
     const env = js.env();
     const cached_state = try self.acquireState();
     defer self.finishState();
-    const allocator = cached_state.allocator;
     const fork_seq = cached_state.state.forkSeq();
 
-    // We also check this within the native fn itself but this lets us avoid allocating an `AutoHashMap` early.
     if (fork_seq.lt(.capella)) {
         return throwNullAs(js.Value, "INVALID_FORK", "getExpectedWithdrawals only supported capella+");
     }
@@ -2102,9 +2125,6 @@ pub fn getExpectedWithdrawals(self: *BeaconStateView) !js.Value {
         .withdrawals = ct.capella.Withdrawals.Type.initBuffer(&withdrawals_buf),
     };
 
-    var withdrawal_balances = std.AutoHashMap(ct.primitive.ValidatorIndex.Type, usize).init(allocator);
-    defer withdrawal_balances.deinit();
-
     switch (fork_seq) {
         inline .capella, .deneb, .electra, .fulu, .gloas, .heze => |f| {
             try st.getExpectedWithdrawals(
@@ -2112,7 +2132,6 @@ pub fn getExpectedWithdrawals(self: *BeaconStateView) !js.Value {
                 cached_state.epoch_cache,
                 cached_state.state.castToFork(f),
                 &withdrawals_result,
-                &withdrawal_balances,
             );
         },
         else => unreachable,

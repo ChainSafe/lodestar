@@ -149,7 +149,7 @@ test "processAttestationsAltair should set Gloas participation past the unfolded
             is_attester[validator_index] = true;
         }
     }
-    const late_attester = std.mem.indexOfScalar(bool, is_attester[second_leaf_start..], true);
+    const late_attester = std.mem.findScalar(bool, is_attester[second_leaf_start..], true);
     try std.testing.expect(late_attester != null);
 
     // A clone shares participation nodes, so editing the state must leave the clone unchanged.
@@ -174,7 +174,7 @@ test "processAttestationsAltair should set Gloas participation past the unfolded
     const participation = try state.currentEpochParticipation();
     const values = try participation.getAll(allocator);
     defer allocator.free(values);
-    const first_attester = std.mem.indexOfScalar(bool, &is_attester, true).?;
+    const first_attester = std.mem.findScalar(bool, &is_attester, true).?;
     const flags = values[first_attester];
     const source_and_target = (1 << c.TIMELY_SOURCE_FLAG_INDEX) | (1 << c.TIMELY_TARGET_FLAG_INDEX);
     try std.testing.expectEqual(source_and_target, flags & source_and_target);
@@ -183,7 +183,7 @@ test "processAttestationsAltair should set Gloas participation past the unfolded
     for (is_attester) |attester| try expected.append(allocator, if (attester) flags else 0);
     try std.testing.expectEqualSlices(u8, expected.items, values);
     var expected_root: [32]u8 = undefined;
-    try ct.gloas.EpochParticipation.hashTreeRoot(allocator, &expected, &expected_root);
+    try ct.gloas.EpochParticipation.hashTreeRoot(&expected, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, try participation.hashTreeRoot());
 
     const original_participation = try original.castToFork(.gloas).currentEpochParticipation();

@@ -111,7 +111,7 @@ Contributing to tests:
 ## Zig and Native Bindings
 
 Zig modules live in `src/`, and the Node.js addon, wrappers, and binding tests live in
-`bindings/`. Use Zig 0.16.0.
+`bindings/`. Use Zig 0.17.1.
 Run Zig commands from the repository root. The native package uses the root pnpm
 lockfile and shared monorepo version.
 
@@ -121,7 +121,7 @@ Run the tests relevant to your changes, for example:
 
 ```sh
 zig build test:ssz
-zig build test:ssz -Dtest:ssz.filters="my full test name"
+zig build test:ssz -Dssz.filters="my full test name"
 zig fmt --check .
 zig build test:tidy
 ```

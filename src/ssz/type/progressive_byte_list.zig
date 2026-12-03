@@ -1,5 +1,6 @@
 const std = @import("std");
 const hexToBytes = @import("hex").hexToBytes;
+const hasOxPrefix = @import("hex").hasOxPrefix;
 const hexByteLen = @import("hex").hexByteLen;
 const hexLenFromBytes = @import("hex").hexLenFromBytes;
 const bytesToHex = @import("hex").bytesToHex;
@@ -56,6 +57,7 @@ pub fn ProgressiveByteListType(comptime _opts: TypeOpts) type {
                 .string => |v| v,
                 else => return error.InvalidJson,
             };
+            if (!hasOxPrefix(hex_bytes)) return error.InvalidJson;
             const len = hexByteLen(hex_bytes);
             if (len > limit) return error.LengthOverLimit;
 

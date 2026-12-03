@@ -7,7 +7,9 @@ import {BuilderStatus, ssz} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
 import {Bidder, PayloadAttributesEvent} from "../../../src/services/bidder.js";
 import {BidLedger} from "../../../src/services/bidLedger.js";
+import {ProportionalBidPolicy} from "../../../src/services/bidPolicy.js";
 import {BuilderSigner} from "../../../src/services/builderSigner.js";
+import {HeadTracker} from "../../../src/services/headTracker.js";
 import {PayloadStore} from "../../../src/services/payloadStore.js";
 import {ProposerPreferencesTracker} from "../../../src/services/proposerPreferencesTracker.js";
 import {getApiClientStub, mockApiResponse} from "../utils/apiStub.js";
@@ -32,6 +34,7 @@ describe("Bidder", () => {
   let payloadSource: ReturnType<typeof getPayloadSourceStub>;
   let payloadStore: PayloadStore;
   let proposerPreferencesTracker: ProposerPreferencesTracker;
+  let headTracker: HeadTracker;
   let controller: AbortController;
 
   beforeEach(() => {
@@ -50,6 +53,7 @@ describe("Bidder", () => {
     });
     payloadStore = new PayloadStore();
     proposerPreferencesTracker = new ProposerPreferencesTracker();
+    headTracker = new HeadTracker();
     controller = new AbortController();
   });
 
@@ -74,6 +78,7 @@ describe("Bidder", () => {
         publicKey: secretKey.toPublicKey(),
       }),
       proposerPreferencesTracker,
+      headTracker,
       payloadStore,
       payloadSource,
       signal: controller.signal,
@@ -148,6 +153,66 @@ describe("Bidder", () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {valueWei: 0n, expectedGwei: 0},
+    {valueWei: 1n, expectedGwei: 1},
+    {valueWei: 999_999_999n, expectedGwei: 1},
+    {valueWei: 1_000_000_000n, expectedGwei: 1},
+    {valueWei: 1_000_000_001n, expectedGwei: 2},
+    {valueWei: 6_329_500_415_070_042n, expectedGwei: 6_329_501},
+  ])("rounds a payload value of $valueWei wei up to $expectedGwei gwei", async ({valueWei, expectedGwei}) => {
+    addProposerPreferences();
+    payloadSource.getPayload.mockResolvedValue({
+      ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),
+      fork: ForkName.gloas,
+      executionPayloadValue: valueWei,
+    });
+    const computeValue = vi.spyOn(ProportionalBidPolicy.prototype, "computeValue");
+    const {bidder} = createBidder();
+
+    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(msToDeadline);
+    await bidding;
+
+    expect(computeValue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({payloadValueGwei: expectedGwei}));
+    computeValue.mockRestore();
+  });
+
+  it("passes the proposal slot to the bid policy", async () => {
+    addProposerPreferences();
+    const computeValue = vi.spyOn(ProportionalBidPolicy.prototype, "computeValue");
+    const {bidder} = createBidder();
+
+    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(msToDeadline);
+    await bidding;
+
+    expect(computeValue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({slot}));
+    computeValue.mockRestore();
+  });
+
+  it("takes the dependent root from the tracked parent head instead of fetching proposer duties", async () => {
+    addProposerPreferences();
+    headTracker.onHead({
+      slot: 0,
+      block: toRootHex(parentBlockRoot),
+      state: toRootHex(Buffer.alloc(32, 1)),
+      payloadStatus: "full",
+      epochTransition: false,
+      currentEpochDependentRoot: dependentRoot,
+      nextEpochDependentRoot: toRootHex(Buffer.alloc(32, 8)),
+      executionOptimistic: false,
+    });
+    const {bidder} = createBidder();
+
+    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(msToDeadline);
+    await bidding;
+
+    expect(api.validator.getProposerDutiesV2).not.toHaveBeenCalled();
+    expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
+  });
+
   it("bids once for repeated payload attributes of the same parent", async () => {
     addProposerPreferences();
     const {bidder} = createBidder();
@@ -187,6 +252,28 @@ describe("Bidder", () => {
     await bidding;
 
     expect(payloadSource.getPayload).toHaveBeenCalledOnce();
+    expect(api.beacon.publishExecutionPayloadBid).not.toHaveBeenCalled();
+    expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(false);
+  });
+
+  it("does not bid while the beacon node head is optimistic", async () => {
+    addProposerPreferences();
+    headTracker.onHead({
+      slot: 0,
+      block: toRootHex(parentBlockRoot),
+      state: toRootHex(Buffer.alloc(32, 1)),
+      payloadStatus: "full",
+      epochTransition: false,
+      currentEpochDependentRoot: dependentRoot,
+      nextEpochDependentRoot: toRootHex(Buffer.alloc(32, 8)),
+      executionOptimistic: true,
+    });
+    const {bidder, ledger} = createBidder();
+
+    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(msToDeadline);
+    await bidding;
+
     expect(api.beacon.publishExecutionPayloadBid).not.toHaveBeenCalled();
     expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(false);
   });

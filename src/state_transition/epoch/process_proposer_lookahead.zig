@@ -1,5 +1,4 @@
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const ssz = @import("consensus_types");
 const preset = @import("preset").preset;
 const c = @import("constants");
@@ -35,7 +34,6 @@ pub fn startProposerLookaheadShuffling(
 
 pub fn processProposerLookahead(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     io: std.Io,
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
@@ -48,8 +46,7 @@ pub fn processProposerLookahead(
     const last_epoch_start = (lookahead_epochs - 1) * preset.SLOTS_PER_EPOCH;
 
     // Shift out proposers in the first epoch
-    std.mem.copyForwards(
-        ValidatorIndex,
+    @memmove(
         proposer_lookahead[0..last_epoch_start],
         proposer_lookahead[preset.SLOTS_PER_EPOCH..],
     );
@@ -67,12 +64,15 @@ pub fn processProposerLookahead(
     var seed: [32]u8 = undefined;
     try getSeed(fork, state, new_epoch, c.DOMAIN_BEACON_PROPOSER, &seed);
 
-    var eligible_proposers: std.ArrayList(u32) = .empty;
-    defer eligible_proposers.deinit(allocator);
+    const eligible_proposers = epoch_transition_cache.index_scratch;
+    var eligible_len: usize = 0;
     if (comptime fork.gte(.gloas)) {
-        try eligible_proposers.ensureTotalCapacity(allocator, active_indices.len);
+        std.debug.assert(eligible_proposers.len >= active_indices.len);
         for (active_indices) |index| {
-            if (epoch_transition_cache.flags[index] & FLAG_UNSLASHED != 0) eligible_proposers.appendAssumeCapacity(index);
+            if (epoch_transition_cache.flags[index] & FLAG_UNSLASHED != 0) {
+                eligible_proposers[eligible_len] = index;
+                eligible_len += 1;
+            }
         }
     }
 
@@ -81,7 +81,7 @@ pub fn processProposerLookahead(
         io,
         seed,
         new_epoch,
-        if (comptime fork.gte(.gloas)) eligible_proposers.items else active_indices,
+        if (comptime fork.gte(.gloas)) eligible_proposers[0..eligible_len] else active_indices,
         effective_balance_increments,
         proposer_lookahead[last_epoch_start..],
     );
@@ -96,7 +96,7 @@ pub fn processProposerLookahead(
         }
         const shuffling_active_indices = try epoch_cache.allocator.alloc(u32, active_indices.len);
         errdefer epoch_cache.allocator.free(shuffling_active_indices);
-        std.mem.copyForwards(u32, shuffling_active_indices, active_indices);
+        @memmove(shuffling_active_indices, active_indices);
         break :blk try computeEpochShufflingForFork(
             fork,
             epoch_cache.allocator,
