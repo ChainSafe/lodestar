@@ -1276,7 +1276,7 @@ pub const Store = struct {
                 for (payload_attestations) |*payload_attestation| {
                     const data = &payload_attestation.data;
                     var ptc: ForkTypes(fork).PayloadTimelinessCommittee.Type = undefined;
-                    try state_transition.getPayloadTimelinessCommittee(fork, self.config, state, data.slot, &ptc);
+                    try state_transition.getPayloadTimelinessCommittee(fork, self.config, state, data.slot, &ptc, null);
                     var message: PtcMessage = .{
                         .block = undefined,
                         .positions = .empty,
