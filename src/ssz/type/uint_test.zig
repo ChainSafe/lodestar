@@ -55,14 +55,12 @@ test "UintType - sanity" {
     var u_decoded = Uint8.default_value;
     try Uint8.deserializeFromBytes(&u_buf, &u_decoded);
 
-    // Deserialize "255" into u;
     const input_json = "\"255\"";
     const allocator = std.testing.allocator;
     var json = std.json.Scanner.initCompleteInput(allocator, input_json);
     defer json.deinit();
     try Uint8.deserializeFromJson(&json, &u);
 
-    // Serialize u into "255"
     var aw: std.Io.Writer.Allocating = .init(allocator);
     defer aw.deinit();
     var write_stream: std.json.Stringify = .{ .writer = &aw.writer };
@@ -77,131 +75,31 @@ test "UintType - sanity" {
     try std.testing.expectEqualSlices(u8, input_json, output);
 }
 
-// Refer to https://github.com/ChainSafe/ssz/blob/f5ed0b457333749b5c3f49fa5eafa096a725f033/packages/ssz/test/unit/byType/uint/valid.test.ts#L4-L135
-test "UintType(8) - 0x00" {
-    try testFixed(
-        std.testing.allocator,
-        UintType(8),
-        0,
-        &[_]u8{0x00},
-        &[_]u8{0x00} ++ [_]u8{0x00} ** 31,
-    );
-}
+test "UintType - roundtrip and default_root across widths" {
+    const allocator = std.testing.allocator;
+    const cases = .{
+        .{ UintType(8), @as(u8, 0), [_]u8{0x00}, [_]u8{0x00} ** 32 },
+        .{ UintType(8), @as(u8, 255), [_]u8{0xff}, [_]u8{0xff} ++ [_]u8{0x00} ** 31 },
+        .{ UintType(16), @as(u16, 256), [_]u8{ 0x00, 0x01 }, [_]u8{ 0x00, 0x01 } ++ [_]u8{0x00} ** 30 },
+        .{ UintType(16), @as(u16, 65535), [_]u8{ 0xff, 0xff }, [_]u8{ 0xff, 0xff } ++ [_]u8{0x00} ** 30 },
+        .{ UintType(32), @as(u32, 0), [_]u8{ 0x00, 0x00, 0x00, 0x00 }, [_]u8{0x00} ** 32 },
+        .{ UintType(32), @as(u32, 4294967295), [_]u8{ 0xff, 0xff, 0xff, 0xff }, [_]u8{ 0xff, 0xff, 0xff, 0xff } ++ [_]u8{0x00} ** 28 },
+        .{ UintType(64), @as(u64, 100000), [_]u8{ 0xa0, 0x86, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 }, [_]u8{ 0xa0, 0x86, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 } ++ [_]u8{0x00} ** 24 },
+        .{ UintType(64), @as(u64, std.math.maxInt(u64)), [_]u8{0xff} ** 8, [_]u8{0xff} ** 8 ++ [_]u8{0x00} ** 24 },
+        .{ UintType(128), @as(u128, 0x01), [_]u8{0x01} ++ [_]u8{0x00} ** 15, [_]u8{0x01} ++ [_]u8{0x00} ** 31 },
+        .{ UintType(128), @as(u128, std.math.maxInt(u128)), [_]u8{0xff} ** 16, [_]u8{0xff} ** 16 ++ [_]u8{0x00} ** 16 },
+        .{ UintType(256), @as(u256, 0xaabb), [_]u8{ 0xbb, 0xaa } ++ [_]u8{0x00} ** 30, [_]u8{ 0xbb, 0xaa } ++ [_]u8{0x00} ** 30 },
+        .{ UintType(256), @as(u256, std.math.maxInt(u256)), [_]u8{0xff} ** 32, [_]u8{0xff} ** 32 },
+    };
 
-test "UintType(8) - 0xff" {
-    try testFixed(
-        std.testing.allocator,
-        UintType(8),
-        255,
-        &[_]u8{0xff},
-        &[_]u8{0xff} ++ [_]u8{0x00} ** 31,
-    );
-}
+    inline for (cases) |tc| {
+        const expected_serialized = tc[2];
+        const expected_root = tc[3];
+        try testFixed(allocator, tc[0], tc[1], &expected_serialized, &expected_root);
+    }
 
-test "UintType(16) - 2^8" {
-    try testFixed(
-        std.testing.allocator,
-        UintType(16),
-        256,
-        &[_]u8{ 0x00, 0x01 },
-        &[_]u8{ 0x00, 0x01 } ++ [_]u8{0x00} ** 30,
-    );
-}
-
-test "UintType(16) - 0xffff" {
-    try testFixed(
-        std.testing.allocator,
-        UintType(16),
-        65535,
-        &[_]u8{ 0xff, 0xff },
-        &[_]u8{ 0xff, 0xff } ++ [_]u8{0x00} ** 30,
-    );
-}
-
-test "UintType(32) - 0x00000000" {
-    try testFixed(
-        std.testing.allocator,
-        UintType(32),
-        0,
-        &[_]u8{ 0x00, 0x00, 0x00, 0x00 },
-        &[_]u8{ 0x00, 0x00, 0x00, 0x00 } ++ [_]u8{0x00} ** 28,
-    );
-}
-
-test "UintType(32) - 0xffffffff" {
-    try testFixed(
-        std.testing.allocator,
-        UintType(32),
-        4294967295,
-        &[_]u8{ 0xff, 0xff, 0xff, 0xff },
-        &[_]u8{ 0xff, 0xff, 0xff, 0xff } ++ [_]u8{0x00} ** 28,
-    );
-}
-
-test "UintType(64) - 100000" {
-    try testFixed(
-        std.testing.allocator,
-        UintType(64),
-        100000,
-        &[_]u8{ 0xa0, 0x86, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 },
-        &[_]u8{ 0xa0, 0x86, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 } ++ [_]u8{0x00} ** 24,
-    );
-}
-
-test "UintType(64) - max" {
-    try testFixed(
-        std.testing.allocator,
-        UintType(64),
-        18446744073709551615,
-        &[_]u8{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff },
-        &[_]u8{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff } ++ [_]u8{0x00} ** 24,
-    );
-}
-
-test "UintType(128) - 0x01" {
-    try testFixed(
-        std.testing.allocator,
-        UintType(128),
-        0x01,
-        &[_]u8{0x01} ++ [_]u8{0x00} ** 15,
-        &[_]u8{0x01} ++ [_]u8{0x00} ** 31,
-    );
-}
-
-test "UintType(128) - max" {
-    try testFixed(
-        std.testing.allocator,
-        UintType(128),
-        0xffffffffffffffffffffffffffffffff,
-        &[_]u8{0xff} ** 16,
-        &[_]u8{0xff} ** 16 ++ [_]u8{0x00} ** 16,
-    );
-}
-
-test "UintType(256) - 0xaabb" {
-    try testFixed(
-        std.testing.allocator,
-        UintType(256),
-        0xaabb,
-        &[_]u8{ 0xbb, 0xaa } ++ [_]u8{0x00} ** 30,
-        &[_]u8{ 0xbb, 0xaa } ++ [_]u8{0x00} ** 30,
-    );
-}
-
-test "UintType(256) - max" {
-    try testFixed(
-        std.testing.allocator,
-        UintType(256),
-        0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,
-        &[_]u8{0xff} ** 32,
-        &[_]u8{0xff} ** 32,
-    );
-}
-
-test "UintType - default_root" {
     const Uint16 = UintType(16);
     var expected_root: [32]u8 = undefined;
-
     try Uint16.hashTreeRoot(&Uint16.default_value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &Uint16.default_root);
 }
