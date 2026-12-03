@@ -22,7 +22,7 @@ test "post-Electra attestation count and byte limits accommodate the same slot b
     for ([_]u32{ 0, 1_000_000, std.math.maxInt(u32) }) |validators| {
         const budgets = limits.queueLimits(validators);
         try limits.validate(&budgets);
-        const att = budgets[@intFromEnum(limits.Kind.beacon_attestation)];
+        const att = budgets[@backingInt(limits.Kind.beacon_attestation)];
         try std.testing.expect(att.bytes >= att.items * (limits.single_attestation_bytes + limits.context_max));
     }
 }

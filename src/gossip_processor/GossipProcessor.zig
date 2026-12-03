@@ -22,7 +22,7 @@ const SourceUsage = struct {
 const Groups = @import("groups.zig").Groups;
 const Dependencies = @import("dependencies.zig").Dependencies;
 const none = lists.none;
-const state_count = @typeInfo(State).@"enum".fields.len;
+const state_count = @typeInfo(State).@"enum".field_names.len;
 const metadata_mod = @import("metadata.zig");
 pub const AttestationDataBytes = metadata_mod.AttestationDataBytes;
 pub const Kind = policy.Kind;
@@ -134,7 +134,7 @@ pub fn init(backing: std.mem.Allocator, limits: policy.Limits, seed: u64) !Gossi
     const cells = try backing.alloc(Cell, capacity);
     errdefer backing.free(cells);
     @memset(cells, .{});
-    var groups = try Groups.init(backing, limits[@intFromEnum(Kind.beacon_attestation)].items);
+    var groups = try Groups.init(backing, limits[@backingInt(Kind.beacon_attestation)].items);
     errdefer groups.deinit(backing);
     var dependencies = try Dependencies.init(backing, capacity);
     errdefer dependencies.deinit(backing);
@@ -157,8 +157,8 @@ pub fn init(backing: std.mem.Allocator, limits: policy.Limits, seed: u64) !Gossi
             k += 1;
             end += limits[k].items;
         }
-        cell.kind = @enumFromInt(k);
-        self.queues[k][@intFromEnum(State.free)].append(cells, "state_link", @intCast(i));
+        cell.kind = @fromBackingInt(@intCast(k));
+        self.queues[k][@backingInt(State.free)].append(cells, "state_link", @intCast(i));
     }
     return self;
 }
@@ -176,10 +176,10 @@ pub fn deinit(self: *GossipProcessor) void {
     self.sources.deinit(self.backing);
 }
 fn queue(self: *GossipProcessor, kind: Kind, state: State) *lists.List {
-    return &self.queues[@intFromEnum(kind)][@intFromEnum(state)];
+    return &self.queues[@backingInt(kind)][@backingInt(state)];
 }
 fn queueValue(self: *const GossipProcessor, kind: Kind, state: State) lists.List {
-    return self.queues[@intFromEnum(kind)][@intFromEnum(state)];
+    return self.queues[@backingInt(kind)][@backingInt(state)];
 }
 fn token(self: *const GossipProcessor, index: u32) Token {
     return .{ .index = @intCast(index), .generation = self.cells[index].generation };
@@ -206,7 +206,7 @@ pub const Input = struct {
 };
 
 fn reject(self: *GossipProcessor, kind: Kind, reason: DropReason) bool {
-    self.drops[@intFromEnum(kind)].getPtr(reason).* +|= 1;
+    self.drops[@backingInt(kind)].getPtr(reason).* +|= 1;
     return false;
 }
 
@@ -218,7 +218,7 @@ fn slotRejection(metadata: *const metadata_mod.Metadata, kind: Kind, deneb: bool
 /// The adapter supplies serialized ingress time and a common validation timeout.
 pub fn admit(self: *GossipProcessor, input: Input) !bool {
     const kind = input.kind;
-    const k = @intFromEnum(kind);
+    const k = @backingInt(kind);
     if (self.closed) return false;
     if (input.now >= input.deadline) return self.reject(kind, .expired);
     if (input.bytes.len > payload_max or input.context.len > policy.context_max) return self.reject(kind, .oversized);
@@ -299,7 +299,7 @@ pub fn admit(self: *GossipProcessor, input: Input) !bool {
 fn transition(self: *GossipProcessor, index: u32, state: State) void {
     const cell = &self.cells[index];
     const previous = cell.state;
-    const k = @intFromEnum(cell.kind);
+    const k = @backingInt(cell.kind);
     if (previous == .queued) {
         if (cell.group_index != none) self.groups.leave(self.cells, index, self.last_now) else self.ready[k].remove(self.cells, "ready_link", index);
     }
@@ -324,13 +324,13 @@ fn transition(self: *GossipProcessor, index: u32, state: State) void {
     }
 }
 fn releasePayload(self: *GossipProcessor, cell: *Cell) void {
-    self.used_bytes[@intFromEnum(cell.kind)] -= cell.input.len;
+    self.used_bytes[@backingInt(cell.kind)] -= cell.input.len;
     self.backing.free(cell.input);
     cell.input = &.{};
 }
 fn releaseExecution(self: *GossipProcessor, cell: *Cell) void {
     if (!cell.executing) return;
-    const k = @intFromEnum(cell.kind);
+    const k = @backingInt(cell.kind);
     self.executing_items[k] -= 1;
     self.executing_bytes[k] -= cell.execution_bytes;
     cell.executing = false;
@@ -342,8 +342,8 @@ pub fn retire(self: *GossipProcessor, handle: Token) void {
     self.releasePayload(cell);
     self.releaseExecution(cell);
     self.transition(handle.index, .free);
-    self.ages[@intFromEnum(cell.kind)].remove(self.cells, "age_link", handle.index);
-    const k = @intFromEnum(cell.kind);
+    self.ages[@backingInt(cell.kind)].remove(self.cells, "age_link", handle.index);
+    const k = @backingInt(cell.kind);
     self.used_bytes[k] -= cell.context.len;
     self.backing.free(cell.context);
     const usage = self.sources.getPtr(cell.peer).?;
@@ -452,7 +452,7 @@ fn discard(self: *GossipProcessor, cell: *Cell, reason: DropReason) void {
 fn recordDrop(self: *GossipProcessor, cell: *const Cell, reason: DropReason) void {
     _ = self.reject(cell.kind, reason);
     if (cell.wait_for) |target| {
-        const stats = self.wait_stats[@intFromEnum(cell.kind)].getPtr(target);
+        const stats = self.wait_stats[@backingInt(cell.kind)].getPtr(target);
         switch (reason) {
             .wait_limit => stats.limited +|= 1,
             .expired, .past_slot, .future_slot, .dependency_window => {
@@ -477,12 +477,12 @@ pub const Claim = struct { items: usize = batch_max, bytes: usize = batch_bytes,
 /// Whether the kind's execution limits admit `cell`.
 fn executable(self: *const GossipProcessor, cell: *const Cell) bool {
     const execution = &self.execution;
-    const k = @intFromEnum(cell.kind);
+    const k = @backingInt(cell.kind);
     // A single item may exceed its lane share. It then runs alone, within the per-message limit.
     return self.executing_items[k] < execution[k].items and (self.executing_items[k] == 0 or cell.input.len <= execution[k].bytes -| self.executing_bytes[k]);
 }
 fn nextKind(self: *const GossipProcessor, kind: Kind) u32 {
-    const ready = self.ready[@intFromEnum(kind)];
+    const ready = self.ready[@backingInt(kind)];
     const index = if (policy.newestFirst(kind)) ready.tail else ready.head;
     if (kind != .beacon_attestation or self.groups.ready.tail == none) return index;
     const group = self.groups.rows[self.groups.ready.tail].members.tail;
@@ -538,8 +538,8 @@ fn append(self: *GossipProcessor, batch: *Batch, index: u32, size: *usize, limit
     self.transition(index, .copying);
     cell.executing = true;
     cell.execution_bytes = cell.input.len;
-    self.executing_items[@intFromEnum(cell.kind)] += 1;
-    self.executing_bytes[@intFromEnum(cell.kind)] += cell.input.len;
+    self.executing_items[@backingInt(cell.kind)] += 1;
+    self.executing_bytes[@backingInt(cell.kind)] += cell.input.len;
     batch.tokens[batch.len] = self.token(index);
     batch.len += 1;
     return true;
@@ -576,7 +576,7 @@ pub fn classify(self: *GossipProcessor, handle: Token, decision: Decision) bool 
         self.transition(handle.index, .needs_check);
         return true;
     }
-    const k = @intFromEnum(cell.kind);
+    const k = @backingInt(cell.kind);
     const target: ?WaitFor = switch (decision) {
         .ready => null,
         .await_block => .block,
@@ -641,7 +641,7 @@ pub fn take(self: *GossipProcessor, handle: Token) struct { data: []const u8, co
     assert(cell.state == .copying);
     const data = cell.input;
     const context = cell.context;
-    self.used_bytes[@intFromEnum(cell.kind)] -= data.len + context.len;
+    self.used_bytes[@backingInt(cell.kind)] -= data.len + context.len;
     cell.input = &.{};
     cell.context = &.{};
     return .{ .data = data, .context = context };

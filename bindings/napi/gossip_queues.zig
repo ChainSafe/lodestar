@@ -351,7 +351,7 @@ fn snapshot(id: u32, kind: Processor.Kind) !std.ArrayList(Snapshot) {
     const table = &(try lookup(id, true)).table;
     var list: std.ArrayList(Snapshot) = .empty;
     errdefer freeSnapshot(&list);
-    const queue = table.queues[@intFromEnum(kind)][@intFromEnum(Processor.State.queued)];
+    const queue = table.queues[@backingInt(kind)][@backingInt(Processor.State.queued)];
     try list.ensureTotalCapacity(alloc, queue.len);
     var index = queue.head;
     for (0..queue.len) |_| {
@@ -391,7 +391,7 @@ pub fn stats(id_arg: js.Number) !js.Value {
         const key_count = groups.ready.len + groups.timer_count;
         for (std.enums.values(Processor.Kind), 0..) |kind, k| {
             rows[k] = .{
-                .queued = table.queues[k][@intFromEnum(Processor.State.queued)].len,
+                .queued = table.queues[k][@backingInt(Processor.State.queued)].len,
                 .executing = table.executing_items[k],
                 .keys = if (kind == .beacon_attestation) key_count else 1,
                 .drops = table.drops[k],
@@ -414,11 +414,11 @@ pub fn stats(id_arg: js.Number) !js.Value {
     defer alloc.free(ages);
     const env = js.env();
     const topics = try env.createObject();
-    inline for (std.meta.fields(Processor.Kind), 0..) |topic, k| {
+    inline for (@typeInfo(Processor.Kind).@"enum".field_names, 0..) |topic, k| {
         const obj = try env.createObject();
         inline for (.{ "queued", "executing", "keys" }) |name| try obj.setNamedProperty(name, js.Number.from(@field(rows[k], name)).val);
         const drops = try env.createObject();
-        inline for (std.meta.fields(Processor.DropReason)) |r| try drops.setNamedProperty(r.name, js.Number.from(rows[k].drops.get(@enumFromInt(r.value))).val);
+        inline for (comptime std.enums.values(Processor.DropReason)) |r| try drops.setNamedProperty(@tagName(r), js.Number.from(rows[k].drops.get(r)).val);
         try obj.setNamedProperty("drops", drops);
         inline for (std.enums.values(Processor.WaitFor)) |target| {
             const waits = try env.createObject();
@@ -428,7 +428,7 @@ pub fn stats(id_arg: js.Number) !js.Value {
             try waits.setNamedProperty("expireSeconds", js.Number.from(@as(f64, @floatFromInt(stats_row.expire_ms)) / 1000).val);
             try obj.setNamedProperty(@tagName(target), waits);
         }
-        try topics.setNamedProperty(topic.name, obj);
+        try topics.setNamedProperty(topic, obj);
     }
     const js_ages = try js.Uint32Array.alloc(ages.len);
     @memcpy(try js_ages.toSlice(), ages);

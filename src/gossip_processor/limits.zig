@@ -18,7 +18,7 @@ pub const Kind = enum(u8) {
     proposer_preferences,
     inclusion_list,
 };
-pub const kind_count = @typeInfo(Kind).@"enum".fields.len;
+pub const kind_count = @typeInfo(Kind).@"enum".field_names.len;
 pub const capacity_max = 65535;
 pub const context_max = 1024;
 pub const single_attestation_bytes: u32 = @import("consensus_types").electra.SingleAttestation.fixed_size;
@@ -48,8 +48,8 @@ comptime {
     std.debug.assert(priority.len == kind_count);
     var seen = std.StaticBitSet(kind_count).empty;
     for (priority) |kind| {
-        std.debug.assert(!seen.isSet(@intFromEnum(kind)));
-        seen.set(@intFromEnum(kind));
+        std.debug.assert(!seen.isSet(@backingInt(kind)));
+        seen.set(@backingInt(kind));
     }
 }
 
@@ -94,14 +94,14 @@ pub const plan: [kind_count]Plan = blk: {
         .{ Kind.proposer_preferences, 128, 1, 1, 1 },
         .{ Kind.inclusion_list, 128, 2, 2, 1 },
     };
-    for (entries) |entry| result[@intFromEnum(entry[0])] = .{ .items = entry[1], .mib = entry[2], .execution_items = entry[3], .execution_bytes = entry[4] };
+    for (entries) |entry| result[@backingInt(entry[0])] = .{ .items = entry[1], .mib = entry[2], .execution_items = entry[3], .execution_bytes = entry[4] };
     break :blk result;
 };
 
 pub fn queueLimits(validators: u32) Limits {
     var result: Limits = undefined;
     for (plan, &result) |entry, *limit| limit.* = .{ .items = entry.items, .bytes = entry.mib * 1024 * 1024 };
-    const att = &result[@intFromEnum(Kind.beacon_attestation)];
+    const att = &result[@backingInt(Kind.beacon_attestation)];
     const remaining = capacity_max - (items(&result) - att.items);
     const slots = @import("preset").preset.SLOTS_PER_EPOCH;
     const expected = std.math.divCeil(u64, @as(u64, validators) * 11, slots * 10) catch unreachable;

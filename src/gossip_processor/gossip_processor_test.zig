@@ -30,12 +30,12 @@ test "block notification during dependency check retries and late report cannot 
     table.finish(&batch);
     table.expire(100);
     try std.testing.expect(!table.complete(batch.tokens[0], 101, false));
-    try std.testing.expectEqual(1, table.drops[@intFromEnum(Processor.Kind.beacon_attestation)].get(.expired));
+    try std.testing.expectEqual(1, table.drops[@backingInt(Processor.Kind.beacon_attestation)].get(.expired));
     try std.testing.expectEqual(0, table.occupied);
 }
 
 test "newest-first replacement preserves delivered work and rejects stale tokens after reuse" {
-    const k = @intFromEnum(Processor.Kind.sync_committee);
+    const k = @backingInt(Processor.Kind.sync_committee);
     var table = try Processor.init(std.testing.allocator, @as(limits.Limits, @splat(.{ .items = 2, .bytes = 4096 })), 123);
     defer table.deinit();
     var input: Processor.Input = .{
