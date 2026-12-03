@@ -14,8 +14,8 @@ const Epoch = types.primitive.Epoch.Type;
 pub fn computeDomain(domain_type: DomainType, fork_version: Version, genesis_validator_root: Root, out: *Domain) !void {
     var fork_data_root: Root = undefined;
     try computeForkDataRoot(fork_version, genesis_validator_root, &fork_data_root);
-    std.mem.copyForwards(u8, out[0..4], domain_type[0..4]);
-    std.mem.copyForwards(u8, out[4..32], fork_data_root[0..28]);
+    @memmove(out[0..4], domain_type[0..4]);
+    @memmove(out[4..32], fork_data_root[0..28]);
 }
 
 /// Return the ForkVersion at an epoch from a Fork type
