@@ -98,4 +98,39 @@ describe("KeymanagerApi", () => {
     ]);
     expect(persistedKeysBackend.writeRemoteKey).toHaveBeenCalledTimes(2);
   });
+
+  it("imports a repeated remote key again when the first import of it fails", async () => {
+    const pubkey = `0x${"33".repeat(48)}` as PubkeyHex;
+    const url = "http://localhost:9000";
+    const signers = new Set<string>();
+    let attempts = 0;
+    const validator = {
+      validatorStore: {
+        hasVotingPubkey: vi.fn().mockImplementation((key: string) => signers.has(key)),
+        addSigner: vi.fn().mockImplementation(async ({pubkey: key}: {pubkey: string}) => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          attempts++;
+          if (attempts === 1) throw new Error("slashing protection lookup failed");
+          signers.add(key);
+        }),
+      },
+    } as unknown as Validator;
+    const persistedKeysBackend = {writeRemoteKey: vi.fn()} as unknown as IPersistedKeysBackend;
+    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal);
+
+    const response = await api.importRemoteKeys({
+      remoteSigners: [
+        {pubkey, url},
+        {pubkey, url},
+        {pubkey, url},
+      ],
+    });
+
+    expect(response.data).toEqual([
+      {status: ImportRemoteKeyStatus.error, message: "slashing protection lookup failed"},
+      {status: ImportRemoteKeyStatus.imported},
+      {status: ImportRemoteKeyStatus.duplicate},
+    ]);
+    expect(persistedKeysBackend.writeRemoteKey).toHaveBeenCalledTimes(1);
+  });
 });

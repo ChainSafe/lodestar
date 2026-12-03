@@ -286,8 +286,8 @@ export class KeymanagerApi implements Api {
   }: {
     remoteSigners: RemoteSignerDefinition[];
   }): ReturnType<Api["importRemoteKeys"]> {
-    // Keys of earlier entries in this request, so a repeated key is a duplicate even while the first is being imported
-    const pubkeysInRequest = new Set<PubkeyHex>();
+    // Entries of this request that repeat a key run one after another, so each one sees whether the previous import succeeded
+    const importsInRequest = new Map<PubkeyHex, Promise<void>>();
 
     const importPromises = remoteSigners.map(async ({pubkey, url}): Promise<ResponseStatus<ImportRemoteKeyStatus>> => {
       try {
@@ -298,25 +298,41 @@ export class KeymanagerApi implements Api {
           throw new ApiError(400, `Invalid URL ${url}`);
         }
 
-        // Check if key exists or is imported by an earlier entry of this request
-        if (this.validator.validatorStore.hasVotingPubkey(pubkey) || pubkeysInRequest.has(pubkey)) {
-          return {status: ImportRemoteKeyStatus.duplicate};
-        }
-        pubkeysInRequest.add(pubkey);
-
-        // Else try to add it
-
-        await this.validator.validatorStore.addSigner({type: SignerType.Remote, pubkey, url});
-
-        this.persistedKeysBackend.writeRemoteKey({
-          pubkey,
-          url,
-          // Always write, even if it's already persisted for consistency.
-          // The in-memory validatorStore is the ground truth to decide duplicates
-          persistIfDuplicate: true,
+        // Wait for an earlier entry of this request with the same key to settle
+        const previousImport = importsInRequest.get(pubkey) ?? Promise.resolve();
+        let settle = (): void => {};
+        const thisImport = new Promise<void>((resolve) => {
+          settle = resolve;
         });
+        importsInRequest.set(
+          pubkey,
+          previousImport.then(() => thisImport)
+        );
 
-        return {status: ImportRemoteKeyStatus.imported};
+        try {
+          await previousImport;
+
+          // Check if key exists, including a key that an earlier entry of this request imported
+          if (this.validator.validatorStore.hasVotingPubkey(pubkey)) {
+            return {status: ImportRemoteKeyStatus.duplicate};
+          }
+
+          // Else try to add it
+
+          await this.validator.validatorStore.addSigner({type: SignerType.Remote, pubkey, url});
+
+          this.persistedKeysBackend.writeRemoteKey({
+            pubkey,
+            url,
+            // Always write, even if it's already persisted for consistency.
+            // The in-memory validatorStore is the ground truth to decide duplicates
+            persistIfDuplicate: true,
+          });
+
+          return {status: ImportRemoteKeyStatus.imported};
+        } finally {
+          settle();
+        }
       } catch (e) {
         return {status: ImportRemoteKeyStatus.error, message: (e as Error).message};
       }
