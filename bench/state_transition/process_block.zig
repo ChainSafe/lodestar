@@ -1,7 +1,7 @@
 //! Benchmark for fork-specific block processing.
 //!
 //! Uses a mainnet state at slot 13180928 and block at slot 13180929.
-//! Run with: zig build run:bench_process_block -Doptimize=ReleaseSafe -Dcpu=baseline [-- /path/to/state.ssz /path/to/block.ssz]
+//! Run with: zig build run:bench_process_block -Doptimize=safe -Dcpu=baseline [-- /path/to/state.ssz /path/to/block.ssz]
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -20,7 +20,6 @@ const CachedBeaconState = state_transition.CachedBeaconState;
 const BeaconBlock = fork_types.BeaconBlock;
 const BeaconBlockBody = fork_types.BeaconBlockBody;
 const AnyBeaconState = fork_types.AnyBeaconState;
-const ValidatorIndex = types.primitive.ValidatorIndex.Type;
 const Withdrawals = types.capella.Withdrawals.Type;
 const WithdrawalsResult = state_transition.WithdrawalsResult;
 const BlockExternalData = state_transition.BlockExternalData;
@@ -44,6 +43,7 @@ fn ProcessBlockHeaderBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 .full,
                 self.block,
+                null,
             ) catch unreachable;
         }
     };
@@ -53,14 +53,11 @@ fn ProcessWithdrawalsBench(comptime fork: ForkSeq) type {
     return struct {
         body: *const BeaconBlockBody(.full, fork),
 
-        pub fn run(self: *@This(), allocator: std.mem.Allocator) void {
+        pub fn run(self: *@This(), _: std.mem.Allocator) void {
             var withdrawals_buf: [preset.MAX_WITHDRAWALS_PER_PAYLOAD]types.capella.Withdrawal.Type = undefined;
             var withdrawals_result = WithdrawalsResult{
                 .withdrawals = Withdrawals.initBuffer(&withdrawals_buf),
             };
-
-            var withdrawal_balances = std.AutoHashMap(ValidatorIndex, usize).init(allocator);
-            defer withdrawal_balances.deinit();
 
             const state = BenchState.cloned_cached_state.state.castToFork(fork);
             state_transition.getExpectedWithdrawals(
@@ -68,7 +65,7 @@ fn ProcessWithdrawalsBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.epoch_cache,
                 state,
                 &withdrawals_result,
-                &withdrawal_balances,
+                null,
             ) catch unreachable;
 
             const actual_withdrawals = self.body.executionPayload().inner.withdrawals;
@@ -101,6 +98,7 @@ fn ProcessExecutionPayloadBench(comptime fork: ForkSeq) type {
                 .full,
                 self.body,
                 external_data,
+                null,
             ) catch unreachable;
         }
     };
@@ -123,6 +121,7 @@ fn ProcessRandaoBench(comptime fork: ForkSeq, comptime opts: BenchOpts) type {
                 self.body,
                 self.block.proposerIndex(),
                 opts.verify_signature,
+                null,
             ) catch unreachable;
         }
     };
@@ -181,6 +180,7 @@ fn ProcessSyncAggregateBench(comptime fork: ForkSeq, comptime opts: BenchOpts) t
                 &BenchState.cloned_cached_state.proposer_rewards,
                 self.body.syncAggregate(),
                 opts.verify_signature,
+                null,
             ) catch unreachable;
         }
     };
@@ -254,8 +254,8 @@ const Step = enum {
 };
 
 const step_count = std.enums.values(Step).len;
-var step_durations_ns: [step_count]u128 = [_]u128{0} ** step_count;
-var step_run_counts: [step_count]u64 = [_]u64{0} ** step_count;
+var step_durations_ns: [step_count]u128 = @as([step_count]u128, @splat(0));
+var step_run_counts: [step_count]u64 = @as([step_count]u64, @splat(0));
 
 fn resetSegmentStats() void {
     for (&step_durations_ns) |*v| v.* = 0;
@@ -263,7 +263,7 @@ fn resetSegmentStats() void {
 }
 
 fn recordSegment(step: Step, duration_ns: u64) void {
-    const idx = @intFromEnum(step);
+    const idx = @backingInt(step);
     step_durations_ns[idx] += duration_ns;
     step_run_counts[idx] += 1;
 }
@@ -273,7 +273,7 @@ fn printSegmentStats(stdout: *std.Io.Writer) !void {
     try stdout.print("{s:<22} {s:<8} {s:<14} {s:<23}\n", .{ "step", "runs", "total time", "time/run (avg)" });
     try stdout.print("{s:-<69}\n", .{""});
     for (std.enums.values(Step)) |step| {
-        const idx = @intFromEnum(step);
+        const idx = @backingInt(step);
         const count = step_run_counts[idx];
         if (count == 0) continue;
         const total_ns = step_durations_ns[idx];
@@ -309,6 +309,7 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                 state,
                 .full,
                 self.block,
+                null,
             ) catch unreachable;
             recordSegment(.block_header, @as(u64, @intCast(time.since(io, header_start).nanoseconds)));
 
@@ -319,14 +320,12 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                 var withdrawals_result = WithdrawalsResult{
                     .withdrawals = Withdrawals.initBuffer(&withdrawals_buf),
                 };
-                var withdrawal_balances = std.AutoHashMap(ValidatorIndex, usize).init(allocator);
-                defer withdrawal_balances.deinit();
                 state_transition.getExpectedWithdrawals(
                     fork,
                     epoch_cache,
                     state,
                     &withdrawals_result,
-                    &withdrawal_balances,
+                    null,
                 ) catch unreachable;
                 const actual_withdrawals = self.body.executionPayload().inner.withdrawals;
                 var payload_withdrawals_root: [32]u8 = undefined;
@@ -353,6 +352,7 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                     .full,
                     self.body,
                     external_data,
+                    null,
                 ) catch unreachable;
                 recordSegment(.execution_payload, @as(u64, @intCast(time.since(io, exec_start).nanoseconds)));
             }
@@ -368,6 +368,7 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                 self.body,
                 self.block.proposerIndex(),
                 true,
+                null,
             ) catch unreachable;
             recordSegment(.randao, @as(u64, @intCast(time.since(io, randao_start).nanoseconds)));
 
@@ -408,6 +409,7 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                     &BenchState.cloned_cached_state.proposer_rewards,
                     self.body.syncAggregate(),
                     true,
+                    null,
                 ) catch unreachable;
                 recordSegment(.sync_aggregate, @as(u64, @intCast(time.since(io, sync_start).nanoseconds)));
             }
@@ -425,12 +427,12 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
     };
 }
 
-var gpa: std.heap.DebugAllocator(.{}) = .init;
+var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
 
 pub fn main(init: std.process.Init) !void {
-    defer if (builtin.mode == .Debug) std.debug.assert(gpa.deinit() == .ok);
+    defer if (builtin.optimize == .debug) std.debug.assert(gpa.deinit() == 0);
 
-    const allocator = if (builtin.mode == .Debug)
+    const allocator = if (builtin.optimize == .debug)
         gpa.allocator()
     else
         std.heap.c_allocator;
@@ -443,7 +445,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Use download_era_options.era_files[0] for state
 
-    const era_path_0 = try std.fs.path.join(
+    const era_path_0 = try std.Io.Dir.path.join(
         allocator,
         &[_][]const u8{ download_era_options.era_out_dir, download_era_options.era_files[0] },
     );
@@ -462,7 +464,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Use download_era_options.era_files[1] for state
 
-    const era_path_1 = try std.fs.path.join(
+    const era_path_1 = try std.Io.Dir.path.join(
         allocator,
         &[_][]const u8{ download_era_options.era_out_dir, download_era_options.era_files[1] },
     );
@@ -536,6 +538,7 @@ fn runBenchmark(
         io,
         cached_state,
         block_slot,
+        null,
         null,
     );
     try cached_state.state.commit();

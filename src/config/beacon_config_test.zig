@@ -21,6 +21,14 @@ test "Heze fork activation and inclusion list domains" {
     try std.testing.expect(!std.mem.eql(u8, domain, try config.domain_cache.get(.gloas, domain_type)));
 }
 
+test "getDomainAtEpoch selects the fork from the message epoch" {
+    const domain_type = @import("constants").DOMAIN_BEACON_ATTESTER;
+    const chain = @import("networks/mainnet.zig").chain_config.merge(.{ .GLOAS_FORK_EPOCH = 1, .HEZE_FORK_EPOCH = 3 });
+    const config = BeaconConfig.init(chain, @splat(7));
+    try std.testing.expectEqualSlices(u8, try config.domain_cache.get(.gloas, domain_type), try config.getDomainAtEpoch(3, domain_type, 2));
+    try std.testing.expectEqualSlices(u8, try config.domain_cache.get(.heze, domain_type), try config.getDomainAtEpoch(3, domain_type, std.math.maxInt(u64)));
+}
+
 test "slot component durations derive from the slot duration" {
     const mainnet = @import("networks/mainnet.zig").chain_config;
     // slot duration, attestation due, gloas attestation due, proposer reorg cutoff, inclusion list due
@@ -48,6 +56,14 @@ test "getDomain matches independently computed domain bytes" {
     const attester_domain = b(32, "0x01000000afcaaba0efab1ca832a15152469bb09bb84641c405171dfa2d3fb45f");
     try std.testing.expectEqualSlices(u8, &exit_domain, try config.getDomain(mainnet.chain_config.ALTAIR_FORK_EPOCH, DOMAIN_VOLUNTARY_EXIT, null));
     try std.testing.expectEqualSlices(u8, &attester_domain, try config.getDomain(mainnet.chain_config.ALTAIR_FORK_EPOCH, @import("constants").DOMAIN_BEACON_ATTESTER, null));
+}
+
+test "getDomainForVoluntaryExit selects the fork from the exit epoch before Deneb" {
+    const mainnet = @import("networks/mainnet.zig");
+    const config = BeaconConfig.init(mainnet.chain_config, mainnet.genesis_validators_root);
+    const capella_epoch = mainnet.chain_config.CAPELLA_FORK_EPOCH;
+    try std.testing.expectEqualSlices(u8, try config.domain_cache.get(.bellatrix, DOMAIN_VOLUNTARY_EXIT), try config.getDomainForVoluntaryExit(capella_epoch, capella_epoch - 1));
+    try std.testing.expectEqualSlices(u8, try config.domain_cache.get(.capella, DOMAIN_VOLUNTARY_EXIT), try config.getDomainForVoluntaryExit(capella_epoch, capella_epoch));
 }
 
 test "blob parameters select latest active entry and share payload bounds" {

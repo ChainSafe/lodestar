@@ -1,3 +1,4 @@
+import {byteArrayEquals} from "#bytes";
 import {digest, digest64} from "@chainsafe/as-sha256";
 
 export function hash(...inputs: Uint8Array[]): Uint8Array {
@@ -23,5 +24,5 @@ export function verifyMerkleBranch(
       value = digest64(Buffer.concat([value, proof[i]]));
     }
   }
-  return Buffer.from(value.buffer, value.byteOffset, value.byteLength).equals(root);
+  return byteArrayEquals(value, root);
 }
