@@ -4,7 +4,19 @@ import {toHex, toRootHex} from "@lodestar/utils";
 import {AttestationErrorCode, GossipAction, GossipActionError} from "../../errors/index.js";
 import {InsertOutcome} from "../../opPools/types.js";
 import type {PqTelemetry} from "./telemetry.js";
-import {Message, NOT_APPLICABLE, NOT_EXPOSED, NOT_REACHED, Point, PqEvent, Reason, RecordData, Ref} from "./types.js";
+import {
+  ADMISSION_ACCEPTED,
+  ADMISSION_UNKNOWN,
+  Message,
+  NOT_APPLICABLE,
+  NOT_EXPOSED,
+  NOT_REACHED,
+  Point,
+  PqEvent,
+  Reason,
+  RecordData,
+  Ref,
+} from "./types.js";
 
 const MESSAGE_DOMAIN_VALID_SNAPPY = Buffer.from("01000000", "hex");
 /** A record carries the aggregation bits of a committee of up to this many */
@@ -86,7 +98,9 @@ export class PqAggregateAttempt {
 
   onMalformed(): void {
     this.telemetry.guard("pq.aggregate.onMalformed", () =>
-      this.end("decode", "rejected", "not_inserted", "decode_error", NOT_REACHED, {metadata_status: "malformed"})
+      this.end("decode", "rejected", "decode_error", "not_applicable", null, NOT_REACHED, {
+        metadata_status: "malformed",
+      })
     );
   }
 
@@ -111,11 +125,11 @@ export class PqAggregateAttempt {
     this.telemetry.guard("pq.aggregate.onRefused", () => {
       this.finished = this.telemetry.now();
       if (!(e instanceof GossipActionError)) {
-        this.end("validation", "error", "not_inserted", "other", NOT_REACHED);
+        this.end("validation", "error", "other", "not_applicable", null, NOT_REACHED);
       } else if (e.action === GossipAction.REJECT) {
-        this.end("validation", "rejected", "not_inserted", "invalid", NOT_REACHED);
+        this.end("validation", "rejected", "invalid", "not_applicable", null, NOT_REACHED);
       } else {
-        this.end("validation", "ignored", "not_inserted", ignoreReason(e.type.code), NOT_REACHED);
+        this.end("validation", "ignored", ignoreReason(e.type.code), "not_applicable", null, NOT_REACHED);
       }
     });
   }
@@ -128,14 +142,14 @@ export class PqAggregateAttempt {
         case InsertOutcome.NewData: {
           const usable = this.telemetry.now();
           if (this.decoded) this.telemetry.noteProof(this.decoded.aggregateAndProof.proof, this.message);
-          this.end("pool", "accepted", "inserted", "none", usable);
+          this.end("validation", "accepted", "none", "inserted", null, usable);
           break;
         }
         case InsertOutcome.AlreadyKnown:
-          this.end("pool", "accepted", "already_available", "already_covered", NOT_APPLICABLE);
+          this.end("validation", "accepted", "none", "already_available", "already_covered", NOT_APPLICABLE);
           break;
         default:
-          this.end("pool", "accepted", "not_inserted", "other", NOT_REACHED);
+          this.end("validation", "accepted", "none", "not_inserted", "other", NOT_REACHED);
       }
     });
   }
@@ -143,36 +157,47 @@ export class PqAggregateAttempt {
   /** It passed validation and did not reach the pool */
   onPoolError(): void {
     this.telemetry.guard("pq.aggregate.onPoolError", () =>
-      this.end("pool", "accepted", "error", "pool_error", NOT_REACHED)
+      this.end("validation", "accepted", "none", "error", "pool_error", NOT_REACHED)
     );
   }
 
   private end(
-    stage: "decode" | "validation" | "pool",
-    validationOutcome: "accepted" | "rejected" | "ignored" | "error",
-    poolOutcome: "inserted" | "already_available" | "not_inserted" | "error",
+    decisionStage: "decode" | "validation",
+    outcome: "accepted" | "rejected" | "ignored" | "error",
     reason: Reason,
+    poolOutcome: "inserted" | "already_available" | "not_inserted" | "not_applicable" | "error",
+    poolReason: Reason | null,
     usable: Point,
     metadata: RecordData = {metadata_status: "not_decoded"}
   ): void {
     if (this.ended) return;
     this.ended = true;
-    this.telemetry.emit(PqEvent.aggregateProcessed, {
-      message: this.message,
-      attempt: this.attempt,
-      receipt_attempt: this.attempt,
-      queued: this.queued,
-      started: this.started,
-      finished: this.finished,
-      usable,
-      validation_outcome: validationOutcome,
-      pool_outcome: poolOutcome,
-      reason,
-      terminal_stage: stage,
-      ...(this.decoded
-        ? getAggregateMetadata(this.decoded.aggregateAndProof, this.decoded.sszBytes, this.committee)
-        : metadata),
-    });
+    const closed = this.telemetry.now();
+    // Only the queue hook can have failed to see a submission: an attempt has no other way to its handler
+    const submitted = this.queued === NOT_REACHED ? NOT_EXPOSED : this.queued;
+    this.telemetry.emit(
+      PqEvent.aggregateProcessed,
+      {
+        message: this.message,
+        attempt: this.attempt,
+        receipt_attempt: this.attempt,
+        submitted,
+        admission: submitted === NOT_EXPOSED ? ADMISSION_UNKNOWN : ADMISSION_ACCEPTED,
+        started: this.started,
+        finished: this.finished,
+        usable,
+        outcome,
+        decision_stage: decisionStage,
+        reason,
+        pool_outcome: poolOutcome,
+        ...(poolReason === null ? {} : {pool_reason: poolReason}),
+        ...(this.decoded
+          ? getAggregateMetadata(this.decoded.aggregateAndProof, this.decoded.sszBytes, this.committee)
+          : metadata),
+        closed: {at: closed, cause: "resolved"},
+      },
+      closed
+    );
   }
 }
 

@@ -17,6 +17,7 @@ import {
   OperationOutcome,
   PqEvent,
   PqPublishObserver,
+  PublicationResult,
   ReadyKind,
   Reason,
   RecordData,
@@ -124,14 +125,19 @@ export class PqTelemetry {
         validation_start:
           "before validateGossipAggregateAndProof in the beacon_aggregate_and_proof gossip handler, after SSZ " +
           "decoding: it holds the cheap gates, the state and committee lookups and the verification of the " +
-          "signatures and the proof. A message dropped before it (a banned peer, the slot range, the wait for an " +
-          "unknown block, a full queue) has a receipt and no summary",
+          "signatures and the proof, with their waits: the shuffling of the target epoch, which can wait for a " +
+          "state to be regenerated, and the BLS and leanVM verifier queues. submitted is " +
+          "NetworkProcessor.pushPendingGossipsubMessageToQueue, whose queue takes every message: a later eviction " +
+          "to make room is not observed. A message dropped before validation (a banned peer, the slot range, the " +
+          "wait for an unknown block, an eviction) has a receipt and no summary",
         validation_finish: "when validateGossipAggregateAndProof returns or throws",
         usable: "PqAttestationPool.addAggregate returning a new aggregate, on the event loop turn after validation",
         publish:
           "Network.publishGossip on the main thread, around the call that hands the serialized message to the " +
-          "network worker: requested to returned holds the hop to the worker and back, snappy compression and " +
-          "gossipsub's publish. Zero recipients are not told from a duplicate gossipsub suppressed",
+          "network worker: invoked to the result holds the hop to the worker and back, snappy compression and " +
+          "gossipsub's publish. Invocation only: a message that cannot be serialized has no record. The call " +
+          "returns the number of recipients, accepted_zero_recipients when it is zero, which is also what a " +
+          "duplicate gossipsub suppressed returns. A call that throws is failed, no_peers when gossipsub says so",
         backend_start: "unavailable: the leanVM addon does not expose it",
         backend_finish: "unavailable: the leanVM addon does not expose it",
         backend_scope: "unavailable: the leanVM addon does not expose the native call",
@@ -322,45 +328,54 @@ export class PqTelemetry {
     const duty = dutyId === null ? undefined : this.duties.get(dutyId);
     const dutyRef = dutyId !== null && duty ? {duty: this.ref(dutyId), duty_revision: 0} : {};
 
-    let published: {topic: string; data: Uint8Array; requested: TimePoint} | null = null;
-    const end = (outcome: "accepted" | "failed", reason: Reason, fields: RecordData = {}): void => {
+    let published: {topic: string; data: Uint8Array; invoked: TimePoint} | null = null;
+    const end = (result: Extract<PublicationResult, {at: TimePoint}>, fields: RecordData = {}): void => {
       if (published === null) return;
-      const {topic, data, requested} = published;
-      const returned = this.now();
+      const {topic, data, invoked} = published;
       this.emit(
-        PqEvent.aggregatePublished,
+        PqEvent.aggregatePublication,
         {
           message: {topic, gossip_id: getGossipId(topic, data)},
           publication,
-          requested,
-          returned,
-          outcome,
-          reason,
+          invoked,
+          result,
           ...dutyRef,
           ...fields,
           // The committee was read when the aggregate was validated, which this path does not see
           ...getAggregateMetadata(message, data.length, {missing: "not_exposed"}),
+          closed: {at: result.at, cause: "resolved"},
         },
-        returned
+        result.at
       );
       if (dutyId === null || !duty) return;
-      if (outcome === "accepted") {
-        this.completeDuty(dutyId, duty, "published", reason, returned, {
+      if (result.outcome === "accepted") {
+        this.completeDuty(dutyId, duty, "published", result.reason, result.at, {
           publication,
-          published_at: requested,
+          published_at: invoked,
         });
       } else {
-        this.completeDuty(dutyId, duty, "failed", reason, returned, {publication});
+        this.completeDuty(dutyId, duty, "failed", "other", result.at, {publication});
       }
     };
 
     return {
       requested: (topic, data) => {
-        published = {topic, data, requested: this.now()};
+        published = {topic, data, invoked: this.now()};
       },
       returned: (recipients) =>
-        end("accepted", recipients === 0 ? "accepted_zero_recipients" : "none", {recipient_count: recipients}),
-      failed: () => end("failed", "other"),
+        end(
+          {
+            outcome: "accepted",
+            stage: "network",
+            at: this.now(),
+            reason: recipients === 0 ? "accepted_zero_recipients" : "none",
+          },
+          {recipient_count: recipients}
+        ),
+      failed: (e) => {
+        const reason = e instanceof Error && /NoPeers|InsufficientPeers/.test(e.message) ? "no_peers" : "other";
+        end({outcome: "failed", stage: "network", at: this.now(), reason});
+      },
     };
   }
 

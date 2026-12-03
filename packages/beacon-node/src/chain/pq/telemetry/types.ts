@@ -1,15 +1,15 @@
 /**
  * The records of the `pq.*` measurement events, in the normalized form of the contract:
- * https://github.com/ethDreamer/pq-measurement-spec/blob/2e1e2be6d7f1afe32c5259a969d5e5c791d57f9f/spec/pq.md
+ * https://github.com/ethDreamer/pq-measurement-spec/blob/efdd060bd5814c10c31f2d1bef6e9a2e7fa8843c/spec/pq.md
  */
 
-export const SCHEMA_VERSION = "eth.telemetry/0.4";
+export const SCHEMA_VERSION = "eth.telemetry/0.5";
 
 export enum PqEvent {
   context = "pq.context",
   aggregateReceived = "pq.aggregate_received",
   aggregateProcessed = "pq.aggregate_processed",
-  aggregatePublished = "pq.aggregate_published",
+  aggregatePublication = "pq.aggregate_publication",
   operationAdmitted = "pq.operation_admitted",
   operationCompleted = "pq.operation_completed",
   dutyScheduled = "pq.duty_scheduled",
@@ -19,11 +19,11 @@ export enum PqEvent {
 
 /**
  * The events of the `cl` family, of signed blocks and signed payload envelopes:
- * https://github.com/ethDreamer/pq-measurement-spec/blob/2e1e2be6d7f1afe32c5259a969d5e5c791d57f9f/spec/cl.md
+ * https://github.com/ethDreamer/pq-measurement-spec/blob/efdd060bd5814c10c31f2d1bef6e9a2e7fa8843c/spec/cl.md
  */
 export enum ClEvent {
   context = "eth.cl.context",
-  objectPublished = "eth.cl.object_published",
+  objectPublication = "eth.cl.object_publication",
   objectReceived = "eth.cl.object_received",
   objectProcessed = "eth.cl.object_processed",
   objectStage = "eth.cl.object_stage",
@@ -46,6 +46,29 @@ export const NOT_APPLICABLE: Point = {missing: "not_applicable"};
 export type Ref = {process_id: string; id: string};
 /** A gossip message, by the topic it is on and its message id */
 export type Message = {topic: string; gossip_id: string};
+
+/**
+ * What the queue an attempt was submitted to made of it. Every gossip queue of this node takes what
+ * it is given, so an attempt is accepted or its submission is unknown: a later eviction to make
+ * room is not observed.
+ */
+export type Admission = {outcome: "accepted"; at: Missing<"not_exposed">} | {outcome: "unknown"};
+export const ADMISSION_ACCEPTED: Admission = {outcome: "accepted", at: {missing: "not_exposed"}};
+export const ADMISSION_UNKNOWN: Admission = {outcome: "unknown"};
+
+/** The summary of an attempt or a publication, closed with what came of it, at its expiry, or on shutdown */
+export type Closed = {at: TimePoint; cause: "resolved" | "expired" | "interrupted"};
+
+/**
+ * What came of a publish: refused on this node before the network was called (`local`), or what the
+ * call returned (`network`). `pending` when the call has not returned, `unknown` when it is not known
+ * whether it was made.
+ */
+export type PublicationResult =
+  | {outcome: "pending" | "unknown"}
+  | {outcome: "accepted"; stage: "network"; at: TimePoint; reason: "none" | "accepted_zero_recipients"}
+  | {outcome: "duplicate_suppressed"; stage: "network"; at: TimePoint; reason: "duplicate"}
+  | {outcome: "failed"; stage: "local" | "network"; at: TimePoint; reason: "encode_error" | "no_peers" | "other"};
 
 export type Reason =
   | "none"

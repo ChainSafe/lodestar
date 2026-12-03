@@ -31,7 +31,7 @@ import {
 } from "../../../../../src/chain/pq/telemetry/index.js";
 import {ExecutionPayloadStatus} from "../../../../../src/execution/engine/interface.js";
 
-// The schema of ethDreamer/pq-measurement-spec at 2e1e2be6d7f1afe32c5259a969d5e5c791d57f9f
+// The schema of ethDreamer/pq-measurement-spec at efdd060bd5814c10c31f2d1bef6e9a2e7fa8843c
 const schemaPath = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../../../fixtures/pqTelemetry/cl.schema.json"
@@ -158,7 +158,7 @@ describe("ClTelemetry", () => {
 
     expect(counters.counts.get(`generated ${ClEvent.context}`)).toBe(1);
     for (const event of [
-      ClEvent.objectPublished,
+      ClEvent.objectPublication,
       ClEvent.objectReceived,
       ClEvent.objectProcessed,
       ClEvent.objectStage,
@@ -197,21 +197,27 @@ describe("ClTelemetry", () => {
     publishUnknown.returned(1);
 
     expectValid();
-    const [first, second, third] = dataOf(ClEvent.objectPublished);
-    expect(dataOf(ClEvent.objectPublished)).toHaveLength(3);
+    const [first, second, third] = dataOf(ClEvent.objectPublication);
+    expect(dataOf(ClEvent.objectPublication)).toHaveLength(3);
     expect(first).toMatchObject({
       object_kind: "beacon_block",
       object: {kind: "beacon_block", slot: 40, beacon_block_root: BLOCK_ROOT, proposer_index: 7},
       message: {missing: "not_exposed"},
       role: "originator",
       origin: {basis: "local_duty", reference: "proposal:40"},
-      outcome: "accepted",
-      reason: "none",
+      result: {outcome: "accepted", stage: "network", reason: "none"},
     });
+    const result = first.result as {at: unknown};
+    const closed = first.closed as {at: unknown};
+    expect(first.closed).toEqual({at: result.at, cause: "resolved"});
     expect(monoOf(first.handoff) <= monoOf(first.invoked)).toBe(true);
-    expect(monoOf(first.invoked) <= monoOf(first.returned)).toBe(true);
-    expect(monoOf(first.returned) <= monoOf(first.terminal)).toBe(true);
-    expect(second).toMatchObject({role: "api_submission", origin: {basis: "unknown"}, outcome: "accepted"});
+    expect(monoOf(first.invoked) <= monoOf(result.at)).toBe(true);
+    expect(monoOf(result.at) <= monoOf(closed.at)).toBe(true);
+    expect(second).toMatchObject({
+      role: "api_submission",
+      origin: {basis: "unknown"},
+      result: {outcome: "accepted", reason: "accepted_zero_recipients"},
+    });
     expect(third).toMatchObject({
       role: "unknown",
       origin: {basis: "unknown"},
@@ -239,14 +245,14 @@ describe("ClTelemetry", () => {
     other.failed("not an error");
 
     expectValid();
-    const published = dataOf(ClEvent.objectPublished);
-    expect(published.map((data) => [data.outcome, data.reason])).toEqual([
-      ["failed", "encode_error"],
-      ["failed", "no_peers"],
-      ["duplicate_suppressed", "duplicate"],
-      ["failed", "other"],
+    const published = dataOf(ClEvent.objectPublication);
+    expect(published.map(({result}) => result)).toMatchObject([
+      {outcome: "failed", stage: "local", reason: "encode_error"},
+      {outcome: "failed", stage: "network", reason: "no_peers"},
+      {outcome: "duplicate_suppressed", stage: "network", reason: "duplicate"},
+      {outcome: "failed", stage: "network", reason: "other"},
     ]);
-    expect(published[0]).toMatchObject({invoked: {missing: "not_reached"}, returned: {missing: "not_reached"}});
+    expect(published[0]).toMatchObject({invoked: {missing: "not_reached"}});
     expect(published[0].object).toEqual({
       kind: "execution_payload_envelope",
       slot: 50,
@@ -255,7 +261,7 @@ describe("ClTelemetry", () => {
       execution_block_hash: `0x${"22".repeat(32)}`,
       signed_envelope_root: {missing: "not_exposed"},
     });
-    const failed = records.filter((record) => record.event_name === ClEvent.objectPublished);
+    const failed = records.filter((record) => record.event_name === ClEvent.objectPublication);
     expect(failed.map(getErrorType)).toEqual(["encode_error", "no_peers", null, "other"]);
   });
 
@@ -267,13 +273,12 @@ describe("ClTelemetry", () => {
     publish.returned(1);
 
     expectValid();
-    expect(dataOf(ClEvent.objectPublished)).toHaveLength(1);
-    expect(dataOf(ClEvent.objectPublished)[0]).toMatchObject({
-      outcome: "not_observed",
-      reason: "timeout",
-      returned: {missing: "not_exposed"},
+    expect(dataOf(ClEvent.objectPublication)).toHaveLength(1);
+    expect(dataOf(ClEvent.objectPublication)[0]).toMatchObject({
+      result: {outcome: "pending"},
+      closed: {cause: "expired"},
     });
-    expect(getErrorType(records[1])).toBe("timeout");
+    expect(getErrorType(records[1])).toBeNull();
   });
 
   it("records a block from gossip: its receipt, what validation made of it, and its import", () => {
@@ -308,16 +313,18 @@ describe("ClTelemetry", () => {
       message,
       outcome: "accepted",
       reason: "none",
-      readiness: {imported: {missing: "not_exposed"}, execution_status: "not_applicable"},
+      admission: {outcome: "accepted", at: {missing: "not_exposed"}},
+      closed: {cause: "resolved"},
+      readiness_gaps: {data_availability: "not_applicable", execution: "not_applicable"},
     });
     const points = [
       received.received,
-      processed.admitted,
+      processed.submitted,
       processed.decode_started,
       processed.decode_finished,
       processed.validation_started,
       processed.validation_finished,
-      processed.terminal,
+      (processed.closed as {at: unknown}).at,
     ].map(monoOf);
     expect(points).toEqual([...points].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
 
@@ -389,15 +396,17 @@ describe("ClTelemetry", () => {
   });
 
   it("closes a message that is not decoded, and gives one never queued no summary", () => {
+    // Its submission to the queue was not seen
     const undecodable = new Uint8Array(8);
     cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, undecodable);
     cl.attempt(undecodable)?.onDecodeStart();
     cl.attempt(undecodable)?.onDecodeFailed();
 
-    // Refused on its bytes, before anything decodes it
+    // Refused on its bytes by a check of validation, before anything decodes it
     const refused = new Uint8Array(8);
     cl.received("execution_payload_envelope", ENVELOPE_TOPIC, GOSSIP_ID, refused);
     cl.attempt(refused)?.onAdmitted();
+    cl.attempt(refused)?.onValidationStart();
     cl.attempt(refused)?.onNotDecoded(
       new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
         code: ExecutionPayloadEnvelopeErrorCode.TOO_MANY_TRANSACTIONS,
@@ -408,19 +417,29 @@ describe("ClTelemetry", () => {
       })
     );
 
+    // Past that check, and not decodable
+    const malformed = new Uint8Array(8);
+    cl.received("execution_payload_envelope", ENVELOPE_TOPIC, GOSSIP_ID, malformed);
+    cl.attempt(malformed)?.onAdmitted();
+    cl.attempt(malformed)?.onValidationStart();
+    cl.attempt(malformed)?.onDecodeStart();
+    cl.attempt(malformed)?.onNotDecoded(Error("not decodable"));
+
     const gated = new Uint8Array(8);
     cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, gated);
     cl.attempt(gated)?.onRefused(Error("gate"));
 
     expectValid();
-    expect(dataOf(ClEvent.objectReceived)).toHaveLength(3);
+    expect(dataOf(ClEvent.objectReceived)).toHaveLength(4);
     const processed = dataOf(ClEvent.objectProcessed);
-    expect(processed).toHaveLength(2);
+    expect(processed).toHaveLength(3);
     expect(processed[0]).toMatchObject({
       outcome: "decode_error",
       reason: "decode_error",
       object: {missing: "not_decoded"},
       validation_started: {missing: "not_reached"},
+      submitted: {missing: "not_exposed"},
+      admission: {outcome: "unknown"},
     });
     expect(processed[0].decode_finished).toHaveProperty("mono_ns");
     expect(processed[1]).toMatchObject({
@@ -428,26 +447,36 @@ describe("ClTelemetry", () => {
       outcome: "rejected",
       reason: "invalid",
       decode_started: {missing: "not_reached"},
-      validation_started: {missing: "not_reached"},
-      validation_finished: {missing: "not_reached"},
-      readiness: {execution_status: "not_observed"},
     });
+    expect(processed[1].validation_finished).toHaveProperty("mono_ns");
+    expect(processed[1].readiness_gaps).toBeUndefined();
+    // Validation spans the decode that ends it
+    expect(processed[2]).toMatchObject({outcome: "decode_error", object: {missing: "not_decoded"}});
+    expect(processed[2].validation_finished).toEqual(processed[2].decode_finished);
+    expect(monoOf(processed[2].validation_started) <= monoOf(processed[2].decode_started)).toBe(true);
   });
 
-  it("closes an attempt still open two slots after it was admitted as expired", async () => {
-    const bytes = new Uint8Array(8);
-    cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, bytes);
-    cl.attempt(bytes)?.onAdmitted();
+  it("closes an attempt still open two slots after it was submitted with its expiry", async () => {
+    const queued = new Uint8Array(8);
+    cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, queued);
+    cl.attempt(queued)?.onAdmitted();
+    const validating = new Uint8Array(8);
+    cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, validating);
+    cl.attempt(validating)?.onAdmitted();
+    cl.attempt(validating)?.onDecodeStart();
+    cl.attempt(validating)?.onDecoded(() => getBlockObject(getBlock(72, 4).message, null));
+    cl.attempt(validating)?.onValidationStart();
     await sleep(8 * SLOT_DURATION_MS);
-    cl.attempt(bytes)?.onDecodeStart();
+    cl.attempt(queued)?.onDecodeStart();
 
     expectValid();
-    expect(dataOf(ClEvent.objectProcessed)).toHaveLength(1);
-    expect(dataOf(ClEvent.objectProcessed)[0]).toMatchObject({
-      outcome: "expired",
-      reason: "timeout",
-      decode_started: {missing: "not_reached"},
-    });
+    const processed = dataOf(ClEvent.objectProcessed);
+    expect(processed).toMatchObject([
+      {outcome: "unknown", reason: "none", decode_started: {missing: "not_reached"}, closed: {cause: "expired"}},
+      {outcome: "pending", reason: "none", validation_finished: {missing: "not_reached"}, closed: {cause: "expired"}},
+    ]);
+    const expired = records.filter((record) => record.event_name === ClEvent.objectProcessed);
+    expect(expired.map(getErrorType)).toEqual([null, null]);
   });
 
   it("tracks no more attempts than it may, and counts those it does not", () => {
@@ -566,9 +595,9 @@ describe("ClTelemetry", () => {
     publish.failed(Error("PublishError.NoPeersSubscribedToTopic"));
 
     const attributes = toLogAttributes(records[1]);
-    expect(attributes["eth.telemetry.schema_version"]).toBe("eth.telemetry/0.4");
+    expect(attributes["eth.telemetry.schema_version"]).toBe("eth.telemetry/0.5");
     expect(attributes["eth.telemetry.context_id"]).toBe("cl-context-1");
-    expect(attributes["eth.cl.outcome"]).toBe("failed");
+    expect(attributes["eth.cl.result"]).toMatchObject({outcome: "failed", reason: "no_peers"});
     expect(attributes["eth.cl.object"]).toMatchObject({kind: "beacon_block", slot: 90});
     expect(attributes["error.type"]).toBe("no_peers");
     expect(Object.keys(attributes).filter((key) => key.startsWith("pq."))).toEqual([]);
