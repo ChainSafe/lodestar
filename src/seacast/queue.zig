@@ -89,10 +89,6 @@ pub const SendQueues = struct {
     window_bytes: usize,
     peer_window_bytes: usize,
     sent_share: usize,
-    /// The room a borrower leaves for a writer of another node ahead of it
-    /// in the line: one frame (`chunk_bytes`).
-    max_frame: usize,
-    max_credit: usize,
     window_timeout: types.Duration,
     queue: PeerSlab(PeerQueue),
     in_flight: usize = 0,
@@ -105,12 +101,6 @@ pub const SendQueues = struct {
     sent_id: []usize,
     /// Writers waiting on their node's own share: they keep their place in line and hold up nobody.
     blocked: []u64,
-    held_since: []Timestamp,
-    /// Bytes each node acknowledged and has not borrowed against since; zeroed by a timeout.
-    credit: []usize,
-    /// What the last `acquireRoom` borrowed, for `returnRoom`.
-    borrow_debit: usize = 0,
-    borrow_after: types.Duration,
     waiters: PreallocDeque(PeerId),
     sent: PreallocMap(SentKey, Sent),
     owed: Owed,
@@ -144,10 +134,6 @@ pub const SendQueues = struct {
         errdefer allocator.free(sent_of);
         const blocked = try allocator.alloc(u64, collections.peerWords(cap.max_peers));
         errdefer allocator.free(blocked);
-        const held_since = try allocator.alloc(Timestamp, cap.max_peers);
-        errdefer allocator.free(held_since);
-        const credit = try allocator.alloc(usize, cap.max_peers);
-        errdefer allocator.free(credit);
         const ident_of = try allocator.alloc(u32, cap.max_peers);
         errdefer allocator.free(ident_of);
         const ident_node = try allocator.alloc(NodeId, cap.max_peers);
@@ -176,8 +162,6 @@ pub const SendQueues = struct {
         @memset(in_flight_of, 0);
         @memset(sent_of, 0);
         @memset(blocked, 0);
-        @memset(held_since, 0);
-        @memset(credit, 0);
         @memset(ident_of, 0);
         @memset(ident_node, @splat(0));
         @memset(ident_refs, 0);
@@ -189,8 +173,6 @@ pub const SendQueues = struct {
             .window_bytes = config.windowBytes(),
             .peer_window_bytes = config.peerWindowBytes(),
             .sent_share = cap.max_sent_per_peer orelse cap.peerShare(cap.max_sent),
-            .max_frame = config.chunk_bytes,
-            .max_credit = config.windowBytes() -| config.peerWindowBytes(),
             .window_timeout = config.window_timeout,
             .queue = queue,
             .in_flight_of = in_flight_of,
@@ -201,9 +183,6 @@ pub const SendQueues = struct {
             .in_flight_id = in_flight_id,
             .sent_id = sent_id,
             .blocked = blocked,
-            .held_since = held_since,
-            .credit = credit,
-            .borrow_after = config.window_borrow_after,
             .waiters = waiters,
             .sent = sent,
             .owed = owed,
@@ -227,8 +206,6 @@ pub const SendQueues = struct {
         allocator.free(self.ident_refs);
         allocator.free(self.ident_node);
         allocator.free(self.ident_of);
-        allocator.free(self.credit);
-        allocator.free(self.held_since);
         allocator.free(self.blocked);
         allocator.free(self.sent_of);
         allocator.free(self.in_flight_of);
@@ -254,8 +231,6 @@ pub const SendQueues = struct {
         if (found == null) {
             assert(self.in_flight_id[id] == 0 and self.sent_id[id] == 0);
             self.ident_node[id] = node_id;
-            self.held_since[id] = 0;
-            self.credit[id] = 0;
         }
         self.ident_refs[id] += 1;
         self.ident_of[@intCast(peer)] = @intCast(id);
@@ -285,11 +260,7 @@ pub const SendQueues = struct {
         self.in_flight_id[id] -= freed;
         self.sent_id[id] -= self.sent_of[@intCast(peer)];
         self.ident_refs[id] -= 1;
-        if (self.ident_refs[id] == 0) {
-            assert(self.in_flight_id[id] == 0 and self.sent_id[id] == 0);
-            self.held_since[id] = 0;
-            self.credit[id] = 0;
-        }
+        assert(self.ident_refs[id] > 0 or (self.in_flight_id[id] == 0 and self.sent_id[id] == 0));
         self.in_flight_of[@intCast(peer)] = 0;
         self.sent_of[@intCast(peer)] = 0;
         assert(self.in_flight >= freed);
@@ -647,16 +618,6 @@ pub const SendQueues = struct {
         return null;
     }
 
-    fn otherAhead(self: *const SendQueues, peer: PeerId) bool {
-        const id = self.identOf(peer);
-        var it = self.waiters.iterator();
-        while (it.next()) |ahead| {
-            if (ahead.* == peer) return false;
-            if (self.ident_of[@intCast(ahead.*)] != id) return true;
-        }
-        return false;
-    }
-
     fn wakeNode(self: *SendQueues, id: usize) void {
         for (self.blocked, 0..) |*word, w| {
             var held = collections.wordBits(w, word.*);
@@ -664,15 +625,6 @@ pub const SendQueues = struct {
                 if (self.ident_of[@intCast(peer)] != id) continue;
                 word.* &= ~bit(peer);
                 self.wake(peer);
-            }
-        }
-    }
-
-    fn wakeCredited(self: *SendQueues) void {
-        for (self.blocked, 0..) |word, w| {
-            var held = collections.wordBits(w, word);
-            while (held.next()) |peer| {
-                if (self.credit[self.ident_of[@intCast(peer)]] > 0) self.wake(peer);
             }
         }
     }
@@ -698,83 +650,33 @@ pub const SendQueues = struct {
 
     /// `acquire_room` (seacast.md 4.11). `false`: the writer waits and is woken to try again. A write
     /// past its node's share of the records or the window keeps its place in line and holds up nobody,
-    /// until the node frees room or may borrow (`window_borrow_after`). A share is a node's, whatever its
-    /// connections.
-    pub fn acquireRoom(self: *SendQueues, peer: PeerId, need: usize, room: TrackRoom, now: Timestamp) bool {
+    /// until the node frees room. A share is a node's, whatever its connections.
+    pub fn acquireRoom(self: *SendQueues, peer: PeerId, need: usize, room: TrackRoom) bool {
         const p: usize = @intCast(peer);
         const id = self.identOf(peer);
         const mine = self.in_flight_id[id];
         assert(self.in_flight_of[p] <= mine and mine <= self.in_flight);
         self.blocked[p / 64] &= ~bit(peer);
-        self.borrow_debit = 0;
         // Checked: a sum past `usize` fits no window.
         const total: ?usize = std.math.add(usize, self.in_flight, need) catch null;
         const fits = if (total) |sum| sum <= self.window_bytes or self.in_flight == 0 else false;
         const first = self.front();
         const turn = first == null or first.? == peer;
         const own = mine == 0 or mine +| need <= self.peer_window_bytes;
-        var borrowed: usize = 0;
-        var borrows = false;
-        if (own) {
-            self.held_since[id] = 0;
-        } else if (room != .peer_full) {
-            if (self.held_since[id] == 0) self.held_since[id] = @max(1, now);
-            const waited = now -| self.held_since[id] >= self.borrow_after;
-            borrowed = (mine +| need) - @max(mine, self.peer_window_bytes);
-            const spare = !self.otherAhead(peer) or
-                (if (total) |sum| sum +| self.max_frame <= self.window_bytes else false);
-            borrows = fits and turn and waited and self.credit[id] >= borrowed and spare;
-        }
-        if (room == .peer_full or (!own and !borrows)) {
-            if (!self.waiters.contains(peer)) self.waiters.pushBack(peer) catch unreachable;
-            self.blocked[p / 64] |= bit(peer);
-            self.wakeFront();
-            return false;
-        }
-        if (room == .free and fits and turn) {
+        if (room == .free and own and fits and turn) {
             if (self.waiters.position(peer)) |at| _ = self.waiters.remove(at);
-            if (!own) {
-                self.credit[id] -= borrowed;
-                self.borrow_debit = borrowed;
-            }
             self.in_flight = total.?;
             self.in_flight_of[p] += need;
             self.in_flight_id[id] = mine + need;
             self.wakeFront();
-            self.wakeCredited();
             return true;
         }
         if (!self.waiters.contains(peer)) self.waiters.pushBack(peer) catch unreachable;
+        if (room == .peer_full or !own) {
+            self.blocked[p / 64] |= bit(peer);
+            self.wakeFront();
+        }
         return false;
-    }
-
-    fn borrowAt(self: *const SendQueues, peer: PeerId) ?Timestamp {
-        const id = self.ident_of[@intCast(peer)];
-        const since = self.held_since[id];
-        if (since == 0 or self.credit[id] == 0) return null;
-        return since +| self.borrow_after;
-    }
-
-    pub fn borrowDue(self: *const SendQueues, clock: Timestamp) ?Timestamp {
-        var soonest: ?Timestamp = null;
-        for (self.blocked, 0..) |blocked, w| {
-            var held = collections.wordBits(w, blocked);
-            while (held.next()) |peer| {
-                const at = self.borrowAt(peer) orelse continue;
-                if (at > clock) soonest = @min(soonest orelse at, at);
-            }
-        }
-        return soonest;
-    }
-
-    pub fn wakeBorrowers(self: *SendQueues, now: Timestamp) void {
-        for (self.blocked, 0..) |blocked, w| {
-            var held = collections.wordBits(w, blocked);
-            while (held.next()) |peer| {
-                const at = self.borrowAt(peer) orelse continue;
-                if (now >= at) self.wake(peer);
-            }
-        }
     }
 
     pub fn leaveLine(self: *SendQueues, peer: PeerId) void {
@@ -782,7 +684,6 @@ pub const SendQueues = struct {
         _ = self.waiters.remove(at);
         self.blocked[@intCast(peer / 64)] &= ~bit(peer);
         self.wakeFront();
-        self.wakeCredited();
     }
 
     /// `trackRoom` was free for the key. A second copy in flight adds to the first's record.
@@ -826,9 +727,7 @@ pub const SendQueues = struct {
         const record = self.sent.remove(.{ peer, group, index }) orelse return null;
         _ = timers.cancel(record.timer);
         self.sent_of[@intCast(peer)] -= 1;
-        const id = self.identOf(peer);
-        self.sent_id[id] -= 1;
-        self.credit[id] = @min(self.max_credit, self.credit[id] +| record.bytes);
+        self.sent_id[self.identOf(peer)] -= 1;
         self.freeRoom(peer, record.bytes);
         return record.generation;
     }
@@ -840,22 +739,9 @@ pub const SendQueues = struct {
         const held = record.*;
         _ = self.sent.remove(key);
         self.sent_of[@intCast(key[0])] -= 1;
-        // A chunk that timed out: the node's credit is gone, and its wait
-        // at its share, if it has one, begins again.
-        const id = self.identOf(key[0]);
-        self.sent_id[id] -= 1;
-        self.credit[id] = 0;
-        self.held_since[id] = 0;
+        self.sent_id[self.identOf(key[0])] -= 1;
         self.freeRoom(key[0], held.bytes);
         return held.generation;
-    }
-
-    /// The write the last `acquireRoom` was for is not made: its borrow is returned to the byte (rule R11).
-    pub fn returnRoom(self: *SendQueues, peer: PeerId, need: usize) void {
-        const id = self.identOf(peer);
-        self.credit[id] = @min(self.max_credit, self.credit[id] +| self.borrow_debit);
-        self.borrow_debit = 0;
-        self.freeRoom(peer, need);
     }
 
     pub fn freeRoom(self: *SendQueues, peer: PeerId, need: usize) void {
@@ -868,7 +754,6 @@ pub const SendQueues = struct {
         self.in_flight -= need;
         self.wakeNode(id);
         self.wakeFront();
-        self.wakeCredited();
     }
 
     pub fn hasOwedOffers(self: *const SendQueues, peer: PeerId) bool {
@@ -1090,7 +975,7 @@ pub fn Methods(comptime Self: type) type {
                         need = D.wireSize(catalog, &chunk, first);
                         const room = self.sends.trackRoom(wire, &self.timers);
                         if (need > 0 or room != .free) {
-                            if (!self.sends.acquireRoom(peer, need, room, now)) {
+                            if (!self.sends.acquireRoom(peer, need, room)) {
                                 self.sends.rest(peer);
                                 return .wait;
                             }
@@ -1109,7 +994,7 @@ pub fn Methods(comptime Self: type) type {
                 }
                 const kept = filterEntry(self, peer, entry, now, catalog);
                 const has_chunk = kept and entry.chunk != null;
-                if (acquired and !has_chunk) self.sends.returnRoom(peer, need);
+                if (acquired and !has_chunk) self.sends.freeRoom(peer, need);
                 // An answer cut at the write gives back what it was
                 // counted for (rule R11).
                 if (item == .chunk and !has_chunk) {

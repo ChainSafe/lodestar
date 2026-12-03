@@ -885,13 +885,13 @@ test "window room is taken with checked arithmetic" {
     var w = try world(config, 2);
     defer w.deinit(gpa);
     const huge = std.math.maxInt(usize) - 5;
-    try testing.expect(w.node.sends.acquireRoom(1, huge, .free, w.now));
+    try testing.expect(w.node.sends.acquireRoom(1, huge, .free));
     // The sum is past `usize`: it fits no window, and nothing wraps.
-    try testing.expect(!w.node.sends.acquireRoom(2, 10, .free, w.now));
+    try testing.expect(!w.node.sends.acquireRoom(2, 10, .free));
     try testing.expect(w.node.sends.inLine(2));
     try testing.expectEqual(huge, w.node.sends.in_flight);
     w.node.sends.freeRoom(1, huge);
-    try testing.expect(w.node.sends.acquireRoom(2, 10, .free, w.now));
+    try testing.expect(w.node.sends.acquireRoom(2, 10, .free));
     w.node.sends.freeRoom(2, 10);
 }
 
@@ -1064,62 +1064,30 @@ test "the writer writes by the time it is given, not the time of the call before
     try testing.expectEqual(w.now, w.node.clock);
 }
 
-test "a peer that acknowledges what it is sent borrows the window's idle room after a wait; one that reports nothing does not" {
+test "a node holds its share of the window at most: its writer waits out of the line's way until it acknowledges a chunk or one times out" {
     var config = support.smallConfig();
     config.window_peer_pct = 50;
     const quarter: u32 = @intCast(config.windowBytes() / 4);
-    const wait = config.window_borrow_after;
-    for ([_]bool{ false, true }) |acks_early| {
-        var w = try world(config, 2);
-        defer w.deinit(gpa);
-        const g = group(1);
-        for (0..2) |index| try w.store(g, @intCast(index), quarter);
-        try w.store(g, 2, 2 * quarter);
-        try w.store(g, 3, quarter);
-        for (0..3) |index| try testing.expect(w.node.enqueue(1, chunkItem(g, @intCast(index), true), false));
-        const began = w.now;
+    var w = try world(config, 2);
+    defer w.deinit(gpa);
+    const g = group(1);
+    for (0..4) |index| try w.store(g, @intCast(index), quarter);
+    for (0..4) |index| try testing.expect(w.node.enqueue(1, chunkItem(g, @intCast(index), true), false));
+    try testing.expect(w.next(1) == .send and w.next(1) == .send);
+    try testing.expect(w.next(1) == .wait and !w.node.sends.inLine(1));
+    try testing.expect(!w.node.hasPending(w.node.slots.stamp(1)));
+    try testing.expect(w.node.enqueue(2, chunkItem(g, 0, true), false));
+    try testing.expect(w.next(2) == .send);
 
-        // Half the window, and no more while the peer says nothing: not
-        // at once, and not once the wait has run.
-        try testing.expect(w.next(1) == .send and w.next(1) == .send);
-        try testing.expect(w.next(1) == .wait);
-        try testing.expect(w.node.sends.borrowDue(w.now) == null);
-        if (acks_early) {
-            // It acknowledges a chunk before the wait has run: the write
-            // is still past its share, and `advance` is due when the wait
-            // ends, to wake the writer.
-            w.holding(1, g, .singleton(0), false);
-            try testing.expect(w.next(1) == .wait);
-            try testing.expectEqual(@as(?types.Timestamp, began + wait), w.node.sends.borrowDue(w.now));
-            try testing.expectEqual(@as(?types.Timestamp, began + wait), w.node.nextDeadline());
-            _ = w.advance(wait, 16);
-            try testing.expect(w.node.hasPending(w.node.slots.stamp(1)));
-        } else {
-            _ = w.advance(wait, 16);
-            try testing.expect(!w.node.hasPending(w.node.slots.stamp(1)));
-            try testing.expectEqual(@as(usize, 2 * quarter), w.node.sends.in_flight_of[1]);
-            // It acknowledges one after: the writer is woken and borrows.
-            w.holding(1, g, .singleton(0), false);
-            try testing.expect(w.node.hasPending(w.node.slots.stamp(1)));
-        }
-        try testing.expect(w.next(1) == .send);
-        try testing.expectEqual(@as(usize, 3 * quarter), w.node.sends.in_flight_of[1]);
-        try expectWindowTracked(&w);
+    w.holding(1, g, .singleton(0), false);
+    try testing.expect(w.node.hasPending(w.node.slots.stamp(1)));
+    try testing.expect(w.next(1) == .send and w.next(1) == .wait);
+    try testing.expectEqual(@as(usize, 2 * quarter), w.node.sends.in_flight_of[1]);
 
-        // Only what is idle: not while another peer's writer waits in the
-        // line.
-        try testing.expect(w.node.enqueue(2, chunkItem(g, 2, true), false));
-        try testing.expect(w.next(2) == .wait and w.node.sends.inLine(2));
-        try testing.expect(w.node.enqueue(1, chunkItem(g, 3, true), false));
-        try testing.expect(w.next(1) == .wait and !w.node.sends.inLine(1));
-        try testing.expectEqual(@as(usize, 3 * quarter), w.node.sends.in_flight);
-        // A chunk that times out ends the borrowing: the peer is silent,
-        // and the other's turn comes.
-        _ = w.advance(config.window_timeout, 64);
-        try testing.expect(w.next(2) == .send);
-        try testing.expectEqual(@as(usize, 0), w.node.sends.credit[w.node.sends.ident_of[1]]);
-        try expectWindowTracked(&w);
-    }
+    _ = w.advance(config.window_timeout, 64);
+    try testing.expect(w.next(1) == .send);
+    try testing.expectEqual(@as(usize, quarter), w.node.sends.in_flight);
+    try expectWindowTracked(&w);
 }
 
 test "an ask that waits is not written for a group that ended in place" {
@@ -1147,25 +1115,6 @@ test "an offer that waits is not written for a group past the domain's window" {
     try testing.expect(w.node.enqueue(1, .fromHave(.initOffer(g, .singleton(0))), false));
     w.now += 11;
     try testing.expectEqual(@as(usize, 0), w.take(1).offers);
-}
-
-test "a peer that reports nothing borrows nothing, however long its writer has waited" {
-    var config = support.smallConfig();
-    config.window_peer_pct = 50;
-    const quarter: u32 = @intCast(config.windowBytes() / 4);
-    var w = try world(config, 1);
-    defer w.deinit(gpa);
-    const g = group(1);
-    for (0..4) |index| try w.store(g, @intCast(index), quarter);
-    for (0..3) |index| try testing.expect(w.node.enqueue(1, chunkItem(g, @intCast(index), true), false));
-    try testing.expect(w.next(1) == .send and w.next(1) == .send);
-    try testing.expect(w.next(1) == .wait);
-    _ = w.advance(config.window_borrow_after, 16);
-    // Its writer is woken by another chunk to write, and waits still.
-    try testing.expect(w.node.enqueue(1, chunkItem(g, 3, true), false));
-    try testing.expect(w.node.hasPending(w.node.slots.stamp(1)));
-    try testing.expect(w.next(1) == .wait);
-    try testing.expectEqual(@as(usize, 2 * quarter), w.node.sends.in_flight_of[1]);
 }
 
 test "an offer owed of a group of one chunk is not attached once the group has ended or failed" {
@@ -1241,70 +1190,6 @@ test "the connections of one node hold one share of the window, and of its recor
     try expectWindowTracked(&w);
 }
 
-test "an acknowledgement is credit for as many bytes past the share, and borrowing uses it up" {
-    var config = support.smallConfig();
-    config.window_peer_pct = 50;
-    const quarter: u32 = @intCast(config.windowBytes() / 4);
-    var w = try world(config, 1);
-    defer w.deinit(gpa);
-    const g = group(1);
-    for (0..2) |index| try w.store(g, @intCast(index), quarter);
-    try w.store(g, 2, 2 * quarter);
-    try w.store(g, 3, quarter);
-    for (0..4) |index| try testing.expect(w.node.enqueue(1, chunkItem(g, @intCast(index), true), false));
-    try testing.expect(w.next(1) == .send and w.next(1) == .send);
-    try testing.expect(w.next(1) == .wait);
-    _ = w.advance(config.window_borrow_after, 16);
-    // One chunk acknowledged: a quarter of credit, which the next write
-    // takes whole, a quarter past the share.
-    w.holding(1, g, .singleton(0), false);
-    const id = w.node.sends.ident_of[1];
-    try testing.expectEqual(@as(usize, quarter), w.node.sends.credit[id]);
-    try testing.expect(w.next(1) == .send);
-    try testing.expectEqual(@as(usize, 3 * quarter), w.node.sends.in_flight_of[1]);
-    try testing.expectEqual(@as(usize, 0), w.node.sends.credit[id]);
-    // The window has a quarter idle and nobody waits for it: with no
-    // credit left the peer borrows no more, however long it waits.
-    try testing.expect(w.next(1) == .wait);
-    _ = w.advance(config.window_borrow_after, 16);
-    try testing.expect(!w.node.hasPending(w.node.slots.stamp(1)));
-    try testing.expect(w.node.sends.borrowDue(w.now) == null);
-    try testing.expectEqual(@as(usize, 3 * quarter), w.node.sends.in_flight);
-    // Credit is never more than can be borrowed.
-    w.holding(1, g, .singleton(2), false);
-    w.holding(1, g, .singleton(1), false);
-    try testing.expectEqual(w.node.sends.max_credit, w.node.sends.credit[id]);
-    // A chunk that times out takes it all.
-    try testing.expect(w.next(1) == .send);
-    _ = w.advance(config.window_timeout, 64);
-    try testing.expectEqual(@as(usize, 0), w.node.sends.credit[id]);
-    try expectWindowTracked(&w);
-}
-
-test "a write that took credit and is cut gives the credit back, to the byte" {
-    var config = support.smallConfig();
-    config.window_peer_pct = 50;
-    const quarter: u32 = @intCast(config.windowBytes() / 4);
-    var w = try world(config, 1);
-    defer w.deinit(gpa);
-    const g = group(1);
-    for (0..2) |index| try w.store(g, @intCast(index), quarter);
-    try w.store(g, 2, 2 * quarter);
-    for (0..3) |index| try testing.expect(w.node.enqueue(1, chunkItem(g, @intCast(index), true), false));
-    try testing.expect(w.next(1) == .send and w.next(1) == .send);
-    try testing.expect(w.next(1) == .wait);
-    _ = w.advance(config.window_borrow_after, 16);
-    // A quarter of credit, and the peer holds the chunk the next write
-    // would borrow for: the write is cut after it took its room.
-    w.holding(1, g, .fromIndices(&.{ 0, 2 }), false);
-    const id = w.node.sends.ident_of[1];
-    try testing.expectEqual(@as(usize, quarter), w.node.sends.credit[id]);
-    try testing.expect(w.next(1) != .send);
-    try testing.expectEqual(@as(usize, quarter), w.node.sends.in_flight_of[1]);
-    try testing.expectEqual(@as(usize, quarter), w.node.sends.credit[id]);
-    try expectWindowTracked(&w);
-}
-
 test "the host's word on the length a chunk is written at is what its writes are charged" {
     var w = try world(support.smallConfig(), 1);
     defer w.deinit(gpa);
@@ -1319,52 +1204,6 @@ test "the host's word on the length a chunk is written at is what its writes are
     try testing.expect(w.node.enqueue(1, chunkItem(g, 1, true), false));
     try testing.expectEqual(@as(usize, 1), w.drain(1));
     try testing.expectEqual(@as(usize, 140), w.node.sends.in_flight);
-    try expectWindowTracked(&w);
-}
-
-test "a borrower leaves a frame of room for a writer of another node ahead of it at its share" {
-    var config = support.smallConfig();
-    config.window_peer_pct = 25;
-    const quarter: u32 = @intCast(config.windowBytes() / 4);
-    const half = quarter / 2;
-    var w = try world(config, 4);
-    defer w.deinit(gpa);
-    w.node.sends.max_frame = quarter;
-    const g = group(1);
-    for (0..8) |index| try w.store(g, @intCast(index), half);
-    for (8..10) |index| try w.store(g, @intCast(index), 2 * half);
-    for (1..5) |peer| {
-        for (0..2) |n| {
-            const index: u32 = @intCast((peer - 1) * 2 + n);
-            try testing.expect(w.node.enqueue(peer, chunkItem(g, index, true), false));
-        }
-        try testing.expect(w.next(peer) == .send and w.next(peer) == .send);
-    }
-    try testing.expectEqual(@as(usize, 4 * quarter), w.node.sends.in_flight);
-    // Peer 2 comes to its share first, then peer 1: each keeps its place.
-    try testing.expect(w.node.enqueue(2, chunkItem(g, 9, true), false));
-    try testing.expect(w.next(2) == .wait);
-    try testing.expect(w.node.enqueue(1, chunkItem(g, 8, true), false));
-    try testing.expect(w.next(1) == .wait);
-    try testing.expect(!w.node.sends.inLine(1) and !w.node.sends.inLine(2));
-    _ = w.advance(config.window_borrow_after, 16);
-    // A third node frees a frame of room, and peer 1 gets credit: it has
-    // waited, and the write fits the window. The frame is kept for the
-    // writer ahead of it, which has no credit yet.
-    w.holding(3, g, .singleton(4), false);
-    w.holding(3, g, .singleton(5), false);
-    w.holding(1, g, .singleton(0), false);
-    try testing.expectEqual(@as(usize, 3 * quarter - half), w.node.sends.in_flight);
-    try testing.expect(w.next(1) == .wait);
-    try testing.expectEqual(@as(usize, 3 * quarter - half), w.node.sends.in_flight);
-    // The one ahead acknowledges and writes at once; the other is woken
-    // and, with nobody ahead of it now, borrows.
-    w.holding(2, g, .singleton(2), false);
-    try testing.expect(w.next(2) == .send);
-    try testing.expectEqual(@as(usize, 3 * quarter), w.node.sends.in_flight);
-    try testing.expect(w.node.hasPending(w.node.slots.stamp(1)));
-    try testing.expect(w.next(1) == .send);
-    try testing.expectEqual(@as(usize, 4 * quarter), w.node.sends.in_flight);
     try expectWindowTracked(&w);
 }
 

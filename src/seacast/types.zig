@@ -332,10 +332,6 @@ pub const NodeConfig = struct {
     /// The share of `W_BYTES` one node may hold in flight over all its connections, in percent
     /// (seacast.md 4.11). 100 is the specification's rule.
     window_peer_pct: u8 = 50,
-    /// How long a writer held at its node's share waits before it may borrow idle window. It
-    /// borrows only with credit from chunks the node acknowledged, which a timeout takes away,
-    /// so a recipient that reports nothing holds its share at most.
-    window_borrow_after: Duration = millis(50),
     /// The items one `nextToSend` looks at before it answers `again`.
     writer_steps: u32 = 64,
     heartbeat: Duration = millis(700),

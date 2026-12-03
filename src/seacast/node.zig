@@ -951,7 +951,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
 
         pub fn nextDeadline(self: *const Self) ?Timestamp {
             var next = self.timers.nextDeadline();
-            if (self.sends.borrowDue(self.clock)) |at| next = @min(next orelse at, at);
             if (self.promptDue()) next = @min(next orelse self.clock, self.clock);
             return next;
         }
@@ -1034,7 +1033,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             self.install_refused = false;
             // A writer may wait on a timer's room, not only on the window's.
             self.sends.wakeFront();
-            self.sends.wakeBorrowers(now);
             const next = self.timers.nextDeadline();
             result.due = next != null and next.? <= timers_at;
             result.reclaiming = self.reclaim_pass.active;
