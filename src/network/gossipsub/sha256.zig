@@ -120,8 +120,8 @@ const Hardware = struct {
     fn hwcap(_: Hardware) usize {
         // std.os.linux reads the auxiliary vector Zig's own startup code saves, which a program
         // started by libc, and a shared library such as the addon, never has.
-        if (builtin.link_libc) return @intCast(std.c.getauxval(std.elf.AT_HWCAP));
-        return std.os.linux.getauxval(std.elf.AT_HWCAP);
+        if (builtin.link_libc) return @intCast(std.c.getauxval(std.elf.AT.HWCAP));
+        return std.os.linux.getauxval(std.elf.AT.HWCAP);
     }
 
     fn sysctlFlag(_: Hardware, name: [*:0]const u8) bool {
