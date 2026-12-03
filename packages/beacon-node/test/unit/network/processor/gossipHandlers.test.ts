@@ -537,7 +537,7 @@ describe("fulu data column sidecar gossip", () => {
 
     await sendColumn(1, 0);
     for (const bodyRootSeed of [2, 3, 4]) {
-      await expect(sendColumn(bodyRootSeed, 0)).rejects.toMatchObject({
+      await expect(sendColumn(bodyRootSeed, 0), `bodyRootSeed ${bodyRootSeed}`).rejects.toMatchObject({
         action: GossipAction.IGNORE,
         type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
       });
