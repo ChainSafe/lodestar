@@ -395,7 +395,7 @@ test "engine reports source admission pressure without a local failure" {
     try std.testing.expectEqual(@as(u16, 63), recovered.accepted.packet_length);
 }
 
-test "spoofed sources cannot spend the challenge share of a routing entry at its recorded endpoint" {
+test "sources other than a routing entry's recorded endpoint cannot spend the challenge share kept for routing entries" {
     var pair: Pair = undefined;
     try pair.init();
     defer pair.deinit();
