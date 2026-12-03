@@ -125,8 +125,8 @@ pub const MemoryPlan = struct {
 };
 
 pub const ConnectionCounters = struct {
-    established: [@typeInfo(Direction).@"enum".fields.len]u64 = @splat(0),
-    closed: [@typeInfo(Direction).@"enum".fields.len][@typeInfo(CloseReason).@"union".fields.len]u64 = @splat(@splat(0)),
+    established: [@typeInfo(Direction).@"enum".field_names.len]u64 = @splat(0),
+    closed: [@typeInfo(Direction).@"enum".field_names.len][@typeInfo(CloseReason).@"union".field_names.len]u64 = @splat(@splat(0)),
 };
 
 const Stream = struct {
@@ -1005,7 +1005,7 @@ fn refresh(self: *Engine, index: u16) void {
                 slot.deferClose(.peer_id_mismatch, types.app_error_peer_id_mismatch);
             } else {
                 slot.connected_pending = true;
-                self.connection_metrics.established[@intFromEnum(slot.direction)] +|= 1;
+                self.connection_metrics.established[@backingInt(slot.direction)] +|= 1;
                 std.log.scoped(.network_quic).debug("connection_established connection={d}:{d} direction={s} peer={f}", .{ index, slot.generation, @tagName(slot.direction), logging.peer(&id) });
             }
         } else {
@@ -1022,7 +1022,7 @@ fn refresh(self: *Engine, index: u16) void {
 fn markClosed(self: *Engine, index: u16, reason: CloseReason) void {
     const slot = &self.registry.slots[index];
     assert(slot.state == .handshaking or slot.state == .established);
-    self.connection_metrics.closed[@intFromEnum(slot.direction)][@intFromEnum(reason)] +|= 1;
+    self.connection_metrics.closed[@backingInt(slot.direction)][@backingInt(reason)] +|= 1;
     const code: u64 = switch (reason) {
         .peer_closed => |closed| closed.code,
         .transport_error => |value| value,

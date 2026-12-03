@@ -7,7 +7,7 @@ const assert = std.debug.assert;
 const half: usize = @divExact(limits.streams_per_connection, 2);
 
 /// One bit per table entry.
-pub const Mask = std.meta.Int(.unsigned, limits.streams_per_connection);
+pub const Mask = @Int(.unsigned, limits.streams_per_connection);
 
 comptime {
     assert(limits.streams_per_connection <= std.math.maxInt(u8) + 1);
@@ -38,7 +38,7 @@ comptime {
 
 const StreamTable = @This();
 
-entries: [limits.streams_per_connection]Entry = [_]Entry{.{}} ** limits.streams_per_connection,
+entries: [limits.streams_per_connection]Entry = @as([limits.streams_per_connection]Entry, @splat(.{})),
 /// Entries with an undelivered opened, ready or closed event.
 pending: Mask = 0,
 /// Entries with write interest.

@@ -35,12 +35,12 @@ pub const Protocol = enum(u8) {
     execution_payload_envelopes_by_root_v1,
     inclusion_lists_by_indices_v1,
 
-    pub const count: u8 = @intCast(@typeInfo(Protocol).@"enum".fields.len);
+    pub const count: u8 = @intCast(@typeInfo(Protocol).@"enum".field_names.len);
 
     pub const Set = struct {
-        bits: std.meta.Int(.unsigned, count) = 0,
+        bits: @Int(.unsigned, count) = 0,
 
-        pub const all: Set = .{ .bits = std.math.maxInt(std.meta.Int(.unsigned, count)) };
+        pub const all: Set = .{ .bits = std.math.maxInt(@Int(.unsigned, count)) };
         pub const control: Set = blk: {
             var result: Set = .{};
             for (std.enums.values(Protocol)) |which| {
@@ -64,20 +64,20 @@ pub const Protocol = enum(u8) {
             return @popCount(self.bits & (mask - 1));
         }
 
-        fn bit(which: Protocol) std.meta.Int(.unsigned, count) {
-            return @as(std.meta.Int(.unsigned, count), 1) << @intCast(@intFromEnum(which));
+        fn bit(which: Protocol) @Int(.unsigned, count) {
+            return @as(@Int(.unsigned, count), 1) << @intCast(@backingInt(which));
         }
     };
 
     pub fn id(self: Protocol) []const u8 {
-        return ids[@intFromEnum(self)];
+        return ids[@backingInt(self)];
     }
 
     pub fn fromId(candidate: []const u8) ?Protocol {
         assert(ids.len == count);
         if (candidate.len > id_length_max) return null;
         for (ids, 0..) |known, index| {
-            if (std.mem.eql(u8, known, candidate)) return @enumFromInt(index);
+            if (std.mem.eql(u8, known, candidate)) return @fromBackingInt(@intCast(index));
         }
         return null;
     }
@@ -114,7 +114,7 @@ pub const Protocol = enum(u8) {
     }
 
     pub fn info(self: Protocol) Info {
-        return table[@intFromEnum(self)];
+        return table[@backingInt(self)];
     }
 };
 
@@ -158,8 +158,7 @@ fn version(comptime protocol: Protocol) []const u8 {
 
 pub const ids: [Protocol.count][]const u8 = blk: {
     var out: [Protocol.count][]const u8 = undefined;
-    for (@typeInfo(Protocol).@"enum".fields, 0..) |field, index| {
-        const protocol: Protocol = @enumFromInt(field.value);
+    for (std.enums.values(Protocol), 0..) |protocol, index| {
         out[index] = prefix ++ name(protocol) ++ "/" ++ version(protocol) ++ suffix;
     }
     break :blk out;
@@ -167,7 +166,7 @@ pub const ids: [Protocol.count][]const u8 = blk: {
 
 pub const methods: [Protocol.count][]const u8 = blk: {
     var out: [Protocol.count][]const u8 = undefined;
-    for (&out, 0..) |*value, index| value.* = name(@enumFromInt(index));
+    for (&out, 0..) |*value, index| value.* = name(@fromBackingInt(@intCast(index)));
     break :blk out;
 };
 
@@ -250,8 +249,7 @@ fn chunked(
 
 const table: [Protocol.count]Info = blk: {
     var out: [Protocol.count]Info = undefined;
-    for (@typeInfo(Protocol).@"enum".fields, 0..) |field, index| {
-        const which: Protocol = @enumFromInt(field.value);
+    for (std.enums.values(Protocol), 0..) |which, index| {
         out[index] = entry(which);
         if (which.responseFamily()) |family| {
             const bounds = response_bounds.unionFor(family);
@@ -271,7 +269,7 @@ pub fn requestMaxAll() usize {
 pub fn payloadMaxControl() usize {
     comptime var longest: usize = 0;
     inline for (table, 0..) |bounds, index| {
-        if (comptime @as(Protocol, @enumFromInt(index)).isControl()) {
+        if (comptime @as(Protocol, @fromBackingInt(@intCast(index))).isControl()) {
             longest = @max(longest, bounds.request_max, bounds.response_max);
         }
     }

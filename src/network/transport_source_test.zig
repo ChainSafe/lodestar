@@ -13,7 +13,7 @@ const io = std.testing.io;
 const step_options = transport_driver.Options{ .wait_max = .fromMilliseconds(10) };
 
 fn wildcard(transport: *Transport, seed: u8) !void {
-    const key = try KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{seed}));
+    const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{seed}));
     try transport.init(std.testing.allocator, io, .{ .host = &key, .bind = .{ .ip4 = .unspecified(0) } });
 }
 
@@ -65,7 +65,7 @@ test "retry and version negotiation leave from the address the Initial was sent 
     var events: [8]Engine.Event = undefined;
     var buffer: [constants.datagram_size_max]u8 = undefined;
 
-    var unsupported = [_]u8{0} ** 1_200;
+    var unsupported = @as([1_200]u8, @splat(0));
     unsupported[0..5].* = .{ 0xc0, 0x1a, 0x2a, 0x3a, 0x4a };
     unsupported[5] = 8;
     unsupported[14] = 8;

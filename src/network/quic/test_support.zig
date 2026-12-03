@@ -39,10 +39,10 @@ pub const Pair = struct {
     server_stash: Stash = .{},
 
     pub fn init(self: *Pair, client_limits: Limits, server_limits: Limits) !void {
-        const client_key = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{1}));
-        const server_key = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{2}));
-        self.client_ctx = try tls.Context.init(&client_key, now_unix, [_]u8{1} ** 8);
-        self.server_ctx = tls.Context.init(&server_key, now_unix, [_]u8{2} ** 8) catch |err| {
+        const client_key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{1}));
+        const server_key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{2}));
+        self.client_ctx = try tls.Context.init(&client_key, now_unix, @as([8]u8, @splat(1)));
+        self.server_ctx = tls.Context.init(&server_key, now_unix, @as([8]u8, @splat(2))) catch |err| {
             self.client_ctx.deinit();
             return err;
         };

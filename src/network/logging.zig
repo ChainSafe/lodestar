@@ -6,8 +6,8 @@ pub const Scope = enum { network_runtime, network_core, network_quic, network_pe
 pub const capacity = 2048;
 pub const message_capacity = 768;
 pub const drain_max = 256;
-const scope_count = @typeInfo(Scope).@"enum".fields.len;
-const level_count = @typeInfo(std.log.Level).@"enum".fields.len;
+const scope_count = @typeInfo(Scope).@"enum".field_names.len;
+const level_count = @typeInfo(std.log.Level).@"enum".field_names.len;
 pub const scope_levels: []const std.log.ScopeLevel = &.{
     .{ .scope = .network_gossip_trace, .level = .info },
     .{ .scope = .network_runtime, .level = .debug },
@@ -49,10 +49,10 @@ pub const Stats = struct {
             .help = "Native log record loss by scope, level and kind",
             .labels = &.{ "scope", "level", "kind" },
         });
-        inline for (@typeInfo(Scope).@"enum".fields) |scope| {
-            inline for (@typeInfo(std.log.Level).@"enum".fields) |level| {
+        inline for (comptime std.enums.values(Scope)) |scope| {
+            inline for (comptime std.enums.values(std.log.Level)) |level| {
                 inline for (.{ "dropped", "suppressed", "truncated" }) |kind| {
-                    try records.sample(.{ scope.name, levelName(@enumFromInt(level.value)), kind }, @field(self.counts[scope.value][level.value], kind));
+                    try records.sample(.{ @tagName(scope), levelName(level), kind }, @field(self.counts[@backingInt(scope)][@backingInt(level)], kind));
                 }
             }
         }
@@ -61,7 +61,7 @@ pub const Stats = struct {
 
 pub const Sink = struct {
     mutex: std.Io.Mutex = .init,
-    threshold: std.atomic.Value(i8) = .init(@intFromEnum(std.log.Level.info)),
+    threshold: std.atomic.Value(i8) = .init(@backingInt(std.log.Level.info)),
     records: [capacity]Record = undefined,
     head: u16 = 0,
     len: u16 = 0,
@@ -71,19 +71,19 @@ pub const Sink = struct {
     window_scopes: [scope_count][level_count]u8 = @splat(@splat(0)),
 
     pub fn configure(self: *Sink, level: ?std.log.Level) void {
-        self.threshold.store(if (level) |selected| @intFromEnum(selected) else -1, .monotonic);
+        self.threshold.store(if (level) |selected| @backingInt(selected) else -1, .monotonic);
     }
 
     fn enabled(self: *const Sink, level: std.log.Level) bool {
-        return @as(i8, @intFromEnum(level)) <= self.threshold.load(.monotonic);
+        return @as(i8, @backingInt(level)) <= self.threshold.load(.monotonic);
     }
 
     pub fn write(self: *Sink, comptime level: std.log.Level, comptime scope: Scope, monotonic_ms: u64, timestamp_ms: u64, comptime format: []const u8, args: anytype) void {
         if (!self.enabled(level)) return;
         self.lock();
         defer self.unlock();
-        const s = @intFromEnum(scope);
-        const l = @intFromEnum(level);
+        const s = @backingInt(scope);
+        const l = @backingInt(level);
         const counts = &self.stats.counts[s][l];
         if (self.window_start == null or monotonic_ms -| self.window_start.? >= 1000) {
             self.window_start = monotonic_ms;
@@ -149,7 +149,7 @@ pub const Sink = struct {
         return self.stats;
     }
     fn lock(self: *Sink) void {
-        std.Io.Threaded.mutexLock(&self.mutex);
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
     }
     fn unlock(self: *Sink) void {
         std.Io.Threaded.mutexUnlock(&self.mutex);
