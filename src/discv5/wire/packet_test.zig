@@ -16,11 +16,11 @@ const official_handshake = hexBytes("00000000000000000000000000000000088b3d43427
 const official_handshake_read_key = hexBytes("4f9fac6de7567d1e3b1241dffe90f662");
 
 test "ordinary packets round-trip without mutating input during decode" {
-    const recipient_id = [_]u8{0x11} ** constants.node_id_size;
-    const source_id = [_]u8{0x22} ** constants.node_id_size;
-    const masking_iv = [_]u8{0x33} ** constants.masking_iv_size;
-    const nonce = [_]u8{0x44} ** constants.nonce_size;
-    const key = [_]u8{0x55} ** 16;
+    const recipient_id = @as([constants.node_id_size]u8, @splat(0x11));
+    const source_id = @as([constants.node_id_size]u8, @splat(0x22));
+    const masking_iv = @as([constants.masking_iv_size]u8, @splat(0x33));
+    const nonce = @as([constants.nonce_size]u8, @splat(0x44));
+    const key = @as([16]u8, @splat(0x55));
     var raw: [constants.packet_size_max]u8 = undefined;
     const encoded = try packet.encodeOrdinary(&raw, .{
         .packet = .{
@@ -47,10 +47,10 @@ test "ordinary packets round-trip without mutating input during decode" {
 }
 
 test "WHOAREYOU returns the unmasked challenge data" {
-    const recipient_id = [_]u8{0x11} ** constants.node_id_size;
-    const masking_iv = [_]u8{0x22} ** constants.masking_iv_size;
-    const request_nonce = [_]u8{0x33} ** constants.nonce_size;
-    const id_nonce = [_]u8{0x44} ** constants.id_nonce_size;
+    const recipient_id = @as([constants.node_id_size]u8, @splat(0x11));
+    const masking_iv = @as([constants.masking_iv_size]u8, @splat(0x22));
+    const request_nonce = @as([constants.nonce_size]u8, @splat(0x33));
+    const id_nonce = @as([constants.id_nonce_size]u8, @splat(0x44));
     var raw: [constants.whoareyou_packet_size]u8 = undefined;
     var challenge: [constants.whoareyou_packet_size]u8 = undefined;
     const encoded = try packet.encodeWhoareyou(&raw, .{
@@ -72,13 +72,13 @@ test "WHOAREYOU returns the unmasked challenge data" {
 }
 
 test "handshake authdata and optional ENR round-trip" {
-    const recipient_id = [_]u8{0x11} ** constants.node_id_size;
-    const source_id = [_]u8{0x22} ** constants.node_id_size;
-    const signature = [_]u8{0x33} ** constants.id_signature_size;
-    const ephemeral_key = [_]u8{0x44} ** constants.ephemeral_key_size;
-    const masking_iv = [_]u8{0x55} ** constants.masking_iv_size;
-    const nonce = [_]u8{0x66} ** constants.nonce_size;
-    const key = [_]u8{0x77} ** 16;
+    const recipient_id = @as([constants.node_id_size]u8, @splat(0x11));
+    const source_id = @as([constants.node_id_size]u8, @splat(0x22));
+    const signature = @as([constants.id_signature_size]u8, @splat(0x33));
+    const ephemeral_key = @as([constants.ephemeral_key_size]u8, @splat(0x44));
+    const masking_iv = @as([constants.masking_iv_size]u8, @splat(0x55));
+    const nonce = @as([constants.nonce_size]u8, @splat(0x66));
+    const key = @as([16]u8, @splat(0x77));
     const enr = [_]u8{ 0x83, 'e', 'n', 'r' };
     var authdata_buffer: [constants.handshake_authdata_size_max]u8 = undefined;
     const authdata = try packet.buildHandshakeAuthdata(&authdata_buffer, .{
@@ -110,12 +110,12 @@ test "handshake authdata and optional ENR round-trip" {
 }
 
 test "authentication failure does not publish plaintext" {
-    const recipient_id = [_]u8{0x11} ** constants.node_id_size;
-    const source_id = [_]u8{0x22} ** constants.node_id_size;
-    const masking_iv = [_]u8{0x33} ** constants.masking_iv_size;
-    const nonce = [_]u8{0x44} ** constants.nonce_size;
-    const key = [_]u8{0x55} ** 16;
-    const wrong_key = [_]u8{0x56} ** 16;
+    const recipient_id = @as([constants.node_id_size]u8, @splat(0x11));
+    const source_id = @as([constants.node_id_size]u8, @splat(0x22));
+    const masking_iv = @as([constants.masking_iv_size]u8, @splat(0x33));
+    const nonce = @as([constants.nonce_size]u8, @splat(0x44));
+    const key = @as([16]u8, @splat(0x55));
+    const wrong_key = @as([16]u8, @splat(0x56));
     var raw: [constants.packet_size_max]u8 = undefined;
     const encoded = try packet.encodeOrdinary(&raw, .{
         .packet = .{
@@ -139,10 +139,10 @@ test "authentication failure does not publish plaintext" {
 }
 
 test "packet decode recovers after invalid framing" {
-    const recipient_id = [_]u8{0x11} ** constants.node_id_size;
-    const masking_iv = [_]u8{0x22} ** constants.masking_iv_size;
-    const request_nonce = [_]u8{0x33} ** constants.nonce_size;
-    const id_nonce = [_]u8{0x44} ** constants.id_nonce_size;
+    const recipient_id = @as([constants.node_id_size]u8, @splat(0x11));
+    const masking_iv = @as([constants.masking_iv_size]u8, @splat(0x22));
+    const request_nonce = @as([constants.nonce_size]u8, @splat(0x33));
+    const id_nonce = @as([constants.id_nonce_size]u8, @splat(0x44));
     var raw: [constants.whoareyou_packet_size]u8 = undefined;
     _ = try packet.encodeWhoareyou(&raw, .{
         .masking_iv = &masking_iv,
@@ -164,13 +164,13 @@ test "packet decode recovers after invalid framing" {
 }
 
 test "packet size and handshake bounds fail before output mutation" {
-    const recipient_id = [_]u8{0x11} ** constants.node_id_size;
-    const source_id = [_]u8{0x22} ** constants.node_id_size;
-    const masking_iv = [_]u8{0x33} ** constants.masking_iv_size;
-    const nonce = [_]u8{0x44} ** constants.nonce_size;
-    const key = [_]u8{0x55} ** 16;
-    const oversized = [_]u8{0} ** (constants.ordinary_plaintext_size_max + 1);
-    var raw = [_]u8{0xa5} ** constants.packet_size_max;
+    const recipient_id = @as([constants.node_id_size]u8, @splat(0x11));
+    const source_id = @as([constants.node_id_size]u8, @splat(0x22));
+    const masking_iv = @as([constants.masking_iv_size]u8, @splat(0x33));
+    const nonce = @as([constants.nonce_size]u8, @splat(0x44));
+    const key = @as([16]u8, @splat(0x55));
+    const oversized = @as([constants.ordinary_plaintext_size_max + 1]u8, @splat(0));
+    var raw = @as([constants.packet_size_max]u8, @splat(0xa5));
     const before = raw;
 
     try std.testing.expectError(error.InvalidPacket, packet.encodeOrdinary(&raw, .{
@@ -216,7 +216,7 @@ test "decrypt opens the spec AES-GCM vector and rejects short ciphertexts" {
     var decrypt_scratch: packet.DecryptScratch = .{};
     try std.testing.expectEqualSlices(u8, hexBytes("01c20101"), try packet.decrypt(&decoded, key, &decrypt_scratch));
 
-    const junk = [_]u8{4} ** 17;
+    const junk = @as([17]u8, @splat(4));
     for ([_]usize{ 0, 16, 17 }) |length| {
         errdefer std.debug.print("ciphertext length {d}\n", .{length});
         decoded.ciphertext = junk[0..length];
@@ -226,7 +226,7 @@ test "decrypt opens the spec AES-GCM vector and rejects short ciphertexts" {
 
 test "packet decode rejects malformed datagram sizes and auth sizes" {
     var decode_scratch: packet.DecodeScratch = .{};
-    const zeros = [_]u8{0} ** (constants.packet_size_max + 1);
+    const zeros = @as([constants.packet_size_max + 1]u8, @splat(0));
     // Cases from go-ethereum v5wire TestDecodeErrorsV5 and sigp/discv5 packet_decode_invalid_packet_size.
     try std.testing.expectError(error.InvalidPacket, packet.decode(zeros[0..0], &node_a_id, &decode_scratch));
     try std.testing.expectError(error.InvalidPacket, packet.decode(zeros[0..62], &node_a_id, &decode_scratch));
@@ -243,9 +243,9 @@ test "packet decode rejects malformed datagram sizes and auth sizes" {
 }
 
 test "packet decode rejects unsupported versions and unknown flags" {
-    const masking_iv = [_]u8{0} ** constants.masking_iv_size;
-    const nonce = [_]u8{0xff} ** constants.nonce_size;
-    const key = [_]u8{0} ** 16;
+    const masking_iv = @as([constants.masking_iv_size]u8, @splat(0));
+    const nonce = @as([constants.nonce_size]u8, @splat(0xff));
+    const key = @as([16]u8, @splat(0));
     var raw: [constants.packet_size_max]u8 = undefined;
     const encoded = try packet.encodeOrdinary(&raw, .{
         .packet = .{
@@ -275,8 +275,8 @@ test "WHOAREYOU decode rejects message data and every truncation" {
         "ea96c005ad5286fb0239850e59482c3215abbab61bc2c7873fcbaed4e16b8c");
     var decode_scratch: packet.DecodeScratch = .{};
     const decoded = try packet.decode(raw, &node_b_id, &decode_scratch);
-    try std.testing.expectEqual([_]u8{0xff} ** constants.nonce_size, decoded.static_header.nonce);
-    try std.testing.expectEqual([_]u8{0xdd} ** constants.id_nonce_size, decoded.form.whoareyou.id_nonce);
+    try std.testing.expectEqual(@as([constants.nonce_size]u8, @splat(0xff)), decoded.static_header.nonce);
+    try std.testing.expectEqual(@as([constants.id_nonce_size]u8, @splat(0xdd)), decoded.form.whoareyou.id_nonce);
     try std.testing.expectEqual(@as(u64, 1), decoded.form.whoareyou.enr_sequence);
     var encoded: [constants.whoareyou_packet_size]u8 = undefined;
     try std.testing.expectEqualSlices(u8, raw, try packet.encodeWhoareyou(&encoded, .{
@@ -287,7 +287,7 @@ test "WHOAREYOU decode rejects message data and every truncation" {
         .enr_sequence = 1,
     }, null));
 
-    var with_message = [_]u8{0} ** (raw.len + 32);
+    var with_message = @as([raw.len + 32]u8, @splat(0));
     @memcpy(with_message[0..raw.len], raw);
     try std.testing.expectError(error.InvalidPacket, packet.decode(&with_message, &node_b_id, &decode_scratch));
     for (0..raw.len) |length| {
