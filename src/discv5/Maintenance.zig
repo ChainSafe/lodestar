@@ -247,7 +247,9 @@ pub fn onFailure(
                         return true;
                     }
                     pending.follow(&current.?);
-                    if (reason == .expired and pending.attempts < pending.attemptsMax()) {
+                    // Only a probe makes an unverified entry relayable again, so a local
+                    // failure retries it within the same attempt bound before deferring.
+                    if ((reason == .expired or pending.entry.last_verified_ms == null) and pending.attempts < pending.attemptsMax()) {
                         pending.handle = null;
                         pending.ready_ms = now_ms +| self.config.retry_interval_ms;
                         self.next_start_ms = pending.ready_ms;
@@ -354,6 +356,12 @@ fn onProbeResponse(
 ) void {
     const pending = &self.pending.?;
     std.debug.assert(pending.entry.peer.eql(&response.peer));
+    // Every probe targets a routing entry. One removed mid-call was superseded by its own
+    // newer record, and a reply to the old call must not bring it back.
+    if (!core.routing.contains(&response.peer.node_id)) {
+        if (response.matched.terminal) self.pending = null;
+        return;
+    }
     switch (pending.kind) {
         .ping => {
             std.debug.assert(response.matched.response == .pong);
