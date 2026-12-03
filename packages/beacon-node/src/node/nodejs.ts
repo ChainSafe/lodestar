@@ -408,7 +408,7 @@ export class BeaconNode {
     for (const cleanup of [
       // First: the record of a run is whole only once closed
       () => this.chain.pqTiming?.close(),
-      () => this.chain.pqTelemetry?.close(),
+      () => this.chain.telemetry?.close(),
       () => this.sync.close(),
       () => this.restApi?.close(),
       () => this.network.close(),

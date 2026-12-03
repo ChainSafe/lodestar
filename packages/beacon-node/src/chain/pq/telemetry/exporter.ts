@@ -9,10 +9,10 @@ import {
   type ReadableLogRecord,
 } from "@opentelemetry/sdk-logs";
 import {Logger} from "@lodestar/utils";
-import {DropReason, PqEvent, PqTelemetryExporter, TelemetryRecord} from "./types.js";
+import {ClEvent, DropReason, PqEvent, PqTelemetryExporter, TelemetryEvent, TelemetryRecord} from "./types.js";
 
 export const INSTRUMENTATION_SCOPE = "lodestar-pq-telemetry";
-export const INSTRUMENTATION_VERSION = "3";
+export const INSTRUMENTATION_VERSION = "4";
 
 /**
  * Records admitted and not yet handed to a collector. Kept below the queue of the batch processor,
@@ -23,11 +23,11 @@ const SDK_QUEUE_SIZE = 2 * MAX_PENDING_RECORDS;
 const CLOSE_TIMEOUT_MS = 5000;
 
 export type PqTelemetryMetrics = {
-  generated: {inc(labels: {event: PqEvent}, value?: number): void};
-  dropped: {inc(labels: {event: PqEvent; reason: DropReason}, value?: number): void};
+  generated: {inc(labels: {event: TelemetryEvent}, value?: number): void};
+  dropped: {inc(labels: {event: TelemetryEvent; reason: DropReason}, value?: number): void};
   exportErrors: {inc(value?: number): void};
   /** Of `pq.aggregate_traffic`: windows, of every topic at once, that closed and were not taken in time */
-  observationLosses: {inc(labels: {event: PqEvent; reason: "capacity"}, value?: number): void};
+  observationLosses: {inc(labels: {event: TelemetryEvent; reason: "capacity"}, value?: number): void};
 };
 
 export type OtlpProtocol = "grpc" | "http/protobuf";
@@ -85,6 +85,17 @@ export function getErrorType({event_name, data}: TelemetryRecord): string | null
     case PqEvent.dutyCompleted:
       if (["failed", "unavailable", "missed_deadline"].includes(data.outcome as string)) failure = data.outcome;
       break;
+    case ClEvent.objectStage:
+      if (["invalid", "error", "cancelled"].includes(data.outcome as string)) failure = data.outcome;
+      break;
+    case ClEvent.objectPublished:
+      if (["failed", "not_observed"].includes(data.outcome as string)) failure = data.outcome;
+      break;
+    case ClEvent.objectProcessed:
+      if (["rejected", "decode_error", "error", "dropped", "expired", "cancelled"].includes(data.outcome as string)) {
+        failure = data.outcome;
+      }
+      break;
     default:
       break;
   }
@@ -99,8 +110,9 @@ export function toLogAttributes(record: TelemetryRecord): AnyValueMap {
     "eth.telemetry.context_id": record.context_id,
     "eth.telemetry.mode": record.mode,
   };
+  const prefix = record.event_name.startsWith("eth.cl.") ? "eth.cl." : "pq.";
   for (const [field, value] of Object.entries(record.data)) {
-    attributes[`pq.${field}`] = value;
+    attributes[`${prefix}${field}`] = value;
   }
   const errorType = getErrorType(record);
   if (errorType !== null) attributes["error.type"] = errorType;
@@ -171,7 +183,7 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
     }
   }
 
-  private drop(event: PqEvent, reason: DropReason): void {
+  private drop(event: TelemetryEvent, reason: DropReason): void {
     this.metrics?.dropped.inc({event, reason});
   }
 
@@ -183,7 +195,7 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
           // 0 is success
           if (result.code !== 0) {
             this.metrics?.exportErrors.inc();
-            for (const log of logs) this.drop(log.eventName as PqEvent, "export_failed");
+            for (const log of logs) this.drop(log.eventName as TelemetryEvent, "export_failed");
             this.logger.debug("Failed to export pq telemetry", {records: logs.length}, result.error);
           }
           resultCallback(result);

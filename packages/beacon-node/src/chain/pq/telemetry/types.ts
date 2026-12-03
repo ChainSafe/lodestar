@@ -17,6 +17,23 @@ export enum PqEvent {
   aggregateTraffic = "pq.aggregate_traffic",
 }
 
+/**
+ * The events of the `cl` family, of signed blocks and signed payload envelopes:
+ * https://github.com/ethDreamer/pq-measurement-spec/blob/2e1e2be6d7f1afe32c5259a969d5e5c791d57f9f/spec/cl.md
+ */
+export enum ClEvent {
+  context = "eth.cl.context",
+  objectPublished = "eth.cl.object_published",
+  objectReceived = "eth.cl.object_received",
+  objectProcessed = "eth.cl.object_processed",
+  objectStage = "eth.cl.object_stage",
+}
+
+export type TelemetryEvent = PqEvent | ClEvent;
+
+/** A family of events `--telemetry-events` selects */
+export type TelemetryFamily = "pq" | "cl";
+
 /** Why a record this process made is not delivered */
 export type DropReason = "queue_full" | "export_failed" | "shutdown";
 
@@ -94,7 +111,7 @@ export type RecordData = Record<string, unknown>;
 
 export type TelemetryRecord = {
   schema_version: typeof SCHEMA_VERSION;
-  event_name: PqEvent;
+  event_name: TelemetryEvent;
   node_id: string;
   service_name: string;
   process_id: string;
@@ -115,5 +132,23 @@ export interface PqTelemetryExporter {
 export interface PqPublishObserver {
   requested(topic: string, data: Uint8Array): void;
   returned(recipients: number): void;
-  failed(): void;
+  /** With what the publish threw. Without `requested` before it, the message could not be serialized. */
+  failed(e: unknown): void;
+}
+
+/** One observer of several, or none of none */
+export function joinPublishObservers(...observers: (PqPublishObserver | undefined)[]): PqPublishObserver | undefined {
+  const present = observers.filter((observer) => observer !== undefined);
+  if (present.length <= 1) return present[0];
+  return {
+    requested: (topic, data) => {
+      for (const observer of present) observer.requested(topic, data);
+    },
+    returned: (recipients) => {
+      for (const observer of present) observer.returned(recipients);
+    },
+    failed: (e) => {
+      for (const observer of present) observer.failed(e);
+    },
+  };
 }

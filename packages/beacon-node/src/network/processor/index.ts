@@ -453,6 +453,14 @@ export class NetworkProcessor {
     if (topicType === GossipType.beacon_aggregate_and_proof && message.topic.boundary.fork === ForkName.pq) {
       this.chain.pqTelemetry?.aggregateReceived(message.msg.topic, message.msgId, message.msg.data);
     }
+    if (topicType === GossipType.beacon_block || topicType === GossipType.execution_payload) {
+      this.chain.clTelemetry?.received(
+        topicType === GossipType.beacon_block ? "beacon_block" : "execution_payload_envelope",
+        message.msg.topic,
+        message.msgId,
+        message.msg.data
+      );
+    }
     if (this.fatalPeers.has(message.propagationSource)) {
       this.metrics?.networkProcessor.gossipValidationError.inc({topic: topicType, error: GossipErrorCode.FATAL_PEER});
       // No need to report the dropped job to gossip. It will be eventually pruned from the mcache
@@ -793,6 +801,9 @@ export class NetworkProcessor {
     message.queueAddedMs = Date.now();
     if (topicType === GossipType.beacon_aggregate_and_proof) {
       this.chain.pqTelemetry?.aggregateAttempt(message.msg.data)?.onQueued();
+    }
+    if (topicType === GossipType.beacon_block || topicType === GossipType.execution_payload) {
+      this.chain.clTelemetry?.attempt(message.msg.data)?.onAdmitted();
     }
     const droppedCount = this.gossipQueues[topicType].add(message);
     if (droppedCount) {

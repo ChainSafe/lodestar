@@ -5,6 +5,7 @@ import Ajv2020Pkg from "ajv/dist/2020.js";
 import {beforeEach, describe, expect, it} from "vitest";
 import {BitArray} from "@chainsafe/ssz";
 import {createBeaconConfig, createChainForkConfig, defaultChainConfig} from "@lodestar/config";
+import {testLogger} from "@lodestar/logger/test-utils";
 import {MAX_COMMITTEES_PER_SLOT_PQ} from "@lodestar/params";
 import {pq, ssz} from "@lodestar/types";
 import {AttestationError, AttestationErrorCode, GossipAction} from "../../../../../src/chain/errors/index.js";
@@ -14,7 +15,9 @@ import {
   PqTelemetry,
   PqTelemetryExporter,
   PqTelemetryMetrics,
+  TelemetryEvent,
   TelemetryRecord,
+  TelemetrySession,
   getErrorType,
   getGossipId,
   readOtlpEnv,
@@ -50,14 +53,16 @@ const config = createBeaconConfig(
 
 class Counters implements PqTelemetryMetrics {
   readonly counts = new Map<string, number>();
-  readonly generated = {inc: (labels: {event: PqEvent}, value = 1) => this.add(`generated ${labels.event}`, value)};
+  readonly generated = {
+    inc: (labels: {event: TelemetryEvent}, value = 1) => this.add(`generated ${labels.event}`, value),
+  };
   readonly dropped = {
-    inc: (labels: {event: PqEvent; reason: string}, value = 1) =>
+    inc: (labels: {event: TelemetryEvent; reason: string}, value = 1) =>
       this.add(`dropped ${labels.event} ${labels.reason}`, value),
   };
   readonly exportErrors = {inc: (value = 1) => this.add("exportErrors", value)};
   readonly observationLosses = {
-    inc: (labels: {event: PqEvent; reason: string}, value = 1) =>
+    inc: (labels: {event: TelemetryEvent; reason: string}, value = 1) =>
       this.add(`lost ${labels.event} ${labels.reason}`, value),
   };
 
@@ -79,14 +84,12 @@ describe("PqTelemetry", () => {
       config,
       {
         nodeId: "lodestar-1",
-        serviceName: "lodestar-bn",
         clientCommit: "v0/abcdef",
         proverLogInvRate: 2,
         genesisTime: 1_800_000_000,
         getCommitteesPerSlot: () => 2,
       },
-      () => exporter,
-      counters
+      new TelemetrySession({nodeId: "lodestar-1", serviceName: "lodestar-bn"}, () => exporter, counters, testLogger())
     );
   });
 
@@ -97,6 +100,28 @@ describe("PqTelemetry", () => {
     }
     expect(records.map((record) => record.event_seq)).toEqual(records.map((_, i) => i));
   }
+
+  it("reads the wall clock and the monotonic clock at every point, and derives neither", () => {
+    const realNow = Date.now;
+    try {
+      const first = telemetry.now();
+      // A step of the wall clock back by an hour
+      const steppedMs = realNow() - 3_600_000;
+      Date.now = () => steppedMs;
+      const second = telemetry.now();
+      expect(second.unix_ns).toBe(String(BigInt(steppedMs) * 1_000_000n));
+      expect(BigInt(second.unix_ns)).toBeLessThan(BigInt(first.unix_ns));
+      expect(BigInt(second.mono_ns)).toBeGreaterThan(BigInt(first.mono_ns));
+
+      telemetry.committeeDuty(10, 1, 160, 2);
+      const {data, timestamp_unix_ns} = records[1];
+      expect(timestamp_unix_ns).toBe(second.unix_ns);
+      expect((data.known as {unix_ns: string}).unix_ns).toBe(second.unix_ns);
+    } finally {
+      Date.now = realNow;
+    }
+    expectValid();
+  });
 
   it("starts with its context, and its counters at zero", async () => {
     expect(records.map((record) => record.event_name)).toEqual([PqEvent.context]);
@@ -309,7 +334,7 @@ describe("PqTelemetry", () => {
     // A second publish is its own record, of a duty that has ended
     const again = telemetry.aggregatePublication(signed);
     again.requested(topic, bytes);
-    again.failed();
+    again.failed(Error("publish failed"));
 
     expectValid();
     const [first, second] = dataOf(PqEvent.aggregatePublished);
@@ -402,7 +427,7 @@ describe("PqTelemetry", () => {
     telemetry.proposalSelected(23, parentRoot, {attestations, proof: signed.message.proof, source: "prepared"});
     const failing = telemetry.proposalPublication(23);
     failing?.requested(topic, bytes);
-    failing?.failed();
+    failing?.failed(Error("publish failed"));
     // A block of a slot whose attestations were not picked here
     expect(telemetry.proposalPublication(24)).toBeUndefined();
 
@@ -468,12 +493,14 @@ describe("PqTelemetry", () => {
       tx: {payload_bytes: 0, message_copies: 0},
     });
 
-    // A second after its start, on the one mapping from the monotonic clock every record has
+    // A second after its start, both labelled on the one mapping from the monotonic clock the windows have
     expect(BigInt(timestamp_unix_ns) - BigInt(windowStart.unix_ns)).toBe(1_000_000_000n);
-    const now = telemetry.now();
-    expect(BigInt(windowStart.unix_ns) - BigInt(windowStart.mono_ns)).toBe(BigInt(now.unix_ns) - BigInt(now.mono_ns));
     expect(telemetry.timeAt(startMonoNs)).toMatchObject(windowStart);
-    expect(BigInt(now.mono_ns)).toBeGreaterThan(BigInt(windowStart.mono_ns));
+    const later = telemetry.timeAt(startMonoNs + 5_000_000_000n);
+    expect(BigInt(later.unix_ns) - BigInt(later.mono_ns)).toBe(
+      BigInt(windowStart.unix_ns) - BigInt(windowStart.mono_ns)
+    );
+    expect(BigInt(telemetry.now().mono_ns)).toBeGreaterThan(BigInt(windowStart.mono_ns));
 
     expect(counters.counts.get(`generated ${PqEvent.aggregateTraffic}`)).toBe(1);
     expect(counters.counts.get(`lost ${PqEvent.aggregateTraffic} capacity`)).toBe(2);

@@ -55,6 +55,21 @@ describe("PqTrafficObserver", () => {
     });
   });
 
+  it("gives one window a second of a topic it is given twice", () => {
+    const {observer, at} = getObserver([TOPIC, OTHER, TOPIC]);
+
+    at(250n * MS);
+    observer.onReceived(TOPIC, 1000);
+    at(SECOND);
+    expect(observer.take(() => true)).toEqual({
+      windows: [
+        {topic: TOPIC, startMonoNs: ORIGIN, counts: counts({2: [1000, 1, 0, 0]})},
+        {topic: OTHER, startMonoNs: ORIGIN, counts: counts({})},
+      ],
+      lostWindows: 0,
+    });
+  });
+
   it("gives a window without traffic as zeros, for a topic that is observed", () => {
     const {observer, at} = getObserver([TOPIC, OTHER]);
 

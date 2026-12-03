@@ -3,6 +3,7 @@ import {DEFAULT_ARCHIVE_MODE} from "./archiveStore/constants.js";
 import {ArchiveMode, ArchiveStoreOpts} from "./archiveStore/interface.js";
 import {ForkChoiceOpts} from "./forkChoice/index.js";
 import {LightClientServerOpts} from "./lightClient/index.js";
+import type {TelemetryFamily} from "./pq/telemetry/types.js";
 import {ShufflingCacheOpts} from "./shufflingCache.js";
 import {DEFAULT_MAX_BLOCK_STATES, FIFOBlockStateCacheOpts} from "./stateCache/fifoBlockStateCache.js";
 import {
@@ -68,8 +69,8 @@ export type BlockProcessOpts = {
   disablePrepareNextSlot?: boolean;
   /** Record when pq attestations arrive and how long their proofs take, in runs under `output` */
   pqTiming?: {output: string; observer: boolean; version: string};
-  /** Export the `pq.*` measurement events over OTLP, as the `OTEL_*` variables configure */
-  pqTelemetry?: {version: string};
+  /** Export the measurement events of these families over OTLP, as the `OTEL_*` variables configure */
+  telemetry?: {version: string; families: TelemetryFamily[]};
   /**
    * Used to connect beacon in follow mode to an EL,
    * will still issue fcU for block proposal

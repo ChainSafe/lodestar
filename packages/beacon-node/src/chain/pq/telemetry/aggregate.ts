@@ -79,58 +79,72 @@ export class PqAggregateAttempt {
   }
 
   onQueued(): void {
-    this.queued = this.telemetry.now();
+    this.telemetry.guard("pq.aggregate.onQueued", () => {
+      this.queued = this.telemetry.now();
+    });
   }
 
   onMalformed(): void {
-    this.end("decode", "rejected", "not_inserted", "decode_error", NOT_REACHED, {metadata_status: "malformed"});
+    this.telemetry.guard("pq.aggregate.onMalformed", () =>
+      this.end("decode", "rejected", "not_inserted", "decode_error", NOT_REACHED, {metadata_status: "malformed"})
+    );
   }
 
   /** `sszBytes` is the length of the message `signedAggregateAndProof` was decoded from */
   onValidationStart(signedAggregateAndProof: pq.SignedAggregateAndProof, sszBytes: number): void {
-    this.decoded = {aggregateAndProof: signedAggregateAndProof.message, sszBytes};
-    this.started = this.telemetry.now();
+    this.telemetry.guard("pq.aggregate.onValidationStart", () => {
+      this.decoded = {aggregateAndProof: signedAggregateAndProof.message, sszBytes};
+      this.started = this.telemetry.now();
+    });
   }
 
   /** Its validation passed, against a committee of `committeeMembers` */
   onValidated(committeeMembers: number): void {
-    this.finished = this.telemetry.now();
-    this.committee = {members: committeeMembers, state_root: NOT_EXPOSED};
+    this.telemetry.guard("pq.aggregate.onValidated", () => {
+      this.finished = this.telemetry.now();
+      this.committee = {members: committeeMembers, state_root: NOT_EXPOSED};
+    });
   }
 
   /** Its validation threw `e` */
   onRefused(e: unknown): void {
-    this.finished = this.telemetry.now();
-    if (!(e instanceof GossipActionError)) {
-      this.end("validation", "error", "not_inserted", "other", NOT_REACHED);
-    } else if (e.action === GossipAction.REJECT) {
-      this.end("validation", "rejected", "not_inserted", "invalid", NOT_REACHED);
-    } else {
-      this.end("validation", "ignored", "not_inserted", ignoreReason(e.type.code), NOT_REACHED);
-    }
+    this.telemetry.guard("pq.aggregate.onRefused", () => {
+      this.finished = this.telemetry.now();
+      if (!(e instanceof GossipActionError)) {
+        this.end("validation", "error", "not_inserted", "other", NOT_REACHED);
+      } else if (e.action === GossipAction.REJECT) {
+        this.end("validation", "rejected", "not_inserted", "invalid", NOT_REACHED);
+      } else {
+        this.end("validation", "ignored", "not_inserted", ignoreReason(e.type.code), NOT_REACHED);
+      }
+    });
   }
 
   /** What the pool a proposer packs from made of it */
   onPool(outcome: InsertOutcome): void {
-    switch (outcome) {
-      case InsertOutcome.Aggregated:
-      case InsertOutcome.NewData: {
-        const usable = this.telemetry.now();
-        if (this.decoded) this.telemetry.noteProof(this.decoded.aggregateAndProof.proof, this.message);
-        this.end("pool", "accepted", "inserted", "none", usable);
-        break;
+    this.telemetry.guard("pq.aggregate.onPool", () => {
+      switch (outcome) {
+        case InsertOutcome.Aggregated:
+        case InsertOutcome.NewData: {
+          const usable = this.telemetry.now();
+          if (this.decoded) this.telemetry.noteProof(this.decoded.aggregateAndProof.proof, this.message);
+          this.end("pool", "accepted", "inserted", "none", usable);
+          break;
+        }
+        case InsertOutcome.AlreadyKnown:
+          this.end("pool", "accepted", "already_available", "already_covered", NOT_APPLICABLE);
+          break;
+        default:
+          this.end("pool", "accepted", "not_inserted", "other", NOT_REACHED);
       }
-      case InsertOutcome.AlreadyKnown:
-        this.end("pool", "accepted", "already_available", "already_covered", NOT_APPLICABLE);
-        break;
-      default:
-        this.end("pool", "accepted", "not_inserted", "other", NOT_REACHED);
-    }
+    });
   }
 
   /** It passed validation and did not reach the pool */
   onPoolError(): void {
-    this.end("pool", "accepted", "error", "pool_error", NOT_REACHED);
+    this.telemetry.guard("pq.aggregate.onPoolError", () =>
+      this.end("pool", "accepted", "error", "pool_error", NOT_REACHED)
+    );
   }
 
   private end(

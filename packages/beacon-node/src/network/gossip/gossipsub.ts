@@ -25,6 +25,7 @@ import {
 import {getSlotDurations} from "@lodestar/state-transition";
 import {SubnetID} from "@lodestar/types";
 import {Logger, Map2d, Map2dArr} from "@lodestar/utils";
+import {TelemetryGuard} from "../../chain/pq/telemetry/guard.js";
 import {PqTrafficObserver} from "../../chain/pq/telemetry/traffic.js";
 import {RegistryMetricCreator} from "../../metrics/index.js";
 import {callAfterIO, callInNextEventLoop} from "../../util/eventLoop.js";
@@ -157,6 +158,7 @@ export class Eth2Gossipsub {
   // Internal caches
   private readonly gossipTopicCache: GossipTopicCache;
   private readonly pqTraffic: PqTrafficObserver | null = null;
+  private readonly pqTrafficGuard: TelemetryGuard | null = null;
   private pqTrafficTimer: NodeJS.Timeout | undefined;
 
   constructor(opts: Eth2GossipsubOpts, modules: Eth2GossipsubModules) {
@@ -236,7 +238,8 @@ export class Eth2Gossipsub {
     this.gossipTopicCache = gossipTopicCache;
 
     if (opts.pqAggregateTraffic) {
-      this.pqTraffic = observePqAggregateTraffic(config, gossipsubInstance);
+      this.pqTrafficGuard = new TelemetryGuard(logger);
+      this.pqTraffic = observePqAggregateTraffic(config, gossipsubInstance, this.pqTrafficGuard);
     }
 
     this.gossipsub.addEventListener("gossipsub:message", this.onGossipsubMessage.bind(this));
@@ -319,12 +322,15 @@ export class Eth2Gossipsub {
   }
 
   private takePqTraffic = (): void => {
-    if (!this.pqTraffic) return;
-    const subscribed = new Set(this.gossipsub.getTopics());
-    const batch = this.pqTraffic.take((topic) => subscribed.has(topic));
-    if (batch.windows.length > 0 || batch.lostWindows > 0) {
-      this.events.emit(NetworkEvent.pqAggregateTraffic, batch);
-    }
+    const {pqTraffic} = this;
+    if (!pqTraffic) return;
+    this.pqTrafficGuard?.run("pq.traffic.take", () => {
+      const subscribed = new Set(this.gossipsub.getTopics());
+      const batch = pqTraffic.take((topic) => subscribed.has(topic));
+      if (batch.windows.length > 0 || batch.lostWindows > 0) {
+        this.events.emit(NetworkEvent.pqAggregateTraffic, batch);
+      }
+    });
   };
 
   private onScrapeLodestarMetrics(metrics: Eth2GossipsubMetrics, networkConfig: NetworkConfig): void {
@@ -684,7 +690,11 @@ export function parseDirectPeers(directPeerStrs: routes.lodestar.DirectPeer[], l
  * Received: each message of a decoded RPC, before anything of gossipsub looks at it. Sent: each
  * message of an RPC the outbound stream of a peer took.
  */
-function observePqAggregateTraffic(config: BeaconConfig, gossipsub: GossipSubInternal): PqTrafficObserver {
+function observePqAggregateTraffic(
+  config: BeaconConfig,
+  gossipsub: GossipSubInternal,
+  guard: TelemetryGuard
+): PqTrafficObserver {
   const topics = config.forkBoundariesAscendingEpochOrder
     .filter((boundary) => boundary.fork === ForkName.pq)
     .map((boundary) => stringifyGossipTopic(config, {type: GossipType.beacon_aggregate_and_proof, boundary}));
@@ -692,7 +702,9 @@ function observePqAggregateTraffic(config: BeaconConfig, gossipsub: GossipSubInt
 
   const handleReceivedRpc = gossipsub.handleReceivedRpc.bind(gossipsub);
   gossipsub.handleReceivedRpc = (from, rpc) => {
-    for (const message of rpc.messages) observer.onReceived(message.topic, message.data?.length ?? 0);
+    guard.run("pq.traffic.received", () => {
+      for (const message of rpc.messages) observer.onReceived(message.topic, message.data?.length ?? 0);
+    });
     return handleReceivedRpc(from, rpc);
   };
 
@@ -700,7 +712,9 @@ function observePqAggregateTraffic(config: BeaconConfig, gossipsub: GossipSubInt
   gossipsub.sendRpc = (peerIdStr, rpc) => {
     const sent = sendRpc(peerIdStr, rpc);
     if (sent) {
-      for (const message of rpc.messages) observer.onSent(message.topic, message.data?.length ?? 0, 1);
+      guard.run("pq.traffic.sent", () => {
+        for (const message of rpc.messages) observer.onSent(message.topic, message.data?.length ?? 0, 1);
+      });
     }
     return sent;
   };
@@ -708,7 +722,9 @@ function observePqAggregateTraffic(config: BeaconConfig, gossipsub: GossipSubInt
   const sendRpcInBatch = gossipsub.sendRpcInBatch.bind(gossipsub);
   gossipsub.sendRpcInBatch = (toSend, rpc) => {
     sendRpcInBatch(toSend, rpc);
-    for (const message of rpc.messages) observer.onSent(message.topic, message.data?.length ?? 0, toSend.size);
+    guard.run("pq.traffic.sent", () => {
+      for (const message of rpc.messages) observer.onSent(message.topic, message.data?.length ?? 0, toSend.size);
+    });
   };
 
   return observer;

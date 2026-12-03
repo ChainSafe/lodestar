@@ -61,6 +61,7 @@ import {
 } from "../../chain/errors/index.js";
 import {IBeaconChain} from "../../chain/interface.js";
 import {addPqAggregate, addPqSingleAttestation, isPqSingleAttestation} from "../../chain/pq/index.js";
+import {getBlockObject, getEnvelopeObject} from "../../chain/pq/telemetry/cl.js";
 import {
   validateGossipFuluDataColumnSidecar,
   validateGossipGloasDataColumnSidecar,
@@ -685,10 +686,23 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       seenTimestampSec,
     }: GossipHandlerParamGeneric<GossipType.beacon_block>) => {
       const {serializedData} = gossipData;
+      const clAttempt = chain.clTelemetry?.attempt(serializedData);
 
-      const signedBlock = sszDeserialize(topic, serializedData);
+      clAttempt?.onDecodeStart();
+      let signedBlock: SignedBeaconBlock;
       try {
+        signedBlock = sszDeserialize(topic, serializedData);
+      } catch (e) {
+        clAttempt?.onDecodeFailed();
+        throw e;
+      }
+      clAttempt?.onDecoded(() => getBlockObject(signedBlock.message, null));
+      try {
+        clAttempt?.onValidationStart();
         const blockInput = await validateBeaconBlock(signedBlock, topic.boundary.fork, peerIdStr, seenTimestampSec);
+        clAttempt?.onAccepted(blockInput.getBlock(), () =>
+          getBlockObject(signedBlock.message, blockInput.blockRootHex)
+        );
         // Runs after the validation result is reported, except with `network.useWorker: false`
         callAfterIO(() => {
           try {
@@ -703,6 +717,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
           }
         });
       } catch (e) {
+        clAttempt?.onRefused(e);
         // Spec: IGNORE the block, ie not to re-publish to peers
         // but we should still import an equivocating (REPEAT_PROPOSAL) block into fork choice because we don't
         // know if this block (or the 1st known block with same slot) will become canonical yet
@@ -1178,15 +1193,26 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       seenTimestampSec,
     }: GossipHandlerParamGeneric<GossipType.execution_payload>) => {
       const {serializedData} = gossipData;
-      validateGossipExecutionPayloadEnvelopeSerialized(chain, serializedData);
-      const signedEnvelope = sszDeserialize(topic, serializedData);
+      const clAttempt = chain.clTelemetry?.attempt(serializedData);
+      let signedEnvelope: gloas.SignedExecutionPayloadEnvelope;
+      try {
+        validateGossipExecutionPayloadEnvelopeSerialized(chain, serializedData);
+        clAttempt?.onDecodeStart();
+        signedEnvelope = sszDeserialize(topic, serializedData);
+      } catch (e) {
+        clAttempt?.onNotDecoded(e);
+        throw e;
+      }
       const envelope = signedEnvelope.message;
+      clAttempt?.onDecoded(() => getEnvelopeObject(envelope));
 
       // unlike BlockInput, we send the envelope into UnknownBlockInput sync
       // inside the sync it'll reconcile into PayloadEnvelopeInput and share the same cache with gossip
       try {
+        clAttempt?.onValidationStart();
         await validateGossipExecutionPayloadEnvelope(chain, signedEnvelope);
       } catch (e) {
+        clAttempt?.onRefused(e);
         if (e instanceof ExecutionPayloadEnvelopeError) {
           const {beaconBlockRoot} = signedEnvelope.message;
           const slot = signedEnvelope.message.payload.slotNumber;
@@ -1225,11 +1251,14 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
 
       if (!payloadInput) {
         // This shouldn't happen because beacon block should have been imported and thus payload input should have been created.
-        throw new ExecutionPayloadEnvelopeError(GossipAction.IGNORE, {
+        const error = new ExecutionPayloadEnvelopeError(GossipAction.IGNORE, {
           code: ExecutionPayloadEnvelopeErrorCode.PAYLOAD_ENVELOPE_INPUT_MISSING,
           blockRoot: blockRootHex,
         });
+        clAttempt?.onRefused(error);
+        throw error;
       }
+      clAttempt?.onAccepted(signedEnvelope, () => getEnvelopeObject(envelope));
 
       // Add the envelope in the same tick as validation, otherwise a by-root download that completes
       // before the next event loop sees no envelope, validates it again and adds it first

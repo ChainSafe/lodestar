@@ -121,7 +121,7 @@ export const options: CliCommandOptions<ChainArgs> = {
   telemetryEvents: {
     type: "string",
     description:
-      "Export measurement events over OTLP logs, to where the standard `OTEL_*` variables say. A comma-separated list of event families: `pq`, the events of pq aggregates, proofs and duties. Needs `eth.node.id` in `OTEL_RESOURCE_ATTRIBUTES`",
+      "Export measurement events over OTLP logs, to where the standard `OTEL_*` variables say. A comma-separated list of event families: `pq`, the events of pq aggregates, proofs and duties, and `cl`, the events of blocks and payload envelopes. Needs `eth.node.id` in `OTEL_RESOURCE_ATTRIBUTES`",
     group: "chain",
   },
 
