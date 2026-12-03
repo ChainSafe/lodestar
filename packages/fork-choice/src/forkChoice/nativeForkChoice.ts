@@ -1439,8 +1439,12 @@ export class NativeForkChoice implements IForkChoice {
       return false;
     }
     const ancestorNode = this.nodes[ancestorId] as ProtoBlock;
-    if (ancestorRoot === descendantRoot && ancestorPayloadStatus === descendantPayloadStatus) {
-      return true;
+    if (ancestorRoot === descendantRoot) {
+      // The ancestor walk below starts at the parent block, so variants of the same block are compared here
+      return (
+        this.getNodeId(descendantRoot, descendantPayloadStatus) !== undefined &&
+        (ancestorPayloadStatus === descendantPayloadStatus || ancestorPayloadStatus === PayloadStatus.PENDING)
+      );
     }
     for (const node of this.iterateAncestorBlocks(descendantRoot, descendantPayloadStatus)) {
       if (node.blockRoot === ancestorNode.blockRoot) {
