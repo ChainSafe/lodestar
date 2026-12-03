@@ -296,7 +296,7 @@ test "offers, asks and holdings reach the node in parts, the holdings at the fra
     try testing.expectEqual(@as(u64, 5), binding.counters.holdings_dropped);
     binding.frameEnd(1, bench.ns());
     binding.frameEnd(1, bench.ns());
-    try testing.expect(!binding.frames[1].touched and binding.frames[1].holdings_len == 0);
+    try testing.expect(!binding.slots[1].frame.touched and binding.slots[1].frame.holdings_len == 0);
 
     // A frame that never ended is settled when the session's next one begins.
     binding.frameBegin(1, bench.ns());

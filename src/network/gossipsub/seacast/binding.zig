@@ -319,12 +319,10 @@ pub const Begun = union(enum) {
 
 const JobStage = enum {
     idle,
-    /// The executor runs a phase.
+    /// A phase runs.
     running,
-    /// The solve phase is done and the result's slots are not all taken yet.
-    slots,
-    /// The node had no room for the result.
-    answering,
+    /// A phase ended: its result waits for slots, or for room in the node.
+    waiting,
 };
 
 const Publish = struct {
@@ -400,6 +398,9 @@ const Slot = struct {
     related: bool = false,
     /// The node was told the session's writer is busy: its out stream takes no entry.
     blocked: bool = false,
+    frame: Frame = .{},
+    write: Write = .{},
+    offers: Offers = .{},
 
     fn settled(self: *const Slot) bool {
         if (!self.open) return self.core == null;
@@ -515,9 +516,6 @@ pub const Binding = struct {
     free_head: usize = 0,
     free_len: usize,
     cores: []Core,
-    frames: []Frame,
-    writes: []Write,
-    offers: []Offers,
     topic_name: [topic_mod.topic_max_len]u8 = undefined,
     topic_len: u8 = 0,
     payload_topic: u16,
@@ -594,9 +592,6 @@ pub const Binding = struct {
             .slots = undefined,
             .free_ids = undefined,
             .cores = undefined,
-            .frames = undefined,
-            .writes = undefined,
-            .offers = undefined,
             .decoded = undefined,
             .bodies = undefined,
             .later = undefined,
@@ -617,15 +612,6 @@ pub const Binding = struct {
         self.cores = try allocator.alloc(Core, sizes.core_ids);
         errdefer allocator.free(self.cores);
         @memset(self.cores, .{});
-        self.frames = try allocator.alloc(Frame, params.sessions);
-        errdefer allocator.free(self.frames);
-        @memset(self.frames, .{});
-        self.writes = try allocator.alloc(Write, params.sessions);
-        errdefer allocator.free(self.writes);
-        @memset(self.writes, .{});
-        self.offers = try allocator.alloc(Offers, params.sessions);
-        errdefer allocator.free(self.offers);
-        @memset(self.offers, .{});
         self.topic_len = @intCast(params.topic_name.len);
         @memcpy(self.topic_name[0..self.topic_len], params.topic_name);
         self.later = try allocator.alloc(Topic, params.later.len);
@@ -682,9 +668,6 @@ pub const Binding = struct {
         allocator.free(self.bodies);
         allocator.free(self.decoded);
         allocator.free(self.later);
-        allocator.free(self.offers);
-        allocator.free(self.writes);
-        allocator.free(self.frames);
         allocator.free(self.cores);
         allocator.free(self.free_ids);
         allocator.free(self.slots);
@@ -779,9 +762,6 @@ pub const Binding = struct {
         const slot = &self.slots[session];
         assert(!slot.open and slot.core == null);
         slot.* = .{ .open = true, .ref = ref };
-        self.frames[session] = .{};
-        self.writes[session] = .{};
-        self.offers[session] = .{};
         std.crypto.hash.sha2.Sha256.hash(identity, &slot.node_id, .{});
         self.reconcile(session, self.stamp(now_ns));
         if (slot.core == null) self.counters.peers_deferred +|= 1;
@@ -796,9 +776,6 @@ pub const Binding = struct {
             self.pushFreeId(core);
         }
         slot.* = .{};
-        self.frames[session] = .{};
-        self.writes[session] = .{};
-        self.offers[session] = .{};
         self.counters.peers_closed +|= 1;
     }
 
@@ -818,7 +795,7 @@ pub const Binding = struct {
     /// A part of `session`'s RPC is about to be given: the parts of an RPC that ended
     /// without `frameEnd`, as one whose stream was reset, are settled first.
     pub fn frameBegin(self: *Binding, session: u16, now_ns: Timestamp) void {
-        if (!self.frames[session].touched) return;
+        if (!self.slots[session].frame.touched) return;
         self.counters.frames_abandoned +|= 1;
         self.frameEnd(session, now_ns);
     }
@@ -826,7 +803,7 @@ pub const Binding = struct {
     /// Gives `part` to the node as a part of `session`'s RPC that is not its last, and
     /// empties it.
     pub fn takePart(self: *Binding, session: u16, part: *Node.Rpc, now_ns: Timestamp) void {
-        const frame = &self.frames[session];
+        const frame = &self.slots[session].frame;
         defer clearPart(part);
         if (part.isEmpty()) return;
         const slot = &self.slots[session];
@@ -873,7 +850,7 @@ pub const Binding = struct {
         self.mirror.sender = self.slots[session].node_id;
         self.takePart(session, &part, now_ns);
         self.mirror.sender = null;
-        if (!self.frames[session].result.chunk_kept) {
+        if (!self.slots[session].frame.result.chunk_kept) {
             self.pool.release(buffer);
             return .dropped;
         }
@@ -915,7 +892,7 @@ pub const Binding = struct {
     /// An ID of an IDONTWANT that is SEACAST's by its form: a holding, kept until the
     /// RPC's end, or a chunk's ID, which its sender does not want.
     pub fn holding(self: *Binding, session: u16, entry: []const u8) void {
-        const frame = &self.frames[session];
+        const frame = &self.slots[session].frame;
         const have = control.readHolding(object_type, entry) orelse {
             const id = payload.chunkIdOf(object_type, entry) orelse {
                 self.counters.strings_ignored +|= 1;
@@ -947,7 +924,7 @@ pub const Binding = struct {
     /// `session`'s RPC has no more items: its holdings go to the node, after every ask
     /// of it, in the part that is its last.
     pub fn frameEnd(self: *Binding, session: u16, now_ns: Timestamp) void {
-        const frame = &self.frames[session];
+        const frame = &self.slots[session].frame;
         if (!frame.touched) return;
         defer frame.* = .{};
         const slot = &self.slots[session];
@@ -986,7 +963,7 @@ pub const Binding = struct {
         const slot = &self.slots[session];
         if (slot.core == null or slot.blocked == is_blocked) return;
         slot.blocked = is_blocked;
-        if (!self.writes[session].active) self.node.setWriting(slot.handle, is_blocked);
+        if (!self.slots[session].write.active) self.node.setWriting(slot.handle, is_blocked);
     }
 
     pub fn blocked(self: *const Binding, session: u16) bool {
@@ -994,12 +971,12 @@ pub const Binding = struct {
     }
 
     pub fn writing(self: *const Binding, session: u16) bool {
-        return self.writes[session].active;
+        return self.slots[session].write.active;
     }
 
     pub fn writeDeadline(self: *const Binding, session: u16) u64 {
-        assert(self.writes[session].active);
-        return self.writes[session].deadline_ms;
+        assert(self.slots[session].write.active);
+        return self.slots[session].write.deadline_ms;
     }
 
     /// Takes `session`'s next entry from the node and encodes it into `out`, which no
@@ -1008,7 +985,7 @@ pub const Binding = struct {
     /// `writeAborted`.
     pub fn writeBegin(self: *Binding, session: u16, out: *WriteBuffer, holdings: bool, now_ns: Timestamp, deadline_ms: u64) Begun {
         const slot = &self.slots[session];
-        const write = &self.writes[session];
+        const write = &self.slots[session].write;
         assert(!write.active);
         if (slot.core == null) return .idle;
         var outcome = self.node.nextToSend(slot.handle, self.stamp(now_ns), self.catalog());
@@ -1019,7 +996,7 @@ pub const Binding = struct {
         };
         self.counters.entries_taken +|= 1;
         write.* = .{ .active = true, .wants = entry.wants, .deadline_ms = deadline_ms };
-        const encoded = self.encodeEntry(entry, write, &self.offers[session], out, holdings) orelse {
+        const encoded = self.encodeEntry(entry, write, &self.slots[session].offers, out, holdings) orelse {
             self.writeAborted(session, now_ns);
             return .idle;
         };
@@ -1109,7 +1086,7 @@ pub const Binding = struct {
     /// With no entry to write: the offers held for `session`, as one RPC, once its
     /// heartbeat has one left.
     fn heldOffers(self: *Binding, session: u16, out: *WriteBuffer) Begun {
-        const pending = &self.offers[session];
+        const pending = &self.slots[session].offers;
         if (pending.held_len == 0 or !pending.budget()) return .idle;
         var offers = wire.ControlFrame.begin(out, wire.field_ihave, self.topicName()).?;
         addHeld(&offers, pending);
@@ -1120,13 +1097,13 @@ pub const Binding = struct {
 
     /// Whether offers held for `session` can be written now.
     pub fn offersDue(self: *const Binding, session: u16) bool {
-        const pending = &self.offers[session];
+        const pending = &self.slots[session].offers;
         return self.slots[session].core != null and pending.held_len > 0 and pending.budget();
     }
 
     /// Gossipsub's heartbeat: every session has its RPCs of offers again.
     pub fn heartbeat(self: *Binding) void {
-        for (self.offers) |*pending| pending.rpcs = 0;
+        for (self.slots) |*slot| slot.offers.rpcs = 0;
     }
 
     /// Encodes the asks still set into frames from `out[from..]`, while frames fit,
@@ -1158,7 +1135,7 @@ pub const Binding = struct {
     /// The segment last given was written whole. The entry's next segment, of the asks
     /// that had no room yet, or null: the entry is whole on the wire.
     pub fn writeNext(self: *Binding, session: u16, out: *WriteBuffer) ?Segment {
-        const write = &self.writes[session];
+        const write = &self.slots[session].write;
         assert(write.active);
         const end = self.fillWants(write, out, 0);
         if (end > 0) return .{ .start = 0, .end = @intCast(end) };
@@ -1175,8 +1152,8 @@ pub const Binding = struct {
     /// part: its peer is disconnected from the node, and connected again as a new one.
     pub fn writeAborted(self: *Binding, session: u16, now_ns: Timestamp) void {
         const slot = &self.slots[session];
-        if (!self.writes[session].active) return;
-        self.writes[session] = .{};
+        if (!self.slots[session].write.active) return;
+        self.slots[session].write = .{};
         self.counters.writes_aborted +|= 1;
         const core = slot.core.?;
         const now = self.stamp(now_ns);
@@ -1187,8 +1164,8 @@ pub const Binding = struct {
         slot.joined = false;
         slot.related = false;
         slot.blocked = false;
-        self.frames[session] = .{};
-        self.offers[session].held_len = 0;
+        self.slots[session].frame = .{};
+        self.slots[session].offers.held_len = 0;
         self.reconcile(session, now);
     }
 
@@ -1202,20 +1179,16 @@ pub const Binding = struct {
     /// One turn of the job at hand, and the next job where none is.
     fn runJobs(self: *Binding) void {
         self.takeCancelled();
-        switch (self.job_stage) {
-            .idle => {},
-            .running => {
-                if (!self.bench.poll(self.job_cancel)) return;
-                self.phaseEnded();
-            },
-            .slots => self.takeSlots(),
-            .answering => self.answerDecode(),
+        if (self.job_stage == .running) {
+            if (!self.bench.poll(self.job_cancel)) return;
+            self.job_stage = .waiting;
         }
+        if (self.job_stage == .waiting) self.phaseEnded();
         if (self.job_stage == .idle) self.startJob();
     }
 
-    /// The jobs the node awaits no more. One the executor has is stopped first, and
-    /// acknowledged when its phase has ended; any other is acknowledged at once.
+    /// The jobs the node awaits no more. One at hand is stopped first, and acknowledged
+    /// when its phase has ended; any other is acknowledged at once.
     fn takeCancelled(self: *Binding) void {
         const cap = &self.node.config.capacities;
         for (0..cap.max_unverified_chunks + cap.max_groups + 2) |_| {
@@ -1311,17 +1284,13 @@ pub const Binding = struct {
             self.publishRefused("encode_failed");
             return self.endJob();
         }
-        if (job.phase == .solve) {
-            self.job_stage = .slots;
-            return self.takeSlots();
-        }
+        if (job.phase == .solve) return self.takeSlots();
         if (job.kind == .decode) return self.answerDecode();
         self.publishEncoded();
     }
 
     /// Takes the frame slots, and a decode's body slot, the write phase fills: all or none.
     fn takeSlots(self: *Binding) void {
-        if (self.job_cancel) return self.endJob();
         const job = &self.bench.job;
         const group = &self.bench.group;
         assert(job.phase == .solve and job.n > 0 and job.n <= job.outputs.len);
@@ -1342,7 +1311,7 @@ pub const Binding = struct {
             } else taken = false;
         }
         if (!taken) {
-            self.releaseOutputs();
+            self.releaseSlots();
             self.counters.job_waits +|= 1;
             self.job_tries += 1;
             if (job.kind == .encode and self.job_tries > encode_tries_max) {
@@ -1357,9 +1326,10 @@ pub const Binding = struct {
         self.startPhase();
     }
 
-    fn releaseOutputs(self: *Binding) void {
+    /// Gives back the slots taken for the write phase. An encode's body stays.
+    fn releaseSlots(self: *Binding) void {
         const job = &self.bench.job;
-        for (job.outputs) |*output| {
+        for (self.bench.outputs) |*output| {
             if (output.buffer) |buffer| self.pool.release(buffer);
             output.* = .{};
         }
@@ -1390,10 +1360,8 @@ pub const Binding = struct {
     /// Gives level 2's result to the node. What the node takes of the slots written is
     /// its own from here; the rest goes back to the pool.
     fn answerDecode(self: *Binding) void {
-        if (self.job_cancel) return self.endJob();
         const job = &self.bench.job;
         if (!job.failed and self.decoded_len == self.decoded.len) {
-            self.job_stage = .answering;
             self.counters.job_waits +|= 1;
             return;
         }
@@ -1402,7 +1370,6 @@ pub const Binding = struct {
         const result = self.node.onDecoded(job.token, body, rebuilt, self.clock_ns, self.catalog()) catch |err| {
             // A result no decode gives would be this binding's fault: the group is answered as failed.
             if (err == error.Malformed) job.failed = true;
-            self.job_stage = .answering;
             self.counters.job_waits +|= 1;
             return;
         };
@@ -1446,10 +1413,7 @@ pub const Binding = struct {
         const job = &self.bench.job;
         for (job.inputs[0..self.job_pinned]) |*lent| self.pool.unpin(&lent.frame);
         self.job_pinned = 0;
-        for (self.bench.outputs) |*output| {
-            if (output.buffer) |buffer| self.pool.release(buffer);
-            output.* = .{};
-        }
+        self.releaseSlots();
         if (self.job_body) |buffer| self.pool.release(buffer);
         self.job_body = null;
     }
@@ -1562,7 +1526,7 @@ pub const Binding = struct {
             self.bodies_len -= 1;
             std.mem.copyForwards(Body, self.bodies[at..self.bodies_len], self.bodies[at + 1 .. self.bodies_len + 1]);
             // A job that waits for the slot is the next turn's.
-            self.more = self.more or self.job_stage == .slots or self.job_stage == .answering;
+            self.more = self.more or self.job_stage == .waiting;
             switch (verdict) {
                 .accepted => self.counters.bodies_delivered +|= 1,
                 .duplicate => self.counters.bodies_duplicate +|= 1,
@@ -1771,7 +1735,7 @@ pub const Binding = struct {
             self.switch_due = true;
             self.endLive();
         }
-        if (self.job_stage == .slots and self.bench.job.kind == .encode) {
+        if (self.job_stage == .waiting and self.bench.job.kind == .encode) {
             self.publishRefused("fork_boundary");
             self.endJob();
         }

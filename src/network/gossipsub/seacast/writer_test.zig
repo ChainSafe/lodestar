@@ -392,7 +392,7 @@ test "asks past what the buffer holds leave in later segments, each index once" 
     const out: *binding_mod.WriteBuffer = guarded[0..binding_mod.write_bytes];
     var every: seacast.FiniteBitmap = .empty;
     for (0..seacast.max_bitmap_bits) |index| _ = every.setChecked(@intCast(index));
-    const write = &sender.writes[to_peer];
+    const write = &sender.slots[to_peer].write;
     write.* = .{ .active = true };
     for (0..seacast.max_entry_control) |at| {
         var want: seacast.Want = .initDirect(payload.topicGroup(object_type, @splat(@intCast(at + 1))), every);
@@ -524,7 +524,7 @@ test "the offers of entries past a heartbeat's RPCs wait, a group's as one, and 
     net.link(0, 1).tap = seen.tap();
     try net.pumpFor(4);
     const frames = seen.frames;
-    const pending = &sender.offers[to_peer];
+    const pending = &sender.slots[to_peer].offers;
     pending.* = .{};
     const limit = binding_mod.offer_rpcs_per_heartbeat;
 

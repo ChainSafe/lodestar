@@ -571,7 +571,7 @@ test "a flood of holdings is bounded by the frame's groups and leaves the stock 
     try testing.expectEqual(@as(u64, 3 * per_list), binding.counters.holdings_received - before.holdings_received);
     try testing.expectEqual(@as(u64, 3 * per_list - 8), binding.counters.holdings_dropped);
     try testing.expectEqual(@as(u16, 0), io.idontwant_recv);
-    try testing.expect(!binding.frames[f.peers[2]].touched);
+    try testing.expect(!binding.slots[f.peers[2]].frame.touched);
     binding.audit();
 
     const stock: [20]u8 = @splat(8);
@@ -719,7 +719,7 @@ test "over QUIC streams a chunk leaves by the outbox lane and is read into its p
     try pumpMany(&scene.pair, 20);
     try testing.expect(server.seacast.?.counters.holdings_sent > 0);
     try testing.expectEqual(server.seacast.?.counters.holdings_sent, client.seacast.?.counters.holdings_received);
-    try testing.expect(!client.seacast.?.frames[scene.to_server].touched);
+    try testing.expect(!client.seacast.?.slots[scene.to_server].frame.touched);
     inline for (.{ client, server }) |g| {
         try noScore(g);
         try testing.expectEqual(@as(usize, 0), g.resourceSnapshot().store_entries);
@@ -1129,7 +1129,7 @@ test "control IDs this node does not read cost their sender nothing, and those n
     try testing.expectEqual(@as(u64, 5), binding.counters.strings_ignored);
     try testing.expectEqual(@as(u64, 0), binding.counters.holdings_received + binding.counters.offers_received + binding.counters.wants_received);
     try testing.expectEqual(@as(usize, 0), binding.node.holderCount(&group, 0));
-    try testing.expect(!binding.frames[peer].touched);
+    try testing.expect(!binding.slots[peer].frame.touched);
     // In the lists with no topic, what is not SEACAST's by form is the stock handler's, and
     // is counted as its IDs are.
     try testing.expectEqual(@as(u16, 2), io.idontwant_recv);
