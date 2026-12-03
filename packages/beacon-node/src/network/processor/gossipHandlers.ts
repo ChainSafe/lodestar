@@ -1196,6 +1196,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       const clAttempt = chain.clTelemetry?.attempt(serializedData);
       let signedEnvelope: gloas.SignedExecutionPayloadEnvelope;
       try {
+        clAttempt?.onValidationStart();
         validateGossipExecutionPayloadEnvelopeSerialized(chain, serializedData);
         clAttempt?.onDecodeStart();
         signedEnvelope = sszDeserialize(topic, serializedData);
@@ -1209,7 +1210,6 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       // unlike BlockInput, we send the envelope into UnknownBlockInput sync
       // inside the sync it'll reconcile into PayloadEnvelopeInput and share the same cache with gossip
       try {
-        clAttempt?.onValidationStart();
         await validateGossipExecutionPayloadEnvelope(chain, signedEnvelope);
       } catch (e) {
         clAttempt?.onRefused(e);
