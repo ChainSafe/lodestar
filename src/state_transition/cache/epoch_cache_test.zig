@@ -26,9 +26,9 @@ test "proposers_next_epoch is set by createFromState and finalProcessEpoch pre-F
     const epoch_cache = test_state.cached_state.epoch_cache;
 
     try std.testing.expect(epoch_cache.proposers_next_epoch != null);
-    try std.testing.expect(epoch_cache.getBeaconProposer((epoch_cache.epoch + 1) * SLOTS_PER_EPOCH) != error.NullNextProposersPreFulu);
+    try std.testing.expect(epoch_cache.getBeaconProposer((epoch_cache.epoch + 1) * SLOTS_PER_EPOCH, null) != error.NullNextProposersPreFulu);
 
-    try epoch_cache.finalProcessEpoch(std.testing.io, test_state.cached_state.state);
+    try epoch_cache.finalProcessEpoch(std.testing.io, test_state.cached_state.state, null);
     try std.testing.expect(epoch_cache.proposers_next_epoch != null);
 }
 
@@ -45,6 +45,7 @@ test "proposers_next_epoch matches proposer_lookahead after finalProcessEpoch an
         test_state.cached_state.config,
         test_state.cached_state.epoch_cache,
         try test_state.cached_state.state.tryCastToFork(.electra),
+        null,
     );
     test_state.cached_state.state.* = .{ .fulu = fulu_state.inner };
     const state = test_state.cached_state.state;
@@ -54,7 +55,7 @@ test "proposers_next_epoch matches proposer_lookahead after finalProcessEpoch an
     for (0..SLOTS_PER_EPOCH) |i| expected[i] = try lookahead.get(SLOTS_PER_EPOCH + i);
 
     const epoch_cache = test_state.cached_state.epoch_cache;
-    try epoch_cache.finalProcessEpoch(std.testing.io, state);
+    try epoch_cache.finalProcessEpoch(std.testing.io, state, null);
     try std.testing.expect(epoch_cache.proposers_next_epoch != null);
     try std.testing.expectEqualSlices(ct.primitive.ValidatorIndex.Type, &expected, &epoch_cache.proposers_next_epoch.?);
 
@@ -386,7 +387,7 @@ test "memory_safety: attesting indices belong to the caller's allocator, not the
 
     const epoch_cache = test_state.cached_state.epoch_cache;
     const slot = epoch_cache.epoch * SLOTS_PER_EPOCH;
-    const committee = try epoch_cache.getBeaconCommittee(slot, 0);
+    const committee = try epoch_cache.getBeaconCommittee(slot, 0, null);
     try std.testing.expect(committee.len > 0);
 
     var data = std.mem.zeroes(ct.phase0.AttestationData.Type);
@@ -410,14 +411,14 @@ test "memory_safety: attesting indices belong to the caller's allocator, not the
     try electra_attestation.aggregation_bits.set(caller_allocator, 0, true);
     try electra_attestation.committee_bits.set(0, true);
 
-    var phase0_indices = try epoch_cache.getAttestingIndices(.phase0, caller_allocator, &phase0_attestation);
+    var phase0_indices = try epoch_cache.getAttestingIndices(.phase0, caller_allocator, &phase0_attestation, null);
     phase0_indices.deinit(caller_allocator);
 
-    var electra_indices = try epoch_cache.getAttestingIndices(.electra, caller_allocator, &electra_attestation);
+    var electra_indices = try epoch_cache.getAttestingIndices(.electra, caller_allocator, &electra_attestation, null);
     electra_indices.deinit(caller_allocator);
 
     var indexed: ct.phase0.IndexedAttestation.Type = undefined;
-    try epoch_cache.computeIndexedAttestationPhase0(caller_allocator, &phase0_attestation, &indexed);
+    try epoch_cache.computeIndexedAttestationPhase0(caller_allocator, &phase0_attestation, &indexed, null);
     ct.phase0.IndexedAttestation.deinit(caller_allocator, &indexed);
 
     var indexed_electra: ct.electra.IndexedAttestation.Type = undefined;
@@ -442,7 +443,7 @@ test "getAttestingIndicesInto should write set committee members and reject a le
     const epoch_cache = test_state.cached_state.epoch_cache;
     var data = std.mem.zeroes(ct.phase0.AttestationData.Type);
     data.slot = epoch_cache.epoch * SLOTS_PER_EPOCH;
-    const committee = try epoch_cache.getBeaconCommittee(data.slot, 0);
+    const committee = try epoch_cache.getBeaconCommittee(data.slot, 0, null);
     try std.testing.expectEqual(@as(usize, 7), committee.len);
 
     var attestation: ct.electra.Attestation.Type = .{
@@ -458,7 +459,7 @@ test "getAttestingIndicesInto should write set committee members and reject a le
     const unwritten = std.math.maxInt(ValidatorIndex);
     var out: [16]ValidatorIndex = @splat(unwritten);
 
-    const none = try epoch_cache.getAttestingIndicesInto(.electra, &attestation, &out);
+    const none = try epoch_cache.getAttestingIndicesInto(.electra, &attestation, &out, null);
     try std.testing.expectEqual(@as(usize, 0), none.len);
 
     try attestation.aggregation_bits.set(allocator, 0, true);
@@ -467,7 +468,7 @@ test "getAttestingIndicesInto should write set committee members and reject a le
     // Bit 7 is past `bit_len`. `BitList.set` would grow the list, so write the byte directly.
     attestation.aggregation_bits.data.items[0] |= 0b1000_0000;
 
-    const selected = try epoch_cache.getAttestingIndicesInto(.electra, &attestation, &out);
+    const selected = try epoch_cache.getAttestingIndicesInto(.electra, &attestation, &out, null);
     const expected = [_]ValidatorIndex{ committee[0], committee[3], committee[6] };
     try std.testing.expectEqualSlices(ValidatorIndex, &expected, selected);
     for (out[3..]) |index| try std.testing.expectEqual(unwritten, index);
@@ -475,12 +476,12 @@ test "getAttestingIndicesInto should write set committee members and reject a le
     try attestation.aggregation_bits.resize(allocator, 8);
     try std.testing.expectError(
         error.InvalidSize,
-        epoch_cache.getAttestingIndicesInto(.electra, &attestation, &out),
+        epoch_cache.getAttestingIndicesInto(.electra, &attestation, &out, null),
     );
     try attestation.aggregation_bits.resize(allocator, 6);
     try std.testing.expectError(
         error.InvalidSize,
-        epoch_cache.getAttestingIndicesInto(.electra, &attestation, &out),
+        epoch_cache.getAttestingIndicesInto(.electra, &attestation, &out, null),
     );
 }
 
@@ -505,8 +506,8 @@ test "getAttestingIndicesInto should map bits across committee boundaries" {
     const epoch_cache = test_state.cached_state.epoch_cache;
     var data = std.mem.zeroes(ct.phase0.AttestationData.Type);
     data.slot = epoch_cache.epoch * SLOTS_PER_EPOCH;
-    const first = try epoch_cache.getBeaconCommittee(data.slot, 0);
-    const second = try epoch_cache.getBeaconCommittee(data.slot, 1);
+    const first = try epoch_cache.getBeaconCommittee(data.slot, 0, null);
+    const second = try epoch_cache.getBeaconCommittee(data.slot, 1, null);
     try std.testing.expectEqual(@as(usize, committee_size), first.len);
     try std.testing.expectEqual(@as(usize, committee_size), second.len);
 
@@ -527,7 +528,7 @@ test "getAttestingIndicesInto should map bits across committee boundaries" {
 
     const ValidatorIndex = ct.primitive.ValidatorIndex.Type;
     var out: [2 * committee_size]ValidatorIndex = undefined;
-    const selected = try epoch_cache.getAttestingIndicesInto(.electra, &attestation, &out);
+    const selected = try epoch_cache.getAttestingIndicesInto(.electra, &attestation, &out, null);
     const expected = [_]ValidatorIndex{
         first[0],
         first[committee_size - 1],
