@@ -143,7 +143,7 @@ export class ClTelemetry {
 
     const announce = setInterval(() => session.reannounce(this.context), CONTEXT_ANNOUNCE_INTERVAL_MS);
     announce.unref();
-    const expire = setInterval(() => this.expireAttempts(), opts.slotDurationMs);
+    const expire = setInterval(() => this.guard("cl.expireAttempts", () => this.expireAttempts()), opts.slotDurationMs);
     expire.unref();
     session.onClose(() => {
       clearInterval(announce);
@@ -163,9 +163,15 @@ export class ClTelemetry {
     return this.session.emit(event, CONTEXT_ID, data, at);
   }
 
+  guard<T>(hook: string, fn: () => T): T | undefined {
+    return this.session.guard(hook, fn);
+  }
+
   /** A message of `kind` came from gossip, with the bytes the gossip handler will be given */
   received(kind: ClObjectKind, topic: string, gossipId: string, data: Uint8Array): void {
-    this.attempts.set(data, new ClGossipAttempt(this, kind, {topic, gossip_id: gossipId}));
+    this.guard("cl.received", () => {
+      this.attempts.set(data, new ClGossipAttempt(this, kind, {topic, gossip_id: gossipId}));
+    });
   }
 
   /** The attempt at the message of gossip with these bytes, if it is a block or an envelope and its receipt was seen */
@@ -197,60 +203,83 @@ export class ClTelemetry {
    * has computed. `locallyProduced` when this node built it for a proposer of its own.
    */
   noteSubmission(object: object, blockRoot: RootHex | null, locallyProduced: boolean): void {
-    this.submissions.set(object, {blockRoot, locallyProduced});
-    this.owners.set(object, {receipt: REF_NOT_APPLICABLE, attempt: REF_NOT_APPLICABLE, message: MESSAGE_NOT_EXPOSED});
+    this.guard("cl.noteSubmission", () => {
+      this.submissions.set(object, {blockRoot, locallyProduced});
+      this.owners.set(object, {receipt: REF_NOT_APPLICABLE, attempt: REF_NOT_APPLICABLE, message: MESSAGE_NOT_EXPOSED});
+    });
   }
 
   blockPublication(signedBlock: SignedBeaconBlock): PqPublishObserver {
-    const submission = this.submissions.get(signedBlock);
-    return this.publication(
-      "beacon_block",
-      getBlockObject(signedBlock.message, submission?.blockRoot ?? null),
-      signedBlock.message.slot,
-      submission
-    );
+    return this.session.publishObserver("cl.blockPublication", () => {
+      const submission = this.submissions.get(signedBlock);
+      return this.publication(
+        "beacon_block",
+        getBlockObject(signedBlock.message, submission?.blockRoot ?? null),
+        signedBlock.message.slot,
+        submission
+      );
+    });
   }
 
   envelopePublication(signedEnvelope: gloas.SignedExecutionPayloadEnvelope): PqPublishObserver {
-    return this.publication(
-      "execution_payload_envelope",
-      getEnvelopeObject(signedEnvelope.message),
-      signedEnvelope.message.payload.slotNumber,
-      this.submissions.get(signedEnvelope)
+    return this.session.publishObserver("cl.envelopePublication", () =>
+      this.publication(
+        "execution_payload_envelope",
+        getEnvelopeObject(signedEnvelope.message),
+        signedEnvelope.message.payload.slotNumber,
+        this.submissions.get(signedEnvelope)
+      )
     );
   }
 
   /** `signedBlock` is in fork choice */
   blockImported(signedBlock: SignedBeaconBlock, blockRoot: RootHex): void {
-    this.stage(
-      "beacon_block",
-      getBlockObject(signedBlock.message, blockRoot),
-      signedBlock,
-      "import",
-      "success",
-      "none"
+    this.guard("cl.blockImported", () =>
+      this.stage(
+        "beacon_block",
+        getBlockObject(signedBlock.message, blockRoot),
+        signedBlock,
+        "import",
+        "success",
+        "none"
+      )
     );
   }
 
   /** The wait for the data of the payload of `signedEnvelope` ended: with all of it, or at its timeout */
   envelopeDataAvailability(signedEnvelope: gloas.SignedExecutionPayloadEnvelope, available: boolean): void {
-    this.envelopeStage(
-      signedEnvelope,
-      "data_availability",
-      available ? "success" : "error",
-      available ? "none" : "timeout"
+    this.guard("cl.envelopeDataAvailability", () =>
+      this.envelopeStage(
+        signedEnvelope,
+        "data_availability",
+        available ? "success" : "error",
+        available ? "none" : "timeout"
+      )
     );
   }
 
-  /** The execution engine answered `newPayload` for the payload of `signedEnvelope` */
-  envelopeExecuted(signedEnvelope: gloas.SignedExecutionPayloadEnvelope, status: ExecutionPayloadStatus): void {
-    const disposition = getExecutionDisposition(status);
-    if (disposition !== null) this.envelopeStage(signedEnvelope, "execution", ...disposition);
+  /**
+   * Tells of the answer of the execution engine to `newPayload` for the payload of `signedEnvelope`
+   * when it comes, whatever is awaited beside it. A call that rejects is not told of.
+   */
+  envelopeExecution(
+    signedEnvelope: gloas.SignedExecutionPayloadEnvelope,
+    newPayload: Promise<{status: ExecutionPayloadStatus}>
+  ): void {
+    void newPayload.then(
+      ({status}) => {
+        this.guard("cl.envelopeExecution", () => {
+          const disposition = getExecutionDisposition(status);
+          if (disposition !== null) this.envelopeStage(signedEnvelope, "execution", ...disposition);
+        });
+      },
+      () => {}
+    );
   }
 
   /** The payload of `signedEnvelope` is in fork choice */
   envelopeImported(signedEnvelope: gloas.SignedExecutionPayloadEnvelope): void {
-    this.envelopeStage(signedEnvelope, "import", "success", "none");
+    this.guard("cl.envelopeImported", () => this.envelopeStage(signedEnvelope, "import", "success", "none"));
   }
 
   private envelopeStage(
@@ -336,7 +365,7 @@ export class ClTelemetry {
       );
     };
     const expiry = setTimeout(
-      () => close(NOT_EXPOSED, "not_observed", "timeout"),
+      () => this.guard("cl.publicationExpiry", () => close(NOT_EXPOSED, "not_observed", "timeout")),
       Number(this.summaryTimeoutNs / 1_000_000n)
     );
     expiry.unref();
@@ -400,6 +429,10 @@ export class ClGossipAttempt {
 
   /** It went into the queue of its topic, or its handler began without one */
   onAdmitted(): void {
+    this.cl.guard("cl.attempt.onAdmitted", () => this.admit());
+  }
+
+  private admit(): void {
     if (this.admitted !== null || this.closed) return;
     const admitted = this.cl.now();
     if (!this.cl.track(this)) {
@@ -412,46 +445,68 @@ export class ClGossipAttempt {
   }
 
   onDecodeStart(): void {
-    this.onAdmitted();
-    this.decodeStarted = this.cl.now();
+    this.cl.guard("cl.attempt.onDecodeStart", () => {
+      this.admit();
+      this.decodeStarted = this.cl.now();
+    });
   }
 
   onDecodeFailed(): void {
-    this.decodeFinished = this.cl.now();
-    this.close("decode_error", "decode_error");
+    this.cl.guard("cl.attempt.onDecodeFailed", () => this.failDecode());
   }
 
   /** It threw `e` before it was decoded: refused on its bytes, or not decodable */
   onNotDecoded(e: unknown): void {
-    if (this.decodeStarted === NOT_REACHED) {
-      this.onRefused(e);
-    } else {
-      this.onDecodeFailed();
-    }
+    this.cl.guard("cl.attempt.onNotDecoded", () => {
+      if (this.decodeStarted === NOT_REACHED) {
+        this.refuse(e);
+      } else {
+        this.failDecode();
+      }
+    });
   }
 
-  /** `object` is what the message claims to be, of which nothing is verified yet */
-  onDecoded(object: RecordData): void {
-    this.decodeFinished = this.cl.now();
-    this.object = object;
+  /** `getObject` gives what the message claims to be, of which nothing is verified yet */
+  onDecoded(getObject: () => RecordData): void {
+    this.cl.guard("cl.attempt.onDecoded", () => {
+      this.decodeFinished = this.cl.now();
+      this.object = getObject();
+    });
   }
 
   onValidationStart(): void {
-    this.validationStarted = this.cl.now();
+    this.cl.guard("cl.attempt.onValidationStart", () => {
+      this.validationStarted = this.cl.now();
+    });
   }
 
-  /** Its validation passed. `signedObject` is what the chain imports of it, `object` its verified identity. */
-  onAccepted(signedObject: object, object: RecordData): void {
-    this.validationFinished = this.cl.now();
-    this.object = object;
-    if (this.attempt !== null && !this.closed) {
-      this.cl.own(signedObject, {receipt: this.receipt, attempt: this.attempt, message: this.message});
-    }
-    this.close("accepted", "none");
+  /** Its validation passed. `signedObject` is what the chain imports of it, `getObject` gives its verified identity. */
+  onAccepted(signedObject: object, getObject: () => RecordData): void {
+    this.cl.guard("cl.attempt.onAccepted", () => {
+      this.validationFinished = this.cl.now();
+      this.object = getObject();
+      if (this.attempt !== null && !this.closed) {
+        this.cl.own(signedObject, {receipt: this.receipt, attempt: this.attempt, message: this.message});
+      }
+      this.close("accepted", "none");
+    });
   }
 
   /** It was refused with `e`: before its validation began, or by it */
   onRefused(e: unknown): void {
+    this.cl.guard("cl.attempt.onRefused", () => this.refuse(e));
+  }
+
+  expire(): void {
+    this.cl.guard("cl.attempt.expire", () => this.close("expired", "timeout"));
+  }
+
+  private failDecode(): void {
+    this.decodeFinished = this.cl.now();
+    this.close("decode_error", "decode_error");
+  }
+
+  private refuse(e: unknown): void {
     if (this.validationStarted !== NOT_REACHED) this.validationFinished = this.cl.now();
     if (!(e instanceof GossipActionError)) {
       this.close("error", "other");
@@ -461,10 +516,6 @@ export class ClGossipAttempt {
       const [outcome, reason] = getIgnoreDisposition(e.type.code);
       this.close(outcome, reason);
     }
-  }
-
-  expire(): void {
-    this.close("expired", "timeout");
   }
 
   private close(outcome: string, reason: string): void {

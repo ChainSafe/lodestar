@@ -1,7 +1,10 @@
 import {randomUUID} from "node:crypto";
+import {Logger} from "@lodestar/utils";
 import {PqTelemetryMetrics} from "./exporter.js";
+import {TelemetryGuard} from "./guard.js";
 import {
   DropReason,
+  PqPublishObserver,
   PqTelemetryExporter,
   RecordData,
   Ref,
@@ -22,6 +25,7 @@ export class TelemetrySession {
   private readonly originWallNs = BigInt(Date.now()) * 1_000_000n;
   private readonly originMonoNs = process.hrtime.bigint();
   private readonly exporter: PqTelemetryExporter;
+  private readonly hooks: TelemetryGuard;
   private readonly closers: (() => void)[] = [];
   private eventSeq = 0;
   private refCount = 0;
@@ -29,8 +33,10 @@ export class TelemetrySession {
   constructor(
     private readonly identity: {nodeId: string; serviceName: string},
     createExporter: (processId: string) => PqTelemetryExporter,
-    readonly metrics: PqTelemetryMetrics | null
+    readonly metrics: PqTelemetryMetrics | null,
+    logger: Logger
   ) {
+    this.hooks = new TelemetryGuard(logger);
     this.exporter = createExporter(this.processId);
     metrics?.exportErrors.inc(0);
   }
@@ -94,7 +100,31 @@ export class TelemetrySession {
 
   /** Sends a record made before once more, as it is */
   reannounce(record: TelemetryRecord): void {
-    this.exporter.export(record);
+    this.guard("reannounce", () => this.exporter.export(record));
+  }
+
+  /**
+   * Runs a hook, which the code that is measured calls: what it throws is logged and goes no
+   * further. Gives what `fn` returns, or undefined if it throws.
+   */
+  guard<T>(hook: string, fn: () => T): T | undefined {
+    return this.hooks.run(hook, fn);
+  }
+
+  /** The observer `create` makes, kept from throwing into the publish it is told of: one of nothing if `create` throws */
+  publishObserver(hook: string, create: () => PqPublishObserver): PqPublishObserver {
+    const observer = this.guard(hook, create);
+    return {
+      requested: (topic, data) => {
+        this.guard(hook, () => observer?.requested(topic, data));
+      },
+      returned: (recipients) => {
+        this.guard(hook, () => observer?.returned(recipients));
+      },
+      failed: (e) => {
+        this.guard(hook, () => observer?.failed(e));
+      },
+    };
   }
 
   /** Runs `closer` when the session closes, before its exporter does */
@@ -103,7 +133,11 @@ export class TelemetrySession {
   }
 
   async close(): Promise<void> {
-    for (const closer of this.closers) closer();
-    await this.exporter.close();
+    for (const closer of this.closers) this.guard("close", closer);
+    try {
+      await this.exporter.close();
+    } catch (e) {
+      this.hooks.failed("close", e);
+    }
   }
 }

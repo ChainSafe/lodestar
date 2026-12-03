@@ -158,11 +158,29 @@ export class PqTelemetry {
     return this.session.timeAt(hrtimeNs);
   }
 
+  guard<T>(hook: string, fn: () => T): T | undefined {
+    return this.session.guard(hook, fn);
+  }
+
   /**
-   * The duty of this node's aggregator of a committee, made known if it is not. `position` is the
+   * Makes the duty of this node's aggregator of a committee known, if it is not. `position` is the
    * aggregator's in the aggregation committee: without it, the first's times are given.
    */
-  committeeDuty(slot: Slot, committeeIndex: CommitteeIndex, committeeMembers: number, position?: number): Ref {
+  committeeDuty(slot: Slot, committeeIndex: CommitteeIndex, committeeMembers: number, position?: number): void {
+    this.guard("pq.committeeDuty", () => this.dutyOfCommittee(slot, committeeIndex, committeeMembers, position));
+  }
+
+  /** Makes the duty of this node's proposer of a slot known, if it is not */
+  proposalDuty(slot: Slot): void {
+    this.guard("pq.proposalDuty", () => this.dutyOfProposal(slot));
+  }
+
+  private dutyOfCommittee(
+    slot: Slot,
+    committeeIndex: CommitteeIndex,
+    committeeMembers: number,
+    position?: number
+  ): Ref {
     const id = committeeDutyId(slot, committeeIndex);
     if (!this.duties.has(id)) {
       const slotStartMs = computeTimeAtSlot(this.config, slot, this.opts.genesisTime) * 1000;
@@ -188,8 +206,7 @@ export class PqTelemetry {
     return this.ref(id);
   }
 
-  /** The duty of this node's proposer of a slot, made known if it is not */
-  proposalDuty(slot: Slot): Ref {
+  private dutyOfProposal(slot: Slot): Ref {
     const id = proposalDutyId(slot);
     if (!this.duties.has(id)) {
       const scheduledPublishUnixNs = msToNs(computeTimeAtSlot(this.config, slot, this.opts.genesisTime) * 1000);
@@ -207,11 +224,13 @@ export class PqTelemetry {
    * all of one attestation data
    */
   closeCollection(slot: Slot, committeeIndex: CommitteeIndex, committeeMembers: number, signers: number): void {
-    this.committeeDuty(slot, committeeIndex, committeeMembers);
-    const duty = this.duties.get(committeeDutyId(slot, committeeIndex));
-    if (duty && !duty.completed) {
-      duty.fields = {collection_closed: this.now(), available_signers: signers, selected_signers: signers};
-    }
+    this.guard("pq.closeCollection", () => {
+      this.dutyOfCommittee(slot, committeeIndex, committeeMembers);
+      const duty = this.duties.get(committeeDutyId(slot, committeeIndex));
+      if (duty && !duty.completed) {
+        duty.fields = {collection_closed: this.now(), available_signers: signers, selected_signers: signers};
+      }
+    });
   }
 
   /**
@@ -220,18 +239,24 @@ export class PqTelemetry {
    * Nothing if the duty is not this node's.
    */
   endCommitteeDuty(slot: Slot, committeeIndex: CommitteeIndex, outcome: "no_inputs" | "suppressed"): void {
-    const id = committeeDutyId(slot, committeeIndex);
-    const duty = this.duties.get(id);
-    if (duty) this.completeDuty(id, duty, outcome, outcome === "no_inputs" ? "no_inputs" : "already_covered");
+    this.guard("pq.endCommitteeDuty", () => {
+      const id = committeeDutyId(slot, committeeIndex);
+      const duty = this.duties.get(id);
+      if (duty) this.completeDuty(id, duty, outcome, outcome === "no_inputs" ? "no_inputs" : "already_covered");
+    });
   }
 
   /**
    * The attestations picked for the block of a slot on `parentRoot`. Without any, the duty ends
    * here; with some, when the block is published.
    */
-  proposalSelected(slot: Slot, parentRoot: RootHex, {attestations, proof, source}: PackedAttestations): void {
+  proposalSelected(slot: Slot, parentRoot: RootHex, packed: PackedAttestations): void {
+    this.guard("pq.proposalSelected", () => this.selectProposal(slot, parentRoot, packed));
+  }
+
+  private selectProposal(slot: Slot, parentRoot: RootHex, {attestations, proof, source}: PackedAttestations): void {
     const id = proposalDutyId(slot);
-    this.proposalDuty(slot);
+    this.dutyOfProposal(slot);
     const duty = this.duties.get(id);
     if (!duty || duty.completed) return;
 
@@ -268,7 +293,7 @@ export class PqTelemetry {
     if (!duty || duty.completed || !("selection_time" in duty.fields)) return undefined;
 
     let requested: TimePoint | null = null;
-    return {
+    return this.session.publishObserver("pq.proposalPublication", () => ({
       requested: () => {
         requested = this.now();
       },
@@ -277,14 +302,20 @@ export class PqTelemetry {
         this.completeDuty(id, duty, "published", "none", this.now(), {published_at: at});
       },
       failed: () => this.completeDuty(id, duty, "failed", "other"),
-    };
+    }));
   }
 
   /**
    * For the publish of an aggregate: records it, and ends the duty of its committee's aggregator
    * if it is this node's
    */
-  aggregatePublication({message}: pq.SignedAggregateAndProof): PqPublishObserver {
+  aggregatePublication(signedAggregateAndProof: pq.SignedAggregateAndProof): PqPublishObserver {
+    return this.session.publishObserver("pq.aggregatePublication", () =>
+      this.observeAggregatePublication(signedAggregateAndProof)
+    );
+  }
+
+  private observeAggregatePublication({message}: pq.SignedAggregateAndProof): PqPublishObserver {
     const publication = this.newRef("publication");
     const committeeIndex = message.aggregate.committeeBits.getSingleTrueBit();
     const dutyId = committeeIndex === null ? null : committeeDutyId(message.aggregate.data.slot, committeeIndex);
@@ -335,7 +366,9 @@ export class PqTelemetry {
 
   /** An aggregate from gossip, as the network hands it over. `data` is its uncompressed message. */
   aggregateReceived(topic: string, gossipId: string, data: Uint8Array): void {
-    this.aggregateAttempts.set(data, new PqAggregateAttempt(this, {topic, gossip_id: gossipId}));
+    this.guard("pq.aggregateReceived", () => {
+      this.aggregateAttempts.set(data, new PqAggregateAttempt(this, {topic, gossip_id: gossipId}));
+    });
   }
 
   /** What `aggregateReceived` began for the message of these bytes */
@@ -347,7 +380,11 @@ export class PqTelemetry {
    * The copies of aggregates that gossip received and sent, by the second: a record a window and
    * topic, timed at the nominal close of the window.
    */
-  aggregateTraffic = ({windows, lostWindows}: PqTrafficBatch): void => {
+  aggregateTraffic = (batch: PqTrafficBatch): void => {
+    this.guard("pq.aggregateTraffic", () => this.recordTraffic(batch));
+  };
+
+  private recordTraffic({windows, lostWindows}: PqTrafficBatch): void {
     if (lostWindows > 0) {
       this.metrics?.observationLosses.inc({event: PqEvent.aggregateTraffic, reason: "capacity"}, lostWindows);
     }
@@ -372,7 +409,7 @@ export class PqTelemetry {
         this.timeAt(startMonoNs + BigInt(TRAFFIC_BUCKET_NS * TRAFFIC_BUCKETS))
       );
     }
-  };
+  }
 
   /** Remembers what made a proof the pool holds, for the proposal that takes it as it is */
   noteProof(proof: Uint8Array, source: Ref | Message): void {
@@ -386,25 +423,34 @@ export class PqTelemetry {
     committeeMembers: number,
     signatures: number
   ): PqOperation {
-    return new PqOperation(this, this.committeeDuty(slot, committeeIndex, committeeMembers), {
-      kind: "committee",
-      purpose: "committee_duty",
-      vote_slot: slot,
-      committee_index: committeeIndex,
-      committees_per_slot: this.opts.getCommitteesPerSlot(slot),
-      committee_members: committeeMembers,
-      signatures,
-    });
+    return new PqOperation(this, () => ({
+      duty: this.dutyOfCommittee(slot, committeeIndex, committeeMembers),
+      workload: {
+        kind: "committee",
+        purpose: "committee_duty",
+        vote_slot: slot,
+        committee_index: committeeIndex,
+        committees_per_slot: this.opts.getCommitteesPerSlot(slot),
+        committee_members: committeeMembers,
+        signatures,
+      },
+    }));
   }
 
   /** One attempt to merge the attestation proofs of a block, in as many calls as it takes */
   mergePlan(proposalSlot: Slot, voteSlots: Slot[]): PqMergePlan {
-    return new PqMergePlan(this, this.proposalDuty(proposalSlot), {
-      proposal_slot: proposalSlot,
-      vote_slots: Array.from(new Set(voteSlots)).sort((a, b) => a - b),
-      sequence: this.ref(`sequence:${proposalSlot}`),
-      plan: this.newRef("plan"),
-    });
+    return new PqMergePlan(
+      this,
+      this.guard("pq.mergePlan", () => ({
+        duty: this.dutyOfProposal(proposalSlot),
+        fields: {
+          proposal_slot: proposalSlot,
+          vote_slots: Array.from(new Set(voteSlots)).sort((a, b) => a - b),
+          sequence: this.ref(`sequence:${proposalSlot}`),
+          plan: this.newRef("plan"),
+        },
+      })) ?? null
+    );
   }
 
   /** Counts the merges asked for a block, whatever came of them */
@@ -472,40 +518,61 @@ export class PqTelemetry {
   }
 }
 
-/** One call into the prover, from when it is asked for to what came of it */
+type Admitted = {operation: Ref; duty: Ref; duty_revision: number; workload: Workload; queued: TimePoint};
+
+/**
+ * One call into the prover, from when it is asked for to what came of it. Whatever becomes of its
+ * records, `run` gives what the prover gave.
+ */
 export class PqOperation {
-  private readonly admitted: RecordData;
+  /** Null when it could not be recorded as admitted: it is then run without a record */
+  private readonly admitted: Admitted | null;
 
   constructor(
     private readonly telemetry: PqTelemetry,
-    duty: Ref,
-    workload: Workload
+    admit: (() => {duty: Ref; workload: Workload}) | null
   ) {
-    const queued = telemetry.now();
-    this.admitted = {operation: telemetry.newRef("operation"), duty, duty_revision: 0, workload, queued};
-    telemetry.emit(PqEvent.operationAdmitted, this.admitted, queued);
+    this.admitted =
+      (admit &&
+        telemetry.guard("pq.operationAdmitted", () => {
+          const {duty, workload} = admit();
+          const queued = telemetry.now();
+          const admitted = {operation: telemetry.newRef("operation"), duty, duty_revision: 0, workload, queued};
+          telemetry.emit(PqEvent.operationAdmitted, admitted, queued);
+          return admitted;
+        })) ??
+      null;
   }
 
   /** Times `prove`, whose proof is for its consumer to use once this returns */
   async run<T extends {proof: Uint8Array}>(readyKind: ReadyKind, prove: () => Promise<T>): Promise<T> {
-    const callerStarted = this.telemetry.now();
+    const {telemetry, admitted} = this;
+    const callerStarted = admitted && telemetry.guard("pq.operationStarted", () => telemetry.now());
+    if (!admitted || !callerStarted) return prove();
+
+    let proven: T;
     try {
-      const proven = await prove();
-      const finished = this.telemetry.now();
-      this.telemetry.noteProof(proven.proof, this.admitted.operation as Ref);
-      this.complete(callerStarted, finished, "success", "none", {
+      proven = await prove();
+    } catch (e) {
+      telemetry.guard("pq.operationCompleted", () =>
+        this.complete(admitted, callerStarted, telemetry.now(), "failed", "backend_error", {ready: NOT_REACHED})
+      );
+      throw e;
+    }
+    telemetry.guard("pq.operationCompleted", () => {
+      const finished = telemetry.now();
+      telemetry.noteProof(proven.proof, admitted.operation);
+      this.complete(admitted, callerStarted, finished, "success", "none", {
         ready: finished,
         ready_kind: readyKind,
         output_proof_bytes: proven.proof.length,
       });
-      return proven;
-    } catch (e) {
-      this.complete(callerStarted, this.telemetry.now(), "failed", "backend_error", {ready: NOT_REACHED});
-      throw e;
-    }
+    });
+    return proven;
   }
 
   private complete(
+    admitted: Admitted,
     callerStarted: TimePoint,
     callerFinished: TimePoint,
     outcome: OperationOutcome,
@@ -515,7 +582,7 @@ export class PqOperation {
     this.telemetry.emit(
       PqEvent.operationCompleted,
       {
-        ...this.admitted,
+        ...admitted,
         started: NOT_EXPOSED,
         backend_finished: NOT_EXPOSED,
         caller_started: callerStarted,
@@ -539,8 +606,8 @@ export class PqMergePlan {
 
   constructor(
     private readonly telemetry: PqTelemetry,
-    private readonly duty: Ref,
-    private readonly fields: MergePlanFields
+    /** Null when the plan could not be made known: its calls then run without a record */
+    private readonly plan: {duty: Ref; fields: MergePlanFields} | null
   ) {}
 
   /**
@@ -548,16 +615,24 @@ export class PqMergePlan {
    * are for.
    */
   call(inputProofs: number, rawSignatures: number, inputMessages: number): PqOperation {
-    return new PqOperation(this.telemetry, this.duty, {
-      kind: "merge",
-      purpose: "proposal_preparation",
-      ...this.fields,
-      input_proofs: inputProofs,
-      raw_signatures: rawSignatures,
-      input_messages: inputMessages,
-      attempt_index: this.telemetry.nextMergeAttempt(this.fields.proposal_slot),
-      plan_call_index: ++this.calls,
-    });
+    const {plan, telemetry} = this;
+    return new PqOperation(
+      telemetry,
+      plan &&
+        (() => ({
+          duty: plan.duty,
+          workload: {
+            kind: "merge",
+            purpose: "proposal_preparation",
+            ...plan.fields,
+            input_proofs: inputProofs,
+            raw_signatures: rawSignatures,
+            input_messages: inputMessages,
+            attempt_index: telemetry.nextMergeAttempt(plan.fields.proposal_slot),
+            plan_call_index: ++this.calls,
+          },
+        }))
+    );
   }
 }
 

@@ -245,14 +245,7 @@ export async function importExecutionPayload(
     envelope.executionRequests,
     inclusionListTransactions
   );
-  const {clTelemetry} = this;
-  if (clTelemetry) {
-    // Told as the engine answers, not when the signature check beside it is done too
-    void newPayload.then(
-      (result) => clTelemetry.envelopeExecuted(signedEnvelope, result.status),
-      () => {}
-    );
-  }
+  this.clTelemetry?.envelopeExecution(signedEnvelope, newPayload);
   const [execResult, signatureValid] = await Promise.all([
     newPayload,
 

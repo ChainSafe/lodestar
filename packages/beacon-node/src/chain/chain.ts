@@ -382,7 +382,8 @@ export class BeaconChain implements IBeaconChain {
       this.telemetry = new TelemetrySession(
         otlpEnv,
         (processId) => new OtlpPqTelemetryExporter(otlpEnv, processId, telemetryMetrics, logger),
-        telemetryMetrics
+        telemetryMetrics,
+        logger
       );
       if (telemetryFamilies.includes("pq")) {
         this.pqTelemetry = new PqTelemetry(

@@ -696,11 +696,13 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         clAttempt?.onDecodeFailed();
         throw e;
       }
-      clAttempt?.onDecoded(getBlockObject(signedBlock.message, null));
+      clAttempt?.onDecoded(() => getBlockObject(signedBlock.message, null));
       try {
         clAttempt?.onValidationStart();
         const blockInput = await validateBeaconBlock(signedBlock, topic.boundary.fork, peerIdStr, seenTimestampSec);
-        clAttempt?.onAccepted(blockInput.getBlock(), getBlockObject(signedBlock.message, blockInput.blockRootHex));
+        clAttempt?.onAccepted(blockInput.getBlock(), () =>
+          getBlockObject(signedBlock.message, blockInput.blockRootHex)
+        );
         // Runs after the validation result is reported, except with `network.useWorker: false`
         callAfterIO(() => {
           try {
@@ -1202,7 +1204,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         throw e;
       }
       const envelope = signedEnvelope.message;
-      clAttempt?.onDecoded(getEnvelopeObject(envelope));
+      clAttempt?.onDecoded(() => getEnvelopeObject(envelope));
 
       // unlike BlockInput, we send the envelope into UnknownBlockInput sync
       // inside the sync it'll reconcile into PayloadEnvelopeInput and share the same cache with gossip
@@ -1256,7 +1258,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         clAttempt?.onRefused(error);
         throw error;
       }
-      clAttempt?.onAccepted(signedEnvelope, getEnvelopeObject(envelope));
+      clAttempt?.onAccepted(signedEnvelope, () => getEnvelopeObject(envelope));
 
       // Add the envelope in the same tick as validation, otherwise a by-root download that completes
       // before the next event loop sees no envelope, validates it again and adds it first

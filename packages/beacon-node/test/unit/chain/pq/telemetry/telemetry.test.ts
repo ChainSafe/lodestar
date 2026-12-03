@@ -5,6 +5,7 @@ import Ajv2020Pkg from "ajv/dist/2020.js";
 import {beforeEach, describe, expect, it} from "vitest";
 import {BitArray} from "@chainsafe/ssz";
 import {createBeaconConfig, createChainForkConfig, defaultChainConfig} from "@lodestar/config";
+import {testLogger} from "@lodestar/logger/test-utils";
 import {MAX_COMMITTEES_PER_SLOT_PQ} from "@lodestar/params";
 import {pq, ssz} from "@lodestar/types";
 import {AttestationError, AttestationErrorCode, GossipAction} from "../../../../../src/chain/errors/index.js";
@@ -88,7 +89,7 @@ describe("PqTelemetry", () => {
         genesisTime: 1_800_000_000,
         getCommitteesPerSlot: () => 2,
       },
-      new TelemetrySession({nodeId: "lodestar-1", serviceName: "lodestar-bn"}, () => exporter, counters)
+      new TelemetrySession({nodeId: "lodestar-1", serviceName: "lodestar-bn"}, () => exporter, counters, testLogger())
     );
   });
 

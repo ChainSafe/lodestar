@@ -4,6 +4,7 @@ import {fileURLToPath} from "node:url";
 import Ajv2020Pkg from "ajv/dist/2020.js";
 import {beforeEach, describe, expect, it} from "vitest";
 import {createBeaconConfig, createChainForkConfig, defaultChainConfig} from "@lodestar/config";
+import {testLogger} from "@lodestar/logger/test-utils";
 import {BUILDER_INDEX_SELF_BUILD} from "@lodestar/params";
 import {SignedBeaconBlock, gloas, ssz} from "@lodestar/types";
 import {sleep} from "@lodestar/utils";
@@ -107,7 +108,12 @@ describe("ClTelemetry", () => {
     records = [];
     counters = new Counters();
     const exporter: PqTelemetryExporter = {export: (record) => void records.push(record), close: async () => {}};
-    session = new TelemetrySession({nodeId: "lodestar-1", serviceName: "lodestar-bn"}, () => exporter, counters);
+    session = new TelemetrySession(
+      {nodeId: "lodestar-1", serviceName: "lodestar-bn"},
+      () => exporter,
+      counters,
+      testLogger()
+    );
     cl = new ClTelemetry(
       config,
       {nodeId: "lodestar-1", clientCommit: "v0/abcdef", genesisTime: 1_800_000_000, slotDurationMs: SLOT_DURATION_MS},
@@ -280,9 +286,9 @@ describe("ClTelemetry", () => {
     const attempt = cl.attempt(bytes);
     attempt?.onAdmitted();
     attempt?.onDecodeStart();
-    attempt?.onDecoded(getBlockObject(block.message, null));
+    attempt?.onDecoded(() => getBlockObject(block.message, null));
     attempt?.onValidationStart();
-    attempt?.onAccepted(block, getBlockObject(block.message, BLOCK_ROOT));
+    attempt?.onAccepted(block, () => getBlockObject(block.message, BLOCK_ROOT));
     // What follows the first disposition is not another
     attempt?.onRefused(Error("late"));
     cl.blockImported(block, BLOCK_ROOT);
@@ -364,7 +370,7 @@ describe("ClTelemetry", () => {
       const attempt = cl.attempt(bytes);
       attempt?.onAdmitted();
       attempt?.onDecodeStart();
-      attempt?.onDecoded(getBlockObject(getBlock(71, 4).message, null));
+      attempt?.onDecoded(() => getBlockObject(getBlock(71, 4).message, null));
       attempt?.onValidationStart();
       attempt?.onRefused(error);
     }
@@ -463,19 +469,28 @@ describe("ClTelemetry", () => {
     expect(dataOf(ClEvent.objectReceived)).toHaveLength(4097);
   });
 
-  it("records what the import of an envelope comes to, against the delivery that brought it", () => {
+  it("records what the import of an envelope comes to, against the delivery that brought it", async () => {
+    const executed = async (
+      of: gloas.SignedExecutionPayloadEnvelope,
+      status: ExecutionPayloadStatus
+    ): Promise<void> => {
+      const answered = Promise.resolve({status});
+      cl.envelopeExecution(of, answered);
+      await answered;
+    };
+
     const bytes = new Uint8Array(8);
     const envelope = getEnvelope(80, 5);
     cl.received("execution_payload_envelope", ENVELOPE_TOPIC, GOSSIP_ID, bytes);
     const attempt = cl.attempt(bytes);
     attempt?.onAdmitted();
     attempt?.onDecodeStart();
-    attempt?.onDecoded(getEnvelopeObject(envelope.message));
+    attempt?.onDecoded(() => getEnvelopeObject(envelope.message));
     attempt?.onValidationStart();
-    attempt?.onAccepted(envelope, getEnvelopeObject(envelope.message));
+    attempt?.onAccepted(envelope, () => getEnvelopeObject(envelope.message));
 
     cl.envelopeDataAvailability(envelope, true);
-    cl.envelopeExecuted(envelope, ExecutionPayloadStatus.VALID);
+    await executed(envelope, ExecutionPayloadStatus.VALID);
     cl.envelopeImported(envelope);
 
     const submitted = getEnvelope(81, BUILDER_INDEX_SELF_BUILD);
@@ -489,7 +504,7 @@ describe("ClTelemetry", () => {
       ExecutionPayloadStatus.ELERROR,
       ExecutionPayloadStatus.UNAVAILABLE,
     ]) {
-      cl.envelopeExecuted(submitted, status);
+      await executed(submitted, status);
     }
     // From sync, say: nothing ties it to a delivery this node saw
     cl.envelopeImported(getEnvelope(82, 6));
