@@ -150,7 +150,7 @@ The spec test version is pinned in `build.zig.zon`. To run the full Zig test sui
 use `zig build test`.
 
 The downloads are several GB. Set `LODESTAR_TEST_DATA_DIR` to a directory outside the
-checkout to share one copy between checkouts and worktrees. Spec tests go to
+checkout to share one copy between checkouts. Spec tests go to
 `<dir>/spec_tests` and era files to `<dir>/era`, and both the Zig and TypeScript tests
 read them from there. Set it for the download, `run:write_*` and test commands alike.
 
