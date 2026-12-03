@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const ssz = @import("consensus_types");
 const preset = @import("preset").preset;
@@ -38,6 +39,7 @@ pub fn processProposerLookahead(
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     epoch_transition_cache: *EpochTransitionCache,
+    diag: ?*Diagnostics,
 ) !void {
     var proposer_lookahead: [ssz.fulu.ProposerLookahead.length]u64 = undefined;
     try state.proposerLookaheadInto(&proposer_lookahead);
@@ -46,8 +48,7 @@ pub fn processProposerLookahead(
     const last_epoch_start = (lookahead_epochs - 1) * preset.SLOTS_PER_EPOCH;
 
     // Shift out proposers in the first epoch
-    std.mem.copyForwards(
-        ValidatorIndex,
+    @memmove(
         proposer_lookahead[0..last_epoch_start],
         proposer_lookahead[preset.SLOTS_PER_EPOCH..],
     );
@@ -85,6 +86,7 @@ pub fn processProposerLookahead(
         if (comptime fork.gte(.gloas)) eligible_proposers[0..eligible_len] else active_indices,
         effective_balance_increments,
         proposer_lookahead[last_epoch_start..],
+        diag,
     );
 
     try state.setProposerLookahead(&proposer_lookahead);
@@ -93,11 +95,11 @@ pub fn processProposerLookahead(
     // them overlap.
     const next_shuffling = blk: {
         if (epoch_transition_cache.shuffling_job != null) {
-            break :blk try epoch_transition_cache.joinShuffling();
+            break :blk try epoch_transition_cache.joinShuffling(diag);
         }
         const shuffling_active_indices = try epoch_cache.allocator.alloc(u32, active_indices.len);
         errdefer epoch_cache.allocator.free(shuffling_active_indices);
-        std.mem.copyForwards(u32, shuffling_active_indices, active_indices);
+        @memmove(shuffling_active_indices, active_indices);
         break :blk try computeEpochShufflingForFork(
             fork,
             epoch_cache.allocator,

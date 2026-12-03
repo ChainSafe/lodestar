@@ -1,4 +1,5 @@
 const std = @import("std");
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const Node = @import("persistent_merkle_tree").Node;
 const ct = @import("consensus_types");
 const c = @import("constants");
@@ -43,7 +44,7 @@ test "Gloas settles a delayed parent payment before processing its builder exit"
     var requests = ct.gloas.ExecutionRequests.default_value;
     defer ct.gloas.ExecutionRequests.deinit(allocator, &requests);
     try requests.builder_exits.append(allocator, .{ .pubkey = builder.pubkey, .source_address = builder.execution_address });
-    try applyParentExecutionPayload(.gloas, allocator, std.testing.io, &config, cache, state, &requests);
+    try applyParentExecutionPayload(.gloas, allocator, std.testing.io, &config, cache, state, &requests, null);
     try builders.getValue(undefined, 0, &builder);
     try std.testing.expectEqual(c.FAR_FUTURE_EPOCH, builder.withdrawable_epoch);
     var pending = try state.inner.getReadonly("builder_pending_withdrawals");
@@ -66,9 +67,17 @@ test "Gloas request operation limits apply independently of SSZ decoding" {
         const Element = ct.gloas.ExecutionRequests.getFieldType(field).Element;
         var values: [limit + 1]Element.Type = @splat(Element.default_value);
         var requests = ct.gloas.ExecutionRequests.default_value;
-        @field(requests, field) = .{ .items = values[0..limit], .capacity = limit + 1 };
-        try validateExecutionRequests(.gloas, &requests);
+        @field(requests, field) = .empty;
+        @field(requests, field).items = values[0..limit];
+        @field(requests, field).capacity = limit + 1;
+        try validateExecutionRequests(.gloas, &requests, null);
         @field(requests, field).items = values[0..];
-        try std.testing.expectError(error.TooManyExecutionRequests, validateExecutionRequests(.gloas, &requests));
+        var diag: Diagnostics = .{};
+        try std.testing.expectError(error.TooManyExecutionRequests, validateExecutionRequests(.gloas, &requests, &diag));
+        var buffer: [128]u8 = undefined;
+        try std.testing.expectEqualStrings(
+            std.fmt.comptimePrint("TooManyExecutionRequests field={s} limit={d} actual={d}", .{ field, limit, limit + 1 }),
+            try std.fmt.bufPrint(&buffer, "{f}", .{&diag.detail.?}),
+        );
     }
 }
