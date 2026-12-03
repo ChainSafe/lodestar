@@ -506,7 +506,7 @@ fn runHarder(net: *Sim, allocator: std.mem.Allocator, seed: u64) !sim.Stats {
     return net.stats;
 }
 
-test "the harder schedule: chunks of two groups at the limit of open groups, proofs that are never given, a budget of one, decode results out of order, two connections of one node, a node that decodes later" {
+test "the harder schedule: chunks of two groups at the limit of open groups, proofs that are never given, the least budget, decode results out of order, two connections of one node, a node that decodes later" {
     const seeds = seedCount(8);
     const arena = try std.heap.page_allocator.alloc(u8, 64 << 20);
     defer std.heap.page_allocator.free(arena);

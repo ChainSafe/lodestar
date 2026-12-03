@@ -68,9 +68,9 @@ pub const Options = struct {
     flood_pct: u8 = 0,
     /// Of a hundred jobs for a ghost's chunk, those the host never answers.
     abandon_pct: u8 = 0,
-    /// Of a hundred calls of `advance`, those given a budget of one.
+    /// Of a hundred calls of `advance`, those given the least budget.
     tiny_budget_pct: u8 = 0,
-    /// A node whose every `advance` is given a budget of one.
+    /// A node whose every `advance` is given the least budget.
     tiny_node: ?usize = null,
     /// Of a hundred decodes of a group no node published, those whose group the domain ends, at
     /// every node, before the result comes.
@@ -833,15 +833,15 @@ pub const Sim = struct {
     /// on.
     fn tick(self: *Sim, at: usize) void {
         const w = &self.worlds[at];
-        const budgets = [_]u32{ 3, 64, 512 };
+        const budgets = [_]u32{ 32, 64, 512 };
         const always_tiny = if (self.options.tiny_node) |tiny| tiny == at else false;
-        const calls: usize = if (always_tiny) 512 else 16;
+        const calls: usize = if (always_tiny) 32 else 16;
         for (0..calls) |_| {
             const due = if (w.node.nextDeadline()) |next| next <= self.now else false;
             if (!due and !self.more[at]) break;
             var budget = budgets[@intCast(rng_mod.below(&self.rng, budgets.len))];
             if (always_tiny or self.chance(self.options.tiny_budget_pct, 100)) {
-                budget = 1;
+                budget = 16;
                 self.stats.tiny_advances += 1;
             }
             const did = w.node.advance(self.now, budget, w.catalog());

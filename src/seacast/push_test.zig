@@ -674,7 +674,7 @@ test "publish does not bring back a group whose idle time has run out" {
     defer w.deinit(gpa);
     const g = group(1);
     try publish(&w, g, 2);
-    _ = w.advance(w.node.config.group_ttl + 1, 4);
+    _ = w.advance(w.node.config.group_ttl + 1, 16);
     try testing.expect(w.node.ended(&g) and !w.node.expired(&g));
     const before = w.node.groups.get(&g).?.last_activity;
     try testing.expectError(error.Ended, publish(&w, g, 2));

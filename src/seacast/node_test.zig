@@ -214,13 +214,8 @@ test "a closed peer is unreachable at once and its id is taken again only once i
 
     // Its timers fire into nothing.
     try testing.expectEqual(timers_before, w.node.timers.len());
-    // A budget too small to part goes to the timers and the pass in turn.
-    const first = w.node.advance(w.now + config.window_timeout, 2, w.catalog());
-    w.now += config.window_timeout;
-    try testing.expectEqual(@as(u32, 1), first.fired);
-    try testing.expect(first.due and first.reclaiming);
-    const fired = w.advance(0, 2);
-    try testing.expectEqual(@as(u32, 1), fired.fired);
+    const fired = w.advance(config.window_timeout, 16);
+    try testing.expectEqual(@as(u32, 2), fired.fired);
     try testing.expect(!fired.due and fired.reclaiming);
     try testing.expectEqual(@as(usize, 0), w.node.sends.in_flight);
     try testing.expectError(error.PeerClosing, w.connect(1));
@@ -229,7 +224,7 @@ test "a closed peer is unreachable at once and its id is taken again only once i
     var steps: usize = 0;
     for (0..100_000) |_| {
         steps += 1;
-        if (!w.advance(0, 3).reclaiming) break;
+        if (!w.advance(0, 16).reclaiming) break;
     }
     try testing.expect(steps > 5);
     try testing.expect(w.node.peerFree(1));
@@ -260,6 +255,7 @@ test "a closed peer is unreachable at once and its id is taken again only once i
 
     // Our probe of the claimant that left gets no verdict, and the duty
     // was reconsidered at once: its time had passed.
+    _ = w.advance(0, 16);
     try testing.expect(record.probed == null);
     try testing.expectEqual(@as(?@import("state.zig").ProbeOutcome, .none), record.probe_ok);
     try testing.expect(w.node.probe_asks.isEmpty());
@@ -302,12 +298,12 @@ test "a timer fires once, and a token that was replaced fires nothing" {
     try testing.expect(!w.node.timers.isArmed(duty));
     try testing.expectEqual(@as(usize, 3), w.node.timers.len());
 
-    const due = w.advance(20, 1);
-    try testing.expectEqual(@as(u32, 1), due.fired);
-    try testing.expect(due.due);
+    const due = w.advance(20, 16);
+    try testing.expectEqual(@as(u32, 2), due.fired);
+    try testing.expect(!due.due);
     try testing.expect(w.node.retry_armed.isEmpty());
-    const rest = w.advance(5, 8);
-    try testing.expectEqual(@as(u32, 2), rest.fired);
+    const rest = w.advance(5, 16);
+    try testing.expectEqual(@as(u32, 1), rest.fired);
     try testing.expect(!rest.due);
     try testing.expect(w.node.last_resort_armed.isEmpty());
     try testing.expect(w.node.groups.get(&g).?.reconsider_timer == null);
@@ -319,7 +315,7 @@ test "a timer fires once, and a token that was replaced fires nothing" {
     _ = w.node.retry_armed.remove(ask);
     try w.node.armRetry(ask, w.now + 500, w.now);
     try testing.expect(w.node.timers.isArmed(armed));
-    try testing.expectEqual(@as(u32, 1), w.advance(5, 8).fired);
+    try testing.expectEqual(@as(u32, 1), w.advance(5, 16).fired);
     try testing.expectEqual(@as(usize, 1), w.node.retry_armed.len());
 }
 
@@ -348,10 +344,10 @@ test "the heartbeat arms itself again" {
     w.node.start(w.now);
     const beat = w.node.config.heartbeat;
     try testing.expectEqual(@as(?types.Timestamp, w.now + beat), w.node.nextDeadline());
-    try testing.expectEqual(@as(u32, 0), w.advance(beat - 1, 8).fired);
-    try testing.expectEqual(@as(u32, 1), w.advance(1, 8).fired);
+    try testing.expectEqual(@as(u32, 0), w.advance(beat - 1, 16).fired);
+    try testing.expectEqual(@as(u32, 1), w.advance(1, 16).fired);
     try testing.expectEqual(@as(?types.Timestamp, w.now + beat), w.node.nextDeadline());
-    try testing.expectEqual(@as(u32, 1), w.advance(beat * 10, 8).fired);
+    try testing.expectEqual(@as(u32, 1), w.advance(beat * 10, 16).fired);
     try testing.expectEqual(@as(?types.Timestamp, w.now + beat), w.node.nextDeadline());
 }
 
@@ -412,7 +408,7 @@ test "an ended group is unsendable at once and cleared in steps" {
     var steps: usize = 0;
     for (0..100_000) |_| {
         steps += 1;
-        if (!w.advance(0, 2).reclaiming) break;
+        if (!w.advance(0, 16).reclaiming) break;
     }
     try testing.expect(steps > 5);
     try testing.expectEqual(@as(usize, 0), w.node.sends.queue.get(2).?.normal.len);
@@ -736,7 +732,7 @@ test "the host's clock does not go back within a call's reach" {
     var w = try World.init(gpa, support.smallConfig());
     defer w.deinit(gpa);
     try w.connect(1);
-    _ = w.advance(10, 4);
+    _ = w.advance(10, 16);
     try testing.expectEqual(w.now, w.node.clock);
     try testing.expect(w.node.capAtExpiry(&group(1), w.now + 5, w.now) == w.now + 5);
     try testing.expectEqual(w.now + w.node.config.group_ttl, w.node.capAtExpiry(&group(1), std.math.maxInt(u64), w.now));
@@ -752,7 +748,7 @@ test "the node's memory at the default configuration is 57.9 MB, all of it from 
 }
 
 test "timers that are always due do not hold up the reclaim pass" {
-    for ([_]u32{ 1, 8 }) |budget| {
+    for ([_]u32{ 16, 256 }) |budget| {
         var w = try World.init(gpa, support.smallConfig());
         defer w.deinit(gpa);
         try w.link(1);
@@ -765,9 +761,8 @@ test "timers that are always due do not hold up the reclaim pass" {
             for (0..budget + 1) |_| _ = w.node.timers.arm(w.now, .pace_tick) catch break;
             const result = w.advance(0, budget);
             try testing.expect(result.fired <= budget);
-            // Of a budget of eight an eighth is the pass's at least; of a
-            // budget of one, a unit in four calls.
-            try testing.expect(calls <= if (budget == 1) 4 * cost + 4 else cost + 1);
+            // A unit of every call is the pass's at least.
+            try testing.expect(calls <= cost + 1);
         }
         try w.connect(1);
     }
@@ -784,7 +779,7 @@ test "a lap of the reclaim pass ends within its cost, whatever peers do meanwhil
     const cost = w.node.reclaimLapCost();
     var spent: u64 = 0;
     while (w.node.reclaim_pass.lap == 0) {
-        _ = w.advance(0, 3);
+        _ = w.advance(0, 16);
         spent += 3;
         try testing.expect(spent <= cost + 3);
         // The peers that stay fill and empty the tables the pass walks,
@@ -849,7 +844,7 @@ test "a buffer's charge stays until the buffer goes, and no job of a closed conn
     w.node.accounts.assertSound();
 }
 
-test "the pass disposes of the jobs and the deferred chunks of what ended, an entry a unit of its budget" {
+test "the pass disposes of the jobs and the deferred chunks of what ended, in steps" {
     var w = try World.init(gpa, support.smallConfig());
     defer w.deinit(gpa);
     try w.link(1);
@@ -870,16 +865,10 @@ test "the pass disposes of the jobs and the deferred chunks of what ended, an en
     try testing.expect(w.node.popPenalty() == null);
 
     w.node.disconnectPeer(w.node.slots.stamp(1), w.now);
-    var released: usize = 0;
-    for (0..100_000) |_| {
-        const before = w.node.releases.len;
-        const more = w.advance(0, 1).reclaiming;
-        // No step runs a whole table on what is left of a budget.
-        try testing.expect(w.node.releases.len - before <= 1);
-        released += w.node.releases.len - before;
-        if (!more) break;
-    }
-    try testing.expectEqual(@as(usize, 2 * share), released);
+    var calls: usize = 0;
+    while (w.advance(0, 16).reclaiming) calls += 1;
+    try testing.expect(calls > 5);
+    try testing.expectEqual(@as(usize, 2 * share), w.node.releases.len);
     try testing.expectEqual(@as(usize, 1), w.node.pending.len());
     try testing.expectEqual(@as(usize, 50), w.node.accounts.ledger(.deferred).bytes);
     try testing.expectEqual(@as(usize, 0), w.node.accounts.ledger(.unverified).bytes);
@@ -925,7 +914,7 @@ test "a timer of a group that has ended does nothing, before the tables are clea
     try w.node.armPromise(.init(g, 3), 1, w.now + 5, w.now);
     try w.node.retireGroup(g, w.now + 100);
     // They fire, and find the group ended: the pass has not run.
-    const fired = w.node.advance(w.now + 5, 8, w.catalog());
+    const fired = w.node.advance(w.now + 5, 16, w.catalog());
     try testing.expectEqual(@as(u32, 3), fired.fired);
     try testing.expect(w.node.retry_armed.isEmpty() and w.node.last_resort_armed.isEmpty());
     try testing.expect(w.node.popPenalty() == null and w.node.popUnreachable() == null);
@@ -1156,7 +1145,7 @@ test "ending a group never fails for want of a cancellation's place" {
             try testing.expect(!placed or !w.node.sends.liveEpoch(&g, w.node.sends.epoch - 1));
         } else |_| refused += 1;
         try testing.expect(w.node.sends.cancelled.len() <= w.node.expiring.len());
-        if (round % 3 == 0) _ = w.advance(0, @intCast(1 + rng.nextU64() % 7));
+        if (round % 3 == 0) _ = w.advance(0, @intCast(16 + rng.nextU64() % 7));
         if (round % 50 == 49) {
             w.settle();
             for (0..40) |tag| _ = w.node.tombstones.remove(group(@intCast(tag)));

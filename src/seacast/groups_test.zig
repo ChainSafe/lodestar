@@ -863,11 +863,11 @@ test "groups end in steps of any budget, and a lap of the pass is finished befor
     for (0..3) |index| try testing.expect(w.recv(1, labChunk(group(40), @intCast(index), 5)));
     try testing.expectEqual(@as(usize, 12), w.node.groups.openCount());
     w.node.start(w.now);
-    _ = w.advance(4 * w.node.config.heartbeat, 0);
+    _ = w.advance(4 * w.node.config.heartbeat, 16);
     var steps: usize = 0;
     for (0..100_000) |_| {
         steps += 1;
-        const more = w.advance(0, 2);
+        const more = w.advance(0, 16);
         try testing.expect(w.node.upkeep.groups_phase < 5);
         if (!more.upkeep and !more.reclaiming and !more.due) break;
     }
@@ -2086,9 +2086,11 @@ test "the authorities installed are taken up in steps of any budget" {
     while (w.node.auth_pass.active) : (calls += 1) {
         try testing.expect(calls < 64);
         try testing.expect(w.node.promptDue());
-        _ = w.advance(0, 1);
+        var budget: u32 = 1;
+        w.node.runAuth(&budget, w.now, w.catalog());
     }
     try testing.expect(calls > 2);
+    w.settle();
     try testing.expect(w.node.accepted(&g, 1) and w.node.accepted(&g, 2));
     try testing.expect(w.node.pending.isEmpty() and w.node.tied.isEmpty() and w.node.authing.isEmpty());
 }
@@ -2391,7 +2393,7 @@ test "a job whose connection closed is cancelled as the tables are cleared of it
     const second = w.node.popUnverified().job;
     w.node.disconnectPeer(w.node.slots.stamp(1), w.now);
     for (0..1_000_000) |_| {
-        if (!w.advance(0, 1).reclaiming) break;
+        if (!w.advance(0, 16).reclaiming) break;
     }
     try testing.expect(std.meta.eql(w.node.popCancelled().?.verify, first.job));
     try testing.expect(w.node.popCancelled() == null);
@@ -2670,14 +2672,15 @@ test "the ties released are taken apart an index a unit of budget, and one cut s
         .outside_next = null,
         .retry_next = null,
     });
-    // No call of `advance` does more of it than its budget and the first
-    // index of a tie: the tie's indices take as many calls as they are.
+    // No call does more of it than its budget and the first index of a
+    // tie: the tie's indices take as many calls as they are.
     var calls: usize = 0;
     var most: usize = 0;
     while (w.node.auth_pass.active) : (calls += 1) {
         try testing.expect(calls < 4096);
         const before = (w.node.pairs.offered(.{ 1, g }) orelse Bitmap.empty).popcount();
-        _ = w.advance(0, 4);
+        var budget: u32 = 4;
+        w.node.runAuth(&budget, w.now, w.catalog());
         most = @max(most, (w.node.pairs.offered(.{ 1, g }) orelse Bitmap.empty).popcount() - before);
     }
     try testing.expect(most <= 5 and calls >= 8);

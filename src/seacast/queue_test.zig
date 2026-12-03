@@ -190,9 +190,9 @@ test "a write that times out gives its bytes back, and a holding does sooner" {
     try testing.expect(w.next(2) == .wait);
     try testing.expectEqual(@as(?types.Timestamp, w.now + config.window_timeout), w.node.nextDeadline());
 
-    try testing.expectEqual(@as(u32, 0), w.advance(config.window_timeout - 1, 8).fired);
+    try testing.expectEqual(@as(u32, 0), w.advance(config.window_timeout - 1, 16).fired);
     try testing.expect(!w.node.hasPending(w.node.slots.stamp(2)));
-    try testing.expectEqual(@as(u32, 1), w.advance(1, 8).fired);
+    try testing.expectEqual(@as(u32, 1), w.advance(1, 16).fired);
     try testing.expectEqual(@as(usize, 0), w.node.sends.in_flight);
     try testing.expect(w.node.sends.sent.isEmpty());
     try testing.expect(w.node.hasPending(w.node.slots.stamp(2)));
@@ -200,7 +200,7 @@ test "a write that times out gives its bytes back, and a holding does sooner" {
     _ = try expectSend(w.next(2));
     _ = w.node.sends.windowRelease(2, g, 1, &w.node.timers);
     try testing.expectEqual(@as(?types.Timestamp, null), w.node.nextDeadline());
-    try testing.expectEqual(@as(u32, 0), w.advance(config.window_timeout * 2, 8).fired);
+    try testing.expectEqual(@as(u32, 0), w.advance(config.window_timeout * 2, 16).fired);
     try testing.expectEqual(@as(usize, 0), w.node.sends.in_flight);
 }
 
@@ -231,7 +231,7 @@ test "every write is tracked: a second copy in flight adds to the first's record
     try testing.expectEqual(@as(usize, 200), w.node.sends.in_flight);
     try testing.expectEqual(@as(usize, 1), w.node.timers.len());
     try expectWindowTracked(&w);
-    _ = w.advance(w.node.config.window_timeout, 8);
+    _ = w.advance(w.node.config.window_timeout, 16);
     try testing.expectEqual(@as(usize, 0), w.node.sends.in_flight);
 }
 
@@ -250,7 +250,7 @@ test "a write that cannot be tracked waits: no record, or no timer" {
         try testing.expect(w.next(2) == .wait);
         try testing.expectEqual(@as(usize, 10), w.node.sends.in_flight);
         try testing.expect(w.node.sends.inLine(2));
-        _ = w.advance(config.window_timeout, 8);
+        _ = w.advance(config.window_timeout, 16);
         try testing.expect(w.node.hasPending(w.node.slots.stamp(2)));
         _ = try expectSend(w.next(2));
         try testing.expectEqual(@as(usize, 1), w.node.sends.sent.len());
@@ -368,8 +368,8 @@ test "an ask starts its promise when it is written, or is not written" {
     try testing.expect(w.next(1) == .empty);
 
     // The promise's timer fires into the handler, once.
-    try testing.expectEqual(@as(u32, 2), w.advance(w.policy.type_params.promise, 8).fired);
-    try testing.expectEqual(@as(u32, 0), w.advance(w.policy.type_params.promise, 8).fired);
+    try testing.expectEqual(@as(u32, 2), w.advance(w.policy.type_params.promise, 16).fired);
+    try testing.expectEqual(@as(u32, 0), w.advance(w.policy.type_params.promise, 16).fired);
 }
 
 test "an ask whose promise has no timer is not written" {
@@ -713,7 +713,7 @@ test "the window's bytes are tracked through a run of writes, holdings, timeouts
             0, 1, 2 => _ = w.node.enqueue(peer, chunkItem(g, index, rng.nextU64() % 2 == 0), false),
             3, 4, 5 => _ = w.next(peer),
             6 => _ = w.node.sends.windowRelease(peer, g, index, &w.node.timers),
-            7 => _ = w.advance(config.window_timeout / 3, 1 + @as(u32, @intCast(rng.nextU64() % 4))),
+            7 => _ = w.advance(config.window_timeout / 3, 16 + @as(u32, @intCast(rng.nextU64() % 4))),
             8 => w.node.setWriting(w.node.slots.stamp(peer), rng.nextU64() % 2 == 0),
             else => {
                 if (w.node.slots.contains(peer)) {
@@ -980,7 +980,7 @@ test "a write frees its bytes whatever became of its group, and acknowledges not
         // One write is released by the peer's holding, one by its timeout.
         w.node.holdingReleases(1, g, &.singleton(0), catalog);
         try testing.expectEqual(@as(usize, 10), w.node.sends.in_flight);
-        try testing.expectEqual(@as(u32, 1), w.advance(config.window_timeout, 8).fired);
+        try testing.expectEqual(@as(u32, 1), w.advance(config.window_timeout, 16).fired);
         try testing.expectEqual(@as(usize, 0), w.node.sends.in_flight);
         const origin = w.node.groups.bits(&g, .origin).?;
         if (reopened) {
@@ -1181,7 +1181,7 @@ test "an offer owed of a group of one chunk is not attached once the group has e
         try w.node.owe(2, g, .singleton(0));
     }
     try testing.expectEqual(@as(usize, 3), w.node.sends.queue.get(2).?.owed_single.len);
-    _ = w.advance(w.node.config.group_ttl + 1, 4);
+    _ = w.advance(w.node.config.group_ttl + 1, 16);
     w.node.groups.getMut(&live).?.last_activity = w.now;
     w.node.groups.getMut(&failed).?.last_activity = w.now;
     w.node.dropGroup(failed, w.now);

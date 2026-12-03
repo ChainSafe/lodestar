@@ -931,13 +931,13 @@ test "a group's end is one time for its timers and its lifetime: the idle time c
     const ttl = w.node.config.group_ttl;
     try testing.expect(w.recv(1, labChunk(g, 0, 0)));
     const active = w.now;
-    _ = w.advance(ttl / 3, 4);
+    _ = w.advance(ttl / 3, 16);
     const far = std.math.maxInt(u64);
     try testing.expectEqual(active + ttl, w.node.capAtExpiry(&g, far, w.now));
     try testing.expectEqual(@as(?types.Timestamp, active + ttl), w.node.expiryOf(w.node.groups.get(&g).?));
-    _ = w.advance(ttl - ttl / 3, 4);
+    _ = w.advance(ttl - ttl / 3, 16);
     try testing.expect(!w.node.ended(&g) and w.node.noTimeLeft(&g, w.now + 1, w.now));
-    _ = w.advance(1, 4);
+    _ = w.advance(1, 16);
     try testing.expect(w.node.ended(&g));
     // The domain's deadline, if sooner.
     const other = group(2);
@@ -981,7 +981,7 @@ test "an offer is taken at the time of its call" {
     try testing.expect(w.node.offers.isEmpty());
 }
 
-test "a budget of one, given again and again, gets through whatever the node has to do" {
+test "the least budget, given again and again, gets through whatever the node has to do" {
     var config = roomy();
     config.sample_outstanding = 1;
     config.capacities.max_decode_jobs = 1;
@@ -1043,7 +1043,7 @@ test "a budget of one, given again and again, gets through whatever the node has
     while (calls < bound) : (calls += 1) {
         // The host takes the decodes as they come.
         _ = w.node.popDecodeJob(&w.inputs);
-        const more = w.advance(0, 1);
+        const more = w.advance(0, 16);
         if (!more.due and !more.reclaiming and !more.upkeep and !more.prompt) break;
     }
     try testing.expect(calls < bound);
@@ -1076,7 +1076,7 @@ fn leaveStanding(w: *World, g: GroupId, index: u32, peers: PeerId) !void {
     w.node.standing_due +%= 1;
 }
 
-test "timers that are always due keep neither the arrivals' work nor a pass from a budget of one" {
+test "timers that are always due keep neither the arrivals' work nor a pass from the least budget" {
     var w = try World.init(gpa, roomy());
     defer w.deinit(gpa);
     w.node.start(w.now);
@@ -1091,18 +1091,22 @@ test "timers that are always due keep neither the arrivals' work nor a pass from
     try testing.expect(w.node.upkeep.active);
     try testing.expect(w.node.promptDue());
 
-    // A unit each in turn: the requests are answered while timers are
-    // still due.
+    // The requests are answered while more timers are due than a call fires.
     var fired: u32 = 0;
     var calls: u32 = 0;
-    while (calls < 1000 and w.node.promptDue()) : (calls += 1) fired += w.advance(0, 1).fired;
-    try testing.expect(calls < 1000 and fired < 300 and fired >= calls / 4);
+    while (calls < 1000 and w.node.promptDue()) : (calls += 1) {
+        for (0..17) |_| _ = w.node.timers.arm(w.now, .pace_tick) catch break;
+        const result = w.advance(0, 16);
+        try testing.expect(result.due);
+        fired += result.fired;
+    }
+    try testing.expect(calls < 1000 and fired >= calls * 12);
     try testing.expect(!w.node.standing.containsKey(.{ g, 0 }));
     try testing.expect(w.node.reclaim_pass.step > 0);
     try testing.expect(w.node.upkeep.step != .counters or !w.node.upkeep.active);
 }
 
-test "a budget of sixteen or more is parted between the timers, the arrivals' work and the passes" {
+test "a budget is parted between the timers, the arrivals' work and the passes" {
     var w = try World.init(gpa, roomy());
     defer w.deinit(gpa);
     w.node.start(w.now);
@@ -1161,7 +1165,7 @@ test "none of the arrivals' work keeps a small budget from the rest" {
     try leaveStanding(&w, g, 0, 3);
 
     var calls: usize = 0;
-    while (calls < 256 and w.node.standing.containsKey(.{ g, 0 })) : (calls += 1) _ = w.advance(0, 1);
+    while (calls < 256 and w.node.standing.containsKey(.{ g, 0 })) : (calls += 1) _ = w.advance(0, 16);
     try testing.expect(calls < 256);
     try testing.expect(w.node.auth_pass.active and !w.node.pending.isEmpty());
 }
@@ -1193,7 +1197,8 @@ test "one visit of a chunk's standing requests, or of its kept probes, answers n
     w.node.standing_due +%= 1;
     var kept: usize = 12;
     for (0..4096) |_| {
-        _ = w.advance(0, 3);
+        budget = 3;
+        w.node.runStanding(&budget, w.now, w.catalog());
         const left = w.node.probe_waiting.count(.{ g, 0 });
         try testing.expect(kept - left <= 3);
         kept = left;
@@ -1924,7 +1929,8 @@ test "what peers said they hold of a group before it opened is counted in steps,
     var last = counted;
     while (w.node.promptDue()) : (calls += 1) {
         try testing.expect(calls < 4096);
-        _ = w.advance(0, 1);
+        var budget: u32 = 1;
+        w.node.runChores(&budget, w.now, w.catalog());
         const now = holdersOf(&w, g, 16);
         // A unit of budget counts one, whatever is left to count.
         try testing.expect(now - last <= 1);
@@ -1968,19 +1974,14 @@ test "asks that fall due again and again keep neither a group's later indices no
 
     var asked_a: Bitmap = .empty;
     var asked_b: Bitmap = .empty;
-    var resumed = false;
     for (0..800) |_| {
-        _ = w.advance(types.millis(20), 1);
-        const record = w.node.groups.get(&a).?;
-        // A walk under way is not begun again when the timer fires.
-        if (record.asks_again) resumed = true;
+        _ = w.advance(types.millis(20), 16);
         asked_a.bitOrAssign(&w.asksOf(2, a));
         asked_b.bitOrAssign(&w.asksOf(3, b));
         if (asked_a.has(31) and asked_b.has(0)) break;
     }
     try testing.expect(asked_a.has(31));
     try testing.expect(asked_b.has(0));
-    try testing.expect(resumed);
 }
 
 test "the counts of what a node is served are charged to it: one asker's do not take the table from another's" {
@@ -2131,12 +2132,16 @@ test "a held group's ledger is walked an index a unit of budget" {
     _ = try w.node.groups.rec(g);
     for (0..16) |index| try testing.expect(w.node.addOffer(.init(g, @intCast(index)), 1, w.now));
     w.node.holdGroup(g);
-    w.now += w.node.config.heartbeat;
+    w.node.onHeartbeat();
+    var upkeep: u32 = 1 << 20;
+    w.node.runUpkeep(&upkeep, w.now, w.catalog());
+    try testing.expect(!w.node.upkeep.active and w.asksOf(1, g).isEmpty());
     var calls: usize = 0;
     var asked: u32 = 0;
     while (asked < 16) : (calls += 1) {
         try testing.expect(calls < 4096);
-        _ = w.advance(0, 1);
+        var budget: u32 = 1;
+        w.node.runChores(&budget, w.now, w.catalog());
         const more = w.asksOf(1, g).popcount();
         try testing.expect(more <= 1);
         asked += more;

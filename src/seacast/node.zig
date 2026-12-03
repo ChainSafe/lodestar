@@ -464,7 +464,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
 
         reclaim_pass: Reclaim = .{},
         advances: u64 = 0,
-        turn: u8 = 0,
         prompt_turn: u8 = 0,
 
         const Self = @This();
@@ -984,17 +983,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             if (budget.* == 0) self.prompt_turn = (first + 1) % prompt_classes;
         }
 
-        const Turn = enum(u2) { timers, prompt, upkeep, reclaim };
-        const turn_count: u8 = 4;
-
-        /// A budget below this is shared out a unit at a time, each to
-        /// the next in turn of those with work (`shareSmall`).
-        pub const small_budget: u32 = 16;
-
-        fn timersDue(self: *const Self, now: Timestamp) bool {
-            const next = self.timers.nextDeadline() orelse return false;
-            return next <= now;
-        }
+        /// The least budget of an `advance`: the timers and every pass have a unit of each call.
+        pub const min_budget: u32 = 16;
 
         fn fireTimers(self: *Self, budget: *u32, due: Timestamp, now: Timestamp, catalog: Catalog, result: *host.Advance) void {
             assert(due <= now);
@@ -1006,49 +996,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             }
         }
 
-        fn shareSmall(self: *Self, due: Timestamp, budget: u32) [turn_count]u32 {
-            assert(budget < small_budget and self.turn < turn_count);
-            var grants: [turn_count]u32 = @splat(0);
-            const runnable: [turn_count]bool = .{
-                self.timersDue(due),
-                self.promptDue(),
-                self.upkeep.active,
-                self.reclaim_pass.active,
-            };
-            if (!(runnable[0] or runnable[1] or runnable[2] or runnable[3])) {
-                grants[@intFromEnum(Turn.timers)] = budget;
-                return grants;
-            }
-            for (0..budget) |_| {
-                for (0..turn_count) |_| {
-                    const at = self.turn;
-                    self.turn = (at + 1) % turn_count;
-                    if (!runnable[at]) continue;
-                    grants[at] += 1;
-                    break;
-                }
-            }
-            return grants;
-        }
-
-        fn advanceSmall(self: *Self, now: Timestamp, due: Timestamp, budget: u32, catalog: Catalog, result: *host.Advance) void {
-            const grants = self.shareSmall(due, budget);
-            var left = grants[@intFromEnum(Turn.timers)];
-            self.fireTimers(&left, due, now, catalog, result);
-            left += grants[@intFromEnum(Turn.prompt)];
-            self.runPrompt(&left, now, catalog);
-            left += grants[@intFromEnum(Turn.upkeep)];
-            self.runUpkeep(&left, now, catalog);
-            left += grants[@intFromEnum(Turn.reclaim)];
-            self.reclaim(&left, now);
-            // What its owner had no use for goes to the timers still due.
-            self.fireTimers(&left, due, now, catalog, result);
-        }
-
         /// A unit of `budget` a timer fired or a table entry seen. While a pass or the arrivals'
-        /// work has something to do, a quarter of the budget is kept from the timers for them; a
-        /// budget below `small_budget` is shared a unit at a time in turn. Every pass keeps its
-        /// place between calls, so any budget, called again and again, gets through all the work.
+        /// work has something to do, a quarter of the budget is kept from the timers for them.
+        /// Every pass keeps its place between calls.
         pub fn advance(self: *Self, now: Timestamp, budget: u32, catalog: Catalog) host.Advance {
             return self.advanceHeld(now, now, budget, catalog);
         }
@@ -1060,26 +1010,23 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             self.tick(now);
             self.advances +%= 1;
             var result: host.Advance = .{};
-            if (budget < small_budget) {
-                self.advanceSmall(now, timers_at, budget, catalog, &result);
-            } else {
-                var kept: u32 = 0;
-                if (self.reclaim_pass.active or self.upkeep.active or self.promptDue()) kept = budget / 4;
-                var left = budget - kept;
-                self.fireTimers(&left, timers_at, now, catalog, &result);
-                left += kept;
-                const passes = self.reclaim_pass.active or self.upkeep.active;
-                var for_prompt = if (passes) left / 2 + (left % 2) * @as(u32, @intCast(self.advances % 2)) else left;
-                const lent = for_prompt;
-                self.runPrompt(&for_prompt, now, catalog);
-                left -= lent - for_prompt;
-                const odd = if (self.advances % 4 < 2) left % 2 else 0;
-                const given = if (self.reclaim_pass.active) left / 2 + odd else left;
-                var for_upkeep = given;
-                self.runUpkeep(&for_upkeep, now, catalog);
-                left -= given - for_upkeep;
-                self.reclaim(&left, now);
-            }
+            assert(budget >= min_budget);
+            var kept: u32 = 0;
+            if (self.reclaim_pass.active or self.upkeep.active or self.promptDue()) kept = budget / 4;
+            var left = budget - kept;
+            self.fireTimers(&left, timers_at, now, catalog, &result);
+            left += kept;
+            const passes = self.reclaim_pass.active or self.upkeep.active;
+            var for_prompt = if (passes) left / 2 + (left % 2) * @as(u32, @intCast(self.advances % 2)) else left;
+            const lent = for_prompt;
+            self.runPrompt(&for_prompt, now, catalog);
+            left -= lent - for_prompt;
+            const odd = if (self.advances % 4 < 2) left % 2 else 0;
+            const given = if (self.reclaim_pass.active) left / 2 + odd else left;
+            var for_upkeep = given;
+            self.runUpkeep(&for_upkeep, now, catalog);
+            left -= given - for_upkeep;
+            self.reclaim(&left, now);
             result.upkeep = self.upkeep.active;
             result.prompt = self.promptDue();
             result.cancels = self.verify_cancels != no_job or self.decode_cancels != no_job;

@@ -978,7 +978,7 @@ test "a sample held back with no room in its scope keeps none behind it waiting,
     try w.node.held_samples.pushBack(.init(free, 0));
     w.node.samples_wake = true;
     var calls: usize = 0;
-    while (calls < 16 and w.node.promptDue()) : (calls += 1) _ = w.advance(0, 1);
+    while (calls < 16 and w.node.promptDue()) : (calls += 1) _ = w.advance(0, 16);
     try testing.expect(calls < 16);
     try testing.expect(w.node.sample_armed.containsKey(.init(free, 0)));
     try testing.expectEqual(@as(usize, 3), w.node.held_samples.len);

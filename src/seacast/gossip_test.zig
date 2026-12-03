@@ -166,23 +166,19 @@ test "upkeep runs within the budget, a family and colour of a type at a time" {
     w.node.start(w.now);
     try testing.expect(!w.advance(0, 1 << 20).upkeep);
 
-    // The heartbeat's timer takes the one unit: the pass has begun, and
-    // nothing of it has run.
-    const fired = w.advance(w.node.config.heartbeat, 1);
-    try testing.expectEqual(@as(u32, 1), fired.fired);
-    try testing.expect(fired.upkeep);
+    w.node.onHeartbeat();
     try testing.expectEqual(@as(u32, 1), w.node.upkeep.beat);
-    try testing.expect(w.node.grafted_in.isEmpty());
-    try testing.expect(w.advance(0, 0).upkeep);
+    try testing.expect(w.node.upkeep.active and w.node.grafted_in.isEmpty());
 
     var steps: usize = 0;
     var partly = false;
     for (0..100_000) |_| {
         steps += 1;
-        const more = w.advance(0, 1);
+        var budget: u32 = 1;
+        w.node.runUpkeep(&budget, w.now, w.catalog());
         const made = w.node.grafted_in.len();
-        partly = partly or (made > 0 and made < 24 and more.upkeep);
-        if (!more.upkeep) break;
+        partly = partly or (made > 0 and made < 24 and w.node.upkeep.active);
+        if (!w.node.upkeep.active) break;
     }
     try testing.expect(steps > 16);
     try testing.expect(partly);
@@ -197,9 +193,7 @@ test "upkeep runs within the budget, a family and colour of a type at a time" {
 
     // A heartbeat that fires while a pass runs is followed by another
     // pass, and no more than one.
-    _ = w.advance(w.node.config.heartbeat, 1);
-    _ = w.advance(w.node.config.heartbeat, 1);
-    _ = w.advance(w.node.config.heartbeat, 1);
+    for (0..3) |_| w.node.onHeartbeat();
     try testing.expectEqual(@as(u32, 2), w.node.upkeep.beat);
     try testing.expect(w.node.upkeep.due);
     w.settle();
@@ -512,7 +506,7 @@ test "what lapses is counted once, in passes of any size, while tables are clear
     }
     w.node.start(w.now);
     w.node.disconnectPeer(w.node.slots.stamp(7), w.now);
-    var more = w.advance(config.heartbeat, 1);
+    var more = w.advance(config.heartbeat, 16);
     try testing.expect(more.upkeep and more.reclaiming);
     var steps: usize = 0;
     for (0..100_000) |_| {
@@ -520,7 +514,7 @@ test "what lapses is counted once, in passes of any size, while tables are clear
         // Entries come and go while the passes run.
         if (steps == 40) try testing.expect(w.node.admitGroup(1, &group(1)));
         if (steps == 41) w.node.disconnectPeer(w.node.slots.stamp(6), w.now);
-        more = w.advance(0, 2);
+        more = w.advance(0, 16);
         steps += 1;
     }
     try testing.expect(steps > 50);
@@ -549,7 +543,7 @@ test "a peer that enters a relation is told what we hold by an advance that is d
     var steps: usize = 0;
     for (0..1000) |_| {
         if (!w.node.promptDue()) break;
-        _ = w.advance(0, 1);
+        _ = w.advance(0, 16);
         steps += 1;
     }
     try testing.expect(steps > 1 and !w.node.promptDue());
@@ -578,7 +572,7 @@ test "a peer that enters a relation with no room for all it is told is told the 
     graftIn(&w, 1, 0);
     for (0..1000) |_| {
         if (!w.node.promptDue()) break;
-        _ = w.advance(0, 4);
+        _ = w.advance(0, 16);
     }
     // The queue is full and the peer is owed its share of groups: the
     // rest is kept for it, and nothing is due while it has no room.
@@ -592,7 +586,7 @@ test "a peer that enters a relation with no room for all it is told is told the 
     var steps: usize = 0;
     for (0..1000) |_| {
         if (!w.node.promptDue()) break;
-        _ = w.advance(0, 1);
+        _ = w.advance(0, 16);
         steps += 1;
     }
     try testing.expect(steps > 1 and !w.node.promptDue());
