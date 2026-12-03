@@ -63,9 +63,9 @@ test "maximum ENRs are fragmented by encoded size" {
 test "PONG reports the authenticated source address" {
     var response: PendingResponse = .{};
     const peer = types.Endpoint{
-        .node_id = [_]u8{0x11} ** 32,
+        .node_id = @as([32]u8, @splat(0x11)),
         .address = .{ .ip6 = .{
-            .octets = [_]u8{0x22} ** 16,
+            .octets = @as([16]u8, @splat(0x22)),
             .port = 9_001,
         } },
     };
@@ -78,7 +78,7 @@ test "PONG reports the authenticated source address" {
     const next = response.next(&raw).?;
     try std.testing.expectEqual(@as(u64, 7), next.pong.enr_sequence);
     try std.testing.expectEqual(@as(u16, 9_001), next.pong.recipient_port);
-    try std.testing.expectEqual([_]u8{0x22} ** 16, next.pong.recipient_ip.ip6);
+    try std.testing.expectEqual(@as([16]u8, @splat(0x22)), next.pong.recipient_ip.ip6);
     response.advance();
     try std.testing.expect(response.complete());
 }

@@ -7,7 +7,7 @@ const SyncCommitteeValidatorIndices = @import("sync_committee_cache.zig").SyncCo
 const SYNC_COMMITTEE_SIZE = @import("preset").preset.SYNC_COMMITTEE_SIZE;
 
 test "memory_safety: initValidatorIndices should release cloned indices on init failure" {
-    const indices = [_]ValidatorIndex{ 0, 1, 2 } ++ [_]ValidatorIndex{0} ** (SYNC_COMMITTEE_SIZE - 3);
+    const indices = [_]ValidatorIndex{ 0, 1, 2 } ++ @as([SYNC_COMMITTEE_SIZE - 3]ValidatorIndex, @splat(0));
     try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
         fn run(allocator: std.mem.Allocator, input: *const SyncCommitteeValidatorIndices) !void {
             var cache = try SyncCommitteeCache.initValidatorIndices(allocator, input);

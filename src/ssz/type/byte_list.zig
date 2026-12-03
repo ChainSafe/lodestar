@@ -32,7 +32,7 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
         pub const TreeView: type = ListBasicTreeView(@This());
         pub const min_size: usize = 0;
         pub const max_size: usize = Element.fixed_size * limit;
-        pub const max_chunk_count: usize = std.math.divCeil(usize, max_size, 32) catch unreachable;
+        pub const max_chunk_count: usize = @divCeil(@as(usize, max_size), 32);
         pub const chunk_depth: Depth = maxChunksToDepth(max_chunk_count);
         const GenericList = @import("list.zig").FixedListType(Element, limit, .{});
 
@@ -104,8 +104,8 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
         pub const tree = struct {
             pub fn default(pool: *Node.Pool) !Node.Id {
                 return try pool.createBranch(
-                    @enumFromInt(chunk_depth),
-                    @enumFromInt(0),
+                    @fromBackingInt(chunk_depth),
+                    @fromBackingInt(0),
                 );
             }
 
@@ -117,7 +117,7 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
                 errdefer pool.unref(len_mixin);
 
                 return try pool.createBranch(
-                    @enumFromInt(chunk_depth),
+                    @fromBackingInt(chunk_depth),
                     len_mixin,
                 );
             }
@@ -131,8 +131,8 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
                 const chunk_count = (len + 31) / 32;
                 if (chunk_count == 0) {
                     return try pool.createBranch(
-                        @enumFromInt(chunk_depth),
-                        @enumFromInt(0),
+                        @fromBackingInt(chunk_depth),
+                        @fromBackingInt(0),
                     );
                 }
 
@@ -146,7 +146,7 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
                 }
                 {
                     // last chunk may be partial
-                    var chunk = [_]u8{0} ** 32;
+                    var chunk = @as([32]u8, @splat(0));
                     const i = chunk_count - 1;
                     const remaining_bytes = len - i * 32;
                     @memcpy(chunk[0..remaining_bytes], data[i * 32 ..][0..remaining_bytes]);
@@ -173,8 +173,8 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
                 const chunk_count = chunkCount(value);
                 if (chunk_count == 0) {
                     return try pool.createBranch(
-                        @enumFromInt(chunk_depth),
-                        @enumFromInt(0),
+                        @fromBackingInt(chunk_depth),
+                        @fromBackingInt(0),
                     );
                 }
 
@@ -182,7 +182,7 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
                 errdefer it.deinit();
 
                 for (0..chunk_count) |i| {
-                    var leaf_buf = [_]u8{0} ** 32;
+                    var leaf_buf = @as([32]u8, @splat(0));
                     const start_idx = i * 32;
                     const remaining_bytes = value.items.len - start_idx;
 

@@ -60,8 +60,8 @@ pub fn init(
     config: Config,
     ip_mode: types.Mode,
 ) Error!void {
-    inline for (std.meta.fields(Config)) |field| {
-        if (@field(config, field.name) == 0) return error.InvalidConfig;
+    inline for (@typeInfo(Config).@"struct".field_names) |name| {
+        if (@field(config, name) == 0) return error.InvalidConfig;
     }
     const probe_due_ms = now_ms +| config.probe_interval_ms;
     self.* = .{

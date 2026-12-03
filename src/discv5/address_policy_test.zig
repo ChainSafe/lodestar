@@ -30,7 +30,7 @@ test "relay policy does not cross special address scopes" {
     try std.testing.expect(address_policy.relayAllowed(private6, other_private6));
     try std.testing.expect(!address_policy.relayAllowed(private, private6));
     try std.testing.expect(!address_policy.relayAllowed(public6, multicast6));
-    const mapped_private = address6(.{0} ** 10 ++ .{ 0xff, 0xff, 10, 0, 0, 1 }, 9000);
+    const mapped_private = address6(@as([10]u8, @splat(0)) ++ .{ 0xff, 0xff, 10, 0, 0, 1 }, 9000);
     try std.testing.expect(!address_policy.relayAllowed(private6, mapped_private));
     try std.testing.expect(!address_policy.relayAllowed(mapped_private, private6));
 }
@@ -48,13 +48,13 @@ test "LAN diversity classification excludes public invalid and unnormalized endp
         address4(224, 0, 0, 1, 9000),
         address4(255, 255, 255, 255, 9000),
         address4(10, 0, 0, 1, 0),
-        address6(.{ 0x20, 1 } ++ .{0} ** 13 ++ .{1}, 9000),
-        address6(.{0} ** 16, 9000),
-        address6(.{ 0xff, 2 } ++ .{0} ** 13 ++ .{1}, 9000),
-        address6(.{0} ** 12 ++ .{ 10, 0, 0, 1 }, 9000),
-        address6(.{0} ** 10 ++ .{ 0xff, 0xff, 10, 0, 0, 1 }, 9000),
-        address6(.{0} ** 10 ++ .{ 0xff, 0xff, 203, 0, 113, 1 }, 9000),
-        address6(.{0xfd} ++ .{0} ** 14 ++ .{1}, 0),
+        address6(.{ 0x20, 1 } ++ @as([13]u8, @splat(0)) ++ .{1}, 9000),
+        address6(@as([16]u8, @splat(0)), 9000),
+        address6(.{ 0xff, 2 } ++ @as([13]u8, @splat(0)) ++ .{1}, 9000),
+        address6(@as([12]u8, @splat(0)) ++ .{ 10, 0, 0, 1 }, 9000),
+        address6(@as([10]u8, @splat(0)) ++ .{ 0xff, 0xff, 10, 0, 0, 1 }, 9000),
+        address6(@as([10]u8, @splat(0)) ++ .{ 0xff, 0xff, 203, 0, 113, 1 }, 9000),
+        address6(.{0xfd} ++ @as([14]u8, @splat(0)) ++ .{1}, 0),
     };
     for (non_lan) |address| try std.testing.expect(!address_policy.isLan(address));
 }

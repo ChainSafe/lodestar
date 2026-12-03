@@ -54,10 +54,10 @@ test "official ordinary PING packet vector" {
     var decode_scratch: packet.DecodeScratch = .{};
     const decoded = try packet.decode(&raw, &node_b_id, &decode_scratch);
     try std.testing.expectEqual(packet.Flag.message, decoded.static_header.flag);
-    const expected_nonce = [_]u8{0xff} ** constants.nonce_size;
+    const expected_nonce = @as([constants.nonce_size]u8, @splat(0xff));
     try std.testing.expectEqual(expected_nonce, decoded.static_header.nonce);
 
-    const read_key = [_]u8{0} ** 16;
+    const read_key = @as([16]u8, @splat(0));
     var decrypt_scratch: packet.DecryptScratch = .{};
     const plaintext = try packet.decrypt(&decoded, &read_key, &decrypt_scratch);
     var message_scratch: message.DecodeScratch = .{};
