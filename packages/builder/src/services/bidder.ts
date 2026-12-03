@@ -151,7 +151,17 @@ export class Bidder {
       // Bids won before the builder was last polled are part of its pending payments or already debited from the
       // balance, the ledger covers the bids won since
       const unsettledGwei = ledger.getUnsettledValueGwei(computeEpochAtSlot(slot));
-      const coverableGwei = Math.max(balance - MIN_DEPOSIT_AMOUNT - pendingPaymentsGwei - unsettledGwei, 0);
+      const coverableGwei = balance - MIN_DEPOSIT_AMOUNT - pendingPaymentsGwei - unsettledGwei;
+      // `can_builder_cover_bid` rejects a bid of any value, zero included, below this balance
+      if (coverableGwei < 0) {
+        logger.warn("Builder balance does not cover its pending payments, not bidding", {
+          ...logCtx,
+          balance: prettyGweiToEth(balance),
+          pendingPayments: prettyGweiToEth(pendingPaymentsGwei + unsettledGwei),
+        });
+        metrics?.bids.total.inc({result: BidResult.lowBalance});
+        return;
+      }
       // Round up, a bid below the payload value by less than a gwei can lose against the same payload
       const payloadValueGwei = Number((payload.executionPayloadValue + GWEI_TO_WEI - 1n) / GWEI_TO_WEI);
       const value = this.modules.policy.computeValue({slot, payloadValueGwei, coverableGwei});

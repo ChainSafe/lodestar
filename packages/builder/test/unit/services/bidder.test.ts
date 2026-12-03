@@ -267,6 +267,27 @@ describe("Bidder", () => {
     }
   );
 
+  it("does not bid a zero value while the balance does not cover the pending payments", async () => {
+    addProposerPreferences();
+    payloadSource.getPayload.mockResolvedValue({
+      ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),
+      fork: ForkName.gloas,
+      executionPayloadValue: 0n,
+    });
+    const {bidder, ledger} = createBidder(() => ({
+      status: "active",
+      balance: 2_000_000_000,
+      pendingPaymentsGwei: 1_500_000_000,
+    }));
+
+    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(msToDeadline);
+    await bidding;
+
+    expect(api.beacon.publishExecutionPayloadBid).not.toHaveBeenCalled();
+    expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(false);
+  });
+
   it("does not bid while the beacon node head is optimistic", async () => {
     addProposerPreferences();
     headTracker.onHead({
