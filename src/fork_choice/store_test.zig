@@ -9,6 +9,7 @@ const TestCachedBeaconState = state_transition.test_utils.TestCachedBeaconState;
 const AnyBeaconBlock = @import("fork_types").AnyBeaconBlock;
 const AnySignedBeaconBlock = @import("fork_types").AnySignedBeaconBlock;
 const preset = @import("preset").preset;
+const BeaconConfig = @import("config").BeaconConfig;
 const store_mod = @import("store.zig");
 const Store = store_mod.Store;
 const Checkpoint = store_mod.Checkpoint;
@@ -45,6 +46,8 @@ const Provider = struct {
         return .{ .ctx = &instance, .vtable = &vtable };
     }
 };
+
+const AddedBlock = struct { root: [32]u8, state: *CachedBeaconState };
 
 const Chain = struct {
     allocator: std.mem.Allocator,
@@ -103,7 +106,7 @@ const Chain = struct {
     }
 
     /// A valid empty block on `parent_state`; `graffiti` distinguishes siblings.
-    fn addBlock(self: *Chain, parent_state: *CachedBeaconState, parent_root: [32]u8, graffiti: u8) !struct { root: [32]u8, state: *CachedBeaconState } {
+    fn addBlock(self: *Chain, parent_state: *CachedBeaconState, parent_root: [32]u8, graffiti: u8) !AddedBlock {
         const allocator = self.allocator;
         const signed = try allocator.create(ct.electra.SignedBeaconBlock.Type);
         errdefer allocator.destroy(signed);
@@ -142,6 +145,20 @@ const Chain = struct {
     fn tickToSlot(self: *Chain, slot: u64) !void {
         try self.store.onTick(self.store.slotStartMs(slot));
     }
+
+    /// Siblings `a` and `a2` of the anchor, both imported in the slot after it.
+    fn addSiblings(self: *Chain) !struct { a: AddedBlock, a2: AddedBlock } {
+        try self.tickToSlot(self.anchor_block.slot + 1);
+        const a = try self.addBlock(self.anchorState(), self.anchor_root, 1);
+        const a2 = try self.addBlock(self.anchorState(), self.anchor_root, 2);
+        return .{ .a = a, .a2 = a2 };
+    }
+
+    /// A vote from the slot after the anchor, with the anchor as its target.
+    fn siblingVote(self: *Chain, indices: []u64, root: [32]u8) ct.electra.IndexedAttestation.Type {
+        const slot = self.anchor_block.slot + 1;
+        return indexedAttestation(indices, slot, root, .{ .epoch = store_mod.computeEpochAtSlot(slot), .root = self.anchor_root });
+    }
 };
 
 fn indexedAttestation(indices: []u64, slot: u64, root: [32]u8, target: Checkpoint) ct.electra.IndexedAttestation.Type {
@@ -158,133 +175,264 @@ fn indexedAttestation(indices: []u64, slot: u64, root: [32]u8, target: Checkpoin
     return attestation;
 }
 
-test "anchor store: head is the anchor and time starts at the anchor slot" {
+test "init starts at the anchor slot with the anchor as the only head and the full justified balance" {
     var chain: Chain = undefined;
     try chain.init(testing.allocator);
     defer chain.deinit();
     const store = &chain.store;
-    const anchor_slot = chain.anchor_block.slot;
 
-    try testing.expectEqual(anchor_slot, store.currentSlot());
+    try testing.expectEqual(chain.anchor_block.slot, store.currentSlot());
     const head = try store.getHead();
     try testing.expectEqualSlices(u8, &chain.anchor_root, &store.blockRoot(head.block));
     try testing.expectEqual(store_mod.PayloadStatus.pending, head.payload_status);
     try testing.expectEqual(@as(u64, validator_count * 32 * preset.EFFECTIVE_BALANCE_INCREMENT), store.justified_total_balance);
-
-    try chain.tickToSlot(anchor_slot + 1);
-    try testing.expectEqual(anchor_slot + 1, store.currentSlot());
-    try testing.expectEqual(@as(u64, 0), store.timeIntoSlotMs());
-    try testing.expectError(error.PreGenesisTime, store.onTick(0));
-    // 3333 basis points round to a third of the slot
-    try testing.expectEqual(store.config.chain.SLOT_DURATION_MS / 3, store.attestationDueMs());
-
     const heads = try store.viableHeads(testing.allocator);
     defer testing.allocator.free(heads);
     try testing.expectEqual(@as(usize, 1), heads.len);
     try testing.expectEqual(@as(u64, 0), heads[0].weight);
 }
 
-test "blocks, votes, equivocations and pruning on a two-branch chain" {
+test "onTick moves the clock to the start of the slot" {
+    var chain: Chain = undefined;
+    try chain.init(testing.allocator);
+    defer chain.deinit();
+
+    try chain.tickToSlot(chain.anchor_block.slot + 1);
+    try testing.expectEqual(chain.anchor_block.slot + 1, chain.store.currentSlot());
+    try testing.expectEqual(@as(u64, 0), chain.store.timeIntoSlotMs());
+}
+
+test "onTick rejects a time before genesis" {
+    var chain: Chain = undefined;
+    try chain.init(testing.allocator);
+    defer chain.deinit();
+
+    try testing.expectError(error.PreGenesisTime, chain.store.onTick(0));
+}
+
+test "attestationDueMs returns a third of the slot" {
+    var chain: Chain = undefined;
+    try chain.init(testing.allocator);
+    defer chain.deinit();
+
+    // 3333 basis points round to a third of the slot
+    try testing.expectEqual(chain.store.config.chain.SLOT_DURATION_MS / 3, chain.store.attestationDueMs());
+}
+
+test "validateBlock rejects a block from a future slot" {
+    var chain: Chain = undefined;
+    try chain.init(testing.allocator);
+    defer chain.deinit();
+
+    var future = ct.electra.BeaconBlock.default_value;
+    future.slot = chain.anchor_block.slot + 1;
+    future.parent_root = chain.anchor_root;
+    const block: AnyBeaconBlock = .{ .full_electra = &future };
+    try testing.expectError(error.FutureBlock, chain.store.validateBlock(block, @splat(1)));
+}
+
+test "validateBlock rejects a block with an unknown parent" {
+    var chain: Chain = undefined;
+    try chain.init(testing.allocator);
+    defer chain.deinit();
+
+    var orphan = ct.electra.BeaconBlock.default_value;
+    orphan.slot = chain.anchor_block.slot;
+    const block: AnyBeaconBlock = .{ .full_electra = &orphan };
+    try testing.expectError(error.UnknownParent, chain.store.validateBlock(block, @splat(2)));
+}
+
+test "onBlock gives the proposer boost to the first timely block of a slot only" {
+    var chain: Chain = undefined;
+    try chain.init(testing.allocator);
+    defer chain.deinit();
+    const store = &chain.store;
+
+    const siblings = try chain.addSiblings();
+    const a = store.blockIndex(siblings.a.root).?;
+    const a2 = store.blockIndex(siblings.a2.root).?;
+    try testing.expectEqualSlices(u8, &siblings.a.root, &store.proposer_boost_root);
+    try testing.expectEqual(a, (try store.getHead()).block);
+    try testing.expectEqual(store.proposerScore(), try store.getWeight(Store.pendingNode(a)));
+    try testing.expectEqual(@as(u64, 0), try store.getWeight(Store.pendingNode(a2)));
+}
+
+test "getHead breaks a weight tie on the higher root" {
+    var chain: Chain = undefined;
+    try chain.init(testing.allocator);
+    defer chain.deinit();
+    const store = &chain.store;
+
+    const siblings = try chain.addSiblings();
+    try testing.expectEqual(store.blockIndex(siblings.a.root).?, (try store.getHead()).block);
+    // The boost on `a` ends with its slot.
+    try chain.tickToSlot(chain.anchor_block.slot + 2);
+    const higher = if (std.mem.order(u8, &siblings.a.root, &siblings.a2.root) == .gt) siblings.a.root else siblings.a2.root;
+    try testing.expectEqual(store.blockIndex(higher).?, (try store.getHead()).block);
+}
+
+test "getAncestor returns the block a chain holds at a slot" {
     var chain: Chain = undefined;
     try chain.init(testing.allocator);
     defer chain.deinit();
     const store = &chain.store;
     const anchor_slot = chain.anchor_block.slot;
-    const anchor = chain.anchorState();
 
-    // Blocks from the future are rejected before any state work.
-    {
-        var future = ct.electra.BeaconBlock.default_value;
-        future.slot = anchor_slot + 1;
-        future.parent_root = chain.anchor_root;
-        const block: AnyBeaconBlock = .{ .full_electra = &future };
-        try testing.expectError(error.FutureBlock, store.validateBlock(block, @splat(1)));
-        var orphan = ct.electra.BeaconBlock.default_value;
-        orphan.slot = anchor_slot;
-        const orphan_block: AnyBeaconBlock = .{ .full_electra = &orphan };
-        try testing.expectError(error.UnknownParent, store.validateBlock(orphan_block, @splat(2)));
-    }
-
-    try chain.tickToSlot(anchor_slot + 1);
-    const a = try chain.addBlock(anchor, chain.anchor_root, 1);
-    const a_index = store.blockIndex(a.root).?;
-    // Timely first block of the slot: proposer boost and head.
-    try testing.expectEqualSlices(u8, &a.root, &store.proposer_boost_root);
-    try testing.expectEqual(a_index, (try store.getHead()).block);
-
-    const a2 = try chain.addBlock(anchor, chain.anchor_root, 2);
-    const a2_index = store.blockIndex(a2.root).?;
-    try testing.expectEqual(a_index, (try store.getHead()).block);
-    try testing.expectEqual(store.proposerScore(), try store.getWeight(Store.pendingNode(a_index)));
-    try testing.expectEqual(@as(u64, 0), try store.getWeight(Store.pendingNode(a2_index)));
-
-    const vote_slot = anchor_slot + 1;
-    const target: Checkpoint = .{ .epoch = store_mod.computeEpochAtSlot(vote_slot), .root = chain.anchor_root };
-    var indices = [_]u64{0};
-    var vote = indexedAttestation(&indices, vote_slot, a2.root, target);
-
+    const siblings = try chain.addSiblings();
     try chain.tickToSlot(anchor_slot + 2);
-    // Boost gone, no votes: ties break on the lexicographically higher root.
-    const higher = if (std.mem.order(u8, &a.root, &a2.root) == .gt) a_index else a2_index;
-    try testing.expectEqual(higher, (try store.getHead()).block);
+    const b = try chain.addBlock(siblings.a.state, siblings.a.root, 3);
+    const b_node = Store.pendingNode(store.blockIndex(b.root).?);
+    try testing.expectEqual(store.blockIndex(siblings.a.root).?, store.getAncestor(b_node, anchor_slot + 1).?.block);
+    try testing.expectEqual(@as(u32, 0), store.getAncestor(b_node, anchor_slot).?.block);
+}
 
-    const b = try chain.addBlock(a.state, a.root, 3);
-    const b_index = store.blockIndex(b.root).?;
-    try testing.expectEqual(a_index, store.getAncestor(Store.pendingNode(b_index), anchor_slot + 1).?.block);
-    try testing.expectEqual(@as(u32, 0), store.getAncestor(Store.pendingNode(b_index), anchor_slot).?.block);
-    try testing.expect(store.isAncestor(Store.pendingNode(b_index), Store.pendingNode(a_index)));
-    try testing.expect(!store.isAncestor(Store.pendingNode(b_index), Store.pendingNode(a2_index)));
-    try testing.expect(!store.isAncestor(Store.pendingNode(a2_index), Store.pendingNode(b_index)));
+test "isAncestor holds only along parent links" {
+    var chain: Chain = undefined;
+    try chain.init(testing.allocator);
+    defer chain.deinit();
+    const store = &chain.store;
 
-    // Validator 0 votes for the sibling branch once the boost on `b` has worn off.
-    try chain.tickToSlot(anchor_slot + 3);
+    const siblings = try chain.addSiblings();
+    try chain.tickToSlot(chain.anchor_block.slot + 2);
+    const b = try chain.addBlock(siblings.a.state, siblings.a.root, 3);
+    const a_node = Store.pendingNode(store.blockIndex(siblings.a.root).?);
+    const a2_node = Store.pendingNode(store.blockIndex(siblings.a2.root).?);
+    const b_node = Store.pendingNode(store.blockIndex(b.root).?);
+    try testing.expect(store.isAncestor(b_node, a_node));
+    try testing.expect(!store.isAncestor(b_node, a2_node));
+    try testing.expect(!store.isAncestor(a2_node, b_node));
+}
+
+test "onAttestation moves the head to the voted branch" {
+    var chain: Chain = undefined;
+    try chain.init(testing.allocator);
+    defer chain.deinit();
+    const store = &chain.store;
+
+    const siblings = try chain.addSiblings();
+    try chain.tickToSlot(chain.anchor_block.slot + 2);
+    var indices = [_]u64{0};
+    var vote = chain.siblingVote(&indices, siblings.a2.root);
     try store.onAttestation(.{ .electra = &vote }, false);
-    try testing.expectEqual(a2_index, (try store.getHead()).block);
-    try testing.expectEqual(@as(u64, 32 * preset.EFFECTIVE_BALANCE_INCREMENT), try store.getWeight(Store.pendingNode(a2_index)));
+    const a2 = store.blockIndex(siblings.a2.root).?;
+    try testing.expectEqual(a2, (try store.getHead()).block);
+    try testing.expectEqual(@as(u64, 32 * preset.EFFECTIVE_BALANCE_INCREMENT), try store.getWeight(Store.pendingNode(a2)));
+}
 
-    // A second vote in the same epoch does not replace the latest message.
-    var same_epoch = indexedAttestation(&indices, vote_slot, a.root, target);
+test "onAttestation keeps the first vote of an epoch before Gloas" {
+    var chain: Chain = undefined;
+    try chain.init(testing.allocator);
+    defer chain.deinit();
+    const store = &chain.store;
+
+    const siblings = try chain.addSiblings();
+    try chain.tickToSlot(chain.anchor_block.slot + 2);
+    var indices = [_]u64{0};
+    var vote = chain.siblingVote(&indices, siblings.a2.root);
+    try store.onAttestation(.{ .electra = &vote }, false);
+    var same_epoch = chain.siblingVote(&indices, siblings.a.root);
     try store.onAttestation(.{ .electra = &same_epoch }, false);
-    try testing.expectEqual(a2_index, store.latestMessage(0).?.block);
+    try testing.expectEqual(store.blockIndex(siblings.a2.root).?, store.latestMessage(0).?.block);
+}
 
-    // Equivocation removes the vote.
+test "onAttesterSlashing removes the equivocating validator's vote" {
+    var chain: Chain = undefined;
+    try chain.init(testing.allocator);
+    defer chain.deinit();
+    const store = &chain.store;
+
+    const siblings = try chain.addSiblings();
+    try chain.tickToSlot(chain.anchor_block.slot + 2);
+    var indices = [_]u64{0};
+    var vote = chain.siblingVote(&indices, siblings.a2.root);
+    try store.onAttestation(.{ .electra = &vote }, false);
+    const a2 = Store.pendingNode(store.blockIndex(siblings.a2.root).?);
+    try testing.expectEqual(a2.block, (try store.getHead()).block);
+    try testing.expectEqual(@as(u64, 32 * preset.EFFECTIVE_BALANCE_INCREMENT), try store.getWeight(a2));
+
     var slashing = ct.electra.AttesterSlashing.default_value;
     slashing.attestation_1 = vote;
-    slashing.attestation_2 = same_epoch;
+    slashing.attestation_2 = chain.siblingVote(&indices, siblings.a.root);
     try store.onAttesterSlashing(.{ .electra = &slashing });
+
     try testing.expect(store.isEquivocating(0));
-    const tie_head = if (higher == a_index) b_index else a2_index;
-    try testing.expectEqual(tie_head, (try store.getHead()).block);
-    try testing.expectEqual(@as(u64, 0), try store.getWeight(Store.pendingNode(a2_index)));
+    try testing.expectEqual(@as(u64, 0), try store.getWeight(a2));
+    const higher = if (std.mem.order(u8, &siblings.a.root, &siblings.a2.root) == .gt) siblings.a.root else siblings.a2.root;
+    try testing.expectEqual(store.blockIndex(higher).?, (try store.getHead()).block);
+}
+
+test "onAttesterSlashing rejects two identical attestations" {
+    var chain: Chain = undefined;
+    try chain.init(testing.allocator);
+    defer chain.deinit();
+
+    const siblings = try chain.addSiblings();
+    var indices = [_]u64{0};
+    const vote = chain.siblingVote(&indices, siblings.a2.root);
     var not_slashable = ct.electra.AttesterSlashing.default_value;
     not_slashable.attestation_1 = vote;
     not_slashable.attestation_2 = vote;
-    try testing.expectError(error.NotSlashableAttestationData, store.onAttesterSlashing(.{ .electra = &not_slashable }));
+    try testing.expectError(error.NotSlashableAttestationData, chain.store.onAttesterSlashing(.{ .electra = &not_slashable }));
+}
 
-    // Pruning at the anchor is a no-op; finalizing `a` drops the anchor and the sibling.
-    try testing.expectEqual(@as(usize, 0), try store.prune());
-    store.finalized_checkpoint = .{ .epoch = target.epoch, .root = a.root };
+test "prune drops nothing while the anchor is finalized" {
+    var chain: Chain = undefined;
+    try chain.init(testing.allocator);
+    defer chain.deinit();
+
+    _ = try chain.addSiblings();
+    try testing.expectEqual(@as(usize, 0), try chain.store.prune());
+}
+
+test "prune drops the blocks that do not descend from the finalized block" {
+    var chain: Chain = undefined;
+    try chain.init(testing.allocator);
+    defer chain.deinit();
+    const store = &chain.store;
+
+    const siblings = try chain.addSiblings();
+    try chain.tickToSlot(chain.anchor_block.slot + 2);
+    const b = try chain.addBlock(siblings.a.state, siblings.a.root, 3);
+    store.finalized_checkpoint = .{ .epoch = store_mod.computeEpochAtSlot(chain.anchor_block.slot + 1), .root = siblings.a.root };
     store.justified_checkpoint = store.finalized_checkpoint;
+
     try testing.expectEqual(@as(usize, 2), try store.prune());
     try testing.expectEqual(@as(usize, 2), store.blockCount());
-    try testing.expectEqual(@as(?u32, 0), store.blockIndex(a.root));
+    try testing.expectEqual(@as(?u32, 0), store.blockIndex(siblings.a.root));
     try testing.expectEqual(@as(?u32, 1), store.blockIndex(b.root));
-    try testing.expectEqual(@as(?u32, null), store.blockIndex(a2.root));
+    try testing.expectEqual(@as(?u32, null), store.blockIndex(siblings.a2.root));
     try testing.expectEqual(NO_BLOCK, store.blocks.items(.parent)[0]);
     try testing.expectEqual(@as(u32, 0), store.blocks.items(.parent)[1]);
-    try testing.expectEqual(NO_BLOCK, store.latestMessage(0).?.block);
-    try testing.expectEqual(vote_slot, store.latestMessage(0).?.slot);
     try testing.expectEqual(@as(u32, 1), (try store.getHead()).block);
 }
 
-test "summary-only chain: blocks are viable and the tip is the head" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
+test "prune keeps the slot of a vote for a dropped block" {
+    var chain: Chain = undefined;
+    try chain.init(testing.allocator);
+    defer chain.deinit();
+    const store = &chain.store;
+
+    const siblings = try chain.addSiblings();
+    try chain.tickToSlot(chain.anchor_block.slot + 2);
+    var indices = [_]u64{0};
+    var vote = chain.siblingVote(&indices, siblings.a2.root);
+    try store.onAttestation(.{ .electra = &vote }, false);
+    store.finalized_checkpoint = .{ .epoch = vote.data.target.epoch, .root = siblings.a.root };
+    store.justified_checkpoint = store.finalized_checkpoint;
+
+    try testing.expectEqual(@as(usize, 2), try store.prune());
+    try testing.expectEqual(NO_BLOCK, store.latestMessage(0).?.block);
+    try testing.expectEqual(vote.data.slot, store.latestMessage(0).?.slot);
+}
+
+/// A 64-block chain imported from summaries, whose epoch 1 blocks carry an unrealized
+/// justification of epoch 1.
+fn summaryChainStore() !Store {
     const zero: [32]u8 = @splat(0);
     var anchor_root: [32]u8 = zero;
     anchor_root[31] = 1;
     const genesis: Checkpoint = .{ .epoch = 0, .root = anchor_root };
-    var store = try Store.initFromSummary(allocator, config, 0, .{
+    var store = try Store.initFromSummary(testing.allocator, &@import("config").mainnet.config, 0, .{
         .root = anchor_root,
         .parent_root = zero,
         .slot = 0,
@@ -297,7 +445,7 @@ test "summary-only chain: blocks are viable and the tip is the head" {
         .unrealized_finalized_checkpoint = genesis,
         .execution_status = .pre_merge,
     }, 0, Provider.stateProvider());
-    defer store.deinit();
+    errdefer store.deinit();
     try store.onTick(store.slotStartMs(64));
     var parent_root = anchor_root;
     for (1..64) |slot| {
@@ -318,9 +466,21 @@ test "summary-only chain: blocks are viable and the tip is the head" {
         });
         parent_root = root;
     }
-    try testing.expectEqual(@as(usize, 64), store.blockCount());
-    // Blocks from epoch 1 pulled the unrealized justification up into the store.
+    return store;
+}
+
+test "onBlockSummary pulls up the unrealized justification of blocks from a past epoch" {
+    var store = try summaryChainStore();
+    defer store.deinit();
+
     try testing.expectEqual(@as(u64, 1), store.justified_checkpoint.epoch);
+}
+
+test "getHead returns the tip of a chain imported from summaries" {
+    var store = try summaryChainStore();
+    defer store.deinit();
+
+    try testing.expectEqual(@as(usize, 64), store.blockCount());
     const head = try store.getHead();
     try testing.expectEqual(@as(u64, 63), store.blockSlot(head.block));
 }
@@ -379,7 +539,7 @@ fn expectVoteWeightsMatchRecount(store: *Store) !void {
     @memcpy(cache.applied_votes.items, applied);
 }
 
-test "vote weights: incremental updates match a full recount" {
+test "getHead keeps incremental vote weights equal to a full recount" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const zero: [32]u8 = @splat(0);
@@ -469,31 +629,41 @@ test "vote weights: incremental updates match a full recount" {
             try testing.expect(try store.prune() > 0);
             branches = 1;
             try expectVoteWeightsMatchRecount(&store);
-
-            // A vote identical to one on a kept block reuses its renumbered target.
-            const kept_vote = for (0..validator_count) |validator| {
-                const message = store.latestMessage(validator) orelse continue;
-                if (message.block != NO_BLOCK) break message;
-            } else unreachable;
-            const target_epoch = store_mod.computeEpochAtSlot(kept_vote.slot);
-            const target_root = store.blockRoot(store.getCheckpointBlock(kept_vote.block, target_epoch).?);
-            var repeat_indices = [_]u64{0};
-            var repeat = indexedAttestation(&repeat_indices, kept_vote.slot, store.blockRoot(kept_vote.block), .{ .epoch = target_epoch, .root = target_root });
-            const targets_before = store.distinct_votes.len();
-            try store.onAttestation(.{ .electra = &repeat }, true);
-            try testing.expectEqual(targets_before, store.distinct_votes.len());
         }
     }
 }
 
-test "distinct votes: identical votes share an entry and the table stays bounded" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
+test "onAttestation reuses the renumbered entry of an identical vote after prune" {
+    var store = try Store.initFromSummary(testing.allocator, &@import("config").mainnet.config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
+    defer store.deinit();
+    const epoch_start = preset.SLOTS_PER_EPOCH;
+    try store.onTick(store.slotStartMs(epoch_start + 2));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = epoch_start, .status = .pre_merge }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = epoch_start + 1, .status = .pre_merge }));
+    const target: Checkpoint = .{ .epoch = 1, .root = tagRoot(0x20) };
+    var first = [_]u64{0};
+    var vote = indexedAttestation(&first, epoch_start + 1, tagRoot(0x30), target);
+    try store.onAttestation(.{ .electra = &vote }, true);
+    store.finalized_checkpoint = target;
+    store.justified_checkpoint = target;
+    // Dropping the anchor renumbers every kept block.
+    try testing.expectEqual(@as(usize, 1), try store.prune());
+
+    const entries = store.distinct_votes.len();
+    var second = [_]u64{1};
+    var repeat = indexedAttestation(&second, epoch_start + 1, tagRoot(0x30), target);
+    try store.onAttestation(.{ .electra = &repeat }, true);
+    try testing.expectEqual(entries, store.distinct_votes.len());
+}
+
+/// Two sibling blocks at slots 1 and 2, so a vote that lands on the wrong target lands
+/// on the wrong node. The clock is at `slot`.
+fn siblingSummaryStore(slot: u64) !struct { store: Store, anchor_root: [32]u8, roots: [2][32]u8 } {
     const zero: [32]u8 = @splat(0);
     var anchor_root: [32]u8 = zero;
     anchor_root[31] = 1;
     const genesis: Checkpoint = .{ .epoch = 0, .root = anchor_root };
-    var store = try Store.initFromSummary(allocator, config, 0, .{
+    var store = try Store.initFromSummary(testing.allocator, &@import("config").mainnet.config, 0, .{
         .root = anchor_root,
         .parent_root = zero,
         .slot = 0,
@@ -506,18 +676,16 @@ test "distinct votes: identical votes share an entry and the table stays bounded
         .unrealized_finalized_checkpoint = genesis,
         .execution_status = .pre_merge,
     }, 0, Provider.stateProvider());
-    defer store.deinit();
-    const last_slot = 5000;
-    try store.onTick(store.slotStartMs(last_slot + 1));
-    // Two sibling blocks, so a vote that lands on the wrong target lands on the wrong node.
+    errdefer store.deinit();
+    try store.onTick(store.slotStartMs(slot));
     var roots: [2][32]u8 = undefined;
-    for (&roots, 1..) |*root, slot| {
+    for (&roots, 1..) |*root, block_slot| {
         root.* = anchor_root;
-        root[0] = @intCast(slot);
+        root[0] = @intCast(block_slot);
         try store.onBlockSummary(.{
             .root = root.*,
             .parent_root = anchor_root,
-            .slot = slot,
+            .slot = block_slot,
             .proposer_index = 0,
             .state_root = root.*,
             .fork = .electra,
@@ -528,25 +696,40 @@ test "distinct votes: identical votes share an entry and the table stays bounded
             .execution_status = .pre_merge,
         });
     }
+    return .{ .store = store, .anchor_root = anchor_root, .roots = roots };
+}
+
+test "onAttestation stores identical votes as one table entry" {
+    var fixture = try siblingSummaryStore(4);
+    const store = &fixture.store;
+    defer store.deinit();
 
     const before = store.distinct_votes.len();
     for (0..2) |validator| {
         var indices = [_]u64{validator};
-        var vote = indexedAttestation(&indices, 3, roots[0], .{ .epoch = 0, .root = anchor_root });
+        var vote = indexedAttestation(&indices, 3, fixture.roots[0], .{ .epoch = 0, .root = fixture.anchor_root });
         try store.onAttestation(.{ .electra = &vote }, true);
     }
     try testing.expectEqual(before + 1, store.distinct_votes.len());
+}
+
+test "onAttestation compacts the vote table so it stays bounded without finality" {
+    const last_slot = 5000;
+    var fixture = try siblingSummaryStore(last_slot + 1);
+    const store = &fixture.store;
+    defer store.deinit();
+    const roots = fixture.roots;
 
     // Without finality `prune` never runs, yet every slot adds a target.
     for (3..last_slot + 1) |slot| {
         const epoch = slot / preset.SLOTS_PER_EPOCH;
         const block = (slot / validator_count) % 2;
-        const target_root = if (epoch == 0) anchor_root else roots[block];
+        const target_root = if (epoch == 0) fixture.anchor_root else roots[block];
         var indices = [_]u64{slot % validator_count};
         var vote = indexedAttestation(&indices, slot, roots[block], .{ .epoch = epoch, .root = target_root });
         try store.onAttestation(.{ .electra = &vote }, true);
         // Few enough validators change between checks to stay on the incremental path.
-        if (slot % 16 == 0) try expectVoteWeightsMatchRecount(&store);
+        if (slot % 16 == 0) try expectVoteWeightsMatchRecount(store);
     }
     // About 5000 targets were added, so the table only stays this small by compacting.
     try testing.expect(store.distinct_votes.len() < distinct_votes_mod.MIN_COMPACT_AT);
@@ -556,7 +739,7 @@ test "distinct votes: identical votes share an entry and the table stays bounded
         try testing.expectEqual(@as(u64, newest), message.slot);
         try testing.expectEqual(store.blockIndex(roots[(newest / validator_count) % 2]).?, message.block);
     }
-    try expectVoteWeightsMatchRecount(&store);
+    try expectVoteWeightsMatchRecount(store);
 }
 
 const ExecutionStatus = store_mod.ExecutionStatus;
@@ -615,6 +798,27 @@ fn fullOf(store: *Store, tag: u8) store_mod.ForkChoiceNode {
     return .{ .block = store.blockIndex(tagRoot(tag)).?, .payload_status = .full };
 }
 
+fn emptyOf(store: *Store, tag: u8) store_mod.ForkChoiceNode {
+    return .{ .block = store.blockIndex(tagRoot(tag)).?, .payload_status = .empty };
+}
+
+/// A mainnet store anchored at pre-merge block 1, with the clock at slot 8.
+fn preMergeAnchorStore() !Store {
+    var store = try Store.initFromSummary(testing.allocator, &@import("config").mainnet.config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
+    errdefer store.deinit();
+    try store.onTick(store.slotStartMs(8));
+    return store;
+}
+
+/// A store anchored at Gloas block 1 with a valid payload, with the clock at slot 8.
+fn gloasAnchorStore(config: *const BeaconConfig) !Store {
+    var store = try Store.initFromSummary(testing.allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
+    errdefer store.deinit();
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try store.onTick(store.slotStartMs(8));
+    return store;
+}
+
 const FailingProvider = struct {
     fn justifiedBalances(_: *anyopaque, _: std.mem.Allocator, _: Checkpoint) anyerror!store_mod.JustifiedBalances {
         return error.StateUnavailable;
@@ -626,7 +830,7 @@ const FailingProvider = struct {
     };
 };
 
-test "anchor store: a provider failure during init releases everything once" {
+test "initFromSummary releases everything once when the balance provider fails" {
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
     try testing.expectError(error.StateUnavailable, Store.initFromSummary(
         testing.allocator,
@@ -638,34 +842,38 @@ test "anchor store: a provider failure during init releases everything once" {
     ));
 }
 
-test "anchor store: the state's slot sets the time and rounds the checkpoint up to an epoch start" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
+test "initFromSummary rounds the finalized checkpoint up to the next epoch start for an anchor between epoch starts" {
     const block_slot = 2 * preset.SLOTS_PER_EPOCH - 1;
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = block_slot, .status = .pre_merge });
+    var store = try Store.initFromSummary(testing.allocator, &@import("config").mainnet.config, 0, anchor, block_slot, Provider.stateProvider());
+    defer store.deinit();
 
-    // The block's own post-state, between epoch starts.
-    var post_state = try Store.initFromSummary(allocator, config, 0, anchor, block_slot, Provider.stateProvider());
-    defer post_state.deinit();
-    try testing.expectEqual(block_slot, post_state.currentSlot());
-    try testing.expectEqual(@as(u64, 2), post_state.finalized_checkpoint.epoch);
-
-    // A state advanced past its block.
-    var advanced = try Store.initFromSummary(allocator, config, 0, anchor, 2 * preset.SLOTS_PER_EPOCH + 1, Provider.stateProvider());
-    defer advanced.deinit();
-    try testing.expectEqual(2 * preset.SLOTS_PER_EPOCH + 1, advanced.currentSlot());
-    try testing.expectEqual(@as(u64, 3), advanced.finalized_checkpoint.epoch);
-    try testing.expectEqual(block_slot, advanced.blockSlot(0));
-
-    try testing.expectError(error.AnchorStateBeforeBlock, Store.initFromSummary(allocator, config, 0, anchor, block_slot - 1, Provider.stateProvider()));
+    try testing.expectEqual(block_slot, store.currentSlot());
+    try testing.expectEqual(@as(u64, 2), store.finalized_checkpoint.epoch);
 }
 
-test "anchor store: a vote for the anchor from a slot its state skipped counts" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
+test "initFromSummary starts the clock at the slot of a state advanced past its block" {
+    const block_slot = 2 * preset.SLOTS_PER_EPOCH - 1;
+    const state_slot = 2 * preset.SLOTS_PER_EPOCH + 1;
+    const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = block_slot, .status = .pre_merge });
+    var store = try Store.initFromSummary(testing.allocator, &@import("config").mainnet.config, 0, anchor, state_slot, Provider.stateProvider());
+    defer store.deinit();
+
+    try testing.expectEqual(state_slot, store.currentSlot());
+    try testing.expectEqual(@as(u64, 3), store.finalized_checkpoint.epoch);
+    try testing.expectEqual(block_slot, store.blockSlot(0));
+}
+
+test "initFromSummary rejects a state slot before the anchor block's slot" {
+    const block_slot = 2 * preset.SLOTS_PER_EPOCH - 1;
+    const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = block_slot, .status = .pre_merge });
+    try testing.expectError(error.AnchorStateBeforeBlock, Store.initFromSummary(testing.allocator, &@import("config").mainnet.config, 0, anchor, block_slot - 1, Provider.stateProvider()));
+}
+
+test "onAttestation counts a vote for the anchor from a slot its state skipped" {
     const block_slot = 2 * preset.SLOTS_PER_EPOCH;
     // The epoch 3 checkpoint state, after an epoch with no block past the anchor.
-    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = block_slot, .status = .pre_merge }), 3 * preset.SLOTS_PER_EPOCH, Provider.stateProvider());
+    var store = try Store.initFromSummary(testing.allocator, &@import("config").mainnet.config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = block_slot, .status = .pre_merge }), 3 * preset.SLOTS_PER_EPOCH, Provider.stateProvider());
     defer store.deinit();
 
     var indices = [_]u64{0};
@@ -697,10 +905,14 @@ const FlakyProvider = struct {
     };
 };
 
-test "checkpoints: a provider failure keeps the old justified checkpoint so a retry reloads balances" {
-    var provider: FlakyProvider = .{};
+fn flakyStore(provider: *FlakyProvider) !Store {
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
-    var store = try Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, .{ .ctx = &provider, .vtable = &FlakyProvider.vtable });
+    return Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, .{ .ctx = provider, .vtable = &FlakyProvider.vtable });
+}
+
+test "updateCheckpoints keeps the old justified checkpoint when its balances fail to load, so a retry reloads them" {
+    var provider: FlakyProvider = .{};
+    var store = try flakyStore(&provider);
     defer store.deinit();
     const previous = store.justified_checkpoint;
     const justified: Checkpoint = .{ .epoch = previous.epoch + 1, .root = tagRoot(1) };
@@ -716,10 +928,9 @@ test "checkpoints: a provider failure keeps the old justified checkpoint so a re
     try testing.expectEqual(validator_count + 4, store.justified_vote_increments.len);
 }
 
-test "checkpoints: a provider failure during a block import leaves the block out so a retry imports it" {
+test "onBlockSummary leaves the block out when its balances fail to load, so a retry imports it" {
     var provider: FlakyProvider = .{};
-    const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
-    var store = try Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, .{ .ctx = &provider, .vtable = &FlakyProvider.vtable });
+    var store = try flakyStore(&provider);
     defer store.deinit();
     try store.onTick(store.slotStartMs(preset.SLOTS_PER_EPOCH + 1));
     const previous = store.justified_checkpoint;
@@ -739,10 +950,9 @@ test "checkpoints: a provider failure during a block import leaves the block out
     try testing.expectEqual(validator_count + 4, store.justified_vote_increments.len);
 }
 
-test "checkpoints: a block from a past epoch installs the newer of its two checkpoints with one balance load" {
+test "onBlockSummary installs the newer of a past-epoch block's two justified checkpoints with one balance load" {
     var provider: FlakyProvider = .{};
-    const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
-    var store = try Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, .{ .ctx = &provider, .vtable = &FlakyProvider.vtable });
+    var store = try flakyStore(&provider);
     defer store.deinit();
     try store.onTick(store.slotStartMs(2 * preset.SLOTS_PER_EPOCH + 1));
     var block = optimisticSummary(.{ .tag = 2, .parent = 1, .slot = 1, .status = .pre_merge });
@@ -761,10 +971,9 @@ test "checkpoints: a block from a past epoch installs the newer of its two check
     try testing.expectEqual(loads + 1, provider.loads);
 }
 
-test "checkpoints: block import loads the unrealized balances, so the epoch start cannot fail" {
+test "onBlockSummary loads the unrealized justified balances, so onTick at the epoch start does not" {
     var provider: FlakyProvider = .{};
-    const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
-    var store = try Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, .{ .ctx = &provider, .vtable = &FlakyProvider.vtable });
+    var store = try flakyStore(&provider);
     defer store.deinit();
     try store.onTick(store.slotStartMs(1));
     var block = optimisticSummary(.{ .tag = 2, .parent = 1, .slot = 1, .status = .pre_merge });
@@ -788,10 +997,9 @@ test "checkpoints: block import loads the unrealized balances, so the epoch star
     try testing.expect(store.unrealized_justified_balances == null);
 }
 
-test "checkpoints: held unrealized balances are replaced by a newer checkpoint and reused when it is realized" {
+test "onBlockSummary replaces held unrealized balances with those of a newer checkpoint" {
     var provider: FlakyProvider = .{};
-    const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
-    var store = try Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, .{ .ctx = &provider, .vtable = &FlakyProvider.vtable });
+    var store = try flakyStore(&provider);
     defer store.deinit();
     try store.onTick(store.slotStartMs(2 * preset.SLOTS_PER_EPOCH + 2));
     const loads = provider.loads;
@@ -804,16 +1012,28 @@ test "checkpoints: held unrealized balances are replaced by a newer checkpoint a
     try store.onBlockSummary(second);
     try testing.expectEqual(loads + 2, provider.loads);
     try testing.expectEqual(second.unrealized_justified_checkpoint, store.unrealized_justified_balances.?.checkpoint);
+}
+
+test "onBlockSummary reuses held unrealized balances when a past-epoch block realizes their checkpoint" {
+    var provider: FlakyProvider = .{};
+    var store = try flakyStore(&provider);
+    defer store.deinit();
+    try store.onTick(store.slotStartMs(2 * preset.SLOTS_PER_EPOCH + 2));
+    const unrealized: Checkpoint = .{ .epoch = 2, .root = tagRoot(1) };
+    var held = optimisticSummary(.{ .tag = 2, .parent = 1, .slot = 2 * preset.SLOTS_PER_EPOCH + 1, .status = .pre_merge });
+    held.unrealized_justified_checkpoint = unrealized;
+    try store.onBlockSummary(held);
+    const loads = provider.loads;
 
     var past = optimisticSummary(.{ .tag = 4, .parent = 1, .slot = 1, .status = .pre_merge });
-    past.unrealized_justified_checkpoint = second.unrealized_justified_checkpoint;
+    past.unrealized_justified_checkpoint = unrealized;
     try store.onBlockSummary(past);
-    try testing.expectEqual(second.unrealized_justified_checkpoint, store.justified_checkpoint);
-    try testing.expectEqual(loads + 2, provider.loads);
+    try testing.expectEqual(unrealized, store.justified_checkpoint);
+    try testing.expectEqual(loads, provider.loads);
     try testing.expect(store.unrealized_justified_balances == null);
 }
 
-test "fast confirmation: a run without balances keeps the slot's variable update" {
+test "onFastConfirmation without balances still advances the slot heads and resets the confirmed root to finalized" {
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
     var store = try Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, Provider.stateProvider());
     defer store.deinit();
@@ -832,24 +1052,32 @@ test "fast confirmation: a run without balances keeps the slot's variable update
     try testing.expectEqual(store.finalized_checkpoint.root, fcr.confirmed_root);
 }
 
-test "optimistic sync: valid walks down to the merge boundary, invalid removes the branch" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    // Anchor 0x01 has no payload. Branch B (0x20, 0x30, 0x31) wins the root tie-break over
-    // branch C (0x20, 0x21, 0x22) at the fork below 0x20.
-    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
-    defer store.deinit();
-    try store.onTick(store.slotStartMs(8));
+/// Anchor 0x01 has no payload. Branch B (0x20, 0x30, 0x31) wins the root tie-break over
+/// branch C (0x20, 0x21, 0x22) at the fork below 0x20. Every payload is syncing.
+fn twoBranchStore() !Store {
+    var store = try preMergeAnchorStore();
+    errdefer store.deinit();
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2 }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x31, .parent = 0x30, .slot = 3 }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x21, .parent = 0x20, .slot = 2 }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x22, .parent = 0x21, .slot = 3 }));
+    return store;
+}
+
+test "onBlockSummary imports a block with a syncing payload as optimistic" {
+    var store = try twoBranchStore();
+    defer store.deinit();
 
     try testing.expectEqual(pendingOf(&store, 0x31), try store.getHead());
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x31)));
     try testing.expect(try store.isOptimistic(pendingOf(&store, 0x31)));
     try testing.expectEqual(ExecutionStatus.pre_merge, try store.executionStatus(pendingOf(&store, 1)));
+}
+
+test "onPayloadValid validates a payload and those below it down to the merge block" {
+    var store = try twoBranchStore();
+    defer store.deinit();
 
     try testing.expectEqual(VerdictResult.applied, store.onPayloadValid(tagHash(0x30)));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x20)));
@@ -858,51 +1086,101 @@ test "optimistic sync: valid walks down to the merge boundary, invalid removes t
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x21)));
     try testing.expectEqual(ExecutionStatus.pre_merge, try store.executionStatus(pendingOf(&store, 1)));
     try testing.expect(!try store.isOptimistic(pendingOf(&store, 0x30)));
+}
 
-    // The engine rejects a child of 0x31 with latest valid hash 0x30: only 0x31 is invalidated.
+test "onPayloadInvalid invalidates only the payloads above the latest valid hash" {
+    var store = try twoBranchStore();
+    defer store.deinit();
+
+    // The engine rejects a child of 0x31 with latest valid hash 0x30.
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), tagHash(0x30), .child_payload));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x31)));
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x30)));
     try testing.expectEqual(pendingOf(&store, 0x30), try store.getHead());
-    const heads = try store.viableHeads(allocator);
-    defer allocator.free(heads);
+    const heads = try store.viableHeads(testing.allocator);
+    defer testing.allocator.free(heads);
     try testing.expectEqual(@as(usize, 2), heads.len);
+}
+
+test "onBlockSummary rejects a child of an invalidated payload" {
+    var store = try twoBranchStore();
+    defer store.deinit();
+    _ = try store.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), tagHash(0x30), .child_payload);
+
     try testing.expectError(error.ParentPayloadInvalid, store.onBlockSummary(optimisticSummary(.{ .tag = 0x32, .parent = 0x31, .slot = 4 })));
+}
+
+test "onPayloadInvalid invalidates a branch down to the block of the latest valid hash" {
+    var store = try twoBranchStore();
+    defer store.deinit();
 
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x22), tagHash(0x22), tagHash(0x20), .child_payload));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x21)));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x22)));
-    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x20)));
-    const only = try store.viableHeads(allocator);
-    defer allocator.free(only);
-    try testing.expectEqual(@as(usize, 1), only.len);
-    try testing.expectEqual(tagRoot(0x30), only[0].root);
-
-    try testing.expectEqual(VerdictResult.contradiction, store.onPayloadValid(tagHash(0x22)));
-    try testing.expectEqual(VerdictResult.already_applied, store.onPayloadValid(tagHash(0x30)));
-    try testing.expectEqual(VerdictResult.unknown_lvh, store.onPayloadValid(tagHash(0x77)));
-    try testing.expectEqual(VerdictResult.contradiction, try store.onPayloadInvalid(tagRoot(0x30), tagHash(0x30), tagHash(0x20), .child_payload));
-    try testing.expectEqual(VerdictResult.contradiction, try store.onPayloadInvalid(tagRoot(0x30), tagHash(0x30), null, .from_block));
-    try testing.expectEqual(VerdictResult.already_applied, try store.onPayloadInvalid(tagRoot(0x22), tagHash(0x22), tagHash(0x20), .child_payload));
-    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x30)));
-    try testing.expectEqual(pendingOf(&store, 0x30), try store.getHead());
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x20)));
+    const heads = try store.viableHeads(testing.allocator);
+    defer testing.allocator.free(heads);
+    try testing.expectEqual(@as(usize, 1), heads.len);
+    try testing.expectEqual(tagRoot(0x31), heads[0].root);
 }
 
-test "optimistic sync: a payload verdict applies to every block carrying it" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
-    // 0x30 and 0x31 equivocate at slot 2 with the same payload; 0x40 builds on 0x31.
-    const blocks = [_]OptimisticBlock{
-        .{ .tag = 0x20, .parent = 1, .slot = 1 },
-        .{ .tag = 0x30, .parent = 0x20, .slot = 2 },
-        .{ .tag = 0x31, .parent = 0x20, .slot = 2, .payload = 0x30 },
-        .{ .tag = 0x40, .parent = 0x31, .slot = 3 },
-    };
-
-    var store = try Store.initFromSummary(allocator, config, 0, anchor, anchor.slot, Provider.stateProvider());
+test "onPayloadValid reports a contradiction for an invalidated payload" {
+    var store = try twoBranchStore();
     defer store.deinit();
-    try store.onTick(store.slotStartMs(8));
-    for (blocks) |block| try store.onBlockSummary(optimisticSummary(block));
+    _ = try store.onPayloadInvalid(tagRoot(0x22), tagHash(0x22), tagHash(0x20), .child_payload);
+
+    try testing.expectEqual(VerdictResult.contradiction, store.onPayloadValid(tagHash(0x22)));
+    try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x22)));
+}
+
+test "onPayloadValid reports already_applied for a validated payload" {
+    var store = try twoBranchStore();
+    defer store.deinit();
+    _ = store.onPayloadValid(tagHash(0x30));
+
+    try testing.expectEqual(VerdictResult.already_applied, store.onPayloadValid(tagHash(0x30)));
+}
+
+test "onPayloadValid reports unknown_lvh for an unknown hash" {
+    var store = try twoBranchStore();
+    defer store.deinit();
+
+    try testing.expectEqual(VerdictResult.unknown_lvh, store.onPayloadValid(tagHash(0x77)));
+}
+
+test "onPayloadInvalid reports a contradiction for a validated payload" {
+    var store = try twoBranchStore();
+    defer store.deinit();
+    _ = store.onPayloadValid(tagHash(0x30));
+
+    try testing.expectEqual(VerdictResult.contradiction, try store.onPayloadInvalid(tagRoot(0x30), tagHash(0x30), tagHash(0x20), .child_payload));
+    try testing.expectEqual(VerdictResult.contradiction, try store.onPayloadInvalid(tagRoot(0x30), tagHash(0x30), null, .from_block));
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x30)));
+    try testing.expectEqual(pendingOf(&store, 0x31), try store.getHead());
+}
+
+test "onPayloadInvalid reports already_applied for an invalidated payload" {
+    var store = try twoBranchStore();
+    defer store.deinit();
+    _ = try store.onPayloadInvalid(tagRoot(0x22), tagHash(0x22), tagHash(0x20), .child_payload);
+
+    try testing.expectEqual(VerdictResult.already_applied, try store.onPayloadInvalid(tagRoot(0x22), tagHash(0x22), tagHash(0x20), .child_payload));
+}
+
+/// 0x30 and 0x31 equivocate at slot 2 with the same payload; 0x40 builds on 0x31.
+fn sharedPayloadStore() !Store {
+    var store = try preMergeAnchorStore();
+    errdefer store.deinit();
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x31, .parent = 0x20, .slot = 2, .payload = 0x30 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x31, .slot = 3 }));
+    return store;
+}
+
+test "onPayloadInvalid invalidates every block carrying the payload" {
+    var store = try sharedPayloadStore();
+    defer store.deinit();
     try testing.expectEqual(pendingOf(&store, 0x40), try store.getHead());
 
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x30), tagHash(0x30), tagHash(0x20), .child_payload));
@@ -910,93 +1188,142 @@ test "optimistic sync: a payload verdict applies to every block carrying it" {
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x31)));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x40)));
     try testing.expectEqual(pendingOf(&store, 0x20), try store.getHead());
-
-    var validated = try Store.initFromSummary(allocator, config, 0, anchor, anchor.slot, Provider.stateProvider());
-    defer validated.deinit();
-    try validated.onTick(validated.slotStartMs(8));
-    for (blocks) |block| try validated.onBlockSummary(optimisticSummary(block));
-    try testing.expectEqual(VerdictResult.applied, validated.onPayloadValid(tagHash(0x30)));
-    try testing.expectEqual(ExecutionStatus.valid, try validated.executionStatus(pendingOf(&validated, 0x30)));
-    try testing.expectEqual(ExecutionStatus.valid, try validated.executionStatus(pendingOf(&validated, 0x31)));
-    try testing.expectEqual(ExecutionStatus.syncing, try validated.executionStatus(pendingOf(&validated, 0x40)));
-    try testing.expectEqual(VerdictResult.contradiction, try validated.onPayloadInvalid(tagRoot(0x30), tagHash(0x30), tagHash(0x20), .child_payload));
-    try testing.expectEqual(ExecutionStatus.valid, try validated.executionStatus(pendingOf(&validated, 0x31)));
 }
 
-test "optimistic sync: an INVALID verdict never crosses the justified block or a resolved payload" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
+test "onPayloadValid validates every block carrying the payload" {
+    var store = try sharedPayloadStore();
     defer store.deinit();
-    try store.onTick(store.slotStartMs(8));
+
+    try testing.expectEqual(VerdictResult.applied, store.onPayloadValid(tagHash(0x30)));
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x30)));
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x31)));
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x40)));
+}
+
+test "onPayloadInvalid leaves every carrier of a validated payload valid" {
+    var store = try sharedPayloadStore();
+    defer store.deinit();
+    _ = store.onPayloadValid(tagHash(0x30));
+
+    try testing.expectEqual(VerdictResult.contradiction, try store.onPayloadInvalid(tagRoot(0x30), tagHash(0x30), tagHash(0x20), .child_payload));
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x31)));
+}
+
+/// 0x20, 0x30 and 0x31 in a line on the pre-merge anchor, with syncing payloads.
+fn lineStore() !Store {
+    var store = try preMergeAnchorStore();
+    errdefer store.deinit();
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2 }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x31, .parent = 0x30, .slot = 3 }));
+    return store;
+}
+
+test "onPayloadInvalid rejects a forkchoiceUpdated verdict whose hash is not the block's payload" {
+    var store = try lineStore();
+    defer store.deinit();
 
     try testing.expectError(error.UnknownBlock, store.onPayloadInvalid(tagRoot(0x31), tagHash(0x30), null, .from_block));
+}
 
-    // A null or unknown hash leaves a rejected child payload nothing to invalidate.
+test "onPayloadInvalid reports unusable_lvh for a rejected child payload whose latest valid hash is null or unknown" {
+    var store = try lineStore();
+    defer store.deinit();
+
     try testing.expectEqual(VerdictResult.unusable_lvh, try store.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), null, .child_payload));
     try testing.expectEqual(VerdictResult.unusable_lvh, try store.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), tagHash(0x77), .child_payload));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x31)));
+}
 
-    // A justified 0x20 bounds the walk to the merge block: only 0x30 and 0x31 go.
+test "onPayloadInvalid does not invalidate the justified block's own payload" {
+    var store = try lineStore();
+    defer store.deinit();
     store.justified_checkpoint.root = tagRoot(0x20);
+
     try testing.expectEqual(VerdictResult.nothing_to_invalidate, try store.onPayloadInvalid(tagRoot(0x20), tagHash(0x20), ZERO, .from_block));
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x20)));
+}
+
+test "onPayloadInvalid stops a zero latest valid hash walk at the justified block" {
+    var store = try lineStore();
+    defer store.deinit();
+    store.justified_checkpoint.root = tagRoot(0x20);
+
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), ZERO, .child_payload));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x30)));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x20)));
     try testing.expectEqual(pendingOf(&store, 0x20), try store.getHead());
     try testing.expectEqual(VerdictResult.already_applied, try store.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), ZERO, .child_payload));
-
-    // 0x50 carries the justified 0x40's payload: invalidating it would invalidate 0x40.
-    var carried = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
-    defer carried.deinit();
-    try carried.onTick(carried.slotStartMs(8));
-    try carried.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
-    try carried.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x20, .slot = 2 }));
-    try carried.onBlockSummary(optimisticSummary(.{ .tag = 0x50, .parent = 0x20, .slot = 2, .payload = 0x40 }));
-    carried.justified_checkpoint.root = tagRoot(0x40);
-    try testing.expectEqual(VerdictResult.nothing_to_invalidate, try carried.onPayloadInvalid(tagRoot(0x50), tagHash(0x40), null, .from_block));
-    try testing.expectEqual(ExecutionStatus.syncing, try carried.executionStatus(pendingOf(&carried, 0x40)));
-    try testing.expectEqual(ExecutionStatus.syncing, try carried.executionStatus(pendingOf(&carried, 0x50)));
-
-    // 0x30 carries 0x50's payload below the justified index, but 0x40 does not stand on it.
-    var forked = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
-    defer forked.deinit();
-    try forked.onTick(forked.slotStartMs(8));
-    try forked.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
-    try forked.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2 }));
-    try forked.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x20, .slot = 3 }));
-    try forked.onBlockSummary(optimisticSummary(.{ .tag = 0x50, .parent = 0x20, .slot = 2, .payload = 0x30 }));
-    forked.justified_checkpoint.root = tagRoot(0x40);
-    try testing.expectEqual(VerdictResult.applied, try forked.onPayloadInvalid(tagRoot(0x50), tagHash(0x30), null, .from_block));
-    try testing.expectEqual(ExecutionStatus.invalid, try forked.executionStatus(pendingOf(&forked, 0x30)));
-    try testing.expectEqual(ExecutionStatus.invalid, try forked.executionStatus(pendingOf(&forked, 0x50)));
-    try testing.expectEqual(ExecutionStatus.syncing, try forked.executionStatus(pendingOf(&forked, 0x40)));
-
-    var resolved = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
-    defer resolved.deinit();
-    try resolved.onTick(resolved.slotStartMs(8));
-    try resolved.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
-    try resolved.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .status = .valid }));
-    try resolved.onBlockSummary(optimisticSummary(.{ .tag = 0x31, .parent = 0x30, .slot = 3 }));
-    try resolved.onBlockSummary(optimisticSummary(.{ .tag = 0x32, .parent = 0x31, .slot = 4 }));
-
-    // A rejected child payload whose hash reaches below a validated payload contradicts it.
-    try testing.expectEqual(VerdictResult.contradiction, try resolved.onPayloadInvalid(tagRoot(0x32), tagHash(0x32), ZERO, .child_payload));
-    try testing.expectEqual(ExecutionStatus.syncing, try resolved.executionStatus(pendingOf(&resolved, 0x32)));
-    // A forkchoiceUpdated verdict falls back to the head's own payload.
-    try testing.expectEqual(VerdictResult.applied, try resolved.onPayloadInvalid(tagRoot(0x32), tagHash(0x32), ZERO, .from_block));
-    try testing.expectEqual(ExecutionStatus.invalid, try resolved.executionStatus(pendingOf(&resolved, 0x32)));
-    try testing.expectEqual(ExecutionStatus.syncing, try resolved.executionStatus(pendingOf(&resolved, 0x31)));
-    try testing.expectEqual(VerdictResult.applied, try resolved.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), null, .from_block));
-    try testing.expectEqual(ExecutionStatus.invalid, try resolved.executionStatus(pendingOf(&resolved, 0x31)));
-    try testing.expectEqual(ExecutionStatus.valid, try resolved.executionStatus(pendingOf(&resolved, 0x30)));
 }
 
-test "payload decisions: a Heze payload failing its inclusion list loses its own slot to EMPTY" {
-    const allocator = testing.allocator;
+test "onPayloadInvalid does not invalidate a payload the justified block carries" {
+    var store = try preMergeAnchorStore();
+    defer store.deinit();
+    // 0x50 carries the justified 0x40's payload: invalidating it would invalidate 0x40.
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x20, .slot = 2 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x50, .parent = 0x20, .slot = 2, .payload = 0x40 }));
+    store.justified_checkpoint.root = tagRoot(0x40);
+
+    try testing.expectEqual(VerdictResult.nothing_to_invalidate, try store.onPayloadInvalid(tagRoot(0x50), tagHash(0x40), null, .from_block));
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x40)));
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x50)));
+}
+
+test "onPayloadInvalid invalidates a payload below the justified block that it does not stand on" {
+    var store = try preMergeAnchorStore();
+    defer store.deinit();
+    // 0x30 carries 0x50's payload below the justified index, but 0x40 does not stand on it.
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x20, .slot = 3 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x50, .parent = 0x20, .slot = 2, .payload = 0x30 }));
+    store.justified_checkpoint.root = tagRoot(0x40);
+
+    try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x50), tagHash(0x30), null, .from_block));
+    try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x30)));
+    try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x50)));
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x40)));
+}
+
+/// 0x20, 0x30, 0x31 and 0x32 in a line, with 0x30's payload already valid.
+fn resolvedStore() !Store {
+    var store = try preMergeAnchorStore();
+    errdefer store.deinit();
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .status = .valid }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x31, .parent = 0x30, .slot = 3 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x32, .parent = 0x31, .slot = 4 }));
+    return store;
+}
+
+test "onPayloadInvalid reports a contradiction when a rejected child payload's walk reaches a validated payload" {
+    var store = try resolvedStore();
+    defer store.deinit();
+
+    try testing.expectEqual(VerdictResult.contradiction, try store.onPayloadInvalid(tagRoot(0x32), tagHash(0x32), ZERO, .child_payload));
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x32)));
+}
+
+test "onPayloadInvalid invalidates only the head's own payload when a forkchoiceUpdated walk reaches a validated payload" {
+    var store = try resolvedStore();
+    defer store.deinit();
+
+    try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x32), tagHash(0x32), ZERO, .from_block));
+    try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x32)));
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x31)));
+}
+
+test "onPayloadInvalid without a latest valid hash invalidates the named block's payload and leaves its validated parent" {
+    var store = try resolvedStore();
+    defer store.deinit();
+
+    try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), null, .from_block));
+    try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x31)));
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x30)));
+}
+
+fn hezeConfig() BeaconConfig {
     const config_mod = @import("config");
     const chain_config = config_mod.mainnet.chain_config.merge(.{
         .ALTAIR_FORK_EPOCH = 0,
@@ -1008,24 +1335,41 @@ test "payload decisions: a Heze payload failing its inclusion list loses its own
         .GLOAS_FORK_EPOCH = 0,
         .HEZE_FORK_EPOCH = 0,
     });
-    const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
-    var store = try Store.initFromSummary(allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .heze }), 0, Provider.stateProvider());
-    defer store.deinit();
+    return config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
+}
+
+/// Heze block 0x20 whose delivered payload fails its inclusion list.
+fn failedInclusionListStore(config: *const BeaconConfig) !Store {
+    var store = try Store.initFromSummary(testing.allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .heze }), 0, Provider.stateProvider());
+    errdefer store.deinit();
     try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, true);
     try store.onTick(store.slotStartMs(1));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .heze, .bid_parent = 1 }));
-    const block = store.blockIndex(tagRoot(0x20)).?;
-
     try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, false);
-    try testing.expect(!store.isPayloadInclusionListSatisfied(block));
-    try testing.expectEqual(store_mod.ForkChoiceNode{ .block = block, .payload_status = .empty }, try store.getHead());
+    return store;
+}
 
-    try testing.expect(store.recordInclusionListSatisfaction(block, true));
+test "getHead takes the EMPTY node of a Heze block whose payload fails its inclusion list" {
+    const config = hezeConfig();
+    var store = try failedInclusionListStore(&config);
+    defer store.deinit();
+
+    try testing.expect(!store.isPayloadInclusionListSatisfied(store.blockIndex(tagRoot(0x20)).?));
+    try testing.expectEqual(emptyOf(&store, 0x20), try store.getHead());
+}
+
+test "recordInclusionListSatisfaction lets a satisfied Heze payload take the head as FULL" {
+    const config = hezeConfig();
+    var store = try failedInclusionListStore(&config);
+    defer store.deinit();
+    try testing.expectEqual(emptyOf(&store, 0x20), try store.getHead());
+
+    try testing.expect(store.recordInclusionListSatisfaction(store.blockIndex(tagRoot(0x20)).?, true));
     try testing.expectEqual(fullOf(&store, 0x20), try store.getHead());
 }
 
-test "payload decisions: before Heze a delivered payload satisfies, and a pre-Gloas head builds on full" {
-    const allocator = testing.allocator;
+/// Gloas from epoch 1, everything before it from genesis.
+fn gloasAtEpochOneConfig() BeaconConfig {
     const config_mod = @import("config");
     const chain_config = config_mod.mainnet.chain_config.merge(.{
         .ALTAIR_FORK_EPOCH = 0,
@@ -1036,60 +1380,94 @@ test "payload decisions: before Heze a delivered payload satisfies, and a pre-Gl
         .FULU_FORK_EPOCH = 0,
         .GLOAS_FORK_EPOCH = 1,
     });
-    const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
-    var store = try Store.initFromSummary(allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .fulu }), 0, Provider.stateProvider());
+    return config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
+}
+
+fn fuluAnchorStore(config: *const BeaconConfig) !Store {
+    return Store.initFromSummary(testing.allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .fulu }), 0, Provider.stateProvider());
+}
+
+test "shouldBuildOnFull builds on the payload of a pre-Gloas head" {
+    const config = gloasAtEpochOneConfig();
+    var store = try fuluAnchorStore(&config);
+    defer store.deinit();
+
+    try testing.expect(store.shouldBuildOnFull(pendingOf(&store, 1), preset.SLOTS_PER_EPOCH));
+}
+
+test "isPayloadInclusionListSatisfied holds before Heze once the payload is delivered" {
+    const config = gloasAtEpochOneConfig();
+    var store = try fuluAnchorStore(&config);
     defer store.deinit();
     const slot = preset.SLOTS_PER_EPOCH;
-    try testing.expect(store.shouldBuildOnFull(pendingOf(&store, 1), slot));
-
     try store.onTick(store.slotStartMs(slot));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = slot, .fork = .gloas, .bid_parent = 1 }));
     const block = store.blockIndex(tagRoot(0x20)).?;
+
     try testing.expect(!store.isPayloadInclusionListSatisfied(block));
     try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
     try testing.expect(store.isPayloadInclusionListSatisfied(block));
 }
 
-test "votes: a Gloas vote signals a pre-Gloas block's payload present, a Gloas block's once delivered" {
-    const allocator = testing.allocator;
-    const config_mod = @import("config");
-    const chain_config = config_mod.mainnet.chain_config.merge(.{
-        .ALTAIR_FORK_EPOCH = 0,
-        .BELLATRIX_FORK_EPOCH = 0,
-        .CAPELLA_FORK_EPOCH = 0,
-        .DENEB_FORK_EPOCH = 0,
-        .ELECTRA_FORK_EPOCH = 0,
-        .FULU_FORK_EPOCH = 0,
-        .GLOAS_FORK_EPOCH = 1,
-    });
-    const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
-    var store = try Store.initFromSummary(allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .fulu }), 0, Provider.stateProvider());
-    defer store.deinit();
+/// A Fulu anchor and the first Gloas block 0x20 on it, with the clock two slots later.
+fn forkBoundaryStore(config: *const BeaconConfig) !Store {
+    var store = try fuluAnchorStore(config);
+    errdefer store.deinit();
     const slot = preset.SLOTS_PER_EPOCH;
     try store.onTick(store.slotStartMs(slot + 2));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = slot, .fork = .gloas, .bid_parent = 1 }));
+    return store;
+}
 
-    var fulu_voter = [_]u64{0};
-    var fulu_vote = indexedAttestation(&fulu_voter, slot, tagRoot(1), .{ .epoch = 1, .root = tagRoot(1) });
-    fulu_vote.data.index = 1;
-    try store.onAttestation(.{ .electra = &fulu_vote }, false);
+test "onAttestation counts a Gloas payload vote for a pre-Gloas block on its pending node" {
+    const config = gloasAtEpochOneConfig();
+    var store = try forkBoundaryStore(&config);
+    defer store.deinit();
+
+    var voter = [_]u64{0};
+    var vote = indexedAttestation(&voter, preset.SLOTS_PER_EPOCH, tagRoot(1), .{ .epoch = 1, .root = tagRoot(1) });
+    vote.data.index = 1;
+    try store.onAttestation(.{ .electra = &vote }, false);
     try testing.expectEqual(pendingOf(&store, 1), head_mod.supportedNode(&store, store.latestMessage(0).?));
+}
 
-    var gloas_voter = [_]u64{1};
-    var gloas_vote = indexedAttestation(&gloas_voter, slot + 1, tagRoot(0x20), .{ .epoch = 1, .root = tagRoot(0x20) });
-    gloas_vote.data.index = 1;
-    try testing.expectError(error.AttestationPayloadNotVerified, store.onAttestation(.{ .electra = &gloas_vote }, false));
+test "onAttestation rejects a payload vote for a Gloas block before its payload is delivered" {
+    const config = gloasAtEpochOneConfig();
+    var store = try forkBoundaryStore(&config);
+    defer store.deinit();
+
+    var voter = [_]u64{1};
+    var vote = indexedAttestation(&voter, preset.SLOTS_PER_EPOCH + 1, tagRoot(0x20), .{ .epoch = 1, .root = tagRoot(0x20) });
+    vote.data.index = 1;
+    try testing.expectError(error.AttestationPayloadNotVerified, store.onAttestation(.{ .electra = &vote }, false));
+}
+
+test "onAttestation accepts a payload vote for a Gloas block once its payload is delivered" {
+    const config = gloasAtEpochOneConfig();
+    var store = try forkBoundaryStore(&config);
+    defer store.deinit();
     try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
-    try store.onAttestation(.{ .electra = &gloas_vote }, false);
+
+    var voter = [_]u64{1};
+    var vote = indexedAttestation(&voter, preset.SLOTS_PER_EPOCH + 1, tagRoot(0x20), .{ .epoch = 1, .root = tagRoot(0x20) });
+    vote.data.index = 1;
+    try store.onAttestation(.{ .electra = &vote }, false);
     try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, store.latestMessage(1).?.block);
 }
 
-test "optimistic sync: a zero latest valid hash invalidates through the merge block" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
+/// 0x20 and 0x30 in a line on the pre-merge anchor, both invalidated through the merge block.
+fn invalidatedThroughMergeStore() !Store {
+    var store = try preMergeAnchorStore();
+    errdefer store.deinit();
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2 }));
+    _ = try store.onPayloadInvalid(tagRoot(0x30), tagHash(0x30), ZERO, .child_payload);
+    return store;
+}
+
+test "onPayloadInvalid with a zero latest valid hash invalidates down through the merge block" {
+    var store = try preMergeAnchorStore();
     defer store.deinit();
-    try store.onTick(store.slotStartMs(8));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2 }));
     try testing.expectEqual(pendingOf(&store, 0x30), try store.getHead());
@@ -1098,42 +1476,46 @@ test "optimistic sync: a zero latest valid hash invalidates through the merge bl
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x20)));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x30)));
     try testing.expectEqual(pendingOf(&store, 1), try store.getHead());
-    const heads = try store.viableHeads(allocator);
-    defer allocator.free(heads);
+    const heads = try store.viableHeads(testing.allocator);
+    defer testing.allocator.free(heads);
     try testing.expectEqual(@as(usize, 1), heads.len);
     try testing.expectEqual(tagRoot(1), heads[0].root);
+}
 
-    // A justified checkpoint standing on an invalidated payload has no head.
+test "getHead fails when the justified block stands on an invalidated payload" {
+    var store = try invalidatedThroughMergeStore();
+    defer store.deinit();
     store.justified_checkpoint.root = tagRoot(0x20);
     store.head_cache.dirty = true;
+
     try testing.expectError(error.InvalidJustifiedPayload, store.getHead());
-    // A block on an invalidated payload is rejected for its parent before the head fails.
+}
+
+test "onBlockSummary rejects a block on an invalidated payload before the head fails" {
+    var store = try invalidatedThroughMergeStore();
+    defer store.deinit();
+    store.justified_checkpoint.root = tagRoot(0x20);
+    store.head_cache.dirty = true;
+
     try testing.expectError(error.ParentPayloadInvalid, store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x30, .slot = 3 })));
 }
 
-test "optimistic sync: Gloas empty links skip the parent's own payload" {
-    const allocator = testing.allocator;
-    const config_mod = @import("config");
-    const chain_config = config_mod.mainnet.chain_config.merge(.{
-        .ALTAIR_FORK_EPOCH = 0,
-        .BELLATRIX_FORK_EPOCH = 0,
-        .CAPELLA_FORK_EPOCH = 0,
-        .DENEB_FORK_EPOCH = 0,
-        .ELECTRA_FORK_EPOCH = 0,
-        .FULU_FORK_EPOCH = 0,
-        .GLOAS_FORK_EPOCH = 0,
-    });
-    const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
-    var store = try Store.initFromSummary(allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
-    defer store.deinit();
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
-    try store.onTick(store.slotStartMs(8));
-    // 0x20 extends the anchor's payload (full link); 0x21 extends the anchor's payload
-    // too, hanging off 0x20's empty node, so 0x20's own payload is not below it.
+/// 0x20 extends the anchor's payload (full link); 0x21 extends the anchor's payload too,
+/// hanging off 0x20's empty node, so 0x20's own payload is not below it.
+fn emptyLinkStore(config: *const BeaconConfig) !Store {
+    var store = try gloasAnchorStore(config);
+    errdefer store.deinit();
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x21, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 1 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x21), .syncing, null);
+    return store;
+}
+
+test "executionStatus of a block on a Gloas empty link skips the parent's own payload" {
+    const config = gloasConfig();
+    var store = try emptyLinkStore(&config);
+    defer store.deinit();
 
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(fullOf(&store, 1)));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x20)));
@@ -1141,41 +1523,63 @@ test "optimistic sync: Gloas empty links skip the parent's own payload" {
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x21)));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(fullOf(&store, 0x21)));
     try testing.expect(!try store.isOptimistic(pendingOf(&store, 0x21)));
+}
 
-    // Invalidating 0x21's payload down to the anchor's leaves 0x20's payload alone.
+test "onPayloadInvalid on a payload over a Gloas empty link leaves the parent's own payload alone" {
+    const config = gloasConfig();
+    var store = try emptyLinkStore(&config);
+    defer store.deinit();
+
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x21), tagHash(0x21), tagHash(1), .child_payload));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(fullOf(&store, 0x21)));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x21)));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(fullOf(&store, 0x20)));
+}
+
+test "onBlockSummary rejects a Gloas block building on an invalidated payload" {
+    const config = gloasConfig();
+    var store = try emptyLinkStore(&config);
+    defer store.deinit();
+    _ = try store.onPayloadInvalid(tagRoot(0x21), tagHash(0x21), tagHash(1), .child_payload);
+
     try testing.expectError(error.ParentPayloadInvalid, store.onBlockSummary(optimisticSummary(.{ .tag = 0x22, .parent = 0x21, .slot = 3, .fork = .gloas, .bid_parent = 0x21 })));
+}
+
+test "onPayloadValid on the parent's payload leaves an invalidated payload over an empty link invalid" {
+    const config = gloasConfig();
+    var store = try emptyLinkStore(&config);
+    defer store.deinit();
+    _ = try store.onPayloadInvalid(tagRoot(0x21), tagHash(0x21), tagHash(1), .child_payload);
 
     try testing.expectEqual(VerdictResult.applied, store.onPayloadValid(tagHash(0x20)));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(fullOf(&store, 0x20)));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(fullOf(&store, 0x21)));
 }
 
-test "optimistic sync: a valid envelope over an invalidated payload returns PayloadInvalidToValid" {
-    const config_mod = @import("config");
-    const chain_config = config_mod.mainnet.chain_config.merge(.{
-        .ALTAIR_FORK_EPOCH = 0,
-        .BELLATRIX_FORK_EPOCH = 0,
-        .CAPELLA_FORK_EPOCH = 0,
-        .DENEB_FORK_EPOCH = 0,
-        .ELECTRA_FORK_EPOCH = 0,
-        .FULU_FORK_EPOCH = 0,
-        .GLOAS_FORK_EPOCH = 0,
-    });
-    const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
-    var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
-    defer store.deinit();
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
-    try store.onTick(store.slotStartMs(8));
+/// 0x20 with a syncing payload on the anchor, and 0x21 on 0x20's payload before its envelope.
+fn awaitingEnvelopeStore(config: *const BeaconConfig) !Store {
+    var store = try gloasAnchorStore(config);
+    errdefer store.deinit();
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x21, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
+    return store;
+}
+
+test "onPayloadInvalid rejects a forkchoiceUpdated verdict for a Gloas block before its envelope" {
+    const config = gloasConfig();
+    var store = try awaitingEnvelopeStore(&config);
+    defer store.deinit();
+
     // 0x21 has no full node before its envelope arrives.
     try testing.expectError(error.UnknownBlock, store.onPayloadInvalid(tagRoot(0x21), tagHash(0x21), null, .from_block));
     try testing.expectError(error.UnknownBlock, store.onPayloadInvalid(tagRoot(0x21), tagHash(0x77), null, .from_block));
+}
+
+test "onExecutionPayloadEnvelope rejects a valid payload for a block on an invalidated payload" {
+    const config = gloasConfig();
+    var store = try awaitingEnvelopeStore(&config);
+    defer store.deinit();
     // The envelope of 0x21 is rejected with a latest valid hash below its parent's payload.
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x20), tagHash(0x20), tagHash(1), .child_payload));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x21)));
@@ -1186,134 +1590,128 @@ test "optimistic sync: a valid envelope over an invalidated payload returns Payl
     try testing.expect(!store.isPayloadVerified(block));
 }
 
-test "optimistic sync: a Gloas from_block verdict starts at the node its hash names" {
-    const allocator = testing.allocator;
-    const config_mod = @import("config");
-    const chain_config = config_mod.mainnet.chain_config.merge(.{
-        .ALTAIR_FORK_EPOCH = 0,
-        .BELLATRIX_FORK_EPOCH = 0,
-        .CAPELLA_FORK_EPOCH = 0,
-        .DENEB_FORK_EPOCH = 0,
-        .ELECTRA_FORK_EPOCH = 0,
-        .FULU_FORK_EPOCH = 0,
-        .GLOAS_FORK_EPOCH = 0,
-    });
-    const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
-    const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas });
+test "onPayloadInvalid starts a Gloas forkchoiceUpdated walk at the node its hash names" {
+    const config = gloasConfig();
+    var store = try awaitingEnvelopeStore(&config);
+    defer store.deinit();
 
     // The bid's parent hash names 0x21's empty node, which stands on 0x20's payload.
-    var store = try Store.initFromSummary(allocator, &config, 0, anchor, anchor.slot, Provider.stateProvider());
-    defer store.deinit();
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
-    try store.onTick(store.slotStartMs(8));
-    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
-    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x21, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x21), tagHash(0x20), null, .from_block));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(fullOf(&store, 0x20)));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x20)));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x21)));
     try testing.expectEqual(.syncing, store.ownPayloadStatus(store.blockIndex(tagRoot(0x21)).?));
+}
 
-    // A Gloas justified block's own payload is not in the checkpoint: its pending node stays the head.
-    var justified = try Store.initFromSummary(allocator, &config, 0, anchor, anchor.slot, Provider.stateProvider());
-    defer justified.deinit();
-    try justified.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
-    try justified.onTick(justified.slotStartMs(8));
-    try justified.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
-    try justified.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
-    justified.justified_checkpoint.root = tagRoot(0x20);
-    try testing.expectEqual(VerdictResult.applied, try justified.onPayloadInvalid(tagRoot(0x20), tagHash(0x20), null, .from_block));
-    try testing.expectEqual(ExecutionStatus.invalid, try justified.executionStatus(fullOf(&justified, 0x20)));
-    try testing.expectEqual(ExecutionStatus.valid, try justified.executionStatus(pendingOf(&justified, 0x20)));
-    const head = try justified.getHead();
-    try testing.expectEqual(justified.blockIndex(tagRoot(0x20)).?, head.block);
+test "getHead keeps a Gloas justified block off FULL when its own payload is invalidated" {
+    const config = gloasConfig();
+    var store = try gloasAnchorStore(&config);
+    defer store.deinit();
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
+    store.justified_checkpoint.root = tagRoot(0x20);
+
+    // A Gloas justified block's own payload is not in the checkpoint.
+    try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x20), tagHash(0x20), null, .from_block));
+    try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(fullOf(&store, 0x20)));
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x20)));
+    const head = try store.getHead();
+    try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, head.block);
     try testing.expect(head.payload_status != .full);
 }
 
-test "get_ancestor: a Gloas walk takes each link's payload status from the child" {
-    const allocator = testing.allocator;
-    const config_mod = @import("config");
-    const chain_config = config_mod.mainnet.chain_config.merge(.{
-        .ALTAIR_FORK_EPOCH = 0,
-        .BELLATRIX_FORK_EPOCH = 0,
-        .CAPELLA_FORK_EPOCH = 0,
-        .DENEB_FORK_EPOCH = 0,
-        .ELECTRA_FORK_EPOCH = 0,
-        .FULU_FORK_EPOCH = 0,
-        .GLOAS_FORK_EPOCH = 0,
-    });
-    const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
-    var store = try Store.initFromSummary(allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
+test "getAncestor takes each Gloas link's payload status from the child" {
+    const config = gloasConfig();
+    var store = try gloasAnchorStore(&config);
     defer store.deinit();
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
-    try store.onTick(store.slotStartMs(8));
     // 0x20 builds on the anchor's payload, 0x21 on 0x20 without 0x20's payload.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x21, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 1 }));
 
-    try testing.expectEqual(store_mod.ForkChoiceNode{ .block = store.blockIndex(tagRoot(0x20)).?, .payload_status = .empty }, store.getAncestor(pendingOf(&store, 0x21), 1));
+    try testing.expectEqual(emptyOf(&store, 0x20), store.getAncestor(pendingOf(&store, 0x21), 1));
     try testing.expectEqual(fullOf(&store, 1), store.getAncestor(pendingOf(&store, 0x21), 0));
 }
 
-test "get_ancestor: the anchor from its block's slot on, null before it" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    const block_slot = 2 * preset.SLOTS_PER_EPOCH - 1;
-    // The epoch 2 checkpoint state, whose latest block is from the slot before.
-    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = block_slot, .status = .pre_merge }), 2 * preset.SLOTS_PER_EPOCH, Provider.stateProvider());
-    defer store.deinit();
+const skipped_anchor_block_slot = 2 * preset.SLOTS_PER_EPOCH - 1;
+
+/// The epoch 2 checkpoint state, whose latest block is from the slot before, and a
+/// child of it imported in its own slot.
+fn skippedSlotAnchorStore() !Store {
+    var store = try Store.initFromSummary(testing.allocator, &@import("config").mainnet.config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = skipped_anchor_block_slot, .status = .pre_merge }), 2 * preset.SLOTS_PER_EPOCH, Provider.stateProvider());
+    errdefer store.deinit();
     try store.onTick(store.slotStartMs(2 * preset.SLOTS_PER_EPOCH + 1));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 2, .parent = 1, .slot = 2 * preset.SLOTS_PER_EPOCH + 1, .status = .pre_merge }));
+    return store;
+}
+
+test "getAncestor returns the anchor from its block's slot on and null before it" {
+    var store = try skippedSlotAnchorStore();
+    defer store.deinit();
     const child = pendingOf(&store, 2);
 
-    try testing.expectEqual(pendingOf(&store, 1), store.getAncestor(child, block_slot));
-    try testing.expectEqual(@as(?store_mod.ForkChoiceNode, null), store.getAncestor(child, block_slot - 1));
+    try testing.expectEqual(pendingOf(&store, 1), store.getAncestor(child, skipped_anchor_block_slot));
+    try testing.expectEqual(@as(?store_mod.ForkChoiceNode, null), store.getAncestor(child, skipped_anchor_block_slot - 1));
+}
+
+test "getCheckpointBlock returns the anchor for its state's epoch and null before it" {
+    var store = try skippedSlotAnchorStore();
+    defer store.deinit();
+    const child = pendingOf(&store, 2);
+
     try testing.expectEqual(@as(?u32, 0), store.getCheckpointBlock(child.block, 2));
     try testing.expectEqual(@as(?u32, null), store.getCheckpointBlock(child.block, 1));
+}
+
+test "onBlockSummary boosts a timely block whose dependent roots are older than the store" {
+    var store = try skippedSlotAnchorStore();
+    defer store.deinit();
+
     // Both dependent roots are older than the store, a block every chain shares.
     try testing.expectEqualSlices(u8, &tagRoot(2), &store.proposer_boost_root);
 }
 
-test "optimistic sync: a valid import and a valid envelope validate the payloads below them" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
+test "onBlockSummary with a valid payload validates the payloads below it" {
+    var store = try lineStore();
     defer store.deinit();
-    try store.onTick(store.slotStartMs(8));
-    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
-    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2 }));
-    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x31, .parent = 0x30, .slot = 3, .status = .valid }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x32, .parent = 0x31, .slot = 4, .status = .valid }));
+
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x20)));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x30)));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x31)));
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x32)));
     try testing.expectEqual(ExecutionStatus.pre_merge, try store.executionStatus(pendingOf(&store, 1)));
-
-    const config_mod = @import("config");
-    const chain_config = config_mod.mainnet.chain_config.merge(.{
-        .ALTAIR_FORK_EPOCH = 0,
-        .BELLATRIX_FORK_EPOCH = 0,
-        .CAPELLA_FORK_EPOCH = 0,
-        .DENEB_FORK_EPOCH = 0,
-        .ELECTRA_FORK_EPOCH = 0,
-        .FULU_FORK_EPOCH = 0,
-        .GLOAS_FORK_EPOCH = 0,
-    });
-    const gloas_config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
-    var gloas = try Store.initFromSummary(allocator, &gloas_config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
-    defer gloas.deinit();
-    try gloas.onExecutionPayloadEnvelope(tagRoot(1), .syncing, null);
-    try gloas.onTick(gloas.slotStartMs(8));
-    try gloas.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
-    try gloas.onExecutionPayloadEnvelope(tagRoot(0x20), .valid, null);
-    try testing.expectEqual(ExecutionStatus.valid, try gloas.executionStatus(fullOf(&gloas, 1)));
-    try testing.expectEqual(ExecutionStatus.valid, try gloas.executionStatus(fullOf(&gloas, 0x20)));
-    // A later syncing verdict never downgrades a validated payload.
-    try gloas.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
-    try testing.expectEqual(ExecutionStatus.valid, try gloas.executionStatus(fullOf(&gloas, 0x20)));
 }
 
-fn gloasConfig() @import("config").BeaconConfig {
+/// A Gloas anchor with a syncing payload and 0x20 on it with a valid payload.
+fn validEnvelopeStore(config: *const BeaconConfig) !Store {
+    var store = try Store.initFromSummary(testing.allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
+    errdefer store.deinit();
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .syncing, null);
+    try store.onTick(store.slotStartMs(8));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .valid, null);
+    return store;
+}
+
+test "onExecutionPayloadEnvelope with a valid payload validates the payloads below it" {
+    const config = gloasConfig();
+    var store = try validEnvelopeStore(&config);
+    defer store.deinit();
+
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(fullOf(&store, 1)));
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(fullOf(&store, 0x20)));
+}
+
+test "onExecutionPayloadEnvelope never downgrades a validated payload to syncing" {
+    const config = gloasConfig();
+    var store = try validEnvelopeStore(&config);
+    defer store.deinit();
+
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(fullOf(&store, 0x20)));
+}
+
+fn gloasConfig() BeaconConfig {
     const config_mod = @import("config");
     const chain_config = config_mod.mainnet.chain_config.merge(.{
         .ALTAIR_FORK_EPOCH = 0,
@@ -1329,7 +1727,7 @@ fn gloasConfig() @import("config").BeaconConfig {
 
 /// Anchor 1 with a valid payload. 0x20 and 0x30 extend it with syncing payloads, 0x40 is a
 /// sibling of 0x20 with a syncing payload, and 0x41 on 0x40 only bids for 0x30's payload.
-fn bidOnlyStore(allocator: std.mem.Allocator, config: *const @import("config").BeaconConfig) !Store {
+fn bidOnlyStore(allocator: std.mem.Allocator, config: *const BeaconConfig) !Store {
     var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
     errdefer store.deinit();
     try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
@@ -1372,7 +1770,7 @@ fn ownStatus(store: *const Store, tag: u8) ExecutionStatus {
     return store.ownPayloadStatus(store.blockIndex(tagRoot(tag)).?);
 }
 
-test "optimistic sync: VALID skips a block that only bids for the payload" {
+test "onPayloadValid skips a block that only bids for the payload" {
     const config = gloasConfig();
     var store = try bidOnlyStore(testing.allocator, &config);
     defer store.deinit();
@@ -1383,6 +1781,14 @@ test "optimistic sync: VALID skips a block that only bids for the payload" {
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(fullOf(&store, 0x40)));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x41)));
     try testing.expect(!store.isPayloadVerified(store.blockIndex(tagRoot(0x41)).?));
+    try expectPayloadsConsistent(&store);
+}
+
+test "onPayloadInvalid invalidates a bid-only block standing on the invalidated payload" {
+    const config = gloasConfig();
+    var store = try bidOnlyStore(testing.allocator, &config);
+    defer store.deinit();
+    _ = store.onPayloadValid(tagHash(0x30));
 
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x40), tagHash(0x40), tagHash(1), .from_block));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(fullOf(&store, 0x40)));
@@ -1390,7 +1796,7 @@ test "optimistic sync: VALID skips a block that only bids for the payload" {
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: an invalid payload below a bid does not stop VALID of the bid's payload" {
+test "onPayloadValid validates a bid's payload despite an invalid payload below the bid" {
     const config = gloasConfig();
     var store = try bidOnlyStore(testing.allocator, &config);
     defer store.deinit();
@@ -1402,7 +1808,7 @@ test "optimistic sync: an invalid payload below a bid does not stop VALID of the
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: VALID for a hash only in a bid has no payload to validate" {
+test "onPayloadValid has no payload to validate for a hash only in a bid" {
     const config = gloasConfig();
     var store = try bidOnlyStore(testing.allocator, &config);
     defer store.deinit();
@@ -1415,7 +1821,7 @@ test "optimistic sync: VALID for a hash only in a bid has no payload to validate
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: an envelope delivering an invalidated payload returns PayloadInvalidToValid" {
+test "onExecutionPayloadEnvelope rejects an envelope delivering an invalidated payload" {
     const config = gloasConfig();
     var store = try bidOnlyStore(testing.allocator, &config);
     defer store.deinit();
@@ -1432,32 +1838,54 @@ test "optimistic sync: an envelope delivering an invalidated payload returns Pay
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: every block delivering a payload takes a valid verdict on it" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
-    defer store.deinit();
-    try store.onTick(store.slotStartMs(8));
+/// 0x30 and 0x31 deliver the same payload on 0x20; 0x31 is imported with it valid.
+fn sharedValidPayloadStore() !Store {
+    var store = try preMergeAnchorStore();
+    errdefer store.deinit();
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2 }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x31, .parent = 0x20, .slot = 2, .payload = 0x30, .status = .valid }));
+    return store;
+}
+
+test "onBlockSummary with a valid payload validates every block delivering it" {
+    var store = try sharedValidPayloadStore();
+    defer store.deinit();
+
     try testing.expectEqual(ExecutionStatus.valid, ownStatus(&store, 0x30));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x30)));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x20)));
+    try expectPayloadsConsistent(&store);
+}
 
+test "onBlockSummary with a valid child validates every block delivering the child's parent payload" {
+    var store = try sharedValidPayloadStore();
+    defer store.deinit();
     // A valid child of 0x40 validates 0x41, which delivers the same payload.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x20, .slot = 3 }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x41, .parent = 0x20, .slot = 3, .payload = 0x40 }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x50, .parent = 0x40, .slot = 4, .status = .valid }));
+
     try testing.expectEqual(ExecutionStatus.valid, ownStatus(&store, 0x41));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x41)));
     try expectPayloadsConsistent(&store);
+}
 
-    // An INVALID verdict whose walk reaches the shared valid payload: a forkchoiceUpdated
-    // verdict falls back to the head's own payload, a newPayload verdict contradicts it.
+test "onPayloadInvalid reports a contradiction when a rejected child payload's walk reaches a shared valid payload" {
+    var store = try sharedValidPayloadStore();
+    defer store.deinit();
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x60, .parent = 0x30, .slot = 5 }));
+
     try testing.expectEqual(VerdictResult.contradiction, try store.onPayloadInvalid(tagRoot(0x60), tagHash(0x60), tagHash(0x20), .child_payload));
     try testing.expectEqual(ExecutionStatus.syncing, ownStatus(&store, 0x60));
+    try expectPayloadsConsistent(&store);
+}
+
+test "onPayloadInvalid invalidates only the head's own payload when a forkchoiceUpdated walk reaches a shared valid payload" {
+    var store = try sharedValidPayloadStore();
+    defer store.deinit();
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x60, .parent = 0x30, .slot = 5 }));
+
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x60), tagHash(0x60), tagHash(0x20), .from_block));
     try testing.expectEqual(ExecutionStatus.invalid, ownStatus(&store, 0x60));
     try testing.expectEqual(ExecutionStatus.valid, ownStatus(&store, 0x30));
@@ -1465,7 +1893,7 @@ test "optimistic sync: every block delivering a payload takes a valid verdict on
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: a valid envelope validates every block delivering its payload" {
+test "onExecutionPayloadEnvelope with a valid payload validates every block delivering it" {
     const config = gloasConfig();
     var store = try bidOnlyStore(testing.allocator, &config);
     defer store.deinit();
@@ -1480,12 +1908,9 @@ test "optimistic sync: a valid envelope validates every block delivering its pay
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: a block delivering an invalidated payload is rejected" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
+test "onBlockSummary rejects a block delivering an invalidated payload" {
+    var store = try preMergeAnchorStore();
     defer store.deinit();
-    try store.onTick(store.slotStartMs(8));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2 }));
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x30), tagHash(0x30), tagHash(0x20), .from_block));
@@ -1496,7 +1921,7 @@ test "optimistic sync: a block delivering an invalidated payload is rejected" {
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: an envelope delivering a payload on another parent payload is rejected" {
+test "onExecutionPayloadEnvelope rejects a payload delivered on another parent payload" {
     const config = gloasConfig();
     var store = try bidOnlyStore(testing.allocator, &config);
     defer store.deinit();
@@ -1507,12 +1932,9 @@ test "optimistic sync: an envelope delivering a payload on another parent payloa
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: an envelope for a pre-Gloas block is rejected" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
+test "onExecutionPayloadEnvelope rejects an envelope for a pre-Gloas block" {
+    var store = try preMergeAnchorStore();
     defer store.deinit();
-    try store.onTick(store.slotStartMs(8));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
 
     try testing.expectError(error.PreGloasBlock, store.onExecutionPayloadEnvelope(tagRoot(0x20), .valid, null));
@@ -1520,60 +1942,107 @@ test "optimistic sync: an envelope for a pre-Gloas block is rejected" {
     try testing.expect(!store.isPayloadVerified(store.blockIndex(tagRoot(0x20)).?));
 }
 
-test "optimistic sync: a valid walk stops at a pre-merge block and leaves the root's base" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0 }), 0, Provider.stateProvider());
-    defer store.deinit();
+/// An anchor with a syncing payload, pruned away below 0x20 so its status becomes the root's base status.
+fn prunedSyncingAnchorStore() !Store {
+    var store = try Store.initFromSummary(testing.allocator, &@import("config").mainnet.config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0 }), 0, Provider.stateProvider());
+    errdefer store.deinit();
     try store.onTick(store.slotStartMs(8));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
     store.finalized_checkpoint = .{ .epoch = 1, .root = tagRoot(0x20) };
     store.justified_checkpoint = store.finalized_checkpoint;
     try testing.expectEqual(@as(usize, 1), try store.prune());
-    try testing.expectEqual(ExecutionStatus.syncing, store.root_base_status);
+    return store;
+}
 
+test "prune keeps a dropped anchor's syncing payload as the root's base status" {
+    var store = try prunedSyncingAnchorStore();
+    defer store.deinit();
+
+    try testing.expectEqual(ExecutionStatus.syncing, store.root_base_status);
+}
+
+test "onPayloadValid stops at a pre-merge block and leaves the root's base status" {
+    var store = try prunedSyncingAnchorStore();
+    defer store.deinit();
     try store.onTick(store.slotStartMs(preset.SLOTS_PER_EPOCH + 2));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = preset.SLOTS_PER_EPOCH + 1, .status = .pre_merge }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x30, .slot = preset.SLOTS_PER_EPOCH + 2 }));
+
     try testing.expectEqual(VerdictResult.applied, store.onPayloadValid(tagHash(0x40)));
     try testing.expectEqual(ExecutionStatus.valid, ownStatus(&store, 0x40));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x20)));
     try testing.expectEqual(ExecutionStatus.syncing, store.root_base_status);
 }
 
-test "optimistic sync: a Gloas anchor stands on a syncing payload until the engine judges it" {
-    const config = gloasConfig();
-    var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas, .bid_parent = 5 }), 0, Provider.stateProvider());
-    defer store.deinit();
-    const empty: store_mod.ForkChoiceNode = .{ .block = 0, .payload_status = .empty };
-    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 1)));
-    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(empty));
-
-    try testing.expectEqual(VerdictResult.unknown_lvh, store.onPayloadValid(tagHash(6)));
-    try testing.expectEqual(VerdictResult.applied, store.onPayloadValid(tagHash(5)));
-    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 1)));
-    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(empty));
-    try testing.expectEqual(VerdictResult.unknown_lvh, store.onPayloadValid(tagHash(5)));
-
-    var enveloped = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas, .bid_parent = 5 }), 0, Provider.stateProvider());
-    defer enveloped.deinit();
-    try enveloped.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
-    try testing.expectEqual(ExecutionStatus.valid, try enveloped.executionStatus(empty));
+/// A Gloas anchor whose bid builds on payload 5, before the engine judges it.
+fn gloasBidAnchorStore(config: *const BeaconConfig) !Store {
+    return Store.initFromSummary(testing.allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas, .bid_parent = 5 }), 0, Provider.stateProvider());
 }
 
-test "optimistic sync: pruning drops payloads no kept block delivers" {
+test "onPayloadValid validates the payload a Gloas anchor stands on by its bid's parent hash" {
     const config = gloasConfig();
-    var store = try bidOnlyStore(testing.allocator, &config);
+    var store = try gloasBidAnchorStore(&config);
     defer store.deinit();
-    try testing.expectEqual(@as(usize, 4), store.payloads.len);
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 1)));
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(emptyOf(&store, 1)));
 
+    try testing.expectEqual(VerdictResult.applied, store.onPayloadValid(tagHash(5)));
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 1)));
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(emptyOf(&store, 1)));
+}
+
+test "onPayloadValid reports unknown_lvh for a hash a Gloas anchor does not stand on" {
+    const config = gloasConfig();
+    var store = try gloasBidAnchorStore(&config);
+    defer store.deinit();
+
+    try testing.expectEqual(VerdictResult.unknown_lvh, store.onPayloadValid(tagHash(6)));
+}
+
+test "onPayloadValid reports unknown_lvh for a Gloas anchor's parent payload once it is validated" {
+    const config = gloasConfig();
+    var store = try gloasBidAnchorStore(&config);
+    defer store.deinit();
+    _ = store.onPayloadValid(tagHash(5));
+
+    try testing.expectEqual(VerdictResult.unknown_lvh, store.onPayloadValid(tagHash(5)));
+}
+
+test "onExecutionPayloadEnvelope with a valid payload validates a Gloas anchor's empty node" {
+    const config = gloasConfig();
+    var store = try gloasBidAnchorStore(&config);
+    defer store.deinit();
+
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(emptyOf(&store, 1)));
+}
+
+/// `bidOnlyStore` finalized at 0x20, which drops the anchor and the 0x40 branch.
+fn prunedBidOnlyStore(config: *const BeaconConfig) !Store {
+    var store = try bidOnlyStore(testing.allocator, config);
+    errdefer store.deinit();
+    try testing.expectEqual(@as(usize, 4), store.payloads.len);
     store.finalized_checkpoint = .{ .epoch = 1, .root = tagRoot(0x20) };
     store.justified_checkpoint = store.finalized_checkpoint;
     try testing.expectEqual(@as(usize, 3), try store.prune());
+    return store;
+}
+
+test "prune drops the payloads no kept block delivers" {
+    const config = gloasConfig();
+    var store = try prunedBidOnlyStore(&config);
+    defer store.deinit();
+
     try testing.expectEqual(@as(usize, 2), store.payloads.len);
     try expectPayloadsConsistent(&store);
     try testing.expectEqual(VerdictResult.unknown_lvh, store.onPayloadValid(tagHash(1)));
     try testing.expectEqual(VerdictResult.unknown_lvh, store.onPayloadValid(tagHash(0x40)));
+}
+
+test "prune makes a kept payload stand on the store's base" {
+    const config = gloasConfig();
+    var store = try prunedBidOnlyStore(&config);
+    defer store.deinit();
 
     // 0x20's payload now stands on the dropped anchor's, the store's base.
     try store.onTick(store.slotStartMs(preset.SLOTS_PER_EPOCH + 1));
@@ -1585,12 +2054,9 @@ test "optimistic sync: pruning drops payloads no kept block delivers" {
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: a block delivering a payload on another parent payload is rejected" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
+test "onBlockSummary rejects a block delivering a payload on another parent payload" {
+    var store = try preMergeAnchorStore();
     defer store.deinit();
-    try store.onTick(store.slotStartMs(8));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x21, .parent = 1, .slot = 1 }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2 }));
@@ -1599,18 +2065,22 @@ test "optimistic sync: a block delivering a payload on another parent payload is
     try testing.expect(!store.hasBlock(tagRoot(0x31)));
 }
 
-test "optimistic sync: a payload delivered under a zero hash is its block's alone" {
-    const config = gloasConfig();
-    var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
-    defer store.deinit();
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
-    try store.onTick(store.slotStartMs(8));
-    // 0x20 and 0x40 deliver payloads under a zero hash; 0x30 builds on 0x20's.
+/// 0x20 and 0x40 deliver payloads under a zero hash; 0x30 builds on 0x20's.
+fn zeroHashStore(config: *const BeaconConfig) !Store {
+    var store = try gloasAnchorStore(config);
+    errdefer store.deinit();
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1, .status = .pre_merge }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1, .status = .pre_merge }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x40), .syncing, null);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .status = .pre_merge }));
+    return store;
+}
+
+test "onExecutionPayloadEnvelope validates a payload under a zero hash only for the block delivering it" {
+    const config = gloasConfig();
+    var store = try zeroHashStore(&config);
+    defer store.deinit();
     try testing.expect(store.isPayloadVerified(store.blockIndex(tagRoot(0x20)).?));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(fullOf(&store, 0x20)));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x30)));
@@ -1619,10 +2089,16 @@ test "optimistic sync: a payload delivered under a zero hash is its block's alon
     try testing.expectEqual(ExecutionStatus.valid, ownStatus(&store, 0x20));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(fullOf(&store, 0x30)));
     try testing.expectEqual(ExecutionStatus.syncing, ownStatus(&store, 0x40));
+}
 
-    // Invalidating one payload under a zero hash leaves the other alone.
+test "onPayloadInvalid invalidates one payload under a zero hash and leaves the others" {
+    const config = gloasConfig();
+    var store = try zeroHashStore(&config);
+    defer store.deinit();
+    try store.onExecutionPayloadEnvelope(tagRoot(0x30), .valid, null);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x41, .parent = 0x40, .slot = 2, .fork = .gloas, .status = .pre_merge }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x41), .syncing, null);
+
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x41), ZERO, null, .from_block));
     try testing.expectEqual(ExecutionStatus.invalid, ownStatus(&store, 0x41));
     try testing.expectEqual(ExecutionStatus.syncing, ownStatus(&store, 0x40));
@@ -1630,75 +2106,109 @@ test "optimistic sync: a payload delivered under a zero hash is its block's alon
     try expectPayloadsConsistent(&store);
 }
 
-test "queued votes: a vote for the current slot lands on the next tick" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
-    defer store.deinit();
-    const target: Checkpoint = .{ .epoch = 0, .root = tagRoot(1) };
-    // Blocks from a past slot, so no proposer boost: ties break on the higher root.
+const queued_target: Checkpoint = .{ .epoch = 0, .root = tagRoot(1) };
+
+/// Siblings 0x20 and 0x30 at slot 1, with the clock at slot 2. Blocks from a past slot get
+/// no proposer boost, so ties break on the higher root, 0x30.
+fn queuedVotesStore() !Store {
+    var store = try Store.initFromSummary(testing.allocator, &@import("config").mainnet.config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
+    errdefer store.deinit();
     try store.onTick(store.slotStartMs(2));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .status = .pre_merge }));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 1, .slot = 1, .status = .pre_merge }));
-    const low = store.blockIndex(tagRoot(0x20)).?;
-    const high = store.blockIndex(tagRoot(0x30)).?;
-    try testing.expectEqual(high, (try store.getHead()).block);
+    try testing.expectEqual(store.blockIndex(tagRoot(0x30)).?, (try store.getHead()).block);
+    return store;
+}
 
-    // Validator 0 votes for the lower root in its own slot: queued, not counted.
-    var v0 = [_]u64{0};
-    var vote_low = indexedAttestation(&v0, 2, tagRoot(0x20), target);
-    try store.onAttestation(.{ .electra = &vote_low }, false);
+test "onAttestation queues a vote for the current slot without counting it" {
+    var store = try queuedVotesStore();
+    defer store.deinit();
+
+    var voter = [_]u64{0};
+    var vote = indexedAttestation(&voter, 2, tagRoot(0x20), queued_target);
+    try store.onAttestation(.{ .electra = &vote }, false);
     try testing.expectEqual(@as(?store_mod.LatestMessage, null), store.latestMessage(0));
     try testing.expectEqual(@as(usize, 1), store.queuedVoteCount());
-    try testing.expectEqual(high, (try store.getHead()).block);
-    // A second vote in the same slot does not replace the first.
-    var vote_high = indexedAttestation(&v0, 2, tagRoot(0x30), target);
-    try store.onAttestation(.{ .electra = &vote_high }, false);
+    try testing.expectEqual(store.blockIndex(tagRoot(0x30)).?, (try store.getHead()).block);
+}
+
+test "onTick applies a queued vote once its slot is past" {
+    var store = try queuedVotesStore();
+    defer store.deinit();
+    var voter = [_]u64{0};
+    var vote = indexedAttestation(&voter, 2, tagRoot(0x20), queued_target);
+    try store.onAttestation(.{ .electra = &vote }, false);
 
     try store.onTick(store.slotStartMs(3));
+    const low = store.blockIndex(tagRoot(0x20)).?;
     try testing.expectEqual(@as(usize, 0), store.queuedVoteCount());
     try testing.expectEqual(low, store.latestMessage(0).?.block);
     try testing.expectEqual(low, (try store.getHead()).block);
+}
 
-    // A validator slashed after queueing is skipped at the drain.
-    var v1 = [_]u64{1};
-    var vote_1 = indexedAttestation(&v1, 3, tagRoot(0x30), target);
-    try store.onAttestation(.{ .electra = &vote_1 }, false);
-    try store.equivocating_indices.resize(allocator, 2, false);
+test "onAttestation keeps the first queued vote of a slot" {
+    var store = try queuedVotesStore();
+    defer store.deinit();
+    var voter = [_]u64{0};
+    var first = indexedAttestation(&voter, 2, tagRoot(0x20), queued_target);
+    try store.onAttestation(.{ .electra = &first }, false);
+
+    var second = indexedAttestation(&voter, 2, tagRoot(0x30), queued_target);
+    try store.onAttestation(.{ .electra = &second }, false);
+    try store.onTick(store.slotStartMs(3));
+    try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, store.latestMessage(0).?.block);
+}
+
+test "onTick skips the queued vote of a validator slashed after queueing" {
+    var store = try queuedVotesStore();
+    defer store.deinit();
+    var voter = [_]u64{1};
+    var vote = indexedAttestation(&voter, 2, tagRoot(0x30), queued_target);
+    try store.onAttestation(.{ .electra = &vote }, false);
+
+    try store.equivocating_indices.resize(testing.allocator, 2, false);
     store.equivocating_indices.set(1);
-    try store.onTick(store.slotStartMs(4));
+    try store.onTick(store.slotStartMs(3));
     try testing.expectEqual(@as(?store_mod.LatestMessage, null), store.latestMessage(1));
+}
 
-    // A vote for the next slot waits one more tick.
-    var v2 = [_]u64{2};
-    var vote_2 = indexedAttestation(&v2, 5, tagRoot(0x30), target);
-    try store.onAttestation(.{ .electra = &vote_2 }, false);
-    // A vote for the current slot lands on the next tick, which validator 2's vote waits
-    // through. Its validator index grows the per-validator arrays while validator 2 is queued.
-    var v200 = [_]u64{200};
-    var vote_200 = indexedAttestation(&v200, 4, tagRoot(0x20), target);
-    try store.onAttestation(.{ .electra = &vote_200 }, false);
+test "onTick holds a vote for the next slot while applying the current slot's votes" {
+    var store = try queuedVotesStore();
+    defer store.deinit();
+    // Validator 2 is first in the queue with a vote for the next slot.
+    var next_voter = [_]u64{2};
+    var next_slot = indexedAttestation(&next_voter, 3, tagRoot(0x30), queued_target);
+    try store.onAttestation(.{ .electra = &next_slot }, false);
+    // Validator 200's index grows the per-validator arrays while validator 2 is queued.
+    var current_voter = [_]u64{200};
+    var current_slot = indexedAttestation(&current_voter, 2, tagRoot(0x20), queued_target);
+    try store.onAttestation(.{ .electra = &current_slot }, false);
     try testing.expectEqual(@as(usize, 2), store.queuedVoteCount());
-    try store.onTick(store.slotStartMs(5));
-    try testing.expectEqual(@as(?store_mod.LatestMessage, null), store.latestMessage(2));
-    try testing.expectEqual(low, store.latestMessage(200).?.block);
-    try testing.expectEqual(@as(usize, 1), store.queuedVoteCount());
-    try store.onTick(store.slotStartMs(6));
-    try testing.expectEqual(high, store.latestMessage(2).?.block);
 
-    // A queued vote for a block pruned before the drain lands as a slot-only message.
-    var v3 = [_]u64{3};
-    var vote_3 = indexedAttestation(&v3, 6, tagRoot(0x20), target);
-    try store.onAttestation(.{ .electra = &vote_3 }, false);
+    try store.onTick(store.slotStartMs(3));
+    try testing.expectEqual(@as(?store_mod.LatestMessage, null), store.latestMessage(2));
+    try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, store.latestMessage(200).?.block);
+    try testing.expectEqual(@as(usize, 1), store.queuedVoteCount());
+    try store.onTick(store.slotStartMs(4));
+    try testing.expectEqual(store.blockIndex(tagRoot(0x30)).?, store.latestMessage(2).?.block);
+}
+
+test "onTick applies a queued vote for a block pruned before the drain as a slot-only message" {
+    var store = try queuedVotesStore();
+    defer store.deinit();
+    var voter = [_]u64{3};
+    var vote = indexedAttestation(&voter, 2, tagRoot(0x20), queued_target);
+    try store.onAttestation(.{ .electra = &vote }, false);
     store.finalized_checkpoint = .{ .epoch = 0, .root = tagRoot(0x30) };
     store.justified_checkpoint = store.finalized_checkpoint;
     try testing.expectEqual(@as(usize, 2), try store.prune());
-    try store.onTick(store.slotStartMs(7));
+
+    try store.onTick(store.slotStartMs(3));
     try testing.expectEqual(NO_BLOCK, store.latestMessage(3).?.block);
-    try testing.expectEqual(@as(u64, 6), store.latestMessage(3).?.slot);
+    try testing.expectEqual(@as(u64, 2), store.latestMessage(3).?.slot);
 }
 
-test "get_head: a Gloas justified block with no viable node under it is the head as EMPTY" {
+test "getHead returns the justified EMPTY node when nothing under a Gloas justified block is viable" {
     const config = gloasConfig();
     var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
     defer store.deinit();
@@ -1714,47 +2224,44 @@ test "get_head: a Gloas justified block with no viable node under it is the head
     // too old for the current epoch 3: no leaf under 0x20 is viable.
     store.justified_checkpoint = .{ .epoch = 1, .root = tagRoot(0x20) };
     store.head_cache.dirty = true;
-    const head = try store.getHead();
-    try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, head.block);
-    try testing.expectEqual(store_mod.PayloadStatus.empty, head.payload_status);
+    try testing.expectEqual(emptyOf(&store, 0x20), try store.getHead());
 }
 
-test "optimistic sync: pruning keeps the status a Gloas root inherited from dropped ancestors" {
-    const allocator = testing.allocator;
-    const config_mod = @import("config");
-    const chain_config = config_mod.mainnet.chain_config.merge(.{
-        .ALTAIR_FORK_EPOCH = 0,
-        .BELLATRIX_FORK_EPOCH = 0,
-        .CAPELLA_FORK_EPOCH = 0,
-        .DENEB_FORK_EPOCH = 0,
-        .ELECTRA_FORK_EPOCH = 0,
-        .FULU_FORK_EPOCH = 0,
-        .GLOAS_FORK_EPOCH = 0,
-    });
-    const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
-    var store = try Store.initFromSummary(allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
-    defer store.deinit();
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
-    try store.onTick(store.slotStartMs(8));
-    // 0x20 and 0x30 extend the previous payload (full links); 0x30's payload is syncing.
+/// 0x20 and 0x30 extend the previous payload (full links) with syncing payloads; 0x40 hangs
+/// off 0x30's empty node, so it stands on 0x20's syncing payload. Finalizing 0x30 drops
+/// the anchor and 0x20.
+fn prunedSyncingAncestorsStore(config: *const BeaconConfig) !Store {
+    var store = try gloasAnchorStore(config);
+    errdefer store.deinit();
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x30), .syncing, null);
-    // 0x40 hangs off 0x30's empty node, so it stands on 0x20's syncing payload.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x30, .slot = 3, .fork = .gloas, .bid_parent = 0x20 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x40), .syncing, null);
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x30)));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x40)));
-
     store.finalized_checkpoint = .{ .epoch = 0, .root = tagRoot(0x30) };
     store.justified_checkpoint = store.finalized_checkpoint;
     try testing.expectEqual(@as(usize, 2), try store.prune());
+    return store;
+}
+
+test "prune keeps the syncing status a Gloas root inherited from dropped ancestors" {
+    const config = gloasConfig();
+    var store = try prunedSyncingAncestorsStore(&config);
+    defer store.deinit();
+
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x30)));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x40)));
     try testing.expect(try store.isOptimistic(pendingOf(&store, 0x40)));
+}
 
-    // Validating 0x40's payload validates the dropped ancestors' too.
+test "onPayloadValid validates the payloads of dropped ancestors below a kept block" {
+    const config = gloasConfig();
+    var store = try prunedSyncingAncestorsStore(&config);
+    defer store.deinit();
+
     try testing.expectEqual(VerdictResult.applied, store.onPayloadValid(tagHash(0x40)));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x30)));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(fullOf(&store, 0x40)));
@@ -1779,21 +2286,17 @@ fn unfinalizedSummary(block: OptimisticBlock) store_mod.BlockSummary {
     return summary;
 }
 
-test "unfinalized anchor: the store keeps the state's checkpoints and the anchor can be reorged" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
+/// A pre-merge unfinalized anchor on `unfinalized_ancestors`.
+fn unfinalizedAnchorStore() !Store {
     const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot, .status = .pre_merge });
-    var store = try Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider());
-    defer store.deinit();
+    return Store.initFromUnfinalizedSummary(testing.allocator, &@import("config").mainnet.config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider());
+}
 
-    try testing.expectEqual(@as(usize, 4), store.blockCount());
-    try testing.expectEqual(unfinalized_justified, store.justified_checkpoint);
-    try testing.expectEqual(unfinalized_finalized, store.finalized_checkpoint);
-    try testing.expectEqual(unfinalized_anchor_slot, store.currentSlot());
-    try testing.expectEqual(pendingOf(&store, 1), try store.getHead());
-    try testing.expectEqual(@as(usize, 0), try store.prune());
-
-    // A sibling of the anchor takes the head once it has the votes: the anchor is not final.
+/// `unfinalizedAnchorStore` with 0x20 on the anchor and its sibling 0x21 on 0x0b, where
+/// three votes make 0x21 the head.
+fn reorgedUnfinalizedAnchorStore() !Store {
+    var store = try unfinalizedAnchorStore();
+    errdefer store.deinit();
     try store.onTick(store.slotStartMs(unfinalized_anchor_slot + 2));
     try store.onBlockSummary(unfinalizedSummary(.{ .tag = 0x20, .parent = 1, .slot = unfinalized_anchor_slot + 1, .status = .pre_merge }));
     try store.onBlockSummary(unfinalizedSummary(.{ .tag = 0x21, .parent = 0x0b, .slot = unfinalized_anchor_slot + 1, .status = .pre_merge }));
@@ -1806,9 +2309,31 @@ test "unfinalized anchor: the store keeps the state's checkpoints and the anchor
         .target = .{ .epoch = 3, .root = unfinalized_justified.root },
     };
     try store.onAttestationData(&data, &voters, false);
-    try testing.expectEqual(pendingOf(&store, 0x21), try store.getHead());
+    return store;
+}
 
-    // Finality moves with the chain and prunes the ancestors below it.
+test "initFromUnfinalizedSummary keeps the state's checkpoints and the anchor's ancestors" {
+    var store = try unfinalizedAnchorStore();
+    defer store.deinit();
+
+    try testing.expectEqual(@as(usize, 4), store.blockCount());
+    try testing.expectEqual(unfinalized_justified, store.justified_checkpoint);
+    try testing.expectEqual(unfinalized_finalized, store.finalized_checkpoint);
+    try testing.expectEqual(unfinalized_anchor_slot, store.currentSlot());
+    try testing.expectEqual(pendingOf(&store, 1), try store.getHead());
+    try testing.expectEqual(@as(usize, 0), try store.prune());
+}
+
+test "getHead reorgs away from an unfinalized anchor once a sibling has the votes" {
+    var store = try reorgedUnfinalizedAnchorStore();
+    defer store.deinit();
+
+    try testing.expectEqual(pendingOf(&store, 0x21), try store.getHead());
+}
+
+test "prune drops an unfinalized anchor's ancestors once finality moves past them" {
+    var store = try reorgedUnfinalizedAnchorStore();
+    defer store.deinit();
     var finalizing = unfinalizedSummary(.{ .tag = 0x22, .parent = 0x21, .slot = unfinalized_anchor_slot + 2, .status = .pre_merge });
     finalizing.justified_checkpoint = .{ .epoch = 3, .root = tagRoot(0x21) };
     finalizing.finalized_checkpoint = unfinalized_justified;
@@ -1816,32 +2341,45 @@ test "unfinalized anchor: the store keeps the state's checkpoints and the anchor
     finalizing.unrealized_finalized_checkpoint = finalizing.finalized_checkpoint;
     try store.onBlockSummary(finalizing);
     try testing.expectEqual(unfinalized_justified, store.finalized_checkpoint);
+
     try testing.expectEqual(@as(usize, 1), try store.prune());
     try testing.expectEqual(@as(?store_mod.BlockIndex, 0), store.blockIndex(unfinalized_justified.root));
     try testing.expectEqual(pendingOf(&store, 0x22), try store.getHead());
 }
 
-test "unfinalized anchor: the chain can justify the checkpoint block of the anchor's epoch" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    const epoch_checkpoint: Checkpoint = .{ .epoch = 3, .root = tagRoot(0x0c) };
+const anchor_epoch_checkpoint: Checkpoint = .{ .epoch = 3, .root = tagRoot(0x0c) };
+
+/// An unfinalized anchor whose ancestors include the checkpoint block of its own epoch, and
+/// 0x20 on it carrying that checkpoint as justified.
+fn anchorEpochJustifiedStore() !Store {
     const ancestors = [_]store_mod.AnchorAncestor{
         unfinalized_ancestors[0],
         unfinalized_ancestors[1],
-        .{ .root = epoch_checkpoint.root, .slot = 3 * preset.SLOTS_PER_EPOCH },
+        .{ .root = anchor_epoch_checkpoint.root, .slot = 3 * preset.SLOTS_PER_EPOCH },
         unfinalized_ancestors[2],
     };
     const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot, .status = .pre_merge });
-    var store = try Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, &ancestors, Provider.stateProvider());
-    defer store.deinit();
-
+    var store = try Store.initFromUnfinalizedSummary(testing.allocator, &@import("config").mainnet.config, 0, anchor, anchor.slot, &ancestors, Provider.stateProvider());
+    errdefer store.deinit();
     try store.onTick(store.slotStartMs(unfinalized_anchor_slot + 2));
     var justifying = unfinalizedSummary(.{ .tag = 0x20, .parent = 1, .slot = unfinalized_anchor_slot + 1, .status = .pre_merge });
-    justifying.justified_checkpoint = epoch_checkpoint;
-    justifying.unrealized_justified_checkpoint = epoch_checkpoint;
+    justifying.justified_checkpoint = anchor_epoch_checkpoint;
+    justifying.unrealized_justified_checkpoint = anchor_epoch_checkpoint;
     try store.onBlockSummary(justifying);
-    try testing.expectEqual(epoch_checkpoint, store.justified_checkpoint);
+    return store;
+}
+
+test "onBlockSummary justifies the checkpoint block of an unfinalized anchor's epoch" {
+    var store = try anchorEpochJustifiedStore();
+    defer store.deinit();
+
+    try testing.expectEqual(anchor_epoch_checkpoint, store.justified_checkpoint);
     try testing.expectEqual(pendingOf(&store, 0x20), try store.getHead());
+}
+
+test "onAttestationData accepts a vote targeting the checkpoint block of an unfinalized anchor's epoch" {
+    var store = try anchorEpochJustifiedStore();
+    defer store.deinit();
 
     var voters = [_]u64{ 0, 1, 2 };
     const data: ct.phase0.AttestationData.Type = .{
@@ -1849,71 +2387,83 @@ test "unfinalized anchor: the chain can justify the checkpoint block of the anch
         .index = 0,
         .beacon_block_root = tagRoot(0x20),
         .source = unfinalized_justified,
-        .target = epoch_checkpoint,
+        .target = anchor_epoch_checkpoint,
     };
     try store.onAttestationData(&data, &voters, false);
+    try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, store.latestMessage(0).?.block);
     try testing.expectEqual(pendingOf(&store, 0x20), try store.getHead());
 }
 
-test "unfinalized anchor: ancestors must be ordered, distinct and hold both checkpoints" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    const provider = Provider.stateProvider();
+fn initUnfinalizedWithAncestors(ancestors: []const store_mod.AnchorAncestor) !Store {
     const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot, .status = .pre_merge });
+    return Store.initFromUnfinalizedSummary(testing.allocator, &@import("config").mainnet.config, 0, anchor, anchor.slot, ancestors, Provider.stateProvider());
+}
 
-    try testing.expectError(error.AnchorCheckpointNotAncestor, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, unfinalized_ancestors[0..1], provider));
-    try testing.expectError(error.AnchorCheckpointNotAncestor, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, unfinalized_ancestors[1..], provider));
+test "initFromUnfinalizedSummary rejects ancestors missing a checkpoint block" {
+    try testing.expectError(error.AnchorCheckpointNotAncestor, initUnfinalizedWithAncestors(unfinalized_ancestors[0..1]));
+    try testing.expectError(error.AnchorCheckpointNotAncestor, initUnfinalizedWithAncestors(unfinalized_ancestors[1..]));
+}
 
+test "initFromUnfinalizedSummary rejects a zero ancestor root" {
     var ancestors = unfinalized_ancestors;
     ancestors[2].root = ZERO;
-    try testing.expectError(error.InvalidAnchorAncestor, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, &ancestors, provider));
+    try testing.expectError(error.InvalidAnchorAncestor, initUnfinalizedWithAncestors(&ancestors));
+}
+
+test "initFromUnfinalizedSummary rejects a repeated ancestor root" {
+    var ancestors = unfinalized_ancestors;
     ancestors[2].root = ancestors[1].root;
-    try testing.expectError(error.InvalidAnchorAncestor, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, &ancestors, provider));
-    ancestors[2] = .{ .root = tagRoot(0x0b), .slot = ancestors[1].slot };
-    try testing.expectError(error.InvalidAnchorAncestor, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, &ancestors, provider));
+    try testing.expectError(error.InvalidAnchorAncestor, initUnfinalizedWithAncestors(&ancestors));
+}
+
+test "initFromUnfinalizedSummary rejects ancestors whose slots do not increase" {
+    var ancestors = unfinalized_ancestors;
+    ancestors[2].slot = ancestors[1].slot;
+    try testing.expectError(error.InvalidAnchorAncestor, initUnfinalizedWithAncestors(&ancestors));
+}
+
+test "initFromUnfinalizedSummary rejects an ancestor at the anchor's slot" {
+    var ancestors = unfinalized_ancestors;
     ancestors[2].slot = unfinalized_anchor_slot;
-    try testing.expectError(error.InvalidAnchorAncestor, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, &ancestors, provider));
+    try testing.expectError(error.InvalidAnchorAncestor, initUnfinalizedWithAncestors(&ancestors));
+}
 
+test "initFromUnfinalizedSummary rejects too many ancestors" {
     const too_many = unfinalized_ancestors ++ unfinalized_ancestors ++ unfinalized_ancestors;
-    try testing.expectError(error.TooManyAnchorAncestors, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, &too_many, provider));
+    try testing.expectError(error.TooManyAnchorAncestors, initUnfinalizedWithAncestors(&too_many));
 }
 
-test "unfinalized anchor: unrealized checkpoints must equal the realized ones" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    const provider = Provider.stateProvider();
-    const base = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot, .status = .pre_merge });
-
-    var anchor = base;
+test "initFromUnfinalizedSummary rejects an unrealized justified checkpoint that differs from the realized one" {
+    var anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot, .status = .pre_merge });
     anchor.unrealized_justified_checkpoint = .{ .epoch = 3, .root = tagRoot(0x0b) };
-    try testing.expectError(error.AnchorUnrealizedCheckpointMismatch, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, &unfinalized_ancestors, provider));
-
-    anchor = base;
-    anchor.unrealized_finalized_checkpoint = unfinalized_justified;
-    try testing.expectError(error.AnchorUnrealizedCheckpointMismatch, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, &unfinalized_ancestors, provider));
+    try testing.expectError(error.AnchorUnrealizedCheckpointMismatch, Store.initFromUnfinalizedSummary(testing.allocator, &@import("config").mainnet.config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider()));
 }
 
-test "unfinalized anchor: a Gloas anchor hangs from its ancestors' empty nodes" {
-    const allocator = testing.allocator;
-    const config_mod = @import("config");
-    const chain_config = config_mod.mainnet.chain_config.merge(.{
-        .ALTAIR_FORK_EPOCH = 0,
-        .BELLATRIX_FORK_EPOCH = 0,
-        .CAPELLA_FORK_EPOCH = 0,
-        .DENEB_FORK_EPOCH = 0,
-        .ELECTRA_FORK_EPOCH = 0,
-        .FULU_FORK_EPOCH = 0,
-        .GLOAS_FORK_EPOCH = 0,
-    });
-    const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
+test "initFromUnfinalizedSummary rejects an unrealized finalized checkpoint that differs from the realized one" {
+    var anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot, .status = .pre_merge });
+    anchor.unrealized_finalized_checkpoint = unfinalized_justified;
+    try testing.expectError(error.AnchorUnrealizedCheckpointMismatch, Store.initFromUnfinalizedSummary(testing.allocator, &@import("config").mainnet.config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider()));
+}
+
+fn unfinalizedGloasAnchorStore(config: *const BeaconConfig) !Store {
     const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot, .fork = .gloas, .bid_parent = 0x0b });
-    var store = try Store.initFromUnfinalizedSummary(allocator, &config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider());
+    return Store.initFromUnfinalizedSummary(testing.allocator, config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider());
+}
+
+test "initFromUnfinalizedSummary hangs a Gloas anchor from its ancestors' empty nodes" {
+    const config = gloasConfig();
+    var store = try unfinalizedGloasAnchorStore(&config);
     defer store.deinit();
 
-    const parent: store_mod.ForkChoiceNode = .{ .block = store.blockIndex(tagRoot(0x0b)).?, .payload_status = .empty };
-    try testing.expectEqual(parent, store.getAncestor(pendingOf(&store, 1), unfinalized_anchor_slot - 1));
+    try testing.expectEqual(emptyOf(&store, 0x0b), store.getAncestor(pendingOf(&store, 1), unfinalized_anchor_slot - 1));
     try testing.expectEqual(store.blockIndex(tagRoot(1)).?, (try store.getHead()).block);
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 1)));
+}
+
+test "onBlockSummary builds on the validated payload of an unfinalized Gloas anchor" {
+    const config = gloasConfig();
+    var store = try unfinalizedGloasAnchorStore(&config);
+    defer store.deinit();
 
     try store.onTick(store.slotStartMs(unfinalized_anchor_slot + 1));
     try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
@@ -1922,52 +2472,60 @@ test "unfinalized anchor: a Gloas anchor hangs from its ancestors' empty nodes" 
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x20)));
 }
 
-test "unfinalized anchor: a zero latest valid hash does not reach the ancestors" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
+/// An unfinalized anchor with a syncing payload.
+fn unfinalizedSyncingAnchorStore() !Store {
     const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot });
-    var store = try Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider());
-    defer store.deinit();
-
+    var store = try Store.initFromUnfinalizedSummary(testing.allocator, &@import("config").mainnet.config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider());
+    errdefer store.deinit();
     try store.onTick(store.slotStartMs(unfinalized_anchor_slot + 2));
+    return store;
+}
+
+test "onPayloadInvalid does not walk a zero latest valid hash into an unfinalized anchor's ancestors" {
+    var store = try unfinalizedSyncingAnchorStore();
+    defer store.deinit();
     try store.onBlockSummary(unfinalizedSummary(.{ .tag = 0x20, .parent = 1, .slot = unfinalized_anchor_slot + 1 }));
+
     try testing.expectEqual(VerdictResult.unusable_lvh, try store.onPayloadInvalid(tagRoot(0x20), tagHash(0x20), ZERO, .child_payload));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 1)));
     try testing.expectEqual(pendingOf(&store, 0x20), try store.getHead());
+}
 
-    // The cut-off follows the ancestors through a prune.
+test "onPayloadInvalid keeps the zero latest valid hash cut-off at the ancestors after a prune" {
+    var store = try unfinalizedSyncingAnchorStore();
+    defer store.deinit();
+    try store.onBlockSummary(unfinalizedSummary(.{ .tag = 0x20, .parent = 1, .slot = unfinalized_anchor_slot + 1 }));
     var finalizing = unfinalizedSummary(.{ .tag = 0x21, .parent = 0x20, .slot = unfinalized_anchor_slot + 2 });
     finalizing.finalized_checkpoint = unfinalized_justified;
     finalizing.unrealized_finalized_checkpoint = unfinalized_justified;
     try store.onBlockSummary(finalizing);
     try testing.expectEqual(@as(usize, 1), try store.prune());
+
     try testing.expectEqual(VerdictResult.unusable_lvh, try store.onPayloadInvalid(tagRoot(0x21), tagHash(0x21), ZERO, .child_payload));
     try testing.expectEqual(pendingOf(&store, 0x21), try store.getHead());
 }
 
-test "unfinalized anchor: an invalid verdict does not reach the anchor's payload" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
-    const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot });
-    var store = try Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider());
+test "onPayloadInvalid does not invalidate an unfinalized anchor's own payload" {
+    var store = try unfinalizedSyncingAnchorStore();
     defer store.deinit();
 
-    try store.onTick(store.slotStartMs(unfinalized_anchor_slot + 2));
     try testing.expectEqual(VerdictResult.nothing_to_invalidate, try store.onPayloadInvalid(tagRoot(1), tagHash(1), null, .from_block));
     try testing.expectEqual(pendingOf(&store, 1), try store.getHead());
+}
 
-    // A descendant's payload is still invalidated, and the head falls back to the anchor
+test "onPayloadInvalid invalidates a descendant of an unfinalized anchor and the head falls back to the anchor" {
+    var store = try unfinalizedSyncingAnchorStore();
+    defer store.deinit();
     try store.onBlockSummary(unfinalizedSummary(.{ .tag = 0x20, .parent = 1, .slot = unfinalized_anchor_slot + 1 }));
+
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x20), tagHash(0x20), null, .from_block));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 1)));
     try testing.expectEqual(pendingOf(&store, 1), try store.getHead());
 }
 
-test "unfinalized anchor: the anchor stands at its block's slot, not its state's" {
-    const allocator = testing.allocator;
-    const config = &@import("config").mainnet.config;
+test "initFromUnfinalizedSummary starts the clock at the state's slot with the anchor at its block's slot" {
     const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot });
-    var store = try Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, unfinalized_anchor_slot + 2, &unfinalized_ancestors, Provider.stateProvider());
+    var store = try Store.initFromUnfinalizedSummary(testing.allocator, &@import("config").mainnet.config, 0, anchor, unfinalized_anchor_slot + 2, &unfinalized_ancestors, Provider.stateProvider());
     defer store.deinit();
 
     try testing.expectEqual(unfinalized_anchor_slot + 2, store.currentSlot());
