@@ -116,17 +116,8 @@ fn parseRoot(root_hex: []const u8) ![32]u8 {
 }
 
 fn deserializeFromBytes(comptime ST: type, fixture_allocator: Allocator, bytes: []const u8, out: *ST.Type) !void {
-    if (comptime ssz.isFixedType(ST)) return ST.deserializeFromBytes(bytes, out);
-    return ST.deserializeFromBytes(fixture_allocator, bytes, out);
-}
-
-fn serializedSize(comptime ST: type, value: *const ST.Type) usize {
-    return if (comptime ssz.isFixedType(ST)) ST.fixed_size else ST.serializedSize(value);
-}
-
-fn treeSerializedSize(comptime ST: type, pool: *Node.Pool, node: Node.Id) !usize {
-    if (comptime ssz.isFixedType(ST)) return ST.fixed_size;
-    return ST.tree.serializedSize(node, pool);
+    if (comptime ssz.isFixedType(ST)) return ST.bytes.toValue(bytes, out);
+    return ST.bytes.toValue(fixture_allocator, bytes, out);
 }
 
 fn treeToValue(comptime ST: type, fixture_allocator: Allocator, pool: *Node.Pool, node: Node.Id, out: *ST.Type) !void {
@@ -145,10 +136,10 @@ fn expectInvalid(result: anyerror!void) !void {
 /// A fixture marked with rejectionReason must fail validation, value decoding,
 /// and tree decoding. Any success is a failure.
 fn expectFixtureRejected(comptime ST: type, fixture_allocator: Allocator, pool: *Node.Pool, bytes: []const u8) !void {
-    try expectInvalid(ST.serialized.validate(bytes));
+    try expectInvalid(ST.bytes.validate(bytes));
     var value = ST.init;
     try expectInvalid(deserializeFromBytes(ST, fixture_allocator, bytes, &value));
-    if (ST.tree.deserializeFromBytes(pool, bytes)) |node| {
+    if (ST.tree.fromBytes(pool, bytes)) |node| {
         pool.unref(node);
         return error.ExpectedInvalidSSZ;
     } else |err| try expectInvalid(@as(anyerror!void, err));
@@ -156,33 +147,32 @@ fn expectFixtureRejected(comptime ST: type, fixture_allocator: Allocator, pool: 
 
 /// The fixture's JSON value serializes to exactly the fixture's SSZ bytes.
 fn expectValueSerializesTo(comptime ST: type, fixture_allocator: Allocator, value: *const ST.Type, bytes: []const u8) !void {
-    try std.testing.expectEqual(bytes.len, serializedSize(ST, value));
+    try std.testing.expectEqual(bytes.len, ST.value.serializedSize(value));
     const out = try fixture_allocator.alloc(u8, bytes.len);
-    try std.testing.expectEqual(bytes.len, ST.serializeIntoBytes(value, out));
+    try std.testing.expectEqual(bytes.len, ST.value.toBytes(value, out));
     try std.testing.expectEqualSlices(u8, bytes, out);
 }
 
 /// The fixture's SSZ bytes pass validation and decode to the fixture's value.
 fn expectBytesDeserializeTo(comptime ST: type, fixture_allocator: Allocator, bytes: []const u8, expected: *const ST.Type) !void {
-    try ST.serialized.validate(bytes);
+    try ST.bytes.validate(bytes);
     var actual = ST.init;
     try deserializeFromBytes(ST, fixture_allocator, bytes, &actual);
-    try std.testing.expect(ST.equals(expected, &actual));
+    try std.testing.expect(ST.value.equals(expected, &actual));
 }
 
 /// Merkleization of the value and of the serialized bytes both match the
 /// fixture's root.
 fn expectHashTreeRoot(comptime ST: type, value: *const ST.Type, bytes: []const u8, root: *const [32]u8) !void {
     var actual: [32]u8 = undefined;
-    try ST.hashTreeRoot(value, &actual);
+    try ST.value.hashTreeRoot(value, &actual);
     try std.testing.expectEqualSlices(u8, root, &actual);
-    try ST.serialized.hashTreeRoot(bytes, &actual);
+    try ST.bytes.hashTreeRoot(bytes, &actual);
     try std.testing.expectEqualSlices(u8, root, &actual);
 }
 
 /// The tree built from the value and the tree decoded from the bytes both root
-/// at the fixture root and round-trip back to the value and bytes. Returns the
-/// decoded tree node with one reference owned by the caller.
+/// at the fixture root and round-trip back to the value and bytes.
 fn expectTreeRoundTrip(
     comptime ST: type,
     fixture_allocator: Allocator,
@@ -190,25 +180,24 @@ fn expectTreeRoundTrip(
     value: *const ST.Type,
     bytes: []const u8,
     root: *const [32]u8,
-) !Node.Id {
+) !void {
     const value_node = try ST.tree.fromValue(pool, value);
     defer pool.unref(value_node);
     try std.testing.expectEqualSlices(u8, root, value_node.getRoot(pool));
 
-    const node = try ST.tree.deserializeFromBytes(pool, bytes);
-    errdefer pool.unref(node);
+    const node = try ST.tree.fromBytes(pool, bytes);
+    defer pool.unref(node);
     try std.testing.expectEqualSlices(u8, root, node.getRoot(pool));
 
-    const size = try treeSerializedSize(ST, pool, node);
+    const size = try ST.tree.serializedSize(node, pool);
     try std.testing.expectEqual(bytes.len, size);
     const out = try fixture_allocator.alloc(u8, size);
-    try std.testing.expectEqual(bytes.len, try ST.tree.serializeIntoBytes(node, pool, out));
+    try std.testing.expectEqual(bytes.len, try ST.tree.toBytes(node, pool, out));
     try std.testing.expectEqualSlices(u8, bytes, out);
 
     var tree_value = ST.init;
     try treeToValue(ST, fixture_allocator, pool, node, &tree_value);
-    try std.testing.expect(ST.equals(value, &tree_value));
-    return node;
+    try std.testing.expect(ST.value.equals(value, &tree_value));
 }
 
 fn expectViewRoundTrip(
@@ -216,23 +205,26 @@ fn expectViewRoundTrip(
     backing_allocator: Allocator,
     fixture_allocator: Allocator,
     pool: *Node.Pool,
-    node: Node.Id,
+    expected: *const ST.Type,
     bytes: []const u8,
     root: *const [32]u8,
 ) !void {
-    const view = try ST.TreeView.init(backing_allocator, pool, node);
+    const view = try ST.TreeView.fromBytes(backing_allocator, pool, bytes);
     defer view.deinit();
-    try view.commit();
-    try std.testing.expectEqualSlices(u8, root, view.getRoot().getRoot(pool));
-    if (comptime @hasDecl(ST.TreeView, "serializeIntoBytes")) {
-        const out = try fixture_allocator.alloc(u8, bytes.len);
-        try std.testing.expectEqual(bytes.len, try view.serializeIntoBytes(out));
-        try std.testing.expectEqualSlices(u8, bytes, out);
-    }
+    try std.testing.expectEqualSlices(u8, root, try view.hashTreeRoot());
+
+    var actual = ST.init;
+    try view.toValue(fixture_allocator, &actual);
+    try std.testing.expect(ST.value.equals(expected, &actual));
+    const size = try view.serializedSize();
+    try std.testing.expectEqual(bytes.len, size);
+    const out = try fixture_allocator.alloc(u8, size);
+    try std.testing.expectEqual(size, try view.toBytes(out));
+    try std.testing.expectEqualSlices(u8, bytes, out);
+
     const clone = try view.clone(.{});
     defer clone.deinit();
-    try clone.commit();
-    try std.testing.expectEqualSlices(u8, root, clone.getRoot().getRoot(pool));
+    try std.testing.expectEqualSlices(u8, root, try clone.hashTreeRoot());
 }
 
 /// Uses two allocators:
@@ -270,12 +262,11 @@ fn runLayout(comptime ST: type, backing_allocator: Allocator, file: []const u8, 
     try expectValueSerializesTo(ST, fixture_allocator, &expected, fixture.bytes);
     try expectBytesDeserializeTo(ST, fixture_allocator, fixture.bytes, &expected);
     try expectHashTreeRoot(ST, &expected, fixture.bytes, &root);
-    const node = try expectTreeRoundTrip(ST, fixture_allocator, &pool, &expected, fixture.bytes, &root);
-    defer pool.unref(node);
+    try expectTreeRoundTrip(ST, fixture_allocator, &pool, &expected, fixture.bytes, &root);
 
     // Compatible unions have no tree view, so a type that holds one cannot build its view.
     if (comptime !containsUnion(ST) and @hasDecl(ST, "TreeView")) {
-        try expectViewRoundTrip(ST, backing_allocator, fixture_allocator, &pool, node, fixture.bytes, &root);
+        try expectViewRoundTrip(ST, backing_allocator, fixture_allocator, &pool, &expected, fixture.bytes, &root);
     }
 }
 

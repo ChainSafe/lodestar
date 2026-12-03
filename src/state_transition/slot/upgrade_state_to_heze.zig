@@ -17,7 +17,7 @@ pub fn upgradeStateToHeze(allocator: std.mem.Allocator, config: *const BeaconCon
     });
 
     var old_bid = ct.gloas.ExecutionPayloadBid.default_value;
-    defer ct.gloas.ExecutionPayloadBid.deinit(allocator, &old_bid);
+    defer ct.gloas.ExecutionPayloadBid.value.deinit(allocator, &old_bid);
     try gloas_state.inner.getValue(allocator, "latest_execution_payload_bid", &old_bid);
     var bid = ct.heze.ExecutionPayloadBid.default_value;
     inline for (ct.gloas.ExecutionPayloadBid.fields) |field| {

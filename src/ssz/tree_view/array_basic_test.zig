@@ -32,7 +32,7 @@ test "TreeView vector element roundtrip" {
     expected[2] = 88;
 
     var expected_root: [32]u8 = undefined;
-    try VectorType.hashTreeRoot(&expected, &expected_root);
+    try VectorType.value.hashTreeRoot(&expected, &expected_root);
 
     var actual_root: [32]u8 = undefined;
     try view.hashTreeRootInto(&actual_root);
@@ -73,7 +73,7 @@ test "TreeView vector chunked_leaf roundtrip across the chunked_leaf boundary" {
     expected[256] = 1000;
 
     var expected_root: [32]u8 = undefined;
-    try VectorType.hashTreeRoot(&expected, &expected_root);
+    try VectorType.value.hashTreeRoot(&expected, &expected_root);
 
     var actual_root: [32]u8 = undefined;
     try view.hashTreeRootInto(&actual_root);
@@ -305,20 +305,20 @@ test "ArrayBasicTreeView - serialize (uint64 vector)" {
         const value = tc.values;
 
         var value_serialized: [VecU64Type.fixed_size]u8 = undefined;
-        _ = VecU64Type.serializeIntoBytes(&value, &value_serialized);
+        _ = VecU64Type.value.toBytes(&value, &value_serialized);
 
         const tree_node = try VecU64Type.tree.fromValue(&pool, &value);
         var view = try VecU64Type.TreeView.init(allocator, &pool, tree_node);
         defer view.deinit();
 
         var view_serialized: [VecU64Type.fixed_size]u8 = undefined;
-        const written = try view.serializeIntoBytes(&view_serialized);
+        const written = try view.toBytes(&view_serialized);
         try std.testing.expectEqual(view_serialized.len, written);
 
         try std.testing.expectEqualSlices(u8, tc.expected_serialized, &view_serialized);
         try std.testing.expectEqualSlices(u8, &value_serialized, &view_serialized);
 
-        const view_size = view.serializedSize();
+        const view_size = try view.serializedSize();
         try std.testing.expectEqual(tc.expected_serialized.len, view_size);
 
         var hash_root: [32]u8 = undefined;
@@ -339,19 +339,19 @@ test "ArrayBasicTreeView - serialize (uint8 vector)" {
     const value = [8]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
 
     var value_serialized: [VecU8Type.fixed_size]u8 = undefined;
-    _ = VecU8Type.serializeIntoBytes(&value, &value_serialized);
+    _ = VecU8Type.value.toBytes(&value, &value_serialized);
 
     const tree_node = try VecU8Type.tree.fromValue(&pool, &value);
     var view = try VecU8Type.TreeView.init(allocator, &pool, tree_node);
     defer view.deinit();
 
     var view_serialized: [VecU8Type.fixed_size]u8 = undefined;
-    const written = try view.serializeIntoBytes(&view_serialized);
+    const written = try view.toBytes(&view_serialized);
     try std.testing.expectEqual(view_serialized.len, written);
 
     try std.testing.expectEqualSlices(u8, &value, &view_serialized);
 
-    const view_size = view.serializedSize();
+    const view_size = try view.serializedSize();
     try std.testing.expectEqual(@as(usize, 8), view_size);
 }
 
@@ -378,12 +378,12 @@ test "ArrayBasicTreeView - get and set" {
     try std.testing.expectEqual(@as(u64, 999), try view.get(1));
 
     var serialized: [VecU64Type.fixed_size]u8 = undefined;
-    const written = try view.serializeIntoBytes(&serialized);
+    const written = try view.toBytes(&serialized);
     try std.testing.expectEqual(serialized.len, written);
 
     const expected = [4]u64{ 100, 999, 300, 400 };
     var expected_serialized: [VecU64Type.fixed_size]u8 = undefined;
-    _ = VecU64Type.serializeIntoBytes(&expected, &expected_serialized);
+    _ = VecU64Type.value.toBytes(&expected, &expected_serialized);
     try std.testing.expectEqualSlices(u8, &expected_serialized, &serialized);
 }
 

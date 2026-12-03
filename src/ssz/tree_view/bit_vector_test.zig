@@ -33,10 +33,15 @@ test "BitVectorTreeView get/set roundtrip" {
     try expected.set(7, false);
     try expected.set(12, true);
 
+    var bytes: [Bits.fixed_size]u8 = undefined;
+    try std.testing.expectEqual(bytes.len, try view.serializedSize());
+    try std.testing.expectEqual(bytes.len, try view.toBytes(&bytes));
+    try std.testing.expectEqualSlices(u8, &expected.data, &bytes);
+
     var expected_root: [32]u8 = undefined;
     var view_root: [32]u8 = undefined;
-    try Bits.hashTreeRoot(&expected, &expected_root);
-    try view.hashTreeRoot(&view_root);
+    try Bits.value.hashTreeRoot(&expected, &expected_root);
+    try view.hashTreeRootInto(&view_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
 }
 
@@ -258,8 +263,8 @@ test "BitVectorTreeView multi-chunk" {
 
     var expected_root: [32]u8 = undefined;
     var view_root: [32]u8 = undefined;
-    try Bits.hashTreeRoot(&value, &expected_root);
-    try view.hashTreeRoot(&view_root);
+    try Bits.value.hashTreeRoot(&value, &expected_root);
+    try view.hashTreeRootInto(&view_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
 }
 

@@ -44,7 +44,7 @@ test "execution payload bid signing domain follows bid slot across Gloas and Hez
             bid.slot = slot;
             if (comptime fork == .heze) try bid.inclusion_list_bits.set(15, true);
             var signing_data: types.phase0.SigningData.Type = undefined;
-            try ST.hashTreeRoot(&bid, &signing_data.object_root);
+            try ST.value.hashTreeRoot(&bid, &signing_data.object_root);
             try computeDomain(
                 c.DOMAIN_BEACON_BUILDER,
                 if (slot < fork_slot) before_version else after_version,
@@ -52,7 +52,7 @@ test "execution payload bid signing domain follows bid slot across Gloas and Hez
                 &signing_data.domain,
             );
             var expected: [32]u8 = undefined;
-            try types.phase0.SigningData.hashTreeRoot(&signing_data, &expected);
+            try types.phase0.SigningData.value.hashTreeRoot(&signing_data, &expected);
             const actual = try getExecutionPayloadBidSigningRoot(fork, &config, &bid);
             try std.testing.expectEqualSlices(u8, &expected, &actual);
         }

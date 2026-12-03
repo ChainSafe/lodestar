@@ -81,16 +81,16 @@ pub fn processExecutionPayload(
     switch (block_type) {
         .full => try body.executionPayload().createExecutionPayloadHeader(allocator, &payload_header),
         .blinded => {
-            errdefer ForkTypes(fork).ExecutionPayloadHeader.deinit(allocator, &payload_header);
+            errdefer ForkTypes(fork).ExecutionPayloadHeader.value.deinit(allocator, &payload_header);
 
-            try ForkTypes(fork).ExecutionPayloadHeader.clone(
+            try ForkTypes(fork).ExecutionPayloadHeader.value.clone(
                 allocator,
                 &body.executionPayloadHeader().inner,
                 &payload_header,
             );
         },
     }
-    defer ForkTypes(fork).ExecutionPayloadHeader.deinit(allocator, &payload_header);
+    defer ForkTypes(fork).ExecutionPayloadHeader.value.deinit(allocator, &payload_header);
 
     try state.setLatestExecutionPayloadHeader(&payload_header);
 }

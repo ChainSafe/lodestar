@@ -46,7 +46,7 @@ test "state transition - electra block" {
 
         var electra_block = types.electra.SignedBeaconBlock.default_value;
         try generateElectraBlock(allocator, test_state.cached_state, &electra_block);
-        defer types.electra.SignedBeaconBlock.deinit(allocator, &electra_block);
+        defer types.electra.SignedBeaconBlock.value.deinit(allocator, &electra_block);
 
         const signed_beacon_block = AnySignedBeaconBlock{ .full_electra = &electra_block };
 
@@ -91,7 +91,7 @@ test "state transition - a rejected block leaves the pre-state unchanged" {
 
     var electra_block = types.electra.SignedBeaconBlock.default_value;
     try generateElectraBlock(allocator, test_state.cached_state, &electra_block);
-    defer types.electra.SignedBeaconBlock.deinit(allocator, &electra_block);
+    defer types.electra.SignedBeaconBlock.value.deinit(allocator, &electra_block);
 
     const signed_beacon_block = AnySignedBeaconBlock{ .full_electra = &electra_block };
 
@@ -140,7 +140,7 @@ test "state transition - records per-block and per-epoch metrics" {
 
     var electra_block = types.electra.SignedBeaconBlock.default_value;
     try generateElectraBlock(allocator, test_state.cached_state, &electra_block);
-    defer types.electra.SignedBeaconBlock.deinit(allocator, &electra_block);
+    defer types.electra.SignedBeaconBlock.value.deinit(allocator, &electra_block);
 
     // Give the epoch transition something to report: validator 0 needs an
     // effective balance update, validator 1 is below the ejection balance,
@@ -301,7 +301,7 @@ test "proposer rewards should report only new attestation participation and rese
     for (0..256) |index| try participation.set(index, 0);
 
     var block = types.electra.SignedBeaconBlock.default_value;
-    defer types.electra.SignedBeaconBlock.deinit(allocator, &block);
+    defer types.electra.SignedBeaconBlock.value.deinit(allocator, &block);
     try generateElectraBlock(allocator, cached, &block);
 
     const proposer = try cached.getBeaconProposer(try state.slot());
@@ -401,7 +401,7 @@ test "state transition should reset diagnostics before success or allocation fai
     defer fixture.deinit();
 
     var block = types.electra.SignedBeaconBlock.default_value;
-    defer types.electra.SignedBeaconBlock.deinit(allocator, &block);
+    defer types.electra.SignedBeaconBlock.value.deinit(allocator, &block);
     try generateElectraBlock(allocator, fixture.cached_state, &block);
 
     var diagnostics: Diagnostics = .{};
@@ -478,7 +478,7 @@ test "state transition should preserve withdrawal diagnostics after failure" {
     block.message.proposer_index = test_state.cached_state.epoch_cache.proposers[slot % preset.SLOTS_PER_EPOCH];
     block.message.parent_root = (try latest_header.hashTreeRoot()).*;
     var expected_root: [32]u8 = undefined;
-    try types.capella.Withdrawals.hashTreeRoot(&types.capella.Withdrawals.default_value, &expected_root);
+    try types.capella.Withdrawals.value.hashTreeRoot(&types.capella.Withdrawals.default_value, &expected_root);
     block.message.body.execution_payload_header.withdrawals_root = expected_root;
     block.message.body.execution_payload_header.withdrawals_root[0] ^= 1;
     const actual_root = block.message.body.execution_payload_header.withdrawals_root;
@@ -499,7 +499,7 @@ test "state transition should preserve withdrawal diagnostics after failure" {
     try testing.expectEqual(slot, try state.slot());
 
     var full_block = types.electra.SignedBeaconBlock.default_value;
-    defer types.electra.SignedBeaconBlock.deinit(allocator, &full_block);
+    defer types.electra.SignedBeaconBlock.value.deinit(allocator, &full_block);
     full_block.message.slot = slot;
     full_block.message.proposer_index = test_state.cached_state.epoch_cache.proposers[slot % preset.SLOTS_PER_EPOCH];
     latest_header = try state.latestBlockHeader();

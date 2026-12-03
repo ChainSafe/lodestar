@@ -183,7 +183,7 @@ test "processAttestationsAltair should set Gloas participation past the unfolded
     for (is_attester) |attester| try expected.append(allocator, if (attester) flags else 0);
     try std.testing.expectEqualSlices(u8, expected.items, values);
     var expected_root: [32]u8 = undefined;
-    try ct.gloas.EpochParticipation.hashTreeRoot(&expected, &expected_root);
+    try ct.gloas.EpochParticipation.value.hashTreeRoot(&expected, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, try participation.hashTreeRoot());
 
     const original_participation = try original.castToFork(.gloas).currentEpochParticipation();

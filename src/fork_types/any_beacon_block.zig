@@ -29,9 +29,9 @@ fn deserializeSignedBlock(
     errdefer allocator.destroy(signed_block);
 
     signed_block.* = SignedBlock.default_value;
-    errdefer SignedBlock.deinit(allocator, signed_block);
+    errdefer SignedBlock.value.deinit(allocator, signed_block);
 
-    try SignedBlock.deserializeFromBytes(allocator, bytes, signed_block);
+    try SignedBlock.bytes.toValue(allocator, bytes, signed_block);
     return signed_block;
 }
 
@@ -180,59 +180,59 @@ pub const AnySignedBeaconBlock = union(enum) {
     pub fn deinit(self: AnySignedBeaconBlock, allocator: std.mem.Allocator) void {
         switch (self) {
             .phase0 => |signed_block| {
-                ct.phase0.SignedBeaconBlock.deinit(allocator, signed_block);
+                ct.phase0.SignedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
             .altair => |signed_block| {
-                ct.altair.SignedBeaconBlock.deinit(allocator, signed_block);
+                ct.altair.SignedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
             .full_bellatrix => |signed_block| {
-                ct.bellatrix.SignedBeaconBlock.deinit(allocator, signed_block);
+                ct.bellatrix.SignedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
             .blinded_bellatrix => |signed_block| {
-                ct.bellatrix.SignedBlindedBeaconBlock.deinit(allocator, signed_block);
+                ct.bellatrix.SignedBlindedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
             .full_capella => |signed_block| {
-                ct.capella.SignedBeaconBlock.deinit(allocator, signed_block);
+                ct.capella.SignedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
             .blinded_capella => |signed_block| {
-                ct.capella.SignedBlindedBeaconBlock.deinit(allocator, signed_block);
+                ct.capella.SignedBlindedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
             .full_deneb => |signed_block| {
-                ct.deneb.SignedBeaconBlock.deinit(allocator, signed_block);
+                ct.deneb.SignedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
             .blinded_deneb => |signed_block| {
-                ct.deneb.SignedBlindedBeaconBlock.deinit(allocator, signed_block);
+                ct.deneb.SignedBlindedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
             .full_electra => |signed_block| {
-                ct.electra.SignedBeaconBlock.deinit(allocator, signed_block);
+                ct.electra.SignedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
             .blinded_electra => |signed_block| {
-                ct.electra.SignedBlindedBeaconBlock.deinit(allocator, signed_block);
+                ct.electra.SignedBlindedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
             .full_fulu => |signed_block| {
-                ct.fulu.SignedBeaconBlock.deinit(allocator, signed_block);
+                ct.fulu.SignedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
             .blinded_fulu => |signed_block| {
-                ct.fulu.SignedBlindedBeaconBlock.deinit(allocator, signed_block);
+                ct.fulu.SignedBlindedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
             .full_gloas => |signed_block| {
-                ct.gloas.SignedBeaconBlock.deinit(allocator, signed_block);
+                ct.gloas.SignedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
             .full_heze => |signed_block| {
-                ct.heze.SignedBeaconBlock.deinit(allocator, signed_block);
+                ct.heze.SignedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
         }
@@ -241,87 +241,87 @@ pub const AnySignedBeaconBlock = union(enum) {
     pub fn serialize(self: AnySignedBeaconBlock, allocator: std.mem.Allocator) ![]u8 {
         switch (self) {
             .phase0 => |signed_block| {
-                const out = try allocator.alloc(u8, ct.phase0.SignedBeaconBlock.serializedSize(signed_block));
+                const out = try allocator.alloc(u8, ct.phase0.SignedBeaconBlock.value.serializedSize(signed_block));
                 errdefer allocator.free(out);
-                _ = ct.phase0.SignedBeaconBlock.serializeIntoBytes(signed_block, out);
+                _ = ct.phase0.SignedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
             .altair => |signed_block| {
-                const out = try allocator.alloc(u8, ct.altair.SignedBeaconBlock.serializedSize(signed_block));
+                const out = try allocator.alloc(u8, ct.altair.SignedBeaconBlock.value.serializedSize(signed_block));
                 errdefer allocator.free(out);
-                _ = ct.altair.SignedBeaconBlock.serializeIntoBytes(signed_block, out);
+                _ = ct.altair.SignedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
             .full_bellatrix => |signed_block| {
-                const out = try allocator.alloc(u8, ct.bellatrix.SignedBeaconBlock.serializedSize(signed_block));
+                const out = try allocator.alloc(u8, ct.bellatrix.SignedBeaconBlock.value.serializedSize(signed_block));
                 errdefer allocator.free(out);
-                _ = ct.bellatrix.SignedBeaconBlock.serializeIntoBytes(signed_block, out);
+                _ = ct.bellatrix.SignedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
             .blinded_bellatrix => |signed_block| {
-                const out = try allocator.alloc(u8, ct.bellatrix.SignedBlindedBeaconBlock.serializedSize(signed_block));
+                const out = try allocator.alloc(u8, ct.bellatrix.SignedBlindedBeaconBlock.value.serializedSize(signed_block));
                 errdefer allocator.free(out);
-                _ = ct.bellatrix.SignedBlindedBeaconBlock.serializeIntoBytes(signed_block, out);
+                _ = ct.bellatrix.SignedBlindedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
             .full_capella => |signed_block| {
-                const out = try allocator.alloc(u8, ct.capella.SignedBeaconBlock.serializedSize(signed_block));
+                const out = try allocator.alloc(u8, ct.capella.SignedBeaconBlock.value.serializedSize(signed_block));
                 errdefer allocator.free(out);
-                _ = ct.capella.SignedBeaconBlock.serializeIntoBytes(signed_block, out);
+                _ = ct.capella.SignedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
             .blinded_capella => |signed_block| {
-                const out = try allocator.alloc(u8, ct.capella.SignedBlindedBeaconBlock.serializedSize(signed_block));
+                const out = try allocator.alloc(u8, ct.capella.SignedBlindedBeaconBlock.value.serializedSize(signed_block));
                 errdefer allocator.free(out);
-                _ = ct.capella.SignedBlindedBeaconBlock.serializeIntoBytes(signed_block, out);
+                _ = ct.capella.SignedBlindedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
             .full_deneb => |signed_block| {
-                const out = try allocator.alloc(u8, ct.deneb.SignedBeaconBlock.serializedSize(signed_block));
+                const out = try allocator.alloc(u8, ct.deneb.SignedBeaconBlock.value.serializedSize(signed_block));
                 errdefer allocator.free(out);
-                _ = ct.deneb.SignedBeaconBlock.serializeIntoBytes(signed_block, out);
+                _ = ct.deneb.SignedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
             .blinded_deneb => |signed_block| {
-                const out = try allocator.alloc(u8, ct.deneb.SignedBlindedBeaconBlock.serializedSize(signed_block));
+                const out = try allocator.alloc(u8, ct.deneb.SignedBlindedBeaconBlock.value.serializedSize(signed_block));
                 errdefer allocator.free(out);
-                _ = ct.deneb.SignedBlindedBeaconBlock.serializeIntoBytes(signed_block, out);
+                _ = ct.deneb.SignedBlindedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
             .full_electra => |signed_block| {
-                const out = try allocator.alloc(u8, ct.electra.SignedBeaconBlock.serializedSize(signed_block));
+                const out = try allocator.alloc(u8, ct.electra.SignedBeaconBlock.value.serializedSize(signed_block));
                 errdefer allocator.free(out);
-                _ = ct.electra.SignedBeaconBlock.serializeIntoBytes(signed_block, out);
+                _ = ct.electra.SignedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
             .blinded_electra => |signed_block| {
-                const out = try allocator.alloc(u8, ct.electra.SignedBlindedBeaconBlock.serializedSize(signed_block));
+                const out = try allocator.alloc(u8, ct.electra.SignedBlindedBeaconBlock.value.serializedSize(signed_block));
                 errdefer allocator.free(out);
-                _ = ct.electra.SignedBlindedBeaconBlock.serializeIntoBytes(signed_block, out);
+                _ = ct.electra.SignedBlindedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
             .full_fulu => |signed_block| {
-                const out = try allocator.alloc(u8, ct.fulu.SignedBeaconBlock.serializedSize(signed_block));
+                const out = try allocator.alloc(u8, ct.fulu.SignedBeaconBlock.value.serializedSize(signed_block));
                 errdefer allocator.free(out);
-                _ = ct.fulu.SignedBeaconBlock.serializeIntoBytes(signed_block, out);
+                _ = ct.fulu.SignedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
             .blinded_fulu => |signed_block| {
-                const out = try allocator.alloc(u8, ct.fulu.SignedBlindedBeaconBlock.serializedSize(signed_block));
+                const out = try allocator.alloc(u8, ct.fulu.SignedBlindedBeaconBlock.value.serializedSize(signed_block));
                 errdefer allocator.free(out);
-                _ = ct.fulu.SignedBlindedBeaconBlock.serializeIntoBytes(signed_block, out);
+                _ = ct.fulu.SignedBlindedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
             .full_gloas => |signed_block| {
-                const out = try allocator.alloc(u8, ct.gloas.SignedBeaconBlock.serializedSize(signed_block));
+                const out = try allocator.alloc(u8, ct.gloas.SignedBeaconBlock.value.serializedSize(signed_block));
                 errdefer allocator.free(out);
-                _ = ct.gloas.SignedBeaconBlock.serializeIntoBytes(signed_block, out);
+                _ = ct.gloas.SignedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
             .full_heze => |signed_block| {
-                const out = try allocator.alloc(u8, ct.heze.SignedBeaconBlock.serializedSize(signed_block));
+                const out = try allocator.alloc(u8, ct.heze.SignedBeaconBlock.value.serializedSize(signed_block));
                 errdefer allocator.free(out);
-                _ = ct.heze.SignedBeaconBlock.serializeIntoBytes(signed_block, out);
+                _ = ct.heze.SignedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
         }
@@ -451,20 +451,20 @@ pub const AnyBeaconBlock = union(enum) {
 
     pub fn hashTreeRoot(self: *const AnyBeaconBlock, out: *[32]u8) !void {
         switch (self.*) {
-            .phase0 => |block| try ct.phase0.BeaconBlock.hashTreeRoot(block, out),
-            .altair => |block| try ct.altair.BeaconBlock.hashTreeRoot(block, out),
-            .full_bellatrix => |block| try ct.bellatrix.BeaconBlock.hashTreeRoot(block, out),
-            .blinded_bellatrix => |block| try ct.bellatrix.BlindedBeaconBlock.hashTreeRoot(block, out),
-            .full_capella => |block| try ct.capella.BeaconBlock.hashTreeRoot(block, out),
-            .blinded_capella => |block| try ct.capella.BlindedBeaconBlock.hashTreeRoot(block, out),
-            .full_deneb => |block| try ct.deneb.BeaconBlock.hashTreeRoot(block, out),
-            .blinded_deneb => |block| try ct.deneb.BlindedBeaconBlock.hashTreeRoot(block, out),
-            .full_electra => |block| try ct.electra.BeaconBlock.hashTreeRoot(block, out),
-            .blinded_electra => |block| try ct.electra.BlindedBeaconBlock.hashTreeRoot(block, out),
-            .full_fulu => |block| try ct.fulu.BeaconBlock.hashTreeRoot(block, out),
-            .blinded_fulu => |block| try ct.fulu.BlindedBeaconBlock.hashTreeRoot(block, out),
-            .full_gloas => |block| try ct.gloas.BeaconBlock.hashTreeRoot(block, out),
-            .full_heze => |block| try ct.heze.BeaconBlock.hashTreeRoot(block, out),
+            .phase0 => |block| try ct.phase0.BeaconBlock.value.hashTreeRoot(block, out),
+            .altair => |block| try ct.altair.BeaconBlock.value.hashTreeRoot(block, out),
+            .full_bellatrix => |block| try ct.bellatrix.BeaconBlock.value.hashTreeRoot(block, out),
+            .blinded_bellatrix => |block| try ct.bellatrix.BlindedBeaconBlock.value.hashTreeRoot(block, out),
+            .full_capella => |block| try ct.capella.BeaconBlock.value.hashTreeRoot(block, out),
+            .blinded_capella => |block| try ct.capella.BlindedBeaconBlock.value.hashTreeRoot(block, out),
+            .full_deneb => |block| try ct.deneb.BeaconBlock.value.hashTreeRoot(block, out),
+            .blinded_deneb => |block| try ct.deneb.BlindedBeaconBlock.value.hashTreeRoot(block, out),
+            .full_electra => |block| try ct.electra.BeaconBlock.value.hashTreeRoot(block, out),
+            .blinded_electra => |block| try ct.electra.BlindedBeaconBlock.value.hashTreeRoot(block, out),
+            .full_fulu => |block| try ct.fulu.BeaconBlock.value.hashTreeRoot(block, out),
+            .blinded_fulu => |block| try ct.fulu.BlindedBeaconBlock.value.hashTreeRoot(block, out),
+            .full_gloas => |block| try ct.gloas.BeaconBlock.value.hashTreeRoot(block, out),
+            .full_heze => |block| try ct.heze.BeaconBlock.value.hashTreeRoot(block, out),
         }
     }
 
@@ -583,20 +583,20 @@ pub const AnyBeaconBlockBody = union(enum) {
 
     pub fn hashTreeRoot(self: *const AnyBeaconBlockBody, out: *[32]u8) !void {
         return switch (self.*) {
-            .phase0 => |body| try ct.phase0.BeaconBlockBody.hashTreeRoot(body, out),
-            .altair => |body| try ct.altair.BeaconBlockBody.hashTreeRoot(body, out),
-            .full_bellatrix => |body| try ct.bellatrix.BeaconBlockBody.hashTreeRoot(body, out),
-            .blinded_bellatrix => |body| try ct.bellatrix.BlindedBeaconBlockBody.hashTreeRoot(body, out),
-            .full_capella => |body| try ct.capella.BeaconBlockBody.hashTreeRoot(body, out),
-            .blinded_capella => |body| try ct.capella.BlindedBeaconBlockBody.hashTreeRoot(body, out),
-            .full_deneb => |body| try ct.deneb.BeaconBlockBody.hashTreeRoot(body, out),
-            .blinded_deneb => |body| try ct.deneb.BlindedBeaconBlockBody.hashTreeRoot(body, out),
-            .full_electra => |body| try ct.electra.BeaconBlockBody.hashTreeRoot(body, out),
-            .blinded_electra => |body| try ct.electra.BlindedBeaconBlockBody.hashTreeRoot(body, out),
-            .full_fulu => |body| try ct.fulu.BeaconBlockBody.hashTreeRoot(body, out),
-            .blinded_fulu => |body| try ct.fulu.BlindedBeaconBlockBody.hashTreeRoot(body, out),
-            .full_gloas => |body| try ct.gloas.BeaconBlockBody.hashTreeRoot(body, out),
-            .full_heze => |body| try ct.heze.BeaconBlockBody.hashTreeRoot(body, out),
+            .phase0 => |body| try ct.phase0.BeaconBlockBody.value.hashTreeRoot(body, out),
+            .altair => |body| try ct.altair.BeaconBlockBody.value.hashTreeRoot(body, out),
+            .full_bellatrix => |body| try ct.bellatrix.BeaconBlockBody.value.hashTreeRoot(body, out),
+            .blinded_bellatrix => |body| try ct.bellatrix.BlindedBeaconBlockBody.value.hashTreeRoot(body, out),
+            .full_capella => |body| try ct.capella.BeaconBlockBody.value.hashTreeRoot(body, out),
+            .blinded_capella => |body| try ct.capella.BlindedBeaconBlockBody.value.hashTreeRoot(body, out),
+            .full_deneb => |body| try ct.deneb.BeaconBlockBody.value.hashTreeRoot(body, out),
+            .blinded_deneb => |body| try ct.deneb.BlindedBeaconBlockBody.value.hashTreeRoot(body, out),
+            .full_electra => |body| try ct.electra.BeaconBlockBody.value.hashTreeRoot(body, out),
+            .blinded_electra => |body| try ct.electra.BlindedBeaconBlockBody.value.hashTreeRoot(body, out),
+            .full_fulu => |body| try ct.fulu.BeaconBlockBody.value.hashTreeRoot(body, out),
+            .blinded_fulu => |body| try ct.fulu.BlindedBeaconBlockBody.value.hashTreeRoot(body, out),
+            .full_gloas => |body| try ct.gloas.BeaconBlockBody.value.hashTreeRoot(body, out),
+            .full_heze => |body| try ct.heze.BeaconBlockBody.value.hashTreeRoot(body, out),
         };
     }
 

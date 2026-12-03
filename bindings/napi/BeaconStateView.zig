@@ -278,7 +278,7 @@ pub fn previousEpochParticipation(self: *BeaconStateView) !js.Uint8Array {
 
     const size = try view.serializedSize();
     const result = try js.Uint8Array.alloc(size);
-    _ = try view.serializeIntoBytes(try result.toSlice());
+    _ = try view.toBytes(try result.toSlice());
     return result;
 }
 
@@ -289,7 +289,7 @@ pub fn currentEpochParticipation(self: *BeaconStateView) !js.Uint8Array {
 
     const size = try view.serializedSize();
     const result = try js.Uint8Array.alloc(size);
-    _ = try view.serializeIntoBytes(try result.toSlice());
+    _ = try view.toBytes(try result.toSlice());
     return result;
 }
 
@@ -473,7 +473,7 @@ pub fn pendingDeposits(self: *BeaconStateView) !js.Uint8Array {
     };
 
     const result = try js.Uint8Array.alloc(size);
-    _ = pending_deposits.serializeIntoBytes(try result.toSlice()) catch {
+    _ = pending_deposits.toBytes(try result.toSlice()) catch {
         return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to serialize pendingDeposits");
     };
 
@@ -501,7 +501,7 @@ pub fn pendingPartialWithdrawals(self: *BeaconStateView) !js.Uint8Array {
     };
 
     const result = try js.Uint8Array.alloc(size);
-    _ = pending_partial_withdrawals.serializeIntoBytes(try result.toSlice()) catch {
+    _ = pending_partial_withdrawals.toBytes(try result.toSlice()) catch {
         return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to serialize pendingPartialWithdrawals");
     };
     return result;
@@ -527,7 +527,7 @@ pub fn pendingConsolidations(self: *BeaconStateView) !js.Uint8Array {
     };
 
     const result = try js.Uint8Array.alloc(size);
-    _ = pending_consolidations.serializeIntoBytes(try result.toSlice()) catch {
+    _ = pending_consolidations.toBytes(try result.toSlice()) catch {
         return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to serialize pendingConsolidations");
     };
 
@@ -1422,7 +1422,7 @@ pub fn serializeToBytes(self: *BeaconStateView, output: js.Value, offset: js.Num
         inline else => |state| blk: {
             const size = try state.serializedSize();
             if (output_slice.len - off < size) return error.OutputBufferTooSmall;
-            break :blk try state.serializeIntoBytes(output_slice[off..][0..size]);
+            break :blk try state.toBytes(output_slice[off..][0..size]);
         },
     };
 
@@ -1436,7 +1436,7 @@ pub fn serializeValidators(self: *BeaconStateView) !js.Uint8Array {
 
     const size = try validators_view.serializedSize();
     const result = try js.Uint8Array.alloc(size);
-    _ = try validators_view.serializeIntoBytes(try result.toSlice());
+    _ = try validators_view.toBytes(try result.toSlice());
     return result;
 }
 
@@ -1462,7 +1462,7 @@ pub fn serializeValidatorsToBytes(self: *BeaconStateView, output: js.Value, offs
     var validators_view = try cached_state.state.validators();
     const size = try validators_view.serializedSize();
     if (output_slice.len - off < size) return error.OutputBufferTooSmall;
-    const bytes_written = try validators_view.serializeIntoBytes(output_slice[off..][0..size]);
+    const bytes_written = try validators_view.toBytes(output_slice[off..][0..size]);
     return js.Number.from(bytes_written);
 }
 
@@ -1686,7 +1686,7 @@ fn gloasFieldValue(self: *BeaconStateView, comptime field: []const u8) !napi.Val
         inline .gloas, .heze => |state, f| blk: {
             const ST = fork_types.ForkTypes(f).BeaconState.getFieldType(field);
             var value = ST.default_value;
-            defer if (comptime @hasDecl(ST, "deinit")) ST.deinit(cached_state.allocator, &value);
+            defer if (comptime @hasDecl(ST.value, "deinit")) ST.value.deinit(cached_state.allocator, &value);
             var view = try state.getReadonly(field);
             try view.toValue(cached_state.allocator, &value);
             break :blk sszValueToNapiValue(js.env(), ST, &value);
@@ -1828,8 +1828,8 @@ pub fn withParentPayloadApplied(self: *BeaconStateView, execution_requests_bytes
     if (cached_state.state.forkSeq().lt(.gloas)) return error.InvalidAtFork;
     const allocator = cached_state.allocator;
     var requests = ct.gloas.ExecutionRequests.default_value;
-    defer ct.gloas.ExecutionRequests.deinit(allocator, &requests);
-    try ct.gloas.ExecutionRequests.deserializeFromBytes(allocator, try execution_requests_bytes.toSlice(), &requests);
+    defer ct.gloas.ExecutionRequests.value.deinit(allocator, &requests);
+    try ct.gloas.ExecutionRequests.bytes.toValue(allocator, try execution_requests_bytes.toSlice(), &requests);
     const post_state = try cached_state.clone(allocator, .{ .transfer_cache = false });
     errdefer {
         post_state.deinit();
@@ -2099,7 +2099,7 @@ pub fn toValue(self: *BeaconStateView) !js.Value {
             const value = try allocator.create(ForkBeaconState.Type);
             defer allocator.destroy(value);
             value.* = ForkBeaconState.default_value;
-            defer ForkBeaconState.deinit(allocator, value);
+            defer ForkBeaconState.value.deinit(allocator, value);
             try cached_state.state.castToFork(f).inner.toValue(allocator, value);
             return js_types.wrap(js.Value, try sszValueToNapiValue(env, ForkBeaconState, value));
         },
@@ -2227,7 +2227,7 @@ fn isDefaultExecutionPayload(payload: napi.Value) !bool {
     const tx_count = try js_types.wrap(js.Number, try transactions.getNamedProperty("length")).toU32Exact();
     if (extra_data_info.data.len != 0 or tx_count != 0) return false;
 
-    return ct.bellatrix.ExecutionPayload.equals(&native_payload, &ct.bellatrix.ExecutionPayload.default_value);
+    return ct.bellatrix.ExecutionPayload.value.equals(&native_payload, &ct.bellatrix.ExecutionPayload.default_value);
 }
 
 fn readByteArrayInto(parent: napi.Value, comptime field: [:0]const u8, out: []u8) !void {

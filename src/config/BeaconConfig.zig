@@ -337,7 +337,7 @@ pub fn computeForkDataRoot(current_version: Version, genesis_validators_root: Ro
         .current_version = current_version,
         .genesis_validators_root = genesis_validators_root,
     };
-    ct.phase0.ForkData.hashTreeRoot(&fork_data, out) catch unreachable;
+    ct.phase0.ForkData.value.hashTreeRoot(&fork_data, out) catch unreachable;
 }
 
 test {
