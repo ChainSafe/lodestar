@@ -84,6 +84,18 @@ describe("chain / blocks / importBlock", () => {
     });
   });
 
+  it("reports a payload fork choice already invalidated as EXECUTION_ENGINE_INVALID", async () => {
+    const result = importGloasBlock(
+      new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_BLOCK,
+        err: {code: InvalidBlockCode.EXECUTION_INVALID, root: toRootHex(parentRoot), hash: toRootHex(parentBlockHash)},
+      })
+    );
+
+    await expect(result).rejects.toBeInstanceOf(BlockError);
+    await expect(result).rejects.toMatchObject({type: {code: BlockErrorCode.EXECUTION_ENGINE_INVALID}});
+  });
+
   it("rethrows any other fork choice error", async () => {
     const error = new ForkChoiceError({
       code: ForkChoiceErrorCode.INVALID_BLOCK,

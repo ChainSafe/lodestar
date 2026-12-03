@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from "vitest";
 import {routes} from "@lodestar/api";
-import {DeletionStatus, PubkeyHex} from "@lodestar/api/keymanager";
+import {DeletionStatus, ImportRemoteKeyStatus, PubkeyHex} from "@lodestar/api/keymanager";
 import {ApiError} from "@lodestar/api/server";
 import {toPubkeyHex} from "@lodestar/utils";
 import {SignerType, Validator} from "@lodestar/validator";
@@ -66,6 +66,74 @@ describe("KeymanagerApi", () => {
       },
     });
     expect(() => JSON.stringify(response)).not.toThrow();
+  });
+
+  it("imports a remote key repeated in one request once and reports the repeat as duplicate", async () => {
+    const pubkeyA = `0x${"11".repeat(48)}` as PubkeyHex;
+    const pubkeyB = `0x${"22".repeat(48)}` as PubkeyHex;
+    const url = "http://localhost:9000";
+    const signers = new Set<string>();
+    const validator = {
+      validatorStore: {
+        hasVotingPubkey: vi.fn().mockImplementation((pubkey: string) => signers.has(pubkey)),
+        addSigner: vi.fn().mockImplementation(async ({pubkey}: {pubkey: string}) => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          signers.add(pubkey);
+        }),
+      },
+    } as unknown as Validator;
+    const persistedKeysBackend = {writeRemoteKey: vi.fn()} as unknown as IPersistedKeysBackend;
+    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal);
+
+    const response = await api.importRemoteKeys({
+      remoteSigners: [
+        {pubkey: pubkeyA, url},
+        {pubkey: pubkeyB, url},
+        {pubkey: pubkeyB, url},
+      ],
+    });
+
+    expect(response.data).toEqual([
+      {status: ImportRemoteKeyStatus.imported},
+      {status: ImportRemoteKeyStatus.imported},
+      {status: ImportRemoteKeyStatus.duplicate},
+    ]);
+    expect(persistedKeysBackend.writeRemoteKey).toHaveBeenCalledTimes(2);
+  });
+
+  it("imports a repeated remote key again when the first import of it fails", async () => {
+    const pubkey = `0x${"33".repeat(48)}` as PubkeyHex;
+    const url = "http://localhost:9000";
+    const signers = new Set<string>();
+    let attempts = 0;
+    const validator = {
+      validatorStore: {
+        hasVotingPubkey: vi.fn().mockImplementation((key: string) => signers.has(key)),
+        addSigner: vi.fn().mockImplementation(async ({pubkey: key}: {pubkey: string}) => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          attempts++;
+          if (attempts === 1) throw new Error("slashing protection lookup failed");
+          signers.add(key);
+        }),
+      },
+    } as unknown as Validator;
+    const persistedKeysBackend = {writeRemoteKey: vi.fn()} as unknown as IPersistedKeysBackend;
+    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal);
+
+    const response = await api.importRemoteKeys({
+      remoteSigners: [
+        {pubkey, url},
+        {pubkey, url},
+        {pubkey, url},
+      ],
+    });
+
+    expect(response.data).toEqual([
+      {status: ImportRemoteKeyStatus.error, message: "slashing protection lookup failed"},
+      {status: ImportRemoteKeyStatus.imported},
+      {status: ImportRemoteKeyStatus.duplicate},
+    ]);
+    expect(persistedKeysBackend.writeRemoteKey).toHaveBeenCalledTimes(1);
   });
 
   it("returns slashing protection data only for deleted or not_active keys", async () => {
