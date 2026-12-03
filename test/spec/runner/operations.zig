@@ -309,15 +309,11 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         .withdrawals = Withdrawals.initBuffer(&withdrawals_buf),
                     };
 
-                    var withdrawal_balances = std.AutoHashMap(u64, usize).init(allocator);
-                    defer withdrawal_balances.deinit();
-
                     try state_transition.getExpectedWithdrawals(
                         fork,
                         epoch_cache,
                         state,
                         &withdrawals_result,
-                        &withdrawal_balances,
                     );
 
                     var payload_withdrawals_root: Root = @splat(0);

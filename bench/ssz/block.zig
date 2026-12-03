@@ -13,7 +13,7 @@ const config = @import("config");
 // CPU: Intel(R) Xeon(R) E-2386G CPU @ 3.50GHz
 // CPUs: 12
 // Memory: 31Gi
-// zig build run:bench_ssz_block -Doptimize=ReleaseSafe -Dcpu=baseline
+// zig build run:bench_ssz_block -Doptimize=safe -Dcpu=baseline
 //
 // benchmark                           runs     total time     time/run (avg ± σ)    (min ... max)                p75        p99        p995
 // ------------------------------------------------------------------------------------------------------------------------------------------------
@@ -31,6 +31,7 @@ const SerializeBlock = struct {
     block: *BeaconBlock.Type,
     pub fn run(self: *SerializeBlock, allocator: std.mem.Allocator) void {
         const out = allocator.alloc(u8, BeaconBlock.value.serializedSize(self.block)) catch unreachable;
+        defer allocator.free(out);
         _ = BeaconBlock.value.toBytes(self.block, out);
     }
 };
@@ -117,7 +118,7 @@ pub fn main(init: std.process.Init) !void {
     var bench = zbench.Benchmark.init(allocator, .{});
     defer bench.deinit();
 
-    const era_path = try std.fs.path.join(
+    const era_path = try std.Io.Dir.path.join(
         allocator,
         &[_][]const u8{ download_era_options.era_out_dir, download_era_options.era_files[1] },
     );

@@ -32,6 +32,7 @@ export * from "./ssz.js";
 export {
   type StateBytesMetadata,
   getValidatorCountFromStateBytes,
+  getValidatorFromStateBytes,
   getValidatorPubkeyFromStateBytes,
   readBeaconStateBytesMetadata,
 } from "./sszBytes.js";
