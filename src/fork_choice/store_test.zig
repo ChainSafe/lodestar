@@ -65,7 +65,7 @@ const Chain = struct {
         const cached_state = self.test_state.cached_state;
         // The generated state ends an epoch. `get_forkchoice_store` takes the anchor as the
         // checkpoint block of its epoch, so start it at the next epoch's first slot.
-        try state_transition.processSlots(allocator, testing.io, cached_state, try cached_state.state.slot() + 1, null);
+        try state_transition.processSlots(allocator, testing.io, cached_state, try cached_state.state.slot() + 1, null, null);
         // Make the state's latest block header describe the synthetic anchor block, so
         // children of the anchor pass `process_block_header`.
         self.anchor_block = ct.electra.BeaconBlock.default_value;
@@ -110,7 +110,7 @@ const Chain = struct {
         signed.* = ct.electra.SignedBeaconBlock.default_value;
         const slot = try parent_state.state.slot() + 1;
         signed.message.slot = slot;
-        signed.message.proposer_index = try parent_state.epoch_cache.getBeaconProposer(slot);
+        signed.message.proposer_index = try parent_state.epoch_cache.getBeaconProposer(slot, null);
         signed.message.parent_root = parent_root;
         signed.message.body.graffiti[0] = graffiti;
         signed.message.body.execution_payload.timestamp = (try parent_state.state.genesisTime()) + slot * parent_state.config.chain.SECONDS_PER_SLOT;
