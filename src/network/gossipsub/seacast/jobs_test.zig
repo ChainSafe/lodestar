@@ -66,11 +66,10 @@ const Rig = struct {
 
     /// Runs the job's phase to its end.
     fn run(self: *Rig, cancel: bool) !void {
-        const context: jobs.Context = .{ .group = &self.bench.group, .codec = &self.codec, .whole = &self.whole };
-        self.bench.executor.start();
+        self.bench.start();
         for (0..50_000_000) |_| {
-            if (self.bench.executor.poll(&self.bench.job, &context, cancel)) return;
-            if (self.bench.executor == .worker) std.Thread.yield() catch {};
+            if (self.bench.poll(cancel)) return;
+            if (self.bench.worker != null) std.Thread.yield() catch {};
         }
         return error.TestPhaseNeverEnded;
     }
@@ -265,7 +264,7 @@ test "a cancelled phase stops before its end and the worker's thread ends at sto
         // A phase started and never polled is stopped by `stop`.
         const again = rig.begin(.encode);
         again.body = &body;
-        rig.bench.executor.start();
+        rig.bench.start();
         rig.deinit();
     }
 }

@@ -1,19 +1,9 @@
-//! The work SEACAST does off the chunk path (`seacast.host` "Jobs"): a chunk's
-//! proof where the codec defers it, a group's level 2, and the encoding of a
-//! body this node publishes. One job runs at a time, over one workspace.
-//!
-//! A job is a sequence of steps, each bounded (`seacast.codec.segment` "Cost"),
-//! in two phases with the network thread between them:
-//!
-//! - `solve`: the group is rebuilt or encoded in the workspace.
-//! - the network thread takes the slots the result needs from the pool.
-//! - `write`: the frames, and a decoded body, are written into those slots.
-//!
-//! An executor runs a phase's steps. `Stepped` runs a few on each poll, on the
-//! network thread: for tests. `Worker` runs them on a thread of its own: while a
-//! phase runs, that thread alone reads the workspace, the job, the job's input
-//! frames and its output slots, and the network thread only polls and sets the
-//! cancel flag. Nothing here allocates after `init`.
+//! The work SEACAST does off the chunk path (`seacast.host` "Jobs"): a chunk's proof where
+//! the codec defers it, a group's level 2, and the encoding of a body this node publishes.
+//! One job runs at a time, over one workspace, as bounded steps in two phases: `solve`
+//! rebuilds or encodes the group, the network thread then takes the slots the result needs,
+//! and `write` fills them. The steps run on a worker's thread, or a few on each poll on the
+//! network thread: for tests. Nothing here allocates after `init`.
 
 const std = @import("std");
 const seacast = @import("seacast");
@@ -89,97 +79,69 @@ pub const Job = struct {
     body_id: [payload.content_id_bytes]u8 = undefined,
 };
 
-pub const Context = struct {
-    group: *segment.Group,
-    codec: *const Codec,
-    /// Hashes a body as a message of the whole payload's topic.
-    whole: *const Codec,
-};
-
 pub const Step = enum { more, done };
 
-/// One bounded piece of `job`'s phase.
-pub fn step(job: *Job, context: *const Context) Step {
+/// One bounded piece of the phase of `bench.job`.
+pub fn step(bench: *Bench) Step {
+    const job = &bench.job;
+    const group = &bench.group;
     assert(!job.failed);
-    const group = context.group;
-    switch (job.kind) {
-        .verify => {
-            assert(job.cursor < job.proofs_len);
-            const proof = &job.proofs[job.cursor];
-            proof.verdict = context.codec.verify(&proof.chunk);
-            job.cursor += 1;
-            return if (job.cursor == job.proofs_len) .done else .more;
-        },
-        .decode => switch (job.phase) {
-            .solve => {
-                if (!job.began) {
-                    job.began = true;
-                    const first = payload.split(Codec.bytesOf(&job.inputs[0].frame)) orelse return fail(job);
-                    job.named = first.context;
-                    context.codec.beginDecode(group, job.inputs) catch return fail(job);
-                    return .more;
-                }
-                switch (group.step()) {
-                    .more => return .more,
-                    .too_few, .inconsistent => return fail(job),
-                    .complete => {},
-                }
-                job.n = @intCast(group.n);
-                job.k = @intCast(group.k);
-                job.body_len = group.bodyLen() orelse return fail(job);
-                if (job.body_len == 0 or job.body_len > job.body_cap or job.n > job.rebuilt.len) return fail(job);
-                return .done;
-            },
-            .write => {
-                if (job.cursor < job.n) {
-                    const index = job.cursor;
-                    if (group.wasGiven(index)) {
-                        assert(job.inputs[job.input_at].index == index);
-                        job.rebuilt[index] = job.inputs[job.input_at];
-                        job.input_at += 1;
-                    } else {
-                        const output = &job.outputs[index];
-                        job.rebuilt[index] = context.codec.writeFrame(&job.named, group, index, output.buffer.?, output.bytes);
-                    }
-                    job.cursor += 1;
-                    return .more;
-                }
-                const written = group.bodyInto(job.body_out) orelse return fail(job);
-                assert(written == job.body_len and written == job.body_out.len);
-                // The group's key binds the slot its chunks name, not the body's (seacast-lite.md
-                // 1): a body of another slot, or one that is no envelope, fails level 2. The
-                // block root a chunk names is bound by nothing here, and is not held against
-                // the group.
-                const said = envelope.context(job.body_out) orelse return fail(job);
-                if (said.slot != job.named.slot) return fail(job);
-                job.body_id = context.whole.contentId(job.body_out);
-                return .done;
-            },
-        },
-        .encode => switch (job.phase) {
-            .solve => {
-                if (!job.began) {
-                    job.began = true;
+    if (job.kind == .verify) {
+        assert(job.cursor < job.proofs_len);
+        const proof = &job.proofs[job.cursor];
+        proof.verdict = bench.codec.verify(&proof.chunk);
+        job.cursor += 1;
+        return if (job.cursor == job.proofs_len) .done else .more;
+    }
+    switch (job.phase) {
+        .solve => {
+            if (!job.began) {
+                job.began = true;
+                if (job.kind == .encode) {
                     group.beginEncode(job.body) catch return fail(job);
                     return .more;
                 }
-                switch (group.step()) {
-                    .more => return .more,
-                    .too_few, .inconsistent => return fail(job),
-                    .complete => {},
-                }
-                job.n = @intCast(group.n);
-                job.k = @intCast(group.k);
-                if (job.n > job.rebuilt.len) return fail(job);
-                return .done;
-            },
-            .write => {
+                const first = payload.split(Codec.bytesOf(&job.inputs[0].frame)) orelse return fail(job);
+                job.named = first.context;
+                bench.codec.beginDecode(group, job.inputs) catch return fail(job);
+                return .more;
+            }
+            switch (group.step()) {
+                .more => return .more,
+                .too_few, .inconsistent => return fail(job),
+                .complete => {},
+            }
+            job.n = @intCast(group.n);
+            job.k = @intCast(group.k);
+            if (job.n > job.rebuilt.len) return fail(job);
+            if (job.kind == .encode) return .done;
+            job.body_len = group.bodyLen() orelse return fail(job);
+            if (job.body_len == 0 or job.body_len > job.body_cap) return fail(job);
+            return .done;
+        },
+        .write => {
+            if (job.cursor < job.n) {
                 const index = job.cursor;
-                const output = &job.outputs[index];
-                job.rebuilt[index] = context.codec.writeFrame(&job.named, group, index, output.buffer.?, output.bytes);
+                if (job.kind == .decode and group.wasGiven(index)) {
+                    assert(job.inputs[job.input_at].index == index);
+                    job.rebuilt[index] = job.inputs[job.input_at];
+                    job.input_at += 1;
+                } else {
+                    const output = &job.outputs[index];
+                    job.rebuilt[index] = bench.codec.writeFrame(&job.named, group, index, output.buffer.?, output.bytes);
+                }
                 job.cursor += 1;
-                return if (job.cursor == job.n) .done else .more;
-            },
+                return if (job.kind == .encode and job.cursor == job.n) .done else .more;
+            }
+            const written = group.bodyInto(job.body_out) orelse return fail(job);
+            assert(written == job.body_len and written == job.body_out.len);
+            // The group's key binds the slot its chunks name, not the body's (seacast-lite.md 1):
+            // a body of another slot, or one that is no envelope, fails level 2. The block root
+            // a chunk names is bound by nothing here, and is not held against the group.
+            const said = envelope.context(job.body_out) orelse return fail(job);
+            if (said.slot != job.named.slot) return fail(job);
+            job.body_id = bench.whole.contentId(job.body_out);
+            return .done;
         },
     }
 }
@@ -190,28 +152,7 @@ fn fail(job: *Job) Step {
 }
 
 /// The steps the longest phase takes, and more: what a loop over `step` is bounded by.
-pub const steps_max: usize = segment.Group.max_steps + seacast.max_bitmap_bits + 8;
-
-/// Runs the phase's steps on the caller's thread, `steps` on each poll.
-pub const Stepped = struct {
-    steps: u32,
-    running: bool = false,
-
-    fn start(self: *Stepped) void {
-        assert(!self.running);
-        self.running = true;
-    }
-
-    fn poll(self: *Stepped, job: *Job, context: *const Context, cancel: bool) bool {
-        assert(self.running);
-        for (0..self.steps) |_| {
-            if (!cancel and step(job, context) == .more) continue;
-            self.running = false;
-            return true;
-        }
-        return false;
-    }
-};
+const steps_max: usize = segment.Group.max_steps + seacast.max_bitmap_bits + 8;
 
 /// Called from the worker's thread when a phase ends: wakes the network thread.
 pub const Waker = struct {
@@ -219,13 +160,14 @@ pub const Waker = struct {
     wake: *const fn (context: ?*anyopaque) void,
 };
 
-/// Runs the phase's steps on a thread of its own.
+/// Runs a phase's steps on a thread of its own. While a phase runs, that thread alone reads
+/// the bench, the job's input frames and its output slots: the network thread only polls
+/// and sets the cancel flag.
 pub const Worker = struct {
     thread: std.Thread,
     state: std.atomic.Value(u32) = .init(idle),
     cancel: std.atomic.Value(bool) = .init(false),
-    job: *Job,
-    context: Context,
+    bench: *Bench,
     waker: ?Waker,
 
     const idle: u32 = 0;
@@ -240,12 +182,6 @@ pub const Worker = struct {
         return std.Io.Threaded.global_single_threaded.io();
     }
 
-    /// `self`, `job` and what `context` points to stay where they are until `stop`.
-    fn spawn(self: *Worker, job: *Job, context: Context, waker: ?Waker) std.Thread.SpawnError!void {
-        self.* = .{ .thread = undefined, .job = job, .context = context, .waker = waker };
-        self.thread = try std.Thread.spawn(.{ .stack_size = stack_bytes }, run, .{self});
-    }
-
     fn run(self: *Worker) void {
         for (0..std.math.maxInt(usize)) |_| {
             const seen = self.state.load(.acquire);
@@ -256,25 +192,12 @@ pub const Worker = struct {
             }
             for (0..steps_max) |_| {
                 if (self.cancel.load(.acquire)) break;
-                if (step(self.job, &self.context) == .done) break;
+                if (step(self.bench) == .done) break;
             } else unreachable;
             self.state.store(finished, .release);
             io().futexWake(u32, &self.state.raw, 1);
             if (self.waker) |waker| waker.wake(waker.context);
         }
-    }
-
-    fn start(self: *Worker) void {
-        assert(self.state.load(.acquire) == idle);
-        self.cancel.store(false, .release);
-        self.state.store(running, .release);
-        io().futexWake(u32, &self.state.raw, 1);
-    }
-
-    fn poll(self: *Worker) bool {
-        if (self.state.load(.acquire) != finished) return false;
-        self.state.store(idle, .release);
-        return true;
     }
 
     /// Stops the phase at hand, if any, and ends the thread.
@@ -291,42 +214,23 @@ pub const Worker = struct {
     }
 };
 
-pub const Executor = union(enum) {
-    stepped: Stepped,
-    worker: *Worker,
-
-    pub fn start(self: *Executor) void {
-        switch (self.*) {
-            .stepped => |*stepped| stepped.start(),
-            .worker => |worker| worker.start(),
-        }
-    }
-
-    /// Whether the phase started has ended, by its last step or by `cancel`.
-    pub fn poll(self: *Executor, job: *Job, context: *const Context, cancel: bool) bool {
-        switch (self.*) {
-            .stepped => |*stepped| return stepped.poll(job, context, cancel),
-            .worker => |worker| {
-                if (cancel) worker.cancel.store(true, .release);
-                return worker.poll();
-            },
-        }
-    }
-};
-
-/// The workspace, the job and the executor: what the binding runs its jobs with.
+/// The workspace, the job and what runs its phases: what the binding runs its jobs with.
 pub const Bench = struct {
     group: segment.Group,
     inputs: []Chunk,
     rebuilt: []Chunk,
     outputs: []Output,
     job: Job = .{},
-    executor: Executor,
+    codec: *const Codec,
+    /// Hashes a body as a message of the whole payload's topic.
+    whole: *const Codec,
+    /// With no worker: the steps of one poll, on the caller's thread.
+    steps: u32,
     worker: ?*Worker = null,
 
     pub const Config = struct {
         max_indices: u32,
-        /// `stepped`: the steps of one poll. Null: a worker thread.
+        /// The steps of one poll. Null: a worker thread.
         stepped: ?u32,
         waker: ?Waker = null,
     };
@@ -338,10 +242,8 @@ pub const Bench = struct {
         return limits.data_bytes + limits.parity_bytes + @as(usize, max_indices) * (2 * @sizeOf(Chunk) + @sizeOf(Output));
     }
 
-    pub const InitError = Allocator.Error || std.Thread.SpawnError;
-
     /// `whole` and `codec` outlive the bench, and the bench stays where `self` is.
-    pub fn init(self: *Bench, allocator: Allocator, config: Config, codec: *const Codec, whole: *const Codec) InitError!void {
+    pub fn init(self: *Bench, allocator: Allocator, config: Config, codec: *const Codec, whole: *const Codec) (Allocator.Error || std.Thread.SpawnError)!void {
         var group = try segment.Group.init(allocator, groupLimits(config.max_indices));
         errdefer group.deinit(allocator);
         const inputs = try allocator.alloc(Chunk, config.max_indices);
@@ -351,24 +253,44 @@ pub const Bench = struct {
         const outputs = try allocator.alloc(Output, config.max_indices);
         errdefer allocator.free(outputs);
         @memset(outputs, .{});
-        self.* = .{ .group = group, .inputs = inputs, .rebuilt = rebuilt, .outputs = outputs, .executor = .{ .stepped = .{ .steps = config.stepped orelse 1 } } };
+        self.* = .{ .group = group, .inputs = inputs, .rebuilt = rebuilt, .outputs = outputs, .codec = codec, .whole = whole, .steps = config.stepped orelse 0 };
         if (config.stepped != null) return;
         const worker = try allocator.create(Worker);
         errdefer allocator.destroy(worker);
-        try worker.spawn(&self.job, .{ .group = &self.group, .codec = codec, .whole = whole }, config.waker);
+        worker.* = .{ .thread = undefined, .bench = self, .waker = config.waker };
+        worker.thread = try std.Thread.spawn(.{ .stack_size = Worker.stack_bytes }, Worker.run, .{worker});
         self.worker = worker;
-        self.executor = .{ .worker = worker };
     }
 
-    /// Stops the worker. The job's buffers are read no more from here.
+    /// Begins the phase of `job`.
+    pub fn start(self: *Bench) void {
+        const worker = self.worker orelse return;
+        assert(worker.state.load(.acquire) == Worker.idle);
+        worker.cancel.store(false, .release);
+        worker.state.store(Worker.running, .release);
+        Worker.io().futexWake(u32, &worker.state.raw, 1);
+    }
+
+    /// Whether the phase started has ended, by its last step or by `cancel`.
+    pub fn poll(self: *Bench, cancel: bool) bool {
+        if (self.worker) |worker| {
+            if (cancel) worker.cancel.store(true, .release);
+            if (worker.state.load(.acquire) != Worker.finished) return false;
+            worker.state.store(Worker.idle, .release);
+            return true;
+        }
+        for (0..self.steps) |_| {
+            if (cancel or step(self) == .done) return true;
+        }
+        return false;
+    }
+
     pub fn stop(self: *Bench) void {
         if (self.worker) |worker| worker.stop();
-        self.executor = .{ .stepped = .{ .steps = 1 } };
     }
 
     /// After `stop`.
     pub fn deinit(self: *Bench, allocator: Allocator) void {
-        assert(self.executor == .stepped);
         if (self.worker) |worker| allocator.destroy(worker);
         allocator.free(self.outputs);
         allocator.free(self.rebuilt);

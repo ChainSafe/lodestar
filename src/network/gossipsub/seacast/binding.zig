@@ -1194,10 +1194,6 @@ pub const Binding = struct {
 
     // Jobs (`seacast.host` "Jobs", "Cancellation")
 
-    fn jobContext(self: *Binding) jobs.Context {
-        return .{ .group = &self.bench.group, .codec = &self.codec, .whole = &self.whole };
-    }
-
     /// Whether a job is with the executor or waits on the network thread.
     pub fn jobBusy(self: *const Binding) bool {
         return self.job_stage != .idle;
@@ -1209,8 +1205,7 @@ pub const Binding = struct {
         switch (self.job_stage) {
             .idle => {},
             .running => {
-                const context = self.jobContext();
-                if (!self.bench.executor.poll(&self.bench.job, &context, self.job_cancel)) return;
+                if (!self.bench.poll(self.job_cancel)) return;
                 self.phaseEnded();
             },
             .slots => self.takeSlots(),
@@ -1303,7 +1298,7 @@ pub const Binding = struct {
     }
 
     fn startPhase(self: *Binding) void {
-        self.bench.executor.start();
+        self.bench.start();
         self.job_stage = .running;
     }
 
@@ -1746,7 +1741,7 @@ pub const Binding = struct {
         // is told of by its waker, or looked for shortly where there is none; a job that
         // waits for room is looked at again.
         if (self.job_stage == .idle) return result;
-        if (self.job_stage == .running and self.bench.executor == .stepped) result.runnable = true;
+        if (self.job_stage == .running and self.bench.worker == null) result.runnable = true;
         if (self.job_stage == .running and self.woken) return result;
         const wait_ms: u64 = if (self.woken) job_wait_ms else job_poll_ms;
         const poll = self.clock_ns +| wait_ms * std.time.ns_per_ms;
