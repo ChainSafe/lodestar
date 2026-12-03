@@ -261,9 +261,9 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             const self: *Self = @ptrCast(@alignCast(ctx));
             const state = self.block_states.get(root) orelse return error.UnknownBlock;
             const epoch = state_transition.computeEpochAtSlot(slot);
-            const committee_count = try state.epoch_cache.getCommitteeCountPerSlot(epoch);
+            const committee_count = try state.epoch_cache.getCommitteeCountPerSlot(epoch, null);
             for (0..committee_count) |index| {
-                for (try state.epoch_cache.getBeaconCommittee(slot, index)) |member| try out.append(allocator, member);
+                for (try state.epoch_cache.getBeaconCommittee(slot, index, null)) |member| try out.append(allocator, member);
             }
         }
 
@@ -278,7 +278,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             }
             const start_slot = state_transition.computeStartSlotAtEpoch(checkpoint.epoch);
             if (try state.state.slot() < start_slot) {
-                try state_transition.processSlots(self.allocator, self.io, state, start_slot, null);
+                try state_transition.processSlots(self.allocator, self.io, state, start_slot, null, null);
             }
             try self.checkpoint_states.put(self.allocator, checkpoint, state);
             return state;
@@ -492,7 +492,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             // The store queues an early vote, the spec step is invalid
             if (self.store.currentSlot() <= data.slot) return error.AttestationNotYetPast;
             const target_state = try self.getCheckpointState(data.target);
-            var indices = try target_state.epoch_cache.getAttestingIndices(fork, self.allocator, attestation);
+            var indices = try target_state.epoch_cache.getAttestingIndices(fork, self.allocator, attestation, null);
             defer indices.deinit(self.allocator);
             std.mem.sort(u64, indices.items, {}, std.sort.asc(u64));
             var indexed = ForkTypes.IndexedAttestation.default_value;
@@ -500,7 +500,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             indexed.data = data;
             indexed.signature = attestation.signature;
             const validator_count = try target_state.state.validatorsCount();
-            const valid = try state_transition.isValidIndexedAttestation(
+            try state_transition.validateIndexedAttestation(
                 fork,
                 self.allocator,
                 self.io,
@@ -509,8 +509,10 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                 validator_count,
                 &indexed,
                 self.bls_setting.verify(),
+                error.InvalidIndexedAttestation,
+                "attestation",
+                null,
             );
-            if (!valid) return error.InvalidIndexedAttestation;
             const any = @unionInit(AnyIndexedAttestation, anyIndexedAttestationVariant(fork), &indexed);
             try self.store.onAttestation(any, is_from_block);
         }
@@ -529,7 +531,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             const justified_state = self.block_states.get(self.store.justified_checkpoint.root) orelse return error.UnknownJustifiedRoot;
             const validator_count = try justified_state.state.validatorsCount();
             for ([_]*const ForkTypes.IndexedAttestation.Type{ &slashing.attestation_1, &slashing.attestation_2 }) |attestation| {
-                const valid = try state_transition.isValidIndexedAttestation(
+                try state_transition.validateIndexedAttestation(
                     fork,
                     self.allocator,
                     self.io,
@@ -538,8 +540,10 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                     validator_count,
                     attestation,
                     self.bls_setting.verify(),
+                    error.InvalidIndexedAttestation,
+                    "attester_slashing.attestation",
+                    null,
                 );
-                if (!valid) return error.InvalidIndexedAttestation;
             }
             const any = @unionInit(AnyAttesterSlashing, anyIndexedAttestationVariant(fork), slashing);
             try self.store.onAttesterSlashing(any);
@@ -555,7 +559,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             const state = self.block_states.get(data.beacon_block_root) orelse return error.UnknownBlock;
             if (data.slot != try state.state.slot()) return;
             var ptc: ForkTypes.PayloadTimelinessCommittee.Type = undefined;
-            try state_transition.getPayloadTimelinessCommittee(fork, state.config, state.state.castToFork(fork), data.slot, &ptc);
+            try state_transition.getPayloadTimelinessCommittee(fork, state.config, state.state.castToFork(fork), data.slot, &ptc, null);
             var positions: fork_choice.store.PtcPositions = .{};
             try self.store.validatePayloadAttestationMessage(data, message.validator_index, &ptc, false, &positions);
             if (self.bls_setting.verify()) {
@@ -565,8 +569,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                 indexed.attesting_indices.items.len = 1;
                 indexed.data = data.*;
                 indexed.signature = message.signature;
-                const valid = try state_transition.isValidIndexedPayloadAttestation(fork, self.io, state.config, state.epoch_cache, &indexed, true);
-                if (!valid) return error.InvalidPayloadAttestationSignature;
+                try state_transition.validateIndexedPayloadAttestation(fork, self.io, state.config, state.epoch_cache, &indexed, true, null);
             }
             try self.store.onPayloadAttestationMessage(data, message.validator_index, &ptc, false);
         }

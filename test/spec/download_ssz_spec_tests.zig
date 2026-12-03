@@ -67,7 +67,7 @@ pub fn download(gpa: std.mem.Allocator, io: std.Io) !void {
     var decompress_buf: [std.compress.flate.max_window_len]u8 = undefined;
     var decompressor = std.compress.flate.Decompress.init(&reader, .gzip, &decompress_buf);
     try std.tar.extract(io, staging, &decompressor.reader, .{});
-    var fixtures = try staging.openDir(io, "fixtures/ssz/ssz", .{});
+    var fixtures = try staging.openDir(io, "fixtures/ssz", .{});
     fixtures.close(io);
 
     const digest_file = try staging.createFile(io, "archive.sha256", .{});
