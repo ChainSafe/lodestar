@@ -492,38 +492,6 @@ test "peer sets give a row back when a set empties" {
     try testing.expectEqual(@as(usize, 1), sets.count(4));
 }
 
-fn keyIsEven(_: void, key: *const u64) bool {
-    return key.* % 2 == 0;
-}
-
-test "peer sets sweep a peer and sweep keys" {
-    var sets = try PeerSets(u64).init(testing.allocator, 8, 64, 0);
-    defer sets.deinit(testing.allocator);
-    for (0..8) |key| {
-        try sets.insert(key, 7);
-        if (key < 4) try sets.insert(key, 9);
-    }
-    sets.removePeerIf(7, {}, keyIsEven);
-    try testing.expect(!sets.contains(0, 7) and sets.contains(0, 9));
-    try testing.expect(sets.contains(1, 7));
-    try testing.expect(!sets.containsKey(4) and !sets.containsKey(6));
-    try testing.expectEqual(@as(usize, 6), sets.len());
-
-    sets.removePeer(7);
-    try testing.expectEqual(@as(usize, 4), sets.len());
-    sets.retainKeys({}, keyIsEven);
-    try testing.expectEqual(@as(usize, 2), sets.len());
-    var keys = sets.keys();
-    var sum: u64 = 0;
-    while (keys.next()) |key| sum += key.*;
-    try testing.expectEqual(@as(u64, 2), sum);
-
-    for (10..16) |key| try sets.insert(key, 1);
-    try testing.expectError(error.Full, sets.insert(99, 1));
-    for (10..16) |key| try testing.expectEqual(@as(usize, 1), sets.count(key));
-    try testing.expect(sets.contains(0, 9) and sets.contains(2, 9));
-}
-
 test "peer sets agree with a model" {
     const key_space = 24;
     const max_peers = 70;
@@ -554,17 +522,9 @@ test "peer sets agree with a model" {
         } else if (op < 85) {
             try testing.expectEqual(model[k][peer], sets.remove(key, peer));
             model[k][peer] = false;
-        } else if (op < 90) {
-            sets.removePeer(peer);
-            for (&model) |*row| row[peer] = false;
-        } else if (op < 95) {
+        } else {
             sets.removeKey(key);
             model[k] = @splat(false);
-        } else {
-            sets.removePeerIf(peer, {}, groupIndexIsEven);
-            for (&model, 0..) |*row, i| {
-                if (i % 2 == 0) row[peer] = false;
-            }
         }
 
         live_keys = 0;
@@ -581,10 +541,6 @@ test "peer sets agree with a model" {
         try testing.expectEqual(live_keys, sets.len());
     }
     try testing.expect(refused > 0);
-}
-
-fn groupIndexIsEven(_: void, key: *const GroupId) bool {
-    return groupIndex(key) % 2 == 0;
 }
 
 fn orderDigest(seed: u64) !u64 {

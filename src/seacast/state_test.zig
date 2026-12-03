@@ -589,7 +589,7 @@ test "an account is its node's: another connection finds what the first holds, a
     try testing.expectEqual(@as(usize, 1), accounts.len());
     try testing.expect(!accounts.hasRoom(2, .standing) and accounts.hasRoom(2, .offers));
     try testing.expectError(error.Full, accounts.charge(2, .standing));
-    try testing.expect(!accounts.canReserve(.deferred, 2, 11) and accounts.canReserve(.deferred, 2, 10));
+    try testing.expectError(error.Full, accounts.reserve(.deferred, 2, 11));
     try testing.expectEqual(@as(u32, 3), accounts.at(accounts.bound(2).?).served_now);
     accounts.close(1);
     accounts.close(2);
@@ -715,13 +715,13 @@ test "a connection that has no account yet is measured against its node's, which
     const slot = try accounts.reserve(.deferred, 3, 10);
     try accounts.charge(3, .offers);
     try testing.expect(accounts.bound(2) == null);
-    try testing.expect(!accounts.canReserve(.deferred, 2, 10));
     try testing.expect(!accounts.hasRoom(2, .offers));
     try testing.expectError(error.Full, accounts.reserve(.deferred, 2, 10));
     try testing.expectError(error.Full, accounts.charge(2, .offers));
     accounts.giveBack(.deferred, slot, 10);
     accounts.release(3, .offers);
-    try testing.expect(accounts.canReserve(.deferred, 2, 10) and accounts.hasRoom(2, .offers));
+    accounts.giveBack(.deferred, try accounts.reserve(.deferred, 2, 10), 10);
+    try testing.expect(accounts.hasRoom(2, .offers));
     accounts.assertSound();
 }
 

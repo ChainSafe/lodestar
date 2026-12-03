@@ -1148,40 +1148,6 @@ pub fn PeerSets(comptime K: type) type {
             return was;
         }
 
-        pub fn removePeer(self: *Self, peer: PeerId) void {
-            const All = struct {
-                fn of(_: void, _: *const K) bool {
-                    return true;
-                }
-            };
-            self.removePeerIf(peer, {}, All.of);
-        }
-
-        pub fn removePeerIf(
-            self: *Self,
-            peer: PeerId,
-            context: anytype,
-            comptime of: fn (@TypeOf(context), *const K) bool,
-        ) void {
-            const Sweep = struct {
-                sets: *Self,
-                w: usize,
-                bit: u64,
-                context: @TypeOf(context),
-
-                fn keep(pass: *@This(), key: *const K, row_index: *u32) bool {
-                    if (!of(pass.context, key)) return true;
-                    const words = pass.sets.rowWords(row_index.*);
-                    words[pass.w] &= ~pass.bit;
-                    if (!std.mem.allEqual(u64, words, 0)) return true;
-                    pass.sets.release(row_index.*);
-                    return false;
-                }
-            };
-            var pass: Sweep = .{ .sets = self, .w = self.wordOf(peer), .bit = bitOf(peer), .context = context };
-            self.rows.retain(&pass, Sweep.keep);
-        }
-
         /// As `PreallocMap.sweep`. `keep` may clear bits of `row`; a set it refuses or leaves empty goes.
         pub fn sweep(
             self: *Self,
@@ -1204,26 +1170,6 @@ pub fn PeerSets(comptime K: type) type {
             };
             var step: Step = .{ .sets = self, .context = context };
             return self.rows.sweep(which, budget, &step, Step.keepRow);
-        }
-
-        pub fn retainKeys(
-            self: *Self,
-            context: anytype,
-            comptime keep: fn (@TypeOf(context), *const K) bool,
-        ) void {
-            const Sweep = struct {
-                sets: *Self,
-                context: @TypeOf(context),
-
-                fn keepRow(pass: *@This(), key: *const K, row_index: *u32) bool {
-                    if (keep(pass.context, key)) return true;
-                    @memset(pass.sets.rowWords(row_index.*), 0);
-                    pass.sets.release(row_index.*);
-                    return false;
-                }
-            };
-            var pass: Sweep = .{ .sets = self, .context = context };
-            self.rows.retain(&pass, Sweep.keepRow);
         }
     };
 }

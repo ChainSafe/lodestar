@@ -1276,14 +1276,6 @@ pub const Accounts = struct {
             bytes <= limits.bytes_per_peer -| share.bytes -| account.asked_bytes;
     }
 
-    pub fn canReserve(self: *const Accounts, hold: Hold, peer: PeerId, bytes: usize) bool {
-        const h = @intFromEnum(hold);
-        if (self.payer(peer)) |account| return self.ledgers[h].hasRoom(&account.shares[h], bytes);
-        const p = self.indexOf(peer);
-        const fresh: Ledger.Share = .{};
-        return self.is_open[p] and self.recs.hasRoom(self.node_of[p]) and self.ledgers[h].hasRoom(&fresh, bytes);
-    }
-
     pub fn giveBack(self: *Accounts, hold: Hold, slot: u32, bytes: usize) void {
         const h = @intFromEnum(hold);
         self.ledgers[h].release(&self.at(slot).shares[h], bytes);
