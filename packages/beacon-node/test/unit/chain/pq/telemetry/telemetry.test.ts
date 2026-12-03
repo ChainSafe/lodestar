@@ -27,7 +27,7 @@ import {msgIdFn, msgIdToStrFn} from "../../../../../src/network/gossip/encoding.
 import {GossipType} from "../../../../../src/network/gossip/interface.js";
 import {GossipTopicCache, stringifyGossipTopic} from "../../../../../src/network/gossip/topic.js";
 
-// The schema of ethDreamer/pq-measurement-spec at 2e1e2be6d7f1afe32c5259a969d5e5c791d57f9f
+// The schema of ethDreamer/pq-measurement-spec at efdd060bd5814c10c31f2d1bef6e9a2e7fa8843c
 const schemaPath = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../../../fixtures/pqTelemetry/schema.json"
@@ -235,10 +235,11 @@ describe("PqTelemetry", () => {
       message: received.message,
       attempt: received.attempt,
       receipt_attempt: received.attempt,
-      validation_outcome: "accepted",
-      pool_outcome: "inserted",
+      admission: {outcome: "accepted", at: {missing: "not_exposed"}},
+      outcome: "accepted",
+      decision_stage: "validation",
       reason: "none",
-      terminal_stage: "pool",
+      pool_outcome: "inserted",
       metadata_status: "decoded",
       vote: {
         slot: 10,
@@ -249,7 +250,9 @@ describe("PqTelemetry", () => {
       },
       sizes: {ssz_bytes: bytes.length, compressed_payload_bytes: {missing: "not_exposed"}, proof_bytes: 1234},
     });
-    for (const point of ["queued", "started", "finished", "usable"]) {
+    expect(processed.pool_reason).toBeUndefined();
+    expect(processed.closed).toMatchObject({cause: "resolved"});
+    for (const point of ["submitted", "started", "finished", "usable"]) {
       expect(processed[point], point).toHaveProperty("mono_ns");
     }
   });
@@ -298,10 +301,10 @@ describe("PqTelemetry", () => {
     expect(processed).toHaveLength(5);
     for (const [i, [, outcome, reason, errorType]] of refusals.entries()) {
       expect(processed[i].data, outcome).toMatchObject({
-        validation_outcome: outcome,
-        pool_outcome: "not_inserted",
+        outcome,
         reason,
-        terminal_stage: "validation",
+        decision_stage: "validation",
+        pool_outcome: "not_applicable",
         metadata_status: "decoded",
         usable: {missing: "not_reached"},
         vote: {committee: {missing: "not_exposed"}},
@@ -309,17 +312,22 @@ describe("PqTelemetry", () => {
       expect(getErrorType(processed[i]), outcome).toBe(errorType);
     }
     expect(processed[3].data).toMatchObject({
-      validation_outcome: "rejected",
+      outcome: "rejected",
       reason: "decode_error",
-      terminal_stage: "decode",
+      decision_stage: "decode",
       metadata_status: "malformed",
       started: {missing: "not_reached"},
     });
     expect(processed[3].data.vote).toBeUndefined();
+    expect(getErrorType(processed[3])).toBe("decode_error");
+    // Its submission to the queue was not seen
     expect(processed[4].data).toMatchObject({
-      validation_outcome: "accepted",
+      submitted: {missing: "not_exposed"},
+      admission: {outcome: "unknown"},
+      outcome: "accepted",
+      reason: "none",
       pool_outcome: "already_available",
-      reason: "already_covered",
+      pool_reason: "already_covered",
       usable: {missing: "not_applicable"},
     });
   });
@@ -337,13 +345,12 @@ describe("PqTelemetry", () => {
     again.failed(Error("publish failed"));
 
     expectValid();
-    const [first, second] = dataOf(PqEvent.aggregatePublished);
+    const [first, second] = dataOf(PqEvent.aggregatePublication);
     const completed = dataOf(PqEvent.dutyCompleted);
     const [scheduled] = dataOf(PqEvent.dutyScheduled);
     expect(first).toMatchObject({
       message: {topic, gossip_id: getGossipId(topic, bytes)},
-      outcome: "accepted",
-      reason: "none",
+      result: {outcome: "accepted", stage: "network", reason: "none"},
       recipient_count: 5,
       duty: scheduled.duty,
       duty_revision: 0,
@@ -351,7 +358,8 @@ describe("PqTelemetry", () => {
       vote: {slot: 10, committee_index: 1, signers: 3, committee: {missing: "not_exposed"}},
       sizes: {ssz_bytes: bytes.length, proof_bytes: 1234},
     });
-    expect(second).toMatchObject({outcome: "failed", reason: "other"});
+    expect(first.closed).toEqual({at: (first.result as {at: unknown}).at, cause: "resolved"});
+    expect(second).toMatchObject({result: {outcome: "failed", stage: "network", reason: "other"}});
     expect(second.publication).not.toEqual(first.publication);
     expect(completed).toHaveLength(1);
     expect(completed[0]).toMatchObject({
@@ -363,10 +371,12 @@ describe("PqTelemetry", () => {
       available_signers: 3,
       selected_signers: 3,
       publication: first.publication,
-      published_at: first.requested,
+      published_at: first.invoked,
     });
     expect(completed[0].collection_closed).toHaveProperty("mono_ns");
-    expect(getErrorType(records.filter((record) => record.event_name === PqEvent.aggregatePublished)[1])).toBe("other");
+    expect(getErrorType(records.filter((record) => record.event_name === PqEvent.aggregatePublication)[1])).toBe(
+      "other"
+    );
   });
 
   it("ends the duty of an aggregator with nothing to publish, if the duty is known", () => {
@@ -392,8 +402,11 @@ describe("PqTelemetry", () => {
     publish.requested(topic, bytes);
     publish.returned(0);
     expectValid();
-    const [published] = dataOf(PqEvent.aggregatePublished);
-    expect(published).toMatchObject({outcome: "accepted", reason: "accepted_zero_recipients", recipient_count: 0});
+    const [published] = dataOf(PqEvent.aggregatePublication);
+    expect(published).toMatchObject({
+      result: {outcome: "accepted", reason: "accepted_zero_recipients"},
+      recipient_count: 0,
+    });
     expect(published.duty).toBeUndefined();
     expect(dataOf(PqEvent.dutyCompleted)).toHaveLength(2);
   });
@@ -518,7 +531,7 @@ describe("PqTelemetry", () => {
 
   it("maps a record to log attributes without flattening its structures", () => {
     const attributes = toLogAttributes(records[0]);
-    expect(attributes["eth.telemetry.schema_version"]).toBe("eth.telemetry/0.4");
+    expect(attributes["eth.telemetry.schema_version"]).toBe("eth.telemetry/0.5");
     expect(attributes["eth.telemetry.event_seq"]).toBe(0);
     expect(attributes["pq.network"]).toBe(config.CONFIG_NAME);
     expect(attributes["pq.proof_parameters"]).toEqual({log_inverse_rate: 2});

@@ -9,10 +9,18 @@ import {
   type ReadableLogRecord,
 } from "@opentelemetry/sdk-logs";
 import {Logger} from "@lodestar/utils";
-import {ClEvent, DropReason, PqEvent, PqTelemetryExporter, TelemetryEvent, TelemetryRecord} from "./types.js";
+import {
+  ClEvent,
+  DropReason,
+  PqEvent,
+  PqTelemetryExporter,
+  RecordData,
+  TelemetryEvent,
+  TelemetryRecord,
+} from "./types.js";
 
 export const INSTRUMENTATION_SCOPE = "lodestar-pq-telemetry";
-export const INSTRUMENTATION_VERSION = "4";
+export const INSTRUMENTATION_VERSION = "5";
 
 /**
  * Records admitted and not yet handed to a collector. Kept below the queue of the batch processor,
@@ -64,42 +72,53 @@ export function readOtlpEnv(env: NodeJS.ProcessEnv = process.env): OtlpEnv {
   return {nodeId, serviceName: env.OTEL_SERVICE_NAME?.trim() || "lodestar-bn", protocol, resourceAttributes};
 }
 
-/** The `error.type` attribute of a record whose outcome is a failure, as the contract derives it */
+const PROCESSING_FAILURES = ["rejected", "error", "dropped", "decode_error"];
+
+/**
+ * The `error.type` attribute of a record that tells of a failure, as the contract derives it: the
+ * reason of the first of its outcomes that is a failure, or that outcome if it has no reason
+ *
+ * https://github.com/ethDreamer/pq-measurement-spec/blob/efdd060bd5814c10c31f2d1bef6e9a2e7fa8843c/spec/common.md#failure-attribute
+ */
 export function getErrorType({event_name, data}: TelemetryRecord): string | null {
-  const reason = typeof data.reason === "string" && data.reason !== "none" ? data.reason : null;
-  let failure: unknown = null;
+  let checks: [result: unknown, outcomeField: string, failures: string[], reasonField: string][];
   switch (event_name) {
     case PqEvent.aggregateProcessed:
-      if (["rejected", "error", "dropped", "expired", "cancelled"].includes(data.validation_outcome as string)) {
-        failure = data.validation_outcome;
-      } else if (data.pool_outcome === "error") {
-        failure = "pool_error";
-      }
-      break;
-    case PqEvent.aggregatePublished:
-      if (data.outcome === "failed") failure = data.outcome;
-      break;
-    case PqEvent.operationCompleted:
-      if (["failed", "expired", "cancelled", "discarded_late"].includes(data.outcome as string)) failure = data.outcome;
-      break;
-    case PqEvent.dutyCompleted:
-      if (["failed", "unavailable", "missed_deadline"].includes(data.outcome as string)) failure = data.outcome;
-      break;
-    case ClEvent.objectStage:
-      if (["invalid", "error", "cancelled"].includes(data.outcome as string)) failure = data.outcome;
-      break;
-    case ClEvent.objectPublished:
-      if (["failed", "not_observed"].includes(data.outcome as string)) failure = data.outcome;
+      checks = [
+        [data, "pool_outcome", ["error"], "pool_reason"],
+        [data, "outcome", PROCESSING_FAILURES, "reason"],
+        [data.admission, "outcome", ["rejected"], "reason"],
+      ];
       break;
     case ClEvent.objectProcessed:
-      if (["rejected", "decode_error", "error", "dropped", "expired", "cancelled"].includes(data.outcome as string)) {
-        failure = data.outcome;
-      }
+      checks = [
+        [data, "outcome", PROCESSING_FAILURES, "reason"],
+        [data.admission, "outcome", ["rejected"], "reason"],
+      ];
+      break;
+    case PqEvent.aggregatePublication:
+    case ClEvent.objectPublication:
+      checks = [[data.result, "outcome", ["failed"], "reason"]];
+      break;
+    case PqEvent.operationCompleted:
+      checks = [[data, "outcome", ["failed", "expired"], "reason"]];
+      break;
+    case PqEvent.dutyCompleted:
+      checks = [[data, "outcome", ["failed", "unavailable", "missed_deadline"], "reason"]];
+      break;
+    case ClEvent.objectStage:
+      checks = [[data, "outcome", ["invalid", "error"], "reason"]];
       break;
     default:
-      break;
+      return null;
   }
-  return failure === null ? null : (reason ?? (failure as string));
+  for (const [result, outcomeField, failures, reasonField] of checks) {
+    const {[outcomeField]: outcome, [reasonField]: reason} = (result ?? {}) as RecordData;
+    if (typeof outcome === "string" && failures.includes(outcome)) {
+      return typeof reason === "string" && reason !== "none" ? reason : outcome;
+    }
+  }
+  return null;
 }
 
 /** The attributes of the log record a telemetry record is exported as */

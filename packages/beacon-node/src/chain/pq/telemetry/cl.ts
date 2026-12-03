@@ -12,14 +12,17 @@ import {
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
 import {TelemetrySession} from "./session.js";
 import {
+  ADMISSION_ACCEPTED,
+  ADMISSION_UNKNOWN,
   ClEvent,
+  Closed,
   Message,
   Missing,
-  NOT_APPLICABLE,
   NOT_EXPOSED,
   NOT_REACHED,
   Point,
   PqPublishObserver,
+  PublicationResult,
   RecordData,
   Ref,
   TelemetryRecord,
@@ -335,15 +338,15 @@ export class ClTelemetry {
     const publication = this.newRef("cl-publication");
     const handoff = this.now();
     let invoked: Point = NOT_REACHED;
-    let closed = false;
+    let isClosed = false;
 
-    const close = (returned: Point, outcome: string, reason: string): void => {
-      if (closed) return;
-      closed = true;
+    const close = (result: PublicationResult, cause: Closed["cause"]): void => {
+      if (isClosed) return;
+      isClosed = true;
       clearTimeout(expiry);
-      const terminal = this.now();
+      const closed = "at" in result ? result.at : this.now();
       this.emit(
-        ClEvent.objectPublished,
+        ClEvent.objectPublication,
         {
           publication,
           object_kind: kind,
@@ -356,16 +359,17 @@ export class ClTelemetry {
             : {basis: "unknown"},
           handoff,
           invoked,
-          returned,
-          terminal,
-          outcome,
-          reason,
+          result,
+          closed: {at: closed, cause},
         },
-        terminal
+        closed
       );
     };
     const expiry = setTimeout(
-      () => this.guard("cl.publicationExpiry", () => close(NOT_EXPOSED, "not_observed", "timeout")),
+      () =>
+        this.guard("cl.publicationExpiry", () =>
+          close({outcome: invoked === NOT_REACHED ? "unknown" : "pending"}, "expired")
+        ),
       Number(this.summaryTimeoutNs / 1_000_000n)
     );
     expiry.unref();
@@ -374,15 +378,25 @@ export class ClTelemetry {
       requested: () => {
         invoked = this.now();
       },
-      returned: () => close(this.now(), "accepted", "none"),
+      returned: (recipients) =>
+        close(
+          {
+            outcome: "accepted",
+            stage: "network",
+            at: this.now(),
+            reason: recipients === 0 ? "accepted_zero_recipients" : "none",
+          },
+          "resolved"
+        ),
       failed: (e) => {
         const message = e instanceof Error ? e.message : "";
         if (invoked === NOT_REACHED) {
-          close(NOT_REACHED, "failed", "encode_error");
+          close({outcome: "failed", stage: "local", at: this.now(), reason: "encode_error"}, "resolved");
         } else if (message.includes("Duplicate")) {
-          close(this.now(), "duplicate_suppressed", "duplicate");
+          close({outcome: "duplicate_suppressed", stage: "network", at: this.now(), reason: "duplicate"}, "resolved");
         } else {
-          close(this.now(), "failed", /NoPeers|InsufficientPeers/.test(message) ? "no_peers" : "other");
+          const reason = /NoPeers|InsufficientPeers/.test(message) ? "no_peers" : "other";
+          close({outcome: "failed", stage: "network", at: this.now(), reason}, "resolved");
         }
       },
     };
@@ -402,10 +416,11 @@ export class ClTelemetry {
  * makes of it. Its receipt is recorded as this is made. One never queued has no summary.
  */
 export class ClGossipAttempt {
+  /** When the attempt began, which its expiry is counted from */
   admittedMonoNs = 0n;
   private readonly receipt: Ref;
   private attempt: Ref | null = null;
-  private admitted: TimePoint | null = null;
+  private submitted: Point = NOT_REACHED;
   private decodeStarted: Point = NOT_REACHED;
   private decodeFinished: Point = NOT_REACHED;
   private validationStarted: Point = NOT_REACHED;
@@ -427,26 +442,27 @@ export class ClGossipAttempt {
     );
   }
 
-  /** It went into the queue of its topic, or its handler began without one */
+  /** It went into the queue of its topic */
   onAdmitted(): void {
-    this.cl.guard("cl.attempt.onAdmitted", () => this.admit());
+    this.cl.guard("cl.attempt.onAdmitted", () => this.admit(true));
   }
 
-  private admit(): void {
-    if (this.admitted !== null || this.closed) return;
-    const admitted = this.cl.now();
+  /** Begins the attempt, if it has not begun: one whose handler runs without its submission seen has it unknown */
+  private admit(isSubmitted: boolean): void {
+    if (this.attempt !== null || this.closed) return;
+    const begun = this.cl.now();
     if (!this.cl.track(this)) {
       this.closed = true;
       return;
     }
-    this.admitted = admitted;
-    this.admittedMonoNs = BigInt(admitted.mono_ns);
+    this.submitted = isSubmitted ? begun : NOT_EXPOSED;
+    this.admittedMonoNs = BigInt(begun.mono_ns);
     this.attempt = this.cl.newRef("cl-attempt");
   }
 
   onDecodeStart(): void {
     this.cl.guard("cl.attempt.onDecodeStart", () => {
-      this.admit();
+      this.admit(false);
       this.decodeStarted = this.cl.now();
     });
   }
@@ -476,6 +492,7 @@ export class ClGossipAttempt {
 
   onValidationStart(): void {
     this.cl.guard("cl.attempt.onValidationStart", () => {
+      this.admit(false);
       this.validationStarted = this.cl.now();
     });
   }
@@ -497,12 +514,18 @@ export class ClGossipAttempt {
     this.cl.guard("cl.attempt.onRefused", () => this.refuse(e));
   }
 
+  /** Still open at its expiry: pending once its work began, unknown if it may have left the queue unseen */
   expire(): void {
-    this.cl.guard("cl.attempt.expire", () => this.close("expired", "timeout"));
+    this.cl.guard("cl.attempt.expire", () => {
+      const hasBegun = this.decodeStarted !== NOT_REACHED || this.validationStarted !== NOT_REACHED;
+      this.close(hasBegun ? "pending" : "unknown", "none", "expired");
+    });
   }
 
+  /** A decode that fails ends a validation that began before it */
   private failDecode(): void {
     this.decodeFinished = this.cl.now();
+    if (this.validationStarted !== NOT_REACHED) this.validationFinished = this.decodeFinished;
     this.close("decode_error", "decode_error");
   }
 
@@ -518,12 +541,12 @@ export class ClGossipAttempt {
     }
   }
 
-  private close(outcome: string, reason: string): void {
+  private close(outcome: string, reason: string, cause: Closed["cause"] = "resolved"): void {
     if (this.closed) return;
     this.closed = true;
     this.cl.untrack(this);
-    if (this.attempt === null || this.admitted === null) return;
-    const terminal = this.cl.now();
+    if (this.attempt === null) return;
+    const closed = this.cl.now();
     this.cl.emit(
       ClEvent.objectProcessed,
       {
@@ -536,27 +559,17 @@ export class ClGossipAttempt {
         decode_finished: this.decodeFinished,
         validation_started: this.validationStarted,
         validation_finished: this.validationFinished,
-        terminal,
         outcome,
         reason,
-        // What comes after validation is told by a stage record of its own, not sampled here
-        readiness:
-          this.kind === "beacon_block"
-            ? {
-                imported: NOT_EXPOSED,
-                payload_available: NOT_APPLICABLE,
-                execution_validated: NOT_APPLICABLE,
-                execution_status: "not_applicable",
-              }
-            : {
-                imported: NOT_EXPOSED,
-                payload_available: NOT_EXPOSED,
-                execution_validated: NOT_EXPOSED,
-                execution_status: "not_observed",
-              },
-        admitted: this.admitted,
+        submitted: this.submitted,
+        admission: this.submitted === NOT_EXPOSED ? ADMISSION_UNKNOWN : ADMISSION_ACCEPTED,
+        closed: {at: closed, cause},
+        // Import, data availability and execution are told by stage records of their own
+        ...(this.kind === "beacon_block"
+          ? {readiness_gaps: {data_availability: "not_applicable", execution: "not_applicable"}}
+          : {}),
       },
-      terminal
+      closed
     );
   }
 }
@@ -614,10 +627,14 @@ function getCoverage(kind: ClObjectKind): RecordData {
       network_result: hook(
         "available",
         "Network.publishGossip around the call that hands the serialized message to the network worker thread: " +
-          "invoked to returned holds the hop to the worker and back, snappy compression and gossipsub's publish. " +
-          "A call that returns is reported accepted whatever its recipients: zero recipients are not told from a " +
-          "duplicate gossipsub suppressed. A failure of serialization closes as encode_error with the call not " +
-          "reached. The gossip id is computed on the worker and is not exposed on a publication."
+          "invoked to the result holds the hop to the worker and back, snappy compression and gossipsub's publish. " +
+          "The call returns the number of recipients, accepted_zero_recipients when it is zero" +
+          (isBlock
+            ? ", which is also what a duplicate gossipsub suppressed returns. "
+            : ". A duplicate gossipsub suppressed throws and is duplicate_suppressed. ") +
+          "A call that throws is failed, no_peers when gossipsub says so. A failure of serialization is a local " +
+          "encode_error with the call not reached. The gossip id is computed on the worker and is not exposed on " +
+          "a publication."
       ),
       receipt: hook(
         "available",
@@ -629,21 +646,25 @@ function getCoverage(kind: ClObjectKind): RecordData {
         "available",
         isBlock
           ? "sszDeserialize in the beacon_block gossip handler, start and return, with its failure"
-          : "sszDeserialize in the execution_payload gossip handler, start and return, with its failure. " +
-              "validateGossipExecutionPayloadEnvelopeSerialized, a check of the bytes, runs before it and is in " +
-              "neither decode nor validation: a message it refuses closes with both not reached."
+          : "sszDeserialize in the execution_payload gossip handler, start and return, with its failure. It runs " +
+              "inside validation, after the check of the transaction count on the bytes."
       ),
       validation: hook(
         "available",
         (isBlock
-          ? "validateBeaconBlock in the beacon_block gossip handler, call to settlement: the gossip checks and the " +
-            "proposer signature. "
-          : "validateGossipExecutionPayloadEnvelope in the execution_payload gossip handler, call to settlement: " +
-            "the gossip checks and the builder signature. ") +
-          "The first attempt of a message only: one left to sync for an unknown block or parent closes as deferred " +
-          "and what sync later does with it is not measured. admitted is NetworkProcessor.pushPendingGossipsubMessageToQueue. " +
-          "A message dropped by a gate before the queue has a receipt and no summary. One dropped from a full queue, " +
-          "or still waiting two slots after admission, closes as expired."
+          ? "validateBeaconBlock in the beacon_block gossip handler, call to settlement, after decoding: the gossip " +
+            "checks and the proposer signature, with their waits for the slot of an early block, the parent state " +
+            "and the BLS verifier queue. "
+          : "From validateGossipExecutionPayloadEnvelopeSerialized, the transaction count against the gas limit " +
+            "of the parent payload on the serialized bytes, through decoding to the settlement of " +
+            "validateGossipExecutionPayloadEnvelope in the execution_payload gossip handler: the gossip checks and " +
+            "the builder signature, with their waits for the state of the block and the BLS verifier queue. ") +
+          "Decoding and validation run in the handler, after the queue. The first attempt of a message only: one " +
+          "left to sync for an unknown block or parent closes as deferred and what sync later does with it is not " +
+          "measured. submitted is NetworkProcessor.pushPendingGossipsubMessageToQueue, whose queue takes every " +
+          "message: a later eviction to make room is not observed. A message dropped by a gate before the queue " +
+          "has a receipt and no summary. One still open two slots after submission closes with its expiry: " +
+          "pending once its decoding or validation began, unknown before, as it may have been evicted."
       ),
       import: hook(
         "available",
