@@ -53,8 +53,8 @@ fn writeRuntime(self: *const Context, w: *prom.Encoder) prom.Error!void {
     const steps = try w.histograms(.{ .name = "lodestar_network_step_seconds", .kind = .histogram, .help = "Network step duration after native readiness polling, covering transport, protocols and discovery", .unit = .seconds }, timing.Duration);
     try steps.histogram(.{}, &self.owner.step_duration);
     const phases = try w.histograms(.{ .name = "lodestar_network_turn_phase_seconds", .kind = .histogram, .help = "Network turn duration by phase, excluding readiness polling", .labels = &.{"phase"}, .unit = .seconds }, timing.Duration);
-    inline for (std.meta.fields(turn_timing.Phase)) |phase| {
-        try phases.histogram(.{phase.name}, &self.owner.turn_timing.phases[phase.value]);
+    inline for (comptime std.enums.values(turn_timing.Phase)) |phase| {
+        try phases.histogram(.{@tagName(phase)}, &self.owner.turn_timing.phases[@backingInt(phase)]);
     }
 }
 
@@ -78,9 +78,9 @@ fn writeNativeCounters(self: *const Context, w: *prom.Encoder) prom.Error!void {
             .help = "UDP " ++ measure ++ " discarded before kernel acceptance due to local send pressure or unreachable destinations",
             .labels = &.{ "role", "reason" },
         });
-        inline for (std.meta.fields(udp.SocketPair.SendDrops.Reason)) |reason| {
-            try dropped.sample(.{ "quic", reason.name }, @field(self.owner.transport.send_drops, measure)[reason.value]);
-            try dropped.sample(.{ "discovery", reason.name }, @field(discovery_drops, measure)[reason.value]);
+        inline for (comptime std.enums.values(udp.SocketPair.SendDrops.Reason)) |reason| {
+            try dropped.sample(.{ "quic", @tagName(reason) }, @field(self.owner.transport.send_drops, measure)[@backingInt(reason)]);
+            try dropped.sample(.{ "discovery", @tagName(reason) }, @field(discovery_drops, measure)[@backingInt(reason)]);
         }
     }
     try peer_metrics.writeDiscoveryCounters(&self.owner.peer_manager, self.owner.discovery, w);
@@ -217,15 +217,15 @@ fn writeRequests(self: *const Context, w: *prom.Encoder) prom.Error!void {
     for (rr.protocol.methods, 0..) |method, index| {
         if (!firstMethod(index)) continue;
         var rate_limited: u64 = 0;
-        inline for (std.meta.fields(rr.ReqResp.metrics.AdmissionRefusal)) |reason| {
+        inline for (comptime std.enums.values(rr.ReqResp.metrics.AdmissionRefusal)) |reason| {
             var count: u64 = 0;
             for ([_]*const rr.ReqResp{ &self.owner.protocols.reqresp, &self.owner.protocols.control_reqresp }) |instance| {
                 for (rr.protocol.methods, &instance.protocol_counters) |candidate, *values| {
-                    if (std.mem.eql(u8, candidate, method)) count +|= values.admission_refusals[reason.value];
+                    if (std.mem.eql(u8, candidate, method)) count +|= values.admission_refusals[@backingInt(reason)];
                 }
             }
-            try refusals.sample(.{ method, reason.name }, count);
-            if (comptime reason.value == @intFromEnum(rr.ReqResp.metrics.AdmissionRefusal.peer_quota) or reason.value == @intFromEnum(rr.ReqResp.metrics.AdmissionRefusal.address_quota) or reason.value == @intFromEnum(rr.ReqResp.metrics.AdmissionRefusal.global_quota)) rate_limited +|= count;
+            try refusals.sample(.{ method, @tagName(reason) }, count);
+            if (comptime @backingInt(reason) == @backingInt(rr.ReqResp.metrics.AdmissionRefusal.peer_quota) or @backingInt(reason) == @backingInt(rr.ReqResp.metrics.AdmissionRefusal.address_quota) or @backingInt(reason) == @backingInt(rr.ReqResp.metrics.AdmissionRefusal.global_quota)) rate_limited +|= count;
         }
         try rate_limits.sample(.{method}, rate_limited);
     }
@@ -278,8 +278,8 @@ fn writeRequestStreams(self: *const Context, w: *prom.Encoder) prom.Error!void {
         .name = "beacon_reqresp_dial_errors_total",
         .kind = .counter,
         .help = "Outgoing requests failing protocol negotiation, including negotiation timeouts",
-    }, reasons[@intFromEnum(rr.ReqResp.metrics.ErrorReason.REQUEST_ERROR_DIAL_ERROR)] +|
-        reasons[@intFromEnum(rr.ReqResp.metrics.ErrorReason.REQUEST_ERROR_DIAL_TIMEOUT)]);
+    }, reasons[@backingInt(rr.ReqResp.metrics.ErrorReason.REQUEST_ERROR_DIAL_ERROR)] +|
+        reasons[@backingInt(rr.ReqResp.metrics.ErrorReason.REQUEST_ERROR_DIAL_TIMEOUT)]);
 }
 
 fn requestErrorReasons(self: *const Context) [rr.ReqResp.metrics.error_reason_count]u64 {
@@ -360,9 +360,9 @@ fn writeConnections(self: *const Context, w: *prom.Encoder) prom.Error!void {
         .help = "QUIC closes including pre-admission failures; wire error codes share bounded reason labels",
         .labels = &.{ "direction", "reason" },
     });
-    inline for (@typeInfo(types.Direction).@"enum".fields) |direction| {
-        inline for (@typeInfo(types.CloseReason).@"union".fields, 0..) |reason, index| {
-            try closed.sample(.{ direction.name, reason.name }, counters.closed[direction.value][index]);
+    inline for (comptime std.enums.values(types.Direction)) |direction| {
+        inline for (@typeInfo(types.CloseReason).@"union".field_names, 0..) |reason, index| {
+            try closed.sample(.{ @tagName(direction), reason }, counters.closed[@backingInt(direction)][index]);
         }
     }
 }

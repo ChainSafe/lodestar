@@ -11,9 +11,9 @@ test "peer population metrics count direction, client and connection age" {
     var row: catalog.Catalog.Row = .{ .connection = .{ .index = 0, .generation = 0 }, .connected_at_ms = 1000 };
     snapshot.observe(&row, .Unknown, 6000);
     row.direction = .outbound;
-    row.metadata = .{ .attnets = .{0b10101} ++ .{0} ** 7, .custody_group_count = 8 };
+    row.metadata = .{ .attnets = .{0b10101} ++ @as([7]u8, @splat(0)), .custody_group_count = 8 };
     snapshot.observe(&row, .Unknown, 500);
-    try std.testing.expectEqualSlices(u16, &.{ 1, 1 }, &snapshot.directions[@intFromEnum(client.Client.Unknown)]);
+    try std.testing.expectEqualSlices(u16, &.{ 1, 1 }, &snapshot.directions[@backingInt(client.Client.Unknown)]);
     try std.testing.expectEqual(@as(u16, 2), snapshot.clientCount(.Unknown));
     try std.testing.expectEqualSlices(u16, &.{ 1, 1 }, &snapshot.directionCounts());
     try std.testing.expectEqual(@as(u64, 2), snapshot.ages.buckets[0]);
@@ -53,8 +53,8 @@ test "peer population scores match selection and preserve reputation and gossip 
     const gossip_before = g.peers.scores.rows[logical.index];
     const calculations = g.peers.scores.calculations;
     const snapshot = Population.collect(&peers, &g, 600_000);
-    const lighthouse = @intFromEnum(client.Client.Lighthouse);
-    const unknown = @intFromEnum(client.Client.Unknown);
+    const lighthouse = @backingInt(client.Client.Lighthouse);
+    const unknown = @backingInt(client.Client.Unknown);
     try std.testing.expectEqual(@as(usize, 2), snapshot.count);
     try std.testing.expectEqual(@as(u64, 1), snapshot.scores[lighthouse].count);
     try std.testing.expectEqual(@as(f64, -8.75), snapshot.scores[lighthouse].sum);

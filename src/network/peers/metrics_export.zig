@@ -38,7 +38,7 @@ pub fn writePeers(manager: *const PeerManager, population: *const Population, w:
         .help = "Connected peers by client",
         .labels = &.{"client"},
     });
-    inline for (std.meta.fields(Client)) |field| try clients.sample(.{field.name}, population.clientCount(@enumFromInt(field.value)));
+    inline for (comptime std.enums.values(Client)) |field| try clients.sample(.{@tagName(field)}, population.clientCount(field));
 }
 
 pub fn writePeerCloses(manager: *const PeerManager, w: *prom.Encoder) prom.Error!void {
@@ -88,9 +88,9 @@ pub fn writeRememberedPeers(manager: *const PeerManager, w: *prom.Encoder) prom.
         .help = "Automatic dials by candidate origin, remembered or fresh from discovery, and stage: started, connected, and kept five minutes with a completed Status and Metadata exchange",
         .labels = &.{ "origin", "stage" },
     });
-    inline for (std.meta.fields(remembered.Origin)) |origin| {
-        inline for (std.meta.fields(remembered.Stage)) |stage| {
-            try funnel.sample(.{ origin.name, stage.name }, memory.counters.funnel[origin.value][stage.value]);
+    inline for (comptime std.enums.values(remembered.Origin)) |origin| {
+        inline for (comptime std.enums.values(remembered.Stage)) |stage| {
+            try funnel.sample(.{ @tagName(origin), @tagName(stage) }, memory.counters.funnel[@backingInt(origin)][@backingInt(stage)]);
         }
     }
 }
@@ -105,7 +105,7 @@ pub fn writeDiscoveryProgress(manager: *const PeerManager, discovery_owner: ?*co
         .labels = &.{"outcome"},
         .unit = .seconds,
     }, Dialing.DialTime);
-    inline for (std.meta.fields(peer_types.DialOutcome)) |field| try times.histogram(.{field.name}, &manager.dialing.durations[field.value]);
+    inline for (comptime std.enums.values(peer_types.DialOutcome)) |field| try times.histogram(.{@tagName(field)}, &manager.dialing.durations[@backingInt(field)]);
     try w.enums(.{ .name = "lodestar_peer_dial_retries_total", .kind = .counter, .help = "Redials of an endpoint by its previous failure", .labels = &.{"previous"} }, peer_types.DialFailure, &manager.dialing.retries);
     const discovery = discovery_owner orelse return;
     const lookup_finishes = try w.family(.{
@@ -114,9 +114,9 @@ pub fn writeDiscoveryProgress(manager: *const PeerManager, discovery_owner: ?*co
         .help = "Completed foreground discovery walks by finish reason; cancellations excluded",
         .labels = &.{"reason"},
     });
-    inline for (@typeInfo(discv5.Lookup.FinishReason).@"enum".fields) |field| {
-        if (comptime !std.mem.eql(u8, field.name, "cancelled"))
-            try lookup_finishes.sample(.{field.name}, discovery.lookup_finishes[field.value]);
+    inline for (comptime std.enums.values(discv5.Lookup.FinishReason)) |field| {
+        if (comptime !std.mem.eql(u8, @tagName(field), "cancelled"))
+            try lookup_finishes.sample(.{@tagName(field)}, discovery.lookup_finishes[@backingInt(field)]);
     }
 }
 
@@ -133,7 +133,7 @@ pub fn writeDiscoveryCounters(manager: *const PeerManager, discovery_owner: ?*co
     });
     const refusals = &manager.dialing.refused;
     try refused.sample(.{"endpoint"}, refusals.endpoint);
-    inline for (std.meta.fields(peer_types.Rejection)) |field| try refused.sample(.{field.name}, refusals.identity[field.value]);
+    inline for (comptime std.enums.values(peer_types.Rejection)) |field| try refused.sample(.{@tagName(field)}, refusals.identity[@backingInt(field)]);
     const discovery_counts = if (discovery_owner) |d| d.counters else Discovery.Counters{};
     const rejections = if (discovery_owner) |d| d.rejections else @as([Discovery.rejection_count]u64, @splat(0));
     const datagram_rejections = if (discovery_owner) |d| d.datagram_rejections else @as([Discovery.datagram_rejection_count]u64, @splat(0));
@@ -159,8 +159,8 @@ pub fn writeDiscoveryCounters(manager: *const PeerManager, discovery_owner: ?*co
         .help = "Received discovery datagrams rejected by processing stage and reason",
         .labels = &.{ "stage", "reason" },
     });
-    inline for (std.meta.fields(discv5.types.RejectReason)) |field| {
-        try rejected.sample(.{ comptime rejectStage(@enumFromInt(field.value)), field.name }, datagram_rejections[field.value]);
+    inline for (comptime std.enums.values(discv5.types.RejectReason)) |field| {
+        try rejected.sample(.{ comptime rejectStage(field), @tagName(field) }, datagram_rejections[@backingInt(field)]);
     }
 }
 

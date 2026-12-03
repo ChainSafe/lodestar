@@ -92,7 +92,7 @@ pub const Config = struct {
         var counts: [boundary_max]usize = @splat(0);
         for (self.topics[0..self.boundary_count], counts[0..self.boundary_count]) |*boundary, *count| {
             for (boundary.rules, 0..) |topic_rule, k| {
-                const kind: topics.Kind = @enumFromInt(k);
+                const kind: topics.Kind = @fromBackingInt(@intCast(k));
                 if (!self.serve_light_clients and (kind == .light_client_finality_update or kind == .light_client_optimistic_update)) continue;
                 count.* += topic_rule.count;
             }
@@ -159,34 +159,34 @@ fn topicBoundary(cfg: *const config.BeaconConfig, fork: config.ForkSeq, digest: 
     const chain = &cfg.chain;
     const max = chain.MAX_PAYLOAD_SIZE;
     const r = &result.rules;
-    r[@intFromEnum(topics.Kind.proposer_slashing)] = try rule(ct.phase0.ProposerSlashing, 1, max);
-    r[@intFromEnum(topics.Kind.voluntary_exit)] = try rule(ct.phase0.SignedVoluntaryExit, 1, max);
+    r[@backingInt(topics.Kind.proposer_slashing)] = try rule(ct.phase0.ProposerSlashing, 1, max);
+    r[@backingInt(topics.Kind.voluntary_exit)] = try rule(ct.phase0.SignedVoluntaryExit, 1, max);
     switch (fork) {
         inline else => |selected| {
             const types = @field(ct, @tagName(selected));
-            r[@intFromEnum(topics.Kind.beacon_block)] = try rule(types.SignedBeaconBlock, 1, max);
-            r[@intFromEnum(topics.Kind.beacon_aggregate_and_proof)] = try rule(types.SignedAggregateAndProof, 1, if (comptime selected.gte(.gloas)) @min(max, preset.preset.MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE) else max);
-            r[@intFromEnum(topics.Kind.beacon_attestation)] = try rule(if (comptime selected.gte(.electra)) types.SingleAttestation else types.Attestation, constants.ATTESTATION_SUBNET_COUNT, max);
-            r[@intFromEnum(topics.Kind.attester_slashing)] = try rule(types.AttesterSlashing, 1, if (comptime selected.gte(.gloas)) @min(max, preset.preset.MAX_ATTESTER_SLASHING_SIZE) else max);
+            r[@backingInt(topics.Kind.beacon_block)] = try rule(types.SignedBeaconBlock, 1, max);
+            r[@backingInt(topics.Kind.beacon_aggregate_and_proof)] = try rule(types.SignedAggregateAndProof, 1, if (comptime selected.gte(.gloas)) @min(max, preset.preset.MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE) else max);
+            r[@backingInt(topics.Kind.beacon_attestation)] = try rule(if (comptime selected.gte(.electra)) types.SingleAttestation else types.Attestation, constants.ATTESTATION_SUBNET_COUNT, max);
+            r[@backingInt(topics.Kind.attester_slashing)] = try rule(types.AttesterSlashing, 1, if (comptime selected.gte(.gloas)) @min(max, preset.preset.MAX_ATTESTER_SLASHING_SIZE) else max);
             if (comptime selected.gte(.altair)) {
-                r[@intFromEnum(topics.Kind.sync_committee_contribution_and_proof)] = try rule(ct.altair.SignedContributionAndProof, 1, max);
-                r[@intFromEnum(topics.Kind.sync_committee)] = try rule(ct.altair.SyncCommitteeMessage, constants.SYNC_COMMITTEE_SUBNET_COUNT, max);
-                r[@intFromEnum(topics.Kind.light_client_finality_update)] = try rule(types.LightClientFinalityUpdate, 1, max);
-                r[@intFromEnum(topics.Kind.light_client_optimistic_update)] = try rule(types.LightClientOptimisticUpdate, 1, max);
+                r[@backingInt(topics.Kind.sync_committee_contribution_and_proof)] = try rule(ct.altair.SignedContributionAndProof, 1, max);
+                r[@backingInt(topics.Kind.sync_committee)] = try rule(ct.altair.SyncCommitteeMessage, constants.SYNC_COMMITTEE_SUBNET_COUNT, max);
+                r[@backingInt(topics.Kind.light_client_finality_update)] = try rule(types.LightClientFinalityUpdate, 1, max);
+                r[@backingInt(topics.Kind.light_client_optimistic_update)] = try rule(types.LightClientOptimisticUpdate, 1, max);
             }
-            if (comptime selected.gte(.capella)) r[@intFromEnum(topics.Kind.bls_to_execution_change)] = try rule(ct.capella.SignedBLSToExecutionChange, 1, max);
-            if (comptime selected.gte(.heze)) r[@intFromEnum(topics.Kind.inclusion_list)] = try rule(types.SignedInclusionList, 1, @min(max, preset.preset.MAX_SIGNED_INCLUSION_LIST_SIZE));
+            if (comptime selected.gte(.capella)) r[@backingInt(topics.Kind.bls_to_execution_change)] = try rule(ct.capella.SignedBLSToExecutionChange, 1, max);
+            if (comptime selected.gte(.heze)) r[@backingInt(topics.Kind.inclusion_list)] = try rule(types.SignedInclusionList, 1, @min(max, preset.preset.MAX_SIGNED_INCLUSION_LIST_SIZE));
             if (comptime selected.gte(.gloas)) {
-                r[@intFromEnum(topics.Kind.execution_payload)] = try rule(types.SignedExecutionPayloadEnvelope, 1, max);
-                r[@intFromEnum(topics.Kind.payload_attestation_message)] = try rule(types.PayloadAttestationMessage, 1, max);
-                r[@intFromEnum(topics.Kind.execution_payload_bid)] = try rule(types.SignedExecutionPayloadBid, 1, @min(max, preset.preset.MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE));
-                r[@intFromEnum(topics.Kind.proposer_preferences)] = try rule(types.SignedProposerPreferences, 1, max);
+                r[@backingInt(topics.Kind.execution_payload)] = try rule(types.SignedExecutionPayloadEnvelope, 1, max);
+                r[@backingInt(topics.Kind.payload_attestation_message)] = try rule(types.PayloadAttestationMessage, 1, max);
+                r[@backingInt(topics.Kind.execution_payload_bid)] = try rule(types.SignedExecutionPayloadBid, 1, @min(max, preset.preset.MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE));
+                r[@backingInt(topics.Kind.proposer_preferences)] = try rule(types.SignedProposerPreferences, 1, max);
                 const column_max = @import("reqresp/response_bounds.zig").gloasColumnMax(chain);
-                r[@intFromEnum(topics.Kind.data_column_sidecar)] = try rule(types.DataColumnSidecar, chain.DATA_COLUMN_SIDECAR_SUBNET_COUNT, @min(max, column_max));
+                r[@backingInt(topics.Kind.data_column_sidecar)] = try rule(types.DataColumnSidecar, chain.DATA_COLUMN_SIDECAR_SUBNET_COUNT, @min(max, column_max));
             } else if (comptime selected.gte(.fulu)) {
                 const per_blob = ct.fulu.Cell.fixed_size + ct.primitive.KZGCommitment.fixed_size + ct.primitive.KZGProof.fixed_size;
                 const column_max = types.DataColumnSidecar.min_size +| cfg.getMaxBlobsPerBlock(epoch) *| per_blob;
-                r[@intFromEnum(topics.Kind.data_column_sidecar)] = try rule(types.DataColumnSidecar, chain.DATA_COLUMN_SIDECAR_SUBNET_COUNT, @min(max, column_max));
+                r[@backingInt(topics.Kind.data_column_sidecar)] = try rule(types.DataColumnSidecar, chain.DATA_COLUMN_SIDECAR_SUBNET_COUNT, @min(max, column_max));
             }
         },
     }

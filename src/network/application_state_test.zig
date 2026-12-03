@@ -47,7 +47,7 @@ const Fixture = struct {
         const initial = try self.chain.update(local, null, 0);
         opts.router.capabilities = initial.capabilities;
         const resolved = try configuration.resolve(opts);
-        const key = try KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{secret}));
+        const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{secret}));
         try self.core.init(a, std.testing.io, &resolved, .{ .host = &key, .bind = .{ .ip4 = .loopback(0) }, .local = initial.local, .schedule = initial.schedule, .clock = try SlotClock.init(&beacon.chain, 1_000_000) });
         errdefer self.core.deinit(std.testing.io);
         const cfg = try application.Config.init(&beacon.chain, options);

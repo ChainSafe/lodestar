@@ -296,7 +296,7 @@ test "core records a buffered Goodbye before transport cancellation and preserve
         try std.testing.expectEqual(if (local_ban) blocked_until else 0, snapshot.goodbye_until_ms);
         try std.testing.expectEqual(if (local_ban) null else @as(?t.Rejection, .too_many_peers), setup.server.peer_manager.catalog.history.rejection(identity, blocked_until - 1));
         try std.testing.expectEqual(@as(?t.Rejection, null), setup.server.peer_manager.catalog.history.rejection(identity, blocked_until));
-        try std.testing.expectEqual(@as(u64, 1), setup.server.peer_manager.control.counters.events.goodbyes[@intFromEnum(goodbye.Reason.too_many_peers)]);
+        try std.testing.expectEqual(@as(u64, 1), setup.server.peer_manager.control.counters.events.goodbyes[@backingInt(goodbye.Reason.too_many_peers)]);
     }
 }
 
@@ -310,7 +310,7 @@ test "core local head and metadata updates preserve periodic status scheduling" 
     const peer = snapshots[0].peer;
     try std.testing.expect(snapshots[0].relevant);
     const due = setup.client.peer_manager.control.connections[peer.index].status_due_ms;
-    const started = setup.client.protocols.control_reqresp.protocol_counters[@intFromEnum(rr.Protocol.status_v1)].outgoing;
+    const started = setup.client.protocols.control_reqresp.protocol_counters[@backingInt(rr.Protocol.status_v1)].outgoing;
     for (0..3) |_| {
         var local = setup.client.peer_manager.local;
         local.status.head_slot += 1;
@@ -318,12 +318,12 @@ test "core local head and metadata updates preserve periodic status scheduling" 
         try network_core_test_support.updateLocal(&setup.client, &local, setup.pair.now);
         for (0..40) |_| try setup.step(1);
         try std.testing.expectEqual(due, setup.client.peer_manager.control.connections[peer.index].status_due_ms);
-        try std.testing.expectEqual(started, setup.client.protocols.control_reqresp.protocol_counters[@intFromEnum(rr.Protocol.status_v1)].outgoing);
+        try std.testing.expectEqual(started, setup.client.protocols.control_reqresp.protocol_counters[@backingInt(rr.Protocol.status_v1)].outgoing);
     }
     setup.pair.advance(1);
     setup.client.peer_manager.reStatusPeers(setup.pair.now);
     for (0..40) |_| try setup.step(1);
-    try std.testing.expectEqual(started + 1, setup.client.protocols.control_reqresp.protocol_counters[@intFromEnum(rr.Protocol.status_v1)].outgoing);
+    try std.testing.expectEqual(started + 1, setup.client.protocols.control_reqresp.protocol_counters[@backingInt(rr.Protocol.status_v1)].outgoing);
     try std.testing.expect(setup.client.peer_manager.control.connections[peer.index].status_due_ms > due);
 }
 
@@ -362,8 +362,8 @@ test "core stale metadata finishes one refresh while periodic Status and later c
         try std.testing.expectEqual(@as(usize, 1), setup.client.peer_manager.snapshots(&snapshots));
         const peer = snapshots[0].peer;
         const row = &setup.client.peer_manager.control.connections[peer.index];
-        const started = setup.client.protocols.control_reqresp.protocol_counters[@intFromEnum(rr.Protocol.metadata_v1)].outgoing;
-        const statuses = setup.client.protocols.control_reqresp.protocol_counters[@intFromEnum(rr.Protocol.status_v1)].outgoing;
+        const started = setup.client.protocols.control_reqresp.protocol_counters[@backingInt(rr.Protocol.metadata_v1)].outgoing;
+        const statuses = setup.client.protocols.control_reqresp.protocol_counters[@backingInt(rr.Protocol.status_v1)].outgoing;
         row.status_due_ms = setup.pair.now.millis() + 2000;
         setup.client.peer_manager.control.rekey(&setup.client.peer_manager.catalog, peer.index);
         try std.testing.expectEqual(@as(usize, 1), setup.server.peer_manager.snapshots(&snapshots));
@@ -373,35 +373,35 @@ test "core stale metadata finishes one refresh while periodic Status and later c
         setup.server.peer_manager.control.rekey(&setup.server.peer_manager.catalog, remote.index);
         for (0..80) |_| {
             try setup.step(0);
-            if (setup.client.protocols.control_reqresp.protocol_counters[@intFromEnum(rr.Protocol.metadata_v1)].outgoing > started) break;
+            if (setup.client.protocols.control_reqresp.protocol_counters[@backingInt(rr.Protocol.metadata_v1)].outgoing > started) break;
         }
-        try std.testing.expectEqual(started + 1, setup.client.protocols.control_reqresp.protocol_counters[@intFromEnum(rr.Protocol.metadata_v1)].outgoing);
+        try std.testing.expectEqual(started + 1, setup.client.protocols.control_reqresp.protocol_counters[@backingInt(rr.Protocol.metadata_v1)].outgoing);
         remoteSequence(&setup.server, reply_sequence);
         for (0..80) |_| try setup.step(0);
         try std.testing.expect(row.metadata_due_ms == null);
         try std.testing.expectEqual(@as(u64, 10), setup.client.peer_manager.catalog.get(peer).?.metadata.?.seq_number);
         setup.pair.advance(1000);
         for (0..80) |_| try setup.step(0);
-        try std.testing.expectEqual(started + 1, setup.client.protocols.control_reqresp.protocol_counters[@intFromEnum(rr.Protocol.metadata_v1)].outgoing);
+        try std.testing.expectEqual(started + 1, setup.client.protocols.control_reqresp.protocol_counters[@backingInt(rr.Protocol.metadata_v1)].outgoing);
         setup.pair.advance(1000);
         for (0..80) |_| try setup.step(0);
-        try std.testing.expectEqual(statuses + 1, setup.client.protocols.control_reqresp.protocol_counters[@intFromEnum(rr.Protocol.status_v1)].outgoing);
-        try std.testing.expectEqual(started + 1, setup.client.protocols.control_reqresp.protocol_counters[@intFromEnum(rr.Protocol.metadata_v1)].outgoing);
+        try std.testing.expectEqual(statuses + 1, setup.client.protocols.control_reqresp.protocol_counters[@backingInt(rr.Protocol.status_v1)].outgoing);
+        try std.testing.expectEqual(started + 1, setup.client.protocols.control_reqresp.protocol_counters[@backingInt(rr.Protocol.metadata_v1)].outgoing);
         const requests = &setup.server.protocols.control_reqresp;
         setup.pair.advance(requests.admission.limiter.options.source.get(.metadata_v1, requests.request_fork).period_ms);
         remoteSequence(&setup.server, 12);
         setup.client.peer_manager.control.connections[peer.index].ping_due_ms = setup.pair.now.millis();
         setup.client.peer_manager.control.rekey(&setup.client.peer_manager.catalog, peer.index);
         for (0..80) |_| try setup.step(0);
-        try std.testing.expectEqual(started + 2, setup.client.protocols.control_reqresp.protocol_counters[@intFromEnum(rr.Protocol.metadata_v1)].outgoing);
+        try std.testing.expectEqual(started + 2, setup.client.protocols.control_reqresp.protocol_counters[@backingInt(rr.Protocol.metadata_v1)].outgoing);
         try std.testing.expectEqual(@as(u64, 12), setup.client.peer_manager.catalog.get(peer).?.metadata.?.seq_number);
         row.metadata_due_ms = setup.pair.now.millis();
         row.ping_due_ms = setup.pair.now.millis();
         row.status_due_ms = setup.pair.now.millis() - 1;
         setup.client.peer_manager.control.rekey(&setup.client.peer_manager.catalog, peer.index);
         _ = try setup.turn(&setup.client, .{});
-        try std.testing.expectEqual(statuses + 2, setup.client.protocols.control_reqresp.protocol_counters[@intFromEnum(rr.Protocol.status_v1)].outgoing);
-        try std.testing.expectEqual(started + 2, setup.client.protocols.control_reqresp.protocol_counters[@intFromEnum(rr.Protocol.metadata_v1)].outgoing);
+        try std.testing.expectEqual(statuses + 2, setup.client.protocols.control_reqresp.protocol_counters[@backingInt(rr.Protocol.status_v1)].outgoing);
+        try std.testing.expectEqual(started + 2, setup.client.protocols.control_reqresp.protocol_counters[@backingInt(rr.Protocol.metadata_v1)].outgoing);
     }
 }
 
@@ -746,7 +746,7 @@ test "core native inbound application per connection cap protects control from e
         .data_column_sidecars_by_root_v1,
         .light_client_finality_update_v1,
     };
-    const bytes = [_]u8{0} ** 8 ++ [_]u8{1} ++ [_]u8{0} ** 7 ++ [_]u8{20} ++ [_]u8{0} ** 7;
+    const bytes = @as([8]u8, @splat(0)) ++ [_]u8{1} ++ @as([7]u8, @splat(0)) ++ [_]u8{20} ++ @as([7]u8, @splat(0));
     for (0..9) |index| {
         const protocol = protocols[index / 2];
         _ = try setup.client.protocols.request(
@@ -773,7 +773,7 @@ test "core native inbound application per connection cap protects control from e
         }
     }
     try std.testing.expectEqual(@as(usize, 4), count);
-    const ready = @intFromEnum(InboundPhase.ready);
+    const ready = @backingInt(InboundPhase.ready);
     try std.testing.expectEqual(@as(usize, 4), setup.server.protocols.reqresp.resourceSnapshot().inbound_phases[ready]);
     _ = setup.server.peer_manager.snapshots(&snapshots);
     const server_conn = snapshots[0].connection.?;
@@ -1331,7 +1331,7 @@ test "core control starts a due ping or Status on the turn its deadline passes" 
         const due = if (protocol == .ping_v1) row.ping_due_ms else row.status_due_ms;
         try std.testing.expect(due > setup.pair.now.millis());
         try std.testing.expectEqual(due, schedule_test_support.wakeupMilliseconds(setup.client.peer_manager.control.schedule(&setup.client.peer_manager.catalog, setup.pair.now), setup.pair.now.millis()).?);
-        const counter = &setup.client.protocols.control_reqresp.protocol_counters[@intFromEnum(protocol)].outgoing;
+        const counter = &setup.client.protocols.control_reqresp.protocol_counters[@backingInt(protocol)].outgoing;
         const started = counter.*;
         const visits = setup.client.peer_manager.control.visits;
         setup.pair.now.monotonic = time.milliseconds(due - 1);
@@ -1363,7 +1363,7 @@ test "core control retries a start refused for want of a request slot after the 
     setup.pair.now.monotonic = time.milliseconds(row.ping_due_ms);
     // Requests the control does not own hold both control slots.
     var sinks: [2][wire.status_size_max]u8 = undefined;
-    const ping = [_]u8{0} ** 8;
+    const ping = @as([8]u8, @splat(0));
     _ = try setup.client.protocols.control_reqresp.request(setup.pair.client, &setup.client.protocols.router, row.conn, .ping_v1, &ping, &sinks[0], .{}, setup.pair.now);
     _ = try setup.client.protocols.control_reqresp.request(setup.pair.client, &setup.client.protocols.router, row.conn, wire.metadataProtocol(setup.client.peer_manager.local.fork), &.{}, &sinks[1], .{}, setup.pair.now);
     const deferred = setup.client.peer_manager.control.counters.deferred;
@@ -1388,7 +1388,7 @@ test "core control fork abandonment preserves a pending peer fault exactly once"
     const client = &requests.outbound[handle.index];
     client.request.peer_fault = .protocol;
     client.fail(requests, &setup.client.transport.engine, &setup.client.protocols.router, handle.index, .{ .invalid_response = error.InvalidCompressed }, setup.pair.now);
-    const failures = requests.protocol_counters[@intFromEnum(rr.Protocol.status_v1)].outgoing_errors;
+    const failures = requests.protocol_counters[@backingInt(rr.Protocol.status_v1)].outgoing_errors;
     try std.testing.expectEqual(@as(f64, 0), pm.catalog.get(peer).?.score);
     var local = pm.local;
     local.fork = .{ .fork = .fulu, .digest = @splat(1) };
@@ -1400,7 +1400,7 @@ test "core control fork abandonment preserves a pending peer fault exactly once"
     try std.testing.expectEqual(@as(f64, -10), pm.catalog.get(peer).?.score);
     _ = try setup.turn(&setup.client, .{});
     try std.testing.expectEqual(@as(f64, -10), pm.catalog.get(peer).?.score);
-    try std.testing.expectEqual(failures, requests.protocol_counters[@intFromEnum(rr.Protocol.status_v1)].outgoing_errors);
+    try std.testing.expectEqual(failures, requests.protocol_counters[@backingInt(rr.Protocol.status_v1)].outgoing_errors);
 }
 
 test "core control replacement applies a pending fault to the new connection's policy" {

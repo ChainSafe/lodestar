@@ -6,7 +6,7 @@ const Histogram = @import("../metrics/histogram.zig").Distribution;
 const Gossipsub = @import("../gossipsub/Gossipsub.zig");
 const PeerSet = @import("../gossipsub/sessions.zig").PeerSet;
 const reputation = @import("reputation.zig");
-const client_count = @typeInfo(client.Client).@"enum".fields.len;
+const client_count = @typeInfo(client.Client).@"enum".field_names.len;
 
 /// Current connected peer population. Scraping never advances reputation or gossip scoring state.
 pub const Population = struct {
@@ -32,10 +32,10 @@ pub const Population = struct {
             const gossip_score = if (session) |index| gossip.peers.snapshot(gossip.sessions.rows[index].logical, now_ms) else 0;
             var rpc = row.reputation;
             rpc.decay(now_ms);
-            result.scores[@intFromEnum(kind)].observe(reputation.selectionScore(rpc.score, gossip_score, gossip.graylistThreshold()));
-            result.gossip_scores[@intFromEnum(kind)].observe(gossip_score);
+            result.scores[@backingInt(kind)].observe(reputation.selectionScore(rpc.score, gossip_score, gossip.graylistThreshold()));
+            result.gossip_scores[@backingInt(kind)].observe(gossip_score);
             if (session) |index| if (mesh.isSet(index)) {
-                result.mesh_clients[@intFromEnum(kind)] += 1;
+                result.mesh_clients[@backingInt(kind)] += 1;
             };
         }
         return result;
@@ -45,7 +45,7 @@ pub const Population = struct {
         std.debug.assert(row.connection != null);
         self.count += 1;
         self.relevant += @intFromBool(row.status != null);
-        self.directions[@intFromEnum(kind)][@intFromEnum(row.direction)] += 1;
+        self.directions[@backingInt(kind)][@backingInt(row.direction)] += 1;
         self.ages.observe(@as(f64, @floatFromInt(now_ms -| row.connected_at_ms)) / 1000);
         var attnets: u16 = 0;
         var custody: u64 = 0;
@@ -58,7 +58,7 @@ pub const Population = struct {
     }
 
     pub fn clientCount(self: *const Population, kind: client.Client) u16 {
-        const counts = self.directions[@intFromEnum(kind)];
+        const counts = self.directions[@backingInt(kind)];
         return counts[0] + counts[1];
     }
 
@@ -109,10 +109,10 @@ pub const Population = struct {
             .help = "Distinct connected peers in any mesh by client",
             .labels = &.{"client"},
         });
-        inline for (std.meta.fields(client.Client)) |kind| {
-            try scores.histogram(.{kind.name}, &self.scores[kind.value]);
-            try gossip_scores.histogram(.{kind.name}, &self.gossip_scores[kind.value]);
-            try mesh_clients.sample(.{kind.name}, self.mesh_clients[kind.value]);
+        inline for (comptime std.enums.values(client.Client)) |kind| {
+            try scores.histogram(.{@tagName(kind)}, &self.scores[@backingInt(kind)]);
+            try gossip_scores.histogram(.{@tagName(kind)}, &self.gossip_scores[@backingInt(kind)]);
+            try mesh_clients.sample(.{@tagName(kind)}, self.mesh_clients[@backingInt(kind)]);
         }
     }
 };

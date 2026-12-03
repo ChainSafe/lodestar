@@ -798,7 +798,7 @@ test "core closes regular and direct connections on the active gossip send deadl
         }
         g.options.output_per_peer = 1;
         tx.active_send_timeout_ms = 100;
-        _ = tx.injectFrame("\x80\x02" ++ ([_]u8{0} ** 256), false, setup.pair.now.millis()).?;
+        _ = tx.injectFrame("\x80\x02" ++ (@as([256]u8, @splat(0))), false, setup.pair.now.millis()).?;
         g.settle(index);
         _ = try setup.turn(&setup.client, .{});
         const deadline = tx.active_deadline_ms.?;
@@ -840,7 +840,7 @@ test "core charges an incomplete large gossip frame once without a P7 penalty" {
     setup.pair.advance(100);
     _ = try setup.turn(&setup.client, .{});
     try equal(snapshot.score - 10, setup.client.peer_manager.catalog.get(snapshot.peer).?.score);
-    try equal(@as(u64, 1), g.counters.receive_discards[@intFromEnum(Gossipsub.ReceiveDiscard.timeout)]);
+    try equal(@as(u64, 1), g.counters.receive_discards[@backingInt(Gossipsub.ReceiveDiscard.timeout)]);
     for (g.peers.scores.penalties) |count| try equal(@as(u64, 0), count);
     try equal(g.sessions.receive_pool.next.len, g.sessions.receive_pool.free_pages);
     _ = try setup.turn(&setup.client, .{});

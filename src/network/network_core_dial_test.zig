@@ -48,9 +48,9 @@ fn refuseStatus(setup: *Setup) !void {
 fn expectRefusals(setup: *Setup, count: u64, rejections: u64) !void {
     const manager = &setup.client.peer_manager;
     try std.testing.expectEqual(@as(u16, 0), manager.catalog.connectedCount());
-    try std.testing.expectEqual(count, manager.control.counters.health_failures[@intFromEnum(control.Control.HealthProbe.status)]);
-    try std.testing.expectEqual(count, manager.control.counters.closed[@intFromEnum(t.DisconnectReason.health_error)]);
-    try std.testing.expectEqual(rejections, manager.catalog.rejections[@intFromEnum(t.Rejection.early_close)]);
+    try std.testing.expectEqual(count, manager.control.counters.health_failures[@backingInt(control.Control.HealthProbe.status)]);
+    try std.testing.expectEqual(count, manager.control.counters.closed[@backingInt(t.DisconnectReason.health_error)]);
+    try std.testing.expectEqual(rejections, manager.catalog.rejections[@backingInt(t.Rejection.early_close)]);
 }
 
 fn discoveredAt(tag: u8, endpoint: t.Address) !enr.Candidate {
@@ -112,7 +112,7 @@ test "core health strikes survive rediscovery and reconnect until a later probe 
     try dialServer(&setup);
     for (0..50) |_| try setup.step(1);
     try std.testing.expectEqual(@as(u16, 1), setup.client.peer_manager.peerCounts().relevant);
-    try std.testing.expectEqual(@as(u64, 1), setup.client.peer_manager.dialing.retries[@intFromEnum(t.DialFailure.health)]);
+    try std.testing.expectEqual(@as(u64, 1), setup.client.peer_manager.dialing.retries[@backingInt(t.DialFailure.health)]);
     try std.testing.expectEqual(@as(u8, 1), serverStrikes(&setup, &server));
     setup.pair.advance(21_000);
     for (0..50) |_| try setup.step(1);
@@ -311,7 +311,7 @@ test "core review early native close preserves selected reason and counts it onc
         try std.testing.expectEqual(@as(usize, 1), setup.client.peer_manager.catalog.pollEvents(&output));
         const expected = reason orelse .transport_closed;
         try std.testing.expectEqual(expected, output[0].closed.reason);
-        try std.testing.expectEqual(@as(u64, 1), setup.client.peer_manager.control.counters.closed[@intFromEnum(expected)]);
+        try std.testing.expectEqual(@as(u64, 1), setup.client.peer_manager.control.counters.closed[@backingInt(expected)]);
         setup.pair.advance(2_000);
         for (0..8) |_| try setup.step(0);
         var total: u64 = 0;
@@ -339,7 +339,7 @@ test "core records a remote close of its dial before Status as an early close an
         try std.testing.expectEqual(@as(u16, 0), setup.client.peer_manager.catalog.connectedCount());
         const expected: ?t.Rejection = if (ready) null else .early_close;
         try std.testing.expectEqual(expected, setup.client.peer_manager.catalog.history.rejection(client_view, setup.pair.now.millis()));
-        try std.testing.expectEqual(@as(u64, @intFromBool(!ready)), setup.client.peer_manager.catalog.rejections[@intFromEnum(t.Rejection.early_close)]);
+        try std.testing.expectEqual(@as(u64, @intFromBool(!ready)), setup.client.peer_manager.catalog.rejections[@backingInt(t.Rejection.early_close)]);
         try std.testing.expectEqual(@as(?t.Rejection, null), setup.server.peer_manager.catalog.history.rejection(server_view, setup.pair.now.millis()));
     }
 }
@@ -380,7 +380,7 @@ test "core records a refused Status on its dial before readiness as an early clo
         try std.testing.expectEqual(@as(?t.Rejection, .early_close), history.rejection(identity, setup.pair.now.millis()));
         try std.testing.expectEqual(setup.pair.now.millis() + round[1], history.rejectedUntil(identity, setup.pair.now.millis()));
         try std.testing.expectEqual(@as(u16, 1), manager.discoveredBatch(setup.client.protocols.gossipsub, &.{server}, setup.pair.now).refused);
-        try std.testing.expectEqual(@as(u64, count), manager.dialing.refused.identity[@intFromEnum(t.Rejection.early_close)]);
+        try std.testing.expectEqual(@as(u64, count), manager.dialing.refused.identity[@backingInt(t.Rejection.early_close)]);
         setup.pair.advance(round[1]);
     }
 }
@@ -426,7 +426,7 @@ test "core refused Status inside the fork transition grace neither closes nor re
     try std.testing.expect(setup.pair.now.millis() < row.transition_until_ms);
     try std.testing.expect(manager.catalog.get(peer).?.disconnect_reason == null);
     try std.testing.expectEqual(@as(?t.Rejection, null), row.rejection);
-    try std.testing.expectEqual(@as(u64, 0), manager.control.counters.health_failures[@intFromEnum(control.Control.HealthProbe.status)]);
+    try std.testing.expectEqual(@as(u64, 0), manager.control.counters.health_failures[@backingInt(control.Control.HealthProbe.status)]);
     // Past the grace, the same refusal closes and records.
     setup.pair.advance(row.transition_until_ms - setup.pair.now.millis());
     try setup.step(1);
@@ -539,12 +539,12 @@ test "core peer id mismatch releases the discovered endpoint and refuses its red
     try std.testing.expect(setup.client.peer_manager.dialStarted(intents[0].token, handle));
     for (0..20) |_| try setup.step(0);
     try std.testing.expect(setup.client.peer_manager.catalog.find(&stranger.peer) == null);
-    try std.testing.expectEqual(@as(u64, 1), setup.client.peer_manager.dialing.outcomes[@intFromEnum(t.DialOutcome.peer_id_mismatch)]);
+    try std.testing.expectEqual(@as(u64, 1), setup.client.peer_manager.dialing.outcomes[@backingInt(t.DialOutcome.peer_id_mismatch)]);
     var newer = stranger;
     newer.hints.sequence = 2;
     try std.testing.expectEqual(@as(u16, 1), setup.client.peer_manager.discoveredBatch(setup.client.protocols.gossipsub, &.{newer}, setup.pair.now).refused);
     try std.testing.expectEqual(@as(usize, 0), setup.client.peer_manager.selectDials(setup.client.protocols.gossipsub, setup.pair.client, setup.pair.now, &intents));
-    try std.testing.expectEqual(@as(u64, 0), setup.client.peer_manager.dialing.retries[@intFromEnum(t.DialFailure.peer_id_mismatch)]);
+    try std.testing.expectEqual(@as(u64, 0), setup.client.peer_manager.dialing.retries[@backingInt(t.DialFailure.peer_id_mismatch)]);
 }
 
 test "core remembers a served dial, keeps it through close, and replays it after a restart" {
@@ -592,7 +592,7 @@ test "core remembers a served dial, keeps it through close, and replays it after
     for (0..60) |_| try setup.step(1);
     try std.testing.expectEqual(@as(u16, 1), setup.client.peer_manager.peerCounts().relevant);
     const funnel = setup.client.peer_manager.catalog.remembered.counters.funnel;
-    try std.testing.expectEqual([3]u64{ 1, 1, 0 }, funnel[@intFromEnum(remembered.Origin.remembered)]);
-    try std.testing.expectEqual([3]u64{ 0, 0, 0 }, funnel[@intFromEnum(remembered.Origin.fresh)]);
+    try std.testing.expectEqual([3]u64{ 1, 1, 0 }, funnel[@backingInt(remembered.Origin.remembered)]);
+    try std.testing.expectEqual([3]u64{ 0, 0, 0 }, funnel[@backingInt(remembered.Origin.fresh)]);
     try std.testing.expect(setup.client.peer_manager.catalog.remembered.nextReplay(support.now_unix) == null);
 }
