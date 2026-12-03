@@ -1716,7 +1716,7 @@ async function observeRepeatColumnProposal(
   dataColumnSidecar: fulu.DataColumnSidecar,
   blockRootHex: RootHex
 ): Promise<void> {
-  const {signedBlockHeader, index} = dataColumnSidecar;
+  const {signedBlockHeader} = dataColumnSidecar;
   const {slot, proposerIndex} = signedBlockHeader.message;
   // Only needed as slashing evidence, so verify at most one conflicting header per slot and proposer
   if (
@@ -1727,13 +1727,7 @@ async function observeRepeatColumnProposal(
   }
 
   const signatureSet = getBlockHeaderProposerSignatureSetByHeaderSlot(chain.config, signedBlockHeader);
-  if (!(await chain.bls.verifySignatureSets([signatureSet]))) {
-    throw new DataColumnSidecarGossipError(GossipAction.REJECT, {
-      code: DataColumnSidecarErrorCode.PROPOSAL_SIGNATURE_INVALID,
-      slot,
-      root: blockRootHex,
-      index,
-    });
+  if (await chain.bls.verifySignatureSets([signatureSet])) {
+    observeColumnBlockHeader(chain, signedBlockHeader, blockRootHex);
   }
-  observeColumnBlockHeader(chain, signedBlockHeader, blockRootHex);
 }

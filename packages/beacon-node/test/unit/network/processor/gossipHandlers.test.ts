@@ -519,14 +519,14 @@ describe("fulu data column sidecar gossip", () => {
     expect(validateGossipFuluDataColumnSidecar).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects a repeated proposal with an invalid header signature", async () => {
+  it("ignores a repeated proposal with an invalid header signature without a proposer slashing", async () => {
     const {chain, sendColumn} = setup();
     vi.mocked(chain.bls.verifySignatureSets).mockResolvedValueOnce(false);
 
     await sendColumn(1, 0);
     await expect(sendColumn(2, 0)).rejects.toMatchObject({
-      action: GossipAction.REJECT,
-      type: {code: DataColumnSidecarErrorCode.PROPOSAL_SIGNATURE_INVALID},
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
     });
     expect(chain.processProposerEquivocation).not.toHaveBeenCalled();
   });

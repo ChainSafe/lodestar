@@ -7,7 +7,7 @@ import {gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {BlockInputColumns} from "../../../src/chain/blocks/blockInput/index.js";
 import {BlockInputSource} from "../../../src/chain/blocks/blockInput/types.js";
-import {ChainEventEmitter} from "../../../src/chain/emitter.js";
+import {ChainEvent, ChainEventEmitter} from "../../../src/chain/emitter.js";
 import {EnvelopeReconstructionError, EnvelopeReconstructionErrorCode} from "../../../src/chain/errors/index.js";
 import {SeenDataColumnSidecars} from "../../../src/chain/seenCache/seenDataColumnSidecars.js";
 import {BeaconDb} from "../../../src/db/beacon.js";
@@ -320,5 +320,51 @@ describe("getDataColumnSidecarsFromExecution", () => {
         `column ${columnIndex}`
       ).toBe(true);
     }
+  });
+
+  it("does not publish a column of a fulu block if another block root was seen for its tuple", async () => {
+    const {block, blobs, columnSidecars, rootHex} = generateBlockWithColumnSidecars({
+      forkName: ForkName.fulu,
+      returnBlobs: true,
+    });
+    if (blobs === undefined) {
+      throw Error("Missing generated blobs");
+    }
+    const sampledColumns = [0, 5];
+    const input = BlockInputColumns.createFromBlock({
+      forkName: ForkName.fulu,
+      block,
+      blockRootHex: rootHex,
+      source: BlockInputSource.gossip,
+      seenTimestampSec: 0,
+      daOutOfRange: false,
+      sampledColumns,
+      custodyColumns: sampledColumns,
+    });
+    const blobsAndProofs = blobs.map((blob, rowIndex) => ({
+      blob,
+      proofs: columnSidecars.map((columnSidecar) => columnSidecar.kzgProofs[rowIndex]),
+    }));
+    const {slot, proposerIndex} = block.message;
+    const seenDataColumnSidecars = new SeenDataColumnSidecars();
+    seenDataColumnSidecars.add(slot, proposerIndex, 5, toRootHex(Buffer.alloc(32, 0xab)));
+    const emitter = new ChainEventEmitter();
+    const publishedColumns: number[] = [];
+    emitter.on(ChainEvent.publishDataColumns, (sidecars) => {
+      publishedColumns.push(...sidecars.map((sidecar) => sidecar.index));
+    });
+
+    const result = await getDataColumnSidecarsFromExecution(
+      columnsConfig,
+      {getBlobs: async () => blobsAndProofs} as unknown as Pick<IExecutionEngine, "getBlobs">,
+      emitter,
+      seenDataColumnSidecars,
+      input,
+      null
+    );
+
+    expect(result).toBe(DataColumnEngineResult.SuccessResolved);
+    expect(publishedColumns).toEqual([0]);
+    expect(input.hasColumn(5)).toBe(true);
   });
 });

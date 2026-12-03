@@ -114,8 +114,18 @@ export async function getDataColumnSidecarsFromExecution(
   const previouslyMissingColumns = input.getMissingSampledColumnMeta().missing;
   const sampledColumns = previouslyMissingColumns.map((columnIndex) => dataColumnSidecars[columnIndex]);
 
+  const columnsToPublish = sampledColumns.filter(
+    (columnSidecar) =>
+      isGloasDataColumnSidecar(columnSidecar) ||
+      !seenDataColumnSidecars.isRepeatProposal(
+        columnSidecar.signedBlockHeader.message.slot,
+        columnSidecar.signedBlockHeader.message.proposerIndex,
+        columnSidecar.index,
+        input.blockRootHex
+      )
+  );
   // for columns we have already seen, publishDataColumnSidecar() catches PublishError.Duplicate and marks alreadyPublished=true
-  emitter.emit(ChainEvent.publishDataColumns, sampledColumns);
+  emitter.emit(ChainEvent.publishDataColumns, columnsToPublish);
   // TODO: Can we record dataColumns.sentPeersPerSubnet metric here somehow
 
   // add all sampled columns to the input, even if we didn't sample them
