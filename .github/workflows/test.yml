@@ -500,10 +500,10 @@ jobs:
           zig build test:int
 
   zig-discv5-interop:
-    name: Zig discv5 interop (go-ethereum)
-    # Linux only: the suite needs 127.0.0.1 and 127.0.0.2, which Linux loopback has without setup.
+    name: Zig discv5 interop (go-ethereum, sigp)
+    # Linux only: the suites need many loopback addresses (127.0.0.0/8 and ::1), which Linux has without setup.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       # go-ethereum commit that provides cmd/devp2p and its discv5 suite (cmd/devp2p/internal/v5test).
       # Bumping it can add cases: discv5_v5test.sh fails until test/interop/discv5_v5test_expected.tsv lists them.
@@ -519,6 +519,7 @@ jobs:
       # ReleaseSafe on purpose: the one expected failure is pinned to "4 of 5 bystanders", which holds
       # while five handshakes complete inside 250 ms. ReleaseSafe took 14 ms locally, Debug 67 ms.
       - name: Build the interop node
+        id: node
         run: zig build build-exe:discv5_interop_node -Doptimize=ReleaseSafe
 
       - name: Restore devp2p
@@ -556,11 +557,47 @@ jobs:
           go-ethereum/cmd/devp2p/internal/v5test/discv5tests.go
 
       - name: Run against go-ethereum discv5 nodes
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: >
           test/interop/discv5_geth.sh
           go-ethereum/devp2p
           zig-out/bin/discv5_interop_node
           interop-out/geth
+
+      # The sigp revision is pinned in test/interop/sigp/Cargo.toml and, with every transitive crate,
+      # in Cargo.lock. The cache holds only the built binary, so cargo and the toolchain download run
+      # only when the harness, the lock file or the toolchain pin changes.
+      - name: Restore the sigp harness
+        id: sigp
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test/interop/sigp/target/release/discv5_sigp_node
+          key: discv5-sigp-node-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/interop/sigp/Cargo.toml', 'test/interop/sigp/Cargo.lock', 'test/interop/sigp/rust-toolchain.toml', 'test/interop/sigp/src/**') }}
+      - name: Build the sigp harness
+        if: ${{ !cancelled() && steps.node.outcome == 'success' && steps.sigp.outputs.cache-hit != 'true' }}
+        working-directory: test/interop/sigp
+        # Without arguments rustup (1.28 or later) installs the toolchain named in rust-toolchain.toml.
+        run: |
+          rustup toolchain install
+          cargo build --release --locked
+
+      - name: Run against sigp/discv5 nodes (sigp defaults)
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: >
+          test/interop/discv5_sigp.sh
+          test/interop/sigp/target/release/discv5_sigp_node
+          zig-out/bin/discv5_interop_node
+          interop-out/sigp
+      - name: Run against sigp/discv5 nodes (Lighthouse settings)
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        env:
+          DISCV5_SIGP_FLAGS: --lighthouse
+        run: >
+          test/interop/discv5_sigp.sh
+          test/interop/sigp/target/release/discv5_sigp_node
+          zig-out/bin/discv5_interop_node
+          interop-out/sigp-lighthouse
 
       - name: Upload interop logs
         if: always()

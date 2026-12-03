@@ -1,11 +1,14 @@
 //! Standalone discv5 node for interoperability tests against other implementations.
 //!
-//! Usage: discv5_interop_node <ip> <port> [bootnode-enr]
+//! Usage: discv5_interop_node <ip>[,<ip6>] <port> [bootnode-enr] [secret-key]
 //!
 //! Prints the local ENR on stdout, then serves with default protocol and maintenance policy
-//! until killed. Every TALKREQ gets an empty TALKRESP, which the spec requires for an unknown
-//! protocol. With a bootnode, the node also runs a lookup toward a random target at a fixed
-//! interval. Protocol outcomes go to stderr, one `name key=value` line each.
+//! until killed. A second address binds both families on the same port number. The secret key
+//! is 64 hex digits and random when absent. Every TALKREQ gets an empty TALKRESP, which the
+//! spec requires for an unknown protocol. With a bootnode, the node also runs a lookup toward a
+//! random target at a fixed interval. Protocol outcomes go to stderr, one `name key=value` line
+//! each. A `routing` line follows every step that changed how many peers the table holds or how
+//! many of them are verified.
 
 const std = @import("std");
 const discv5 = @import("discv5");
@@ -39,9 +42,12 @@ const Node = struct {
     /// Null without a bootnode: the node then only answers and maintains.
     lookup_due_ms: ?u64,
     candidates: Lookup.Candidates,
+    peers_logged: usize,
+    verified_logged: usize,
 
     fn step(self: *Node, io: std.Io, expired: []CallTable.Expired) !void {
         const now_ms = try Transport.monotonicMilliseconds(io);
+        self.logRouting(now_ms);
         const probe = try self.transport.startMaintenance(io, &self.maintenance, now_ms);
         if (probe.failure) |err| log.info("probe_unsent now_ms={d} reason={s}", .{ now_ms, @errorName(err) });
         try self.advanceLookup(io, now_ms);
@@ -63,6 +69,18 @@ const Node = struct {
             .request => |*request| try self.answerTalk(io, request, result.local.?, result.now_ms),
             .response, .failed => self.onCallEvent(&result.event, result.now_ms),
         }
+    }
+
+    fn logRouting(self: *Node, now_ms: u64) void {
+        var cursor: usize = 0;
+        var entries = self.transport.engine.routing.iterate(&cursor);
+        var verified: usize = 0;
+        while (entries.next()) |entry| verified += @intFromBool(entry.last_verified_ms != null);
+        const peers = self.transport.engine.peerCount();
+        if (peers == self.peers_logged and verified == self.verified_logged) return;
+        self.peers_logged = peers;
+        self.verified_logged = verified;
+        log.info("routing now_ms={d} peers={d} verified={d}", .{ now_ms, peers, verified });
     }
 
     fn deadline(self: *const Node) ?std.Io.Clock.Timestamp {
@@ -101,11 +119,12 @@ const Node = struct {
             if (consumption.consumed) owner = "lookup";
         }
         switch (event.*) {
-            .response => |*response| log.info("response now_ms={d} peer={x} kind={s} records={d} owner={s}", .{
+            .response => |*response| log.info("response now_ms={d} peer={x} kind={s} records={d} terminal={} owner={s}", .{
                 now_ms,
                 response.peer.node_id[0..8],
                 @tagName(response.matched.response),
                 response.node_records.len,
+                response.matched.terminal,
                 owner,
             }),
             .failed => |failed| log.info("call_failed now_ms={d} peer={x} reason={s} owner={s}", .{ now_ms, failed.peer.node_id[0..8], @errorName(failed.reason), owner }),
@@ -162,22 +181,48 @@ const Node = struct {
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len < 3 or args.len > 4) {
-        log.err("usage: {s} <ip> <port> [bootnode-enr]", .{if (args.len > 0) args[0] else "discv5_interop_node"});
+    if (args.len < 3 or args.len > 5) {
+        log.err("usage: {s} <ip>[,<ip6>] <port> [bootnode-enr] [secret-key]", .{if (args.len > 0) args[0] else "discv5_interop_node"});
         return error.InvalidArguments;
     }
     const port = try std.fmt.parseInt(u16, args[2], 10);
-    const listen = try types.Address.parseIpText(args[1], port);
+    var listen_texts = std.mem.splitScalar(u8, args[1], ',');
+    const listen = try types.Address.parseIpText(listen_texts.first(), port);
+    const bindings: udp.SocketPair.Bindings = if (listen_texts.next()) |text| blk: {
+        const second = try types.Address.parseIpText(text, port);
+        if (listen != .ip4 or second != .ip6 or listen_texts.next() != null) return error.InvalidArguments;
+        break :blk .{ .dual = .{ .ip4 = listen.ip4, .ip6 = second.ip6 } };
+    } else .single(listen);
 
     var secret: [32]u8 = undefined;
     try io.randomSecure(&secret);
     defer std.crypto.secureZero(u8, &secret);
+    var bootnode_text: ?[]const u8 = null;
+    for (args[3..]) |arg| {
+        if (std.mem.startsWith(u8, arg, enr_text_prefix)) {
+            bootnode_text = arg;
+        } else {
+            if (arg.len != 2 * secret.len) return error.InvalidArguments;
+            _ = try std.fmt.hexToBytes(&secret, arg);
+        }
+    }
     const key = try discv5.identity.crypto.keyPairFromSecret(&secret);
 
-    var sockets = try udp.SocketPair.bind(io, .single(listen));
+    var sockets = try udp.SocketPair.bind(io, bindings);
     var sockets_owned = true;
     defer if (sockets_owned) sockets.close(io);
-    const record = try enr.Record.create(&key, 1, sockets.localAddress());
+    const local = sockets.localAddresses();
+    const record = if (local[0] != null and local[1] != null)
+        try enr.Record.createFields(&key, 1, &.{
+            .{ .key = "id", .value = .{ .bytes = "v4" } },
+            .{ .key = "ip", .value = .{ .bytes = &local[0].?.ip4.octets } },
+            .{ .key = "ip6", .value = .{ .bytes = &local[1].?.ip6.octets } },
+            .{ .key = "secp256k1", .value = .{ .bytes = &discv5.identity.crypto.compressedPublicKey(&key) } },
+            .{ .key = "udp", .value = .{ .uint = local[0].?.ip4.port } },
+            .{ .key = "udp6", .value = .{ .uint = local[1].?.ip6.port } },
+        })
+    else
+        try enr.Record.create(&key, 1, sockets.localAddress());
 
     const node = try init.arena.allocator().create(Node);
     try node.transport.init(init.gpa, sockets, key, record, .{});
@@ -187,9 +232,11 @@ pub fn main(init: std.process.Init) !void {
     try node.maintenance.init(now_ms, .{}, node.transport.sockets.mode());
     node.lookup_active = false;
     node.lookup_due_ms = null;
+    node.peers_logged = 0;
+    node.verified_logged = 0;
 
-    if (args.len == 4) {
-        const bootnode = try enr.Record.initText(args[3]);
+    if (bootnode_text) |text| {
+        const bootnode = try enr.Record.initText(text);
         const address = bootnode.endpointFor(node.transport.sockets.mode()) orelse return error.BootnodeUnreachable;
         _ = try node.transport.engine.routing.addKnown(&.{ .node_id = bootnode.node_id, .address = address }, &bootnode);
         node.lookup_due_ms = now_ms +| lookup_interval_ms;
