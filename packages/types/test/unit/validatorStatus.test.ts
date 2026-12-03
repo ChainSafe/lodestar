@@ -14,7 +14,7 @@ describe("getValidatorStatus", () => {
       activationEligibilityEpoch: Infinity,
     } as phase0.Validator;
     const currentEpoch = 0;
-    const status = getValidatorStatus(validator, currentEpoch);
+    const status = getValidatorStatus(validator, 32e9, currentEpoch);
     expect(status).toBe("pending_initialized");
   });
   it("should return PENDING_QUEUED", () => {
@@ -23,7 +23,7 @@ describe("getValidatorStatus", () => {
       activationEligibilityEpoch: 101010101101010,
     } as phase0.Validator;
     const currentEpoch = 0;
-    const status = getValidatorStatus(validator, currentEpoch);
+    const status = getValidatorStatus(validator, 32e9, currentEpoch);
     expect(status).toBe("pending_queued");
   });
   it("should return ACTIVE_ONGOING", () => {
@@ -32,7 +32,7 @@ describe("getValidatorStatus", () => {
       exitEpoch: Infinity,
     } as phase0.Validator;
     const currentEpoch = 1;
-    const status = getValidatorStatus(validator, currentEpoch);
+    const status = getValidatorStatus(validator, 32e9, currentEpoch);
     expect(status).toBe("active_ongoing");
   });
   it("should return ACTIVE_SLASHED", () => {
@@ -42,7 +42,7 @@ describe("getValidatorStatus", () => {
       slashed: true,
     } as phase0.Validator;
     const currentEpoch = 1;
-    const status = getValidatorStatus(validator, currentEpoch);
+    const status = getValidatorStatus(validator, 32e9, currentEpoch);
     expect(status).toBe("active_slashed");
   });
   it("should return ACTIVE_EXITING", () => {
@@ -52,7 +52,7 @@ describe("getValidatorStatus", () => {
       slashed: false,
     } as phase0.Validator;
     const currentEpoch = 1;
-    const status = getValidatorStatus(validator, currentEpoch);
+    const status = getValidatorStatus(validator, 32e9, currentEpoch);
     expect(status).toBe("active_exiting");
   });
   it("should return EXITED_SLASHED", () => {
@@ -62,7 +62,7 @@ describe("getValidatorStatus", () => {
       slashed: true,
     } as phase0.Validator;
     const currentEpoch = 2;
-    const status = getValidatorStatus(validator, currentEpoch);
+    const status = getValidatorStatus(validator, 32e9, currentEpoch);
     expect(status).toBe("exited_slashed");
   });
   it("should return EXITED_UNSLASHED", () => {
@@ -72,32 +72,32 @@ describe("getValidatorStatus", () => {
       slashed: false,
     } as phase0.Validator;
     const currentEpoch = 2;
-    const status = getValidatorStatus(validator, currentEpoch);
+    const status = getValidatorStatus(validator, 32e9, currentEpoch);
     expect(status).toBe("exited_unslashed");
   });
   it("should return WITHDRAWAL_POSSIBLE", () => {
     const validator = {
       withdrawableEpoch: 1,
-      effectiveBalance: 32,
+      effectiveBalance: 0,
     } as phase0.Validator;
     const currentEpoch = 1;
-    const status = getValidatorStatus(validator, currentEpoch);
+    const status = getValidatorStatus(validator, 1e9, currentEpoch);
     expect(status).toBe("withdrawal_possible");
   });
   it("should return WITHDRAWAL_DONE", () => {
     const validator = {
       withdrawableEpoch: 1,
-      effectiveBalance: 0,
+      effectiveBalance: 32e9,
     } as phase0.Validator;
     const currentEpoch = 1;
-    const status = getValidatorStatus(validator, currentEpoch);
+    const status = getValidatorStatus(validator, 0, currentEpoch);
     expect(status).toBe("withdrawal_done");
   });
   it("should error", () => {
     const validator = {} as phase0.Validator;
     const currentEpoch = 0;
     try {
-      getValidatorStatus(validator, currentEpoch);
+      getValidatorStatus(validator, 32e9, currentEpoch);
     } catch (error) {
       expect(error).toHaveProperty("message", "ValidatorStatus unknown");
     }
