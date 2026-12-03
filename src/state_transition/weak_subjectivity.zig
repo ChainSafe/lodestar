@@ -27,7 +27,7 @@ pub fn getLatestWeakSubjectivityCheckpointEpoch(epoch_cache: *const EpochCache) 
 /// values from `EpochCache` and the fork's churn limits.
 pub fn computeWeakSubjectivityPeriodCachedState(epoch_cache: *const EpochCache) u64 {
     const config = epoch_cache.config;
-    const fork = config.forkSeq(epoch_cache.epoch * preset.SLOTS_PER_EPOCH);
+    const fork = config.forkSeqAtEpoch(epoch_cache.epoch);
 
     if (fork.gte(.gloas)) {
         return computeWeakSubjectivityPeriodFromConstituentsGloas(

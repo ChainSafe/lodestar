@@ -140,6 +140,8 @@ pub const getLatestWeakSubjectivityCheckpointEpoch = weak_subjectivity.getLatest
 
 test {
     testing.refAllDecls(@This());
+    testing.refAllDecls(@import("./utils/block_root.zig"));
+    testing.refAllDecls(@import("./utils/epoch.zig"));
     testing.refAllDecls(seed);
     testing.refAllDecls(state_transition);
     testing.refAllDecls(EpochShuffling);
