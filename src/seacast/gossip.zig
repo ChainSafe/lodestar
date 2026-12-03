@@ -37,8 +37,7 @@ pub const Upkeep = struct {
     due: bool = false,
     step: Step = .counters,
     entered: bool = false,
-    /// Where `expireGroups` is: the deferred chunks, the groups, the
-    /// tombstones.
+    /// Where `expireGroups` is.
     groups_phase: u8 = 0,
     type_index: usize = 0,
     family_index: usize = 0,
@@ -189,8 +188,7 @@ pub fn Methods(comptime Self: type) type {
                 fn keep(step: *const @This(), key: *const TieKey, held: *Tie) bool {
                     const node = step.node;
                     if (node.named.containsKey(.{ key[0], key[1] }) or node.groups.get(&key[1]) != null) return true;
-                    // What a closed peer or an ended group left is the
-                    // reclaim pass's.
+                    // What a closed peer or an ended group left is the reclaim pass's.
                     if (!node.slots.contains(key[0]) or node.expired(&key[1])) return true;
                     if (!node.dropTie(key, held, false, step.budget, step.now, step.catalog)) {
                         node.upkeep.cut = true;
@@ -209,8 +207,7 @@ pub fn Methods(comptime Self: type) type {
         }
 
         /// Arms again a duty whose time is on record and whose timer is not, the timers having had
-        /// no room, and the pace of the gossip; takes up again a group at `K` whose claim had no
-        /// room.
+        /// no room, and takes up again a group at `K` whose claim had no room.
         fn rearmDuties(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
             const Step = struct {
                 node: *Self,
@@ -231,9 +228,7 @@ pub fn Methods(comptime Self: type) type {
                 }
             };
             const step: Step = .{ .node = self, .now = now, .catalog = catalog };
-            if (!self.groups.sweep(.periodic, budget, step, Step.visit)) return false;
-            armPace(self, now);
-            return true;
+            return self.groups.sweep(.periodic, budget, step, Step.visit);
         }
 
         /// `maintain_relations` for every type whose relations the node keeps, a family and colour
