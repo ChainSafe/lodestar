@@ -17,6 +17,11 @@
 //! `PubkeyCache`, and a BLS check. The writer's reference instead walks the state's `block_roots`,
 //! takes attesting indices from its epoch cache and verifies with per-validator pubkeys.
 //!
+//! Readers that accept an attestation also mark its attesting validators in a shared per-epoch
+//! seen set, as gossip deduplicates attesters across workers. The sets are published with the
+//! context and outlive every reader that can reach them; at the end, the first-seen marks the
+//! readers counted must add up to exactly the bits set, and their union must equal the sets.
+//!
 //! A torn, stale or reclaimed read shows up as a mismatch. Build for Linux with
 //! `-fsanitize-thread` to also catch races that happen not to change an answer.
 //!
@@ -176,6 +181,7 @@ fn readerExitValidity(view: StateView, index: u64, exit_epoch: u64, current_epoc
 const projection_window = 4 * preset.SLOTS_PER_EPOCH;
 const none_index = std.math.maxInt(u32);
 const attestations_per_pin = 2;
+const max_epochs = 64;
 
 const synthetic_per_context = 6;
 
@@ -252,6 +258,45 @@ const Projection = struct {
     }
 };
 
+const max_attesting = preset.MAX_VALIDATORS_PER_COMMITTEE * preset.MAX_COMMITTEES_PER_SLOT;
+/// Validator indices the seen sets cover beyond the anchor's registry.
+const seen_index_headroom = 1 << 16;
+
+/// Attesters seen for one target epoch, shared by every reader. A set lives until the writer and
+/// every context referencing it let go.
+const SeenAttesters = struct {
+    allocator: std.mem.Allocator,
+    epoch: u64,
+    words: []std.atomic.Value(u64),
+    refs: std.atomic.Value(u32),
+
+    fn create(allocator: std.mem.Allocator, epoch: u64, capacity: usize) !*SeenAttesters {
+        const words = try allocator.alloc(std.atomic.Value(u64), std.math.divCeil(usize, capacity, 64) catch unreachable);
+        errdefer allocator.free(words);
+        @memset(words, .init(0));
+        const self = try allocator.create(SeenAttesters);
+        self.* = .{ .allocator = allocator, .epoch = epoch, .words = words, .refs = .init(1) };
+        return self;
+    }
+
+    fn ref(self: *SeenAttesters) *SeenAttesters {
+        _ = self.refs.fetchAdd(1, .monotonic);
+        return self;
+    }
+
+    fn unref(self: *SeenAttesters) void {
+        if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        self.allocator.free(self.words);
+        self.allocator.destroy(self);
+    }
+
+    /// Marks `index` and returns whether this call was the first to do so.
+    fn markFirst(self: *SeenAttesters, index: u64) bool {
+        const mask = @as(u64, 1) << @intCast(index % 64);
+        return self.words[@intCast(index / 64)].fetchOr(mask, .monotonic) & mask == 0;
+    }
+};
+
 const Facts = struct {
     known: bool = false,
     target_ok: bool = false,
@@ -271,6 +316,8 @@ const AttestationResult = struct {
     shuffling_matches: bool = false,
     indices_digest: u64 = 0,
     valid: bool = false,
+    /// Attesting indices the worker wrote out. Only the worker sets it; not compared.
+    attesting_len: u32 = 0,
 
     fn eql(a: AttestationResult, b: AttestationResult) bool {
         return a.facts.eql(b.facts) and a.shuffling_matches == b.shuffling_matches and
@@ -291,16 +338,24 @@ const GossipContext = struct {
     /// the preloaded blocks, which outlive every reader.
     attestations: []Attestation,
     expected: []AttestationResult,
+    seen_previous: *SeenAttesters,
+    seen_current: *SeenAttesters,
 
     fn release(attachment: *anyopaque) void {
         const self: *GossipContext = @ptrCast(@alignCast(attachment));
         const allocator = self.allocator;
         self.previous_shuffling.unref();
         self.current_shuffling.unref();
+        self.seen_previous.unref();
+        self.seen_current.unref();
         self.projection.deinit(allocator);
         allocator.free(self.expected);
         allocator.free(self.attestations);
         allocator.destroy(self);
+    }
+
+    fn seen(self: *const GossipContext, epoch: u64) *SeenAttesters {
+        return if (epoch == self.epoch) self.seen_current else self.seen_previous;
     }
 
     fn decisionRoot(self: *const GossipContext, epoch: u64) ?[32]u8 {
@@ -337,6 +392,7 @@ fn workerAttestation(
     beacon_config: *const config.BeaconConfig,
     pubkey_cache: *const PubkeyCache,
     io: std.Io,
+    indices_buf: *[max_attesting]u64,
 ) !AttestationResult {
     var result: AttestationResult = .{};
     const data = &att.data;
@@ -356,7 +412,6 @@ fn workerAttestation(
     const slot_committees = shuffling.committees[data.slot % preset.SLOTS_PER_EPOCH];
     var committee_indices: [preset.MAX_COMMITTEES_PER_SLOT]usize = undefined;
     const committee_count = try att.committee_bits.getTrueBitIndexes(&committee_indices);
-    var indices_buf: [preset.MAX_VALIDATORS_PER_COMMITTEE * preset.MAX_COMMITTEES_PER_SLOT]u64 = undefined;
     var len: usize = 0;
     var offset: usize = 0;
     for (committee_indices[0..committee_count]) |committee_index| {
@@ -373,6 +428,7 @@ fn workerAttestation(
     if (offset != att.aggregation_bits.bit_len) return error.AggregationBitsLength;
     const indices = indices_buf[0..len];
     result.indices_digest = digestIndices(indices);
+    result.attesting_len = @intCast(len);
 
     const pubkey = try pubkey_cache.aggregateIndices(io, u64, indices);
     const signing_root = try attestationSigningRoot(beacon_config, ctx.epoch, data);
@@ -491,6 +547,8 @@ fn buildContext(
     chain: []const ChainNode,
     forks: []const ChainNode,
     block_attestations: []const Attestation,
+    seen_previous: *SeenAttesters,
+    seen_current: *SeenAttesters,
     counts: *ResultCounts,
 ) !*GossipContext {
     const state = cached.state.castToFork(fork);
@@ -531,6 +589,8 @@ fn buildContext(
         .projection = projection,
         .attestations = attestations,
         .expected = expected,
+        .seen_previous = seen_previous.ref(),
+        .seen_current = seen_current.ref(),
     };
     return ctx;
 }
@@ -616,6 +676,58 @@ const ResultCounts = struct {
     }
 };
 
+/// The writer's own reference to every epoch's seen set.
+const SeenSets = struct {
+    capacity: usize,
+    sets: std.ArrayList(*SeenAttesters) = .empty,
+
+    fn get(self: *SeenSets, allocator: std.mem.Allocator, epoch: u64) !*SeenAttesters {
+        for (self.sets.items) |set| if (set.epoch == epoch) return set;
+        const set = try SeenAttesters.create(allocator, epoch, self.capacity);
+        errdefer set.unref();
+        try self.sets.append(allocator, set);
+        return set;
+    }
+
+    fn deinit(self: *SeenSets, allocator: std.mem.Allocator) void {
+        for (self.sets.items) |set| set.unref();
+        self.sets.deinit(allocator);
+    }
+
+    /// After the readers joined: each set's bits must be exactly the union of what the readers
+    /// marked, and the readers' first-seen counts must add up to the bits set. Returns whether
+    /// a set failed.
+    fn check(self: *const SeenSets, readers: []const Reader, first_epoch: u64, out: *std.Io.Writer) !bool {
+        var failed = false;
+        var total_bits: u64 = 0;
+        var total_marks: u64 = 0;
+        for (self.sets.items) |set| {
+            const e: usize = @intCast(set.epoch - first_epoch);
+            var bits: u64 = 0;
+            var union_mismatch = false;
+            for (set.words, 0..) |*word, w| {
+                const value = word.load(.monotonic);
+                bits += @popCount(value);
+                var merged: u64 = 0;
+                for (readers) |reader| {
+                    if (reader.marked[e]) |marked| merged |= marked[w];
+                }
+                union_mismatch = union_mismatch or merged != value;
+            }
+            var marks: u64 = 0;
+            for (readers) |reader| marks += reader.first_marks[e];
+            total_bits += bits;
+            total_marks += marks;
+            if (bits != marks or union_mismatch) {
+                failed = true;
+                try out.print("SEEN MISMATCH epoch {}: bits {} first marks {} union mismatch {}\n", .{ set.epoch, bits, marks, union_mismatch });
+            }
+        }
+        try out.print("seen sets {}: {} attesters marked, {} first-seen marks\n", .{ self.sets.items.len, total_bits, total_marks });
+        return failed;
+    }
+};
+
 const Mismatch = struct {
     slot: u64,
     what: []const u8,
@@ -635,6 +747,11 @@ const Reader = struct {
     io: std.Io,
     checks: u64 = 0,
     attestation_checks: u64 = 0,
+    /// First-seen marks and the indices this reader marked, per epoch since `first_epoch`.
+    first_epoch: u64,
+    first_marks: [max_epochs]u64 = @splat(0),
+    marked: [max_epochs]?[]u64 = @splat(null),
+    indices_buf: [max_attesting]u64 = undefined,
     long_holds: u64 = 0,
     rechecks: u64 = 0,
     slots_seen: u64 = 0,
@@ -724,10 +841,31 @@ const Reader = struct {
         if (ctx.attestations.len == 0) return;
         for (0..attestations_per_pin) |_| {
             const i = random.uintLessThan(usize, ctx.attestations.len);
-            const got = try workerAttestation(ctx, &ctx.attestations[i], self.beacon_config, self.pubkey_cache, self.io);
+            const att = &ctx.attestations[i];
+            const got = try workerAttestation(ctx, att, self.beacon_config, self.pubkey_cache, self.io, &self.indices_buf);
             if (!got.eql(ctx.expected[i])) return self.fail(ctx.slot, "attestation result");
             self.attestation_checks += 1;
+            if (got.valid) try self.markSeen(ctx.seen(att.data.target.epoch), self.indices_buf[0..got.attesting_len]);
         }
+    }
+
+    fn markSeen(self: *Reader, seen: *SeenAttesters, indices: []const u64) !void {
+        const e: usize = @intCast(seen.epoch - self.first_epoch);
+        if (e >= max_epochs) return error.TooManyEpochs;
+        const marked = self.marked[e] orelse blk: {
+            const words = try std.heap.c_allocator.alloc(u64, seen.words.len);
+            @memset(words, 0);
+            self.marked[e] = words;
+            break :blk words;
+        };
+        for (indices) |index| {
+            if (seen.markFirst(index)) self.first_marks[e] += 1;
+            marked[@intCast(index / 64)] |= @as(u64, 1) << @intCast(index % 64);
+        }
+    }
+
+    fn deinit(self: *Reader) void {
+        for (self.marked) |marked| if (marked) |words| std.heap.c_allocator.free(words);
     }
 
     fn fail(self: *Reader, slot: u64, what: []const u8) void {
@@ -827,11 +965,17 @@ pub fn main(init: std.process.Init) !void {
     defer allocator.free(expected);
     for (expected) |*e| e.slot = std.math.maxInt(u64);
 
+    // The writer keeps every seen set until the end, for the final check.
+    var seen_sets: SeenSets = .{ .capacity = try anchor.state.validatorsCount() + seen_index_headroom };
+    defer seen_sets.deinit(allocator);
+    const first_epoch = (first_slot / preset.SLOTS_PER_EPOCH) -| 1;
+
     var snapshots = Snapshots.initWithAttachments(&pool, GossipContext.release);
     defer snapshots.deinit();
     expected[0] = try writerExpected(allocator, io, &beacon_config, anchor);
     {
-        const ctx = try buildContext(allocator, io, &beacon_config, anchor, chain.items, forks.items, blockAttestations(&blocks.items[0]), &attestation_counts);
+        const epoch = anchor.epoch_cache.epoch;
+        const ctx = try buildContext(allocator, io, &beacon_config, anchor, chain.items, forks.items, blockAttestations(&blocks.items[0]), try seen_sets.get(allocator, epoch -| 1), try seen_sets.get(allocator, epoch), &attestation_counts);
         errdefer GossipContext.release(ctx);
         try snapshots.publishWith(anchor.state.root(), ctx);
     }
@@ -861,6 +1005,7 @@ pub fn main(init: std.process.Init) !void {
             .beacon_config = &beacon_config,
             .pubkey_cache = &pubkey_cache,
             .io = io,
+            .first_epoch = first_epoch,
         };
         thread.* = try std.Thread.spawn(.{}, Reader.run, .{reader});
         spawned += 1;
@@ -902,7 +1047,8 @@ pub fn main(init: std.process.Init) !void {
         for (e.exits) |validity| exit_counts.getPtr(validity).* += 1;
         // Written before `publish`, whose seq_cst swap orders it before any reader's root load.
         expected[slot - first_slot] = e;
-        const ctx = try buildContext(allocator, io, &beacon_config, post, chain.items, forks.items, blockAttestations(gossip_block), &attestation_counts);
+        const epoch = post.epoch_cache.epoch;
+        const ctx = try buildContext(allocator, io, &beacon_config, post, chain.items, forks.items, blockAttestations(gossip_block), try seen_sets.get(allocator, epoch - 1), try seen_sets.get(allocator, epoch), &attestation_counts);
         var blocked = false;
         while (true) {
             snapshots.publishWith(post.state.root(), ctx) catch |err| switch (err) {
@@ -945,6 +1091,8 @@ pub fn main(init: std.process.Init) !void {
         attestation_counts.bad_target,
         attestation_counts.deferred,
     });
+    defer for (readers) |*reader| reader.deinit();
+    if (try seen_sets.check(readers, first_epoch, stdout)) failed = true;
     for (readers) |reader| {
         try stdout.print("reader {}: checks {} rechecks {} attestation checks {} long holds {} slots seen {}", .{ reader.id, reader.checks, reader.rechecks, reader.attestation_checks, reader.long_holds, reader.slots_seen });
         if (reader.mismatch) |m| {
