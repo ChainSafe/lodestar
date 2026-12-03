@@ -9,27 +9,34 @@ pub fn addInstrumentedExe(
     obj: *std.Build.Step.Compile,
     extra_libs: []const *std.Build.Step.Compile,
 ) std.Build.LazyPath {
-    // Force the build system to produce the binary artifact even though we
-    // only consume the LLVM bitcode below. Without this, the dependency
-    // tracking doesn't wire up correctly.
-    _ = obj.getEmittedBin();
-
     const pkg = b.dependencyFromBuildZig(
         @This(),
         .{},
     );
 
     const afl_cc = b.addSystemCommand(&.{
-        b.findProgram(&.{"afl-cc"}, &.{}) catch
+        b.findProgram(.{ .names = &.{"afl-cc"} }) orelse
             @panic("Could not find 'afl-cc', which is required to build"),
         "-O3",
     });
     afl_cc.addArg("-o");
-    const fuzz_exe = afl_cc.addOutputFileArg(obj.name);
-    afl_cc.addFileArg(pkg.path("afl.c"));
-    afl_cc.addFileArg(obj.getEmittedLlvmBc());
+    const fuzz_exe = afl_cc.addOutputFileArg2(obj.name, .{});
+    afl_cc.addFileArg2(pkg.path("afl.c"), .{});
+    const archive = obj.getEmittedBin();
+    // On Linux, link the native archive so AFL++ does not need an LLVM bitcode
+    // reader compatible with Zig's. AFL++'s instrumentation pass never sees that
+    // code, so Zig must emit the trace-pc-guard callbacks AFL++'s runtime counts.
+    // Only the LLVM backend emits them; x86_64 Debug would otherwise use the
+    // self-hosted backend and produce an uninstrumented fuzzer.
+    // Mach-O keeps the bitcode path, where section placement differs.
+    const is_linux = obj.root_module.resolved_target.?.result.os.tag == .linux;
+    if (is_linux) {
+        obj.use_llvm = true;
+        obj.sanitize_coverage_trace_pc_guard = true;
+    }
+    afl_cc.addFileArg2(if (is_linux) archive else obj.getEmittedLlvmBc(), .{});
     for (extra_libs) |lib| {
-        afl_cc.addFileArg(lib.getEmittedBin());
+        afl_cc.addFileArg2(lib.getEmittedBin(), .{});
     }
     return fuzz_exe;
 }
@@ -45,15 +52,15 @@ pub fn addFuzzerRun(
     output_dir: std.Build.LazyPath,
 ) *std.Build.Step.Run {
     const run = b.addSystemCommand(&.{
-        b.findProgram(&.{"afl-fuzz"}, &.{}) catch
+        b.findProgram(.{ .names = &.{"afl-fuzz"} }) orelse
             @panic("Could not find 'afl-fuzz', which is required to run"),
         "-i",
     });
-    run.addDirectoryArg(corpus_dir);
+    run.addDirectoryArg2(corpus_dir, .{});
     run.addArgs(&.{"-o"});
-    run.addDirectoryArg(output_dir);
+    run.addDirectoryArg2(output_dir, .{});
     run.addArgs(&.{"--"});
-    run.addFileArg(exe);
+    run.addFileArg2(exe, .{});
     return run;
 }
 

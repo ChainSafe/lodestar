@@ -183,7 +183,7 @@ test "process sync aggregate - proposer balance overflow is an error" {
 
         // An earlier non-participating proposer position would apply a penalty before the overflowing add.
         const position = if (case.proposer_participates)
-            std.mem.indexOfScalar(ValidatorIndex, committee_indices, proposer_index) orelse return error.SkipZigTest
+            std.mem.findScalar(ValidatorIndex, committee_indices, proposer_index) orelse return error.SkipZigTest
         else if (committee_indices[0] != proposer_index) 0 else return error.SkipZigTest;
 
         var sync_aggregate: types.electra.SyncAggregate.Type = types.electra.SyncAggregate.default_value;
