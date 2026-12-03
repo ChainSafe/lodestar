@@ -1753,10 +1753,6 @@ export class ForkChoice implements IForkChoice {
       committeePercent: this.config.REORG_HEAD_WEIGHT_THRESHOLD,
     });
 
-    if (!isForkPostGloas(this.config.getForkName(node.slot))) {
-      return node.weight < reorgThreshold;
-    }
-
     let headWeight = node.attestationScore;
 
     const {equivocatingIndices} = this.fcStore;
@@ -1812,9 +1808,7 @@ export class ForkChoice implements IForkChoice {
       committeePercent: this.config.REORG_PARENT_WEIGHT_THRESHOLD,
     });
 
-    // pre-gloas uses get_weight() (boost-inclusive), gloas uses get_attestation_score() (boost-excluded)
-    const parentWeight = isForkPostGloas(this.config.getForkName(node.slot)) ? node.attestationScore : node.weight;
-    return parentWeight > parentThreshold;
+    return node.attestationScore > parentThreshold;
   }
 
   /**

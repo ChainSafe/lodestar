@@ -20,25 +20,24 @@ function isHeadWeak(forkChoice: ForkChoice, blockRoot: RootHex): boolean {
 
 describe("Forkchoice / isHeadWeak", () => {
   describe("pre-gloas", () => {
-    it("is weak when the boost-inclusive weight is below the threshold", () => {
+    it("is weak when the attester weight is below the threshold", () => {
       const {forkChoice, headRoot} = setup({isGloas: false, config: defaultConfig, headVotes: 10});
       expect(isHeadWeak(forkChoice, headRoot)).toBe(true);
     });
 
-    it("is not weak when the boost-inclusive weight reaches the threshold", () => {
+    it("is not weak when the attester weight reaches the threshold", () => {
       const {forkChoice, headRoot} = setup({isGloas: false, config: defaultConfig, headVotes: REORG_THRESHOLD});
       expect(isHeadWeak(forkChoice, headRoot)).toBe(false);
     });
 
-    it("counts proposer boost towards the weight, per phase0 get_weight", () => {
-      // Attester votes alone are weak, but the boost carries the block over the threshold
+    it("excludes proposer boost from the weight, per get_attestation_score", () => {
       const {forkChoice, headRoot} = setup({
         isGloas: false,
         config: defaultConfig,
         headVotes: 10,
         proposerBoost: {root: getBlockRoot(headSlot), score: BigInt(REORG_THRESHOLD) * 1_000_000_000n},
       });
-      expect(isHeadWeak(forkChoice, headRoot)).toBe(false);
+      expect(isHeadWeak(forkChoice, headRoot)).toBe(true);
     });
 
     it("is weak when the threshold exceeds its weight by less than one increment", () => {
@@ -53,18 +52,18 @@ describe("Forkchoice / isHeadWeak", () => {
       expect(isHeadWeak(forkChoice, headRoot)).toBe(true);
     });
 
-    it("ignores equivocating validators, which are gloas-only", () => {
-      const store = makeStore({equivocatingIndices: new Set([0, 1, 2]), state: mockState()});
+    it("adds back the weight of equivocating validators in the block's committees", () => {
+      // 10 attester votes is weak on its own, but 1 equivocating validator adds 150 back, clearing 120
+      const store = makeStore({equivocatingIndices: new Set([0]), state: mockState()});
       const {forkChoice, headRoot} = setup({isGloas: false, config: defaultConfig, headVotes: 10, store});
-      expect(isHeadWeak(forkChoice, headRoot)).toBe(true);
+      expect(isHeadWeak(forkChoice, headRoot)).toBe(false);
     });
   });
 
   describe("gloas", () => {
-    it("excludes proposer boost from the weight, per gloas get_attestation_score", () => {
-      // Same numbers as the pre-gloas "counts proposer boost" case above, but gloas must ignore the
-      // boost and still report the head as weak. This is the circularity gloas is_head_weak avoids:
-      // gloas get_weight() gates the boost on should_apply_proposer_boost(), which calls this function.
+    it("excludes proposer boost from the weight, per get_attestation_score", () => {
+      // In gloas, counting the boost would also be circular: get_weight() gates the boost on
+      // should_apply_proposer_boost(), which calls this function.
       const {forkChoice, headRoot} = setup({
         isGloas: true,
         config: gloasConfig,
