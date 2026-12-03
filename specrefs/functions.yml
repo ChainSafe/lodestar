@@ -6053,8 +6053,10 @@
 
 - name: get_pulled_up_head_state#phase0
   sources:
+    - file: packages/beacon-node/src/chain/chain.ts
+      search: "async onClockSlot(slot: Slot): Promise<void> {"
     - file: packages/fork-choice/src/forkChoice/fastConfirmation/utils.ts
-      search: export function getPulledUpHeadState(
+      search: export function getCurrentEpochState(
   spec: |
     <spec fn="get_pulled_up_head_state" fork="phase0" hash="9569dca2">
     def get_pulled_up_head_state(store: Store) -> BeaconState:
@@ -9574,7 +9576,7 @@
 - name: on_fast_confirmation#phase0
   sources:
     - file: packages/fork-choice/src/forkChoice/fastConfirmation/fastConfirmationRule.ts
-      search: "onSlotStartAfterPastAttestationsApplied(ctx: FastConfirmationContext): FastConfirmationResult {"
+      search: onSlotStartAfterPastAttestationsApplied(
   spec: |
     <spec fn="on_fast_confirmation" fork="phase0" hash="f1f1a4c3">
     def on_fast_confirmation(fcr_store: FastConfirmationStore) -> None:
