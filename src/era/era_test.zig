@@ -258,3 +258,35 @@ test "readAllGroupIndices - block index ending before a full count field is reje
 
     try std.testing.expectError(error.Overflow, era.readAllGroupIndices(allocator, io, file));
 }
+
+test "getShortEraRoot - the era that ends at the Capella fork uses its historical root" {
+    const ct = @import("consensus_types");
+    const fork_types = @import("fork_types");
+    const Node = @import("persistent_merkle_tree").Node;
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 500_000 });
+    defer pool.deinit();
+    var state = try fork_types.AnyBeaconState.fromValue(allocator, &pool, .capella, &ct.capella.BeaconState.default_value);
+    defer state.deinit();
+
+    var roots = try state.historicalRoots();
+    try roots.pushValue(&@as([32]u8, @splat(0x11)));
+    try roots.pushValue(&@as([32]u8, @splat(0x22)));
+    try state.setSlot(2 * preset.SLOTS_PER_HISTORICAL_ROOT);
+    try std.testing.expectEqualStrings("22222222", &try era.getShortEraRoot(allocator, state));
+
+    try state.setSlot(3 * preset.SLOTS_PER_HISTORICAL_ROOT);
+    try std.testing.expectError(error.MissingHistoricalSummary, era.getShortEraRoot(allocator, state));
+
+    const summary: ct.capella.HistoricalSummary.Type = .{
+        .block_summary_root = @splat(0x33),
+        .state_summary_root = @splat(0x44),
+    };
+    var summaries = try state.historicalSummaries();
+    try summaries.pushValue(&summary);
+    var summary_root: [32]u8 = undefined;
+    try ct.capella.HistoricalSummary.hashTreeRoot(&summary, &summary_root);
+    var expected: [8]u8 = undefined;
+    _ = try std.fmt.bufPrint(&expected, "{x}", .{summary_root[0..4]});
+    try std.testing.expectEqualStrings(&expected, &try era.getShortEraRoot(allocator, state));
+}

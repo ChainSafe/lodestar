@@ -825,12 +825,7 @@ export async function validateColumnsByRangeResponse(
     }
 
     seenSlotColumns.set(columnSidecar.index, columnSidecar);
-    if (currentSlot !== slot) {
-      // a new slot has started, reset index
-      currentIndex = -1;
-    } else {
-      currentIndex = columnSidecar.index;
-    }
+    currentIndex = columnSidecar.index;
     currentSlot = slot;
   }
 
