@@ -203,15 +203,9 @@ pub fn Methods(comptime Self: type) type {
 
             if (now -| known_at < params.start_delay) {
                 // First asked for once the delay has run (seacast.md 4.3 `deferred_offers`).
-                const due = known_at +| params.start_delay +| start_slack;
                 var early = wanted.iterator();
-                while (early.next()) |i| {
-                    const ask: Ask = .init(g, i);
-                    // A retry is armed only for an offer its node is charged for (rule R10).
-                    if (self.addOffer(ask, peer, now)) {
-                        self.armRetry(ask, due, now) catch holdGroup(self, g);
-                    } else holdGroup(self, g);
-                }
+                while (early.next()) |i| _ = self.addOffer(.init(g, i), peer, now);
+                wakeGroup(self, g, known_at +| params.start_delay +| start_slack, now);
                 return none;
             }
 
