@@ -31,6 +31,57 @@ describe("SlashingProtection overlapping block proposal checks", () => {
     fs.rmSync(dbLocation, {recursive: true, force: true});
   });
 
+  function importBlocks(slots: number[]): Promise<void> {
+    const genesisValidatorsRoot = ssz.Root.defaultValue();
+    return slashingProtection.importInterchange(
+      {
+        metadata: {interchange_format_version: "5", genesis_validators_root: toHex(genesisValidatorsRoot)},
+        data: [
+          {
+            pubkey: toHex(pubkey),
+            signed_blocks: slots.map((slot) => ({slot: String(slot), signing_root: toHex(block.signingRoot)})),
+            signed_attestations: [],
+          },
+        ],
+      },
+      genesisValidatorsRoot
+    );
+  }
+
+  function propose(slot: number): Promise<void> {
+    return slashingProtection.checkAndInsertBlockProposal(pubkey, {...block, slot});
+  }
+
+  async function rejectsBelowLowerBound(slot: number, minSlot: number): Promise<void> {
+    await expect(propose(slot)).rejects.toMatchObject({
+      type: {code: InvalidBlockErrorCode.SLOT_LESS_THAN_LOWER_BOUND, minSlot},
+    });
+  }
+
+  it("does not lower the lower bound when importing older blocks", async () => {
+    await importBlocks([1_000]);
+    await importBlocks([500]);
+
+    await rejectsBelowLowerBound(600, 1_000);
+    await expect(propose(1_001)).resolves.toBeUndefined();
+  });
+
+  it("does not lower the lower bound of recorded blocks when importing older blocks", async () => {
+    await propose(100);
+    await importBlocks([50]);
+
+    await rejectsBelowLowerBound(75, 100);
+    await expect(propose(101)).resolves.toBeUndefined();
+  });
+
+  it("raises the lower bound when importing newer blocks", async () => {
+    await propose(100);
+    await importBlocks([1_000]);
+
+    await rejectsBelowLowerBound(600, 1_000);
+    await expect(propose(1_001)).resolves.toBeUndefined();
+  });
+
   it("rejects conflicting proposals when checks for the same public key bytes overlap", async () => {
     const results = await Promise.allSettled([
       slashingProtection.checkAndInsertBlockProposal(pubkey, block),

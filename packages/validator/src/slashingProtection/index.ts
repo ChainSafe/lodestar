@@ -8,7 +8,7 @@ import {
   AttestationLowerBoundRepository,
   SlashingProtectionAttestationService,
 } from "./attestation/index.js";
-import {BlockBySlotRepository, SlashingProtectionBlockService} from "./block/index.js";
+import {BlockBySlotRepository, BlockLowerBoundRepository, SlashingProtectionBlockService} from "./block/index.js";
 import {
   Interchange,
   InterchangeError,
@@ -39,12 +39,13 @@ export class SlashingProtection implements ISlashingProtection {
 
   constructor(protected db: LodestarValidatorDatabaseController) {
     const blockBySlotRepository = new BlockBySlotRepository(db);
+    const blockLowerBoundRepository = new BlockLowerBoundRepository(db);
     const attestationByTargetRepository = new AttestationByTargetRepository(db);
     const attestationLowerBoundRepository = new AttestationLowerBoundRepository(db);
     const distanceStoreRepository = new DistanceStoreRepository(db);
     const minMaxSurround = new MinMaxSurround(distanceStoreRepository);
 
-    this.blockService = new SlashingProtectionBlockService(blockBySlotRepository);
+    this.blockService = new SlashingProtectionBlockService(blockBySlotRepository, blockLowerBoundRepository);
     this.attestationService = new SlashingProtectionAttestationService(
       attestationByTargetRepository,
       attestationLowerBoundRepository,

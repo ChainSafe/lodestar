@@ -3,9 +3,10 @@ import {defer, toPubkeyHex} from "@lodestar/utils";
 import {SlashingProtectionBlock} from "../types.js";
 import {ZERO_ROOT, isEqualNonZeroRoot, isEqualRoot} from "../utils.js";
 import {BlockBySlotRepository} from "./blockBySlotRepository.js";
+import {BlockLowerBoundRepository} from "./blockLowerBoundRepository.js";
 import {InvalidBlockError, InvalidBlockErrorCode} from "./errors.js";
 
-export {BlockBySlotRepository, InvalidBlockError, InvalidBlockErrorCode};
+export {BlockBySlotRepository, BlockLowerBoundRepository, InvalidBlockError, InvalidBlockErrorCode};
 
 enum SafeStatus {
   SAME_DATA = "SAFE_STATUS_SAME_DATA",
@@ -14,10 +15,12 @@ enum SafeStatus {
 
 export class SlashingProtectionBlockService {
   private blockBySlot: BlockBySlotRepository;
+  private blockLowerBound: BlockLowerBoundRepository;
   private readonly pendingProposals = new Map<string, Promise<void>>();
 
-  constructor(blockBySlot: BlockBySlotRepository) {
+  constructor(blockBySlot: BlockBySlotRepository, blockLowerBound: BlockLowerBoundRepository) {
     this.blockBySlot = blockBySlot;
+    this.blockLowerBound = blockLowerBound;
   }
 
   /**
@@ -71,12 +74,12 @@ export class SlashingProtectionBlockService {
     // Refuse to sign any block with slot <= min(b.slot for b in data.signed_blocks if b.pubkey == proposer_pubkey),
     // except if it is a repeat signing as determined by the signing_root.
     // (spec v4, Slashing Protection Database Interchange Format)
-    const minBlock = await this.blockBySlot.getFirst(pubkey);
-    if (minBlock && block.slot <= minBlock.slot) {
+    const minSlot = await this.getMinSlot(pubkey);
+    if (minSlot !== null && block.slot <= minSlot) {
       throw new InvalidBlockError({
         code: InvalidBlockErrorCode.SLOT_LESS_THAN_LOWER_BOUND,
         slot: block.slot,
-        minSlot: minBlock.slot,
+        minSlot,
       });
     }
 
@@ -105,6 +108,13 @@ export class SlashingProtectionBlockService {
       if (previous !== undefined) {
         await previous;
       }
+      // Never lower the slot lower bound, an import must not allow slots that are already refused
+      if (blocks.length > 0) {
+        const minImportedSlot = blocks.reduce((slot, block) => Math.min(slot, block.slot), blocks[0].slot);
+        const currentMinSlot = await this.getMinSlot(pubkey);
+        await this.blockLowerBound.set(pubkey, Math.max(minImportedSlot, currentMinSlot ?? 0));
+      }
+
       // Never replace a recorded block with a different signing root, a zero root refuses any block at that slot
       const blocksBySlot = new Map<Slot, SlashingProtectionBlock>();
       for (const block of blocks) {
@@ -133,5 +143,12 @@ export class SlashingProtectionBlockService {
 
   async listPubkeys(): Promise<BLSPubkey[]> {
     return this.blockBySlot.listPubkeys();
+  }
+
+  private async getMinSlot(pubkey: BLSPubkey): Promise<Slot | null> {
+    const minBlock = await this.blockBySlot.getFirst(pubkey);
+    const lowerBound = await this.blockLowerBound.get(pubkey);
+    if (minBlock === null) return lowerBound;
+    return lowerBound === null ? minBlock.slot : Math.max(minBlock.slot, lowerBound);
   }
 }
