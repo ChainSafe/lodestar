@@ -176,7 +176,7 @@ pub const ValidatorPreregistration = ssz.FixedContainerType(struct {
     pubkey: XMSSPubkey,
     withdrawal_credentials: p.Bytes32,
     vrf_root: p.Root,
-    expiry_slot: p.Slot,
+    expiry_epoch: p.Epoch,
 });
 pub const BuilderPreregistrationRequest = ssz.FixedContainerType(struct {
     pubkey: XMSSPubkey,
@@ -185,7 +185,7 @@ pub const BuilderPreregistrationRequest = ssz.FixedContainerType(struct {
 pub const BuilderPreregistration = ssz.FixedContainerType(struct {
     pubkey: XMSSPubkey,
     withdrawal_credentials: p.Bytes32,
-    expiry_slot: p.Slot,
+    expiry_epoch: p.Epoch,
 });
 pub const VoluntaryExitRequest = ssz.FixedContainerType(struct {
     pubkey: XMSSPubkey,
