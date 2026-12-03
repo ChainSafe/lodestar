@@ -6,8 +6,8 @@ import {
 } from "@libp2p/gossipsub/score";
 import {BeaconConfig} from "@lodestar/config";
 import {ATTESTATION_SUBNET_COUNT, PTC_SIZE, SLOTS_PER_EPOCH, TARGET_AGGREGATORS_PER_COMMITTEE} from "@lodestar/params";
-import {computeCommitteeCount} from "@lodestar/state-transition";
-import {getActiveForkBoundaries} from "../forks.js";
+import {computeCommitteeCount, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {FORK_EPOCH_LOOKAHEAD, getActiveForkBoundaries} from "../forks.js";
 import {Eth2Context} from "./gossipsub.js";
 import {GossipType} from "./interface.js";
 import {stringifyGossipTopic} from "./topic.js";
@@ -132,11 +132,15 @@ function getAllTopicsScoreParams(
   precomputedParams: PreComputedParams
 ): Record<string, TopicScoreParams> {
   const {epochDurationMs, slotDurationMs} = precomputedParams;
-  const epoch = eth2Context.currentEpoch;
   const topicsParams: Record<string, TopicScoreParams> = {};
-  const boundaries = getActiveForkBoundaries(config, epoch);
+  // Gossipsub copies the score parameters at construction, including those for future subscriptions.
+  const boundaries = getActiveForkBoundaries(config, eth2Context.currentEpoch, Infinity);
   const beaconAttestationSubnetWeight = 1 / ATTESTATION_SUBNET_COUNT;
   for (const boundary of boundaries) {
+    const currentSlot = Math.max(
+      eth2Context.currentSlot,
+      computeStartSlotAtEpoch(boundary.epoch - FORK_EPOCH_LOOKAHEAD)
+    );
     //first all fixed topics
     topicsParams[
       stringifyGossipTopic(config, {
@@ -226,7 +230,7 @@ function getAllTopicsScoreParams(
         decaySlots: SLOTS_PER_EPOCH * 5,
         capFactor: 3,
         activationWindow: epochDurationMs,
-        currentSlot: eth2Context.currentSlot,
+        currentSlot,
       },
     });
     topicsParams[
@@ -242,7 +246,7 @@ function getAllTopicsScoreParams(
         decaySlots: SLOTS_PER_EPOCH * 5,
         capFactor: 3,
         activationWindow: epochDurationMs,
-        currentSlot: eth2Context.currentSlot,
+        currentSlot,
       },
     });
 
@@ -269,7 +273,7 @@ function getAllTopicsScoreParams(
         decaySlots: SLOTS_PER_EPOCH * 2,
         capFactor: 4,
         activationWindow: epochDurationMs,
-        currentSlot: eth2Context.currentSlot,
+        currentSlot,
       },
     });
 
@@ -283,7 +287,7 @@ function getAllTopicsScoreParams(
         activationWindow: multipleBurstsPerSubnetPerEpoch
           ? slotDurationMs * (SLOTS_PER_EPOCH / 2 + 1)
           : epochDurationMs,
-        currentSlot: eth2Context.currentSlot,
+        currentSlot,
       },
     });
     for (let subnet = 0; subnet < ATTESTATION_SUBNET_COUNT; subnet++) {

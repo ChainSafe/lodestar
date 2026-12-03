@@ -4,6 +4,7 @@ import {createBeaconConfig} from "@lodestar/config";
 import {mainnetChainConfig} from "@lodestar/config/configs";
 import {ATTESTATION_SUBNET_COUNT, ForkName, GENESIS_EPOCH, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {ZERO_HASH} from "../../../../src/constants/index.js";
+import {FORK_EPOCH_LOOKAHEAD} from "../../../../src/network/forks.js";
 import {computeGossipPeerScoreParams, gossipScoreThresholds} from "../../../../src/network/gossip/scoringParameters.js";
 import {stringifyGossipTopic} from "../../../../src/network/gossip/topic.js";
 import {GossipType} from "../../../../src/network/index.js";
@@ -64,6 +65,50 @@ describe("computeGossipPeerScoreParams", () => {
     validateAggregateTopicParams(allTopics, true);
     validateBlockTopicParams(allTopics, true);
     validateAllAttestationSubnetTopicParams(allTopics, true);
+  });
+
+  it("scores future fork and BPO digests when starting before their subscription windows", () => {
+    const forkEpoch = 7;
+    const bpoEpoch = 64;
+    const config = createBeaconConfig(
+      {
+        ...mainnetChainConfig,
+        ALTAIR_FORK_EPOCH: 0,
+        BELLATRIX_FORK_EPOCH: 0,
+        CAPELLA_FORK_EPOCH: 0,
+        DENEB_FORK_EPOCH: 0,
+        ELECTRA_FORK_EPOCH: 0,
+        FULU_FORK_EPOCH: forkEpoch,
+        BLOB_SCHEDULE: [{EPOCH: bpoEpoch, MAX_BLOBS_PER_BLOCK: 12}],
+      },
+      ZERO_HASH
+    );
+    const scoresAtEpoch = (currentEpoch: number) =>
+      computeGossipPeerScoreParams({
+        config,
+        eth2Context: {
+          activeValidatorCount: config.MIN_GENESIS_ACTIVE_VALIDATOR_COUNT,
+          currentEpoch,
+          currentSlot: currentEpoch * SLOTS_PER_EPOCH,
+        },
+      }).topics;
+    const scoresFromGenesis = scoresAtEpoch(0);
+    for (const epoch of [forkEpoch, bpoEpoch]) {
+      const boundary = config.getForkBoundaryAtEpoch(epoch);
+      const topic = stringifyGossipTopic(config, {type: GossipType.beacon_attestation, subnet: 0, boundary});
+      const scoreAtBoundary = scoresAtEpoch(epoch - FORK_EPOCH_LOOKAHEAD)?.[topic];
+      expect(scoreAtBoundary?.meshMessageDeliveriesWeight, topic).toBeLessThan(0);
+      expect(scoresFromGenesis?.[topic], topic).toEqual(scoreAtBoundary);
+    }
+
+    const oldTopic = stringifyGossipTopic(config, {
+      type: GossipType.beacon_block,
+      boundary: config.getForkBoundaryAtEpoch(forkEpoch),
+    });
+    expect(scoresFromGenesis?.[oldTopic].meshMessageDeliveriesWeight).toBe(0);
+    expect(scoresAtEpoch(forkEpoch)?.[oldTopic].meshMessageDeliveriesWeight).toBeLessThan(0);
+    expect(scoresAtEpoch(bpoEpoch + FORK_EPOCH_LOOKAHEAD)?.[oldTopic]).toBeDefined();
+    expect(scoresAtEpoch(bpoEpoch + FORK_EPOCH_LOOKAHEAD + 1)?.[oldTopic]).toBeUndefined();
   });
 
   function validateVoluntaryExitTopicParams(topics: Record<string, TopicScoreParams>): void {
