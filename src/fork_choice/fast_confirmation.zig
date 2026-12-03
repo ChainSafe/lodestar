@@ -634,7 +634,7 @@ fn committeeWeights(
     return weights;
 }
 
-test "committeeWeights" {
+test "committeeWeights counts each active validator once, slashed ones included" {
     const allocator = std.testing.allocator;
     const epoch = preset.SLOTS_PER_EPOCH;
     const increment = preset.EFFECTIVE_BALANCE_INCREMENT;
