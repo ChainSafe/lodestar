@@ -28,6 +28,7 @@ pub const Node = @import("Node.zig");
 pub const View = @import("View.zig");
 pub const proof = @import("proof.zig");
 pub const ChunkedLeaf = @import("ChunkedLeaf.zig");
+pub const Snapshots = @import("Snapshots.zig");
 
 test {
     testing.refAllDecls(@This());
@@ -37,5 +38,6 @@ test {
     _ = @import("gindex.zig");
     _ = @import("Node.zig");
     _ = @import("proof.zig");
+    _ = @import("Snapshots.zig");
     _ = @import("View.zig");
 }

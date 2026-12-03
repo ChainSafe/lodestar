@@ -73,6 +73,10 @@ pub const NodeKind = enum(u8) {
 };
 
 /// Packed `[ free_bit | kind:3 | ref_count:28 ]` (in-use) or `free_bit` alone (free).
+///
+/// Only the pool's writer thread changes a state word. A node reachable from a root pinned by
+/// `Snapshots` keeps its kind while the writer moves its ref count, so the ref count updates are
+/// atomic stores that reader threads may load concurrently.
 pub const State = enum(u32) {
     free = free_bit,
     _,
@@ -133,7 +137,7 @@ pub const State = enum(u32) {
         std.debug.assert(!s.isFree());
         const rc = s.refCount();
         if (rc == rc_mask) return error.RefCountOverflow;
-        s.* = @enumFromInt(@intFromEnum(s.*) + 1);
+        @atomicStore(State, s, @enumFromInt(@intFromEnum(s.*) + 1), .monotonic);
         return rc + 1;
     }
 
@@ -141,7 +145,7 @@ pub const State = enum(u32) {
         std.debug.assert(!s.isFree());
         const rc = s.refCount();
         if (rc == 0) return 0;
-        s.* = @enumFromInt(@intFromEnum(s.*) - 1);
+        @atomicStore(State, s, @enumFromInt(@intFromEnum(s.*) - 1), .monotonic);
         return rc - 1;
     }
 };
@@ -240,6 +244,13 @@ inline fn noChildKind(node_id: Id, kind: NodeKind) bool {
         => true,
         .zero, .branch => @intFromEnum(node_id) == 0,
     };
+}
+
+const zero_chunked_leaf_chunks: [ChunkedLeaf.K][32]u8 align(64) = @splat(@splat(0));
+
+/// Loads a state word whose ref count the writer thread may be changing concurrently.
+inline fn loadSharedState(states: []const State, node_id: Id) State {
+    return @atomicLoad(State, &states[@intFromEnum(node_id)], .monotonic);
 }
 
 /// Decode the `*ChunkedLeaf` payload pointer for a slot known to be
@@ -1042,6 +1053,67 @@ pub const Id = enum(u32) {
         const idx = @intFromEnum(node_id);
         if (pool.nodes.items(.state)[idx].kind() != .chunked_leaf) return error.InvalidNode;
         return &chunkedLeafPtr(pool.nodes.items(.payload), idx).chunks;
+    }
+
+    /// `getNode` for a reader thread that holds `root_node` pinned by `Snapshots` while the
+    /// writer thread keeps changing the pool. Never writes to the pool.
+    pub fn getNodeShared(root_node: Id, pool: *const Pool, gindex: Gindex) Error!Id {
+        if (@intFromEnum(gindex) <= 1) {
+            return root_node;
+        }
+
+        const path_len = gindex.pathLen();
+        var path = gindex.toPath();
+
+        const states = pool.nodes.items(.state);
+        const payloads = pool.nodes.items(.payload);
+
+        var node_id: Id = root_node;
+        for (0..path_len) |_| {
+            const k = loadSharedState(states, node_id).kind();
+            if (noChildKind(node_id, k)) {
+                return error.InvalidNode;
+            }
+            const c = childrenOf(node_id, k, payloads);
+            node_id = if (path.left()) c.left else c.right;
+            path.next();
+        }
+
+        return node_id;
+    }
+
+    /// `getRoot` for a reader thread under the same conditions as `getNodeShared`. It never
+    /// computes a root: `Snapshots.publish` hashes every node a reader can reach, so a lazy root
+    /// means the node was not reached from a pinned root.
+    pub fn getRootShared(node_id: Id, pool: *const Pool) error{LazyRoot}!*const [32]u8 {
+        const idx = @intFromEnum(node_id);
+        const root = &pool.nodes.items(.root)[idx];
+        switch (loadSharedState(pool.nodes.items(.state), node_id).kind()) {
+            .free => @panic("getRootShared called on .free slot: use-after-free"),
+            .zero, .leaf => return root,
+            .branch, .chunked_leaf, .container_struct => {
+                if (std.mem.eql(u8, root, &lazy_sentinel)) return error.LazyRoot;
+                return root;
+            },
+        }
+    }
+
+    /// `getChunkedLeafChunks` under the same conditions as `getNodeShared`. A zero subtree at the
+    /// chunked leaf depth stands for an all-zero chunked leaf, so it reads as zero chunks.
+    pub fn getChunkedLeafChunksShared(node_id: Id, pool: *const Pool) Error!*align(64) const [ChunkedLeaf.K][32]u8 {
+        const idx = @intFromEnum(node_id);
+        switch (loadSharedState(pool.nodes.items(.state), node_id).kind()) {
+            .chunked_leaf => return &chunkedLeafPtr(pool.nodes.items(.payload), idx).chunks,
+            .zero => return &zero_chunked_leaf_chunks,
+            else => return error.InvalidNode,
+        }
+    }
+
+    /// `Pool.getStructPtr` under the same conditions as `getNodeShared`.
+    pub fn getStructPtrShared(node_id: Id, pool: *const Pool, comptime T: type) Error!*const T {
+        const idx = @intFromEnum(node_id);
+        if (loadSharedState(pool.nodes.items(.state), node_id).kind() != .container_struct) return error.InvalidNode;
+        return @ptrCast(@alignCast(containerStructRef(pool.nodes.items(.payload), idx).ptr));
     }
 
     pub fn getChunkedLeafLen(node_id: Id, pool: *Pool) Error!u16 {

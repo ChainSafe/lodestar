@@ -11,6 +11,8 @@ pub const ListCompositeTreeView = @import("list_composite.zig").ListCompositeTre
 pub const BitVectorTreeView = @import("bit_vector.zig").BitVectorTreeView;
 pub const ProgressiveBitListTreeView = @import("progressive_bit_list.zig").ProgressiveBitListTreeView;
 pub const BitListTreeView = @import("bit_list.zig").BitListTreeView;
+pub const ReadView = @import("read_view.zig").ReadView;
+pub const ReadViewError = @import("read_view.zig").Error;
 
 test {
     _ = @import("array_basic.zig");
@@ -24,6 +26,7 @@ test {
     _ = @import("list_basic.zig");
     _ = @import("progressive_list_basic.zig");
     _ = @import("list_composite.zig");
+    _ = @import("read_view.zig");
     _ = @import("progressive_list_composite.zig");
     _ = @import("utils/assert.zig");
     _ = @import("utils/clone_opts.zig");

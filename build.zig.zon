@@ -378,6 +378,18 @@
                 .omit_frame_pointer = false,
             },
         },
+        .bench_swmr_readers = .{
+            .root_module = .{
+                .root_source_file = "bench/state_transition/swmr_readers.zig",
+                .imports = .{ .state_transition, .fork_types, .consensus_types, .config, .persistent_merkle_tree, .download_era_options, .era, .time },
+            },
+        },
+        .sim_swmr_gossip = .{
+            .root_module = .{
+                .root_source_file = "test/sim/swmr_gossip_sim.zig",
+                .imports = .{ .state_transition, .fork_types, .consensus_types, .config, .persistent_merkle_tree, .download_era_options, .era, .bls, .constants },
+            },
+        },
         .bench_process_epoch = .{
             .root_module = .{
                 .root_source_file = "bench/state_transition/process_epoch.zig",
