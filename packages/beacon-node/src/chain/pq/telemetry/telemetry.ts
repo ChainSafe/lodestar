@@ -1,4 +1,3 @@
-import {randomUUID} from "node:crypto";
 import os from "node:os";
 import {BeaconConfig} from "@lodestar/config";
 import {ForkName} from "@lodestar/params";
@@ -6,10 +5,10 @@ import {computeTimeAtSlot} from "@lodestar/state-transition";
 import {CommitteeIndex, RootHex, Slot, pq} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
 import {PqAggregateAttempt, getAggregateMetadata, getGossipId} from "./aggregate.js";
-import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION, PqTelemetryMetrics} from "./exporter.js";
+import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
+import {TelemetrySession} from "./session.js";
 import {PqTrafficBatch, TRAFFIC_BUCKETS, TRAFFIC_BUCKET_NS} from "./traffic.js";
 import {
-  DropReason,
   DutyOutcome,
   MergeWorkload,
   Message,
@@ -18,12 +17,10 @@ import {
   OperationOutcome,
   PqEvent,
   PqPublishObserver,
-  PqTelemetryExporter,
   ReadyKind,
   Reason,
   RecordData,
   Ref,
-  SCHEMA_VERSION,
   TelemetryRecord,
   TimePoint,
   Workload,
@@ -67,7 +64,6 @@ type PackedAttestations = {
 
 export type PqTelemetryOpts = {
   nodeId: string;
-  serviceName: string;
   clientCommit: string;
   proverLogInvRate: number;
   genesisTime: number;
@@ -83,35 +79,25 @@ export type PqTelemetryOpts = {
  * behind another: the addon does not expose when the prover itself starts and ends.
  */
 export class PqTelemetry {
-  readonly processId = randomUUID();
-  private readonly originWallNs = BigInt(Date.now()) * 1_000_000n;
-  private readonly originMonoNs = process.hrtime.bigint();
+  readonly processId: string;
   private readonly context: TelemetryRecord;
-  private readonly announce: NodeJS.Timeout;
-  private readonly exporter: PqTelemetryExporter;
+  private readonly metrics: TelemetrySession["metrics"];
   private readonly duties = new Map<string, Duty>();
   /** What made a proof the pool holds: an operation of this node, or a message from gossip */
   private readonly proofSources = new WeakMap<Uint8Array, Ref | Message>();
   /** By the bytes of the message, which the network processor and the gossip handler both hold */
   private readonly aggregateAttempts = new WeakMap<Uint8Array, PqAggregateAttempt>();
   private readonly mergeAttempts = new Map<Slot, number>();
-  private eventSeq = 0;
-  private refCount = 0;
 
   constructor(
     private readonly config: BeaconConfig,
     private readonly opts: PqTelemetryOpts,
-    createExporter: (processId: string) => PqTelemetryExporter,
-    private readonly metrics: PqTelemetryMetrics | null
+    private readonly session: TelemetrySession
   ) {
-    this.exporter = createExporter(this.processId);
-    const dropReasons: DropReason[] = ["queue_full", "export_failed", "shutdown"];
-    for (const event of Object.values(PqEvent)) {
-      metrics?.generated.inc({event}, 0);
-      for (const reason of dropReasons) metrics?.dropped.inc({event, reason}, 0);
-    }
-    metrics?.exportErrors.inc(0);
-    metrics?.observationLosses.inc({event: PqEvent.aggregateTraffic, reason: "capacity"}, 0);
+    this.processId = session.processId;
+    this.metrics = session.metrics;
+    session.registerEvents(Object.values(PqEvent));
+    this.metrics?.observationLosses.inc({event: PqEvent.aggregateTraffic, reason: "capacity"}, 0);
 
     this.context = this.emit(PqEvent.context, {
       network: config.CONFIG_NAME,
@@ -159,22 +145,17 @@ export class PqTelemetry {
       unavailable: ["prover_revision"],
     });
 
-    this.announce = setInterval(() => this.exporter.export(this.context), CONTEXT_ANNOUNCE_INTERVAL_MS);
-    this.announce.unref();
+    const announce = setInterval(() => session.reannounce(this.context), CONTEXT_ANNOUNCE_INTERVAL_MS);
+    announce.unref();
+    session.onClose(() => clearInterval(announce));
   }
 
   now(): TimePoint {
-    return this.timeAt(process.hrtime.bigint());
+    return this.session.now();
   }
 
-  /**
-   * The time point of a reading of the monotonic clock of the process, `process.hrtime.bigint()`,
-   * taken on any of its threads since this began. Its wall time is that of the one pair of
-   * readings this began with, so it does not follow a step of the wall clock.
-   */
   timeAt(hrtimeNs: bigint): TimePoint {
-    const monoNs = hrtimeNs - this.originMonoNs;
-    return {process_id: this.processId, unix_ns: String(this.originWallNs + monoNs), mono_ns: String(monoNs)};
+    return this.session.timeAt(hrtimeNs);
   }
 
   /**
@@ -434,30 +415,15 @@ export class PqTelemetry {
   }
 
   newRef(kind: string): Ref {
-    return this.ref(`${kind}-${++this.refCount}`);
+    return this.session.newRef(kind);
   }
 
   emit(event: PqEvent, data: RecordData, at: TimePoint = this.now()): TelemetryRecord {
-    const record: TelemetryRecord = {
-      schema_version: SCHEMA_VERSION,
-      event_name: event,
-      node_id: this.opts.nodeId,
-      service_name: this.opts.serviceName,
-      process_id: this.processId,
-      event_seq: this.eventSeq++,
-      context_id: CONTEXT_ID,
-      timestamp_unix_ns: at.unix_ns,
-      mode: "production",
-      data,
-    };
-    this.metrics?.generated.inc({event});
-    this.exporter.export(record);
-    return record;
+    return this.session.emit(event, CONTEXT_ID, data, at);
   }
 
   async close(): Promise<void> {
-    clearInterval(this.announce);
-    await this.exporter.close();
+    await this.session.close();
   }
 
   private schedule(id: string, duty: Duty, fields: RecordData): void {
@@ -502,7 +468,7 @@ export class PqTelemetry {
   }
 
   private ref(id: string): Ref {
-    return {process_id: this.processId, id};
+    return this.session.ref(id);
   }
 }
 

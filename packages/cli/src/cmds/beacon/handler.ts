@@ -209,10 +209,14 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
     });
   }
   if (args.telemetryEvents !== undefined) {
+    const families = new Set<"pq" | "cl">();
     for (const family of args.telemetryEvents.split(",")) {
-      if (family !== "pq") throw new YargsError(`Unknown telemetry event family '${family}': only pq is supported`);
+      if (family !== "pq" && family !== "cl") {
+        throw new YargsError(`Unknown telemetry event family '${family}': pq and cl are supported`);
+      }
+      families.add(family);
     }
-    beaconNodeOptions.set({chain: {pqTelemetry: {version}}});
+    beaconNodeOptions.set({chain: {telemetry: {version, families: Array.from(families)}}});
   }
   // Add metrics metadata to show versioning + network info in Prometheus + Grafana
   beaconNodeOptions.set({metrics: {metadata: {version, commit, network}}});

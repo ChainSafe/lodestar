@@ -33,7 +33,7 @@ import {
 import {defer, prettyPrintIndices, sleep} from "@lodestar/utils";
 import {BlockInputSource} from "../chain/blocks/blockInput/types.js";
 import {ChainEvent, IBeaconChain} from "../chain/index.js";
-import {PqPublishObserver} from "../chain/pq/telemetry/index.js";
+import {PqPublishObserver, joinPublishObservers} from "../chain/pq/telemetry/index.js";
 import {computeSubnetForDataColumnSidecar} from "../chain/validation/dataColumnSidecar.js";
 import {GoodByeReasonCode} from "../constants/index.js";
 import {IBeaconDb} from "../db/interface.js";
@@ -388,7 +388,12 @@ export class Network implements INetwork {
       {type: GossipType.beacon_block, boundary},
       signedBlock,
       undefined,
-      boundary.fork === ForkName.pq ? this.chain.pqTelemetry?.proposalPublication(signedBlock.message.slot) : undefined
+      joinPublishObservers(
+        boundary.fork === ForkName.pq
+          ? this.chain.pqTelemetry?.proposalPublication(signedBlock.message.slot)
+          : undefined,
+        this.chain.clTelemetry?.blockPublication(signedBlock)
+      )
     );
   }
 
@@ -537,7 +542,9 @@ export class Network implements INetwork {
 
     return this.publishGossip<GossipType.execution_payload>(
       {type: GossipType.execution_payload, boundary},
-      signedEnvelope
+      signedEnvelope,
+      undefined,
+      this.chain.clTelemetry?.envelopePublication(signedEnvelope)
     );
   }
 
@@ -590,7 +597,13 @@ export class Network implements INetwork {
   ): Promise<number> {
     const topicStr = stringifyGossipTopic(this.config, topic);
     const sszType = getGossipSSZType(topic);
-    const messageData = (sszType.serialize as (object: GossipTypeMap[GossipType]) => Uint8Array)(object);
+    let messageData: Uint8Array;
+    try {
+      messageData = (sszType.serialize as (object: GossipTypeMap[GossipType]) => Uint8Array)(object);
+    } catch (e) {
+      observer?.failed(e);
+      throw e;
+    }
     const publishOpts: PublishOpts = {
       ignoreDuplicatePublishError: gossipTopicIgnoreDuplicatePublishError[topic.type],
       // Leave undefined unless the topic opts out, so `--network.allowPublishToZeroPeers` still applies
@@ -602,7 +615,7 @@ export class Network implements INetwork {
     try {
       sentPeers = await this.core.publishGossip(topicStr, messageData, publishOpts);
     } catch (e) {
-      observer?.failed();
+      observer?.failed(e);
       throw e;
     }
     observer?.returned(sentPeers);

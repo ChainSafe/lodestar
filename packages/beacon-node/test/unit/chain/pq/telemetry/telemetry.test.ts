@@ -14,7 +14,9 @@ import {
   PqTelemetry,
   PqTelemetryExporter,
   PqTelemetryMetrics,
+  TelemetryEvent,
   TelemetryRecord,
+  TelemetrySession,
   getErrorType,
   getGossipId,
   readOtlpEnv,
@@ -50,14 +52,16 @@ const config = createBeaconConfig(
 
 class Counters implements PqTelemetryMetrics {
   readonly counts = new Map<string, number>();
-  readonly generated = {inc: (labels: {event: PqEvent}, value = 1) => this.add(`generated ${labels.event}`, value)};
+  readonly generated = {
+    inc: (labels: {event: TelemetryEvent}, value = 1) => this.add(`generated ${labels.event}`, value),
+  };
   readonly dropped = {
-    inc: (labels: {event: PqEvent; reason: string}, value = 1) =>
+    inc: (labels: {event: TelemetryEvent; reason: string}, value = 1) =>
       this.add(`dropped ${labels.event} ${labels.reason}`, value),
   };
   readonly exportErrors = {inc: (value = 1) => this.add("exportErrors", value)};
   readonly observationLosses = {
-    inc: (labels: {event: PqEvent; reason: string}, value = 1) =>
+    inc: (labels: {event: TelemetryEvent; reason: string}, value = 1) =>
       this.add(`lost ${labels.event} ${labels.reason}`, value),
   };
 
@@ -79,14 +83,12 @@ describe("PqTelemetry", () => {
       config,
       {
         nodeId: "lodestar-1",
-        serviceName: "lodestar-bn",
         clientCommit: "v0/abcdef",
         proverLogInvRate: 2,
         genesisTime: 1_800_000_000,
         getCommitteesPerSlot: () => 2,
       },
-      () => exporter,
-      counters
+      new TelemetrySession({nodeId: "lodestar-1", serviceName: "lodestar-bn"}, () => exporter, counters)
     );
   });
 
@@ -309,7 +311,7 @@ describe("PqTelemetry", () => {
     // A second publish is its own record, of a duty that has ended
     const again = telemetry.aggregatePublication(signed);
     again.requested(topic, bytes);
-    again.failed();
+    again.failed(Error("publish failed"));
 
     expectValid();
     const [first, second] = dataOf(PqEvent.aggregatePublished);
@@ -402,7 +404,7 @@ describe("PqTelemetry", () => {
     telemetry.proposalSelected(23, parentRoot, {attestations, proof: signed.message.proof, source: "prepared"});
     const failing = telemetry.proposalPublication(23);
     failing?.requested(topic, bytes);
-    failing?.failed();
+    failing?.failed(Error("publish failed"));
     // A block of a slot whose attestations were not picked here
     expect(telemetry.proposalPublication(24)).toBeUndefined();
 
