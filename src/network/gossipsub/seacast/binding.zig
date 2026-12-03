@@ -1,52 +1,20 @@
-//! SEACAST on gossipsub's wires (seacast-bindings.md, "Lite"): owns the core
-//! node, the buffers it holds and the chain's mirror, and tells the node what
-//! gossipsub knows of each session.
+//! SEACAST on gossipsub's wires (seacast-bindings.md, "Lite"): owns the core node, its buffers and
+//! the chain's mirror, and tells the node what gossipsub knows of each session.
 //!
-//! - A session is a core peer, under a core peer id of the binding's own: the
-//!   node clears a closed peer's id over later `advance` calls, so there are
-//!   twice as many ids as sessions and an id is reused oldest first.
-//! - A peer's subscription to the segment topic is its JOIN, its unsubscription
-//!   its leave (seacast-bindings.md 0).
-//! - The relation of the payload type with a peer is the topic's mesh: the peer
-//!   is meshed and subscribed (`TypeParams.host_relations`).
+//! - A session is a core peer under a core peer id of the binding's own. The node clears a closed
+//!   peer's id over later `advance` calls, so there are twice as many ids as sessions, reused
+//!   oldest first.
+//! - A peer's subscription to the segment topic is its JOIN, and the topic's mesh is the payload
+//!   type's relation (`TypeParams.host_relations`).
+//! - A gossipsub RPC is one frame of the node's, handed over in parts. Its holdings are kept to
+//!   its end and given last, after the asks.
+//! - An entry `Node.nextToSend` gave is committed: it is whole on the wire before its deadline, or
+//!   its peer is disconnected from the node (`writeAborted`), which is all a missed deadline costs.
+//! - Proofs the codec defers, level 2 and a publisher's encoding are jobs (`jobs.zig`), one at a time.
+//! - The segment topic follows the chain's fork digest (`Params.later`, `followFork`).
 //!
-//! - A gossipsub RPC is one frame of the node's, handed over in parts
-//!   (`Node.onFramePart`): a chunk, offers and asks as their items arrive, and
-//!   every holding at the frame's end, after the asks, with the `last` flag. The
-//!   holdings of an RPC are kept until then, those of one group as one: the node
-//!   adds a holding to what it has of the peer, so their union is what it takes.
-//!
-//! - The node's entries leave by gossipsub's out stream, one at a time
-//!   (`writeBegin`, `writeNext`). An entry `Node.nextToSend` gave is committed
-//!   (`seacast.host` "Writes"): it is encoded at once into the session's frame
-//!   buffer, its asks kept where they do not all fit, and is on the wire whole
-//!   before its deadline or its peer is disconnected from the node
-//!   (`writeAborted`), which is all a missed deadline costs the peer.
-//!
-//! - Offers leave in few RPCs: a peer asks on the offers of so many RPCs a
-//!   heartbeat and holds back the rest (`offer_rpcs_per_heartbeat`). The
-//!   offers of an entry past that many wait, a group's as one, and go out
-//!   together after the next heartbeat (`heartbeat`, `Offers`).
-//!
-//! - Proofs the codec defers, level 2 and the encoding of a body this node
-//!   publishes are jobs (`jobs.zig`), one at a time. The network thread starts
-//!   a job, takes the slots its result needs from the pool, and gives the
-//!   result to the node; the executor runs the steps between. A job the node
-//!   cancels is acknowledged once its phase has stopped. A decoded body leaves
-//!   by `nextBody` and is the binding's until `bodyDone`.
-//!
-//! - The segment topic follows the chain's fork digest (`Params.later`): at a
-//!   boundary's first slot the groups of the topic left are ended, and once the
-//!   job at hand has stopped the codec, the policy and the topic are the next
-//!   boundary's, and every session joins again by what gossipsub holds of it on
-//!   that topic (`takeResync`). A body the application still has is a message
-//!   of the topic it was decoded on, whatever the binding follows by then.
-//!
-//! Everything is allocated in `create`. The binding keeps no allocator.
-//!
-//! The node's clock is the binding's: every call into the node bears the
-//! latest time any caller gave, so a hook that knows the time only to the
-//! millisecond never turns the node's clock back.
+//! Everything is allocated in `create`. Every call into the node bears the latest time any caller
+//! gave, so a hook that knows the time only to the millisecond never turns the node's clock back.
 
 const std = @import("std");
 const seacast = @import("seacast");
@@ -89,43 +57,34 @@ const colour: seacast.Colour = 0;
 const no_session: u16 = std.math.maxInt(u16);
 /// Frame slots beyond what the node keeps: a frame being received and one being published.
 const frames_in_flight: u32 = 2;
-/// The groups whose holdings of one RPC are kept until its end: more than a peer holds
-/// chunks of at one time.
+/// The groups whose holdings of one RPC are kept until its end.
 pub const frame_holdings: usize = 8;
 /// Blocks installed or removed that the node had no room for (`seacast.host` "Installs and
 /// ends"): made again when an `advance` answers `refused`.
 const chores_max: usize = 8;
 
-/// How often a job that waits for slots, or for room in the node, is looked at again
-/// where a waker tells of a worker's result: what frees either is this thread's own doing,
-/// and the next turn takes it up before this is due.
+/// How often a job that waits for slots, or for room in the node, is looked at again.
 const job_wait_ms: u64 = 50;
 /// How often the network thread looks for a worker's result where no waker tells of it.
 const job_poll_ms: u64 = 1;
 /// The node's work in one gossipsub turn (`Node.advance`).
 const advance_budget: u32 = 256;
 
-/// Bodies this node publishes that wait for the job before them. However many there
-/// are, one body slot is not theirs: a decode ahead of them in the line never waits for
-/// a slot they hold.
+/// Bodies this node publishes that wait for the job before them. One body slot is never theirs:
+/// a decode ahead of them never waits for a slot they hold.
 const publishes_max: usize = 2;
 /// Turns a publisher's encoded group waits for frame slots before it is given up.
 const encode_tries_max: u32 = 4096;
 
-/// The session's frame buffer an entry is encoded into.
 pub const write_bytes: usize = active_send.small_frame_bytes;
 pub const WriteBuffer = [write_bytes]u8;
 
-/// A run of whole RPC frames in a session's frame buffer.
 pub const Segment = struct { start: u32, end: u32 };
 
-/// The IHAVE RPCs with offers written to one peer between two heartbeats of this node.
-/// A peer counts them by its own heartbeat, which spans two of ours at most, and asks
-/// on the offers of the first ten: go-libp2p-pubsub `GossipSubMaxIHaveMessages` = 10 as
-/// Prysm runs it (`MaxIHaveMessages` of its SEACAST node, at a 700 ms heartbeat), and
-/// seacast-rs `max_ihave_messages` = 128. What it gets past them it holds back a heartbeat.
+/// IHAVE RPCs with offers written to one peer between two of our heartbeats. A peer asks on the
+/// offers of its first ten a heartbeat (go-libp2p-pubsub `GossipSubMaxIHaveMessages`, as Prysm
+/// runs it), and its heartbeat spans two of ours at most.
 pub const offer_rpcs_per_heartbeat: u8 = 5;
-/// The groups whose offers wait for the next heartbeat at one time.
 pub const offers_held_max: usize = frame_holdings;
 
 const ihave_rpc_max: usize = 32 + 2 + topic_mod.topic_max_len + (seacast.max_entry_control + offers_held_max) * (3 + control.string_max);
@@ -137,7 +96,6 @@ comptime {
     assert(wire.chunk_rpc_max + ihave_rpc_max + idontwant_rpc_max + 4096 <= write_bytes);
 }
 
-/// A segment topic of a later fork digest, and the whole payload's topic beside it.
 pub const Later = struct {
     /// The first slot of the topic's boundary.
     start_slot: u64,
@@ -148,18 +106,14 @@ pub const Later = struct {
     payload_topic_name: []const u8,
 };
 
-/// What an installed block's bid commits of its payload's segments. `none`: the bid
-/// carries no descriptor, as the Gloas and Heze bids do: under the `committed` domain no
-/// group of the block is authentic.
+/// `none`: the bid carries no descriptor, as the Gloas and Heze bids do.
 pub const Commitment = union(enum) {
     none,
     group_id: seacast.Bytes32,
 };
 
 pub const Params = struct {
-    /// Gossipsub's session rows.
     sessions: u16,
-    /// The segment topic's ordinal and name.
     topic: u16,
     topic_name: []const u8,
     fork_digest: seacast.ForkDigest,
@@ -179,76 +133,55 @@ pub const Params = struct {
 
 pub const Counters = struct {
     peers_closed: u64 = 0,
-    /// Sessions that waited for a core peer id.
     peers_deferred: u64 = 0,
     ids_retired: u64 = 0,
     joins: u64 = 0,
     leaves: u64 = 0,
     relations_added: u64 = 0,
     relations_removed: u64 = 0,
-    /// Penalties the node raised, by reason.
     penalties: [@typeInfo(seacast.PenaltyReason).@"enum".fields.len]u64 = @splat(0),
     buffers_released: u64 = 0,
     chunks_received: u64 = 0,
     chunks_kept: u64 = 0,
-    /// Segment messages that are no chunk: over a frame's size, not snappy, or not a `Chunk`.
     chunks_malformed: u64 = 0,
-    /// Chunks dropped for want of a free slot or of a core peer id.
     chunks_refused: u64 = 0,
     offers_received: u64 = 0,
     wants_received: u64 = 0,
     holdings_received: u64 = 0,
-    /// Holdings of an RPC past the groups kept until its end.
     holdings_dropped: u64 = 0,
     unwanted_noted: u64 = 0,
-    /// Control IDs on the segment topic that are no string this node reads.
     strings_ignored: u64 = 0,
-    /// RPCs whose parts were settled when the next began: reset or abandoned before their end.
     frames_abandoned: u64 = 0,
     entries_taken: u64 = 0,
-    /// Entries that are whole on the wire.
     entries_written: u64 = 0,
-    /// Entries with nothing gossipsub writes: a JOIN, or holdings for a session that has no IDONTWANT.
     entries_silent: u64 = 0,
     chunks_sent: u64 = 0,
-    /// Offers that waited for a heartbeat.
     offers_held: u64 = 0,
     wants_sent: u64 = 0,
     holdings_sent: u64 = 0,
     holdings_unsent: u64 = 0,
-    /// Entries committed and not written whole: their peer was disconnected from the node.
     writes_aborted: u64 = 0,
     proofs_checked: u64 = 0,
     decodes_started: u64 = 0,
-    /// Groups that passed level 2 and whose body the node took.
     decodes_taken: u64 = 0,
-    /// Groups that failed level 2, or whose body is none this node takes.
     decodes_failed: u64 = 0,
     decodes_stale: u64 = 0,
     jobs_cancelled: u64 = 0,
-    /// Turns a job waited for slots or for room in the node.
     job_waits: u64 = 0,
     publishes_queued: u64 = 0,
-    /// Bodies not published as chunks: no envelope, no slot, or the node had no room.
     publishes_refused: u64 = 0,
     published: u64 = 0,
     bodies_delivered: u64 = 0,
-    /// Decoded bodies that had come whole on the payload's topic before.
     bodies_duplicate: u64 = 0,
     bodies_rejected: u64 = 0,
     bodies_ignored: u64 = 0,
-    /// Decoded bodies the application gave no verdict on by their deadline.
     bodies_expired: u64 = 0,
-    /// Times the application had no room for a decoded body, which waits.
     bodies_deferred: u64 = 0,
     topic_switches: u64 = 0,
-    /// Turns that left a session's input unread and held the node's timers for it.
     timer_holds: u64 = 0,
 };
 
-/// What became of a segment message.
 pub const ChunkVerdict = enum {
-    /// The node keeps the chunk's buffer.
     kept,
     /// A chunk the node did not keep: a duplicate, one refused or one deferred elsewhere.
     dropped,
@@ -258,7 +191,6 @@ pub const ChunkVerdict = enum {
     refused,
 };
 
-/// A penalty the node raised, for the peer's score.
 pub const Penalised = struct {
     /// Null: the peer's connection closed and its id was taken since.
     ref: ?PeerRef,
@@ -266,14 +198,12 @@ pub const Penalised = struct {
 };
 
 const Frame = struct {
-    /// A part of the RPC at hand was given to the node.
     touched: bool = false,
     result: seacast.FrameResult = .{},
     holdings: [frame_holdings]seacast.Have = undefined,
     holdings_len: u8 = 0,
 };
 
-/// The entry a session is writing.
 pub const Write = struct {
     active: bool = false,
     /// The asks not yet encoded: the indices still set.
@@ -281,7 +211,6 @@ pub const Write = struct {
     deadline_ms: u64 = 0,
 };
 
-/// What a session was offered since the last heartbeat, and the offers that wait for the next.
 pub const Offers = struct {
     rpcs: u8 = 0,
     held: [offers_held_max]seacast.Have = undefined,
@@ -291,7 +220,7 @@ pub const Offers = struct {
         return self.rpcs < offer_rpcs_per_heartbeat;
     }
 
-    /// Keeps `have` with what is held of its group. False: no room for another group.
+    /// False: no room for another group.
     fn hold(self: *Offers, have: *const seacast.Have) bool {
         assert(have.offer);
         for (self.held[0..self.held_len]) |*held| {
@@ -319,7 +248,6 @@ pub const Begun = union(enum) {
 
 const JobStage = enum {
     idle,
-    /// A phase runs.
     running,
     /// A phase ended: its result waits for slots, or for room in the node.
     waiting,
@@ -330,7 +258,6 @@ const Publish = struct {
     named: payload.Context,
 };
 
-/// A decoded body, level 2 passed, for the application's level 3.
 pub const Body = struct {
     token: seacast.types.DeliveryToken,
     buffer: Buffer,
@@ -339,7 +266,6 @@ pub const Body = struct {
     /// Not known to have come whole before: shown by `nextBody`, and a whole copy is its
     /// duplicate until its verdict (`awaitsVerdict`).
     ready: bool = false,
-    /// The whole payload's topic the body is a message of.
     topic: u16 = 0,
     /// The sessions that sent the message whole while its verdict was awaited.
     whole_from: SessionSet = .initEmpty(),
@@ -358,7 +284,6 @@ pub const BodyVerdict = enum { accepted, rejected, ignored, duplicate, expired }
 const DecodedId = struct {
     buffer: Buffer,
     id: [payload.content_id_bytes]u8,
-    /// The whole payload's topic when the body was decoded.
     topic: u16,
 };
 
@@ -461,8 +386,6 @@ pub const Sizes = struct {
             .instance = @max(1, std.hash.Wyhash.hash(params.seed, "seacast instance")),
             .uplink_bps = config.uplink_bps,
         };
-        // The node's tables for this deployment: one type of one family and one colour,
-        // `groups` live groups of `max_indices` chunks, `core_ids` peers.
         const cap = &node.capacities;
         cap.max_peers = core_ids;
         cap.fill_quorum = @as(usize, params.sessions) / 2 + 1;
@@ -472,7 +395,6 @@ pub const Sizes = struct {
         // A peer and a group: every peer on every live group, and no more.
         cap.max_pairs = pairs;
         cap.max_owed_pairs = pairs;
-        // The one relation the type has (`Policy.families` times `m`).
         cap.max_relation_keys = type_params.m;
         cap.max_queue_entries_per_peer = config.queue_entries;
         // A group of one chunk is owed in a ring: one place a live group.
@@ -519,7 +441,6 @@ pub const Binding = struct {
     topic_name: [topic_mod.topic_max_len]u8 = undefined,
     topic_len: u8 = 0,
     payload_topic: u16,
-    /// Hashes a body as a message of the whole payload's topic.
     whole: Codec,
     bench: jobs.Bench,
     job_stage: JobStage = .idle,
@@ -542,7 +463,6 @@ pub const Binding = struct {
     bodies_len: usize = 0,
     chores: [chores_max]Chore = undefined,
     chores_len: usize = 0,
-    /// The topics of the boundaries to come, and how many of them were taken up.
     later: []Topic,
     later_at: usize = 0,
     /// A boundary began and its topic waits for the job at hand to stop.
@@ -560,7 +480,6 @@ pub const Binding = struct {
     timers_ns: Timestamp = 0,
     /// When the turns that left input unread began to hold the timers.
     held_since_ns: ?Timestamp = null,
-    /// The wall slot the node's period was last begun in (`Node.resetPeriod`).
     period_slot: ?u64 = null,
     started: bool = false,
     /// `advance` left work of the node's for the next turn.
@@ -643,9 +562,8 @@ pub const Binding = struct {
         return self;
     }
 
-    /// Shuts down in the node's order (`seacast.host` "Shutdown"): the worker stops, the
-    /// jobs the node cancelled are acknowledged, and every buffer is taken back. Then
-    /// everything is freed.
+    /// The node's order (`seacast.host` "Shutdown"): the worker stops, the cancelled jobs are
+    /// acknowledged, and every buffer is taken back.
     pub fn destroy(self: *Binding, allocator: Allocator) void {
         self.bench.stop();
         const cap = &self.node.config.capacities;
@@ -699,9 +617,7 @@ pub const Binding = struct {
         self.free_len += 1;
     }
 
-    /// A core peer id the node takes a connection under. An id the node is
-    /// still clearing goes to the back of the line; one that has had every
-    /// connection its generations tell apart is never offered again.
+    /// An id the node is still clearing goes to the back of the line. A retired one is never offered again.
     fn connect(self: *Binding, slot: *Slot, session: u16, now_ns: Timestamp) bool {
         assert(slot.open and slot.core == null);
         for (0..self.free_len) |_| {
@@ -756,8 +672,6 @@ pub const Binding = struct {
         }
     }
 
-    /// A session opened for the peer whose libp2p peer id is `identity` and whose score row
-    /// is `ref`.
     pub fn peerOpened(self: *Binding, session: u16, identity: []const u8, ref: PeerRef, now_ns: Timestamp) void {
         const slot = &self.slots[session];
         assert(!slot.open and slot.core == null);
@@ -779,8 +693,6 @@ pub const Binding = struct {
         self.counters.peers_closed +|= 1;
     }
 
-    /// What gossipsub now holds of `session` on `topic`: whether the peer is
-    /// subscribed and whether it is in the mesh.
     pub fn sessionChanged(self: *Binding, topic: u16, session: u16, subscribed: bool, meshed: bool, now_ns: Timestamp) void {
         if (topic != self.topic) return;
         const slot = &self.slots[session];
@@ -790,18 +702,14 @@ pub const Binding = struct {
         self.reconcile(session, self.stamp(now_ns));
     }
 
-    // Receive (seacast-bindings.md 4)
-
-    /// A part of `session`'s RPC is about to be given: the parts of an RPC that ended
-    /// without `frameEnd`, as one whose stream was reset, are settled first.
+    /// The parts of an RPC that ended without `frameEnd`, as one whose stream was reset, are settled first.
     pub fn frameBegin(self: *Binding, session: u16, now_ns: Timestamp) void {
         if (!self.slots[session].frame.touched) return;
         self.counters.frames_abandoned +|= 1;
         self.frameEnd(session, now_ns);
     }
 
-    /// Gives `part` to the node as a part of `session`'s RPC that is not its last, and
-    /// empties it.
+    /// Gives `part` to the node as a part that is not the RPC's last, and empties it.
     pub fn takePart(self: *Binding, session: u16, part: *Node.Rpc, now_ns: Timestamp) void {
         const frame = &self.slots[session].frame;
         defer clearPart(part);
@@ -821,8 +729,6 @@ pub const Binding = struct {
         part.prunes.len = 0;
     }
 
-    /// A message on the segment topic: `data` is a peer's. Decompressed straight into a
-    /// slot, which goes back unless the node kept the chunk.
     pub fn chunk(self: *Binding, session: u16, data: []const u8, now_ns: Timestamp) ChunkVerdict {
         self.counters.chunks_received +|= 1;
         if (self.slots[session].core == null) {
@@ -859,7 +765,6 @@ pub const Binding = struct {
         return .kept;
     }
 
-    /// An ID of an IHAVE on the segment topic. One that is no offer is ignored.
     pub fn offer(self: *Binding, session: u16, part: *Node.Rpc, entry: []const u8, now_ns: Timestamp) void {
         const have = control.readOffer(object_type, entry) orelse {
             self.counters.strings_ignored +|= 1;
@@ -870,8 +775,7 @@ pub const Binding = struct {
         part.haves.push(have) catch unreachable;
     }
 
-    /// An ID of an IWANT that is SEACAST's by its form. One that is no WANT, as a chunk's
-    /// ID, is ignored. The strings of one group and one set of flags are one WANT.
+    /// The strings of one group and one set of flags are one WANT.
     pub fn want(self: *Binding, session: u16, part: *Node.Rpc, entry: []const u8, now_ns: Timestamp) void {
         const asked = control.readWant(object_type, entry, self.policy.type_params.route_hops) orelse {
             self.counters.strings_ignored +|= 1;
@@ -889,8 +793,7 @@ pub const Binding = struct {
         part.wants.push(asked) catch unreachable;
     }
 
-    /// An ID of an IDONTWANT that is SEACAST's by its form: a holding, kept until the
-    /// RPC's end, or a chunk's ID, which its sender does not want.
+    /// A holding, kept until the RPC's end, or a chunk's ID, which its sender does not want.
     pub fn holding(self: *Binding, session: u16, entry: []const u8) void {
         const frame = &self.slots[session].frame;
         const have = control.readHolding(object_type, entry) orelse {
@@ -921,8 +824,7 @@ pub const Binding = struct {
         frame.holdings_len += 1;
     }
 
-    /// `session`'s RPC has no more items: its holdings go to the node, after every ask
-    /// of it, in the part that is its last.
+    /// The RPC's holdings go to the node after every ask of it, in its last part.
     pub fn frameEnd(self: *Binding, session: u16, now_ns: Timestamp) void {
         const frame = &self.slots[session].frame;
         if (!frame.touched) return;
@@ -935,7 +837,6 @@ pub const Binding = struct {
         _ = self.node.onFramePart(slot.handle, &part, &frame.result, true, self.stamp(now_ns), self.catalog());
     }
 
-    /// The next penalty the node raised, with the score row of its peer.
     pub fn popPenalty(self: *Binding) ?Penalised {
         const penalty = self.node.popPenalty() orelse return null;
         self.counters.penalties[@intFromEnum(penalty.reason)] +|= 1;
@@ -944,13 +845,10 @@ pub const Binding = struct {
         return .{ .ref = self.cores[id].ref, .reason = penalty.reason };
     }
 
-    // The writer's side (seacast-lite.md 7, `seacast.host` "Writes")
-
     fn topicName(self: *const Binding) []const u8 {
         return self.topic_name[0..self.topic_len];
     }
 
-    /// The next peer the node has an entry for and whose writer it takes to be free.
     pub fn nextWritable(self: *Binding) ?u16 {
         const handle = self.node.nextWritablePeer() orelse return null;
         const session = self.cores[@intCast(handle.peerId())].session;
@@ -958,7 +856,6 @@ pub const Binding = struct {
         return session;
     }
 
-    /// Tells the node whether `session`'s out stream takes no entry now: blocked, or gone.
     pub fn setBlocked(self: *Binding, session: u16, is_blocked: bool) void {
         const slot = &self.slots[session];
         if (slot.core == null or slot.blocked == is_blocked) return;
@@ -979,10 +876,8 @@ pub const Binding = struct {
         return self.slots[session].write.deadline_ms;
     }
 
-    /// Takes `session`'s next entry from the node and encodes it into `out`, which no
-    /// entry of the session's is being written from. The entry is committed from here:
-    /// `writeNext` after each segment is written whole until it answers null, or
-    /// `writeAborted`.
+    /// The entry is committed from here: `writeNext` after each segment is written whole until it
+    /// answers null, or `writeAborted`.
     pub fn writeBegin(self: *Binding, session: u16, out: *WriteBuffer, holdings: bool, now_ns: Timestamp, deadline_ms: u64) Begun {
         const slot = &self.slots[session];
         const write = &self.slots[session].write;
@@ -1018,17 +913,12 @@ pub const Binding = struct {
     pub const EncodedEntry = struct {
         start: u32,
         end: u32,
-        /// The bytes of the chunk's RPC, or zero.
         chunk_len: u32,
     };
 
-    /// Encodes `entry` from the start of `out` as whole RPC frames, one after the other:
-    /// the chunk's first, so that its receiver knows the group before what is said of it,
-    /// then the offers, the holdings where the session `holdings` an IDONTWANT, and of
-    /// `write.wants`, the entry's asks, as many as fit, which are cleared as they are
-    /// written. The offers go with those `pending` holds while the session's heartbeat has
-    /// an RPC of them left, and are held with them otherwise. A JOIN writes nothing: the
-    /// subscription said it. Null: the chunk could not be compressed.
+    /// Whole RPC frames from the start of `out`: the chunk's first, so that its receiver knows the group
+    /// before what is said of it, then offers, holdings and as many of `write.wants` as fit. Offers
+    /// past the heartbeat's RPCs are held in `pending`. Null: the chunk could not be compressed.
     pub fn encodeEntry(self: *Binding, entry: *const Node.Entry, write: *Write, pending: *Offers, out: *WriteBuffer, holdings: bool) ?EncodedEntry {
         var start: usize = 0;
         var at: usize = 0;
@@ -1083,8 +973,6 @@ pub const Binding = struct {
         pending.held_len = 0;
     }
 
-    /// With no entry to write: the offers held for `session`, as one RPC, once its
-    /// heartbeat has one left.
     fn heldOffers(self: *Binding, session: u16, out: *WriteBuffer) Begun {
         const pending = &self.slots[session].offers;
         if (pending.held_len == 0 or !pending.budget()) return .idle;
@@ -1095,19 +983,15 @@ pub const Binding = struct {
         return .{ .segment = .{ .start = 0, .end = @intCast(frame.len) } };
     }
 
-    /// Whether offers held for `session` can be written now.
     pub fn offersDue(self: *const Binding, session: u16) bool {
         const pending = &self.slots[session].offers;
         return self.slots[session].core != null and pending.held_len > 0 and pending.budget();
     }
 
-    /// Gossipsub's heartbeat: every session has its RPCs of offers again.
     pub fn heartbeat(self: *Binding) void {
         for (self.slots) |*slot| slot.offers.rpcs = 0;
     }
 
-    /// Encodes the asks still set into frames from `out[from..]`, while frames fit,
-    /// and returns where they end.
     fn fillWants(self: *Binding, write: *Write, out: *WriteBuffer, from: usize) usize {
         var at = from;
         const frames_max = write_bytes / 64;
@@ -1132,8 +1016,7 @@ pub const Binding = struct {
         return at;
     }
 
-    /// The segment last given was written whole. The entry's next segment, of the asks
-    /// that had no room yet, or null: the entry is whole on the wire.
+    /// The entry's next segment, of the asks that had no room yet, or null: the entry is whole on the wire.
     pub fn writeNext(self: *Binding, session: u16, out: *WriteBuffer) ?Segment {
         const write = &self.slots[session].write;
         assert(write.active);
@@ -1147,9 +1030,8 @@ pub const Binding = struct {
         return null;
     }
 
-    /// `session`'s out stream was reset or closed, or its entry's deadline passed. An entry
-    /// that was not whole on the wire in time can be neither handed back nor written in
-    /// part: its peer is disconnected from the node, and connected again as a new one.
+    /// An entry not whole on the wire in time can be neither handed back nor written in part: its peer
+    /// is disconnected from the node, and connected again as a new one.
     pub fn writeAborted(self: *Binding, session: u16, now_ns: Timestamp) void {
         const slot = &self.slots[session];
         if (!self.slots[session].write.active) return;
@@ -1169,14 +1051,10 @@ pub const Binding = struct {
         self.reconcile(session, now);
     }
 
-    // Jobs (`seacast.host` "Jobs", "Cancellation")
-
-    /// Whether a job is with the executor or waits on the network thread.
     pub fn jobBusy(self: *const Binding) bool {
         return self.job_stage != .idle;
     }
 
-    /// One turn of the job at hand, and the next job where none is.
     fn runJobs(self: *Binding) void {
         self.takeCancelled();
         if (self.job_stage == .running) {
@@ -1289,7 +1167,7 @@ pub const Binding = struct {
         self.publishEncoded();
     }
 
-    /// Takes the frame slots, and a decode's body slot, the write phase fills: all or none.
+    /// The slots the write phase fills: all or none.
     fn takeSlots(self: *Binding) void {
         const job = &self.bench.job;
         const group = &self.bench.group;
@@ -1340,7 +1218,6 @@ pub const Binding = struct {
         }
     }
 
-    /// Gives the proofs' verdicts to the node. A buffer the node does not keep is the pool's.
     fn answerProofs(self: *Binding) void {
         const job = &self.bench.job;
         const now_ns = self.clock_ns;
@@ -1357,8 +1234,6 @@ pub const Binding = struct {
         self.endJob();
     }
 
-    /// Gives level 2's result to the node. What the node takes of the slots written is
-    /// its own from here; the rest goes back to the pool.
     fn answerDecode(self: *Binding) void {
         const job = &self.bench.job;
         if (!job.failed and self.decoded_len == self.decoded.len) {
@@ -1394,7 +1269,7 @@ pub const Binding = struct {
         self.endJob();
     }
 
-    /// Hands the group encoded to the node as its source. The node keeps every frame, or none.
+    /// The node keeps every frame, or none.
     fn publishEncoded(self: *Binding) void {
         const job = &self.bench.job;
         const group = job.rebuilt[0].group;
@@ -1408,7 +1283,6 @@ pub const Binding = struct {
         self.endJob();
     }
 
-    /// Gives back what the job at hand holds of the pool.
     fn releaseJob(self: *Binding) void {
         const job = &self.bench.job;
         for (job.inputs[0..self.job_pinned]) |*lent| self.pool.unpin(&lent.frame);
@@ -1418,8 +1292,6 @@ pub const Binding = struct {
         self.job_body = null;
     }
 
-    /// The job at hand is over: its executor runs no step of it, so what it read and
-    /// wrote is free, and a cancelled job is acknowledged.
     fn endJob(self: *Binding) void {
         self.releaseJob();
         if (self.job_ack) |cancelled| _ = self.node.onCancelled(cancelled);
@@ -1429,9 +1301,7 @@ pub const Binding = struct {
         self.bench.job = .{};
     }
 
-    /// A body this node publishes on the whole payload's topic, to go out as chunks too.
-    /// Copied: `ssz` is the caller's, and so is the slot it names: one outside the live
-    /// window has no group here. False: it is not published as chunks.
+    /// `ssz` is copied. False: it is not published as chunks.
     pub fn publish(self: *Binding, ssz: []const u8, now_ns: Timestamp) bool {
         _ = self.stamp(now_ns);
         const named = envelope.context(ssz);
@@ -1450,7 +1320,6 @@ pub const Binding = struct {
         return true;
     }
 
-    /// A body this node published goes out whole and not as chunks: counted and told.
     fn publishRefused(self: *Binding, reason: []const u8) void {
         self.counters.publishes_refused +|= 1;
         std.log.scoped(.network_gossip).warn("seacast_publish_refused reason={s} refused_total={d}", .{ reason, self.counters.publishes_refused });
@@ -1476,7 +1345,6 @@ pub const Binding = struct {
         return null;
     }
 
-    /// The body delivered under `token`, while its verdict is awaited.
     pub fn bodyOf(self: *const Binding, token: seacast.types.DeliveryToken) ?*const Body {
         for (self.bodies[0..self.bodies_len]) |*body| {
             if (body.ready and body.token.generation == token.generation and body.token.group.eql(&token.group)) return body;
@@ -1484,8 +1352,7 @@ pub const Binding = struct {
         return null;
     }
 
-    /// Whether a body of message ID `id` is with the application for its verdict
-    /// (`messages.Awaited`).
+    /// `messages.Awaited`.
     pub fn awaitsVerdict(context: *const anyopaque, id: *const [payload.content_id_bytes]u8) bool {
         const self: *const Binding = @ptrCast(@alignCast(context));
         for (self.bodies[0..self.bodies_len]) |*body| {
@@ -1502,14 +1369,12 @@ pub const Binding = struct {
         }
     }
 
-    /// Whether `session`'s peer told the node that it holds `group` whole.
     pub fn holdsWhole(self: *const Binding, session: u16, group: *const seacast.GroupId) bool {
         const core = self.slots[session].core orelse return false;
         const held = self.node.pairs.peerHas(.{ core, group.* }) orelse return false;
         return held.complete;
     }
 
-    /// The oldest decoded body the application has not answered for.
     pub fn nextBody(self: *const Binding) ?*const Body {
         for (self.bodies[0..self.bodies_len]) |*body| {
             if (body.ready) return body;
@@ -1517,8 +1382,7 @@ pub const Binding = struct {
         return null;
     }
 
-    /// The application's word on the body delivered under `token`, which is the pool's
-    /// again. `rejected`: level 3 failed, and the group is dropped. False: no such body.
+    /// `rejected`: level 3 failed, and the group is dropped. False: no such body.
     pub fn bodyDone(self: *Binding, token: seacast.types.DeliveryToken, verdict: BodyVerdict, now_ns: Timestamp) bool {
         for (self.bodies[0..self.bodies_len], 0..) |*body, at| {
             if (body.token.generation != token.generation or !body.token.group.eql(&token.group)) continue;
@@ -1542,8 +1406,6 @@ pub const Binding = struct {
         return false;
     }
 
-    /// Ends the bodies whose verdict was due by `now_ms`: the application gave none, and
-    /// their slots are the pool's again. Nothing is held against their groups.
     pub fn expireBodies(self: *Binding, now_ms: u64) void {
         for (0..self.bodies.len + 1) |_| {
             const due = for (self.bodies[0..self.bodies_len]) |*body| {
@@ -1554,10 +1416,6 @@ pub const Binding = struct {
         } else unreachable;
     }
 
-    // The chain (seacast-lite.md 4.2)
-
-    /// The host validated and applied the block `root` of `slot`, with what its bid commits
-    /// of its payload's segments: the copies that named it are taken up.
     pub fn blockInstalled(self: *Binding, root: seacast.Bytes32, slot: u64, commitment: Commitment, now_ns: Timestamp) void {
         const group_id: ?seacast.Bytes32 = switch (commitment) {
             .none => null,
@@ -1570,7 +1428,6 @@ pub const Binding = struct {
         if (group_id) |id| self.chore(.{ .authenticated = payload.topicGroup(object_type, payload.groupKey(&id, slot)) });
     }
 
-    /// The block `root` left the chain: a group it alone committed ends.
     pub fn blockRemoved(self: *Binding, root: seacast.Bytes32, now_ns: Timestamp) void {
         const committed = self.mirror.commitment(&root);
         self.mirror.removeBlock(&root);
@@ -1609,8 +1466,7 @@ pub const Binding = struct {
         self.chores_len = kept;
     }
 
-    /// The turn's clock, before anything of the turn is read: the wall slot, and the
-    /// topic of a boundary that began.
+    /// Before anything of the turn is read.
     pub fn turnBegan(self: *Binding, now: time.Now) void {
         const now_ns = self.stamp(now.nanos());
         self.mirror.setNow(now);
@@ -1626,16 +1482,13 @@ pub const Binding = struct {
         self.followFork(now_ns);
     }
 
-    /// A turn with nothing left unread.
     pub fn advance(self: *Binding, now: time.Now) void {
         self.turnBegan(now);
         self.turnEnded(now, false);
     }
 
-    /// The node's timers and the work its calls left, within the turn's
-    /// budget, and the sessions whose state the node would not yet take. Called once the
-    /// turn has read what it will (`seacast.host` "Time"). `unread`: a session's input waits
-    /// for a later turn, and may answer a promise: the timers stay where they were, for
+    /// Called once the turn has read what it will (`seacast.host` "Time"). `unread`: a session's input
+    /// waits for a later turn and may answer a promise, so the timers stay where they were, for
     /// `Config.timer_hold_ms` at most.
     pub fn turnEnded(self: *Binding, now: time.Now, unread: bool) void {
         assert(self.started);
@@ -1660,9 +1513,6 @@ pub const Binding = struct {
         for (0..self.slots.len) |session| self.reconcile(@intCast(session), now_ns);
     }
 
-    /// What the node hands back, each queue to its end: buffers to the pool, decoded
-    /// bodies to the line `nextBody` reads, while it has room. A job whose work the
-    /// turn made is started.
     pub fn drain(self: *Binding) void {
         const cap = &self.node.config.capacities;
         for (0..cap.max_penalties + 1) |_| {
@@ -1687,7 +1537,6 @@ pub const Binding = struct {
         } else unreachable;
     }
 
-    /// When the node next wants `advance`.
     pub fn schedule(self: *const Binding) Schedule {
         if (!self.started) return .{ .runnable = true };
         const idle = self.job_stage == .idle;
@@ -1712,8 +1561,7 @@ pub const Binding = struct {
         return result.merge(.{ .deadline = .{ .clock = .awake, .raw = .fromNanoseconds(poll) } });
     }
 
-    /// `waker` is called from the worker's thread when a phase ends, from the next job on:
-    /// the network thread polls for a worker's result no more.
+    /// From the next job on.
     pub fn setWaker(self: *Binding, waker: jobs.Waker) void {
         assert(self.job_stage == .idle);
         const worker = self.bench.worker orelse return;
@@ -1721,12 +1569,10 @@ pub const Binding = struct {
         self.woken = true;
     }
 
-    /// The boundary of the next topic began. The live groups of the topic at hand are ended
-    /// at once, and with them the jobs the node awaits of them, so what the switch waits for
-    /// is the phase an executor runs and never the application: a body it still has keeps
-    /// its own topic (`Body.topic`), and one decoded but not yet shown goes with its group.
-    /// The next topic is taken up once no job is at hand. A boundary passed over while the
-    /// node was away is not taken up at all.
+    /// The live groups of the topic at hand are ended at once, and with them the jobs the node awaits
+    /// of them, so the switch waits only for the phase that runs and never for the application. The
+    /// next topic is taken up once no job is at hand. A boundary passed over while the node was away
+    /// is not taken up.
     fn followFork(self: *Binding, now_ns: Timestamp) void {
         if (self.later_at == self.later.len) return;
         const wall = self.mirror.wall_slot orelse return;
@@ -1768,7 +1614,6 @@ pub const Binding = struct {
         self.counters.topic_switches +|= 1;
     }
 
-    /// Ends every group of a live slot: those of the topic being left.
     fn endLive(self: *Binding) void {
         switch (self.config.domain) {
             .devnet_first_seen => for (self.mirror.groups) |*group| {
@@ -1789,13 +1634,10 @@ pub const Binding = struct {
         return self.resync;
     }
 
-    /// The jobs this node has in hand or waiting.
     pub fn jobsQueued(self: *const Binding) usize {
         return self.publishes_len + @intFromBool(self.job_stage != .idle);
     }
 
-    /// The strikes on the records of the nodes connected now, and how many of those the
-    /// node takes to be unreliable.
     pub fn strikes(self: *const Binding) struct { strikes: u32, unreliable: u32 } {
         var total: u32 = 0;
         var doubted: u32 = 0;
@@ -1811,13 +1653,11 @@ pub const Binding = struct {
         return self.slots[session].core;
     }
 
-    /// The handle the node gave `session`'s connection.
     pub fn handleOf(self: *const Binding, session: u16) ?seacast.GenerationPeerId {
         const slot = &self.slots[session];
         return if (slot.core == null) null else slot.handle;
     }
 
-    /// Whether the node holds the relation of the payload type with `session`'s peer.
     pub fn related(self: *const Binding, session: u16) bool {
         const slot = &self.slots[session];
         const core = slot.core orelse return false;
@@ -1826,8 +1666,7 @@ pub const Binding = struct {
         return pushing;
     }
 
-    /// Proves the node's count of the buffers it keeps and that the pool
-    /// holds exactly those. Walks every table: for tests.
+    /// For tests.
     pub fn audit(self: *Binding) void {
         self.node.auditBuffers();
         const accounting = self.pool.accounting();
