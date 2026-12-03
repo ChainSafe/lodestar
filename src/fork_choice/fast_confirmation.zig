@@ -634,7 +634,7 @@ fn committeeWeights(
     return weights;
 }
 
-test "committeeWeights" {
+test "committeeWeights counts each active validator once with slashed ones included, activeTotals separates the slashed, and isFullValidatorSetCovered needs a whole epoch in the range" {
     const allocator = std.testing.allocator;
     const epoch = preset.SLOTS_PER_EPOCH;
     const increment = preset.EFFECTIVE_BALANCE_INCREMENT;

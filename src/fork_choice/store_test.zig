@@ -158,7 +158,7 @@ fn indexedAttestation(indices: []u64, slot: u64, root: [32]u8, target: Checkpoin
     return attestation;
 }
 
-test "anchor store: head is the anchor and time starts at the anchor slot" {
+test "init starts the store at the anchor slot with the anchor as head" {
     var chain: Chain = undefined;
     try chain.init(testing.allocator);
     defer chain.deinit();
@@ -184,7 +184,7 @@ test "anchor store: head is the anchor and time starts at the anchor slot" {
     try testing.expectEqual(@as(u64, 0), heads[0].weight);
 }
 
-test "blocks, votes, equivocations and pruning on a two-branch chain" {
+test "store tracks blocks, votes, equivocations and pruning on a two-branch chain" {
     var chain: Chain = undefined;
     try chain.init(testing.allocator);
     defer chain.deinit();
@@ -277,7 +277,7 @@ test "blocks, votes, equivocations and pruning on a two-branch chain" {
     try testing.expectEqual(@as(u32, 1), (try store.getHead()).block);
 }
 
-test "summary-only chain: blocks are viable and the tip is the head" {
+test "getHead returns the tip of a chain imported from summaries" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const zero: [32]u8 = @splat(0);
@@ -379,7 +379,7 @@ fn expectVoteWeightsMatchRecount(store: *Store) !void {
     @memcpy(cache.applied_votes.items, applied);
 }
 
-test "vote weights: incremental updates match a full recount" {
+test "getHead keeps incremental vote weights equal to a full recount" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const zero: [32]u8 = @splat(0);
@@ -486,7 +486,7 @@ test "vote weights: incremental updates match a full recount" {
     }
 }
 
-test "distinct votes: identical votes share an entry and the table stays bounded" {
+test "onAttestation shares an entry between identical votes and keeps the vote table bounded" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const zero: [32]u8 = @splat(0);
@@ -626,7 +626,7 @@ const FailingProvider = struct {
     };
 };
 
-test "anchor store: a provider failure during init releases everything once" {
+test "initFromSummary releases everything once when the balance provider fails" {
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
     try testing.expectError(error.StateUnavailable, Store.initFromSummary(
         testing.allocator,
@@ -638,7 +638,7 @@ test "anchor store: a provider failure during init releases everything once" {
     ));
 }
 
-test "anchor store: the state's slot sets the time and rounds the checkpoint up to an epoch start" {
+test "initFromSummary takes the time from the state's slot and rounds the checkpoint up to an epoch start" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const block_slot = 2 * preset.SLOTS_PER_EPOCH - 1;
@@ -660,7 +660,7 @@ test "anchor store: the state's slot sets the time and rounds the checkpoint up 
     try testing.expectError(error.AnchorStateBeforeBlock, Store.initFromSummary(allocator, config, 0, anchor, block_slot - 1, Provider.stateProvider()));
 }
 
-test "anchor store: a vote for the anchor from a slot its state skipped counts" {
+test "onAttestation counts a vote for the anchor from a slot its state skipped" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const block_slot = 2 * preset.SLOTS_PER_EPOCH;
@@ -697,7 +697,7 @@ const FlakyProvider = struct {
     };
 };
 
-test "checkpoints: a provider failure keeps the old justified checkpoint so a retry reloads balances" {
+test "updateCheckpoints keeps the old justified checkpoint when the new one's balances fail to load, so a retry reloads them" {
     var provider: FlakyProvider = .{};
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
     var store = try Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, .{ .ctx = &provider, .vtable = &FlakyProvider.vtable });
@@ -716,7 +716,7 @@ test "checkpoints: a provider failure keeps the old justified checkpoint so a re
     try testing.expectEqual(validator_count + 4, store.justified_vote_increments.len);
 }
 
-test "checkpoints: a provider failure during a block import leaves the block out so a retry imports it" {
+test "onBlockSummary leaves the block out when its balances fail to load, so a retry imports it" {
     var provider: FlakyProvider = .{};
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
     var store = try Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, .{ .ctx = &provider, .vtable = &FlakyProvider.vtable });
@@ -739,7 +739,7 @@ test "checkpoints: a provider failure during a block import leaves the block out
     try testing.expectEqual(validator_count + 4, store.justified_vote_increments.len);
 }
 
-test "checkpoints: a block from a past epoch installs the newer of its two checkpoints with one balance load" {
+test "onBlockSummary installs the newer of a past-epoch block's two checkpoints with one balance load" {
     var provider: FlakyProvider = .{};
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
     var store = try Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, .{ .ctx = &provider, .vtable = &FlakyProvider.vtable });
@@ -761,7 +761,7 @@ test "checkpoints: a block from a past epoch installs the newer of its two check
     try testing.expectEqual(loads + 1, provider.loads);
 }
 
-test "checkpoints: block import loads the unrealized balances, so the epoch start cannot fail" {
+test "onBlockSummary loads the unrealized justified balances, so the epoch start cannot fail" {
     var provider: FlakyProvider = .{};
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
     var store = try Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, .{ .ctx = &provider, .vtable = &FlakyProvider.vtable });
@@ -788,7 +788,7 @@ test "checkpoints: block import loads the unrealized balances, so the epoch star
     try testing.expect(store.unrealized_justified_balances == null);
 }
 
-test "checkpoints: held unrealized balances are replaced by a newer checkpoint and reused when it is realized" {
+test "onBlockSummary replaces held unrealized balances for a newer checkpoint and reuses them when it is realized" {
     var provider: FlakyProvider = .{};
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
     var store = try Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, .{ .ctx = &provider, .vtable = &FlakyProvider.vtable });
@@ -813,7 +813,7 @@ test "checkpoints: held unrealized balances are replaced by a newer checkpoint a
     try testing.expect(store.unrealized_justified_balances == null);
 }
 
-test "fast confirmation: a run without balances keeps the slot's variable update" {
+test "onFastConfirmation keeps the slot's variable update when it runs without balances" {
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
     var store = try Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, Provider.stateProvider());
     defer store.deinit();
@@ -832,7 +832,7 @@ test "fast confirmation: a run without balances keeps the slot's variable update
     try testing.expectEqual(store.finalized_checkpoint.root, fcr.confirmed_root);
 }
 
-test "optimistic sync: valid walks down to the merge boundary, invalid removes the branch" {
+test "onPayloadValid validates down to the merge boundary and onPayloadInvalid removes the branch" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     // Anchor 0x01 has no payload. Branch B (0x20, 0x30, 0x31) wins the root tie-break over
@@ -887,7 +887,7 @@ test "optimistic sync: valid walks down to the merge boundary, invalid removes t
     try testing.expectEqual(pendingOf(&store, 0x30), try store.getHead());
 }
 
-test "optimistic sync: a payload verdict applies to every block carrying it" {
+test "onPayloadValid and onPayloadInvalid apply to every block carrying the payload" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
@@ -923,7 +923,7 @@ test "optimistic sync: a payload verdict applies to every block carrying it" {
     try testing.expectEqual(ExecutionStatus.valid, try validated.executionStatus(pendingOf(&validated, 0x31)));
 }
 
-test "optimistic sync: an INVALID verdict never crosses the justified block or a resolved payload" {
+test "onPayloadInvalid never crosses the justified block or a resolved payload" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
@@ -995,7 +995,7 @@ test "optimistic sync: an INVALID verdict never crosses the justified block or a
     try testing.expectEqual(ExecutionStatus.valid, try resolved.executionStatus(pendingOf(&resolved, 0x30)));
 }
 
-test "payload decisions: a Heze payload failing its inclusion list loses its own slot to EMPTY" {
+test "getHead returns the EMPTY node of a Heze block while its payload fails its inclusion list" {
     const allocator = testing.allocator;
     const config_mod = @import("config");
     const chain_config = config_mod.mainnet.chain_config.merge(.{
@@ -1030,7 +1030,7 @@ test "payload decisions: a Heze payload failing its inclusion list loses its own
     try testing.expect(anchored.isPayloadInclusionListSatisfied(0));
 }
 
-test "payload decisions: before Heze a delivered payload satisfies, and a pre-Gloas head builds on full" {
+test "isPayloadInclusionListSatisfied accepts a delivered payload before Heze, and shouldBuildOnFull accepts a pre-Gloas head" {
     const allocator = testing.allocator;
     const config_mod = @import("config");
     const chain_config = config_mod.mainnet.chain_config.merge(.{
@@ -1056,7 +1056,7 @@ test "payload decisions: before Heze a delivered payload satisfies, and a pre-Gl
     try testing.expect(store.isPayloadInclusionListSatisfied(block));
 }
 
-test "votes: a Gloas vote signals a pre-Gloas block's payload present, a Gloas block's once delivered" {
+test "onAttestation accepts a payload vote for a pre-Gloas block, and for a Gloas block once its payload is delivered" {
     const allocator = testing.allocator;
     const config_mod = @import("config");
     const chain_config = config_mod.mainnet.chain_config.merge(.{
@@ -1111,7 +1111,7 @@ const SlashedEquivocatorProvider = struct {
     const with_state_balances: StateProvider.VTable = .{ .justifiedBalances = justifiedBalances, .slotCommitteeMembers = slotCommitteeMembers, .stateBalanceIncrements = stateBalanceIncrements };
 };
 
-test "proposer head: a slashed equivocator counts at its head state balance" {
+test "isHeadWeak counts a slashed equivocator at its head state balance" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     for ([_]struct { vtable: *const StateProvider.VTable, weak: bool }{
@@ -1129,7 +1129,7 @@ test "proposer head: a slashed equivocator counts at its head state balance" {
     }
 }
 
-test "optimistic sync: a zero latest valid hash invalidates through the merge block" {
+test "onPayloadInvalid invalidates through the merge block when the latest valid hash is zero" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
@@ -1156,7 +1156,7 @@ test "optimistic sync: a zero latest valid hash invalidates through the merge bl
     try testing.expectError(error.ParentPayloadInvalid, store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x30, .slot = 3 })));
 }
 
-test "optimistic sync: Gloas empty links skip the parent's own payload" {
+test "executionStatus skips the parent's own payload across a Gloas empty link" {
     const allocator = testing.allocator;
     const config_mod = @import("config");
     const chain_config = config_mod.mainnet.chain_config.merge(.{
@@ -1199,7 +1199,7 @@ test "optimistic sync: Gloas empty links skip the parent's own payload" {
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(fullOf(&store, 0x21)));
 }
 
-test "optimistic sync: a valid envelope over an invalidated payload returns PayloadInvalidToValid" {
+test "onExecutionPayloadEnvelope rejects a valid payload that stands on an invalidated one" {
     const config_mod = @import("config");
     const chain_config = config_mod.mainnet.chain_config.merge(.{
         .ALTAIR_FORK_EPOCH = 0,
@@ -1231,7 +1231,7 @@ test "optimistic sync: a valid envelope over an invalidated payload returns Payl
     try testing.expect(!store.isPayloadVerified(block));
 }
 
-test "optimistic sync: a Gloas from_block verdict starts at the node its hash names" {
+test "onPayloadInvalid starts a Gloas from_block verdict at the node its hash names" {
     const allocator = testing.allocator;
     const config_mod = @import("config");
     const chain_config = config_mod.mainnet.chain_config.merge(.{
@@ -1276,7 +1276,7 @@ test "optimistic sync: a Gloas from_block verdict starts at the node its hash na
     try testing.expect(head.payload_status != .full);
 }
 
-test "get_ancestor: a Gloas walk takes each link's payload status from the child" {
+test "getAncestor takes each Gloas link's payload status from the child" {
     const allocator = testing.allocator;
     const config_mod = @import("config");
     const chain_config = config_mod.mainnet.chain_config.merge(.{
@@ -1301,7 +1301,7 @@ test "get_ancestor: a Gloas walk takes each link's payload status from the child
     try testing.expectEqual(fullOf(&store, 1), store.getAncestor(pendingOf(&store, 0x21), 0));
 }
 
-test "get_ancestor: the anchor from its block's slot on, null before it" {
+test "getAncestor returns the anchor from its block's slot on and null before it" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const block_slot = 2 * preset.SLOTS_PER_EPOCH - 1;
@@ -1320,7 +1320,7 @@ test "get_ancestor: the anchor from its block's slot on, null before it" {
     try testing.expectEqualSlices(u8, &tagRoot(2), &store.proposer_boost_root);
 }
 
-test "optimistic sync: a valid import and a valid envelope validate the payloads below them" {
+test "onBlockSummary and onExecutionPayloadEnvelope validate the payloads below a valid one" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
@@ -1417,7 +1417,7 @@ fn ownStatus(store: *const Store, tag: u8) ExecutionStatus {
     return store.ownPayloadStatus(store.blockIndex(tagRoot(tag)).?);
 }
 
-test "optimistic sync: VALID skips a block that only bids for the payload" {
+test "onPayloadValid skips a block that only bids for the payload" {
     const config = gloasConfig();
     var store = try bidOnlyStore(testing.allocator, &config);
     defer store.deinit();
@@ -1435,7 +1435,7 @@ test "optimistic sync: VALID skips a block that only bids for the payload" {
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: an invalid payload below a bid does not stop VALID of the bid's payload" {
+test "onPayloadValid validates a bid's payload when a payload below the bid is invalid" {
     const config = gloasConfig();
     var store = try bidOnlyStore(testing.allocator, &config);
     defer store.deinit();
@@ -1447,7 +1447,7 @@ test "optimistic sync: an invalid payload below a bid does not stop VALID of the
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: VALID for a hash only in a bid has no payload to validate" {
+test "onPayloadValid returns unknown_lvh for a hash only in a bid" {
     const config = gloasConfig();
     var store = try bidOnlyStore(testing.allocator, &config);
     defer store.deinit();
@@ -1460,7 +1460,7 @@ test "optimistic sync: VALID for a hash only in a bid has no payload to validate
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: an envelope delivering an invalidated payload returns PayloadInvalidToValid" {
+test "onExecutionPayloadEnvelope rejects an envelope delivering an invalidated payload" {
     const config = gloasConfig();
     var store = try bidOnlyStore(testing.allocator, &config);
     defer store.deinit();
@@ -1477,7 +1477,7 @@ test "optimistic sync: an envelope delivering an invalidated payload returns Pay
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: every block delivering a payload takes a valid verdict on it" {
+test "onBlockSummary applies a valid verdict to every block delivering the payload" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
@@ -1510,7 +1510,7 @@ test "optimistic sync: every block delivering a payload takes a valid verdict on
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: a valid envelope validates every block delivering its payload" {
+test "onExecutionPayloadEnvelope applies a valid verdict to every block delivering the payload" {
     const config = gloasConfig();
     var store = try bidOnlyStore(testing.allocator, &config);
     defer store.deinit();
@@ -1525,7 +1525,7 @@ test "optimistic sync: a valid envelope validates every block delivering its pay
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: a block delivering an invalidated payload is rejected" {
+test "onBlockSummary rejects a block delivering an invalidated payload" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
@@ -1541,7 +1541,7 @@ test "optimistic sync: a block delivering an invalidated payload is rejected" {
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: an envelope delivering a payload on another parent payload is rejected" {
+test "onExecutionPayloadEnvelope rejects a payload delivered on another parent payload" {
     const config = gloasConfig();
     var store = try bidOnlyStore(testing.allocator, &config);
     defer store.deinit();
@@ -1552,7 +1552,7 @@ test "optimistic sync: an envelope delivering a payload on another parent payloa
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: an envelope for a pre-Gloas block is rejected" {
+test "onExecutionPayloadEnvelope rejects an envelope for a pre-Gloas block" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
@@ -1565,7 +1565,7 @@ test "optimistic sync: an envelope for a pre-Gloas block is rejected" {
     try testing.expect(!store.isPayloadVerified(store.blockIndex(tagRoot(0x20)).?));
 }
 
-test "optimistic sync: a valid walk stops at a pre-merge block and leaves the root's base" {
+test "onPayloadValid stops at a pre-merge block and leaves the root's base" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0 }), 0, Provider.stateProvider());
@@ -1586,7 +1586,7 @@ test "optimistic sync: a valid walk stops at a pre-merge block and leaves the ro
     try testing.expectEqual(ExecutionStatus.syncing, store.root_base_status);
 }
 
-test "optimistic sync: a Gloas anchor stands on a syncing payload until the engine judges it" {
+test "executionStatus reports a Gloas anchor as syncing until the engine judges the payload it stands on" {
     const config = gloasConfig();
     var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas, .bid_parent = 5 }), 0, Provider.stateProvider());
     defer store.deinit();
@@ -1606,7 +1606,7 @@ test "optimistic sync: a Gloas anchor stands on a syncing payload until the engi
     try testing.expectEqual(ExecutionStatus.valid, try enveloped.executionStatus(empty));
 }
 
-test "optimistic sync: pruning drops payloads no kept block delivers" {
+test "prune drops payloads no kept block delivers" {
     const config = gloasConfig();
     var store = try bidOnlyStore(testing.allocator, &config);
     defer store.deinit();
@@ -1630,7 +1630,7 @@ test "optimistic sync: pruning drops payloads no kept block delivers" {
     try expectPayloadsConsistent(&store);
 }
 
-test "optimistic sync: a block delivering a payload on another parent payload is rejected" {
+test "onBlockSummary rejects a block delivering a payload on another parent payload" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
@@ -1644,7 +1644,7 @@ test "optimistic sync: a block delivering a payload on another parent payload is
     try testing.expect(!store.hasBlock(tagRoot(0x31)));
 }
 
-test "optimistic sync: a payload delivered under a zero hash is its block's alone" {
+test "onExecutionPayloadEnvelope keeps payloads under a zero hash separate for each block" {
     const config = gloasConfig();
     var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
     defer store.deinit();
@@ -1675,7 +1675,7 @@ test "optimistic sync: a payload delivered under a zero hash is its block's alon
     try expectPayloadsConsistent(&store);
 }
 
-test "queued votes: a vote for the current slot lands on the next tick" {
+test "onTick applies queued votes once their slot is past" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
@@ -1743,7 +1743,7 @@ test "queued votes: a vote for the current slot lands on the next tick" {
     try testing.expectEqual(@as(u64, 6), store.latestMessage(3).?.slot);
 }
 
-test "get_head: a Gloas justified block with no viable node under it is the head as EMPTY" {
+test "getHead returns the justified EMPTY node when nothing under a Gloas justified block is viable" {
     const config = gloasConfig();
     var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
     defer store.deinit();
@@ -1764,7 +1764,7 @@ test "get_head: a Gloas justified block with no viable node under it is the head
     try testing.expectEqual(store_mod.PayloadStatus.empty, head.payload_status);
 }
 
-test "optimistic sync: pruning keeps the status a Gloas root inherited from dropped ancestors" {
+test "prune keeps the status a Gloas root inherited from dropped ancestors" {
     const allocator = testing.allocator;
     const config_mod = @import("config");
     const chain_config = config_mod.mainnet.chain_config.merge(.{
@@ -1824,7 +1824,7 @@ fn unfinalizedSummary(block: OptimisticBlock) store_mod.BlockSummary {
     return summary;
 }
 
-test "unfinalized anchor: the store keeps the state's checkpoints and the anchor can be reorged" {
+test "initFromUnfinalizedSummary keeps the state's checkpoints and lets the anchor be reorged" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot, .status = .pre_merge });
@@ -1866,7 +1866,7 @@ test "unfinalized anchor: the store keeps the state's checkpoints and the anchor
     try testing.expectEqual(pendingOf(&store, 0x22), try store.getHead());
 }
 
-test "unfinalized anchor: the chain can justify the checkpoint block of the anchor's epoch" {
+test "onBlockSummary justifies the checkpoint block of an unfinalized anchor's epoch" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const epoch_checkpoint: Checkpoint = .{ .epoch = 3, .root = tagRoot(0x0c) };
@@ -1900,7 +1900,7 @@ test "unfinalized anchor: the chain can justify the checkpoint block of the anch
     try testing.expectEqual(pendingOf(&store, 0x20), try store.getHead());
 }
 
-test "unfinalized anchor: ancestors must be ordered, distinct and hold both checkpoints" {
+test "initFromUnfinalizedSummary rejects ancestors that are too many, unordered, repeated, zero-rooted or missing a checkpoint" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const provider = Provider.stateProvider();
@@ -1923,7 +1923,7 @@ test "unfinalized anchor: ancestors must be ordered, distinct and hold both chec
     try testing.expectError(error.TooManyAnchorAncestors, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, &too_many, provider));
 }
 
-test "unfinalized anchor: unrealized checkpoints must equal the realized ones" {
+test "initFromUnfinalizedSummary rejects unrealized checkpoints that differ from the realized ones" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const provider = Provider.stateProvider();
@@ -1938,7 +1938,7 @@ test "unfinalized anchor: unrealized checkpoints must equal the realized ones" {
     try testing.expectError(error.AnchorUnrealizedCheckpointMismatch, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, &unfinalized_ancestors, provider));
 }
 
-test "unfinalized anchor: a Gloas anchor hangs from its ancestors' empty nodes" {
+test "initFromUnfinalizedSummary hangs a Gloas anchor from its ancestors' empty nodes" {
     const allocator = testing.allocator;
     const config_mod = @import("config");
     const chain_config = config_mod.mainnet.chain_config.merge(.{
@@ -1967,7 +1967,7 @@ test "unfinalized anchor: a Gloas anchor hangs from its ancestors' empty nodes" 
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x20)));
 }
 
-test "unfinalized anchor: a zero latest valid hash does not reach the ancestors" {
+test "onPayloadInvalid does not reach an unfinalized anchor's ancestors when the latest valid hash is zero" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot });
@@ -1990,7 +1990,7 @@ test "unfinalized anchor: a zero latest valid hash does not reach the ancestors"
     try testing.expectEqual(pendingOf(&store, 0x21), try store.getHead());
 }
 
-test "unfinalized anchor: an invalid verdict does not reach the anchor's payload" {
+test "onPayloadInvalid does not invalidate an unfinalized anchor's own payload" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot });
@@ -2008,7 +2008,7 @@ test "unfinalized anchor: an invalid verdict does not reach the anchor's payload
     try testing.expectEqual(pendingOf(&store, 1), try store.getHead());
 }
 
-test "unfinalized anchor: the anchor stands at its block's slot, not its state's" {
+test "initFromUnfinalizedSummary places the anchor at its block's slot, not its state's" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
     const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot });
