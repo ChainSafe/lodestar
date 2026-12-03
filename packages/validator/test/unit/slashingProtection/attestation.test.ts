@@ -80,6 +80,10 @@ describe("SlashingProtection attestation min-span lookback", () => {
     return expect(promise).rejects.toThrow(expect.objectContaining({type: expect.objectContaining({code})}));
   }
 
+  it("rejects an attestation whose source epoch exceeds its target epoch", async () => {
+    await rejectsWith(sign(2, 1), InvalidAttestationErrorCode.SOURCE_EXCEEDS_TARGET);
+  });
+
   it("accepts the next attestation of an honest chain", async () => {
     await sign(299_999, 300_000);
     await expect(sign(300_000, 300_001)).resolves.toBeUndefined();
