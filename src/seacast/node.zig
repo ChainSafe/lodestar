@@ -2826,7 +2826,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const announceJoins = gossip_methods.announceJoins;
         pub const joinsDrained = gossip_methods.joinsDrained;
         pub const sendGossip = gossip_methods.sendGossip;
-        pub const expireHeartbeatTtls = gossip_methods.expireHeartbeatTtls;
     };
 }
 

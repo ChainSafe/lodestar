@@ -1756,7 +1756,9 @@ test "the heartbeat gives back no ask's charge while its promise is open, and no
     w.now = written + 3 * heartbeat;
     w.node.tick(w.now);
     var budget: u32 = 1 << 20;
-    try testing.expect(w.node.expireHeartbeatTtls(w.now, &budget, w.catalog()));
+    w.node.onHeartbeat();
+    w.node.runUpkeep(&budget, w.now, w.catalog());
+    try testing.expect(!w.node.upkeep.active);
     try testing.expect(w.node.promises.contains(ask, 1));
     try testing.expectEqual(@as(?PeerId, 1), w.node.reservedFor(ask));
     try testing.expectEqual(@as(u32, 1), w.node.accounts.count(1, .asked));

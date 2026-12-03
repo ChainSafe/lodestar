@@ -42,7 +42,6 @@ pub const Upkeep = struct {
     step: Step = .counters,
     /// Whether the step has begun.
     entered: bool = false,
-    ttl_table: usize = 0,
     /// Where `expireGroups` is: the deferred chunks, the groups, the
     /// tombstones.
     groups_phase: u8 = 0,
@@ -61,7 +60,14 @@ pub const Upkeep = struct {
         held,
         standing,
         groups,
-        ttls,
+        pairs,
+        sampled_from,
+        named,
+        wanted_groups,
+        tried,
+        reserved,
+        kept_parks,
+        unwanted,
         ties,
         duties,
         backoff,
@@ -70,7 +76,6 @@ pub const Upkeep = struct {
     };
 
     const step_count = @typeInfo(Step).@"enum".fields.len;
-    const ttl_tables: usize = 8;
 };
 
 /// Where a peer that entered a relation we push in stands with what it is to be told of what
@@ -97,7 +102,7 @@ pub fn Methods(comptime Self: type) type {
 
         fn begin(self: *Self) void {
             const pass = &self.upkeep;
-            assert(!pass.active and pass.ttl_table == 0);
+            assert(!pass.active);
             pass.beat +|= 1;
             pass.active = true;
             pass.due = false;
@@ -139,7 +144,6 @@ pub fn Methods(comptime Self: type) type {
                 .held => return recoverHeld(self, budget),
                 .standing => return self.serveStandingStep(.periodic, budget, now, catalog),
                 .groups => return self.expireGroups(now, budget),
-                .ttls => return self.expireHeartbeatTtls(now, budget, catalog),
                 .ties => return dropStaleTies(self, budget, now, catalog),
                 .duties => return rearmDuties(self, budget, now, catalog),
                 .backoff => {
@@ -155,6 +159,7 @@ pub fn Methods(comptime Self: type) type {
                     pickGossip(self, budget, now);
                     return true;
                 },
+                else => return expireTable(self, step, now, budget, catalog),
             }
         }
 
@@ -412,25 +417,9 @@ pub fn Methods(comptime Self: type) type {
             }
         }
 
-        /// Counts down what lives in heartbeats and drops what ran out of
-        /// them or of its time, within `budget`: holdings, pushes and
-        /// offers of a pair, sample asks, named and wanted groups, tries,
-        /// asks, parks and unwanted ids (seacast-lite.md 8.1). Returns
-        /// whether every table was seen.
-        pub fn expireHeartbeatTtls(self: *Self, now: Timestamp, budget: *u32, catalog: Catalog) bool {
-            const pass = &self.upkeep;
-            for (0..Upkeep.ttl_tables) |_| {
-                if (pass.ttl_table == Upkeep.ttl_tables) break;
-                if (budget.* == 0) return false;
-                if (!expireTable(self, pass.ttl_table, now, budget, catalog)) return false;
-                pass.ttl_table += 1;
-            }
-            assert(pass.ttl_table == Upkeep.ttl_tables);
-            pass.ttl_table = 0;
-            return true;
-        }
-
-        fn expireTable(self: *Self, table: usize, now: Timestamp, budget: *u32, catalog: Catalog) bool {
+        /// Counts down what lives in heartbeats and drops what ran out of them or of its time
+        /// (seacast-lite.md 8.1), a table a step.
+        fn expireTable(self: *Self, table: Upkeep.Step, now: Timestamp, budget: *u32, catalog: Catalog) bool {
             const Context = struct {
                 node: *Self,
                 now: Timestamp,
@@ -439,8 +428,8 @@ pub fn Methods(comptime Self: type) type {
             };
             const context: Context = .{ .node = self, .now = now, .budget = budget, .catalog = catalog };
             switch (table) {
-                0 => return expirePairs(self, now, budget),
-                1 => {
+                .pairs => return expirePairs(self, now, budget),
+                .sampled_from => {
                     const Step = struct {
                         fn keep(at: Timestamp, _: *const @FieldType(Self, "sampled_from").Key, until: *Timestamp) bool {
                             return until.* > at;
@@ -448,7 +437,7 @@ pub fn Methods(comptime Self: type) type {
                     };
                     return self.sampled_from.sweep(.periodic, budget, now, Step.keep);
                 },
-                2 => {
+                .named => {
                     // Groups a peer named and has not named since.
                     const Step = struct {
                         fn keep(ctx: Context, key: *const PairKey, until: *u32) bool {
@@ -459,7 +448,7 @@ pub fn Methods(comptime Self: type) type {
                     };
                     return self.named.sweep(.periodic, budget, context, Step.keep);
                 },
-                3 => {
+                .wanted_groups => {
                     // A WANT place past its lifetime goes with the asker's
                     // standing requests, route marks and interest bits for
                     // the group (seacast.md 4.5 `release_wanted_groups`).
@@ -485,7 +474,7 @@ pub fn Methods(comptime Self: type) type {
                     };
                     return self.wanted_groups.sweep(.periodic, budget, context, Step.keep);
                 },
-                4 => {
+                .tried => {
                     // `tried`, and `asked_parked` with it, live as long as
                     // an offer does.
                     const Step = struct {
@@ -497,7 +486,7 @@ pub fn Methods(comptime Self: type) type {
                     };
                     return self.tried.sweep(&self.accounts, .periodic, budget, context, Step.keep);
                 },
-                5 => {
+                .reserved => {
                     // An ask's reservation lives to its deadline, and
                     // while its promise is open: no charge is given back
                     // under an ask that is written and not yet answered
@@ -519,7 +508,7 @@ pub fn Methods(comptime Self: type) type {
                     };
                     return self.reserved.sweep(.periodic, budget, context, Step.keep);
                 },
-                6 => {
+                .kept_parks => {
                     const Step = struct {
                         fn keep(ctx: Context, key: *const @FieldType(Self, "kept_parks").Key, kept: *state.Provider) bool {
                             if (ctx.now < kept.until) return true;
@@ -529,7 +518,7 @@ pub fn Methods(comptime Self: type) type {
                     };
                     return self.kept_parks.sweep(.periodic, budget, context, Step.keep);
                 },
-                7 => {
+                .unwanted => {
                     const Step = struct {
                         fn keep(ctx: Context, key: *const @FieldType(Self, "unwanted").Key, until: *u32) bool {
                             if (until.* > ctx.node.upkeep.beat) return true;
