@@ -60,7 +60,7 @@ describe("getShortEraRoot", () => {
   it("should name the era that ends at the Capella fork by its historical root", () => {
     const state = capellaState(capellaEra, 0);
     assert.equal(
-      getShortEraRoot(config, state),
+      getShortEraRoot(state),
       Buffer.from(state.historicalRoots[capellaEra - 1])
         .subarray(0, 4)
         .toString("hex")
@@ -70,7 +70,7 @@ describe("getShortEraRoot", () => {
   it("should name the next era by its historical summary", () => {
     const state = capellaState(capellaEra + 1, 1);
     assert.equal(
-      getShortEraRoot(config, state),
+      getShortEraRoot(state),
       Buffer.from(ssz.capella.HistoricalSummary.hashTreeRoot(state.historicalSummaries[0]))
         .subarray(0, 4)
         .toString("hex")

@@ -1,5 +1,4 @@
 import type {FileHandle} from "node:fs/promises";
-import {ChainForkConfig} from "@lodestar/config";
 import {SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconState, Slot, capella, ssz} from "@lodestar/types";
 import {E2STORE_HEADER_SIZE, SlotIndex, readSlotIndex} from "../e2s.js";
@@ -136,7 +135,7 @@ export function readSlotFromBeaconStateBytes(beaconStateBytes: Uint8Array): Slot
   );
 }
 
-export function getShortEraRoot(_config: ChainForkConfig, state: BeaconState): string {
+export function getShortEraRoot(state: BeaconState): string {
   const eraNumber = Math.floor(state.slot / SLOTS_PER_HISTORICAL_ROOT);
   const historicalRootsCount = state.historicalRoots.length;
   let eraRoot: Uint8Array;
