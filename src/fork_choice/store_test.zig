@@ -1698,6 +1698,27 @@ test "queued votes: a vote for the current slot lands on the next tick" {
     try testing.expectEqual(@as(u64, 6), store.latestMessage(3).?.slot);
 }
 
+test "get_head: a Gloas justified block with no viable node under it is the head as EMPTY" {
+    const config = gloasConfig();
+    var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
+    defer store.deinit();
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try store.onTick(store.slotStartMs(3 * preset.SLOTS_PER_EPOCH));
+    // 0x30 hangs off 0x20's FULL node, so 0x20 has a FULL child and a childless EMPTY node.
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .valid, null);
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
+    try testing.expectEqual(store.blockIndex(tagRoot(0x30)).?, (try store.getHead()).block);
+
+    // Justified at epoch 1, while every block's voting source is the genesis checkpoint,
+    // too old for the current epoch 3: no leaf under 0x20 is viable.
+    store.justified_checkpoint = .{ .epoch = 1, .root = tagRoot(0x20) };
+    store.head_cache.dirty = true;
+    const head = try store.getHead();
+    try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, head.block);
+    try testing.expectEqual(store_mod.PayloadStatus.empty, head.payload_status);
+}
+
 test "optimistic sync: pruning keeps the status a Gloas root inherited from dropped ancestors" {
     const allocator = testing.allocator;
     const config_mod = @import("config");
