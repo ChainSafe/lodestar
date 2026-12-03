@@ -80,7 +80,7 @@ pub fn computeJustificationAndFinalization(
 
     // Process justifications
     var current_justified_checkpoint = old_current_justified_checkpoint;
-    var justification_bits = try state.justificationBits();
+    var justification_bits = try state.justificationBitsReadonly();
     var bits: [types.phase0.JustificationBits.length]bool = undefined;
     try justification_bits.toBoolArrayInto(&bits);
 
