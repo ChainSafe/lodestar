@@ -2126,40 +2126,37 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             }
         }
 
-        fn sweepKeys(self: *Self, comptime name: []const u8, budget: *u32, comptime hook: anytype) bool {
+        /// `drop`: null, the charge given back to the peer of the key, or a hook called with
+        /// the entry.
+        fn sweepKeys(self: *Self, comptime name: []const u8, budget: *u32, comptime drop: anytype) bool {
             const table = &@field(self, name);
             const map = if (@hasField(@TypeOf(table.*), "map")) &table.map else table;
             const Map = @TypeOf(map.*);
             const Step = struct {
                 fn keep(node: *Self, key: *const Map.Key, value: *Map.Value) bool {
                     if (!node.keyGone(key)) return true;
-                    if (@TypeOf(hook) != @TypeOf(null)) hook(node, key, value);
+                    switch (@TypeOf(drop)) {
+                        @TypeOf(null) => {},
+                        Charge => node.accounts.release(key[0], drop),
+                        else => drop(node, key, value),
+                    }
                     return false;
                 }
             };
             return map.sweep(.reclaim, budget, self, Step.keep);
         }
 
-        fn sweepSets(self: *Self, comptime name: []const u8, budget: *u32) bool {
-            const Sets = @FieldType(Self, name);
-            const Step = struct {
-                fn keep(node: *Self, key: *const Sets.Key, row: []u64) bool {
-                    if (node.keyGone(key)) return false;
-                    for (row, node.slots.live_words) |*word, live| word.* &= live;
-                    return true;
-                }
-            };
-            return @field(self, name).sweep(.reclaim, budget, self, Step.keep);
-        }
-
-        fn sweepChargedSets(self: *Self, comptime name: []const u8, comptime kind: Charge, budget: *u32) bool {
+        /// `kind`: what a peer taken out of a set is given back.
+        fn sweepSets(self: *Self, comptime name: []const u8, budget: *u32, comptime kind: ?Charge) bool {
             const Sets = @FieldType(Self, name);
             const Step = struct {
                 fn keep(node: *Self, key: *const Sets.Key, row: []u64) bool {
                     const gone = node.keyGone(key);
                     for (row, node.slots.live_words, 0..) |*word, live, w| {
-                        var lost = collections.wordBits(w, if (gone) word.* else word.* & ~live);
-                        while (lost.next()) |peer| node.accounts.release(peer, kind);
+                        if (kind) |charged| {
+                            var lost = collections.wordBits(w, if (gone) word.* else word.* & ~live);
+                            while (lost.next()) |peer| node.accounts.release(peer, charged);
+                        }
                         word.* &= live;
                     }
                     return !gone;
@@ -2219,25 +2216,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                 node.releaseNamed(key[0], &key[1]);
             }
 
-            fn wanted(node: *Self, key: anytype, _: anytype) void {
-                node.accounts.release(key[0], .wanted);
-            }
-
             fn deferred(node: *Self, _: anytype, value: anytype) void {
                 node.unchargeDeferred(value);
                 node.releaseBuffer(value.chunk.frame);
-            }
-
-            fn unwantedId(node: *Self, key: anytype, _: anytype) void {
-                node.accounts.release(key[0], .unwanted);
-            }
-
-            fn probeWaiting(node: *Self, key: anytype, _: anytype) void {
-                node.accounts.release(key[0], .probe_waiting);
-            }
-
-            fn probeAnswer(node: *Self, key: anytype, _: anytype) void {
-                node.accounts.release(key[0], .probe_answers);
             }
 
             fn served(node: *Self, key: anytype, _: anytype) void {
@@ -2252,45 +2233,46 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             }
         };
 
-        const link_tables = [_][]const u8{ "grafted_in", "grafted_out", "backoff" };
+        const Sweep = enum { links, keys, sets };
 
-        const plain_tables = [_][]const u8{
-            "known_id",
-            "probe_asks",
-            "sampled_from",
-            "rsample_asked",
-            "rsamples",
-            "seen_ids",
-            "ready_groups",
-            "busy",
-            "authing",
-            "tied_of",
-        };
-
-        const set_tables = [_][]const u8{
-            "linked",        "holders", "claims", "asked_parked",
-            "probe_waiting", "joins",
-        };
-
-        const charged_sets = .{
-            .{ "standing", Charge.standing },
-            .{ "routed_standing", Charge.routed_standing },
-        };
-
-        const hooked_tables = .{
-            .{ "chunks", Hooks.chunk },
-            .{ "last_resort_armed", Hooks.timer },
-            .{ "retry_armed", Hooks.timer },
-            .{ "sample_armed", Hooks.sampleWait },
-            .{ "tied", Hooks.tie },
-            .{ "rejected_ids", Hooks.rejectedId },
-            .{ "named", Hooks.name },
-            .{ "wanted_groups", Hooks.wanted },
-            .{ "unwanted", Hooks.unwantedId },
-            .{ "probe_waiting_of", Hooks.probeWaiting },
-            .{ "probe_answers", Hooks.probeAnswer },
-            .{ "reserved", Hooks.asked },
-            .{ "serve_count", Hooks.served },
+        /// The tables cleared by their keys, in the order of their steps: `.links` of what is
+        /// not linked, `.keys` and `.sets` of a peer or group that is gone. The third: the
+        /// `drop` of `sweepKeys`, or the `kind` of `sweepSets`.
+        const swept = .{
+            .{ "grafted_in", Sweep.links, null },
+            .{ "grafted_out", Sweep.links, null },
+            .{ "backoff", Sweep.links, null },
+            .{ "known_id", Sweep.keys, null },
+            .{ "probe_asks", Sweep.keys, null },
+            .{ "sampled_from", Sweep.keys, null },
+            .{ "rsample_asked", Sweep.keys, null },
+            .{ "rsamples", Sweep.keys, null },
+            .{ "seen_ids", Sweep.keys, null },
+            .{ "ready_groups", Sweep.keys, null },
+            .{ "busy", Sweep.keys, null },
+            .{ "authing", Sweep.keys, null },
+            .{ "tied_of", Sweep.keys, null },
+            .{ "linked", Sweep.sets, null },
+            .{ "holders", Sweep.sets, null },
+            .{ "claims", Sweep.sets, null },
+            .{ "asked_parked", Sweep.sets, null },
+            .{ "probe_waiting", Sweep.sets, null },
+            .{ "joins", Sweep.sets, null },
+            .{ "standing", Sweep.sets, Charge.standing },
+            .{ "routed_standing", Sweep.sets, Charge.routed_standing },
+            .{ "chunks", Sweep.keys, Hooks.chunk },
+            .{ "last_resort_armed", Sweep.keys, Hooks.timer },
+            .{ "retry_armed", Sweep.keys, Hooks.timer },
+            .{ "sample_armed", Sweep.keys, Hooks.sampleWait },
+            .{ "tied", Sweep.keys, Hooks.tie },
+            .{ "rejected_ids", Sweep.keys, Hooks.rejectedId },
+            .{ "named", Sweep.keys, Hooks.name },
+            .{ "wanted_groups", Sweep.keys, Charge.wanted },
+            .{ "unwanted", Sweep.keys, Charge.unwanted },
+            .{ "probe_waiting_of", Sweep.keys, Charge.probe_waiting },
+            .{ "probe_answers", Sweep.keys, Charge.probe_answers },
+            .{ "reserved", Sweep.keys, Hooks.asked },
+            .{ "serve_count", Sweep.keys, Hooks.served },
         };
 
         const other_steps = [_][]const u8{
@@ -2314,34 +2296,18 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             "expiring",
         };
 
-        const step_count = link_tables.len + plain_tables.len + set_tables.len + charged_sets.len +
-            hooked_tables.len + other_steps.len;
+        const step_count = swept.len + other_steps.len;
 
         fn reclaimStep(self: *Self, step: usize, budget: *u32, now: Timestamp) bool {
-            var at: usize = 0;
-            inline for (link_tables) |name| {
-                if (step == at) return self.sweepLinks(name, budget);
-                at += 1;
+            inline for (swept, 0..) |row, at| {
+                if (step == at) return switch (row[1]) {
+                    .links => self.sweepLinks(row[0], budget),
+                    .keys => self.sweepKeys(row[0], budget, row[2]),
+                    .sets => self.sweepSets(row[0], budget, row[2]),
+                };
             }
-            inline for (plain_tables) |name| {
-                if (step == at) return self.sweepKeys(name, budget, null);
-                at += 1;
-            }
-            inline for (set_tables) |name| {
-                if (step == at) return self.sweepSets(name, budget);
-                at += 1;
-            }
-            inline for (charged_sets) |charged| {
-                if (step == at) return self.sweepChargedSets(charged[0], charged[1], budget);
-                at += 1;
-            }
-            inline for (hooked_tables) |hooked| {
-                if (step == at) return self.sweepKeys(hooked[0], budget, hooked[1]);
-                at += 1;
-            }
-            inline for (other_steps) |name| {
+            inline for (other_steps, swept.len..) |name, at| {
                 if (step == at) return self.reclaimOther(name, budget, now);
-                at += 1;
             }
             unreachable;
         }
@@ -2529,16 +2495,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub fn reclaimLapCost(self: *const Self) u64 {
             var slots: u64 = 0;
             var steps: u64 = 0;
-            inline for (link_tables ++ plain_tables ++ set_tables) |name| {
-                slots += slotsOf(&@field(self, name));
-                steps += 1;
-            }
-            inline for (charged_sets) |charged| {
-                slots += slotsOf(&@field(self, charged[0]));
-                steps += 1;
-            }
-            inline for (hooked_tables) |hooked| {
-                slots += slotsOf(&@field(self, hooked[0]));
+            inline for (swept) |row| {
+                slots += slotsOf(&@field(self, row[0]));
                 steps += 1;
             }
             const maps = .{
