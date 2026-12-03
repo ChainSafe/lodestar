@@ -812,7 +812,10 @@ describe("BeaconStateView", () => {
         expect(() => state.stateTransition(dummyBlockBytes, false, opts)).toThrow();
       }
       expect(() => state.stateTransition(dummyBlockBytes, false, {source: "unknown"})).toThrow(
-        "InvalidProcessBlockSource"
+        expect.objectContaining({
+          code: "InvalidProcessBlockSource",
+          message: 'InvalidProcessBlockSource source expected=block|regen|get_historical_state actual="unknown"',
+        })
       );
     });
   });

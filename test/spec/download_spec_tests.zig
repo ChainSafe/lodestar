@@ -15,6 +15,12 @@ pub fn main(init: std.process.Init) !void {
     const allocator = std.heap.smp_allocator;
     const io = init.io;
 
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len > 1) {
+        if (args.len != 2 or !std.mem.eql(u8, args[1], "comptests")) return error.UnknownSpecTestArchive;
+        return @import("download_comptests.zig").main(init);
+    }
+
     const out_dir_lock = try fixture_archive.lock(io, out_dir);
     defer out_dir_lock.close(io);
 
