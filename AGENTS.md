@@ -40,8 +40,9 @@ addon in `bindings/`. Run Zig commands from the repository root.
 ## Test data
 
 Spec tests and era files are several GB and are downloaded only by the Zig build:
-`zig build run:download_spec_tests`, `run:download_comptests`, `run:download_nightly_spec_tests`
-and `run:download_era_files`. The TypeScript and Zig tests read the same copy.
+`zig build run:download_spec_tests`, `run:download_comptests` and `run:download_era_files`.
+Nightly spec tests come from `scripts/download_nightly_spec_tests.sh`. The TypeScript and Zig
+tests read the same copy.
 
 - Do not download them again per worktree. Set `LODESTAR_TEST_DATA_DIR` to a directory outside
   the checkout, shared by every checkout (for example `~/.cache/lodestar-test-data`). Spec tests
@@ -145,14 +146,13 @@ pnpm vitest run --project spec-minimal test/spec/presets/transition.test.ts \
 
 # Download nightly artifacts from ethereum/consensus-specs CI instead of a
 # stable release. Useful when testing against unreleased spec changes.
-# Requires GITHUB_TOKEN in the env or a repo-root .env file and the pinned download
+# Requires the `gh` CLI (logged in, or with GH_TOKEN set) and the pinned download
 # above for the other fixtures. The spec tests keep using the nightly run until
 # `zig build run:download_spec_tests` restores the pinned release.
-zig build run:download_nightly_spec_tests                                      # latest scheduled master run
-zig build run:download_nightly_spec_tests -Dspec_test_options.nightly_date=2026-04-14  # that date
-zig build run:download_nightly_spec_tests -Dspec_test_options.nightly_repo=<owner>/consensus-specs  # fork
-zig build run:download_nightly_spec_tests -Dspec_test_options.nightly_repo=<owner>/consensus-specs \
-  -Dspec_test_options.nightly_branch=<ref>                                     # fork + branch
+scripts/download_nightly_spec_tests.sh                                        # latest scheduled master run
+scripts/download_nightly_spec_tests.sh 2026-04-14                             # latest successful run on that date
+scripts/download_nightly_spec_tests.sh latest <owner>/consensus-specs         # fork
+scripts/download_nightly_spec_tests.sh latest <owner>/consensus-specs <ref>   # fork + branch
 
 # Fork-choice compliance tests (model-generated vectors, standalone flow;
 # runs nightly in CI, not per-PR). Same version pin as the spec tests.
