@@ -999,10 +999,26 @@ export class LightClientServer {
 
   /**
    * Drop collected data below the lower bound set by finality and by `MAX_CACHED_SYNC_PERIODS`.
+   *
+   * A block referenced as `bestUpdateRoot` by a surviving block is kept, along with its attested
+   * parent, even below the bound: a period's best update can be signed before finality and is still
+   * served while its descendants are cached.
    */
   private pruneBlockData(lowSlot: Slot): void {
+    const referenced = new Set<BlockRooHex>();
+    for (const data of this.blockData.values()) {
+      if (data.attestedHeader.beacon.slot < lowSlot || data.bestUpdateRoot === null) {
+        continue;
+      }
+      referenced.add(data.bestUpdateRoot);
+      const bestData = this.blockData.get(data.bestUpdateRoot);
+      if (bestData) {
+        referenced.add(toRootHex(bestData.attestedHeader.beacon.parentRoot));
+      }
+    }
+
     for (const [rootHex, data] of this.blockData) {
-      if (data.attestedHeader.beacon.slot < lowSlot) {
+      if (data.attestedHeader.beacon.slot < lowSlot && !referenced.has(rootHex)) {
         this.blockData.delete(rootHex);
       }
     }

@@ -390,8 +390,9 @@ describe("LightClientServer.updateHead", () => {
       root: blockAt(chain, finalizedBlockSlot).blockRoot,
     });
 
+    // The attested parent of the finalized block is kept to rebuild its update
     const remaining = [...server["blockData"].values()].map((data) => data.attestedHeader.beacon.slot);
-    expect(remaining.sort((a, b) => a - b)).toEqual([finalizedBlockSlot, finalizedBlockSlot + 10]);
+    expect(remaining.sort((a, b) => a - b)).toEqual([epochStart, finalizedBlockSlot, finalizedBlockSlot + 10]);
   });
 
   it("leaves served updates untouched when the branch is not cached down to a period", async () => {
@@ -728,8 +729,9 @@ describe("LightClientServer.updateHead", () => {
       40
     );
 
+    // The attested parent of the finalized block is kept to rebuild its update
     const remaining = [...server["blockData"].values()].map((data) => data.attestedHeader.beacon.slot);
-    expect(remaining.sort((a, b) => a - b)).toEqual([40, 50]);
+    expect(remaining.sort((a, b) => a - b)).toEqual([20, 40, 50]);
   });
 
   it("removes the served update when the complete canonical branch has none", async () => {
@@ -749,6 +751,27 @@ describe("LightClientServer.updateHead", () => {
     await server.updateHead(blockAt(chain, gloasSlot + 1).blockRoot, finalizedCheckpoint);
 
     expect(deleteBestUpdate).not.toHaveBeenCalled();
+  });
+
+  it("rebuilds a best update signed below the finalized slot", async () => {
+    const {server, putBestUpdate} = createServer(ssz.gloas.LightClientUpdate.defaultValue());
+    const chain = chainOf([gloasSlot, gloasSlot + 1, gloasSlot + 2, gloasSlot + 3]);
+    // The block at gloasSlot + 1 is still the period's best update for the head
+    const bestRoot = toRootHex(blockAt(chain, gloasSlot + 1).blockRoot);
+    blockAt(chain, gloasSlot + 2).bestUpdateRoot = bestRoot;
+    blockAt(chain, gloasSlot + 3).bestUpdateRoot = bestRoot;
+    setBlockData(server, chain);
+
+    await server.updateHead(blockAt(chain, gloasSlot + 3).blockRoot, {
+      epoch: 0,
+      root: blockAt(chain, gloasSlot + 2).blockRoot,
+    });
+
+    // The signing block and its attested parent are below finality, so they must survive pruning
+    expect(putBestUpdate).toHaveBeenCalledTimes(1);
+    const update = putBestUpdate.mock.calls[0][1] as LightClientUpdate;
+    expect(update.signatureSlot).toBe(gloasSlot + 1);
+    expect(update.attestedHeader.beacon.slot).toBe(gloasSlot);
   });
 
   it("defers a head whose block was not collected yet", async () => {
