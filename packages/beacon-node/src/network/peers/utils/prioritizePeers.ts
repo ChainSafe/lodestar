@@ -49,7 +49,7 @@ const syncnetsZero = BitArray.fromBitLen(SYNC_COMMITTEE_SUBNET_COUNT);
 
 type SubnetDiscvQuery = {subnet: SubnetID; toSlot: number; maxPeersToDiscover: number};
 
-export type RequestedSubnetWithPeerCount = RequestedSubnet & {peerCount: number};
+export type RequestedSubnetWithSubscribers = RequestedSubnet & {subscribers: ReadonlySet<string>};
 
 /**
  * A map of das custody group index to maxPeersToDiscover
@@ -101,8 +101,6 @@ type PeerInfo = {
   direct: boolean;
   direction: MessageStreamDirection | null;
   statusScore: StatusScore;
-  attnets: phase0.AttestationSubnets;
-  syncnets: altair.SyncSubnets;
   samplingGroups: CustodyIndex[];
   attnetsTrueBitIndices: number[];
   syncnetsTrueBitIndices: number[];
@@ -149,8 +147,8 @@ export function prioritizePeers(
     samplingGroups: CustodyIndex[] | null;
     score: number;
   }[],
-  activeAttnets: RequestedSubnetWithPeerCount[],
-  activeSyncnets: RequestedSubnetWithPeerCount[],
+  activeAttnets: RequestedSubnetWithSubscribers[],
+  activeSyncnets: RequestedSubnetWithSubscribers[],
   samplingGroups: CustodyIndex[] | undefined,
   opts: PrioritizePeersOpts,
   config: ChainConfig,
@@ -174,11 +172,9 @@ export function prioritizePeers(
       direct: peer.direct ?? false,
       direction: peer.direction,
       statusScore: computeStatusScore(opts.status, peer.status, opts),
-      attnets: peer.attnets ?? attnetsZero,
-      syncnets: peer.syncnets ?? syncnetsZero,
       samplingGroups: peer.samplingGroups ?? [],
-      attnetsTrueBitIndices: peer.attnets?.getTrueBitIndexes() ?? [],
-      syncnetsTrueBitIndices: peer.syncnets?.getTrueBitIndexes() ?? [],
+      attnetsTrueBitIndices: getSubnetIndices(peer.id, peer.attnets ?? attnetsZero, activeAttnets),
+      syncnetsTrueBitIndices: getSubnetIndices(peer.id, peer.syncnets ?? syncnetsZero, activeSyncnets),
       score: peer.score,
     })
   );
@@ -230,14 +226,25 @@ export function prioritizePeers(
   };
 }
 
+/** For active duties, use the current gossip topic subscriptions in place of long-lived metadata. */
+function getSubnetIndices(peerId: PeerId, advertised: BitArray, active: RequestedSubnetWithSubscribers[]): number[] {
+  if (active.length === 0) return advertised.getTrueBitIndexes();
+  const subnets = advertised.clone();
+  const id = peerId.toString();
+  for (const {subnet, subscribers} of active) {
+    subnets.set(subnet, subscribers.has(id));
+  }
+  return subnets.getTrueBitIndexes();
+}
+
 /**
  * If more peers are needed in attnets and syncnets and column subnets, create SubnetDiscvQuery for each subnet
  * pre-fulu samplingGroups is not used and this function returns empty custodyGroupQueries
  */
 function requestSubnetPeers(
   connectedPeers: PeerInfo[],
-  activeAttnets: RequestedSubnetWithPeerCount[],
-  activeSyncnets: RequestedSubnetWithPeerCount[],
+  activeAttnets: RequestedSubnetWithSubscribers[],
+  activeSyncnets: RequestedSubnetWithSubscribers[],
   ourSamplingGroups: CustodyIndex[] | undefined,
   opts: PrioritizePeersOpts,
   config: ChainConfig,
@@ -268,7 +275,8 @@ function requestSubnetPeers(
       dutiesByPeer.set(peer, dutyCount);
     }
 
-    for (const {subnet, toSlot, peerCount} of activeAttnets) {
+    for (const {subnet, toSlot, subscribers} of activeAttnets) {
+      const peerCount = subscribers.size;
       metrics?.peerManager.peersPerActiveSubnet.observe({type: SubnetType.attnets}, peerCount);
       if (peerCount < targetSubnetPeers) {
         // We need more peers
@@ -290,7 +298,8 @@ function requestSubnetPeers(
       dutiesByPeer.set(peer, dutyCount);
     }
 
-    for (const {subnet, toSlot, peerCount} of activeSyncnets) {
+    for (const {subnet, toSlot, subscribers} of activeSyncnets) {
+      const peerCount = subscribers.size;
       metrics?.peerManager.peersPerActiveSubnet.observe({type: SubnetType.syncnets}, peerCount);
       if (peerCount < targetSubnetPeers) {
         // We need more peers

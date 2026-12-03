@@ -9,7 +9,7 @@ import {ssz} from "@lodestar/types";
 import {
   ExcessPeerDisconnectReason,
   PrioritizePeersOpts,
-  RequestedSubnetWithPeerCount,
+  RequestedSubnetWithSubscribers,
   prioritizePeers,
   sortPeersToPrune,
 } from "../../../../src/network/peers/utils/prioritizePeers.js";
@@ -675,6 +675,30 @@ describe("network / peers / priorization", async () => {
     });
   }
 
+  it.each(["attnets", "syncnets"] as const)("keeps the usable subscriber for an active %s duty", (type) => {
+    const connected = peers.slice(0, 2).map((id, i) => ({
+      id,
+      direction: null,
+      status,
+      attnets: type === "attnets" && i === 0 ? getAttnets([1]) : null,
+      syncnets: type === "syncnets" && i === 0 ? getSyncnets([1]) : null,
+      samplingGroups: null,
+      score: 0,
+    }));
+    const active = [{subnet: 1, toSlot: 10, subscribers: new Set([peers[1].toString()])}];
+    const result = prioritizePeers(
+      connected,
+      type === "attnets" ? active : [],
+      type === "syncnets" ? active : [],
+      undefined,
+      defaultOpts,
+      config,
+      null
+    );
+
+    expect(result.peersToDisconnect.get(ExcessPeerDisconnectReason.NO_LONG_LIVED_SUBNET)).toEqual([peers[0]]);
+  });
+
   it("requests subnet peers at target when advertised peers have no usable subscriptions", () => {
     const connectedPeers = peers.slice(0, 6).map((id) => ({
       id,
@@ -687,8 +711,8 @@ describe("network / peers / priorization", async () => {
     }));
     const result = prioritizePeers(
       connectedPeers,
-      [{subnet: 3, toSlot: 10, peerCount: 0}],
-      [{subnet: 1, toSlot: 20, peerCount: 0}],
+      [{subnet: 3, toSlot: 10, subscribers: new Set<string>()}],
+      [{subnet: 1, toSlot: 20, subscribers: new Set<string>()}],
       undefined,
       {...defaultOpts, targetPeers: 6, maxPeers: 10, targetSubnetPeers: 6},
       config,
@@ -743,8 +767,8 @@ describe("network / peers / priorization", async () => {
     }));
     const result = prioritizePeers(
       connectedPeers,
-      [{subnet: 3, toSlot: 10, peerCount: 5}],
-      [{subnet: 1, toSlot: 20, peerCount: 6}],
+      [{subnet: 3, toSlot: 10, subscribers: new Set(connectedPeers.slice(0, 5).map(({id}) => id.toString()))}],
+      [{subnet: 1, toSlot: 20, subscribers: new Set(connectedPeers.map(({id}) => id.toString()))}],
       undefined,
       {...defaultOpts, targetPeers: 6, maxPeers: 10, targetSubnetPeers: 6},
       config,
@@ -776,11 +800,11 @@ describe("network / peers / priorization", async () => {
     subnets: number[],
     connectedPeers: Parameters<typeof prioritizePeers>[0],
     type: "attnets" | "syncnets"
-  ): RequestedSubnetWithPeerCount[] {
+  ): RequestedSubnetWithSubscribers[] {
     return subnets.map((subnet) => ({
       subnet,
       toSlot: 0,
-      peerCount: connectedPeers.filter((peer) => peer[type]?.get(subnet)).length,
+      subscribers: new Set(connectedPeers.filter((peer) => peer[type]?.get(subnet)).map(({id}) => id.toString())),
     }));
   }
 });
