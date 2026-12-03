@@ -836,3 +836,138 @@ test "lookup ignores a signed NODES record without an IP address" {
         try std.testing.expect(!std.mem.eql(u8, &candidate.peer.node_id, &unaddressed.node_id));
     }
 }
+
+test "a lookup response does not bring back an entry its newer record superseded" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const seed = fakeEntry(2);
+    try std.testing.expectEqual(RoutingTable.PutResult.inserted, try core.routing.upsertContact(&seed.peer, &seed.record));
+    for (3..3 + RoutingTable.bucket_subnet_limit) |k| {
+        const id = nodeId(@intCast(k));
+        const address = address4(198, 51, 100, @intCast(k), 9_000);
+        _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 0, .outgoing);
+    }
+    var candidates: Lookup.Candidates = undefined;
+    var lookup: Lookup = undefined;
+    try lookup.init(&candidates, core.localRecord().node_id, seed.peer.node_id, &.{core.peerRecord(&seed.peer.node_id).?}, .ip4);
+    defer lookup.cancel(&core);
+    var out: [1280]u8 = undefined;
+    const id = try message.RequestId.init(&.{1});
+    const started = (try lookup.startNext(&core, &out, id, 1, &sealEntropy(1))).?;
+
+    const full = address4(198, 51, 100, 9, 9_000);
+    try std.testing.expectError(error.AddressLimit, core.routing.upsertContact(&.{ .node_id = seed.peer.node_id, .address = full }, &fakeRecord(seed.peer.node_id, full, 2)));
+    try std.testing.expect(!core.routing.contains(&seed.peer.node_id));
+
+    try completeNodes(&core, &lookup, started, id, &.{}, 2);
+    try std.testing.expect(!core.routing.contains(&seed.peer.node_id));
+}
+
+test "a lasting local failure on one family lets the lookup query the other family and other candidates" {
+    const record = try dualRecord(.{ 203, 0, 113, 9 }, .{ 0x26, 6, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{9}, 9000);
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const closest: RoutingTable.Entry = .{
+        .peer = .{ .node_id = record.node_id, .address = record.endpointFor(.ip6).? },
+        .record = record,
+        .last_verified_ms = 0,
+        .direction = .outgoing,
+    };
+    var candidates: Lookup.Candidates = undefined;
+    var lookup: Lookup = undefined;
+    try lookup.init(&candidates, core.localRecord().node_id, record.node_id, &.{ closest, fakeEntry(2), fakeEntry(3) }, .dual);
+    defer lookup.cancel(&core);
+    var out: [1280]u8 = undefined;
+    var sent: usize = 0;
+    var refused: usize = 0;
+    var closest_sent = false;
+    for (0..2 * Lookup.candidate_capacity) |attempt| {
+        const id = try message.RequestId.init(&.{ @intCast(attempt / 251), @intCast(attempt % 251) });
+        const started = (try lookup.startNext(&core, &out, id, attempt, &sealEntropy(@intCast(attempt % 251)))) orelse break;
+        if (started.peer.address == .ip4) {
+            sent += 1;
+            closest_sent = closest_sent or std.mem.eql(u8, &started.peer.node_id, &record.node_id);
+            continue;
+        }
+        try std.testing.expectEqualDeep(closest.peer, started.peer);
+        refused += 1;
+        try std.testing.expect(lookup.onLocalFailure(&core, started.call.handle));
+    }
+    try std.testing.expectEqual(@as(usize, 2), refused);
+    try std.testing.expectEqual(@as(usize, 3), sent);
+    try std.testing.expect(closest_sent);
+    try std.testing.expectEqual(@as(u16, 5), lookup.statistics().queries_started);
+    try std.testing.expectEqual(@as(usize, Lookup.parallelism), lookup.waitingCount());
+}
+
+test "a candidate with one family is failed after its second local failure" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const seed = fakeEntry(2);
+    var candidates: Lookup.Candidates = undefined;
+    var lookup: Lookup = undefined;
+    try lookup.init(&candidates, core.localRecord().node_id, seed.peer.node_id, &.{seed}, .dual);
+    defer lookup.cancel(&core);
+    var out: [1280]u8 = undefined;
+    const id = try message.RequestId.init(&.{1});
+    for (1..3) |attempt| {
+        const started = (try lookup.startNext(&core, &out, id, attempt, &sealEntropy(@intCast(attempt)))).?;
+        try std.testing.expectEqualDeep(seed.peer, started.peer);
+        try std.testing.expect(lookup.onLocalFailure(&core, started.call.handle));
+        try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+        try std.testing.expectEqual(@as(usize, 0), lookup.waitingCount());
+    }
+    try std.testing.expect((try lookup.startNext(&core, &out, id, 3, &sealEntropy(3))) == null);
+    try std.testing.expectEqual(Lookup.FinishReason.exhausted, lookup.finishReason().?);
+    try std.testing.expectEqual(@as(u16, 2), lookup.statistics().queries_started);
+}
+
+test "a candidate requeued after a local failure adopts a newer record from NODES" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const responder = fakeEntry(2);
+    const requeued = fakeEntry(3);
+    installSession(&core, responder.peer, 0x55);
+    var candidates: Lookup.Candidates = undefined;
+    var lookup: Lookup = undefined;
+    try lookup.init(&candidates, core.localRecord().node_id, responder.peer.node_id, &.{ responder, requeued }, .dual);
+    defer lookup.cancel(&core);
+    var out: [1280]u8 = undefined;
+    const id = try message.RequestId.init(&.{1});
+    const asked = (try lookup.startNext(&core, &out, id, 1, &sealEntropy(1))).?;
+    try std.testing.expectEqualDeep(responder.peer, asked.peer);
+    const refused = (try lookup.startNext(&core, &out, try .init(&.{2}), 2, &sealEntropy(2))).?;
+    try std.testing.expectEqualDeep(requeued.peer, refused.peer);
+    try std.testing.expect(lookup.onLocalFailure(&core, refused.call.handle));
+
+    const newer = fakeRecord(requeued.peer.node_id, address4(203, 3, 1, 9, 9_100), 2);
+    try completeNodes(&core, &lookup, asked, id, &.{newer}, 3);
+    const retried = (try lookup.startNext(&core, &out, try .init(&.{3}), 4, &sealEntropy(3))).?;
+    try std.testing.expectEqualDeep(test_support.endpoint(&newer), retried.peer);
+}
+
+test "local failures on both families requeue a candidate once on each before it fails" {
+    const record = try dualRecord(.{ 203, 0, 113, 9 }, .{ 0x26, 6, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{9}, 9000);
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const seed: RoutingTable.Entry = .{
+        .peer = .{ .node_id = record.node_id, .address = record.endpointFor(.ip6).? },
+        .record = record,
+        .last_verified_ms = 0,
+        .direction = .outgoing,
+    };
+    var candidates: Lookup.Candidates = undefined;
+    var lookup: Lookup = undefined;
+    try lookup.init(&candidates, core.localRecord().node_id, record.node_id, &.{seed}, .dual);
+    defer lookup.cancel(&core);
+    var out: [1280]u8 = undefined;
+    const id = try message.RequestId.init(&.{1});
+    for ([_]types.Mode{ .ip6, .ip6, .ip4, .ip4 }, 1..) |family, attempt| {
+        const started = (try lookup.startNext(&core, &out, id, attempt, &sealEntropy(@intCast(attempt)))).?;
+        try std.testing.expectEqualDeep(record.endpointFor(family).?, started.peer.address);
+        try std.testing.expect(lookup.onLocalFailure(&core, started.call.handle));
+    }
+    try std.testing.expect((try lookup.startNext(&core, &out, id, 5, &sealEntropy(5))) == null);
+    try std.testing.expectEqual(Lookup.FinishReason.exhausted, lookup.finishReason().?);
+    try std.testing.expectEqual(@as(u16, 4), lookup.statistics().queries_started);
+}
