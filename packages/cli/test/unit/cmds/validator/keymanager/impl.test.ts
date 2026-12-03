@@ -1,6 +1,7 @@
 import {describe, expect, it, vi} from "vitest";
 import {routes} from "@lodestar/api";
 import {DeletionStatus, PubkeyHex} from "@lodestar/api/keymanager";
+import {ApiError} from "@lodestar/api/server";
 import {toPubkeyHex} from "@lodestar/utils";
 import {SignerType, Validator} from "@lodestar/validator";
 import {KeymanagerApi} from "../../../../../src/cmds/validator/keymanager/impl.js";
@@ -99,5 +100,25 @@ describe("KeymanagerApi", () => {
     ]);
     const slashingProtection = JSON.parse(data.slashingProtection) as {data: {pubkey: string}[]};
     expect(slashingProtection.data.map((entry) => entry.pubkey)).toEqual([deletedPubkey]);
+  });
+
+  it("rejects the zero fee recipient", async () => {
+    const pubkey = `0x${"11".repeat(48)}` as PubkeyHex;
+    const setFeeRecipient = vi.fn();
+    const validator = {
+      validatorStore: {
+        hasVotingPubkey: vi.fn().mockReturnValue(true),
+        setFeeRecipient,
+        getProposerConfig: vi.fn().mockReturnValue({}),
+      },
+    } as unknown as Validator;
+    const persistedKeysBackend = {writeProposerConfig: vi.fn()} as unknown as IPersistedKeysBackend;
+    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal);
+
+    const result = api.setFeeRecipient({pubkey, ethaddress: `0x${"00".repeat(20)}`});
+
+    await expect(result).rejects.toBeInstanceOf(ApiError);
+    await expect(result).rejects.toMatchObject({statusCode: 400});
+    expect(setFeeRecipient).not.toHaveBeenCalled();
   });
 });
