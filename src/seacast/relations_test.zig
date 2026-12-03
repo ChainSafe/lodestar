@@ -620,7 +620,7 @@ test "a join taken back ends the link and its relations" {
     w.node.onLeave(w.node.slots.stamp(1), object_type);
     try testing.expect(!w.node.isLinked(1, object_type) and w.node.isLinked(2, object_type));
     // Its relations count no more, before the tables are cleared of them.
-    try testing.expectEqual(@as(usize, 0), w.node.countOf(w.node.inPushers(object_type, 0, 0)));
+    try testing.expectEqual(@as(usize, 0), w.node.countOf(.{ .in = .{ object_type, 0, 0 } }));
     try testing.expectEqual(@as(usize, 1), w.node.countOf(w.node.outPushees(object_type, 0, 0)));
     try testing.expect(!w.node.isRelated(1) and w.node.isRelated(2));
 
@@ -676,11 +676,11 @@ test "a set of peers is read of the connections that are open" {
     defer w.deinit(gpa);
     try linkAll(&w, 3);
     for (1..4) |peer| graft(&w, @intCast(peer), 0, 0, .both, false);
-    try testing.expectEqual(@as(usize, 3), w.node.countOf(w.node.inPushers(object_type, 0, 0)));
+    try testing.expectEqual(@as(usize, 3), w.node.countOf(.{ .in = .{ object_type, 0, 0 } }));
     w.node.disconnectPeer(w.node.slots.stamp(2), w.now);
     // The tables still hold the peer until they are cleared.
     try testing.expect(w.node.push_in.contains(.{ 2, object_type, 0, 0 }));
-    try testing.expectEqual(@as(usize, 2), w.node.countOf(w.node.inPushers(object_type, 0, 0)));
+    try testing.expectEqual(@as(usize, 2), w.node.countOf(.{ .in = .{ object_type, 0, 0 } }));
     try testing.expectEqual(@as(usize, 2), w.node.countOf(w.node.outPushees(object_type, 0, 0)));
     try testing.expect(!w.node.inSet(w.node.suppressionScope(&group(1), w.catalog()), 2));
     w.node.maintainRelations(object_type, w.now, w.catalog());

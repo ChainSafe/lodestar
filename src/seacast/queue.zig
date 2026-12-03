@@ -117,8 +117,6 @@ pub const SendQueues = struct {
     sent: PreallocMap(SentKey, Sent),
     owed: Owed,
     owed_answers: Owed,
-    dropped_answers: u64 = 0,
-    dropped_offers: u64 = 0,
     ready: []u64,
     writing: []u64,
     ready_cursor: usize = 0,
@@ -552,9 +550,8 @@ pub const SendQueues = struct {
     pub fn owe(self: *SendQueues, peer: PeerId, group: GroupId, bits: Bitmap, single: bool) Error!void {
         const q = self.queue.getMut(peer) orelse return;
         defer self.wake(peer);
-        errdefer self.dropped_offers += 1;
         if (single) {
-            if (try self.oweSingle(&q.owed_single, group, 0, .{}) == .displaced) self.dropped_offers += 1;
+            _ = try self.oweSingle(&q.owed_single, group, 0, .{});
             return;
         }
         try self.oweBits(&self.owed, peer, group, &bits);
@@ -578,7 +575,6 @@ pub const SendQueues = struct {
         credit: message.ServeCredit,
     ) Error!OwedAnswer {
         const q = self.queue.getMut(peer) orelse return .kept;
-        errdefer self.dropped_answers += 1;
         defer self.wake(peer);
         const was_owed = if (self.owed_answers.get(peer, &group)) |entry|
             entry.bits.has(index) and self.liveEpoch(&group, entry.epoch)
@@ -587,9 +583,7 @@ pub const SendQueues = struct {
         if (was_owed) return .merged;
         if (single or credit.any()) {
             assert(!single or index == 0);
-            const owing = try self.oweSingle(&q.owed_single_answers, group, index, credit);
-            if (owing == .displaced) self.dropped_answers += 1;
-            return owing;
+            return self.oweSingle(&q.owed_single_answers, group, index, credit);
         }
         var ring = q.owed_single_answers.iterator();
         while (ring.next()) |held| {

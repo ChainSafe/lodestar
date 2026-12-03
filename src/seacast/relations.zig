@@ -64,12 +64,6 @@ pub fn Methods(comptime Self: type) type {
             return .{ .links = t };
         }
 
-        /// The peers that push us `colour` of a type and family
-        /// (`in_pushers(T, fam, c)`).
-        pub fn inPushers(_: *const Self, t: TypeId, fam: FamilyId, colour: Colour) PeerSet {
-            return .{ .in = .{ t, fam, colour } };
-        }
-
         /// The peers we push `colour` of a type and family
         /// (`out_pushees(T, fam, c)`).
         pub fn outPushees(_: *const Self, t: TypeId, fam: FamilyId, colour: Colour) PeerSet {

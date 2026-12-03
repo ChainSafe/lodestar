@@ -498,10 +498,9 @@ test "an answer a full queue refuses is owed, and leaves as the queue empties" {
     try testing.expect(!w.node.sends.hasOwedAnswers(1));
     try testing.expect(w.node.sends.sent.containsKey(.{ 1, g, 0 }));
     try testing.expect(w.node.sends.sent.containsKey(.{ 1, g, 2 }));
-    try testing.expectEqual(@as(u64, 0), w.node.sends.dropped_answers);
 }
 
-test "answers owed to one peer leave room for another, and one past the share is counted" {
+test "answers owed to one peer leave room for another" {
     var w = try world(support.smallConfig(), 2);
     defer w.deinit(gpa);
     const pairs = w.node.config.capacities.max_owed_pairs;
@@ -510,7 +509,6 @@ test "answers owed to one peer leave room for another, and one past the share is
         if (w.node.sends.oweAnswer(1, group(@intCast(tag)), 1, false)) |_| {} else |_| refused += 1;
     }
     try testing.expectEqual(@as(u64, pairs + 10 - w.node.sends.owed_answers.share), refused);
-    try testing.expectEqual(refused, w.node.sends.dropped_answers);
     _ = try w.node.sends.oweAnswer(2, group(0), 1, false);
     try testing.expect(w.node.sends.owed_answers.any(2));
 }
@@ -791,7 +789,6 @@ test "a writer's call is bounded: answers the peer holds since are passed over i
     try testing.expect(again >= 1);
     try testing.expectEqual(@as(usize, 1), sent);
     try testing.expect(!w.node.sends.hasOwedAnswers(1) and !w.node.hasPending(w.node.slots.stamp(1)));
-    try testing.expectEqual(@as(u64, 0), w.node.sends.dropped_answers);
 }
 
 test "a writer that looks at one item a call still writes everything" {
@@ -936,7 +933,7 @@ test "a claim of a whole group leaves only with its record, under the group's re
     try testing.expect(later != generation and !w.node.pairs.claimSent(.{ 1, g }, later));
 }
 
-test "what a full ring of single chunks lets go is counted, and told for an answer" {
+test "a full ring of single chunks lets its oldest go, and tells so for an answer" {
     var w = try world(support.smallConfig(), 1);
     defer w.deinit(gpa);
     const ring = w.node.config.capacities.max_owed_single_per_peer;
@@ -946,15 +943,12 @@ test "what a full ring of single chunks lets go is counted, and told for an answ
     }
     try testing.expectEqual(.kept, try w.node.sends.oweAnswer(1, group(1), 0, true));
     try testing.expectEqual(.displaced, try w.node.sends.oweAnswer(1, group(90), 0, true));
-    try testing.expectEqual(@as(u64, 1), w.node.sends.dropped_answers);
     try w.node.sends.owe(1, group(90), .singleton(0), true);
-    try testing.expectEqual(@as(u64, 1), w.node.sends.dropped_offers);
 
-    // An offer past the peer's share of the pairs is refused, and counted.
+    // An offer past the peer's share of the pairs is refused.
     const share = w.node.sends.owed.share;
     for (0..share) |tag| try w.node.sends.owe(1, group(@intCast(20 + tag)), .singleton(1), false);
     try testing.expectError(error.Full, w.node.sends.owe(1, group(99), .singleton(1), false));
-    try testing.expectEqual(@as(u64, 2), w.node.sends.dropped_offers);
 }
 
 test "a write frees its bytes whatever became of its group, and acknowledges nothing of a later group of its id" {

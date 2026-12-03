@@ -511,7 +511,7 @@ test "a peer that leaves a type is unlinked at once, and links again once its re
     _ = try w.node.grafted_in.insert(.{ 1, object_type, 0, 2 });
     _ = try w.node.backoff.put(.{ 1, object_type, 0, 3, false }, w.now + 9);
     try testing.expect(w.node.isRelated(1));
-    try testing.expect(w.node.inSet(w.node.inPushers(object_type, 0, 0), 1));
+    try testing.expect(w.node.inSet(.{ .in = .{ object_type, 0, 0 } }, 1));
     try testing.expect(w.node.inSet(.{ .one_way = .{ object_type, 0, 0 } }, 1));
     try testing.expect(w.node.inSet(.{ .scope = .{ object_type, 0, 1 } }, 1));
     try testing.expect(!w.node.inSet(.{ .unrelated = .{ object_type, 0, 2 } }, 1));

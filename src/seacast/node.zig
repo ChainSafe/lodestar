@@ -2682,7 +2682,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const relationRemoved = relations_methods.relationRemoved;
         pub const linkDeficits = relations_methods.linkDeficits;
         pub const links = relations_methods.links;
-        pub const inPushers = relations_methods.inPushers;
         pub const outPushees = relations_methods.outPushees;
         pub const setWord = relations_methods.setWord;
         pub const peersOf = relations_methods.peersOf;
