@@ -65,6 +65,7 @@ test "memory_safety: processAttestationsAltair should cap its buffer for oversiz
         &.{attestation},
         null,
         false,
+        null,
     );
     try std.testing.expectError(error.InvalidAttestationAggregationBitsTooLong, result);
     const byte_limit = 2 * MAX_AGGREGATION_BITS * @sizeOf(ct.primitive.ValidatorIndex.Type);
@@ -117,6 +118,7 @@ test "processAttestationsAltair should set Gloas participation past the unfolded
         cached,
         attestation_slot + preset.MIN_ATTESTATION_INCLUSION_DELAY,
         null,
+        null,
     );
     const state = try cached.state.tryCastToFork(.gloas);
 
@@ -127,11 +129,11 @@ test "processAttestationsAltair should set Gloas participation past the unfolded
         .data = .{
             .slot = attestation_slot,
             .index = 0,
-            .beacon_block_root = (try getBlockRootAtSlot(.gloas, state, attestation_slot)).*,
+            .beacon_block_root = (try getBlockRootAtSlot(.gloas, state, attestation_slot, null)).*,
             .source = source,
             .target = .{
                 .epoch = gloas_epoch,
-                .root = (try getBlockRootAtSlot(.gloas, state, epoch_start_slot)).*,
+                .root = (try getBlockRootAtSlot(.gloas, state, epoch_start_slot, null)).*,
             },
         },
         .signature = std.mem.zeroes(ct.primitive.BLSSignature.Type),
@@ -140,9 +142,9 @@ test "processAttestationsAltair should set Gloas participation past the unfolded
     defer attestation.aggregation_bits.deinit(allocator);
     var is_attester: [validator_count]bool = @splat(false);
     const epoch_cache = cached.epoch_cache;
-    for (0..try epoch_cache.getCommitteeCountPerSlot(gloas_epoch)) |committee_index| {
+    for (0..try epoch_cache.getCommitteeCountPerSlot(gloas_epoch, null)) |committee_index| {
         try attestation.committee_bits.set(committee_index, true);
-        const committee = try epoch_cache.getBeaconCommittee(attestation_slot, committee_index);
+        const committee = try epoch_cache.getBeaconCommittee(attestation_slot, committee_index, null);
         for (committee) |validator_index| {
             const bit_len = attestation.aggregation_bits.bit_len;
             try attestation.aggregation_bits.set(allocator, bit_len, true);
@@ -168,6 +170,7 @@ test "processAttestationsAltair should set Gloas participation past the unfolded
         &.{attestation},
         null,
         false,
+        null,
     );
     try cached.state.commit();
 
