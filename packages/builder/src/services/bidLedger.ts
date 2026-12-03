@@ -305,7 +305,8 @@ export class BidLedger {
       }
 
       for (const [key, record] of bidsForSlot) {
-        if (record.wonBlockRoots.size === 0 || record.paymentSettled) {
+        // Won bids stay reserved until a poll settles their payment, a zero-value bid has no payment to reserve
+        if (record.wonBlockRoots.size === 0 || record.paymentSettled || record.valueGwei === 0) {
           bidsForSlot.delete(key);
           removed++;
         }

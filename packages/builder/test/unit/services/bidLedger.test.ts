@@ -251,6 +251,17 @@ describe("BidLedger", () => {
     expect(ledger.hasSubmitted(bid.slot, bid.parentBlockHash, bid.parentBlockRoot)).toBe(false);
   });
 
+  it("prunes old winning bids without a payment to reserve", () => {
+    const ledger = new BidLedger();
+    const bid = submittedBid({valueGwei: 0});
+    ledger.recordBid(bid);
+    ledger.recordWin(bid, root(6));
+
+    expect(ledger.prune(bid.slot + 3 * SLOTS_PER_EPOCH)).toBe(0);
+    expect(ledger.prune(bid.slot + 3 * SLOTS_PER_EPOCH + 1)).toBe(1);
+    expect(ledger.getBidsForSlot(bid.slot)).toEqual([]);
+  });
+
   it("prunes old bids that never won", () => {
     const ledger = new BidLedger();
     const bid = submittedBid();
