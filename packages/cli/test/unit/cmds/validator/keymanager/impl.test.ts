@@ -1,7 +1,8 @@
 import {describe, expect, it, vi} from "vitest";
 import {routes} from "@lodestar/api";
-import {PubkeyHex} from "@lodestar/api/keymanager";
-import {Validator} from "@lodestar/validator";
+import {DeletionStatus, PubkeyHex} from "@lodestar/api/keymanager";
+import {toPubkeyHex} from "@lodestar/utils";
+import {SignerType, Validator} from "@lodestar/validator";
 import {KeymanagerApi} from "../../../../../src/cmds/validator/keymanager/impl.js";
 import {IPersistedKeysBackend} from "../../../../../src/cmds/validator/keymanager/interface.js";
 
@@ -64,5 +65,39 @@ describe("KeymanagerApi", () => {
       },
     });
     expect(() => JSON.stringify(response)).not.toThrow();
+  });
+
+  it("returns slashing protection data only for deleted or not_active keys", async () => {
+    const deletedPubkey = `0x${"11".repeat(48)}` as PubkeyHex;
+    const errorPubkey = `0x${"22".repeat(48)}` as PubkeyHex;
+    const exportInterchange = vi.fn().mockImplementation(async (pubkeys: Uint8Array[]) => ({
+      metadata: {interchange_format_version: "5", genesis_validators_root: `0x${"00".repeat(32)}`},
+      data: pubkeys.map((pubkey) => ({pubkey: toPubkeyHex(pubkey), signed_blocks: [], signed_attestations: []})),
+    }));
+    const validator = {
+      validatorStore: {
+        getSigner: vi.fn().mockReturnValue({type: SignerType.Local}),
+        removeSigner: vi.fn().mockReturnValue(true),
+      },
+      removeDutiesForKey: vi.fn(),
+      exportInterchange,
+    } as unknown as Validator;
+    const persistedKeysBackend = {
+      deleteKeystore: vi.fn().mockImplementation((pubkey: PubkeyHex) => {
+        if (pubkey === errorPubkey) throw Error("cannot delete keystore");
+        return true;
+      }),
+    } as unknown as IPersistedKeysBackend;
+    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal);
+
+    const response = await api.deleteKeys({pubkeys: [deletedPubkey, errorPubkey]});
+    const data = response.data as {statuses: unknown[]; slashingProtection: string};
+
+    expect(data.statuses).toEqual([
+      {status: DeletionStatus.deleted},
+      {status: DeletionStatus.error, message: "cannot delete keystore"},
+    ]);
+    const slashingProtection = JSON.parse(data.slashingProtection) as {data: {pubkey: string}[]};
+    expect(slashingProtection.data.map((entry) => entry.pubkey)).toEqual([deletedPubkey]);
   });
 });
