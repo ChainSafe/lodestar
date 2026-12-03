@@ -39,6 +39,21 @@ test "discovery admission groups IPv6 prefixes and shares global credit across f
     try std.testing.expect(admission.allowChallenge(.open, &source, 50));
 }
 
+test "a source over its own limit does not spend the challenge share" {
+    var admission = try Admission.init(std.testing.allocator);
+    defer admission.deinit(std.testing.allocator);
+    const noisy = types.Address{ .ip4 = .{ .octets = .{ 192, 0, 2, 1 }, .port = 1 } };
+    for (0..4 * Admission.challenge_share_quota.burst) |attempt| {
+        try std.testing.expectEqual(attempt < Admission.source_quota.burst, admission.allowChallenge(.routed, &noisy, 0));
+    }
+    var allowed: usize = 0;
+    for (0..Admission.challenge_share_quota.burst) |i| {
+        const other = types.Address{ .ip4 = .{ .octets = .{ 198, 51, 100, @intCast(i + 1) }, .port = 1 } };
+        allowed += @intFromBool(admission.allowChallenge(.routed, &other, 0));
+    }
+    try std.testing.expectEqual(@as(usize, Admission.challenge_share_quota.burst - Admission.source_quota.burst), allowed);
+}
+
 test "challenge shares split the node-wide budget without raising it" {
     var admission = try Admission.init(std.testing.allocator);
     defer admission.deinit(std.testing.allocator);

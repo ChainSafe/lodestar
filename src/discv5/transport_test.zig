@@ -21,7 +21,7 @@ test "transport inbound PING refreshes ENR through FINDNODE zero even while main
         defer pair.deinit();
         const now = try Transport.monotonicMilliseconds(std.testing.io);
         var controller: Maintenance = undefined;
-        try controller.init(now - 10, .{ .probe_interval_ms = 1, .stale_after_ms = 300_000 }, .ip4);
+        try controller.init(now - 10, .{ .probe_interval_ms = 1, .stale_after_ms = 300_000, .retry_interval_ms = 1 }, .ip4);
         defer controller.cancel(&pair.transport_a.engine);
         var out: [1280]u8 = undefined;
         var occupied: ?CallTable.Handle = null;
@@ -46,11 +46,15 @@ test "transport inbound PING refreshes ENR through FINDNODE zero even while main
         const pong = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(100) });
         try std.testing.expectEqual(ping_handle, pong.event.response.matched.handle);
         try std.testing.expect(pong.event.response.matched.response == .pong);
+        var fetch_ms = pong.now_ms;
         if (occupied) |handle| {
             try std.testing.expect((try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{3}), pong.now_ms, &test_support.sealEntropy(3))) == null);
             try std.testing.expect(controller.onFailure(&pair.transport_a.engine, handle, pong.now_ms, .local));
+            fetch_ms += controller.config.retry_interval_ms;
+            const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{5}), fetch_ms, &test_support.sealEntropy(5))).?;
+            try std.testing.expect(controller.onFailure(&pair.transport_a.engine, retry.call.handle, fetch_ms, .local));
         }
-        const fetch = try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{4}), pong.now_ms, &test_support.sealEntropy(4));
+        const fetch = try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{4}), fetch_ms, &test_support.sealEntropy(4));
         try std.testing.expect(fetch != null);
         var decode: message.DecodeScratch = .{};
         const request = try message.Message.decode(pair.transport_a.engine.calls.requestBytes(fetch.?.call.handle).?, &decode);
@@ -391,4 +395,35 @@ test "transport advance expires at supplied time without reading the host clock"
     try std.testing.expectEqual(error.Canceled, due.failure.?.cause);
     try std.testing.expectEqual(Transport.FailureStage.receive, due.failure.?.stage);
     try std.testing.expectEqual(@as(usize, 0), faults.clock_calls);
+}
+
+test "a local send failure after an endpoint move is retried on the retry interval" {
+    const enr = @import("identity/enr.zig");
+    var setup_io: test_support.ManualIo = .{};
+    var pair: Pair = undefined;
+    try pair.init(setup_io.io(), 1_000, true);
+    defer pair.deinit();
+    const core = &pair.transport_a.engine;
+    _ = try core.confirmPeer(&endpoint(&pair.record_b), &pair.record_b, 0);
+    var moved_address = pair.record_b.endpoint().?;
+    moved_address.ip4.port = if (moved_address.ip4.port == 65_535) 65_534 else moved_address.ip4.port + 1;
+    const moved = try enr.Record.create(&try test_support.keyPair(0x22), 2, moved_address);
+    _ = try core.routing.upsertContact(&endpoint(&moved), &moved);
+    try std.testing.expectEqual(@as(?u64, null), core.peerRecord(&moved.node_id).?.last_verified_ms);
+
+    var maintenance: Maintenance = undefined;
+    try maintenance.init(0, .{}, .ip4);
+    defer maintenance.cancel(core);
+    var faults: fault_io = .{ .base = setup_io.io(), .send = .{}, .send_failure = error.SystemResources };
+    const refused = try pair.transport_a.startMaintenance(faults.io(), &maintenance, 1_000);
+    try std.testing.expect(refused.started);
+    try std.testing.expectEqual(@as(?Transport.Error, error.SystemResources), refused.failure);
+    try std.testing.expectEqual(@as(u64, 0), core.peerRecord(&moved.node_id).?.probe_after_ms);
+
+    const retry_ms = 1_000 + maintenance.config.retry_interval_ms;
+    try std.testing.expect(!(try pair.transport_a.startMaintenance(setup_io.io(), &maintenance, retry_ms - 1)).started);
+    const retried = try pair.transport_a.startMaintenance(setup_io.io(), &maintenance, retry_ms);
+    try std.testing.expect(retried.started);
+    try std.testing.expectEqual(@as(?Transport.Error, null), retried.failure);
+    try std.testing.expectEqual(endpoint(&moved), maintenance.pending.?.entry.peer);
 }

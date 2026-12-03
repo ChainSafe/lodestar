@@ -281,7 +281,7 @@ fn upsert(
     if (self.findInBucket(index, &peer.node_id)) |position| {
         const entry = &self.entries[bucketOffset(index) + position];
         const responsive = entry.last_verified_ms != null;
-        const updated = self.refreshEntry(index, entry, peer, record) catch |err| {
+        const updated = self.refreshEntry(index, entry, peer, record, verified_ms != null) catch |err| {
             if (supersedes(record, entry)) {
                 self.removeAt(index, position);
                 if (self.pending[index]) |candidate| {
@@ -307,7 +307,7 @@ fn upsert(
         if (!std.mem.eql(u8, &candidate.entry.peer.node_id, &peer.node_id)) {
             return .pending_busy;
         }
-        _ = self.refreshEntry(index, &candidate.entry, peer, record) catch |err| {
+        _ = self.refreshEntry(index, &candidate.entry, peer, record, verified_ms != null) catch |err| {
             if (supersedes(record, &candidate.entry)) self.pending[index] = null;
             return err;
         };
@@ -456,11 +456,15 @@ fn refreshEntry(
     entry: *Entry,
     peer: *const types.Endpoint,
     record: *const enr.Record,
+    responded: bool,
 ) Error!bool {
     const updated = record.sequence > entry.record.sequence;
     const retained = if (updated) record else &entry.record;
     // Signed revisions govern membership; authenticated traffic selects the live endpoint.
-    if (recordHasAddress(retained, peer.address) and !entry.peer.address.eql(peer.address)) {
+    // A request from another listed address says nothing about the verified one, so only a
+    // response or a revision that drops it moves a verified entry.
+    const anchored = !responded and entry.last_verified_ms != null and recordHasAddress(retained, entry.peer.address);
+    if (!anchored and recordHasAddress(retained, peer.address) and !entry.peer.address.eql(peer.address)) {
         try self.requireAddressCapacity(bucket_index, peer.address, &peer.node_id);
         entry.peer = peer.*;
         // Liveness belongs to the endpoint that answered; a move must earn it again.
