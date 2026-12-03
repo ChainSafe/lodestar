@@ -146,6 +146,20 @@ const Wholes = struct {
 const Trio = struct {
     stage: Stage = .{},
     consumers: [3]Consumer = undefined,
+    lost: [2]Wholes = .{ .{}, .{} },
+
+    /// The whole message is lost on its way from the publisher: the others have the payload
+    /// by its segments alone.
+    fn loseWholes(self: *Trio) void {
+        self.stage.net.link(0, 1).tap = self.lost[0].tap();
+        self.stage.net.link(0, 2).tap = self.lost[1].tap();
+    }
+
+    fn publishDecoded(self: *Trio) !void {
+        try self.stage.publish(0);
+        try self.pumpUntilDecoded(4_000);
+        try self.stage.net.pumpFor(20);
+    }
 
     fn init(self: *Trio, options: Gossipsub.Options, seed: u64) !void {
         self.* = .{};
@@ -197,13 +211,9 @@ test "a payload reaches each receiver's gossip processor once, whichever of its 
     try second.init(net_test.steppedOptions(.devnet_first_seen), 32);
     defer second.deinit();
     const net = &second.stage.net;
-    var lost: [2]Wholes = .{ .{}, .{} };
-    net.link(0, 1).tap = lost[0].tap();
-    net.link(0, 2).tap = lost[1].tap();
-    try second.stage.publish(0);
-    try second.pumpUntilDecoded(4_000);
-    try net.pumpFor(20);
-    try testing.expect(lost[0].lost >= 1 and lost[1].lost >= 1);
+    second.loseWholes();
+    try second.publishDecoded();
+    try testing.expect(second.lost[0].lost >= 1 and second.lost[1].lost >= 1);
     var compressed: [80_000]u8 = undefined;
     const len = try snappy.raw.compress(second.stage.body, &compressed);
     for (1..3) |a| {
@@ -238,12 +248,8 @@ test "a rejected body drops its group and frees its slot, and an ignored one onl
         try trio.init(net_test.steppedOptions(.devnet_first_seen), 33);
         defer trio.deinit();
         const net = &trio.stage.net;
-        var lost: [2]Wholes = .{ .{}, .{} };
-        net.link(0, 1).tap = lost[0].tap();
-        net.link(0, 2).tap = lost[1].tap();
-        try trio.stage.publish(0);
-        try trio.pumpUntilDecoded(4_000);
-        try net.pumpFor(20);
+        trio.loseWholes();
+        try trio.publishDecoded();
         const group = trio.stage.encoded.id();
         const judge = trio.stage.binding(1);
         try testing.expectEqual(@as(u32, 1), judge.pool.accounting().bodies_held);
@@ -265,9 +271,7 @@ test "an accepted decoded body is known, kept in the history and forwarded on th
     try trio.init(net_test.steppedOptions(.devnet_first_seen), 37);
     defer trio.deinit();
     const net = &trio.stage.net;
-    var lost: [2]Wholes = .{ .{}, .{} };
-    net.link(0, 1).tap = lost[0].tap();
-    net.link(0, 2).tap = lost[1].tap();
+    trio.loseWholes();
     const g = &net.nodes[1];
     const judge = trio.stage.binding(1);
     const topic = g.overlay.findTopic(payload_topic).?;
@@ -286,9 +290,7 @@ test "an accepted decoded body is known, kept in the history and forwarded on th
     net.link(1, 0).tap = to_nodes[0].tap();
     net.link(1, 2).tap = to_nodes[1].tap();
 
-    try trio.stage.publish(0);
-    try trio.pumpUntilDecoded(4_000);
-    try net.pumpFor(20);
+    try trio.publishDecoded();
     const id = topic_mod.validMessageId(payload_topic, trio.stage.body, .{});
     const group = trio.stage.encoded.id();
     try testing.expectEqual(@as(usize, 1), trio.consumers[1].delivered);
@@ -325,18 +327,14 @@ test "an accepted decoded body is known, kept in the history and forwarded on th
     judge.audit();
 }
 
-test "a decoded body that is rejected, ignored or never answered for leaves a later whole copy to its own validation" {
+test "a decoded body that is rejected, ignored or never answered for gives its slot back and leaves a later whole copy to its own validation" {
     for ([_]?Gossipsub.Verdict{ .reject, .ignore, null }) |verdict| {
         var trio: Trio = .{};
         try trio.init(net_test.steppedOptions(.devnet_first_seen), 38);
         defer trio.deinit();
         const net = &trio.stage.net;
-        var lost: [2]Wholes = .{ .{}, .{} };
-        net.link(0, 1).tap = lost[0].tap();
-        net.link(0, 2).tap = lost[1].tap();
-        try trio.stage.publish(0);
-        try trio.pumpUntilDecoded(4_000);
-        try net.pumpFor(20);
+        trio.loseWholes();
+        try trio.publishDecoded();
         const g = &net.nodes[1];
         const consumer = &trio.consumers[1];
         const id = topic_mod.validMessageId(payload_topic, trio.stage.body, .{});
@@ -345,10 +343,15 @@ test "a decoded body that is rejected, ignored or never answered for leaves a la
         if (verdict) |given| {
             try testing.expectEqual(@as(usize, 1), try consumer.settle(g, given, net.now()));
         } else {
+            // The slot comes back at the deadline the processor retires its cell at.
+            const slow = trio.stage.binding(1);
+            try testing.expectEqual(consumer.table.cells[consumer.table.expiry.head].deadline, slow.nextBody().?.deadline_ms);
             net.advance(g.options.validation_timeout_ms);
             try net.pumpFor(5);
-            try testing.expectEqual(@as(u64, 1), trio.stage.binding(1).counters.bodies_expired);
+            try testing.expectEqual(@as(u64, 1), slow.counters.bodies_expired);
+            try testing.expectEqual(@as(u32, 0), slow.pool.accounting().bodies_held);
             consumer.table.expire(net.now().millis());
+            try testing.expectEqual(@as(usize, 0), consumer.held());
         }
         try testing.expect(!g.messages.known(id, net.now().millis()));
         try testing.expect(g.messages.history.get(&g.messages.store, id) == null);
@@ -370,14 +373,10 @@ test "a processor with no room keeps a decoded body waiting, and one never taken
     try trio.init(net_test.steppedOptions(.devnet_first_seen), 34);
     defer trio.deinit();
     const net = &trio.stage.net;
-    var lost: [2]Wholes = .{ .{}, .{} };
-    net.link(0, 1).tap = lost[0].tap();
-    net.link(0, 2).tap = lost[1].tap();
+    trio.loseWholes();
     trio.consumers[1].full = true;
     trio.consumers[2].full = true;
-    try trio.stage.publish(0);
-    try trio.pumpUntilDecoded(4_000);
-    try net.pumpFor(20);
+    try trio.publishDecoded();
     const waiting = trio.stage.binding(1);
     try testing.expect(waiting.counters.bodies_deferred > 0);
     try testing.expectEqual(@as(usize, 0), trio.consumers[1].delivered);
@@ -405,32 +404,6 @@ test "a processor with no room keeps a decoded body waiting, and one never taken
     try testing.expectEqual(@as(usize, 0), trio.consumers[2].delivered);
     try testing.expectEqual(@as(u64, 0), stuck.counters.bodies_rejected);
     stuck.audit();
-}
-
-test "a delivered body whose verdict never comes gives its slot back at the processor's deadline" {
-    var trio: Trio = .{};
-    try trio.init(net_test.steppedOptions(.devnet_first_seen), 35);
-    defer trio.deinit();
-    const net = &trio.stage.net;
-    var lost: [2]Wholes = .{ .{}, .{} };
-    net.link(0, 1).tap = lost[0].tap();
-    net.link(0, 2).tap = lost[1].tap();
-    try trio.stage.publish(0);
-    try trio.pumpUntilDecoded(4_000);
-    try net.pumpFor(20);
-    const slow = trio.stage.binding(1);
-    const consumer = &trio.consumers[1];
-    try testing.expectEqual(@as(usize, 1), consumer.delivered);
-    const cell_deadline = consumer.table.cells[consumer.table.expiry.head].deadline;
-    try testing.expectEqual(cell_deadline, slow.nextBody().?.deadline_ms);
-    net.advance(net.nodes[1].options.validation_timeout_ms);
-    try net.pumpFor(5);
-    try testing.expectEqual(@as(u64, 1), slow.counters.bodies_expired);
-    try testing.expectEqual(@as(u32, 0), slow.pool.accounting().bodies_held);
-    // The processor retires the cell at the same deadline, and a verdict after it is none.
-    consumer.table.expire(net.now().millis());
-    try testing.expectEqual(@as(usize, 0), consumer.held());
-    slow.audit();
 }
 
 test "a block removed mid-transfer ends the group it alone committed" {
