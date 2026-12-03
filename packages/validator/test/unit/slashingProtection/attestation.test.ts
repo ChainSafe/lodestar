@@ -40,6 +40,23 @@ describe("SlashingProtection attestation min-span lookback", () => {
     await slashingProtection.checkAndInsertAttestation(pubkey, attestation);
   }
 
+  it.each([-1, 0.5, Number.MAX_SAFE_INTEGER, Number.POSITIVE_INFINITY])(
+    "rejects target epoch %s before accessing attestation history",
+    async (targetEpoch) => {
+      const read = vi
+        .spyOn(AttestationByTargetRepository.prototype, "getLatest")
+        .mockRejectedValue(new Error("Unexpected read"));
+      try {
+        await expect(sign(0, targetEpoch)).rejects.toMatchObject({
+          type: {code: InvalidAttestationErrorCode.INVALID_CHECKPOINT_EPOCHS},
+        });
+        expect(read).not.toHaveBeenCalled();
+      } finally {
+        read.mockRestore();
+      }
+    }
+  );
+
   function importInterchange(attestations: [source: number, target: number][]): Promise<void> {
     return slashingProtection.importInterchange(
       {
