@@ -504,18 +504,18 @@ describe("fulu data column sidecar gossip", () => {
     const {chain, sendColumn} = setup();
 
     await sendColumn(1, 0);
-    await expect(sendColumn(2, 0)).rejects.toMatchObject({
+    await expect(sendColumn(2, 0), "first repeat").rejects.toMatchObject({
       action: GossipAction.IGNORE,
       type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
     });
-    expect(chain.bls.verifySignatureSets).toHaveBeenCalledTimes(1);
+    expect(chain.bls.verifySignatureSets, "BLS after first repeat").toHaveBeenCalledTimes(1);
     expect(chain.processProposerEquivocation).toHaveBeenCalledWith(1, 1);
 
-    await expect(sendColumn(3, 0)).rejects.toMatchObject({
+    await expect(sendColumn(3, 0), "second repeat").rejects.toMatchObject({
       action: GossipAction.IGNORE,
       type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
     });
-    expect(chain.bls.verifySignatureSets).toHaveBeenCalledTimes(1);
+    expect(chain.bls.verifySignatureSets, "BLS after second repeat").toHaveBeenCalledTimes(1);
     expect(validateGossipFuluDataColumnSidecar).toHaveBeenCalledTimes(1);
   });
 
@@ -553,12 +553,12 @@ describe("fulu data column sidecar gossip", () => {
 
     await sendColumn(1, 0);
     const first = sendColumn(2, 0);
-    await expect(sendColumn(3, 0)).rejects.toMatchObject({
+    await expect(sendColumn(3, 0), "repeat while verification is pending").rejects.toMatchObject({
       action: GossipAction.IGNORE,
       type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
     });
     verification.resolve(true);
-    await expect(first).rejects.toMatchObject({
+    await expect(first, "repeat being verified").rejects.toMatchObject({
       action: GossipAction.IGNORE,
       type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
     });
