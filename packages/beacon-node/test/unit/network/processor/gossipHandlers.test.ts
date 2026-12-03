@@ -597,7 +597,6 @@ describe("payload_attestation_message gossip handler", () => {
         aggregatorTracker: {} as AggregatorTracker,
         chain,
         config,
-        core: {} as INetworkCore,
         events: new NetworkEventBus(),
         logger,
         metrics: null,
@@ -616,6 +615,7 @@ describe("payload_attestation_message gossip handler", () => {
         boundary: {fork: ForkName.gloas, epoch: 0},
         type: GossipType.payload_attestation_message,
       },
+      reportPeer: vi.fn(),
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
