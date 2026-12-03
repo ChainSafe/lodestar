@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -57,6 +58,7 @@ pub fn computeBlockRewards(
     pre_state: *CachedBeaconState,
     block: *const BeaconBlock(block_type, fork),
     cached: ?ProposerRewards,
+    diag: ?*Diagnostics,
 ) !BlockRewards {
     const body = block.body();
     const fork_state = pre_state.state.castToFork(fork);
@@ -67,7 +69,7 @@ pub fn computeBlockRewards(
     const attestations = if (cached_rewards.attestations != 0)
         cached_rewards.attestations
     else
-        try computeAttestationsReward(fork, block_type, allocator, io, pre_state, block);
+        try computeAttestationsReward(fork, block_type, allocator, io, pre_state, block, diag);
 
     const sync_aggregate = if (cached_rewards.sync_aggregate != 0)
         cached_rewards.sync_aggregate
@@ -107,8 +109,14 @@ fn computeAttestationsReward(
     io: std.Io,
     pre_state: *CachedBeaconState,
     block: *const BeaconBlock(block_type, fork),
+    diag: ?*Diagnostics,
 ) !u64 {
-    if (comptime !fork.gte(.altair)) return error.BlockAttestationRewardUnsupportedFork;
+    if (comptime !fork.gte(.altair)) try Diagnostics.fail(
+        diag,
+        error.BlockAttestationRewardUnsupportedFork,
+        "fork={s} first_supported=altair",
+        .{@tagName(fork)},
+    );
 
     var scratch = try pre_state.clone(allocator, .{ .transfer_cache = false });
     defer {
@@ -119,7 +127,12 @@ fn computeAttestationsReward(
     // The block applies the parent payload before its attestations, the head flag of an attestation that
     // is not same-slot depends on the payload availability of the parent slot
     if (comptime fork.gte(.gloas)) {
-        if (comptime block_type != .full) return error.InvalidBlockTypeForFork;
+        if (comptime block_type != .full) try Diagnostics.fail(
+            diag,
+            error.InvalidBlockTypeForFork,
+            "fork={s} block_type={s}",
+            .{ @tagName(fork), @tagName(block_type) },
+        );
         try processParentExecutionPayload(
             fork,
             allocator,
@@ -128,6 +141,7 @@ fn computeAttestationsReward(
             scratch.epoch_cache,
             scratch.state.castToFork(fork),
             block,
+            diag,
         );
     }
 
@@ -144,6 +158,7 @@ fn computeAttestationsReward(
         body.inner.attestations.items,
         null,
         false,
+        diag,
     );
 
     return scratch.proposer_rewards.attestations;
@@ -171,13 +186,16 @@ pub fn computeBlockRewardsAny(
     pre_state: *CachedBeaconState,
     block: AnyBeaconBlock,
     cached: ?ProposerRewards,
+    diag: ?*Diagnostics,
 ) !BlockRewards {
+    if (diag) |d| d.* = .{};
+    errdefer Diagnostics.fallback(diag, "operation=compute_block_rewards fork={s} block_slot={d}", .{ @tagName(block.forkSeq()), block.slot() });
     return switch (block.forkSeq()) {
         inline else => |f| switch (block.blockType()) {
             inline else => |bt| if (comptime (bt == .blinded and f.lt(.bellatrix)) or (bt == .blinded and f.gte(.gloas)))
-                error.InvalidBlockTypeForFork
+                try Diagnostics.fail(diag, error.InvalidBlockTypeForFork, "fork={s} block_type={s}", .{ @tagName(f), @tagName(bt) })
             else
-                try computeBlockRewards(f, bt, allocator, io, pre_state, block.castToFork(bt, f), cached),
+                try computeBlockRewards(f, bt, allocator, io, pre_state, block.castToFork(bt, f), cached, diag),
         },
     };
 }

@@ -343,7 +343,7 @@ test "spec metadata and negative fixtures reject malformed data and resource fai
 
 /// Negative consensus vectors must fail validation, not exhaust test infrastructure.
 /// Arithmetic and index errors remain consensus failures when processing invalid inputs.
-pub fn expectConsensusInvalid(err: anyerror) !void {
+fn expectConsensusInvalid(err: anyerror) !void {
     switch (err) {
         error.SkipZigTest,
         error.OutOfMemory,
@@ -357,6 +357,21 @@ pub fn expectConsensusInvalid(err: anyerror) !void {
         => return err,
         else => {},
     }
+}
+
+pub fn expectConsensusDiagnostic(err: anyerror, diagnostics: *const state_transition.Diagnostics) !void {
+    try expectConsensusInvalid(err);
+    if (diagnostics.detail == null) {
+        std.debug.print("Missing STF diagnostic for {s}\n", .{@errorName(err)});
+        return error.MissingTransitionDiagnostic;
+    }
+    var buffer: [state_transition.Diagnostics.max_message_len]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try diagnostics.write(err, &writer);
+    const message = writer.buffered();
+    const code = @errorName(err);
+    try std.testing.expect(message.len > code.len + 1 and message[code.len] == ' ');
+    try std.testing.expectEqualStrings(code, message[0..code.len]);
 }
 
 pub fn loadBlsSetting(allocator: Allocator, dir: std.Io.Dir) !BlsSetting {

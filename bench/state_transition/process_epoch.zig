@@ -36,6 +36,7 @@ fn ProcessJustificationAndFinalizationBench(comptime fork: ForkSeq) type {
                 fork,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
+                null,
             ) catch unreachable;
         }
     };
@@ -97,6 +98,7 @@ fn ProcessRewardsAndPenaltiesBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
                 null,
+                null,
             ) catch unreachable;
         }
     };
@@ -116,6 +118,7 @@ fn ProcessRegistryUpdatesBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
+                null,
             ) catch unreachable;
         }
     };
@@ -173,6 +176,7 @@ fn ProcessPendingDepositsBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
+                null,
             ) catch unreachable;
         }
     };
@@ -300,6 +304,7 @@ fn ProcessSyncCommitteeUpdatesBench(comptime fork: ForkSeq) type {
                 self.io,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
+                null,
             ) catch unreachable;
         }
     };
@@ -323,6 +328,7 @@ fn ProcessSyncCommitteeRotationBench(comptime fork: ForkSeq) type {
                 self.io,
                 epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
+                null,
             ) catch unreachable;
         }
     };
@@ -353,6 +359,7 @@ fn ProcessProposerLookaheadBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
+                null,
             ) catch unreachable;
             cache_to_release = cache;
         }
@@ -442,6 +449,7 @@ fn ProcessEpochBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 &cache,
+                null,
             ) catch unreachable;
             // hashTreeRoot, not commit: the re-merkleization runs here — the
             // real per-epoch cost (state_root is verified each epoch).
@@ -487,7 +495,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
             const epoch_cache = BenchState.cloned_cached_state.epoch_cache;
 
             const jf_start = time.start(io);
-            state_transition.processJustificationAndFinalization(fork, fork_state, cache) catch unreachable;
+            state_transition.processJustificationAndFinalization(fork, fork_state, cache, null) catch unreachable;
             recordSegment(.justification_finalization, @as(u64, @intCast(time.since(io, jf_start).nanoseconds)));
 
             if (comptime fork.gte(.altair)) {
@@ -510,6 +518,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                 epoch_cache,
                 fork_state,
                 cache,
+                null,
             ) catch unreachable;
             recordSegment(.registry_updates, @as(u64, @intCast(time.since(io, registry_start).nanoseconds)));
 
@@ -532,6 +541,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                 fork_state,
                 cache,
                 slashing_penalties,
+                null,
             ) catch unreachable;
             recordSegment(.rewards_and_penalties, @as(u64, @intCast(time.since(io, rewards_start).nanoseconds)));
 
@@ -551,6 +561,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                     epoch_cache,
                     fork_state,
                     cache,
+                    null,
                 ) catch unreachable;
                 recordSegment(.pending_deposits, @as(u64, @intCast(time.since(io, pending_deposits_start).nanoseconds)));
 
@@ -616,6 +627,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                     io,
                     epoch_cache,
                     fork_state,
+                    null,
                 ) catch unreachable;
                 recordSegment(.sync_committee_updates, @as(u64, @intCast(time.since(io, sync_updates_start).nanoseconds)));
             }
@@ -628,6 +640,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                     epoch_cache,
                     fork_state,
                     cache,
+                    null,
                 ) catch unreachable;
                 recordSegment(.proposer_lookahead, @as(u64, @intCast(time.since(io, lookahead_start).nanoseconds)));
             }

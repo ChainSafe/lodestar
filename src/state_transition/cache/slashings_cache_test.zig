@@ -58,15 +58,15 @@ test "SlashingsCache - recordValidatorSlashing requires initialization" {
     defer cache.deinit();
 
     // Should fail when not initialized
-    try std.testing.expectError(error.SlashingsCacheUninitialized, cache.recordValidatorSlashing(10, 5));
+    try std.testing.expectError(error.SlashingsCacheUninitialized, cache.recordValidatorSlashing(10, 5, null));
 
     // Initialize and try again
     cache.updateLatestBlockSlot(10);
-    try cache.recordValidatorSlashing(10, 5);
+    try cache.recordValidatorSlashing(10, 5, null);
     try std.testing.expect(cache.isSlashed(5));
 
     // Wrong slot should fail
-    try std.testing.expectError(error.SlashingsCacheUninitialized, cache.recordValidatorSlashing(11, 6));
+    try std.testing.expectError(error.SlashingsCacheUninitialized, cache.recordValidatorSlashing(11, 6, null));
 }
 
 test "SlashingsCache - recordValidatorSlashing grows capacity" {
@@ -77,7 +77,7 @@ test "SlashingsCache - recordValidatorSlashing grows capacity" {
     cache.updateLatestBlockSlot(0);
 
     // Record slashing for a high index — should grow the bitset
-    try cache.recordValidatorSlashing(0, 1000);
+    try cache.recordValidatorSlashing(0, 1000, null);
     try std.testing.expect(cache.isSlashed(1000));
     try std.testing.expect(!cache.isSlashed(999));
 }
@@ -105,13 +105,13 @@ test "SlashingsCache - clone creates independent copy" {
 
     // Modify original — clone should be unaffected
     original.updateLatestBlockSlot(20);
-    try original.recordValidatorSlashing(20, 2);
+    try original.recordValidatorSlashing(20, 2, null);
 
     try std.testing.expectEqual(@as(?Slot, 10), cloned.latest_block_slot);
     try std.testing.expect(!cloned.isSlashed(2));
 
     // Resizing and freeing the clone must use its own allocator, not the original's.
-    try cloned.recordValidatorSlashing(10, 128);
+    try cloned.recordValidatorSlashing(10, 128, null);
     try std.testing.expect(cloned.isSlashed(128));
     try std.testing.expect(!original.isSlashed(128));
 }
