@@ -332,6 +332,12 @@
                 .imports = .{.spec_test_options},
             },
         },
+        .discv5_interop_node = .{
+            .root_module = .{
+                .root_source_file = "test/interop/discv5_node.zig",
+                .imports = .{ .discv5, .udp },
+            },
+        },
         .bench_ssz_attestation = .{
             .root_module = .{
                 .root_source_file = "bench/ssz/attestation.zig",

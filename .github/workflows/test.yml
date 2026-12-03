@@ -499,6 +499,77 @@ jobs:
         run: |
           zig build test:int
 
+  zig-discv5-interop:
+    name: Zig discv5 interop (go-ethereum)
+    # Linux only: the suite needs 127.0.0.1 and 127.0.0.2, which Linux loopback has without setup.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # go-ethereum commit that provides cmd/devp2p and its discv5 suite (cmd/devp2p/internal/v5test).
+      # Bumping it can add cases: discv5_v5test.sh fails until test/interop/discv5_v5test_expected.tsv lists them.
+      GETH_SHA: 30fb5148b2290869cc6f4bdc1a394b22aca85ab9
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          cache-key: ubuntu-latest
+
+      # ReleaseSafe on purpose: the one expected failure is pinned to "4 of 5 bystanders", which holds
+      # while five handshakes complete inside 250 ms. ReleaseSafe took 14 ms locally, Debug 67 ms.
+      - name: Build the interop node
+        run: zig build build-exe:discv5_interop_node -Doptimize=ReleaseSafe
+
+      - name: Restore devp2p
+        id: devp2p
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            go-ethereum/devp2p
+            go-ethereum/cmd/devp2p/internal/v5test/discv5tests.go
+          key: devp2p-${{ runner.os }}-${{ runner.arch }}-${{ env.GETH_SHA }}
+      - name: Checkout go-ethereum
+        if: steps.devp2p.outputs.cache-hit != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ethereum/go-ethereum
+          ref: ${{ env.GETH_SHA }}
+          path: go-ethereum
+      - name: Install Go
+        if: steps.devp2p.outputs.cache-hit != 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go-ethereum/go.mod
+          cache-dependency-path: go-ethereum/go.sum
+      - name: Build devp2p
+        if: steps.devp2p.outputs.cache-hit != 'true'
+        working-directory: go-ethereum
+        run: CGO_ENABLED=0 go build -o devp2p ./cmd/devp2p
+
+      - name: Run the go-ethereum discv5 conformance suite
+        run: >
+          test/interop/discv5_v5test.sh
+          go-ethereum/devp2p
+          zig-out/bin/discv5_interop_node
+          interop-out/v5test
+          go-ethereum/cmd/devp2p/internal/v5test/discv5tests.go
+
+      - name: Run against go-ethereum discv5 nodes
+        run: >
+          test/interop/discv5_geth.sh
+          go-ethereum/devp2p
+          zig-out/bin/discv5_interop_node
+          interop-out/geth
+
+      - name: Upload interop logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: discv5-interop-logs
+          path: interop-out
+          retention-days: 7
+
   zig-spec-test-prep:
     name: Zig spec preparation
     runs-on: ubuntu-latest
