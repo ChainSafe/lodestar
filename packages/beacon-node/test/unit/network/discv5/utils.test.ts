@@ -45,6 +45,16 @@ describe("network / discv5 / enrRelevance", () => {
     expect(enrRelevance(enr as unknown as ENR, config, clock)).toBe(ENRRelevance.relevant);
   });
 
+  it("classifies a loopback referral according to the responder's scope", async () => {
+    const enr = await createEnr({tcp: true, eth2: true});
+    enr.ip = "127.0.0.2";
+    const record = enr.toENR();
+
+    expect(enrRelevance(record, config, clock, AddressScope.Public)).toBe(ENRRelevance.no_transport);
+    expect(enrRelevance(record, config, clock, AddressScope.Private)).toBe(ENRRelevance.no_transport);
+    expect(enrRelevance(record, config, clock, AddressScope.Loopback)).toBe(ENRRelevance.relevant);
+  });
+
   it("should return relevant for ENR with quic only", async () => {
     const enr = await createEnr({quic: true, eth2: true});
     expect(enrRelevance(enr as unknown as ENR, config, clock)).toBe(ENRRelevance.relevant);
