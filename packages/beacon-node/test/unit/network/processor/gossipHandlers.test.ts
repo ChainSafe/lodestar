@@ -649,6 +649,16 @@ describe("getGossipHandlers", () => {
     expect(threw).toBe(true);
   });
 
+  it("does not import a REPEAT_PROPOSAL block whose root was recorded with another signature", async () => {
+    const {processBlock, threw, getByBlock} = await runBeaconBlockRepeatProposal(denebConfig, {
+      recorded: true,
+      recordedSignature: Buffer.alloc(96, 1),
+    });
+    expect(getByBlock).not.toHaveBeenCalled();
+    expect(processBlock).not.toHaveBeenCalled();
+    expect(threw).toBe(true);
+  });
+
   it("does not import a signature-verified REPEAT_PROPOSAL block whose parent is unknown", async () => {
     const {processBlock, threw, getByBlock} = await runBeaconBlockRepeatProposal(denebConfig, {
       recorded: true,
@@ -1004,7 +1014,14 @@ async function runBeaconBlockRepeatProposal(
     reject = false,
     parentKnown = true,
     parentPayloadKnown = true,
-  }: {recorded: boolean; reject?: boolean; parentKnown?: boolean; parentPayloadKnown?: boolean}
+    recordedSignature = Buffer.alloc(96, 0),
+  }: {
+    recorded: boolean;
+    reject?: boolean;
+    parentKnown?: boolean;
+    parentPayloadKnown?: boolean;
+    recordedSignature?: Uint8Array;
+  }
 ): Promise<{
   processBlock: ReturnType<typeof vi.fn>;
   threw: boolean;
@@ -1068,7 +1085,7 @@ async function runBeaconBlockRepeatProposal(
       signedBlock.message.slot,
       signedBlock.message.proposerIndex,
       blockRootHex,
-      ssz.phase0.SignedBeaconBlockHeader.defaultValue()
+      {...ssz.phase0.SignedBeaconBlockHeader.defaultValue(), signature: recordedSignature}
     );
   }
 

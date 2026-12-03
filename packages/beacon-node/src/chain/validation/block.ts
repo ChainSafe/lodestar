@@ -77,7 +77,14 @@ export async function validateGossipBlock(
   if (chain.seenBlockProposers.isKnown(blockSlot, proposerIndex)) {
     if (chain.seenBlockProposers.isRepeatProposal(blockSlot, proposerIndex, blockRoot)) {
       const hasBlockRoot = chain.seenBlockProposers.hasBlockRoot(blockSlot, proposerIndex, blockRoot);
-      if (!hasBlockRoot && !chain.seenBlockProposers.isEquivocating(blockSlot, proposerIndex)) {
+      // A root may be known with another signature, e.g. from the header of a data column sidecar
+      const hasBlockSignature = chain.seenBlockProposers.hasBlockSignature(
+        blockSlot,
+        proposerIndex,
+        blockRoot,
+        signedBlock.signature
+      );
+      if (!hasBlockSignature && (hasBlockRoot || !chain.seenBlockProposers.isEquivocating(blockSlot, proposerIndex))) {
         await verifyBlockProposerSignature(chain, signedBlock, blockRoot, {verifyOnMainThread: false});
         chain.seenBlockProposers.observeBlockRoot(blockSlot, proposerIndex, blockRoot, signedBlockHeader);
       }
