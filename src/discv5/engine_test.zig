@@ -80,7 +80,7 @@ test "NODES skips invalid records without hiding later valid identities" {
     try std.testing.expectEqual(@as(usize, 2), accepted.matched.response.nodes.enrs.len);
     try std.testing.expectEqualSlices(u8, pair.record_b.slice(), accepted.matched.response.nodes.enrs[0]);
     try std.testing.expectEqualSlices(u8, pair.record_a.slice(), accepted.matched.response.nodes.enrs[1]);
-    const record_stage = @intFromEnum(Admission.Stage.record);
+    const record_stage = @backingInt(Admission.Stage.record);
     // The bad signature is charged, but malformed identities and duplicates are not.
     const charged = 3 + 3 * Admission.record_global_quota.interval_ms;
     try std.testing.expectEqual(@as(u64, charged), pair.node_a.channel.admission.global[record_stage].charged_until_ms);
@@ -113,7 +113,7 @@ test "unsolicited NODES fails before record validation" {
     test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
     const received = try receiveMalformedNodes(&pair);
     try std.testing.expectEqual(types.RejectReason.unsolicited_response, received.rejected);
-    const record_stage = @intFromEnum(Admission.Stage.record);
+    const record_stage = @backingInt(Admission.Stage.record);
     try std.testing.expectEqual(@as(u64, 0), pair.node_a.channel.admission.global[record_stage].charged_until_ms);
     try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
 }
@@ -459,13 +459,13 @@ test "authenticated PING and FINDNODE do not spend packet credit after global ex
     var unknown_id_packet: [1_280]u8 = undefined;
     const unknown_id = try packet.encodeOrdinary(&unknown_id_packet, .{
         .packet = .{
-            .masking_iv = &([_]u8{0x20} ** 16),
+            .masking_iv = &(@as([16]u8, @splat(0x20))),
             .recipient_id = &pair.record_b.node_id,
-            .nonce = &([_]u8{0x30} ** 12),
-            .write_key = &([_]u8{0x55} ** 16),
+            .nonce = &(@as([12]u8, @splat(0x30))),
+            .write_key = &(@as([16]u8, @splat(0x55))),
             .plaintext = try ping.encode(&plaintext_buffer),
         },
-        .source_id = &([_]u8{0x77} ** 32),
+        .source_id = &(@as([32]u8, @splat(0x77))),
     });
     const wrong_id = try pair.node_b.receive(&pair.b_to_a, unknown_id, pair.address_a, receiveArgs(10, 0x30), &pair.scratch_b);
     try std.testing.expectEqual(types.RejectReason.admission_limited, wrong_id.rejected);
@@ -556,7 +556,7 @@ test "authenticated response settles after spoofed peer traffic exhausts respons
     try std.testing.expectEqual(types.RejectReason.admission_limited, denied.rejected);
     try std.testing.expectEqual(@as(usize, 1), pair.node_a.calls.count());
     const credit = pair.node_a.channel.admission.global;
-    try std.testing.expectEqual(@as(u64, 2 + Admission.packet_source_quota.burst * Admission.packet_global_quota.interval_ms), credit[@intFromEnum(Admission.Stage.response)].charged_until_ms);
+    try std.testing.expectEqual(@as(u64, 2 + Admission.packet_source_quota.burst * Admission.packet_global_quota.interval_ms), credit[@backingInt(Admission.Stage.response)].charged_until_ms);
     pair.b_to_a[length - 1] ^= 1;
     const response = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(2, 0x50), &pair.scratch_a);
     try std.testing.expect(response == .accepted);
@@ -604,7 +604,7 @@ test "alternate session read key authenticates without spoofable admission credi
     test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
     // Simulate simultaneous handshakes: the older key remains the alternate read key.
     test_support.installSession(&pair.node_b, pair.peerA(), 0x66);
-    try std.testing.expectEqual([_]u8{0x55} ** 16, pair.node_b.channel.sessions.alternateReadKey(pair.peerA()).?);
+    try std.testing.expectEqual(@as([16]u8, @splat(0x55)), pair.node_b.channel.sessions.alternateReadKey(pair.peerA()).?);
     for (0..Admission.packet_source_quota.burst) |_| {
         const junk = try pair.node_b.receive(&pair.b_to_a, &.{}, pair.address_a, receiveArgs(0, 0x30), &pair.scratch_b);
         try std.testing.expectEqual(types.RejectReason.malformed_packet, junk.rejected);
@@ -658,7 +658,7 @@ test "matched NODES consumes record credit before validation and retains the cal
     try std.testing.expect(admitted.accepted.event.response.matched.terminal);
     try std.testing.expectEqual(@as(usize, 0), admitted.accepted.event.response.node_records.len);
     try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
-    try std.testing.expectEqual(@as(u64, 33), pair.node_a.channel.admission.global[@intFromEnum(Admission.Stage.record)].charged_until_ms);
+    try std.testing.expectEqual(@as(u64, 33), pair.node_a.channel.admission.global[@backingInt(Admission.Stage.record)].charged_until_ms);
 }
 
 test "authenticated NODES still gates valid ENR verification on record credit" {
@@ -686,10 +686,10 @@ test "authenticated NODES still gates valid ENR verification on record credit" {
     try std.testing.expectEqual(@as(usize, 1), received.accepted.event.response.node_records.len);
     try std.testing.expectEqual(pair.record_b.node_id, received.accepted.event.response.node_records[0].node_id);
     try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
-    const record_stage = @intFromEnum(Admission.Stage.record);
+    const record_stage = @backingInt(Admission.Stage.record);
     try std.testing.expectEqual(credit[record_stage].charged_until_ms + Admission.record_global_quota.interval_ms, pair.node_a.channel.admission.global[record_stage].charged_until_ms);
     inline for (.{ Admission.Stage.packet, Admission.Stage.response, Admission.Stage.challenge, Admission.Stage.handshake }) |stage| {
-        try std.testing.expectEqualDeep(credit[@intFromEnum(stage)], pair.node_a.channel.admission.global[@intFromEnum(stage)]);
+        try std.testing.expectEqualDeep(credit[@backingInt(stage)], pair.node_a.channel.admission.global[@backingInt(stage)]);
     }
 }
 
@@ -730,8 +730,8 @@ test "an existing session does not exempt valid handshakes from admission" {
         const denied = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..recovery.handshake_length], pair.address_a, receiveArgs(5, 0x60), &pair.scratch_b);
         try std.testing.expectEqual(types.RejectReason.admission_limited, denied.rejected);
         try std.testing.expectEqualDeep(challenge, pair.node_b.channel.sessions.getChallenge(pair.peerA()).?);
-        try std.testing.expectEqual([_]u8{0x55} ** 16, pair.node_b.channel.sessions.readKey(pair.peerA()).?);
-        try std.testing.expectEqual(credit[@intFromEnum(Admission.Stage.handshake)].charged_until_ms, pair.node_b.channel.admission.global[@intFromEnum(Admission.Stage.handshake)].charged_until_ms);
+        try std.testing.expectEqual(@as([16]u8, @splat(0x55)), pair.node_b.channel.sessions.readKey(pair.peerA()).?);
+        try std.testing.expectEqual(credit[@backingInt(Admission.Stage.handshake)].charged_until_ms, pair.node_b.channel.admission.global[@backingInt(Admission.Stage.handshake)].charged_until_ms);
         if (stage == .packet) try std.testing.expectEqualDeep(credit, pair.node_b.channel.admission.global);
         // The unchanged, valid handshake succeeds when admission replenishes.
         const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..recovery.handshake_length], pair.address_a, receiveArgs(255, 0x60), &pair.scratch_b);
@@ -756,7 +756,7 @@ test "WHOAREYOU recovery with an existing session still requires response admiss
     const denied = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, receiveArgs(2, 0x40), &pair.scratch_a);
     try std.testing.expectEqual(types.RejectReason.admission_limited, denied.rejected);
     try std.testing.expectEqual(@as(usize, 1), pair.node_a.calls.count());
-    try std.testing.expectEqual([_]u8{0x55} ** 16, pair.node_a.channel.sessions.readKey(pair.peerB()).?);
+    try std.testing.expectEqual(@as([16]u8, @splat(0x55)), pair.node_a.channel.sessions.readKey(pair.peerB()).?);
     try std.testing.expectEqualDeep(credit, pair.node_a.channel.admission.global);
     const recovered = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, receiveArgs(27, 0x40), &pair.scratch_a);
     try std.testing.expect(recovered == .accepted);
@@ -1057,13 +1057,13 @@ test "cold oversized requests fail before transmission" {
         .node_id = remote_record.node_id,
         .address = loopback(2, 9_002),
     };
-    const payload = [_]u8{0x55} ** 1_100;
+    const payload = @as([1_100]u8, @splat(0x55));
     const request = message.Message{ .talk_request = .{
         .request_id = try message.RequestId.init(&.{0x01}),
         .protocol = &.{},
         .request = &payload,
     } };
-    var output = [_]u8{0xa5} ** 1_280;
+    var output = @as([1_280]u8, @splat(0xa5));
     const before = output;
     try std.testing.expectError(error.SessionRequired, node.startCall(
         &output,
@@ -1076,7 +1076,7 @@ test "cold oversized requests fail before transmission" {
     try std.testing.expectEqualSlices(u8, &before, &output);
     try std.testing.expectEqual(@as(usize, 0), node.calls.count());
 
-    const session_key = [_]u8{0x33} ** 16;
+    const session_key = @as([16]u8, @splat(0x33));
     const active = engine_session.Session{
         .read_key = session_key,
         .write_key = session_key,
@@ -1110,7 +1110,7 @@ test "stale session recovery delivers the failed call handle" {
     try pair.init();
     defer pair.deinit();
     test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
-    const payload = [_]u8{0xaa} ** 1_100;
+    const payload = @as([1_100]u8, @splat(0xaa));
     const request = message.Message{ .talk_request = .{
         .request_id = try message.RequestId.init(&.{1}),
         .protocol = &.{1},
@@ -1275,7 +1275,7 @@ test "WHOAREYOU without a pending call or replayed after the handshake gets no r
     var whoareyou: [constants.whoareyou_packet_size]u8 = undefined;
     @memcpy(&whoareyou, pair.b_to_a[0..constants.whoareyou_packet_size]);
 
-    var reply = [_]u8{0xee} ** 1_280;
+    var reply = @as([1_280]u8, @splat(0xee));
     const unsolicited = try idle.receive(&reply, &whoareyou, pair.address_b, receiveArgs(3, 0x40), &idle_scratch);
     try std.testing.expectEqual(types.RejectReason.unexpected_challenge, unsolicited.rejected);
     try std.testing.expect(std.mem.allEqual(u8, &reply, 0xee));

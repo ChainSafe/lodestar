@@ -49,7 +49,7 @@ pub const Pair = struct {
         if (install_session) {
             const peer_a = endpoint(&self.record_a);
             const peer_b = endpoint(&self.record_b);
-            const session_key = [_]u8{0x55} ** 16;
+            const session_key = @as([16]u8, @splat(0x55));
             const active = SessionStore.Session{
                 .read_key = session_key,
                 .write_key = session_key,

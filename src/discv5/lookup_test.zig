@@ -17,7 +17,7 @@ const keyPair = test_support.keyPair;
 const sealEntropy = test_support.sealEntropy;
 
 test "lookup requests the target distance and adjacent buckets" {
-    const zero = [_]u8{0} ** 32;
+    const zero = @as([32]u8, @splat(0));
     var distance_255 = zero;
     distance_255[0] = 0x40;
     try std.testing.expectEqualSlices(
@@ -49,7 +49,7 @@ test "lookup uses the call table for bounded parallel queries" {
     }
     var operation: Lookup = undefined;
     var operation_candidates: Lookup.Candidates = undefined;
-    try operation.init(&operation_candidates, core.localRecord().node_id, [_]u8{0} ** 32, &seeds, .dual);
+    try operation.init(&operation_candidates, core.localRecord().node_id, @as([32]u8, @splat(0)), &seeds, .dual);
 
     var packet_buffer: [1_280]u8 = undefined;
     var started: [4]Engine.OutboundCall = undefined;
@@ -124,7 +124,7 @@ test "lookup skips the busy closest peer and retries it after release" {
     );
     var operation: Lookup = undefined;
     var candidates: Lookup.Candidates = undefined;
-    try operation.init(&candidates, core.localRecord().node_id, [_]u8{0} ** 32, &seeds, .dual);
+    try operation.init(&candidates, core.localRecord().node_id, @as([32]u8, @splat(0)), &seeds, .dual);
     defer operation.cancel(&core);
 
     for (2..4) |id| {
@@ -165,7 +165,7 @@ test "lookup rejects relayed private and low-port candidates" {
     installSession(&core, seed.peer, 0x55);
     var operation: Lookup = undefined;
     var operation_candidates: Lookup.Candidates = undefined;
-    try operation.init(&operation_candidates, core.localRecord().node_id, [_]u8{0} ** 32, &.{seed}, .dual);
+    try operation.init(&operation_candidates, core.localRecord().node_id, @as([32]u8, @splat(0)), &.{seed}, .dual);
 
     var packet_buffer: [1_280]u8 = undefined;
     const request_id = try message.RequestId.init(&.{1});
@@ -214,10 +214,10 @@ test "lookup stops after the closest sixteen successful peers" {
     }
     var operation: Lookup = undefined;
     var operation_candidates: Lookup.Candidates = undefined;
-    try operation.init(&operation_candidates, core.localRecord().node_id, [_]u8{0} ** 32, &seeds, .dual);
+    try operation.init(&operation_candidates, core.localRecord().node_id, @as([32]u8, @splat(0)), &seeds, .dual);
 
     var packet_buffer: [1_280]u8 = undefined;
-    var farther_id = [_]u8{0xff} ** 32;
+    var farther_id = @as([32]u8, @splat(0xff));
     farther_id[31] = 1;
     const farther = fakeRecord(farther_id, address4(198, 51, 100, 40, 9_040), 1);
     for (0..Lookup.result_max) |index| {
@@ -268,7 +268,7 @@ test "filtered lookup continues past sixteen unrelated successes and prioritizes
     }
     var operation: Lookup = undefined;
     var candidates: Lookup.Candidates = undefined;
-    try operation.init(&candidates, core.localRecord().node_id, [_]u8{0} ** 32, &seeds, .dual);
+    try operation.init(&candidates, core.localRecord().node_id, @as([32]u8, @splat(0)), &seeds, .dual);
     defer operation.cancel(&core);
     const wanted = nodeId(40);
     operation.filter = .{ .context = &wanted, .matches = matchesNode };
@@ -299,7 +299,7 @@ test "filtered lookup stops at its query budget after retiring pending calls" {
     for (&seeds) |*seed| installSession(&core, seed.peer, 0x55);
     var operation: Lookup = undefined;
     var candidates: Lookup.Candidates = undefined;
-    try operation.init(&candidates, core.localRecord().node_id, [_]u8{0} ** 32, &seeds, .dual);
+    try operation.init(&candidates, core.localRecord().node_id, @as([32]u8, @splat(0)), &seeds, .dual);
     defer operation.cancel(&core);
     const wanted = nodeId(40);
     operation.filter = .{ .context = &wanted, .matches = matchesNode };
@@ -321,7 +321,7 @@ test "lookup initialization cleans up after an invalid seed" {
     seed.record.node_id = nodeId(2);
     var operation: Lookup = undefined;
     var operation_candidates: Lookup.Candidates = undefined;
-    try std.testing.expectError(error.InvalidSeed, operation.init(&operation_candidates, [_]u8{0} ** 32, [_]u8{0xff} ** 32, &.{seed}, .dual));
+    try std.testing.expectError(error.InvalidSeed, operation.init(&operation_candidates, @as([32]u8, @splat(0)), @as([32]u8, @splat(0xff)), &.{seed}, .dual));
 }
 
 test "empty lookup finishes without creating a call" {
@@ -329,7 +329,7 @@ test "empty lookup finishes without creating a call" {
     defer core.deinit(std.testing.allocator);
     var operation: Lookup = undefined;
     var operation_candidates: Lookup.Candidates = undefined;
-    try operation.init(&operation_candidates, core.localRecord().node_id, [_]u8{0} ** 32, &.{}, .dual);
+    try operation.init(&operation_candidates, core.localRecord().node_id, @as([32]u8, @splat(0)), &.{}, .dual);
     var packet_buffer: [1_280]u8 = undefined;
     try std.testing.expect((try operation.startNext(
         &core,
@@ -350,7 +350,7 @@ test "lookup reports candidate budget exhaustion after dropping a closer peer" {
     var operation: Lookup = undefined;
     var candidates: Lookup.Candidates = undefined;
     const seed = budgetEntry(272);
-    try operation.init(&candidates, core.localRecord().node_id, [_]u8{0} ** 32, &.{seed}, .dual);
+    try operation.init(&candidates, core.localRecord().node_id, @as([32]u8, @splat(0)), &.{seed}, .dual);
     var packet_buffer: [1_280]u8 = undefined;
 
     for (0..272) |index| {
@@ -432,7 +432,7 @@ fn completeNodes(
         .enrs = &raw_records,
     } };
     const handle = try core.calls.match(started.peer, &response_message, now_ms);
-    var nonce = [_]u8{0} ** 12;
+    var nonce = @as([12]u8, @splat(0));
     std.mem.writeInt(u64, nonce[0..8], now_ms, .big);
     const matched = try core.calls.accept(handle, &response_message, node_ids[0..0], &nonce);
     const response = Engine.AuthenticatedResponse{
@@ -461,7 +461,7 @@ fn fakeEntry(id: u8) RoutingTable.Entry {
 }
 
 fn nodeId(id: u8) types.NodeId {
-    var node_id = [_]u8{0} ** 32;
+    var node_id = @as([32]u8, @splat(0));
     node_id[0] = 0x80;
     node_id[31] = id;
     return node_id;
@@ -470,10 +470,10 @@ fn nodeId(id: u8) types.NodeId {
 test "lookup confirmed result retains global IPv6 provenance over private IPv4 record preference" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
-    const key = try crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{2}));
+    const key = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{2}));
     const public_key = crypto.compressedPublicKey(&key);
     const ip4: [4]u8 = .{ 10, 0, 0, 1 };
-    const ip6: [16]u8 = .{ 0x26, 0x06, 0x47, 0x00 } ++ .{0} ** 11 ++ .{1};
+    const ip6: [16]u8 = .{ 0x26, 0x06, 0x47, 0x00 } ++ @as([11]u8, @splat(0)) ++ .{1};
     const record = try enr.Record.createFields(&key, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &ip4 } },
@@ -511,12 +511,12 @@ test "lookup skips unreachable IPv6 candidates without consuming call capacity" 
         var core = try initEngine();
         defer core.deinit(std.testing.allocator);
         var seeds = [_]RoutingTable.Entry{ fakeEntry(1), fakeEntry(2) };
-        seeds[0].peer.address = test_support.address6(.{ 0x20, 1 } ++ .{0} ** 13 ++ .{1}, 9000);
+        seeds[0].peer.address = test_support.address6(.{ 0x20, 1 } ++ @as([13]u8, @splat(0)) ++ .{1}, 9000);
         seeds[0].record = fakeRecord(seeds[0].peer.node_id, seeds[0].peer.address, 1);
         for (seeds) |seed| installSession(&core, seed.peer, 0x55);
         var operation: Lookup = undefined;
         var candidates: Lookup.Candidates = undefined;
-        try operation.init(&candidates, core.localRecord().node_id, [_]u8{0} ** 32, &seeds, if (enabled) .dual else .ip4);
+        try operation.init(&candidates, core.localRecord().node_id, @as([32]u8, @splat(0)), &seeds, if (enabled) .dual else .ip4);
         defer operation.cancel(&core);
         var packet: [1280]u8 = undefined;
         var count: usize = 0;
@@ -534,7 +534,7 @@ test "lookup skips unreachable IPv6 candidates without consuming call capacity" 
 
 test "IPv6 lookup selects the reachable endpoint before importing dual-stack seeds" {
     var seed = fakeEntry(1);
-    seed.record.ip6 = .{ 0x20, 1 } ++ .{0} ** 13 ++ .{1};
+    seed.record.ip6 = .{ 0x20, 1 } ++ @as([13]u8, @splat(0)) ++ .{1};
     seed.record.udp6 = 9001;
     var candidates: Lookup.Candidates = undefined;
     var lookup: Lookup = undefined;
@@ -547,7 +547,7 @@ test "dual lookup chooses a relay-eligible endpoint before rejecting a signed re
     const remote_key = try keyPair(9);
     const public_key = crypto.compressedPublicKey(&remote_key);
     const ip4: [4]u8 = .{ 10, 0, 0, 1 };
-    const ip6: [16]u8 = .{ 0x26, 0x06, 0x47, 0 } ++ .{0} ** 11 ++ .{1};
+    const ip6: [16]u8 = .{ 0x26, 0x06, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{1};
     const remote = try enr.Record.createFields(&remote_key, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &ip4 } },
@@ -590,7 +590,7 @@ fn dualRecord(ip4: [4]u8, ip6: [16]u8, port6: u16) !enr.Record {
 }
 
 test "dual lookup retries the alternate signed seed endpoint and confirms its exact address" {
-    const record = try dualRecord(.{ 203, 0, 113, 9 }, .{ 0x26, 6, 0x47, 0 } ++ .{0} ** 11 ++ .{9}, 9000);
+    const record = try dualRecord(.{ 203, 0, 113, 9 }, .{ 0x26, 6, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{9}, 9000);
     for ([_]types.Mode{ .ip4, .ip6 }) |first_family| {
         var core = try initEngine();
         defer core.deinit(std.testing.allocator);
@@ -622,7 +622,7 @@ test "dual lookup retries the alternate signed seed endpoint and confirms its ex
 }
 
 test "a local failure requeues the candidate on the same endpoint within the query limit" {
-    const record = try dualRecord(.{ 203, 0, 113, 9 }, .{ 0x26, 6, 0x47, 0 } ++ .{0} ** 11 ++ .{9}, 9000);
+    const record = try dualRecord(.{ 203, 0, 113, 9 }, .{ 0x26, 6, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{9}, 9000);
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
     const seed: RoutingTable.Entry = .{
@@ -651,12 +651,12 @@ test "a local failure requeues the candidate on the same endpoint within the que
 }
 
 test "discovered alternate retry preserves family relay port and total query limits" {
-    const global6: [16]u8 = .{ 0x26, 6, 0x47, 0 } ++ .{0} ** 11 ++ .{9};
+    const global6: [16]u8 = .{ 0x26, 6, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{9};
     const cases = [_]struct { mode: types.Mode = .dual, ip6: [16]u8 = global6, port6: u16 = 9000, budget: u16 = 3, retries: bool = false }{
         .{ .retries = true },
         .{ .mode = .ip4 },
         .{ .mode = .ip6 },
-        .{ .ip6 = .{0xfd} ++ .{0} ** 15 },
+        .{ .ip6 = .{0xfd} ++ @as([15]u8, @splat(0)) },
         .{ .port6 = Lookup.discovered_port_min - 1 },
         .{ .budget = 2 },
     };
@@ -790,7 +790,7 @@ test "lookup keeps one candidate for a record returned by two peers" {
     for (seeds) |seed| installSession(&core, seed.peer, 0x55);
     var candidates: Lookup.Candidates = undefined;
     var operation: Lookup = undefined;
-    try operation.init(&candidates, core.localRecord().node_id, [_]u8{0} ** 32, &seeds, .dual);
+    try operation.init(&candidates, core.localRecord().node_id, @as([32]u8, @splat(0)), &seeds, .dual);
     defer operation.cancel(&core);
     var output: [1_280]u8 = undefined;
     const shared = fakeRecord(nodeId(0x50), address4(23, 55, 1, 50, 9_050), 1);
@@ -815,7 +815,7 @@ test "lookup ignores a signed NODES record without an IP address" {
     installSession(&core, seed.peer, 0x55);
     var candidates: Lookup.Candidates = undefined;
     var operation: Lookup = undefined;
-    try operation.init(&candidates, core.localRecord().node_id, [_]u8{0} ** 32, &.{seed}, .dual);
+    try operation.init(&candidates, core.localRecord().node_id, @as([32]u8, @splat(0)), &.{seed}, .dual);
     defer operation.cancel(&core);
     const key = try keyPair(0x44);
     const public_key = crypto.compressedPublicKey(&key);

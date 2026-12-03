@@ -5,7 +5,7 @@ const types = @import("../types.zig");
 const rlp_mod = @import("../wire/rlp.zig");
 
 test "ENR content hash identifies signed fields independently of signature nonce" {
-    const key = try crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{1}));
+    const key = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{1}));
     const original = try enr.Record.create(&key, 7, .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 9000 } });
     const digest = try original.contentHash();
     var signature = try key.signPrehashed(digest, @splat(1));
@@ -72,7 +72,7 @@ test "EIP-778 record accepts unknown list values" {
 }
 
 test "EIP-778 record creation round-trips IPv4 and IPv6 endpoints" {
-    const key_pair = try crypto.keyPairFromSecret(&([_]u8{0x42} ** 32));
+    const key_pair = try crypto.keyPairFromSecret(&(@as([32]u8, @splat(0x42))));
     const endpoints = [_]types.Address{
         .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 9_000 } },
         .{ .ip6 = .{
@@ -108,7 +108,7 @@ fn hexBytes(comptime length: usize, comptime encoded: []const u8) [length]u8 {
 }
 
 test "ENR generic fields preserve signed extensions and exact record boundary" {
-    const key = try crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{1}));
+    const key = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{1}));
     const public_key = crypto.compressedPublicKey(&key);
     const fields = [_]enr.Field{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
@@ -122,7 +122,7 @@ test "ENR generic fields preserve signed extensions and exact record boundary" {
     var changed = record;
     changed.bytes[changed.length - 1] = 0x80;
     try std.testing.expectError(error.InvalidSignature, enr.Record.init(changed.slice()));
-    const other = try crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{2}));
+    const other = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{2}));
     try std.testing.expectError(error.InvalidSignature, enr.Record.createFields(&other, 7, &fields));
 
     var padding: [200]u8 = @splat(1);
@@ -137,9 +137,9 @@ test "ENR generic fields preserve signed extensions and exact record boundary" {
 }
 
 test "ENR mapped IPv6 remains signed content but is not an operational endpoint" {
-    const key = try crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{1}));
+    const key = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{1}));
     const public_key = crypto.compressedPublicKey(&key);
-    const mapped = [_]u8{0} ** 10 ++ [_]u8{ 0xff, 0xff, 192, 0, 2, 1 };
+    const mapped = @as([10]u8, @splat(0)) ++ [_]u8{ 0xff, 0xff, 192, 0, 2, 1 };
     const fields = [_]enr.Field{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &.{ 192, 0, 2, 2 } } },
@@ -161,7 +161,7 @@ test "ENR mapped IPv6 remains signed content but is not an operational endpoint"
 }
 
 test "ENR generic raw extensions validate nested canonical RLP before signing" {
-    const key = try crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{2}));
+    const key = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{2}));
     const public_key = crypto.compressedPublicKey(&key);
     var fields = [_]enr.Field{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
@@ -207,7 +207,7 @@ test "ENR nested raw extension reaches exact size bound without recursive parsin
     try writer.writeBytes(&.{});
     writer.finishList(mark);
     try std.testing.expectEqual(@as(usize, 179), writer.bytes().len);
-    const key = try crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{2}));
+    const key = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{2}));
     const public_key = crypto.compressedPublicKey(&key);
     const record = try enr.Record.createFields(&key, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },

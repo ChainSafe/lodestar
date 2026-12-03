@@ -121,8 +121,8 @@ test "known routing contacts consume prefix quotas and cannot replace an authent
 test "routing table serves local ENR when either signed endpoint is relay eligible" {
     const private4 = address4(10, 1, 0, 1, 9000);
     const public4 = address4(192, 0, 2, 1, 9000);
-    const public6 = address6(.{ 0x20, 0x01, 0x0d, 0xb8 } ++ .{0} ** 11 ++ .{1}, 9000);
-    const private6 = address6(.{0xfd} ++ .{0} ** 14 ++ .{1}, 9000);
+    const public6 = address6(.{ 0x20, 0x01, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1}, 9000);
+    const private6 = address6(.{0xfd} ++ @as([14]u8, @splat(0)) ++ .{1}, 9000);
     const local_id: types.NodeId = @splat(0);
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, local_id);
@@ -151,7 +151,7 @@ test "routing table serves local ENR when either signed endpoint is relay eligib
 }
 
 test "routing table revalidates the least recent entry before replacement" {
-    const local_id = [_]u8{0} ** 32;
+    const local_id = @as([32]u8, @splat(0));
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, local_id);
     defer table.deinit(std.testing.allocator);
@@ -244,11 +244,11 @@ test "routing table exempts LAN contacts from diversity quotas even in one full 
         address4(100, 64, 0, 1, 9000),
         address4(127, 0, 0, 1, 9000),
         address4(169, 254, 0, 1, 9000),
-        address6(.{0xfc} ++ .{0} ** 14 ++ .{1}, 9000),
-        address6(.{0xfd} ++ .{0} ** 14 ++ .{1}, 9000),
-        address6(.{ 0xfe, 0x80 } ++ .{0} ** 13 ++ .{1}, 9000),
-        address6(.{ 0xfe, 0xc0 } ++ .{0} ** 13 ++ .{1}, 9000),
-        address6(.{0} ** 15 ++ .{1}, 9000),
+        address6(.{0xfc} ++ @as([14]u8, @splat(0)) ++ .{1}, 9000),
+        address6(.{0xfd} ++ @as([14]u8, @splat(0)) ++ .{1}, 9000),
+        address6(.{ 0xfe, 0x80 } ++ @as([13]u8, @splat(0)) ++ .{1}, 9000),
+        address6(.{ 0xfe, 0xc0 } ++ @as([13]u8, @splat(0)) ++ .{1}, 9000),
+        address6(@as([15]u8, @splat(0)) ++ .{1}, 9000),
     };
     for (local_addresses) |base| {
         var table: RoutingTable = undefined;
@@ -286,7 +286,7 @@ test "routing table exempts LAN contacts from diversity quotas even in one full 
 }
 
 test "routing table enforces bucket and table subnet limits" {
-    const local_id = [_]u8{0} ** 32;
+    const local_id = @as([32]u8, @splat(0));
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, local_id);
     defer table.deinit(std.testing.allocator);
@@ -393,7 +393,7 @@ test "public pending contact reserves the second bucket subnet slot" {
 }
 
 test "routing table compresses distances one through 240 into one bucket" {
-    const local_id = [_]u8{0} ** 32;
+    const local_id = @as([32]u8, @splat(0));
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, local_id);
     defer table.deinit(std.testing.allocator);
@@ -425,7 +425,7 @@ test "routing table compresses distances one through 240 into one bucket" {
 }
 
 test "routing table applies ENR updates atomically and ignores stale endpoints" {
-    const local_id = [_]u8{0} ** 32;
+    const local_id = @as([32]u8, @splat(0));
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, local_id);
     defer table.deinit(std.testing.allocator);
@@ -471,7 +471,7 @@ test "routing table refreshes authenticated resident and pending endpoints indep
         };
         const id = nodeAtDistance(256, 17);
         const ip4 = address4(192, 0, 2, 1, 9000);
-        const ip6 = address6(.{ 0x20, 1, 0x0d, 0xb8 } ++ .{0} ** 11 ++ .{1}, 9001);
+        const ip6 = address6(.{ 0x20, 1, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1}, 9001);
         var record = fakeRecord(id, ip4, 2);
         record.ip6 = ip6.ip6.octets;
         record.udp6 = ip6.port();
@@ -525,7 +525,7 @@ test "an endpoint move without a response clears liveness until the new endpoint
     defer table.deinit(std.testing.allocator);
     const id = nodeAtDistance(256, 1);
     const ip4 = address4(192, 0, 2, 1, 9000);
-    const ip6 = address6(.{ 0x20, 1, 0x0d, 0xb8 } ++ .{0} ** 11 ++ .{1}, 9001);
+    const ip6 = address6(.{ 0x20, 1, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1}, 9001);
     var record = fakeRecord(id, ip4, 1);
     record.ip6 = ip6.ip6.octets;
     record.udp6 = ip6.port();
@@ -557,7 +557,7 @@ test "routing table preflights endpoint refresh quotas before changing entries o
     defer table.deinit(std.testing.allocator);
     const subject_id = nodeAtDistance(256, 1);
     const pending_id = nodeAtDistance(256, 17);
-    const ip6 = address6(.{ 0x20, 1, 0x0d, 0xb8 } ++ .{0} ** 11 ++ .{1}, 9001);
+    const ip6 = address6(.{ 0x20, 1, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1}, 9001);
     var subject_record = fakeRecord(subject_id, address4(10, 1, 0, 1, 9000), 1);
     subject_record.ip6 = ip6.ip6.octets;
     subject_record.udp6 = ip6.port();
@@ -584,14 +584,14 @@ test "routing table preflights endpoint refresh quotas before changing entries o
 }
 
 test "routing table applies bucket limits across IPv6 subnets in one /48" {
-    const local_id = [_]u8{0} ** 32;
+    const local_id = @as([32]u8, @splat(0));
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, local_id);
     defer table.deinit(std.testing.allocator);
 
     for (1..RoutingTable.bucket_subnet_limit + 1) |salt| {
         const node_id = nodeAtDistance(256, @intCast(salt));
-        var octets = [_]u8{0} ** 16;
+        var octets = @as([16]u8, @splat(0));
         octets[0..8].* = [_]u8{ 0x20, 0x01, 0x0d, 0xb8, 0, 1, 0, 1 };
         octets[6] = @intCast(salt);
         octets[15] = @intCast(salt);
@@ -604,7 +604,7 @@ test "routing table applies bucket limits across IPv6 subnets in one /48" {
         _ = try table.upsertVerified(&peer, &record, 1, .outgoing);
     }
     const rejected_id = nodeAtDistance(256, 3);
-    var rejected_octets = [_]u8{0} ** 16;
+    var rejected_octets = @as([16]u8, @splat(0));
     rejected_octets[0..8].* = [_]u8{ 0x20, 0x01, 0x0d, 0xb8, 0, 1, 0, 1 };
     rejected_octets[6] = 3;
     rejected_octets[15] = 3;
@@ -634,7 +634,7 @@ test "routing table applies table limits across IPv6 subnets in one /48" {
 
     for (0..RoutingTable.table_subnet_limit + 1) |index| {
         const node_id = nodeAtDistance(@intCast(241 + index), @intCast(index + 1));
-        var octets = [_]u8{0} ** 16;
+        var octets = @as([16]u8, @splat(0));
         octets[0..6].* = .{ 0x20, 1, 0x0d, 0xb8, 0, 1 };
         octets[6] = @intCast(index);
         octets[15] = 1;
@@ -649,7 +649,7 @@ test "routing table applies table limits across IPv6 subnets in one /48" {
 }
 
 test "routing FINDNODE selection filters exact distances and caps the aggregate" {
-    const local_id = [_]u8{0} ** 32;
+    const local_id = @as([32]u8, @splat(0));
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, local_id);
     defer table.deinit(std.testing.allocator);
@@ -696,7 +696,7 @@ test "routing FINDNODE selection filters exact distances and caps the aggregate"
         error.InvalidDistance,
         table.findNodes(&local_record, null, &.{ 0, 257 }, &out),
     );
-    var too_many = [_]u16{0} ** (types.distance_count + 1);
+    var too_many = @as([types.distance_count + 1]u16, @splat(0));
     try std.testing.expectError(
         error.TooManyDistances,
         table.findNodes(&local_record, null, &too_many, &out),
@@ -704,7 +704,7 @@ test "routing FINDNODE selection filters exact distances and caps the aggregate"
 }
 
 test "routing closest selection is sorted and bounded" {
-    const local_id = [_]u8{0} ** 32;
+    const local_id = @as([32]u8, @splat(0));
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, local_id);
     defer table.deinit(std.testing.allocator);
@@ -739,7 +739,7 @@ test "routing closest selection is sorted and bounded" {
 }
 
 test "routing FINDNODE does not relay special-scope addresses" {
-    const local_id = [_]u8{0} ** 32;
+    const local_id = @as([32]u8, @splat(0));
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, local_id);
     defer table.deinit(std.testing.allocator);
@@ -787,7 +787,7 @@ test "routing FINDNODE returns the local record before endpoint discovery" {
 }
 
 test "routing table rejects inconsistent records and unusable endpoints" {
-    const local_id = [_]u8{0} ** 32;
+    const local_id = @as([32]u8, @splat(0));
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, local_id);
     defer table.deinit(std.testing.allocator);
@@ -828,9 +828,9 @@ test "LAN routing exemption cannot admit unusable or unnormalized endpoints" {
     const rejected_addresses = [_]types.Address{
         address4(10, 0, 0, 1, 0),
         address4(0, 0, 0, 0, 9000),
-        address6(.{0} ** 16, 9000),
-        address6(.{0} ** 10 ++ .{ 0xff, 0xff, 10, 0, 0, 1 }, 9000),
-        address6(.{0} ** 10 ++ .{ 0xff, 0xff, 203, 0, 113, 1 }, 9000),
+        address6(@as([16]u8, @splat(0)), 9000),
+        address6(@as([10]u8, @splat(0)) ++ .{ 0xff, 0xff, 10, 0, 0, 1 }, 9000),
+        address6(@as([10]u8, @splat(0)) ++ .{ 0xff, 0xff, 203, 0, 113, 1 }, 9000),
     };
     for (rejected_addresses) |address| {
         const id = nodeAtDistance(256, 1);
@@ -852,7 +852,7 @@ fn expectPending(result: RoutingTable.PutResult, expected: *const types.NodeId) 
 
 fn nodeAtDistance(distance: u16, salt: u8) types.NodeId {
     std.debug.assert(distance > 8 and distance <= types.distance_max);
-    var node_id = [_]u8{0} ** 32;
+    var node_id = @as([32]u8, @splat(0));
     const leading_index = types.distance_max - distance;
     const byte_index = leading_index / 8;
     const bit_index: u3 = @intCast(7 - leading_index % 8);
@@ -863,7 +863,7 @@ fn nodeAtDistance(distance: u16, salt: u8) types.NodeId {
 
 test "routing maintenance selects quiet peers fairly and protects recent traffic from eviction" {
     var table: RoutingTable = undefined;
-    try table.init(std.testing.allocator, [_]u8{0} ** 32);
+    try table.init(std.testing.allocator, @as([32]u8, @splat(0)));
     defer table.deinit(std.testing.allocator);
     const first_id = nodeAtDistance(256, 1);
     const second_id = nodeAtDistance(255, 2);
@@ -890,7 +890,7 @@ test "routing maintenance selects quiet peers fairly and protects recent traffic
 
 test "routing periodic maintenance leaves pending replacements to revalidation" {
     var table: RoutingTable = undefined;
-    try table.init(std.testing.allocator, [_]u8{0} ** 32);
+    try table.init(std.testing.allocator, @as([32]u8, @splat(0)));
     defer table.deinit(std.testing.allocator);
     for (0..RoutingTable.bucket_size + 1) |index| {
         const node_id = nodeAtDistance(256, @intCast(index + 1));
