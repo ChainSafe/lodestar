@@ -1332,3 +1332,46 @@ test "WHOAREYOU requests the ENR sequence of the stored routing entry" {
     try std.testing.expectEqual(@as(u64, 7), decoded.form.whoareyou.enr_sequence);
     try std.testing.expectEqual(@as(u64, 7), pair.node_b.channel.sessions.getChallenge(peer_a).?.known.?.sequence);
 }
+
+test "an authenticated request from a peer's other listed address keeps its entry verified and relayed" {
+    var pair: Pair = undefined;
+    pair.address_a = loopback(1, 9_001);
+    pair.address_b = loopback(2, 9_002);
+    const key_a = try keyPair(0x11);
+    const key_b = try keyPair(0x22);
+    const public_a = crypto.compressedPublicKey(&key_a);
+    const other_a = test_support.address6(.{ 0x20, 1, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1}, 9_003);
+    pair.record_a = try enr.Record.createFields(&key_a, 1, &.{
+        .{ .key = "id", .value = .{ .bytes = "v4" } },
+        .{ .key = "ip", .value = .{ .bytes = &pair.address_a.ip4.octets } },
+        .{ .key = "ip6", .value = .{ .bytes = &other_a.ip6.octets } },
+        .{ .key = "secp256k1", .value = .{ .bytes = &public_a } },
+        .{ .key = "udp", .value = .{ .uint = 9_001 } },
+        .{ .key = "udp6", .value = .{ .uint = 9_003 } },
+    });
+    pair.record_b = try enr.Record.create(&key_b, 1, pair.address_b);
+    try pair.node_a.init(std.testing.allocator, key_a, pair.record_a, engineConfig());
+    defer pair.node_a.deinit(std.testing.allocator);
+    try pair.node_b.init(std.testing.allocator, key_b, pair.record_b, engineConfig());
+    defer pair.node_b.deinit(std.testing.allocator);
+    pair.scratch_a = .{};
+    pair.scratch_b = .{};
+
+    _ = try pair.node_b.confirmPeer(&pair.peerA(), &pair.record_a, 1);
+    const distance = types.logDistance(&pair.record_a.node_id, &pair.record_b.node_id);
+    var records: [2]enr.Record = undefined;
+    const requester = loopback(3, 9_009);
+    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.findNodes(requester, &.{distance}, &records)).len);
+
+    const ping_message = pair.ping(1);
+    const started = try pair.node_a.startCall(&pair.a_to_b, pair.peerB(), &pair.record_b, &ping_message, 2, &sealEntropy(0x10));
+    const challenge = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..started.packet_length], other_a, receiveArgs(2, 0x30), &pair.scratch_b);
+    const handshake = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, receiveArgs(3, 0x40), &pair.scratch_a);
+    const request = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..handshake.accepted.packet_length], other_a, receiveArgs(4, 0x60), &pair.scratch_b);
+    try std.testing.expect(request.accepted.event == .request);
+
+    const entry = pair.node_b.routing.get(&pair.record_a.node_id).?;
+    try std.testing.expectEqual(pair.peerA(), entry.peer);
+    try std.testing.expectEqual(@as(?u64, 1), entry.last_verified_ms);
+    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.findNodes(requester, &.{distance}, &records)).len);
+}

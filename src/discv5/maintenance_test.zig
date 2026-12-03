@@ -1031,6 +1031,118 @@ test "a peer that moves during a probe and answers at its new endpoint stays ver
     try std.testing.expect(controller.pending == null);
 }
 
+fn dualRecord(sequence: u64) !enr.Record {
+    const key = try test_support.keyPair(2);
+    const public_key = crypto.compressedPublicKey(&key);
+    return enr.Record.createFields(&key, sequence, &.{
+        .{ .key = "id", .value = .{ .bytes = "v4" } },
+        .{ .key = "ip", .value = .{ .bytes = &.{ 203, 2, 1, 1 } } },
+        .{ .key = "ip6", .value = .{ .bytes = &(.{ 0x26, 6, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{2}) } },
+        .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
+        .{ .key = "udp", .value = .{ .uint = 9_002 } },
+        .{ .key = "udp6", .value = .{ .uint = 9_003 } },
+    });
+}
+
+test "a silent dual-stack peer cannot keep or regain liveness by sending requests from its other address" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const remote = try dualRecord(1);
+    const stored = test_support.endpoint(&remote);
+    var other = stored;
+    other.address = remote.endpointFor(.ip6).?;
+    _ = try core.confirmPeer(&stored, &remote, 0);
+    var controller: Maintenance = undefined;
+    try controller.init(0, testConfig(), .dual);
+    defer controller.cancel(&core);
+    var out: [1_280]u8 = undefined;
+    var now_ms: u64 = 10;
+    var probes: u8 = 0;
+    for (0..2 * Maintenance.probe_attempts_max) |_| {
+        const probe = (try start(&controller, &core, &out, probes + 1, now_ms)) orelse break;
+        probes += 1;
+        try std.testing.expectEqual(stored, probe.peer);
+        _ = try core.routing.upsertContact(&other, &remote);
+        try std.testing.expectEqual(@as(?u64, 0), core.peerRecord(&remote.node_id).?.last_verified_ms);
+        try std.testing.expect(controller.onFailure(&core, probe.call.handle, now_ms + 100, .expired));
+        now_ms = controller.next_start_ms.?;
+    }
+    try std.testing.expectEqual(Maintenance.probe_attempts_max, probes);
+    const failed = core.peerRecord(&remote.node_id).?;
+    try std.testing.expectEqual(stored, failed.peer);
+    try std.testing.expectEqual(@as(?u64, null), failed.last_verified_ms);
+    try std.testing.expectEqual(now_ms + controller.config.reprobe_interval_ms, failed.probe_after_ms);
+
+    _ = try core.routing.upsertContact(&other, &remote);
+    const moved = core.peerRecord(&remote.node_id).?;
+    try std.testing.expectEqual(other, moved.peer);
+    try std.testing.expectEqual(@as(?u64, null), moved.last_verified_ms);
+    try std.testing.expectEqual(failed.probe_after_ms, moved.probe_after_ms);
+    try std.testing.expect((try start(&controller, &core, &out, 9, now_ms + 1_000)) == null);
+
+    now_ms = failed.probe_after_ms;
+    probes = 0;
+    var target = other;
+    var away = stored;
+    for (0..2 * Maintenance.probe_attempts_max) |_| {
+        const probe = (try start(&controller, &core, &out, probes + 10, now_ms)) orelse break;
+        probes += 1;
+        try std.testing.expectEqual(target, probe.peer);
+        std.mem.swap(@TypeOf(target), &target, &away);
+        _ = try core.routing.upsertContact(&target, &remote);
+        try std.testing.expect(controller.onFailure(&core, probe.call.handle, now_ms + 100, .expired));
+        now_ms = controller.next_start_ms.?;
+    }
+    try std.testing.expectEqual(Maintenance.probe_attempts_max + 1, probes);
+    const silent = core.peerRecord(&remote.node_id).?;
+    try std.testing.expectEqual(@as(?u64, null), silent.last_verified_ms);
+    try std.testing.expectEqual(now_ms + controller.config.reprobe_interval_ms, silent.probe_after_ms);
+}
+
+test "a dual-stack peer whose verified endpoint died is verified at its other endpoint once probed there" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const remote = try dualRecord(1);
+    const alive = test_support.endpoint(&remote);
+    var dead = alive;
+    dead.address = remote.endpointFor(.ip6).?;
+    _ = try core.confirmPeer(&dead, &remote, 0);
+    test_support.installSession(&core, alive, 0x55);
+    var controller: Maintenance = undefined;
+    try controller.init(0, .{ .probe_interval_ms = 10, .stale_after_ms = 10, .retry_interval_ms = 5, .reprobe_interval_ms = 1_000 }, .dual);
+    defer controller.cancel(&core);
+    var out: [1_280]u8 = undefined;
+    var now_ms: u64 = 10;
+    for (0..Maintenance.probe_attempts_max) |attempt| {
+        const probe = (try start(&controller, &core, &out, @intCast(attempt + 1), now_ms)).?;
+        try std.testing.expectEqual(dead, probe.peer);
+        _ = try core.routing.upsertContact(&alive, &remote);
+        try std.testing.expectEqual(dead, core.peerRecord(&remote.node_id).?.peer);
+        try std.testing.expect(controller.onFailure(&core, probe.call.handle, now_ms + 100, .expired));
+        now_ms = controller.next_start_ms.?;
+    }
+    const lost = core.peerRecord(&remote.node_id).?;
+    try std.testing.expectEqual(dead, lost.peer);
+    try std.testing.expectEqual(@as(?u64, null), lost.last_verified_ms);
+
+    _ = try core.routing.upsertContact(&alive, &remote);
+    try std.testing.expectEqual(alive, core.peerRecord(&remote.node_id).?.peer);
+    try std.testing.expect((try start(&controller, &core, &out, 8, lost.probe_after_ms - 100)) == null);
+    const ping_id = try message.RequestId.init(&.{9});
+    const probe = (try controller.startNext(&core, &out, ping_id, lost.probe_after_ms, &sealEntropy(9))).?;
+    try std.testing.expectEqual(alive, probe.peer);
+    const pong = message.Message{ .pong = .{
+        .request_id = ping_id,
+        .enr_sequence = 1,
+        .recipient_ip = .{ .ip4 = .{ 203, 1, 1, 1 } },
+        .recipient_port = 9_001,
+    } };
+    try respond(&core, &controller, &remote, &pong, lost.probe_after_ms + 1, 20);
+    const back = core.peerRecord(&remote.node_id).?;
+    try std.testing.expectEqual(alive, back.peer);
+    try std.testing.expectEqual(@as(?u64, lost.probe_after_ms + 1), back.last_verified_ms);
+}
+
 test "maintenance replaces an expired incumbent but preserves later authenticated liveness" {
     const Pair = @import("transport_test_support.zig").Pair;
     for ([_]bool{ false, true }) |authenticated_later| {
