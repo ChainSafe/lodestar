@@ -80,7 +80,9 @@ function fixture() {
     blockImported: vi.fn(),
     dropQueuedGossip: vi.fn(),
     reportPeer: vi.fn(),
-    limits: {peerCapacity: 64, incomingCapacity: 32, publicationMaxWaitMs: 12000},
+    limits: {peerCapacity: 64, incomingCapacity: 32, publicationMaxWaitMs: 12000, seacast: false},
+    seacastBlockInstalled: vi.fn<NativeNetwork["seacastBlockInstalled"]>(async () => {}),
+    seacastBlockRemoved: vi.fn<NativeNetwork["seacastBlockRemoved"]>(async () => {}),
     waitForPublicationCapacity: vi.fn<NativeNetwork["waitForPublicationCapacity"]>(),
   };
   const gossip = new NativeGossip(network, config, defaultNetworkOptions, vi.fn(), new NativePeerReports(network));
@@ -100,6 +102,7 @@ function message(type: GossipType.beacon_attestation | GossipType.voluntary_exit
     connection: {index: 0, generation: 1},
     endpoint: null,
     peerId: "peer",
+    decoded: false,
     topic: stringifyGossipTopic(config, attestation ? {type, boundary, subnet: 3} : {type, boundary}),
     id: new Uint8Array(20).fill(id),
     data: attestation ? new Uint8Array(8) : ssz.phase0.SignedVoluntaryExit.serialize(exit),

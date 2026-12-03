@@ -74,6 +74,9 @@ pub const Cell = struct {
     /// order, never replacement age or the absolute deadline.
     order: u64 = 0,
     handle: native.Gossipsub.ValidationHandle = undefined,
+    /// Set for a message decoded from SEACAST chunks: it has no `source`, `handle` is
+    /// `ValidationHandle.none`, and its completion goes to the binding under this token.
+    body: ?native.Gossipsub.BodyToken = null,
     identity: PeerId = undefined,
     source: ?Source = null,
     connection: Engine.Handle = undefined,
@@ -104,7 +107,7 @@ pub const Cell = struct {
     completion: Completion = .cancelled,
 
     pub fn replaceable(self: *const Cell) bool {
-        if (self.executing or self.retired) return false;
+        if (self.executing or self.retired or self.body != null) return false;
         return switch (self.state) {
             .queued, .needs_check, .checking, .waiting => true,
             else => false,
@@ -157,6 +160,7 @@ pub const Batch = struct {
 const GossipProcessor = @This();
 
 pub const admit = @import("admission.zig").admit;
+pub const admitDecoded = @import("admission.zig").admitDecoded;
 
 pub fn fork(self: *const GossipProcessor, digest: [4]u8) ?ForkSeq {
     for (self.forks[0..self.fork_count]) |entry| if (std.mem.eql(u8, &entry.digest, &digest)) return entry.fork;
@@ -308,6 +312,7 @@ pub fn capture(self: *GossipProcessor, message: *const native.Gossipsub.MessageE
         .fork_digest = canonical.digest,
         .deneb = deneb,
         .handle = message.handle,
+        .body = message.body,
         .identity = message.identity,
         .source = message.source,
         .connection = message.peer,

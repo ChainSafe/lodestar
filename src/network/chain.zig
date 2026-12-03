@@ -11,6 +11,7 @@ const capabilities = @import("capabilities.zig");
 const ForkEntry = @import("types.zig").ForkEntry;
 const gossipsub_constants = @import("gossipsub/constants.zig");
 const meshsub = @import("gossipsub/protocol.zig");
+const seacast_payload = @import("seacast").eth.payload;
 
 pub const boundary_max = topics.boundary_max;
 pub const Boundary = struct { epoch: u64, fork: config.ForkSeq, digest: [4]u8, version: [4]u8 };
@@ -29,7 +30,18 @@ pub const Config = struct {
     custody_requirement: u16,
     serve_light_clients: bool,
 
+    pub const Features = struct {
+        serve_light_clients: bool,
+        /// Adds the execution payload segment topic to every boundary that has the payload's.
+        seacast: bool = false,
+    };
+
     pub fn init(cfg: *const config.BeaconConfig, serve_light_clients: bool) !Config {
+        return initWith(cfg, .{ .serve_light_clients = serve_light_clients });
+    }
+
+    pub fn initWith(cfg: *const config.BeaconConfig, features: Features) !Config {
+        const serve_light_clients = features.serve_light_clients;
         const chain = &cfg.chain;
         if (chain.PRESET_BASE != preset.active_preset or chain.BLOB_SCHEDULE.len > boundary_max - config.ForkSeq.count or
             chain.MAX_PAYLOAD_SIZE == 0 or chain.MAX_PAYLOAD_SIZE > gossipsub_constants.MAX_PAYLOAD_SIZE or
@@ -73,7 +85,7 @@ pub const Config = struct {
                 if (std.mem.eql(u8, &prior.digest, &digest)) return error.InvalidNetworkChain;
             }
             result.forks[result.boundary_count] = .{ .fork = fork.fork_seq, .digest = digest };
-            result.topics[result.boundary_count] = try topicBoundary(cfg, fork.fork_seq, digest, epoch);
+            result.topics[result.boundary_count] = try topicBoundary(cfg, fork.fork_seq, digest, epoch, features.seacast);
             result.topics[result.boundary_count].fork = fork.fork_seq;
             result.topics[result.boundary_count].epoch = epoch;
             result.boundary_count += 1;
@@ -107,6 +119,13 @@ pub const Config = struct {
             }
             if (demand > gossipsub_constants.topics_cap) return error.UnsupportedTopicOverlap;
         }
+    }
+
+    pub fn hasSegmentTopic(self: *const Config) bool {
+        for (self.topics[0..self.boundary_count]) |*boundary| {
+            if (boundary.rules[@backingInt(topics.Kind.execution_payload_segment)].count > 0) return true;
+        }
+        return false;
     }
 
     pub fn requestPolicy(self: *const Config) policy.Config {
@@ -154,7 +173,7 @@ fn rule(comptime T: type, count: u64, payload_max: u64) !topics.Rule {
     return .{ .count = @intCast(count), .ssz_min = minimum, .ssz_max = @intCast(maximum) };
 }
 
-fn topicBoundary(cfg: *const config.BeaconConfig, fork: config.ForkSeq, digest: [4]u8, epoch: u64) !topics.Boundary {
+fn topicBoundary(cfg: *const config.BeaconConfig, fork: config.ForkSeq, digest: [4]u8, epoch: u64, seacast: bool) !topics.Boundary {
     var result: topics.Boundary = .{ .digest = digest };
     const chain = &cfg.chain;
     const max = chain.MAX_PAYLOAD_SIZE;
@@ -178,6 +197,10 @@ fn topicBoundary(cfg: *const config.BeaconConfig, fork: config.ForkSeq, digest: 
             if (comptime selected.gte(.heze)) r[@backingInt(topics.Kind.inclusion_list)] = try rule(types.SignedInclusionList, 1, @min(max, preset.preset.MAX_SIGNED_INCLUSION_LIST_SIZE));
             if (comptime selected.gte(.gloas)) {
                 r[@backingInt(topics.Kind.execution_payload)] = try rule(types.SignedExecutionPayloadEnvelope, 1, max);
+                if (seacast) {
+                    if (max < seacast_payload.max_frame_bytes) return error.InvalidNetworkChain;
+                    r[@backingInt(topics.Kind.execution_payload_segment)] = .{ .count = 1, .ssz_min = seacast_payload.chunk_fixed, .ssz_max = seacast_payload.max_frame_bytes };
+                }
                 r[@backingInt(topics.Kind.payload_attestation_message)] = try rule(types.PayloadAttestationMessage, 1, max);
                 r[@backingInt(topics.Kind.execution_payload_bid)] = try rule(types.SignedExecutionPayloadBid, 1, @min(max, preset.preset.MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE));
                 r[@backingInt(topics.Kind.proposer_preferences)] = try rule(types.SignedProposerPreferences, 1, max);

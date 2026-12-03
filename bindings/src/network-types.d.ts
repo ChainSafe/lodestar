@@ -69,7 +69,7 @@ export interface NativeGossipDependencyCheck {
   handle: NativeGossipHandle;
   root: Uint8Array;
   slot: bigint;
-  peerId: PeerIdStr;
+  peerId: PeerIdStr | null;
   topic: string;
 }
 
@@ -78,7 +78,8 @@ export interface NativeGossipMessage {
   attestationData: string | null;
   slot: bigint | null;
   handle: NativeGossipHandle;
-  peerId: PeerIdStr;
+  peerId: PeerIdStr | null;
+  decoded: boolean;
   connection: NativeConnection;
   topic: string;
   id: Uint8Array;

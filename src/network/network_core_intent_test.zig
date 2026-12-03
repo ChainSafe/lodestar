@@ -147,6 +147,7 @@ const BoundaryUnion = struct {
                 const kind: topic_mod.Kind = @fromBackingInt(@intCast(k));
                 const count: u16 = switch (kind) {
                     .data_column_sidecar => columns,
+                    .execution_payload_segment => 0,
                     else => kind.countMax(),
                 };
                 entry.lengths[k] = @intCast((count + 7) / 8);

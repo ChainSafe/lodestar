@@ -71,6 +71,9 @@ pub fn identity(env: napi.Env, value: *const r.Identity) !Value {
     return object;
 }
 
+/// The largest slot the host names: the JavaScript safe integer.
+const slot_max: u64 = 9007199254740991;
+
 fn parseAddresses(value: Value, input: *commands.Dial) !void {
     input.address_count = @intCast(try decode.array(value, 2));
     if (input.address_count == 0) return error.InvalidNetworkConfig;
@@ -131,6 +134,16 @@ pub fn submit(env: napi.Env, runtime: *Runtime, comptime command: commands.Comma
             }
         },
         .removeDirectPeer => operation.input.removeDirectPeer = try decode.peerIdFrom(args[0]),
+        .seacastBlockInstalled => {
+            const slot = try decode.bigint(args[1]);
+            if (slot > slot_max) return error.InvalidNetworkInteger;
+            operation.input.seacastBlockInstalled = .{
+                .root = try decode.fixed(32, args[0]),
+                .slot = slot,
+                .commitment = if (try args[2].typeof() == .null) .none else .{ .group_id = try decode.fixed(32, args[2]) },
+            };
+        },
+        .seacastBlockRemoved => operation.input.seacastBlockRemoved = try decode.fixed(32, args[0]),
     }
     const promise = try operation.promise.init(env);
     try runtime.queueCommand(token);

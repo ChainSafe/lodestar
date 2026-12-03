@@ -8,12 +8,14 @@ const Outbox = @import("outbox.zig").Outbox;
 const options_mod = @import("options.zig");
 const delivery = @import("delivery.zig");
 
-pub const TimeoutReason = enum { active_send, subscriptions, receive_frame, send_queue };
+pub const TimeoutReason = enum { active_send, subscriptions, receive_frame, send_queue, seacast_entry };
 
 pub const ActiveRpc = struct {
     completed_ms: ?u64 = null,
     reader: protobuf.RpcReader,
     ihave_allowed: ?bool = null,
+    /// The SEACAST binding was given a part of this RPC.
+    seacast: bool = false,
     item: ?protobuf.RpcReader.ItemRange = null,
     pub fn consumeItem(self: *ActiveRpc) void {
         self.item = null;
@@ -50,9 +52,10 @@ pub const PeerIo = struct {
         const gossip = critical + options.critical_bytes;
         const body = gossip + options.control_bytes + 10;
         const unread = body + options.body_buffer_bytes;
-        return .{ .tx = .{ .active_send_timeout_ms = options.active_send_timeout_ms, .queue_timeout_ms = options.tx_timeout_ms, .data = .{ .pool = deliveries }, .control = .{ .bytes = bytes[0..critical] }, .critical = .{ .bytes = bytes[critical..gossip] }, .gossip = bytes[gossip..body] }, .body = bytes[body..unread], .unread = bytes[unread..] };
+        return .{ .seacast_ids = options.seacast != null, .tx = .{ .active_send_timeout_ms = options.active_send_timeout_ms, .queue_timeout_ms = options.tx_timeout_ms, .data = .{ .pool = deliveries }, .control = .{ .bytes = bytes[0..critical] }, .critical = .{ .bytes = bytes[critical..gossip] }, .gossip = bytes[gossip..body] }, .body = bytes[body..unread], .unread = bytes[unread..] };
     }
 
+    seacast_ids: bool = false,
     write_first: bool = false,
     write_zero: u64 = 0,
     write_budget_deferred: u64 = 0,
@@ -76,7 +79,7 @@ pub const PeerIo = struct {
     pub fn startSession(self: *PeerIo) void {
         assert(self.overflow.pages == 0 and self.rpc == null);
         self.tx.startSession();
-        self.* = .{ .tx = self.tx, .body = self.body, .unread = self.unread, .rx_ready = false };
+        self.* = .{ .seacast_ids = self.seacast_ids, .tx = self.tx, .body = self.body, .unread = self.unread, .rx_ready = false };
     }
 
     pub fn feedUnread(self: *PeerIo, pool: *receive.ReceivePool, limit: usize, now_ms: u64) (frame.Error || error{ReceiveCapacity})!struct { consumed: usize, complete: bool } {
@@ -106,18 +109,22 @@ pub const PeerIo = struct {
             self.unread_start += consumed;
         }
         const complete = self.reader.declared != null and self.reader.filled == self.reader.declared.?;
-        if (complete and !self.discarding) self.rpc = .{ .completed_ms = now_ms, .reader = protobuf.RpcReader.initView(.{
-            .prefix = self.body[0..@min(self.reader.filled, self.body.len)],
-            .pool = pool,
-            .first = self.overflow.first,
-            .len = self.reader.filled,
-        }) };
+        if (complete and !self.discarding) {
+            self.rpc = .{ .completed_ms = now_ms, .reader = protobuf.RpcReader.initView(.{
+                .prefix = self.body[0..@min(self.reader.filled, self.body.len)],
+                .pool = pool,
+                .first = self.overflow.first,
+                .len = self.reader.filled,
+            }) };
+            self.rpc.?.reader.validator.seacast_ids = self.seacast_ids;
+        }
         return .{ .consumed = consumed, .complete = complete };
     }
 
     pub fn startRpc(self: *PeerIo, bytes: []const u8) void {
         assert(self.rpc == null);
         self.rpc = .{ .reader = protobuf.RpcReader.init(bytes) };
+        self.rpc.?.reader.validator.seacast_ids = self.seacast_ids;
     }
 
     pub fn finishFrame(self: *PeerIo) void {
@@ -146,6 +153,7 @@ pub const PeerIo = struct {
             result.values[@backingInt(TimeoutReason.send_queue)] = since +| options.tx_timeout_ms;
         }
         result.values[@backingInt(TimeoutReason.active_send)] = self.tx.active_deadline_ms;
+        result.values[@backingInt(TimeoutReason.seacast_entry)] = self.tx.seacast_deadline_ms;
         return result;
     }
 };

@@ -1,0 +1,553 @@
+//! The heartbeat, its upkeep and its gossip (seacast.md 4.8, seacast-lite.md 6.4).
+//!
+//! The heartbeat's timer only begins a pass of the upkeep; `advance` runs the pass in steps within
+//! its budget, each step keeping its place in the table it walks (rule R9). A heartbeat that fires
+//! while a pass runs is followed by another pass, so under load the passes are fewer than the
+//! heartbeats and what lives in heartbeats lives longer.
+
+const std = @import("std");
+const assert = std.debug.assert;
+
+const Bitmap = @import("bitmap.zig").Bitmap;
+const max_bitmap_bits = @import("bitmap.zig").max_bitmap_bits;
+const collections = @import("collections.zig");
+const InlineVec = collections.InlineVec;
+const charge = collections.charge;
+const rng_mod = @import("rng.zig");
+const state = @import("state.zig");
+const Group = state.Group;
+const GroupBitmap = state.GroupBitmap;
+const PairKey = state.PairKey;
+const Tie = @import("groups.zig").Tie;
+const TieKey = @import("groups.zig").TieKey;
+const Pairs = state.Pairs;
+const types = @import("types.zig");
+const Ask = types.Ask;
+const Colour = types.Colour;
+const GroupId = types.GroupId;
+const PeerId = types.PeerId;
+const Timestamp = types.Timestamp;
+
+pub const Upkeep = struct {
+    /// The passes begun: what lives in heartbeats is kept with the pass it lapses at.
+    beat: u32 = 0,
+    active: bool = false,
+    /// A heartbeat fired while the pass ran.
+    due: bool = false,
+    step: Step = .counters,
+    entered: bool = false,
+    /// Where `expireGroups` is.
+    groups_phase: u8 = 0,
+    type_index: usize = 0,
+    family_index: usize = 0,
+    colour: Colour = 0,
+    /// A tie's indices were more than the budget had: `dropStaleTies` runs again.
+    cut: bool = false,
+    /// This pass looks the offers through for the groups whose asks found no place to wait in
+    /// (`Node.held_lost`).
+    recover: bool = false,
+
+    pub const Step = enum {
+        counters,
+        held,
+        standing,
+        groups,
+        pairs,
+        sampled_from,
+        named,
+        wanted_groups,
+        tried,
+        reserved,
+        kept_parks,
+        unwanted,
+        ties,
+        duties,
+        backoff,
+        relations,
+        gossip,
+    };
+
+    const step_count = @typeInfo(Step).@"enum".field_names.len;
+};
+
+/// Where a peer that entered a relation we push in stands with being told what this node holds: by
+/// the next pass, by the pass that runs, or once its writer has room. A row of peers each, so no
+/// insert is refused.
+pub const JoinStage = enum { entered, telling, unserved };
+
+pub fn Methods(comptime Self: type) type {
+    return struct {
+        const Catalog = Self.Catalog;
+        const D = Self.D;
+
+        /// `on_heartbeat` (seacast.md 4.8): the upkeep begins, or follows the pass still running.
+        pub fn onHeartbeat(self: *Self) void {
+            if (self.upkeep.active) {
+                self.upkeep.due = true;
+                return;
+            }
+            begin(self);
+        }
+
+        fn begin(self: *Self) void {
+            const pass = &self.upkeep;
+            assert(!pass.active);
+            pass.beat +|= 1;
+            pass.active = true;
+            pass.due = false;
+            pass.step = .counters;
+            pass.entered = false;
+            self.gossip_history.gossipGroupBits(&self.gossip_batch.buf[0]);
+            self.gossip_history.shift();
+        }
+
+        /// A unit of `budget` a table entry seen or a message made.
+        pub fn runUpkeep(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) void {
+            const pass = &self.upkeep;
+            for (0..2 * Upkeep.step_count) |_| {
+                if (!pass.active or budget.* == 0) return;
+                if (!runStep(self, pass.step, budget, now, catalog)) return;
+                pass.entered = false;
+                const next = @backingInt(pass.step) + 1;
+                if (next < Upkeep.step_count) {
+                    pass.step = @fromBackingInt(@intCast(next));
+                    continue;
+                }
+                pass.active = false;
+                if (pass.due) begin(self);
+            }
+        }
+
+        /// `true` when the step has seen all it walks.
+        fn runStep(self: *Self, step: Upkeep.Step, budget: *u32, now: Timestamp, catalog: Catalog) bool {
+            switch (step) {
+                .counters => {
+                    charge(budget, 1 + self.accounts.recs.capacity() / 8);
+                    // What a node may be served, may say and may have asked of it in a heartbeat is
+                    // its account's: a new connection renews none of it.
+                    self.accounts.resetBeat();
+                    return true;
+                },
+                .held => return recoverHeld(self, budget),
+                .standing => return self.serveStandingStep(.periodic, budget, now, catalog),
+                .groups => return self.expireGroups(now, budget),
+                .ties => return dropStaleTies(self, budget, now, catalog),
+                .duties => return rearmDuties(self, budget, now, catalog),
+                .backoff => {
+                    const Step = struct {
+                        fn keep(at: Timestamp, _: *const @FieldType(Self, "backoff").Key, until: *Timestamp) bool {
+                            return until.* > at;
+                        }
+                    };
+                    return self.backoff.sweep(.periodic, budget, now, Step.keep);
+                },
+                .relations => return maintain(self, budget, now, catalog),
+                .gossip => {
+                    pickGossip(self, budget, now);
+                    return true;
+                },
+                else => return expireTable(self, step, now, budget, catalog),
+            }
+        }
+
+        /// A group's asks were due with no record to say so (`holdGroup`): every group with an
+        /// offer listed and no record is given one, and `rearmDuties` takes its asks up. One with
+        /// no room for a record has the node say so again.
+        fn recoverHeld(self: *Self, budget: *u32) bool {
+            const pass = &self.upkeep;
+            if (!pass.entered) {
+                pass.entered = true;
+                pass.recover = self.held_lost;
+                self.held_lost = false;
+            }
+            if (!pass.recover) return true;
+            const Step = struct {
+                fn keep(node: *Self, ask: *const Ask, _: *@FieldType(Self, "offers").Value) bool {
+                    if (node.groups.get(&ask.group) != null or node.ended(&ask.group)) return true;
+                    if (node.groups.rec(ask.group)) |record| {
+                        record.asks_held = true;
+                    } else |_| node.held_lost = true;
+                    return true;
+                }
+            };
+            if (!self.offers.sweep(.periodic, budget, self, Step.keep)) return false;
+            self.upkeep.recover = false;
+            return true;
+        }
+
+        /// `drop_stale_waits` (seacast-lite.md 4.2): drops the ties on a group that has no state
+        /// and that its sender no longer names. A tie on a group with state goes at its expiry.
+        fn dropStaleTies(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
+            const Step = struct {
+                node: *Self,
+                budget: *u32,
+                now: Timestamp,
+                catalog: Catalog,
+
+                fn keep(step: *const @This(), key: *const TieKey, held: *Tie) bool {
+                    const node = step.node;
+                    if (node.named.containsKey(.{ key[0], key[1] }) or node.groups.get(&key[1]) != null) return true;
+                    // What a closed peer or an ended group left is the reclaim pass's.
+                    if (!node.slots.contains(key[0]) or node.expired(&key[1])) return true;
+                    if (!node.dropTie(key, held, false, step.budget, step.now, step.catalog)) {
+                        node.upkeep.cut = true;
+                        return true;
+                    }
+                    node.tieLapsed(key, held, step.now);
+                    node.endTie(key);
+                    return false;
+                }
+            };
+            const step: Step = .{ .node = self, .budget = budget, .now = now, .catalog = catalog };
+            if (!self.tied.sweep(.periodic, budget, &step, Step.keep)) return false;
+            const done = !self.upkeep.cut;
+            self.upkeep.cut = false;
+            return done;
+        }
+
+        /// Arms again a duty whose time is on record and whose timer is not, the timers having had
+        /// no room, and takes up again a group at `K` whose claim had no room.
+        fn rearmDuties(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
+            const Step = struct {
+                node: *Self,
+                now: Timestamp,
+                catalog: Catalog,
+
+                fn visit(step: @This(), group: *const GroupId, record: *Group) void {
+                    const node = step.node;
+                    if (record.asks_held and record.ended_until == null) {
+                        record.asks_held = false;
+                        node.retryGroup(group.*, record);
+                    }
+                    if (record.import_next != null and record.ended_until == null) _ = node.busy.insert(group.*) catch {};
+                    if (record.ready) step.node.checkCompletion(group.*, step.now, step.catalog);
+                    const at = record.reconsider_at orelse return;
+                    if (record.reconsider_timer != null or record.ended_until != null) return;
+                    step.node.armRecord(group.*, record, at, step.now) catch {};
+                }
+            };
+            const step: Step = .{ .node = self, .now = now, .catalog = catalog };
+            return self.groups.sweep(.periodic, budget, step, Step.visit);
+        }
+
+        /// `maintain_relations` for every type whose relations the node keeps, a family and colour
+        /// a unit.
+        fn maintain(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) bool {
+            const pass = &self.upkeep;
+            if (!pass.entered) {
+                pass.entered = true;
+                pass.type_index = 0;
+                pass.family_index = 0;
+                pass.colour = 0;
+                assertRelationKeys(self, catalog);
+            }
+            const joined = D.joinedTypes(catalog);
+            const rounds = budget.*;
+            for (0..rounds) |_| {
+                if (pass.type_index >= joined.len) return true;
+                if (budget.* == 0) return false;
+                const t = joined[pass.type_index];
+                const params = D.params(catalog, t).?;
+                const families = D.familiesWithDuty(catalog, t);
+                if (!self.keepsRelations(t, catalog) or pass.family_index >= families.len or pass.colour >= params.m) {
+                    pass.type_index += 1;
+                    pass.family_index = 0;
+                    pass.colour = 0;
+                    charge(budget, 1);
+                    continue;
+                }
+                self.maintainRelation(t, families.constSlice()[pass.family_index], pass.colour, now, catalog);
+                charge(budget, 1 + self.peers.len);
+                pass.colour += 1;
+                if (pass.colour < params.m) continue;
+                pass.colour = 0;
+                pass.family_index += 1;
+            }
+            return pass.type_index >= joined.len;
+        }
+
+        /// The relations a direction may hold are within its table: the host's part of what bounds
+        /// a walk over them (rule R9). Asserted when a peer connects and at every upkeep, so that
+        /// no peer's frame is the first to find it out.
+        pub fn assertRelationKeys(self: *const Self, catalog: Catalog) void {
+            var keys: usize = 0;
+            for (D.joinedTypes(catalog)) |t| {
+                const params = D.params(catalog, t).?;
+                keys +|= D.families(catalog, t).len *| @as(usize, params.m);
+            }
+            assert(keys <= self.config.capacities.max_relation_keys);
+        }
+
+        /// `on_mesh_join` (seacast-lite.md 5.4): tells the peers that entered a relation we push in
+        /// what this node holds of the relation's colours that they were not offered. A pass of its
+        /// own, in steps, for those that had entered when it began: however many enter, and however
+        /// often, the groups are walked once a pass (rule R9). A peer with no room for an offer is
+        /// told the rest once its writer has taken everything (`joinsDrained`).
+        pub fn announceJoins(self: *Self, budget: *u32, catalog: Catalog) void {
+            if (budget.* == 0) return;
+            if (!self.joins_pass) {
+                self.peer_scratch.clear();
+                var entered = self.joins.iterator(.entered);
+                while (entered.next()) |peer| self.peer_scratch.push(peer) catch unreachable;
+                if (self.peer_scratch.isEmpty()) return;
+                self.joins.removeKey(.entered);
+                for (self.peer_scratch.constSlice()) |peer| self.joins.insert(.telling, peer) catch unreachable;
+                self.joins_pass = true;
+            }
+            const Step = struct {
+                node: *Self,
+                budget: *u32,
+                catalog: Catalog,
+
+                fn visit(step: @This(), group: *const GroupId, record: *Group) void {
+                    const node = step.node;
+                    if (!record.isOpen() or record.state == .invalid or node.expired(group)) return;
+                    const t = group.type_id;
+                    const params = D.params(step.catalog, t) orelse return;
+                    const mine = (node.groups.bits(group, .mine) orelse return).finite() orelse return;
+                    const fam = D.family(step.catalog, group);
+                    const colours: u32 = @max(1, params.m);
+                    var cost: usize = 0;
+                    var telling = node.joins.iterator(.telling);
+                    while (telling.next()) |peer| {
+                        cost += 1 + colours / 8;
+                        var held: Bitmap = .empty;
+                        for (0..@min(colours, max_bitmap_bits)) |c| {
+                            if (!node.inSet(.{ .out = .{ t, fam, @intCast(c) } }, peer)) continue;
+                            var index: u32 = @intCast(c);
+                            while (index < max_bitmap_bits) : (index += colours) {
+                                if (mine.has(index) and node.chunks.containsKey(.{ group.*, index })) held.set(index);
+                            }
+                            cost += max_bitmap_bits / colours / 8;
+                        }
+                        const told = node.pairs.offeredTo(.{ peer, group.* }) orelse Bitmap.empty;
+                        if (node.announceServed(peer, group.*, held.andNot(&told), step.catalog)) continue;
+                        node.joins.insert(.unserved, peer) catch unreachable;
+                    }
+                    charge(step.budget, cost);
+                }
+            };
+            const step: Step = .{ .node = self, .budget = budget, .catalog = catalog };
+            if (!self.groups.sweep(.prompt, budget, step, Step.visit)) return;
+            self.joins.removeKey(.telling);
+            self.joins_pass = false;
+        }
+
+        /// `peer`'s writer has taken everything it had: what a join's announcement could not
+        /// offer it has room now.
+        pub fn joinsDrained(self: *Self, peer: PeerId) void {
+            if (self.joins.remove(.unserved, peer)) self.joins.insert(.entered, peer) catch unreachable;
+        }
+
+        /// Picks who is told the heartbeat's gossip (seacast.md 4.8): of the links in no relation
+        /// with this node, `D_LAZY` or the gossip factor's share, whichever is more.
+        fn pickGossip(self: *Self, budget: *u32, now: Timestamp) void {
+            charge(budget, 1 + self.slots.capacity() / 8);
+            self.pace_queue.clear();
+            self.pace_at = now;
+            if (self.gossip_batch.buf[0].isEmpty()) return;
+            self.peer_scratch.clear();
+            for (0..self.linked.width()) |w| {
+                var joined: u64 = 0;
+                var types_linked = self.linked.keys();
+                while (types_linked.next()) |t| joined |= self.linked.word(t.*, w);
+                const related = self.relatedWord(w);
+                var eligible = collections.wordBits(w, joined & ~related & self.slots.live_words[w]);
+                while (eligible.next()) |q| self.peer_scratch.push(q) catch unreachable;
+            }
+            const eligible = self.peer_scratch.slice();
+            const share = eligible.len * self.config.gossip_factor_percent / 100;
+            const told = @min(eligible.len, @max(self.config.d_lazy, share));
+            rng_mod.sampleInPlace(&self.rng, PeerId, eligible, told);
+            for (eligible[0..told]) |q| self.pace_queue.pushBack(self.slots.stamp(q)) catch break;
+            armPace(self, now);
+        }
+
+        fn armPace(self: *Self, now: Timestamp) void {
+            if (self.pace_queue.isEmpty() or self.pace_timer != null) return;
+            self.pace_timer = self.timers.armReserved(now +| self.config.heartbeat / 16, .pace_tick);
+        }
+
+        /// `on_pace_tick` (seacast-lite.md 6.4): tells the next of those picked that is still
+        /// connected; none once the pick is a heartbeat old. The tick's timer has fired and
+        /// `pace_timer` is null.
+        pub fn onPaceTick(self: *Self, now: Timestamp, catalog: Catalog) void {
+            assert(self.pace_timer == null);
+            if (now -| self.pace_at >= self.config.heartbeat) self.pace_queue.clear();
+            for (0..self.pace_queue.len) |_| {
+                const peer = self.slots.resolve(self.pace_queue.popFront().?) orelse continue;
+                self.sendGossip(peer, self.gossip_batch.buf[0].constSlice(), catalog);
+                break;
+            }
+            armPace(self, now);
+        }
+
+        /// `send_gossip(q, ids)`, of the types whose chunks are gossiped.
+        pub fn sendGossip(self: *Self, peer: PeerId, group_bits: []const GroupBitmap, catalog: Catalog) void {
+            assert(group_bits.len <= state.max_gossip_groups);
+            for (group_bits) |*item| {
+                if (self.expired(&item.group)) continue;
+                const params = D.params(catalog, item.group.type_id) orelse continue;
+                if (params.announce_extra == .sample) self.announce(peer, item.group, item.bits, catalog);
+            }
+        }
+
+        /// Drops what ran out of its heartbeats or of its time (seacast-lite.md 8.1), a table a
+        /// step.
+        fn expireTable(self: *Self, table: Upkeep.Step, now: Timestamp, budget: *u32, catalog: Catalog) bool {
+            const Context = struct {
+                node: *Self,
+                now: Timestamp,
+                budget: *u32,
+                catalog: Catalog,
+            };
+            const context: Context = .{ .node = self, .now = now, .budget = budget, .catalog = catalog };
+            switch (table) {
+                .pairs => return expirePairs(self, now, budget),
+                .sampled_from => {
+                    const Step = struct {
+                        fn keep(at: Timestamp, _: *const @FieldType(Self, "sampled_from").Key, until: *Timestamp) bool {
+                            return until.* > at;
+                        }
+                    };
+                    return self.sampled_from.sweep(.periodic, budget, now, Step.keep);
+                },
+                .named => {
+                    const Step = struct {
+                        fn keep(ctx: Context, key: *const PairKey, until: *u32) bool {
+                            if (until.* > ctx.node.upkeep.beat) return true;
+                            ctx.node.releaseNamed(key[0], &key[1]);
+                            return false;
+                        }
+                    };
+                    return self.named.sweep(.periodic, budget, context, Step.keep);
+                },
+                .wanted_groups => {
+                    // `release_wanted_groups` (seacast.md 4.5): a WANT place past its lifetime goes
+                    // with the asker's standing requests, route marks and interest bits for the
+                    // group.
+                    const Step = struct {
+                        fn keep(ctx: Context, key: *const PairKey, until: *Timestamp) bool {
+                            if (until.* > ctx.now) return true;
+                            const node = ctx.node;
+                            const peer = key[0];
+                            const group = key[1];
+                            node.accounts.release(peer, .wanted);
+                            node.pairs.clearWantP(key.*);
+                            const indices: u32 = if (D.params(ctx.catalog, group.type_id)) |params|
+                                @min(params.max_indices, max_bitmap_bits)
+                            else
+                                max_bitmap_bits;
+                            for (0..indices) |index| {
+                                _ = node.removeCharged(.standing, group, @intCast(index), peer);
+                                _ = node.removeCharged(.routed_standing, group, @intCast(index), peer);
+                            }
+                            charge(ctx.budget, indices / 8);
+                            return false;
+                        }
+                    };
+                    return self.wanted_groups.sweep(.periodic, budget, context, Step.keep);
+                },
+                .tried => {
+                    // `tried`, and `asked_parked` with it, live as long as
+                    // an offer does.
+                    const Step = struct {
+                        fn keep(ctx: Context, ask: Ask, peer: PeerId, at: *Timestamp) bool {
+                            if (at.* >= ctx.now -| ctx.node.config.offer_ttl) return true;
+                            _ = ctx.node.asked_parked.remove(.{ ask.group, ask.index }, peer);
+                            return false;
+                        }
+                    };
+                    return self.tried.sweep(&self.accounts, .periodic, budget, context, Step.keep);
+                },
+                .reserved => {
+                    // An ask's reservation lives to its deadline, and while its promise is open: no
+                    // charge is given back under an ask that is written and not yet answered for.
+                    // One never written goes from its peer's queue with it.
+                    const Step = struct {
+                        fn keep(ctx: Context, ask: *const Ask, held: *state.Reservation) bool {
+                            const node = ctx.node;
+                            if (held.held.state == .verifying or ctx.now < held.deadline) return true;
+                            if (node.slots.resolve(held.peer)) |q| {
+                                if (held.held.state == .promised and node.promises.contains(ask.*, q)) return true;
+                                if (held.held.state == .queued) {
+                                    node.sends.cancelAsks(q, ask.group, &.singleton(ask.index));
+                                }
+                            }
+                            node.unchargeAsk(&ask.group, held);
+                            return false;
+                        }
+                    };
+                    return self.reserved.sweep(.periodic, budget, context, Step.keep);
+                },
+                .kept_parks => {
+                    const Step = struct {
+                        fn keep(ctx: Context, key: *const @FieldType(Self, "kept_parks").Key, kept: *state.Provider) bool {
+                            if (ctx.now < kept.until) return true;
+                            ctx.node.accounts.releaseNode(key[0], .parks);
+                            return false;
+                        }
+                    };
+                    return self.kept_parks.sweep(.periodic, budget, context, Step.keep);
+                },
+                .unwanted => {
+                    const Step = struct {
+                        fn keep(ctx: Context, key: *const @FieldType(Self, "unwanted").Key, until: *u32) bool {
+                            if (until.* > ctx.node.upkeep.beat) return true;
+                            ctx.node.accounts.release(key[0], .unwanted);
+                            return false;
+                        }
+                    };
+                    return self.unwanted.sweep(.periodic, budget, context, Step.keep);
+                },
+                else => unreachable,
+            }
+        }
+
+        /// `HAVE_TTL` and `PUSH_TTL` count down, and offers go `OFFER_TTL` after the announcer's
+        /// last of the group. A holding that lapses takes the peer out of the holders of what it
+        /// held and out of the group's claimants.
+        fn expirePairs(self: *Self, now: Timestamp, budget: *u32) bool {
+            const Lapsed = struct { peer: PeerId, group: GroupId, bits: Bitmap };
+            const Batch = InlineVec(Lapsed, 16);
+            const Take = struct {
+                node: *Self,
+                batch: Batch = .{},
+
+                fn expired(take: *@This(), peer: PeerId, group: GroupId, what: Pairs.Expired) void {
+                    switch (what) {
+                        .holding => |bits| {
+                            _ = take.node.claims.remove(group, peer);
+                            const held = bits.finite() orelse return;
+                            var indices = held.iterator();
+                            while (indices.next()) |index| _ = take.node.holders.remove(.{ group, index }, peer);
+                        },
+                        .offers => |bits| {
+                            take.batch.push(.{ .peer = peer, .group = group, .bits = bits }) catch unreachable;
+                        },
+                    }
+                }
+            };
+            const cutoff = now -| self.config.offer_ttl;
+            const rounds = budget.*;
+            for (0..rounds) |_| {
+                if (budget.* == 0) return false;
+                var take: Take = .{ .node = self };
+                var room = @as(u32, @intCast(@min(budget.*, Batch.capacity)));
+                const given = room;
+                const lapped = self.pairs.heartbeat(self.upkeep.beat, cutoff, &room, &take, Take.expired);
+                budget.* -= given - room;
+                // Outside the pass over the pairs, which an offer's end
+                // writes to.
+                for (take.batch.constSlice()) |*lapsed| self.dropOffers(lapsed.group, &lapsed.bits, lapsed.peer);
+                charge(budget, take.batch.len);
+                if (lapped) return true;
+            }
+            return false;
+        }
+    };
+}
+
+test {
+    _ = @import("gossip_test.zig");
+}

@@ -47,7 +47,15 @@ pub fn maintain(runtime: *Runtime, io: std.Io, tick: n.Now) !bool {
         const cell = table.get(token).?;
         if (retired_bytes > 0 and cell.input.len > batch_bytes -| retired_bytes) break;
         retired_bytes += cell.input.len;
-        switch (cell.completion) {
+        if (cell.body) |body| {
+            // A decoded SEACAST body: its verdict is the binding's, and one cancelled is released without effect.
+            const verdict: native.Gossipsub.Verdict = switch (cell.completion) {
+                .verdict => |verdict| verdict,
+                .cancelled => .ignore,
+            };
+            const applied = core.reportBody(body, verdict, tick);
+            if (cell.completion == .verdict) table.outcome(if (applied) .{ .applied = verdict } else .expired);
+        } else switch (cell.completion) {
             .verdict => |verdict| table.outcome(core.reportValidation(cell.handle, verdict, tick)),
             .cancelled => _ = core.cancelValidation(cell.handle, tick),
         }
@@ -62,7 +70,32 @@ pub const Ingress = struct {
     failure: ?anyerror = null,
 
     pub fn sink(self: *Ingress) native.Gossipsub.MessageSink {
-        return .{ .context = self, .has_capacity = hasCapacity, .admit = admit };
+        return .{ .context = self, .has_capacity = hasCapacity, .admit = admit, .deliver = deliver };
+    }
+
+    fn deliver(context: *anyopaque, decoded: *const native.Gossipsub.DecodedMessage) native.Gossipsub.Delivered {
+        const self: *Ingress = @ptrCast(@alignCast(context));
+        return self.take(decoded) catch |err| {
+            self.failure = err;
+            return .full;
+        };
+    }
+
+    /// A decoded SEACAST body enters the table as a message of its topic with no source:
+    /// no peer is charged or reported for it, and the host is told of no sender. The
+    /// cell's identity is this node's own only to fill the field.
+    fn take(self: *Ingress, decoded: *const native.Gossipsub.DecodedMessage) !native.Gossipsub.Delivered {
+        const runtime = self.runtime;
+        const clock = try sample(self.io);
+        const received_at = try projectWall(decoded.admitted_ms, clock);
+        runtime.lock();
+        defer runtime.unlock();
+        if (runtime.bridge.stop or self.failure != null) return .full;
+        const table = if (runtime.bridge.gossip) |*table| table else return .full;
+        const core = &runtime.owner.?.core;
+        const told = table.admitDecoded(decoded, &core.peerId(), received_at, @intCast(@max(0, try core.clock.read(core.last_now))));
+        runtime.notifyIfReadyLocked();
+        return told;
     }
 
     fn hasCapacity(context: *anyopaque, kind: native.topic.Kind, len: usize) bool {

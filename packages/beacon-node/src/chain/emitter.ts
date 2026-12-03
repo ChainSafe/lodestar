@@ -106,7 +106,8 @@ export type ChainEventData = {
   [ChainEvent.incompleteBlockInput]: {blockInput: IBlockInput; peer: PeerIdStr; source: BlockInputSource};
   [ChainEvent.incompletePayloadEnvelope]: {
     payloadInput: PayloadEnvelopeInput;
-    peer: PeerIdStr;
+    /** Undefined for an envelope rebuilt from SEACAST segments: no peer sent it. */
+    peer?: PeerIdStr;
     source: BlockInputSource;
   };
   [ChainEvent.unknownEnvelopeBlockRoot]: {rootHex: RootHex; peer?: PeerIdStr; source: BlockInputSource};

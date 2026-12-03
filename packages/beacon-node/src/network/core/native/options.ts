@@ -6,6 +6,13 @@ import {NativeNetworkError, NativeNetworkErrorCode, nativeInteger} from "./error
 export type NativeBackendOptions = {
   /** Emit bounded block and sampled column lifecycle logs. */
   traceGossip?: boolean;
+  /** Run SEACAST on the execution payload segment topic. Omitted: off. */
+  seacast?: {
+    /** The node's uplink in bits per second. */
+    uplinkBps: number;
+    /** Devnets whose bids commit no segment descriptor. */
+    devnetFirstSeenDomain?: boolean;
+  };
   receiveBudgetBytes?: number;
   initialCongestionWindowPackets?: number;
   receiveDatagramsPerTurn?: number;
@@ -46,6 +53,18 @@ export function validateNativeOptions(opts: NetworkOptions): void {
       throw new NativeNetworkError({
         code: NativeNetworkErrorCode.CONFIGURATION,
         resource: `native backend does not support ${name}=${opts[name]}; omit ${name} to use native scheduling`,
+      });
+    }
+  }
+  if (opts.native?.seacast !== undefined) {
+    optionInteger("native.seacast.uplinkBps", opts.native.seacast.uplinkBps, 1e6, 1e11);
+    // No scheduled fork's bid commits a segment descriptor: without the stand-in domain no group is authentic
+    // and every chunk would be dropped
+    if (opts.native.seacast.devnetFirstSeenDomain !== true) {
+      throw new NativeNetworkError({
+        code: NativeNetworkErrorCode.CONFIGURATION,
+        resource:
+          "native.seacast requires native.seacast.devnetFirstSeenDomain: no fork's bid commits a segment descriptor",
       });
     }
   }

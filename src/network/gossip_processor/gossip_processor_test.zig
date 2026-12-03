@@ -635,3 +635,57 @@ test "gossip processor fatal cutoff does not transfer across source generations"
     try t.expectEqualSlices(p.GossipProcessor.Token, &.{fresh}, next.tokens[0..next.len]);
     table.finish(&next);
 }
+
+test "gossip processor takes a decoded body as a sourceless message of its topic, within the kind's limits" {
+    const limits: p.limits.Limits = @splat(.{ .items = 2, .bytes = 8192 });
+    var table = try p.GossipProcessor.init(t.allocator, .{ .limits = limits, .forks = &.{.{ .digest = .{ 1, 2, 3, 4 }, .fork = .gloas }} });
+    defer table.deinit();
+    defer table.close();
+    const name = "/eth2/01020304/execution_payload/ssz_snappy";
+    var body: [800]u8 = @splat(0);
+    std.mem.writeInt(u64, body[712..720], 5, .little);
+    var identity: PeerId = undefined;
+    @memset(std.mem.asBytes(&identity), 0);
+    const token: Gossipsub.BodyToken = .{ .node = 9, .group = .{ .type_id = 1, .key = @splat(7), .index = 0 }, .generation = 3 };
+    var decoded: Gossipsub.DecodedMessage = .{ .token = token, .id = @splat(1), .canonical = topic_mod.parseCanonical(name).?, .topic = name, .bytes = &body, .admitted_ms = 10, .deadline = 110 };
+
+    try t.expectEqual(Gossipsub.Delivered.admitted, table.admitDecoded(&decoded, &identity, 1, 5));
+    const cell = &table.cells[table.expiry.head];
+    try t.expectEqual(p.limits.Kind.execution_payload, cell.kind);
+    try t.expect(cell.source == null and cell.source_charge == 0);
+    try t.expectEqual(token.generation, cell.body.?.generation);
+    try t.expectEqual(@as(u64, 110), cell.deadline);
+    try t.expectEqualStrings(name, cell.topic[0..cell.topic_len]);
+
+    // The kind's two cells, and no more: a third waits for room, and nothing is replaced for it.
+    decoded.id = @splat(2);
+    try t.expectEqual(Gossipsub.Delivered.admitted, table.admitDecoded(&decoded, &identity, 1, 5));
+    decoded.id = @splat(3);
+    try t.expectEqual(Gossipsub.Delivered.full, table.admitDecoded(&decoded, &identity, 1, 5));
+    try t.expectEqual(@as(usize, 2), table.diag.occupied);
+    try t.expectEqual(@as(u64, 1), table.refusals[@backingInt(p.limits.Kind.execution_payload)][@backingInt(p.GossipProcessor.Refusal.kind_full)]);
+
+    // One outside the slots the kind takes, of a fork the table does not know, or past its deadline, is never taken.
+    try t.expectEqual(Gossipsub.Delivered.ignored, table.admitDecoded(&decoded, &identity, 1, 100));
+    decoded.canonical.digest = .{ 9, 9, 9, 9 };
+    try t.expectEqual(Gossipsub.Delivered.ignored, table.admitDecoded(&decoded, &identity, 1, 5));
+    decoded.canonical.digest = .{ 1, 2, 3, 4 };
+    decoded.admitted_ms = 110;
+    try t.expectEqual(Gossipsub.Delivered.ignored, table.admitDecoded(&decoded, &identity, 1, 5));
+
+    // Its verdict is recorded as any message's, and one the table drops completes as cancelled.
+    table.maintain(10, 5);
+    const checks = table.claimChecks(10, 8);
+    try t.expectEqual(@as(usize, 2), checks.len);
+    try t.expect(table.classify(checks.tokens[0], true));
+    try t.expect(table.classify(checks.tokens[1], true));
+    table.dropQueued();
+    const batch = table.claim(10);
+    try t.expectEqual(@as(usize, 0), batch.len);
+    for (0..2) |_| {
+        const done = table.nextCompletion().?;
+        try t.expect(table.get(done).?.body != null and table.get(done).?.completion == .cancelled);
+        table.retire(done);
+    }
+    try t.expectEqual(@as(usize, 0), table.diag.occupied);
+}

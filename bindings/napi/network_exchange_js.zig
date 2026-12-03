@@ -100,7 +100,7 @@ fn buildResult(env: napi.Env, runtime: *Runtime, selection: *Selection) !Value {
         try check.setNamedProperty("parentBlockHash", if (view.parent_hash) |*hash| try bytes(env, hash) else try env.getNull());
         try check.setNamedProperty("root", try bytes(env, &view.root));
         try check.setNamedProperty("slot", try env.createBigintUint64(view.slot));
-        try check.setNamedProperty("peerId", try network_js.peerIdValue(env, &view.identity));
+        try check.setNamedProperty("peerId", if (view.identity) |*identity| try network_js.peerIdValue(env, identity) else try env.getNull());
         try check.setNamedProperty("topic", try env.createStringUtf8(view.topic[0..view.topic_len]));
         try checks.setElement(@intCast(i), check);
     }

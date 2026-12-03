@@ -4,7 +4,7 @@ import {peerIdFromPublicKey} from "@libp2p/peer-id";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {GossipJob, GossipMessage, NativeNetwork} from "@lodestar/native/network";
-import {ForkName} from "@lodestar/params";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {defer} from "@lodestar/utils";
 import {NativeGossipExecutor} from "../../../../src/network/core/native/executor.js";
 import {NativeGossip} from "../../../../src/network/core/native/gossip.js";
@@ -12,7 +12,8 @@ import {NativePeerReports} from "../../../../src/network/core/native/reports.js"
 import {GossipType} from "../../../../src/network/gossip/interface.js";
 import {stringifyGossipTopic} from "../../../../src/network/gossip/topic.js";
 import {defaultNetworkOptions} from "../../../../src/network/options.js";
-import {PendingGossipsubMessage} from "../../../../src/network/processor/types.js";
+import {PeerAction} from "../../../../src/network/peers/index.js";
+import {SourcedGossipsubMessage} from "../../../../src/network/processor/types.js";
 import {isPublishDuplicateError} from "../../../../src/network/util.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -23,10 +24,12 @@ const topic = stringifyGossipTopic(config, {
   boundary: {fork: ForkName.phase0, epoch: 0},
 });
 
-async function fixture(attach = true) {
+async function fixture(attach = true, seacast = false) {
   const peer = await generateKeyPair("secp256k1");
   const network = {
-    limits: {peerCapacity: 64, incomingCapacity: 32, publicationMaxWaitMs: 12000},
+    limits: {peerCapacity: 64, incomingCapacity: 32, publicationMaxWaitMs: 12000, seacast},
+    seacastBlockInstalled: vi.fn<NativeNetwork["seacastBlockInstalled"]>(async () => {}),
+    seacastBlockRemoved: vi.fn<NativeNetwork["seacastBlockRemoved"]>(async () => {}),
     waitForPublicationCapacity: vi.fn<NativeNetwork["waitForPublicationCapacity"]>(),
     publish: vi.fn<NativeNetwork["publish"]>(async () => ({
       queued: 1,
@@ -41,8 +44,8 @@ async function fixture(attach = true) {
   };
   const onError = vi.fn();
   const gossip = new NativeGossip(network, config, defaultNetworkOptions, onError, new NativePeerReports(network));
-  const pending: PendingGossipsubMessage[] = [];
-  const completions = new Map<PendingGossipsubMessage, ReturnType<typeof defer<TopicValidatorResult>>>();
+  const pending: SourcedGossipsubMessage[] = [];
+  const completions = new Map<SourcedGossipsubMessage, ReturnType<typeof defer<TopicValidatorResult>>>();
   const processor = {
     subscribeCapacity: vi.fn((_wake: () => void) => vi.fn()),
     check: vi.fn<NativeGossipExecutor["check"]>((checks) => checks.map(() => true)),
@@ -66,7 +69,7 @@ async function fixture(attach = true) {
     processor,
     pending,
     onError,
-    retire(message: PendingGossipsubMessage, result = TopicValidatorResult.Accept): void {
+    retire(message: SourcedGossipsubMessage, result = TopicValidatorResult.Accept): void {
       completions.get(message)?.resolve(result);
     },
     message(id = 1, messageTopic = topic): GossipMessage {
@@ -74,6 +77,7 @@ async function fixture(attach = true) {
         connection: {index: 0, generation: 1},
         endpoint: null,
         peerId: peerIdFromPublicKey(peer.publicKey).toString(),
+        decoded: false,
         topic: messageTopic,
         id: new Uint8Array(20).fill(id),
         data: new Uint8Array(new ArrayBuffer(64), 0, 1),
@@ -106,6 +110,50 @@ describe("native gossip host", () => {
     node.retire(node.pending[2], TopicValidatorResult.Ignore);
     expect(await validated).toEqual(["accept", "reject", "ignore"]);
     expect(node.processor.observe).toHaveBeenCalledOnce();
+  });
+
+  it("reports nobody for a message decoded from segments, and its sender for any other", async () => {
+    const node = await fixture();
+    void node.gossip.validate(job([{...node.message(1), decoded: true, peerId: null}, node.message(2)], true));
+    node.pending[0].reportPeer(PeerAction.LowToleranceError, "BadGossipPayload");
+    expect(node.network.reportPeer).not.toHaveBeenCalled();
+    node.pending[1].reportPeer(PeerAction.LowToleranceError, "BadGossipPayload");
+    expect(node.network.reportPeer).toHaveBeenCalledOnce();
+    expect(node.pending[0].propagationSource).toBeUndefined();
+    expect(node.pending[1].propagationSource).toBe(node.message(2).peerId);
+    node.retire(node.pending[0]);
+    node.retire(node.pending[1]);
+  });
+
+  it("tells SEACAST of blocks from Gloas on, with no segment commitment, only where it runs", async () => {
+    const gloas = createBeaconConfig(
+      {ELECTRA_FORK_EPOCH: 0, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 1},
+      new Uint8Array(32)
+    );
+    const root = new Uint8Array(32).fill(3);
+    for (const seacast of [false, true]) {
+      const node = await fixture(true, seacast);
+      const gossip = new NativeGossip(
+        node.network,
+        gloas,
+        defaultNetworkOptions,
+        node.onError,
+        new NativePeerReports(node.network)
+      );
+      expect(gossip.takesSegments(SLOTS_PER_EPOCH - 1)).toBe(false);
+      expect(gossip.takesSegments(SLOTS_PER_EPOCH)).toBe(seacast);
+      expect(await gossip.blockInstalled(root, SLOTS_PER_EPOCH)).toBe(true);
+      gossip.blockRemoved(root);
+      expect(node.network.seacastBlockInstalled).toHaveBeenCalledExactlyOnceWith(root, BigInt(SLOTS_PER_EPOCH), null);
+      expect(node.network.seacastBlockRemoved).toHaveBeenCalledExactlyOnceWith(root);
+      node.network.seacastBlockInstalled.mockRejectedValueOnce(new Error("NetworkCommandFull"));
+      expect(await gossip.blockInstalled(root, SLOTS_PER_EPOCH)).toBe(false);
+      expect(node.onError).toHaveBeenCalledOnce();
+      gossip.close();
+      expect(await gossip.blockInstalled(root, SLOTS_PER_EPOCH)).toBe(false);
+      expect(gossip.takesSegments(SLOTS_PER_EPOCH)).toBe(false);
+      expect(node.network.seacastBlockInstalled).toHaveBeenCalledTimes(2);
+    }
   });
 
   it("reports the executor's readiness as ordinary capacity and answers dependency checks in one call", async () => {

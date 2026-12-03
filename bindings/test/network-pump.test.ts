@@ -58,6 +58,7 @@ function message(index: number, generation = 1n): NativeGossipMessage {
     attestationData: null,
     connection: {generation: 1, index: 0},
     data: new Uint8Array(4).fill(index),
+    decoded: false,
     endpoint: null,
     handle: handle(index, generation),
     id: new Uint8Array(20).fill(index),

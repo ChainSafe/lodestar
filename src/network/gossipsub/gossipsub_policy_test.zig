@@ -20,6 +20,7 @@ test "gossip accepts a full namespace subscription transition in one RPC" {
     const policy = @import("topic_policy.zig");
     var boundary: policy.Boundary = .{ .digest = .{ 1, 2, 3, 4 } };
     for (std.enums.values(topic_mod.Kind)) |kind| {
+        if (kind == .execution_payload_segment) continue;
         boundary.rules[@backingInt(kind)] = .{ .count = kind.countMax(), .ssz_min = 1, .ssz_max = 1024 };
     }
     var g = try support.init(std.testing.allocator, .{ .random_seed = 1, .topic_policy = &.{boundary} });
@@ -29,6 +30,7 @@ test "gossip accepts a full namespace subscription transition in one RPC" {
     var writer = protobuf.Writer.init(&bytes);
     for ([_]bool{ true, false }) |subscribed| {
         for (std.enums.values(topic_mod.Kind)) |kind| {
+            if (kind == .execution_payload_segment) continue;
             for (0..kind.countMax()) |subnet| {
                 var suffix_buffer: [topic_mod.name_max_len]u8 = undefined;
                 const suffix = if (kind.countMax() == 1) @tagName(kind) else try std.fmt.bufPrint(&suffix_buffer, "{s}_{d}", .{ @tagName(kind), subnet });

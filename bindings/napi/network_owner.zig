@@ -106,9 +106,35 @@ pub fn initialize(self: *Runtime) !void {
         if (options.wait_for_attach) try self.xray.?.waitForAttach();
     }
     try self.owner.?.core.setHostWake(self.bridge.wake.?.read_fd);
+    if (self.owner.?.core.protocols.gossipsub.seacast) |binding| binding.setWaker(.{ .context = self, .wake = wakeFromWorker });
+    announceSeacast(self);
 
     std.log.scoped(.network_runtime).info("owner_initialized target_peers={d} max_peers={d}", .{ self.owner.?.resolved.core.peers.target_peers, self.owner.?.resolved.core.peers.max_peers });
 }
+/// Says once what SEACAST runs as, where the operator asked for it.
+fn announceSeacast(self: *Runtime) void {
+    const owner = self.owner.?;
+    const requested = owner.config.seacast_requested orelse return;
+    const log = std.log.scoped(.network_runtime);
+    const binding = owner.core.protocols.gossipsub.seacast;
+    log.info("seacast_configured mode={s} reserved_bytes={d} segment_fork_scheduled={}", .{ @tagName(requested), if (binding) |active| active.allocated_bytes else 0, binding != null });
+    if (binding == null) {
+        log.warn("seacast_inactive reason=no_scheduled_fork_has_segment_topic", .{});
+        return;
+    }
+    // The Gloas and Heze bids commit no segment descriptor: no block authenticates a group.
+    if (requested == .committed) log.warn("seacast_unauthenticated mode=committed bid_commitment=none reason=bids_commit_no_segment_descriptor", .{});
+}
+
+/// Called on the SEACAST worker's thread, which is joined before the wake pipe closes. The
+/// byte bypasses `Wake.pending`, which the runtime mutex guards: the owner's next drain
+/// takes it with the rest.
+fn wakeFromWorker(context: ?*anyopaque) void {
+    const self: *Runtime = @ptrCast(@alignCast(context.?));
+    const byte = [_]u8{1};
+    _ = std.c.write(self.bridge.wake.?.write_fd, &byte, byte.len);
+}
+
 pub fn run(self: *Runtime) void {
     defer self.release();
     const previous_log = n.logging.bind(&self.logs);

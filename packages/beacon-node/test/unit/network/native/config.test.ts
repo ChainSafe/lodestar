@@ -74,6 +74,20 @@ describe("native configuration boundary", () => {
     expect(node.create({native: {traceGossip: true}})).toMatchObject({
       traceGossip: true,
     });
+    expect(application.seacast).toBeUndefined();
+    const seacast = {uplinkBps: 50e6, devnetFirstSeenDomain: true};
+    expect(node.create({native: {seacast}}).seacast).toEqual(seacast);
+    // No fork's bid commits a segment descriptor: the committed domain would drop every chunk
+    for (const devnetFirstSeenDomain of [undefined, false]) {
+      expect(() => node.create({native: {seacast: {uplinkBps: 50e6, devnetFirstSeenDomain}}})).toThrow(
+        "native.seacast requires native.seacast.devnetFirstSeenDomain"
+      );
+    }
+    for (const uplinkBps of [0, 1e6 - 1, 1e11 + 1, 1.5]) {
+      expect(() => node.create({native: {seacast: {uplinkBps, devnetFirstSeenDomain: true}}})).toThrow(
+        "native.seacast.uplinkBps"
+      );
+    }
     expect(node.create({maxGossipTopicConcurrency: 12}).gossipPolicy?.topicConcurrency).toBe(12);
     expect(node.create({native: {receiveBudgetBytes: 1024 ** 3}}).resources.receiveBudgetBytes).toBe(1024 ** 3);
   });

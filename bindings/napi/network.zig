@@ -218,6 +218,7 @@ fn resolvedLimits(env: napi.Env, runtime: *const Runtime) !Value {
     try object.setNamedProperty("peerCapacity", try env.createUint32(runtime.peer_capacity));
     try object.setNamedProperty("incomingCapacity", try env.createUint32(@intCast(runtime.bridge.incoming.?.diag.capacity)));
     try object.setNamedProperty("publicationMaxWaitMs", try env.createDouble(@floatFromInt(runtime.bridge.publications.?.max_wait_ms)));
+    try object.setNamedProperty("seacast", try env.getBoolean(runtime.owner.?.core.protocols.gossipsub.seacast != null));
     return object;
 }
 
@@ -260,6 +261,12 @@ pub fn addDirectPeer(self: *@This(), peer: js.Value, addresses: js.Value) !js.Va
 }
 pub fn removeDirectPeer(self: *@This(), peer: js.Value) !js.Value {
     return .{ .val = try command_js.submit(js.env(), try self.owner(), .removeDirectPeer, &.{peer.val}) };
+}
+pub fn seacastBlockInstalled(self: *@This(), root: js.Value, slot: js.Value, commitment: js.Value) !js.Value {
+    return .{ .val = try command_js.submit(js.env(), try self.owner(), .seacastBlockInstalled, &.{ root.val, slot.val, commitment.val }) };
+}
+pub fn seacastBlockRemoved(self: *@This(), root: js.Value) !js.Value {
+    return .{ .val = try command_js.submit(js.env(), try self.owner(), .seacastBlockRemoved, &.{root.val}) };
 }
 
 pub fn commandCapacityWatch(self: *@This(), token: js.Value) !js.Value {

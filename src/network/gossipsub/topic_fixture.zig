@@ -7,6 +7,16 @@ pub fn full(digest: [4]u8) topic_policy.Boundary {
     boundary.rules[2].count = 64;
     boundary.rules[7].count = 4;
     boundary.rules[11].count = 128;
+    boundary.rules[@backingInt(topic_policy.Kind.execution_payload_segment)] = .{};
+    return boundary;
+}
+
+/// `bytes` with the execution payload segment topic, for options that enable SEACAST, and a
+/// payload of at most four data chunks.
+pub fn segments(digest: [4]u8) topic_policy.Boundary {
+    var boundary = bytes(digest);
+    boundary.rules[@backingInt(topic_policy.Kind.execution_payload)].ssz_max = 64 * 1024;
+    boundary.rules[@backingInt(topic_policy.Kind.execution_payload_segment)] = .{ .count = 1, .ssz_min = 135, .ssz_max = 33_351 };
     return boundary;
 }
 
@@ -20,6 +30,7 @@ pub fn blocks(digest: [4]u8) topic_policy.Boundary {
 pub fn bytes(digest: [4]u8) topic_policy.Boundary {
     var boundary = full(digest);
     for (&boundary.rules) |*rule| {
+        if (rule.count == 0) continue;
         rule.ssz_min = 0;
         rule.ssz_max = constants.MAX_PAYLOAD_SIZE;
     }

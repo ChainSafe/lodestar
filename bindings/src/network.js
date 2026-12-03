@@ -77,6 +77,12 @@ class NativeNetwork {
   blockImported(root) {
     this.#native.notifyBlock(root);
   }
+  async seacastBlockInstalled(root, slot, segmentCommitment) {
+    return this.#command("seacastBlockInstalled", [root, slot, segmentCommitment], "seacast");
+  }
+  async seacastBlockRemoved(root) {
+    return this.#command("seacastBlockRemoved", [root], "seacast");
+  }
   reportPeer(peerId, action, context) {
     this.#native.reportPeer(peerId, action, context);
   }

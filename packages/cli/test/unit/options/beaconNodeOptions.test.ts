@@ -524,6 +524,20 @@ it("passes Xray options through the CLI", () => {
   });
 });
 
+it("keeps SEACAST off unless the uplink is given", () => {
+  expect(parseNetworkArgs({}).native?.seacast).toBeUndefined();
+  expect(parseNetworkArgs({"network.native.seacastUplinkBps": 50e6}).native?.seacast).toEqual({uplinkBps: 50e6});
+  expect(
+    parseNetworkArgs({
+      "network.native.seacastUplinkBps": 50e6,
+      "network.native.seacastDevnetFirstSeenDomain": true,
+    }).native?.seacast
+  ).toEqual({uplinkBps: 50e6, devnetFirstSeenDomain: true});
+  expect(() => parseNetworkArgs({"network.native.seacastDevnetFirstSeenDomain": true})).toThrow(
+    "requires network.native.seacastUplinkBps"
+  );
+});
+
 it("passes native transport knobs through the CLI", () => {
   expect(
     parseNetworkArgs({

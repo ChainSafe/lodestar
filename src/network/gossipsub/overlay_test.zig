@@ -38,7 +38,7 @@ fn meshChanges(overlay: *const Overlay, comptime topic: []const u8, comptime eve
     var buffer: [32 * 1024]u8 = undefined;
     var writer = std.Io.Writer.fixed(&buffer);
     var encoder: registry.Encoder = .{ .writer = &writer };
-    try overlay.mesh_changes.write(&encoder);
+    try overlay.mesh_changes.write(&encoder, false);
     const prefix = "gossipsub_mesh_changes_total{topic=\"" ++ topic ++ "\",event=\"" ++ event ++ "\",reason=\"" ++ reason ++ "\"} ";
     const start = (std.mem.find(u8, writer.buffered(), prefix) orelse return error.MissingSeries) + prefix.len;
     const end = std.mem.findScalarPos(u8, writer.buffered(), start, '\n').?;
@@ -361,7 +361,7 @@ test "gossip policy topic capacity supports two full fork subnet sets" {
             }
         }
         for (std.enums.values(topic_mod.Kind)) |kind| {
-            if (kind.countMax() == 1) try gossip_test.subscribe(&gossip, topic_mod.build(digest, @tagName(kind), &buffer));
+            if (kind.countMax() == 1 and kind != .execution_payload_segment) try gossip_test.subscribe(&gossip, topic_mod.build(digest, @tagName(kind), &buffer));
         }
     }
     if (overlay.findTopic("/eth2/00000000/beacon_block/ssz_snappy")) |old| try std.testing.expect(!overlay.subscribed(old));

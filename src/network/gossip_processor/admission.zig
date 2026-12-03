@@ -4,6 +4,7 @@ const gossip = @import("../gossipsub/root.zig");
 const storage = @import("../gossipsub/message_store.zig");
 const none = @import("../index_list.zig").none;
 const assert = std.debug.assert;
+const PeerId = @import("../wire/peer_id.zig").PeerId;
 
 pub fn admit(table: *processor.GossipProcessor, candidate: *gossip.Gossipsub.MessageAdmission, now: u64, received_at: u64, slot: u64) bool {
     const message = &candidate.event;
@@ -36,6 +37,44 @@ pub fn admit(table: *processor.GossipProcessor, candidate: *gossip.Gossipsub.Mes
     candidate.commit();
     table.capture(message, topic, &metadata, deneb, received_at) catch unreachable;
     return true;
+}
+
+/// Takes a message decoded from SEACAST chunks as one of its topic, within the kind's
+/// limits and with no source: nothing is replaced for it, nor it for anything. `identity`
+/// and `connection` stand where a sender's would, and name no peer; its `handle` names no
+/// validation.
+pub fn admitDecoded(table: *processor.GossipProcessor, decoded: *const gossip.Gossipsub.DecodedMessage, identity: *const PeerId, received_at: u64, slot: u64) gossip.Gossipsub.Delivered {
+    if (table.closed or decoded.admitted_ms >= decoded.deadline or table.order == std.math.maxInt(u64)) return .ignored;
+    if (decoded.bytes.len > processor.GossipProcessor.payload_max or decoded.topic.len > processor.GossipProcessor.topic_max) return .ignored;
+    const kind = decoded.canonical.name.kind;
+    const fork = table.fork(decoded.canonical.digest) orelse {
+        table.refuse(kind, .ineligible);
+        return .ignored;
+    };
+    const deneb = @backingInt(fork) >= @backingInt(@as(@TypeOf(fork), .deneb));
+    const metadata = processor.metadata.extract(kind, fork, decoded.bytes);
+    if (!processor.metadata.eligible(&metadata, kind, deneb, slot)) {
+        table.diag.slotRefusals +|= 1;
+        table.refuse(kind, .ineligible);
+        return .ignored;
+    }
+    if (!table.hasCapacity(kind, decoded.bytes.len)) {
+        table.refuseCapacity(kind, decoded.bytes.len);
+        return .full;
+    }
+    const message: gossip.Gossipsub.MessageEvent = .{
+        .handle = .none,
+        .id = decoded.id,
+        .peer = .{ .index = 0, .generation = 0 },
+        .topic = decoded.topic,
+        .bytes = decoded.bytes,
+        .identity = identity.*,
+        .admitted_ms = decoded.admitted_ms,
+        .deadline = decoded.deadline,
+        .body = decoded.token,
+    };
+    table.capture(&message, decoded.canonical, &metadata, deneb, received_at) catch return .full;
+    return .admitted;
 }
 
 fn preflight(table: *processor.GossipProcessor, candidate: *gossip.Gossipsub.MessageAdmission) ?[]const u32 {
