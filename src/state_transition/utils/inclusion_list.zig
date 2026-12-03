@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const ct = @import("consensus_types");
 const preset = @import("preset").preset;
@@ -5,8 +6,13 @@ const EpochShuffling = @import("epoch_shuffling.zig").EpochShuffling;
 const computeEpochAtSlot = @import("epoch.zig").computeEpochAtSlot;
 
 /// Cycle through the slot's concatenated beacon committees, as in Lodestar.
-pub fn getInclusionListCommittee(shuffling: *const EpochShuffling, slot: ct.primitive.Slot.Type) !ct.heze.InclusionListCommittee.Type {
-    if (computeEpochAtSlot(slot) != shuffling.epoch) return error.ShufflingEpochMismatch;
+pub fn getInclusionListCommittee(shuffling: *const EpochShuffling, slot: ct.primitive.Slot.Type, diag: ?*Diagnostics) !ct.heze.InclusionListCommittee.Type {
+    if (computeEpochAtSlot(slot) != shuffling.epoch) try Diagnostics.fail(
+        diag,
+        error.ShufflingEpochMismatch,
+        "slot={d} slot_epoch={d} shuffling_epoch={d}",
+        .{ slot, computeEpochAtSlot(slot), shuffling.epoch },
+    );
     const committees = shuffling.committees[slot % preset.SLOTS_PER_EPOCH];
     std.debug.assert(committees.len <= preset.MAX_COMMITTEES_PER_SLOT);
 

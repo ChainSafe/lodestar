@@ -19,7 +19,7 @@ function isParentStrong(forkChoice: ForkChoice, parentRoot: RootHex): boolean {
 
 describe("Forkchoice / isParentStrong", () => {
   describe("pre-gloas", () => {
-    it("is strong when the boost-inclusive weight exceeds the threshold", () => {
+    it("is strong when the attester weight exceeds the threshold", () => {
       const {forkChoice, parentRoot} = setup({
         isGloas: false,
         config: defaultConfig,
@@ -33,23 +33,20 @@ describe("Forkchoice / isParentStrong", () => {
       expect(isParentStrong(forkChoice, parentRoot)).toBe(false);
     });
 
-    it("counts proposer boost towards the weight, per phase0 get_weight", () => {
-      // Attester votes alone are below the threshold, but the boost back-propagates from the head
-      // and carries the parent over it
+    it("excludes proposer boost from the weight, per get_attestation_score", () => {
+      // The boost back-propagates from the head and would carry the parent over the threshold
       const {forkChoice, parentRoot} = setup({
         isGloas: false,
         config: defaultConfig,
         parentVotes: 100,
         proposerBoost: {root: getBlockRoot(headSlot), score: 200_000_000_000n},
       });
-      expect(isParentStrong(forkChoice, parentRoot)).toBe(true);
+      expect(isParentStrong(forkChoice, parentRoot)).toBe(false);
     });
   });
 
   describe("gloas", () => {
-    it("excludes proposer boost from the weight, per gloas get_attestation_score", () => {
-      // Same numbers as the pre-gloas "counts proposer boost" case above, but gloas must ignore the
-      // boost and still report the parent as not strong
+    it("excludes proposer boost from the weight, per get_attestation_score", () => {
       const {forkChoice, parentRoot} = setup({
         isGloas: true,
         config: gloasConfig,
