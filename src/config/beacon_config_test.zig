@@ -58,6 +58,14 @@ test "getDomain matches independently computed domain bytes" {
     try std.testing.expectEqualSlices(u8, &attester_domain, try config.getDomain(mainnet.chain_config.ALTAIR_FORK_EPOCH, @import("constants").DOMAIN_BEACON_ATTESTER, null));
 }
 
+test "getDomainForVoluntaryExit selects the fork from the exit epoch before Deneb" {
+    const mainnet = @import("networks/mainnet.zig");
+    const config = BeaconConfig.init(mainnet.chain_config, mainnet.genesis_validators_root);
+    const capella_epoch = mainnet.chain_config.CAPELLA_FORK_EPOCH;
+    try std.testing.expectEqualSlices(u8, try config.domain_cache.get(.bellatrix, DOMAIN_VOLUNTARY_EXIT), try config.getDomainForVoluntaryExit(capella_epoch, capella_epoch - 1));
+    try std.testing.expectEqualSlices(u8, try config.domain_cache.get(.capella, DOMAIN_VOLUNTARY_EXIT), try config.getDomainForVoluntaryExit(capella_epoch, capella_epoch));
+}
+
 test "blob parameters select latest active entry and share payload bounds" {
     const Epoch = @import("consensus_types").primitive.Epoch.Type;
     var chain = @import("networks/mainnet.zig").chain_config;
