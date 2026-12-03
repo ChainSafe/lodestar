@@ -1,7 +1,6 @@
 const std = @import("std");
 const BitList = @import("bit_array").BitList;
 const unlimited = @import("bit_array").unlimited;
-const expectEqualRootsAlloc = @import("test_utils.zig").expectEqualRootsAlloc;
 const expectEqualSerializedAlloc = @import("test_utils.zig").expectEqualSerializedAlloc;
 const TypeKind = @import("type_kind.zig").TypeKind;
 const BoolType = @import("bool.zig").BoolType;
@@ -9,6 +8,7 @@ const hexToBytes = @import("hex").hexToBytes;
 const bytesToHex = @import("hex").bytesToHex;
 const hexByteLen = @import("hex").hexByteLen;
 const hexLenFromBytes = @import("hex").hexLenFromBytes;
+const hasOxPrefix = @import("hex").hasOxPrefix;
 const mixInLength = @import("hashing").mixInLength;
 const Node = @import("persistent_merkle_tree").Node;
 const progressive = @import("progressive.zig");
@@ -65,7 +65,7 @@ pub fn ProgressiveBitListType(comptime opts: TypeOpts) type {
             return bit_len / 256 + @intFromBool(bit_len % 256 != 0);
         }
 
-        pub fn hashTreeRoot(_: std.mem.Allocator, value: *const Type, out: *[32]u8) !void {
+        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
             var accumulator = try progressive.MerkleAccumulator.init(chunkCount(value));
             var chunks = std.mem.window(u8, value.data.items, 32, 32);
             while (chunks.next()) |bytes| {
@@ -95,12 +95,12 @@ pub fn ProgressiveBitListType(comptime opts: TypeOpts) type {
         }
 
         pub fn serializedSize(value: *const Type) usize {
-            return std.math.divCeil(usize, value.bit_len + 1, 8) catch unreachable;
+            return @divCeil(@as(usize, value.bit_len + 1), 8);
         }
 
         pub fn serializeIntoBytes(value: *const Type, out: []u8) usize {
             const bit_len = value.bit_len + 1; // + 1 for padding bit
-            const byte_len = std.math.divCeil(usize, bit_len, 8) catch unreachable;
+            const byte_len = @divCeil(@as(usize, bit_len), 8);
             if (value.bit_len % 8 == 0) {
                 @memcpy(out[0 .. byte_len - 1], value.data.items);
                 // setting the byte in its entirety here
@@ -205,7 +205,7 @@ pub fn ProgressiveBitListType(comptime opts: TypeOpts) type {
                 return bit_len;
             }
 
-            pub fn hashTreeRoot(_: std.mem.Allocator, data: []const u8, out: *[32]u8) !void {
+            pub fn hashTreeRoot(data: []const u8, out: *[32]u8) !void {
                 var chunks = try SerializedChunkIterator.init(data);
                 var accumulator = try progressive.MerkleAccumulator.init(chunkCountForLength(chunks.bit_len));
                 var scratch: [32]u8 = undefined;
@@ -217,7 +217,7 @@ pub fn ProgressiveBitListType(comptime opts: TypeOpts) type {
 
         pub const tree = struct {
             pub fn default(pool: *Node.Pool) !Node.Id {
-                return try pool.createBranch(@enumFromInt(0), @enumFromInt(0));
+                return try pool.createBranch(@fromBackingInt(0), @fromBackingInt(0));
             }
 
             pub fn length(node: Node.Id, pool: *Node.Pool) !usize {
@@ -315,6 +315,7 @@ pub fn ProgressiveBitListType(comptime opts: TypeOpts) type {
                 .string => |v| v,
                 else => return error.InvalidJson,
             };
+            if (!hasOxPrefix(hex_bytes)) return error.InvalidJson;
             const bytes = try allocator.alloc(u8, hexByteLen(hex_bytes));
             defer allocator.free(bytes);
             _ = try hexToBytes(bytes, hex_bytes);

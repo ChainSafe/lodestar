@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
@@ -16,6 +17,7 @@ pub fn processRewardsAndPenalties(
     state: *BeaconState(fork),
     cache: *EpochTransitionCache,
     slashing_penalties: ?[]const u64,
+    diag: ?*Diagnostics,
 ) !void {
     // No rewards are applied at the end of `GENESIS_EPOCH` because rewards are for work done in the previous epoch
     if (cache.current_epoch == GENESIS_EPOCH) {
@@ -24,7 +26,7 @@ pub fn processRewardsAndPenalties(
 
     const rewards = cache.validator_scratch;
     const penalties = cache.penalties;
-    try getRewardsAndPenalties(fork, io, config, epoch_cache, state, cache, rewards, penalties);
+    try getRewardsAndPenalties(fork, io, config, epoch_cache, state, cache, rewards, penalties, diag);
 
     var balances_view = try state.balances();
     try balances_view.commit();
@@ -59,11 +61,12 @@ pub fn getRewardsAndPenalties(
     cache: *const EpochTransitionCache,
     rewards: []u64,
     penalties: []u64,
+    diag: ?*Diagnostics,
 ) !void {
     if (comptime fork == .phase0) {
-        return try getAttestationDeltas(epoch_cache, cache, try state.finalizedEpoch(), rewards, penalties);
+        return try getAttestationDeltas(epoch_cache, cache, try state.finalizedEpoch(), rewards, penalties, diag);
     }
-    return try getRewardsAndPenaltiesAltair(fork, io, config, epoch_cache, state, cache, rewards, penalties);
+    return try getRewardsAndPenaltiesAltair(fork, io, config, epoch_cache, state, cache, rewards, penalties, diag);
 }
 
 test {
