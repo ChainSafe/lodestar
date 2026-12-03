@@ -21,9 +21,9 @@ pub const Rates = struct {
 
     pub fn get(self: *const Rates, which: Protocol, fork: ForkSeq) Quota {
         return switch (which) {
-            .blocks_by_range_v2, .blocks_by_root_v2 => if (fork.gte(.deneb)) self.protocols[@intFromEnum(which)] else self.blocks_pre_deneb,
-            .light_client_finality_update_v1, .light_client_optimistic_update_v1 => if (fork.gte(.heze)) self.light_client_heze else self.protocols[@intFromEnum(which)],
-            else => self.protocols[@intFromEnum(which)],
+            .blocks_by_range_v2, .blocks_by_root_v2 => if (fork.gte(.deneb)) self.protocols[@backingInt(which)] else self.blocks_pre_deneb,
+            .light_client_finality_update_v1, .light_client_optimistic_update_v1 => if (fork.gte(.heze)) self.light_client_heze else self.protocols[@backingInt(which)],
+            else => self.protocols[@backingInt(which)],
         };
     }
 };
@@ -41,7 +41,7 @@ pub const Options = struct {
         var result: Options = .{ .source = undefined, .global = undefined };
         result.global_starts = scaled(result.starts, global_scale);
         for (&result.source.protocols, &result.global.protocols, 0..) |*source, *global, index| {
-            source.* = sourceQuota(&policy, @enumFromInt(index), .fulu);
+            source.* = sourceQuota(&policy, @fromBackingInt(@intCast(index)), .fulu);
             global.* = scaled(source.*, global_scale);
         }
         result.source.blocks_pre_deneb = sourceQuota(&policy, .blocks_by_root_v2, .phase0);

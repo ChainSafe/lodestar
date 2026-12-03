@@ -31,7 +31,7 @@ test "reqresp complete incoming transfer deadline survives partial bytes and mis
             const started = slot.request.started_ms;
             const deadline = started + 100;
             var storage: [codec.encodedLengthMax(32) + 1]u8 = undefined;
-            const body = [_]u8{0} ** 32;
+            const body = @as([32]u8, @splat(0));
             const encoded = try codec.encodeRequest(body[0..if (which == .ping_v1) 8 else 32], &storage);
             var sent: usize = 0;
             for ([_]u64{ 25, 50, 75, 99 }) |elapsed| {
@@ -124,7 +124,7 @@ test "reqresp rejected wire requests retain diagnostics and count terminal outco
         }
         try std.testing.expectEqual(expected, slot.rejection.?);
         try std.testing.expectEqual(@as(u32, 0), slot.request.terminalEvent().?.served.chunks);
-        try std.testing.expectEqual(@as(u64, 1), setup.shared.server.control_reqresp.protocol_counters[@intFromEnum(Protocol.ping_v1)].incoming_errors);
+        try std.testing.expectEqual(@as(u64, 1), setup.shared.server.control_reqresp.protocol_counters[@backingInt(Protocol.ping_v1)].incoming_errors);
         for (0..3) |_| try setup.pumpOnce();
         setup.server_event_capacity = 16;
         try setup.pumpOnce();
@@ -134,7 +134,7 @@ test "reqresp rejected wire requests retain diagnostics and count terminal outco
         try std.testing.expect(fault.identity.eql(&slot.identity));
         try setup.pumpOnce();
         try std.testing.expectEqual(@as(u16, 0), setup.shared.server.control_reqresp.pendingCounts().inbound);
-        try std.testing.expectEqual(@as(u64, 1), setup.shared.server.control_reqresp.protocol_counters[@intFromEnum(Protocol.ping_v1)].incoming_errors);
+        try std.testing.expectEqual(@as(u64, 1), setup.shared.server.control_reqresp.protocol_counters[@backingInt(Protocol.ping_v1)].incoming_errors);
     }
 }
 
@@ -144,13 +144,13 @@ test "reqresp incoming error responses and failed writes count once through term
         var setup: Pair = .{};
         try setup.init(.{}, .{});
         defer setup.deinit();
-        const bytes = [_]u8{0} ** 8;
+        const bytes = @as([8]u8, @splat(0));
         var sink: [8]u8 = undefined;
         _ = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
         try waitForRequest(&setup);
         const handle = setup.serverEvents()[0].request.request;
         const slot = &setup.shared.server.control_reqresp.inbound[handle.index];
-        const counts = &setup.shared.server.control_reqresp.protocol_counters[@intFromEnum(Protocol.ping_v1)];
+        const counts = &setup.shared.server.control_reqresp.protocol_counters[@backingInt(Protocol.ping_v1)];
         setup.server_event_capacity = 0;
         if (outcome == .success) {
             try std.testing.expect(setup.shared.server.control_reqresp.finish(handle, setup.shared.pair.now));
@@ -186,7 +186,7 @@ test "reqresp router negotiation timeout contributes once to aggregate timeout c
     var setup: Pair = .{};
     try setup.init(.{}, .{});
     defer setup.deinit();
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     const handle = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{ .timeouts = .{ .negotiation = .fromMilliseconds(100) } }, setup.shared.pair.now);
     setup.shared.pair.advance(100);
@@ -201,14 +201,14 @@ test "reqresp router negotiation timeout contributes once to aggregate timeout c
     try std.testing.expectEqual(rr.Failure.timeout, events[0].failed.reason);
     try std.testing.expectEqual(.negotiation, events[0].failed.phase.?);
     for (0..3) |_| _ = setup.shared.client.control_reqresp.pump(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.pair.now, &events);
-    try std.testing.expectEqual(@as(u64, 1), setup.shared.client.control_reqresp.outgoing_error_reasons[@intFromEnum(rr.metrics.ErrorReason.REQUEST_ERROR_DIAL_TIMEOUT)]);
+    try std.testing.expectEqual(@as(u64, 1), setup.shared.client.control_reqresp.outgoing_error_reasons[@backingInt(rr.metrics.ErrorReason.REQUEST_ERROR_DIAL_TIMEOUT)]);
 }
 
 test "reqresp cancellation removes Router ownership before output delivery" {
     var setup: Pair = .{};
     try setup.init(.{}, .{});
     defer setup.deinit();
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     const handle = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
     const stream = setup.shared.client.control_reqresp.outbound[handle.index].request.stream;
@@ -230,7 +230,7 @@ test "reqresp cancellation removes Router ownership before output delivery" {
     try std.testing.expect(events[0].failed.reason == .cancelled);
     try std.testing.expect(!setup.shared.client.control_reqresp.cancel(&setup.shared.pair.client, &setup.shared.client.router, handle, setup.shared.pair.now));
     try std.testing.expectEqual(@as(usize, 0), setup.shared.client.control_reqresp.pump(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.pair.now, &events));
-    try std.testing.expectEqual(@as(u64, 0), setup.shared.client.control_reqresp.protocol_counters[@intFromEnum(Protocol.ping_v1)].outgoing_errors);
+    try std.testing.expectEqual(@as(u64, 0), setup.shared.client.control_reqresp.protocol_counters[@backingInt(Protocol.ping_v1)].outgoing_errors);
     try std.testing.expectEqual(@as(usize, 0), setup.shared.client.control_reqresp.resourceSnapshot().outbound_occupied);
     try std.testing.expectEqual(@as(usize, 0), setup.shared.client.control_reqresp.resourceSnapshot().pending_terminals);
 }
@@ -240,7 +240,7 @@ test "reqresp cancellation releases read held chunk and response write states on
         var setup: Pair = .{};
         try setup.init(.{}, .{});
         defer setup.deinit();
-        const bytes = [_]u8{0} ** 8;
+        const bytes = @as([8]u8, @splat(0));
         var sink: [8]u8 = undefined;
         const handle = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
         try waitForRequest(&setup);
@@ -270,7 +270,7 @@ test "reqresp cancellation releases read held chunk and response write states on
         var events: [1]Event = undefined;
         try std.testing.expectEqual(@as(usize, 1), setup.shared.client.control_reqresp.pump(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.pair.now, &events));
         try std.testing.expect(events[0].failed.reason == .cancelled);
-        try std.testing.expectEqual(@as(u64, 0), setup.shared.server.control_reqresp.protocol_counters[@intFromEnum(Protocol.ping_v1)].incoming_errors);
+        try std.testing.expectEqual(@as(u64, 0), setup.shared.server.control_reqresp.protocol_counters[@backingInt(Protocol.ping_v1)].incoming_errors);
         try std.testing.expectEqual(@as(usize, 1), setup.shared.server.control_reqresp.pump(&setup.shared.pair.server, &setup.shared.server.router, setup.shared.pair.now, &events));
         try std.testing.expect(events[0].failed.reason == .cancelled);
     }
@@ -287,7 +287,7 @@ test "reqresp canonical cancel supersedes accepted unfinished finish and error" 
         _ = try requestBlocks(&setup, &request, 2, sink);
         try waitForRequest(&setup);
         const handle = setup.serverEvents()[0].request.request;
-        const response = [_]u8{7} ** 4000;
+        const response = @as([4000]u8, @splat(7));
         try setup.shared.server.reqresp.respond(handle, &response, .{ .digest = deneb_digest, .fork = .deneb }, setup.shared.pair.now);
         var sent = false;
         for (0..20) |_| {
@@ -318,6 +318,6 @@ test "reqresp canonical cancel supersedes accepted unfinished finish and error" 
         try std.testing.expectEqual(.cancelled, events[0].failed.reason);
         _ = setup.shared.server.reqresp.pump(&setup.shared.pair.server, &setup.shared.server.router, setup.shared.pair.now, &events);
         try std.testing.expect(setup.shared.server.reqresp.responseReadiness(handle) == .stale);
-        try std.testing.expectEqual(@as(u64, 0), setup.shared.server.reqresp.protocol_counters[@intFromEnum(Protocol.blocks_by_range_v2)].incoming_errors);
+        try std.testing.expectEqual(@as(u64, 0), setup.shared.server.reqresp.protocol_counters[@backingInt(Protocol.blocks_by_range_v2)].incoming_errors);
     }
 }

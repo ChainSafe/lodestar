@@ -492,7 +492,7 @@ test "negotiator retains an accepted tag across blocked acknowledgement and dela
     const inbound = try support.expectStreamOpened(setup.pair.events(&setup.pair.server, &events)[0], setup.handles.server);
     try setup.listener.acceptInbound(&setup.pair.server, inbound, setup.pair.now);
 
-    const padding = [_]u8{0x55} ** 4096;
+    const padding = @as([4096]u8, @splat(0x55));
     var sent: usize = 0;
     for (0..64) |_| {
         sent += setup.pair.server.write(inbound, &padding, false) catch |err| switch (err) {
@@ -602,7 +602,7 @@ fn selectedRaw(setup: *Setup) !struct { client: Engine.StreamHandle, server: Eng
 }
 
 fn blockSelectedWrite(setup: *Setup, stream: Engine.StreamHandle) !usize {
-    const padding = [_]u8{0x55} ** 4096;
+    const padding = @as([4096]u8, @splat(0x55));
     var sent: usize = 0;
     for (0..64) |_| {
         sent += setup.pair.server.write(stream, &padding, false) catch |err| switch (err) {

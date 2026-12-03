@@ -157,7 +157,7 @@ pub const ReceiveDiscard = enum { capacity, timeout, unattributed_timeout };
 /// Cumulative protocol events, independent of session lifetimes.
 pub const Counters = struct {
     pump_budget_exhausted: [turn_mod.budget_count]u64 = @splat(0),
-    receive_discards: [std.meta.fields(ReceiveDiscard).len]u64 = @splat(0),
+    receive_discards: [@typeInfo(ReceiveDiscard).@"enum".field_names.len]u64 = @splat(0),
     broken_promises: u64 = 0,
     ihave_budget_skipped: u64 = 0,
     local_pressure_resets: u64 = 0,
@@ -652,8 +652,8 @@ pub fn runTurn(self: *Gossipsub, router: *Router, engine: *Engine, turn: *Turn) 
     }
     // Writers a spent call or output budget left waiting, for the send-pressure log.
     const exhausted = turn.exhausted();
-    inline for (std.meta.fields(turn_mod.Budget)) |budget| {
-        if (exhausted.contains(@enumFromInt(budget.value))) self.counters.pump_budget_exhausted[budget.value] +|= 1;
+    inline for (comptime std.enums.values(turn_mod.Budget)) |budget| {
+        if (exhausted.contains(budget)) self.counters.pump_budget_exhausted[@backingInt(budget)] +|= 1;
     }
     if (exhausted.contains(.calls) or exhausted.contains(.output)) {
         var next = self.sessions.ready.head;

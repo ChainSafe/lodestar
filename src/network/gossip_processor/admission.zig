@@ -14,7 +14,7 @@ pub fn admit(table: *processor.GossipProcessor, candidate: *gossip.Gossipsub.Mes
         table.refuse(kind, .ineligible);
         return false;
     };
-    const deneb = @intFromEnum(fork) >= @intFromEnum(@as(@TypeOf(fork), .deneb));
+    const deneb = @backingInt(fork) >= @backingInt(@as(@TypeOf(fork), .deneb));
     const metadata = processor.metadata.extract(kind, fork, message.bytes);
     if (!processor.metadata.eligible(&metadata, kind, deneb, slot)) {
         table.diag.slotRefusals +|= 1;
@@ -40,10 +40,10 @@ pub fn admit(table: *processor.GossipProcessor, candidate: *gossip.Gossipsub.Mes
 
 fn preflight(table: *processor.GossipProcessor, candidate: *gossip.Gossipsub.MessageAdmission) ?[]const u32 {
     const kind = candidate.canonical.name.kind;
-    const k = @intFromEnum(kind);
+    const k = @backingInt(kind);
     const limits = table.limits[k];
     const required = storage.Store.pagesFor(candidate.event.bytes.len);
-    var free_cells = table.queues[k][@intFromEnum(processor.GossipProcessor.State.free)].len;
+    var free_cells = table.queues[k][@backingInt(processor.GossipProcessor.State.free)].len;
     var pages = table.store.free_pages;
     var entries = table.store.entries.len - table.store.used_entries - table.store.retired_entries;
     var used = table.used_bytes[k];

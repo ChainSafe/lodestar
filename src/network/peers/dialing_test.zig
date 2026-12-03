@@ -44,8 +44,8 @@ test "peer dial expiry returns every started connection once at maximum concurre
     try std.testing.expectEqual(expected.len, queue.expire(&catalog, 10_000, &close));
     try std.testing.expectEqualSlices(t.Handle, &expected, &close);
     try std.testing.expectEqual(@as(usize, 0), queue.expire(&catalog, 10_000, &close));
-    try std.testing.expectEqual(@as(u64, Dialing.attempts_max / 2), queue.outcomes[@intFromEnum(t.DialOutcome.cancelled)]);
-    try std.testing.expectEqual(@as(u64, Dialing.attempts_max / 2), queue.outcomes[@intFromEnum(t.DialOutcome.expired)]);
+    try std.testing.expectEqual(@as(u64, Dialing.attempts_max / 2), queue.outcomes[@backingInt(t.DialOutcome.cancelled)]);
+    try std.testing.expectEqual(@as(u64, Dialing.attempts_max / 2), queue.outcomes[@backingInt(t.DialOutcome.expired)]);
     for (selected, 0..) |intent, index| {
         const conn: t.Handle = .{ .index = @intCast(index), .generation = 1 };
         try std.testing.expect(!queue.dialStarted(intent.token, conn));
@@ -67,7 +67,7 @@ test "peer dial cancellation returns its started connection once and preserves d
         try std.testing.expectEqual(conn, queue.cancelConnect(&catalog, &peer, 1).?);
         try std.testing.expect(queue.cancelConnect(&catalog, &peer, 1) == null);
         try std.testing.expectEqual(@as(usize, @intFromBool(direct)), catalog.intent_count);
-        try std.testing.expectEqual(@as(u64, 1), queue.outcomes[@intFromEnum(t.DialOutcome.cancelled)]);
+        try std.testing.expectEqual(@as(u64, 1), queue.outcomes[@backingInt(t.DialOutcome.cancelled)]);
         try std.testing.expect(!queue.dialClosed(&catalog, conn, .handshake_timeout, 1));
         try std.testing.expect(!queue.dialFailed(&catalog, selected[0].token, 1));
     }
@@ -91,7 +91,7 @@ test "peer dial shutdown retires unstarted attempts and returns only started con
     try std.testing.expectEqual(@as(usize, 0), catalog.intent_count);
     try std.testing.expectEqual(@as(u16, 0), catalog.direct_count);
     try std.testing.expectEqual(@as(usize, 0), queue.shutdown(&catalog, 1, &close));
-    try std.testing.expectEqual(@as(u64, 3), queue.outcomes[@intFromEnum(t.DialOutcome.cancelled)]);
+    try std.testing.expectEqual(@as(u64, 3), queue.outcomes[@backingInt(t.DialOutcome.cancelled)]);
     for (selected) |intent| try std.testing.expect(!queue.dialFailed(&catalog, intent.token, 1));
 }
 
@@ -494,7 +494,7 @@ test "peer dial lease expiry and backoff preserve their deadlines" {
         try std.testing.expectEqual(@as(?u64, 10_000), support.refreshAndWakeup(&q, &catalog, now, 1));
     }
     try expire(&q, &catalog, 10_000);
-    try std.testing.expectEqual(@as(u64, 1), q.outcomes[@intFromEnum(t.DialOutcome.expired)]);
+    try std.testing.expectEqual(@as(u64, 1), q.outcomes[@backingInt(t.DialOutcome.expired)]);
     try std.testing.expectEqual(@as(?u8, null), row.attempt);
     // The expired lease backs the intent off; its eligibility is the next deadline.
     const eligible = row.dial.eligible_at_ms;
@@ -508,7 +508,7 @@ test "peer dial lease expiry and backoff preserve their deadlines" {
     // The second lease ends at the manual deadline, which releases the intent.
     try std.testing.expectEqual(@as(?u64, eligible + 10_000), support.refreshAndWakeup(&q, &catalog, eligible, 1));
     try expire(&q, &catalog, eligible + 10_000);
-    try std.testing.expectEqual(@as(u64, 2), q.outcomes[@intFromEnum(t.DialOutcome.expired)]);
+    try std.testing.expectEqual(@as(u64, 2), q.outcomes[@backingInt(t.DialOutcome.expired)]);
     try std.testing.expectEqual(@as(?u64, mod.Dialing.connect_timeout_ms), support.refreshAndWakeup(&q, &catalog, eligible + 10_000, 0));
     try expire(&q, &catalog, mod.Dialing.connect_timeout_ms);
     try std.testing.expect(catalog.find(&peer) == null);

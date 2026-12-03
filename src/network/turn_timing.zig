@@ -5,7 +5,7 @@ pub const Phase = enum { receive, transport, host, protocols, maintenance, send 
 
 pub const TurnTiming = struct {
     previous: u64 = 0,
-    phases: [std.meta.fields(Phase).len]timing.Duration = @splat(.{}),
+    phases: [@typeInfo(Phase).@"enum".field_names.len]timing.Duration = @splat(.{}),
 
     pub fn begin(self: *TurnTiming, now_ns: u64) void {
         self.previous = now_ns;
@@ -16,7 +16,7 @@ pub const TurnTiming = struct {
     }
 
     fn markAt(self: *TurnTiming, now_ns: u64, phase: Phase) void {
-        self.phases[@intFromEnum(phase)].observe(now_ns -| self.previous);
+        self.phases[@backingInt(phase)].observe(now_ns -| self.previous);
         self.previous = now_ns;
     }
 };

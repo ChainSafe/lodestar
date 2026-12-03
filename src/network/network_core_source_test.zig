@@ -46,8 +46,8 @@ fn onlyConnection(engine: *const Engine) !Engine.Handle {
 test "wildcard cores connect, answer a request and deliver gossip when one is dialed at another loopback address" {
     if (@import("builtin").os.tag != .linux or !NetworkCore.wait.supported) return error.SkipZigTest;
     const topic = "/eth2/00000000/beacon_block/ssz_snappy";
-    const key_a = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{71}));
-    const key_b = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{72}));
+    const key_a = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{71}));
+    const key_b = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{72}));
     const pair = try std.testing.allocator.create(Pair);
     defer std.testing.allocator.destroy(pair);
     pair.* = .{};

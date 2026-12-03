@@ -106,7 +106,7 @@ test "transport counts a hostile oversized datagram and keeps stepping" {
     var stranger = try loopback.bind(std.testing.io, .{ .mode = .dgram, .protocol = .udp });
     defer stranger.close(std.testing.io);
 
-    const oversized = [_]u8{0x5a} ** 2_000;
+    const oversized = @as([2_000]u8, @splat(0x5a));
     const destination = udp_mod.Address.toNetwork(node.transport.sockets.localAddress());
     try stranger.send(std.testing.io, &destination, &oversized);
 
@@ -136,7 +136,7 @@ test "transport keeps batching past a counted receive error" {
     var stranger = try loopback.bind(std.testing.io, .{ .mode = .dgram, .protocol = .udp });
     defer stranger.close(std.testing.io);
 
-    const oversized = [_]u8{0x5a} ** 2_000;
+    const oversized = @as([2_000]u8, @splat(0x5a));
     const destination = udp_mod.Address.toNetwork(node.transport.sockets.localAddress());
     var sent: usize = 0;
     while (sent < 3) : (sent += 1) try stranger.send(std.testing.io, &destination, &oversized);
@@ -211,7 +211,7 @@ test "transport treats temporary route failures as loss on authenticated connect
         try std.testing.expectEqual(@as(usize, 64), try client.transport.engine.write(stream, &(@as([64]u8, @splat(1))), false));
         var faults: FaultIo = .{ .send = .{}, .send_failure = err };
         var progress: Transport.Progress = .{ .now = try Now.read(std.testing.io) };
-        const reason = @intFromEnum(udp_mod.SocketPair.SendDrops.Reason.destination_unreachable);
+        const reason = @backingInt(udp_mod.SocketPair.SendDrops.Reason.destination_unreachable);
         const before = client.transport.send_drops.datagrams[reason];
         try client.transport.flush(faults.io(), progress.now, &progress);
         try std.testing.expectEqual(@as(u32, 0), progress.send_failures);
@@ -264,7 +264,7 @@ test "transport completes a libp2p ping over loopback sockets" {
     var inbound: ?Engine.StreamHandle = null;
     var negotiated = false;
     var accepted = false;
-    const payload = [_]u8{0xab} ** 32;
+    const payload = @as([32]u8, @splat(0xab));
     var echo: [32]u8 = undefined;
     var echoed: usize = 0;
     rounds = 0;
@@ -347,7 +347,7 @@ test "transport rotates dirty connections under one aggregate send allowance" {
 
 fn allocateTransport(allocator: std.mem.Allocator) !void {
     const keys = @import("wire/keys.zig");
-    const host = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{14}));
+    const host = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{14}));
     var transport: Transport = .{};
     try transport.init(allocator, std.testing.io, .{
         .host = &host,
@@ -364,7 +364,7 @@ test "transport startup allocation failure releases transferred engine and TLS o
 test "transport requires startup seed entropy but no entropy for later dial and receive" {
     var faults: FaultIo = .{ .entropy = .{ .at = 2 } };
     const io = faults.io();
-    const key = try KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{41}));
+    const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{41}));
     var refused: Transport = .{};
     try std.testing.expectError(error.EntropyUnavailable, refused.init(std.testing.allocator, io, .{
         .host = &key,
@@ -443,7 +443,7 @@ test "transport isolates a failing destination in a mixed-owner batch" {
 
 test "transport fails only the connection whose destination the host refuses and keeps serving its batch" {
     const limits: Engine.Limits = .{ .connections_max = 3, .handshaking_max = 3, .dialing_max = 3, .outbound_max = 3 };
-    const hub_key = try KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{111}));
+    const hub_key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{111}));
     var hub: Transport = .{};
     try hub.init(std.testing.allocator, std.testing.io, .{ .host = &hub_key, .bind = .{ .dual = .{ .ip4 = .loopback(0), .ip6 = .loopback(0) } }, .limits = limits });
     defer hub.deinit(std.testing.io);
@@ -461,7 +461,7 @@ test "transport fails only the connection whose destination the host refuses and
             };
             const io = faults.io();
             const turn: transport_driver.Options = .{ .wait_max = .fromMilliseconds(0) };
-            const refused_address: types.Address = .{ .ip6 = .{ .octets = .{0} ** 15 ++ .{1}, .port = 9 } };
+            const refused_address: types.Address = .{ .ip6 = .{ .octets = @as([15]u8, @splat(0)) ++ .{1}, .port = 9 } };
             const expected = remotes[0].transport.peerId();
             try std.testing.expectError(error.DestinationUnreachable, node.dialPeer(io, refused_address, expected, try Now.read(io)));
             try std.testing.expectEqual(@as(u16, 0), node.engine.registry.active_len);
@@ -716,8 +716,8 @@ test "transport bursts one busy connection among many idle ones in one flush vis
         .dialing_max = 16,
         .outbound_max = connections,
     };
-    const hub_key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{61}));
-    const spoke_key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{62}));
+    const hub_key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{61}));
+    const spoke_key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{62}));
     var hub: Transport = .{};
     try hub.init(std.testing.allocator, std.testing.io, .{ .host = &hub_key, .bind = .{ .ip4 = .loopback(0) }, .limits = limits });
     defer hub.deinit(std.testing.io);
@@ -765,7 +765,7 @@ test "transport bursts one busy connection among many idle ones in one flush vis
 test "transport reads only the ready families up to the turn quota and resumes the backlog on the next poll" {
     const wait = @import("wait.zig");
     if (!wait.supported) return error.SkipZigTest;
-    const key = try KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{41}));
+    const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{41}));
     var hub: Transport = .{};
     try hub.init(std.testing.allocator, std.testing.io, .{ .host = &key, .bind = .{ .dual = .{ .ip4 = .loopback(0), .ip6 = .loopback(0) } } });
     defer hub.deinit(std.testing.io);
@@ -775,7 +775,7 @@ test "transport reads only the ready families up to the turn quota and resumes t
     const sources: wait.Sources = .{ .quic = hub.sockets.handles() };
     var stranger = try (net.IpAddress{ .ip4 = .loopback(0) }).bind(std.testing.io, .{ .mode = .dgram, .protocol = .udp });
     defer stranger.close(std.testing.io);
-    const oversized = [_]u8{0x5a} ** (constants.datagram_size_max + 1);
+    const oversized = @as([constants.datagram_size_max + 1]u8, @splat(0x5a));
     try stranger.send(std.testing.io, &sockets[0].?.address, &oversized);
     for (0..quota + 7) |_| try stranger.send(std.testing.io, &sockets[0].?.address, &.{0});
     for (0..3) |_| try sockets[1].?.send(std.testing.io, &sockets[1].?.address, &.{0});
@@ -806,11 +806,13 @@ test "transport drops a pressure suffix once and preserves every connection and 
         var count: usize = 0;
         var calls: usize = 0;
         var dropped_bytes: usize = 0;
-        fn send(_: ?*anyopaque, _: net.Socket.Handle, messages: []net.OutgoingMessage, _: net.SendFlags) struct { ?net.Socket.SendError, usize } {
+        fn send(userdata: ?*anyopaque, operation: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
+            if (operation != .net_send) return std.testing.io.vtable.operate(userdata, operation);
+            const messages = operation.net_send.messages;
             calls += 1;
             const sent = @min(count, messages.len);
             for (messages[sent..]) |message| dropped_bytes += message.data_len;
-            return .{ if (sent < messages.len) error.SystemResources else null, sent };
+            return .{ .net_send = .{ if (sent < messages.len) error.SystemResources else null, sent } };
         }
     };
     for ([_]usize{ 0, 1 }) |prefix| {
@@ -824,7 +826,7 @@ test "transport drops a pressure suffix once and preserves every connection and 
         Prefix.calls = 0;
         Prefix.dropped_bytes = 0;
         var vtable = std.testing.io.vtable.*;
-        vtable.netSend = Prefix.send;
+        vtable.operate = Prefix.send;
         const io: std.Io = .{ .userdata = std.testing.io.userdata, .vtable = &vtable };
         var result: Transport.Progress = .{ .now = now };
         try node.transport.flush(io, now, &result);
@@ -832,7 +834,7 @@ test "transport drops a pressure suffix once and preserves every connection and 
         try std.testing.expectEqual(@as(u32, @intCast(prefix)), result.datagrams_sent);
         try std.testing.expectEqual(@as(u32, 0), result.send_failures);
         try std.testing.expectEqual(@as(u8, 0), node.transport.batch_len);
-        const reason = @intFromEnum(udp_mod.SocketPair.SendDrops.Reason.system_resources);
+        const reason = @backingInt(udp_mod.SocketPair.SendDrops.Reason.system_resources);
         try std.testing.expectEqual(@as(u64, 3 - prefix), node.transport.send_drops.datagrams[reason]);
         try std.testing.expectEqual(@as(u64, Prefix.dropped_bytes), node.transport.send_drops.bytes[reason]);
         try std.testing.expect(Prefix.dropped_bytes > 0);
@@ -858,7 +860,7 @@ test "transport recovers a locally dropped first flight through QUIC loss recove
     const handle = try client.transport.dialPeer(faults.io(), server.transport.localAddress(), server.transport.peerId(), try Now.read(faults.io()));
     try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
     try std.testing.expectEqual(@as(u64, 0), client.transport.counters.sent_datagrams);
-    const reason = @intFromEnum(udp_mod.SocketPair.SendDrops.Reason.system_resources);
+    const reason = @backingInt(udp_mod.SocketPair.SendDrops.Reason.system_resources);
     try std.testing.expectEqual(@as(u64, 1), client.transport.send_drops.datagrams[reason]);
     const c = @import("quic/binding.zig").c;
     var stats: c.quiche_stats = undefined;
@@ -890,7 +892,7 @@ test "transport recovers a locally dropped first flight through QUIC loss recove
 }
 
 test "transport pressure drops later families with exact cumulative accounting" {
-    const key = try KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{127}));
+    const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{127}));
     var node: Transport = .{};
     try node.init(std.testing.allocator, std.testing.io, .{ .host = &key, .bind = .{ .dual = .{ .ip4 = .loopback(0), .ip6 = .loopback(0) } } });
     defer node.deinit(std.testing.io);
@@ -908,7 +910,7 @@ test "transport pressure drops later families with exact cumulative accounting" 
     try std.testing.expectEqual(@as(u32, 0), result.send_failures);
     try std.testing.expectEqual(@as(u64, 1), node.counters.sent_datagrams);
     try std.testing.expectEqual(node.batch.outgoing[0].bytes.len, node.counters.sent_bytes);
-    const reason = @intFromEnum(udp_mod.SocketPair.SendDrops.Reason.system_resources);
+    const reason = @backingInt(udp_mod.SocketPair.SendDrops.Reason.system_resources);
     try std.testing.expectEqual(@as(u64, 2), node.send_drops.datagrams[reason]);
     try std.testing.expectEqual(node.batch.outgoing[1].bytes.len + node.batch.outgoing[2].bytes.len, node.send_drops.bytes[reason]);
     for (owners) |owner| {
@@ -924,61 +926,55 @@ test "transport pressure drops later families with exact cumulative accounting" 
 test "transport cancellation stops final and capacity flushes without failing owners" {
     const Canceled = struct {
         var calls: usize = 0;
-        var accepted_bytes: usize = 0;
-        var prefix: usize = 0;
-        fn send(_: ?*anyopaque, _: net.Socket.Handle, messages: []net.OutgoingMessage, _: net.SendFlags) struct { ?net.Socket.SendError, usize } {
+        fn send(userdata: ?*anyopaque, operation: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
+            if (operation != .net_send) return std.testing.io.vtable.operate(userdata, operation);
             calls += 1;
-            std.debug.assert(prefix < messages.len);
-            for (messages[0..prefix]) |message| accepted_bytes += message.data_len;
-            return .{ error.Canceled, prefix };
+            return error.Canceled;
         }
     };
     for ([_]usize{ 3, 17 }) |count| {
-        for ([_]usize{ 0, 1 }) |prefix| {
-            const key = try KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{123}));
-            const limits: Engine.Limits = .{ .connections_max = 20, .handshaking_max = 20, .dialing_max = 20, .outbound_max = 20 };
-            var node: Transport = .{};
-            try node.init(std.testing.allocator, std.testing.io, .{ .host = &key, .bind = .{ .ip4 = .loopback(0) }, .limits = limits });
-            defer node.deinit(std.testing.io);
-            const now = try Now.read(std.testing.io);
-            var owners: [17]Engine.Handle = undefined;
-            for (owners[0..count]) |*owner| owner.* = try node.engine.dial(&node.localAddress(), &node.localAddress(), node.peerId(), now);
-            var vtable = std.testing.io.vtable.*;
-            vtable.netSend = Canceled.send;
-            const io: std.Io = .{ .userdata = std.testing.io.userdata, .vtable = &vtable };
-            Canceled.calls = 0;
-            Canceled.accepted_bytes = 0;
-            Canceled.prefix = prefix;
-            var result: Transport.Progress = .{ .now = now };
-            try std.testing.expectError(error.Canceled, node.flush(io, now, &result));
-            try std.testing.expectEqual(@as(usize, 1), Canceled.calls);
-            try std.testing.expectEqual(prefix, result.datagrams_sent);
-            try std.testing.expectEqual(Canceled.accepted_bytes, node.counters.sent_bytes);
-            try std.testing.expectEqual(@as(u32, 0), result.send_failures);
-            try std.testing.expectEqual(@as(u8, 0), node.batch_len);
-            try std.testing.expectEqualDeep(udp_mod.SocketPair.SendDrops{}, node.send_drops);
-            for (owners[0..count]) |owner| {
-                try std.testing.expectEqual(@as(?Engine.Handle, owner), node.engine.sendOwner(owner.index));
-                try std.testing.expect(node.engine.registry.timers.get(owner.index) != null);
-            }
-            try std.testing.expectEqual(count > constants.send_batch_max, result.backlog);
+        const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{123}));
+        const limits: Engine.Limits = .{ .connections_max = 20, .handshaking_max = 20, .dialing_max = 20, .outbound_max = 20 };
+        var node: Transport = .{};
+        try node.init(std.testing.allocator, std.testing.io, .{ .host = &key, .bind = .{ .ip4 = .loopback(0) }, .limits = limits });
+        defer node.deinit(std.testing.io);
+        const now = try Now.read(std.testing.io);
+        var owners: [17]Engine.Handle = undefined;
+        for (owners[0..count]) |*owner| owner.* = try node.engine.dial(&node.localAddress(), &node.localAddress(), node.peerId(), now);
+        var vtable = std.testing.io.vtable.*;
+        vtable.operate = Canceled.send;
+        const io: std.Io = .{ .userdata = std.testing.io.userdata, .vtable = &vtable };
+        Canceled.calls = 0;
+        var result: Transport.Progress = .{ .now = now };
+        try std.testing.expectError(error.Canceled, node.flush(io, now, &result));
+        try std.testing.expectEqual(@as(usize, 1), Canceled.calls);
+        try std.testing.expectEqual(@as(u32, 0), result.datagrams_sent);
+        try std.testing.expectEqual(@as(u64, 0), node.counters.sent_bytes);
+        try std.testing.expectEqual(@as(u32, 0), result.send_failures);
+        try std.testing.expectEqual(@as(u8, 0), node.batch_len);
+        try std.testing.expectEqualDeep(udp_mod.SocketPair.SendDrops{}, node.send_drops);
+        for (owners[0..count]) |owner| {
+            try std.testing.expectEqual(@as(?Engine.Handle, owner), node.engine.sendOwner(owner.index));
+            try std.testing.expect(node.engine.registry.timers.get(owner.index) != null);
         }
+        try std.testing.expectEqual(count > constants.send_batch_max, result.backlog);
     }
 }
 
-test "transport canceled step retains accepted progress and canceled dial releases local state" {
+test "transport canceled step keeps its connections and canceled dial releases local state" {
     const Canceled = struct {
         var calls: usize = 0;
-        fn send(_: ?*anyopaque, _: net.Socket.Handle, messages: []net.OutgoingMessage, _: net.SendFlags) struct { ?net.Socket.SendError, usize } {
+        fn send(userdata: ?*anyopaque, operation: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
+            if (operation != .net_send) return std.testing.io.vtable.operate(userdata, operation);
             calls += 1;
-            return .{ error.Canceled, messages.len - 1 };
+            return error.Canceled;
         }
     };
     var node: Node = .{};
     try node.init(124);
     defer node.deinit();
     var vtable = std.testing.io.vtable.*;
-    vtable.netSend = Canceled.send;
+    vtable.operate = Canceled.send;
     const io: std.Io = .{ .userdata = std.testing.io.userdata, .vtable = &vtable };
     Canceled.calls = 0;
     try std.testing.expectError(error.Canceled, node.transport.dialPeer(io, node.transport.localAddress(), node.transport.peerId(), try Now.read(io)));
@@ -989,7 +985,7 @@ test "transport canceled step retains accepted progress and canceled dial releas
     const result = transport_driver.step(&node.transport, io, &events, .{ .wait_max = .fromMilliseconds(0) });
     try std.testing.expect(result.cancelled);
     try std.testing.expectEqual(error.Canceled, result.failure.?);
-    try std.testing.expectEqual(@as(u32, 2), result.progress.datagrams_sent);
+    try std.testing.expectEqual(@as(u32, 0), result.progress.datagrams_sent);
     try std.testing.expectEqual(@as(u32, 0), result.progress.send_failures);
     try std.testing.expectEqual(@as(usize, 0), result.progress.events);
     try std.testing.expectEqual(@as(usize, 2), Canceled.calls);
@@ -1063,7 +1059,7 @@ test "transport caps the final receive batch at the remaining budget including t
     defer node.deinit();
     const transport = &node.transport;
     transport.work_limits.receive_per_turn_max = udp_mod.SocketPair.receive_batch_max + 1;
-    const oversized = [_]u8{0} ** (constants.datagram_size_max + 1);
+    const oversized = @as([constants.datagram_size_max + 1]u8, @splat(0));
     const socket = transport.sockets.primary();
     for (0..20) |i| {
         const payload: []const u8 = if (i == udp_mod.SocketPair.receive_batch_max) &oversized else &.{0};

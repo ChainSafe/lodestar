@@ -180,7 +180,7 @@ pub const Store = struct {
 
     pub fn pendingRoom(self: *const Store, kind: topic.Kind, len: usize) bool {
         const limits = self.limits orelse return true;
-        const k = @intFromEnum(kind);
+        const k = @backingInt(kind);
         const pages = pagesFor(len);
         const capacity = limits[k].bytes / page_bytes;
         const pending = self.pending_by_kind[k];
@@ -203,7 +203,7 @@ pub const Store = struct {
 
     pub fn retentionNeeded(self: *const Store, kind: topic.Kind, len: usize) Shortfall {
         const limits = self.limits orelse return .{ .pages = 0, .entries = 0 };
-        const k = @intFromEnum(kind);
+        const k = @backingInt(kind);
         return .{
             .pages = (self.retained_by_kind[k] + pagesFor(len)) -| limits[k].bytes / page_bytes,
             .entries = (self.retained_entries_by_kind[k] + 1) -| limits[k].items,
@@ -259,8 +259,8 @@ pub const Store = struct {
         }
         link.* = none;
         self.used_entries += 1;
-        self.pending_by_kind[@intFromEnum(kind)] += pagesFor(data.len);
-        self.pending_entries_by_kind[@intFromEnum(kind)] += 1;
+        self.pending_by_kind[@backingInt(kind)] += pagesFor(data.len);
+        self.pending_entries_by_kind[@backingInt(kind)] += 1;
         return .{ .index = @intCast(index), .generation = entry.generation };
     }
 
@@ -350,8 +350,8 @@ pub const Store = struct {
         const e = self.mutable(h);
         assert(!e.history and self.canRetain(h));
         const pending = isPending(e);
-        self.retained_by_kind[@intFromEnum(e.kind)] += pagesFor(e.len);
-        self.retained_entries_by_kind[@intFromEnum(e.kind)] += 1;
+        self.retained_by_kind[@backingInt(e.kind)] += pagesFor(e.len);
+        self.retained_entries_by_kind[@backingInt(e.kind)] += 1;
         e.history = true;
         self.updatePending(e, pending);
     }
@@ -361,15 +361,15 @@ pub const Store = struct {
         const pending = isPending(e);
         e.history = false;
         self.updatePending(e, pending);
-        self.retained_by_kind[@intFromEnum(e.kind)] -= pagesFor(e.len);
-        self.retained_entries_by_kind[@intFromEnum(e.kind)] -= 1;
+        self.retained_by_kind[@backingInt(e.kind)] -= pagesFor(e.len);
+        self.retained_entries_by_kind[@backingInt(e.kind)] -= 1;
         self.collect(h);
     }
     /// Charges the distinct payload even while history owns it. Its first deadline never renews.
     pub fn retainSend(self: *Store, h: Handle, now_ms: u64, timeout_ms: u64) ?u64 {
         const e = self.mutable(h);
         if (!e.history or now_ms >= (e.send_deadline_ms orelse std.math.maxInt(u64))) return null;
-        const k = @intFromEnum(e.kind);
+        const k = @backingInt(e.kind);
         if (e.senders == 0) {
             const limit = self.send_limits[k];
             const pages = pagesFor(e.len);
@@ -388,7 +388,7 @@ pub const Store = struct {
         assert(e.senders > 0);
         e.senders -= 1;
         if (e.senders == 0) {
-            const k = @intFromEnum(e.kind);
+            const k = @backingInt(e.kind);
             self.sending_entries_by_kind[k] -= 1;
             self.sending_by_kind[k] -= pagesFor(e.len);
         }
@@ -402,7 +402,7 @@ pub const Store = struct {
     fn updatePending(self: *Store, e: *const Entry, before: bool) void {
         const after = isPending(e);
         if (before == after) return;
-        const k = @intFromEnum(e.kind);
+        const k = @backingInt(e.kind);
         if (after) {
             self.pending_entries_by_kind[k] += 1;
             self.pending_by_kind[k] += pagesFor(e.len);

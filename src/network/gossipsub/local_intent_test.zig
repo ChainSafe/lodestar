@@ -89,7 +89,7 @@ test "local intent history survives topic expiry and real retransmission descrip
 
 test "compact intent validates masks and boundary identities before mutation" {
     var allowed = boundaries;
-    allowed[0].rules[@intFromEnum(topic.Kind.data_column_sidecar)] = .{};
+    allowed[0].rules[@backingInt(topic.Kind.data_column_sidecar)] = .{};
     var opts = options();
     opts.topic_policy = &allowed;
     var g = try Gossipsub.init(std.testing.allocator, opts);
@@ -104,10 +104,10 @@ test "compact intent validates masks and boundary identities before mutation" {
     try std.testing.expectError(error.InvalidTopic, g.prepareSubscriptions(&.{invalid}, w, now, 0));
     invalid = sets[0];
     invalid.mask(.sync_committee)[0] = 16;
-    invalid.lengths[@intFromEnum(topic.Kind.sync_committee)] = 1;
+    invalid.lengths[@backingInt(topic.Kind.sync_committee)] = 1;
     try std.testing.expectError(error.InvalidTopic, g.prepareSubscriptions(&.{invalid}, w, now, 0));
     invalid = sets[0];
-    invalid.lengths[@intFromEnum(topic.Kind.data_column_sidecar)] = 1;
+    invalid.lengths[@backingInt(topic.Kind.data_column_sidecar)] = 1;
     try std.testing.expectError(error.InvalidTopic, g.prepareSubscriptions(&.{invalid}, w, now, 0));
     try std.testing.expect(g.overlay.findTopic(name) == null);
     try std.testing.expect(try g.prepareSubscriptions(sets, w, now, 0));

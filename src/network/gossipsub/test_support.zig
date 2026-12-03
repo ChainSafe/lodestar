@@ -152,7 +152,7 @@ fn setSubscription(g: *Gossipsub, name: []const u8, subscribed: bool) !void {
 
 pub fn addPeer(g: *Gossipsub, conn: Engine.Handle, version: sessions_mod.Version) ?sessions_mod.SessionRef {
     var metadata: peers.Metadata = .{
-        .identity = .{ .bytes = [_]u8{0} ** peer_id.length },
+        .identity = .{ .bytes = @as([peer_id.length]u8, @splat(0)) },
         .address = .unspecified,
         .direction = .inbound,
     };

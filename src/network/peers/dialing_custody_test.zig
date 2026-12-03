@@ -28,7 +28,7 @@ test "peer discovery uses the configured custody minimum only for an absent ENR 
     try std.testing.expectEqual(@as(u2, 2), candidates[0].dial.priority);
     var out: [1]mod.Dialing.SelectedDial = undefined;
     try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, 0, &out));
-    try std.testing.expectEqual(@as(u64, 1), q.selected_attempts[@intFromEnum(mod.Dialing.Source.discovery)]);
+    try std.testing.expectEqual(@as(u64, 1), q.selected_attempts[@backingInt(mod.Dialing.Source.discovery)]);
     candidate.hints.sequence += 1;
     candidate.hints.custody_group_count = 0;
     try q.enqueueDiscovered(&catalog, &candidate, &context, &wanted, 0);

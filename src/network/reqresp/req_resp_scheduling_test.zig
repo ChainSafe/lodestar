@@ -20,7 +20,7 @@ test "reqresp wakeup distinguishes host and quota waits and bounds idle scans" {
     setup.shared.client.control_reqresp.options.work_per_pump_max = 1;
     for (0..16) |_| _ = setup.shared.client.control_reqresp.pump(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.pair.now, &.{});
     try std.testing.expectEqual(@as(?u64, null), schedule_test_support.wakeupMilliseconds(setup.shared.client.control_reqresp.schedule(1), setup.shared.pair.now.millis()));
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     _ = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
     setup.shared.client.control_reqresp.options.work_per_pump_max = 32;
@@ -38,12 +38,12 @@ test "reqresp terminal notification rotates fairly and exhausted generations nev
     var setup: Pair = .{};
     try setup.init(.{ .outbound_max = 2 }, .{});
     defer setup.deinit();
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sinks: [2][8]u8 = undefined;
     var handles: [2]reqresp.RequestHandle = undefined;
     for (&handles, 0..) |*handle, index| handle.* = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sinks[index], .{}, setup.shared.pair.now);
     setup.shared.client.control_reqresp.cancelAll(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.pair.now);
-    var seen = [_]bool{false} ** 2;
+    var seen = @as([2]bool, @splat(false));
     var events: [1]Event = undefined;
     for (0..2) |_| {
         try std.testing.expectEqual(@as(usize, 1), setup.shared.client.control_reqresp.pump(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.pair.now, &events));
@@ -60,7 +60,7 @@ test "reqresp terminal pressure quiesces without capacity and wakes when host un
     var setup: Pair = .{};
     try setup.init(.{}, .{});
     defer setup.deinit();
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     const handle = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
     try std.testing.expect(setup.shared.client.control_reqresp.cancel(&setup.shared.pair.client, &setup.shared.client.router, handle, setup.shared.pair.now));
@@ -81,11 +81,11 @@ test "reqresp empty capacity does not delay buffered response chunks" {
     defer setup.deinit();
     const sink = try std.testing.allocator.alloc(u8, Protocol.blocks_by_root_v2.info().response_max);
     defer std.testing.allocator.free(sink);
-    const handle = try setup.shared.client.reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .blocks_by_root_v2, &([_]u8{0} ** 64), sink, .{}, setup.shared.pair.now);
+    const handle = try setup.shared.client.reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .blocks_by_root_v2, &(@as([64]u8, @splat(0))), sink, .{}, setup.shared.pair.now);
     try waitForRequest(&setup);
     const stream = setup.shared.server.reqresp.inbound[setup.serverEvents()[0].request.request.index].request.stream;
-    const first = [_]u8{1} ** 3000;
-    const second = [_]u8{2} ** 3000;
+    const first = @as([3000]u8, @splat(1));
+    const second = @as([3000]u8, @splat(2));
     var wire: [codec.frame_scratch_max]u8 = undefined;
     const a = try codec.encodeChunk(0, deneb_digest, &first, &wire);
     const b = try codec.encodeChunk(0, deneb_digest, &second, wire[a.len..]);
@@ -111,7 +111,7 @@ test "reqresp host response retains write work behind a partial cursor" {
     var setup: Pair = .{};
     try setup.init(.{}, .{ .outbound_max = 1, .serving_max = 2 });
     defer setup.deinit();
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     _ = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
     try waitForRequest(&setup);
@@ -148,7 +148,7 @@ test "reqresp native bytes arriving behind cursor remain ready after a routed re
     var setup: Pair = .{};
     try setup.init(.{ .outbound_max = 1, .serving_max = 1 }, .{});
     defer setup.deinit();
-    const bytes = [_]u8{7} ** 8;
+    const bytes = @as([8]u8, @splat(7));
     var sink: [8]u8 = undefined;
     _ = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
     try waitForRequest(&setup);
@@ -178,14 +178,14 @@ test "reqresp native write credit behind cursor resumes from a routed writable e
     var setup: Pair = .{};
     try setup.init(.{}, .{ .outbound_max = 1, .serving_max = 2 });
     defer setup.deinit();
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     const handle = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
     try waitForRequest(&setup);
     const incoming = setup.serverEvents()[0].request.request;
     const stream = setup.shared.server.control_reqresp.inbound[incoming.index].request.stream;
     const client_stream = setup.shared.client.control_reqresp.outbound[handle.index].request.stream;
-    const padding = [_]u8{0} ** 65536;
+    const padding = @as([65536]u8, @splat(0));
     var blocked = false;
     for (0..1024) |_| {
         _ = setup.shared.pair.server.write(stream, &padding, false) catch |err| switch (err) {
@@ -231,7 +231,7 @@ test "reqresp routed readiness checks the stream generation and quiets after one
     var setup: Pair = .{};
     try setup.init(.{ .outbound_max = 1, .serving_max = 1 }, .{});
     defer setup.deinit();
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     const handle = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
     try waitForRequest(&setup);
@@ -261,7 +261,7 @@ test "reqresp partial beacon scans preserve host waits and elapsed deadlines" {
         _ = setup.shared.server.control_reqresp.pump(&setup.shared.pair.server, &setup.shared.server.router, setup.shared.pair.now, &.{});
         try std.testing.expectEqual(@as(?u64, null), schedule_test_support.wakeupMilliseconds(setup.shared.server.control_reqresp.schedule(0), setup.shared.pair.now.millis()));
     }
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     _ = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
     try waitForRequest(&setup);
@@ -291,7 +291,7 @@ test "reqresp request write preserves already readable native response" {
     var setup: Pair = .{};
     try setup.init(.{ .outbound_max = 1, .serving_max = 1 }, .{});
     defer setup.deinit();
-    const bytes = [_]u8{7} ** 8;
+    const bytes = @as([8]u8, @splat(7));
     var sink: [8]u8 = undefined;
     const handle = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
     var server_stream: ?Engine.StreamHandle = null;

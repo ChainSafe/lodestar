@@ -17,13 +17,13 @@ test "recovery receipts bind connection generation and token and release only ca
     const connection: Handle = .{ .index = 0, .generation = 1 };
     const next_connection: Handle = .{ .index = 0, .generation = 2 };
     const metadata: peer_book.Metadata = .{
-        .identity = .{ .bytes = [_]u8{1} ** peer_id.length },
+        .identity = .{ .bytes = @as([peer_id.length]u8, @splat(1)) },
         .address = .unspecified,
         .direction = .inbound,
     };
     const peer = peers.admit(connection, &metadata, 0).admitted.peer;
-    try recovery.add(&peers, [_]u8{1} ** 20, peer, connection, 7, 30_000);
-    try recovery.add(&peers, [_]u8{2} ** 20, peer, connection, 8, 30_000);
+    try recovery.add(&peers, @as([20]u8, @splat(1)), peer, connection, 7, 30_000);
+    try recovery.add(&peers, @as([20]u8, @splat(2)), peer, connection, 8, 30_000);
     recovery.controlSent(next_connection, 7, 3000, 10);
     recovery.controlSent(connection, 6, 3000, 10);
     try std.testing.expectEqual(@as(u64, 30_000), recovery.batches[0].expiry);
@@ -48,7 +48,7 @@ test "recovery capacity resolves every matching attribution and deinit releases 
     defer peers.deinit(allocator);
     const connection: Handle = .{ .index = 0, .generation = 1 };
     const metadata: peer_book.Metadata = .{
-        .identity = .{ .bytes = [_]u8{1} ** peer_id.length },
+        .identity = .{ .bytes = @as([peer_id.length]u8, @splat(1)) },
         .address = .unspecified,
         .direction = .inbound,
     };
@@ -56,11 +56,11 @@ test "recovery capacity resolves every matching attribution and deinit releases 
     {
         var recovery = try Recovery.init(allocator);
         defer recovery.deinit(allocator, &peers);
-        for (0..constants.promises_cap) |_| try recovery.add(&peers, [_]u8{1} ** 20, peer, connection, 7, 30_000);
+        for (0..constants.promises_cap) |_| try recovery.add(&peers, @as([20]u8, @splat(1)), peer, connection, 7, 30_000);
         try std.testing.expectEqual(@as(usize, 0), recovery.available());
-        _ = recovery.resolve(&peers, [_]u8{1} ** 20);
+        _ = recovery.resolve(&peers, @as([20]u8, @splat(1)));
         try std.testing.expectEqual(@as(u32, 0), peers.rows[peer.index].pins);
-        try recovery.add(&peers, [_]u8{2} ** 20, peer, connection, 8, 30_000);
+        try recovery.add(&peers, @as([20]u8, @splat(2)), peer, connection, 8, 30_000);
     }
     try std.testing.expectEqual(@as(u32, 0), peers.rows[peer.index].pins);
 }
@@ -423,6 +423,6 @@ test "recovery arms one sampled promise per sent batch whose sample is still out
     try std.testing.expectEqual(@as(u64, 3), recovery.armed);
     try std.testing.expectEqual(@as(u64, 0), recovery.expire(&peers, 30_000));
     try std.testing.expectEqual(@as(usize, 0), recovery.len);
-    try std.testing.expectEqual(@as(u64, 1), peers.scores.penalties[@intFromEnum(score.Penalty.broken_iwant)]);
+    try std.testing.expectEqual(@as(u64, 1), peers.scores.penalties[@backingInt(score.Penalty.broken_iwant)]);
     try std.testing.expectEqual(@as(f64, 1), peers.scores.rows[peer.index].behaviour);
 }

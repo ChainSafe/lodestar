@@ -20,7 +20,7 @@ test "peer discovery seeds the configured list without claiming reachability or 
     var records: [17]d.identity.enr.Record = undefined;
     for (&records, 2..) |*record, index| {
         const scalar: u8 = @intCast(index);
-        const key = try d.identity.crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{scalar}));
+        const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{scalar}));
         record.* = try d.identity.enr.Record.create(&key, 1, .{ .ip4 = .{ .octets = .{ 203, scalar, 1, 1 }, .port = 9000 } });
     }
     const now = try d.Transport.monotonicMilliseconds(io);
@@ -28,7 +28,7 @@ test "peer discovery seeds the configured list without claiming reachability or 
     var sockets = try SocketPair.bind(io, .{ .ip4 = .loopback(0) });
     var sockets_owned = true;
     defer if (sockets_owned) sockets.close(io);
-    const key = try d.identity.crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{1}));
+    const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{1}));
     const local_record = try d.identity.enr.Record.create(&key, 1, sockets.localAddress());
     try owner.initBound(std.testing.allocator, sockets, &key, &local_record, &context, &records, now, .{}, .{ .session_capacity = 8, .challenge_capacity = 8, .call_capacity = 8 });
     sockets_owned = false;
@@ -230,12 +230,12 @@ fn referralCase(rejection: ?discovery.Discovery.Rejection, custody_only: bool) !
         for (output[0..result.candidates]) |candidate| {
             if (std.mem.eql(u8, &candidate.node_id, &c_peer.node_id)) found = candidate;
         }
-        if (found != null or (if (rejection) |reason| controller.rejections[@intFromEnum(reason)] > 0 else false)) break;
+        if (found != null or (if (rejection) |reason| controller.rejections[@backingInt(reason)] > 0 else false)) break;
     }
     try std.testing.expect(a.transport.engine.peerRecord(&c_peer.node_id) == null);
     if (rejection) |reason| {
         try std.testing.expect(found == null);
-        try std.testing.expect(controller.rejections[@intFromEnum(reason)] > 0);
+        try std.testing.expect(controller.rejections[@backingInt(reason)] > 0);
         return;
     }
     try std.testing.expect(found != null);
@@ -321,7 +321,7 @@ test "peer discovery reserves output for the responder alongside a full referral
     var records: [d.types.findnode_result_max]d.identity.enr.Record = undefined;
     var raw: [records.len][]const u8 = undefined;
     for (&records, &raw, 3..) |*record, *bytes, scalar| {
-        const key = try d.identity.crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{@as(u8, @intCast(scalar))}));
+        const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{@as(u8, @intCast(scalar))}));
         record.* = try adapter.build(&key, 1, &.{ .fork = .{ .digest = context.digest, .next_version = @splat(0), .next_epoch = std.math.maxInt(u64) }, .ip4 = .{ 127, 0, 0, 1 }, .udp = 9000, .quic = 9001 }, &context);
         bytes.* = record.slice();
     }
@@ -356,7 +356,7 @@ test "peer discovery reserves output for the responder alongside a full referral
             const responders: usize = @intFromBool(terminal);
             const published = @min(capacity, records.len + responders);
             try std.testing.expectEqual(published, result.candidates);
-            try std.testing.expectEqual(records.len + responders - published, controller.rejections[@intFromEnum(discovery.Discovery.Rejection.output_capacity)]);
+            try std.testing.expectEqual(records.len + responders - published, controller.rejections[@backingInt(discovery.Discovery.Rejection.output_capacity)]);
             if (capacity > 0 and terminal) try adapter.requireIdentity(b.transport.engine.localRecord(), &output[0].peer);
             if (capacity == output.len) {
                 for (records, output[responders..published]) |record, candidate| {
@@ -396,7 +396,7 @@ test "peer discovery clears an active foreground walk when demand ends and can r
         try std.testing.expect(confirmed);
         try controller.request(.{});
         network.now_ms = 2_000;
-        try controller.request(.{ .attnets = .{1} ++ .{0} ** 7 });
+        try controller.request(.{ .attnets = .{1} ++ @as([7]u8, @splat(0)) });
         _ = try support.advance(controller, io, network.now_ms, &candidates);
         try std.testing.expect(controller.lookup != null and controller.lookup.?.waitingCount() > 0);
         const waiting = controller.lookup.?.waitingCount();
@@ -435,12 +435,12 @@ test "peer discovery empty lookup backs off and counts completion once" {
         try std.testing.expectEqual(@as(usize, 0), result.candidates);
         const deadline = network.now_ms + delay;
         try std.testing.expectEqual(@as(?u64, deadline), schedule_test_support.wakeupMilliseconds(controller.schedule(), network.now_ms));
-        try std.testing.expectEqual(completed, controller.lookup_finishes[@intFromEnum(d.Lookup.FinishReason.exhausted)]);
+        try std.testing.expectEqual(completed, controller.lookup_finishes[@backingInt(d.Lookup.FinishReason.exhausted)]);
         try std.testing.expectEqual(completed, controller.counters.lookup_time.count);
         network.now_ms = deadline - 1;
         _ = try support.advance(controller, host.io(), network.now_ms, &out);
         try std.testing.expectEqual(completed, controller.counters.lookups_started);
-        try std.testing.expectEqual(completed, controller.lookup_finishes[@intFromEnum(d.Lookup.FinishReason.exhausted)]);
+        try std.testing.expectEqual(completed, controller.lookup_finishes[@backingInt(d.Lookup.FinishReason.exhausted)]);
         network.now_ms = deadline;
     }
     try std.testing.expectEqual(@as(u64, 0), controller.counters.candidates_published);
@@ -460,10 +460,10 @@ test "peer discovery counts every rejected datagram by reason" {
     _ = controller.consume(&.{ .now_ms = 11, .datagram = .{ .rejected = .unsolicited_response } }, &.{}, &out);
     _ = controller.consume(&.{ .now_ms = 12, .datagram = .{ .rejected = .unsolicited_response } }, &.{}, &out);
     _ = controller.consume(&.{ .now_ms = 13 }, &.{}, &out);
-    try std.testing.expectEqual(@as(u64, 2), controller.datagram_rejections[@intFromEnum(d.types.RejectReason.unsolicited_response)]);
+    try std.testing.expectEqual(@as(u64, 2), controller.datagram_rejections[@backingInt(d.types.RejectReason.unsolicited_response)]);
     for ([_]d.types.RejectReason{ .admission_limited, .record_admission_limited }) |reason| {
         _ = controller.consume(&.{ .now_ms = 14, .datagram = .{ .rejected = reason } }, &.{}, &out);
-        try std.testing.expectEqual(@as(u64, 1), controller.datagram_rejections[@intFromEnum(reason)]);
+        try std.testing.expectEqual(@as(u64, 1), controller.datagram_rejections[@backingInt(reason)]);
     }
     var rejected: u64 = 0;
     for (controller.datagram_rejections) |count| rejected += count;
@@ -478,9 +478,9 @@ test "peer discovery QUIC relay checks reject public to private and unscoped IPv
     }
     try std.testing.expect(discovery.relayAllowed(local, .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 9001 } }));
     try std.testing.expect(!discovery.relayAllowed(public, .{ .ip4 = .{ .octets = .{ 8, 8, 4, 4 }, .port = 1024 } }));
-    const link: [16]u8 = .{ 0xfe, 0x80 } ++ .{0} ** 13 ++ .{1};
+    const link: [16]u8 = .{ 0xfe, 0x80 } ++ @as([13]u8, @splat(0)) ++ .{1};
     try std.testing.expect(!discovery.relayAllowed(.{ .ip6 = .{ .octets = link, .port = 9000 } }, .{ .ip6 = .{ .octets = link, .port = 9001 } }));
-    const mapped: [16]u8 = .{0} ** 10 ++ .{ 0xff, 0xff, 127, 0, 0, 1 };
+    const mapped: [16]u8 = @as([10]u8, @splat(0)) ++ .{ 0xff, 0xff, 127, 0, 0, 1 };
     try std.testing.expect(!discovery.relayAllowed(public, .{ .ip6 = .{ .octets = mapped, .port = 9001 } }));
 }
 
@@ -593,7 +593,7 @@ const SendFailure = struct {
             value.batchAwaitConcurrent = receive;
             value.batchCancel = cancel;
             value.now = currentTime;
-            value.netSend = send;
+            value.operate = send;
             break :blk value;
         };
         return .{ .userdata = self, .vtable = &vtable };
@@ -615,13 +615,14 @@ const SendFailure = struct {
         const self: *SendFailure = @ptrCast(@alignCast(context_ptr.?));
         return self.base.vtable.now(self.base.userdata, clock);
     }
-    fn send(context_ptr: ?*anyopaque, handle: std.Io.net.Socket.Handle, messages: []std.Io.net.OutgoingMessage, flags: std.Io.net.SendFlags) struct { ?std.Io.net.Socket.SendError, usize } {
+    fn send(context_ptr: ?*anyopaque, operation: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
         const self: *SendFailure = @ptrCast(@alignCast(context_ptr.?));
-        if (self.refused_port) |port| if (messages[0].address.getPort() != port) {
-            return self.base.vtable.netSend(self.base.userdata, handle, messages, flags);
+        if (operation != .net_send) return self.base.vtable.operate(self.base.userdata, operation);
+        if (self.refused_port) |port| if (operation.net_send.messages[0].address.getPort() != port) {
+            return self.base.vtable.operate(self.base.userdata, operation);
         };
         self.sends += 1;
-        return .{ error.NetworkUnreachable, 0 };
+        return .{ .net_send = .{ error.NetworkUnreachable, 0 } };
     }
 };
 
@@ -715,12 +716,12 @@ test "peer discovery fork and subnet filtering plus output pressure preserve con
         try b.init(io, 2, 9002, &.{});
         defer b.deinit();
         if (mode >= 3) {
-            const key = try d.identity.crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{2}));
+            const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{2}));
             const dual = try adapter.build(&key, 2, &.{
                 .fork = .{ .digest = context.digest, .next_version = @splat(0), .next_epoch = 0 },
                 .ip4 = .{ 127, 0, 0, 1 },
                 .udp = b.transport.localAddress().port(),
-                .ip6 = .{0} ** 15 ++ .{1},
+                .ip6 = @as([15]u8, @splat(0)) ++ .{1},
                 .quic6 = 9003,
             }, &context);
             try b.transport.engine.updateLocalRecord(&dual);
@@ -754,7 +755,7 @@ test "peer discovery fork and subnet filtering plus output pressure preserve con
             4 => .endpoint_family,
             else => unreachable,
         };
-        try std.testing.expect(controller.rejections[@intFromEnum(reason)] > 0);
+        try std.testing.expect(controller.rejections[@backingInt(reason)] > 0);
         try std.testing.expectEqual(@as(usize, 1), a.transport.engine.peerCount());
         controller.shutdown();
         try std.testing.expectEqual(@as(usize, 0), a.transport.engine.calls.count());
@@ -859,7 +860,7 @@ fn constructOwner(allocator: std.mem.Allocator) !void {
     var sockets = try SocketPair.bind(io, .{ .ip4 = .loopback(0) });
     var sockets_owned = true;
     defer if (sockets_owned) sockets.close(io);
-    const key = try d.identity.crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{119}));
+    const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{119}));
     const record = try d.identity.enr.Record.create(&key, 1, sockets.localAddress());
     var owner: discovery.Discovery = undefined;
     try owner.initBound(allocator, sockets, &key, &record, &context, &.{}, 0, .{}, .{ .session_capacity = 8, .challenge_capacity = 8, .call_capacity = 8 });
@@ -874,7 +875,7 @@ test "peer discovery validates complete bootstrap list before taking sockets" {
     const io = network.io();
     var sockets = try SocketPair.bind(io, .{ .ip4 = .loopback(0) });
     defer sockets.close(io);
-    const key = try d.identity.crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{120}));
+    const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{120}));
     const record = try d.identity.enr.Record.create(&key, 1, sockets.localAddress());
     const no_endpoint = try adapter.build(&key, 1, &.{ .fork = .{ .digest = context.digest, .next_version = @splat(0), .next_epoch = 0 } }, &context);
     var owner: discovery.Discovery = undefined;

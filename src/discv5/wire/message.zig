@@ -18,7 +18,7 @@ pub const RequestId = struct {
     pub fn init(bytes: []const u8) Error!RequestId {
         if (bytes.len > 8) return error.InvalidMessage;
         var request_id = RequestId{
-            .bytes = [_]u8{0} ** 8,
+            .bytes = @as([8]u8, @splat(0)),
             .length = @intCast(bytes.len),
         };
         @memcpy(request_id.bytes[0..bytes.len], bytes);

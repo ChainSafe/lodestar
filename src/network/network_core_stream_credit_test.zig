@@ -133,8 +133,8 @@ test "core connection returns to resting stream credit after mixed stream lifecy
     try std.testing.expectEqual(resting_server.local, resting_client.peer);
 
     const protocol: rr.Protocol = .blocks_by_root_v2;
-    const response = [_]u8{7} ** protocol.info().response_min;
-    const request = [_]u8{0} ** (chunks * 32);
+    const response = @as([protocol.info().response_min]u8, @splat(7));
+    const request = @as([chunks * 32]u8, @splat(0));
     const sink = try std.testing.allocator.alloc(u8, protocol.info().response_max);
     defer std.testing.allocator.free(sink);
 

@@ -123,8 +123,8 @@ test "peer dial dead discovery endpoints do not return as untried candidates" {
         try std.testing.expect(q.dialClosed(&catalog, conn, .dial_unanswered, now));
     }
     try std.testing.expect(catalog.find(&candidate.peer) == null);
-    try std.testing.expectEqual(@as(u64, 2), q.outcomes[@intFromEnum(t.DialOutcome.unanswered)]);
-    try std.testing.expectEqual(@as(u64, 1), q.retries[@intFromEnum(t.DialFailure.unanswered)]);
+    try std.testing.expectEqual(@as(u64, 2), q.outcomes[@backingInt(t.DialOutcome.unanswered)]);
+    try std.testing.expectEqual(@as(u64, 1), q.retries[@backingInt(t.DialFailure.unanswered)]);
     try std.testing.expectError(error.RecentlyFailed, q.enqueueDiscovered(&catalog, &candidate, &.{}, &.{}, now));
     try std.testing.expectEqual(@as(u64, 1), q.refused.endpoint);
     try q.enqueueDiscovered(&catalog, &candidate, &.{}, &.{}, now + dial_history.endpoint_memory_ms);
@@ -181,7 +181,7 @@ test "peer dial retries follow the endpoint history across row eviction" {
     try q.enqueueDiscovered(&catalog, &silent, &.{}, &.{}, 3_400);
     try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, 3_400, &out));
     try std.testing.expect(out[0].peer.eql(&silent.peer));
-    try std.testing.expectEqual(@as(u64, 1), q.retries[@intFromEnum(t.DialFailure.unanswered)]);
+    try std.testing.expectEqual(@as(u64, 1), q.retries[@backingInt(t.DialFailure.unanswered)]);
     try std.testing.expect(q.dialDeferred(&catalog, out[0].token, 3_400));
     try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, 4_400, &out));
     try std.testing.expect(out[0].peer.eql(&silent.peer));
@@ -194,7 +194,7 @@ test "peer dial counts no retry for the other endpoint of a mismatched peer" {
     var q = try mod.Dialing.init(.{ .capacity = 1, .concurrent_max = 1, .seed = 4 });
     var catalog = try initCatalog(a, q.options);
     defer catalog.deinit(a);
-    const alternate: t.Address = .{ .ip6 = .{ .octets = .{ 0x20, 0x01, 0x0d, 0xb8 } ++ .{0} ** 11 ++ .{1}, .port = 2222 } };
+    const alternate: t.Address = .{ .ip6 = .{ .octets = .{ 0x20, 0x01, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1}, .port = 2222 } };
     var candidate = try discovered(1, 0);
     candidate.addresses[1] = alternate;
     candidate.address_count = 2;
@@ -214,7 +214,7 @@ test "peer dial counts a redial of a failed endpoint once by that endpoint's fai
     var q = try mod.Dialing.init(.{ .capacity = 1, .concurrent_max = 1, .seed = 4 });
     var catalog = try initCatalog(a, q.options);
     defer catalog.deinit(a);
-    const alternate: t.Address = .{ .ip6 = .{ .octets = .{ 0x20, 0x01, 0x0d, 0xb8 } ++ .{0} ** 11 ++ .{1}, .port = 2222 } };
+    const alternate: t.Address = .{ .ip6 = .{ .octets = .{ 0x20, 0x01, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1}, .port = 2222 } };
     var candidate = try discovered(1, 0);
     candidate.addresses[1] = alternate;
     candidate.address_count = 2;
@@ -238,9 +238,9 @@ test "peer dial counts a redial of a failed endpoint once by that endpoint's fai
         var retried: u64 = 0;
         for (q.retries) |count| retried += count;
         try std.testing.expectEqual(@as(u64, if (step < 2) 0 else if (step < 4) 1 else 2), retried);
-        try std.testing.expectEqual(@as(u64, @intFromBool(step >= 2)), q.retries[@intFromEnum(t.DialFailure.destination_unreachable)]);
+        try std.testing.expectEqual(@as(u64, @intFromBool(step >= 2)), q.retries[@backingInt(t.DialFailure.destination_unreachable)]);
     }
-    try std.testing.expectEqual(@as(u64, 1), q.retries[@intFromEnum(t.DialFailure.unanswered)]);
+    try std.testing.expectEqual(@as(u64, 1), q.retries[@backingInt(t.DialFailure.unanswered)]);
 }
 
 test "peer dial ranks untried discovery candidates above retried ones" {
@@ -274,7 +274,7 @@ test "peer dial peer id mismatch blocks the endpoint even for a newer record" {
     try std.testing.expect(q.dialStarted(out[0].token, conn));
     try std.testing.expect(q.dialClosed(&catalog, conn, .peer_id_mismatch, 100));
     try std.testing.expect(catalog.find(&candidate.peer) == null);
-    try std.testing.expectEqual(@as(u64, 1), q.outcomes[@intFromEnum(t.DialOutcome.peer_id_mismatch)]);
+    try std.testing.expectEqual(@as(u64, 1), q.outcomes[@backingInt(t.DialOutcome.peer_id_mismatch)]);
     candidate.hints.sequence = 2;
     try std.testing.expectError(error.RecentlyFailed, q.enqueueDiscovered(&catalog, &candidate, &.{}, &.{}, 100));
     try q.enqueueDiscovered(&catalog, &candidate, &.{}, &.{}, 100 + dial_history.mismatch_memory_ms);
@@ -296,7 +296,7 @@ test "peer dial local transport closes leave no endpoint strike" {
         now = support.refreshAndWakeup(&q, &catalog, now, 1).?;
     }
     try std.testing.expect(catalog.find(&candidate.peer) != null);
-    try std.testing.expectEqual(@as(u64, 3), q.outcomes[@intFromEnum(t.DialOutcome.refused)]);
+    try std.testing.expectEqual(@as(u64, 3), q.outcomes[@backingInt(t.DialOutcome.refused)]);
     try std.testing.expectEqual(@as(u8, 0), catalog.history.strikesFor(catalog.history.endpointKey(&candidate.peer, candidate.addresses[0]), candidate.hints.sequence, now));
 }
 
@@ -304,7 +304,7 @@ test "peer dial never returns to the mismatched endpoint of a two-address candid
     var q = try mod.Dialing.init(.{ .capacity = 1, .concurrent_max = 1, .seed = 4 });
     var catalog = try initCatalog(a, q.options);
     defer catalog.deinit(a);
-    const alternate: t.Address = .{ .ip6 = .{ .octets = .{ 0x20, 0x01, 0x0d, 0xb8 } ++ .{0} ** 11 ++ .{1}, .port = 2222 } };
+    const alternate: t.Address = .{ .ip6 = .{ .octets = .{ 0x20, 0x01, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1}, .port = 2222 } };
     var candidate = try discovered(1, 0);
     candidate.addresses[1] = alternate;
     candidate.address_count = 2;
@@ -365,8 +365,8 @@ test "peer dial redundant mismatch blocks its endpoint without failing the inten
         try std.testing.expect(q.dialStarted(out[0].token, dial));
         accept(&q, &catalog, &candidate.peer, .{ .index = 1, .generation = 1 }, 10);
         try std.testing.expect(q.dialClosed(&catalog, dial, .peer_id_mismatch, 20));
-        try std.testing.expectEqual(@as(u64, 1), q.outcomes[@intFromEnum(t.DialOutcome.cancelled)]);
-        try std.testing.expectEqual(@as(u64, 0), q.outcomes[@intFromEnum(t.DialOutcome.peer_id_mismatch)]);
+        try std.testing.expectEqual(@as(u64, 1), q.outcomes[@backingInt(t.DialOutcome.cancelled)]);
+        try std.testing.expectEqual(@as(u64, 0), q.outcomes[@backingInt(t.DialOutcome.peer_id_mismatch)]);
         try std.testing.expect(catalog.history.blocked(catalog.history.endpointKey(&candidate.peer, address), 99, 20));
         const row = catalog.rowFor(catalog.find(&candidate.peer).?).?;
         try std.testing.expectEqual(@as(u8, 0), row.dial.failures);

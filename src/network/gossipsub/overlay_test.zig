@@ -384,8 +384,8 @@ test "mesh changes count each committed join and leave once by reason, not contr
     overlay.onGraft(&context, f.topic, 0);
     try std.testing.expectEqual(@as(u64, 1), try meshChanges(overlay, "beacon_block", "leave", "remote_prune"));
     try std.testing.expectEqual(@as(u64, 0), try meshChanges(overlay, "beacon_block", "leave", "refused_graft"));
-    try std.testing.expectEqual(@as(u64, 1), f.g.peers.scores.penalties[@intFromEnum(score.Penalty.graft_backoff)]);
-    try std.testing.expectEqual(@as(u64, 1), f.g.peers.scores.penalties[@intFromEnum(score.Penalty.graft_flood)]);
+    try std.testing.expectEqual(@as(u64, 1), f.g.peers.scores.penalties[@backingInt(score.Penalty.graft_backoff)]);
+    try std.testing.expectEqual(@as(u64, 1), f.g.peers.scores.penalties[@backingInt(score.Penalty.graft_flood)]);
     for (0..2) |_| _ = overlay.peerSubscription(&context, 1, name, false);
     for (0..2) |_| f.g.markDirect(f.g.sessions.rows[2].conn);
     f.g.peers.scores.penalize(f.g.sessions.rows[3].logical.index, 50);

@@ -336,7 +336,7 @@ pub const Transport = struct {
         const count = self.batch_len;
         if (count == 0) return null;
         defer self.batch_len = 0;
-        if (builtin.mode == .Debug) assertReleased(io, self.batch.release_times[0..count]);
+        if (builtin.mode == .debug) assertReleased(io, self.batch.release_times[0..count]);
         var first: ?SocketPair.SendError = null;
         var begin: usize = 0;
         while (begin < count) {

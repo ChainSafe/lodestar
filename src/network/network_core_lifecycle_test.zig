@@ -61,7 +61,7 @@ fn quiescenceRequest(mode: enum { fin, selection, delivered }) !void {
     var bytes: [512]u8 = undefined;
     const header = try multistream.encodeMessage(multistream.header, &bytes);
     const proposal = try multistream.encodeMessage(rr.Protocol.blocks_by_root_v2.id(), bytes[header.len..]);
-    const body = try rr.codec.encodeRequest(&([_]u8{7} ** 32), bytes[header.len + proposal.len ..]);
+    const body = try rr.codec.encodeRequest(&(@as([32]u8, @splat(7))), bytes[header.len + proposal.len ..]);
     const total = header.len + proposal.len + body.len;
     const first = if (hold_selection) header.len else total;
     try std.testing.expectEqual(first, try setup.pair.server.write(stream, bytes[0..first], mode == .delivered));
@@ -82,7 +82,7 @@ fn quiescenceRequest(mode: enum { fin, selection, delivered }) !void {
         var application: [1]rr.ReqResp.Event = undefined;
         const counts = (try setup.turn(&setup.client, .{ .application = &application })).counts;
         try std.testing.expectEqual(@as(usize, 1), counts.application);
-        try std.testing.expectEqualSlices(u8, &([_]u8{7} ** 32), application[0].request.bytes);
+        try std.testing.expectEqualSlices(u8, &(@as([32]u8, @splat(7))), application[0].request.bytes);
         delivered = application[0].request.request;
     }
     const serving = setup.client.protocols.reqresp.resourceSnapshot().serving_occupied;
@@ -161,12 +161,12 @@ test "core native application response borrows survive same turn hard close" {
     const request = try setup.client.sendReqRespRequest(
         &setup.server.peerId(),
         .blocks_by_root_v2,
-        &([_]u8{0} ** 32),
+        &(@as([32]u8, @splat(0))),
         sink,
         .{ .expected_chunks = 1 },
         setup.pair.now,
     );
-    var response = [_]u8{7} ** rr.Protocol.blocks_by_root_v2.info().response_min;
+    var response = @as([rr.Protocol.blocks_by_root_v2.info().response_min]u8, @splat(7));
     var received = false;
     var sent = false;
     for (0..50) |_| {
@@ -224,7 +224,7 @@ test "core native shutdown cancels shared negotiations before deinit" {
     setup.client.shutdown(setup.pair.now);
     setup.client.shutdown(setup.pair.now);
     try std.testing.expectEqual(@as(u16, 0), setup.client.peerCounts().connected);
-    try std.testing.expectEqual(@as(u64, 1), setup.client.peer_manager.control.counters.closed[@intFromEnum(t.DisconnectReason.shutdown)]);
+    try std.testing.expectEqual(@as(u64, 1), setup.client.peer_manager.control.counters.closed[@backingInt(t.DisconnectReason.shutdown)]);
     try std.testing.expectEqual(@as(usize, 0), setup.client.protocols.router.negotiator.active());
     setup.client.deinit(setup.pair.io());
     try std.testing.expect(!setup.client.initialized);
@@ -244,12 +244,12 @@ test "core native application response borrows survive immediate public close" {
     const request = try setup.client.sendReqRespRequest(
         &setup.server.peerId(),
         .blocks_by_root_v2,
-        &([_]u8{0} ** 32),
+        &(@as([32]u8, @splat(0))),
         sink,
         .{ .expected_chunks = 1 },
         setup.pair.now,
     );
-    var response = [_]u8{7} ** rr.Protocol.blocks_by_root_v2.info().response_min;
+    var response = @as([rr.Protocol.blocks_by_root_v2.info().response_min]u8, @splat(7));
     var received = false;
     for (0..50) |_| {
         try setup.pair.pump();
@@ -421,7 +421,7 @@ test "core native immediate close preserves direct membership and rejects stale 
         for (0..60) |_| try setup.step(capacity);
         try std.testing.expectEqual(@as(usize, 0), setup.client.peer_manager.catalog.pollEvents(&closed));
         try std.testing.expectEqual(@as(u16, 0), setup.server.peer_manager.peerCounts().connected);
-        try std.testing.expectEqual(@as(u64, 0), setup.server.peer_manager.control.counters.closed[@intFromEnum(t.DisconnectReason.remote_goodbye)]);
+        try std.testing.expectEqual(@as(u64, 0), setup.server.peer_manager.control.counters.closed[@backingInt(t.DisconnectReason.remote_goodbye)]);
         try std.testing.expectEqual(@as(usize, 1), try setup.client.peer_manager.directPeers(&identities));
         _ = setup.server.peer_manager.catalog.pollEvents(&closed);
         setup.pair.advance(60_000);
