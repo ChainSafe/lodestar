@@ -16,8 +16,8 @@
     .description = "Zig consensus modules for Lodestar (Ethereum beacon chain client)",
     .dependencies = .{
         .leveldb_c = .{
-            .url = "git+https://github.com/ChainSafe/leveldb.zig#e44b7544178a7fdcf12f41e15b5d043cf2ac3be9",
-            .hash = "leveldb-0.1.0-nY4h8EuhAADx4YKZtMTVqPkcCK1xjRl5qU4qp9g4LPwT",
+            .url = "git+https://github.com/ChainSafe/leveldb.zig#5c079288c5cb7947ebcc8a3f19d8cac4a8a7419b",
+            .hash = "leveldb-0.1.0-nY4h8DCiAABczLswx1jHt3pagQ6zNtNEz7gl6khA0dcs",
         },
         .zbuild = .{
             .url = "git+https://github.com/chainsafe/zbuild.git#fabed52d6a953bd5cdcf5c3d8d9ccf0b1d4512df",

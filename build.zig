@@ -22,8 +22,6 @@ pub fn build(b: *std.Build) !void {
         .other_step => |dependency| dependency.root_module.pic = true,
         else => {},
     };
-    // The pinned upstream build spells O_CLOEXEC with a zero; keep database descriptors out of child processes.
-    if (leveldb.resolved_target.?.result.os.tag != .windows) leveldb.addCMacro("HAVE_O_CLOEXEC", "1");
 
     zapi.addAddonIdentity(
         b,
