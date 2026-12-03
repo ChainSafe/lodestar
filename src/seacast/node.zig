@@ -110,7 +110,7 @@ const Size = enum {
         const cap = &config.capacities;
         if (@hasField(@TypeOf(cap.*), @tagName(what))) return @field(cap, @tagName(what));
         return switch (@as(Size, what)) {
-            .join_stages => @typeInfo(gossip.JoinStage).@"enum".fields.len,
+            .join_stages => @typeInfo(gossip.JoinStage).@"enum".field_names.len,
             .tombstones => try mul(cap.max_groups, 4),
             .bits => max_bitmap_bits,
             .groups2 => try mul(cap.max_groups, 2),
@@ -239,7 +239,7 @@ fn initTable(
     seed: u64,
 ) Allocator.Error!T {
     const max_peers = config.capacities.max_peers;
-    return switch (@typeInfo(@TypeOf(T.init)).@"fn".params.len) {
+    return switch (@typeInfo(@TypeOf(T.init)).@"fn".param_types.len) {
         2 => T.init(allocator, size),
         3 => T.init(allocator, size, seed),
         4 => T.init(allocator, size, max_peers, seed),
@@ -516,8 +516,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             assert(config.writer_steps > 0);
             const cap = &config.capacities;
             const seed = config.hash_seed;
-            inline for (std.meta.fields(Self)) |field| {
-                if (field.defaultValue()) |default| @field(self, field.name) = default;
+            const info = @typeInfo(Self).@"struct";
+            inline for (info.field_names, info.field_types, info.field_attrs) |name, Field, attrs| {
+                if (attrs.defaultValue(Field)) |default| @field(self, name) = default;
             }
             self.config = config;
             self.rng = .init(config.seed);
@@ -610,23 +611,23 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             const asks = Fit.of(cap.peerShare(cap.max_ask_peers), config.max_asks_per_peer);
             var limits: [Charge.count]u32 = undefined;
             const equal = cap.max_seen_ids / @max(1, cap.max_peers);
-            limits[@intFromEnum(Charge.unwanted)] = Fit.of(cap.peerShare(cap.max_seen_ids), equal);
-            limits[@intFromEnum(Charge.promises)] = asks;
-            limits[@intFromEnum(Charge.tried)] = asks;
-            limits[@intFromEnum(Charge.standing)] = Fit.of(cap.peerShare(cap.max_asks), any);
-            limits[@intFromEnum(Charge.routed_standing)] = Fit.of(cap.peerShare(cap.max_asks), any);
-            limits[@intFromEnum(Charge.probe_waiting)] = Fit.of(cap.peerShare(cap.max_groups), any);
-            limits[@intFromEnum(Charge.probe_answers)] = Fit.of(cap.peerShare(cap.max_groups), any);
-            limits[@intFromEnum(Charge.offers)] = Fit.of(cap.peerShare(cap.max_asks), config.max_listed_per_peer);
-            limits[@intFromEnum(Charge.asked)] = Fit.of(cap.peerShare(cap.max_asks), any);
-            limits[@intFromEnum(Charge.named)] = Fit.of(config.max_pending_groups, any);
-            limits[@intFromEnum(Charge.wanted)] = Fit.of(config.max_pending_groups, any);
-            limits[@intFromEnum(Charge.ties)] = Fit.of(config.max_pending_groups, any);
-            limits[@intFromEnum(Charge.rejected)] = Fit.of(cap.peerShare(@max(1, cap.max_seen_ids / 8)), any);
-            limits[@intFromEnum(Charge.provisional)] =
+            limits[@backingInt(Charge.unwanted)] = Fit.of(cap.peerShare(cap.max_seen_ids), equal);
+            limits[@backingInt(Charge.promises)] = asks;
+            limits[@backingInt(Charge.tried)] = asks;
+            limits[@backingInt(Charge.standing)] = Fit.of(cap.peerShare(cap.max_asks), any);
+            limits[@backingInt(Charge.routed_standing)] = Fit.of(cap.peerShare(cap.max_asks), any);
+            limits[@backingInt(Charge.probe_waiting)] = Fit.of(cap.peerShare(cap.max_groups), any);
+            limits[@backingInt(Charge.probe_answers)] = Fit.of(cap.peerShare(cap.max_groups), any);
+            limits[@backingInt(Charge.offers)] = Fit.of(cap.peerShare(cap.max_asks), config.max_listed_per_peer);
+            limits[@backingInt(Charge.asked)] = Fit.of(cap.peerShare(cap.max_asks), any);
+            limits[@backingInt(Charge.named)] = Fit.of(config.max_pending_groups, any);
+            limits[@backingInt(Charge.wanted)] = Fit.of(config.max_pending_groups, any);
+            limits[@backingInt(Charge.ties)] = Fit.of(config.max_pending_groups, any);
+            limits[@backingInt(Charge.rejected)] = Fit.of(cap.peerShare(@max(1, cap.max_seen_ids / 8)), any);
+            limits[@backingInt(Charge.provisional)] =
                 Fit.of(cap.peerShare(cap.max_unverified_chunks), cap.max_unverified_per_peer);
-            limits[@intFromEnum(Charge.served)] = Fit.of(cap.peerShare(cap.max_seen_ids), any);
-            limits[@intFromEnum(Charge.parks)] = Fit.of(cap.peerShare(cap.max_kept_parks), any);
+            limits[@backingInt(Charge.served)] = Fit.of(cap.peerShare(cap.max_seen_ids), any);
+            limits[@backingInt(Charge.parks)] = Fit.of(cap.peerShare(cap.max_kept_parks), any);
             return .{
                 .held = limits,
                 .ledgers = .{
@@ -2078,9 +2079,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             switch (@typeInfo(K)) {
                 .@"struct" => |info| {
                     if (!info.is_tuple) @compileError("no reading of key " ++ @typeName(K));
-                    inline for (info.fields) |field| {
-                        const part = &@field(key.*, field.name);
-                        if (field.type == GroupId or field.type == ChunkId or field.type == PeerId) {
+                    inline for (info.field_names, info.field_types) |name, Field| {
+                        const part = &@field(key.*, name);
+                        if (Field == GroupId or Field == ChunkId or Field == PeerId) {
                             if (self.keyGone(part)) return true;
                         }
                     }

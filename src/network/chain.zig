@@ -123,7 +123,7 @@ pub const Config = struct {
 
     pub fn hasSegmentTopic(self: *const Config) bool {
         for (self.topics[0..self.boundary_count]) |*boundary| {
-            if (boundary.rules[@intFromEnum(topics.Kind.execution_payload_segment)].count > 0) return true;
+            if (boundary.rules[@backingInt(topics.Kind.execution_payload_segment)].count > 0) return true;
         }
         return false;
     }
@@ -196,14 +196,14 @@ fn topicBoundary(cfg: *const config.BeaconConfig, fork: config.ForkSeq, digest: 
             if (comptime selected.gte(.capella)) r[@backingInt(topics.Kind.bls_to_execution_change)] = try rule(ct.capella.SignedBLSToExecutionChange, 1, max);
             if (comptime selected.gte(.heze)) r[@backingInt(topics.Kind.inclusion_list)] = try rule(types.SignedInclusionList, 1, @min(max, preset.preset.MAX_SIGNED_INCLUSION_LIST_SIZE));
             if (comptime selected.gte(.gloas)) {
-                r[@intFromEnum(topics.Kind.execution_payload)] = try rule(types.SignedExecutionPayloadEnvelope, 1, max);
+                r[@backingInt(topics.Kind.execution_payload)] = try rule(types.SignedExecutionPayloadEnvelope, 1, max);
                 if (seacast) {
                     if (max < seacast_payload.max_frame_bytes) return error.InvalidNetworkChain;
-                    r[@intFromEnum(topics.Kind.execution_payload_segment)] = .{ .count = 1, .ssz_min = seacast_payload.chunk_fixed, .ssz_max = seacast_payload.max_frame_bytes };
+                    r[@backingInt(topics.Kind.execution_payload_segment)] = .{ .count = 1, .ssz_min = seacast_payload.chunk_fixed, .ssz_max = seacast_payload.max_frame_bytes };
                 }
-                r[@intFromEnum(topics.Kind.payload_attestation_message)] = try rule(types.PayloadAttestationMessage, 1, max);
-                r[@intFromEnum(topics.Kind.execution_payload_bid)] = try rule(types.SignedExecutionPayloadBid, 1, @min(max, preset.preset.MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE));
-                r[@intFromEnum(topics.Kind.proposer_preferences)] = try rule(types.SignedProposerPreferences, 1, max);
+                r[@backingInt(topics.Kind.payload_attestation_message)] = try rule(types.PayloadAttestationMessage, 1, max);
+                r[@backingInt(topics.Kind.execution_payload_bid)] = try rule(types.SignedExecutionPayloadBid, 1, @min(max, preset.preset.MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE));
+                r[@backingInt(topics.Kind.proposer_preferences)] = try rule(types.SignedProposerPreferences, 1, max);
                 const column_max = @import("reqresp/response_bounds.zig").gloasColumnMax(chain);
                 r[@backingInt(topics.Kind.data_column_sidecar)] = try rule(types.DataColumnSidecar, chain.DATA_COLUMN_SIDECAR_SUBNET_COUNT, @min(max, column_max));
             } else if (comptime selected.gte(.fulu)) {

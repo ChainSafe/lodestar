@@ -663,7 +663,7 @@ test "gossip processor takes a decoded body as a sourceless message of its topic
     decoded.id = @splat(3);
     try t.expectEqual(Gossipsub.Delivered.full, table.admitDecoded(&decoded, &identity, 1, 5));
     try t.expectEqual(@as(usize, 2), table.diag.occupied);
-    try t.expectEqual(@as(u64, 1), table.refusals[@intFromEnum(p.limits.Kind.execution_payload)][@intFromEnum(p.GossipProcessor.Refusal.kind_full)]);
+    try t.expectEqual(@as(u64, 1), table.refusals[@backingInt(p.limits.Kind.execution_payload)][@backingInt(p.GossipProcessor.Refusal.kind_full)]);
 
     // One outside the slots the kind takes, of a fork the table does not know, or past its deadline, is never taken.
     try t.expectEqual(Gossipsub.Delivered.ignored, table.admitDecoded(&decoded, &identity, 1, 100));

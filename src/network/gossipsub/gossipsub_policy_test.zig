@@ -21,7 +21,7 @@ test "gossip accepts a full namespace subscription transition in one RPC" {
     var boundary: policy.Boundary = .{ .digest = .{ 1, 2, 3, 4 } };
     for (std.enums.values(topic_mod.Kind)) |kind| {
         if (kind == .execution_payload_segment) continue;
-        boundary.rules[@intFromEnum(kind)] = .{ .count = kind.countMax(), .ssz_min = 1, .ssz_max = 1024 };
+        boundary.rules[@backingInt(kind)] = .{ .count = kind.countMax(), .ssz_min = 1, .ssz_max = 1024 };
     }
     var g = try support.init(std.testing.allocator, .{ .random_seed = 1, .topic_policy = &.{boundary} });
     defer g.deinit();

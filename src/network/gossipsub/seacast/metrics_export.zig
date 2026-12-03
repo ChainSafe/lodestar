@@ -41,8 +41,8 @@ pub fn write(binding: *const Binding, w: *prom.Encoder) prom.Error!void {
     try w.scalar(.{ .name = "gossipsub_seacast_job_waits_total", .kind = .counter, .help = "Turns a job waited for pool slots or for room in the SEACAST node" }, c.job_waits);
     try w.scalar(.{ .name = "gossipsub_seacast_topic_switches_total", .kind = .counter, .help = "Fork digest boundaries at which the segment topic changed" }, c.topic_switches);
     const free = try w.family(.{ .name = "gossipsub_seacast_pool_free_slots_count", .kind = .gauge, .help = "Free slots of the SEACAST frame pool", .labels = &.{"class"} });
-    inline for (std.meta.fields(frame_pool.Class)) |class| {
-        try free.sample(.{class.name}, binding.pool.freeCount(@enumFromInt(class.value)));
+    inline for (comptime std.enums.values(frame_pool.Class)) |class| {
+        try free.sample(.{@tagName(class)}, binding.pool.freeCount(class));
     }
     try w.scalar(.{ .name = "gossipsub_seacast_cancels_outstanding_count", .kind = .gauge, .help = "Cancelled jobs whose end the SEACAST node has not been told" }, binding.node.cancelsOutstanding());
     const record = binding.strikes();

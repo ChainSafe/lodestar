@@ -86,11 +86,11 @@ pub const MeshChanges = struct {
             .labels = &.{ "topic", "event", "reason" },
         });
         inline for (0..topic_policy.kind_count + 1) |kind| {
-            const topic = if (kind < topic_policy.kind_count) @tagName(@as(topic_policy.Kind, @enumFromInt(kind))) else "unknown";
-            if (segments or kind != @intFromEnum(topic_policy.Kind.execution_payload_segment)) {
-                inline for (std.meta.fields(MeshReason)) |reason| {
-                    const event = comptime @tagName(@as(MeshReason, @enumFromInt(reason.value)).event());
-                    try changes.sample(.{ topic, event, reason.name }, self.counts[kind][reason.value]);
+            const topic = if (kind < topic_policy.kind_count) @tagName(@as(topic_policy.Kind, @fromBackingInt(@intCast(kind)))) else "unknown";
+            if (segments or kind != @backingInt(topic_policy.Kind.execution_payload_segment)) {
+                inline for (comptime std.enums.values(MeshReason)) |reason| {
+                    const event = comptime @tagName(@as(MeshReason, reason).event());
+                    try changes.sample(.{ topic, event, @tagName(reason) }, self.counts[kind][@backingInt(reason)]);
                 }
             }
         }
@@ -179,7 +179,7 @@ pub const Overlay = struct {
     }
 
     fn topicParams(_: *const Overlay, context: *const Context, kind: topic_mod.Kind, slot: u64) score_mod.TopicParams {
-        var params = if (context.options.topic_params) |*policies| policies[@intFromEnum(kind)].atSlot(slot) else context.options.score_params.topic;
+        var params = if (context.options.topic_params) |*policies| policies[@backingInt(kind)].atSlot(slot) else context.options.score_params.topic;
         // SEACAST pushes a chunk to few of the mesh, so a mesh that delivers little is no fault.
         if (kind == .execution_payload_segment) {
             params.mesh_delivery_weight = 0;

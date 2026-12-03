@@ -83,8 +83,8 @@ pub const Delivery = struct {
     /// `segments`: the node runs SEACAST. Without it the segment topic's kind has no series.
     pub fn write(self: *const Delivery, w: *prom.Encoder, segments: bool) prom.Error!void {
         const residence = try w.histograms(.{ .name = "gossipsub_send_queue_seconds", .kind = .histogram, .help = "Time from enqueue until QUIC accepts the last byte of a completed data frame; excludes cancelled frames and does not measure remote delivery", .unit = .seconds, .labels = &.{"kind"} }, Residence);
-        inline for (std.meta.fields(policy.Kind)) |kind| {
-            if (segments or kind.value != @intFromEnum(policy.Kind.execution_payload_segment)) try residence.histogram(.{kind.name}, &self.residence[kind.value]);
+        inline for (comptime std.enums.values(policy.Kind)) |kind| {
+            if (segments or @backingInt(kind) != @backingInt(policy.Kind.execution_payload_segment)) try residence.histogram(.{@tagName(kind)}, &self.residence[@backingInt(kind)]);
         }
         const recipients = try w.family(.{ .name = "gossipsub_data_recipients_total", .kind = .counter, .help = "Data frame recipients by delivery origin: selected, then queued, pressured or unavailable; queued frames later complete when QUIC accepts their last byte, which is not delivery, or are cancelled by cache eviction or a stream reset", .labels = &.{ "origin", "outcome" } });
         inline for (comptime std.enums.values(delivery.Origin)) |origin| {

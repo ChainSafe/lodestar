@@ -51,7 +51,7 @@ pub fn admitDecoded(table: *processor.GossipProcessor, decoded: *const gossip.Go
         table.refuse(kind, .ineligible);
         return .ignored;
     };
-    const deneb = @intFromEnum(fork) >= @intFromEnum(@as(@TypeOf(fork), .deneb));
+    const deneb = @backingInt(fork) >= @backingInt(@as(@TypeOf(fork), .deneb));
     const metadata = processor.metadata.extract(kind, fork, decoded.bytes);
     if (!processor.metadata.eligible(&metadata, kind, deneb, slot)) {
         table.diag.slotRefusals +|= 1;

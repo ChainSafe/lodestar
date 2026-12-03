@@ -168,7 +168,7 @@ fn parseGossip(value: Value, beacon: *const BeaconConfig, out: *Config) !void {
         const active_items = try decode.get(policy, "activeSendItems");
         try decode.object(active_items, &topic_kind_names);
         inline for (stock_kinds, 0..) |field, index| {
-            if (try active_items.hasNamedProperty(field.name)) out.gossip.active_send_items[index] = @intCast(try decode.integer(try decode.get(active_items, field.name), n.gossipsub.constants.peers_cap));
+            if (try active_items.hasNamedProperty(field)) out.gossip.active_send_items[index] = @intCast(try decode.integer(try decode.get(active_items, field), n.gossipsub.constants.peers_cap));
         }
     }
 }
@@ -205,8 +205,8 @@ fn parseScore(value: Value, out: *n.gossipsub.Gossipsub.Options) !void {
     const topics = try decode.get(value, "topics");
     try decode.object(topics, &topic_kind_names);
     inline for (stock_kinds, 0..) |kind, index| {
-        if (try topics.hasNamedProperty(kind.name)) {
-            const row = try decode.get(topics, kind.name);
+        if (try topics.hasNamedProperty(kind)) {
+            const row = try decode.get(topics, kind);
             const params = &out.topic_params.?[index].params;
             inline for (topic_score_fields) |field| {
                 const entry = try decode.get(row, field[0]);
@@ -217,10 +217,10 @@ fn parseScore(value: Value, out: *n.gossipsub.Gossipsub.Options) !void {
 }
 
 /// The kinds a host configures and receives. The execution payload segment kind is neither.
-const stock_kinds = std.meta.fields(n.gossipsub.topic.Kind)[0..n.gossip_processor.limits.kind_count];
+const stock_kinds = @typeInfo(n.gossipsub.topic.Kind).@"enum".field_names[0..n.gossip_processor.limits.kind_count];
 pub const topic_kind_names = blk: {
     var names: [stock_kinds.len][]const u8 = undefined;
-    for (stock_kinds, 0..) |kind, i| names[i] = kind.name;
+    for (stock_kinds, 0..) |kind, i| names[i] = kind;
     break :blk names;
 };
 

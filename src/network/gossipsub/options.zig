@@ -117,7 +117,7 @@ pub const Options = struct {
     pub fn validate(o: *const Options) (error{InvalidLimits} || topic_policy_mod.Error)!void {
         _ = try topic_policy_mod.validate(o.topic_policy);
         var segment_topics: usize = 0;
-        for (o.topic_policy) |*boundary| segment_topics += boundary.rules[@intFromEnum(topic_mod.Kind.execution_payload_segment)].count;
+        for (o.topic_policy) |*boundary| segment_topics += boundary.rules[@backingInt(topic_mod.Kind.execution_payload_segment)].count;
         if ((o.seacast != null) != (segment_topics > 0)) return error.InvalidLimits;
         if (o.seacast) |*seacast| try seacast.validate();
         try score_mod.validateParams(o.score_params);

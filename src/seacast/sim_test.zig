@@ -101,7 +101,7 @@ test "nodes on a faulty carrier with hostile peers: every group completes in tim
             std.debug.print("seed {d}: {t} after {d} rounds\n", .{ seed, err, net.stats.rounds });
             return err;
         };
-        inline for (std.meta.fields(sim.Stats)) |field| @field(total, field.name) += @field(stats, field.name);
+        inline for (@typeInfo(sim.Stats).@"struct".field_names) |field| @field(total, field) += @field(stats, field);
     }
     // The schedule did what it says: frames were lost and repeated, links
     // closed, ghosts sent and were penalised, results came twice.
@@ -519,7 +519,7 @@ test "the harder schedule: chunks of two groups at the limit of open groups, pro
             std.debug.print("harder seed {d}: {t} after {d} rounds\n", .{ seed, err, net.stats.rounds });
             return err;
         };
-        inline for (std.meta.fields(sim.Stats)) |field| @field(total, field.name) += @field(stats, field.name);
+        inline for (@typeInfo(sim.Stats).@"struct".field_names) |field| @field(total, field) += @field(stats, field);
     }
     try testing.expect(total.pair_chunks > 0 and total.kept_twice > 0 and total.full_refusals > 0);
     try testing.expect(total.floods > 0 and total.abandoned > 0 and total.tiny_advances > 0);

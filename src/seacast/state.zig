@@ -536,12 +536,12 @@ pub const Groups = struct {
 
     pub fn bits(self: *const Groups, group: *const GroupId, field: GroupBits) ?Bitmap {
         const record = self.recs.get(group.*) orelse return null;
-        return record.bits[@intFromEnum(field)];
+        return record.bits[@backingInt(field)];
     }
 
     pub fn hasBits(self: *const Groups, group: *const GroupId, field: GroupBits) bool {
         const record = self.recs.get(group.*) orelse return false;
-        return record.bits[@intFromEnum(field)] != null;
+        return record.bits[@backingInt(field)] != null;
     }
 
     pub fn hasBit(self: *const Groups, group: *const GroupId, field: GroupBits, index: u32) bool {
@@ -551,7 +551,7 @@ pub const Groups = struct {
 
     pub fn putBits(self: *Groups, group: GroupId, field: GroupBits, value: Bitmap) Error!void {
         const record = try self.rec(group);
-        record.bits[@intFromEnum(field)] = value;
+        record.bits[@backingInt(field)] = value;
     }
 
     pub fn setBit(self: *Groups, group: GroupId, field: GroupBits, index: u32) Error!void {
@@ -1017,7 +1017,7 @@ pub const Charge = enum {
     served,
     parks,
 
-    pub const count: usize = @typeInfo(Charge).@"enum".fields.len;
+    pub const count: usize = @typeInfo(Charge).@"enum".field_names.len;
 };
 
 pub const PairShare = struct { records: u32 = 0 };
@@ -1133,11 +1133,11 @@ pub const Accounts = struct {
     }
 
     pub fn limit(self: *const Accounts, kind: Charge) u32 {
-        return self.limits[@intFromEnum(kind)];
+        return self.limits[@backingInt(kind)];
     }
 
     pub fn ledger(self: *const Accounts, hold: Hold) *const Ledger {
-        return &self.ledgers[@intFromEnum(hold)];
+        return &self.ledgers[@backingInt(hold)];
     }
 
     fn indexOf(self: *const Accounts, peer: PeerId) usize {
@@ -1210,25 +1210,25 @@ pub const Accounts = struct {
 
     pub fn count(self: *const Accounts, peer: PeerId, kind: Charge) u32 {
         const account = self.peek(peer) orelse return 0;
-        return account.held[@intFromEnum(kind)];
+        return account.held[@backingInt(kind)];
     }
 
     pub fn hasRoom(self: *const Accounts, peer: PeerId, kind: Charge) bool {
-        if (self.payer(peer)) |account| return account.held[@intFromEnum(kind)] < self.limit(kind);
+        if (self.payer(peer)) |account| return account.held[@backingInt(kind)] < self.limit(kind);
         const p = self.indexOf(peer);
         return self.is_open[p] and self.limit(kind) > 0 and self.recs.hasRoom(self.node_of[p]);
     }
 
     pub fn charge(self: *Accounts, peer: PeerId, kind: Charge) Error!void {
         const slot = self.bind(peer) orelse return error.Full;
-        const held = &self.at(slot).held[@intFromEnum(kind)];
+        const held = &self.at(slot).held[@backingInt(kind)];
         if (held.* >= self.limit(kind)) return error.Full;
         held.* += 1;
     }
 
     pub fn chargeNode(self: *Accounts, node_id: NodeId, kind: Charge) Error!void {
         const slot = self.recs.slotOf(node_id) orelse return error.Full;
-        const held = &self.at(slot).held[@intFromEnum(kind)];
+        const held = &self.at(slot).held[@backingInt(kind)];
         if (held.* >= self.limit(kind)) return error.Full;
         held.* += 1;
     }
@@ -1239,7 +1239,7 @@ pub const Accounts = struct {
 
     pub fn countNode(self: *const Accounts, node_id: NodeId, kind: Charge) u32 {
         const account = self.recs.get(node_id) orelse return 0;
-        return account.held[@intFromEnum(kind)];
+        return account.held[@backingInt(kind)];
     }
 
     pub fn release(self: *Accounts, peer: PeerId, kind: Charge) void {
@@ -1247,7 +1247,7 @@ pub const Accounts = struct {
     }
 
     pub fn releaseAt(self: *Accounts, slot: u32, kind: Charge) void {
-        const held = &self.at(slot).held[@intFromEnum(kind)];
+        const held = &self.at(slot).held[@backingInt(kind)];
         assert(held.* > 0);
         held.* -= 1;
         self.settle(slot);
@@ -1256,7 +1256,7 @@ pub const Accounts = struct {
     /// Returns the account's slot for `giveBack`: the buffer may outlive the peer id's binding.
     pub fn reserve(self: *Accounts, hold: Hold, peer: PeerId, bytes: usize) Error!u32 {
         const slot = self.bind(peer) orelse return error.Full;
-        const h = @intFromEnum(hold);
+        const h = @backingInt(hold);
         try self.ledgers[h].reserve(&self.at(slot).shares[h], bytes);
         return slot;
     }
@@ -1264,20 +1264,20 @@ pub const Accounts = struct {
     /// Whether an answer of `bytes` has room to wait for its verdict beside what waits now and `kept`,
     /// the room kept free for every ask that is out.
     pub fn answerRoom(self: *const Accounts, peer: PeerId, bytes: usize, kept: Ledger.Share) bool {
-        const h = @intFromEnum(Hold.unverified);
+        const h = @backingInt(Hold.unverified);
         const limits = &self.ledgers[h].limits;
         if (self.ledgers[h].count +| kept.count >= limits.count) return false;
         if (bytes > limits.bytes -| self.ledgers[h].bytes -| kept.bytes) return false;
         const account = self.payer(peer) orelse return limits.count_per_peer > 0 and bytes <= limits.bytes_per_peer;
         const share = &account.shares[h];
-        const asked: usize = account.held[@intFromEnum(Charge.asked)];
+        const asked: usize = account.held[@backingInt(Charge.asked)];
         assert(account.asked_bytes == 0 or asked > 0);
         return share.count +| asked < limits.count_per_peer and
             bytes <= limits.bytes_per_peer -| share.bytes -| account.asked_bytes;
     }
 
     pub fn giveBack(self: *Accounts, hold: Hold, slot: u32, bytes: usize) void {
-        const h = @intFromEnum(hold);
+        const h = @backingInt(hold);
         self.ledgers[h].release(&self.at(slot).shares[h], bytes);
         self.settle(slot);
     }
@@ -1324,7 +1324,7 @@ const PairBits = enum(u3) {
     const count: usize = 6;
 
     fn mask(self: PairBits) u8 {
-        return @as(u8, 1) << @intFromEnum(self);
+        return @as(u8, 1) << @backingInt(self);
     }
 };
 
@@ -1448,7 +1448,7 @@ pub const Pairs = struct {
     }
 
     fn load(_: *const Pairs, pair: *const Pair, field: PairBits) Bitmap {
-        return .fromRaw(pair.inverted & field.mask() != 0, pair.words[@intFromEnum(field)]);
+        return .fromRaw(pair.inverted & field.mask() != 0, pair.words[@backingInt(field)]);
     }
 
     fn bits(self: *const Pairs, key: PairKey, field: PairBits) ?Bitmap {
@@ -1501,7 +1501,7 @@ pub const Pairs = struct {
             .has => self.having_peers.insert(key[1], key[0]) catch unreachable,
             else => {},
         }
-        pair.words[@intFromEnum(field)] = value.words;
+        pair.words[@backingInt(field)] = value.words;
         pair.present |= field.mask();
         pair.inverted = (pair.inverted & ~field.mask()) | (if (value.inverted) field.mask() else 0);
         return pair;

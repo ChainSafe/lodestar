@@ -199,11 +199,11 @@ pub const Group = struct {
     encoding_group: bool = false,
     failure: Step = .inconsistent,
     /// The chunks the caller put.
-    given: Bits = .initEmpty(),
+    given: Bits = .empty,
     /// The chunks whose bytes are in their slots.
-    filled: Bits = .initEmpty(),
+    filled: Bits = .empty,
     /// The chunks whose leaf digest is known.
-    hashed: Bits = .initEmpty(),
+    hashed: Bits = .empty,
     rows: usize = 0,
     cursor: usize = 0,
 
@@ -249,9 +249,9 @@ pub const Group = struct {
         self.k = k;
         self.n = n;
         self.size = size;
-        self.given = .initEmpty();
-        self.filled = .initEmpty();
-        self.hashed = .initEmpty();
+        self.given = .empty;
+        self.filled = .empty;
+        self.hashed = .empty;
         self.rows = 0;
         self.cursor = 0;
     }

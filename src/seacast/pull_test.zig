@@ -1130,11 +1130,11 @@ test "a budget is parted between the timers, the arrivals' work and the passes" 
     try leaveStanding(&w, g, 0, 4);
     w.node.disconnectPeer(w.node.slots.stamp(14), w.now);
     w.node.onHeartbeat();
-    const standing_at = w.node.standing.rows.cursors[@intFromEnum(@import("collections.zig").Pass.prompt)];
+    const standing_at = w.node.standing.rows.cursors[@backingInt(@import("collections.zig").Pass.prompt)];
     const parted = w.advance(0, 16);
     try testing.expectEqual(@as(u32, 12), parted.fired);
     try testing.expect(parted.due and parted.prompt and parted.upkeep and parted.reclaiming);
-    try testing.expect(w.node.standing.rows.cursors[@intFromEnum(@import("collections.zig").Pass.prompt)] != standing_at);
+    try testing.expect(w.node.standing.rows.cursors[@backingInt(@import("collections.zig").Pass.prompt)] != standing_at);
     try testing.expect(w.node.upkeep.step != .counters);
     try testing.expect(w.node.reclaim_pass.step > 0);
 }

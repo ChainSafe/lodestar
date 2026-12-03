@@ -73,8 +73,8 @@ pub const Encoder = struct {
     ) Error!void {
         comptime std.debug.assert(descriptor.labels.len == 1);
         const metric = try self.family(descriptor);
-        inline for (std.meta.fields(Enum)[0..values.len]) |field| {
-            try metric.sample(.{field.name}, values[field.value]);
+        inline for (comptime std.enums.values(Enum)[0..values.len]) |value| {
+            try metric.sample(.{@tagName(value)}, values[@backingInt(value)]);
         }
     }
 

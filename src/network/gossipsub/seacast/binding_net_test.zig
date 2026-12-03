@@ -392,7 +392,7 @@ test "a plain group wider than a peer's queue reaches its peer by pushes and ask
     const topic_fixture = @import("../topic_fixture.zig");
     const topic_policy = @import("../topic_policy.zig");
     var boundary = topic_fixture.segments(.{ 1, 2, 3, 4 });
-    boundary.rules[@intFromEnum(topic_policy.Kind.execution_payload)].ssz_max = 4 * 1024 * 1024;
+    boundary.rules[@backingInt(topic_policy.Kind.execution_payload)].ssz_max = 4 * 1024 * 1024;
     const policy = [_]topic_policy.Boundary{boundary};
     var options = steppedOptions(.devnet_first_seen);
     options.topic_policy = &policy;
@@ -464,7 +464,7 @@ test "a peer that spends its first-seen admissions on groups that carry nothing 
     try testing.expect(receiver.mirror.admitted(&stage.encoded.key()));
     try testing.expectEqual(@as(u64, 1), receiver.counters.decodes_taken);
     // The flooder alone is charged, for the chunks of the two groups it had admitted.
-    try testing.expectEqual(@as(u64, 2), receiver.counters.penalties[@intFromEnum(seacast.PenaltyReason.invalid_chunk_level1)]);
+    try testing.expectEqual(@as(u64, 2), receiver.counters.penalties[@backingInt(seacast.PenaltyReason.invalid_chunk_level1)]);
     try testing.expectEqual(@as(f64, 2), test_support.invalidDeliveries(g));
     try testing.expect(g.peers.score(g.logical(net.session(1, 0).?), net.now().millis()) >= 0);
 }

@@ -20,7 +20,7 @@ const payload = seacast.eth.payload;
 const segment = seacast.codec.segment;
 
 pub const Class = enum(u8) { frame, large, body };
-const class_count = @typeInfo(Class).@"enum".fields.len;
+const class_count = @typeInfo(Class).@"enum".field_names.len;
 
 /// The longest frame of a chunk of `segment.unit` bytes: the fixed part, the deepest proof and the
 /// chunk.
@@ -150,7 +150,7 @@ pub const FramePool = struct {
             start += slots.stride * count;
             for (0..slots.count) |position| {
                 const index: u32 = @intCast(slots.count - 1 - position);
-                self.headerAt(slots, index).* = .{ .generation = 1, .next = slots.free_head, .len = 0, .pins = 0, .state = .free, .class = @enumFromInt(class) };
+                self.headerAt(slots, index).* = .{ .generation = 1, .next = slots.free_head, .len = 0, .pins = 0, .state = .free, .class = @fromBackingInt(@intCast(class)) };
                 slots.free_head = index;
             }
             slots.free_count = slots.count;
@@ -199,21 +199,21 @@ pub const FramePool = struct {
     }
 
     pub fn capacity(self: *const FramePool, class: Class) u32 {
-        return self.classes[@intFromEnum(class)].capacity;
+        return self.classes[@backingInt(class)].capacity;
     }
 
     pub fn slotCount(self: *const FramePool, class: Class) u32 {
-        return self.classes[@intFromEnum(class)].count;
+        return self.classes[@backingInt(class)].count;
     }
 
     pub fn freeCount(self: *const FramePool, class: Class) u32 {
-        return self.classes[@intFromEnum(class)].free_count;
+        return self.classes[@backingInt(class)].free_count;
     }
 
     /// A slot of `class` holding `length` bytes, to be written through `writable`. Null: none is
     /// free, or `length` is over the class's slot.
     pub fn acquire(self: *FramePool, class: Class, length: usize) ?Buffer {
-        const slots = &self.classes[@intFromEnum(class)];
+        const slots = &self.classes[@backingInt(class)];
         if (length > slots.capacity) return null;
         const index = slots.free_head;
         if (index == none) {
@@ -283,7 +283,7 @@ pub const FramePool = struct {
 
     fn free(self: *FramePool, header: *Header, base: [*]u8) void {
         assert(header.state != .free and header.pins == 0);
-        const slots = &self.classes[@intFromEnum(header.class)];
+        const slots = &self.classes[@backingInt(header.class)];
         const index = self.indexOf(slots, base);
         header.generation +%= 1;
         header.state = .free;
@@ -303,7 +303,7 @@ pub const FramePool = struct {
             var held_slots: u32 = 0;
             for (0..slots.count) |position| {
                 const header = self.headerAt(slots, @intCast(position));
-                assert(header.class == @as(Class, @enumFromInt(class)));
+                assert(header.class == @as(Class, @fromBackingInt(@intCast(class))));
                 switch (header.state) {
                     .free => {
                         assert(header.pins == 0);
@@ -327,11 +327,11 @@ pub const FramePool = struct {
             }
             assert(next == none and listed == free_slots and free_slots == slots.free_count);
             assert(free_slots + held_slots == slots.count);
-            switch (@as(Class, @enumFromInt(class))) {
+            switch (@as(Class, @fromBackingInt(@intCast(class)))) {
                 .frame, .large => {
                     result.frames_free += free_slots;
                     result.frames_held += held_slots;
-                    if (class == @intFromEnum(Class.large)) result.large_held = held_slots;
+                    if (class == @backingInt(Class.large)) result.large_held = held_slots;
                 },
                 .body => {
                     result.bodies_free = free_slots;

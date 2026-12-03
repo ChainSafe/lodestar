@@ -816,15 +816,15 @@ pub fn Methods(comptime Self: type) type {
             var counts: [3]usize = @splat(0);
             var linked = self.peersOf(self.links(t));
             while (linked.next()) |q| {
-                if (asked.class(self, q)) |of| counts[@intFromEnum(of)] += 1;
+                if (asked.class(self, q)) |of| counts[@backingInt(of)] += 1;
             }
             var hops: u8 = 0;
-            if (counts[@intFromEnum(Class.serves)] > 0) {
+            if (counts[@backingInt(Class.serves)] > 0) {
                 asked.of = .serves;
-            } else if (counts[@intFromEnum(Class.routes)] > 0) {
+            } else if (counts[@backingInt(Class.routes)] > 0) {
                 asked.of = .routes;
                 hops = params.route_hops;
-            } else if (!first and counts[@intFromEnum(Class.high)] > 0) {
+            } else if (!first and counts[@backingInt(Class.high)] > 0) {
                 asked.of = .high;
             } else if (first) {
                 // Only high custody serves it, or nobody yet: the second phase.

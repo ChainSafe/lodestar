@@ -121,7 +121,7 @@ test "a chunk's RPC is the stock message of its compressed frame and never passe
 }
 
 test "control RPCs have pq-silver's layout byte for byte and parse with the stock decoder" {
-    const ids = [_][]const u8{ &(.{1} ** 43), &(.{2} ** 56), &(.{3} ** control.string_max) };
+    const ids = [_][]const u8{ &(@as([43]u8, @splat(1))), &(@as([56]u8, @splat(2))), &(@as([control.string_max]u8, @splat(3))) };
     inline for (.{ .{ wire.field_ihave, @as(?[]const u8, topic) }, .{ wire.field_iwant, null }, .{ wire.field_idontwant, null } }) |case| {
         var out: [1024]u8 = undefined;
         var frame = wire.ControlFrame.begin(&out, case[0], case[1]).?;

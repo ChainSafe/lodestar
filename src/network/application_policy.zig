@@ -21,7 +21,7 @@ pub fn gossip(chain: *const ChainConfig) !gossip_options.Options {
     if (slot_ms == 0 or slot_ms > 86_400_000) return error.InvalidNetworkConfig;
     const epoch_ms = slot_ms * p.SLOTS_PER_EPOCH;
     var topic_params: [topics.kind_count]score.TopicPolicy = @splat(.{ .params = unscored });
-    topic_params[@intFromEnum(Kind.execution_payload_segment)] = .{ .params = segmentScore(slot_ms) };
+    topic_params[@backingInt(Kind.execution_payload_segment)] = .{ .params = segmentScore(slot_ms) };
     return .{
         .heartbeat_interval_ms = 700,
         .iwant_followup_ms = 12_000,
@@ -96,7 +96,7 @@ fn maximumSizes(boundaries: []const topics.Boundary) [limits.kind_count]u32 {
 
 fn activeSendItems() [limits.kind_count]u16 {
     var result: [limits.kind_count]u16 = @splat(8);
-    result[@intFromEnum(Kind.data_column_sidecar)] = 256;
+    result[@backingInt(Kind.data_column_sidecar)] = 256;
     return result;
 }
 

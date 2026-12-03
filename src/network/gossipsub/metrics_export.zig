@@ -107,14 +107,14 @@ pub fn writeMessages(g: *const Gossipsub, w: *prom.Encoder) prom.Error!void {
         .{ "gossipsub_msg_forward_count_total", "forwarded", "Accepted messages handed to forwarding by topic kind" },
     }) |metric| {
         const messages = try w.family(.{ .name = metric[0], .kind = .counter, .help = metric[2], .labels = &.{"topic"} });
-        inline for (@typeInfo(gossip.topic_policy.Kind).@"enum".fields) |field| {
+        inline for (comptime std.enums.values(gossip.topic_policy.Kind)) |field| {
             // Without SEACAST the segment topic's kind has no series.
-            if (g.seacast != null or field.value != @intFromEnum(gossip.topic_policy.Kind.execution_payload_segment)) {
-                try messages.sample(.{field.name}, @field(g.topic_metrics.counts[field.value], metric[1]));
+            if (g.seacast != null or @backingInt(field) != @backingInt(gossip.topic_policy.Kind.execution_payload_segment)) {
+                try messages.sample(.{@tagName(field)}, @field(g.topic_metrics.counts[@backingInt(field)], metric[1]));
             }
         }
         // Without SEACAST a message on the segment topic's name is one of an unknown topic.
-        const segment = @intFromEnum(gossip.topic_policy.Kind.execution_payload_segment);
+        const segment = @backingInt(gossip.topic_policy.Kind.execution_payload_segment);
         const unnamed = if (g.seacast == null) @field(g.topic_metrics.counts[segment], metric[1]) else 0;
         try messages.sample(.{"unknown"}, @field(g.topic_metrics.counts[gossip.topic_policy.kind_count], metric[1]) +| unnamed);
     }

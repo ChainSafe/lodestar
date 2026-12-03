@@ -20,8 +20,8 @@ pub fn deepEql(a: anytype, b: @TypeOf(a)) bool {
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
             if (@hasDecl(T, "eql")) return T.eql(&a, &b);
-            inline for (info.fields) |field| {
-                if (!deepEql(@field(a, field.name), @field(b, field.name))) return false;
+            inline for (info.field_names) |name| {
+                if (!deepEql(@field(a, name), @field(b, name))) return false;
             }
             return true;
         },
@@ -670,7 +670,7 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             context: anytype,
             comptime keep: fn (@TypeOf(context), *const K, *V) bool,
         ) bool {
-            const cursor = &self.cursors[@intFromEnum(which)];
+            const cursor = &self.cursors[@backingInt(which)];
             assert(cursor.* <= self.cap);
             while (cursor.* < self.cap) {
                 if (budget.* == 0) return false;

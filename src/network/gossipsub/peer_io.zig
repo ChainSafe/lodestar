@@ -152,8 +152,8 @@ pub const PeerIo = struct {
         if (self.tx.controlOldest()) |since| {
             result.values[@backingInt(TimeoutReason.send_queue)] = since +| options.tx_timeout_ms;
         }
-        result.values[@intFromEnum(TimeoutReason.active_send)] = self.tx.active_deadline_ms;
-        result.values[@intFromEnum(TimeoutReason.seacast_entry)] = self.tx.seacast_deadline_ms;
+        result.values[@backingInt(TimeoutReason.active_send)] = self.tx.active_deadline_ms;
+        result.values[@backingInt(TimeoutReason.seacast_entry)] = self.tx.seacast_deadline_ms;
         return result;
     }
 };

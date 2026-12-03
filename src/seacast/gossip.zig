@@ -67,7 +67,7 @@ pub const Upkeep = struct {
         gossip,
     };
 
-    const step_count = @typeInfo(Step).@"enum".fields.len;
+    const step_count = @typeInfo(Step).@"enum".field_names.len;
 };
 
 /// Where a peer that entered a relation we push in stands with being told what this node holds: by
@@ -108,9 +108,9 @@ pub fn Methods(comptime Self: type) type {
                 if (!pass.active or budget.* == 0) return;
                 if (!runStep(self, pass.step, budget, now, catalog)) return;
                 pass.entered = false;
-                const next = @intFromEnum(pass.step) + 1;
+                const next = @backingInt(pass.step) + 1;
                 if (next < Upkeep.step_count) {
-                    pass.step = @enumFromInt(next);
+                    pass.step = @fromBackingInt(@intCast(next));
                     continue;
                 }
                 pass.active = false;

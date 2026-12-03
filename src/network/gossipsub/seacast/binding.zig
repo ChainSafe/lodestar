@@ -139,7 +139,7 @@ pub const Counters = struct {
     leaves: u64 = 0,
     relations_added: u64 = 0,
     relations_removed: u64 = 0,
-    penalties: [@typeInfo(seacast.PenaltyReason).@"enum".fields.len]u64 = @splat(0),
+    penalties: [@typeInfo(seacast.PenaltyReason).@"enum".field_names.len]u64 = @splat(0),
     buffers_released: u64 = 0,
     chunks_received: u64 = 0,
     chunks_kept: u64 = 0,
@@ -267,7 +267,7 @@ pub const Body = struct {
     ready: bool = false,
     topic: u16 = 0,
     /// The sessions that sent the message whole while its verdict was awaited.
-    whole_from: SessionSet = .initEmpty(),
+    whole_from: SessionSet = .empty,
     /// When the application's verdict is awaited no more (`expireBodies`). Zero: no end.
     deadline_ms: u64 = 0,
 
@@ -833,7 +833,7 @@ pub const Binding = struct {
 
     pub fn popPenalty(self: *Binding) ?Penalised {
         const penalty = self.node.popPenalty() orelse return null;
-        self.counters.penalties[@intFromEnum(penalty.reason)] +|= 1;
+        self.counters.penalties[@backingInt(penalty.reason)] +|= 1;
         const id: usize = @intCast(penalty.peer.peerId());
         if (id >= self.cores.len or self.cores[id].handle.value != penalty.peer.value) return .{ .ref = null, .reason = penalty.reason };
         return .{ .ref = self.cores[id].ref, .reason = penalty.reason };

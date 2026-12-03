@@ -309,8 +309,8 @@ test "network column size bounds follow each configured blob boundary" {
 }
 
 test "network chain adds the segment topic beside the payload topic only when SEACAST is enabled" {
-    const segment = @intFromEnum(topics.Kind.execution_payload_segment);
-    const payload = @intFromEnum(topics.Kind.execution_payload);
+    const segment = @backingInt(topics.Kind.execution_payload_segment);
+    const payload = @backingInt(topics.Kind.execution_payload);
     var input = fixture();
     input.GLOAS_FORK_EPOCH = 20;
     input.MAX_PAYLOAD_SIZE = @import("gossipsub/constants.zig").MAX_PAYLOAD_SIZE;

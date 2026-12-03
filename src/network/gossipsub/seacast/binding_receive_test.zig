@@ -118,7 +118,7 @@ test "a chunk is decompressed into a slot the node keeps, and every other messag
     try testing.expectEqual(binding_mod.ChunkVerdict.dropped, binding.chunk(1, fixture.compress(bent[0..whole.len], &data), bench.ns()));
     try testing.expectEqual(@as(u32, 1), bench.held());
     binding.audit();
-    try testing.expect(binding.counters.penalties[@intFromEnum(seacast.PenaltyReason.invalid_chunk_level1)] == 0);
+    try testing.expect(binding.counters.penalties[@backingInt(seacast.PenaltyReason.invalid_chunk_level1)] == 0);
     var penalties: usize = 0;
     for (0..8) |_| {
         const penalty = binding.popPenalty() orelse break;
@@ -251,8 +251,8 @@ test "offers, asks and holdings reach the node in parts, the holdings at the fra
     const offer: seacast.Have = .initOffer(group, bits);
     binding.frameBegin(2, bench.ns());
     binding.offer(2, &part, control.writeOffer(&offer, &string), bench.ns());
-    binding.offer(2, &part, &(.{0} ** 56), bench.ns());
-    binding.offer(2, &part, &(.{0} ** 20), bench.ns());
+    binding.offer(2, &part, &(@as([56]u8, @splat(0))), bench.ns());
+    binding.offer(2, &part, &(@as([20]u8, @splat(0))), bench.ns());
     binding.takePart(2, &part, bench.ns());
     binding.frameEnd(2, bench.ns());
     try testing.expectEqual(@as(u64, 1), binding.counters.offers_received);
@@ -311,9 +311,9 @@ test "offers, asks and holdings reach the node in parts, the holdings at the fra
     const id = payload.messageId(&binding.codec.chunkId(&encoded.key(), 0, whole));
     binding.holding(1, &id);
     try testing.expectEqual(@as(u64, 1), binding.counters.unwanted_noted);
-    binding.holding(1, &(.{7} ** 56));
+    binding.holding(1, &(@as([56]u8, @splat(7))));
     try testing.expectEqual(@as(u64, 1), binding.counters.unwanted_noted);
-    binding.holding(1, &(.{7} ** 50));
+    binding.holding(1, &(@as([50]u8, @splat(7))));
     try testing.expectEqual(@as(u64, 3), binding.counters.strings_ignored);
     binding.frameEnd(1, bench.ns());
     for (0..8) |_| try testing.expect(binding.popPenalty() == null);

@@ -474,7 +474,7 @@ test "an RPC's holdings reach the node after its asks, whatever their order on t
     const holding: seacast.Have = .initHolding(group, .singleton(0), false, false);
     const want: seacast.Want = .initDirect(group, .empty);
     const ask = seacast_control.writeWant(&want, 0);
-    const claimed = @intFromEnum(PenaltyReason.asked_for_claimed_chunk);
+    const claimed = @backingInt(PenaltyReason.asked_for_claimed_chunk);
 
     try rpc.list(5, null, &.{seacast_control.writeHolding(&holding, &string)});
     try rpc.list(2, null, &.{&ask});

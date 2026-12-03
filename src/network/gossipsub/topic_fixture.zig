@@ -7,7 +7,7 @@ pub fn full(digest: [4]u8) topic_policy.Boundary {
     boundary.rules[2].count = 64;
     boundary.rules[7].count = 4;
     boundary.rules[11].count = 128;
-    boundary.rules[@intFromEnum(topic_policy.Kind.execution_payload_segment)] = .{};
+    boundary.rules[@backingInt(topic_policy.Kind.execution_payload_segment)] = .{};
     return boundary;
 }
 
@@ -15,8 +15,8 @@ pub fn full(digest: [4]u8) topic_policy.Boundary {
 /// payload of at most four data chunks.
 pub fn segments(digest: [4]u8) topic_policy.Boundary {
     var boundary = bytes(digest);
-    boundary.rules[@intFromEnum(topic_policy.Kind.execution_payload)].ssz_max = 64 * 1024;
-    boundary.rules[@intFromEnum(topic_policy.Kind.execution_payload_segment)] = .{ .count = 1, .ssz_min = 135, .ssz_max = 33_351 };
+    boundary.rules[@backingInt(topic_policy.Kind.execution_payload)].ssz_max = 64 * 1024;
+    boundary.rules[@backingInt(topic_policy.Kind.execution_payload_segment)] = .{ .count = 1, .ssz_min = 135, .ssz_max = 33_351 };
     return boundary;
 }
 

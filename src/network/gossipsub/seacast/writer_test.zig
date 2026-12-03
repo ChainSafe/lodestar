@@ -360,7 +360,7 @@ test "the lane stays inside the turn's output and call budgets and gives the sto
     const count = scene.encoded.k();
     for (0..count) |index| try scene.chunk(@intCast(index));
     // A stock message for the same peer waits beside the node's entries.
-    _ = try net.nodes[0].publish(payload_topic, &(.{7} ** 2_000), net.now());
+    _ = try net.nodes[0].publish(payload_topic, &(@as([2_000]u8, @splat(7))), net.now());
 
     var written = net.link(0, 1).written;
     for (0..200) |_| {

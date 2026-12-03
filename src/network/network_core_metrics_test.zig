@@ -768,7 +768,7 @@ test "metrics and block commands are SEACAST's only at a node that runs it" {
 
     const node = try std.testing.allocator.create(NetworkCore);
     defer std.testing.allocator.destroy(node);
-    const key = try KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{94}));
+    const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{94}));
     var options = core_test.networkOptions(&key);
     const boundaries = [_]policy.Boundary{topic_fixture.segments(.{ 1, 2, 3, 4 })};
     options.resolved.core.protocols.gossipsub.topic_policy = &boundaries;

@@ -979,7 +979,7 @@ test "it takes a majority of the peers to fill a table that peers fill, at the d
         .{ .asked, cap.max_asks },
     };
     for (tables) |table| {
-        const share = limits.held[@intFromEnum(table[0])];
+        const share = limits.held[@backingInt(table[0])];
         try testing.expect(share >= 1);
         const colluders = try std.math.divCeil(usize, table[1], share);
         try testing.expect(colluders >= majority);
@@ -995,7 +995,7 @@ test "it takes a majority of the peers to fill a table that peers fill, at the d
     try testing.expect(config.peerWindowBytes() * 2 <= config.windowBytes());
     try testing.expect(config.peerWindowBytes() >= config.chunk_bytes);
     // A table every peer has an equal share of takes every peer to fill.
-    try testing.expectEqual(@as(u32, 128), limits.held[@intFromEnum(Charge.unwanted)]);
+    try testing.expectEqual(@as(u32, 128), limits.held[@backingInt(Charge.unwanted)]);
 }
 
 test "what a node holds and has used is its node's: connecting again renews nothing" {

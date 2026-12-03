@@ -3,7 +3,7 @@ pub const Kind = @import("gossipsub/topic.zig").Kind;
 /// The kinds whose messages pass stock validation and the gossip processor. The execution
 /// payload segment kind, the last, does not: no per-kind limit or occupancy table has a place
 /// for it, and nothing of the stock message path may be given it.
-pub const kind_count = @typeInfo(Kind).@"enum".fields.len - 1;
+pub const kind_count = @typeInfo(Kind).@"enum".field_names.len - 1;
 pub const capacity_max = 65535;
 pub const Limit = struct { items: u32, bytes: u32 };
 pub const Limits = [kind_count]Limit;
@@ -34,7 +34,7 @@ pub fn bytes(limits: *const Limits) usize {
 pub const priority = [_]Kind{ .beacon_block, .execution_payload, .data_column_sidecar, .beacon_aggregate_and_proof, .voluntary_exit, .bls_to_execution_change, .beacon_attestation, .proposer_slashing, .attester_slashing, .sync_committee_contribution_and_proof, .sync_committee, .light_client_finality_update, .light_client_optimistic_update, .payload_attestation_message, .execution_payload_bid, .proposer_preferences, .inclusion_list };
 
 comptime {
-    std.debug.assert(@intFromEnum(Kind.execution_payload_segment) == kind_count);
+    std.debug.assert(@backingInt(Kind.execution_payload_segment) == kind_count);
     std.debug.assert(priority.len == kind_count);
     var seen = std.StaticBitSet(kind_count).empty;
     for (priority) |kind| {
@@ -44,7 +44,7 @@ comptime {
 }
 
 pub fn processed(kind: Kind) bool {
-    return @intFromEnum(kind) < kind_count;
+    return @backingInt(kind) < kind_count;
 }
 
 pub fn urgent(kind: Kind) bool {

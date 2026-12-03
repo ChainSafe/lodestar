@@ -236,7 +236,7 @@ pub fn init(allocator: Allocator, options: Options) InitError!Gossipsub {
 /// The segment topic SEACAST runs on: of the boundaries that have one, the latest that began by
 /// the initial slot, else the earliest to come. `coming` takes those that begin after it, by epoch.
 fn seacastParams(options: *const Options, overlay: *const overlay_mod.Overlay, coming: *[topic_policy.boundary_max]seacast_binding.Later) error{InvalidLimits}!seacast_binding.Params {
-    const segment = @intFromEnum(topic_mod.Kind.execution_payload_segment);
+    const segment = @backingInt(topic_mod.Kind.execution_payload_segment);
     const slots_per_epoch = @import("preset").preset.SLOTS_PER_EPOCH;
     const boundaries = overlay.namespace.boundaries;
     var chosen: ?usize = null;
@@ -250,7 +250,7 @@ fn seacastParams(options: *const Options, overlay: *const overlay_mod.Overlay, c
     }
     const index = chosen orelse return error.InvalidLimits;
     const topic = overlay.namespace.offsets[index][segment];
-    const whole = @intFromEnum(topic_mod.Kind.execution_payload);
+    const whole = @backingInt(topic_mod.Kind.execution_payload);
     var body_bytes = boundaries[index].rules[whole].ssz_max;
     var count: usize = 0;
     var after = boundaries[index].epoch;
