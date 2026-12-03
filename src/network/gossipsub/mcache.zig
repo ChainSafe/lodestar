@@ -207,7 +207,7 @@ pub const History = struct {
     index: Index,
     topics: []List,
     /// Each kind's entries, oldest first.
-    kinds: [@typeInfo(topic_mod.Kind).@"enum".fields.len]List = @splat(.{}),
+    kinds: [@typeInfo(topic_mod.Kind).@"enum".field_names.len]List = @splat(.{}),
     /// Entries `gossip` examined, which the bounded-work test reads.
     gossip_entries_visited: u64 = 0,
     head: u32 = empty_slot,
@@ -308,7 +308,7 @@ pub const History = struct {
         if (self.index.find(id)) |old| self.remove(store, old);
         if (self.count == self.entries.len) self.remove(store, self.head);
         const topic_list = &self.topics[topic];
-        const kind_list = &self.kinds[@intFromEnum(payload.kind)];
+        const kind_list = &self.kinds[@backingInt(payload.kind)];
         const slot = self.free;
         assert(slot != empty_slot);
         self.free = self.entries[slot].next;
@@ -395,7 +395,7 @@ pub const History = struct {
         const lacking = store.retentionNeeded(kind, len);
         var chosen: usize = 0;
         var pages: usize = 0;
-        var slot = self.kinds[@intFromEnum(kind)].head;
+        var slot = self.kinds[@backingInt(kind)].head;
         for (0..reclaim_scan) |_| {
             if (slot == empty_slot or (pages >= lacking.pages and chosen >= lacking.entries)) break;
             const entry = store.get(self.entries[slot].message).?;
@@ -415,7 +415,7 @@ pub const History = struct {
         const t = &self.topics[e.topic];
         if (e.topic_prev != empty_slot) self.entries[e.topic_prev].topic_next = e.topic_next else t.head = e.topic_next;
         if (e.topic_next != empty_slot) self.entries[e.topic_next].topic_prev = e.topic_prev else t.tail = e.topic_prev;
-        const kind_list = &self.kinds[@intFromEnum(store.get(e.message).?.kind)];
+        const kind_list = &self.kinds[@backingInt(store.get(e.message).?.kind)];
         if (e.kind_prev != empty_slot) self.entries[e.kind_prev].kind_next = e.kind_next else kind_list.head = e.kind_next;
         if (e.kind_next != empty_slot) self.entries[e.kind_next].kind_prev = e.kind_prev else kind_list.tail = e.kind_prev;
         if (t.head == empty_slot) assert(t.tail == empty_slot);

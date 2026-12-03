@@ -27,7 +27,7 @@ pub const Row = struct {
     occupied: bool = false,
     identity: PeerId = undefined,
     connection: ?Handle = null,
-    address: Ip = [_]u8{0} ** 16,
+    address: Ip = @as([16]u8, @splat(0)),
     direction: types.Direction = .inbound,
     pins: u32 = 0,
     admission_source: Source = undefined,
@@ -332,7 +332,7 @@ pub const PeerBook = struct {
 /// Full IP grouping, ignoring ports and scopes. Mapped IPv6 and IPv4 share one group.
 pub fn normalize(address: types.Address) Ip {
     return switch (address) {
-        .ip4 => |ip| [_]u8{0} ** 10 ++ [_]u8{ 0xff, 0xff } ++ ip.octets,
+        .ip4 => |ip| @as([10]u8, @splat(0)) ++ [_]u8{ 0xff, 0xff } ++ ip.octets,
         .ip6 => |ip| ip.octets,
     };
 }

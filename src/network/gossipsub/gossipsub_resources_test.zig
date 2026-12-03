@@ -46,9 +46,9 @@ test "gossipsub pinned payload pressure drops the publication and releases recei
     const peer = g.sessions.find(setup.shared.handles.server).?;
     for (0..2000) |_| {
         try setup.pumpOnce();
-        if (g.messages.storage_refusals[@intFromEnum(StorageRefusal.payload_capacity)] != 0) break;
+        if (g.messages.storage_refusals[@backingInt(StorageRefusal.payload_capacity)] != 0) break;
     }
-    try std.testing.expectEqual(@as(u64, 1), g.messages.storage_refusals[@intFromEnum(StorageRefusal.payload_capacity)]);
+    try std.testing.expectEqual(@as(u64, 1), g.messages.storage_refusals[@backingInt(StorageRefusal.payload_capacity)]);
     try std.testing.expectEqual(@as(usize, 1), g.messages.pendingValidations());
     try std.testing.expectEqual(@as(usize, 0), g.sessions.rows[peer].io.overflow.pages);
     try std.testing.expect(g.sessions.rows[peer].io.rpc == null);
@@ -120,7 +120,7 @@ test "gossip resource snapshot releases queued bytes and descriptors with the ow
     const peer = support.addPeer(&g, conn, .v1_2).?;
     const io = &g.sessions.rows[peer.index].io;
     io.tx.cancelStream();
-    const message = g.messages.store.put(.beacon_block, [_]u8{1} ** 20, "t", "abc").?;
+    const message = g.messages.store.put(.beacon_block, @as([20]u8, @splat(1)), "t", "abc").?;
     g.messages.store.retainHistory(message);
     g.messages.store.seal(message);
     try std.testing.expectEqual(QueueResult.queued, io.tx.queueData(&g.messages.store, message, .forward, .{ .bytes = 10 }, 7));
@@ -165,7 +165,7 @@ test "gossip lifecycle sequence preserves ownership under pressure reconnect and
                 }
             },
             2 => if (handles[value]) |handle| {
-                _ = g.report(handle, @enumFromInt(rng.random().uintLessThan(u8, 3)), now);
+                _ = g.report(handle, @fromBackingInt(@intCast(rng.random().uintLessThan(u8, 3))), now);
             },
             3 => {
                 _ = g.publish(name, &payload, now) catch |err| switch (err) {
@@ -265,7 +265,7 @@ test "gossip validation finishes without allocation while shared deliveries are 
     try std.testing.expectEqualDeep(Gossipsub.ReportOutcome{ .applied = .accept }, g.report(inbox.last().handle, .accept, now));
     try std.testing.expect(g.messages.history.get(&g.messages.store, inbox.last().id) != null);
     try std.testing.expectEqual(@as(usize, 0), g.resourceSnapshot().pending_validations);
-    try std.testing.expectEqual(@as(u64, 2), g.delivery_metrics.recipients[@intFromEnum(delivery.Origin.forward)][@intFromEnum(metrics.Delivery.Outcome.pressured)]);
+    try std.testing.expectEqual(@as(u64, 2), g.delivery_metrics.recipients[@backingInt(delivery.Origin.forward)][@backingInt(metrics.Delivery.Outcome.pressured)]);
     const old = g.sessions.ref(1);
     g.connectionClosed(g.sessions.rows[1].conn);
     const replacement = support.addPeer(&g, .{ .index = 1, .generation = 2 }, .v1_2).?;

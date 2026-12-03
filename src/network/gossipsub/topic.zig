@@ -46,12 +46,12 @@ pub const Name = struct {
 
     pub fn parse(name: []const u8) ?Name {
         if (name.len > name_max_len) return null;
-        inline for (@typeInfo(Kind).@"enum".fields) |field| {
-            const kind: Kind = @enumFromInt(field.value);
+        inline for (comptime std.enums.values(Kind)) |field| {
+            const kind: Kind = field;
             if (comptime kind.countMax() == 1) {
-                if (std.mem.eql(u8, name, field.name)) return .{ .kind = kind };
-            } else if (std.mem.startsWith(u8, name, field.name ++ "_")) {
-                const decimal = name[field.name.len + 1 ..];
+                if (std.mem.eql(u8, name, @tagName(field))) return .{ .kind = kind };
+            } else if (std.mem.startsWith(u8, name, @tagName(field) ++ "_")) {
+                const decimal = name[@tagName(field).len + 1 ..];
                 if (decimal.len == 0 or decimal.len > 3 or (decimal.len > 1 and decimal[0] == '0')) return null;
                 for (decimal) |char| if (!std.ascii.isDigit(char)) return null;
                 const subnet = std.fmt.parseInt(u16, decimal, 10) catch return null;

@@ -350,7 +350,7 @@ test "gossip duplicate fast path ignores host capacity and malformed bodies rece
     inbox.full = true;
     try std.testing.expectEqual(@as(?usize, 0), try testMessage(&g, peer.index, "pending", 2));
     inbox.full = false;
-    try std.testing.expectEqual(@as(u64, 0), g.messages.storage_refusals[@intFromEnum(StorageRefusal.processor_capacity)]);
+    try std.testing.expectEqual(@as(u64, 0), g.messages.storage_refusals[@backingInt(StorageRefusal.processor_capacity)]);
     _ = g.report(handle, .ignore, Now.fromMilliseconds(.{ .mono_ms = 3, .unix_s = 1 }));
     try std.testing.expectEqual(@as(?usize, 0), try testMessage(&g, peer.index, "pending", 4));
     for (0..20) |_| {

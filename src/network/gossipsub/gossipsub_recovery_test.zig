@@ -159,9 +159,9 @@ test "gossipsub IWANT promises commit on queue and start at completed control tr
     try support.subscribe(&g, topic);
     var body: [32]u8 = undefined;
     var w = protobuf.Writer.init(&body);
-    const id = [_]u8{7} ** 20;
+    const id = @as([20]u8, @splat(7));
     w.bytesField(2, &id);
-    try std.testing.expect(g.sessions.rows[peer.index].io.tx.inject(&([_]u8{0} ** 64), 1));
+    try std.testing.expect(g.sessions.rows[peer.index].io.tx.inject(&(@as([64]u8, @splat(0))), 1));
     support.control(&g, peer.index, .{ .ihave = .{ .topic = topic, .body = w.written() } }, Now.fromMilliseconds(.{ .mono_ms = 1, .unix_s = 1 }));
     try std.testing.expectEqual(@as(usize, 0), g.recovery.len);
     g.sessions.rows[peer.index].io.tx.cancelStream();
@@ -248,7 +248,7 @@ test "gossipsub IHAVE security bounds one identity and deduplicates queued reque
     try support.subscribe(&g, name);
     var bytes: [4096]u8 = undefined;
     var writer = protobuf.Writer.init(&bytes);
-    const duplicate = [_]u8{7} ** 20;
+    const duplicate = @as([20]u8, @splat(7));
     for (0..128) |_| writer.bytesField(2, &duplicate);
     const io = &g.sessions.rows[peer.index].io;
     for (0..2) |_| support.control(&g, peer.index, .{ .ihave = .{ .topic = name, .body = writer.written() } }, Now.fromMilliseconds(.{ .mono_ms = 1, .unix_s = 1 }));
@@ -285,7 +285,7 @@ test "gossipsub history queue refusal and authenticated reconnect preserve retra
     var g = try support.init(std.testing.allocator, .{ .random_seed = 1, .mcache_capacity = 2 });
     defer g.deinit();
     const metadata: peers_mod.Metadata = .{
-        .identity = .{ .bytes = [_]u8{1} ** peer_id.length },
+        .identity = .{ .bytes = @as([peer_id.length]u8, @splat(1)) },
         .address = .unspecified,
         .direction = .inbound,
     };
@@ -311,7 +311,7 @@ test "gossipsub history queue refusal and authenticated reconnect preserve retra
     }
     support.control(&g, first.index, .{ .iwant = iwant }, Now.fromMilliseconds(.{ .mono_ms = g.last_now_ms, .unix_s = 0 }));
     try std.testing.expect(g.messages.history.iwantAllowed(g.messages.history.get(&g.messages.store, id).?, logical_peer, 1));
-    try std.testing.expectEqual(@as(u64, 1), g.iwant_outcomes[@intFromEnum(IwantOutcome.refused)]);
+    try std.testing.expectEqual(@as(u64, 1), g.iwant_outcomes[@backingInt(IwantOutcome.refused)]);
     g.sessions.rows[first.index].io.tx.cancelStream();
     for (0..4) |_| support.control(&g, first.index, .{ .iwant = iwant }, Now.fromMilliseconds(.{ .mono_ms = g.last_now_ms, .unix_s = 0 }));
     try std.testing.expectEqual(@as(usize, 3), g.sessions.rows[first.index].io.tx.data.count);
@@ -337,8 +337,8 @@ test "recovery owner clear releases sent and unsent attribution pins" {
     const conn: Handle = .{ .index = 0, .generation = 1 };
     const peer = support.addPeer(&g, conn, .v1_2).?;
     const ref = g.sessions.rows[peer.index].logical;
-    try g.recovery.add(&g.peers, [_]u8{1} ** 20, g.sessions.rows[peer.index].logical, g.sessions.rows[peer.index].conn, 1, 30_000);
-    try g.recovery.add(&g.peers, [_]u8{2} ** 20, g.sessions.rows[peer.index].logical, g.sessions.rows[peer.index].conn, 2, 30_000);
+    try g.recovery.add(&g.peers, @as([20]u8, @splat(1)), g.sessions.rows[peer.index].logical, g.sessions.rows[peer.index].conn, 1, 30_000);
+    try g.recovery.add(&g.peers, @as([20]u8, @splat(2)), g.sessions.rows[peer.index].logical, g.sessions.rows[peer.index].conn, 2, 30_000);
     g.recovery.controlSent(g.sessions.rows[peer.index].conn, 1, g.options.iwant_followup_ms, 10);
     try std.testing.expectEqual(@as(u32, 2), g.peers.rows[ref.index].pins);
     g.recovery.clear(&g.peers);
@@ -355,7 +355,7 @@ test "gossipsub configured IWANT receipt starts twelve second deadline once" {
     const p = support.addPeer(&g, conn, .v1_2).?;
     const io = &g.sessions.rows[p.index].io;
     const token = io.tx.injectFrame("control", false, 1).?;
-    try g.recovery.add(&g.peers, [_]u8{1} ** 20, g.sessions.rows[p.index].logical, conn, token, 30_000);
+    try g.recovery.add(&g.peers, @as([20]u8, @splat(1)), g.sessions.rows[p.index].logical, conn, token, 30_000);
     g.recovery.controlSent(.{ .index = 0, .generation = 2 }, token, 12_000, 5);
     g.recovery.controlSent(g.sessions.rows[p.index].conn, token + 1, g.options.iwant_followup_ms, 5);
     try std.testing.expectEqual(@as(u64, 30_000), g.recovery.batches[0].expiry);
@@ -461,7 +461,7 @@ test "gossip full attestation advertisements fit the control queue including fra
     try std.testing.expect(tx.finishGossip(1));
     try std.testing.expectEqual(@as(usize, 1), tx.control.count);
     try std.testing.expect(!tx.pressure_pending);
-    try std.testing.expectEqual(@as(u64, 0), tx.drops[@intFromEnum(outbox.DropReason.control_bytes)]);
+    try std.testing.expectEqual(@as(u64, 0), tx.drops[@backingInt(outbox.DropReason.control_bytes)]);
     var framed = protobuf.Reader.init(tx.control.segment());
     const length = try framed.varint();
     try std.testing.expectEqual(tx.control.used, protobuf.varintLen(length) + length);
@@ -491,7 +491,7 @@ test "gossip advertisement budget includes exact framing boundaries and queue pr
             try std.testing.expectEqual(short_by == 0, tx.gossipTopic(test_topic, ids[0..count]));
             try std.testing.expect(!tx.gossipTopic(test_topic, ids[0..count]));
             try std.testing.expect(!tx.pressure_pending);
-            try std.testing.expectEqual(@as(u64, 0), tx.drops[@intFromEnum(outbox.DropReason.control_bytes)]);
+            try std.testing.expectEqual(@as(u64, 0), tx.drops[@backingInt(outbox.DropReason.control_bytes)]);
             try std.testing.expectEqual(short_by == 0, tx.finishGossip(1));
             if (short_by != 0) continue;
             try std.testing.expectEqual(frame_len, tx.control.used);
@@ -499,7 +499,7 @@ test "gossip advertisement budget includes exact framing boundaries and queue pr
             try std.testing.expect(tx.gossipTopic(test_topic, ids[0..count]));
             try std.testing.expect(!tx.finishGossip(2));
             try std.testing.expect(tx.pressure_pending);
-            try std.testing.expectEqual(@as(u64, 1), tx.drops[@intFromEnum(outbox.DropReason.control_bytes)]);
+            try std.testing.expectEqual(@as(u64, 1), tx.drops[@backingInt(outbox.DropReason.control_bytes)]);
             try std.testing.expectEqual(@as(usize, 0), tx.gossip_len);
             try std.testing.expectEqual(@as(usize, 0), tx.gossip_ids);
         }
@@ -549,7 +549,7 @@ test "gossip bounded advertisements vary the first active topic across heartbeat
     }
     try std.testing.expectEqual(names.len, advertised.count());
     try std.testing.expectEqual(@as(u64, 64), g.counters.ihave_budget_skipped);
-    try std.testing.expectEqual(@as(u64, 0), row.io.tx.drops[@intFromEnum(outbox.DropReason.control_bytes)]);
+    try std.testing.expectEqual(@as(u64, 0), row.io.tx.drops[@backingInt(outbox.DropReason.control_bytes)]);
 }
 
 test "gossip IDONTWANT admits a burst of ids across RPCs and bounds the total" {
