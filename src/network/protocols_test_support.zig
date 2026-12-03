@@ -14,7 +14,7 @@ const Gossipsub = @import("gossipsub/Gossipsub.zig");
 const PeerId = @import("wire/peer_id.zig").PeerId;
 
 pub fn initProtocols(allocator: std.mem.Allocator, options: Protocols.Options, transport: *const Engine) !Protocols {
-    const client = PeerId.fromPublicKey(&(try KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{1}))).publicKey());
+    const client = PeerId.fromPublicKey(&(try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{1}))).publicKey());
     const address = if (transport.tls.local_peer_id.eql(&client)) support.client_address else support.server_address;
     const local = try options.identify.makeLocal(&transport.tls.local_peer_id, &.{ address, null });
     var configured = options;
@@ -23,7 +23,7 @@ pub fn initProtocols(allocator: std.mem.Allocator, options: Protocols.Options, t
 }
 
 pub fn fixtureLocal(options: identify_mod.Handler.Options) !identify_mod.Local {
-    const key = try KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{1}));
+    const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{1}));
     const peer = PeerId.fromPublicKey(&key.publicKey());
     return identify_mod.Local.init(&peer, options.agent, options.protocol_version, if (options.addresses.len == 0) &.{support.client_address} else options.addresses);
 }

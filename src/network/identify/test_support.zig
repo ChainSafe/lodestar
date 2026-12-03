@@ -9,7 +9,7 @@ const ReqResp = @import("../reqresp/ReqResp.zig");
 const policy_fixture = @import("../reqresp/policy_fixture.zig");
 
 pub fn peerId() !PeerId {
-    const key = try KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{1}));
+    const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{1}));
     return .fromPublicKey(&key.publicKey());
 }
 

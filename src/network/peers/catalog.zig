@@ -146,7 +146,7 @@ pub const Catalog = struct {
     direct_count: u16 = 0,
     intents_dirty: bool = true,
     /// Rejections recorded against identities, by kind.
-    rejections: [@typeInfo(t.Rejection).@"enum".fields.len]u64 = @splat(0),
+    rejections: [@typeInfo(t.Rejection).@"enum".field_names.len]u64 = @splat(0),
     random: std.Random.DefaultPrng,
     candidate_custody_cursor: usize = 0,
     selection_dirty: bool = true,
@@ -756,7 +756,7 @@ pub const Catalog = struct {
         if (evidence.ready and now_ms -| row.connected_at_ms >= dial_history.kept_connection_ms) self.history.clearRejections(key);
         const kind = evidence.rejection orelse return;
         const block_ms = self.history.reject(key, kind, now_ms);
-        self.rejections[@intFromEnum(kind)] +|= 1;
+        self.rejections[@backingInt(kind)] +|= 1;
         if (kind != .shutdown) self.remembered.forget(&row.identity);
         const conn = row.connection.?;
         std.log.scoped(.network_peers).debug("peer_rejection_recorded peer={f} connection={d}:{d} kind={s} block_ms={d}", .{ logging.peer(&row.identity), conn.index, conn.generation, @tagName(kind), block_ms });

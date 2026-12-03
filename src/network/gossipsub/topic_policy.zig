@@ -8,7 +8,7 @@ pub const boundary_max = 64;
 pub const topics_per_boundary_max = 210;
 pub const topic_max = boundary_max * topics_per_boundary_max;
 pub const Kind = topic.Kind;
-pub const kind_count = @typeInfo(Kind).@"enum".fields.len;
+pub const kind_count = @typeInfo(Kind).@"enum".field_names.len;
 pub const Rule = struct { count: u16 = 0, ssz_min: u32 = 0, ssz_max: u32 = 0 };
 pub const Boundary = struct { digest: [4]u8, fork: ?ForkSeq = null, epoch: u64 = 0, rules: [kind_count]Rule = @splat(.{}) };
 pub const Match = struct { ordinal: u16, kind: Kind, rule: Rule };
@@ -37,7 +37,7 @@ pub fn validate(boundaries: []const Boundary) Error!u16 {
         for (boundaries[0..index]) |*prior| if (std.mem.eql(u8, &prior.digest, &boundary.digest)) return error.InvalidTopicPolicy;
         const before = count;
         for (boundary.rules, 0..) |rule, k| {
-            const kind: Kind = @enumFromInt(k);
+            const kind: Kind = @fromBackingInt(@intCast(k));
             if (rule.count > kind.countMax() or rule.ssz_min > rule.ssz_max or rule.ssz_max > constants.MAX_PAYLOAD_SIZE or
                 (rule.count == 0 and (rule.ssz_min != 0 or rule.ssz_max != 0))) return error.InvalidTopicPolicy;
             count = std.math.add(u16, count, rule.count) catch return error.InvalidTopicPolicy;
@@ -87,7 +87,7 @@ pub const Namespace = struct {
     }
 
     pub fn lookupCanonical(self: *const Namespace, parsed: topic.Canonical) ?Match {
-        const k = @intFromEnum(parsed.name.kind);
+        const k = @backingInt(parsed.name.kind);
         for (self.boundaries, self.offsets) |*boundary, *starts| {
             if (!std.mem.eql(u8, &boundary.digest, &parsed.digest)) continue;
             const rule = boundary.rules[k];
@@ -102,7 +102,7 @@ pub const Namespace = struct {
         for (self.boundaries, self.offsets) |*boundary, *starts| {
             for (boundary.rules, starts, 0..) |rule, start, k| {
                 if (ordinal >= start and ordinal - start < rule.count)
-                    return .{ .digest = boundary.digest, .name = .{ .kind = @enumFromInt(k), .subnet = ordinal - start } };
+                    return .{ .digest = boundary.digest, .name = .{ .kind = @fromBackingInt(@intCast(k)), .subnet = ordinal - start } };
             }
         }
         unreachable;

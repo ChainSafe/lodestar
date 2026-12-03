@@ -113,7 +113,7 @@ test "protocol stack handles native stream events past empty request capacity" {
     defer server.deinit();
     defer server.control_reqresp.cancelAll(&pair.server, &server.router, pair.now);
     const handles = try support.connectPair(&pair);
-    const ping = [_]u8{3} ** 8;
+    const ping = @as([8]u8, @splat(3));
     var sink: [8]u8 = undefined;
     _ = try client.control_reqresp.request(&pair.client, &client.router, handles.client, .ping_v1, &ping, &sink, .{}, pair.now);
     var incoming: ?rr.ReqResp.RequestHandle = null;
@@ -156,7 +156,7 @@ test "protocol stack pinned identity churn preserves gossip and reqresp admissio
     const peers = @import("gossipsub/peer_book.zig");
     var retained: [peers.pinned_capacity]peers.Ref = undefined;
     for (0..server.gossipsub.peers.pin_limit) |i| {
-        var metadata: peers.Metadata = .{ .identity = .{ .bytes = [_]u8{0} ** peer_id.length }, .address = .unspecified, .direction = .inbound };
+        var metadata: peers.Metadata = .{ .identity = .{ .bytes = @as([peer_id.length]u8, @splat(0)) }, .address = .unspecified, .direction = .inbound };
         std.mem.writeInt(u16, metadata.identity.bytes[0..2], @intCast(i), .little);
         metadata.address = .{ .ip4 = .{ .octets = .{ 192, 0, @intCast(i / 16), @intCast(i % 16) }, .port = 1 } };
         const ref = server.gossipsub.peers.admit(.{ .index = 0, .generation = 1 }, &metadata, pair.now.millis()).admitted.peer;
@@ -167,7 +167,7 @@ test "protocol stack pinned identity churn preserves gossip and reqresp admissio
     }
     try std.testing.expectEqual(gs.Gossipsub.ConnectionAdmission.admitted, server.gossipsub.peerConnected(&pair.server, handles.server, false, pair.now));
     try std.testing.expect(server.gossipsub.admitted(handles.server));
-    const ping = [_]u8{7} ** 8;
+    const ping = @as([8]u8, @splat(7));
     var sink: [8]u8 = undefined;
     _ = try client.control_reqresp.request(&pair.client, &client.router, handles.client, .ping_v1, &ping, &sink, .{}, pair.now);
     var pong = false;

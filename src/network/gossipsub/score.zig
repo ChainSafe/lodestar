@@ -92,7 +92,7 @@ pub const PeerScore = struct {
     calculations: u64 = 0,
     topic_visits: u64 = 0,
     /// Applied behaviour penalty units by violation. Decay lowers peer counters, never these.
-    penalties: [std.meta.fields(Penalty).len]u64 = @splat(0),
+    penalties: [@typeInfo(Penalty).@"enum".field_names.len]u64 = @splat(0),
     params: Params,
     topics: []TopicCounters,
     rows: []PeerState,
@@ -226,7 +226,7 @@ pub const PeerScore = struct {
 
     pub fn penalizeFor(self: *PeerScore, peer: u16, violation: Penalty) void {
         self.penalize(peer, 1);
-        self.penalties[@intFromEnum(violation)] +|= 1;
+        self.penalties[@backingInt(violation)] +|= 1;
     }
 
     pub fn score(self: *PeerScore, peer: u16, now_ms: u64, ip_count: u16) f64 {
@@ -477,9 +477,9 @@ fn safeParameter(comptime name: []const u8, value: f64) bool {
 }
 
 pub fn validateTopic(p: TopicParams) error{InvalidLimits}!void {
-    inline for (std.meta.fields(TopicParams)) |field| {
-        const value = @field(p, field.name);
-        if (field.type == f64 and !safeParameter(field.name, value)) return error.InvalidLimits;
+    inline for (@typeInfo(TopicParams).@"struct".field_names, @typeInfo(TopicParams).@"struct".field_types) |field, field_type| {
+        const value = @field(p, field);
+        if (field_type == f64 and !safeParameter(field, value)) return error.InvalidLimits;
     }
     if (p.weight < 0 or p.time_in_mesh_weight < 0 or p.time_in_mesh_cap < 0 or
         p.time_in_mesh_quantum_ms == 0 or p.first_delivery_weight < 0 or p.first_delivery_cap < 0 or
@@ -493,8 +493,8 @@ pub fn validateTopic(p: TopicParams) error{InvalidLimits}!void {
 
 pub fn validateParams(p: Params) error{InvalidLimits}!void {
     try validateTopic(p.topic);
-    inline for (std.meta.fields(Params)) |field| {
-        if (field.type == f64 and !safeParameter(field.name, @field(p, field.name))) return error.InvalidLimits;
+    inline for (@typeInfo(Params).@"struct".field_names, @typeInfo(Params).@"struct".field_types) |field, field_type| {
+        if (field_type == f64 and !safeParameter(field, @field(p, field))) return error.InvalidLimits;
     }
     if (p.decay_interval_ms == 0 or p.decay_to_zero <= 0 or p.behaviour_threshold < 0 or
         p.behaviour_weight > 0 or p.behaviour_decay < 0 or p.behaviour_decay >= 1 or

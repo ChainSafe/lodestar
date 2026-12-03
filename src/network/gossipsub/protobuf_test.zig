@@ -150,7 +150,7 @@ test "protobuf rejects truncated and malformed input" {
         break :blk r.varint();
     });
     try std.testing.expectError(error.Overflow, blk: {
-        var r = Reader.init(&([_]u8{0x80} ** 11));
+        var r = Reader.init(&(@as([11]u8, @splat(0x80))));
         break :blk r.varint();
     });
     try std.testing.expectError(error.Truncated, blk: {

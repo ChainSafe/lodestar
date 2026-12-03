@@ -18,16 +18,16 @@ const expectStreamClosed = support.expectStreamClosed;
 test "engine stream errors leak no quiche or openssl member" {
     comptime {
         const leaked = [_][]const u8{ "Done", "OpenSslFailed", "TlsFail", "CryptoFail", "Unknown" };
-        for (@typeInfo(Engine.StreamError).error_set.?) |member| {
-            for (leaked) |name| std.debug.assert(!std.mem.eql(u8, member.name, name));
+        for (@typeInfo(Engine.StreamError).error_set.error_names.?) |member| {
+            for (leaked) |name| std.debug.assert(!std.mem.eql(u8, member, name));
         }
-        std.debug.assert(@typeInfo(Engine.StreamError).error_set.?.len == 8);
-        std.debug.assert(@typeInfo(Engine.DialError).error_set.?.len == 5);
-        for (@typeInfo(binding.Error).error_set.?) |member| {
-            std.debug.assert(!std.mem.eql(u8, member.name, "Done"));
+        std.debug.assert(@typeInfo(Engine.StreamError).error_set.error_names.?.len == 8);
+        std.debug.assert(@typeInfo(Engine.DialError).error_set.error_names.?.len == 5);
+        for (@typeInfo(binding.Error).error_set.error_names.?) |member| {
+            std.debug.assert(!std.mem.eql(u8, member, "Done"));
         }
     }
-    try std.testing.expect(@typeInfo(Engine.StreamError).error_set != null);
+    try std.testing.expect(@typeInfo(Engine.StreamError).error_set.error_names != null);
 }
 
 test "engine reports a stopped write as a stream close carrying the peer's code" {

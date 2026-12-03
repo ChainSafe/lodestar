@@ -33,11 +33,11 @@ pub const Seed = enum { loaded, expired, duplicate, invalid };
 pub const Replay = enum { queued, known, rejected, failed, capacity };
 
 pub const Counters = struct {
-    seeds: [@typeInfo(Seed).@"enum".fields.len]u64 = @splat(0),
-    replays: [@typeInfo(Replay).@"enum".fields.len]u64 = @splat(0),
+    seeds: [@typeInfo(Seed).@"enum".field_names.len]u64 = @splat(0),
+    replays: [@typeInfo(Replay).@"enum".field_names.len]u64 = @splat(0),
     /// Automatic dials by origin and stage: started, connected, and kept `qualify_ms` with a
     /// completed Status and Metadata exchange.
-    funnel: [@typeInfo(Origin).@"enum".fields.len][@typeInfo(Stage).@"enum".fields.len]u64 = @splat(@splat(0)),
+    funnel: [@typeInfo(Origin).@"enum".field_names.len][@typeInfo(Stage).@"enum".field_names.len]u64 = @splat(@splat(0)),
 };
 
 const Entry = struct {
@@ -74,16 +74,16 @@ pub const Memory = struct {
         std.debug.assert(self.count == 0 and self.order_len == 0 and seeds.len <= capacity);
         for (seeds) |*seed| {
             if (!seed.address.isUsable() or seed.peer.eql(local)) {
-                self.counters.seeds[@intFromEnum(Seed.invalid)] +|= 1;
+                self.counters.seeds[@backingInt(Seed.invalid)] +|= 1;
                 continue;
             }
             const qualified_at_s = @min(seed.qualified_at_s, now_s);
             if (expired(qualified_at_s, now_s)) {
-                self.counters.seeds[@intFromEnum(Seed.expired)] +|= 1;
+                self.counters.seeds[@backingInt(Seed.expired)] +|= 1;
                 continue;
             }
             if (self.find(&seed.peer)) |index| {
-                self.counters.seeds[@intFromEnum(Seed.duplicate)] +|= 1;
+                self.counters.seeds[@backingInt(Seed.duplicate)] +|= 1;
                 const kept = &self.slots[index].?.record;
                 if (qualified_at_s > kept.qualified_at_s) kept.* = .{ .peer = seed.peer, .address = seed.address, .qualified_at_s = qualified_at_s };
                 continue;
@@ -91,7 +91,7 @@ pub const Memory = struct {
             self.slots[self.count] = .{ .record = .{ .peer = seed.peer, .address = seed.address, .qualified_at_s = qualified_at_s }, .pending = true };
             self.count += 1;
         }
-        self.counters.seeds[@intFromEnum(Seed.loaded)] +|= self.count;
+        self.counters.seeds[@backingInt(Seed.loaded)] +|= self.count;
         self.orderReplay(random);
     }
 
@@ -160,7 +160,7 @@ pub const Memory = struct {
     }
 
     pub fn note(self: *Memory, origin: Origin, stage: Stage) void {
-        self.counters.funnel[@intFromEnum(origin)][@intFromEnum(stage)] +|= 1;
+        self.counters.funnel[@backingInt(origin)][@backingInt(stage)] +|= 1;
     }
 
     /// Copies every unexpired record into `out`, dropping expired ones.

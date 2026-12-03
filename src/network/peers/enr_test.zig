@@ -42,7 +42,7 @@ test "peer ENR independent signed Ethereum fields and same-key identity" {
 test "peer ENR mapped IPv6 projection preserves signed content and IPv4 fallback" {
     const key = try signingKey();
     var local = advertisement();
-    const mapped = [_]u8{0} ** 10 ++ [_]u8{ 0xff, 0xff, 127, 0, 0, 2 };
+    const mapped = @as([10]u8, @splat(0)) ++ [_]u8{ 0xff, 0xff, 127, 0, 0, 2 };
     const original = try adapter.build(&key, 7, &local, &context);
     local.ip6 = mapped;
     local.udp6 = 9100;
@@ -75,7 +75,7 @@ test "peer ENR builder matches independent bytes and refuses invalid local prepa
     const record = try adapter.build(&key, 7, &local, &context);
     const expected = try d.identity.enr.Record.initText(vectors[0].text);
     try std.testing.expectEqualSlices(u8, expected.slice(), record.slice());
-    local.ip6 = .{0} ** 15 ++ .{1};
+    local.ip6 = @as([15]u8, @splat(0)) ++ .{1};
     local.udp6 = 9100;
     local.quic6 = 9101;
     const dual = try adapter.build(&key, 7, &local, &context);
@@ -101,7 +101,7 @@ test "peer ENR builder matches independent bytes and refuses invalid local prepa
     try std.testing.expectEqual(std.math.maxInt(u64), exhausted.sequence);
     const candidate = try adapter.decode(&record, &context);
     try adapter.requireIdentity(&record, &candidate.peer);
-    const other = try KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{2}));
+    const other = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{2}));
     try std.testing.expectError(error.IdentityMismatch, adapter.requireIdentity(&record, &types.PeerId.fromPublicKey(&other.publicKey())));
     local.attnets = null;
     local.syncnets = null;

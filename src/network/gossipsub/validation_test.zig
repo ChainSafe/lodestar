@@ -68,14 +68,14 @@ test "gossip validation expires without pump and resolves exactly once" {
     defer store.deinit(std.testing.allocator);
     var v = try Validation.init(std.testing.allocator, 1, 10, 20);
     defer v.deinit(std.testing.allocator, &store, &peers);
-    const m = store.put(.beacon_block, [_]u8{1} ** 20, "t", "body").?;
+    const m = store.put(.beacon_block, @as([20]u8, @splat(1)), "t", "body").?;
     const h = v.admit(&store, &peers, m, .{ .index = 0, .generation = 1 }, 0, 100);
     store.seal(m);
     try std.testing.expect(v.inspect(&store, &peers, h, 109) == null);
     try std.testing.expectEqual(Outcome.expired, v.inspect(&store, &peers, h, 110).?);
     try std.testing.expectEqual(@as(usize, 0), store.used_entries);
     try std.testing.expectEqual(Outcome.stale_handle, v.inspect(&store, &peers, h, 130).?);
-    const m2 = store.put(.beacon_block, [_]u8{2} ** 20, "t", "body").?;
+    const m2 = store.put(.beacon_block, @as([20]u8, @splat(2)), "t", "body").?;
     peers.rows[0].generation = 2;
     const h2 = v.admit(&store, &peers, m2, .{ .index = 0, .generation = 2 }, 0, 130);
     store.seal(m2);
@@ -93,7 +93,7 @@ test "gossip validation readmission skips exhausted generation without hiding pe
     var v = try Validation.init(std.testing.allocator, 2, 10, 20);
     defer v.deinit(std.testing.allocator, &store, &peers);
     v.entries[0].generation = std.math.maxInt(u64) - 1;
-    const id = [_]u8{1} ** 20;
+    const id = @as([20]u8, @splat(1));
     const source: PeerRef = .{ .index = 0, .generation = 1 };
     const first = store.put(.beacon_block, id, "t", "body").?;
     const old = v.admit(&store, &peers, first, source, 0, 100);

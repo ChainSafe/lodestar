@@ -826,7 +826,7 @@ test "observation probes bypass fresh liveness, alternate families, and never pu
     const key = try test_support.keyPair(2);
     const public_key = crypto.compressedPublicKey(&key);
     const ip4 = [_]u8{ 203, 2, 1, 1 };
-    const ip6 = [_]u8{ 0x20, 1, 0xd, 0xb8 } ++ .{0} ** 11 ++ .{1};
+    const ip6 = [_]u8{ 0x20, 1, 0xd, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1};
     const remote = try enr.Record.createFields(&key, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &ip4 } },
@@ -867,7 +867,7 @@ test "observation family rotation survives intervening routing probes" {
     const Votes = @import("AddressVotes.zig");
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
-    const ip6 = [_]u8{ 0x20, 1, 0xd, 0xb8 } ++ .{0} ** 11 ++ .{1};
+    const ip6 = [_]u8{ 0x20, 1, 0xd, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1};
     const key = try test_support.keyPair(2);
     const public_key = crypto.compressedPublicKey(&key);
     const remote = try enr.Record.createFields(&key, 1, &.{

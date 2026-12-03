@@ -4,7 +4,7 @@ const adapter = @import("enr.zig");
 const vectors = @import("enr_vectors.zig").vectors;
 
 pub fn signingKey() !d.identity.crypto.KeyPair {
-    return d.identity.crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{1}));
+    return d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{1}));
 }
 
 pub fn advertisement() adapter.LocalAdvertisement {

@@ -171,8 +171,8 @@ pub const Validation = struct {
         const retained = peers.retain(source);
         assert(retained);
         self.pending_per_peer[source.index] += 1;
-        self.pending_per_peer_kind[source.index][@intFromEnum(payload.kind)] += 1;
-        self.bytes_per_peer_kind[source.index][@intFromEnum(payload.kind)] += chargedBytes(payload.len);
+        self.pending_per_peer_kind[source.index][@backingInt(payload.kind)] += 1;
+        self.bytes_per_peer_kind[source.index][@backingInt(payload.kind)] += chargedBytes(payload.len);
         record.* = .{ .handle = handle, .state = .pending, .id = id, .source = source, .topic = topic, .admitted_ms = now };
         assert(topic < self.topic_counts.len and self.topic_counts[topic] < self.recent.len);
         self.topic_counts[topic] += 1;
@@ -201,7 +201,7 @@ pub const Validation = struct {
         const entry = &self.entries[index];
         const pending = entry.state.pending;
         const record = &self.recent[pending.delivery];
-        const kind = @intFromEnum(store.get(pending.message).?.kind);
+        const kind = @backingInt(store.get(pending.message).?.kind);
         assert(self.pending_per_peer[record.source.index] > 0);
         self.pending_per_peer[record.source.index] -= 1;
         self.pending_per_peer_kind[record.source.index][kind] -= 1;

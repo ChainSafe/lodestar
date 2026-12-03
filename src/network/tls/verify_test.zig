@@ -41,8 +41,8 @@ test "verify rejects tampered, truncated, and foreign key type certificates" {
 }
 
 test "verify round trips our own certificate and catches a foreign signer" {
-    const host = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{1}));
-    const other = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{2}));
+    const host = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{1}));
+    const other = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{2}));
     var buffer: [cert.der_length_max]u8 = undefined;
 
     var own = try cert.Certificate.create(&host, now_unix, .{ 1, 1, 1, 1, 1, 1, 1, 1 });
@@ -63,7 +63,7 @@ test "verify rejects a certificate with a trailing byte" {
 }
 
 test "verify rejects a certificate whose libp2p extension was removed" {
-    const host = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{4}));
+    const host = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{4}));
     var own = try cert.Certificate.create(&host, now_unix, .{ 4, 4, 4, 4, 4, 4, 4, 4 });
     defer own.deinit();
 
@@ -80,7 +80,7 @@ test "verify rejects a certificate whose libp2p extension was removed" {
 }
 
 test "verify rejects an unknown critical extension" {
-    const host = try keys.KeyPair.fromSecretKey(&([_]u8{0} ** 31 ++ [_]u8{1}));
+    const host = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{1}));
     var own = try cert.Certificate.create(&host, now_unix, .{ 3, 3, 3, 3, 3, 3, 3, 3 });
     defer own.deinit();
 

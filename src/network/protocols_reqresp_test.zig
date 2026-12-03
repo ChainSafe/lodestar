@@ -181,7 +181,7 @@ test "protocol stack control wakeup includes negotiation after application quies
     try setup.init(.{ .outbound_max = 4, .serving_max = 4 }, .{ .outbound_max = 4, .serving_max = 4 });
     defer setup.deinit();
     setup.shared.client.closeApplications(&setup.shared.pair.client, setup.shared.pair.now);
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     const handle = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{ .timeouts = .{ .response = .fromMilliseconds(60_000) } }, setup.shared.pair.now);
     _ = setup.shared.client.process(&setup.shared.pair.client, &.{}, setup.shared.pair.now, .{ .control = &.{} }).control;
@@ -200,7 +200,7 @@ test "protocol stack preserves drained native stream events across a partial req
     var setup: Pair = .{};
     try setup.init(.{ .outbound_max = 4, .serving_max = 4 }, .{ .outbound_max = 4, .serving_max = 4 });
     defer setup.deinit();
-    const bytes = [_]u8{9} ** 8;
+    const bytes = @as([8]u8, @splat(9));
     var sink: [8]u8 = undefined;
     _ = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
     var incoming: ?reqresp.RequestHandle = null;
@@ -243,7 +243,7 @@ test "protocol stack request work remains bounded and rotates between live strea
     var setup: Pair = .{};
     try setup.init(.{ .outbound_max = 64, .serving_max = 64 }, .{});
     defer setup.deinit();
-    const bytes = [_]u8{9} ** 8;
+    const bytes = @as([8]u8, @splat(9));
     var sinks: [2][8]u8 = undefined;
     var handles: [2]reqresp.RequestHandle = undefined;
     for (&sinks, &handles) |*sink, *handle| {
@@ -301,7 +301,7 @@ test "protocol stack reqresp slot is serviced only after a stream event or its d
         try std.testing.expect(schedule_test_support.wakeupMilliseconds(server.schedule(1), setup.shared.pair.now.millis()).? > setup.shared.pair.now.millis());
     }
 
-    const ping = [_]u8{3} ** 8;
+    const ping = @as([8]u8, @splat(3));
     var wire: [codec.frame_scratch_max]u8 = undefined;
     const encoded = try codec.encodeRequest(&ping, &wire);
     try std.testing.expectEqual(encoded.len, try setup.shared.pair.client.write(fed, encoded, true));
@@ -400,7 +400,7 @@ test "protocol stack reqresp slots stay indexed by connection across a reconnect
     const server = &setup.shared.server.control_reqresp;
     const client = &setup.shared.client.control_reqresp;
     const old = setup.shared.handles;
-    const bytes = [_]u8{4} ** 8;
+    const bytes = @as([8]u8, @splat(4));
     var sinks: [2][8]u8 = undefined;
     _ = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, old.client, .ping_v1, &bytes, &sinks[0], .{}, setup.shared.pair.now);
     const stale = try awaitRequest(&setup);
@@ -501,7 +501,7 @@ test "protocol stack reqresp request on one connection among 64 visits only its 
     try std.testing.expectEqual(idle[0], client.visits);
     try std.testing.expectEqual(idle[1], server.visits);
 
-    const bytes = [_]u8{6} ** 8;
+    const bytes = @as([8]u8, @splat(6));
     var sink: [8]u8 = undefined;
     _ = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, connections[41], .ping_v1, &bytes, &sink, .{}, setup.shared.pair.now);
     const incoming = try awaitRequest(&setup);
@@ -549,7 +549,7 @@ test "protocol stack reqresp retains request and chunk bytes through control pro
         client.reqresp.cancelAll(&pair.client, &client.router, pair.now);
         std.testing.allocator.free(sink);
     }
-    const root = [_]u8{0xa5} ** 32;
+    const root = @as([32]u8, @splat(0xa5));
     const app = try client.request(
         &pair.client,
         handles.client,
@@ -559,7 +559,7 @@ test "protocol stack reqresp retains request and chunk bytes through control pro
         .{ .expected_chunks = 1 },
         pair.now,
     );
-    const ping_bytes = [_]u8{42} ++ [_]u8{0} ** 7;
+    const ping_bytes = [_]u8{42} ++ @as([7]u8, @splat(0));
     var pong: [8]u8 = undefined;
     _ = try client.control_reqresp.request(
         &pair.client,
@@ -604,7 +604,7 @@ test "protocol stack reqresp retains request and chunk bytes through control pro
     );
     const request = output[0].request;
     try std.testing.expectEqualSlices(u8, &root, request.bytes);
-    const block = [_]u8{0x5a} ** ct.deneb.SignedBeaconBlock.min_size;
+    const block = @as([ct.deneb.SignedBeaconBlock.min_size]u8, @splat(0x5a));
     try server.reqresp.respond(request.request, &block, .{ .digest = .{ 1, 2, 3, 4 }, .fork = .deneb }, pair.now);
     for (0..16) |_| {
         try pair.pump();
@@ -651,7 +651,7 @@ test "protocol stack routes failed control negotiations without disturbing the a
         active.receive = .initEmpty();
         active.receive.insert(.{ .reqresp = .blocks_by_root_v2 });
         shared.server.router.setCapabilities(active);
-        const root = [_]u8{1} ** 32;
+        const root = @as([32]u8, @splat(1));
         const application = try shared.client.request(&shared.pair.client, shared.handles.client, .blocks_by_root_v2, &root, sink, .{}, shared.pair.now);
         const status = statusBytes(1);
         var status_sink: [ct.phase0.Status.fixed_size]u8 = undefined;
@@ -690,7 +690,7 @@ test "protocol stack serves pings with the application instance saturated or clo
         try setup.init(.{ .outbound_max = 1 }, .{ .serving_max = 1 });
         defer setup.deinit();
         const shared = &setup.shared;
-        const root = [_]u8{1} ** 32;
+        const root = @as([32]u8, @splat(1));
         _ = try shared.client.request(&shared.pair.client, shared.handles.client, .blocks_by_root_v2, &root, sink, .{}, shared.pair.now);
         var incoming: ?reqresp.RequestHandle = null;
         var applications: [2]Event = undefined;
@@ -719,7 +719,7 @@ test "protocol stack serves pings with the application instance saturated or clo
 
 fn pingRoundTrip(setup: *Pair) !void {
     const shared = &setup.shared;
-    const bytes = [_]u8{7} ** 8;
+    const bytes = @as([8]u8, @splat(7));
     var sink: [8]u8 = undefined;
     const request = try shared.client.control_reqresp.request(&shared.pair.client, &shared.client.router, shared.handles.client, .ping_v1, &bytes, &sink, .{}, shared.pair.now);
     defer _ = shared.client.control_reqresp.cancel(&shared.pair.client, &shared.client.router, request, shared.pair.now);
@@ -766,9 +766,9 @@ test "protocol stack shutdown retains both instances terminals across graceful a
         try setup.init(.{}, .{});
         defer setup.deinit();
         const shared = &setup.shared;
-        const root = [_]u8{1} ** 32;
+        const root = @as([32]u8, @splat(1));
         const application = try shared.client.request(&shared.pair.client, shared.handles.client, .blocks_by_root_v2, &root, sink, .{}, shared.pair.now);
-        const bytes = [_]u8{7} ** 8;
+        const bytes = @as([8]u8, @splat(7));
         var pong: [8]u8 = undefined;
         const control = try shared.client.control_reqresp.request(&shared.pair.client, &shared.client.router, shared.handles.client, .ping_v1, &bytes, &pong, .{}, shared.pair.now);
         try std.testing.expectEqual(application, control);

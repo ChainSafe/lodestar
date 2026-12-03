@@ -22,7 +22,7 @@ fn limits() rr.Options.Admission {
     } };
 }
 
-const ping = [_]u8{0} ** 8;
+const ping = @as([8]u8, @splat(0));
 
 fn request(setup: *harness.Pair, which: Protocol, sink: []u8) !rr.RequestHandle {
     const bytes: []const u8 = if (which == .ping_v1) &ping else &.{};
@@ -72,7 +72,7 @@ const Exchange = struct {
 };
 
 fn refusals(owner: *const rr, which: Protocol, reason: rr.metrics.AdmissionRefusal) u64 {
-    return owner.protocol_counters[@intFromEnum(which)].admission_refusals[@intFromEnum(reason)];
+    return owner.protocol_counters[@backingInt(which)].admission_refusals[@backingInt(reason)];
 }
 
 fn allRefusals(owner: *const rr) u64 {
@@ -84,7 +84,7 @@ fn allRefusals(owner: *const rr) u64 {
 }
 
 fn waitingStarts(owner: *const rr) usize {
-    return owner.resourceSnapshot().inbound_phases[@intFromEnum(rr.metrics.InboundPhase.waiting_start)];
+    return owner.resourceSnapshot().inbound_phases[@backingInt(rr.metrics.InboundPhase.waiting_start)];
 }
 
 /// The slot of the request accepted at `now_ms` that still waits for its start.

@@ -304,7 +304,7 @@ pub const EpochCache = struct {
         errdefer next_shuffling_rc.unref();
 
         const fork_seq = config.forkSeqAtEpoch(current_epoch);
-        var proposers = [_]ValidatorIndex{0} ** preset.SLOTS_PER_EPOCH;
+        var proposers = @as([preset.SLOTS_PER_EPOCH]ValidatorIndex, @splat(0));
         var next_proposers: ?[preset.SLOTS_PER_EPOCH]ValidatorIndex = null;
 
         // Post-Fulu (EIP-7917): proposer_lookahead is the source of truth for proposers.
@@ -586,7 +586,7 @@ pub const EpochCache = struct {
             const next_shuffling_active_indices = try self.allocator.alloc(u32, epoch_transition_cache.next_shuffling_active_indices.len);
             errdefer self.allocator.free(next_shuffling_active_indices);
 
-            std.mem.copyForwards(u32, next_shuffling_active_indices, epoch_transition_cache.next_shuffling_active_indices);
+            @memmove(next_shuffling_active_indices, epoch_transition_cache.next_shuffling_active_indices);
 
             break :blk try initEpochShufflingRc(
                 self.allocator,

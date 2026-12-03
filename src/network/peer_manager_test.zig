@@ -91,7 +91,7 @@ test "peer owner replacement rejects stale endpoint updates and retirement" {
     try std.testing.expectEqual(at(20_001).millis(), schedule_test_support.wakeupMilliseconds(manager.control.schedule(&manager.catalog, at(20_001)), at(20_001).millis()).?);
     try std.testing.expect(manager.catalog.get(peer).?.status == null);
 
-    try std.testing.expectEqual(@as(u64, 0), manager.control.counters.closed[@intFromEnum(t.DisconnectReason.health_error)]);
+    try std.testing.expectEqual(@as(u64, 0), manager.control.counters.closed[@backingInt(t.DisconnectReason.health_error)]);
     try std.testing.expectEqual(@as(u8, 0), manager.catalog.rowFor(peer).?.dial.failures);
 }
 
@@ -114,7 +114,7 @@ test "peer owner retires migration into a full inbound source without reputation
     try std.testing.expectEqualDeep(other.peer, manager.catalog.findConnection(other_conn).?);
     try std.testing.expectEqual(@as(f64, 0), manager.catalog.get(peer).?.score);
     try std.testing.expectEqual(@as(u64, 0), manager.catalog.rowFor(peer).?.reputation.ban_until_ms);
-    try std.testing.expectEqual(@as(u64, 1), manager.control.counters.closed[@intFromEnum(t.DisconnectReason.capacity)]);
+    try std.testing.expectEqual(@as(u64, 1), manager.control.counters.closed[@backingInt(t.DisconnectReason.capacity)]);
     try std.testing.expect(manager.endpointChanged(conn, &other_address, at(12)) == null);
 }
 
@@ -157,7 +157,7 @@ test "peer owner retirement preserves remembered and rejection lifetimes and set
             try std.testing.expect(manager.transportClosed(&.{ .conn = conn, .peer_id = identity, .direction = .outbound, .reason = .{ .peer_closed = .{ .app = true, .code = 0 } } }, 129, now) == null);
             try std.testing.expectEqual(failures, manager.catalog.rowFor(peer).?.dial.failures);
             try std.testing.expectEqual(deadline, manager.catalog.rowFor(peer).?.dial.eligible_at_ms);
-            try std.testing.expectEqual(@as(u64, 1), manager.control.counters.closed[@intFromEnum(t.DisconnectReason.host)]);
+            try std.testing.expectEqual(@as(u64, 1), manager.control.counters.closed[@backingInt(t.DisconnectReason.host)]);
             var records: [remembered.capacity]remembered.Record = undefined;
             try std.testing.expectEqual(@as(usize, @intFromBool(ready and lifetime >= remembered.qualify_ms)), manager.rememberedPeers(now, &records));
             const block = manager.catalog.history.reject(key, .too_many_peers, now.millis());
@@ -185,8 +185,8 @@ test "peer owner kept connection clears old rejections before recording its fina
         try std.testing.expect(manager.transportClosed(&closed, 129, now) == null);
         try std.testing.expect(manager.retireConnection(peer, conn, .remote_goodbye, now) == null);
         try std.testing.expectEqual(now.millis() + block, manager.catalog.history.rejectedUntil(key, now.millis()));
-        try std.testing.expectEqual(@as(u64, 1), manager.catalog.rejections[@intFromEnum(t.Rejection.too_many_peers)]);
-        try std.testing.expectEqual(@as(u64, 1), manager.control.counters.closed[@intFromEnum(t.DisconnectReason.remote_goodbye)]);
+        try std.testing.expectEqual(@as(u64, 1), manager.catalog.rejections[@backingInt(t.Rejection.too_many_peers)]);
+        try std.testing.expectEqual(@as(u64, 1), manager.control.counters.closed[@backingInt(t.DisconnectReason.remote_goodbye)]);
         var records: [remembered.capacity]remembered.Record = undefined;
         try std.testing.expectEqual(@as(usize, 0), manager.rememberedPeers(now, &records));
     }
@@ -247,7 +247,7 @@ test "peer owner shutdown retires published and unqualified connections once in 
     try std.testing.expectEqual(manager.catalog.rows.len, cursor);
     try std.testing.expect(manager.retireNextConnection(&cursor, at(30)) == null);
     try std.testing.expectEqual(@as(u16, 0), manager.peerCounts().connected);
-    try std.testing.expectEqual(@as(u64, 2), manager.control.counters.closed[@intFromEnum(t.DisconnectReason.shutdown)]);
+    try std.testing.expectEqual(@as(u64, 2), manager.control.counters.closed[@backingInt(t.DisconnectReason.shutdown)]);
     try std.testing.expectEqual(@as(usize, 3), manager.pollEvents(&events));
     for (events, 0..) |event, index| {
         try std.testing.expectEqualDeep(connections[index], event.closed.connection);
@@ -357,7 +357,7 @@ test "peer owner exhausted stream credit closes the connection without a health 
     try std.testing.expectEqual(@as(usize, 1), closed.len);
     try std.testing.expectEqual(t.DisconnectReason.stream_credit_exhausted, closed[0].reason);
     try std.testing.expect(manager.retireConnection(peer, conn, closed[0].reason, at(closing)) != null);
-    try std.testing.expectEqual(@as(u64, 1), manager.control.counters.closed[@intFromEnum(t.DisconnectReason.stream_credit_exhausted)]);
+    try std.testing.expectEqual(@as(u64, 1), manager.control.counters.closed[@backingInt(t.DisconnectReason.stream_credit_exhausted)]);
     const key = manager.catalog.history.endpointKey(&identity, endpoint);
     try std.testing.expectEqual(@as(u8, 0), manager.catalog.history.strikesFor(key, 0, closing));
     try std.testing.expect(!manager.catalog.history.blocked(key, 0, closing));
@@ -381,7 +381,7 @@ test "peer owner local request slot pressure does not count as remote probe fail
         try fixture.io.maintain(&manager.control, &manager.catalog, &manager.local, at(now));
         try std.testing.expect(row.request == null);
         try std.testing.expect(row.stream_blocked_since_ms == null);
-        try std.testing.expectEqual(@as(u64, 0), manager.control.counters.health_failures[@intFromEnum(Control.HealthProbe.ping)]);
+        try std.testing.expectEqual(@as(u64, 0), manager.control.counters.health_failures[@backingInt(Control.HealthProbe.ping)]);
         try std.testing.expect(manager.catalog.get(peer).?.disconnect_reason == null);
     }
     try std.testing.expect(requests.abandon(io.engine, io.router, occupied, at(first + 60_000)) == null);

@@ -238,7 +238,7 @@ test "peer fold zombie endpoint is blocked after two health closes across redisc
     try d.enqueueDiscovered(&c, &zombie, &.{}, &.{}, now);
     try std.testing.expectEqual(@as(u8, 1), c.rowFor(c.find(&zombie.peer).?).?.dial.failures);
     const peer = try zombieRound(&c, &d, &zombie.peer, .{ .index = 1, .generation = 1 }, &now);
-    try std.testing.expectEqual(@as(u64, 1), d.retries[@intFromEnum(t.DialFailure.health)]);
+    try std.testing.expectEqual(@as(u64, 1), d.retries[@backingInt(t.DialFailure.health)]);
     try std.testing.expect(c.history.blocked(key, zombie.hints.sequence, now));
     try std.testing.expect(!c.intents.isSet(peer.index));
     try std.testing.expectEqual(@as(?u64, null), dialing_test_support.refreshAndWakeup(&d, &c, now, 1));
@@ -290,8 +290,8 @@ test "peer fold a full peer waits 5, 15 then 60 minutes across row reclamation a
         try std.testing.expectError(error.RecentlyRejected, d.enqueueDiscovered(&c, &full, &.{}, &.{}, until - 1));
         now = until;
     }
-    try std.testing.expectEqual(@as(u64, 4), d.refused.identity[@intFromEnum(t.Rejection.too_many_peers)]);
-    try std.testing.expectEqual(@as(u64, 4), c.rejections[@intFromEnum(t.Rejection.too_many_peers)]);
+    try std.testing.expectEqual(@as(u64, 4), d.refused.identity[@backingInt(t.Rejection.too_many_peers)]);
+    try std.testing.expectEqual(@as(u64, 4), c.rejections[@backingInt(t.Rejection.too_many_peers)]);
 }
 
 test "peer fold early closes escalate while manual and inbound connections bypass them until a kept connection clears them" {
@@ -323,7 +323,7 @@ test "peer fold early closes escalate while manual and inbound connections bypas
     const kept = due + history.kept_connection_ms;
     try std.testing.expect(c.disconnect(admission.admitted.peer, conn, .host, .{ .ready = true }, at(kept)));
     try d.enqueueDiscovered(&c, &gated, &.{}, &.{}, kept);
-    try std.testing.expectEqual(@as(u64, 3), c.rejections[@intFromEnum(t.Rejection.early_close)]);
+    try std.testing.expectEqual(@as(u64, 3), c.rejections[@backingInt(t.Rejection.early_close)]);
 }
 
 test "peer fold a full direct peer waits 5, 15 then 60 minutes while a manual connect dials through" {

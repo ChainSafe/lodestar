@@ -85,7 +85,7 @@ test "identify saturation leaves reserved Ping negotiation usable" {
     var server = try protocols_test_support.initProtocols(std.testing.allocator, opts, &pair.server);
     defer server.deinit();
     try client.identify.start(&client.router, &pair.client, .{ .index = 0, .generation = 1 }, handles.client, pair.now);
-    const ping = [_]u8{1} ++ [_]u8{0} ** 7;
+    const ping = [_]u8{1} ++ @as([7]u8, @splat(0));
     var sink: [8]u8 = undefined;
     _ = try client.control_reqresp.request(&pair.client, &client.router, handles.client, .ping_v1, &ping, &sink, .{}, pair.now);
     var received = false;

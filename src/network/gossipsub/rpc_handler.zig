@@ -214,7 +214,7 @@ fn onIwant(self: *Gossipsub, index: u16, iwant: protobuf.IdList, now: Now) void 
                 };
             },
         };
-        self.iwant_outcomes[@intFromEnum(outcome)] +|= 1;
+        self.iwant_outcomes[@backingInt(outcome)] +|= 1;
     }
 }
 

@@ -29,7 +29,7 @@ fn record(tag: u8, address: t.Address, age_s: u64) Record {
 }
 
 fn seeds(memory: *const Memory, stage: remembered.Seed) u64 {
-    return memory.counters.seeds[@intFromEnum(stage)];
+    return memory.counters.seeds[@backingInt(stage)];
 }
 
 fn snapshotOf(memory: *Memory, at_s: u64, out: *[remembered.capacity]Record) []Record {

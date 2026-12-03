@@ -26,7 +26,7 @@ test "sessions suppresses ids per peer until monotonic expiry" {
     sessions.* = try test_support.sessions(std.testing.allocator, constants.peers_cap);
     defer sessions.deinit(std.testing.allocator);
     const peer = sessions.addPeer(.{ .index = 1, .generation = 1 }).?;
-    const id = [_]u8{7} ** 20;
+    const id = @as([20]u8, @splat(7));
     try std.testing.expect(!sessions.suppresses(peer.index, id, 0));
     sessions.suppress(peer.index, id, 0, 10);
     try std.testing.expect(!sessions.suppresses(peer.index, id, 10));

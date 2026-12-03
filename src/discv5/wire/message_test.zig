@@ -10,7 +10,7 @@ test "request IDs preserve length and reject more than eight bytes" {
     try std.testing.expectEqualSlices(u8, &.{ 0x01, 0x00 }, short.slice());
     try std.testing.expectError(
         error.InvalidMessage,
-        message.RequestId.init(&([_]u8{0} ** 9)),
+        message.RequestId.init(&(@as([9]u8, @splat(0)))),
     );
 }
 
@@ -101,7 +101,7 @@ test "FINDNODE still rejects malformed and noncanonical distance encodings" {
         &.{ 0x03, 0xc6, 0x01, 0xc4, 0x82, 0x01, 0x01, 0xc0 }, // 257 then malformed.
         &.{ 0x03, 0xcc, 0x01, 0xca, 0x89, 0x01, 0, 0, 0, 0, 0, 0, 0, 0 }, // Integer overflow.
     }) |encoded| try std.testing.expectError(error.InvalidEncoding, message.Message.decode(encoded, &scratch));
-    const oversized = [_]u8{0} ** (constants.ordinary_plaintext_size_max + 1);
+    const oversized = @as([constants.ordinary_plaintext_size_max + 1]u8, @splat(0));
     try std.testing.expectError(error.InvalidMessage, message.Message.decode(&oversized, &scratch));
 }
 
@@ -115,7 +115,7 @@ test "FINDNODE local encoding still rejects out-of-range distances" {
 
 test "NODES enforces the bounded ENR count" {
     const request_id = try message.RequestId.init(&.{});
-    const enrs = [_][]const u8{&.{0x80}} ** (types.findnode_result_max + 1);
+    const enrs = @as([types.findnode_result_max + 1][]const u8, @splat(&.{0x80}));
     const nodes = message.Message{ .nodes = .{
         .request_id = request_id,
         .total = 1,
@@ -184,7 +184,7 @@ test "FINDNODE decoder bounds large duplicate lists by distinct values" {
 
     const outbound = message.Message{ .find_node = .{
         .request_id = try message.RequestId.init(&.{0x01}),
-        .distances = &([_]u16{0} ** (types.distance_count + 1)),
+        .distances = &(@as([types.distance_count + 1]u16, @splat(0))),
     } };
     try std.testing.expectError(error.InvalidMessage, outbound.encode(&encoded));
 }
@@ -279,7 +279,7 @@ test "NODES decodes a 286-byte Lighthouse ENR" {
     const data = hexBytes("04f9012b88000000000000000001f9011ef9011bb840f986dbbaaf794e76c2dcd945e01686a6566409b4cf6ab2690fcdd347e958d35c2846bf61a001486623b6c805525e73a534212d313021c29b02bd0d85e799b8b9820162876174746e657473880080010000000000836367630986636c69656e74d18a4c69676874686f75736585372e312e30846574683290ce852d7070202361ffffffffffffffff8269648276348269708492be185a83697036902a03b0c0000200f000000000ca96f001836e666484ce852d70847175696382232985717569633682232989736563703235366b31a102463c7e28da88f61941e66ae44dd6d38a27f107ca2106158746b7d7f47eb765278873796e636e6574730f837463708223288474637036822328837564708223288475647036822328");
     var scratch: message.DecodeScratch = .{};
     const decoded = try message.Message.decode(data, &scratch);
-    try std.testing.expectEqualSlices(u8, &([_]u8{0} ** 8), decoded.nodes.request_id.slice());
+    try std.testing.expectEqualSlices(u8, &(@as([8]u8, @splat(0))), decoded.nodes.request_id.slice());
     try std.testing.expectEqual(@as(u64, 1), decoded.nodes.total);
     try std.testing.expectEqual(@as(usize, 1), decoded.nodes.enrs.len);
     try std.testing.expectEqual(@as(usize, 286), decoded.nodes.enrs[0].len);
@@ -311,7 +311,7 @@ test "message decoder rejects extra data around TALKRESP fields" {
 
 test "TALK messages fill the ordinary plaintext limit and no further" {
     const request_id = try message.RequestId.init(&.{ 1, 2, 3, 4, 5, 6, 7, 8 });
-    const payload = [_]u8{5} ** 1_178;
+    const payload = @as([1_178]u8, @splat(5));
     var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
     var scratch: message.DecodeScratch = .{};
 

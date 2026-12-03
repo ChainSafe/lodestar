@@ -110,7 +110,7 @@ test "engine native path validation timeout preserves the original path and conn
     pair.client_source = rebound;
     pair.drop_to_address = rebound;
     const stream = try pair.client.openStream(handles.client);
-    const bulk = [_]u8{0x5a} ** 2_000;
+    const bulk = @as([2_000]u8, @splat(0x5a));
     try std.testing.expectEqual(bulk.len, try pair.client.write(stream, &bulk, false));
     try pair.pump();
     try std.testing.expectEqual(@as(isize, 1), (try pathValidation(&pair.server, handles.server, rebound)).?);

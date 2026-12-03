@@ -19,7 +19,7 @@ test "reqresp request admission policy range work" {
     var cfg = fixture();
     cfg.deneb_start_slot = 10;
     const policy = try p.Policy.init(&cfg);
-    var bytes = [_]u8{0} ** 40;
+    var bytes = @as([40]u8, @splat(0));
     put(&bytes, 8, 1024);
     for ([_]u64{ 0, 1, std.math.maxInt(u64) }) |step| {
         put(&bytes, 16, step);
@@ -52,7 +52,7 @@ test "reqresp request admission policy range work" {
 
 test "reqresp request admission policy canonical roots offsets occurrences and capacities" {
     const policy = try p.Policy.init(&fixture());
-    var bytes = [_]u8{0} ** (32 * 1025);
+    var bytes = @as([32 * 1025]u8, @splat(0));
     for ([_]Protocol{ .blocks_by_root_v2, .data_column_sidecars_by_root_v1 }) |which| {
         const empty = try policy.inspect(which, &.{}, .fulu);
         try std.testing.expectEqual(@as(u32, 0), empty.chunks_max);
@@ -100,7 +100,7 @@ test "reqresp request admission policy canonical roots offsets occurrences and c
 test "reqresp request admission policy immutable validation and host integer limits" {
     var cfg = fixture();
     const policy = try p.Policy.init(&cfg);
-    var bytes = [_]u8{0} ** 40;
+    var bytes = @as([40]u8, @splat(0));
     put(&bytes, 8, 1);
     cfg.number_of_columns -= 1;
     try std.testing.expectError(error.InvalidPolicy, p.Policy.init(&cfg));
@@ -137,14 +137,14 @@ test "reqresp request admission policy configured limits and full preset column 
     cfg.column_chunks = 1;
     const small = try p.Policy.init(&cfg);
     const policy = try p.Policy.init(&fixture());
-    var range = [_]u8{0} ** (20 + 8 * (preset.NUMBER_OF_COLUMNS + 1));
+    var range = @as([20 + 8 * (preset.NUMBER_OF_COLUMNS + 1)]u8, @splat(0));
     put(&range, 8, 1);
     offset(&range, 16, 20);
     try std.testing.expectEqual(@as(u32, preset.NUMBER_OF_COLUMNS), (try policy.inspect(.data_column_sidecars_by_range_v1, range[0 .. range.len - 8], .fulu)).chunks_max);
     try std.testing.expectError(error.MalformedSsz, policy.inspect(.data_column_sidecars_by_range_v1, &range, .fulu));
     try std.testing.expectError(error.UnsupportedBounds, small.inspect(.data_column_sidecars_by_range_v1, range[0..36], .fulu));
     const element_size = 36 + 8 * preset.NUMBER_OF_COLUMNS;
-    var roots = [_]u8{0} ** ((4 + element_size) * (c.MAX_REQUEST_BLOCKS_DENEB + 1));
+    var roots = @as([(4 + element_size) * (c.MAX_REQUEST_BLOCKS_DENEB + 1)]u8, @splat(0));
     for (0..c.MAX_REQUEST_BLOCKS_DENEB) |i| {
         const start = 4 * c.MAX_REQUEST_BLOCKS_DENEB + i * element_size;
         offset(&roots, i * 4, @intCast(start));
@@ -154,7 +154,7 @@ test "reqresp request admission policy configured limits and full preset column 
     try std.testing.expectEqual(@as(u32, preset.MAX_REQUEST_DATA_COLUMN_SIDECARS), full.chunks_max);
     offset(&roots, 0, 4 * (c.MAX_REQUEST_BLOCKS_DENEB + 1));
     try std.testing.expectError(error.MalformedSsz, policy.inspect(.data_column_sidecars_by_root_v1, &roots, .fulu));
-    var empty = [_]u8{0} ** 40;
+    var empty = @as([40]u8, @splat(0));
     offset(&empty, 0, 4);
     offset(&empty, 36, 36);
     try std.testing.expectEqual(@as(u128, 1), (try policy.inspect(.data_column_sidecars_by_root_v1, &empty, .fulu)).charged_cost);
@@ -179,7 +179,7 @@ test "native Ping and Metadata preserve full u64 sequences under host integer po
         var encoded: [25]u8 = undefined;
         const length = try wire.encodeMetadata(.metadata_v3, &metadata, fork, &encoded);
         try std.testing.expectEqual(sequence, (try wire.decodeMetadata(.metadata_v3, encoded[0..length], fork)).seq_number);
-        var range = [_]u8{0} ** 24;
+        var range = @as([24]u8, @splat(0));
         put(&range, 0, sequence);
         put(&range, 8, 1);
         try std.testing.expectError(error.HostIntegerRange, policy.inspect(.blocks_by_range_v2, &range, .fulu));
