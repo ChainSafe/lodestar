@@ -31,6 +31,7 @@ const SerializeState = struct {
     state: *BeaconState.Type,
     pub fn run(self: *SerializeState, allocator: std.mem.Allocator) void {
         const out = allocator.alloc(u8, BeaconState.serializedSize(self.state)) catch unreachable;
+        defer allocator.free(out);
         _ = BeaconState.serializeIntoBytes(self.state, out);
     }
 };

@@ -244,7 +244,10 @@ export class KeymanagerApi implements Api {
       }
     }
 
-    const pubkeysBytes = pubkeys.map((pubkeyHex) => fromHex(pubkeyHex));
+    // Slashing protection data must only be returned for keys with a `deleted` or `not_active` status
+    const pubkeysBytes = pubkeys
+      .filter((_, i) => statuses[i]?.status !== DeletionStatus.error)
+      .map((pubkeyHex) => fromHex(pubkeyHex));
 
     const interchangeV5 = await this.validator.exportInterchange(pubkeysBytes, {
       version: "5",

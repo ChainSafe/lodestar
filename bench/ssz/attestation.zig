@@ -33,6 +33,7 @@ const SerializeAttestation = struct {
     attestation: *Attestation.Type,
     pub fn run(self: *SerializeAttestation, allocator: std.mem.Allocator) void {
         const out = allocator.alloc(u8, Attestation.serializedSize(self.attestation)) catch unreachable;
+        defer allocator.free(out);
         _ = Attestation.serializeIntoBytes(self.attestation, out);
     }
 };
