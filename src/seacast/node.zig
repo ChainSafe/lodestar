@@ -110,6 +110,7 @@ const Size = enum {
     peers,
     kept_parks,
     relation_keys,
+    join_stages,
     types,
     stored,
     tombstones,
@@ -142,6 +143,7 @@ const Size = enum {
             .peers => cap.max_peers,
             .kept_parks => cap.max_kept_parks,
             .relation_keys => cap.max_relation_keys,
+            .join_stages => @typeInfo(gossip.JoinStage).@"enum".fields.len,
             .types => cap.max_types,
             .stored => cap.max_stored_chunks,
             .tombstones => try mul(cap.max_groups, 4),
@@ -204,9 +206,7 @@ const tables = [_]struct { []const u8, Size }{
     .{ "grafted_in", .relation_keys },
     .{ "grafted_out", .relation_keys },
     .{ "backoff", .relation_keys },
-    .{ "joins_pending", .relation_keys },
-    .{ "joins_announcing", .relation_keys },
-    .{ "joins_unserved", .relation_keys },
+    .{ "joins", .join_stages },
     .{ "chunks", .stored },
     .{ "known_id", .stored },
     .{ "stored", .stored },
@@ -357,9 +357,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         grafted_in: PreallocSet(RelationKey),
         grafted_out: PreallocSet(RelationKey),
         backoff: PreallocMap(struct { PeerId, TypeId, FamilyId, Colour, bool }, Timestamp),
-        joins_pending: PeerSets(RelationSet),
-        joins_announcing: PeerSets(RelationSet),
-        joins_unserved: PeerSets(RelationSet),
+        joins: PeerSets(gossip.JoinStage),
 
         groups: Groups,
         chunks: PreallocMap(GroupIndex, Chunk),
@@ -401,11 +399,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         standing_done: u64 = 0,
         standing_phase: u8 = 0,
         joins_pass: bool = false,
-        joins_retry: bool = false,
-        joins_moving: bool = false,
-        joins_dirty: bool = false,
-        joins_rescan: bool = false,
-        joins_scanning: bool = false,
         expiring: PreallocMap(GroupId, u64),
 
         probe_asks: PreallocSet(Ask),
@@ -994,8 +987,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub fn promptDue(self: *const Self) bool {
             if (!self.busy.isEmpty() or self.auth_pass.active or self.samples_wake) return true;
             if (self.samples_pass.running or self.samples_trim) return true;
-            if (self.joins_pass or !self.joins_pending.isEmpty()) return true;
-            if (self.joins_retry or self.joins_moving or self.joins_rescan) return true;
+            if (self.joins_pass or self.joins.containsKey(.entered)) return true;
             if (self.standing_done != self.standing_due) return true;
             return !self.ready_groups.isEmpty() and !self.decode_jobs.isFull();
         }
@@ -2357,8 +2349,8 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         };
 
         const set_tables = [_][]const u8{
-            "linked",        "holders",       "claims",           "asked_parked",
-            "probe_waiting", "joins_pending", "joins_announcing", "joins_unserved",
+            "linked",        "holders", "claims", "asked_parked",
+            "probe_waiting", "joins",
         };
 
         const charged_sets = .{
@@ -2847,7 +2839,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const onPaceTick = gossip_methods.onPaceTick;
         pub const announceJoins = gossip_methods.announceJoins;
         pub const joinsDrained = gossip_methods.joinsDrained;
-        pub const joinRefused = gossip_methods.joinRefused;
         pub const sendGossip = gossip_methods.sendGossip;
         pub const expireHeartbeatTtls = gossip_methods.expireHeartbeatTtls;
     };

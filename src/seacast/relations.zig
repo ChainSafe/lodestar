@@ -317,7 +317,6 @@ pub fn Methods(comptime Self: type) type {
             if (d.includesOut()) {
                 _ = self.push_out.remove(key);
                 _ = self.grafted_out.remove(key);
-                _ = self.joins_pending.remove(.{ t, fam, colour }, q);
             }
             const ours: Prune = .{ .object_type = t, .family = fam, .colour = colour, .direction = d };
             _ = self.sends.sendRelation(q, .{ .prune = ours });
@@ -381,7 +380,6 @@ pub fn Methods(comptime Self: type) type {
                 if ((!held and !room) or !fits) {
                     _ = self.push_in.remove(key);
                     _ = self.push_out.remove(key);
-                    _ = self.joins_pending.remove(set, peer);
                     answer(self, peer, &asked, .both, false);
                     return;
                 }
@@ -461,7 +459,6 @@ pub fn Methods(comptime Self: type) type {
             if (d.includesIn()) {
                 const held = self.push_out.remove(key);
                 const ours = self.grafted_out.remove(key);
-                _ = self.joins_pending.remove(.{ t, fam, colour }, peer);
                 if (held or ours) _ = self.backoff.put(.{ peer, t, fam, colour, false }, until) catch {};
             }
         }
@@ -501,19 +498,13 @@ pub fn Methods(comptime Self: type) type {
             const key: RelationKey = .{ peer, t, fam, colour };
             _ = self.push_in.remove(key);
             _ = self.push_out.remove(key);
-            _ = self.joins_pending.remove(.{ t, fam, colour }, peer);
         }
 
-        /// `peer` entered a relation we push in: `advance`, which is due
-        /// at once for it, tells it what this node holds of the family's
-        /// groups (seacast-lite.md 5.4 `on_mesh_join`,
-        /// `gossip.announceJoins`). Not here, where a peer that grafts
-        /// again and again would have the groups walked each time (rule
-        /// R9): however many enter, the groups are walked once a pass, in
-        /// steps.
+        /// `advance`, which is due at once for it, tells `peer` what this node holds
+        /// (`gossip.announceJoins`).
         fn onRelationJoin(self: *Self, peer: PeerId, t: TypeId, fam: FamilyId, colour: Colour) void {
             assert(self.push_out.contains(.{ peer, t, fam, colour }));
-            self.joins_pending.insert(.{ t, fam, colour }, peer) catch self.joinRefused(peer);
+            self.joins.insert(.entered, peer) catch unreachable;
         }
 
         /// Whether `peer`'s interest holds every index of the groups of

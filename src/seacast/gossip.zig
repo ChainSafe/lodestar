@@ -23,7 +23,6 @@ const PairKey = state.PairKey;
 const Tie = @import("groups.zig").Tie;
 const TieKey = @import("groups.zig").TieKey;
 const Pairs = state.Pairs;
-const RelationSet = state.RelationSet;
 const types = @import("types.zig");
 const Ask = types.Ask;
 const Colour = types.Colour;
@@ -73,6 +72,11 @@ pub const Upkeep = struct {
     const step_count = @typeInfo(Step).@"enum".fields.len;
     const ttl_tables: usize = 8;
 };
+
+/// Where a peer that entered a relation we push in stands with what it is to be told of what
+/// this node holds: to be told by the next pass, by the pass that runs, or once its writer has
+/// room. A row of peers each: no insert is refused.
+pub const JoinStage = enum { entered, telling, unserved };
 
 /// The node's part of the heartbeat. `Self` is a `Node`.
 pub fn Methods(comptime Self: type) type {
@@ -129,7 +133,6 @@ pub fn Methods(comptime Self: type) type {
         fn runStep(self: *Self, step: Upkeep.Step, budget: *u32, now: Timestamp, catalog: Catalog) bool {
             switch (step) {
                 .counters => {
-                    wakeJoins(self);
                     charge(budget, 1 + self.accounts.recs.capacity() / 8);
                     // What a node may be served, may say and may have
                     // asked of it in a heartbeat is its account's: a new
@@ -296,138 +299,23 @@ pub fn Methods(comptime Self: type) type {
             assert(keys <= self.config.capacities.max_relation_keys);
         }
 
-        /// Tells the peers that entered a relation since the last pass what
-        /// this node holds of the family's groups, in the relation's colour
-        /// (seacast-lite.md 5.4 `on_mesh_join`). A pass of its own, which
-        /// `advance` is due at once for and runs in steps: a peer that
-        /// enters is told without waiting for the heartbeat, and those
-        /// that enter while a pass runs are told by the next.
-        ///
-        /// A peer whose queue and owed offers had no room for an offer of
-        /// the pass stays on record for its relation (`joins_unserved`,
-        /// a bit a peer and relation), and is told what it was not once
-        /// its writer has taken everything it had (`joinsDrained`).
+        /// Tells the peers that entered a relation we push in what this node holds of the
+        /// relation's colours that they were not offered (seacast-lite.md 5.4 `on_mesh_join`).
+        /// A pass of its own, in steps, for those that had entered when it began: however
+        /// many enter, and however often, the groups are walked once a pass (rule R9). A peer
+        /// with no room for an offer is told the rest once its writer has taken everything
+        /// (`joinsDrained`).
         pub fn announceJoins(self: *Self, budget: *u32, catalog: Catalog) void {
             if (budget.* == 0) return;
             if (!self.joins_pass) {
-                if (!rescanJoins(self, budget)) return;
-                if (!requeueJoins(self, budget)) return;
-                if (self.joins_pending.isEmpty()) return;
-                assert(self.joins_announcing.isEmpty());
-                std.mem.swap(@TypeOf(self.joins_pending), &self.joins_pending, &self.joins_announcing);
+                self.peer_scratch.clear();
+                var entered = self.joins.iterator(.entered);
+                while (entered.next()) |peer| self.peer_scratch.push(peer) catch unreachable;
+                if (self.peer_scratch.isEmpty()) return;
+                self.joins.removeKey(.entered);
+                for (self.peer_scratch.constSlice()) |peer| self.joins.insert(.telling, peer) catch unreachable;
                 self.joins_pass = true;
             }
-            if (!announceStep(self, budget, catalog)) return;
-            self.joins_pass = false;
-            var open = self.slots.iterator();
-            while (open.next()) |entry| entry.slot.joins_retold = false;
-        }
-
-        /// A table of the join announcements had no room for `peer`: it
-        /// is on record with the peer, not with the table that refused
-        /// it, and the heartbeat has it looked for again.
-        pub fn joinRefused(self: *Self, peer: PeerId) void {
-            const slot = self.slots.getMut(peer) orelse return;
-            slot.joins_dirty = true;
-            slot.joins_refused = true;
-            self.joins_dirty = true;
-        }
-
-        /// The heartbeat's part: the peers a join table refused are
-        /// looked for by the next pass of `advance`.
-        fn wakeJoins(self: *Self) void {
-            if (self.joins_dirty) self.joins_rescan = true;
-        }
-
-        /// Puts the peers a join table refused among those the next pass
-        /// tells, for every relation we push in that they are in, a unit
-        /// of `budget` a relation. A peer the tables refuse again stays on
-        /// record for the heartbeat after. `false`: the budget ran out.
-        fn rescanJoins(self: *Self, budget: *u32) bool {
-            if (!self.joins_rescan) return true;
-            const Step = struct {
-                fn keep(node: *Self, set: *const RelationSet, row: []u64) bool {
-                    for (row, 0..) |word, w| {
-                        var held = collections.wordBits(w, word);
-                        while (held.next()) |peer| {
-                            const slot = node.slots.getMut(peer) orelse continue;
-                            if (!slot.joins_dirty) continue;
-                            node.joins_pending.insert(set.*, peer) catch {
-                                slot.joins_refused = true;
-                            };
-                        }
-                    }
-                    return true;
-                }
-            };
-            if (!self.joins_scanning) {
-                self.joins_scanning = true;
-                var open = self.slots.iterator();
-                while (open.next()) |entry| entry.slot.joins_refused = false;
-            }
-            if (!self.push_out.sets.sweep(.prompt, budget, self, Step.keep)) return false;
-            self.joins_scanning = false;
-            self.joins_rescan = false;
-            self.joins_dirty = false;
-            var open = self.slots.iterator();
-            while (open.next()) |entry| {
-                entry.slot.joins_dirty = entry.slot.joins_refused;
-                entry.slot.joins_refused = false;
-                self.joins_dirty = self.joins_dirty or entry.slot.joins_dirty;
-            }
-            return true;
-        }
-
-        /// `peer`'s writer has taken everything it had: what a join's
-        /// announcement could not offer it has room now.
-        pub fn joinsDrained(self: *Self, peer: PeerId) void {
-            const slot = self.slots.getMut(peer) orelse return;
-            if (!slot.joins_unserved) return;
-            slot.joins_unserved = false;
-            slot.joins_drained = true;
-            self.joins_retry = true;
-        }
-
-        /// Puts the peers whose writers drained back among those the next
-        /// pass tells, in steps. `false`: the budget ran out.
-        fn requeueJoins(self: *Self, budget: *u32) bool {
-            if (!self.joins_moving) {
-                if (!self.joins_retry) return true;
-                self.joins_retry = false;
-                self.joins_moving = true;
-                var open = self.slots.iterator();
-                while (open.next()) |entry| {
-                    if (!entry.slot.joins_drained) continue;
-                    entry.slot.joins_drained = false;
-                    entry.slot.joins_retold = true;
-                }
-            }
-            const Step = struct {
-                fn keep(node: *Self, set: *const RelationSet, row: []u64) bool {
-                    var left = false;
-                    for (row, 0..) |*word, w| {
-                        var held = collections.wordBits(w, word.*);
-                        while (held.next()) |peer| {
-                            const slot = node.slots.get(peer) orelse continue;
-                            if (!slot.joins_retold) continue;
-                            node.joins_pending.insert(set.*, peer) catch {
-                                node.joinRefused(peer);
-                                continue;
-                            };
-                            word.* &= ~(@as(u64, 1) << @intCast(peer % 64));
-                        }
-                        left = left or word.* != 0;
-                    }
-                    return left;
-                }
-            };
-            if (!self.joins_unserved.sweep(.prompt, budget, self, Step.keep)) return false;
-            self.joins_moving = false;
-            return true;
-        }
-
-        fn announceStep(self: *Self, budget: *u32, catalog: Catalog) bool {
-            if (self.joins_announcing.isEmpty()) return true;
             const Step = struct {
                 node: *Self,
                 budget: *u32,
@@ -442,46 +330,35 @@ pub fn Methods(comptime Self: type) type {
                     const fam = D.family(step.catalog, group);
                     const colours: u32 = @max(1, params.m);
                     var cost: usize = 0;
-                    for (0..@min(colours, max_bitmap_bits)) |c| {
-                        const set: RelationSet = .{ t, fam, @intCast(c) };
-                        if (!node.joins_announcing.containsKey(set)) continue;
+                    var telling = node.joins.iterator(.telling);
+                    while (telling.next()) |peer| {
+                        cost += 1 + colours / 8;
                         var held: Bitmap = .empty;
-                        var index: u32 = @intCast(c);
-                        while (index < max_bitmap_bits) : (index += colours) {
-                            if (mine.has(index) and node.chunks.containsKey(.{ group.*, index })) held.set(index);
-                        }
-                        cost += max_bitmap_bits / colours / 8;
-                        if (held.isEmpty()) continue;
-                        var entered = node.joins_announcing.iterator(set);
-                        while (entered.next()) |peer| {
-                            cost += 1;
-                            if (!node.inSet(.{ .out = set }, peer)) continue;
-                            const slot = node.slots.getMut(peer) orelse continue;
-                            var bits = held;
-                            if (slot.joins_retold) {
-                                const told = node.pairs.offeredTo(.{ peer, group.* }) orelse Bitmap.empty;
-                                bits = bits.andNot(&told);
+                        for (0..@min(colours, max_bitmap_bits)) |c| {
+                            if (!node.inSet(.{ .out = .{ t, fam, @intCast(c) } }, peer)) continue;
+                            var index: u32 = @intCast(c);
+                            while (index < max_bitmap_bits) : (index += colours) {
+                                if (mine.has(index) and node.chunks.containsKey(.{ group.*, index })) held.set(index);
                             }
-                            if (node.announceServed(peer, group.*, bits, step.catalog)) continue;
-                            node.joins_unserved.insert(set, peer) catch {
-                                node.joinRefused(peer);
-                                continue;
-                            };
-                            slot.joins_unserved = true;
+                            cost += max_bitmap_bits / colours / 8;
                         }
+                        const told = node.pairs.offeredTo(.{ peer, group.* }) orelse Bitmap.empty;
+                        if (node.announceServed(peer, group.*, held.andNot(&told), step.catalog)) continue;
+                        node.joins.insert(.unserved, peer) catch unreachable;
                     }
                     charge(step.budget, cost);
                 }
             };
             const step: Step = .{ .node = self, .budget = budget, .catalog = catalog };
-            if (!self.groups.sweep(.prompt, budget, step, Step.visit)) return false;
-            const None = struct {
-                fn keep(_: void, _: *const RelationSet) bool {
-                    return false;
-                }
-            };
-            self.joins_announcing.retainKeys({}, None.keep);
-            return true;
+            if (!self.groups.sweep(.prompt, budget, step, Step.visit)) return;
+            self.joins.removeKey(.telling);
+            self.joins_pass = false;
+        }
+
+        /// `peer`'s writer has taken everything it had: what a join's announcement could not
+        /// offer it has room now.
+        pub fn joinsDrained(self: *Self, peer: PeerId) void {
+            if (self.joins.remove(.unserved, peer)) self.joins.insert(.entered, peer) catch unreachable;
         }
 
         /// Picks who is told the heartbeat's gossip: of the links in no

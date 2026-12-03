@@ -460,7 +460,7 @@ test "a peer that enters a relation is told what we hold at the next upkeep, onc
     try testing.expectEqual(@as(usize, 2), told.offers);
     try testing.expect(told.offered.eql(&Bitmap.fromIndices(&.{ 0, 2 })));
     try testing.expectEqual(@as(usize, 0), w.take(2).offers + w.take(3).offers);
-    try testing.expect(w.node.joins_pending.isEmpty() and w.node.joins_announcing.isEmpty());
+    try testing.expect(w.node.joins.isEmpty());
     w.beat();
     for (1..4) |peer| try testing.expectEqual(@as(usize, 0), w.take(peer).offers);
     try testing.expect(w.node.popPenalty() == null);
@@ -582,44 +582,8 @@ test "a peer that enters a relation is told what we hold by an advance that is d
     const told = w.take(1);
     try testing.expectEqual(@as(usize, 1), told.offers);
     try testing.expect(told.offered.eql(&Bitmap.allBits(4)));
-    try testing.expect(w.node.joins_pending.isEmpty() and w.node.joins_announcing.isEmpty());
+    try testing.expect(w.node.joins.isEmpty());
     try testing.expect(w.node.nextDeadline() == null);
-}
-
-test "a peer a join table had no room for is on record with itself, and told what we hold a heartbeat on" {
-    var config = roomy(16);
-    config.capacities.max_relation_keys = 1;
-    var w = try World.init(gpa, config);
-    defer w.deinit(gpa);
-    w.policy.type_params.d_out = 0;
-    w.policy.type_params.f_lo = 0;
-    try linkAll(&w, 2);
-    w.node.start(w.now);
-    for (0..4) |index| try w.store(group(1), @intCast(index), 10);
-    // The table of the peers to tell is full of another relation's.
-    try w.node.joins_pending.insert(.{ object_type, 7, 0 }, 2);
-    graftIn(&w, 1, 0);
-    try testing.expect(!w.node.joins_pending.contains(.{ object_type, 0, 0 }, 1));
-    try testing.expect(w.node.slots.get(1).?.joins_dirty and w.node.joins_dirty);
-    w.settle();
-    try testing.expectEqual(@as(usize, 0), w.take(1).offers);
-    try testing.expect(w.node.slots.get(1).?.joins_dirty and !w.node.promptDue());
-
-    // The heartbeat has the relations looked through for it. With the
-    // table full when they are, it stays on record for the heartbeat
-    // after.
-    try w.node.joins_pending.insert(.{ object_type, 7, 0 }, 2);
-    w.node.joins_rescan = true;
-    w.settle();
-    try testing.expectEqual(@as(usize, 0), w.take(1).offers);
-    try testing.expect(w.node.slots.get(1).?.joins_dirty and w.node.joins_dirty and !w.node.joins_rescan);
-    w.beat();
-    const told = w.take(1);
-    try testing.expectEqual(@as(usize, 1), told.offers);
-    try testing.expect(told.offered.eql(&Bitmap.allBits(4)));
-    try testing.expect(!w.node.slots.get(1).?.joins_dirty and !w.node.joins_dirty and !w.node.joins_rescan);
-    w.beat();
-    try testing.expectEqual(@as(usize, 0), w.take(1).offers);
 }
 
 test "a peer that enters a relation with no room for all it is told is told the rest once its writer has room" {
@@ -646,7 +610,7 @@ test "a peer that enters a relation with no room for all it is told is told the 
     // rest is kept for it, and nothing is due while it has no room.
     try testing.expect(!w.node.promptDue());
     try testing.expectEqual(share, w.node.sends.owed.count(1));
-    try testing.expect(w.node.joins_unserved.contains(.{ object_type, 0, 0 }, 1));
+    try testing.expect(w.node.joins.contains(.unserved, 1));
     try testing.expectEqual(share, w.take(1).offers);
     // Its writer took everything: `advance` is due at once, and offers
     // what was not offered, and that alone.
@@ -659,8 +623,7 @@ test "a peer that enters a relation with no room for all it is told is told the 
     }
     try testing.expect(steps > 1 and !w.node.promptDue());
     try testing.expectEqual(@as(usize, 2), w.take(1).offers);
-    try testing.expect(w.node.joins_unserved.isEmpty() and w.node.joins_pending.isEmpty());
-    try testing.expect(!w.node.slots.get(1).?.joins_retold and !w.node.slots.get(1).?.joins_unserved);
+    try testing.expect(w.node.joins.isEmpty());
     try testing.expect(w.node.nextDeadline() == null);
     try testing.expectEqual(@as(usize, 0), w.take(1).offers);
 }

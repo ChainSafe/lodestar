@@ -249,11 +249,6 @@ pub const Peer = struct {
     join_recv: PreallocMap(TypeId, Join),
     join_sent: PreallocMap(TypeId, Join),
     mark: u64 = 0,
-    joins_unserved: bool = false,
-    joins_drained: bool = false,
-    joins_retold: bool = false,
-    joins_dirty: bool = false,
-    joins_refused: bool = false,
     /// The types the peer left, a bit a type id, whose relations are still being cleared, and the
     /// reclaim lap they are clean after. Such a link does not count again before.
     leaving: [4]u64 = @splat(0),
