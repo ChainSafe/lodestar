@@ -192,13 +192,6 @@ pub fn Methods(comptime Self: type) type {
             return @min(params.max_indices, max_bitmap_bits);
         }
 
-        /// `arm(g, at)`: one timer a group, in place of one armed before. `error.Full`: no record or no
-        /// timer; the duty then has its time and no timer.
-        pub fn arm(self: *Self, group: GroupId, at: Timestamp, now: Timestamp) Error!void {
-            const record = try self.groups.rec(group);
-            return self.armRecord(group, record, at, now);
-        }
-
         /// The caller takes `key` off `tied`; this frees its charge and its place among its pair's.
         pub fn endTie(self: *Self, key: *const TieKey) void {
             const slot = self.tied.slotOf(key.*).?;
@@ -226,6 +219,8 @@ pub fn Methods(comptime Self: type) type {
             self.strike(key[0], now);
         }
 
+        /// `arm(g, at)`: one timer a group, in place of one armed before. `error.Full`: no timer;
+        /// the duty then has its time and no timer.
         pub fn armRecord(self: *Self, group: GroupId, record: *Group, at: Timestamp, now: Timestamp) Error!void {
             assert(self.groups.get(&group).? == record);
             if (record.reconsider_timer) |timer| _ = self.timers.cancel(timer);

@@ -669,10 +669,6 @@ pub const Groups = struct {
         return record;
     }
 
-    pub fn openCount(self: *const Groups) usize {
-        return self.open_count;
-    }
-
     pub fn len(self: *const Groups) usize {
         return self.recs.len();
     }

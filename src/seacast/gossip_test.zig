@@ -393,7 +393,7 @@ test "a duty left without a timer is armed again at the heartbeat" {
     try testing.expect(w.node.heartbeat_timer != null);
     // The timers have no room: the duty has its time and no timer.
     const filler = try w.node.timers.arm(w.now + types.seconds(100), .pace_tick);
-    try testing.expectError(error.Full, w.node.arm(g, w.now + types.seconds(5), w.now));
+    try testing.expectError(error.Full, w.node.armRecord(g, try w.node.groups.rec(g), w.now + types.seconds(5), w.now));
     const record = w.node.groups.get(&g).?;
     try testing.expect(record.reconsider_at != null and record.reconsider_timer == null);
     w.beat();

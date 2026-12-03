@@ -586,10 +586,6 @@ pub fn PreallocMap(comptime K: type, comptime V: type) type {
             self.reach[from] = @intCast(far);
         }
 
-        pub fn longestProbe(self: *const Self) usize {
-            return @as(usize, std.mem.max(u8, self.reach)) + 1;
-        }
-
         pub fn containsKey(self: *const Self, key: K) bool {
             return self.find(key) != null;
         }
@@ -856,12 +852,6 @@ pub fn PeerSlab(comptime T: type) type {
             @memset(live_words, 0);
             @memset(generation, 0);
             return .{ .slots = slots, .live = live, .live_words = live_words, .generation = generation };
-        }
-
-        pub fn initFill(allocator: Allocator, max_peers: usize, slot: T) Allocator.Error!Self {
-            const self = try init(allocator, max_peers);
-            @memset(self.slots, slot);
-            return self;
         }
 
         /// Frees the slab, not what its slots own.

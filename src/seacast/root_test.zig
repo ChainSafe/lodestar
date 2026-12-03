@@ -82,7 +82,7 @@ test "a peer cannot overflow the tables" {
     try testing.expect(w.node.named.len() <= limit and w.node.wanted_groups.len() <= limit);
     try testing.expect(w.node.pairs.countOf(1) <= 2 * limit);
     try testing.expect(w.node.groups.len() <= 2 * limit);
-    try testing.expectEqual(@as(usize, 0), w.node.groups.openCount());
+    try testing.expectEqual(@as(usize, 0), w.node.groups.open_count);
     // Holders are counted for groups the node has open, and it has opened
     // none.
     try testing.expect(w.node.holders.isEmpty() and w.node.claims.isEmpty());
@@ -109,7 +109,7 @@ test "a peer cannot overflow the tables" {
     try testing.expect(kept > 0 and kept <= max_groups);
     try testing.expectEqual(kept, w.node.chunks.len());
     try testing.expectEqual(kept, w.node.buffers_kept);
-    try testing.expect(w.node.groups.openCount() <= max_groups);
+    try testing.expect(w.node.groups.open_count <= max_groups);
     try testing.expectEqual(@as(usize, 0), w.penalties());
     // And the node goes on: its upkeep runs to the end, and what the peer
     // had it keep goes with the connection.

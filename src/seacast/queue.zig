@@ -61,8 +61,6 @@ pub const Sent = struct {
 /// `peer_full`: the node has its share of the records. `node_full`: no record or timer is free.
 pub const TrackRoom = enum { free, peer_full, node_full };
 
-pub const Owing = enum { kept, displaced };
-
 pub const OwedAnswer = union(enum) {
     kept,
     merged,
@@ -555,13 +553,6 @@ pub const SendQueues = struct {
             return;
         }
         try self.oweBits(&self.owed, peer, group, &bits);
-    }
-
-    pub fn oweAnswer(self: *SendQueues, peer: PeerId, group: GroupId, index: u32, single: bool) Error!Owing {
-        return switch (try self.oweAnswerFor(peer, group, index, single, .{})) {
-            .kept, .merged => .kept,
-            .displaced => .displaced,
-        };
     }
 
     /// An answer counted for `credit` is owed in the ring, whatever its group's size; a displaced one

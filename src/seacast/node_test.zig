@@ -62,7 +62,7 @@ fn exercise(w: *World) !void {
     try w.node.owe(2, g, .fromIndices(&.{ 1, 2 }));
     try w.node.armRetry(.init(g, 6), w.now + 10, w.now);
     try w.node.armLastResort(.init(g, 6), w.now + 20, w.now);
-    try w.node.arm(g, w.now + 30, w.now);
+    try w.node.armRecord(g, try w.node.groups.rec(g), w.now + 30, w.now);
     _ = w.drain(1);
     _ = w.drain(2);
 
@@ -292,9 +292,9 @@ test "a timer fires once, and a token that was replaced fires nothing" {
     try testing.expectEqual(@as(usize, 1), w.node.timers.len());
 
     try w.node.armLastResort(ask, w.now + 20, w.now);
-    try w.node.arm(g, w.now + 20, w.now);
+    try w.node.armRecord(g, try w.node.groups.rec(g), w.now + 20, w.now);
     const duty = w.node.groups.get(&g).?.reconsider_timer.?;
-    try w.node.arm(g, w.now + 25, w.now);
+    try w.node.armRecord(g, try w.node.groups.rec(g), w.now + 25, w.now);
     try testing.expect(!w.node.timers.isArmed(duty));
     try testing.expectEqual(@as(usize, 3), w.node.timers.len());
 
@@ -329,7 +329,7 @@ test "timers that have no room refuse, and leave what was armed" {
     try w.node.armRetry(.init(g, 0), w.now + 10, w.now);
     try testing.expectError(error.Full, w.node.armRetry(.init(g, 1), w.now + 10, w.now));
     try testing.expectError(error.Full, w.node.armLastResort(.init(g, 0), w.now + 10, w.now));
-    try testing.expectError(error.Full, w.node.arm(g, w.now + 10, w.now));
+    try testing.expectError(error.Full, w.node.armRecord(g, try w.node.groups.rec(g), w.now + 10, w.now));
     try testing.expectEqual(@as(?types.Timestamp, w.now + 10), w.node.groups.get(&g).?.reconsider_at);
     try testing.expect(w.node.groups.get(&g).?.reconsider_timer == null);
     try w.node.armRetry(.init(g, 0), w.now + 5, w.now);
@@ -384,7 +384,7 @@ test "an ended group is unsendable at once and cleared in steps" {
     w.node.gossip_batch.buf[0] = .fromSlice(&.{ .{ .group = dead, .bits = .singleton(1) }, .{ .group = kept, .bits = .singleton(1) } });
     try w.node.armRetry(.init(dead, 5), w.now + types.seconds(9), w.now);
     try w.node.armPromise(.init(dead, 5), 2, w.now + types.seconds(9), w.now);
-    try w.node.arm(dead, w.now + types.seconds(9), w.now);
+    try w.node.armRecord(dead, try w.node.groups.rec(dead), w.now + types.seconds(9), w.now);
     w.node.tie(2, dead, 4, null);
     try testing.expect(w.node.parked(2, &dead, w.now));
     try testing.expect(w.node.tiedToRoot(2, .init(dead, 4)));
@@ -874,7 +874,8 @@ test "the pass disposes of the jobs and the deferred chunks of what ended, in st
     try testing.expectEqual(@as(usize, 0), w.node.accounts.ledger(.unverified).bytes);
     try testing.expect(w.node.verifying.isEmpty() and w.node.popUnverified() == .empty);
     var waiting = w.node.pending.iterator();
-    const kept = w.node.takeDeferred(waiting.next().?.key).?;
+    const kept = w.node.pending.remove(waiting.next().?.key.*).?;
+    w.node.unchargeDeferred(&kept);
     w.node.releaseBuffer(kept.chunk.frame);
     try testing.expectEqual(@as(usize, 0), w.node.accounts.ledger(.deferred).bytes);
     w.node.accounts.assertSound();

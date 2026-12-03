@@ -506,10 +506,10 @@ test "answers owed to one peer leave room for another" {
     const pairs = w.node.config.capacities.max_owed_pairs;
     var refused: u64 = 0;
     for (0..pairs + 10) |tag| {
-        if (w.node.sends.oweAnswer(1, group(@intCast(tag)), 1, false)) |_| {} else |_| refused += 1;
+        if (w.node.sends.oweAnswerFor(1, group(@intCast(tag)), 1, false, .{})) |_| {} else |_| refused += 1;
     }
     try testing.expectEqual(@as(u64, pairs + 10 - w.node.sends.owed_answers.share), refused);
-    _ = try w.node.sends.oweAnswer(2, group(0), 1, false);
+    _ = try w.node.sends.oweAnswerFor(2, group(0), 1, false, .{});
     try testing.expect(w.node.sends.owed_answers.any(2));
 }
 
@@ -610,7 +610,7 @@ test "what waits of a cancelled group is never written, and its holdings still l
     try testing.expect(w.node.enqueue(1, .fromHave(.initOffer(dead, .singleton(1))), true));
     try testing.expect(w.node.enqueue(1, .fromHave(.initHolding(dead, .singleton(0), false, false)), true));
     try w.node.owe(1, dead, .singleton(1));
-    _ = try w.node.sends.oweAnswer(1, dead, 1, false);
+    _ = try w.node.sends.oweAnswerFor(1, dead, 1, false, .{});
     try testing.expect(w.node.enqueue(2, chunkItem(dead, 0, true), false));
 
     try w.node.sends.cancelGroup(dead, 1);
@@ -764,7 +764,7 @@ test "a writer's call is bounded: answers the peer holds since are passed over i
         const g = group(@intCast(tag + 1));
         for (0..10) |index| {
             try w.store(g, @intCast(index), 10);
-            _ = try w.node.sends.oweAnswer(1, g, @intCast(index), false);
+            _ = try w.node.sends.oweAnswerFor(1, g, @intCast(index), false, .{});
         }
         try w.node.pairs.setPeerHas(.{ 1, g }, .{ .bits = .allBits(if (tag == 7) 9 else 64), .ttl = 3 });
     }
@@ -938,11 +938,11 @@ test "a full ring of single chunks lets its oldest go, and tells so for an answe
     defer w.deinit(gpa);
     const ring = w.node.config.capacities.max_owed_single_per_peer;
     for (0..ring) |tag| {
-        try testing.expectEqual(.kept, try w.node.sends.oweAnswer(1, group(@intCast(tag + 1)), 0, true));
+        try testing.expect(try w.node.sends.oweAnswerFor(1, group(@intCast(tag + 1)), 0, true, .{}) == .kept);
         try w.node.sends.owe(1, group(@intCast(tag + 1)), .singleton(0), true);
     }
-    try testing.expectEqual(.kept, try w.node.sends.oweAnswer(1, group(1), 0, true));
-    try testing.expectEqual(.displaced, try w.node.sends.oweAnswer(1, group(90), 0, true));
+    try testing.expect(try w.node.sends.oweAnswerFor(1, group(1), 0, true, .{}) == .merged);
+    try testing.expect(try w.node.sends.oweAnswerFor(1, group(90), 0, true, .{}) == .displaced);
     try w.node.sends.owe(1, group(90), .singleton(0), true);
 
     // An offer past the peer's share of the pairs is refused.

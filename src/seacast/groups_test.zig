@@ -511,9 +511,9 @@ test "groups that peers only name have their own room" {
         for (0..8) |tag| w.offer(peer, group(@intCast(peer * 20 + tag)), support.allBits(8));
     }
     try testing.expectEqual(max_groups, w.node.groups.len());
-    try testing.expectEqual(@as(usize, 0), w.node.groups.openCount());
+    try testing.expectEqual(@as(usize, 0), w.node.groups.open_count);
     for (0..10) |tag| try testing.expect(w.recv(1, labChunk(group(@intCast(200 + tag)), 0, 0)));
-    try testing.expectEqual(@as(usize, 10), w.node.groups.openCount());
+    try testing.expectEqual(@as(usize, 10), w.node.groups.open_count);
     try testing.expectEqual(@as(usize, 10), w.node.chunks.len());
 }
 
@@ -861,7 +861,7 @@ test "groups end in steps of any budget, and a lap of the pass is finished befor
     w.domain.installed = @splat(9);
     for (0..12) |tag| try testing.expect(w.recv(1, labChunk(group(@intCast(tag)), 0, 9)));
     for (0..3) |index| try testing.expect(w.recv(1, labChunk(group(40), @intCast(index), 5)));
-    try testing.expectEqual(@as(usize, 12), w.node.groups.openCount());
+    try testing.expectEqual(@as(usize, 12), w.node.groups.open_count);
     w.node.start(w.now);
     _ = w.advance(4 * w.node.config.heartbeat, 16);
     var steps: usize = 0;
@@ -1121,7 +1121,7 @@ test "a group has no open place before a chunk of it passes its proof" {
     // none of them takes one.
     const waiting = [_]GroupId{ group(1), group(2), group(3) };
     for (waiting) |g| try testing.expect(w.recv(1, labChunk(g, 0, 0)));
-    try testing.expectEqual(@as(usize, 0), w.node.groups.openCount());
+    try testing.expectEqual(@as(usize, 0), w.node.groups.open_count);
     try testing.expectEqual(@as(usize, 3), w.node.provisional.len());
     try testing.expectEqual(@as(usize, 1), w.domain.asked - 2);
     // One whose proof passes here and now finds the places free.
@@ -1129,7 +1129,7 @@ test "a group has no open place before a chunk of it passes its proof" {
     const proven = group(4);
     try testing.expect(w.recv(1, labChunk(proven, 0, 0)));
     try testing.expect(w.node.accepted(&proven, 0));
-    try testing.expectEqual(@as(usize, 1), w.node.groups.openCount());
+    try testing.expectEqual(@as(usize, 1), w.node.groups.open_count);
     // The others are verified in their turn: the first takes the place
     // left, and the rest find none, and give way to nobody.
     var kept: usize = 0;
@@ -1139,7 +1139,7 @@ test "a group has no open place before a chunk of it passes its proof" {
     try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .provisional));
     try testing.expect(!w.recv(1, labChunk(group(5), 0, 0)));
     try testing.expectEqual(@as(usize, 2), w.node.chunks.len());
-    try testing.expectEqual(@as(usize, 2), w.node.groups.openCount());
+    try testing.expectEqual(@as(usize, 2), w.node.groups.open_count);
     while (w.node.popRelease()) |_| {}
     w.node.auditBuffers();
     w.node.accounts.assertSound();
@@ -1359,7 +1359,7 @@ test "a first proof that is pending is not given up for the groups admitted mean
     w.codec.proof = .accept;
     try testing.expect(w.recv(1, labChunk(group(2), 0, 0)));
     try testing.expect(w.recv(1, labChunk(group(3), 0, 0)));
-    try testing.expectEqual(@as(usize, 2), w.node.groups.openCount());
+    try testing.expectEqual(@as(usize, 2), w.node.groups.open_count);
     // A place comes free before the verdict: the proof was not wasted.
     try w.node.endGroup(group(2), w.now);
     w.settle();
@@ -1382,7 +1382,7 @@ test "an id that failed its proof is kept out for its group's time and no longer
     try testing.expectEqual(@as(usize, 1), w.node.rejected_ids.len());
     try testing.expectEqual(@as(usize, 1), w.penalties());
     // A group in which nothing was verified holds no open place.
-    try testing.expectEqual(@as(usize, 0), w.node.groups.openCount());
+    try testing.expectEqual(@as(usize, 0), w.node.groups.open_count);
     const checked = w.codec.proofs_checked;
     try testing.expect(!w.recv(1, bad));
     try testing.expectEqual(checked, w.codec.proofs_checked);
@@ -1417,7 +1417,7 @@ test "one node's groups waiting for a first proof leave another's its turn" {
     for (0..taken) |_| try testing.expect(!w.verifyNext(.reject).?);
     try testing.expect(w.verifyNext(.accept).?);
     try testing.expect(w.node.accepted(&honest, 0));
-    try testing.expectEqual(@as(usize, 1), w.node.groups.openCount());
+    try testing.expectEqual(@as(usize, 1), w.node.groups.open_count);
     try testing.expectEqual(taken, w.penalties());
     // A proof that fails gives the place back at once.
     try testing.expect(w.node.provisional.isEmpty());
@@ -1449,7 +1449,7 @@ test "a provisional place goes at once with a job that is refused, and with the 
     try testing.expect(w.node.provisional.isEmpty());
     try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .provisional));
     try testing.expectEqual(types.Validated.returned, w.node.onValidated(job.job, .accept, w.now, w.catalog()));
-    try testing.expect(w.node.chunks.isEmpty() and w.node.groups.openCount() == 0);
+    try testing.expect(w.node.chunks.isEmpty() and w.node.groups.open_count == 0);
     try testing.expectEqual(@as(usize, 0), w.node.buffers_kept);
     w.node.accounts.assertSound();
 }
@@ -2135,7 +2135,7 @@ test "a proof's verdict is acted on by what the copy's authority is then" {
     w.codec.roots[0] = null;
     try testing.expectEqual(@as(?bool, true), w.verifyNext(.accept));
     try testing.expect(!w.node.accepted(&g, 0) and w.node.pending.len() == 1);
-    try testing.expect(w.node.chunks.isEmpty() and w.node.groups.openCount() == 0);
+    try testing.expect(w.node.chunks.isEmpty() and w.node.groups.open_count == 0);
     w.codec.roots[0] = @splat(1);
     try w.node.onAuthorityInstalled(@splat(1), w.now, w.catalog());
     w.settle();
@@ -2173,7 +2173,7 @@ test "a group the domain withdraws is fenced at once, though there is no room to
     try testing.expect(w.node.provisional.isEmpty());
     try testing.expectEqual(@as(u32, 0), w.node.accounts.count(1, .provisional));
     try testing.expectEqual(types.Validated.returned, w.node.onValidated(job.job, .accept, w.now, w.catalog()));
-    try testing.expect(w.node.chunks.isEmpty() and w.node.groups.openCount() == 0);
+    try testing.expect(w.node.chunks.isEmpty() and w.node.groups.open_count == 0);
     try testing.expectEqual(@as(usize, 0), w.node.buffers_kept);
     w.settle();
     w.beat();

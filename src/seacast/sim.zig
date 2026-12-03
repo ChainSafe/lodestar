@@ -434,7 +434,7 @@ pub const Sim = struct {
     fn verdict(self: *Sim, at: usize, job: JobToken, result: ValidationResult, chunk: *const Chunk, fenced: bool) void {
         const w = &self.worlds[at];
         const before = self.placesHeld(at, chunk);
-        const full = w.node.groups.openCount() == w.node.groups.max_groups;
+        const full = w.node.groups.open_count == w.node.groups.max_groups;
         const did = w.node.onValidated(job, result, self.now, w.catalog());
         const after = self.placesHeld(at, chunk);
         // A chunk is kept at every place it fills or at none (rule R7).

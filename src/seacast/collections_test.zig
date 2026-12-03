@@ -354,7 +354,8 @@ fn initAll(allocator: Allocator) !void {
     defer set.deinit(allocator);
     var sets = try PeerSets(u64).init(allocator, 20, 100, 0);
     defer sets.deinit(allocator);
-    var slab = try PeerSlab(u64).initFill(allocator, 20, 0);
+    var slab = try PeerSlab(u64).init(allocator, 20);
+    @memset(slab.slots, 0);
     defer slab.deinit(allocator);
     var vec = try PreallocVec(u64).init(allocator, 20);
     defer vec.deinit(allocator);
@@ -404,7 +405,8 @@ test "set" {
 }
 
 test "peer slab stamps a connection, not a peer id" {
-    var slab = try PeerSlab(u32).initFill(testing.allocator, 4, 0);
+    var slab = try PeerSlab(u32).init(testing.allocator, 4);
+    @memset(slab.slots, 0);
     defer slab.deinit(testing.allocator);
     try testing.expectEqual(@as(usize, 4), slab.capacity());
     try testing.expect(!slab.contains(2));
@@ -730,7 +732,8 @@ test "a deque keeps what retain accepts, in order, and a vec swaps on removal" {
 }
 
 test "a slab keeps its live peers as a bitmask" {
-    var slab = try PeerSlab(u8).initFill(testing.allocator, 70, 0);
+    var slab = try PeerSlab(u8).init(testing.allocator, 70);
+    @memset(slab.slots, 0);
     defer slab.deinit(testing.allocator);
     try testing.expectEqual(@as(usize, 2), slab.live_words.len);
     try testing.expect(slab.open(3));
@@ -804,13 +807,13 @@ test "keys aimed at one run of a table are refused past the probe bound, and slo
         try testing.expect(map.get(key) == null);
     }
     try testing.expect(!map.isFull());
-    try testing.expectEqual(limit, map.longestProbe());
+    try testing.expectEqual(limit, @as(usize, std.mem.max(u8, map.reach)) + 1);
     for (aimed[0..limit]) |key| try testing.expectEqual(key, map.get(key).?.*);
 
     // A key of another home in the run is refused too, or kept within the
     // bound; every other key is as it was.
     for (0..2000) |other| _ = map.put(1 << 40 | other, 0) catch {};
-    try testing.expect(map.longestProbe() <= limit);
+    try testing.expect(@as(usize, std.mem.max(u8, map.reach)) + 1 <= limit);
 
     // A place freed is a place again, and the reach of the home goes back.
     try testing.expectEqual(aimed[3], map.remove(aimed[3]).?);
@@ -819,7 +822,7 @@ test "keys aimed at one run of a table are refused past the probe bound, and slo
     for (aimed[0 .. limit + 1]) |key| _ = map.remove(key);
     for (0..2000) |other| _ = map.remove(1 << 40 | other);
     try testing.expect(map.isEmpty());
-    try testing.expectEqual(@as(usize, 1), map.longestProbe());
+    try testing.expectEqual(@as(usize, 1), @as(usize, std.mem.max(u8, map.reach)) + 1);
 }
 
 test "a small table is never refused a key while it has a slot" {
@@ -867,7 +870,8 @@ test "a deque is swept where it stands, to where it reached when the pass began"
 
 test "a peer id is retired when its generations run out" {
     const gpa = testing.allocator;
-    var slab = try PeerSlab(u8).initFill(gpa, 2, 0);
+    var slab = try PeerSlab(u8).init(gpa, 2);
+    @memset(slab.slots, 0);
     defer slab.deinit(gpa);
     slab.generation[1] = std.math.maxInt(u32) - 1;
     try testing.expect(slab.open(1) and !slab.retired(1));

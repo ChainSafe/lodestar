@@ -2058,12 +2058,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
             self.accounts.giveBack(.deferred, deferred.account, host.bufferLen(Buffer, &deferred.chunk.frame));
         }
 
-        pub fn takeDeferred(self: *Self, id: *const ChunkId) ?Deferred {
-            const deferred = self.pending.remove(id.*) orelse return null;
-            self.unchargeDeferred(&deferred);
-            return deferred;
-        }
-
         /// As `admitDeferred`. `false`: the id is being verified already.
         pub fn admitUnverified(self: *Self, peer: PeerId, token: GroupToken, chunk: Chunk) Error!bool {
             const id = chunk.cached_id;
@@ -2602,7 +2596,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const onGroupsAuthenticated = groups_methods.onGroupsAuthenticated;
         pub const dropTie = groups_methods.dropTie;
         pub const checkCompletion = groups_methods.checkCompletion;
-        pub const arm = groups_methods.arm;
         pub const armRecord = groups_methods.armRecord;
         pub const decodeInputs = groups_methods.decodeInputs;
         pub const startDecode = groups_methods.startDecode;

@@ -69,13 +69,13 @@ test "open groups and named groups have each their own limit" {
     try testing.expect(!groups.canOpen(&group(11)) and !groups.canOpen(&group(2)) and groups.canOpen(&group(1)));
     try testing.expectError(error.Full, groups.open(group(11), 0));
     try testing.expectError(error.Full, groups.open(group(2), 0));
-    try testing.expectEqual(@as(usize, 2), groups.openCount());
+    try testing.expectEqual(@as(usize, 2), groups.open_count);
     try groups.open(group(1), 0);
     _ = try groups.rec(group(3));
 
     _ = groups.remove(&group(10)).?;
     try groups.open(group(2), 0);
-    try testing.expectEqual(@as(usize, 2), groups.openCount());
+    try testing.expectEqual(@as(usize, 2), groups.open_count);
     try testing.expect(groups.remove(&group(77)) == null);
 }
 
@@ -684,7 +684,7 @@ test "each joined type keeps its open groups, whatever the others open" {
     for (0..2) |tag| try groups.openIn(Of.group(1, @intCast(tag)), &joined);
     try testing.expect(!groups.typeRoom(1, &joined) and !groups.typeRoom(0, &joined));
     for (0..2) |tag| try groups.openIn(Of.group(2, @intCast(tag)), &joined);
-    try testing.expectEqual(@as(usize, 8), groups.openCount());
+    try testing.expectEqual(@as(usize, 8), groups.open_count);
     try testing.expectError(error.Full, groups.openIn(Of.group(2, 9), &joined));
     // A place given up by one type is another's only past its reserve.
     _ = groups.remove(&Of.group(1, 0));
