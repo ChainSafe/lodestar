@@ -85,7 +85,7 @@ fn download(allocator: Allocator, io: std.Io, url: []const u8, dir: std.Io.Dir, 
     var redirect_buffer: [8 * 1024]u8 = undefined;
     var response = try req.receiveHead(&redirect_buffer);
     if (response.head.status.class() != .success) {
-        std.log.err("{s}: HTTP {d} {s}", .{ url, @intFromEnum(response.head.status), response.head.status.phrase() orelse "" });
+        std.log.err("{s}: HTTP {d} {s}", .{ url, @backingInt(response.head.status), response.head.status.phrase() orelse "" });
         return error.DownloadFailed;
     }
 

@@ -35,6 +35,8 @@ pub fn build(b: *std.Build) !void {
 /// several checkouts share one copy. An explicit `-D` flag wins. The TypeScript tests read the
 /// same variable in `packages/spec-test-util/src/fixtures.ts`.
 fn shareTestData(b: *std.Build) !void {
+    // The configuration cache does not track the environment.
+    b.graph.poisonCache();
     const dir = b.graph.environ_map.get("LODESTAR_TEST_DATA_DIR") orelse return;
     if (dir.len == 0) return;
     const out_dirs = [_][2][]const u8{
@@ -43,7 +45,7 @@ fn shareTestData(b: *std.Build) !void {
     };
     for (out_dirs) |out_dir| {
         if (b.user_input_options.contains(out_dir[0])) continue;
-        _ = try b.addUserInputOption(out_dir[0], b.pathResolve(&.{ b.build_root.path orelse ".", dir, out_dir[1] }));
+        _ = try b.addUserInputOption(out_dir[0], b.pathResolve(&.{ b.root.root_dir.path orelse ".", b.root.sub_path, dir, out_dir[1] }));
     }
 }
 
