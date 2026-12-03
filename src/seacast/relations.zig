@@ -389,7 +389,7 @@ pub fn Methods(comptime Self: type) type {
                 if (!ours and !(held and asked.answer)) answer(self, peer, &asked, .both, true);
                 if (!held_out) {
                     _ = self.push_out.insert(key) catch unreachable;
-                    self.onRelationJoin(peer, t, fam, colour);
+                    onRelationJoin(self, peer, t, fam, colour);
                 }
                 return;
             }
@@ -425,7 +425,7 @@ pub fn Methods(comptime Self: type) type {
                 {
                     if (!ours) answer(self, peer, &asked, .out, true);
                     _ = self.push_out.insert(key) catch unreachable;
-                    self.onRelationJoin(peer, t, fam, colour);
+                    onRelationJoin(self, peer, t, fam, colour);
                 } else {
                     // "I will not push you".
                     answer(self, peer, &asked, .out, false);
@@ -489,7 +489,7 @@ pub fn Methods(comptime Self: type) type {
             const key: RelationKey = .{ peer, t, fam, colour };
             if (!self.push_in.hasRoom(key) or !self.push_out.hasRoom(key)) return false;
             _ = self.push_in.insert(key) catch unreachable;
-            if (self.push_out.insert(key) catch unreachable) self.onRelationJoin(peer, t, fam, colour);
+            if (self.push_out.insert(key) catch unreachable) onRelationJoin(self, peer, t, fam, colour);
             return true;
         }
 
@@ -511,7 +511,7 @@ pub fn Methods(comptime Self: type) type {
         /// again and again would have the groups walked each time (rule
         /// R9): however many enter, the groups are walked once a pass, in
         /// steps.
-        pub fn onRelationJoin(self: *Self, peer: PeerId, t: TypeId, fam: FamilyId, colour: Colour) void {
+        fn onRelationJoin(self: *Self, peer: PeerId, t: TypeId, fam: FamilyId, colour: Colour) void {
             assert(self.push_out.contains(.{ peer, t, fam, colour }));
             self.joins_pending.insert(.{ t, fam, colour }, peer) catch self.joinRefused(peer);
         }

@@ -1181,9 +1181,7 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
                     if (self.ended(&group)) return;
                     self.retryGroup(group, record);
                 },
-                .resample => |due| {
-                    self.resample(due.group, due.index, due.peer, due.first, fired.token, now, catalog);
-                },
+                .resample => |ask| self.resample(ask, fired.token, now, catalog),
                 .pace_tick => {
                     const armed = self.pace_timer orelse return;
                     if (!armed.eql(fired.token)) return;
@@ -2720,7 +2718,6 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const onPrune = relations_methods.onPrune;
         pub const relationAdded = relations_methods.relationAdded;
         pub const relationRemoved = relations_methods.relationRemoved;
-        pub const onRelationJoin = relations_methods.onRelationJoin;
         pub const linkDeficits = relations_methods.linkDeficits;
         pub const links = relations_methods.links;
         pub const inPushers = relations_methods.inPushers;
@@ -2766,22 +2763,18 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         const push_methods = push.Methods(Self);
         pub const suppressionScope = push_methods.suppressionScope;
         pub const tell = push_methods.tell;
-        pub const tellStep = push_methods.tellStep;
         pub const runChores = push_methods.runChores;
         pub const sendHave = push_methods.sendHave;
         pub const holdingOf = push_methods.holdingOf;
         pub const haveBits = push_methods.haveBits;
         pub const forward = push_methods.forward;
-        pub const choosePush = push_methods.choosePush;
         pub const holdingReleases = push_methods.holdingReleases;
         pub const guardFails = push_methods.guardFails;
         pub const notePush = push_methods.notePush;
         pub const announce = push_methods.announce;
         pub const announceServed = push_methods.announceServed;
-        pub const announceExtra = push_methods.announceExtra;
         pub const unpush = push_methods.unpush;
         pub const sourcePool = push_methods.sourcePool;
-        pub const sourceSet = push_methods.sourceSet;
         pub const owe = push_methods.owe;
         pub const publish = push_methods.publish;
         pub const originAcked = push_methods.originAcked;
@@ -2836,13 +2829,9 @@ pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
         pub const knownAcross = repair_methods.knownAcross;
         pub const owedMissing = repair_methods.owedMissing;
         pub const repairVerdict = repair_methods.repairVerdict;
-        pub const askCustodian = repair_methods.askCustodian;
         pub const reconsider = repair_methods.reconsider;
-        pub const noteClaim = repair_methods.noteClaim;
-        pub const deferOnClaim = repair_methods.deferOnClaim;
         pub const pushRebuilt = repair_methods.pushRebuilt;
         pub const sample = repair_methods.sample;
-        pub const roomToWait = repair_methods.roomToWait;
         pub const repairCutoff = repair_methods.repairCutoff;
         pub const armWait = repair_methods.armWait;
         pub const awaitsReply = repair_methods.awaitsReply;

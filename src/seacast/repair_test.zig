@@ -338,7 +338,7 @@ test "a sample this node has no room for, or nobody to ask, is no evidence of a 
                 }
             },
         }
-        try testing.expectEqual(types.RepairVerdict.not_repaired, w.node.repairVerdict(g, w.now, w.catalog()));
+        try testing.expectEqual(types.RepairVerdict.not_repaired, w.node.repairVerdict(g, w.catalog()));
         try testing.expect(w.node.rsample_asked.isEmpty());
         try fireDuty(&w, g);
         try testing.expectEqual(types.GroupState.decoding, w.node.groupState(&g).?);
@@ -462,7 +462,7 @@ test "a sampler asks one peer for each sample of a scope, in two phases, with on
 
     // A timer that is not the sample's fires nothing.
     const stale: @import("timers.zig").Token = .{ .slot = 0, .generation = 1 << 40 };
-    w.node.resample(g, 2, null, true, stale, w.now, catalog);
+    w.node.resample(.init(g, 2), stale, w.now, catalog);
     try testing.expectEqual(@as(usize, 4), w.node.sample_armed.len());
 
     // The first phase runs out: one sample is asked of high custody, and
@@ -987,7 +987,7 @@ test "a sample's timer asks a bounded number of the samples held back, and advan
     }
     w.node.samples_wake = true;
     const wait = w.node.sample_armed.get(.init(g, 3)).?;
-    w.node.resample(g, 3, wait.peer, true, wait.token, w.now + 1, w.catalog());
+    w.node.resample(.init(g, 3), wait.token, w.now + 1, w.catalog());
     try testing.expectEqual(@as(usize, waits - @import("repair.zig").sample_burst), w.node.held_samples.len - w.node.held_vacant);
     try testing.expect(w.node.promptDue());
     w.settle();

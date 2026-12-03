@@ -150,8 +150,7 @@ pub const TimerEvent = union(enum) {
     window_timeout: struct { peer: GenerationPeerId, group: GroupId, index: u32, generation: u64 },
     reconsider: GroupId,
     retry_group: GroupId,
-    /// No peer: nobody could be asked in the first phase.
-    resample: struct { group: GroupId, index: u32, peer: ?GenerationPeerId, first: bool },
+    resample: Ask,
     pace_tick,
     heartbeat,
 };

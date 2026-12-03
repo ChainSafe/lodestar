@@ -113,17 +113,17 @@ pub fn Methods(comptime Self: type) type {
             const record = self.groups.getMut(&group) orelse return;
             record.tell_next = 0;
             var burst: u32 = tell_burst;
-            if (self.tellStep(group, record, &burst, catalog)) return;
+            if (tellStep(self, group, record, &burst, catalog)) return;
             _ = self.busy.insert(group) catch {
                 var whole: u32 = std.math.maxInt(u32);
-                const done = self.tellStep(group, record, &whole, catalog);
+                const done = tellStep(self, group, record, &whole, catalog);
                 assert(done);
             };
         }
 
         /// Tells the peers of `group`'s scope from `record.tell_next` on,
         /// a unit of `budget` a peer. Returns whether the last was told.
-        pub fn tellStep(self: *Self, group: GroupId, record: *state.Group, budget: *u32, catalog: Catalog) bool {
+        fn tellStep(self: *Self, group: GroupId, record: *state.Group, budget: *u32, catalog: Catalog) bool {
             var from = record.tell_next orelse return true;
             const set = self.suppressionScope(&group, catalog);
             const peers: u32 = @intCast(self.slots.capacity());
@@ -167,7 +167,7 @@ pub fn Methods(comptime Self: type) type {
                     const node = step.node;
                     const record = node.groups.getMut(group) orelse return false;
                     if (node.expired(group)) return false;
-                    const told = node.tellStep(group.*, record, step.budget, step.catalog);
+                    const told = tellStep(node, group.*, record, step.budget, step.catalog);
                     const cleared = node.beyondStep(group.*, record, step.budget);
                     const imported = node.importStep(group.*, record, step.budget);
                     var asked = true;
@@ -293,7 +293,7 @@ pub fn Methods(comptime Self: type) type {
             while (held.next()) |q| holding += @intFromBool(self.pairs.hasBits(.{ q, group }).has(index));
             const budget = if (params.eager) self.config.rNode() -| holding else 0;
             const accepts = Forwarded.accepts;
-            const targets = self.choosePush(chunk, &group, pushees, &filter, accepts, budget, false, now, catalog);
+            const targets = choosePush(self, chunk, &group, pushees, &filter, accepts, budget, false, now, catalog);
             const item: Queued = .{ .chunk = .{ .group = group, .index = index, .solicited = false } };
             for (targets) |q| {
                 if (self.enqueue(q, item, false)) {
@@ -310,14 +310,14 @@ pub fn Methods(comptime Self: type) type {
                 self.shuffle_scratch.push(q) catch unreachable;
             }
             for (self.shuffle_scratch.constSlice()) |q| self.announce(q, group, .singleton(index), catalog);
-            self.announceExtra(group, index, catalog);
+            announceExtra(self, group, index, catalog);
         }
 
         /// Up to `budget` of the peers of `set` that `cand` accepts, to
         /// push `chunk` of `group` to (seacast-lite.md 5.3 `choose_push`).
         /// They are in the node's peer scratch, to be read before anything
         /// else fills it.
-        pub fn choosePush(
+        fn choosePush(
             self: *Self,
             chunk: *const Chunk,
             group: *const GroupId,
@@ -435,7 +435,7 @@ pub fn Methods(comptime Self: type) type {
 
         /// Offers `(group, index)` to the links outside the relation, where
         /// the type asks for it (`announce_extra`).
-        pub fn announceExtra(self: *Self, group: GroupId, index: u32, catalog: Catalog) void {
+        fn announceExtra(self: *Self, group: GroupId, index: u32, catalog: Catalog) void {
             const t = group.type_id;
             const params = D.params(catalog, t) orelse return;
             if (params.announce_extra != .all_joined or index >= max_bitmap_bits) return;
@@ -479,7 +479,7 @@ pub fn Methods(comptime Self: type) type {
         /// `candidates_for_source`). A node that follows its links takes
         /// every link at any uplink: `choosePush` takes those not slow
         /// first.
-        pub fn sourceSet(self: *const Self, chunk: *const Chunk, catalog: Catalog) PeerSet {
+        fn sourceSet(self: *const Self, chunk: *const Chunk, catalog: Catalog) PeerSet {
             const group = &chunk.group;
             const t = group.type_id;
             const stripe = self.config.uplink_bps >= self.config.stripe_uplink_bps;
@@ -661,9 +661,9 @@ pub fn Methods(comptime Self: type) type {
                 plan[i] = .{};
                 const chunk = self.chunks.get(.{ group, index }) orelse continue;
                 const filter: Wanted = .{ .group = group, .index = index, .catalog = catalog };
-                const pool = self.sourceSet(chunk, catalog);
+                const pool = sourceSet(self, chunk, catalog);
                 const accepts = Wanted.accepts;
-                const chosen = self.choosePush(chunk, &group, pool, &filter, accepts, self.config.r, true, now, catalog);
+                const chosen = choosePush(self, chunk, &group, pool, &filter, accepts, self.config.r, true, now, catalog);
                 for (chosen[0..@min(chosen.len, max_plan_targets)]) |q| {
                     plan[i].peers[plan[i].len] = @intCast(q);
                     plan[i].len += 1;

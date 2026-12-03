@@ -150,7 +150,7 @@ test "timer events are keys: equal by value, hashed by value" {
     const a: TimerEvent = .{ .promise_due = .{ .ask = .init(group, 3), .peer = peer, .due = 0 } };
     const same: TimerEvent = .{ .promise_due = .{ .ask = .init(group, 3), .peer = peer, .due = 0 } };
     const later: TimerEvent = .{ .promise_due = .{ .ask = .init(group, 4), .peer = peer, .due = 0 } };
-    const other: TimerEvent = .{ .resample = .{ .group = group, .index = 3, .peer = null, .first = true } };
+    const other: TimerEvent = .{ .resample = .init(group, 3) };
 
     try testing.expect(collections.deepEql(a, same));
     try testing.expect(!collections.deepEql(a, later));
