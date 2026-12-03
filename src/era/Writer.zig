@@ -33,7 +33,7 @@ pub const WriterState = union(enum) {
         era_number: u64,
         current_offset: u64,
         block_offsets: std.ArrayList(u64),
-        last_block_slot: u64,
+        next_block_slot: u64,
     },
     finished_group: struct {
         era_number: u64,
@@ -106,16 +106,16 @@ pub fn writeVersion(self: *Writer, allocator: std.mem.Allocator) !void {
     const init_era_number = self.state.init_group.era_number;
     const init_offset = self.state.init_group.current_offset;
     const block_offsets = try std.ArrayList(u64).initCapacity(allocator, preset.SLOTS_PER_HISTORICAL_ROOT);
-    const last_block_slot: u64 = if (init_era_number == 0)
+    const next_block_slot: u64 = if (init_era_number == 0)
         0
     else
-        (try era.computeStartBlockSlotFromEraNumber(init_era_number)) - 1;
+        try era.computeStartBlockSlotFromEraNumber(init_era_number);
     self.state = .{
         .write_group = .{
             .era_number = init_era_number,
             .current_offset = init_offset + e2s.header_size,
             .block_offsets = block_offsets,
-            .last_block_slot = last_block_slot,
+            .next_block_slot = next_block_slot,
         },
     };
 }
@@ -135,7 +135,7 @@ pub fn writeCompressedState(self: *Writer, allocator: std.mem.Allocator, slot: u
     try self.state.write_group.block_offsets.appendNTimes(
         allocator,
         0,
-        try std.math.sub(u64, slot, self.state.write_group.last_block_slot + 1),
+        try std.math.sub(u64, slot, self.state.write_group.next_block_slot),
     );
 
     const state_offset = self.state.write_group.current_offset;
@@ -175,7 +175,6 @@ pub fn writeCompressedState(self: *Writer, allocator: std.mem.Allocator, slot: u
 
     try e2s.writeEntry(self.io, self.file, self.state.write_group.current_offset, .SlotIndex, state_index_payload);
     self.state.write_group.current_offset += e2s.header_size + state_index_payload.len;
-    self.state.write_group.last_block_slot = slot;
 
     self.state.write_group.block_offsets.deinit(allocator);
     const wg_era_number = self.state.write_group.era_number;
@@ -217,7 +216,7 @@ pub fn writeCompressedBlock(self: *Writer, allocator: std.mem.Allocator, slot: u
     if (!era.isValidEraBlockSlot(slot, self.state.write_group.era_number)) {
         return error.InvalidBlockSlot;
     }
-    if (slot <= self.state.write_group.last_block_slot) {
+    if (slot < self.state.write_group.next_block_slot) {
         return error.NotAscendingBlockSlot;
     }
 
@@ -225,14 +224,14 @@ pub fn writeCompressedBlock(self: *Writer, allocator: std.mem.Allocator, slot: u
     try self.state.write_group.block_offsets.appendNTimes(
         allocator,
         0,
-        try std.math.sub(u64, slot, self.state.write_group.last_block_slot + 1),
+        try std.math.sub(u64, slot, self.state.write_group.next_block_slot),
     );
 
     const block_offset = self.state.write_group.current_offset;
     try e2s.writeEntry(self.io, self.file, block_offset, .CompressedSignedBeaconBlock, data);
     try self.state.write_group.block_offsets.append(allocator, block_offset);
     self.state.write_group.current_offset += e2s.header_size + data.len;
-    self.state.write_group.last_block_slot = slot;
+    self.state.write_group.next_block_slot = slot + 1;
 }
 
 pub fn writeSerializedBlock(self: *Writer, allocator: std.mem.Allocator, slot: u64, data: []const u8) !void {
@@ -246,4 +245,10 @@ pub fn writeBlock(self: *Writer, allocator: std.mem.Allocator, block: fork_types
     const serialized = try block.serialize(allocator);
     defer allocator.free(serialized);
     try self.writeSerializedBlock(allocator, slot, serialized);
+}
+
+// ── Unit tests ──────────────────────────────────────────────────────────
+
+test {
+    _ = @import("writer_test.zig");
 }

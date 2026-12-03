@@ -33,6 +33,7 @@ const SerializeAttestation = struct {
     attestation: *Attestation.Type,
     pub fn run(self: *SerializeAttestation, allocator: std.mem.Allocator) void {
         const out = allocator.alloc(u8, Attestation.serializedSize(self.attestation)) catch unreachable;
+        defer allocator.free(out);
         _ = Attestation.serializeIntoBytes(self.attestation, out);
     }
 };
@@ -99,17 +100,17 @@ const HashAttestationNoAlloc = struct {
 
 const HashAttestationOneshot = struct {
     attestation: *Attestation.Type,
-    pub fn run(self: *HashAttestationOneshot, allocator: std.mem.Allocator) void {
+    pub fn run(self: *HashAttestationOneshot, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        Attestation.hashTreeRoot(allocator, self.attestation, &out) catch unreachable;
+        Attestation.hashTreeRoot(self.attestation, &out) catch unreachable;
     }
 };
 
 const HashAttestationSerialized = struct {
     bytes: []const u8,
-    pub fn run(self: *HashAttestationSerialized, allocator: std.mem.Allocator) void {
+    pub fn run(self: *HashAttestationSerialized, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        Attestation.serialized.hashTreeRoot(allocator, self.bytes, &out) catch unreachable;
+        Attestation.serialized.hashTreeRoot(self.bytes, &out) catch unreachable;
     }
 };
 
