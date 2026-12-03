@@ -202,7 +202,7 @@ test "engine advances a received burst and its due timer once" {
     const handles = try support.connectPair(&pair);
     try pair.pump();
     const stream = try pair.client.openStream(handles.client);
-    const payload = [_]u8{0x5a} ** (64 * 1024);
+    const payload = @as([64 * 1024]u8, @splat(0x5a));
     try std.testing.expectEqual(payload.len, try pair.client.write(stream, &payload, false));
 
     // Retain a due key while packets change the connection's native timer.

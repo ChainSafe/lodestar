@@ -32,7 +32,7 @@ test "multiaddr encodes ip6 without peer id" {
     try std.testing.expect(parsed.peer == null);
     var binary: [multiaddr.binary_length_max]u8 = undefined;
     const encoded = try parsed.encode(&binary);
-    const expected = [_]u8{0x29} ++ [_]u8{0} ** 15 ++ [_]u8{ 1, 0x91, 0x02, 0x23, 0x28, 0xcd, 0x03 };
+    const expected = [_]u8{0x29} ++ @as([15]u8, @splat(0)) ++ [_]u8{ 1, 0x91, 0x02, 0x23, 0x28, 0xcd, 0x03 };
     try std.testing.expectEqualSlices(u8, &expected, encoded);
     const decoded = try multiaddr.Multiaddr.decode(encoded);
     var text: [multiaddr.text_length_max]u8 = undefined;
@@ -40,7 +40,7 @@ test "multiaddr encodes ip6 without peer id" {
 }
 
 test "multiaddr rejects mapped IPv6 in both representations" {
-    const mapped = [_]u8{0} ** 10 ++ [_]u8{ 0xff, 0xff, 127, 0, 0, 1 };
+    const mapped = @as([10]u8, @splat(0)) ++ [_]u8{ 0xff, 0xff, 127, 0, 0, 1 };
     const binary = [_]u8{0x29} ++ mapped ++ [_]u8{ 0x91, 0x02, 0x23, 0x28, 0xcd, 0x03 };
     try std.testing.expectError(error.InvalidMultiaddr, multiaddr.Multiaddr.decode(&binary));
     for ([_][]const u8{ "/ip6/::ffff:127.0.0.1/udp/9000/quic-v1", "/ip6/0:0:0:0:0:ffff:7f00:1/udp/9000/quic-v1" }) |text| {

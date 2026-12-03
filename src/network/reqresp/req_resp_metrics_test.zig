@@ -14,7 +14,7 @@ test "reqresp duration includes the final chunk hold until consume" {
     const reply = harness.statusBytes(9);
     const started = setup.shared.pair.now.millis();
     const handle = try harness.requestStatus(&setup, &request, &sink);
-    const counts = &setup.shared.client.control_reqresp.protocol_counters[@intFromEnum(Protocol.status_v1)];
+    const counts = &setup.shared.client.control_reqresp.protocol_counters[@backingInt(Protocol.status_v1)];
     try std.testing.expectEqual(0, counts.outgoing_opened);
     var got_chunk = false;
     for (0..30) |_| {
@@ -38,7 +38,7 @@ test "reqresp duration includes the final chunk hold until consume" {
     try std.testing.expectEqual(1, counts.outgoing_opened);
     try std.testing.expectEqual(0, counts.outgoing_closed);
     const owner = &setup.shared.client.control_reqresp;
-    const times = &owner.protocol_counters[@intFromEnum(Protocol.status_v1)].outgoing_time;
+    const times = &owner.protocol_counters[@backingInt(Protocol.status_v1)].outgoing_time;
     try std.testing.expectEqual(0, times.count);
     setup.shared.pair.now.monotonic = time.milliseconds(setup.shared.pair.now.millis() + 5000);
     try std.testing.expect(owner.consume(&setup.shared.pair.client, &setup.shared.client.router, handle, setup.shared.pair.now));
@@ -85,7 +85,7 @@ test "reqresp duration uses event time for cancellation negotiation and connecti
                 } }}, now, .{});
             },
         }
-        const counts = &owner.protocol_counters[@intFromEnum(Protocol.status_v1)];
+        const counts = &owner.protocol_counters[@backingInt(Protocol.status_v1)];
         try std.testing.expectEqual(1, counts.outgoing_time.count);
         try std.testing.expectEqual(3000, counts.outgoing_time.sum);
         try std.testing.expectEqual(if (cause == .cancel) @as(u64, 0) else 1, counts.outgoing_errors);
@@ -105,7 +105,7 @@ test "reqresp stream metrics close a negotiated request exactly once on cancella
     const handle = try harness.requestStatus(&setup, &request, &sink);
     try harness.waitForRequest(&setup);
     const owner = &setup.shared.client.control_reqresp;
-    const counts = &owner.protocol_counters[@intFromEnum(Protocol.status_v1)];
+    const counts = &owner.protocol_counters[@backingInt(Protocol.status_v1)];
     try std.testing.expectEqual(1, counts.outgoing_opened);
     try std.testing.expectEqual(0, counts.outgoing_closed);
     try std.testing.expect(owner.cancel(&setup.shared.pair.client, &setup.shared.client.router, handle, setup.shared.pair.now));
@@ -140,7 +140,7 @@ test "reqresp duration uses current time for inbound termination" {
             },
             .shutdown => owner.cancelAll(&setup.shared.pair.server, &setup.shared.server.router, now),
         }
-        const times = &owner.protocol_counters[@intFromEnum(Protocol.status_v1)].incoming_time;
+        const times = &owner.protocol_counters[@backingInt(Protocol.status_v1)].incoming_time;
         try std.testing.expectEqual(1, times.count);
         try std.testing.expectEqual(now.millis() - started, times.sum);
         try std.testing.expect(!owner.cancel(&setup.shared.pair.server, &setup.shared.server.router, handle, now));

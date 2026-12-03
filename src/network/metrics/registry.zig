@@ -73,31 +73,31 @@ pub const Encoder = struct {
     ) Error!void {
         comptime std.debug.assert(descriptor.labels.len == 1);
         const metric = try self.family(descriptor);
-        inline for (std.meta.fields(Enum)) |field| {
-            try metric.sample(.{field.name}, values[field.value]);
+        inline for (comptime std.enums.values(Enum)) |value| {
+            try metric.sample(.{@tagName(value)}, values[@backingInt(value)]);
         }
     }
 
     pub fn counters(self: *Encoder, comptime prefix: []const u8, values: anytype) Error!void {
-        inline for (std.meta.fields(@TypeOf(values.*))) |field| {
-            if (comptime std.mem.endsWith(u8, field.name, "_ms_total")) {
+        inline for (@typeInfo(@TypeOf(values.*)).@"struct".field_names) |field_name| {
+            if (comptime std.mem.endsWith(u8, field_name, "_ms_total")) {
                 try self.scalar(.{
-                    .name = prefix ++ field.name[0 .. field.name.len - "_ms_total".len] ++
+                    .name = prefix ++ field_name[0 .. field_name.len - "_ms_total".len] ++
                         "_seconds_total",
                     .kind = .counter,
-                    .help = "Cumulative native " ++ field.name ++ " in seconds",
+                    .help = "Cumulative native " ++ field_name ++ " in seconds",
                     .unit = .seconds,
-                }, @as(f64, @floatFromInt(@field(values, field.name))) / 1000);
+                }, @as(f64, @floatFromInt(@field(values, field_name))) / 1000);
             } else {
-                const suffix = if (comptime std.mem.endsWith(u8, field.name, "_total"))
+                const suffix = if (comptime std.mem.endsWith(u8, field_name, "_total"))
                     ""
                 else
                     "_total";
                 try self.scalar(.{
-                    .name = prefix ++ field.name ++ suffix,
+                    .name = prefix ++ field_name ++ suffix,
                     .kind = .counter,
-                    .help = "Native " ++ field.name,
-                }, @field(values, field.name));
+                    .help = "Native " ++ field_name,
+                }, @field(values, field_name));
             }
         }
     }

@@ -41,7 +41,7 @@ test "mapped IPv4 observations contribute exactly one native IPv4 vote" {
         votes.init(.{ .{ .enabled = true, .fixed_port = fixed_port }, .{ .enabled = true } });
         const native = pong(443);
         var mapped = native;
-        mapped.recipient_ip = .{ .ip6 = .{0} ** 10 ++ .{ 0xff, 0xff } ++ native.recipient_ip.ip4 };
+        mapped.recipient_ip = .{ .ip6 = @as([10]u8, @splat(0)) ++ .{ 0xff, 0xff } ++ native.recipient_ip.ip4 };
         const expected: types.Address = .{ .ip4 = .{ .octets = native.recipient_ip.ip4, .port = fixed_port orelse native.recipient_port } };
         for (0..Votes.quorum) |i| {
             const source = peer(@intCast(i));
@@ -150,7 +150,7 @@ test "invalid observations consume the probe without voting" {
     var report = pong(443);
     report.recipient_ip = .{ .ip4 = .{ 127, 0, 0, 1 } };
     try std.testing.expect(sample(&votes, &peer(2), &report, 0) == null);
-    report.recipient_ip = .{ .ip6 = .{ 0x20, 1 } ++ .{0} ** 13 ++ .{1} };
+    report.recipient_ip = .{ .ip6 = .{ 0x20, 1 } ++ @as([13]u8, @splat(0)) ++ .{1} };
     try std.testing.expect(sample(&votes, &peer(3), &report, 0) == null);
     try std.testing.expectEqual(@as(usize, 0), votes.count(0, 1));
 }
@@ -173,7 +173,7 @@ test "mapped observations preserve native rejection of private and invalid IPv4 
             var votes: Votes = .{};
             votes.init(.{ .{ .enabled = true }, .{ .enabled = true } });
             var report = pong(443);
-            report.recipient_ip = if (mapped) .{ .ip6 = .{0} ** 10 ++ .{ 0xff, 0xff } ++ ip } else .{ .ip4 = ip };
+            report.recipient_ip = if (mapped) .{ .ip6 = @as([10]u8, @splat(0)) ++ .{ 0xff, 0xff } ++ ip } else .{ .ip4 = ip };
             try std.testing.expect(sample(&votes, &peer(1), &report, 0) == null);
             try std.testing.expectEqual(@as(usize, 0), votes.count(0, 0));
             try std.testing.expectEqual(@as(usize, 0), votes.count(1, 0));
@@ -185,7 +185,7 @@ test "mapped observations preserve native rejection of private and invalid IPv4 
         votes.init(.{ .{ .enabled = true, .fixed_port = 9443 }, .{} });
         var report = pong(0);
         const ip = report.recipient_ip.ip4;
-        if (mapped) report.recipient_ip = .{ .ip6 = .{0} ** 10 ++ .{ 0xff, 0xff } ++ ip };
+        if (mapped) report.recipient_ip = .{ .ip6 = @as([10]u8, @splat(0)) ++ .{ 0xff, 0xff } ++ ip };
         try std.testing.expect(sample(&votes, &peer(1), &report, 0) == null);
         try std.testing.expectEqual(@as(usize, 0), votes.count(0, 0));
     }
@@ -193,10 +193,10 @@ test "mapped observations preserve native rejection of private and invalid IPv4 
 
 test "normalization preserves genuine address family mismatches" {
     var source6 = peer(1);
-    source6.address = .{ .ip6 = .{ .octets = .{ 0x20, 1 } ++ .{0} ** 13 ++ .{1}, .port = 9000 } };
+    source6.address = .{ .ip6 = .{ .octets = .{ 0x20, 1 } ++ @as([13]u8, @splat(0)) ++ .{1}, .port = 9000 } };
     const native4 = pong(443);
     var mapped4 = native4;
-    mapped4.recipient_ip = .{ .ip6 = .{0} ** 10 ++ .{ 0xff, 0xff } ++ native4.recipient_ip.ip4 };
+    mapped4.recipient_ip = .{ .ip6 = @as([10]u8, @splat(0)) ++ .{ 0xff, 0xff } ++ native4.recipient_ip.ip4 };
     var native6 = native4;
     native6.recipient_ip = .{ .ip6 = source6.address.ip6.octets };
     const cases = .{
@@ -217,7 +217,7 @@ test "IPv6 observations require distinct /48 sources" {
     var votes: Votes = .{};
     votes.init(.{ .{}, .{ .enabled = true } });
     var report = pong(443);
-    report.recipient_ip = .{ .ip6 = .{ 0x20, 1 } ++ .{0} ** 13 ++ .{1} };
+    report.recipient_ip = .{ .ip6 = .{ 0x20, 1 } ++ @as([13]u8, @splat(0)) ++ .{1} };
     var source = peer(0);
     source.address = .{ .ip6 = .{ .octets = report.recipient_ip.ip6, .port = 9000 } };
     _ = sample(&votes, &source, &report, 0);

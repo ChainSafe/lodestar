@@ -295,9 +295,9 @@ pub const Pair = struct {
 pub fn statusBytes(seed: u8) [ct.phase0.Status.fixed_size]u8 {
     const status = ct.phase0.Status.Type{
         .fork_digest = deneb_digest,
-        .finalized_root = [_]u8{seed} ** 32,
+        .finalized_root = @as([32]u8, @splat(seed)),
         .finalized_epoch = seed,
-        .head_root = [_]u8{seed +% 1} ** 32,
+        .head_root = @as([32]u8, @splat(seed +% 1)),
         .head_slot = @as(u64, seed) * 32,
     };
     var bytes: [ct.phase0.Status.fixed_size]u8 = undefined;

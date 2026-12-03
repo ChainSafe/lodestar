@@ -56,7 +56,7 @@ test "reqresp fails a response whose context bytes name an unknown fork" {
     defer std.testing.allocator.free(sink);
     var request_storage_5: [24]u8 = undefined;
     _ = try requestBlocks(&setup, &request_storage_5, 1, sink);
-    const block = [_]u8{7} ** 4_000;
+    const block = @as([4_000]u8, @splat(7));
     var failure: ?reqresp.Failure = null;
     var rounds: usize = 0;
     while (rounds < 40 and failure == null) : (rounds += 1) {
@@ -78,7 +78,7 @@ test "reqresp caller cardinality rejects invalid bounds before opening a stream"
     var setup: Pair = .{};
     try setup.init(.{}, .{});
     defer setup.deinit();
-    const bytes = [_]u8{0} ** 8;
+    const bytes = @as([8]u8, @splat(0));
     var sink: [8]u8 = undefined;
     const options = [_]reqresp.RequestOptions{
         .{ .expected_chunks = 2 }, .{ .timeouts = .{ .response = .fromMilliseconds(0) } },
@@ -123,7 +123,7 @@ test "reqresp explicit BPO context validates without consuming the serving slot"
             defer std.testing.allocator.free(sink);
             var request: [24]u8 = undefined;
             _ = try requestBlocks(&setup, &request, 1, sink);
-            const block = [_]u8{7} ** 4_000;
+            const block = @as([4_000]u8, @splat(7));
             var chunks: u32 = 0;
             var done = false;
             for (0..80) |_| {

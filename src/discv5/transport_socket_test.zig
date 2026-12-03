@@ -182,7 +182,7 @@ test "transport fails a call whose handshake is not sent so maintenance keeps th
         const unsent = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
         try std.testing.expectEqual(if (send_failure == error.SystemResources) @as(?Transport.Error, error.SystemResources) else null, @as(?Transport.Error, if (unsent.failure) |failure| failure.cause else null));
         const dropped = &pair.transport_a.send_drops;
-        const pressure = @intFromEnum(SocketPair.SendDrops.Reason.system_resources);
+        const pressure = @backingInt(SocketPair.SendDrops.Reason.system_resources);
         try std.testing.expectEqual(@as(u64, @intFromBool(send_failure == error.SystemResources)), dropped.datagrams[pressure]);
         try std.testing.expectEqual(send_failure == error.SystemResources, dropped.bytes[pressure] > 0);
         try std.testing.expectEqual(@as(usize, 1), host.send_calls);

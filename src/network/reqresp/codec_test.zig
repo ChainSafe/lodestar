@@ -63,7 +63,7 @@ test "codec encodes the Lodestar fixtures byte for byte" {
     const ping = try codec.encodeRequest(&ping_value, &out);
     try std.testing.expectEqualSlices(u8, &(ping_prefix ++ ping_chunk), ping);
 
-    var metadata_value = [_]u8{0} ** 16;
+    var metadata_value = @as([16]u8, @splat(0));
     metadata_value[0] = 9;
     const metadata = try codec.encodeChunk(0, null, &metadata_value, &out);
     try std.testing.expectEqualSlices(u8, &([_]u8{0} ++ phase0_metadata_prefix ++ phase0_metadata_chunk), metadata);
@@ -164,7 +164,7 @@ test "codec rejects every malformed input it must" {
     const bounds = codec.Bounds{ .min = 8, .max = 64 };
 
     var decoder = Decoder.initRequest(bounds, &sink, &scratch);
-    const long_varint = [_]u8{0x80} ** 10 ++ [_]u8{0x01};
+    const long_varint = @as([10]u8, @splat(0x80)) ++ [_]u8{0x01};
     try std.testing.expectError(error.VarintTooLong, decoder.feed(&long_varint));
 
     decoder = Decoder.initRequest(bounds, &sink, &scratch);
@@ -184,7 +184,7 @@ test "codec rejects every malformed input it must" {
     try std.testing.expectError(error.FrameTooLarge, decoder.feed(&huge_frame));
 
     decoder = Decoder.initRequest(bounds, &sink, &scratch);
-    const long_frame = [_]u8{8} ++ codec.identifier ++ [_]u8{ 0x01, 40, 0x00, 0x00 } ++ [_]u8{0} ** 40;
+    const long_frame = [_]u8{8} ++ codec.identifier ++ [_]u8{ 0x01, 40, 0x00, 0x00 } ++ @as([40]u8, @splat(0));
     try std.testing.expectError(error.TooManyCompressedBytes, decoder.feed(&long_frame));
 
     var bad_crc = ping_prefix ++ ping_chunk;
@@ -199,7 +199,7 @@ test "codec rejects every malformed input it must" {
     try std.testing.expect(progress.done);
     try std.testing.expectEqual(@as(usize, 1 + ping_chunk.len), progress.consumed);
 
-    var too_many = [_]u8{8} ++ codec.identifier ++ [_]u8{ 0x01, 0x0d, 0x00, 0x00 } ++ [_]u8{0} ** 13;
+    var too_many = [_]u8{8} ++ codec.identifier ++ [_]u8{ 0x01, 0x0d, 0x00, 0x00 } ++ @as([13]u8, @splat(0));
     std.mem.writeInt(u32, too_many[1 + codec.identifier.len + 4 ..][0..4], codec.maskedChecksum(too_many[1 + codec.identifier.len + 8 ..]), .little);
     decoder = Decoder.initRequest(bounds, &sink, &scratch);
     try std.testing.expectError(error.TooManyBytes, decoder.feed(&too_many));
@@ -216,13 +216,13 @@ test "codec frame size constants and header bound hold" {
     try std.testing.expectEqual(@as(usize, 2), codec.frameCount(65_537));
     try std.testing.expectEqual(@as(usize, 1), codec.frameCount(0));
     var out: [16]u8 = undefined;
-    try std.testing.expectError(error.BufferTooSmall, codec.encodeRequest(&[_]u8{1} ** 8, &out));
+    try std.testing.expectError(error.BufferTooSmall, codec.encodeRequest(&@as([8]u8, @splat(1)), &out));
 }
 
 test "codec decodes errors without touching the small success sink" {
     for ([_]usize{ 0, 15, 256 }) |length| {
-        const message = [_]u8{'e'} ** 256;
-        var sink = [_]u8{0xa5} ** 8;
+        const message = @as([256]u8, @splat('e'));
+        var sink = @as([8]u8, @splat(0xa5));
         var scratch: [codec.frame_scratch_max]u8 = undefined;
         var wire: [512]u8 = undefined;
         const encoded = try codec.encodeChunk(1, null, message[0..length], &wire);
@@ -277,8 +277,8 @@ test "codec compact control buffers decode successful and maximum error payloads
 }
 
 test "codec compact control buffers reject oversized frame declarations before copying" {
-    var sink = [_]u8{0xa5} ** 8;
-    var scratch = [_]u8{0xa5} ** protocol.control_scratch_length;
+    var sink = @as([8]u8, @splat(0xa5));
+    var scratch = @as([protocol.control_scratch_length]u8, @splat(0xa5));
     for ([_]u8{ 0, 1, 0xfe }) |kind| {
         var decoder = Decoder.initResponse(.{ .min = 8, .max = 8 }, false, &sink, &scratch);
         const prefix = [_]u8{ 0, 8 } ++ codec.identifier;
@@ -391,10 +391,10 @@ test "codec independent response enumerates context prefix and both frame splits
 }
 
 test "reqresp active context gate pauses before coalesced length and frames at every header split" {
-    var sink = [_]u8{0xaa} ** 256;
+    var sink = @as([256]u8, @splat(0xaa));
     var scratch: [codec.frame_scratch_max]u8 = undefined;
     var encoded: [512]u8 = undefined;
-    const payload = [_]u8{0x42} ** 100;
+    const payload = @as([100]u8, @splat(0x42));
     const bytes = try codec.encodeChunk(0, .{ 1, 2, 3, 4 }, &payload, &encoded);
     for (0..7) |split| {
         var decoder = Decoder.initResponseWithContext(.{ .min = 0, .max = 256 }, &sink, &scratch);
@@ -417,7 +417,7 @@ test "reqresp active context gate pauses before coalesced length and frames at e
 }
 
 test "reqresp active context gate rejects invalid coalesced length without writing sink" {
-    var sink = [_]u8{0xaa} ** 256;
+    var sink = @as([256]u8, @splat(0xaa));
     var scratch: [codec.frame_scratch_max]u8 = undefined;
     for ([_]u8{ 99, 101 }) |length| {
         const bytes = [_]u8{ 0, 1, 2, 3, 4, length, 0xff, 6, 0, 0 };

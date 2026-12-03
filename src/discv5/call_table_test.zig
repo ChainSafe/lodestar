@@ -40,7 +40,7 @@ test "call table owns encoded request bytes and tracks challenge nonce" {
         .protocol = &portal_protocol,
         .request = &payload,
     } };
-    const nonce = [_]u8{0x11} ** 12;
+    const nonce = @as([12]u8, @splat(0x11));
     const handle = try begin(&table, peer, &request, 10);
     @memset(&portal_protocol, 0);
     @memset(&payload, 0);
@@ -57,7 +57,7 @@ test "call table owns encoded request bytes and tracks challenge nonce" {
         error.HandshakeAttempted,
         table.acceptChallenge(peer.address, &nonce, 9),
     );
-    const replacement_nonce = [_]u8{0x22} ** 12;
+    const replacement_nonce = @as([12]u8, @splat(0x22));
     try table.markSent(handle, &replacement_nonce, 20);
     try std.testing.expect((try table.acceptChallenge(peer.address, &nonce, 9)) == null);
     try std.testing.expectError(
@@ -88,7 +88,7 @@ test "only sent calls participate in nonce and response matching" {
     peer_b.address = peer_a.address;
     const handle_a = try begin(&table, peer_a, &ping, 100);
     const handle_b = try begin(&table, peer_b, &ping, 100);
-    const nonce = [_]u8{0x11} ** 12;
+    const nonce = @as([12]u8, @splat(0x11));
     try table.markSent(handle_a, &nonce, 100);
     try std.testing.expectError(
         error.NonceInUse,
@@ -111,7 +111,7 @@ test "response matching validates type ID and NODES packet count before mutation
     try table.init(std.testing.allocator, 2);
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
-    const nonce = [_]u8{0x11} ** 12;
+    const nonce = @as([12]u8, @splat(0x11));
     const request = message.Message{ .find_node = .{
         .request_id = try message.RequestId.init(&.{0x01}),
         .distances = &.{256},
@@ -154,7 +154,7 @@ test "a NODES total above the packet cap is clamped to the cap" {
         .distances = &.{256},
     } };
     const handle = try begin(&table, peer, &request, 100);
-    try table.markSent(handle, &([_]u8{0x11} ** 12), 100);
+    try table.markSent(handle, &(@as([12]u8, @splat(0x11))), 100);
     const first = try accept(&table, peer, &nodesResponse(1, types.findnode_response_packets_max + 1), 1, &.{});
     try std.testing.expect(!first.matched.terminal);
     try std.testing.expectError(
@@ -195,7 +195,7 @@ test "expected endpoints and cached deadlines follow sent call lifetimes" {
     const ping = pingRequest(1);
     const handle = try begin(&table, peer, &ping, 100);
     try std.testing.expect(!table.expectsResponseFrom(&peer.address, 0));
-    try table.markSent(handle, &([_]u8{1} ** 12), 150);
+    try table.markSent(handle, &(@as([12]u8, @splat(1))), 150);
     try std.testing.expectEqual(@as(?u64, 150), table.nextDeadlineMs());
     try std.testing.expect(table.expectsResponseFrom(&peer.address, 149));
     var other_port = peer.address;
@@ -222,11 +222,11 @@ test "FINDNODE accepts only requested unique records and caps the exchange" {
         .distances = &.{256},
     } };
     const handle = try begin(&table, peer, &request, 100);
-    try table.markSent(handle, &([_]u8{0x11} ** 12), 100);
+    try table.markSent(handle, &(@as([12]u8, @splat(0x11))), 100);
 
     var node_ids: [types.findnode_result_max]types.NodeId = undefined;
     for (&node_ids, 0..) |*node_id, index| {
-        node_id.* = [_]u8{0} ** 32;
+        node_id.* = @as([32]u8, @splat(0));
         node_id[0] = 0x80;
         node_id[31] = @intCast(index);
     }
@@ -253,9 +253,9 @@ test "FINDNODE filters unsolicited and duplicate node IDs" {
         .distances = &.{256},
     } };
     const handle = try begin(&table, peer, &request, 100);
-    try table.markSent(handle, &([_]u8{0x11} ** 12), 100);
-    const valid = [_]u8{0x80} ++ ([_]u8{0} ** 31);
-    const unsolicited = [_]u8{0x40} ++ ([_]u8{0} ** 31);
+    try table.markSent(handle, &(@as([12]u8, @splat(0x11))), 100);
+    const valid = [_]u8{0x80} ++ (@as([31]u8, @splat(0)));
+    const unsolicited = [_]u8{0x40} ++ (@as([31]u8, @splat(0)));
     const ids = [_]types.NodeId{ valid, unsolicited, valid };
     const raw = [_][]const u8{ &.{}, &.{}, &.{} };
     const response = message.Message{ .nodes = .{
@@ -291,7 +291,7 @@ test "accept refuses a handle whose call ended after matching" {
     const peer = fakeEndpoint(1, 9_001);
     const request = pingRequest(1);
     const handle = try begin(&table, peer, &request, 100);
-    try table.markSent(handle, &([_]u8{0x11} ** 12), 100);
+    try table.markSent(handle, &(@as([12]u8, @splat(0x11))), 100);
     const response = message.Message{ .pong = .{
         .request_id = request.ping.request_id,
         .enr_sequence = 1,
@@ -303,7 +303,7 @@ test "accept refuses a handle whose call ended after matching" {
     try std.testing.expect(table.cancel(handle));
     try std.testing.expectError(
         error.StaleHandle,
-        table.accept(matched, &response, &.{}, &([_]u8{0} ** 12)),
+        table.accept(matched, &response, &.{}, &(@as([12]u8, @splat(0)))),
     );
 }
 
@@ -314,7 +314,7 @@ test "responses at the deadline are not published" {
     const peer = fakeEndpoint(1, 9_001);
     const request = pingRequest(1);
     const handle = try begin(&table, peer, &request, 100);
-    try table.markSent(handle, &([_]u8{0x11} ** 12), 100);
+    try table.markSent(handle, &(@as([12]u8, @splat(0x11))), 100);
     const response = message.Message{ .pong = .{
         .request_id = request.ping.request_id,
         .enr_sequence = 1,
@@ -334,7 +334,7 @@ fn begin(
     request: *const message.Message,
     deadline_ms: u64,
 ) !CallTable.Handle {
-    const remote_public_key = [_]u8{0x02} ** 33;
+    const remote_public_key = @as([33]u8, @splat(0x02));
     return table.begin(
         peer,
         &remote_public_key,
@@ -352,7 +352,7 @@ fn accept(
     node_ids: []const types.NodeId,
 ) !CallTable.MatchResult {
     const handle = try table.match(peer, response, now_ms);
-    var nonce = [_]u8{0} ** 12;
+    var nonce = @as([12]u8, @splat(0));
     std.mem.writeInt(u64, nonce[0..8], now_ms, .big);
     return table.accept(handle, response, node_ids, &nonce);
 }

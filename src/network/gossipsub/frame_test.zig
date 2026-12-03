@@ -73,7 +73,7 @@ test "frame reader asks the caller to grow the body, then resumes" {
 test "frame reader rejects an overlong varint" {
     var reader = Reader{};
     var body: [8]u8 = undefined;
-    try std.testing.expectError(error.VarintTooLong, reader.feed(&([_]u8{0x80} ** 11), &body));
+    try std.testing.expectError(error.VarintTooLong, reader.feed(&(@as([11]u8, @splat(0x80))), &body));
 }
 
 test "frame reader accepts an empty frame and rejects an oversized declaration" {

@@ -51,7 +51,7 @@ test "engine notifications deliver higher stream slot while lower slots recycle"
     var one: [1]Engine.Event = undefined;
     var delivered = false;
     var low_opens: usize = 0;
-    var opened: [128]?u64 = [_]?u64{null} ** 128;
+    var opened: [128]?u64 = @as([128]?u64, @splat(null));
     for (0..32) |turn| {
         if (turn > 0) {
             outgoing = try pair.client.openStream(handles.client);
@@ -129,7 +129,7 @@ test "engine notifications preserve lifecycle order across one-event polls" {
     const rebound = Engine.Address{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 4003 } };
     pair.client_source = rebound;
     const outgoing = try pair.client.openStream(client);
-    _ = try pair.client.write(outgoing, &([_]u8{1} ** 2000), false);
+    _ = try pair.client.write(outgoing, &(@as([2000]u8, @splat(1))), false);
     try pair.pump();
     try std.testing.expectEqual(rebound, pair.server.peerAddress(server).?);
     var one: [1]Engine.Event = undefined;

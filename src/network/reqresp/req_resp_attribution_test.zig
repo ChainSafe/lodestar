@@ -42,7 +42,7 @@ test "reqresp attribution keeps absolute deadlines while excluding host holds an
         try std.testing.expectEqual(.response, client.phase);
         const deadline = client.deadline().?;
         if (case == .host_hold or case == .native_buffer) {
-            const payload = [_]u8{0} ** 3000;
+            const payload = @as([3000]u8, @splat(0));
             var encoded: [codec.frame_scratch_max]u8 = undefined;
             const first = try codec.encodeChunk(0, harness.deneb_digest, &payload, &encoded);
             const length = if (case == .native_buffer) first.len + (try codec.encodeChunk(0, harness.deneb_digest, &payload, encoded[first.len..])).len else first.len;

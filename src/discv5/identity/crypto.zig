@@ -107,8 +107,8 @@ const Rfc6979 = struct {
 
     fn init(secret: [32]u8, digest: [32]u8) Rfc6979 {
         var result = Rfc6979{
-            .key = [_]u8{0} ** 32,
-            .value = [_]u8{1} ** 32,
+            .key = @as([32]u8, @splat(0)),
+            .value = @as([32]u8, @splat(1)),
         };
         const digest_octets = scalarFromDigest(digest).toBytes(.big);
         var seed: [97]u8 = undefined;

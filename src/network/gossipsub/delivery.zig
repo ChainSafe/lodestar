@@ -13,7 +13,7 @@ pub const per_peer_reserve = 64;
 /// What produced a queued frame. Each delivery attempt has its own origin, so an IWANT response
 /// for a message we published is `iwant`.
 pub const Origin = enum { forward, publication, iwant };
-pub const origin_count = @typeInfo(Origin).@"enum".fields.len;
+pub const origin_count = @typeInfo(Origin).@"enum".field_names.len;
 
 /// A cancellable delivery attempt. Its handle does not retain the history payload.
 pub const Transmission = struct {
@@ -132,7 +132,7 @@ pub const Queue = struct {
     }
 
     pub fn classCount(self: *const Queue, class: Class) usize {
-        const local = self.origins[@intFromEnum(Origin.publication)];
+        const local = self.origins[@backingInt(Origin.publication)];
         return if (class == .local) local else self.count - local;
     }
 
@@ -140,7 +140,7 @@ pub const Queue = struct {
         const entry = store.get(message).?;
         assert(!entry.provisional and entry.history and self.bytes <= limits.bytes);
         assert(self.pool.local_descriptors < per_peer_limit and limits.local_bytes <= limits.bytes);
-        const kind = @intFromEnum(entry.kind);
+        const kind = @backingInt(entry.kind);
         const class = classOf(origin);
         if (class == .ordinary) if (self.pool.kind_limits) |*allowances| {
             const allowance = allowances[kind];
@@ -161,7 +161,7 @@ pub const Queue = struct {
             .frame_len = @intCast(entry.frameLen()),
             .traced = self.trace_connection != null and trace.selected(entry.kind, entry.id),
         };
-        const fifo = &self.fifos[@intFromEnum(class)];
+        const fifo = &self.fifos[@backingInt(class)];
         if (fifo.tail == none) fifo.head = slot else self.pool.slots[fifo.tail].next = slot;
         fifo.tail = slot;
         self.count += 1;
@@ -169,7 +169,7 @@ pub const Queue = struct {
             self.ordinary_kind_entries[kind] += 1;
             self.ordinary_kind_bytes[kind] += entry.len;
         }
-        self.origins[@intFromEnum(origin)] += 1;
+        self.origins[@backingInt(origin)] += 1;
         self.bytes += entry.len;
         if (class == .local) self.local_bytes += entry.len;
         if (self.pool.slots[slot].tx.traced) {
@@ -189,7 +189,7 @@ pub const Queue = struct {
             if (self.count == 0) return null;
             const class = self.current orelse self.choose();
             self.current = class;
-            const tx = &self.pool.slots[self.fifos[@intFromEnum(class)].head].tx;
+            const tx = &self.pool.slots[self.fifos[@backingInt(class)].head].tx;
             if (now_ms < tx.enqueued_ms +| timeout_ms) {
                 if (store.get(tx.message)) |entry| if (entry.history) return tx;
             }
@@ -209,7 +209,7 @@ pub const Queue = struct {
 
     fn finish(self: *Queue, event: TraceEvent) Receipt {
         const class = self.current.?;
-        const tx = &self.pool.slots[self.fifos[@intFromEnum(class)].head].tx;
+        const tx = &self.pool.slots[self.fifos[@backingInt(class)].head].tx;
         const receipt: Receipt = .{ .origin = tx.origin, .kind = tx.kind, .enqueued_ms = tx.enqueued_ms };
         self.remove(class, event);
         self.current = null;
@@ -221,7 +221,7 @@ pub const Queue = struct {
         if (self.classCount(.local) > 0 and (!waiting or (self.run_frames < local_run_frames and self.run_bytes < local_run_bytes))) {
             if (waiting) {
                 self.run_frames += 1;
-                self.run_bytes += self.pool.slots[self.fifos[@intFromEnum(Class.local)].head].tx.frame_len;
+                self.run_bytes += self.pool.slots[self.fifos[@backingInt(Class.local)].head].tx.frame_len;
             } else self.endRun();
             return .local;
         }
@@ -246,7 +246,7 @@ pub const Queue = struct {
     const TraceEvent = enum { active, quic_accepted, queue_expired, payload_evicted, active_capacity, cancelled };
 
     pub fn traceStarted(self: *const Queue) void {
-        const tx = &self.pool.slots[self.fifos[@intFromEnum(self.current.?)].head].tx;
+        const tx = &self.pool.slots[self.fifos[@backingInt(self.current.?)].head].tx;
         self.traceEvent(tx, .active);
     }
 
@@ -257,19 +257,19 @@ pub const Queue = struct {
     }
 
     fn remove(self: *Queue, class: Class, event: TraceEvent) void {
-        const fifo = &self.fifos[@intFromEnum(class)];
+        const fifo = &self.fifos[@backingInt(class)];
         const slot = fifo.head;
         const tx = &self.pool.slots[slot].tx;
         self.traceEvent(tx, event);
         const len = tx.len;
         if (class == .ordinary) {
-            self.ordinary_kind_entries[@intFromEnum(tx.kind)] -= 1;
-            self.ordinary_kind_bytes[@intFromEnum(tx.kind)] -= len;
+            self.ordinary_kind_entries[@backingInt(tx.kind)] -= 1;
+            self.ordinary_kind_bytes[@backingInt(tx.kind)] -= len;
         }
         fifo.head = self.pool.slots[slot].next;
         if (fifo.head == none) fifo.tail = none;
         self.pool.release(slot, self.count, self.classCount(.local), class);
-        self.origins[@intFromEnum(tx.origin)] -= 1;
+        self.origins[@backingInt(tx.origin)] -= 1;
         self.bytes -= len;
         if (class == .local) self.local_bytes -= len;
         self.count -= 1;

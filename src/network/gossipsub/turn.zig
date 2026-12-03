@@ -4,7 +4,7 @@ const std = @import("std");
 const Now = @import("../types.zig").Now;
 const MessageSink = @import("messages.zig").MessageSink;
 pub const Budget = enum { calls, input, output, items, fields, work, copy };
-pub const budget_count = @typeInfo(Budget).@"enum".fields.len;
+pub const budget_count = @typeInfo(Budget).@"enum".field_names.len;
 pub const Budgets = std.EnumSet(Budget);
 
 pub const Progress = enum { done, credits };
@@ -42,8 +42,8 @@ pub const Turn = struct {
 
     pub fn exhausted(self: *const Turn) Budgets {
         var result = self.deferred;
-        inline for (std.meta.fields(Budget)) |field| {
-            if (@field(self.budget, field.name) == 0) result.insert(@enumFromInt(field.value));
+        inline for (comptime std.enums.values(Budget)) |field| {
+            if (@field(self.budget, @tagName(field)) == 0) result.insert(field);
         }
         return result;
     }

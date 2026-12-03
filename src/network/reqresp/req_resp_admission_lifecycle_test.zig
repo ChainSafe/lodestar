@@ -78,7 +78,7 @@ test "reqresp admission lifecycle incomplete requests cannot consume another con
     const incoming = try receive(&setup);
     try std.testing.expectEqual(second.server, incoming.conn);
     try std.testing.expectEqual(@as(usize, 1), setup.shared.server.reqresp.resourceSnapshot().serving_occupied);
-    try std.testing.expectEqual(@as(usize, 2), setup.shared.server.reqresp.resourceSnapshot().inbound_phases[@intFromEnum(rr.metrics.InboundPhase.receiving_request)]);
+    try std.testing.expectEqual(@as(usize, 2), setup.shared.server.reqresp.resourceSnapshot().inbound_phases[@backingInt(rr.metrics.InboundPhase.receiving_request)]);
 }
 
 test "reqresp admission lifecycle cancellation retains execution until host retirement" {
@@ -99,7 +99,7 @@ test "reqresp admission lifecycle cancellation retains execution until host reti
         try setup.pumpOnce();
         for (setup.serverEvents()) |event| try std.testing.expect(event != .request);
     }
-    try std.testing.expectEqual(@as(usize, 1), owner.resourceSnapshot().inbound_phases[@intFromEnum(rr.metrics.InboundPhase.ready)]);
+    try std.testing.expectEqual(@as(usize, 1), owner.resourceSnapshot().inbound_phases[@backingInt(rr.metrics.InboundPhase.ready)]);
     try std.testing.expect(setup.shared.client.reqresp.cancel(&setup.shared.pair.client, &setup.shared.client.router, first, setup.shared.pair.now));
     var terminal = false;
     for (0..30) |_| {
@@ -233,7 +233,7 @@ test "reqresp admission lifecycle a fresh burst starts full requests before spli
 
 fn refused(owner: *const rr, which: Protocol) u64 {
     var total: u64 = 0;
-    for (owner.protocol_counters[@intFromEnum(which)].admission_refusals) |count| total += count;
+    for (owner.protocol_counters[@backingInt(which)].admission_refusals) |count| total += count;
     return total;
 }
 
@@ -258,7 +258,7 @@ test "reqresp bounds concurrent requests per protocol on both sides" {
         &setup.shared.client.router,
         setup.shared.handles.client,
         .ping_v1,
-        &[_]u8{1} ** 8,
+        &@as([8]u8, @splat(1)),
         &pings,
         .{},
         setup.shared.pair.now,
@@ -346,9 +346,9 @@ test "reqresp request admission host capacity cancellation and queued cancellati
     const first = &setup.shared.server.reqresp.inbound[slot];
     const incoming = first.request.handle(@intCast(slot));
     try std.testing.expect(first.request.pendingEvent().? == .request);
-    try std.testing.expectEqual(@as(usize, 1), setup.shared.server.reqresp.resourceSnapshot().inbound_phases[@intFromEnum(rr.metrics.InboundPhase.waiting_host)]);
+    try std.testing.expectEqual(@as(usize, 1), setup.shared.server.reqresp.resourceSnapshot().inbound_phases[@backingInt(rr.metrics.InboundPhase.waiting_host)]);
     try std.testing.expect(setup.shared.server.reqresp.cancel(&setup.shared.pair.server, &setup.shared.server.router, incoming, setup.shared.pair.now));
-    try std.testing.expectEqual(@as(usize, 1), setup.shared.server.reqresp.resourceSnapshot().inbound_phases[@intFromEnum(rr.metrics.InboundPhase.terminal)]);
+    try std.testing.expectEqual(@as(usize, 1), setup.shared.server.reqresp.resourceSnapshot().inbound_phases[@backingInt(rr.metrics.InboundPhase.terminal)]);
     try std.testing.expect(setup.shared.client.reqresp.cancel(&setup.shared.pair.client, &setup.shared.client.router, outbound, setup.shared.pair.now));
     setup.server_event_capacity = 16;
     for (0..4) |_| try setup.pumpOnce();
@@ -364,7 +364,7 @@ test "reqresp request admission host capacity cancellation and queued cancellati
         }
     }
     try std.testing.expect(waiting);
-    try std.testing.expectEqual(@as(u64, 0), setup.shared.server.reqresp.protocol_counters[@intFromEnum(Protocol.blocks_by_root_v2)].admission_refusals[@intFromEnum(rr.metrics.AdmissionRefusal.address_quota)]);
+    try std.testing.expectEqual(@as(u64, 0), setup.shared.server.reqresp.protocol_counters[@backingInt(Protocol.blocks_by_root_v2)].admission_refusals[@backingInt(rr.metrics.AdmissionRefusal.address_quota)]);
     const replacement = &setup.shared.server.reqresp.inbound[slot];
     try std.testing.expect(replacement.request.generation > incoming.generation);
     try std.testing.expectEqual(@as(usize, 0), replacement.request.io.payload.len);

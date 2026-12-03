@@ -171,7 +171,7 @@ test "gossip retention pressure preserves delayed verdicts and permits refused m
         try t.expectEqual(@as(?usize, 0), try support.message(&g, fresh.index, "A", 3));
         try t.expectEqual(@as(u8, 1), g.messages.validation.find(message.id, 3).?.duplicate_len);
         try t.expectEqual(@as(?usize, 0), try support.message(&g, fresh.index, "B", 4));
-        try t.expectEqual(@as(u64, 1), g.messages.storage_refusals[@intFromEnum(messages.StorageRefusal.peer_retention)]);
+        try t.expectEqual(@as(u64, 1), g.messages.storage_refusals[@backingInt(messages.StorageRefusal.peer_retention)]);
         const counters = &g.peers.scores.topics[@as(usize, logical.index) * g.peers.scores.topic_params.len + index];
         try t.expectEqual(@as(f64, 0), counters.mesh_deliveries);
         try t.expectEqual(@as(u64, 4), counters.delivery_restart_ms);

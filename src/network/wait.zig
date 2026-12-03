@@ -89,7 +89,7 @@ test "native wait bounds interruption and preserves fatal context at error level
         fn poll(_: [*]std.c.pollfd, _: std.c.nfds_t, timeout: c_int) c_int {
             calls += 1;
             std.debug.assert(timeout == native_wait_max_ms);
-            std.c._errno().* = @intFromEnum(std.posix.E.INTR);
+            std.c._errno().* = @backingInt(std.posix.E.INTR);
             return -1;
         }
     };
@@ -104,7 +104,7 @@ test "native wait bounds interruption and preserves fatal context at error level
         var flags: c_short = 0;
 
         fn pollErrno(_: [*]std.c.pollfd, _: std.c.nfds_t, _: c_int) c_int {
-            std.c._errno().* = @intFromEnum(errno);
+            std.c._errno().* = @backingInt(errno);
             return -1;
         }
 

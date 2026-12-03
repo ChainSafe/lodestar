@@ -4,7 +4,7 @@ const keys = @import("keys.zig");
 const generator_compressed = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 
 fn secretOne() [keys.secret_key_length]u8 {
-    return [_]u8{0} ** 31 ++ [_]u8{1};
+    return @as([31]u8, @splat(0)) ++ [_]u8{1};
 }
 
 test "public key of secret key one is the generator" {
@@ -51,6 +51,6 @@ test "signatures are DER, low-S, and verify" {
 test "malformed signatures and keys are rejected" {
     const pair = try keys.KeyPair.fromSecretKey(&secretOne());
     try std.testing.expectError(error.InvalidSignature, pair.publicKey().verify("m", &.{ 0x30, 0x00 }));
-    try std.testing.expectError(error.InvalidSecretKey, keys.KeyPair.fromSecretKey(&([_]u8{0} ** 32)));
-    try std.testing.expectError(error.InvalidPublicKey, keys.PublicKey.fromBytes(&([_]u8{0x02} ++ [_]u8{0xff} ** 32)));
+    try std.testing.expectError(error.InvalidSecretKey, keys.KeyPair.fromSecretKey(&(@as([32]u8, @splat(0)))));
+    try std.testing.expectError(error.InvalidPublicKey, keys.PublicKey.fromBytes(&([_]u8{0x02} ++ @as([32]u8, @splat(0xff)))));
 }

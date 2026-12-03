@@ -10,7 +10,7 @@ const topic = @import("topic.zig");
 const snappy = @import("snappy");
 
 const name = "/eth2/01020304/beacon_block/ssz_snappy";
-const kind = @intFromEnum(topic.Kind.beacon_block);
+const kind = @backingInt(topic.Kind.beacon_block);
 
 test "gossip admission enforces source and kind items independently of retained history" {
     const limits: limits_mod.Limits = @splat(.{ .items = 4, .bytes = 4096 });
@@ -29,11 +29,11 @@ test "gossip admission enforces source and kind items independently of retained 
     try t.expectEqual(@as(?usize, 1), try support.message(&g, 0, "two", 2));
     const ignored = inbox.last().handle;
     try t.expectEqual(@as(?usize, 0), try support.message(&g, 0, "three", 3));
-    try t.expectEqual(@as(u64, 1), g.messages.storage_refusals[@intFromEnum(messages.StorageRefusal.peer_validations)]);
+    try t.expectEqual(@as(u64, 1), g.messages.storage_refusals[@backingInt(messages.StorageRefusal.peer_validations)]);
     try t.expectEqual(@as(?usize, 1), try support.message(&g, 1, "three", 3));
     try t.expectEqual(@as(?usize, 1), try support.message(&g, 1, "four", 4));
     try t.expectEqual(@as(?usize, 0), try support.message(&g, 2, "five", 5));
-    try t.expectEqual(@as(u64, 1), g.messages.storage_refusals[@intFromEnum(messages.StorageRefusal.kind_validations)]);
+    try t.expectEqual(@as(u64, 1), g.messages.storage_refusals[@backingInt(messages.StorageRefusal.kind_validations)]);
     try t.expectEqual(@as(usize, 4), g.resourceSnapshot().pending_validations);
 
     try t.expectEqual(Gossipsub.ReportOutcome{ .applied = .accept }, g.report(accepted, .accept, Now.fromMilliseconds(.{ .mono_ms = 6, .unix_s = 0 })));
@@ -76,7 +76,7 @@ test "gossip admission enforces compressed pages independently of retained histo
     try t.expect(len > 512);
     const incoming = topic.validMessageId(name, &payload, .{});
     try t.expectEqual(@as(?usize, 0), support.receiveMessage(&g, 1, .{ .topic = name, .data = compressed[0..len] }, now));
-    try t.expectEqual(@as(u64, 1), g.messages.storage_refusals[@intFromEnum(messages.StorageRefusal.kind_payload)]);
+    try t.expectEqual(@as(u64, 1), g.messages.storage_refusals[@backingInt(messages.StorageRefusal.kind_payload)]);
     try t.expectEqual(@as(usize, 1), g.messages.store.pending_by_kind[kind]);
     try t.expectEqual(@as(usize, 1), g.resourceSnapshot().pending_validations);
     try t.expect(!g.messages.known(incoming, 1));
