@@ -16,6 +16,7 @@ import {
   NEXT_SYNC_COMMITTEE_DEPTH_GLOAS,
   NEXT_SYNC_COMMITTEE_GINDEX_GLOAS,
   SLOTS_PER_EPOCH,
+  SYNC_COMMITTEE_SIZE,
 } from "@lodestar/params";
 import {
   BeaconStateGloas,
@@ -565,7 +566,7 @@ describe("LightClientServer.updateHead", () => {
     expect(putBestUpdate).not.toHaveBeenCalled();
   });
 
-  it("pushes the latest updates again for a sibling signing block with another aggregate", async () => {
+  it("does not push the latest updates again for a sibling signing block at the same slots", async () => {
     const attestedSlot = SLOTS_PER_EPOCH + 4;
     const chain = chainOf([attestedSlot]);
     const [first, second] = siblingSigningBlocks(blockAt(chain, attestedSlot), attestedSlot + 1);
@@ -578,10 +579,29 @@ describe("LightClientServer.updateHead", () => {
     emit.mockClear();
     await server.updateHead(second.blockRoot, finalizedCheckpoint);
 
-    expect(emit.mock.calls.map((call) => call[0])).toEqual([
-      routes.events.EventType.lightClientOptimisticUpdate,
-      routes.events.EventType.lightClientFinalityUpdate,
-    ]);
+    // Gossip ignores both topics unless the attested or finalized header slot advances
+    expect(emit.mock.calls.map((call) => call[0])).toEqual([]);
+  });
+
+  it("pushes the finality update again when a sibling reaches supermajority", async () => {
+    const attestedSlot = SLOTS_PER_EPOCH + 4;
+    const chain = chainOf([attestedSlot]);
+    const [belowSupermajority, supermajority] = siblingSigningBlocks(blockAt(chain, attestedSlot), attestedSlot + 1);
+    supermajority.syncAggregate = ssz.altair.SyncAggregate.defaultValue();
+    for (let participant = 0; participant < SYNC_COMMITTEE_SIZE; participant++) {
+      supermajority.syncAggregate.syncCommitteeBits.set(participant, true);
+    }
+    const {server} = createServer(null);
+    const emit = server["emitter"].emit as ReturnType<typeof vi.fn>;
+    setBlockData(server, chain);
+    setBlockData(server, new Map([belowSupermajority, supermajority].map((data) => [toRootHex(data.blockRoot), data])));
+
+    await server.updateHead(belowSupermajority.blockRoot, finalizedCheckpoint);
+    emit.mockClear();
+    await server.updateHead(supermajority.blockRoot, finalizedCheckpoint);
+
+    // Same slots, but supermajority is gained on the finalized header
+    expect(emit.mock.calls.map((call) => call[0])).toEqual([routes.events.EventType.lightClientFinalityUpdate]);
   });
 
   it("replaces the served update with a sibling signing block's aggregate", async () => {

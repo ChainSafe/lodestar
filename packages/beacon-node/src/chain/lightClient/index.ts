@@ -12,11 +12,13 @@ import {
   GENESIS_EPOCH,
   MIN_SYNC_COMMITTEE_PARTICIPANTS,
   SLOTS_PER_EPOCH,
+  SYNC_COMMITTEE_SIZE,
   isForkPostElectra,
   isForkPostGloas,
 } from "@lodestar/params";
 import {
   type IBeaconStateViewAltair,
+  ZERO_HASH,
   computeStartSlotAtEpoch,
   computeSyncPeriodAtSlot,
   executionPayloadToPayloadHeader,
@@ -44,7 +46,7 @@ import {
   phase0,
   ssz,
 } from "@lodestar/types";
-import {Logger, MapDef, pruneSetToMax, toRootHex} from "@lodestar/utils";
+import {Logger, MapDef, byteArrayEquals, pruneSetToMax, toRootHex} from "@lodestar/utils";
 import {IBeaconDb} from "../../db/index.js";
 import {NUM_WITNESS, NUM_WITNESS_ELECTRA} from "../../db/repositories/lightclientSyncCommitteeWitness.js";
 import {Metrics} from "../../metrics/index.js";
@@ -263,7 +265,6 @@ export class LightClientServer {
    */
   private readonly blockData = new Map<BlockRooHex, BlockLightClientCache>();
   /**
-  /**
    * Highest finalized block slot seen in an imported post state. Finalized checkpoints cannot
    * conflict, so this is monotonic and safe to prune below even before fork choice catches up.
    */
@@ -279,6 +280,13 @@ export class LightClientServer {
   private latestHeadUpdate: LightClientOptimisticUpdate | null = null;
 
   private finalized: LightClientFinalityUpdate | null = null;
+  /**
+   * Highest values pushed to gossip. Gossip forwarding is monotonic even when the served update
+   * regresses, see the [IGNORE] rules in p2p-interface.md.
+   */
+  private emittedOptimisticSlot: Slot | null = null;
+  private emittedFinalitySlot: Slot | null = null;
+  private emittedFinalitySupermajority = false;
 
   constructor(
     private readonly opts: LightClientServerOpts,
@@ -585,12 +593,15 @@ export class LightClientServer {
 
     let bestUpdateRoot: BlockRooHex | null = candidate.inheritedRoot;
     let bestUpdateSummary: LightClientUpdateSummary | null = candidate.inheritedSummary;
-    // Rank by the update that would actually be served, since finality depends on what is available locally
+    // Rank by the update that would actually be served, since finality depends on what is available
+    // locally. Ranking only needs the summary, so the sync committee is not read.
     const built =
-      candidate.isEligible && parentData ? await this.buildUpdate(input.syncAggregate, blockSlot, parentData) : null;
-    if (built && (bestUpdateSummary === null || isBetterUpdate(built.summary, bestUpdateSummary))) {
+      candidate.isEligible && parentData
+        ? await this.buildUpdateSummary(input.syncAggregate, blockSlot, parentData)
+        : null;
+    if (built && (bestUpdateSummary === null || isBetterUpdate(built, bestUpdateSummary))) {
       bestUpdateRoot = blockRootHex;
-      bestUpdateSummary = built.summary;
+      bestUpdateSummary = built;
     } else if (built) {
       this.metrics?.lightclientServer.updateNotBetter.inc();
     }
@@ -689,6 +700,35 @@ export class LightClientServer {
   }
 
   /**
+   * Build the summary of the update for `syncAggregate` attesting to `attestedData`, without
+   * reading the next sync committee.
+   *
+   * Returns `null` if the block witness is not available locally.
+   */
+  private async buildUpdateSummary(
+    syncAggregate: altair.SyncAggregate,
+    signatureSlot: Slot,
+    attestedData: BlockLightClientCache
+  ): Promise<LightClientUpdateSummary | null> {
+    const syncCommitteeWitness = await this.readSyncCommitteeWitness(attestedData);
+    if (!syncCommitteeWitness) {
+      return null;
+    }
+
+    const nextSyncCommitteeBranch = getNextSyncCommitteeBranch(syncCommitteeWitness);
+    const {finalizedHeader, finalityBranch} = await this.resolveFinality(attestedData);
+
+    return summarizeUpdate(
+      syncAggregate,
+      signatureSlot,
+      attestedData.attestedHeader,
+      nextSyncCommitteeBranch,
+      finalizedHeader,
+      finalityBranch
+    );
+  }
+
+  /**
    * Build the full update for `syncAggregate` attesting to `attestedData`.
    *
    * Returns `null` if the referenced sync committee is not available locally.
@@ -698,15 +738,55 @@ export class LightClientServer {
     signatureSlot: Slot,
     attestedData: BlockLightClientCache
   ): Promise<{update: LightClientUpdate; summary: LightClientUpdateSummary; hasFinality: boolean} | null> {
-    const {attestedHeader} = attestedData;
+    const syncCommitteeWitness = await this.readSyncCommitteeWitness(attestedData);
+    if (!syncCommitteeWitness) {
+      return null;
+    }
 
+    const nextSyncCommittee = await this.db.syncCommittee.get(syncCommitteeWitness.nextSyncCommitteeRoot);
+    if (!nextSyncCommittee) {
+      this.logger.debug("nextSyncCommittee not available", {root: toRootHex(attestedData.blockRoot)});
+      return null;
+    }
+    const nextSyncCommitteeBranch = getNextSyncCommitteeBranch(syncCommitteeWitness);
+
+    const {finalizedHeader, finalityBranch, hasFinality} = await this.resolveFinality(attestedData);
+
+    const update = {
+      attestedHeader: attestedData.attestedHeader,
+      nextSyncCommittee,
+      nextSyncCommitteeBranch,
+      finalizedHeader,
+      finalityBranch,
+      syncAggregate,
+      signatureSlot,
+    } as LightClientUpdate;
+
+    return {
+      update,
+      summary: summarizeUpdate(
+        syncAggregate,
+        signatureSlot,
+        attestedData.attestedHeader,
+        nextSyncCommitteeBranch,
+        finalizedHeader,
+        finalityBranch
+      ),
+      hasFinality,
+    };
+  }
+
+  /**
+   * Read the sync committee witness of `attestedData`, validating its shape for the attested fork.
+   */
+  private async readSyncCommitteeWitness(attestedData: BlockLightClientCache): Promise<SyncCommitteeWitness | null> {
     const syncCommitteeWitness = await this.db.syncCommitteeWitness.get(attestedData.blockRoot);
     if (!syncCommitteeWitness) {
       this.logger.debug("syncCommitteeWitness not available", {root: toRootHex(attestedData.blockRoot)});
       return null;
     }
 
-    const attestedFork = this.config.getForkName(attestedHeader.beacon.slot);
+    const attestedFork = this.config.getForkName(attestedData.attestedHeader.beacon.slot);
     const numWitness = syncCommitteeWitness.witness.length;
     if (
       isForkPostGloas(attestedFork) &&
@@ -722,26 +802,7 @@ export class LightClientServer {
       throw Error(`Expected ${NUM_WITNESS} witnesses in pre-Electra numWitness=${numWitness}`);
     }
 
-    const nextSyncCommittee = await this.db.syncCommittee.get(syncCommitteeWitness.nextSyncCommitteeRoot);
-    if (!nextSyncCommittee) {
-      this.logger.debug("nextSyncCommittee not available", {root: toRootHex(attestedData.blockRoot)});
-      return null;
-    }
-    const nextSyncCommitteeBranch = getNextSyncCommitteeBranch(syncCommitteeWitness);
-
-    const {finalizedHeader, finalityBranch, hasFinality} = await this.resolveFinality(attestedData);
-
-    const update = {
-      attestedHeader,
-      nextSyncCommittee,
-      nextSyncCommitteeBranch,
-      finalizedHeader,
-      finalityBranch,
-      syncAggregate,
-      signatureSlot,
-    } as LightClientUpdate;
-
-    return {update, summary: toLightClientUpdateSummary(update), hasFinality};
+    return syncCommitteeWitness;
   }
 
   /**
@@ -761,8 +822,8 @@ export class LightClientServer {
     const headBlockRootHex = toRootHex(headBlockRoot);
     const headData = this.blockData.get(headBlockRootHex);
 
-    // When the first slots of the finalized epoch are empty, the finalized block sits at a later slot
-    // than its epoch start and is still referable by checkpoints of that epoch.
+    // A checkpoint root is the block root at the epoch start slot, which is the last block at or
+    // before it, so the finalized block can sit below the epoch start when that slot is empty.
     const finalizedSlot =
       this.blockData.get(toRootHex(finalizedCheckpoint.root))?.attestedHeader.beacon.slot ??
       computeStartSlotAtEpoch(finalizedCheckpoint.epoch);
@@ -876,8 +937,6 @@ export class LightClientServer {
     const {attestedHeader} = attestedData;
     const {syncAggregate} = signatureData;
     const attestedFork = this.config.getForkName(attestedHeader.beacon.slot);
-    const prevHeadUpdate = this.latestHeadUpdate;
-    const prevFinalized = this.finalized;
     const {finalizedHeader, finalityBranch, hasFinality} = await this.resolveFinality(attestedData);
 
     this.latestHeadUpdate = {attestedHeader, syncAggregate, signatureSlot};
@@ -891,18 +950,31 @@ export class LightClientServer {
       this.metrics?.lightclientServer.staleLightClientUpdates.inc();
       return;
     }
-    // Most head changes extend the chain without changing what is served, only push changes
-    if (!prevHeadUpdate || !isSameUpdate(prevHeadUpdate, this.latestHeadUpdate)) {
+    // Push rules, see full-node.md: the optimistic update is only pushed for a new attested header,
+    // the finality update for a new finalized header or for supermajority on the same one
+    if (this.emittedOptimisticSlot === null || attestedHeader.beacon.slot > this.emittedOptimisticSlot) {
+      this.emittedOptimisticSlot = attestedHeader.beacon.slot;
       this.emitter.emit(routes.events.EventType.lightClientOptimisticUpdate, {
         version: attestedFork,
         data: this.latestHeadUpdate,
       });
     }
-    if (this.finalized && (!prevFinalized || !isSameFinalityUpdate(prevFinalized, this.finalized))) {
-      this.emitter.emit(routes.events.EventType.lightClientFinalityUpdate, {
-        version: attestedFork,
-        data: this.finalized,
-      });
+    if (this.finalized) {
+      const hasSupermajority = sumBits(syncAggregate.syncCommitteeBits) * 3 >= SYNC_COMMITTEE_SIZE * 2;
+      if (
+        this.emittedFinalitySlot === null ||
+        finalizedHeader.beacon.slot > this.emittedFinalitySlot ||
+        (finalizedHeader.beacon.slot === this.emittedFinalitySlot &&
+          hasSupermajority &&
+          !this.emittedFinalitySupermajority)
+      ) {
+        this.emittedFinalitySlot = finalizedHeader.beacon.slot;
+        this.emittedFinalitySupermajority = hasSupermajority;
+        this.emitter.emit(routes.events.EventType.lightClientFinalityUpdate, {
+          version: attestedFork,
+          data: this.finalized,
+        });
+      }
     }
   }
 
@@ -1001,24 +1073,30 @@ function isSameServedUpdate(
   );
 }
 
-/**
- * Whether two latest updates are the same. Sibling signing blocks at the same slot with the same
- * parent only differ by their aggregate, so it is compared too.
- */
-function isSameUpdate(a: LightClientOptimisticUpdate, b: LightClientOptimisticUpdate): boolean {
-  return (
-    a.signatureSlot === b.signatureSlot &&
-    ssz.phase0.BeaconBlockHeader.equals(a.attestedHeader.beacon, b.attestedHeader.beacon) &&
-    ssz.altair.SyncAggregate.equals(a.syncAggregate, b.syncAggregate)
-  );
-}
-
-function isSameFinalityUpdate(a: LightClientFinalityUpdate, b: LightClientFinalityUpdate): boolean {
-  return isSameUpdate(a, b) && ssz.phase0.BeaconBlockHeader.equals(a.finalizedHeader.beacon, b.finalizedHeader.beacon);
-}
-
 export function sumBits(bits: BitArray): number {
   return bits.getTrueBitIndexes().length;
+}
+
+/**
+ * Summary of the update built from these parts. Mirrors `toLightClientUpdateSummary`, which only
+ * reads these fields, so that a summary can be computed without the next sync committee.
+ */
+function summarizeUpdate(
+  syncAggregate: altair.SyncAggregate,
+  signatureSlot: Slot,
+  attestedHeader: LightClientHeader,
+  nextSyncCommitteeBranch: Uint8Array[],
+  finalizedHeader: LightClientHeader,
+  finalityBranch: Uint8Array[]
+): LightClientUpdateSummary {
+  return {
+    activeParticipants: sumBits(syncAggregate.syncCommitteeBits),
+    attestedHeaderSlot: attestedHeader.beacon.slot,
+    signatureSlot,
+    finalizedHeaderSlot: finalizedHeader.beacon.slot,
+    isSyncCommitteeUpdate: nextSyncCommitteeBranch.some((node) => !byteArrayEquals(node, ZERO_HASH)),
+    isFinalityUpdate: finalityBranch.some((node) => !byteArrayEquals(node, ZERO_HASH)),
+  };
 }
 
 export function blockToLightClientHeader(fork: ForkName, block: BeaconBlock<ForkPostAltair>): LightClientHeader {
