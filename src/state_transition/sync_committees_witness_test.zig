@@ -90,131 +90,65 @@ const ProofFixture = struct {
     }
 };
 
-test "getSyncCommitteesWitness: SyncCommittees proof" {
+test "getSyncCommitteesWitness: Altair and Electra SyncCommittees, current, and next proofs" {
     const TestCase = struct {
         fork_seq: ForkSeq,
         num_witness: u8,
         sync_committees_gindex: usize,
+        current_gindex: usize,
+        next_gindex: usize,
     };
 
-    const test_cases: [2]TestCase = .{
+    const test_cases = [_]TestCase{
         .{
             .fork_seq = .altair,
             .num_witness = NUM_WITNESS,
             .sync_committees_gindex = 27,
+            .current_gindex = 54,
+            .next_gindex = 55,
         },
         .{
             .fork_seq = .electra,
             .num_witness = NUM_WITNESS_ELECTRA,
             .sync_committees_gindex = 43,
+            .current_gindex = 86,
+            .next_gindex = 87,
         },
     };
 
-    for (test_cases) |tc| {
+    inline for (test_cases) |tc| {
         var fixture: ProofFixture = undefined;
         try fixture.init(tc.fork_seq);
         defer fixture.deinit();
 
         var witness_data: SyncCommitteeWitness = undefined;
         try getSyncCommitteesWitness(tc.fork_seq, fixture.root_node, &fixture.pool, &witness_data);
-
-        var sync_committees_leaf: [32]u8 = undefined;
-        hashOne(&sync_committees_leaf, &witness_data.current_sync_committee_root, &witness_data.next_sync_committee_root);
-
         try std.testing.expectEqual(@as(u8, tc.num_witness), witness_data.witness_len);
         try std.testing.expectEqual(null, witness_data.gloas_branches);
 
-        const pos = fromGindex(tc.sync_committees_gindex);
-        const proof = packProof(witness_data.witness());
-        try std.testing.expect(verifyMerkleBranch(sync_committees_leaf, &proof, pos.depth, pos.index, fixture.state_root));
-    }
-}
+        var sync_committees_leaf: [32]u8 = undefined;
+        hashOne(&sync_committees_leaf, &witness_data.current_sync_committee_root, &witness_data.next_sync_committee_root);
+        const combined_pos = fromGindex(tc.sync_committees_gindex);
+        const combined_proof = packProof(witness_data.witness());
+        try std.testing.expect(verifyMerkleBranch(sync_committees_leaf, &combined_proof, combined_pos.depth, combined_pos.index, fixture.state_root));
 
-test "getSyncCommitteesWitness: currentSyncCommittee proof" {
-    const TestCase = struct {
-        fork_seq: ForkSeq,
-        num_witness: u8,
-        current_sync_committee_gindex: usize,
-    };
-
-    const test_cases: [2]TestCase = .{
-        .{
-            .fork_seq = .altair,
-            .num_witness = NUM_WITNESS,
-            .current_sync_committee_gindex = 54,
-        },
-        .{
-            .fork_seq = .electra,
-            .num_witness = NUM_WITNESS_ELECTRA,
-            .current_sync_committee_gindex = 86,
-        },
-    };
-
-    inline for (test_cases) |tc| {
-        var fixture: ProofFixture = undefined;
-        try fixture.init(tc.fork_seq);
-        defer fixture.deinit();
-
-        var witness_data: SyncCommitteeWitness = undefined;
-        try getSyncCommitteesWitness(tc.fork_seq, fixture.root_node, &fixture.pool, &witness_data);
-
-        // currentSyncCommitteeBranch = [nextSyncCommitteeRoot, ...witness]
-        var branch_buf: [tc.num_witness + 1][32]u8 = undefined;
-        branch_buf[0] = witness_data.next_sync_committee_root;
-        for (witness_data.witness(), 0..) |w, i| branch_buf[1 + i] = w;
-
-        try std.testing.expectEqual(@as(u8, tc.num_witness), witness_data.witness_len);
-
+        var current_branch: [tc.num_witness + 1][32]u8 = undefined;
+        current_branch[0] = witness_data.next_sync_committee_root;
+        for (witness_data.witness(), 0..) |w, i| current_branch[1 + i] = w;
         var current_leaf: [32]u8 = undefined;
         try ct.altair.SyncCommittee.hashTreeRoot(&fixture.current_sync_committee, &current_leaf);
+        const current_pos = fromGindex(tc.current_gindex);
+        const current_proof = packProof(&current_branch);
+        try std.testing.expect(verifyMerkleBranch(current_leaf, &current_proof, current_pos.depth, current_pos.index, fixture.state_root));
 
-        const pos = fromGindex(tc.current_sync_committee_gindex);
-        const proof = packProof(&branch_buf);
-        try std.testing.expect(verifyMerkleBranch(current_leaf, &proof, pos.depth, pos.index, fixture.state_root));
-    }
-}
-
-test "getSyncCommitteesWitness: nextSyncCommittee proof" {
-    const TestCase = struct {
-        fork_seq: ForkSeq,
-        num_witness: u8,
-        next_sync_committee_gindex: usize,
-    };
-
-    const test_cases: [2]TestCase = .{
-        .{
-            .fork_seq = .altair,
-            .num_witness = NUM_WITNESS,
-            .next_sync_committee_gindex = 55,
-        },
-        .{
-            .fork_seq = .electra,
-            .num_witness = NUM_WITNESS_ELECTRA,
-            .next_sync_committee_gindex = 87,
-        },
-    };
-
-    inline for (test_cases) |tc| {
-        var fixture: ProofFixture = undefined;
-        try fixture.init(tc.fork_seq);
-        defer fixture.deinit();
-
-        var witness_data: SyncCommitteeWitness = undefined;
-        try getSyncCommitteesWitness(tc.fork_seq, fixture.root_node, &fixture.pool, &witness_data);
-
-        // nextSyncCommitteeBranch = [currentSyncCommitteeRoot, ...witness]
-        var branch_buf: [tc.num_witness + 1][32]u8 = undefined;
-        branch_buf[0] = witness_data.current_sync_committee_root;
-        for (witness_data.witness(), 0..) |w, i| branch_buf[1 + i] = w;
-
-        try std.testing.expectEqual(@as(u8, tc.num_witness), witness_data.witness_len);
-
+        var next_branch: [tc.num_witness + 1][32]u8 = undefined;
+        next_branch[0] = witness_data.current_sync_committee_root;
+        for (witness_data.witness(), 0..) |w, i| next_branch[1 + i] = w;
         var next_leaf: [32]u8 = undefined;
         try ct.altair.SyncCommittee.hashTreeRoot(&fixture.next_sync_committee, &next_leaf);
-
-        const pos = fromGindex(tc.next_sync_committee_gindex);
-        const proof = packProof(&branch_buf);
-        try std.testing.expect(verifyMerkleBranch(next_leaf, &proof, pos.depth, pos.index, fixture.state_root));
+        const next_pos = fromGindex(tc.next_gindex);
+        const next_proof = packProof(&next_branch);
+        try std.testing.expect(verifyMerkleBranch(next_leaf, &next_proof, next_pos.depth, next_pos.index, fixture.state_root));
     }
 }
 

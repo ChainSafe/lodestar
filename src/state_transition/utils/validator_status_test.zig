@@ -28,89 +28,62 @@ fn makeValidator(
     };
 }
 
-test "getValidatorStatus - pending_initialized" {
-    // activation_epoch > current_epoch AND activation_eligibility_epoch == FAR_FUTURE
-    const v = makeValidator(constants.FAR_FUTURE_EPOCH, constants.FAR_FUTURE_EPOCH, constants.FAR_FUTURE_EPOCH, constants.FAR_FUTURE_EPOCH, false, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.pending_initialized, getValidatorStatus(&v, 32_000_000_000, 100));
+test "getValidatorStatus covers all lifecycle states" {
+    const far = constants.FAR_FUTURE_EPOCH;
+    const full_balance: u64 = 32_000_000_000;
+    const cases = [_]struct {
+        expected: ValidatorStatus,
+        balance: u64,
+        validator: Validator.Type,
+    }{
+        .{ .expected = .pending_initialized, .balance = full_balance, .validator = makeValidator(far, far, far, far, false, full_balance) },
+        .{ .expected = .pending_queued, .balance = full_balance, .validator = makeValidator(50, far, far, far, false, full_balance) },
+        .{ .expected = .active_ongoing, .balance = full_balance, .validator = makeValidator(10, 20, far, far, false, full_balance) },
+        .{ .expected = .active_exiting, .balance = full_balance, .validator = makeValidator(10, 20, 200, 300, false, full_balance) },
+        .{ .expected = .active_slashed, .balance = full_balance, .validator = makeValidator(10, 20, 200, 300, true, full_balance) },
+        .{ .expected = .exited_unslashed, .balance = full_balance, .validator = makeValidator(10, 20, 80, 200, false, full_balance) },
+        .{ .expected = .exited_slashed, .balance = full_balance, .validator = makeValidator(10, 20, 80, 200, true, full_balance) },
+        // withdrawal_possible vs withdrawal_done is decided by balance, not effective_balance.
+        .{ .expected = .withdrawal_possible, .balance = 1_000_000_000, .validator = makeValidator(10, 20, 80, 90, false, 0) },
+        .{ .expected = .withdrawal_done, .balance = 0, .validator = makeValidator(10, 20, 80, 90, false, full_balance) },
+    };
+
+    for (cases) |tc| {
+        try testing.expectEqual(tc.expected, getValidatorStatus(&tc.validator, tc.balance, 100));
+    }
 }
 
-test "getValidatorStatus - pending_queued" {
-    // activation_epoch > current_epoch AND activation_eligibility_epoch < FAR_FUTURE
-    const v = makeValidator(50, constants.FAR_FUTURE_EPOCH, constants.FAR_FUTURE_EPOCH, constants.FAR_FUTURE_EPOCH, false, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.pending_queued, getValidatorStatus(&v, 32_000_000_000, 100));
-}
-
-test "getValidatorStatus - active_ongoing" {
-    // activation_epoch <= current_epoch < exit_epoch AND exit_epoch == FAR_FUTURE
-    const v = makeValidator(10, 20, constants.FAR_FUTURE_EPOCH, constants.FAR_FUTURE_EPOCH, false, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.active_ongoing, getValidatorStatus(&v, 32_000_000_000, 100));
-}
-
-test "getValidatorStatus - active_exiting" {
-    // activation_epoch <= current_epoch < exit_epoch AND exit_epoch < FAR_FUTURE AND NOT slashed
-    const v = makeValidator(10, 20, 200, 300, false, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.active_exiting, getValidatorStatus(&v, 32_000_000_000, 100));
-}
-
-test "getValidatorStatus - active_slashed" {
-    // activation_epoch <= current_epoch < exit_epoch AND exit_epoch < FAR_FUTURE AND slashed
-    const v = makeValidator(10, 20, 200, 300, true, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.active_slashed, getValidatorStatus(&v, 32_000_000_000, 100));
-}
-
-test "getValidatorStatus - exited_unslashed" {
-    // exit_epoch <= current_epoch < withdrawable_epoch AND NOT slashed
-    const v = makeValidator(10, 20, 80, 200, false, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.exited_unslashed, getValidatorStatus(&v, 32_000_000_000, 100));
-}
-
-test "getValidatorStatus - exited_slashed" {
-    // exit_epoch <= current_epoch < withdrawable_epoch AND slashed
-    const v = makeValidator(10, 20, 80, 200, true, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.exited_slashed, getValidatorStatus(&v, 32_000_000_000, 100));
-}
-
-test "getValidatorStatus - withdrawal_possible" {
-    // withdrawable_epoch <= current_epoch AND balance != 0
-    const v = makeValidator(10, 20, 80, 90, false, 0);
-    try testing.expectEqual(ValidatorStatus.withdrawal_possible, getValidatorStatus(&v, 1_000_000_000, 100));
-}
-
-test "getValidatorStatus - withdrawal_done" {
-    // withdrawable_epoch <= current_epoch AND balance == 0
-    const v = makeValidator(10, 20, 80, 90, false, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.withdrawal_done, getValidatorStatus(&v, 0, 100));
-}
-
-test "ValidatorStatus.toString" {
+test "ValidatorStatus string conversion and category matching" {
     try testing.expectEqualStrings("active_ongoing", ValidatorStatus.active_ongoing.toString());
     try testing.expectEqualStrings("pending_initialized", ValidatorStatus.pending_initialized.toString());
     try testing.expectEqualStrings("withdrawal_done", ValidatorStatus.withdrawal_done.toString());
-}
 
-test "ValidatorStatus.fromString" {
     try testing.expectEqual(ValidatorStatus.active_ongoing, ValidatorStatus.fromString("active_ongoing"));
     try testing.expectEqual(ValidatorStatus.exited_slashed, ValidatorStatus.fromString("exited_slashed"));
     try testing.expectEqual(@as(?ValidatorStatus, null), ValidatorStatus.fromString("invalid_status"));
-}
 
-test "ValidatorStatus.matchesCategory" {
-    try testing.expect(ValidatorStatus.pending_initialized.matchesCategory("pending"));
-    try testing.expect(ValidatorStatus.pending_queued.matchesCategory("pending"));
-    try testing.expect(!ValidatorStatus.active_ongoing.matchesCategory("pending"));
+    const category_cases = [_]struct {
+        status: ValidatorStatus,
+        category: []const u8,
+        expected: bool,
+    }{
+        .{ .status = .pending_initialized, .category = "pending", .expected = true },
+        .{ .status = .pending_queued, .category = "pending", .expected = true },
+        .{ .status = .active_ongoing, .category = "pending", .expected = false },
+        .{ .status = .active_ongoing, .category = "active", .expected = true },
+        .{ .status = .active_exiting, .category = "active", .expected = true },
+        .{ .status = .active_slashed, .category = "active", .expected = true },
+        .{ .status = .exited_unslashed, .category = "active", .expected = false },
+        .{ .status = .exited_unslashed, .category = "exited", .expected = true },
+        .{ .status = .exited_slashed, .category = "exited", .expected = true },
+        .{ .status = .withdrawal_possible, .category = "exited", .expected = false },
+        .{ .status = .withdrawal_possible, .category = "withdrawal", .expected = true },
+        .{ .status = .withdrawal_done, .category = "withdrawal", .expected = true },
+        .{ .status = .active_ongoing, .category = "withdrawal", .expected = false },
+        .{ .status = .active_ongoing, .category = "unknown_category", .expected = false },
+    };
 
-    try testing.expect(ValidatorStatus.active_ongoing.matchesCategory("active"));
-    try testing.expect(ValidatorStatus.active_exiting.matchesCategory("active"));
-    try testing.expect(ValidatorStatus.active_slashed.matchesCategory("active"));
-    try testing.expect(!ValidatorStatus.exited_unslashed.matchesCategory("active"));
-
-    try testing.expect(ValidatorStatus.exited_unslashed.matchesCategory("exited"));
-    try testing.expect(ValidatorStatus.exited_slashed.matchesCategory("exited"));
-    try testing.expect(!ValidatorStatus.withdrawal_possible.matchesCategory("exited"));
-
-    try testing.expect(ValidatorStatus.withdrawal_possible.matchesCategory("withdrawal"));
-    try testing.expect(ValidatorStatus.withdrawal_done.matchesCategory("withdrawal"));
-    try testing.expect(!ValidatorStatus.active_ongoing.matchesCategory("withdrawal"));
-
-    try testing.expect(!ValidatorStatus.active_ongoing.matchesCategory("unknown_category"));
+    for (category_cases) |tc| {
+        try testing.expectEqual(tc.expected, tc.status.matchesCategory(tc.category));
+    }
 }

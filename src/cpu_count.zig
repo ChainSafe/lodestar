@@ -377,38 +377,34 @@ const sample_v2_good_max = "600000 100000\n";
 const sample_v2_ceil_max = "150000 100000\n";
 const sample_v2_zero_max = "600000 0\n";
 
-test "parseCpuMaxV2" {
-    const cases = .{
+test "parseCpuMaxV2 and parseCpuV1" {
+    const v2_cases = .{
         .{ "200000 100000", @as(?usize, 2) },
-        .{ "150000 100000", @as(?usize, 2) }, // rounds up
-        .{ "200000 100000\n", @as(?usize, 2) }, // trailing newline tolerated
+        .{ "150000 100000", @as(?usize, 2) },
+        .{ "200000 100000\n", @as(?usize, 2) },
         .{ "600000 100000", @as(?usize, 6) },
-        .{ "max 100000", @as(?usize, null) }, // unlimited
+        .{ "max 100000", @as(?usize, null) },
     };
-    inline for (cases) |c| {
+    inline for (v2_cases) |c| {
         try std.testing.expectEqual(c[1], try parseCpuMaxV2(c[0]));
     }
-    try std.testing.expectError(error.Malformed, parseCpuMaxV2("100000 0")); // zero period
-    try std.testing.expectError(error.Malformed, parseCpuMaxV2("0 100000")); // zero quota
-    try std.testing.expectError(error.Malformed, parseCpuMaxV2("100000")); // missing period
-    try std.testing.expectError(error.InvalidCharacter, parseCpuMaxV2("abc 100000")); // garbage
-}
-test "parseCpuMaxV2: huge quota does not overflow" {
     try std.testing.expect((try parseCpuMaxV2("18446744073709551615 2")) != null);
-}
+    try std.testing.expectError(error.Malformed, parseCpuMaxV2("100000 0"));
+    try std.testing.expectError(error.Malformed, parseCpuMaxV2("0 100000"));
+    try std.testing.expectError(error.Malformed, parseCpuMaxV2("100000"));
+    try std.testing.expectError(error.InvalidCharacter, parseCpuMaxV2("abc 100000"));
 
-test "parseCpuV1" {
-    const cases = .{
+    const v1_cases = .{
         .{ "200000", "100000", @as(?usize, 2) },
-        .{ "150000\n", "100000\n", @as(?usize, 2) }, // rounds up + trims
+        .{ "150000\n", "100000\n", @as(?usize, 2) },
         .{ "600000", "100000", @as(?usize, 6) },
-        .{ "-1", "100000", @as(?usize, null) }, // unlimited
+        .{ "-1", "100000", @as(?usize, null) },
     };
-    inline for (cases) |c| {
+    inline for (v1_cases) |c| {
         try std.testing.expectEqual(c[2], try parseCpuV1(c[0], c[1]));
     }
-    try std.testing.expectError(error.Malformed, parseCpuV1("100000", "0")); // zero period
-    try std.testing.expectError(error.InvalidCharacter, parseCpuV1("abc", "100000")); // garbage
+    try std.testing.expectError(error.Malformed, parseCpuV1("100000", "0"));
+    try std.testing.expectError(error.InvalidCharacter, parseCpuV1("abc", "100000"));
 }
 
 fn expectSubsys(got: ?Subsys, version: ?CgroupVersion, base: []const u8) !void {
@@ -421,25 +417,23 @@ fn expectSubsys(got: ?Subsys, version: ?CgroupVersion, base: []const u8) !void {
     }
 }
 
-test "Subsys.parseLine" {
+test "Subsys.parseLine and load" {
     try expectSubsys(Subsys.parseLine("11:cpu,cpuacct:/docker/01abcd"), .v1, "/docker/01abcd");
     try expectSubsys(Subsys.parseLine("0::/foo"), .v2, "/foo");
-    try expectSubsys(Subsys.parseLine("5:memory:/foo"), null, ""); // no cpu controller
-    try expectSubsys(Subsys.parseLine("11:cpu,cpuacct:/a:b"), .v1, "/a:b"); // ':' in path
+    try expectSubsys(Subsys.parseLine("5:memory:/foo"), null, "");
+    try expectSubsys(Subsys.parseLine("11:cpu,cpuacct:/a:b"), .v1, "/a:b");
     try expectSubsys(
         Subsys.parseLine("0::/kubepods-besteffort-pod1.slice:cri-containerd:abc"),
         .v2,
         "/kubepods-besteffort-pod1.slice:cri-containerd:abc",
     );
-    try expectSubsys(Subsys.parseLine("11:cpu"), null, ""); // no path field
-}
-test "Subsys.load" {
-    // v1 trumps v2.
+    try expectSubsys(Subsys.parseLine("11:cpu"), null, "");
+
     try expectSubsys(Subsys.load("0::/v2path\n11:cpu,cpuacct:/v1path"), .v1, "/v1path");
     try expectSubsys(Subsys.load("12:cpuset:/\n0::/unified"), .v2, "/unified");
     try expectSubsys(Subsys.load(sample_v1_cgroup), .v1, "/");
     try expectSubsys(Subsys.load(sample_v2_cgroup), .v2, "/");
-    try expectSubsys(Subsys.load(sample_v2_cgroup_multi), .v1, "/"); // v1 wins
+    try expectSubsys(Subsys.load(sample_v2_cgroup_multi), .v1, "/");
 }
 
 fn expectMount(
@@ -458,33 +452,24 @@ fn expectMount(
     }
 }
 
-test "MountInfo.parseLine" {
+test "MountInfo.parseLine and load" {
     try expectMount(MountInfo.parseLine(mnt_v1), .v1, "/", cpu_mount);
     try expectMount(MountInfo.parseLine(mnt_v1_zero_opt), .v1, "/", cpu_mount);
     try expectMount(MountInfo.parseLine(mnt_v1_multi_opt), .v1, "/", cpu_mount);
-    try expectMount(MountInfo.parseLine(mnt_v1_no_cpu), null, "", ""); // no cpu super-opt
+    try expectMount(MountInfo.parseLine(mnt_v1_no_cpu), null, "", "");
     try expectMount(MountInfo.parseLine(mnt_v2), .v2, "/", "/sys/fs/cgroup");
-}
-test "MountInfo.load" {
-    try expectMount(
-        MountInfo.load(mnt_v1_no_cpu ++ "\n" ++ mnt_v2, .v2),
-        .v2,
-        "/",
-        "/sys/fs/cgroup",
-    );
+    try expectMount(MountInfo.parseLine("1 2 0:3 / /mnt rw,relatime"), null, "", "");
+    try expectMount(MountInfo.parseLine("1 2 0:3"), null, "", "");
+    try expectMount(MountInfo.parseLine("1 2 0:3 / /mnt rw -"), null, "", "");
+
+    try expectMount(MountInfo.load(mnt_v1_no_cpu ++ "\n" ++ mnt_v2, .v2), .v2, "/", "/sys/fs/cgroup");
     const samples = .{ sample_v1_mountinfo, sample_v1_mountinfo_zero, sample_v1_mountinfo_multi };
     inline for (samples) |content| {
         try expectMount(MountInfo.load(content, .v1), .v1, "/", cpu_mount);
     }
     try expectMount(MountInfo.load(sample_v2_mountinfo, .v2), .v2, "/", "/sys/fs/cgroup");
-    // The version filter must pick past the other version's mount in either direction.
     try expectMount(MountInfo.load(sample_hybrid_mountinfo, .v1), .v1, "/", cpu_mount);
     try expectMount(MountInfo.load(sample_hybrid_mountinfo, .v2), .v2, "/", "/sys/fs/cgroup");
-}
-test "MountInfo.parseLine: structurally malformed lines" {
-    try expectMount(MountInfo.parseLine("1 2 0:3 / /mnt rw,relatime"), null, "", ""); // no "-"
-    try expectMount(MountInfo.parseLine("1 2 0:3"), null, "", ""); // truncated
-    try expectMount(MountInfo.parseLine("1 2 0:3 / /mnt rw -"), null, "", ""); // ends at "-"
 }
 
 fn expectTranslate(
@@ -503,215 +488,116 @@ fn expectTranslate(
     }
 }
 
-test "translate: mount path cases" {
+test "translate mount paths and buffer bounds" {
     try expectTranslate("/", "/sys/fs/cgroup/cpu", "/", "/sys/fs/cgroup/cpu");
-    try expectTranslate(
-        "/docker/01abcd",
-        "/sys/fs/cgroup/cpu",
-        "/docker/01abcd",
-        "/sys/fs/cgroup/cpu",
-    );
-    try expectTranslate(
-        "/docker/01abcd",
-        "/sys/fs/cgroup/cpu",
-        "/docker/01abcd/",
-        "/sys/fs/cgroup/cpu",
-    );
-    try expectTranslate(
-        "/docker/01abcd",
-        "/sys/fs/cgroup/cpu",
-        "/docker/01abcd/large",
-        "/sys/fs/cgroup/cpu/large",
-    );
+    try expectTranslate("/docker/01abcd", "/sys/fs/cgroup/cpu", "/docker/01abcd", "/sys/fs/cgroup/cpu");
+    try expectTranslate("/docker/01abcd", "/sys/fs/cgroup/cpu", "/docker/01abcd/", "/sys/fs/cgroup/cpu");
+    try expectTranslate("/docker/01abcd", "/sys/fs/cgroup/cpu", "/docker/01abcd/large", "/sys/fs/cgroup/cpu/large");
     try expectTranslate("/docker/01abcd", "/sys/fs/cgroup/cpu", "/", null);
     try expectTranslate("/docker/01abcd", "/sys/fs/cgroup/cpu", "/docker", null);
     try expectTranslate("/docker/01abcd", "/sys/fs/cgroup/cpu", "/elsewhere", null);
     try expectTranslate("/docker/01abcd", "/sys/fs/cgroup/cpu", "/docker/01abcd-other-dir", null);
-    try expectTranslate("/", "/sys/fs/cgroup", "/../foo", null); // outside cgroupns root
-}
-test "translate: out buffer too small" {
+    try expectTranslate("/", "/sys/fs/cgroup", "/../foo", null);
+
     var too_small_for_mount: [8]u8 = undefined;
     try std.testing.expect(translate("/", "/sys/fs/cgroup", "/", &too_small_for_mount) == null);
-
-    var too_small_for_component: [7]u8 = undefined; // "/sys" + "/abc" needs 8
+    var too_small_for_component: [7]u8 = undefined;
     try std.testing.expect(translate("/", "/sys", "/abc", &too_small_for_component) == null);
-
     var exact_fit: [8]u8 = undefined;
     try std.testing.expectEqualStrings("/sys/abc", translate("/", "/sys", "/abc", &exact_fit).?);
 }
 
-test "cpuQuotaFromDir: v2" {
-    const cases = .{
+test "cpuQuotaFromDir v1, v2, and missing file" {
+    inline for (.{
         .{ "200000 100000\n", @as(?usize, 2) },
         .{ sample_v2_good_max, @as(?usize, 6) },
         .{ sample_v2_ceil_max, @as(?usize, 2) },
-    };
-    inline for (cases) |c| {
+    }) |c| {
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
-
         try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cpu.max", .data = c[0] });
         try std.testing.expectEqual(c[1], try cpuQuotaFromDir(std.testing.io, tmp.dir, .v2));
     }
 
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cpu.max", .data = sample_v2_zero_max });
-    try std.testing.expectError(error.Malformed, cpuQuotaFromDir(std.testing.io, tmp.dir, .v2));
-}
-test "cpuQuotaFromDir: v1" {
-    const cases = .{
+    {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try std.testing.expectEqual(@as(?usize, null), try cpuQuotaFromDir(std.testing.io, tmp.dir, .v2));
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cpu.max", .data = sample_v2_zero_max });
+        try std.testing.expectError(error.Malformed, cpuQuotaFromDir(std.testing.io, tmp.dir, .v2));
+    }
+
+    inline for (.{
         .{ "300000\n", "100000\n", @as(?usize, 3) },
         .{ sample_v1_good_quota, sample_v1_good_period, @as(?usize, 6) },
         .{ sample_v1_ceil_quota, sample_v1_ceil_period, @as(?usize, 2) },
-    };
-    inline for (cases) |c| {
+    }) |c| {
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
-
         try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cpu.cfs_quota_us", .data = c[0] });
         try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cpu.cfs_period_us", .data = c[1] });
         try std.testing.expectEqual(c[2], try cpuQuotaFromDir(std.testing.io, tmp.dir, .v1));
     }
 
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(std.testing.io, .{
-        .sub_path = "cpu.cfs_quota_us",
-        .data = sample_v1_zero_quota,
-    });
-    try tmp.dir.writeFile(std.testing.io, .{
-        .sub_path = "cpu.cfs_period_us",
-        .data = sample_v1_zero_period,
-    });
-    try std.testing.expectError(error.Malformed, cpuQuotaFromDir(std.testing.io, tmp.dir, .v1));
-}
-test "cpuQuotaFromDir: missing file is no quota" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try std.testing.expectEqual(
-        @as(?usize, null),
-        try cpuQuotaFromDir(std.testing.io, tmp.dir, .v2),
-    );
+    {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cpu.cfs_quota_us", .data = sample_v1_zero_quota });
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cpu.cfs_period_us", .data = sample_v1_zero_period });
+        try std.testing.expectError(error.Malformed, cpuQuotaFromDir(std.testing.io, tmp.dir, .v1));
+    }
 }
 
-test "cpuQuotaChain: ancestor limit wins" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.createDirPath(std.testing.io, "cg/mid/leaf");
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cg/cpu.max", .data = "200000 100000\n" });
-    try tmp.dir.writeFile(std.testing.io, .{
-        .sub_path = "cg/mid/cpu.max",
-        .data = "max 100000\n",
-    });
-    try tmp.dir.writeFile(std.testing.io, .{
-        .sub_path = "cg/mid/leaf/cpu.max",
-        .data = "600000 100000\n",
-    });
-
-    try std.testing.expectEqual(
-        @as(?usize, 2),
-        try cpuQuotaChain(std.testing.io, tmp.dir, "cg/mid/leaf", "cg".len, .v2),
-    );
-}
-test "cpuQuotaChain: leaf limit wins" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.createDirPath(std.testing.io, "cg/leaf");
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cg/cpu.max", .data = "600000 100000\n" });
-    try tmp.dir.writeFile(std.testing.io, .{
-        .sub_path = "cg/leaf/cpu.max",
-        .data = "200000 100000\n",
-    });
-
-    try std.testing.expectEqual(
-        @as(?usize, 2),
-        try cpuQuotaChain(std.testing.io, tmp.dir, "cg/leaf", "cg".len, .v2),
-    );
-}
-test "cpuQuotaChain: v1 unlimited leaf, limited ancestor" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.createDirPath(std.testing.io, "cg/leaf");
-    try tmp.dir.writeFile(std.testing.io, .{
-        .sub_path = "cg/cpu.cfs_quota_us",
-        .data = "300000\n",
-    });
-    try tmp.dir.writeFile(std.testing.io, .{
-        .sub_path = "cg/cpu.cfs_period_us",
-        .data = "100000\n",
-    });
-    try tmp.dir.writeFile(std.testing.io, .{
-        .sub_path = "cg/leaf/cpu.cfs_quota_us",
-        .data = "-1\n",
-    });
-    try tmp.dir.writeFile(std.testing.io, .{
-        .sub_path = "cg/leaf/cpu.cfs_period_us",
-        .data = "100000\n",
-    });
-
-    try std.testing.expectEqual(
-        @as(?usize, 3),
-        try cpuQuotaChain(std.testing.io, tmp.dir, "cg/leaf", "cg".len, .v1),
-    );
-}
-test "cpuQuotaChain: no quota anywhere is null" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.createDirPath(std.testing.io, "cg/leaf");
-    try std.testing.expectEqual(
-        @as(?usize, null),
-        try cpuQuotaChain(std.testing.io, tmp.dir, "cg/leaf", "cg".len, .v2),
-    );
-}
-test "cpuQuotaChain: missing leaf dir errors" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try std.testing.expectError(
-        error.FileNotFound,
-        cpuQuotaChain(std.testing.io, tmp.dir, "nope", "nope".len, .v2),
-    );
+test "cpuQuotaChain hierarchy resolution" {
+    {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.createDirPath(std.testing.io, "cg/mid/leaf");
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cg/cpu.max", .data = "200000 100000\n" });
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cg/mid/cpu.max", .data = "max 100000\n" });
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cg/mid/leaf/cpu.max", .data = "600000 100000\n" });
+        try std.testing.expectEqual(@as(?usize, 2), try cpuQuotaChain(std.testing.io, tmp.dir, "cg/mid/leaf", "cg".len, .v2));
+    }
+    {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.createDirPath(std.testing.io, "cg/leaf");
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cg/cpu.max", .data = "600000 100000\n" });
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cg/leaf/cpu.max", .data = "200000 100000\n" });
+        try std.testing.expectEqual(@as(?usize, 2), try cpuQuotaChain(std.testing.io, tmp.dir, "cg/leaf", "cg".len, .v2));
+    }
+    {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.createDirPath(std.testing.io, "cg/leaf");
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cg/cpu.cfs_quota_us", .data = "300000\n" });
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cg/cpu.cfs_period_us", .data = "100000\n" });
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cg/leaf/cpu.cfs_quota_us", .data = "-1\n" });
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cg/leaf/cpu.cfs_period_us", .data = "100000\n" });
+        try std.testing.expectEqual(@as(?usize, 3), try cpuQuotaChain(std.testing.io, tmp.dir, "cg/leaf", "cg".len, .v1));
+    }
+    {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.createDirPath(std.testing.io, "cg/leaf");
+        try std.testing.expectEqual(@as(?usize, null), try cpuQuotaChain(std.testing.io, tmp.dir, "cg/leaf", "cg".len, .v2));
+        try std.testing.expectError(error.FileNotFound, cpuQuotaChain(std.testing.io, tmp.dir, "nope", "nope".len, .v2));
+    }
 }
 
-test "readProcFile: streams a size-unknown file fully" {
+test "readProcFile and getNumCpus" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "f", .data = "11:cpu:/\n" });
-
-    const got =
-        try readProcFile(std.testing.allocator, std.testing.io, tmp.dir, "f", .limited(1 << 20));
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "small", .data = "11:cpu:/\n" });
+    const got = try readProcFile(std.testing.allocator, std.testing.io, tmp.dir, "small", .limited(1 << 20));
     defer std.testing.allocator.free(got);
-
     try std.testing.expectEqualStrings("11:cpu:/\n", got);
-}
-test "readProcFile: errors past limit" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
 
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "f", .data = &@as([(100 * 1024)]u8, @splat('a')) });
-    try std.testing.expectError(
-        error.StreamTooLong,
-        readProcFile(std.testing.allocator, std.testing.io, tmp.dir, "f", .limited(64 * 1024)),
-    );
-}
-test "readProcFile: missing file errors" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "big", .data = &@as([(100 * 1024)]u8, @splat('a')) });
+    try std.testing.expectError(error.StreamTooLong, readProcFile(std.testing.allocator, std.testing.io, tmp.dir, "big", .limited(64 * 1024)));
+    try std.testing.expectError(error.FileNotFound, readProcFile(std.testing.allocator, std.testing.io, tmp.dir, "nope", .limited(1 << 20)));
 
-    try std.testing.expectError(
-        error.FileNotFound,
-        readProcFile(std.testing.allocator, std.testing.io, tmp.dir, "nope", .limited(1 << 20)),
-    );
-}
-
-test "getNumCpus: at least 1" {
     const n = try getNumCpus(std.testing.allocator, std.testing.io);
     try std.testing.expect(n >= 1);
 }

@@ -628,119 +628,57 @@ test "computeSyncCommitteeIndicesInto allocates only shuffle scratch from its al
     }
 }
 
-test "getCommitteeIndices rejects empty active indices" {
+test "getCommitteeIndices rejects invalid inputs" {
     var out: [1]u32 = undefined;
     const seed = @as([SEED_SIZE]u8, @splat(1));
-    const active_indices = [_]u32{};
-    const increments = [_]u16{};
+    const cases = [_]struct {
+        active_indices: []const u32,
+        increments: []const u16,
+        increment_size: i64,
+        expected: anyerror,
+    }{
+        .{ .active_indices = &.{}, .increments = &.{}, .increment_size = EFFECTIVE_BALANCE_INCREMENT, .expected = error.EmptyActiveIndices },
+        .{ .active_indices = &.{0}, .increments = &.{32}, .increment_size = 0, .expected = error.InvalidEffectiveBalanceIncrement },
+        .{ .active_indices = &.{5}, .increments = &.{32}, .increment_size = EFFECTIVE_BALANCE_INCREMENT, .expected = error.EffectiveBalanceIncrementsOutOfBounds },
+    };
 
-    try std.testing.expectError(error.EmptyActiveIndices, shuffle.getCommitteeIndices(
-        seed[0..],
-        active_indices[0..],
-        increments[0..],
-        .one,
-        MAX_EFFECTIVE_BALANCE,
-        EFFECTIVE_BALANCE_INCREMENT,
-        90,
-        &out,
-    ));
+    for (cases) |tc| {
+        try std.testing.expectError(tc.expected, shuffle.getCommitteeIndices(
+            seed[0..],
+            tc.active_indices,
+            tc.increments,
+            .one,
+            MAX_EFFECTIVE_BALANCE,
+            tc.increment_size,
+            90,
+            &out,
+        ));
+    }
 }
 
-test "getCommitteeIndices rejects zero effective balance increment" {
-    var out: [1]u32 = undefined;
-    const seed = @as([SEED_SIZE]u8, @splat(1));
-    const active_indices = [_]u32{0};
-    const increments = [_]u16{32};
-
-    try std.testing.expectError(error.InvalidEffectiveBalanceIncrement, shuffle.getCommitteeIndices(
-        seed[0..],
-        active_indices[0..],
-        increments[0..],
-        .one,
-        MAX_EFFECTIVE_BALANCE,
-        0,
-        90,
-        &out,
-    ));
-}
-
-test "getCommitteeIndices rejects out-of-bounds candidate index" {
-    var out: [1]u32 = undefined;
-    const seed = @as([SEED_SIZE]u8, @splat(1));
-    // a single active index >= effective_balance_increments.len (1) triggers
-    // the out-of-bounds lookup on the very first candidate.
-    const active_indices = [_]u32{5};
-    const increments = [_]u16{32};
-
-    try std.testing.expectError(error.EffectiveBalanceIncrementsOutOfBounds, shuffle.getCommitteeIndices(
-        seed[0..],
-        active_indices[0..],
-        increments[0..],
-        .one,
-        MAX_EFFECTIVE_BALANCE,
-        EFFECTIVE_BALANCE_INCREMENT,
-        90,
-        &out,
-    ));
-}
-
-test "computePtcIndices matches naive reference vector" {
+test "computePtcIndices and computePtcIndicesForEpoch match reference vectors and agree per slot" {
     const allocator = std.testing.allocator;
     const seed = @as([SEED_SIZE]u8, @splat(1));
-    const data = testBalances(100);
+    const data100 = testBalances(100);
 
-    const result = try allocator.alloc(u32, 32);
-    defer allocator.free(result);
+    const ptc_result = try allocator.alloc(u32, 32);
+    defer allocator.free(ptc_result);
     try shuffle.computePtcIndicesInto(
         seed[0..],
-        data.indices[0..],
-        data.increments[0..],
+        data100.indices[0..],
+        data100.increments[0..],
         MAX_EFFECTIVE_BALANCE_ELECTRA,
         EFFECTIVE_BALANCE_INCREMENT,
-        result,
+        ptc_result,
     );
-
-    // generated with the naive lodestar PTC sampler ported in
-    // https://github.com/ChainSafe/swap-or-not-shuffle/pull/24
-    const expected = [_]u32{
+    const expected_single = [_]u32{
         4,  8,  9,  15, 20, 22, 30, 31, 32, 35, 38, 41, 42, 44, 45, 46,
         49, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 78, 81, 83, 84,
     };
-    try std.testing.expectEqualSlices(u32, expected[0..], result);
-}
+    try std.testing.expectEqualSlices(u32, expected_single[0..], ptc_result);
 
-test "computePtcIndicesForEpoch matches naive reference vector" {
-    const allocator = std.testing.allocator;
     const epoch_seed = @as([SEED_SIZE]u8, @splat(2));
-    const data = testBalances(80);
-    const slot_offsets = [_]u32{ 0, 20, 40, 60, 80 };
-
-    const result = try allocator.alloc(u32, 4 * 8);
-    defer allocator.free(result);
-    try shuffle.computePtcIndicesForEpochInto(
-        epoch_seed[0..],
-        5,
-        4,
-        data.indices[0..],
-        slot_offsets[0..],
-        data.increments[0..],
-        8,
-        MAX_EFFECTIVE_BALANCE_ELECTRA,
-        EFFECTIVE_BALANCE_INCREMENT,
-        result,
-    );
-
-    const expected = [_]u32{
-        8,  9,  10, 15, 16, 14, 16, 4,  21, 26, 27, 28, 29, 30, 31, 35,
-        40, 42, 44, 45, 46, 47, 48, 49, 60, 62, 63, 68, 76, 60, 62, 63,
-    };
-    try std.testing.expectEqualSlices(u32, expected[0..], result);
-}
-
-test "computePtcIndicesForEpoch slots agree with computePtcIndices" {
-    const allocator = std.testing.allocator;
-    const epoch_seed = @as([SEED_SIZE]u8, @splat(2));
-    const data = testBalances(80);
+    const data80 = testBalances(80);
     const slot_offsets = [_]u32{ 0, 20, 40, 60, 80 };
     const start_slot = 5;
     const ptc_size = 8;
@@ -751,14 +689,20 @@ test "computePtcIndicesForEpoch slots agree with computePtcIndices" {
         epoch_seed[0..],
         start_slot,
         4,
-        data.indices[0..],
+        data80.indices[0..],
         slot_offsets[0..],
-        data.increments[0..],
+        data80.increments[0..],
         ptc_size,
         MAX_EFFECTIVE_BALANCE_ELECTRA,
         EFFECTIVE_BALANCE_INCREMENT,
         epoch_result,
     );
+
+    const expected_epoch = [_]u32{
+        8,  9,  10, 15, 16, 14, 16, 4,  21, 26, 27, 28, 29, 30, 31, 35,
+        40, 42, 44, 45, 46, 47, 48, 49, 60, 62, 63, 68, 76, 60, 62, 63,
+    };
+    try std.testing.expectEqualSlices(u32, expected_epoch[0..], epoch_result);
 
     const Sha256 = std.crypto.hash.sha2.Sha256;
     for (0..4) |slot| {
@@ -772,8 +716,8 @@ test "computePtcIndicesForEpoch slots agree with computePtcIndices" {
         defer allocator.free(slot_result);
         try shuffle.computePtcIndicesInto(
             slot_seed[0..],
-            data.indices[slot_offsets[slot]..slot_offsets[slot + 1]],
-            data.increments[0..],
+            data80.indices[slot_offsets[slot]..slot_offsets[slot + 1]],
+            data80.increments[0..],
             MAX_EFFECTIVE_BALANCE_ELECTRA,
             EFFECTIVE_BALANCE_INCREMENT,
             slot_result,
@@ -782,7 +726,7 @@ test "computePtcIndicesForEpoch slots agree with computePtcIndices" {
     }
 }
 
-test "computePtcIndicesInto rejects invalid inputs gracefully" {
+test "computePtcIndicesInto and computePtcIndicesForEpochInto reject invalid inputs gracefully" {
     const good_seed = @as([SEED_SIZE]u8, @splat(1));
     const bad_seed = @as([31]u8, @splat(1));
     const data = testBalances(10);
@@ -796,7 +740,6 @@ test "computePtcIndicesInto rejects invalid inputs gracefully" {
         EFFECTIVE_BALANCE_INCREMENT,
         out[0..],
     ));
-
     try std.testing.expectError(error.EmptyActiveIndices, shuffle.computePtcIndicesInto(
         good_seed[0..],
         &[_]u32{},
@@ -805,7 +748,6 @@ test "computePtcIndicesInto rejects invalid inputs gracefully" {
         EFFECTIVE_BALANCE_INCREMENT,
         out[0..],
     ));
-
     try std.testing.expectError(error.InvalidEffectiveBalanceIncrement, shuffle.computePtcIndicesInto(
         good_seed[0..],
         data.indices[0..],
@@ -814,8 +756,6 @@ test "computePtcIndicesInto rejects invalid inputs gracefully" {
         0,
         out[0..],
     ));
-
-    // candidate index beyond the increments slice
     const oob_indices = [_]u32{99};
     const short_increments = [_]u16{32};
     try std.testing.expectError(error.EffectiveBalanceIncrementsOutOfBounds, shuffle.computePtcIndicesInto(
@@ -826,8 +766,6 @@ test "computePtcIndicesInto rejects invalid inputs gracefully" {
         EFFECTIVE_BALANCE_INCREMENT,
         out[0..],
     ));
-
-    // an empty `out` is a no-op where the reference would loop forever
     try shuffle.computePtcIndicesInto(
         good_seed[0..],
         data.indices[0..],
@@ -836,56 +774,45 @@ test "computePtcIndicesInto rejects invalid inputs gracefully" {
         EFFECTIVE_BALANCE_INCREMENT,
         out[0..0],
     );
-}
 
-test "computePtcIndicesForEpochInto rejects invalid inputs gracefully" {
     const epoch_seed = @as([SEED_SIZE]u8, @splat(2));
-    const data = testBalances(80);
-    var out: [4 * 8]u32 = undefined;
-
-    // too few offsets for the slot count
-    const short_offsets = [_]u32{ 0, 20 };
+    const data80 = testBalances(80);
+    var epoch_out: [4 * 8]u32 = undefined;
     try std.testing.expectError(error.InvalidSlotOffsets, shuffle.computePtcIndicesForEpochInto(
         epoch_seed[0..],
         0,
         4,
-        data.indices[0..],
-        short_offsets[0..],
-        data.increments[0..],
+        data80.indices[0..],
+        &[_]u32{ 0, 20 },
+        data80.increments[0..],
         8,
         MAX_EFFECTIVE_BALANCE_ELECTRA,
         EFFECTIVE_BALANCE_INCREMENT,
-        out[0..],
+        epoch_out[0..],
     ));
-
-    // offsets beyond the shuffling length
-    const oob_offsets = [_]u32{ 0, 20, 40, 60, 999 };
     try std.testing.expectError(error.InvalidSlotOffsets, shuffle.computePtcIndicesForEpochInto(
         epoch_seed[0..],
         0,
         4,
-        data.indices[0..],
-        oob_offsets[0..],
-        data.increments[0..],
+        data80.indices[0..],
+        &[_]u32{ 0, 20, 40, 60, 999 },
+        data80.increments[0..],
         8,
         MAX_EFFECTIVE_BALANCE_ELECTRA,
         EFFECTIVE_BALANCE_INCREMENT,
-        out[0..],
+        epoch_out[0..],
     ));
-
-    // out length must match slots_per_epoch * ptc_size
-    const good_offsets = [_]u32{ 0, 20, 40, 60, 80 };
     try std.testing.expectError(error.InvalidOutputLength, shuffle.computePtcIndicesForEpochInto(
         epoch_seed[0..],
         0,
         4,
-        data.indices[0..],
-        good_offsets[0..],
-        data.increments[0..],
+        data80.indices[0..],
+        &[_]u32{ 0, 20, 40, 60, 80 },
+        data80.increments[0..],
         8,
         MAX_EFFECTIVE_BALANCE_ELECTRA,
         EFFECTIVE_BALANCE_INCREMENT,
-        out[0 .. out.len - 1],
+        epoch_out[0 .. epoch_out.len - 1],
     ));
 }
 
