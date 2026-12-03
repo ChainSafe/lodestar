@@ -81,7 +81,7 @@ pub const Inspector = struct {
                     while (try ids.next()) |id| {
                         if (!segment) {
                             others += 1;
-                        } else if (control.readOffer(object_type, id) != null) {
+                        } else if (control.readOffer(id) != null) {
                             self.offers += 1;
                             ours += 1;
                         } else return error.NotAnOffer;
@@ -93,7 +93,7 @@ pub const Inspector = struct {
                     while (try ids.next()) |id| {
                         if (id.len == 20) {
                             others += 1;
-                        } else if (control.readWant(object_type, id, 0) != null and id.len == control.want_bytes) {
+                        } else if (control.readWant(id, 0) != null and id.len == control.want_bytes) {
                             self.wants += 1;
                             ours += 1;
                         } else return error.NotAWant;
@@ -104,7 +104,7 @@ pub const Inspector = struct {
                     while (try ids.next()) |id| {
                         if (id.len == 20) {
                             others += 1;
-                        } else if (control.readHolding(object_type, id) != null and id[4] == 4) {
+                        } else if (control.readHolding(id) != null and id[4] == 4) {
                             self.holdings += 1;
                             ours += 1;
                         } else return error.NotAHolding;
@@ -395,7 +395,7 @@ test "asks past what the buffer holds leave in later segments, each index once" 
     const write = &sender.slots[to_peer].write;
     write.* = .{ .active = true };
     for (0..seacast.max_entry_control) |at| {
-        var want: seacast.Want = .initDirect(payload.topicGroup(object_type, @splat(@intCast(at + 1))), every);
+        var want: seacast.Want = .initDirect(payload.topicGroup(@splat(@intCast(at + 1))), every);
         want.standing = at % 2 == 0;
         write.wants.push(want) catch unreachable;
     }
@@ -462,7 +462,7 @@ test "an entry is encoded chunk first, then offers, holdings and asks, as whole 
     var entry: binding_mod.Node.Entry = .{ .chunk = sender.codec.read(buffer, 0).? };
     entry.haves.push(.initHolding(group, .singleton(3), false, true)) catch unreachable;
     entry.haves.push(.initOffer(group, .singleton(4))) catch unreachable;
-    entry.haves.push(.initOffer(payload.topicGroup(object_type, @splat(9)), .singleton(0))) catch unreachable;
+    entry.haves.push(.initOffer(payload.topicGroup(@splat(9)), .singleton(0))) catch unreachable;
     var want: seacast.Want = .initDirect(group, .singleton(5));
     _ = want.bits.setChecked(6);
     entry.wants.push(want) catch unreachable;
@@ -529,7 +529,7 @@ test "the offers of entries past a heartbeat's RPCs wait, a group's as one, and 
     const limit = binding_mod.offer_rpcs_per_heartbeat;
 
     // Entries of one offer each, of two groups, more than the heartbeat has RPCs for.
-    const groups = [_]seacast.GroupId{ payload.topicGroup(object_type, @splat(7)), payload.topicGroup(object_type, @splat(8)) };
+    const groups = [_]seacast.GroupId{ payload.topicGroup(@splat(7)), payload.topicGroup(@splat(8)) };
     var out: binding_mod.WriteBuffer = undefined;
     var write: binding_mod.Write = .{ .active = true };
     const count: usize = limit + 6;

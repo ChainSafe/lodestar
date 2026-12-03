@@ -12,7 +12,7 @@ const object_type = payload.payload_type;
 const key: [32]u8 = @splat(7);
 
 fn group() seacast.GroupId {
-    return payload.topicGroup(object_type, key);
+    return payload.topicGroup(key);
 }
 
 fn expectHave(expected: Have, actual: ?Have) !void {
@@ -45,34 +45,34 @@ test "want strings match the reference bytes and refuse every malformed variant"
     try testing.expectEqualSlices(u8, &.{ 0x02, 0x01, 0, 0, 0b11, 2 }, string[37..]);
     var read = want;
     read.bits = .singleton(0x0102);
-    try expectWant(read, control.readWant(object_type, &string, 2));
+    try expectWant(read, control.readWant(&string, 2));
 
-    try testing.expect(control.readWant(object_type, &string, 1) == null);
+    try testing.expect(control.readWant(&string, 1) == null);
     var reserved = string;
     reserved[41] |= 4;
-    try testing.expect(control.readWant(object_type, &reserved, 2) == null);
-    try testing.expect(control.readWant(object_type, string[0..42], 2) == null);
+    try testing.expect(control.readWant(&reserved, 2) == null);
+    try testing.expect(control.readWant(string[0..42], 2) == null);
     var long: [44]u8 = @splat(0);
     long[0..43].* = string;
-    try testing.expect(control.readWant(object_type, &long, 2) == null);
+    try testing.expect(control.readWant(&long, 2) == null);
     var far = string;
     std.mem.writeInt(u32, far[37..41], seacast.max_bitmap_bits, .little);
-    try testing.expect(control.readWant(object_type, &far, 2) == null);
+    try testing.expect(control.readWant(&far, 2) == null);
     var last = string;
     std.mem.writeInt(u32, last[37..41], seacast.max_bitmap_bits - 1, .little);
-    try testing.expect(control.readWant(object_type, &last, 2) != null);
+    try testing.expect(control.readWant(&last, 2) != null);
 
     var v1: [42]u8 = @splat(0);
     v1[0..41].* = string[0..41].*;
     v1[4] = 1;
-    try expectWant(.initDirect(group(), .singleton(0x0102)), control.readWant(object_type, v1[0..41], 0));
-    try testing.expect(control.readWant(object_type, &v1, 0) == null);
+    try expectWant(.initDirect(group(), .singleton(0x0102)), control.readWant(v1[0..41], 0));
+    try testing.expect(control.readWant(&v1, 0) == null);
     var other = string;
     other[4] = 2;
-    try testing.expect(control.readWant(object_type, &other, 2) == null);
+    try testing.expect(control.readWant(&other, 2) == null);
     other = string;
     other[0] = 'H';
-    try testing.expect(control.readWant(object_type, &other, 2) == null);
+    try testing.expect(control.readWant(&other, 2) == null);
 
     const direct: Want = .initDirect(group(), .fromIndices(&.{ 1, 9 }));
     var indices = direct.bits.iterator();
@@ -94,41 +94,41 @@ test "have strings match the reference bytes and refuse every malformed variant"
     try testing.expectEqualSlices(u8, "HAVE\x01", offer_string[0..5]);
     try testing.expectEqualSlices(u8, &key, offer_string[5..37]);
     try testing.expectEqualSlices(u8, &.{ 0b1, 0b10 }, offer_string[37..]);
-    try expectHave(offer, control.readOffer(object_type, offer_string));
-    try expectHave(.initHolding(group(), bits, false, false), control.readHolding(object_type, offer_string));
+    try expectHave(offer, control.readOffer(offer_string));
+    try expectHave(.initHolding(group(), bits, false, false), control.readHolding(offer_string));
 
     const holding: Have = .initHolding(group(), bits, true, true);
     var held: [control.string_max]u8 = undefined;
     const holding_string = control.writeHolding(&holding, &held);
     try testing.expectEqualSlices(u8, "HAVE\x04", holding_string[0..5]);
     try testing.expectEqualSlices(u8, &.{ 0b11, 0b1, 0b10 }, holding_string[37..]);
-    try expectHave(holding, control.readHolding(object_type, holding_string));
-    try testing.expect(control.readOffer(object_type, holding_string) == null);
+    try expectHave(holding, control.readHolding(holding_string));
+    try testing.expect(control.readOffer(holding_string) == null);
 
     var reserved = held;
     reserved[37] |= 4;
-    try testing.expect(control.readHolding(object_type, reserved[0..holding_string.len]) == null);
-    try testing.expect(control.readHolding(object_type, held[0..37]) == null);
-    try testing.expect(control.readHolding(object_type, held[0..36]) == null);
+    try testing.expect(control.readHolding(reserved[0..holding_string.len]) == null);
+    try testing.expect(control.readHolding(held[0..37]) == null);
+    try testing.expect(control.readHolding(held[0..36]) == null);
     var other = held;
     other[4] = 2;
-    try testing.expect(control.readHolding(object_type, other[0..holding_string.len]) == null);
+    try testing.expect(control.readHolding(other[0..holding_string.len]) == null);
     const stock: [20]u8 = @splat(0);
-    try testing.expect(control.readHolding(object_type, &stock) == null);
+    try testing.expect(control.readHolding(&stock) == null);
     const chunk_id: [56]u8 = @splat(0);
-    try testing.expect(control.readOffer(object_type, &chunk_id) == null);
+    try testing.expect(control.readOffer(&chunk_id) == null);
 
     const empty: Have = .initHolding(group(), .empty, false, true);
     const empty_string = control.writeHolding(&empty, &out);
     try testing.expectEqual(control.holding_fixed, empty_string.len);
-    try expectHave(empty, control.readHolding(object_type, empty_string));
+    try expectHave(empty, control.readHolding(empty_string));
     var long: [control.string_max + 1]u8 = @splat(0xff);
     long[0..control.holding_fixed].* = out[0..control.holding_fixed].*;
-    try testing.expect(control.readHolding(object_type, &long) == null);
-    try testing.expect(control.readHolding(object_type, long[0..control.string_max]) != null);
+    try testing.expect(control.readHolding(&long) == null);
+    try testing.expect(control.readHolding(long[0..control.string_max]) != null);
     long[4] = 1;
-    try testing.expect(control.readOffer(object_type, long[0 .. control.offer_fixed + seacast.max_have_bytes + 1]) == null);
-    try testing.expect(control.readOffer(object_type, long[0 .. control.offer_fixed + seacast.max_have_bytes]) != null);
+    try testing.expect(control.readOffer(long[0 .. control.offer_fixed + seacast.max_have_bytes + 1]) == null);
+    try testing.expect(control.readOffer(long[0 .. control.offer_fixed + seacast.max_have_bytes]) != null);
 }
 
 test "bitmaps are least significant bit first with trailing zero bytes dropped" {
@@ -140,7 +140,7 @@ test "bitmaps are least significant bit first with trailing zero bytes dropped" 
     try testing.expectEqual(@as(u8, 1), full_string[control.holding_fixed]);
     try testing.expectEqual(@as(u8, 1), full_string[control.holding_fixed + 1]);
     try testing.expectEqual(@as(u8, 0x80), full_string[control.string_max - 1]);
-    try expectHave(full, control.readHolding(object_type, full_string));
+    try expectHave(full, control.readHolding(full_string));
 
     const low: Have = .initOffer(group(), .singleton(17));
     const low_string = control.writeOffer(&low, &out);
@@ -148,7 +148,7 @@ test "bitmaps are least significant bit first with trailing zero bytes dropped" 
 
     var padded: [control.offer_fixed + 5]u8 = @splat(0);
     @memcpy(padded[0..low_string.len], low_string);
-    try expectHave(low, control.readOffer(object_type, &padded));
+    try expectHave(low, control.readOffer(&padded));
 }
 
 test "entries are told apart by length and magic" {
@@ -172,31 +172,31 @@ test "entries are told apart by length and magic" {
     var long: [control.id_max]u8 = @splat(0);
     long[0..5].* = "HAVE\x04".*;
     long[control.holding_fixed] = 1;
-    try testing.expect(control.readHolding(object_type, long[0..control.string_max]) != null);
-    try testing.expect(control.readHolding(object_type, long[0 .. control.string_max + 1]) == null);
-    try testing.expect(control.readHolding(object_type, &long) == null);
+    try testing.expect(control.readHolding(long[0..control.string_max]) != null);
+    try testing.expect(control.readHolding(long[0 .. control.string_max + 1]) == null);
+    try testing.expect(control.readHolding(&long) == null);
     long[4] = 1;
-    try testing.expect(control.readOffer(object_type, long[0 .. control.string_max + 1]) == null);
-    try testing.expect(control.readOffer(object_type, "MODE\x01\x01") == null);
+    try testing.expect(control.readOffer(long[0 .. control.string_max + 1]) == null);
+    try testing.expect(control.readOffer("MODE\x01\x01") == null);
 }
 
 fn readAll(entry: []const u8, hops: u8) void {
-    if (control.readOffer(object_type, entry)) |have| {
+    if (control.readOffer(entry)) |have| {
         std.debug.assert(have.offer and !have.claim_all and !have.complete);
         var out: [control.string_max]u8 = undefined;
-        const again = control.readOffer(object_type, control.writeOffer(&have, &out)).?;
+        const again = control.readOffer(control.writeOffer(&have, &out)).?;
         std.debug.assert(again.bits.eql(&have.bits) and again.group.eql(&have.group));
     }
-    if (control.readHolding(object_type, entry)) |have| {
+    if (control.readHolding(entry)) |have| {
         std.debug.assert(!have.offer);
         var out: [control.string_max]u8 = undefined;
-        const again = control.readHolding(object_type, control.writeHolding(&have, &out)).?;
+        const again = control.readHolding(control.writeHolding(&have, &out)).?;
         std.debug.assert(again.bits.eql(&have.bits) and again.claim_all == have.claim_all and again.complete == have.complete);
     }
-    if (control.readWant(object_type, entry, hops)) |want| {
+    if (control.readWant(entry, hops)) |want| {
         std.debug.assert(want.bits.popcount() == 1 and want.hops <= hops);
         const index = want.bits.firstIndex().?;
-        const again = control.readWant(object_type, &control.writeWant(&want, index), hops).?;
+        const again = control.readWant(&control.writeWant(&want, index), hops).?;
         std.debug.assert(again.bits.eql(&want.bits) and again.standing == want.standing and again.probe == want.probe);
     }
     _ = control.isSeacast(entry);

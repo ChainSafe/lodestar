@@ -72,8 +72,24 @@ pub const TestChain = struct {
 };
 
 pub const Buffer = []const u8;
-pub const Parts = payload.Parts(Buffer, TestChain);
-pub const Codec = Parts.CodecType;
+pub const Codec = payload.Codec(Buffer, TestChain);
+
+/// The three parts of the payload's catalog over one chain.
+pub const Parts = struct {
+    codec: Codec,
+    domain: payload.Domain(TestChain),
+    policy: payload.Policy(TestChain),
+
+    pub const Catalog = host.Catalog(Codec, payload.Domain(TestChain), payload.Policy(TestChain));
+
+    pub fn init(chain: *const TestChain, topic_name: []const u8, digest: types.ForkDigest) Parts {
+        return .{ .codec = .init(chain, topic_name), .domain = .{ .chain = chain }, .policy = .init(chain, digest) };
+    }
+
+    pub fn catalog(self: *Parts) Catalog {
+        return .{ .codec = &self.codec, .domain = &self.domain, .policy = &self.policy };
+    }
+};
 pub const Chunk = Codec.Chunk;
 
 /// Every frame of a complete group, end to end in one allocation.
@@ -213,10 +229,9 @@ test "a frame is the SSZ of Chunk, field by field, and its id the group's key, i
     try testing.expectEqualSlices(u8, &key, message_id[0..32]);
     try testing.expectEqualSlices(u8, &.{ 3, 0, 0, 0 }, message_id[32..36]);
     try testing.expectEqualSlices(u8, content[0..20], message_id[36..]);
-    try testing.expectEqualSlices(u8, &chunk.cached_id, &payload.chunkIdOf(payload.payload_type, &message_id).?);
-    try testing.expect(payload.chunkIdOf(payload.payload_type, message_id[0..55]) == null);
-    try testing.expect(payload.chunkIdOf(payload.payload_type, &(message_id ++ [1]u8{0})) == null);
-    try testing.expect(payload.chunkIdOf(1, &message_id).?[0] == 1);
+    try testing.expectEqualSlices(u8, &chunk.cached_id, &payload.chunkIdOf(&message_id).?);
+    try testing.expect(payload.chunkIdOf(message_id[0..55]) == null);
+    try testing.expect(payload.chunkIdOf(&(message_id ++ [1]u8{0})) == null);
 
     // The leaf digest is under 0x00.
     const parts = payload.split(frame).?;
@@ -367,7 +382,7 @@ test "the blueprint's groups, byte for byte" {
         for (frames.chunks, 0..) |*chunk, i| {
             ids.update(&chunk.cached_id);
             mids.update(&payload.messageId(&chunk.cached_id));
-            try testing.expect(chunk.group.eql(&payload.topicGroup(payload.payload_type, key)));
+            try testing.expect(chunk.group.eql(&payload.topicGroup(key)));
             try testing.expect(codec.check(chunk) != .reject);
             try testing.expectEqual(types.ValidationResult.accept, codec.verify(chunk));
             if (!case.literal) try expectHex(case.given[i], chunk.frame);
@@ -447,7 +462,7 @@ fn expectPrysmGroup(file: []const u8, version: u8, n: u32, k: u32) !void {
         try testing.expectEqual(k, d.k());
         try testing.expectEqualDeep(named, split.context);
         try testing.expectEqualSlices(u8, &key, &split.key);
-        try testing.expect(chunk.group.eql(&payload.topicGroup(payload.payload_type, key)));
+        try testing.expect(chunk.group.eql(&payload.topicGroup(key)));
         try testing.expectEqual(count, chunk.index);
         try testing.expectEqualSlices(u8, &message_id, &payload.messageId(&chunk.cached_id));
         try testing.expectEqualSlices(u8, &group_id, &codec.headerId(&chunk));
@@ -850,7 +865,7 @@ test "the domain takes a group an installed block commits at its slot, by what t
     var context = fixture.named;
     context.slot = 78;
     try testing.expectEqual(reject, domain.authenticate(&chunk.group, &header_id, &context.toBytes()));
-    const slot_78 = payload.topicGroup(payload.payload_type, payload.groupKey(&group_id, 78));
+    const slot_78 = payload.topicGroup(payload.groupKey(&group_id, 78));
     try testing.expectEqual(reject, domain.authenticate(&slot_78, &header_id, &context.toBytes()));
     fixture.chain.install(@splat(0xc0), 77, null);
     context = contextOf(77, 0xc0);

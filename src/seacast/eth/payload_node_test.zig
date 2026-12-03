@@ -293,7 +293,7 @@ fn expectDelivery(options: Options) !void {
     if (!options.late_block) receiver.chain.install(named.beacon_block_root, named.slot, group_id);
     try testing.expectEqual(@as(u32, 10), descriptor.count);
     try testing.expectEqual(@as(u32, 5), descriptor.k());
-    try testing.expect(group.eql(&payload.topicGroup(payload.payload_type, payload.groupKey(&group_id, named.slot))));
+    try testing.expect(group.eql(&payload.topicGroup(payload.groupKey(&group_id, named.slot))));
 
     for (0..40) |_| try net.round();
     if (options.late_block) {
@@ -381,7 +381,7 @@ fn linkTwo(host: *Host, now: Timestamp) !void {
     for ([_]PeerId{ 0, 2 }) |peer| {
         _ = try host.node.connectPeer(peer, true, now, catalog);
         var rpc: Node.Rpc = .{};
-        try rpc.joins.push(payload.topicJoin(payload.payload_type, fixtures.fork_digest));
+        try rpc.joins.push(payload.topicJoin(fixtures.fork_digest));
         _ = host.node.onFrame(host.node.slots.stamp(peer), &rpc, now, catalog);
         try testing.expect(host.node.relationAdded(peer, payload.payload_type, 0, 0, now, catalog));
         _ = try chunksFor(host, peer, now);
@@ -403,7 +403,7 @@ test "a copy that names a block not installed waits for that block: it is not fo
     try testing.expectEqual(segment.Step.complete, host.group.run());
     const group_id = segment.groupId(&host.group.descriptor);
     const slot: u64 = 77;
-    const group = payload.topicGroup(payload.payload_type, payload.groupKey(&group_id, slot));
+    const group = payload.topicGroup(payload.groupKey(&group_id, slot));
     const first: Context = .{ .slot = slot, .beacon_block_root = @splat(0xb7) };
     const second: Context = .{ .slot = slot, .beacon_block_root = @splat(0xc1) };
     const third: Context = .{ .slot = slot, .beacon_block_root = @splat(0xd3) };
@@ -462,7 +462,7 @@ test "nothing is kept of a group whose slot has left the live window, though its
     try testing.expectEqual(segment.Step.complete, host.group.run());
     const group_id = segment.groupId(&host.group.descriptor);
     const slot: u64 = 77;
-    const group = payload.topicGroup(payload.payload_type, payload.groupKey(&group_id, slot));
+    const group = payload.topicGroup(payload.groupKey(&group_id, slot));
     const named: Context = .{ .slot = slot, .beacon_block_root = @splat(0xb7) };
     host.chain.install(named.beacon_block_root, slot, group_id);
     host.chain.last_live = slot - 1;

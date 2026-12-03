@@ -63,7 +63,7 @@ pub const Encoded = struct {
     }
 
     pub fn id(self: *const Encoded) seacast.GroupId {
-        return payload.topicGroup(payload.payload_type, self.key());
+        return payload.topicGroup(self.key());
     }
 
     /// The frame of chunk `index`, naming the block `root`.

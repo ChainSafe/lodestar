@@ -766,7 +766,7 @@ pub const Binding = struct {
     }
 
     pub fn offer(self: *Binding, session: u16, part: *Node.Rpc, entry: []const u8, now_ns: Timestamp) void {
-        const have = control.readOffer(object_type, entry) orelse {
+        const have = control.readOffer(entry) orelse {
             self.counters.strings_ignored +|= 1;
             return;
         };
@@ -777,7 +777,7 @@ pub const Binding = struct {
 
     /// The strings of one group and one set of flags are one WANT.
     pub fn want(self: *Binding, session: u16, part: *Node.Rpc, entry: []const u8, now_ns: Timestamp) void {
-        const asked = control.readWant(object_type, entry, self.policy.type_params.route_hops) orelse {
+        const asked = control.readWant(entry, self.policy.type_params.route_hops) orelse {
             self.counters.strings_ignored +|= 1;
             return;
         };
@@ -796,8 +796,8 @@ pub const Binding = struct {
     /// A holding, kept until the RPC's end, or a chunk's ID, which its sender does not want.
     pub fn holding(self: *Binding, session: u16, entry: []const u8) void {
         const frame = &self.slots[session].frame;
-        const have = control.readHolding(object_type, entry) orelse {
-            const id = payload.chunkIdOf(object_type, entry) orelse {
+        const have = control.readHolding(entry) orelse {
+            const id = payload.chunkIdOf(entry) orelse {
                 self.counters.strings_ignored +|= 1;
                 return;
             };
@@ -1425,7 +1425,7 @@ pub const Binding = struct {
         if (self.config.domain != .committed) return;
         _ = self.stamp(now_ns);
         self.chore(.{ .authority = root });
-        if (group_id) |id| self.chore(.{ .authenticated = payload.topicGroup(object_type, payload.groupKey(&id, slot)) });
+        if (group_id) |id| self.chore(.{ .authenticated = payload.topicGroup(payload.groupKey(&id, slot)) });
     }
 
     pub fn blockRemoved(self: *Binding, root: seacast.Bytes32, now_ns: Timestamp) void {
@@ -1435,7 +1435,7 @@ pub const Binding = struct {
         const key = payload.groupKey(&committed.committed.group_id, committed.committed.slot);
         if (self.mirror.commits(&key)) return;
         _ = self.stamp(now_ns);
-        self.chore(.{ .ended = payload.topicGroup(object_type, key) });
+        self.chore(.{ .ended = payload.topicGroup(key) });
     }
 
     fn chore(self: *Binding, what: Chore) void {
@@ -1608,7 +1608,7 @@ pub const Binding = struct {
         self.codec = .init(&self.mirror, next.name[0..next.name_len]);
         self.codec.proofs_deferred = proofs_deferred;
         self.whole = .init(&self.mirror, next.payload_name[0..next.payload_name_len]);
-        self.policy.join = payload.topicJoin(object_type, next.fork_digest);
+        self.policy.join = payload.topicJoin(next.fork_digest);
         self.switch_due = false;
         self.resync = true;
         self.counters.topic_switches +|= 1;
@@ -1618,11 +1618,11 @@ pub const Binding = struct {
         switch (self.config.domain) {
             .devnet_first_seen => for (self.mirror.groups) |*group| {
                 if (self.mirror.deadline(group.slot) == null) continue;
-                self.chore(.{ .ended = payload.topicGroup(object_type, group.key) });
+                self.chore(.{ .ended = payload.topicGroup(group.key) });
             },
             .committed => for (self.mirror.blocks) |*block| {
                 if (block.group_id == null or self.mirror.deadline(block.slot) == null) continue;
-                self.chore(.{ .ended = payload.topicGroup(object_type, block.key) });
+                self.chore(.{ .ended = payload.topicGroup(block.key) });
             },
         }
     }

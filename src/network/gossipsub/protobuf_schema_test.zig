@@ -281,7 +281,7 @@ test "gossip protobuf schema takes control IDs of one byte to the longest anothe
 test "gossip protobuf RPC carries HAVE and WANT strings beside stock IDs when enabled" {
     const seacast = @import("seacast");
     const seacast_control = @import("seacast/control.zig");
-    const group = seacast.eth.payload.topicGroup(0, @splat(9));
+    const group = seacast.eth.payload.topicGroup(@splat(9));
     var offer_bytes: [seacast_control.string_max]u8 = undefined;
     const offer_have: seacast.Have = .initOffer(group, .fromIndices(&.{ 1, 700 }));
     const offer = seacast_control.writeOffer(&offer_have, &offer_bytes);
@@ -323,15 +323,15 @@ test "gossip protobuf RPC carries HAVE and WANT strings beside stock IDs when en
     var rpc = pb.RpcReader.init(writer.written());
     rpc.validator.seacast_ids = true;
     var ids = (try rpc.next()).?.ihave.ids();
-    try std.testing.expect(seacast_control.readOffer(0, (try ids.next()).?).?.bits.has(700));
+    try std.testing.expect(seacast_control.readOffer((try ids.next()).?).?.bits.has(700));
     try std.testing.expectEqualSlices(u8, &stock, (try ids.next()).?);
     try std.testing.expect((try ids.next()) == null);
     ids = (try rpc.next()).?.iwant.ids();
-    try std.testing.expect(seacast_control.readWant(0, (try ids.next()).?, 0).?.bits.has(5));
+    try std.testing.expect(seacast_control.readWant((try ids.next()).?, 0).?.bits.has(5));
     try std.testing.expectEqualSlices(u8, &chunk_id, (try ids.next()).?);
     try std.testing.expect((try ids.next()) == null);
     ids = (try rpc.next()).?.idontwant.ids();
-    try std.testing.expect(seacast_control.readHolding(0, (try ids.next()).?).?.claim_all);
+    try std.testing.expect(seacast_control.readHolding((try ids.next()).?).?.claim_all);
     try std.testing.expectEqualSlices(u8, &stock, (try ids.next()).?);
     try std.testing.expect((try ids.next()) == null);
     try std.testing.expect((try rpc.next()) == null);

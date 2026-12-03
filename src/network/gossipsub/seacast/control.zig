@@ -19,7 +19,6 @@ const assert = std.debug.assert;
 const FiniteBitmap = seacast.FiniteBitmap;
 const Have = seacast.Have;
 const Want = seacast.Want;
-const TypeId = seacast.TypeId;
 const payload = seacast.eth.payload;
 
 const have_magic = "HAVE";
@@ -124,16 +123,16 @@ fn head(entry: []const u8, magic: *const [4]u8) ?Head {
 
 /// An IHAVE entry as an offer: a version 1 `HaveBitmap` whose bitmap the node
 /// can hold.
-pub fn readOffer(object_type: TypeId, entry: []const u8) ?Have {
+pub fn readOffer(entry: []const u8) ?Have {
     const parts = head(entry, have_magic) orelse return null;
     if (parts.version != version_1) return null;
     const bits = FiniteBitmap.fromWireBytes(parts.rest) orelse return null;
-    return .initOffer(payload.topicGroup(object_type, parts.key), bits);
+    return .initOffer(payload.topicGroup(parts.key), bits);
 }
 
 /// An IDONTWANT entry as a holding: version 1, which carries no claim, or
 /// version 4 with no reserved flag set.
-pub fn readHolding(object_type: TypeId, entry: []const u8) ?Have {
+pub fn readHolding(entry: []const u8) ?Have {
     const parts = head(entry, have_magic) orelse return null;
     var flags: u8 = 0;
     var wire_bits = parts.rest;
@@ -148,13 +147,13 @@ pub fn readHolding(object_type: TypeId, entry: []const u8) ?Have {
     }
     if (flags & ~(flag_claim_all | flag_complete) != 0) return null;
     const bits = FiniteBitmap.fromWireBytes(wire_bits) orelse return null;
-    return .initHolding(payload.topicGroup(object_type, parts.key), bits, flags & flag_claim_all != 0, flags & flag_complete != 0);
+    return .initHolding(payload.topicGroup(parts.key), bits, flags & flag_claim_all != 0, flags & flag_complete != 0);
 }
 
 /// An IWANT entry as a WANT of one index: version 4, or a version 1
 /// `WantIndex` with every extra field clear. Null for a wrong length, a
 /// reserved flag, hops over `route_hops`, or an index past the node's bitmaps.
-pub fn readWant(object_type: TypeId, entry: []const u8, route_hops: u8) ?Want {
+pub fn readWant(entry: []const u8, route_hops: u8) ?Want {
     const parts = head(entry, want_magic) orelse return null;
     var flags: u8 = 0;
     var hops: u8 = 0;
@@ -172,7 +171,7 @@ pub fn readWant(object_type: TypeId, entry: []const u8, route_hops: u8) ?Want {
     if (flags & ~(flag_standing | flag_probe) != 0) return null;
     if (hops > route_hops or index >= seacast.max_bitmap_bits) return null;
     return .{
-        .group = payload.topicGroup(object_type, parts.key),
+        .group = payload.topicGroup(parts.key),
         .bits = .singleton(index),
         .standing = flags & flag_standing != 0,
         .probe = flags & flag_probe != 0,

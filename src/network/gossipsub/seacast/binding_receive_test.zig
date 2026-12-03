@@ -290,7 +290,7 @@ test "offers, asks and holdings reach the node in parts, the holdings at the fra
     // More groups than a frame keeps: the rest are dropped, and nothing is held past the end.
     binding.frameBegin(1, bench.ns());
     for (0..binding_mod.frame_holdings + 5) |tag| {
-        const other: seacast.Have = .initHolding(payload.topicGroup(object_type, @splat(@intCast(tag + 100))), .singleton(0), false, false);
+        const other: seacast.Have = .initHolding(payload.topicGroup(@splat(@intCast(tag + 100))), .singleton(0), false, false);
         binding.holding(1, control.writeHolding(&other, &string));
     }
     try testing.expectEqual(@as(u64, 5), binding.counters.holdings_dropped);

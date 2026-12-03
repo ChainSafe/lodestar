@@ -1116,7 +1116,7 @@ test "control IDs this node does not read cost their sender nothing, and those n
     var later: [seacast_control.want_bytes]u8 = @splat(1);
     later[0..5].* = "WANT\x09".*;
     const unknown: [77]u8 = @splat(0x5a);
-    const group = seacast.eth.payload.topicGroup(object_type, @splat(9));
+    const group = seacast.eth.payload.topicGroup(@splat(9));
 
     try rpc.list(1, segment_topic, &.{ mode, &unknown });
     try rpc.list(2, null, &.{ mode, &later, &unknown });

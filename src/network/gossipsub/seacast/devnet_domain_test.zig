@@ -14,7 +14,7 @@ fn context(slot: u64, root: u8) [payload.context_bytes]u8 {
 }
 
 fn groupOf(byte: u8) seacast.GroupId {
-    return payload.topicGroup(payload.payload_type, @splat(byte));
+    return payload.topicGroup(@splat(byte));
 }
 
 test "the first groups seen for a live slot are authentic and no others" {
