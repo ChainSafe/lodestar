@@ -47,7 +47,7 @@ export function getSszSpecTestType(descriptor: SszTypeDescriptor): Type<unknown>
     case "BitList":
       return new BitListType(limit);
     case "ProgressiveBitList":
-      return new ProgressiveBitListType();
+      return new ProgressiveBitListType({limit: descriptor.limit});
     case "ByteVector":
       return new ByteVectorType(length);
     case "ByteList":
@@ -67,11 +67,11 @@ export function getSszSpecTestType(descriptor: SszTypeDescriptor): Type<unknown>
         : new ListCompositeType(element as CompositeTypeAny, limit);
     }
     case "ProgressiveList": {
-      if (descriptor.elementType.kind === "Byte") return new ProgressiveByteListType();
+      if (descriptor.elementType.kind === "Byte") return new ProgressiveByteListType({limit: descriptor.limit});
       const element = getSszSpecTestType(descriptor.elementType);
       return isBasicType(element)
-        ? new ProgressiveListBasicType(element)
-        : new ProgressiveListCompositeType(element as CompositeTypeAny);
+        ? new ProgressiveListBasicType(element, {limit: descriptor.limit})
+        : new ProgressiveListCompositeType(element as CompositeTypeAny, {limit: descriptor.limit});
     }
     case "Container":
       return new ContainerType(getFieldTypes(descriptor));

@@ -90,12 +90,11 @@ fn skipReason(case: std.json.ObjectMap, descriptor: std.json.ObjectMap) ?[]const
     if (case.contains("stricterThanSpec")) return "The fixture is stricter than the spec.";
     const kind = descriptor.get("kind").?.string;
     if (std.mem.eql(u8, kind, "Byte")) return "The library has no Byte type.";
-    if (std.mem.startsWith(u8, kind, "Progressive") and descriptor.contains("limit")) return "Progressive types have no limit in the spec.";
 
     const steps = (case.get("path") orelse return null).array.items;
     if (!case.contains("gindex") and !case.contains("index")) return "An invalid path is a compile error, or is valid when written as a dotted path.";
     if (std.mem.eql(u8, kind, "CompatibleUnion")) return "ssz.getPathGindex does not step into a union.";
-    if (std.mem.eql(u8, kind, "ProgressiveContainer") and isMixin(steps[0])) return "ssz.getPathGindex does not name active fields.";
+    if (std.mem.eql(u8, kind, "ProgressiveContainer") and steps.len > 0 and isMixin(steps[0])) return "ssz.getPathGindex does not name active fields.";
     return null;
 }
 
@@ -149,13 +148,16 @@ fn writeType(writer: *std.Io.Writer, descriptor: std.json.ObjectMap) !void {
         try writer.writeAll("})");
     } else {
         const element = descriptor.get("elementType");
-        const capacity = descriptor.get("length") orelse descriptor.get("limit");
+        // A progressive list's limit is optional.
+        const capacity: ?[]const u8 = if (descriptor.get("length") orelse descriptor.get("limit")) |c|
+            c.number_string
+        else if (std.mem.startsWith(u8, kind, "Progressive")) "null" else null;
         if (element == null and capacity == null) return;
 
         try writer.writeAll("(");
         if (element) |e| try writeType(writer, e.object);
         if (element != null and capacity != null) try writer.writeAll(", ");
-        if (capacity) |c| try writer.writeAll(c.number_string);
+        if (capacity) |c| try writer.writeAll(c);
         try writer.writeAll(")");
     }
 }

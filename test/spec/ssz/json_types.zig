@@ -1,5 +1,6 @@
 //! The types an ethereum/ssz-specs fixture declares in its `typeDescriptor`, one per descriptor kind.
 
+const std = @import("std");
 const ssz = @import("ssz");
 
 pub const Boolean = ssz.BoolType();
@@ -11,7 +12,6 @@ pub const Uint128 = ssz.UintType(128);
 pub const Uint256 = ssz.UintType(256);
 pub const BitVector = ssz.BitVectorType;
 pub const BitList = ssz.BitListType;
-pub const ProgressiveBitList = ssz.ProgressiveBitListType(.{});
 pub const ByteVector = ssz.ByteVectorType;
 pub const ByteList = ssz.ByteListType;
 pub const CompatibleUnion = ssz.CompatibleUnionType;
@@ -31,11 +31,19 @@ pub fn List(comptime Element: type, comptime limit: comptime_int) type {
     return ssz.VariableListType(Element, limit);
 }
 
-pub fn ProgressiveList(comptime Element: type) type {
-    if (Element == Byte) return ssz.ProgressiveByteListType(.{});
-    if (ssz.isFixedType(Element)) return ssz.FixedProgressiveListType(Element, .{});
-    return ssz.VariableProgressiveListType(Element, .{});
+pub fn ProgressiveBitList(comptime limit: ?usize) type {
+    return ssz.ProgressiveBitListType(.{ .limit = limit orelse unbounded });
 }
+
+pub fn ProgressiveList(comptime Element: type, comptime limit: ?usize) type {
+    const max = limit orelse unbounded;
+    if (Element == Byte) return ssz.ProgressiveByteListType(.{ .limit = max });
+    if (ssz.isFixedType(Element)) return ssz.FixedProgressiveListType(Element, .{ .limit = max });
+    return ssz.VariableProgressiveListType(Element, .{ .limit = max });
+}
+
+/// The library's default progressive limit.
+const unbounded = std.math.maxInt(usize);
 
 pub fn Container(comptime Fields: type) type {
     if (allFixed(Fields)) return ssz.FixedContainerType(Fields);

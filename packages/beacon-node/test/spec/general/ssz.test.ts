@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {describe, expect, it} from "vitest";
-import {Proof, ProofType, createNodeFromProof, createProof} from "@chainsafe/persistent-merkle-tree";
+import {MultiProof, Proof, ProofType, createNodeFromProof, createProof} from "@chainsafe/persistent-merkle-tree";
 import {CompositeTypeAny, Type, fromHexString, toHexString} from "@chainsafe/ssz";
 import {sszSpecTests} from "../specTestVersioning.js";
 import {runValidSszTest} from "../utils/runValidSszTest.js";
@@ -13,6 +13,7 @@ type PathStep = string | number | {field: string} | {position: number} | {mixin:
 type SszFixture = {
   typeDescriptor: SszTypeDescriptor;
   valid: boolean;
+  rejectionReason?: string;
   stricterThanSpec?: string;
   serialized: string;
   root: string;
@@ -48,8 +49,15 @@ const acceptedInvalidCases = [
   "json_refusal/uint8/invalid/above_the_width",
   "gindex/refused/before_the_first_position",
   "gindex/refused/past_the_declared_capacity",
-  "proof/container/invalid/long_branch",
 ];
+
+/** The `@chainsafe/persistent-merkle-tree` error for each `rejectionReason` the proof runners assert. */
+const proofErrors: Record<string, RegExp> = {
+  LEAF_COUNT: /^Leaves length should equal gindices length/,
+  PROOF_LENGTH: /^Witnesses length should equal/,
+  PATH_INTO_GAP: /^Invalid tree navigation/,
+  PATH_PAST_SPINE: /^Invalid tree navigation/,
+};
 
 for (const [format, run] of Object.entries(runners)) {
   describe(format, () => {
@@ -98,7 +106,8 @@ function runGindex({typeDescriptor, valid, path: steps = [], gindex}: SszFixture
   }
 }
 
-function runProof({typeDescriptor, valid, serialized, root, path: steps = [], index, leaf, branch}: SszFixture): void {
+function runProof(testCase: SszFixture): void {
+  const {typeDescriptor, valid, rejectionReason, serialized, root, path: steps = [], index, leaf, branch} = testCase;
   const type = getSszSpecTestType(typeDescriptor) as CompositeTypeAny;
   const gindex = getGindex(type, steps);
   expect(gindex.toString()).toBe(index);
@@ -107,7 +116,7 @@ function runProof({typeDescriptor, valid, serialized, root, path: steps = [], in
   const create = (): unknown => createProof(tree, {type: ProofType.single, gindex});
   if (leaf === undefined) {
     // The value's tree has no node at the index.
-    expect(create).toThrow();
+    expect(create).toThrow(getProofError(rejectionReason));
     return;
   }
 
@@ -120,13 +129,23 @@ function runProof({typeDescriptor, valid, serialized, root, path: steps = [], in
   if (valid) {
     expect(create()).toEqual(proof);
   }
-  expectProof(proof, root, valid);
+  expectProof(proof, root, testCase);
 }
 
-function runMultiproof({typeDescriptor, valid, root, paths = [], indices, leaves, proof}: SszFixture): void {
-  const type = getSszSpecTestType(typeDescriptor);
+function runMultiproof(testCase: SszFixture): void {
+  const {typeDescriptor, valid, serialized, root, paths = [], indices, leaves, proof} = testCase;
+  const type = getSszSpecTestType(typeDescriptor) as CompositeTypeAny;
   const gindices = paths.map((steps) => getGindex(type, steps));
   expect(gindices.map(String)).toEqual(indices);
+
+  if (valid) {
+    const tree = type.value_toTree(type.deserialize(fromHexString(serialized)));
+    const created = createProof(tree, {type: ProofType.multi, gindices}) as MultiProof;
+    expect(created.witnesses.map((node) => toHexString(node))).toEqual(proof);
+    // createProof orders the leaves by descending gindex, the fixture by request.
+    const createdLeaves = new Map(created.gindices.map((gindex, i) => [gindex, toHexString(created.leaves[i])]));
+    expect(gindices.map((gindex) => createdLeaves.get(gindex))).toEqual(leaves);
+  }
 
   const multiproof = {
     type: ProofType.multi as const,
@@ -134,21 +153,29 @@ function runMultiproof({typeDescriptor, valid, root, paths = [], indices, leaves
     leaves: leaves.map((node) => fromHexString(node)),
     witnesses: proof.map((node) => fromHexString(node)),
   };
-  expectProof(multiproof, root, valid);
+  expectProof(multiproof, root, testCase);
 }
 
 function runTypeRejection({typeDescriptor}: SszFixture): void {
   expect(() => getSszSpecTestType(typeDescriptor)).toThrow();
 }
 
-/** A valid proof rebuilds the root; an invalid one throws or rebuilds another root. */
-function expectProof(proof: Proof, root: string, valid: boolean): void {
-  const expectRoot = (): void => expect(toHexString(createNodeFromProof(proof).root)).toBe(root);
+/** An invalid proof with a `rejectionReason` throws that error; one without rebuilds another root. */
+function expectProof(proof: Proof, root: string, {valid, rejectionReason}: SszFixture): void {
+  const rebuildRoot = (): string => toHexString(createNodeFromProof(proof).root);
   if (valid) {
-    expectRoot();
+    expect(rebuildRoot()).toBe(root);
+  } else if (rejectionReason === undefined) {
+    expect(rebuildRoot()).not.toBe(root);
   } else {
-    expect(expectRoot).toThrow();
+    expect(rebuildRoot).toThrow(getProofError(rejectionReason));
   }
+}
+
+function getProofError(rejectionReason: string | undefined): RegExp {
+  const error = proofErrors[rejectionReason ?? ""];
+  if (error === undefined) throw Error(`No proof error for rejection reason ${rejectionReason}`);
+  return error;
 }
 
 function getGindex(type: Type<unknown>, steps: PathStep[]): bigint {
@@ -163,17 +190,17 @@ function readJson<T>(file: string): T {
 
 function getSkipReason(
   id: string,
-  {typeDescriptor, stricterThanSpec, path: singlePath, paths}: SszFixture
+  {typeDescriptor, rejectionReason, stricterThanSpec, path: singlePath, paths}: SszFixture
 ): string | null {
   const {kind, limit, activeFields} = typeDescriptor;
   const steps = singlePath ?? paths?.flat();
   if (stricterThanSpec !== undefined) return "the fixture is stricter than the spec";
   if (kind === "Byte") return "@chainsafe/ssz has no Byte type";
-  if (kind.startsWith("Progressive") && limit !== undefined) return "progressive types have no limit in the spec";
   if (limit === 0) return "@chainsafe/ssz rejects a zero limit";
   if (kind === "ProgressiveContainer" && !activeFields?.every((bit) => bit <= 1)) {
     return "@chainsafe/ssz requires active fields as booleans";
   }
+  if (rejectionReason === "BRANCH_LENGTH") return "createNodeFromProof does not check the branch length";
   if (acceptedInvalidCases.includes(id)) return "the library accepts this invalid case";
   if (steps !== undefined) {
     if (kind === "CompatibleUnion") return "getPathInfo does not select a union option by selector";
