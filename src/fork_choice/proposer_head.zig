@@ -92,7 +92,7 @@ pub fn isFfgCompetitive(store: *const Store, block: BlockIndex, parent: BlockInd
 
 /// Spec `is_finalization_ok`.
 pub fn isFinalizationOk(store: *const Store, slot: Slot) bool {
-    const epochs_since_finalization = computeEpochAtSlot(slot) - store.finalized_checkpoint.epoch;
+    const epochs_since_finalization = computeEpochAtSlot(slot) -| store.finalized_checkpoint.epoch;
     return epochs_since_finalization <= store.config.chain.REORG_MAX_EPOCHS_SINCE_FINALIZATION;
 }
 

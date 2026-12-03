@@ -59,6 +59,7 @@ const Inner = struct {
     config_rc: *OwnedConfigRc,
     justified_balances: napi.Ref,
     slot_committee_members: napi.Ref,
+    state_balance_increments: ?napi.Ref,
     checkpoint_balance_source: ?napi.Ref,
     pulled_up_balance_source: ?napi.Ref,
     fast_confirmation: ?FastConfirmation = null,
@@ -81,7 +82,9 @@ const ForkChoice = @This();
 /// it. `provider.justifiedBalances(epoch, root)` returns the effective balance increments
 /// of the checkpoint state with inactive and slashed validators zeroed;
 /// `provider.slotCommitteeMembers(root, slot)` returns the members of every beacon
-/// committee of `slot` in the state of block `root`.
+/// committee of `slot` in the state of block `root`; the optional
+/// `provider.stateBalanceIncrements(root)` returns that state's effective balance
+/// increments, which `is_head_weak` reads for an equivocator zeroed in the justified ones.
 /// A provider that also has `checkpointBalanceSource(epoch, root)` and
 /// `pulledUpBalanceSource(root, epoch)` turns on the fast confirmation rule; both return
 /// `{effectiveBalanceIncrements, zeroInactiveIncrements, activeIndices}` of the state
@@ -95,6 +98,8 @@ pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Val
     errdefer justified_balances.delete() catch {};
     const slot_committee_members = try functionRef(env, provider_value, "slotCommitteeMembers");
     errdefer slot_committee_members.delete() catch {};
+    const state_balance_increments = if (try isPresent(try provider_value.getNamedProperty("stateBalanceIncrements"))) try functionRef(env, provider_value, "stateBalanceIncrements") else null;
+    errdefer if (state_balance_increments) |ref| ref.delete() catch {};
     const fast_confirmation = try isPresent(try provider_value.getNamedProperty("checkpointBalanceSource"));
     const checkpoint_balance_source = if (fast_confirmation) try functionRef(env, provider_value, "checkpointBalanceSource") else null;
     errdefer if (checkpoint_balance_source) |ref| ref.delete() catch {};
@@ -119,6 +124,7 @@ pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Val
         .config_rc = config_rc,
         .justified_balances = justified_balances,
         .slot_committee_members = slot_committee_members,
+        .state_balance_increments = state_balance_increments,
         .checkpoint_balance_source = checkpoint_balance_source,
         .pulled_up_balance_source = pulled_up_balance_source,
         .validator_count = validator_count,
@@ -139,6 +145,7 @@ pub fn deinit(self: *ForkChoice) void {
     inner.indices_2.deinit(allocator);
     inner.justified_balances.delete() catch {};
     inner.slot_committee_members.delete() catch {};
+    if (inner.state_balance_increments) |ref| ref.delete() catch {};
     if (inner.checkpoint_balance_source) |ref| ref.delete() catch {};
     if (inner.pulled_up_balance_source) |ref| ref.delete() catch {};
     inner.config_rc.unref();
@@ -164,6 +171,7 @@ fn enter(self: *ForkChoice) !void {
 const provider_vtable: fork_choice.StateProvider.VTable = .{
     .justifiedBalances = providerJustifiedBalances,
     .slotCommitteeMembers = providerSlotCommitteeMembers,
+    .stateBalanceIncrements = providerStateBalanceIncrements,
     .checkpointBalanceSource = providerCheckpointBalanceSource,
     .pulledUpBalanceSource = providerPulledUpBalanceSource,
 };
@@ -202,6 +210,23 @@ fn providerSlotCommitteeMembers(ctx: *anyopaque, gpa: std.mem.Allocator, root: R
     if (members.len > max_attesting_indices) return error.TooManyCommitteeMembers;
     try out.ensureUnusedCapacity(gpa, members.len);
     for (members) |member| out.appendAssumeCapacity(member);
+}
+
+fn providerStateBalanceIncrements(ctx: *anyopaque, _: std.mem.Allocator, root: Root, validators: []const ValidatorIndex, out: []u16) anyerror!void {
+    const inner: *Inner = @ptrCast(@alignCast(ctx));
+    const ref = inner.state_balance_increments orelse {
+        @memset(out, 0);
+        return;
+    };
+    inner.in_provider = true;
+    defer inner.in_provider = false;
+    const env = js.env();
+    const result = try callProvider(env, ref, .{js.Uint8Array.from(&root).toValue()});
+    try js.Uint16Array.validateArg(result);
+    const increments = try js_types.wrap(js.Uint16Array, result).toSlice();
+    for (validators, out) |validator, *increment| {
+        increment.* = if (validator < increments.len) increments[validator] else 0;
+    }
 }
 
 fn providerCheckpointBalanceSource(ctx: *anyopaque, gpa: std.mem.Allocator, checkpoint: Checkpoint) anyerror!fork_choice.BalanceSource {

@@ -4,10 +4,12 @@ import {
   type BalanceSource,
   type BlockSummary,
   type KeepHeadReason,
+  NODES_PER_BLOCK,
   NO_BLOCK,
   NO_NODE,
   type AttestationData as NativeAttestationData,
   ExecutionStatus as NativeExecutionStatus,
+  PayloadStatus as NativePayloadStatus,
   ForkChoice as NativeStore,
   type VerdictResult as NativeVerdictResult,
 } from "@lodestar/native/fork-choice";
@@ -92,11 +94,6 @@ export type NativeForkChoiceAnchor = {
   unfinalizedAncestors?: ProtoBlock[];
 };
 
-// Node ids are `blockIndex * 3 + <spec payload status>`, the numbering of the native store
-const SPEC_EMPTY = 0;
-const SPEC_FULL = 1;
-const SPEC_PENDING = 2;
-
 const PTC_VOTED = 1;
 const PTC_PAYLOAD_PRESENT = 2;
 const PTC_BLOB_DATA_AVAILABLE = 4;
@@ -156,8 +153,8 @@ type NativeScores = {weights: BigUint64Array; attestationScores: BigUint64Array;
  * - the store always applies the proposer boost, so `proposerBoost: false` is rejected
  * - an unfinalized anchor's ancestors are stand-ins known by root and slot only, with no payload:
  *   the safe and finalized block hashes stay zero until the store has imported those blocks
- * - justified balances arrive with inactive and slashed validators zeroed, so `is_head_weak` adds
- *   nothing back for such an equivocator where the spec adds its effective balance
+ * - justified balances arrive with inactive and slashed validators zeroed, so `is_head_weak` counts such
+ *   an equivocator at its head state balance, where the spec reads the justified state's
  * - the native fast confirmation rule reports no reasons, so its `reorgs` and `restarts` metrics stay zero
  */
 export class NativeForkChoice implements IForkChoice {
@@ -224,6 +221,7 @@ export class NativeForkChoice implements IForkChoice {
       {
         justifiedBalances: (epoch, root) => this.provideJustifiedBalances(epoch, root),
         slotCommitteeMembers: (root, slot) => this.provideSlotCommitteeMembers(root, slot),
+        stateBalanceIncrements: (root) => this.blockState(root).effectiveBalanceIncrements,
         ...(opts?.fastConfirmation
           ? {
               checkpointBalanceSource: (epoch: number, root: Uint8Array) =>
@@ -397,7 +395,7 @@ export class NativeForkChoice implements IForkChoice {
 
   private getParentNode(block: ProtoBlock): ProtoBlock | undefined {
     const node = this.getNodeId(block.blockRoot, block.payloadStatus);
-    const parentNode = node === undefined ? undefined : this.parentNodes[Math.floor(node / 3)];
+    const parentNode = node === undefined ? undefined : this.parentNodes[Math.floor(node / NODES_PER_BLOCK)];
     return parentNode === undefined || parentNode === null ? undefined : this.nodes[parentNode];
   }
 
@@ -419,7 +417,7 @@ export class NativeForkChoice implements IForkChoice {
     if (headNode === undefined) {
       return {proposerHead: headBlock, isHeadTimely, notReorgedReason: NotReorgedReason.HeadBlockNotAvailable};
     }
-    if (this.parentNodes[Math.floor(headNode / 3)] === undefined) {
+    if (this.parentNodes[Math.floor(headNode / NODES_PER_BLOCK)] === undefined) {
       return {proposerHead: headBlock, isHeadTimely, notReorgedReason: NotReorgedReason.ParentBlockNotAvailable};
     }
 
@@ -465,7 +463,7 @@ export class NativeForkChoice implements IForkChoice {
     return this.store.viableHeads().map(({root, payloadStatus, weight}) => {
       const rootHex = toRootHex(root);
       const blockIndex = this.blockIndexByRoot.get(rootHex);
-      const node = blockIndex === undefined ? undefined : this.nodes[blockIndex * 3 + payloadStatus];
+      const node = blockIndex === undefined ? undefined : this.nodes[blockIndex * NODES_PER_BLOCK + payloadStatus];
       if (node === undefined) {
         throw new ForkChoiceError({code: ForkChoiceErrorCode.MISSING_PROTO_ARRAY_BLOCK, root: rootHex});
       }
@@ -485,7 +483,10 @@ export class NativeForkChoice implements IForkChoice {
       while (bestDescendant !== NO_NODE && bestChildren[bestDescendant] !== NO_NODE) {
         bestDescendant = bestChildren[bestDescendant];
       }
-      const parent = id % 3 === SPEC_PENDING ? this.parentNodes[Math.floor(id / 3)] : id - (id % 3) + SPEC_PENDING;
+      const parent =
+        id % NODES_PER_BLOCK === NativePayloadStatus.Pending
+          ? this.parentNodes[Math.floor(id / NODES_PER_BLOCK)]
+          : id - (id % NODES_PER_BLOCK) + NativePayloadStatus.Pending;
       return {
         ...(this.nodes[id] as ProtoBlock),
         parent: parent === undefined ? undefined : positionById.get(parent),
@@ -754,7 +755,8 @@ export class NativeForkChoice implements IForkChoice {
     return balances;
   }
 
-  private provideSlotCommitteeMembers(root: Uint8Array, slot: Slot): Uint32Array {
+  /** The state of block `root`, which `is_head_weak` reads; the head and the boosted block's parent are cached */
+  private blockState(root: Uint8Array): IBeaconStateView {
     const blockRoot = toRootHex(root);
     const block = this.getDefaultNode(blockRoot);
     const state = block === undefined ? null : this.fcStore.stateGetter({stateRoot: block.stateRoot});
@@ -764,6 +766,11 @@ export class NativeForkChoice implements IForkChoice {
         error: Error(`Missing state for isHeadWeak, blockRoot=${blockRoot}`),
       });
     }
+    return state;
+  }
+
+  private provideSlotCommitteeMembers(root: Uint8Array, slot: Slot): Uint32Array {
+    const state = this.blockState(root);
     const committeeCount = state.getBeaconCommitteeCountPerSlot(computeEpochAtSlot(slot));
     let memberCount = 0;
     for (let index = 0; index < committeeCount; index++) {
@@ -971,7 +978,7 @@ export class NativeForkChoice implements IForkChoice {
 
     this.insertBlock(blockIndex, protoBlock);
     this.refreshExecutionStatuses();
-    return {...(this.nodes[blockIndex * 3 + SPEC_PENDING] as ProtoBlock)};
+    return {...(this.nodes[blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Pending] as ProtoBlock)};
   }
 
   onAttestation(attestation: IndexedAttestation, _attDataRoot: string, forceImport?: boolean): void {
@@ -1053,7 +1060,8 @@ export class NativeForkChoice implements IForkChoice {
     dataAvailabilityStatus: DataAvailabilityStatus
   ): void {
     const blockIndex = this.blockIndexByRoot.get(blockRoot);
-    const pendingNode = blockIndex === undefined ? undefined : this.nodes[blockIndex * 3 + SPEC_PENDING];
+    const pendingNode =
+      blockIndex === undefined ? undefined : this.nodes[blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Pending];
     if (blockIndex === undefined || pendingNode === undefined) {
       throw new ProtoArrayError({code: ProtoArrayErrorCode.UNKNOWN_BLOCK, root: blockRoot});
     }
@@ -1070,14 +1078,14 @@ export class NativeForkChoice implements IForkChoice {
         },
       });
     }
-    if (this.nodes[blockIndex * 3 + SPEC_FULL] === undefined) {
+    if (this.nodes[blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Full] === undefined) {
       this.mutated();
       try {
         this.store.onExecutionPayload(fromHex(blockRoot), EXECUTION_STATUS_TO_NATIVE[executionStatus]);
       } catch (e) {
         throw toPayloadDeliveryError(e, blockRoot, executionPayloadBlockHash);
       }
-      this.nodes[blockIndex * 3 + SPEC_FULL] = {
+      this.nodes[blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Full] = {
         ...pendingNode,
         payloadStatus: PayloadStatus.FULL,
         executionStatus,
@@ -1164,19 +1172,20 @@ export class NativeForkChoice implements IForkChoice {
     const blockIndexByRoot = new Map<RootHex, number>();
     for (const id of this.nodeIds()) {
       const node = this.nodes[id] as ProtoBlock;
-      const blockIndex = remap[Math.floor(id / 3)];
+      const blockIndex = remap[Math.floor(id / NODES_PER_BLOCK)];
       if (blockIndex === NO_BLOCK) {
         removed.push(node);
         continue;
       }
-      nodes[blockIndex * 3 + (id % 3)] = node;
+      nodes[blockIndex * NODES_PER_BLOCK + (id % NODES_PER_BLOCK)] = node;
       blockIndexByRoot.set(node.blockRoot, blockIndex);
     }
     for (const [oldIndex, blockIndex] of remap.entries()) {
       const parentNode = this.parentNodes[oldIndex];
       if (blockIndex === NO_BLOCK || parentNode === undefined) continue;
-      const parentIndex = remap[Math.floor(parentNode / 3)];
-      parentNodes[blockIndex] = parentIndex === NO_BLOCK ? undefined : parentIndex * 3 + (parentNode % 3);
+      const parentIndex = remap[Math.floor(parentNode / NODES_PER_BLOCK)];
+      parentNodes[blockIndex] =
+        parentIndex === NO_BLOCK ? undefined : parentIndex * NODES_PER_BLOCK + (parentNode % NODES_PER_BLOCK);
     }
     this.nodes = nodes;
     this.parentNodes = parentNodes;
@@ -1244,7 +1253,8 @@ export class NativeForkChoice implements IForkChoice {
   /** PTC votes of a Gloas block, null for an unknown or pre-Gloas root */
   private ptcVotesOf(blockRoot: RootHex): Uint8Array | null {
     const blockIndex = this.blockIndexByRoot.get(blockRoot);
-    const node = blockIndex === undefined ? undefined : this.nodes[blockIndex * 3 + SPEC_PENDING];
+    const node =
+      blockIndex === undefined ? undefined : this.nodes[blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Pending];
     if (blockIndex === undefined || node === undefined || !isGloasBlock(node)) {
       return null;
     }
@@ -1258,7 +1268,7 @@ export class NativeForkChoice implements IForkChoice {
 
   shouldExtendPayload(blockRoot: RootHex): boolean {
     const blockIndex = this.blockIndexByRoot.get(blockRoot);
-    if (blockIndex === undefined || this.nodes[blockIndex * 3 + SPEC_FULL] === undefined) {
+    if (blockIndex === undefined || this.nodes[blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Full] === undefined) {
       return false;
     }
     return this.store.shouldExtendPayload(blockIndex);
@@ -1339,7 +1349,7 @@ export class NativeForkChoice implements IForkChoice {
 
   getBlockHex(blockRoot: RootHex, payloadStatus: PayloadStatus): ProtoBlock | null {
     const id = this.getNodeId(blockRoot, payloadStatus);
-    if (id === undefined || !this.isFinalizedRootOrDescendant(Math.floor(id / 3))) {
+    if (id === undefined || !this.isFinalizedRootOrDescendant(Math.floor(id / NODES_PER_BLOCK))) {
       return null;
     }
     return {...(this.nodes[id] as ProtoBlock)};
@@ -1355,12 +1365,12 @@ export class NativeForkChoice implements IForkChoice {
     if (blockIndex === undefined) {
       return null;
     }
-    const defaultNode = this.nodes[blockIndex * 3 + SPEC_PENDING] as ProtoBlock;
+    const defaultNode = this.nodes[blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Pending] as ProtoBlock;
     if (!isGloasBlock(defaultNode)) {
       return defaultNode.executionPayloadBlockHash === blockHash ? defaultNode : null;
     }
-    for (const status of [SPEC_FULL, SPEC_EMPTY]) {
-      const node = this.nodes[blockIndex * 3 + status];
+    for (const status of [NativePayloadStatus.Full, NativePayloadStatus.Empty]) {
+      const node = this.nodes[blockIndex * NODES_PER_BLOCK + status];
       if (node !== undefined && node.executionPayloadBlockHash === blockHash) {
         return node;
       }
@@ -1388,7 +1398,8 @@ export class NativeForkChoice implements IForkChoice {
   getSlotsPresent(windowStart: number): number {
     let count = 0;
     for (const blockIndex of this.blockIndexByRoot.values()) {
-      if ((this.nodes[blockIndex * 3 + SPEC_PENDING] as ProtoBlock).slot > windowStart) count++;
+      if ((this.nodes[blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Pending] as ProtoBlock).slot > windowStart)
+        count++;
     }
     return count;
   }
@@ -1409,7 +1420,7 @@ export class NativeForkChoice implements IForkChoice {
         if (node.payloadStatus === PayloadStatus.FULL) full++;
         else empty++;
       }
-      id = this.parentNodes[Math.floor(id / 3)];
+      id = this.parentNodes[Math.floor(id / NODES_PER_BLOCK)];
     }
     return {full, empty};
   }
@@ -1419,7 +1430,7 @@ export class NativeForkChoice implements IForkChoice {
     if (blockIndex === undefined) {
       throw new ForkChoiceError({code: ForkChoiceErrorCode.MISSING_PROTO_ARRAY_BLOCK, root: blockRoot});
     }
-    const id = this.store.getAncestor(blockIndex * 3 + SPEC_PENDING, ancestorSlot);
+    const id = this.store.getAncestor(blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Pending, ancestorSlot);
     const node = id === undefined ? undefined : this.nodes[id];
     if (id === undefined || node === undefined) {
       throw new ForkChoiceError({code: ForkChoiceErrorCode.UNKNOWN_ANCESTOR, descendantRoot: blockRoot, ancestorSlot});
@@ -1439,8 +1450,12 @@ export class NativeForkChoice implements IForkChoice {
       return false;
     }
     const ancestorNode = this.nodes[ancestorId] as ProtoBlock;
-    if (ancestorRoot === descendantRoot && ancestorPayloadStatus === descendantPayloadStatus) {
-      return true;
+    if (ancestorRoot === descendantRoot) {
+      // The ancestor walk below starts at the parent block, so variants of the same block are compared here
+      return (
+        this.getNodeId(descendantRoot, descendantPayloadStatus) !== undefined &&
+        (ancestorPayloadStatus === descendantPayloadStatus || ancestorPayloadStatus === PayloadStatus.PENDING)
+      );
     }
     for (const node of this.iterateAncestorBlocks(descendantRoot, descendantPayloadStatus)) {
       if (node.blockRoot === ancestorNode.blockRoot) {
@@ -1504,20 +1519,20 @@ export class NativeForkChoice implements IForkChoice {
 
     const ancestorIds = new Set<number>([startId]);
     for (
-      let id = this.parentNodes[Math.floor(startId / 3)];
+      let id = this.parentNodes[Math.floor(startId / NODES_PER_BLOCK)];
       id !== undefined;
-      id = this.parentNodes[Math.floor(id / 3)]
+      id = this.parentNodes[Math.floor(id / NODES_PER_BLOCK)]
     ) {
       ancestorIds.add(id);
     }
     const ancestors = Array.from(ancestorIds, (id) => this.nodes[id] as ProtoBlock);
 
-    const startBlock = Math.floor(startId / 3);
+    const startBlock = Math.floor(startId / NODES_PER_BLOCK);
     const firstBlock = this.nodes[startId]?.payloadStatus === PayloadStatus.PENDING ? startBlock - 1 : startBlock;
     const nonAncestors: ProtoBlock[] = [];
     const pushVariants = (blockIndex: number): void => {
-      for (const status of [SPEC_FULL, SPEC_EMPTY, SPEC_PENDING]) {
-        const id = blockIndex * 3 + status;
+      for (const status of [NativePayloadStatus.Full, NativePayloadStatus.Empty, NativePayloadStatus.Pending]) {
+        const id = blockIndex * NODES_PER_BLOCK + status;
         const node = this.nodes[id];
         if (node !== undefined && node.payloadStatus !== PayloadStatus.PENDING && !ancestorIds.has(id)) {
           nonAncestors.push(node);
@@ -1528,10 +1543,10 @@ export class NativeForkChoice implements IForkChoice {
       pushVariants(blockIndex);
     }
     const descendants = new Set<number>([startBlock]);
-    const blockCount = Math.ceil(this.nodes.length / 3);
+    const blockCount = Math.ceil(this.nodes.length / NODES_PER_BLOCK);
     for (let blockIndex = startBlock + 1; blockIndex < blockCount; blockIndex++) {
       const parentId = this.parentNodes[blockIndex];
-      if (parentId !== undefined && descendants.has(Math.floor(parentId / 3))) {
+      if (parentId !== undefined && descendants.has(Math.floor(parentId / NODES_PER_BLOCK))) {
         descendants.add(blockIndex);
       } else {
         pushVariants(blockIndex);
@@ -1605,7 +1620,10 @@ export class NativeForkChoice implements IForkChoice {
     const descendants: ProtoBlock[] = [];
     for (const id of this.nodeIds()) {
       const node = this.nodes[id] as ProtoBlock;
-      if (Math.floor(id / 3) > Math.floor(startId / 3) && rootsInChain.has(node.parentRoot)) {
+      if (
+        Math.floor(id / NODES_PER_BLOCK) > Math.floor(startId / NODES_PER_BLOCK) &&
+        rootsInChain.has(node.parentRoot)
+      ) {
         rootsInChain.add(node.blockRoot);
         descendants.push(node);
       }
@@ -1648,7 +1666,7 @@ export class NativeForkChoice implements IForkChoice {
       return {code: AncestorStatus.NoCommonAncenstor};
     }
 
-    const commonAncestor = this.nodes[prevIndex * 3 + SPEC_PENDING] as ProtoBlock;
+    const commonAncestor = this.nodes[prevIndex * NODES_PER_BLOCK + NativePayloadStatus.Pending] as ProtoBlock;
     if (commonAncestor.blockRoot === prevBlock.blockRoot || commonAncestor.blockRoot === newBlock.blockRoot) {
       return {code: AncestorStatus.Descendant};
     }
@@ -1660,7 +1678,7 @@ export class NativeForkChoice implements IForkChoice {
 
     // Close to genesis the dependent root is the genesis block root
     if (beforeSlot <= 0) {
-      const genesisBlock = this.nodes[SPEC_PENDING];
+      const genesisBlock = this.nodes[NativePayloadStatus.Pending];
       if (genesisBlock === undefined || genesisBlock.slot !== 0) {
         throw Error("Genesis block not available");
       }
@@ -1723,20 +1741,29 @@ export class NativeForkChoice implements IForkChoice {
     this.blockIndexByRoot.set(block.blockRoot, blockIndex);
     this.parentNodes[blockIndex] = this.store.parentNode(blockIndex);
     if (isGloasBlock(block)) {
-      this.nodes[blockIndex * 3 + SPEC_PENDING] = {...block, payloadStatus: PayloadStatus.PENDING};
-      this.nodes[blockIndex * 3 + SPEC_EMPTY] = {...block, payloadStatus: PayloadStatus.EMPTY};
+      this.nodes[blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Pending] = {
+        ...block,
+        payloadStatus: PayloadStatus.PENDING,
+      };
+      this.nodes[blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Empty] = {
+        ...block,
+        payloadStatus: PayloadStatus.EMPTY,
+      };
     } else {
-      this.nodes[blockIndex * 3 + SPEC_PENDING] = {...block, payloadStatus: PayloadStatus.FULL};
+      this.nodes[blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Pending] = {
+        ...block,
+        payloadStatus: PayloadStatus.FULL,
+      };
     }
   }
 
   /** Ids of the existing nodes, block by block in import order: PENDING or pre-Gloas, EMPTY, FULL */
   private nodeIds(): number[] {
     const ids: number[] = [];
-    for (let blockIndex = 0; blockIndex * 3 < this.nodes.length; blockIndex++) {
-      for (const status of [SPEC_PENDING, SPEC_EMPTY, SPEC_FULL]) {
-        if (this.nodes[blockIndex * 3 + status] !== undefined) {
-          ids.push(blockIndex * 3 + status);
+    for (let blockIndex = 0; blockIndex * NODES_PER_BLOCK < this.nodes.length; blockIndex++) {
+      for (const status of [NativePayloadStatus.Pending, NativePayloadStatus.Empty, NativePayloadStatus.Full]) {
+        if (this.nodes[blockIndex * NODES_PER_BLOCK + status] !== undefined) {
+          ids.push(blockIndex * NODES_PER_BLOCK + status);
         }
       }
     }
@@ -1747,13 +1774,15 @@ export class NativeForkChoice implements IForkChoice {
   private defaultNodes(): ProtoBlock[] {
     return Array.from(
       this.blockIndexByRoot.values(),
-      (blockIndex) => this.nodes[blockIndex * 3 + SPEC_PENDING] as ProtoBlock
+      (blockIndex) => this.nodes[blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Pending] as ProtoBlock
     );
   }
 
   private getDefaultNode(blockRoot: RootHex): ProtoBlock | undefined {
     const blockIndex = this.blockIndexByRoot.get(blockRoot);
-    return blockIndex === undefined ? undefined : this.nodes[blockIndex * 3 + SPEC_PENDING];
+    return blockIndex === undefined
+      ? undefined
+      : this.nodes[blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Pending];
   }
 
   private getNodeId(blockRoot: RootHex, payloadStatus: PayloadStatus): number | undefined {
@@ -1761,25 +1790,25 @@ export class NativeForkChoice implements IForkChoice {
     if (blockIndex === undefined) {
       return undefined;
     }
-    if (!isGloasBlock(this.nodes[blockIndex * 3 + SPEC_PENDING] as ProtoBlock)) {
+    if (!isGloasBlock(this.nodes[blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Pending] as ProtoBlock)) {
       if (payloadStatus !== PayloadStatus.FULL) {
         throw new ProtoArrayError({code: ProtoArrayErrorCode.INVALID_NODE_INDEX, index: payloadStatus});
       }
-      return blockIndex * 3 + SPEC_PENDING;
+      return blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Pending;
     }
     const status =
       payloadStatus === PayloadStatus.PENDING
-        ? SPEC_PENDING
+        ? NativePayloadStatus.Pending
         : payloadStatus === PayloadStatus.EMPTY
-          ? SPEC_EMPTY
-          : SPEC_FULL;
-    const id = blockIndex * 3 + status;
+          ? NativePayloadStatus.Empty
+          : NativePayloadStatus.Full;
+    const id = blockIndex * NODES_PER_BLOCK + status;
     return this.nodes[id] === undefined ? undefined : id;
   }
 
   private parentBlockIndex(blockIndex: number): number | undefined {
     const parentNode = this.parentNodes[blockIndex];
-    return parentNode === undefined ? undefined : Math.floor(parentNode / 3);
+    return parentNode === undefined ? undefined : Math.floor(parentNode / NODES_PER_BLOCK);
   }
 
   /** The variant of the parent a block with this bid `parent_block_hash` builds on */
@@ -1796,7 +1825,7 @@ export class NativeForkChoice implements IForkChoice {
   }
 
   private isFinalizedRootOrDescendant(blockIndex: number): boolean {
-    const node = this.nodes[blockIndex * 3 + SPEC_PENDING] as ProtoBlock;
+    const node = this.nodes[blockIndex * NODES_PER_BLOCK + NativePayloadStatus.Pending] as ProtoBlock;
     const {epoch, rootHex} = this.fcStore.finalizedCheckpoint;
     if (
       (node.finalizedEpoch === epoch && node.finalizedRoot === rootHex) ||

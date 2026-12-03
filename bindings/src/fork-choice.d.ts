@@ -1,6 +1,6 @@
 import type {BeaconConfig} from "./index.js";
 
-/** Spec `PayloadStatus`; a node id is `blockIndex * 3 + payloadStatus`. */
+/** Spec `PayloadStatus`; a node id is `blockIndex * NODES_PER_BLOCK + payloadStatus`. */
 export declare enum PayloadStatus {
   Empty = 0,
   Full = 1,
@@ -15,6 +15,8 @@ export declare enum ExecutionStatus {
   Invalid = 3,
 }
 
+/** Fork choice nodes per block, one per `PayloadStatus`. */
+export declare const NODES_PER_BLOCK: number;
 /** Node id of no node, as reported by `bestChildren` and `latestMessages`. */
 export declare const NO_NODE: number;
 /** Block index of a block dropped by `prune`. */
@@ -97,6 +99,8 @@ export interface StateProvider {
   justifiedBalances(epoch: number, root: Uint8Array): Uint16Array;
   /** Members of every beacon committee of `slot` in the state of block `root` */
   slotCommitteeMembers(root: Uint8Array, slot: number): Uint32Array;
+  /** Effective balance increments of the state of block `root`, for an equivocator zeroed in `justifiedBalances` */
+  stateBalanceIncrements?(root: Uint8Array): Uint16Array;
   /** Fast confirmation: the checkpoint state. Providing it turns the rule on */
   checkpointBalanceSource?(epoch: number, root: Uint8Array): BalanceSource;
   /** Fast confirmation: the state of block `root`, advanced to the start of `epoch` when older */
