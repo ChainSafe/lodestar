@@ -6,6 +6,7 @@ const PubkeyCache = @import("../cache/pubkey_cache.zig").PubkeyCache;
 const SyncCommittee = types.altair.SyncCommittee.Type;
 const ValidatorIndex = types.primitive.ValidatorIndex.Type;
 const BLSPubkey = types.primitive.BLSPubkey.Type;
+pub const SyncCommitteeValidatorIndices = [preset.SYNC_COMMITTEE_SIZE]ValidatorIndex;
 
 const SyncCommitteeIndices = std.ArrayList(u32);
 const SyncComitteeValidatorIndexMap = std.AutoHashMap(ValidatorIndex, SyncCommitteeIndices);
@@ -22,7 +23,7 @@ pub const SyncCommitteeCache = union(enum) {
 
     pub const Error = error{SyncCommitteeNotAvailable};
 
-    pub fn getValidatorIndices(self: *const SyncCommitteeCache) Error![]ValidatorIndex {
+    pub fn getValidatorIndices(self: *const SyncCommitteeCache) Error!*const SyncCommitteeValidatorIndices {
         return switch (self.*) {
             .phase0 => error.SyncCommitteeNotAvailable,
             .altair => |sync_committee| sync_committee.validator_indices,
@@ -45,11 +46,10 @@ pub const SyncCommitteeCache = union(enum) {
         return SyncCommitteeCache{ .altair = cache };
     }
 
-    pub fn initValidatorIndices(allocator: Allocator, indices: []const ValidatorIndex) !SyncCommitteeCache {
-        const cloned_indices = try allocator.alloc(ValidatorIndex, indices.len);
-        errdefer allocator.free(cloned_indices);
-
-        std.mem.copyForwards(ValidatorIndex, cloned_indices, indices);
+    pub fn initValidatorIndices(allocator: Allocator, indices: *const SyncCommitteeValidatorIndices) !SyncCommitteeCache {
+        const cloned_indices = try allocator.create(SyncCommitteeValidatorIndices);
+        errdefer allocator.destroy(cloned_indices);
+        cloned_indices.* = indices.*;
         const cache = try SyncCommitteeCacheAltair.initValidatorIndices(allocator, cloned_indices);
         return SyncCommitteeCache{ .altair = cache };
     }
@@ -67,18 +67,18 @@ const SyncCommitteeCacheAltair = struct {
     allocator: Allocator,
 
     // this takes ownership of validator_indices, consumer needs to transfer ownership to this cache
-    validator_indices: []ValidatorIndex,
+    validator_indices: *SyncCommitteeValidatorIndices,
 
     validator_index_map: *SyncComitteeValidatorIndexMap,
 
     pub fn initSyncCommittee(allocator: Allocator, sync_committee: *const SyncCommittee, pubkey_cache: *const PubkeyCache, io: std.Io) !*SyncCommitteeCacheAltair {
-        const validator_indices = try allocator.alloc(ValidatorIndex, sync_committee.pubkeys.len);
-        errdefer allocator.free(validator_indices);
+        const validator_indices = try allocator.create(SyncCommitteeValidatorIndices);
+        errdefer allocator.destroy(validator_indices);
         try computeSyncCommitteeIndices(sync_committee, pubkey_cache, io, validator_indices);
         return SyncCommitteeCacheAltair.initValidatorIndices(allocator, validator_indices);
     }
 
-    pub fn initValidatorIndices(allocator: Allocator, validator_indices: []ValidatorIndex) !*SyncCommitteeCacheAltair {
+    pub fn initValidatorIndices(allocator: Allocator, validator_indices: *SyncCommitteeValidatorIndices) !*SyncCommitteeCacheAltair {
         const validator_index_map = try allocator.create(SyncComitteeValidatorIndexMap);
         errdefer allocator.destroy(validator_index_map);
 
@@ -105,7 +105,7 @@ const SyncCommitteeCacheAltair = struct {
     }
 
     pub fn deinit(self: *SyncCommitteeCacheAltair) void {
-        self.allocator.free(self.validator_indices);
+        self.allocator.destroy(self.validator_indices);
         var value_iterator = self.validator_index_map.valueIterator();
         while (value_iterator.next()) |value| {
             value.deinit(self.allocator);
