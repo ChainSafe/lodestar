@@ -25,6 +25,7 @@ import {
 /** The type an ethereum/ssz-specs fixture declares. Which fields are set depends on `kind`. */
 export type SszTypeDescriptor = {
   kind: string;
+  bits: number;
   length: number;
   limit?: number;
   elementType: SszTypeDescriptor;
@@ -34,22 +35,13 @@ export type SszTypeDescriptor = {
 };
 
 export function getSszSpecTestType(descriptor: SszTypeDescriptor): Type<unknown> {
-  const {kind, length, limit = 0} = descriptor;
+  const {kind, bits, length, limit = 0} = descriptor;
+  if (kind.startsWith("Uint")) {
+    return bits <= 32 ? new UintNumberType((bits / 8) as 1 | 2 | 4) : new UintBigintType((bits / 8) as 8 | 16 | 32);
+  }
   switch (kind) {
     case "Boolean":
       return new BooleanType();
-    case "Uint8":
-      return new UintNumberType(1);
-    case "Uint16":
-      return new UintNumberType(2);
-    case "Uint32":
-      return new UintNumberType(4);
-    case "Uint64":
-      return new UintBigintType(8);
-    case "Uint128":
-      return new UintBigintType(16);
-    case "Uint256":
-      return new UintBigintType(32);
     case "BitVector":
       return new BitVectorType(length);
     case "BitList":

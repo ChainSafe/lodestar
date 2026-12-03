@@ -1,8 +1,9 @@
 const std = @import("std");
 const options = @import("spec_test_options");
 
-/// The function in json_test_case.zig that runs each fixture format. The other formats do not fit the
-/// library: it only has compact multiproofs, and `ssz_type_rejection` cases would be compile errors.
+/// The function in json_test_case.zig that runs each fixture format. Two formats are not run:
+/// - `multiproof`: the library has compact multiproofs, not the layout in merkle-proofs.md.
+/// - `ssz_type_rejection`: the library refuses an illegal type at compile time, which a test cannot assert.
 const runners = std.StaticStringMap([]const u8).initComptime(.{
     .{ "ssz", "run" },
     .{ "ssz_json", "runJson" },
