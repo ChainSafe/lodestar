@@ -36,7 +36,11 @@ async function validateProposerSlashing(
 
   // [REJECT] All of the conditions within process_proposer_slashing pass validation.
   try {
-    const proposer = state.getValidator(proposerSlashing.signedHeader1.message.proposerIndex);
+    const {proposerIndex} = proposerSlashing.signedHeader1.message;
+    if (proposerIndex >= state.validatorCount) {
+      throw Error(`Unknown proposer index ${proposerIndex}`);
+    }
+    const proposer = state.getValidator(proposerIndex);
     // verifySignature = false, verified in batch below
     assertValidProposerSlashing(chain.config, state.slot, proposerSlashing, proposer, false);
   } catch (e) {

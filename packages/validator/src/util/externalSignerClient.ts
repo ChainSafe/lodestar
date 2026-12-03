@@ -337,11 +337,12 @@ function getForkInfoForSigning(
   const forkInfo = config.getForkInfo(signingSlot);
 
   if (messageType === SignableMessageType.VOLUNTARY_EXIT && isForkPostDeneb(forkInfo.name)) {
-    // Always uses Capella fork post-Deneb (EIP-7044)
+    // Always uses Capella fork post-Deneb (EIP-7044). Previous version is Capella too, as the signer picks
+    // previous_version for an exit epoch before the fork epoch
     const capellaFork = config.forks[ForkName.capella];
     return {
       version: capellaFork.version,
-      prevVersion: capellaFork.prevVersion,
+      prevVersion: capellaFork.version,
       epoch: capellaFork.epoch,
     };
   }

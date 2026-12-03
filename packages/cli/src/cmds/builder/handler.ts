@@ -11,10 +11,17 @@ import {
   getHttpMetricsServer,
   initializeExecutionEngine,
 } from "@lodestar/beacon-node";
-import {Builder, EnginePayloadResult, EnginePayloadSource, ProportionalBidPolicy, getMetrics} from "@lodestar/builder";
+import {
+  Builder,
+  BuilderApi,
+  EnginePayloadResult,
+  EnginePayloadSource,
+  ProportionalBidPolicy,
+  getMetrics,
+} from "@lodestar/builder";
 import {ChainForkConfig} from "@lodestar/config";
 import {getNodeLogger} from "@lodestar/logger/node";
-import {ForkName} from "@lodestar/params";
+import {ForkName, MAX_BUILDER_AUTH_DATA_SIZE} from "@lodestar/params";
 import {fromHex, toPrintableUrl} from "@lodestar/utils";
 import {getBeaconConfigFromArgs} from "../../config/beaconParams.js";
 import {GlobalArgs} from "../../options/index.js";
@@ -28,6 +35,7 @@ import {
   parseLoggerArgs,
 } from "../../util/index.js";
 import {getVersionData} from "../../util/version.js";
+import {BuilderRestApiServer, getDeferredBuilderApi} from "./apiServer.js";
 import {loadBuilderKeypair} from "./loadKeypair.js";
 import {IBuilderCliArgs, builderMetricsDefaultOptions} from "./options.js";
 
@@ -146,6 +154,19 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
       (await engine.getPayload(fork, payloadId, signal)) as EnginePayloadResult,
   });
 
+  // The builder API is served before the builder is initialized. A port that is already in use then fails
+  // the startup, and clients can reach the status while the builder waits to become part of the registry
+  const builderApiOpts = args.builderApi ? {authData: getBuilderApiAuthData(args)} : undefined;
+  let builderApi: BuilderApi | null = null;
+  if (builderApiOpts !== undefined) {
+    const builderApiServer = new BuilderRestApiServer(
+      {address: args["builderApi.address"], port: args["builderApi.port"]},
+      {config, logger, api: getDeferredBuilderApi(() => builderApi), metrics: null}
+    );
+    onGracefulShutdownCbs.push(() => builderApiServer.close());
+    await builderApiServer.listen();
+  }
+
   const builder = await Builder.init({
     keypair,
     logger,
@@ -167,9 +188,44 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
       minOperatingBalanceGwei: args["bidding.minOperatingBalanceGwei"],
     },
     reveal: {cutoffBps: args["reveal.cutoffBps"], requestTimeout: args.requestTimeout},
+    builderApi: builderApiOpts,
   });
+  builderApi = builder.builderApi;
 
   onGracefulShutdownCbs.push(() => builder.close());
+}
+
+export function getBuilderApiAuthData(
+  args: Pick<IBuilderCliArgs, "builderApi.authData" | "builderApi.publicUrl">
+): Uint8Array {
+  if (args["builderApi.authData"] !== undefined) {
+    const authData = fromHex(args["builderApi.authData"]);
+    if (authData.length === 0) {
+      throw new YargsError("--builderApi.authData must not be empty");
+    }
+    // Proposers cannot sign request auth with more data, it does not fit into BuilderRequestAuth
+    if (authData.length > MAX_BUILDER_AUTH_DATA_SIZE) {
+      throw new YargsError(`--builderApi.authData must not be longer than ${MAX_BUILDER_AUTH_DATA_SIZE} bytes`);
+    }
+    return authData;
+  }
+  if (args["builderApi.publicUrl"] !== undefined) {
+    let hostname: string;
+    try {
+      hostname = new URL(args["builderApi.publicUrl"]).hostname;
+    } catch {
+      hostname = "";
+    }
+    // A URL without a scheme has no hostname, e.g. builder.example.com:18550 parses as scheme and path
+    if (hostname === "") {
+      throw new YargsError(
+        "--builderApi.publicUrl must be a URL with a scheme and a hostname, e.g. https://builder.example.com"
+      );
+    }
+    // Same derivation as the default auth data of the validator client
+    return new TextEncoder().encode(hostname);
+  }
+  throw new YargsError("--builderApi requires either --builderApi.publicUrl or --builderApi.authData");
 }
 
 /**
