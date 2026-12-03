@@ -286,7 +286,7 @@ export class KeymanagerApi implements Api {
   }: {
     remoteSigners: RemoteSignerDefinition[];
   }): ReturnType<Api["importRemoteKeys"]> {
-    // Entries of this request that repeat a key run one after another, so each one sees whether the previous import succeeded
+    // Entries that repeat a key run one after another, so each sees whether the previous import succeeded
     const importsInRequest = new Map<PubkeyHex, Promise<void>>();
 
     const importPromises = remoteSigners.map(async ({pubkey, url}): Promise<ResponseStatus<ImportRemoteKeyStatus>> => {
@@ -298,16 +298,12 @@ export class KeymanagerApi implements Api {
           throw new ApiError(400, `Invalid URL ${url}`);
         }
 
-        // Wait for an earlier entry of this request with the same key to settle
         const previousImport = importsInRequest.get(pubkey) ?? Promise.resolve();
         let settle = (): void => {};
         const thisImport = new Promise<void>((resolve) => {
           settle = resolve;
         });
-        importsInRequest.set(
-          pubkey,
-          previousImport.then(() => thisImport)
-        );
+        importsInRequest.set(pubkey, thisImport);
 
         try {
           await previousImport;
