@@ -1,4 +1,5 @@
 const std = @import("std");
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const Allocator = std.mem.Allocator;
 const TestCachedBeaconState = @import("../test_utils/root.zig").TestCachedBeaconState;
 const types = @import("consensus_types");
@@ -27,21 +28,34 @@ pub fn processAttestations(
     attestations: []const ForkTypes(fork).Attestation.Type,
     parent_slot: ?u64,
     verify_signatures: bool,
+    diag: ?*Diagnostics,
 ) !void {
+    errdefer Diagnostics.fallback(
+        diag,
+        "operation=processAttestations fork={s} epoch={d} attestations={d}",
+        .{ @tagName(fork), epoch_cache.epoch, attestations.len },
+    );
     if (comptime fork.gte(.gloas)) {
-        if (attestations.len > preset.MAX_ATTESTATIONS_ELECTRA) return error.TooManyBlockOperations;
+        if (attestations.len > preset.MAX_ATTESTATIONS_ELECTRA) try Diagnostics.fail(
+            diag,
+            error.TooManyBlockOperations,
+            "operation=attestations max={d} actual={d}",
+            .{ preset.MAX_ATTESTATIONS_ELECTRA, attestations.len },
+        );
     }
     try buildSlashingsCacheIfNeeded(allocator, state, slashings_cache);
     if (comptime fork == .phase0) {
-        for (attestations) |attestation| {
+        for (attestations, 0..) |*attestation, i| {
+            errdefer Diagnostics.fallback(diag, "operation=attestation index={d} slot={d}", .{ i, attestation.data.slot });
             try processAttestationPhase0(
                 allocator,
                 io,
                 config,
                 epoch_cache,
                 state,
-                &attestation,
+                attestation,
                 verify_signatures,
+                diag,
             );
         }
     } else {
@@ -57,6 +71,7 @@ pub fn processAttestations(
             attestations,
             parent_slot,
             verify_signatures,
+            diag,
         );
     }
 }
@@ -87,6 +102,7 @@ test "process attestations - sanity" {
             electra.items,
             null,
             true,
+            null,
         ),
     );
     electra.deinit(allocator);

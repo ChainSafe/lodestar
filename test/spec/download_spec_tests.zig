@@ -6,6 +6,19 @@ const spec_test_options = @import("spec_test_options");
 pub fn main(init: std.process.Init) !void {
     const allocator = std.heap.smp_allocator;
     const io = init.io;
+    // The fork choice compliance vectors are large, so they download only when asked for.
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len > 1) {
+        if (args.len > 2 or !std.mem.eql(u8, args[1], "comptests")) return error.UnknownSpecTestArchive;
+        return download_and_extract_spec_test(
+            allocator,
+            io,
+            spec_test_options.spec_test_url,
+            spec_test_options.spec_test_version,
+            "comptests",
+            spec_test_options.spec_test_out_dir,
+        );
+    }
     const tests = &[_][]const u8{
         "general",
         "minimal",
@@ -78,10 +91,10 @@ fn download_spec_test_archive(
     test_name: []const u8,
     out_dir: []const u8,
 ) !void {
-    const filename = try std.fmt.allocPrint(allocator, "{s}.tar.gz", .{test_name});
+    const filename = try allocator.print("{s}.tar.gz", .{test_name});
     defer allocator.free(filename);
 
-    const archive_dirname = try std.fs.path.join(allocator, &[_][]const u8{ out_dir, spec_test_version });
+    const archive_dirname = try std.Io.Dir.path.join(allocator, &[_][]const u8{ out_dir, spec_test_version });
     defer allocator.free(archive_dirname);
 
     std.Io.Dir.createDirPath(.cwd(), io, archive_dirname) catch |err| switch (err) {
@@ -105,8 +118,7 @@ fn download_spec_test_archive(
     var client: std.http.Client = .{ .allocator = allocator, .io = io };
     defer client.deinit();
 
-    const url = try std.fmt.allocPrint(
-        allocator,
+    const url = try allocator.print(
         "{s}/releases/download/{s}/{s}.tar.gz",
         .{
             spec_test_url,
@@ -150,10 +162,10 @@ fn extract_spec_test_archive(
     test_name: []const u8,
     out_dir: []const u8,
 ) !void {
-    const archive_dirname = try std.fs.path.join(allocator, &[_][]const u8{ out_dir, spec_test_version });
+    const archive_dirname = try std.Io.Dir.path.join(allocator, &[_][]const u8{ out_dir, spec_test_version });
     defer allocator.free(archive_dirname);
 
-    const filename = try std.fmt.allocPrint(allocator, "{s}.tar.gz", .{test_name});
+    const filename = try allocator.print("{s}.tar.gz", .{test_name});
     defer allocator.free(filename);
 
     var archive_dir = try std.Io.Dir.openDir(.cwd(), io, archive_dirname, .{});
@@ -187,6 +199,6 @@ fn extract_spec_test_archive(
 
     std.log.info("extracting {s}", .{filename});
 
-    try std.tar.pipeToFileSystem(io, extracted_out, &decompressor.reader, .{});
+    try std.tar.extract(io, extracted_out, &decompressor.reader, .{});
     std.log.info("extract {s} complete", .{filename});
 }

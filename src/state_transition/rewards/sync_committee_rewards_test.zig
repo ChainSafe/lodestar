@@ -17,7 +17,7 @@ test "computeSyncCommitteeRewards - signed deltas, duplicate positions, ordering
     defer test_state.deinit();
     const state = test_state.cached_state;
 
-    var indices = [_]u64{2} ** preset.SYNC_COMMITTEE_SIZE;
+    var indices = @as([preset.SYNC_COMMITTEE_SIZE]u64, @splat(2));
     @memcpy(indices[0..4], &[_]u64{ 9, 3, 9, 1 });
     var committee = try SyncCommitteeCache.initValidatorIndices(allocator, &indices);
     const committee_rc = SyncCommitteeCacheRc.create(allocator, committee) catch |err| {
@@ -35,12 +35,12 @@ test "computeSyncCommitteeRewards - signed deltas, duplicate positions, ordering
     var failing_allocator = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
     try std.testing.expectError(
         error.OutOfMemory,
-        computeSyncCommitteeRewards(failing_allocator.allocator(), state, &aggregate),
+        computeSyncCommitteeRewards(failing_allocator.allocator(), state, &aggregate, null),
     );
     try std.testing.expect(failing_allocator.has_induced_failure);
     try std.testing.expectEqual(root_before, (try state.state.hashTreeRoot()).*);
 
-    const rewards = try computeSyncCommitteeRewards(allocator, state, &aggregate);
+    const rewards = try computeSyncCommitteeRewards(allocator, state, &aggregate, null);
     defer allocator.free(rewards);
     const expected = [_]SyncCommitteeReward{
         .{ .validator_index = 9, .reward = 0 },
@@ -68,6 +68,6 @@ test "computeSyncCommitteeRewards - phase0 unsupported" {
 
     try std.testing.expectError(
         error.SyncCommitteeRewardsUnsupportedFork,
-        computeSyncCommitteeRewards(allocator, test_state.cached_state, &types.altair.SyncAggregate.default_value),
+        computeSyncCommitteeRewards(allocator, test_state.cached_state, &types.altair.SyncAggregate.default_value, null),
     );
 }

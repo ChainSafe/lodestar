@@ -6,7 +6,7 @@ const b = @import("hex").hexToBytesComptime;
 
 pub const config = BeaconConfig.init(chain_config, genesis_validators_root);
 
-pub const genesis_validators_root = [_]u8{0} ** 32;
+pub const genesis_validators_root = @as([32]u8, @splat(0));
 
 pub const chain_config = ChainConfig{
     .PRESET_BASE = Preset.minimal,
@@ -64,6 +64,7 @@ pub const chain_config = ChainConfig{
     .PROPOSER_SCORE_BOOST = 40,
     .REORG_HEAD_WEIGHT_THRESHOLD = 20,
     .REORG_PARENT_WEIGHT_THRESHOLD = 160,
+    .CONFIRMATION_BYZANTINE_THRESHOLD = 25,
     .REORG_MAX_EPOCHS_SINCE_FINALIZATION = 2,
     .PROPOSER_REORG_CUTOFF_BPS = 1667,
 

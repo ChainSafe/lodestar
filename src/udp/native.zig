@@ -11,7 +11,7 @@ const assert = std.debug.assert;
 const SendError = SocketPair.SendError;
 const SendOutcome = SocketPair.SendOutcome;
 const ReceiveError = SocketPair.ReceiveError;
-const os = builtin.os.tag;
+const os = builtin.target.os.tag;
 const linux = std.os.linux;
 const ip4_total_length_max = std.math.maxInt(u16);
 const ip4_header_size = 20;
@@ -22,12 +22,12 @@ const gso_payload_max = ip4_total_length_max - ip4_header_size - udp_header_size
 const ControlHeader = if (os == .linux) linux.cmsghdr else extern struct { len: u32, level: i32, type: i32 };
 const control_alignment = if (os == .linux) @sizeOf(usize) else @sizeOf(u32);
 const control_data = std.mem.alignForward(usize, @sizeOf(ControlHeader), control_alignment);
-// Darwin's values from netinet/in.h and netinet6/in6.h are absent from std.posix in Zig 0.16.
-const ip_pktinfo = if (os == .linux) linux.IP.PKTINFO else 26;
-const ipv6_recvpktinfo = if (os == .linux) linux.IPV6.RECVPKTINFO else 61;
-const ipv6_pktinfo = if (os == .linux) linux.IPV6.PKTINFO else 46;
-const ip_dontfrag = 28;
-const ipv6_dontfrag = 62;
+const ip_pktinfo = std.posix.IP.PKTINFO;
+const ipv6_recvpktinfo = std.posix.IPV6.RECVPKTINFO;
+const ipv6_pktinfo = std.posix.IPV6.PKTINFO;
+// Darwin-only; Linux uses MTU_DISCOVER instead.
+const ip_dontfrag = std.posix.IP.DONTFRAG;
+const ipv6_dontfrag = std.posix.IPV6.DONTFRAG;
 pub const control_size = 64;
 pub const Control = [control_size]u8;
 comptime {
@@ -93,7 +93,7 @@ pub fn destination(control: []const u8, port: u16) error{InvalidDestinationAddre
         const data = control[offset + control_data .. offset + header.len];
         if (header.level == p.IPPROTO.IP and header.type == ip_pktinfo and data.len >= @sizeOf(p.in_pktinfo)) {
             const info = std.mem.bytesToValue(p.in_pktinfo, data[0..@sizeOf(p.in_pktinfo)]);
-            const octets: [4]u8 = @bitCast(info.addr);
+            const octets = std.mem.toBytes(info.addr);
             // Linux reports the receiving interface's address as spec_dst for broadcast and multicast.
             if (os == .linux and info.addr != info.spec_dst) return error.InvalidDestinationAddress;
             if (octets[0] >= 224 or info.addr == 0) return error.InvalidDestinationAddress;
@@ -125,7 +125,7 @@ pub fn pinSource(control: []align(8) u8, from: Address) usize {
     return switch (from) {
         .ip4 => |ip| putControl(control, p.IPPROTO.IP, ip_pktinfo, p.in_pktinfo{
             .ifindex = 0,
-            .spec_dst = @bitCast(ip.octets),
+            .spec_dst = std.mem.bytesToValue(u32, &ip.octets),
             .addr = 0,
         }),
         .ip6 => |ip| putControl(control, p.IPPROTO.IPV6, ipv6_pktinfo, p.in6_pktinfo{
