@@ -158,6 +158,11 @@ export class Bidder {
         logger.debug("Block of slot was proposed, not bidding", logCtx);
         return;
       }
+      // Retrieving the payload takes time, it may have started right before the cutoff
+      if (this.getMsToCutoff(slot) < 0) {
+        logger.debug("Payload retrieved after the bid cutoff of slot, not bidding", logCtx);
+        return;
+      }
 
       if (this.modules.headTracker.isHeadOptimistic()) {
         logger.warn("Beacon node head is optimistic, not bidding", logCtx);
@@ -270,10 +275,15 @@ export class Bidder {
       msToSlot -
       config.getSlotDurationMs(buildFork) +
       config.getSlotComponentDurationMs(buildFork, this.opts.deadlineBps);
-    const msToCutoff = msToSlot + config.getAttestationDueMs(config.getForkName(slot));
 
     const msToGetPayload = Math.max(msToDeadline, MIN_BUILD_TIME);
-    return msToGetPayload <= msToCutoff ? msToGetPayload : null;
+    return msToGetPayload <= this.getMsToCutoff(slot) ? msToGetPayload : null;
+  }
+
+  /** Time in milliseconds until the attestation deadline of a proposal slot, negative once it has passed */
+  private getMsToCutoff(slot: Slot): number {
+    const {clock, config} = this.modules;
+    return clock.msToSlot(slot) + config.getAttestationDueMs(config.getForkName(slot));
   }
 
   /** Whether the beacon node announced a head of the proposal slot or later, a bid for the slot is of no use */

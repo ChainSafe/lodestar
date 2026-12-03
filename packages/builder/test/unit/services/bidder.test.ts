@@ -386,6 +386,26 @@ describe("Bidder", () => {
       expect(ledger.getBidsForSlot(slot)).toEqual([]);
       expect(logger.error).not.toHaveBeenCalled();
     });
+
+    it("does not publish a bid if the payload is retrieved after the attestation deadline", async () => {
+      addProposerPreferences();
+      const {bidder, ledger} = createBidder();
+      // The payload is retrieved at the attestation deadline
+      const msToSlot = vi.spyOn(clock, "msToSlot").mockReturnValue(-(attestationDueMs - MIN_BUILD_TIME));
+      payloadSource.getPayload.mockImplementation(async () => {
+        msToSlot.mockReturnValue(-(attestationDueMs + 1));
+        return {...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}), fork: ForkName.gloas};
+      });
+
+      const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+      await vi.advanceTimersByTimeAsync(MIN_BUILD_TIME);
+      await bidding;
+
+      expect(payloadSource.getPayload).toHaveBeenCalledOnce();
+      expect(api.beacon.publishExecutionPayloadBid).not.toHaveBeenCalled();
+      expect(ledger.getBidsForSlot(slot)).toEqual([]);
+      expect(logger.error).not.toHaveBeenCalled();
+    });
   });
 
   it("gives the execution client time to build a payload close to the bid deadline", async () => {
