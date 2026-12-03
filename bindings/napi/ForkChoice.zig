@@ -191,7 +191,7 @@ fn providerJustifiedBalances(ctx: *anyopaque, gpa: std.mem.Allocator, checkpoint
     errdefer gpa.free(owned);
     // The increments arrive with inactive and slashed validators zeroed, so every
     // validator can count as active here.
-    var active = try std.DynamicBitSetUnmanaged.initFull(gpa, owned.len);
+    var active = try std.bit_set.Dynamic.initFull(gpa, owned.len);
     errdefer active.deinit(gpa);
     return .{ .effective_balance_increments = owned, .active_unslashed = active };
 }
@@ -270,9 +270,9 @@ fn balanceSource(gpa: std.mem.Allocator, object: napi.Value) !fork_choice.Balanc
     if (increments.len < validator_count or active_indices.len > validator_count) return error.InvalidBalanceSource;
     const owned = try gpa.dupe(u16, increments[0..validator_count]);
     errdefer gpa.free(owned);
-    var active = try std.DynamicBitSetUnmanaged.initEmpty(gpa, validator_count);
+    var active = try std.bit_set.Dynamic.initEmpty(gpa, validator_count);
     errdefer active.deinit(gpa);
-    var slashed = try std.DynamicBitSetUnmanaged.initEmpty(gpa, validator_count);
+    var slashed = try std.bit_set.Dynamic.initEmpty(gpa, validator_count);
     errdefer slashed.deinit(gpa);
     for (active_indices) |index| {
         if (index >= validator_count) return error.InvalidActiveIndex;
@@ -678,7 +678,7 @@ pub fn viableHeads(self: *ForkChoice) !js.Array {
     for (heads, 0..) |head, i| {
         const object = try env.createObject();
         try object.setNamedProperty("root", js.Uint8Array.from(&head.root).toValue());
-        try object.setNamedProperty("payloadStatus", try env.createUint32(@intFromEnum(head.payload_status)));
+        try object.setNamedProperty("payloadStatus", try env.createUint32(@backingInt(head.payload_status)));
         try object.setNamedProperty("weight", try env.createBigintUint64(head.weight));
         try out.setElement(@intCast(i), object);
     }

@@ -9,7 +9,7 @@
 //! indices of which about 838k vote, 2 to 3 head updates per slot, one of them after the
 //! slot's ~25.3k new votes and the rest with none, and a full recount per epoch.
 //!
-//! Run with: zig build run:bench_fork_choice_update_head -Doptimize=ReleaseFast
+//! Run with: zig build run:bench_fork_choice_update_head -Doptimize=fast
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -156,10 +156,10 @@ const cases = [_]Case{
 };
 
 pub fn main(init: std.process.Init) !void {
-    var debug_allocator: std.heap.DebugAllocator(.{}) = .init;
-    const allocator = if (builtin.mode == .Debug) debug_allocator.allocator() else std.heap.c_allocator;
-    defer if (builtin.mode == .Debug) {
-        std.debug.assert(debug_allocator.deinit() == .ok);
+    var debug_allocator: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+    const allocator = if (builtin.optimize == .debug) debug_allocator.allocator() else std.heap.c_allocator;
+    defer if (builtin.optimize == .debug) {
+        std.debug.assert(debug_allocator.deinit() == 0);
     };
 
     var runner = zbench.Benchmark.init(allocator, .{});

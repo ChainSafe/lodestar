@@ -216,9 +216,9 @@ const Run = struct {
 
     /// Spec `get_previous_balance_source` and `get_current_balance_source`.
     fn source(self: *Run, kind: SourceKind) !*const Source {
-        const slot = &self.sources[@intFromEnum(kind)];
+        const slot = &self.sources[@backingInt(kind)];
         if (slot.*) |*loaded| return loaded;
-        if (self.sources[1 - @intFromEnum(kind)]) |*other| {
+        if (self.sources[1 - @backingInt(kind)]) |*other| {
             if (checkpointEql(self.checkpointOf(.previous), self.checkpointOf(.current))) return other;
         }
         const balances = try self.store.provider.checkpointBalanceSource(self.allocator, self.checkpointOf(kind));
@@ -639,9 +639,9 @@ test "committeeWeights counts each active validator once with slashed ones inclu
     const epoch = preset.SLOTS_PER_EPOCH;
     const increment = preset.EFFECTIVE_BALANCE_INCREMENT;
     var increments = [_]u16{ 1, 2, 4, 8, 16 };
-    var active = try std.DynamicBitSetUnmanaged.initFull(allocator, increments.len);
+    var active = try std.bit_set.Dynamic.initFull(allocator, increments.len);
     defer active.deinit(allocator);
-    var slashed = try std.DynamicBitSetUnmanaged.initEmpty(allocator, increments.len);
+    var slashed = try std.bit_set.Dynamic.initEmpty(allocator, increments.len);
     defer slashed.deinit(allocator);
     active.unset(3);
     slashed.set(4);

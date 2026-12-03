@@ -6,7 +6,7 @@
 //! queued outside the timed region; the `no queued votes` case shows what a tick costs
 //! when nothing waits.
 //!
-//! Run with: zig build run:bench_fork_choice_on_tick -Doptimize=ReleaseFast
+//! Run with: zig build run:bench_fork_choice_on_tick -Doptimize=fast
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -96,10 +96,10 @@ const IdleTick = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
-    var debug_allocator: std.heap.DebugAllocator(.{}) = .init;
-    const allocator = if (builtin.mode == .Debug) debug_allocator.allocator() else std.heap.c_allocator;
-    defer if (builtin.mode == .Debug) {
-        std.debug.assert(debug_allocator.deinit() == .ok);
+    var debug_allocator: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+    const allocator = if (builtin.optimize == .debug) debug_allocator.allocator() else std.heap.c_allocator;
+    defer if (builtin.optimize == .debug) {
+        std.debug.assert(debug_allocator.deinit() == 0);
     };
 
     queued_state = try State.init(allocator);

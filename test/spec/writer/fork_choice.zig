@@ -24,7 +24,7 @@ const test_template =
     \\test "{s} fork_choice {s} {s}" {{
     \\    const pool = try test_case.acquirePool(allocator, pool_size);
     \\    defer test_case.releasePool();
-    \\    const test_dir_name = try std.fs.path.join(allocator, &[_][]const u8{{
+    \\    const test_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{{
     \\        spec_test_options.spec_test_out_dir,
     \\        spec_test_options.spec_test_version,
     \\        @tagName(active_preset) ++ "/tests/" ++ @tagName(active_preset) ++ "/{s}/fork_choice/{s}/pyspec_tests/{s}",

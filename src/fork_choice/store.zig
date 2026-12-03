@@ -144,7 +144,7 @@ pub const ExecutionStatus = enum(u8) {
     invalid = 3,
 
     pub fn worst(a: ExecutionStatus, b: ExecutionStatus) ExecutionStatus {
-        return @enumFromInt(@max(@intFromEnum(a), @intFromEnum(b)));
+        return @fromBackingInt(@max(@backingInt(a), @backingInt(b)));
     }
 };
 
@@ -162,14 +162,14 @@ pub const ForkChoiceNode = struct {
 pub const NodeId = u32;
 pub const NO_NODE: NodeId = std.math.maxInt(NodeId);
 /// One node per `PayloadStatus`.
-pub const NODES_PER_BLOCK: comptime_int = @typeInfo(PayloadStatus).@"enum".fields.len;
+pub const NODES_PER_BLOCK: comptime_int = @typeInfo(PayloadStatus).@"enum".field_names.len;
 
 pub fn nodeId(node: ForkChoiceNode) NodeId {
-    return node.block * NODES_PER_BLOCK + @intFromEnum(node.payload_status);
+    return node.block * NODES_PER_BLOCK + @backingInt(node.payload_status);
 }
 
 pub fn nodeAt(id: NodeId) ForkChoiceNode {
-    return .{ .block = id / NODES_PER_BLOCK, .payload_status = @enumFromInt(id % NODES_PER_BLOCK) };
+    return .{ .block = id / NODES_PER_BLOCK, .payload_status = @fromBackingInt(@intCast(id % NODES_PER_BLOCK)) };
 }
 
 /// Spec `LatestMessage`. The attestation slot is kept for every fork; pre-Gloas
@@ -215,7 +215,7 @@ pub const PtcPositions = struct {
 /// One payload attestation from a block, indexed but not yet written to `ptc_votes`.
 const PtcMessage = struct {
     block: BlockIndex,
-    positions: std.StaticBitSet(preset.PTC_SIZE),
+    positions: std.bit_set.Static(preset.PTC_SIZE),
     payload_present: bool,
     blob_data_available: bool,
 };
@@ -356,7 +356,7 @@ pub const JustifiedBalances = struct {
     /// `state.validators[i].effective_balance / EFFECTIVE_BALANCE_INCREMENT` for every validator.
     effective_balance_increments: []u16,
     /// Set for validators active in the state's current epoch and not slashed.
-    active_unslashed: std.DynamicBitSetUnmanaged,
+    active_unslashed: std.bit_set.Dynamic,
 
     pub const empty: JustifiedBalances = .{ .effective_balance_increments = &.{}, .active_unslashed = .{} };
 
@@ -404,8 +404,8 @@ pub const BalanceSource = struct {
     /// `state.validators[i].effective_balance / EFFECTIVE_BALANCE_INCREMENT` for every validator.
     effective_balance_increments: []u16,
     /// Set for validators active in the state's current epoch.
-    active: std.DynamicBitSetUnmanaged,
-    slashed: std.DynamicBitSetUnmanaged,
+    active: std.bit_set.Dynamic,
+    slashed: std.bit_set.Dynamic,
 
     pub fn deinit(self: *BalanceSource, allocator: Allocator) void {
         allocator.free(self.effective_balance_increments);
@@ -492,7 +492,7 @@ pub const Store = struct {
     unrealized_justified_checkpoint: Checkpoint,
     unrealized_finalized_checkpoint: Checkpoint,
     proposer_boost_root: Root,
-    equivocating_indices: std.DynamicBitSetUnmanaged,
+    equivocating_indices: std.bit_set.Dynamic,
     blocks: std.MultiArrayList(Block),
     index_by_root: RootIndexMap,
     /// Delivered payloads in delivery order, so a payload's parent has a smaller index.
@@ -510,7 +510,7 @@ pub const Store = struct {
     queued_votes: std.ArrayList(VoteId),
     /// The validators with a queued vote. Few validators attest per slot, so the tick
     /// visits these instead of every entry of `queued_votes`.
-    queued_validators: std.DynamicBitSetUnmanaged,
+    queued_validators: std.bit_set.Dynamic,
     /// Set bits in `queued_validators`, so a tick with nothing queued skips scanning it.
     queued_count: usize,
     distinct_votes: DistinctVotes,
@@ -1279,7 +1279,7 @@ pub const Store = struct {
                     try state_transition.getPayloadTimelinessCommittee(fork, self.config, state, data.slot, &ptc);
                     var message: PtcMessage = .{
                         .block = undefined,
-                        .positions = .initEmpty(),
+                        .positions = .empty,
                         .payload_present = data.payload_present,
                         .blob_data_available = data.blob_data_available,
                     };
@@ -1775,7 +1775,7 @@ pub const Store = struct {
         // Indices are topological; a Gloas justified block's own payload is not in the checkpoint.
         // A payload under a zero hash is its block's alone, so `block < j` covers it.
         const justified = self.blockIndex(self.justified_checkpoint.root);
-        var justified_payloads: std.DynamicBitSetUnmanaged = try .initEmpty(self.allocator, self.payloads.len);
+        var justified_payloads: std.bit_set.Dynamic = try .initEmpty(self.allocator, self.payloads.len);
         defer justified_payloads.deinit(self.allocator);
         if (justified) |j| {
             var justified_chain = self.payloadChain(pendingNode(j));

@@ -76,7 +76,7 @@ pub const Cache = struct {
     /// Per validator: the distinct vote counted in `vote_weight`, `NO_VOTE` if none.
     applied_votes: std.ArrayList(VoteId) = .empty,
     /// Validators below `applied_votes.items.len` whose message or weight changed since the last run.
-    changed_votes: std.DynamicBitSetUnmanaged = .{},
+    changed_votes: std.bit_set.Dynamic = .{},
     /// Set bits in `changed_votes`, so a run with no changes skips scanning it.
     changed_count: usize = 0,
     /// Validators whose message or weight was re-checked, plus validators counted for the
@@ -138,7 +138,7 @@ pub const Cache = struct {
         const vote_weight = self.vote_weight.items;
         for (remap, 0..) |target, block| {
             if (target == NO_BLOCK) continue;
-            std.mem.copyForwards(u64, vote_weight[target * NODES_PER_BLOCK ..][0..NODES_PER_BLOCK], vote_weight[block * NODES_PER_BLOCK ..][0..NODES_PER_BLOCK]);
+            @memmove(vote_weight[target * NODES_PER_BLOCK ..][0..NODES_PER_BLOCK], vote_weight[block * NODES_PER_BLOCK ..][0..NODES_PER_BLOCK]);
         }
         self.vote_weight.shrinkRetainingCapacity(kept * NODES_PER_BLOCK);
     }

@@ -79,7 +79,7 @@ const Provider = struct {
         const increments = try allocator.alloc(u16, self.validator_count);
         errdefer allocator.free(increments);
         @memset(increments, 32);
-        var active = try std.DynamicBitSetUnmanaged.initFull(allocator, self.validator_count);
+        var active = try std.bit_set.Dynamic.initFull(allocator, self.validator_count);
         errdefer active.deinit(allocator);
         for (0..self.validator_count) |i| {
             if (!isActive(i, self.validator_count, self.active_count)) active.unset(i);

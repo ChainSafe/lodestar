@@ -228,9 +228,9 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             const validator_count = try state.state.validatorsCount();
             const increments = try allocator.dupe(u16, state.epoch_cache.getEffectiveBalanceIncrements().items[0..validator_count]);
             errdefer allocator.free(increments);
-            var active = try std.DynamicBitSetUnmanaged.initEmpty(allocator, validator_count);
+            var active = try std.bit_set.Dynamic.initEmpty(allocator, validator_count);
             errdefer active.deinit(allocator);
-            var slashed = try std.DynamicBitSetUnmanaged.initEmpty(allocator, validator_count);
+            var slashed = try std.bit_set.Dynamic.initEmpty(allocator, validator_count);
             errdefer slashed.deinit(allocator);
             for (state.epoch_cache.getCurrentShuffling().active_indices) |index| active.set(index);
             const validators = try state.state.validatorsPtrSlice(allocator);
@@ -247,7 +247,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             const validator_count = try state.state.validatorsCount();
             const increments = try allocator.dupe(u16, state.epoch_cache.getEffectiveBalanceIncrements().items[0..validator_count]);
             errdefer allocator.free(increments);
-            var active_unslashed = try std.DynamicBitSetUnmanaged.initEmpty(allocator, validator_count);
+            var active_unslashed = try std.bit_set.Dynamic.initEmpty(allocator, validator_count);
             errdefer active_unslashed.deinit(allocator);
             const validators = try state.state.validatorsPtrSlice(allocator);
             defer allocator.free(validators);
@@ -336,7 +336,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             _ = try self.store.prune();
             const after = try self.store.getHead();
             try expectRoot(before_root, self.store.blockRoot(after.block), "head after prune");
-            try expectEqual(u8, @intFromEnum(before.payload_status), @intFromEnum(after.payload_status), "head payload status after prune");
+            try expectEqual(u8, @backingInt(before.payload_status), @backingInt(after.payload_status), "head payload status after prune");
         }
 
         fn recordPayloadVerdict(self: *Self, block_hash: Root, status: yaml.Yaml.Map) !void {
@@ -383,7 +383,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
         }
 
         fn fileName(self: *Self, name: []const u8) ![]u8 {
-            return std.fmt.allocPrint(self.allocator, "{s}.ssz_snappy", .{name});
+            return self.allocator.print("{s}.ssz_snappy", .{name});
         }
 
         /// Spec test `on_block` step: `on_block` plus the block's attestations and
@@ -654,7 +654,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                 try expectEqual(u64, try parseU64(expected.get("slot") orelse return error.InvalidCheck), self.store.blockSlot(head.block), "head slot");
                 try expectRoot(try parseRoot(expected.get("root") orelse return error.InvalidCheck), self.store.blockRoot(head.block), "head root");
                 if (expected.get("payload_status")) |status| {
-                    try expectEqual(u64, try parseU64(status), @intFromEnum(head.payload_status), "head payload status");
+                    try expectEqual(u64, try parseU64(status), @backingInt(head.payload_status), "head payload status");
                 }
             }
             if (checks.get("time")) |value| {
@@ -729,7 +729,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                 for (actual) |head| {
                     if (!std.mem.eql(u8, &head.root, &root)) continue;
                     if (status) |s| {
-                        if (s != @intFromEnum(head.payload_status)) continue;
+                        if (s != @backingInt(head.payload_status)) continue;
                     }
                     found = true;
                     try expectEqual(u64, weight, head.weight, "viable head weight");

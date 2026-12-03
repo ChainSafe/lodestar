@@ -27,7 +27,7 @@ const Provider = struct {
         const increments = try allocator.alloc(u16, validator_count);
         errdefer allocator.free(increments);
         @memset(increments, 32);
-        var active = try std.DynamicBitSetUnmanaged.initFull(allocator, validator_count);
+        var active = try std.bit_set.Dynamic.initFull(allocator, validator_count);
         errdefer active.deinit(allocator);
         return .{ .effective_balance_increments = increments, .active_unslashed = active };
     }
@@ -333,7 +333,7 @@ const VaryingProvider = struct {
         const increments = try allocator.alloc(u16, count);
         errdefer allocator.free(increments);
         for (increments, 0..) |*increment, i| increment.* = 32 - @as(u16, @intFromBool(i % 8 == checkpoint.epoch % 8));
-        var active = try std.DynamicBitSetUnmanaged.initFull(allocator, count);
+        var active = try std.bit_set.Dynamic.initFull(allocator, count);
         errdefer active.deinit(allocator);
         for (0..count) |i| {
             if ((i + checkpoint.epoch) % 13 == 0) active.unset(i);
@@ -686,7 +686,7 @@ const FlakyProvider = struct {
         const increments = try allocator.alloc(u16, self.count);
         errdefer allocator.free(increments);
         @memset(increments, 32);
-        var active = try std.DynamicBitSetUnmanaged.initFull(allocator, self.count);
+        var active = try std.bit_set.Dynamic.initFull(allocator, self.count);
         errdefer active.deinit(allocator);
         return .{ .effective_balance_increments = increments, .active_unslashed = active };
     }
