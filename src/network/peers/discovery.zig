@@ -35,8 +35,8 @@ pub const Discovery = struct {
     pub const queries_max = 128;
     pub const candidates_per_step = d.types.findnode_result_max + 1;
     pub const Rejection = enum { missing_eth2, incompatible_fork, invalid_enr, no_quic, endpoint_family, endpoint_scope, demand, output_capacity };
-    pub const rejection_count = @typeInfo(Rejection).@"enum".fields.len;
-    pub const datagram_rejection_count = @typeInfo(d.types.RejectReason).@"enum".fields.len;
+    pub const rejection_count = @typeInfo(Rejection).@"enum".field_names.len;
+    pub const datagram_rejection_count = @typeInfo(d.types.RejectReason).@"enum".field_names.len;
     /// Foreground lookups started and candidates handed to peer selection.
     pub const Counters = struct {
         lookups_started: u64 = 0,
@@ -93,7 +93,7 @@ pub const Discovery = struct {
     query_due_ms: u64,
     refill_due_ms: u64 = 0,
     resource_retry_ms: u64 = 0,
-    lookup_finishes: [@typeInfo(d.Lookup.FinishReason).@"enum".fields.len]u64 = @splat(0),
+    lookup_finishes: [@typeInfo(d.Lookup.FinishReason).@"enum".field_names.len]u64 = @splat(0),
     stopped: bool = false,
     counters: Counters = .{},
     rejections: [rejection_count]u64 = @splat(0),
@@ -254,7 +254,7 @@ pub const Discovery = struct {
         if (self.stopped) return result;
         switch (progress.datagram) {
             .timeout, .accepted => {},
-            .rejected => |reason| self.datagram_rejections[@intFromEnum(reason)] +|= 1,
+            .rejected => |reason| self.datagram_rejections[@backingInt(reason)] +|= 1,
         }
         for (expiries) |expired| {
             const lookup_expired = if (self.lookup) |*lookup| lookup.onFailure(&self.transport.engine, expired.handle) else false;
@@ -270,7 +270,7 @@ pub const Discovery = struct {
         }
         self.consumeEvent(progress, out, &result);
         if (self.lookup) |*lookup| if (lookup.isFinished()) {
-            self.lookup_finishes[@intFromEnum(lookup.finishReason().?)] +|= 1;
+            self.lookup_finishes[@backingInt(lookup.finishReason().?)] +|= 1;
             self.counters.lookup_time.observe(progress.now_ms -| self.lookup_started_ms);
             std.log.scoped(.network_discovery).debug("lookup_completed reason={s} queried={d} candidates={d} published={d} elapsed_ms={d}", .{ @tagName(lookup.finishReason().?), lookup.queries_started, lookup.candidateCount(), self.counters.candidates_published -| self.lookup_published, progress.now_ms -| self.lookup_started_ms });
             self.lookup = null;
@@ -379,7 +379,7 @@ pub const Discovery = struct {
     }
 
     fn rejected(self: *Discovery, reason: Rejection) void {
-        self.rejections[@intFromEnum(reason)] +|= 1;
+        self.rejections[@backingInt(reason)] +|= 1;
     }
 
     fn publish(self: *Discovery, record: *const d.identity.enr.Record, source: d.types.Address, out: []adapter.Candidate, result: *Result) void {
@@ -416,7 +416,7 @@ pub const Discovery = struct {
             return;
         }
         if (result.candidates == out.len) {
-            self.rejections[@intFromEnum(Rejection.output_capacity)] +|= 1;
+            self.rejections[@backingInt(Rejection.output_capacity)] +|= 1;
             return;
         }
         out[result.candidates] = candidate;

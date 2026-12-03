@@ -42,7 +42,7 @@ test "remembered checkpoint keeps its snapshot when the source changes and anoth
     const held_io: std.Io = .{ .userdata = io.userdata, .vtable = &vtable };
     var checkpoint: Checkpoint = .{ .dir = temporary.dir, .root = @splat(7) };
     defer checkpoint.finish(held_io, null) catch {};
-    const key = try keys.KeyPair.fromSecretKey(&(.{0} ** 31 ++ .{1}));
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{1}));
     const original: remembered.Record = .{
         .peer = PeerId.fromPublicKey(&key.publicKey()),
         .address = .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 9000 } },

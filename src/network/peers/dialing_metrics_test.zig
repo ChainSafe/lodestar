@@ -20,7 +20,7 @@ test "peer dial metrics count selections including local deferrals and ignore du
     var out: [1]mod.Dialing.SelectedDial = undefined;
     try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, 0, &out));
     try std.testing.expect(q.dialDeferred(&catalog, out[0].token, 100));
-    try std.testing.expectEqual(@as(u64, 1), q.selected_attempts[@intFromEnum(mod.Dialing.Source.direct)]);
+    try std.testing.expectEqual(@as(u64, 1), q.selected_attempts[@backingInt(mod.Dialing.Source.direct)]);
     try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, 1100, &out));
     const conn: t.Handle = .{ .index = 0, .generation = 1 };
     try std.testing.expect(q.dialStarted(out[0].token, conn));
@@ -33,8 +33,8 @@ test "peer dial metrics count selections including local deferrals and ignore du
     try std.testing.expect(q.dialClosed(&catalog, conn, .handshake_timeout, due + 250));
     try std.testing.expect(!q.dialClosed(&catalog, conn, .handshake_timeout, due + 300));
     try std.testing.expect(!q.dialFailed(&catalog, out[0].token, due + 300));
-    try std.testing.expectEqual(@as(u64, 3), q.selected_attempts[@intFromEnum(mod.Dialing.Source.direct)]);
-    try std.testing.expectEqual(@as(u64, 0), q.selected_attempts[@intFromEnum(mod.Dialing.Source.manual)]);
+    try std.testing.expectEqual(@as(u64, 3), q.selected_attempts[@backingInt(mod.Dialing.Source.direct)]);
+    try std.testing.expectEqual(@as(u64, 0), q.selected_attempts[@backingInt(mod.Dialing.Source.manual)]);
 }
 
 test "peer dial outcomes count every retired attempt once and retries count each failure once" {
@@ -109,11 +109,11 @@ test "peer dial time samples each retired attempt once from its own selection" {
     try expire(&q, &catalog, 4_300);
     _ = support.refreshAndWakeup(&q, &catalog, 4_300, 1);
     for ([_]t.DialOutcome{ .deferred, .connected, .cancelled }, [_]u64{ 0, 180, 3_000 }, [_]usize{ 0, 4, 8 }) |outcome, elapsed, bucket| {
-        const time = &q.durations[@intFromEnum(outcome)];
+        const time = &q.durations[@backingInt(outcome)];
         try std.testing.expectEqual(@as(u64, 1), time.count);
         try std.testing.expectEqual(@as(u128, elapsed), time.sum);
         try std.testing.expectEqual(@as(u64, 1), time.buckets[bucket]);
     }
     for (q.outcomes, q.durations) |count, time| try std.testing.expectEqual(count, time.count);
-    try std.testing.expectEqual(@as(u64, 3), q.outcomes[@intFromEnum(t.DialOutcome.deferred)] + q.outcomes[@intFromEnum(t.DialOutcome.connected)] + q.outcomes[@intFromEnum(t.DialOutcome.cancelled)]);
+    try std.testing.expectEqual(@as(u64, 3), q.outcomes[@backingInt(t.DialOutcome.deferred)] + q.outcomes[@backingInt(t.DialOutcome.connected)] + q.outcomes[@backingInt(t.DialOutcome.cancelled)]);
 }

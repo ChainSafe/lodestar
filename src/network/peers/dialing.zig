@@ -48,15 +48,15 @@ pub const Dialing = struct {
     cursor: usize = 0,
     preferred_starts: u16 = 0,
     random: std.Random.DefaultPrng,
-    selected_attempts: [std.meta.fields(Source).len]u64 = @splat(0),
-    outcomes: [std.meta.fields(t.DialOutcome).len]u64 = @splat(0),
+    selected_attempts: [@typeInfo(Source).@"enum".field_names.len]u64 = @splat(0),
+    outcomes: [@typeInfo(t.DialOutcome).@"enum".field_names.len]u64 = @splat(0),
     /// Time from selection to retirement by outcome; each count equals its outcome counter.
-    durations: [std.meta.fields(t.DialOutcome).len]DialTime = @splat(.{}),
+    durations: [@typeInfo(t.DialOutcome).@"enum".field_names.len]DialTime = @splat(.{}),
     /// Redials of an endpoint by its previous failure, each counted when the redial is selected.
-    retries: [std.meta.fields(t.DialFailure).len]u64 = @splat(0),
+    retries: [@typeInfo(t.DialFailure).@"enum".field_names.len]u64 = @splat(0),
     /// Discovered candidates refused because every endpoint recently failed, or because the
     /// identity recently rejected us, by that rejection.
-    refused: struct { endpoint: u64 = 0, identity: [std.meta.fields(t.Rejection).len]u64 = @splat(0) } = .{},
+    refused: struct { endpoint: u64 = 0, identity: [@typeInfo(t.Rejection).@"enum".field_names.len]u64 = @splat(0) } = .{},
     /// Attempts held, and those not yet started on a connection.
     held: Attempts = .{},
     next_eligible_ms: ?u64 = null,
@@ -172,7 +172,7 @@ pub const Dialing = struct {
             self.refused.endpoint +|= 1;
             return error.RecentlyFailed;
         };
-        self.refused.identity[@intFromEnum(kind)] +|= 1;
+        self.refused.identity[@backingInt(kind)] +|= 1;
         return error.RecentlyRejected;
     }
     /// Offers each loaded record once to normal candidate admission, in prefix-diverse order.
@@ -182,7 +182,7 @@ pub const Dialing = struct {
         for (0..remembered.capacity) |_| {
             const record = memory.nextReplay(remembered.seconds(now)) orelse break;
             const outcome = queueRemembered(catalog, &record, context, wanted, now.millis());
-            memory.counters.replays[@intFromEnum(outcome)] +|= 1;
+            memory.counters.replays[@backingInt(outcome)] +|= 1;
             queued += @intFromBool(outcome == .queued);
         }
         return queued;
@@ -441,9 +441,9 @@ pub const Dialing = struct {
         catalog.dial_schedule_dirty = true;
         self.held.total -= 1;
         if (attempt.connection == null) self.held.unstarted -= 1;
-        self.durations[@intFromEnum(outcome)].observe(now_ms -| attempt.selected_ms);
+        self.durations[@backingInt(outcome)].observe(now_ms -| attempt.selected_ms);
         attempt.* = .{ .generation = attempt.generation };
-        self.outcomes[@intFromEnum(outcome)] +|= 1;
+        self.outcomes[@backingInt(outcome)] +|= 1;
     }
     fn failed(self: *Dialing, catalog: *Catalog, index: u8, now_ms: u64, failure: t.DialFailure, evidence: bool) void {
         const attempt = self.active[index];
@@ -604,7 +604,7 @@ pub const Dialing = struct {
             self.preferred_starts = if (tier == 0) 0 else @min(self.preferred_starts + 1, self.options.concurrent_max);
             self.selected_attempts[tier] +|= 1;
             if (discoveryOnly(row)) catalog.remembered.note(row.dial.origin, .dialed);
-            if (catalog.history.takeRetry(dialedKey(catalog, row, attempt), now_ms)) |failure| self.retries[@intFromEnum(failure)] +|= 1;
+            if (catalog.history.takeRetry(dialedKey(catalog, row, attempt), now_ms)) |failure| self.retries[@backingInt(failure)] +|= 1;
             out[count] = .{ .token = .{ .index = slot, .generation = attempt.generation }, .peer = row.identity, .address = attempt.address };
             count += 1;
         }

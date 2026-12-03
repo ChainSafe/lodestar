@@ -290,12 +290,12 @@ test "peer dial confirmed equal ENR refresh renews provisional hint freshness wi
 test "peer dial equal ENR merges authorized endpoint observations without changing owners or backoff" {
     const d = @import("discv5");
     const adapter = @import("enr.zig");
-    const key = try d.identity.crypto.keyPairFromSecret(&(.{0} ** 31 ++ .{1}));
+    const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{1}));
     const record = try adapter.build(&key, 7, &.{
         .fork = .{ .digest = @splat(0), .next_version = @splat(0), .next_epoch = 0 },
         .ip4 = .{ 10, 1, 0, 1 },
         .quic = 9001,
-        .ip6 = .{ 0x20, 0x01, 0x0d, 0xb8 } ++ .{0} ** 11 ++ .{1},
+        .ip6 = .{ 0x20, 0x01, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1},
         .quic6 = 9002,
     }, &.{});
     const dual = try adapter.decode(&record, &.{});

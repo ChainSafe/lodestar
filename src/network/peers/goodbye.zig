@@ -3,7 +3,7 @@ const Rejection = @import("types.zig").Rejection;
 const dial_history = @import("dial_history.zig");
 
 pub const Reason = enum { shutdown, irrelevant_network, fault, unable_to_verify, too_many_peers, bad_score, banned, banned_ip, unknown };
-pub const count = @typeInfo(Reason).@"enum".fields.len;
+pub const count = @typeInfo(Reason).@"enum".field_names.len;
 
 pub fn reason(code: u64) Reason {
     return switch (code) {
