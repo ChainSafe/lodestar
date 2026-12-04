@@ -76,6 +76,7 @@ export function responseStatusErrorToRequestError(e: ResponseError): RequestErro
   const {errorMessage, status} = e;
   // Rate limit error detection: clients use different status codes and messages.
   // We match on the error message text because status codes are inconsistent:
+  //   - Lodestar: status 2 (SERVER_ERROR), message: "REQUEST_ERROR_RATE_LIMITED"
   //   - Lighthouse/Grandine: status 139 (non-standard RateLimited code)
   //     message: "Rate limited. There are already 2 active requests with the same protocol"
   //   - Prysm: status 1 (INVALID_REQUEST), message: "rate limited"
@@ -83,7 +84,10 @@ export function responseStatusErrorToRequestError(e: ResponseError): RequestErro
   //   - Nimbus: never sends rate limit errors (silently throttles via token bucket)
   // See https://github.com/ChainSafe/lodestar/issues/8065#issuecomment-3157266196
   const errorMessageLowercase = errorMessage.toLowerCase();
-  if (errorMessageLowercase.includes("rate limit")) {
+  if (
+    errorMessageLowercase.includes("rate limit") ||
+    (status === RespStatus.SERVER_ERROR && errorMessage === RequestErrorCode.REQUEST_RATE_LIMITED)
+  ) {
     return {code: RequestErrorCode.RESP_RATE_LIMITED, rateLimitedUntilMs: Date.now() + DEFAULT_RATE_LIMIT_BACKOFF_MS};
   }
 

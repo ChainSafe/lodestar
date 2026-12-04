@@ -22,9 +22,10 @@ import {
 } from "@lodestar/state-transition";
 import {bellatrix, ssz} from "@lodestar/types";
 import {ValidatorProposerConfig, ValidatorStore} from "../../src/services/validatorStore.js";
-import {InvalidBlockErrorCode} from "../../src/slashingProtection/index.js";
+import {InvalidAttestationErrorCode, InvalidBlockErrorCode} from "../../src/slashingProtection/index.js";
 import {getApiClientStub, mockApiResponse} from "../utils/apiStub.js";
 import {getMockedLogger} from "../utils/logger.js";
+import {SlashingProtectionMock} from "../utils/slashingProtectionMock.js";
 import {initValidatorStore} from "../utils/validatorStore.js";
 
 describe("ValidatorStore", () => {
@@ -298,6 +299,33 @@ describe("ValidatorStore", () => {
     expect(toHexString(signedExit.signature)).toBe(toHexString(secretKeys[0].sign(signingRoot).toBytes()));
   });
 
+  it.each([-1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER])(
+    "rejects source epoch %s before recording or signing an attestation",
+    async (sourceEpoch) => {
+      const duty = {
+        pubkey: pubkeys[0],
+        validatorIndex: 0,
+        committeeIndex: 0,
+        committeeLength: 1,
+        committeesAtSlot: 1,
+        validatorCommitteeIndex: 0,
+        slot: 0,
+      };
+      const data = ssz.phase0.AttestationData.defaultValue();
+      data.source.epoch = sourceEpoch;
+      const record = vi.spyOn(SlashingProtectionMock.prototype, "checkAndInsertAttestation");
+      const sign = vi.spyOn(secretKeys[0], "sign").mockImplementation(() => {
+        throw Error("Unexpected signature request");
+      });
+
+      await expect(validatorStore.signAttestation(duty, data, 0)).rejects.toMatchObject({
+        type: {code: InvalidAttestationErrorCode.INVALID_CHECKPOINT_EPOCHS},
+      });
+      expect(record).not.toHaveBeenCalled();
+      expect(sign).not.toHaveBeenCalled();
+    }
+  );
+
   it("Should only sign an attestation with a target epoch matching the attestation slot", async () => {
     const slot = 2 * SLOTS_PER_EPOCH + 1;
     const epoch = computeEpochAtSlot(slot);
@@ -317,6 +345,9 @@ describe("ValidatorStore", () => {
     ).rejects.toThrow("Inconsistent attestation data during signing");
     await expect(
       validatorStore.signAttestation(duty, {...data, target: {epoch, root: ZERO_HASH}}, epoch)
+    ).resolves.toBeDefined();
+    await expect(
+      validatorStore.signAttestation({...duty, slot: 0}, ssz.phase0.AttestationData.defaultValue(), 0)
     ).resolves.toBeDefined();
   });
 
