@@ -1,7 +1,8 @@
 import {beforeEach, describe, expect, it} from "vitest";
+import {createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
 import {testLogger} from "@lodestar/logger/test-utils";
-import {ForkName} from "@lodestar/params";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
 import {RootHex, gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
@@ -435,6 +436,55 @@ describe("downloadByRange request errors", () => {
     expect(err).toBeInstanceOf(DownloadByRangeError);
     expect((err as DownloadByRangeError).type.code).toBe(DownloadByRangeErrorCode.REQ_RESP_ERROR);
     expect(getRateLimitedUntilMs(err)).toBeNull();
+  });
+});
+
+describe("block commitment limit", () => {
+  const forkConfig = createChainForkConfig({
+    FULU_FORK_EPOCH: 0,
+    BLOB_SCHEDULE: [
+      {EPOCH: 0, MAX_BLOBS_PER_BLOCK: 1},
+      {EPOCH: 1, MAX_BLOBS_PER_BLOCK: 2},
+    ],
+  });
+
+  it("accepts a pre-Deneb block without consulting a blob schedule", () => {
+    const block = ssz.phase0.SignedBeaconBlock.defaultValue();
+    expect(validateBlockByRangeResponse(config, {startSlot: 0, count: 1, step: 1}, [block]).result).toHaveLength(1);
+  });
+
+  it("uses the bid commitments for a Gloas block", () => {
+    const gloasConfig = createChainForkConfig({
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+      BLOB_SCHEDULE: [{EPOCH: 0, MAX_BLOBS_PER_BLOCK: 1}],
+    });
+    const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+    block.message.body.signedExecutionPayloadBid.message.blobKzgCommitments = [new Uint8Array(48), new Uint8Array(48)];
+    expect(() => validateBlockByRangeResponse(gloasConfig, {startSlot: 0, count: 1, step: 1}, [block])).toThrowError(
+      expect.objectContaining({
+        type: {code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS, slot: 0, count: 2, limit: 1},
+      })
+    );
+  });
+
+  it("applies the blob schedule at the block's own slot", () => {
+    const block = ssz.fulu.SignedBeaconBlock.defaultValue();
+    const request = {startSlot: 0, count: 1, step: 1};
+    block.message.body.blobKzgCommitments.push(new Uint8Array(48));
+    expect(validateBlockByRangeResponse(forkConfig, request, [block]).result).toHaveLength(1);
+
+    block.message.body.blobKzgCommitments.push(new Uint8Array(48));
+    expect(() => validateBlockByRangeResponse(forkConfig, request, [block])).toThrowError(
+      expect.objectContaining({
+        type: {code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS, slot: 0, count: 2, limit: 1},
+      })
+    );
+
+    block.message.slot = SLOTS_PER_EPOCH;
+    expect(
+      validateBlockByRangeResponse(forkConfig, {...request, startSlot: SLOTS_PER_EPOCH}, [block]).result
+    ).toHaveLength(1);
   });
 });
 
