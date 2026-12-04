@@ -49,7 +49,7 @@ export type BidderModules = {
  * Minimum time in milliseconds the execution client is given to build a payload. Applies to payload attributes that
  * can only be bid on close to or after the time the payload is retrieved at
  */
-export const MIN_BUILD_TIME = 500;
+export const MIN_BUILD_TIME = 200;
 
 /** Maximum payload attributes kept while the proposer preferences of their slot are not known */
 export const MAX_PENDING_PAYLOAD_ATTRIBUTES = 16;
