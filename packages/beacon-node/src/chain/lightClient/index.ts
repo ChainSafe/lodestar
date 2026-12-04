@@ -92,6 +92,7 @@ export type BlockLightClientCache = {
   attestedHeader: LightClientHeader;
   /** Precomputed root to prevent re-hashing */
   blockRoot: Uint8Array;
+  parentRootHex: BlockRooHex;
   /** A best update may still use this proof after archival deletes the stored witness. */
   nextSyncCommitteeRoot: Root;
   nextSyncCommitteeBranch: Uint8Array[];
@@ -119,7 +120,7 @@ export type BlockLightClientCache = {
 type CollectedBlockInput = {
   header: LightClientHeader;
   blockRoot: Root;
-  parentRoot: Root;
+  parentRootHex: BlockRooHex;
   slot: Slot;
   parentBlockSlot: Slot;
   syncAggregate: altair.SyncAggregate;
@@ -135,10 +136,8 @@ const MAX_CACHED_FINALIZED_HEADERS = 3;
 /**
  * Memory bound for the per block cache while finality stalls, in sync committee periods.
  *
- * This is not a correctness bound: collected data is kept until it falls below finality, see
- * `pruneBlockData`. The bound only applies when finality stalls for longer than this. On mainnet it
- * is 32768 slots, about 4.5 days, in line with fork choice keeping every non-finalized block
- * during the same period.
+ * The unaligned cross-fork reorg spec vectors need history from period 0 when the new head is in
+ * period 3. Four periods cover this case. On mainnet the window spans 32768 slots, about 4.5 days.
  *
  * A block collected after its parent was pruned by this bound has an incomplete history for the rest
  * of its period. `updateHead` then only replaces served updates of that period with better ones and
@@ -265,11 +264,10 @@ export class LightClientServer {
    * import and in `updateHead`, see `MAX_CACHED_SYNC_PERIODS` for the bound while finality stalls.
    */
   private readonly blockData = new Map<BlockRooHex, BlockLightClientCache>();
-  /**
-   * Highest finalized block slot seen in an imported post state. Finalized checkpoints cannot
-   * conflict, so this is monotonic and safe to prune below even before fork choice catches up.
-   */
-  private maxFinalizedSlot: Slot = 0;
+  /** Keep history back to the previous finalized block until its period has been reconciled. */
+  private reconciledFinalizedSlot: Slot = 0;
+  /** Last cutoff applied to the current contents of `blockData`. */
+  private lastPrunedLowSlot: Slot | null = null;
   /**
    * Head reported before its block was collected. Head events fire synchronously during import while
    * collection is deferred, so the head is reconciled once its data arrives.
@@ -373,7 +371,7 @@ export class LightClientServer {
     return {
       header,
       blockRoot: ssz.phase0.BeaconBlockHeader.hashTreeRoot(header.beacon),
-      parentRoot: block.parentRoot,
+      parentRootHex: toRootHex(block.parentRoot),
       slot: block.slot,
       parentBlockSlot,
       syncAggregate: block.body.syncAggregate,
@@ -415,6 +413,7 @@ export class LightClientServer {
       this.blockData.set(toRootHex(blockRoot), {
         attestedHeader: header,
         blockRoot,
+        parentRootHex: toRootHex(header.beacon.parentRoot),
         nextSyncCommitteeRoot: syncCommitteeWitness.nextSyncCommitteeRoot,
         nextSyncCommitteeBranch: getNextSyncCommitteeBranch(syncCommitteeWitness),
         syncAggregate: ssz.altair.SyncAggregate.defaultValue(),
@@ -430,6 +429,7 @@ export class LightClientServer {
           anchorSlot ===
           computeStartSlotAtEpoch(computeSyncPeriodAtSlot(anchorSlot) * EPOCHS_PER_SYNC_COMMITTEE_PERIOD),
       });
+      this.lastPrunedLowSlot = null;
       this.storedCurrentSyncCommittee = true;
     });
   }
@@ -544,7 +544,7 @@ export class LightClientServer {
   private async collectBlockData(input: CollectedBlockInput): Promise<void> {
     this.metrics?.lightclientServer.onSyncAggregate.inc({event: "processed"});
 
-    const {header, blockRoot, slot: blockSlot, syncCommitteeWitness} = input;
+    const {header, blockRoot, parentRootHex, slot: blockSlot, syncCommitteeWitness} = input;
     const blockRootHex = toRootHex(blockRoot);
 
     // Only store current sync committee once per run
@@ -565,7 +565,7 @@ export class LightClientServer {
     const period = computeSyncPeriodAtSlot(blockSlot);
     if (parentBlockPeriod < period) {
       // If the parentBlock is in a previous epoch it must be the dependentRoot of this epoch transition
-      const dependentRoot = toRootHex(input.parentRoot);
+      const dependentRoot = parentRootHex;
       const periodDependentRoots = this.knownSyncCommittee.getOrDefault(period);
       if (!periodDependentRoots.has(dependentRoot)) {
         if (!input.nextSyncCommittee) {
@@ -583,15 +583,7 @@ export class LightClientServer {
     // Store header in case it is referenced latter by a future finalized checkpoint
     await this.db.checkpointHeader.put(blockRoot, header);
 
-    // Store finalized checkpoint data
-    // Finality is served whenever it can be proven, see `buildUpdate`
-    const {finalizedCheckpoint} = input;
-    const finalizedBlockSlot =
-      this.blockData.get(toRootHex(finalizedCheckpoint.root))?.attestedHeader.beacon.slot ??
-      computeStartSlotAtEpoch(finalizedCheckpoint.epoch);
-    this.maxFinalizedSlot = Math.max(this.maxFinalizedSlot, finalizedBlockSlot);
-
-    const parentData = this.blockData.get(toRootHex(input.parentRoot));
+    const parentData = this.blockData.get(parentRootHex);
     const candidate = this.createCandidateUpdate(blockSlot, input.syncAggregate, period, parentData);
 
     let bestUpdateRoot: BlockRooHex | null = candidate.inheritedRoot;
@@ -612,6 +604,7 @@ export class LightClientServer {
     this.blockData.set(blockRootHex, {
       attestedHeader: header,
       blockRoot,
+      parentRootHex,
       nextSyncCommitteeRoot: syncCommitteeWitness.nextSyncCommitteeRoot,
       nextSyncCommitteeBranch: getNextSyncCommitteeBranch(syncCommitteeWitness),
       syncAggregate: input.syncAggregate,
@@ -619,22 +612,19 @@ export class LightClientServer {
       bestUpdateRoot,
       bestUpdateSummary,
       latestSignatureSlot: candidate.latestSignatureSlot,
-      finalizedCheckpoint,
+      finalizedCheckpoint: input.finalizedCheckpoint,
       finalityBranch: input.finalityBranch,
       // A period's best update only depends on blocks of that period, so the first block of a period
       // starts a complete history even when its parent was never collected
       hasCompleteHistory: parentBlockPeriod < period || (parentData?.hasCompleteHistory ?? false),
     });
-
-    // Bounds the cache in production while the server is initialized, see `MAX_CACHED_SYNC_PERIODS`.
-    // In steady state finality keeps this at a couple of epochs; the slot bound only applies while
-    // finality stalls.
-    this.pruneBlockData(Math.max(this.maxFinalizedSlot, blockSlot - MAX_CACHED_SLOTS));
+    this.lastPrunedLowSlot = null;
 
     if (this.pendingHead?.blockRootHex === blockRootHex) {
       const {finalizedCheckpoint: pendingFinalizedCheckpoint} = this.pendingHead;
-      this.pendingHead = null;
       await this.reconcileHead(blockRoot, pendingFinalizedCheckpoint);
+    } else {
+      this.pruneBlockData(Math.max(this.reconciledFinalizedSlot, blockSlot - MAX_CACHED_SLOTS));
     }
   }
 
@@ -784,21 +774,33 @@ export class LightClientServer {
     const headBlockRootHex = toRootHex(headBlockRoot);
     const headData = this.blockData.get(headBlockRootHex);
 
-    // A checkpoint root is the block root at the epoch start slot, which is the last block at or
-    // before it, so the finalized block can sit below the epoch start when that slot is empty.
-    const finalizedSlot =
-      this.blockData.get(toRootHex(finalizedCheckpoint.root))?.attestedHeader.beacon.slot ??
-      computeStartSlotAtEpoch(finalizedCheckpoint.epoch);
-    const headSlot = headData?.attestedHeader.beacon.slot;
-    this.pruneBlockData(headSlot === undefined ? finalizedSlot : Math.max(finalizedSlot, headSlot - MAX_CACHED_SLOTS));
-
     if (!headData) {
       this.pendingHead = {blockRootHex: headBlockRootHex, finalizedCheckpoint};
       return;
     }
     this.pendingHead = null;
 
-    const lowPeriod = computeSyncPeriodAtSlot(finalizedSlot);
+    // A checkpoint root is the block root at the epoch start slot, which is the last block at or
+    // before it, so the finalized block can sit below the epoch start when that slot is empty.
+    const finalizedSlot =
+      this.blockData.get(toRootHex(finalizedCheckpoint.root))?.attestedHeader.beacon.slot ??
+      computeStartSlotAtEpoch(finalizedCheckpoint.epoch);
+    const tailSlot = headData.attestedHeader.beacon.slot - MAX_CACHED_SLOTS;
+
+    // A single head change can reorg a period and finalize past it. Reconcile against the previous
+    // finality before discarding that period's history.
+    try {
+      await this.reconcileBestUpdates(headData, Math.max(this.reconciledFinalizedSlot, tailSlot));
+      this.reconciledFinalizedSlot = Math.max(this.reconciledFinalizedSlot, finalizedSlot);
+    } finally {
+      this.pruneBlockData(Math.max(this.reconciledFinalizedSlot, tailSlot));
+    }
+
+    await this.updateLatestOnHead(headData, finalizedSlot);
+  }
+
+  private async reconcileBestUpdates(headData: BlockLightClientCache, lowSlot: Slot): Promise<void> {
+    const lowPeriod = computeSyncPeriodAtSlot(lowSlot);
     const headPeriod = computeSyncPeriodAtSlot(headData.attestedHeader.beacon.slot);
 
     // Walk down from the head period as the spec helper does, so that a branch cached only partway
@@ -807,7 +809,7 @@ export class LightClientServer {
     for (let period = headPeriod; period >= lowPeriod; period--) {
       const periodEndSlot = computeStartSlotAtEpoch((period + 1) * EPOCHS_PER_SYNC_COMMITTEE_PERIOD) - 1;
       ancestor = this.getAncestorAtSlot(ancestor, periodEndSlot);
-      if (!ancestor || ancestor.attestedHeader.beacon.slot < finalizedSlot) {
+      if (!ancestor || ancestor.attestedHeader.beacon.slot < lowSlot) {
         break;
       }
       const stored = await this.db.bestLightClientUpdate.get(period);
@@ -832,12 +834,8 @@ export class LightClientServer {
         }
         continue;
       }
-      // A partial history may miss the actual best update, so it can only improve what is served
-      const bestRoot = ancestor.bestUpdateRoot;
-      const bestData = bestRoot ? (this.blockData.get(bestRoot) ?? null) : null;
-      const attestedData = bestData
-        ? (this.blockData.get(toRootHex(bestData.attestedHeader.beacon.parentRoot)) ?? null)
-        : null;
+      const bestData = this.blockData.get(ancestor.bestUpdateRoot);
+      const attestedData = bestData && this.blockData.get(bestData.parentRootHex);
       if (!bestData || !attestedData) {
         continue;
       }
@@ -849,6 +847,7 @@ export class LightClientServer {
       if (!update) {
         continue;
       }
+      // A partial history may miss the actual best update, so it can only improve what is served.
       if (!ancestor.hasCompleteHistory && storedSummary && !isBetterUpdate(update.summary, storedSummary)) {
         this.metrics?.lightclientServer.updateNotBetter.inc();
         continue;
@@ -866,8 +865,6 @@ export class LightClientServer {
         update.update.attestedHeader.beacon.slot
       );
     }
-
-    await this.updateLatestOnHead(headData, finalizedSlot);
   }
 
   /**
@@ -885,7 +882,7 @@ export class LightClientServer {
     const signatureData = this.getAncestorAtSlot(headData, signatureSlot);
     const attestedData =
       signatureData?.attestedHeader.beacon.slot === signatureSlot
-        ? this.blockData.get(toRootHex(signatureData.attestedHeader.beacon.parentRoot))
+        ? this.blockData.get(signatureData.parentRootHex)
         : undefined;
     // The update cannot be derived on this branch, whether it is below finality or no longer cached,
     // so nothing from a previous branch may stay served
@@ -954,7 +951,7 @@ export class LightClientServer {
   private getAncestorAtSlot(blockData: BlockLightClientCache, slot: Slot): BlockLightClientCache | null {
     let current: BlockLightClientCache | undefined = blockData;
     while (current && current.attestedHeader.beacon.slot > slot) {
-      current = this.blockData.get(toRootHex(current.attestedHeader.beacon.parentRoot));
+      current = this.blockData.get(current.parentRootHex);
     }
     return current ?? null;
   }
@@ -967,6 +964,11 @@ export class LightClientServer {
    * served while its descendants are cached.
    */
   private pruneBlockData(lowSlot: Slot): void {
+    if (lowSlot === this.lastPrunedLowSlot) {
+      return;
+    }
+    this.lastPrunedLowSlot = lowSlot;
+
     const referenced = new Set<BlockRooHex>();
     for (const data of this.blockData.values()) {
       if (data.attestedHeader.beacon.slot < lowSlot || data.bestUpdateRoot === null) {
@@ -975,7 +977,7 @@ export class LightClientServer {
       referenced.add(data.bestUpdateRoot);
       const bestData = this.blockData.get(data.bestUpdateRoot);
       if (bestData) {
-        referenced.add(toRootHex(bestData.attestedHeader.beacon.parentRoot));
+        referenced.add(bestData.parentRootHex);
       }
     }
 

@@ -12,7 +12,6 @@ import {
   FINALIZED_ROOT_DEPTH_GLOAS,
   FINALIZED_ROOT_GINDEX_GLOAS,
   ForkName,
-  ForkPostAltair,
   NEXT_SYNC_COMMITTEE_DEPTH_GLOAS,
   NEXT_SYNC_COMMITTEE_GINDEX_GLOAS,
   SLOTS_PER_EPOCH,
@@ -24,7 +23,7 @@ import {
   createBeaconStateView,
   isStatePostAltair,
 } from "@lodestar/state-transition";
-import {BeaconBlock, LightClientUpdate, gloas, ssz} from "@lodestar/types";
+import {LightClientUpdate, gloas, ssz} from "@lodestar/types";
 import {toRootHex, verifyMerkleBranch} from "@lodestar/utils";
 import {
   BlockLightClientCache,
@@ -289,6 +288,7 @@ describe("LightClientServer.updateHead", () => {
     for (const slot of slots) {
       const data = createBlockData(slot);
       data.attestedHeader.beacon.parentRoot = parent;
+      data.parentRootHex = toRootHex(parent);
       // Distinguishes branches that hold blocks at the same slots
       data.attestedHeader.beacon.proposerIndex = tag;
       data.blockRoot = ssz.phase0.BeaconBlockHeader.hashTreeRoot(data.attestedHeader.beacon);
@@ -688,20 +688,21 @@ describe("LightClientServer.updateHead", () => {
     expect(remaining).toEqual([blockSlot]);
   });
 
-  it("prunes below the finalized block seen on import", async () => {
+  it("prunes late imports below the last reconciled finalized slot", async () => {
     const {server} = createServer(null);
-    const chain = chainOf([10, 20, 40]);
+    const finalizedSlot = gloasSlot + 2 * SLOTS_PER_EPOCH;
+    const attestedSlot = finalizedSlot - 5;
+    const nextSlot = finalizedSlot + 1;
+    const chain = chainOf([attestedSlot - 5, attestedSlot, finalizedSlot]);
     setBlockData(server, chain);
-
-    await server["onImportBlock"](
-      createStubBlock(50),
-      createStubState({epoch: 1, root: blockAt(chain, 40).blockRoot}),
-      40
-    );
+    const finalized = {epoch: finalizedSlot / SLOTS_PER_EPOCH, root: blockAt(chain, finalizedSlot).blockRoot};
+    await server.updateHead(finalized.root, finalized);
+    await server.onImportBlock(createStubBlock(finalizedSlot - 1), createStubState(), attestedSlot);
+    await server.onImportBlock(createStubBlock(nextSlot), createStubState(finalized), finalizedSlot);
 
     // The attested parent of the finalized block is kept to rebuild its update
     const remaining = [...server["blockData"].values()].map((data) => data.attestedHeader.beacon.slot);
-    expect(remaining.sort((a, b) => a - b)).toEqual([20, 40, 50]);
+    expect(remaining.sort((a, b) => a - b)).toEqual([attestedSlot, finalizedSlot, nextSlot]);
   });
 
   it("removes the served update when the complete canonical branch has none", async () => {
@@ -743,6 +744,73 @@ describe("LightClientServer.updateHead", () => {
     expect(update.signatureSlot).toBe(gloasSlot + 1);
     expect(update.attestedHeader.beacon.slot).toBe(gloasSlot);
   });
+
+  it.each(["collection first", "head first"])(
+    "reconciles the previous period on a reorg that advances finality (%s)",
+    async (order) => {
+      const periodEpochs = EPOCHS_PER_SYNC_COMMITTEE_PERIOD;
+      const periodSlots = periodEpochs * SLOTS_PER_EPOCH;
+      const headSlot = 2 * periodSlots + 2 * SLOTS_PER_EPOCH + 1;
+      const {db, close} = await startIsolatedTmpBeaconDb(config);
+      try {
+        const server = new LightClientServer(
+          {},
+          {
+            config,
+            db,
+            clock: {currentSlot: headSlot} as never,
+            metrics: null,
+            emitter: {emit: vi.fn()} as never,
+            logger: testLogger(),
+            signal: new AbortController().signal,
+          }
+        );
+        const commonRoot = await initAnchorAt(server, periodSlots);
+        const previousFinalized = {epoch: periodEpochs, root: commonRoot};
+
+        async function collectBranch(proposerIndex: number, participants: number): Promise<Uint8Array> {
+          const attested = createStubBlock(periodSlots + 1);
+          attested.parentRoot = commonRoot;
+          attested.proposerIndex = proposerIndex;
+          await server.onImportBlock(attested, createStubState(previousFinalized), periodSlots);
+
+          const signing = createStubBlock(periodSlots + 2);
+          signing.parentRoot = ssz.gloas.BeaconBlock.hashTreeRoot(attested);
+          for (let bit = 0; bit < participants; bit++) {
+            signing.body.syncAggregate.syncCommitteeBits.set(bit, true);
+          }
+          await server.onImportBlock(signing, createStubState(previousFinalized), attested.slot);
+          return ssz.gloas.BeaconBlock.hashTreeRoot(signing);
+        }
+
+        const oldHead = await collectBranch(1, 2);
+        await server.updateHead(oldHead, previousFinalized);
+        expect((await server.getUpdate(1)).attestedHeader.beacon.proposerIndex).toBe(1);
+
+        const nextCheckpoint = createStubBlock(2 * periodSlots);
+        nextCheckpoint.parentRoot = await collectBranch(2, 1);
+        await server.onImportBlock(nextCheckpoint, createStubState(previousFinalized), periodSlots + 2);
+        const finalized = {
+          epoch: 2 * periodEpochs,
+          root: ssz.gloas.BeaconBlock.hashTreeRoot(nextCheckpoint),
+        };
+        const newHead = createStubBlock(headSlot);
+        newHead.parentRoot = finalized.root;
+        const newHeadRoot = ssz.gloas.BeaconBlock.hashTreeRoot(newHead);
+        if (order === "head first") {
+          await server.updateHead(newHeadRoot, finalized);
+        }
+        await server.onImportBlock(newHead, createStubState(finalized), nextCheckpoint.slot);
+        if (order === "collection first") {
+          await server.updateHead(newHeadRoot, finalized);
+        }
+
+        expect((await server.getUpdate(1)).attestedHeader.beacon.proposerIndex).toBe(2);
+      } finally {
+        await close();
+      }
+    }
+  );
 
   it("defers a head whose block was not collected yet", async () => {
     const {server, deleteBestUpdate} = createServer(ssz.gloas.LightClientUpdate.defaultValue());
@@ -809,6 +877,7 @@ describe("LightClientServer.updateHead", () => {
     // A head whose signing block is cached but whose attested parent is not
     const orphan = createBlockData(gloasSlot + 5);
     orphan.attestedHeader.beacon.parentRoot = new Uint8Array(32).fill(0x77);
+    orphan.parentRootHex = toRootHex(orphan.attestedHeader.beacon.parentRoot);
     orphan.blockRoot = ssz.phase0.BeaconBlockHeader.hashTreeRoot(orphan.attestedHeader.beacon);
     orphan.latestSignatureSlot = gloasSlot + 5;
     server["blockData"].set(toRootHex(orphan.blockRoot), orphan);
@@ -892,6 +961,7 @@ function siblingSigningBlocks(parent: BlockLightClientCache, slot: number): Bloc
   return [0, 1].map((participant) => {
     const data = createBlockData(slot);
     data.attestedHeader.beacon.parentRoot = parent.blockRoot;
+    data.parentRootHex = toRootHex(parent.blockRoot);
     data.attestedHeader.beacon.proposerIndex = participant + 1;
     data.syncAggregate = ssz.altair.SyncAggregate.defaultValue();
     data.syncAggregate.syncCommitteeBits.set(participant, true);
@@ -933,8 +1003,8 @@ async function importChain(
   return roots;
 }
 
-function createStubBlock(slot: number): BeaconBlock<ForkPostAltair> {
-  const block = ssz.gloas.BeaconBlock.defaultValue() as BeaconBlock<ForkPostAltair>;
+function createStubBlock(slot: number): gloas.BeaconBlock {
+  const block = ssz.gloas.BeaconBlock.defaultValue();
   block.slot = slot;
   return block;
 }
@@ -963,6 +1033,7 @@ function createBlockData(slot: number): BlockLightClientCache {
   return {
     attestedHeader,
     blockRoot: new Uint8Array(32),
+    parentRootHex: toRootHex(attestedHeader.beacon.parentRoot),
     nextSyncCommitteeRoot: new Uint8Array(32).fill(0xbb),
     nextSyncCommitteeBranch: zeroBranch(NEXT_SYNC_COMMITTEE_DEPTH_GLOAS),
     syncAggregate: ssz.altair.SyncAggregate.defaultValue(),
