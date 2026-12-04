@@ -17,6 +17,8 @@
     "build:ifchanged": "pnpm build:native && pnpm -r --filter \"!@lodestar/native\" exec -- ../../scripts/build_if_changed.sh",
     "lint": "biome check",
     "lint:fix": "pnpm lint --write",
+    "lint:metrics": "node scripts/assert_metrics_naming.mjs",
+    "lint:bindings-exports": "node scripts/assert_bindings_exports.mjs",
     "lint-dashboards": "node scripts/lint-grafana-dashboards.mjs ./dashboards",
     "check-build": "pnpm -r check-build",
     "check-readme": "pnpm -r check-readme",

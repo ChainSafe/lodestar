@@ -230,7 +230,9 @@ export class ForkChoice implements IForkChoice {
   }
 
   /**
-   * Get the cached head
+   * Get the cached head `ProtoBlock`. May be stale after proto-array mutations
+   * outside normal block import; refresh via `updateAndGetHead()` or
+   * `chain.recomputeForkChoiceHead()`.
    */
   getHead(): ProtoBlock {
     return this.head;

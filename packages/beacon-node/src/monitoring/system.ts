@@ -1,8 +1,8 @@
 // We want to keep `system` export to be used as namespace
 import os from "node:os";
 import path from "node:path";
-// We want to keep `system` export as it's more readable and easier to understand
-import system from "systeminformation";
+// We want to keep `systeminformation` namespace import for readability
+import systeminformation from "systeminformation";
 import {Logger} from "@lodestar/utils";
 
 type MiscOs = "lin" | "win" | "mac" | "unk";
@@ -58,7 +58,7 @@ class System {
   private async collectStaticData(): Promise<void> {
     if (this.staticDataCollected) return;
 
-    const cpu = await system.cpu();
+    const cpu = await systeminformation.cpu();
     // Note: inside container this might be inaccurate as
     // physicalCores in some cases is the count of logical CPU cores
     this.cpuCores = cpu.physicalCores;
@@ -87,7 +87,7 @@ class System {
   }
 
   private async collectMemoryData(): Promise<void> {
-    const memory = await system.mem();
+    const memory = await systeminformation.mem();
     this.memoryNodeBytesTotal = memory.total;
     this.memoryNodeBytesFree = memory.free;
     this.memoryNodeBytesCached = memory.cached;
@@ -95,7 +95,7 @@ class System {
   }
 
   private async collectDiskData(): Promise<void> {
-    const fileSystems = await system.fsSize();
+    const fileSystems = await systeminformation.fsSize();
     // get file system root, on windows this is the name of the hard disk partition
     const rootFs = process.platform === "win32" ? process.cwd().split(path.sep)[0] : "/";
     // only consider root file system, if it does not exist use first entry in the list
@@ -104,7 +104,7 @@ class System {
     this.diskNodeBytesFree = fileSystem.available;
 
     if (this.diskIOMeasurable) {
-      const disk = await system.disksIO();
+      const disk = await systeminformation.disksIO();
       if (disk != null && disk.rIO !== 0) {
         // Note: rIO and wIO might not be available inside container
         // see https://github.com/sebhildebrandt/systeminformation/issues/777
@@ -118,7 +118,7 @@ class System {
 
   private async collectNetworkData(): Promise<void> {
     // defaults to first external network interface
-    const [network] = await system.networkStats();
+    const [network] = await systeminformation.networkStats();
     // Note: rx_bytes and tx_bytes will be inaccurate if process
     // runs inside container as it only captures local network traffic
     this.networkNodeBytesTotalReceive = network.rx_bytes;
@@ -143,4 +143,4 @@ class System {
   }
 }
 
-export default new System();
+export const system = new System();

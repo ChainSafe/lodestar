@@ -69,6 +69,12 @@ jobs:
       - name: Assert ESM module exports
         run: node scripts/assert_exports.mjs
 
+      - name: Assert Prometheus metric naming
+        run: node scripts/assert_metrics_naming.mjs
+
+      - name: Assert native bindings wrapper and declaration parity
+        run: node scripts/assert_bindings_exports.mjs
+
   type-checks:
     name: Type Checks
     needs: build

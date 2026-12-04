@@ -1,4 +1,4 @@
-export default {
+export const validatorDefaults = {
   db: {
     name: "LodestarValidatorDB",
   },

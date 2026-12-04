@@ -187,6 +187,10 @@ export interface IBeaconChain {
 
   validatorSeenAtEpoch(index: ValidatorIndex, epoch: Epoch): boolean;
 
+  /**
+   * Returns the current tree-backed head state. Read directly, call `state.clone()`
+   * before mutating, and do not retain long-lived references to old states.
+   */
   getHeadState(): IBeaconStateView;
   getHeadStateAtCurrentEpoch(regenCaller: RegenCaller): Promise<IBeaconStateView>;
   getHeadStateAtEpoch(epoch: Epoch, regenCaller: RegenCaller): Promise<IBeaconStateView>;
