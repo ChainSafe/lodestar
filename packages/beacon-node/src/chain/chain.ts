@@ -1946,8 +1946,9 @@ export class BeaconChain implements IBeaconChain {
     }
 
     // Run fast confirmation once per slot: a repeated tick would rotate its per-slot heads twice. Not gated on
-    // fork choice time, the native fork choice ticks it when the proposer head is computed before this tick
-    if (this.fastConfirmationSlot !== null && slot <= this.fastConfirmationSlot) return;
+    // fork choice time, the native fork choice ticks it when the proposer head is computed before this tick.
+    // Skip pre-genesis ticks, the native fork choice clamps its time to 0
+    if (slot < GENESIS_SLOT || (this.fastConfirmationSlot !== null && slot <= this.fastConfirmationSlot)) return;
     this.fastConfirmationSlot = slot;
     const epoch = computeEpochAtSlot(slot);
     // Reads the checkpoint cache first, so only the first slot of an epoch misses the current epoch.

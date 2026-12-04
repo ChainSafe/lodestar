@@ -107,6 +107,15 @@ describe("BeaconChain onClockSlot fast confirmation", () => {
     expect(runs).toEqual([{slot: epochStartSlot + 1, state: statesByRoot.get(rootA)}]);
   });
 
+  it("does not run or count a skipped slot for a pre-genesis tick", async () => {
+    const {chain, runs, skippedSlots} = makeChain({time: 0, headStateEpoch: 0});
+
+    await chain.onClockSlot(-2);
+
+    expect(runs).toEqual([]);
+    expect(skippedSlots.inc).not.toHaveBeenCalled();
+  });
+
   it("uses the new head state when block 0 becomes head while pulling up", async () => {
     const {chain, runs, getHeadStateAtEpoch, setHead} = makeChain({time: epochStartSlot - 1, headStateEpoch: 1});
     const pulledUpState = defer<IBeaconStateView>();

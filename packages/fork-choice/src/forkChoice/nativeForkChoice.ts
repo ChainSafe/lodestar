@@ -36,7 +36,7 @@ import {
   phase0,
   ssz,
 } from "@lodestar/types";
-import {Logger, fromHex, toRootHex, withObservedDuration} from "@lodestar/utils";
+import {Logger, byteArrayEquals, fromHex, toRootHex, withObservedDuration} from "@lodestar/utils";
 import {ForkChoiceMetrics} from "../metrics.js";
 import {ProtoArrayError, ProtoArrayErrorCode} from "../protoArray/errors.js";
 import {
@@ -808,14 +808,18 @@ export class NativeForkChoice implements IForkChoice {
 
   private providePulledUpBalanceSource(root: Uint8Array, epoch: number): BalanceSource {
     const state = this.currentEpochHeadState;
-    const blockRoot = toRootHex(root);
-    // The store has no path for an unavailable state: a missing or other epoch state fails the run, which falls
-    // back to finalized. The store recomputes its head lazily, so votes applied after the caller picked the state
-    // can move it to a block the state does not belong to
-    if (state === null || state.epoch !== epoch || blockRoot !== this.head.blockRoot) {
+    // The store has no path for an unavailable state: a missing state, or one of another epoch or block, fails the
+    // run, which falls back to finalized. The store's head can differ from the head the caller picked the state for
+    let stateBlockRoot: Uint8Array | null = null;
+    if (state !== null && state.epoch === epoch) {
+      const header = {...state.latestBlockHeader};
+      if (byteArrayEquals(header.stateRoot, ZERO_HASH)) header.stateRoot = state.hashTreeRoot();
+      stateBlockRoot = ssz.phase0.BeaconBlockHeader.hashTreeRoot(header);
+    }
+    if (state === null || stateBlockRoot === null || !byteArrayEquals(stateBlockRoot, root)) {
       throw new ForkChoiceError({
         code: ForkChoiceErrorCode.BEACON_STATE_ERROR,
-        error: Error(`Missing current epoch head state for fast confirmation, blockRoot=${blockRoot}`),
+        error: Error(`Missing current epoch head state for fast confirmation, blockRoot=${toRootHex(root)}`),
       });
     }
     return balanceSourceOf(state);
