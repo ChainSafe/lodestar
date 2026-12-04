@@ -156,7 +156,6 @@ type NativeScores = {weights: BigUint64Array; attestationScores: BigUint64Array;
  * - justified balances arrive with inactive and slashed validators zeroed, so `is_head_weak` counts such
  *   an equivocator at its head state balance, where the spec reads the justified state's
  * - the native fast confirmation rule reports no reasons, so its `reorgs` and `restarts` metrics stay zero
- * - `updateTime()` recomputes the head every slot, as `get_head` reads the store's time
  */
 export class NativeForkChoice implements IForkChoice {
   private readonly store: NativeStore;
@@ -695,8 +694,8 @@ export class NativeForkChoice implements IForkChoice {
         }
       }
       const didRecomputeHead = this.runFastConfirmation();
-      // The tick applies queued votes, drops the proposer boost and pulls up checkpoints, each of which
-      // can move the head before the next block arrives
+      // The tick applies queued votes, drops the proposer boost and, at an epoch boundary, pulls up
+      // checkpoints. Each can move the head before the next block arrives
       if (!didRecomputeHead) {
         this.updateHead();
       }

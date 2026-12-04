@@ -1893,7 +1893,6 @@ export class BeaconChain implements IBeaconChain {
   private onClockSlot(slot: Slot): void {
     this.logger.verbose("Clock slot", {slot});
 
-    // updateTime() can recompute the head
     const prevHead = this.forkChoice.getHead();
     try {
       this.forkChoice.updateTime(slot);
