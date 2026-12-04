@@ -44,8 +44,8 @@ test "SeenBlock preserves the first signature under the message root for every f
         block.signature = @splat(5);
         var root: Root = undefined;
         var signed_root: Root = undefined;
-        try fork.BeaconBlock.hashTreeRoot(testing.allocator, &block.message, &root);
-        try SignedBlock.hashTreeRoot(testing.allocator, &block, &signed_root);
+        try fork.BeaconBlock.hashTreeRoot(&block.message, &root);
+        try SignedBlock.hashTreeRoot(&block, &signed_root);
         try testing.expect(!std.mem.eql(u8, &root, &signed_root));
 
         const bytes = try testing.allocator.alloc(u8, SignedBlock.serializedSize(&block));
@@ -66,7 +66,7 @@ test "SeenBlock preserves the first signature under the message root for every f
         try testing.expectEqualSlices(u8, &block.message.state_root, &decoded.message.state_root);
         try testing.expectEqualSlices(u8, &@as([96]u8, @splat(5)), &decoded.signature);
         var decoded_root: Root = undefined;
-        try fork.BeaconBlock.hashTreeRoot(testing.allocator, &decoded.message, &decoded_root);
+        try fork.BeaconBlock.hashTreeRoot(&decoded.message, &decoded_root);
         try testing.expectEqualSlices(u8, &root, &decoded_root);
     }
 }

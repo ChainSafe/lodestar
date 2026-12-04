@@ -77,26 +77,42 @@ const Harness = struct {
         errdefer allocator.destroy(h);
         h.tmp = testing.tmpDir(.{});
         errdefer h.tmp.cleanup();
-        h.path = try std.fs.path.join(allocator, &.{ ".zig-cache", "tmp", &h.tmp.sub_path });
+        h.path = try std.Io.Dir.path.join(allocator, &.{ ".zig-cache", "tmp", &h.tmp.sub_path });
         errdefer allocator.free(h.path);
         h.pool = try Node.Pool.init(.{ .allocator = allocator, .page_allocator = allocator, .pool_size = 600_000 });
         errdefer h.pool.deinit();
         h.helper = try st.test_utils.TestCachedBeaconState.init(allocator, &h.pool, validator_count);
         errdefer h.helper.deinit();
-        try h.helper.cached_state.state.setSlot((try h.helper.cached_state.state.slot()) / spe * spe + 1);
+        try h.helper.cached_state.state.setSlot((try h.helper.cached_state.state.slot()) / spe * spe);
 
         var anchor_block = ct.electra.BeaconBlock.default_value;
         anchor_block.slot = try h.helper.cached_state.state.slot();
         var header = ct.phase0.BeaconBlockHeader.default_value;
         header.slot = anchor_block.slot;
-        try ct.electra.BeaconBlockBody.hashTreeRoot(allocator, &anchor_block.body, &header.body_root);
+        try ct.electra.BeaconBlockBody.hashTreeRoot(&anchor_block.body, &header.body_root);
         try h.helper.cached_state.state.setLatestBlockHeader(&header);
         anchor_block.state_root = (try h.helper.cached_state.state.hashTreeRoot()).*;
         const block: AnyBeaconBlock = .{ .full_electra = &anchor_block };
-        try block.hashTreeRoot(allocator, &h.anchor.root);
+        try block.hashTreeRoot(&h.anchor.root);
         h.anchor.state = try own(try h.helper.cached_state.clone(allocator, .{ .transfer_cache = false }));
         errdefer h.anchor.state.unref();
-        h.fork_choice = try fc.Store.init(allocator, io, h.helper.config, h.anchor.state.get(), block, .valid, .{ .ctx = &Provider.context, .vtable = &Provider.vtable });
+        var justified: fc.Checkpoint = undefined;
+        try h.anchor.state.get().state.currentJustifiedCheckpoint(&justified);
+        var finalized: fc.Checkpoint = undefined;
+        try h.anchor.state.get().state.finalizedCheckpoint(&finalized);
+        h.fork_choice = try fc.Store.initFromSummary(allocator, h.helper.config, try h.anchor.state.get().state.genesisTime(), .{
+            .root = h.anchor.root,
+            .parent_root = anchor_block.parent_root,
+            .slot = anchor_block.slot,
+            .proposer_index = anchor_block.proposer_index,
+            .state_root = anchor_block.state_root,
+            .fork = .electra,
+            .justified_checkpoint = justified,
+            .finalized_checkpoint = finalized,
+            .unrealized_justified_checkpoint = justified,
+            .unrealized_finalized_checkpoint = finalized,
+            .execution_status = .pre_merge,
+        }, anchor_block.slot, .{ .ctx = &Provider.context, .vtable = &Provider.vtable });
         errdefer h.fork_choice.deinit();
         h.block_cache = try caches.BlockStateCache.init(allocator, .{});
         errdefer h.block_cache.deinit();
@@ -140,11 +156,11 @@ const Harness = struct {
     fn addBlock(h: *Harness, parent: Block, slot: u64, graffiti: u8) !Block {
         const prepared = try own(try parent.state.get().clone(allocator, .{ .transfer_cache = false }));
         defer prepared.unref();
-        try st.processSlots(allocator, io, prepared.get(), slot, null);
+        try st.processSlots(allocator, io, prepared.get(), slot, null, null);
         var signed = ct.electra.SignedBeaconBlock.default_value;
         defer ct.electra.SignedBeaconBlock.deinit(allocator, &signed);
         signed.message.slot = slot;
-        signed.message.proposer_index = try prepared.get().epoch_cache.getBeaconProposer(slot);
+        signed.message.proposer_index = try prepared.get().epoch_cache.getBeaconProposer(slot, null);
         signed.message.parent_root = parent.root;
         signed.message.body.graffiti[0] = graffiti;
         signed.message.body.execution_payload.timestamp = (try prepared.get().state.genesisTime()) + slot * h.helper.config.chain.SECONDS_PER_SLOT;
@@ -159,8 +175,8 @@ const Harness = struct {
         signed.message.state_root = (try post.get().state.hashTreeRoot()).*;
         var root: Root = undefined;
         const block: AnyBeaconBlock = .{ .full_electra = &signed.message };
-        try block.hashTreeRoot(allocator, &root);
-        try h.fork_choice.onTick(@max(h.fork_choice.time_ms, h.fork_choice.timing.timeAtSlotMs(slot)));
+        try block.hashTreeRoot(&root);
+        try h.fork_choice.onTick(@max(h.fork_choice.time_ms, h.fork_choice.slotStartMs(slot)));
         try h.fork_choice.onBlock(io, block, root, post.get(), .valid);
         const bytes = try allocator.alloc(u8, ct.electra.SignedBeaconBlock.serializedSize(&signed));
         defer allocator.free(bytes);
@@ -175,7 +191,7 @@ const Harness = struct {
         var state_root: Root = @splat(0x92);
         std.mem.writeInt(u64, state_root[0..8], id, .little);
         const cp = h.fork_choice.finalized_checkpoint;
-        try h.fork_choice.onTick(@max(h.fork_choice.time_ms, h.fork_choice.timing.timeAtSlotMs(slot)));
+        try h.fork_choice.onTick(@max(h.fork_choice.time_ms, h.fork_choice.slotStartMs(slot)));
         try h.fork_choice.onBlockSummary(.{
             .root = root,
             .parent_root = parent_root,
@@ -196,7 +212,7 @@ const Harness = struct {
         const c = @import("constants");
         const prepared = try own(try parent.state.get().clone(allocator, .{ .transfer_cache = false }));
         defer prepared.unref();
-        try st.processSlots(allocator, io, prepared.get(), slot, null);
+        try st.processSlots(allocator, io, prepared.get(), slot, null, null);
         const state = prepared.get().state.castToFork(.gloas);
         var parent_bid = ct.gloas.ExecutionPayloadBid.default_value;
         defer ct.gloas.ExecutionPayloadBid.deinit(allocator, &parent_bid);
@@ -204,7 +220,7 @@ const Harness = struct {
         var signed = ct.gloas.SignedBeaconBlock.default_value;
         defer ct.gloas.SignedBeaconBlock.deinit(allocator, &signed);
         signed.message.slot = slot;
-        signed.message.proposer_index = try prepared.get().getBeaconProposer(slot);
+        signed.message.proposer_index = try prepared.get().getBeaconProposer(slot, null);
         signed.message.parent_root = parent.root;
         signed.message.body.graffiti[0] = id;
         signed.message.body.signed_execution_payload_bid.signature = c.G2_POINT_AT_INFINITY;
@@ -215,7 +231,7 @@ const Harness = struct {
         bid.parent_block_hash = if (full_parent) parent_bid.block_hash else (try state.inner.getFieldRoot("latest_block_hash")).*;
         bid.block_hash = @splat(id);
         bid.prev_randao = (try st.getRandaoMix(.gloas, state, slot / spe)).*;
-        try ct.gloas.ExecutionRequests.hashTreeRoot(allocator, &signed.message.body.parent_execution_requests, &bid.execution_requests_root);
+        try ct.gloas.ExecutionRequests.hashTreeRoot(&signed.message.body.parent_execution_requests, &bid.execution_requests_root);
         const post = try own(try st.stateTransition(allocator, io, parent.state.get(), .{ .full_gloas = &signed }, .{
             .verify_signatures = false,
             .verify_proposer = false,
@@ -226,8 +242,8 @@ const Harness = struct {
         signed.message.state_root = (try post.get().state.hashTreeRoot()).*;
         var root: Root = undefined;
         const block: AnyBeaconBlock = .{ .full_gloas = &signed.message };
-        try block.hashTreeRoot(allocator, &root);
-        try h.fork_choice.onTick(@max(h.fork_choice.time_ms, h.fork_choice.timing.timeAtSlotMs(slot)));
+        try block.hashTreeRoot(&root);
+        try h.fork_choice.onTick(@max(h.fork_choice.time_ms, h.fork_choice.slotStartMs(slot)));
         if (full_parent and parent.state.get().state.forkSeq() == .gloas) {
             try h.fork_choice.onExecutionPayloadEnvelope(parent.root, .valid, null);
         }
@@ -399,7 +415,7 @@ test "StateRegenerator prestate and block slot lookups reload a persisted-only p
     h.checkpoint_cache.max_epochs_in_memory = 0;
     const expected = try Harness.own(try parent.state.get().clone(allocator, .{ .transfer_cache = false }));
     defer expected.unref();
-    try st.processSlots(allocator, io, expected.get(), boundary + 1, null);
+    try st.processSlots(allocator, io, expected.get(), boundary + 1, null, null);
     const expected_root = (try expected.get().state.hashTreeRoot()).*;
 
     h.seen.clear();
@@ -452,7 +468,7 @@ test "StateRegenerator matches TS checkpoint persistence with two roots and two 
         defer previous.state.unref();
         const previous_checkpoint = try Harness.own(try previous.state.get().clone(allocator, .{ .transfer_cache = false }));
         defer previous_checkpoint.unref();
-        try st.processSlots(allocator, io, previous_checkpoint.get(), boundary, null);
+        try st.processSlots(allocator, io, previous_checkpoint.get(), boundary, null, null);
         const current = try h.addBlock(previous, boundary, 2);
         defer current.state.unref();
         const next = try h.addBlock(current, boundary + spe, 3);

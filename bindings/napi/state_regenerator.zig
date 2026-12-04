@@ -26,10 +26,11 @@ pub fn init(block_cache: *BlockStateCache, checkpoint_cache: *CheckpointStateCac
     const cache_config = &block_cache_rc.instance.config_rc.instance.config;
     const fc_config = &fork_choice.native_store_rc.instance.config_rc.instance.config;
     if (!std.mem.eql(u8, &cache_config.genesis_validator_root, &fc_config.genesis_validator_root)) return error.StateConfigMismatch;
-    inline for (std.meta.fields(@import("config").ChainConfig)) |field| {
-        const a = @field(cache_config.chain, field.name);
-        const b = @field(fc_config.chain, field.name);
-        switch (@typeInfo(field.type)) {
+    const chain_config_info = @typeInfo(@import("config").ChainConfig).@"struct";
+    inline for (chain_config_info.field_names, chain_config_info.field_types) |name, Field| {
+        const a = @field(cache_config.chain, name);
+        const b = @field(fc_config.chain, name);
+        switch (@typeInfo(Field)) {
             .pointer => {
                 if (a.len != b.len) return error.StateConfigMismatch;
                 for (a, b) |left, right| {

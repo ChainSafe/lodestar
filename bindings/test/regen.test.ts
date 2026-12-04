@@ -3,6 +3,7 @@ import {mkdtempSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
+import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {afterEach, describe, expect, it} from "vitest";
 import {ExecutionStatus, ForkChoice} from "../src/fork-choice.js";
@@ -50,6 +51,7 @@ function fixture(maxCheckpointEpochs = 2) {
       stateRoot: state.hashTreeRoot(),
       unrealizedFinalizedCheckpoint: cp,
       unrealizedJustifiedCheckpoint: cp,
+      validatorCount: 16,
     },
     {
       justifiedBalances: () => new Uint16Array(16).fill(32),
@@ -303,7 +305,7 @@ describe("shared native states", () => {
   );
   it.each([false, true])("replays shared SeenBlock bytes and validates the state root (invalid=%s)", (invalid) => {
     const {state, blockCache, checkpointCache, seen, regen, forkChoice, cp} = fixture();
-    const slot = state.slot + 1;
+    const slot = cp.epoch * SLOTS_PER_EPOCH + 1;
     const advanced = own(state.processSlots(slot, {dontTransferCache: true}));
     const block = ssz.fulu.SignedBeaconBlock.defaultValue();
     block.message.slot = slot;
@@ -333,6 +335,7 @@ describe("shared native states", () => {
       stateRoot: block.message.stateRoot,
       unrealizedFinalizedCheckpoint: cp,
       unrealizedJustifiedCheckpoint: cp,
+      validatorCount: 16,
     });
     expect(() => regen.getState(block.message.stateRoot, false)).toThrowError(
       expect.objectContaining({code: "BlockNotInCache"})

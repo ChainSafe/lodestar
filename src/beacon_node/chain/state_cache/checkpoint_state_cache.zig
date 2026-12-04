@@ -329,7 +329,7 @@ pub const PersistentCheckpointStateCache = struct {
         defer seed.unref();
         const state_bytes = (try self.store.read(io, self.allocator, entry.persisted_key.?, .limited(self.max_state_bytes))) orelse return null;
         defer self.allocator.free(state_bytes);
-        const slot = st.getStateSlotFromBytes(state_bytes) catch return error.InvalidStateBytes;
+        const slot = st.getStateSlotFromBytes(state_bytes, null) catch return error.InvalidStateBytes;
         if (cp.epoch > std.math.maxInt(u64) / slots_per_epoch or cp.epoch != st.computeCheckpointEpochAtStateSlot(slot))
             return error.InvalidCheckpoint;
         const restored = try seed.get().loadCachedBeaconState(self.allocator, io, state_bytes, null);
@@ -605,7 +605,7 @@ pub const PersistentCheckpointStateCache = struct {
 
     fn blockRootAtSlot(state: *CachedBeaconState, slot: u64) error{ OutOfMemory, PoolExhausted, BlockRootUnavailable }!Root {
         return switch (state.state.*) {
-            inline else => |_, fork| (st.getBlockRootAtSlot(fork, state.state.castToFork(fork), slot) catch |err| return switch (err) {
+            inline else => |_, fork| (st.getBlockRootAtSlot(fork, state.state.castToFork(fork), slot, null) catch |err| return switch (err) {
                 error.OutOfMemory => error.OutOfMemory,
                 error.PoolExhausted => error.PoolExhausted,
                 else => error.BlockRootUnavailable,

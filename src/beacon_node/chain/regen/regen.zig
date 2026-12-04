@@ -259,7 +259,7 @@ pub const StateRegenerator = struct {
         const cloned = state.get().clone(self.allocator, .{ .transfer_cache = !opts.dont_transfer_cache }) catch |err| return stateAccessError(err);
         const owner = try self.toStateRc(cloned);
         errdefer owner.unref();
-        st.processSlots(self.allocator, io, cloned, slot, self.modules.validator_monitor) catch |err| return toTransitionError(err, opts.diagnostics);
+        st.processSlots(self.allocator, io, cloned, slot, self.modules.validator_monitor, if (opts.diagnostics) |diag| &diag.transition else null) catch |err| return toTransitionError(err, opts.diagnostics);
         return owner;
     }
 
@@ -282,7 +282,8 @@ pub const StateRegenerator = struct {
         const store = self.modules.fork_choice;
         const index = store.blockIndex(root) orelse return error.BlockNotInForkChoice;
         const finalized = store.blockIndex(store.finalized_checkpoint.root) orelse return error.InvalidForkChoice;
-        if (store.getAncestor(fc.Store.pendingNode(index), store.blockSlot(finalized)).block != finalized) return error.BlockNotInForkChoice;
+        const ancestor = store.getAncestor(fc.Store.pendingNode(index), store.blockSlot(finalized)) orelse return error.BlockNotInForkChoice;
+        if (ancestor.block != finalized) return error.BlockNotInForkChoice;
         return self.toReplayBlock(index);
     }
 

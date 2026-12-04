@@ -443,7 +443,7 @@ test "PersistentCheckpointStateCache startup removes previous run only after rec
     // A startup reader can still recover the file before cache initialization.
     const bytes = (try h.cache.store.read(io, allocator, key.datastoreKey(h.cp(0, 1)), .unlimited)).?;
     defer allocator.free(bytes);
-    try testing.expectEqual(h.base_epoch * spe, try st.getStateSlotFromBytes(bytes));
+    try testing.expectEqual(h.base_epoch * spe, try st.getStateSlotFromBytes(bytes, null));
     try next.initStore(io);
     try testing.expect((try next.store.read(io, allocator, key.datastoreKey(h.cp(0, 1)), .unlimited)) == null);
     try testing.expectError(error.AlreadyInitialized, next.initStore(io));
@@ -708,7 +708,7 @@ test "PersistentCheckpointStateCache re-add before draining preserves the persis
     try testing.expectEqual(@as(u64, 1), h.cache.stats.persists);
     const disk = (try h.cache.getStateOrBytes(io, allocator, h.cp(0, 1))).?;
     defer disk.deinit(allocator);
-    try testing.expectEqual(h.base_epoch * spe, try st.getStateSlotFromBytes(disk.bytes));
+    try testing.expectEqual(h.base_epoch * spe, try st.getStateSlotFromBytes(disk.bytes, null));
 }
 
 test "PersistentCheckpointStateCache re-add after deletion needs a fresh write" {
@@ -724,7 +724,7 @@ test "PersistentCheckpointStateCache re-add after deletion needs a fresh write" 
     try testing.expectEqual(@as(u64, 2), h.cache.stats.persists);
     const disk = (try h.cache.getStateOrBytes(io, allocator, h.cp(0, 1))).?;
     defer disk.deinit(allocator);
-    try testing.expectEqual(h.base_epoch * spe, try st.getStateSlotFromBytes(disk.bytes));
+    try testing.expectEqual(h.base_epoch * spe, try st.getStateSlotFromBytes(disk.bytes, null));
 }
 
 test "PersistentCheckpointStateCache host maintenance uses the same branch selection" {

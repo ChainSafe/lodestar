@@ -143,8 +143,8 @@ pub fn stats(self: *BlockStateCache) !js.Value {
     const counts = native_cache_rc.instance.cache.statsSnapshot(js.io());
     const env = js.env();
     const result = try env.createObject();
-    inline for (std.meta.fields(@TypeOf(counts))) |field| {
-        try result.setNamedProperty(field.name, try env.createDouble(@floatFromInt(@field(counts, field.name))));
+    inline for (@typeInfo(@TypeOf(counts)).@"struct".field_names) |field| {
+        try result.setNamedProperty(field, try env.createDouble(@floatFromInt(@field(counts, field))));
     }
     return .{ .val = result };
 }

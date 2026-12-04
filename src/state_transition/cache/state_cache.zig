@@ -152,6 +152,7 @@ pub const CachedBeaconState = struct {
             self.state,
             state_bytes,
             seed_validators_bytes,
+            null,
         ) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.PoolExhausted => error.PoolExhausted,

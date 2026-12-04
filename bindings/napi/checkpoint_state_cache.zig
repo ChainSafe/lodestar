@@ -188,8 +188,8 @@ pub fn stats(self: *CheckpointStateCache) !js.Value {
         .inMemory = snapshot.in_memory,
         .persisted = snapshot.persisted,
     };
-    inline for (std.meta.fields(@TypeOf(counts))) |field| {
-        try result.setNamedProperty(field.name, try env.createDouble(@floatFromInt(@field(counts, field.name))));
+    inline for (@typeInfo(@TypeOf(counts)).@"struct".field_names) |field| {
+        try result.setNamedProperty(field, try env.createDouble(@floatFromInt(@field(counts, field))));
     }
     return .{ .val = result };
 }

@@ -37,6 +37,7 @@ const retainedRegen =
             stateRoot: expected,
             unrealizedFinalizedCheckpoint: cp,
             unrealizedJustifiedCheckpoint: cp,
+            validatorCount: 16,
           },
           {
             justifiedBalances: () => new Uint16Array(16).fill(32),
