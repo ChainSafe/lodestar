@@ -509,8 +509,7 @@ export class NetworkCore implements INetworkCore {
 
   async dumpPeer(peerIdStr: string): Promise<routes.lodestar.LodestarNodePeer | undefined> {
     const connections = this.getConnectionsByPeer().get(peerIdStr);
-    if (!connections) return undefined;
-    return this._dumpPeer(peerIdStr, connections);
+    return connections ? this._dumpPeer(peerIdStr, connections) : undefined;
   }
 
   async dumpPeers(): Promise<routes.lodestar.LodestarNodePeer[]> {

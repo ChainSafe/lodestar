@@ -84,7 +84,7 @@ describe("network / peers / PeerManager ENRs", () => {
     const peersData = new PeersData();
     const discv5 = Object.assign(new EventEmitter(), {
       close: async () => {},
-      kadValues: vi.fn<Discv5Worker["kadValues"]>().mockResolvedValue([]),
+      getKadValues: vi.fn<Discv5Worker["getKadValues"]>().mockResolvedValue([]),
     });
     const networkConfig = {
       config: createBeaconConfig(config, new Uint8Array(32)),
@@ -186,7 +186,7 @@ describe("network / peers / PeerManager ENRs", () => {
     await discover(enr);
     connect(enr.peerId);
     expect((await networkCore.dumpPeer(peerIdStr))?.enr).toBe(enr.encodeTxt());
-    churn(251);
+    churn();
 
     expect((await networkCore.dumpPeer(peerIdStr))?.enr).toBe(enr.encodeTxt());
     expect((await networkCore.dumpPeers()).map((peer) => peer.enr)).toEqual([enr.encodeTxt()]);
@@ -294,15 +294,38 @@ describe("network / peers / PeerManager ENRs", () => {
     const enr = createEnr(1);
     const peerIdStr = enr.peerId.toString();
     connect(enr.peerId);
-    discv5.kadValues.mockResolvedValueOnce([enr.toENR()]);
+    discv5.getKadValues.mockResolvedValueOnce([enr.toENR()]);
     expect((await networkCore.dumpPeer(peerIdStr))?.enr).toBeNull();
-    expect(discv5.kadValues).not.toHaveBeenCalled();
+    expect(discv5.getKadValues).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(30_000);
     expect((await networkCore.dumpPeer(peerIdStr))?.enr).toBe(enr.encodeTxt());
     manager.onCommitteeSubscriptions();
     expect((await networkCore.dumpPeers()).map((peer) => peer.enr)).toEqual([enr.encodeTxt()]);
-    expect(discv5.kadValues).toHaveBeenCalledOnce();
+    expect(discv5.getKadValues).toHaveBeenCalledOnce();
+    expect(discv5.getKadValues).toHaveBeenCalledWith([enr.nodeId]);
+  });
+
+  it("queries only peers missing an ENR and matches results by node id", async () => {
+    const {networkCore, peersData, discv5, discover, connect} = setup();
+    const known = createEnr(1);
+    const first = createEnr(2);
+    const second = createEnr(3);
+    const unrelated = createEnr(4);
+    await discover(known);
+    connect(known.peerId);
+    connect(first.peerId);
+    connect(second.peerId);
+    discv5.getKadValues.mockResolvedValueOnce([unrelated.toENR(), second.toENR()]);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(discv5.getKadValues).toHaveBeenCalledOnce();
+    expect(discv5.getKadValues).toHaveBeenCalledWith([first.nodeId, second.nodeId]);
+    expect((await networkCore.dumpPeer(known.peerId.toString()))?.enr).toBe(known.encodeTxt());
+    expect((await networkCore.dumpPeer(first.peerId.toString()))?.enr).toBeNull();
+    expect((await networkCore.dumpPeer(second.peerId.toString()))?.enr).toBe(second.encodeTxt());
+    expect(peersData.connectedPeers.has(unrelated.peerId.toString())).toBe(false);
   });
 
   it("skips a KAD ENR that fails to encode and fills the next valid peer on the heartbeat", async () => {
@@ -315,7 +338,7 @@ describe("network / peers / PeerManager ENRs", () => {
     });
     connect(invalid.peerId);
     connect(valid.peerId);
-    discv5.kadValues.mockResolvedValueOnce([invalid, valid]);
+    discv5.getKadValues.mockResolvedValueOnce([invalid, valid]);
 
     await vi.advanceTimersByTimeAsync(30_000);
 
@@ -327,14 +350,15 @@ describe("network / peers / PeerManager ENRs", () => {
     });
     expect(encode).toHaveBeenCalledOnce();
     expect(logger.debug).toHaveBeenCalledWith("Could not encode peer ENR", {}, error);
-    expect(discv5.kadValues).toHaveBeenCalledOnce();
+    expect(discv5.getKadValues).toHaveBeenCalledOnce();
+    expect(discv5.getKadValues).toHaveBeenCalledWith([invalid.nodeId, valid.nodeId]);
   });
 
   it("returns peer snapshots and counts without querying KAD", async () => {
     const {networkCore, discv5, connect} = setup();
     const enr = createEnr(1);
     connect(enr.peerId);
-    discv5.kadValues.mockResolvedValue([enr.toENR()]);
+    discv5.getKadValues.mockResolvedValue([enr.toENR()]);
     const api = getNodeApi(defaultApiOptions, {network: networkCore} as unknown as Pick<
       ApiModules,
       "network" | "sync" | "chain"
@@ -345,7 +369,7 @@ describe("network / peers / PeerManager ENRs", () => {
     expect(await api.getPeerCount()).toEqual({
       data: {disconnected: 0, connecting: 0, connected: 1, disconnecting: 0},
     });
-    expect(discv5.kadValues).not.toHaveBeenCalled();
+    expect(discv5.getKadValues).not.toHaveBeenCalled();
   });
 
   it("skips KAD when no connected peer is missing an ENR", async () => {
@@ -359,7 +383,7 @@ describe("network / peers / PeerManager ENRs", () => {
     manager.onCommitteeSubscriptions();
     await Promise.resolve();
 
-    expect(discv5.kadValues).not.toHaveBeenCalled();
+    expect(discv5.getKadValues).not.toHaveBeenCalled();
   });
 
   it("preserves connected ENRs when KAD rejects and retries on the next heartbeat", async () => {
@@ -371,19 +395,19 @@ describe("network / peers / PeerManager ENRs", () => {
     connect(missing.peerId);
     churn();
     const error = new Error("discv5 stopped");
-    discv5.kadValues.mockRejectedValueOnce(error);
+    discv5.getKadValues.mockRejectedValueOnce(error);
     manager.onCommitteeSubscriptions();
     await Promise.resolve();
 
     expect((await networkCore.dumpPeer(known.peerId.toString()))?.enr).toBe(known.encodeTxt());
     expect((await networkCore.dumpPeer(missing.peerId.toString()))?.enr).toBeNull();
-    expect(logger.debug).toHaveBeenCalledWith("Could not update peer ENRs from discv5 kadValues", {}, error);
+    expect(logger.debug).toHaveBeenCalledWith("Could not update peer ENRs from discv5", {}, error);
 
-    discv5.kadValues.mockResolvedValueOnce([missing.toENR()]);
+    discv5.getKadValues.mockResolvedValueOnce([missing.toENR()]);
     manager.onCommitteeSubscriptions();
     await Promise.resolve();
     expect((await networkCore.dumpPeer(missing.peerId.toString()))?.enr).toBe(missing.encodeTxt());
-    expect(discv5.kadValues).toHaveBeenCalledTimes(2);
+    expect(discv5.getKadValues).toHaveBeenCalledTimes(2);
   });
 
   it("does not restore disconnected peer data when a pending KAD lookup resolves", async () => {
@@ -391,10 +415,10 @@ describe("network / peers / PeerManager ENRs", () => {
     const enr = createEnr(1);
     const peerIdStr = enr.peerId.toString();
     const connection = connect(enr.peerId);
-    const lookup = defer<Awaited<ReturnType<Discv5Worker["kadValues"]>>>();
-    discv5.kadValues.mockReturnValueOnce(lookup.promise);
+    const lookup = defer<Awaited<ReturnType<Discv5Worker["getKadValues"]>>>();
+    discv5.getKadValues.mockReturnValueOnce(lookup.promise);
     manager.onCommitteeSubscriptions();
-    expect(discv5.kadValues).toHaveBeenCalledOnce();
+    expect(discv5.getKadValues).toHaveBeenCalledOnce();
 
     disconnect(connection);
     lookup.resolve([enr.toENR()]);
@@ -409,8 +433,8 @@ describe("network / peers / PeerManager ENRs", () => {
     const enr = createEnr(1);
     connect(enr.peerId);
     const oldEnr = enr.toENR();
-    const lookup = defer<Awaited<ReturnType<Discv5Worker["kadValues"]>>>();
-    discv5.kadValues.mockReturnValueOnce(lookup.promise);
+    const lookup = defer<Awaited<ReturnType<Discv5Worker["getKadValues"]>>>();
+    discv5.getKadValues.mockReturnValueOnce(lookup.promise);
     manager.onCommitteeSubscriptions();
 
     enr.setLocationMultiaddr(multiaddr("/ip4/127.0.0.1/tcp/9001"));
@@ -425,19 +449,19 @@ describe("network / peers / PeerManager ENRs", () => {
     const {manager, peersData, discv5, connect} = setup();
     const enr = createEnr(1);
     connect(enr.peerId);
-    const lookup = defer<Awaited<ReturnType<Discv5Worker["kadValues"]>>>();
-    discv5.kadValues.mockReturnValueOnce(lookup.promise);
+    const lookup = defer<Awaited<ReturnType<Discv5Worker["getKadValues"]>>>();
+    discv5.getKadValues.mockReturnValueOnce(lookup.promise);
     manager.onCommitteeSubscriptions();
     manager.onCommitteeSubscriptions();
-    expect(discv5.kadValues).toHaveBeenCalledOnce();
+    expect(discv5.getKadValues).toHaveBeenCalledOnce();
 
     lookup.resolve([]);
     await Promise.resolve();
-    discv5.kadValues.mockResolvedValueOnce([enr.toENR()]);
+    discv5.getKadValues.mockResolvedValueOnce([enr.toENR()]);
     manager.onCommitteeSubscriptions();
     await Promise.resolve();
 
     expect(peersData.connectedPeers.get(enr.peerId.toString())?.enr).toEqual({txt: enr.encodeTxt(), seq: enr.seq});
-    expect(discv5.kadValues).toHaveBeenCalledTimes(2);
+    expect(discv5.getKadValues).toHaveBeenCalledTimes(2);
   });
 });

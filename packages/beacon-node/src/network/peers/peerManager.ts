@@ -1,4 +1,5 @@
 import {Connection, PeerId, PrivateKey} from "@libp2p/interface";
+import {createNodeId} from "@chainsafe/enr";
 import {BitArray} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
@@ -721,16 +722,21 @@ export class PeerManager {
   private async updatePeerEnrs(connectedPeers: PeerId[]): Promise<void> {
     if (!this.discovery || this.updatingPeerEnrs) return;
 
-    const missingPeerIds = new Set(
-      connectedPeers.map((peer) => peer.toString()).filter((peerId) => this.connectedPeers.get(peerId)?.enr === null)
-    );
+    const missingPeerIds = new Map<string, PeerIdStr>();
+    for (const peer of connectedPeers) {
+      const peerIdStr = peer.toString();
+      const peerData = this.connectedPeers.get(peerIdStr);
+      if (peerData?.enr === null && peerData.nodeId) {
+        missingPeerIds.set(createNodeId(peerData.nodeId), peerIdStr);
+      }
+    }
     if (missingPeerIds.size === 0) return;
 
     this.updatingPeerEnrs = true;
     try {
-      for (const enr of await this.discovery.discv5.kadValues()) {
-        const peerIdStr = enr.peerId.toString();
-        if (!missingPeerIds.has(peerIdStr)) continue;
+      for (const enr of await this.discovery.discv5.getKadValues(Array.from(missingPeerIds.keys()))) {
+        const peerIdStr = missingPeerIds.get(enr.nodeId);
+        if (peerIdStr === undefined) continue;
 
         const peerData = this.connectedPeers.get(peerIdStr);
         const connections = getConnectionsMap(this.libp2p).get(peerIdStr)?.value;
@@ -739,7 +745,7 @@ export class PeerManager {
         }
       }
     } catch (e) {
-      this.logger.debug("Could not update peer ENRs from discv5 kadValues", {}, e as Error);
+      this.logger.debug("Could not update peer ENRs from discv5", {}, e as Error);
     } finally {
       this.updatingPeerEnrs = false;
     }
