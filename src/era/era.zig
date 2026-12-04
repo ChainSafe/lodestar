@@ -14,7 +14,7 @@ pub const EraFileName = struct {
         if (!std.mem.endsWith(u8, path, ".era")) {
             return error.InvalidEraFileName;
         }
-        var it = std.mem.splitScalar(u8, std.fs.path.stem(path), '-');
+        var it = std.mem.splitScalar(u8, std.Io.Dir.path.stem(path), '-');
         const config_name = it.next() orelse return error.InvalidEraFileName;
         const era_number = try std.fmt.parseUnsigned(u64, it.next() orelse return error.InvalidEraFileName, 10);
         var short_era_root: [8]u8 = undefined;
@@ -34,6 +34,26 @@ pub const EraFileName = struct {
 pub const GroupIndex = struct {
     state_index: e2s.SlotIndex,
     blocks_index: ?e2s.SlotIndex,
+
+    /// Return the position of the group's Version entry.
+    pub fn startOffset(self: GroupIndex) error{InvalidGroupStartIndex}!u64 {
+        std.debug.assert(self.state_index.offsets.len == 1);
+        var record_start = self.state_index.record_start;
+        var offset = self.state_index.offsets[0];
+        if (self.blocks_index) |blocks_index| {
+            for (blocks_index.offsets) |block_offset| {
+                if (blocks_index.isEmptyBlockOffset(block_offset)) continue;
+                record_start = blocks_index.record_start;
+                offset = block_offset;
+                break;
+            }
+        }
+
+        const signed_start = std.math.cast(i64, record_start) orelse return error.InvalidGroupStartIndex;
+        const entry_position = std.math.add(i64, signed_start, offset) catch return error.InvalidGroupStartIndex;
+        if (entry_position < e2s.header_size) return error.InvalidGroupStartIndex;
+        return @intCast(entry_position - e2s.header_size);
+    }
 
     pub fn deinit(self: GroupIndex, allocator: std.mem.Allocator) void {
         self.state_index.deinit(allocator);
@@ -81,7 +101,7 @@ pub fn readGroupIndex(allocator: std.mem.Allocator, io: std.Io, file: std.Io.Fil
 ///
 /// Ownership of the returned GroupIndex slice is transferred to the caller
 pub fn readAllGroupIndices(allocator: std.mem.Allocator, io: std.Io, file: std.Io.File) ![]GroupIndex {
-    var end: i64 = @intCast(try file.length(io));
+    var end = try file.length(io);
 
     var group_indices = try std.ArrayList(GroupIndex).initCapacity(allocator, 1);
     errdefer {
@@ -92,14 +112,13 @@ pub fn readAllGroupIndices(allocator: std.mem.Allocator, io: std.Io, file: std.I
     }
 
     while (end > e2s.header_size) {
-        const index = try readGroupIndex(allocator, io, file, @intCast(end));
+        const index = try readGroupIndex(allocator, io, file, end);
         errdefer index.deinit(allocator);
 
+        const start = try index.startOffset();
+        if (start >= end) return error.InvalidGroupStartIndex;
         try group_indices.append(allocator, index);
-        end = if (index.blocks_index) |bi|
-            @as(i64, @intCast(bi.record_start)) + bi.offsets[0] - e2s.header_size
-        else
-            @as(i64, @intCast(index.state_index.record_start)) + index.state_index.offsets[0] - e2s.header_size;
+        end = start;
     }
 
     std.mem.reverse(GroupIndex, group_indices.items);
@@ -122,27 +141,33 @@ pub fn computeStartBlockSlotFromEraNumber(era_number: u64) !u64 {
     return (try std.math.sub(u64, era_number, 1)) * preset.SLOTS_PER_HISTORICAL_ROOT;
 }
 
+/// Names an era by `historical_roots[era - 1]` while that list covers it, which includes the era
+/// that ends at the Capella fork, and by the root of its historical summary afterwards.
 pub fn getShortEraRoot(allocator: std.mem.Allocator, state: fork_types.AnyBeaconState) ![8]u8 {
     var short_era_root: [8]u8 = undefined;
     var s = state;
     var era_root: [32]u8 = undefined;
-    if (try s.slot() == 0) {
+    const slot = try s.slot();
+    if (slot == 0) {
         era_root = (try s.genesisValidatorsRoot()).*;
-    } else if (s.forkSeq().gte(.capella)) {
-        var summaries = try s.historicalSummaries();
-        const len = try summaries.length();
-        if (len == 0) return error.EmptyHistoricalSummaries;
-        var last = try summaries.get(len - 1);
-        era_root = (try last.hashTreeRoot()).*;
     } else {
+        if (slot % preset.SLOTS_PER_HISTORICAL_ROOT != 0) return error.InvalidEraStateSlot;
+        const era_number = slot / preset.SLOTS_PER_HISTORICAL_ROOT;
         var roots = try s.historicalRoots();
-        const len = try roots.length();
-        if (len == 0) return error.EmptyHistoricalRoots;
-        var last = try roots.get(len - 1);
-        try last.toValue(allocator, &era_root);
+        const roots_count = try roots.length();
+        if (era_number <= roots_count) {
+            var root = try roots.get(era_number - 1);
+            try root.toValue(allocator, &era_root);
+        } else {
+            var summaries = try s.historicalSummaries();
+            const index = era_number - 1 - roots_count;
+            if (index >= try summaries.length()) return error.MissingHistoricalSummary;
+            var summary = try summaries.get(index);
+            era_root = (try summary.hashTreeRoot()).*;
+        }
     }
 
-    _ = try std.fmt.bufPrint(&short_era_root, "{x}", .{era_root[0..4]});
+    _ = try std.mem.print(&short_era_root, "{x}", .{era_root[0..4]});
     return short_era_root;
 }
 

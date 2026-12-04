@@ -24,7 +24,7 @@ test "Writer - genesis era" {
     defer tmp_dir.cleanup();
     const tmp_dir_path = try tmp_dir.dir.realPathFileAlloc(io, ".", allocator);
     defer allocator.free(tmp_dir_path);
-    const out_path = try std.fs.path.join(allocator, &[_][]const u8{ tmp_dir_path, "out.era" });
+    const out_path = try std.Io.Dir.path.join(allocator, &[_][]const u8{ tmp_dir_path, "out.era" });
     defer allocator.free(out_path);
 
     var writer = try Writer.open(c.mainnet.config, io, out_path, 0);
@@ -46,7 +46,7 @@ test "Writer - era 1" {
     defer tmp_dir.cleanup();
     const tmp_dir_path = try tmp_dir.dir.realPathFileAlloc(io, ".", allocator);
     defer allocator.free(tmp_dir_path);
-    const out_path = try std.fs.path.join(allocator, &[_][]const u8{ tmp_dir_path, "out.era" });
+    const out_path = try std.Io.Dir.path.join(allocator, &[_][]const u8{ tmp_dir_path, "out.era" });
     defer allocator.free(out_path);
 
     var writer = try Writer.open(c.mainnet.config, io, out_path, 1);

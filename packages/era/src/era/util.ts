@@ -1,6 +1,5 @@
 import type {FileHandle} from "node:fs/promises";
-import {ChainForkConfig} from "@lodestar/config";
-import {SLOTS_PER_HISTORICAL_ROOT, isForkPostCapella} from "@lodestar/params";
+import {SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconState, Slot, capella, ssz} from "@lodestar/types";
 import {E2STORE_HEADER_SIZE, SlotIndex, readSlotIndex} from "../e2s.js";
 import {readUint48} from "../util.js";
@@ -60,6 +59,26 @@ export function parseEraName(filename: string): {configName: string; eraNumber: 
   };
 }
 
+/** Empty block slots store zero or a relative offset pointing to byte zero. */
+export function isEmptyBlockOffset(offset: number, recordStart: number): boolean {
+  return offset === 0 || offset === -recordStart;
+}
+
+/**
+ * Return the offset of the group's Version entry.
+ */
+export function getEraGroupStart(index: EraIndices): number {
+  if (index.blocksIndex) {
+    const {offsets, recordStart} = index.blocksIndex;
+    for (const offset of offsets) {
+      if (!isEmptyBlockOffset(offset, recordStart)) {
+        return recordStart + offset - E2STORE_HEADER_SIZE;
+      }
+    }
+  }
+  return index.stateIndex.recordStart + index.stateIndex.offsets[0] - E2STORE_HEADER_SIZE;
+}
+
 /**
  * Read all indices from an era file, ordered oldest group first.
  */
@@ -70,9 +89,7 @@ export async function readAllEraIndices(fh: FileHandle): Promise<EraIndices[]> {
   while (end > E2STORE_HEADER_SIZE) {
     const index = await readEraIndexes(fh, end);
     indices.push(index);
-    end = index.blocksIndex
-      ? index.blocksIndex.recordStart + index.blocksIndex.offsets[0] - E2STORE_HEADER_SIZE
-      : index.stateIndex.recordStart + index.stateIndex.offsets[0] - E2STORE_HEADER_SIZE;
+    end = getEraGroupStart(index);
   }
   return indices.reverse();
 }
@@ -118,17 +135,20 @@ export function readSlotFromBeaconStateBytes(beaconStateBytes: Uint8Array): Slot
   );
 }
 
-export function getShortEraRoot(config: ChainForkConfig, state: BeaconState): string {
-  return Buffer.from(
-    state.slot === 0
-      ? state.genesisValidatorsRoot
-      : // Post-Capella, historical_roots is replaced by historical_summaries
-        isForkPostCapella(config.getForkName(state.slot))
-        ? ssz.capella.HistoricalSummary.hashTreeRoot(
-            (state as capella.BeaconState).historicalSummaries.at(-1) as capella.BeaconState["historicalSummaries"][0]
-          )
-        : (state.historicalRoots.at(-1) as Uint8Array)
-  )
-    .subarray(0, 4)
-    .toString("hex");
+export function getShortEraRoot(state: BeaconState): string {
+  const eraNumber = Math.floor(state.slot / SLOTS_PER_HISTORICAL_ROOT);
+  const historicalRootsCount = state.historicalRoots.length;
+  let eraRoot: Uint8Array;
+  if (state.slot === 0) {
+    eraRoot = state.genesisValidatorsRoot;
+  } else if (eraNumber <= historicalRootsCount) {
+    // Eras up to the Capella fork, including the era that ends at the fork slot, are in historical_roots
+    eraRoot = state.historicalRoots[eraNumber - 1];
+  } else {
+    // Later eras are in historical_summaries, whose root is the historical batch root of the era
+    eraRoot = ssz.capella.HistoricalSummary.hashTreeRoot(
+      (state as capella.BeaconState).historicalSummaries[eraNumber - 1 - historicalRootsCount]
+    );
+  }
+  return Buffer.from(eraRoot).subarray(0, 4).toString("hex");
 }

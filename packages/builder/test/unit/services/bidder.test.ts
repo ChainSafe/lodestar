@@ -7,6 +7,7 @@ import {BuilderStatus, ssz} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
 import {Bidder, PayloadAttributesEvent} from "../../../src/services/bidder.js";
 import {BidLedger} from "../../../src/services/bidLedger.js";
+import {ProportionalBidPolicy} from "../../../src/services/bidPolicy.js";
 import {BuilderSigner} from "../../../src/services/builderSigner.js";
 import {HeadTracker} from "../../../src/services/headTracker.js";
 import {PayloadStore} from "../../../src/services/payloadStore.js";
@@ -61,7 +62,13 @@ describe("Bidder", () => {
     vi.useRealTimers();
   });
 
-  function createBidder(getBuilderStatus?: () => {status: BuilderStatus | undefined; balance: number | undefined}): {
+  function createBidder(
+    getBuilderStatus?: () => {
+      status: BuilderStatus | undefined;
+      balance: number | undefined;
+      pendingPaymentsGwei: number;
+    }
+  ): {
     bidder: Bidder;
     ledger: BidLedger;
   } {
@@ -152,6 +159,44 @@ describe("Bidder", () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {valueWei: 0n, expectedGwei: 0},
+    {valueWei: 1n, expectedGwei: 1},
+    {valueWei: 999_999_999n, expectedGwei: 1},
+    {valueWei: 1_000_000_000n, expectedGwei: 1},
+    {valueWei: 1_000_000_001n, expectedGwei: 2},
+    {valueWei: 6_329_500_415_070_042n, expectedGwei: 6_329_501},
+  ])("rounds a payload value of $valueWei wei up to $expectedGwei gwei", async ({valueWei, expectedGwei}) => {
+    addProposerPreferences();
+    payloadSource.getPayload.mockResolvedValue({
+      ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),
+      fork: ForkName.gloas,
+      executionPayloadValue: valueWei,
+    });
+    const computeValue = vi.spyOn(ProportionalBidPolicy.prototype, "computeValue");
+    const {bidder} = createBidder();
+
+    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(msToDeadline);
+    await bidding;
+
+    expect(computeValue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({payloadValueGwei: expectedGwei}));
+    computeValue.mockRestore();
+  });
+
+  it("passes the proposal slot to the bid policy", async () => {
+    addProposerPreferences();
+    const computeValue = vi.spyOn(ProportionalBidPolicy.prototype, "computeValue");
+    const {bidder} = createBidder();
+
+    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(msToDeadline);
+    await bidding;
+
+    expect(computeValue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({slot}));
+    computeValue.mockRestore();
+  });
+
   it("takes the dependent root from the tracked parent head instead of fetching proposer duties", async () => {
     addProposerPreferences();
     headTracker.onHead({
@@ -199,22 +244,48 @@ describe("Bidder", () => {
   });
 
   it.each([
-    {status: "pending", balance: 10_000_000_000},
-    {status: undefined, balance: undefined},
-    {status: "active", balance: biddingOptions.minOperatingBalanceGwei - 1},
+    {status: "pending", balance: 10_000_000_000, pendingPaymentsGwei: 0},
+    {status: undefined, balance: undefined, pendingPaymentsGwei: 0},
+    {status: "active", balance: biddingOptions.minOperatingBalanceGwei - 1, pendingPaymentsGwei: 0},
     // Coverable balance is below 90% of the 1 ETH payload value
-    {status: "active", balance: 1_800_000_000},
-  ] as const)("does not bid with builder status $status and balance $balance", async (builderStatus) => {
+    {status: "active", balance: 1_800_000_000, pendingPaymentsGwei: 0},
+    // Pending payments of earlier won bids leave less than 90% of the 1 ETH payload value to cover the bid
+    {status: "active", balance: 10_000_000_000, pendingPaymentsGwei: 8_200_000_000},
+  ] as const)(
+    "does not bid with builder status $status, balance $balance and pending payments $pendingPaymentsGwei",
+    async (builderStatus) => {
+      addProposerPreferences();
+      const {bidder, ledger} = createBidder(() => builderStatus);
+
+      const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+      await vi.advanceTimersByTimeAsync(msToDeadline);
+      await bidding;
+
+      expect(payloadSource.getPayload).toHaveBeenCalledOnce();
+      expect(api.beacon.publishExecutionPayloadBid).not.toHaveBeenCalled();
+      expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(false);
+    }
+  );
+
+  it.each([
+    {pendingPaymentsGwei: 1_500_000_000, bids: false},
+    // The balance covers the pending payments exactly, `can_builder_cover_bid` accepts a zero-value bid
+    {pendingPaymentsGwei: 1_000_000_000, bids: true},
+  ])("bids a zero value with pending payments of $pendingPaymentsGwei: $bids", async ({pendingPaymentsGwei, bids}) => {
     addProposerPreferences();
-    const {bidder, ledger} = createBidder(() => builderStatus);
+    payloadSource.getPayload.mockResolvedValue({
+      ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),
+      fork: ForkName.gloas,
+      executionPayloadValue: 0n,
+    });
+    const {bidder, ledger} = createBidder(() => ({status: "active", balance: 2_000_000_000, pendingPaymentsGwei}));
 
     const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
     await vi.advanceTimersByTimeAsync(msToDeadline);
     await bidding;
 
-    expect(payloadSource.getPayload).toHaveBeenCalledOnce();
-    expect(api.beacon.publishExecutionPayloadBid).not.toHaveBeenCalled();
-    expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(false);
+    expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledTimes(bids ? 1 : 0);
+    expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(bids);
   });
 
   it("does not bid while the beacon node head is optimistic", async () => {

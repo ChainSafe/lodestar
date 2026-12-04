@@ -11,6 +11,7 @@ pnpm add @lodestar/native
 
 The wrapper and its platform packages use the same version as the Lodestar monorepo.
 Published packages include binaries for Linux (glibc and musl) and macOS, on x64 and arm64.
+The macOS binaries require macOS 15 or later.
 
 ## Development
 

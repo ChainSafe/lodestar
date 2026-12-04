@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
@@ -17,6 +18,7 @@ pub fn processJustificationAndFinalization(
     comptime fork: ForkSeq,
     state: *BeaconState(fork),
     cache: *const EpochTransitionCache,
+    diag: ?*Diagnostics,
 ) !void {
     // Initial FFG checkpoint values have a `0x00` stub for `root`.
     // Skip FFG updates in the first two epochs to avoid corner cases that might result in modifying this stub.
@@ -29,6 +31,7 @@ pub fn processJustificationAndFinalization(
         cache.total_active_stake_by_increment,
         cache.prev_epoch_unslashed_stake_target_by_increment,
         cache.curr_epoch_unslashed_target_stake_by_increment,
+        diag,
     );
 }
 
@@ -45,6 +48,7 @@ pub fn weighJustificationAndFinalization(
     total_active_balance: u64,
     previous_epoch_target_balance: u64,
     current_epoch_target_balance: u64,
+    diag: ?*Diagnostics,
 ) !void {
     const result = try computeJustificationAndFinalization(
         fork,
@@ -52,6 +56,7 @@ pub fn weighJustificationAndFinalization(
         total_active_balance,
         previous_epoch_target_balance,
         current_epoch_target_balance,
+        diag,
     );
     try applyJustificationAndFinalization(fork, state, &result);
 }
@@ -64,6 +69,7 @@ pub fn computeJustificationAndFinalization(
     total_active_balance: u64,
     previous_epoch_target_balance: u64,
     current_epoch_target_balance: u64,
+    diag: ?*Diagnostics,
 ) !JustificationAndFinalization {
     const current_epoch = computeEpochAtSlot(try state.slot());
     const previous_epoch = if (current_epoch == GENESIS_EPOCH) GENESIS_EPOCH else current_epoch - 1;
@@ -94,7 +100,7 @@ pub fn computeJustificationAndFinalization(
     if (previous_epoch_target_balance * 3 >= total_active_balance * 2) {
         const new_current_justified_checkpoint = Checkpoint{
             .epoch = previous_epoch,
-            .root = (try getBlockRoot(fork, state, previous_epoch)).*,
+            .root = (try getBlockRoot(fork, state, previous_epoch, diag)).*,
         };
         current_justified_checkpoint = new_current_justified_checkpoint;
         bits[1] = true;
@@ -103,7 +109,7 @@ pub fn computeJustificationAndFinalization(
     if (current_epoch_target_balance * 3 >= total_active_balance * 2) {
         const new_current_justified_checkpoint = Checkpoint{
             .epoch = current_epoch,
-            .root = (try getBlockRoot(fork, state, current_epoch)).*,
+            .root = (try getBlockRoot(fork, state, current_epoch, diag)).*,
         };
         current_justified_checkpoint = new_current_justified_checkpoint;
         bits[0] = true;
@@ -168,7 +174,7 @@ test "weighJustificationAndFinalization justifies exact two-thirds participation
     var pre_bits: [types.phase0.JustificationBits.length]bool = undefined;
     try (try state.justificationBits()).toBoolArrayInto(&pre_bits);
 
-    const result = try computeJustificationAndFinalization(.electra, state, 3, 2, 2);
+    const result = try computeJustificationAndFinalization(.electra, state, 3, 2, 2, null);
     try std.testing.expectEqual(3, result.current_justified_checkpoint.epoch);
 
     var post_compute_current_justified: Checkpoint = undefined;
@@ -184,6 +190,7 @@ test "weighJustificationAndFinalization justifies exact two-thirds participation
         3,
         2,
         2,
+        null,
     );
 
     var current_justified: Checkpoint = undefined;

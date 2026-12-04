@@ -1,9 +1,9 @@
 import * as fs from "node:fs";
 import {config} from "@lodestar/config/default";
 import * as era from "@lodestar/era";
+import {eraFilePaths} from "@lodestar/spec-test-util/fixtures";
 import bindings from "../src/index.js";
 import {pubkeyCache} from "../src/pubkeys.js";
-import {getEraFilePaths, getFirstEraFilePath} from "./eraFiles.ts";
 import {getPubkeyCacheCapacityForState, getSerializedGenesisValidatorsRoot} from "./serializedState.ts";
 
 console.log("loaded bindings");
@@ -32,11 +32,9 @@ const hasPkix = printDuration("check for pkix file", () => {
   }
 });
 
-const reader = await printDurationAsync("load era reader", () => era.era.EraReader.open(config, getFirstEraFilePath()));
+const reader = await printDurationAsync("load era reader", () => era.era.EraReader.open(config, eraFilePaths()[0]));
 
-const nextReader = await printDurationAsync("load era reader", () =>
-  era.era.EraReader.open(config, getEraFilePaths()[1])
-);
+const nextReader = await printDurationAsync("load era reader", () => era.era.EraReader.open(config, eraFilePaths()[1]));
 
 const stateBytes = await printDurationAsync("read serialized state", () => reader.readSerializedState());
 const requiredPubkeyCapacity = getPubkeyCacheCapacityForState(stateBytes);
