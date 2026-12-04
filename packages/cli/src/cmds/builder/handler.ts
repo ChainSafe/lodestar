@@ -161,7 +161,13 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
   if (builderApiOpts !== undefined) {
     const builderApiServer = new BuilderRestApiServer(
       {address: args["builderApi.address"], port: args["builderApi.port"]},
-      {config, logger, api: getDeferredBuilderApi(() => builderApi), metrics: null}
+      {
+        config,
+        logger,
+        api: getDeferredBuilderApi(() => builderApi),
+        isInitialized: () => builderApi !== null,
+        metrics: null,
+      }
     );
     onGracefulShutdownCbs.push(() => builderApiServer.close());
     await builderApiServer.listen();

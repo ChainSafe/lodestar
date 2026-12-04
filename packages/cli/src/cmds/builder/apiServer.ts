@@ -29,9 +29,13 @@ const FORWARDED_FOR_HEADER = "x-forwarded-for";
 const DATE_MILLISECONDS_HEADER = "date-milliseconds";
 const TIMEOUT_MS_HEADER = "x-timeout-ms";
 
+const BUILDER_NOT_INITIALIZED = "Builder is not initialized yet";
+
 export type BuilderRestApiServerModules = RestApiServerModules & {
   config: ChainForkConfig;
   api: BuilderApi;
+  /** Whether the builder serves requests other than the status */
+  isInitialized: () => boolean;
 };
 
 export class BuilderRestApiServer extends RestApiServer {
@@ -52,6 +56,17 @@ export class BuilderRestApiServer extends RestApiServer {
     for (const operationId of Object.keys(modules.api) as (keyof BuilderApi)[]) {
       this.server.route(routes[operationId] as FastifyRoute<Endpoint>);
     }
+
+    // The builder API is served before the builder is initialized, see `getDeferredBuilderApi`. Proposers already
+    // send requests by then, answering them here instead of from the API logs them at debug and not as a warning
+    const {isInitialized} = modules;
+    this.server.addHook("preHandler", async (req, res) => {
+      const {operationId} = (req.routeOptions.schema ?? {}) as {operationId?: string};
+      if (operationId !== undefined && operationId !== "status" && !isInitialized()) {
+        this.logger.debug(`Req ${req.id} ${operationId} failed`, {reason: BUILDER_NOT_INITIALIZED});
+        return res.code(503).send({code: 503, message: BUILDER_NOT_INITIALIZED});
+      }
+    });
 
     // Requests of proposers are logged with the details of the caller, the builder itself only sees their content
     this.server.addHook("onResponse", async (req, res) => {
@@ -109,7 +124,7 @@ export function getDeferredBuilderApi(getBuilderApi: () => BuilderApi | null): B
   function initialized(): BuilderApi {
     const builderApi = getBuilderApi();
     if (builderApi === null) {
-      throw new ApiError(503, "Builder is not initialized yet");
+      throw new ApiError(503, BUILDER_NOT_INITIALIZED);
     }
     return builderApi;
   }
