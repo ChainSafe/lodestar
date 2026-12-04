@@ -1,9 +1,12 @@
 import {ColumnIndex, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
 import {MapDef} from "@lodestar/utils";
 
+const MAX_BLOCK_ROOTS_PER_PROPOSAL = 2;
+
 /**
  * Tracks the column indices of valid gossip data column sidecars per slot, proposer and block root,
- * to ignore sidecars of a repeated proposal. Pruned on finalization.
+ * to ignore sidecars of a repeated proposal. Sidecars are accepted for at most two block roots per slot and
+ * proposer, same as blocks. Pruned on finalization.
  */
 export class SeenDataColumnSidecars {
   private readonly columnIndicesBySlot = new MapDef<Slot, MapDef<ValidatorIndex, MapDef<RootHex, Set<ColumnIndex>>>>(
@@ -16,6 +19,9 @@ export class SeenDataColumnSidecars {
     const columnIndicesByRoot = this.columnIndicesBySlot.get(slot)?.get(proposerIndex);
     if (columnIndicesByRoot === undefined) {
       return false;
+    }
+    if (!columnIndicesByRoot.has(blockRoot) && columnIndicesByRoot.size >= MAX_BLOCK_ROOTS_PER_PROPOSAL) {
+      return true;
     }
     for (const [root, columnIndices] of columnIndicesByRoot) {
       if (root !== blockRoot && columnIndices.has(columnIndex)) {

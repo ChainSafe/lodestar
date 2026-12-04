@@ -494,6 +494,21 @@ describe("fulu data column sidecar gossip", () => {
     expect(validateGossipFuluDataColumnSidecar).toHaveBeenCalledTimes(2);
   });
 
+  it("ignores sidecars of a third block with the same slot and proposer before validation", async () => {
+    const {chain, sendColumn} = setup();
+
+    await sendColumn(1, 0);
+    await sendColumn(2, 1);
+    for (const index of [2, 3]) {
+      await expect(sendColumn(3, index), `column ${index}`).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
+      });
+    }
+    expect(validateGossipFuluDataColumnSidecar).toHaveBeenCalledTimes(2);
+    expect(chain.bls.verifySignatureSets).not.toHaveBeenCalled();
+  });
+
   it("accepts a sidecar of another block for a different column index", async () => {
     const {sendColumn} = setup();
 
