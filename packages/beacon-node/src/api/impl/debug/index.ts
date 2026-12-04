@@ -43,7 +43,9 @@ export function getDebugApi({
 }: Pick<ApiModules, "chain" | "config" | "db" | "sync">): ApplicationMethods<routes.debug.Endpoints> {
   return {
     async getDebugChainHeadsV2() {
-      const heads = chain.forkChoice.getHeads();
+      // A pending node always has an empty child so it is never a leaf, but `getHeads()` still
+      // returns it when none of its children lead to a viable head
+      const heads = chain.forkChoice.getHeads().filter((block) => block.payloadStatus !== PayloadStatus.PENDING);
       return {
         data: heads.map((block) => ({
           slot: block.slot,
