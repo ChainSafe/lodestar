@@ -2162,7 +2162,7 @@
 - name: create_light_client_finality_update#altair
   sources:
     - file: packages/beacon-node/src/chain/lightClient/index.ts
-      search: this.finalized = {
+      search: this.finalized = hasFinality
   spec: |
     <spec fn="create_light_client_finality_update" fork="altair" hash="21956507">
     def create_light_client_finality_update(update: LightClientUpdate) -> LightClientFinalityUpdate:
@@ -2178,7 +2178,7 @@
 - name: create_light_client_optimistic_update#altair
   sources:
     - file: packages/beacon-node/src/chain/lightClient/index.ts
-      search: "const headerUpdate: LightClientOptimisticUpdate = {"
+      search: "this.latestHeadUpdate = {attestedHeader, syncAggregate, signatureSlot}"
   spec: |
     <spec fn="create_light_client_optimistic_update" fork="altair" hash="5a993ad2">
     def create_light_client_optimistic_update(update: LightClientUpdate) -> LightClientOptimisticUpdate:
@@ -2192,7 +2192,7 @@
 - name: create_light_client_update#altair
   sources:
     - file: packages/beacon-node/src/chain/lightClient/index.ts
-      search: private async maybeStoreNewBestUpdate(
+      search: private async buildUpdate(
   spec: |
     <spec fn="create_light_client_update" fork="altair" hash="259a8786">
     def create_light_client_update(
