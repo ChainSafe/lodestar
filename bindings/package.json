@@ -102,7 +102,7 @@
   },
   "devDependencies": {
     "@chainsafe/benchmark": "2.1.0",
-    "@chainsafe/ssz": "^1.9.2"
+    "@chainsafe/ssz": "^1.9.3"
   },
   "publishConfig": {
     "access": "public"
