@@ -113,13 +113,6 @@ jobs:
           restore-keys: |
             interop-pubkeys-${{ runner.os }}-
 
-      # Cache validator slashing protection data tests
-      - name: Restore spec tests cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: packages/validator/spec-tests
-          key: spec-test-data-${{ hashFiles('packages/validator/test/spec/params.ts') }}
-
       - name: Unit tests
         run: pnpm vitest run --project unit --project unit-minimal --coverage
 
@@ -233,17 +226,23 @@ jobs:
         with:
           node: ${{ matrix.node }}
 
-      # Download spec tests with cache
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          cache-key: spec-tests-warp-ubuntu-2204-x64
+      - name: Read spec test cache key
+        id: spec-test-version
+        run: |
+          version=$(zig build spec-test-version)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Restore spec tests cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            packages/beacon-node/spec-tests
-            packages/beacon-node/spec-tests-ssz
-            packages/beacon-node/spec-tests-bls
-          key: spec-test-data-${{ hashFiles('spec-tests-version.json') }}
+          path: test/spec/spec_tests
+          key: zig-spec-test-data-${{ steps.spec-test-version.outputs.version }}
       - name: Download spec tests
-        run: pnpm download-spec-tests
+        run: zig build run:download_spec_tests
       # Run them in different steps to quickly identifying which command failed
       # Otherwise just doing `pnpm test:spec` you can't tell which specific suite failed
       # many of the suites have identical names for minimal and mainnet
@@ -278,22 +277,31 @@ jobs:
         with:
           node: ${{ matrix.node }}
 
-      # Download spec tests with cache
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          cache-key: spec-tests-warp-ubuntu-2204-x64
+      - name: Read spec test cache key
+        id: spec-test-version
+        run: |
+          version=$(zig build spec-test-version)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Restore spec tests cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            packages/beacon-node/spec-tests
-            packages/beacon-node/spec-tests-ssz
-            packages/beacon-node/spec-tests-bls
-          key: spec-test-data-${{ hashFiles('spec-tests-version.json') }}
+          path: test/spec/spec_tests
+          key: zig-spec-test-data-${{ steps.spec-test-version.outputs.version }}
       - name: Download spec tests
-        run: pnpm download-spec-tests
+        run: zig build run:download_spec_tests
       # Run them in different steps to quickly identifying which command failed
       # Otherwise just doing `pnpm test:spec` you can't tell which specific suite failed
       # many of the suites have identical names for minimal and mainnet
       - name: Spec tests ${{ matrix.preset }}
         run: LODESTAR_NATIVE_STATE_TRANSITION=true NODE_OPTIONS='--max-old-space-size=4096' pnpm test:spec:${{ matrix.preset }}
+        working-directory: packages/beacon-node
+      - name: Fork choice spec tests ${{ matrix.preset }} (native fork choice)
+        run: LODESTAR_NATIVE_FORK_CHOICE=true NODE_OPTIONS='--max-old-space-size=4096' pnpm vitest run --project spec-${{ matrix.preset }} test/spec/presets/fork_choice.test.ts test/spec/presets/fast_confirmation.test.ts
         working-directory: packages/beacon-node
 
   bindings-test:
@@ -440,9 +448,15 @@ jobs:
       - name: Run swap-or-not-shuffle tests for the release CPU baseline
         run: |
           zig build test:swap_or_not_shuffle -Dcpu=baseline
+      - name: Run execution-block-hash tests
+        run: |
+          zig build test:execution_block_hash
       - name: Run state-transition tests
         run: |
           zig build test:state_transition
+      - name: Run fork-choice tests
+        run: |
+          zig build test:fork_choice
       - name: Run clock tests
         run: |
           zig build test:clock
@@ -453,9 +467,20 @@ jobs:
         run: |
           zig build test:ere_verifier
 
+      - name: Add loopback addresses for the UDP source tests
+        if: matrix.os == 'macos-latest'
+        run: |
+          sudo ifconfig lo0 alias 127.0.0.2
+          sudo ifconfig lo0 alias 127.0.0.3
+
+      - name: Run discovery and network tests
+        run: |
+          zig build test:fault_io
+          zig build test:udp
+
       - name: Build benchmarks
         run: |
-          zig build build-exe:bench_hashing build-exe:bench_merkle_gindex build-exe:bench_merkle_node build-exe:bench_ssz_attestation build-exe:bench_ssz_block build-exe:bench_ssz_state build-exe:bench_process_block build-exe:bench_process_epoch
+          zig build build-exe:bench_hashing build-exe:bench_merkle_gindex build-exe:bench_merkle_node build-exe:bench_ssz_attestation build-exe:bench_ssz_block build-exe:bench_ssz_state build-exe:bench_process_block build-exe:bench_process_epoch build-exe:bench_fork_choice_update_head build-exe:bench_fork_choice_on_attestation build-exe:bench_fork_choice_on_tick
       - name: Build gnosis bindings
         run: |
           zig build build-lib:bindings -Dpreset=gnosis
@@ -604,7 +629,7 @@ jobs:
           path: test/spec
       - name: Run ssz_static spec tests
         run: |
-          zig build test:ssz_static_spec_tests -Dpreset=${{ matrix.preset }} -Doptimize=ReleaseSafe -Dbuild_options.expensive_safety_checks=true
+          zig build test:ssz_static_spec_tests -Dpreset=${{ matrix.preset }} -Doptimize=safe -Dbuild_options.expensive_safety_checks=true
 
   zig-spec-tests:
     name: Zig spec tests (${{ matrix.preset }}, ${{ matrix.runner }})
@@ -622,13 +647,20 @@ jobs:
           - transition
           - random
           - fork
+          - fork_choice
           - finality
           - merkle_proof
+          - sync
+          - fast_confirmation
+        exclude:
+          # The fast confirmation vectors ship for the minimal preset only.
+          - preset: mainnet
+            runner: fast_confirmation
         include:
           - preset: minimal
-            optimize: Debug
+            optimize: debug
           - preset: mainnet
-            optimize: ReleaseSafe
+            optimize: safe
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -651,8 +683,10 @@ jobs:
           name: zig-spec-test-generated
           path: test/spec
       - name: Run spec tests - ${{ matrix.preset }} (${{ matrix.runner }})
+        # Filters match test names by substring. Each runner's tests are generated into
+        # <runner>_tests.zig, and that file name is part of every test name.
         run: |
-          zig build test:spec_tests -Dpreset=${{ matrix.preset }} -Doptimize=${{ matrix.optimize }} -Dbuild_options.expensive_safety_checks=true -Dspec_tests.filters=${{ matrix.runner }}
+          zig build test:spec_tests -Dpreset=${{ matrix.preset }} -Doptimize=${{ matrix.optimize }} -Dbuild_options.expensive_safety_checks=true -Dspec_tests.filters=${{ matrix.runner }}_tests --summary line
 
   zig-build-fuzz:
     name: Zig fuzz build
@@ -677,13 +711,13 @@ jobs:
             llvm-config-18 --version
           fi
       - name: Build fuzz harnesses
-        # ReleaseSafe, as Dockerfile.fuzz: the harnesses' asserts and Zig's
+        # `-Doptimize=safe`, as Dockerfile.fuzz: the harnesses' asserts and Zig's
         # bounds/overflow checks must stay compiled in, or fuzzing cannot see
-        # those bugs. Not Debug: Zig 0.16's `sanitize_c = .full` emits
+        # those bugs. Not `debug`: `sanitize_c = .full` emits
         # `__ubsan_handle_*` calls into blst's C objects that `afl-cc` can't
         # resolve without `libubsan`.
         run: |
-          cd test/fuzz && zig build -Doptimize=ReleaseSafe
+          cd test/fuzz && zig build -Doptimize=safe
 
   bindings-artifacts:
     name: Native platform builds

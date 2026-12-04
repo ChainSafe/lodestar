@@ -60,9 +60,10 @@ pub const TreeViewState = struct {
 
         self.changed.putAssumeCapacity(gindex, {});
         const opt_old_node = self.children_nodes.fetchPutAssumeCapacity(gindex, node);
-        if (opt_old_node) |old_node| {
-            if (old_node.value.getState(self.pool).refCount() == 0) {
-                self.pool.unref(old_node.value);
+        if (opt_old_node) |old_node_entry| {
+            const old_node = old_node_entry.value;
+            if (old_node != node and old_node.getState(self.pool).refCount() == 0) {
+                self.pool.unref(old_node);
             }
         }
     }
@@ -106,7 +107,7 @@ pub const TreeViewState = struct {
         } else {
             const replacement = switch (state.kind()) {
                 .zero => blk: {
-                    std.debug.assert(node == @as(Node.Id, @enumFromInt(ChunkedLeaf.k_log2)));
+                    std.debug.assert(node == @as(Node.Id, @fromBackingInt(ChunkedLeaf.k_log2)));
                     break :blk try self.pool.createChunkedLeafEmpty(valid_chunks);
                 },
                 .chunked_leaf => try self.pool.createChunkedLeaf(
@@ -143,7 +144,7 @@ pub const TreeViewState = struct {
             keys: []const Gindex,
 
             pub fn lessThan(context: @This(), a: usize, b: usize) bool {
-                return @intFromEnum(context.keys[a]) < @intFromEnum(context.keys[b]);
+                return @backingInt(context.keys[a]) < @backingInt(context.keys[b]);
             }
         };
         self.changed.sortUnstable(SortContext{ .keys = self.changed.keys() });

@@ -1,10 +1,10 @@
 import {config} from "@lodestar/config/default";
 import * as era from "@lodestar/era";
+import {eraFilePaths} from "@lodestar/spec-test-util/fixtures";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {type phase0, ssz} from "@lodestar/types";
 import {afterAll, beforeAll, describe, expect, it} from "vitest";
 import bindings from "../src/index.js";
-import {getFirstEraFilePath} from "./eraFiles.ts";
 
 const MAINNET_PUBKEY_CACHE_LIMIT = 2_000_000;
 const SYNTHETIC_VALIDATOR_COUNT = 16;
@@ -71,7 +71,7 @@ describe("BeaconStateView", () => {
   };
 
   beforeAll(async () => {
-    const reader = await era.era.EraReader.open(config, getFirstEraFilePath());
+    const reader = await era.era.EraReader.open(config, eraFilePaths()[0]);
     try {
       stateBytes = await reader.readSerializedState();
     } finally {
@@ -620,6 +620,26 @@ describe("BeaconStateView", () => {
       const expectedValidators = state.serializeValidators();
       expect(Buffer.compare(output, expectedValidators)).toBe(0);
     });
+
+    it("serializeToBytes should throw on a too small buffer", () => {
+      const size = state.serializedSize();
+      const short = new Uint8Array(size - 1);
+      expect(() => state.serializeToBytes({dataView: new DataView(short.buffer), uint8Array: short}, 0)).toThrow();
+      const exact = new Uint8Array(size);
+      expect(() => state.serializeToBytes({dataView: new DataView(exact.buffer), uint8Array: exact}, 1)).toThrow();
+    });
+
+    it("serializeValidatorsToBytes should throw on a too small buffer", () => {
+      const size = state.serializedValidatorsSize();
+      const short = new Uint8Array(size - 1);
+      expect(() =>
+        state.serializeValidatorsToBytes({dataView: new DataView(short.buffer), uint8Array: short}, 0)
+      ).toThrow();
+      const exact = new Uint8Array(size);
+      expect(() =>
+        state.serializeValidatorsToBytes({dataView: new DataView(exact.buffer), uint8Array: exact}, 1)
+      ).toThrow();
+    });
   }, 10_000); // slow
 
   /*TODO: This tests passes locally on a long timeout but the worker crashes on GitHub CI.
@@ -792,7 +812,10 @@ describe("BeaconStateView", () => {
         expect(() => state.stateTransition(dummyBlockBytes, false, opts)).toThrow();
       }
       expect(() => state.stateTransition(dummyBlockBytes, false, {source: "unknown"})).toThrow(
-        "InvalidProcessBlockSource"
+        expect.objectContaining({
+          code: "InvalidProcessBlockSource",
+          message: 'InvalidProcessBlockSource source expected=block|regen|get_historical_state actual="unknown"',
+        })
       );
     });
   });

@@ -448,6 +448,28 @@ describe("getBlobKzgCommitmentsCountFromSignedBeaconBlockSerialized", () => {
 
     expect(blobsCount).toBe(blobs.length);
   });
+
+  for (const [fork, epoch] of [
+    [ForkName.electra, 10],
+    [ForkName.fulu, 15],
+  ] as const) {
+    for (const blobCount of [0, 2]) {
+      it(`should return blob count ${blobCount} post ${fork} with execution requests`, () => {
+        const slot = computeStartSlotAtEpoch(epoch);
+        const block = ssz[fork].SignedBeaconBlock.defaultValue();
+        block.message.slot = slot;
+        block.message.body.blobKzgCommitments = Array.from({length: blobCount}, () => new Uint8Array(48));
+        block.message.body.executionRequests = {
+          deposits: [ssz.electra.DepositRequest.defaultValue()],
+          withdrawals: [ssz.electra.WithdrawalRequest.defaultValue()],
+          consolidations: [ssz.electra.ConsolidationRequest.defaultValue()],
+        };
+        const blockBytes = ssz[fork].SignedBeaconBlock.serialize(block);
+
+        expect(getBlobKzgCommitmentsCountFromSignedBeaconBlockSerialized(config, blockBytes)).toBe(blobCount);
+      });
+    }
+  }
 });
 
 describe("BeaconState ssz serialized picking", () => {
@@ -475,7 +497,7 @@ describe("BeaconState ssz serialized picking", () => {
   });
 
   it("getSlotFromBeaconStateSerialized - invalid data", () => {
-    const invalidSlotDataSizes = [0, 20, 39];
+    const invalidSlotDataSizes = [0, 20, 39, 40, 47];
     for (const size of invalidSlotDataSizes) {
       expect(getSlotFromBeaconStateSerialized(Buffer.alloc(size))).toBeNull();
     }

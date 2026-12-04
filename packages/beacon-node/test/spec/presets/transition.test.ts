@@ -1,4 +1,3 @@
-import path from "node:path";
 import {expect} from "vitest";
 import {ChainConfig, createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
@@ -164,8 +163,6 @@ function getTransitionConfig(fork: ForkName, forkEpoch: number): Partial<ChainCo
         FULU_FORK_EPOCH: 0,
         GLOAS_FORK_EPOCH: 0,
         HEZE_FORK_EPOCH: forkEpoch,
-        // pyspec vectors are generated with the slot duration schedule inert
-        SLOT_DURATION_MS_HEZE: config.SLOT_DURATION_MS,
       };
   }
 }
@@ -185,7 +182,7 @@ type TransitionTestCase = {
   post?: BeaconStateAllForks;
 };
 
-specTestIterator(path.join(ethereumConsensusSpecsTests.outputDir, "tests", ACTIVE_PRESET), {
+specTestIterator(ethereumConsensusSpecsTests.testsDir(ACTIVE_PRESET), {
   transition: {
     type: RunnerType.default,
     fn: transition(),

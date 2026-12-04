@@ -58,8 +58,7 @@ export default defineConfig({
       },
     ],
     exclude: [
-      "**/spec-tests/**",
-      "**/spec-tests-bls/**",
+      "**/spec_tests/**",
       "**/*.browser.test.ts",
       "**/node_modules/**",
       "**/dist/**",
@@ -82,7 +81,7 @@ export default defineConfig({
     onConsoleLog: () => !process.env.TEST_QUIET_CONSOLE,
     coverage: {
       enabled: false,
-      include: ["packages/**/src/**.{ts}"],
+      include: ["packages/**/src/**/*.ts"],
       clean: true,
       provider: "v8",
       reporter: [["lcovonly", {file: "lcov.info"}], ["text"]],
@@ -97,8 +96,6 @@ export default defineConfig({
         "**/types/**",
         "**/bin/**",
         "**/node_modules/**",
-        "**/spec-tests/**",
-        "**/spec-tests-bls/**",
       ],
     },
   },

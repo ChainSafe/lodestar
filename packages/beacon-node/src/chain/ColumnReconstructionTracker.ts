@@ -8,6 +8,7 @@ import {JobItemQueue} from "../util/queue/index.js";
 import {BlockInputColumns} from "./blocks/blockInput/index.js";
 import {PayloadEnvelopeInput} from "./blocks/payloadEnvelopeInput/index.js";
 import {ChainEventEmitter} from "./emitter.js";
+import {SeenDataColumnSidecars} from "./seenCache/seenDataColumnSidecars.js";
 
 /**
  * Minimum time to wait before attempting reconstruction
@@ -19,6 +20,11 @@ const RECONSTRUCTION_DELAY_MIN_BPS = 667;
  */
 const RECONSTRUCTION_DELAY_MAX_BPS = 1000;
 
+/**
+ * Maximum time a column request waits for a pending reconstruction, covers the delay and the recovery itself
+ */
+export const RECONSTRUCTED_COLUMNS_WAIT_BPS = 2500;
+
 const QUEUE_MAX_LENGTH = 16;
 
 export type ColumnReconstructionInput = BlockInputColumns | PayloadEnvelopeInput;
@@ -26,6 +32,7 @@ export type ColumnReconstructionInput = BlockInputColumns | PayloadEnvelopeInput
 export type ColumnReconstructionTrackerInit = {
   logger: Logger;
   emitter: ChainEventEmitter;
+  seenDataColumnSidecars: SeenDataColumnSidecars;
   metrics: Metrics | null;
   config: ChainForkConfig;
   signal: AbortSignal;
@@ -39,6 +46,7 @@ export type ColumnReconstructionTrackerInit = {
 export class ColumnReconstructionTracker {
   logger: Logger;
   emitter: ChainEventEmitter;
+  seenDataColumnSidecars: SeenDataColumnSidecars;
   metrics: Metrics | null;
   config: ChainForkConfig;
 
@@ -49,6 +57,7 @@ export class ColumnReconstructionTracker {
   constructor(init: ColumnReconstructionTrackerInit) {
     this.logger = init.logger;
     this.emitter = init.emitter;
+    this.seenDataColumnSidecars = init.seenDataColumnSidecars;
     this.metrics = init.metrics;
     this.config = init.config;
     this.signal = init.signal;
@@ -99,7 +108,7 @@ export class ColumnReconstructionTracker {
     const logCtx = {slot: input.slot, root: input.blockRootHex};
     this.logger.debug("Attempting data column sidecar reconstruction", logCtx);
     try {
-      const result = await recoverDataColumnSidecars(input, this.emitter, this.metrics);
+      const result = await recoverDataColumnSidecars(input, this.emitter, this.seenDataColumnSidecars, this.metrics);
       this.metrics?.recoverDataColumnSidecars.reconstructionResult.inc({result});
       this.logger.debug("Data column sidecar reconstruction complete", {...logCtx, result});
     } catch (e) {

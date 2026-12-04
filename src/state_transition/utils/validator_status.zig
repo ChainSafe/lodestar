@@ -4,6 +4,7 @@ const constants = @import("constants");
 
 const Validator = types.phase0.Validator;
 const Epoch = types.primitive.Epoch.Type;
+const Gwei = types.primitive.Gwei.Type;
 
 /// Validator status as defined by https://hackmd.io/ofFJ5gOmQpu1jjHilHbdQQ
 pub const ValidatorStatus = enum {
@@ -25,27 +26,23 @@ pub const ValidatorStatus = enum {
         return std.meta.stringToEnum(ValidatorStatus, s);
     }
 
-    /// Check if this status matches a general category.
-    /// Categories: "pending", "active", "exited", "withdrawal"
-    pub fn matchesCategory(self: ValidatorStatus, category: []const u8) bool {
-        if (std.mem.eql(u8, category, "pending")) {
-            return self == .pending_initialized or self == .pending_queued;
-        }
-        if (std.mem.eql(u8, category, "active")) {
-            return self == .active_ongoing or self == .active_exiting or self == .active_slashed;
-        }
-        if (std.mem.eql(u8, category, "exited")) {
-            return self == .exited_unslashed or self == .exited_slashed;
-        }
-        if (std.mem.eql(u8, category, "withdrawal")) {
-            return self == .withdrawal_possible or self == .withdrawal_done;
-        }
-        return false;
+    /// General status: "pending", "active", "exited" or "withdrawal".
+    pub fn category(self: ValidatorStatus) [:0]const u8 {
+        return switch (self) {
+            .pending_initialized, .pending_queued => "pending",
+            .active_ongoing, .active_exiting, .active_slashed => "active",
+            .exited_unslashed, .exited_slashed => "exited",
+            .withdrawal_possible, .withdrawal_done => "withdrawal",
+        };
+    }
+
+    pub fn matchesCategory(self: ValidatorStatus, name: []const u8) bool {
+        return std.mem.eql(u8, self.category(), name);
     }
 };
 
 /// Get the status of a validator at a given epoch.
-pub fn getValidatorStatus(validator: *const Validator.Type, current_epoch: Epoch) ValidatorStatus {
+pub fn getValidatorStatus(validator: *const Validator.Type, balance: Gwei, current_epoch: Epoch) ValidatorStatus {
     const FAR_FUTURE_EPOCH = constants.FAR_FUTURE_EPOCH;
 
     // pending
@@ -75,7 +72,7 @@ pub fn getValidatorStatus(validator: *const Validator.Type, current_epoch: Epoch
 
     // withdrawal
     if (validator.withdrawable_epoch <= current_epoch) {
-        return if (validator.effective_balance != 0) .withdrawal_possible else .withdrawal_done;
+        return if (balance != 0) .withdrawal_possible else .withdrawal_done;
     }
 
     // Should not reach here for valid validators

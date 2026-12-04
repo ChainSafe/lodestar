@@ -18,6 +18,7 @@ describe("phase0 afterProcessEpoch", () => {
     },
     beforeEach: ({state, cache}) => ({state: state.clone(), cache}),
     fn: ({state, cache}) => {
+      state.slot++;
       state.epochCtx.afterProcessEpoch(state, cache);
     },
   });

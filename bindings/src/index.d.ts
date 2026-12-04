@@ -322,6 +322,7 @@ export declare class BeaconStateView {
   builderPendingWithdrawals: BuilderPendingWithdrawal[];
   getBuilder(index: number): Builder;
   canBuilderCoverBid(builderIndex: number, bidAmount: number): boolean;
+  getBuilderBidLimit(builderIndex: number): number;
   getEpochPTCs(epoch: number): Uint32Array[];
   getPayloadTimelinessCommittee(slot: number): Uint32Array;
   getInclusionListCommittee(slot: number): Uint32Array;
@@ -436,11 +437,7 @@ export declare class BeaconStateView {
   createdWithTransferCache: boolean;
   isStateValidatorsNodesPopulated(): boolean;
 
-  loadOtherState(
-    stateBytes: Uint8Array,
-    seedValidatorsBytes?: Uint8Array,
-    opts?: {preloadValidatorsAndBalances?: boolean}
-  ): BeaconStateView;
+  loadOtherState(stateBytes: Uint8Array, seedValidatorsBytes?: Uint8Array): BeaconStateView;
   loadOtherStateBench(stateBytes: Uint8Array, seedValidatorsBytes?: Uint8Array): void;
   // biome-ignore lint/suspicious/noExplicitAny: structurally a BeaconState (fork-narrowed),
   // but typing the union here would duplicate types from @lodestar/types. Caller narrows by forkName.
@@ -456,11 +453,14 @@ export declare class BeaconStateView {
   hashTreeRoot(): Uint8Array;
   createMultiProof(descriptor: Uint8Array): CompactMultiProof;
 
-  /** Serialize this call with other STF operations and cache teardown within this thread. */
+  /**
+   * Serialize this call with other STF operations and cache teardown within this thread.
+   * Transition failures report the native error name in `code` and the failing check or operation in `message`.
+   */
   processSlots(slot: number, options?: ProcessSlotsOpts): BeaconStateView;
   /**
    * Serialize this call with other STF operations and cache teardown within this thread.
-   * Throws an Error with the native error name in `code` and available diagnostic details in `message`.
+   * Transition failures report the native error name in `code` and the failing check or operation in `message`.
    */
   stateTransition(signedBlockBytes: Uint8Array, isBlinded: boolean, options?: TransitionOpts): BeaconStateView;
 }
@@ -487,6 +487,7 @@ declare const bindings: {
   };
   BeaconStateView: typeof BeaconStateView;
   BeaconConfig: typeof BeaconConfig;
+  ForkChoice: typeof import("./fork-choice.js").ForkChoice;
 };
 
 export default bindings;

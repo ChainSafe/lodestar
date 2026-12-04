@@ -147,7 +147,8 @@ export class JsonRpcEngineTransport implements IEngineTransport {
     safeBlockHash: RootHex,
     finalizedBlockHash: RootHex,
     payloadAttributes?: PayloadAttributes,
-    custodyColumns?: BitArray
+    custodyColumns?: BitArray,
+    signal?: AbortSignal
   ): Promise<ForkchoiceUpdatedResult> {
     const method =
       ForkSeq[fork] >= ForkSeq.heze
@@ -179,13 +180,13 @@ export class JsonRpcEngineTransport implements IEngineTransport {
               ]
             : [{headBlockHash, safeBlockHash, finalizedBlockHash}, payloadAttributesRpc],
       },
-      fcUReqOpts
+      {...fcUReqOpts, signal}
     );
 
     return {payloadStatus, payloadId: payloadId && payloadId !== "0x" ? payloadId : null};
   }
 
-  async getPayload(fork: ForkName, payloadId: PayloadId): Promise<GetPayloadResult> {
+  async getPayload(fork: ForkName, payloadId: PayloadId, signal?: AbortSignal): Promise<GetPayloadResult> {
     let method: keyof EngineApiRpcReturnTypes;
     switch (fork) {
       case ForkName.phase0:
@@ -212,7 +213,7 @@ export class JsonRpcEngineTransport implements IEngineTransport {
     const payloadResponse = await this.rpc.fetchWithRetries<
       EngineApiRpcReturnTypes[typeof method],
       EngineApiRpcParamTypes[typeof method]
-    >({method, params: [payloadId]}, getPayloadOpts);
+    >({method, params: [payloadId]}, {...getPayloadOpts, signal});
     return parseExecutionPayload(fork, payloadResponse);
   }
 

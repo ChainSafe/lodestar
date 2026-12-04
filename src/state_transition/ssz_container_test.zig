@@ -47,7 +47,7 @@ test "memory_safety: container overrides survive partial builds and view allocat
     const allocator = std.testing.allocator;
     const Items = ssz.FixedListType(ssz.UintType(64), 4, .{});
     const Fields = struct { a: ssz.UintType(64), items: Items, c: ssz.UintType(64) };
-    const active = [_]u1{1} ++ [_]u1{0} ** 4 ++ [_]u1{1} ++ [_]u1{0} ** 15 ++ [_]u1{1};
+    const active = [_]u1{1} ++ @as([4]u1, @splat(0)) ++ [_]u1{1} ++ @as([15]u1, @splat(0)) ++ [_]u1{1};
 
     inline for (.{
         ssz.VariableContainerType(Fields),
@@ -64,7 +64,7 @@ test "memory_safety: container overrides survive partial builds and view allocat
         _ = ST.serializeIntoBytes(&value, bytes);
         const ranges = try ST.readFieldRanges(bytes);
         var expected_root: [32]u8 = undefined;
-        try ST.hashTreeRoot(allocator, &value, &expected_root);
+        try ST.hashTreeRoot(&value, &expected_root);
 
         var pool = try Node.Pool.init(.{ .allocator = allocator, .page_allocator = allocator, .pool_size = 128 });
         defer pool.deinit();

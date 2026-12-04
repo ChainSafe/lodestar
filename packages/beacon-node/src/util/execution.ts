@@ -20,6 +20,7 @@ import {
   EnvelopeReconstructionError,
   EnvelopeReconstructionErrorCode,
 } from "../chain/errors/envelopeReconstructionError.js";
+import {SeenDataColumnSidecars} from "../chain/seenCache/seenDataColumnSidecars.js";
 import {IBeaconDb} from "../db/index.js";
 import {ArchivedEnvelope, decodeArchivedEnvelope} from "../db/repositories/index.js";
 import {BlobCellsAndProofs, IExecutionEngine} from "../execution/index.js";
@@ -57,6 +58,7 @@ export async function getDataColumnSidecarsFromExecution(
   config: ChainForkConfig,
   executionEngine: Pick<IExecutionEngine, "getBlobs" | "getBlobsV4" | "supportsGetBlobsV4">,
   emitter: ChainEventEmitter,
+  seenDataColumnSidecars: SeenDataColumnSidecars,
   input: IBlockInput | PayloadEnvelopeInput,
   metrics: Metrics | null,
   blobAndProofBuffers?: Uint8Array[]
@@ -138,8 +140,18 @@ export async function getDataColumnSidecarsFromExecution(
 
   // Publish columns if and only if subscribed to them
 
+  const columnsToPublish = sampledColumns.filter(
+    (columnSidecar) =>
+      isGloasDataColumnSidecar(columnSidecar) ||
+      !seenDataColumnSidecars.isRepeatProposal(
+        columnSidecar.signedBlockHeader.message.slot,
+        columnSidecar.signedBlockHeader.message.proposerIndex,
+        columnSidecar.index,
+        input.blockRootHex
+      )
+  );
   // for columns we have already seen, publishDataColumnSidecar() catches PublishError.Duplicate and marks alreadyPublished=true
-  emitter.emit(ChainEvent.publishDataColumns, sampledColumns);
+  emitter.emit(ChainEvent.publishDataColumns, columnsToPublish);
   // TODO: Can we record dataColumns.sentPeersPerSubnet metric here somehow
 
   // add all sampled columns to the input, even if we didn't sample them
@@ -171,6 +183,9 @@ export async function getDataColumnSidecarsFromExecution(
         source: BlockInputSource.engine,
         seenTimestampSec,
       });
+      // Columns from the execution layer count as received via gossip for the repeat proposal check
+      const {slot, proposerIndex} = columnSidecar.signedBlockHeader.message;
+      seenDataColumnSidecars.add(slot, proposerIndex, columnSidecar.index, input.blockRootHex);
     }
 
     if (emitter.listenerCount(routes.events.EventType.dataColumnSidecar)) {

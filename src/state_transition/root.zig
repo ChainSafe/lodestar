@@ -83,6 +83,8 @@ pub const processBlobKzgCommitments = @import("./block/process_blob_kzg_commitme
 pub const processBlock = @import("./block/process_block.zig").processBlock;
 pub const processAttestations = @import("./block/process_attestations.zig").processAttestations;
 pub const processAttesterSlashing = @import("./block/process_attester_slashing.zig").processAttesterSlashing;
+pub const validateIndexedAttestation = @import("./block/validate_indexed_attestation.zig").validateIndexedAttestation;
+pub const validateIndexedPayloadAttestation = @import("./block/validate_indexed_payload_attestation.zig").validateIndexedPayloadAttestation;
 pub const processDeposit = @import("./block/process_deposit.zig").processDeposit;
 pub const processProposerSlashing = @import("./block/process_proposer_slashing.zig").processProposerSlashing;
 pub const processVoluntaryExit = @import("./block/process_voluntary_exit.zig").processVoluntaryExit;
@@ -158,6 +160,7 @@ pub const processPayloadAttestation = @import("block/process_payload_attestation
 pub const processBuilderPendingPayments = @import("epoch/process_builder_pending_payments.zig").processBuilderPendingPayments;
 pub const processPtcWindow = @import("epoch/process_ptc_window.zig").processPtcWindow;
 pub const canBuilderCoverBid = @import("utils/gloas.zig").canBuilderCoverBid;
+pub const getBuilderBidLimit = @import("utils/gloas.zig").getBuilderBidLimit;
 pub const getPayloadTimelinessCommittee = @import("utils/gloas.zig").getPayloadTimelinessCommittee;
 
 pub const upgradeStateToGloas = @import("slot/upgrade_state_to_gloas.zig").upgradeStateToGloas;

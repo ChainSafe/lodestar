@@ -6,13 +6,26 @@ import {createBeaconConfig} from "@lodestar/config";
 import {chainConfig} from "@lodestar/config/default";
 import {getConfig} from "@lodestar/config/test-utils";
 import {SecretKey} from "@lodestar/native/blst";
-import {DOMAIN_BEACON_PROPOSER, DOMAIN_BUILDER_REQUEST_AUTH, ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {ZERO_HASH, computeDomain, computeEpochAtSlot, computeSigningRoot} from "@lodestar/state-transition";
+import {
+  DOMAIN_BEACON_PROPOSER,
+  DOMAIN_BUILDER_REQUEST_AUTH,
+  DOMAIN_VOLUNTARY_EXIT,
+  ForkName,
+  SLOTS_PER_EPOCH,
+} from "@lodestar/params";
+import {
+  ZERO_HASH,
+  computeDomain,
+  computeEpochAtSlot,
+  computeSigningRoot,
+  computeStartSlotAtEpoch,
+} from "@lodestar/state-transition";
 import {bellatrix, ssz} from "@lodestar/types";
 import {ValidatorProposerConfig, ValidatorStore} from "../../src/services/validatorStore.js";
-import {InvalidBlockErrorCode} from "../../src/slashingProtection/index.js";
+import {InvalidAttestationErrorCode, InvalidBlockErrorCode} from "../../src/slashingProtection/index.js";
 import {getApiClientStub, mockApiResponse} from "../utils/apiStub.js";
 import {getMockedLogger} from "../utils/logger.js";
+import {SlashingProtectionMock} from "../utils/slashingProtectionMock.js";
 import {initValidatorStore} from "../utils/validatorStore.js";
 
 describe("ValidatorStore", () => {
@@ -266,6 +279,53 @@ describe("ValidatorStore", () => {
     expect(toHexString(otherSlot)).not.toBe(toHexString(signingRoot));
   });
 
+  it("Should sign a voluntary exit for an epoch before Capella with the Capella domain on a Deneb chain", async () => {
+    const forkConfig = {
+      ...chainConfig,
+      ALTAIR_FORK_EPOCH: 1,
+      BELLATRIX_FORK_EPOCH: 2,
+      CAPELLA_FORK_EPOCH: 3,
+      DENEB_FORK_EPOCH: 4,
+    };
+    validatorStore = await initValidatorStore(secretKeys, api, forkConfig);
+    const exitEpoch = 1;
+    const currentSlot = computeStartSlotAtEpoch(5);
+
+    const signedExit = await validatorStore.signVoluntaryExit(pubkeys[0], 7, exitEpoch, currentSlot);
+
+    // EIP-7044: from Deneb on, exits are verified with the Capella fork version whatever their epoch
+    const domain = computeDomain(DOMAIN_VOLUNTARY_EXIT, forkConfig.CAPELLA_FORK_VERSION, Buffer.alloc(32, 0xdd));
+    const signingRoot = computeSigningRoot(ssz.phase0.VoluntaryExit, {epoch: exitEpoch, validatorIndex: 7}, domain);
+    expect(toHexString(signedExit.signature)).toBe(toHexString(secretKeys[0].sign(signingRoot).toBytes()));
+  });
+
+  it.each([-1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER])(
+    "rejects source epoch %s before recording or signing an attestation",
+    async (sourceEpoch) => {
+      const duty = {
+        pubkey: pubkeys[0],
+        validatorIndex: 0,
+        committeeIndex: 0,
+        committeeLength: 1,
+        committeesAtSlot: 1,
+        validatorCommitteeIndex: 0,
+        slot: 0,
+      };
+      const data = ssz.phase0.AttestationData.defaultValue();
+      data.source.epoch = sourceEpoch;
+      const record = vi.spyOn(SlashingProtectionMock.prototype, "checkAndInsertAttestation");
+      const sign = vi.spyOn(secretKeys[0], "sign").mockImplementation(() => {
+        throw Error("Unexpected signature request");
+      });
+
+      await expect(validatorStore.signAttestation(duty, data, 0)).rejects.toMatchObject({
+        type: {code: InvalidAttestationErrorCode.INVALID_CHECKPOINT_EPOCHS},
+      });
+      expect(record).not.toHaveBeenCalled();
+      expect(sign).not.toHaveBeenCalled();
+    }
+  );
+
   it("Should only sign an attestation with a target epoch matching the attestation slot", async () => {
     const slot = 2 * SLOTS_PER_EPOCH + 1;
     const epoch = computeEpochAtSlot(slot);
@@ -285,6 +345,9 @@ describe("ValidatorStore", () => {
     ).rejects.toThrow("Inconsistent attestation data during signing");
     await expect(
       validatorStore.signAttestation(duty, {...data, target: {epoch, root: ZERO_HASH}}, epoch)
+    ).resolves.toBeDefined();
+    await expect(
+      validatorStore.signAttestation({...duty, slot: 0}, ssz.phase0.AttestationData.defaultValue(), 0)
     ).resolves.toBeDefined();
   });
 

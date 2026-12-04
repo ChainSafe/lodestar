@@ -9,6 +9,7 @@ import {BlockInputColumns} from "../../../src/chain/blocks/blockInput/index.js";
 import {BlockInputSource} from "../../../src/chain/blocks/blockInput/types.js";
 import {ChainEvent, ChainEventEmitter} from "../../../src/chain/emitter.js";
 import {EnvelopeReconstructionError, EnvelopeReconstructionErrorCode} from "../../../src/chain/errors/index.js";
+import {SeenDataColumnSidecars} from "../../../src/chain/seenCache/seenDataColumnSidecars.js";
 import {BeaconDb} from "../../../src/db/beacon.js";
 import {encodeArchivedHeaderEnvelope} from "../../../src/db/repositories/index.js";
 import {ExecutionPayloadBodyV2} from "../../../src/execution/engine/types.js";
@@ -21,6 +22,7 @@ import {
   reconstructExecutionPayloadEnvelopesByRange,
 } from "../../../src/util/execution.js";
 import {toSignedHeaderEnvelope} from "../../../src/util/headerEnvelope.js";
+import {config as columnsConfig, generateBlockWithColumnSidecars} from "../../utils/blocksAndData.js";
 import {startIsolatedTmpBeaconDb} from "../../utils/db.js";
 import {generateSignedExecutionPayloadEnvelope, payloadBodiesOf} from "../../utils/typeGenerator.js";
 
@@ -322,7 +324,14 @@ describe("getDataColumnSidecarsFromExecution", () => {
     emitter.on(ChainEvent.publishDataColumns, (sidecars) => published.push(...sidecars));
     const input = createBlockInput();
 
-    const result = await getDataColumnSidecarsFromExecution(config, executionEngine, emitter, input, null);
+    const result = await getDataColumnSidecarsFromExecution(
+      config,
+      executionEngine,
+      emitter,
+      new SeenDataColumnSidecars(),
+      input,
+      null
+    );
 
     expect(result).toBe(DataColumnEngineResult.SuccessResolved);
     expect(getBlobs).not.toHaveBeenCalled();
@@ -347,11 +356,102 @@ describe("getDataColumnSidecarsFromExecution", () => {
       config,
       executionEngine,
       new ChainEventEmitter(),
+      new SeenDataColumnSidecars(),
       input,
       null
     );
 
     expect(result).toBe(DataColumnEngineResult.NullResponse);
     expect(input.hasColumn(3)).toBe(false);
+  });
+
+  it("records the columns of a fulu block for the repeat proposal check", async () => {
+    const {block, blobs, columnSidecars, rootHex} = generateBlockWithColumnSidecars({
+      forkName: ForkName.fulu,
+      returnBlobs: true,
+    });
+    if (blobs === undefined) {
+      throw Error("Missing generated blobs");
+    }
+    const sampledColumns = [0, 5];
+    const input = BlockInputColumns.createFromBlock({
+      forkName: ForkName.fulu,
+      block,
+      blockRootHex: rootHex,
+      source: BlockInputSource.gossip,
+      seenTimestampSec: 0,
+      daOutOfRange: false,
+      sampledColumns,
+      custodyColumns: sampledColumns,
+    });
+    const blobsAndProofs = blobs.map((blob, rowIndex) => ({
+      blob,
+      proofs: columnSidecars.map((columnSidecar) => columnSidecar.kzgProofs[rowIndex]),
+    }));
+    const seenDataColumnSidecars = new SeenDataColumnSidecars();
+
+    const result = await getDataColumnSidecarsFromExecution(
+      columnsConfig,
+      {getBlobs: async () => blobsAndProofs, supportsGetBlobsV4: () => false} as unknown as IExecutionEngine,
+      new ChainEventEmitter(),
+      seenDataColumnSidecars,
+      input,
+      null
+    );
+
+    expect(result).toBe(DataColumnEngineResult.SuccessResolved);
+    const {slot, proposerIndex} = block.message;
+    for (const columnIndex of sampledColumns) {
+      expect(
+        seenDataColumnSidecars.isRepeatProposal(slot, proposerIndex, columnIndex, toRootHex(Buffer.alloc(32, 0xab))),
+        `column ${columnIndex}`
+      ).toBe(true);
+    }
+  });
+
+  it("does not publish a column of a fulu block if another block root was seen for its tuple", async () => {
+    const {block, blobs, columnSidecars, rootHex} = generateBlockWithColumnSidecars({
+      forkName: ForkName.fulu,
+      returnBlobs: true,
+    });
+    if (blobs === undefined) {
+      throw Error("Missing generated blobs");
+    }
+    const sampledColumns = [0, 5];
+    const input = BlockInputColumns.createFromBlock({
+      forkName: ForkName.fulu,
+      block,
+      blockRootHex: rootHex,
+      source: BlockInputSource.gossip,
+      seenTimestampSec: 0,
+      daOutOfRange: false,
+      sampledColumns,
+      custodyColumns: sampledColumns,
+    });
+    const blobsAndProofs = blobs.map((blob, rowIndex) => ({
+      blob,
+      proofs: columnSidecars.map((columnSidecar) => columnSidecar.kzgProofs[rowIndex]),
+    }));
+    const {slot, proposerIndex} = block.message;
+    const seenDataColumnSidecars = new SeenDataColumnSidecars();
+    seenDataColumnSidecars.add(slot, proposerIndex, 5, toRootHex(Buffer.alloc(32, 0xab)));
+    const emitter = new ChainEventEmitter();
+    const publishedColumns: number[] = [];
+    emitter.on(ChainEvent.publishDataColumns, (sidecars) => {
+      publishedColumns.push(...sidecars.map((sidecar) => sidecar.index));
+    });
+
+    const result = await getDataColumnSidecarsFromExecution(
+      columnsConfig,
+      {getBlobs: async () => blobsAndProofs, supportsGetBlobsV4: () => false} as unknown as IExecutionEngine,
+      emitter,
+      seenDataColumnSidecars,
+      input,
+      null
+    );
+
+    expect(result).toBe(DataColumnEngineResult.SuccessResolved);
+    expect(publishedColumns).toEqual([0]);
+    expect(input.hasColumn(5)).toBe(true);
   });
 });

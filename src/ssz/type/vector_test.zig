@@ -171,13 +171,13 @@ test "FixedVectorType - serializeIntoBytes (VectorComposite ByteVector32 - 4 roo
     const VectorBV32 = FixedVectorType(ByteVector32, 4, .{});
 
     const value: VectorBV32.Type = [_][32]u8{
-        [_]u8{0xbb} ** 32,
-        [_]u8{0xcc} ** 32,
-        [_]u8{0xdd} ** 32,
-        [_]u8{0xee} ** 32,
+        @as([32]u8, @splat(0xbb)),
+        @as([32]u8, @splat(0xcc)),
+        @as([32]u8, @splat(0xdd)),
+        @as([32]u8, @splat(0xee)),
     };
 
-    const expected_serialized = [_]u8{0xbb} ** 32 ++ [_]u8{0xcc} ** 32 ++ [_]u8{0xdd} ** 32 ++ [_]u8{0xee} ** 32;
+    const expected_serialized = @as([32]u8, @splat(0xbb)) ++ @as([32]u8, @splat(0xcc)) ++ @as([32]u8, @splat(0xdd)) ++ @as([32]u8, @splat(0xee));
     const expected_root = [_]u8{ 0x56, 0x01, 0x9b, 0xaf, 0xbc, 0x63, 0x46, 0x1b, 0x73, 0xe2, 0x1c, 0x6e, 0xae, 0x0c, 0x62, 0xe8, 0xd5, 0xb8, 0xe0, 0x5c, 0xb0, 0xac, 0x06, 0x57, 0x77, 0xdc, 0x23, 0x8f, 0xcf, 0x96, 0x04, 0xe6 };
 
     var serialized: [VectorBV32.fixed_size]u8 = undefined;
@@ -273,7 +273,7 @@ test "VariableVectorType - serializeIntoBytes (VectorComposite ListBasic - [[1,2
     try std.testing.expectEqualSlices(u8, &expected_serialized, serialized);
 
     var root: [32]u8 = undefined;
-    try VectorList.hashTreeRoot(allocator, &value, &root);
+    try VectorList.hashTreeRoot(&value, &root);
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
@@ -326,12 +326,12 @@ test "FixedVectorType - tree.deserializeFromBytes (VectorComposite ByteVector32)
     const VectorBV32 = FixedVectorType(ByteVector32, 4, .{});
 
     // 0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
-    const serialized = [_]u8{0xbb} ** 32 ++ [_]u8{0xcc} ** 32 ++ [_]u8{0xdd} ** 32 ++ [_]u8{0xee} ** 32;
+    const serialized = @as([32]u8, @splat(0xbb)) ++ @as([32]u8, @splat(0xcc)) ++ @as([32]u8, @splat(0xdd)) ++ @as([32]u8, @splat(0xee));
     const expected_values = [_][32]u8{
-        [_]u8{0xbb} ** 32,
-        [_]u8{0xcc} ** 32,
-        [_]u8{0xdd} ** 32,
-        [_]u8{0xee} ** 32,
+        @as([32]u8, @splat(0xbb)),
+        @as([32]u8, @splat(0xcc)),
+        @as([32]u8, @splat(0xdd)),
+        @as([32]u8, @splat(0xee)),
     };
     // 0x56019bafbc63461b73e21c6eae0c62e8d5b8e05cb0ac065777dc238fcf9604e6
     const expected_root = [_]u8{ 0x56, 0x01, 0x9b, 0xaf, 0xbc, 0x63, 0x46, 0x1b, 0x73, 0xe2, 0x1c, 0x6e, 0xae, 0x0c, 0x62, 0xe8, 0xd5, 0xb8, 0xe0, 0x5c, 0xb0, 0xac, 0x06, 0x57, 0x77, 0xdc, 0x23, 0x8f, 0xcf, 0x96, 0x04, 0xe6 };
@@ -448,7 +448,7 @@ test "VariableVectorType - tree.deserializeFromBytes (VectorComposite ListBasic)
     try std.testing.expectEqualSlices(u8, &serialized, tree_serialized);
 
     var hash_root: [32]u8 = undefined;
-    try VectorList.hashTreeRoot(allocator, &value_from_tree, &hash_root);
+    try VectorList.hashTreeRoot(&value_from_tree, &hash_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &hash_root);
 }
 
@@ -546,7 +546,7 @@ test "VariableVectorType - default_root" {
     const VectorList = VariableVectorType(ListU64, 2);
     var expected_root: [32]u8 = undefined;
 
-    try VectorList.hashTreeRoot(std.testing.allocator, &VectorList.default_value, &expected_root);
+    try VectorList.hashTreeRoot(&VectorList.default_value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &VectorList.default_root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 1024 });
@@ -649,7 +649,7 @@ test "fixed composite vector streaming hashes match tree roots" {
     try std.testing.expectEqualSlices(u8, node.getRoot(&pool), &root);
 }
 
-test "variable vector streaming hashes need no scratch allocation" {
+test "variable vector hashes match tree roots across batch boundaries" {
     const allocator = std.testing.allocator;
     const Element = @import("byte_list.zig").ByteListType(33);
     inline for (.{ 1, 63, 64, 65, 129 }) |len| {
@@ -667,14 +667,13 @@ test "variable vector streaming hashes need no scratch allocation" {
         const bytes = try allocator.alloc(u8, Vector.serializedSize(&value));
         defer allocator.free(bytes);
         _ = Vector.serializeIntoBytes(&value, bytes);
-        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
         var root: [32]u8 = undefined;
-        try Vector.hashTreeRoot(failing.allocator(), &value, &root);
+        try Vector.hashTreeRoot(&value, &root);
         try std.testing.expectEqualSlices(u8, node.getRoot(&pool), &root);
-        try Vector.serialized.hashTreeRoot(failing.allocator(), bytes, &root);
+        try Vector.serialized.hashTreeRoot(bytes, &root);
         try std.testing.expectEqualSlices(u8, node.getRoot(&pool), &root);
         std.mem.writeInt(u32, bytes[0..4], 0, .little);
-        try std.testing.expectError(error.zeroOffset, Vector.serialized.hashTreeRoot(failing.allocator(), bytes, &root));
+        try std.testing.expectError(error.zeroOffset, Vector.serialized.hashTreeRoot(bytes, &root));
     }
 }
 

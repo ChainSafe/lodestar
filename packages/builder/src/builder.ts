@@ -1,9 +1,10 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig, assertEqualParams, createBeaconConfig} from "@lodestar/config";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
-import {Clock, ClockOptions, IClock} from "@lodestar/state-transition";
-import {BuilderIndex, ExecutionAddress} from "@lodestar/types";
+import {Clock, ClockOptions, IClock, computeEpochAtSlot} from "@lodestar/state-transition";
+import {BuilderIndex, Epoch, ExecutionAddress, Slot} from "@lodestar/types";
 import {Logger, isErrorAborted, toHex, toRootHex} from "@lodestar/utils";
+import {BuilderApi, BuilderApiOptions, getBuilderApi} from "./api/impl.js";
 import {waitForGenesis} from "./genesis.js";
 import {resolveBuilderIdentity} from "./identity.js";
 import {Metrics} from "./metrics.js";
@@ -17,17 +18,13 @@ import {BlockObserver} from "./services/blockObserver.js";
 import {BuilderSigner, Keypair} from "./services/builderSigner.js";
 import {BuilderStatusTracker} from "./services/builderStatusTracker.js";
 import {EnvelopePublisher} from "./services/envelopePublisher.js";
+import {HeadTracker} from "./services/headTracker.js";
 import {PayloadOrchestrator} from "./services/payloadOrchestrator.js";
 import {PayloadSource} from "./services/payloadSource.js";
 import {PayloadStore} from "./services/payloadStore.js";
+import {ProposerDutiesTracker} from "./services/proposerDutiesTracker.js";
 import {ProposerPreferencesTracker} from "./services/proposerPreferencesTracker.js";
 import {Revealer} from "./services/revealer.js";
-
-// Payments of won bids are assumed to be reflected in the builder balance after this many slots.
-// The payment is queued as a builder withdrawal at the epoch transition after the bid epoch and only debited once that
-// withdrawal is processed, so with a backlog of withdrawals the ledger releases the reservation before the balance drops.
-// Reconciling against the pending payments and pending withdrawals of the state is a follow-up.
-const PAYMENT_SETTLEMENT_SLOTS = 3 * SLOTS_PER_EPOCH;
 
 export type BuilderModules = {
   opts: BuilderOptions;
@@ -35,12 +32,15 @@ export type BuilderModules = {
   blockObserver: BlockObserver;
   builderStatusTracker: BuilderStatusTracker;
   proposerPreferencesTracker: ProposerPreferencesTracker;
+  headTracker: HeadTracker;
+  proposerDutiesTracker: ProposerDutiesTracker;
   clock: IClock;
   index: BuilderIndex;
   payloadStore: PayloadStore;
   ledger: BidLedger;
   bidder: Bidder;
   revealer: Revealer;
+  builderApi: BuilderApi | null;
 };
 
 export type BuilderOptions = {
@@ -63,8 +63,16 @@ export type BuilderOptions = {
   reveal: {
     /** Defaults to PAYLOAD_ATTESTATION_DUE_BPS of the network */
     cutoffBps?: number;
+    /** Timeout in milliseconds of requests to the beacon node, limits a single attempt to publish the envelope */
+    requestTimeout?: number;
   };
+  /** The builder API is only served if set */
+  builderApi?: BuilderApiOptions;
 };
+
+// Warn once the beacon node announced heads of this many consecutive slots without emitting the payload attributes
+// to build on them. More than one slot as the attributes of the first head after connecting are emitted before it.
+const MISSING_PAYLOAD_ATTRIBUTES_WARN_SLOTS = 3;
 
 /**
  * Main class for the Builder client.
@@ -72,8 +80,14 @@ export type BuilderOptions = {
 export class Builder {
   readonly builderSigner: BuilderSigner;
   readonly proposerPreferencesTracker: ProposerPreferencesTracker;
+  readonly headTracker: HeadTracker;
+  readonly builderApi: BuilderApi | null;
+  private readonly proposerDutiesTracker: ProposerDutiesTracker;
   private readonly blockObserver: BlockObserver;
   private readonly builderStatusTracker: BuilderStatusTracker;
+  /** Whether the last poll of the builder failed, balance and pending payments are older than an epoch */
+  private builderStatusStale: boolean;
+  private builderStatusPolling = false;
   private readonly controller: AbortController;
   private readonly clock: IClock;
   private readonly index: BuilderIndex;
@@ -83,6 +97,9 @@ export class Builder {
   private readonly ledger: BidLedger;
   private readonly bidder: Bidder;
   private readonly revealer: Revealer;
+  private latestHeadSlot: Slot | null = null;
+  private headSlotsWithoutPayloadAttributes = 0;
+  private missingPayloadAttributesWarned = false;
 
   constructor({
     opts,
@@ -90,17 +107,22 @@ export class Builder {
     blockObserver,
     builderStatusTracker,
     proposerPreferencesTracker,
+    headTracker,
+    proposerDutiesTracker,
     clock,
     index,
     payloadStore,
     ledger,
     bidder,
     revealer,
+    builderApi,
   }: BuilderModules) {
     this.builderSigner = builderSigner;
     this.blockObserver = blockObserver;
     this.builderStatusTracker = builderStatusTracker;
     this.proposerPreferencesTracker = proposerPreferencesTracker;
+    this.headTracker = headTracker;
+    this.proposerDutiesTracker = proposerDutiesTracker;
     this.clock = clock;
     this.controller = opts.abortController;
     this.logger = opts.logger;
@@ -109,12 +131,16 @@ export class Builder {
     this.ledger = ledger;
     this.bidder = bidder;
     this.revealer = revealer;
+    this.builderApi = builderApi;
 
     this.executionFeeRecipient = opts.executionFeeRecipient;
 
     this.blockObserver.runOnBlock((block) => this.revealer.onBlock(block));
     this.clock.runEverySlot(async (slot) => this.onSlot(slot));
-    this.clock.runEveryEpoch((epoch) => this.builderStatusTracker.poll(epoch));
+    this.builderStatusStale = this.builderStatusTracker.getStatus().balance === undefined;
+    this.clock.runEveryEpoch((epoch) => this.pollBuilderStatus(epoch));
+    // Requests of proposers must not wait for their duties to be fetched
+    this.clock.runEveryEpoch((epoch) => this.proposerDutiesTracker.prefetch(epoch));
     this.clock.start(this.controller.signal);
     this.subscribeToEvents(opts.api);
 
@@ -156,9 +182,14 @@ export class Builder {
     );
 
     const builderStatusTracker = new BuilderStatusTracker(api, logger, index, opts.metrics);
-    await builderStatusTracker.poll(clock.getCurrentEpoch());
+    const head = await builderStatusTracker.fetchHead();
+    if (head !== null) {
+      await builderStatusTracker.poll(clock.getCurrentEpoch(), head.state);
+    }
     const blockObserver = new BlockObserver(config, logger, api);
     const proposerPreferencesTracker = new ProposerPreferencesTracker();
+    const headTracker = new HeadTracker();
+    const proposerDutiesTracker = new ProposerDutiesTracker(api, clock, logger);
 
     const payloadStore = new PayloadStore();
     const ledger = new BidLedger();
@@ -187,6 +218,7 @@ export class Builder {
           hasPayload: ({blockHash}) => payloadStore.has(blockHash),
         }),
         proposerPreferencesTracker,
+        headTracker,
         getBuilderStatus: () => builderStatusTracker.getStatus(),
         builderIndex: index,
         executionFeeRecipient: opts.executionFeeRecipient,
@@ -202,14 +234,26 @@ export class Builder {
         logger,
         clock,
         bidSelector: new BidSelector({config, ledger, builderIndex: index}),
+        ledger,
         payloadStore,
         envelopePublisher: new EnvelopePublisher({api, signer: builderSigner, ledger, builderIndex: index}),
         builderIndex: index,
         metrics: opts.metrics,
         signal,
       },
-      {cutoffBps: opts.reveal.cutoffBps ?? config.PAYLOAD_ATTESTATION_DUE_BPS}
+      {
+        cutoffBps: opts.reveal.cutoffBps ?? config.PAYLOAD_ATTESTATION_DUE_BPS,
+        requestTimeout: opts.reveal.requestTimeout,
+      }
     );
+
+    const builderApi =
+      opts.builderApi !== undefined
+        ? getBuilderApi(
+            {config, logger, clock, api, ledger, proposerDutiesTracker, builderIndex: index, metrics: opts.metrics},
+            opts.builderApi
+          )
+        : null;
 
     return new Builder({
       opts,
@@ -217,20 +261,58 @@ export class Builder {
       blockObserver,
       builderStatusTracker,
       proposerPreferencesTracker,
+      headTracker,
+      proposerDutiesTracker,
       clock,
       index,
       payloadStore,
       ledger,
       bidder,
       revealer,
+      builderApi,
     });
   }
 
   private async onSlot(slot: number): Promise<void> {
     this.payloadStore.prune(slot);
     this.proposerPreferencesTracker.prune(slot);
-    this.ledger.settlePaymentsBefore(slot - PAYMENT_SETTLEMENT_SLOTS);
+    this.headTracker.prune(slot);
     this.ledger.prune(slot);
+
+    // Do not wait an epoch for balance and pending payments after a failed poll, the epoch start has its own poll
+    if (this.builderStatusStale && slot % SLOTS_PER_EPOCH !== 0) {
+      await this.pollBuilderStatus(computeEpochAtSlot(slot));
+    }
+  }
+
+  /**
+   * Reconciles the bid ledger with the polled builder state. The payment of a won bid is part of the state from
+   * the block that selected it. It is a pending payment at first, becomes a pending withdrawal with the next block
+   * built on the payload or at the end of the following epoch, and is then debited from the balance. Balance,
+   * pending payments and pending withdrawals are read from the state of the head announced before the poll, or of
+   * the head block before the first announced head, and the ledger stops reserving the bids won up to its slot.
+   */
+  private async pollBuilderStatus(epoch: Epoch): Promise<void> {
+    // One poll at a time, a poll completing after a later one would bring back the balance of an older state
+    if (this.builderStatusPolling) {
+      return;
+    }
+
+    this.builderStatusPolling = true;
+    try {
+      const head = this.headTracker.getHead() ?? (await this.builderStatusTracker.fetchHead());
+      if (head === null) {
+        this.builderStatusStale = true;
+        return;
+      }
+      const polled = await this.builderStatusTracker.poll(epoch, head.state);
+      this.builderStatusStale = !polled;
+      if (polled) {
+        this.ledger.settlePayments(head.slot);
+      }
+    } finally {
+      this.builderStatusPolling = false;
+    }
   }
 
   private subscribeToEvents(api: ApiClient): void {
@@ -238,6 +320,7 @@ export class Builder {
     if (signal.aborted) return;
 
     const topics = [
+      routes.events.EventType.headV2,
       routes.events.EventType.block,
       routes.events.EventType.proposerPreferences,
       routes.events.EventType.payloadAttributes,
@@ -251,6 +334,8 @@ export class Builder {
           void this.onEvent(event);
         },
         onOpen: () => {
+          // Heads announced before a reconnect say nothing about the payload attributes emitted while disconnected
+          this.headSlotsWithoutPayloadAttributes = 0;
           void this.fetchProposerPreferences(api);
         },
         onError: (error) => {
@@ -300,19 +385,51 @@ export class Builder {
     }
   }
 
+  /**
+   * Only blocks that selected one of our bids have to be fetched to reveal the payload. Blocks of slots we bid on
+   * are fetched as well, the revealer logs which bid was selected over ours. A block that selected our builder is always
+   * fetched, even if no bid is recorded for its slot, to surface the inconsistency.
+   */
+  private isRelevantBlock(event: routes.events.EventData[routes.events.EventType.block]): boolean {
+    // Pre-Gloas block events do not identify the builder, those are ignored by the block observer
+    if (!("builderIndex" in event)) {
+      return true;
+    }
+
+    if (event.builderIndex === this.index || this.ledger.getBidsForSlot(event.slot).length > 0) {
+      return true;
+    }
+
+    this.logger.debug("Ignoring block of another builder in slot without own bid", {
+      slot: event.slot,
+      blockRoot: event.block,
+      builderIndex: event.builderIndex,
+    });
+    return false;
+  }
+
   private async onEvent(event: routes.events.BeaconEvent): Promise<void> {
     const signal = this.controller.signal;
     if (signal.aborted) return;
 
     try {
       switch (event.type) {
+        case routes.events.EventType.headV2:
+          this.headTracker.onHead(event.message.data);
+          this.proposerDutiesTracker.onHead(event.message.data);
+          this.checkPayloadAttributesEmitted(event.message.data.slot);
+          break;
         case routes.events.EventType.block:
-          await this.blockObserver.processBlockEvent(event.message, signal);
+          if (this.isRelevantBlock(event.message)) {
+            await this.blockObserver.processBlockEvent(event.message, signal);
+          }
           break;
         case routes.events.EventType.proposerPreferences:
           this.proposerPreferencesTracker.onProposerPreferences(event.message.data);
           break;
         case routes.events.EventType.payloadAttributes:
+          this.headSlotsWithoutPayloadAttributes = 0;
+          this.missingPayloadAttributesWarned = false;
           await this.bidder.onPayloadAttributes(event.message);
           break;
       }
@@ -324,6 +441,32 @@ export class Builder {
           error instanceof Error ? error : Error(String(error))
         );
       }
+    }
+  }
+
+  /**
+   * Counts the slots with a timely head announced since the last payload attributes. A beacon node emitting them
+   * for every slot keeps the count at 0 or 1, the attributes for the next slot follow each head. Head events prove
+   * the event stream is delivering, the builder is not just starting up or disconnected.
+   */
+  private checkPayloadAttributesEmitted(headSlot: Slot): void {
+    // A beacon node that is catching up announces heads of past slots in a burst, payload attributes are only
+    // emitted once per slot and for the current slot
+    if (headSlot < this.clock.getCurrentSlot()) return;
+    // The head of a slot can be announced more than once, e.g. when its payload becomes available
+    if (this.latestHeadSlot !== null && headSlot <= this.latestHeadSlot) return;
+    this.latestHeadSlot = headSlot;
+
+    // The count starts again when the event stream reconnects, only warn once until payload attributes are received
+    if (
+      ++this.headSlotsWithoutPayloadAttributes >= MISSING_PAYLOAD_ATTRIBUTES_WARN_SLOTS &&
+      !this.missingPayloadAttributesWarned
+    ) {
+      this.missingPayloadAttributesWarned = true;
+      this.logger.warn("Not receiving payload attributes from the beacon node, ensure it runs with proper settings", {
+        headSlot,
+        slotsWithoutPayloadAttributes: this.headSlotsWithoutPayloadAttributes,
+      });
     }
   }
 
