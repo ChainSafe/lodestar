@@ -109,7 +109,6 @@ export function getDeferredBuilderApi(getBuilderApi: () => BuilderApi | null): B
   function initialized(): BuilderApi {
     const builderApi = getBuilderApi();
     if (builderApi === null) {
-      // Proposers send requests before the builder is initialized, not logged as a warning for each of them
       throw new ServiceNotReady("Builder is not initialized yet");
     }
     return builderApi;
