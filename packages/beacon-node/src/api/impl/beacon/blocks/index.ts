@@ -66,6 +66,7 @@ import {validateGossipBlock, verifyBlockProposerSignature} from "../../../../cha
 import {validateGossipExecutionPayloadBid} from "../../../../chain/validation/executionPayloadBid.js";
 import {validateApiExecutionPayloadEnvelope} from "../../../../chain/validation/executionPayloadEnvelope.js";
 import {OpSource} from "../../../../chain/validatorMonitor.js";
+import {rootHexRegex} from "../../../../execution/engine/utils.js";
 import {
   computePreFuluKzgCommitmentsInclusionProof,
   kzgCommitmentToVersionedHash,
@@ -511,6 +512,10 @@ export function getBeaconBlockApi(
 
       const result: routes.beacon.BlockHeaderResponse[] = [];
       if (parentRoot) {
+        parentRoot = parentRoot.toLowerCase();
+        if (!rootHexRegex.test(parentRoot)) {
+          throw new ApiError(400, `Invalid parent root '${parentRoot}'`);
+        }
         let finalizedRoot: RootHex | null = null;
         const finalizedBlock = await db.blockArchive.getByParentRoot(fromHex(parentRoot));
         if (finalizedBlock) {
@@ -526,7 +531,7 @@ export function getBeaconBlockApi(
               return;
             }
             const blockResult = await chain.getBlockByRoot(summary.blockRoot);
-            if (blockResult) {
+            if (blockResult && (slot === undefined || blockResult.block.message.slot === slot)) {
               // There is no canonical block at the slot of a child that was reorged out by a later sibling
               const canonical = chain.forkChoice.getCanonicalBlockAtSlot(blockResult.block.message.slot);
               result.push(

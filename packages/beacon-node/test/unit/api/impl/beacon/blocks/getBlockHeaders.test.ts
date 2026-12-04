@@ -2,6 +2,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {when} from "vitest-when";
 import {toHexString} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
+import {ExecutionStatus} from "@lodestar/fork-choice";
 import {ssz} from "@lodestar/types";
 import {getBeaconBlockApi} from "../../../../../../src/api/impl/beacon/blocks/index.js";
 import {defaultApiOptions} from "../../../../../../src/api/options.js";
@@ -299,5 +300,55 @@ describe("api - beacon - getBlockHeaders", () => {
     });
     const {data: blockHeaders} = await api.getBlockHeaders({parentRoot, slot: 0});
     expect(blockHeaders).toHaveLength(0);
+  });
+
+  it("parent root + slot filter - meta ignores filtered out children", async () => {
+    const child = generateSignedBlockAtSlot(1);
+    const optimisticSibling = generateSignedBlockAtSlot(2);
+    const childRoot = toHexString(ssz.phase0.BeaconBlock.hashTreeRoot(child.message));
+    const optimisticSiblingRoot = toHexString(ssz.phase0.BeaconBlock.hashTreeRoot(optimisticSibling.message));
+    const childSummary = generateProtoBlock({slot: 1, blockRoot: childRoot, parentRoot});
+
+    modules.db.blockArchive.getByParentRoot.mockResolvedValue(null);
+    modules.forkChoice.getBlockSummariesByParentRoot.mockReturnValue([
+      childSummary,
+      generateProtoBlock({
+        slot: 2,
+        blockRoot: optimisticSiblingRoot,
+        parentRoot,
+        executionStatus: ExecutionStatus.Syncing,
+      }),
+    ]);
+    when(modules.forkChoice.getCanonicalBlockAtSlot).calledWith(1).thenReturn(childSummary);
+    when(modules.chain.getBlockByRoot)
+      .calledWith(childRoot)
+      .thenResolve({block: child, executionOptimistic: false, finalized: true});
+    when(modules.chain.getBlockByRoot)
+      .calledWith(optimisticSiblingRoot)
+      .thenResolve({block: optimisticSibling, executionOptimistic: true, finalized: false});
+
+    const {data: blockHeaders, meta} = await api.getBlockHeaders({parentRoot, slot: 1});
+
+    expect(blockHeaders).toHaveLength(1);
+    expect(meta).toEqual({executionOptimistic: false, finalized: true});
+  });
+
+  it("parent root - uppercase hex", async () => {
+    const parentRootHex = toHexString(Buffer.alloc(32, 0xab));
+    const child = generateSignedBlockAtSlot(1);
+    const childRoot = toHexString(ssz.phase0.BeaconBlock.hashTreeRoot(child.message));
+    const childSummary = generateProtoBlock({slot: 1, blockRoot: childRoot, parentRoot: parentRootHex});
+
+    modules.db.blockArchive.getByParentRoot.mockResolvedValue(null);
+    modules.forkChoice.getBlockSummariesByParentRoot.mockReturnValue([]);
+    when(modules.forkChoice.getBlockSummariesByParentRoot).calledWith(parentRootHex).thenReturn([childSummary]);
+    when(modules.forkChoice.getCanonicalBlockAtSlot).calledWith(1).thenReturn(childSummary);
+    when(modules.chain.getBlockByRoot)
+      .calledWith(childRoot)
+      .thenResolve({block: child, executionOptimistic: false, finalized: false});
+
+    const {data: blockHeaders} = await api.getBlockHeaders({parentRoot: `0x${parentRootHex.slice(2).toUpperCase()}`});
+
+    expect(blockHeaders).toHaveLength(1);
   });
 });
