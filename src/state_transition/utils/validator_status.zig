@@ -4,6 +4,7 @@ const constants = @import("constants");
 
 const Validator = types.phase0.Validator;
 const Epoch = types.primitive.Epoch.Type;
+const Gwei = types.primitive.Gwei.Type;
 
 /// Validator status as defined by https://hackmd.io/ofFJ5gOmQpu1jjHilHbdQQ
 pub const ValidatorStatus = enum {
@@ -41,7 +42,7 @@ pub const ValidatorStatus = enum {
 };
 
 /// Get the status of a validator at a given epoch.
-pub fn getValidatorStatus(validator: anytype, current_epoch: Epoch) ValidatorStatus {
+pub fn getValidatorStatus(validator: anytype, balance: Gwei, current_epoch: Epoch) ValidatorStatus {
     const FAR_FUTURE_EPOCH = constants.FAR_FUTURE_EPOCH;
 
     // pending
@@ -71,7 +72,7 @@ pub fn getValidatorStatus(validator: anytype, current_epoch: Epoch) ValidatorSta
 
     // withdrawal
     if (validator.withdrawable_epoch <= current_epoch) {
-        return if (validator.effective_balance != 0) .withdrawal_possible else .withdrawal_done;
+        return if (balance != 0) .withdrawal_possible else .withdrawal_done;
     }
 
     // Should not reach here for valid validators

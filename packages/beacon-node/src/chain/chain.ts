@@ -590,12 +590,14 @@ export class BeaconChain implements IBeaconChain {
     });
 
     const anchorBlockSlot = anchorState.latestBlockHeader.slot;
-    if (isStatePostGloas(anchorState) && anchorBlockSlot > 0) {
+    const anchorBlockFork = config.getForkName(anchorBlockSlot);
+    // A pre-Gloas anchor in a state upgraded to Gloas carried its own payload, no envelope follows it
+    if (isStatePostGloas(anchorState) && anchorBlockSlot > 0 && isForkPostGloas(anchorBlockFork)) {
       const anchorBid = anchorState.latestExecutionPayloadBid;
       this.seenPayloadEnvelopeInputCache.addFromBid({
         blockRootHex: toRootHex(checkpoint.root),
         slot: anchorBlockSlot,
-        forkName: anchorState.forkName,
+        forkName: anchorBlockFork,
         proposerIndex: anchorState.latestBlockHeader.proposerIndex,
         bid: anchorBid,
         sampledColumns: this.custodyConfig.sampledColumns,
@@ -2157,7 +2159,15 @@ export class BeaconChain implements IBeaconChain {
     this.seenBlockProposers.prune(finalizedSlot);
 
     // Update validator custody to account for effective balance changes
-    await this.updateValidatorsCustodyRequirement(cp);
+    try {
+      await this.updateValidatorsCustodyRequirement(cp);
+    } catch (e) {
+      this.logger.warn(
+        "Error updating validators custody requirement",
+        {epoch: cp.epoch, root: cp.rootHex},
+        e as Error
+      );
+    }
 
     // TODO: Improve using regen here
     const {blockRoot, stateRoot, slot} = this.forkChoice.getHead();
@@ -2263,7 +2273,9 @@ export class BeaconChain implements IBeaconChain {
       if (stateOrBytes instanceof Uint8Array) {
         effectiveBalances = getEffectiveBalancesFromStateBytes(this.config, stateOrBytes, validatorIndices);
       } else {
-        effectiveBalances = validatorIndices.map((index) => stateOrBytes.getValidator(index).effectiveBalance ?? 0);
+        effectiveBalances = validatorIndices.map((index) =>
+          index < stateOrBytes.validatorCount ? stateOrBytes.getValidator(index).effectiveBalance : 0
+        );
       }
     }
 

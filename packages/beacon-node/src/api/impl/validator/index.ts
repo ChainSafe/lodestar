@@ -2254,7 +2254,7 @@ export function getValidatorApi(
         if (validatorIndex === null || validatorIndex >= headState.validatorCount) return false;
 
         const validator = headState.getValidator(validatorIndex);
-        const status = getValidatorStatus(validator, currentEpoch);
+        const status = getValidatorStatus(validator, headState.getBalance(validatorIndex), currentEpoch);
         return (
           status === "active_exiting" ||
           status === "active_ongoing" ||

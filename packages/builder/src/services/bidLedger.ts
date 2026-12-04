@@ -84,6 +84,8 @@ export class BidLedger {
   private readonly bidsBySlot = new Map<Slot, Map<string, MutableBidLedgerRecord>>();
   private readonly revealedPayloadByBlockRoot = new Map<RootHex, RevealedPayload>();
   private pruneCutoffSlot = 0;
+  /** Slot of the builder state polled last, null before the first poll */
+  private settledSlot: Slot | null = null;
 
   hasSubmitted(slot: Slot, parentBlockHash: RootHex, parentBlockRoot: RootHex): boolean {
     return this.bidsBySlot.get(slot)?.has(tupleKey(parentBlockHash, parentBlockRoot)) ?? false;
@@ -153,6 +155,10 @@ export class BidLedger {
     }
 
     record.wonBlockRoots.add(blockRoot);
+    // The block may be observed after the state it is part of was polled, that state accounts for the payment
+    if (this.settledSlot !== null && identity.slot <= this.settledSlot) {
+      record.paymentSettled = true;
+    }
     return toRecord(record);
   }
 
@@ -161,7 +167,7 @@ export class BidLedger {
     return record !== null && record.identity.blockHash === identity.blockHash && record.wonBlockRoots.has(blockRoot);
   }
 
-  /** Release a winning bid liability only after its payment is known to be reflected in Builder balance. */
+  /** Release a winning bid liability only after its payment is known to be reflected in the polled Builder state. */
   recordPaymentSettled(identity: BidIdentity): BidLedgerRecord | null {
     const record = this.getBid(identity.slot, identity.parentBlockHash, identity.parentBlockRoot);
     if (record === null || record.identity.blockHash !== identity.blockHash || record.wonBlockRoots.size === 0) {
@@ -218,10 +224,16 @@ export class BidLedger {
     }
   }
 
-  /** Marks won bids before the given slot as settled, by then their payment is reflected in the builder balance. */
-  settlePaymentsBefore(slot: Slot): void {
+  /**
+   * Marks the bids won up to `stateSlot` as settled, the slot of a builder state polled from the beacon node. That
+   * state accounts for the payment of every bid selected in its chain, as pending payment, pending withdrawal,
+   * debited from the balance or dropped. A bid won in a block that is not part of that chain has no payment in the
+   * state, it is settled as well as the block is not expected to become canonical.
+   */
+  settlePayments(stateSlot: Slot): void {
+    this.settledSlot = stateSlot;
     for (const [bidSlot, bidsForSlot] of this.bidsBySlot) {
-      if (bidSlot >= slot) {
+      if (bidSlot > stateSlot) {
         continue;
       }
 
@@ -293,7 +305,8 @@ export class BidLedger {
       }
 
       for (const [key, record] of bidsForSlot) {
-        if (record.wonBlockRoots.size === 0 || record.paymentSettled) {
+        // Won bids stay reserved until a poll settles their payment, a zero-value bid has no payment to reserve
+        if (record.wonBlockRoots.size === 0 || record.paymentSettled || record.valueGwei === 0) {
           bidsForSlot.delete(key);
           removed++;
         }

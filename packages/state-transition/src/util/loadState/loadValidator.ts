@@ -46,7 +46,8 @@ function getSameFields(
 }
 
 /**
- * Extract and deserialize validator effective balances from state bytes
+ * Extract and deserialize validator effective balances from state bytes,
+ * an index not in the validator registry has an effective balance of 0
  */
 export function getEffectiveBalancesFromStateBytes(
   config: ChainForkConfig,
@@ -68,11 +69,9 @@ export function getEffectiveBalancesFromStateBytes(
 
   for (const index of validatorIndices) {
     const validatorBytes = validatorsBytes.subarray(index * validatorSize, (index + 1) * validatorSize);
-    if (validatorBytes.byteLength === 0) {
-      throw Error(`Validator index ${index} out of range`);
-    }
-    const validator = validatorType.deserialize(validatorBytes);
-    effectiveBalances.push(validator.effectiveBalance);
+    effectiveBalances.push(
+      validatorBytes.byteLength === 0 ? 0 : validatorType.deserialize(validatorBytes).effectiveBalance
+    );
   }
 
   return effectiveBalances;

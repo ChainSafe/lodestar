@@ -107,7 +107,12 @@ export function toValidatorResponse(
   balance: number,
   currentEpoch: Epoch
 ): routes.beacon.ValidatorResponse {
-  return {index, status: getValidatorStatus(validator, currentEpoch), balance, validator};
+  return {
+    index,
+    status: getValidatorStatus(validator, balance, currentEpoch),
+    balance,
+    validator,
+  };
 }
 
 type StateBuilderIndexResponse =

@@ -347,7 +347,7 @@ test "spec metadata and negative fixtures reject malformed data and resource fai
 
 /// Negative consensus vectors must fail validation, not exhaust test infrastructure.
 /// Arithmetic and index errors remain consensus failures when processing invalid inputs.
-fn expectConsensusInvalid(err: anyerror) !void {
+pub fn expectConsensusInvalid(err: anyerror) !void {
     switch (err) {
         error.SkipZigTest,
         error.OutOfMemory,

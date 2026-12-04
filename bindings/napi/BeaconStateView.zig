@@ -801,8 +801,10 @@ pub fn getValidatorStatus(self: *BeaconStateView, index_arg: js.Number) !js.Stri
     var validator_view = try validators.get(index_value);
     var validator: ct.phase0.Validator.Type = undefined;
     try validator_view.toValue(allocator, &validator);
+    var balances = try cached_state.state.balances();
+    const balance = try balances.get(index_value);
 
-    const status = st.getValidatorStatus(&validator, current_epoch);
+    const status = st.getValidatorStatus(&validator, balance, current_epoch);
     return js.String.from(status.toString());
 }
 
@@ -873,11 +875,14 @@ pub fn getValidatorsByStatus(self: *BeaconStateView, statuses_set: js.Value, cur
 
     const validators = try cached_state.state.validatorsSlice(allocator);
     defer allocator.free(validators);
+    const balances = try cached_state.state.balancesSlice(allocator);
+    defer allocator.free(balances);
+    std.debug.assert(balances.len == validators.len);
 
     const result = try env.createArray();
     var out_idx: u32 = 0;
-    for (validators) |*validator| {
-        if (wanted.contains(st.getValidatorStatus(validator, current_epoch))) {
+    for (validators, balances) |*validator, balance| {
+        if (wanted.contains(st.getValidatorStatus(validator, balance, current_epoch))) {
             const v_napi = try sszValueToNapiValue(env, ct.phase0.Validator, validator);
             try result.setElement(out_idx, v_napi);
             out_idx += 1;

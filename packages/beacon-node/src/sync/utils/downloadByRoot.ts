@@ -111,15 +111,18 @@ export async function downloadByRoot({
   }
 
   if (isForkPostGloas(blockInput.forkName)) {
-    chain.seenPayloadEnvelopeInputCache.add({
-      blockRootHex: rootHex,
-      block: blockInput.getBlock() as SignedBeaconBlock<ForkPostGloas>,
-      forkName: blockInput.forkName,
-      sampledColumns: chain.custodyConfig.sampledColumns,
-      custodyColumns: chain.custodyConfig.custodyColumns,
-      seenTimestampSec: Date.now() / 1000,
-      source: PayloadEnvelopeInputSource.byRoot,
-    });
+    chain.seenPayloadEnvelopeInputCache.add(
+      {
+        blockRootHex: rootHex,
+        block: blockInput.getBlock() as SignedBeaconBlock<ForkPostGloas>,
+        forkName: blockInput.forkName,
+        sampledColumns: chain.custodyConfig.sampledColumns,
+        custodyColumns: chain.custodyConfig.custodyColumns,
+        seenTimestampSec: Date.now() / 1000,
+        source: PayloadEnvelopeInputSource.byRoot,
+      },
+      {unvalidated: true}
+    );
   }
 
   // Like range sync, download every sampled column, half of them only counts as available for reconstruction
