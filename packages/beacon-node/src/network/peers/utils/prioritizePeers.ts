@@ -162,7 +162,7 @@ export function prioritizePeers(
   syncnetQueries: SubnetDiscvQuery[];
   custodyGroupQueries: CustodyGroupQueries;
 } {
-  const {targetPeers, maxPeers} = opts;
+  const {targetPeers, maxPeers, outboundPeersRatio = OUTBOUND_PEERS_RATIO} = opts;
 
   let peersToConnect = 0;
   const peersToDisconnect = new MapDef<ExcessPeerDisconnectReason, PeerId[]>(() => []);
@@ -197,15 +197,15 @@ export function prioritizePeers(
 
   // Track the outbound peers invariant (we keep at least OUTBOUND_PEERS_RATIO outbound peers).
   // Report 0 when there are no peers so the gauge doesn't go stale at its last value.
-  if (metrics) {
-    let outboundPeerCount = 0;
-    for (const peer of connectedPeers) {
-      if (peer.direction === "outbound") {
-        outboundPeerCount++;
-      }
+  let outboundPeerCount = 0;
+  for (const peer of connectedPeers) {
+    if (peer.direction === "outbound") {
+      outboundPeerCount++;
     }
-    metrics.peerManager.outboundPeersRatio.set(connectedPeerCount > 0 ? outboundPeerCount / connectedPeerCount : 0);
   }
+  metrics?.peerManager.outboundPeersRatio.set(connectedPeerCount > 0 ? outboundPeerCount / connectedPeerCount : 0);
+
+  const outboundPeersTarget = Math.round(outboundPeersRatio * targetPeers);
 
   if (connectedPeerCount < targetPeers) {
     // Need more peers.
@@ -217,8 +217,14 @@ export function prioritizePeers(
       // Never attempt to connect more peers than maxPeers even considering a low chance of dial success
       maxPeers - connectedPeerCount
     );
-  } else if (connectedPeerCount > targetPeers) {
-    pruneExcessPeers(connectedPeers, dutiesByPeer, activeAttnets, peersToDisconnect, opts);
+  } else if (outboundPeerCount < outboundPeersTarget) {
+    // Inbound peers alone can keep us at target peers. The target uses targetPeers instead of the connected peer count
+    // so it never exceeds the outbound peers kept by pruneExcessPeers
+    peersToConnect = Math.min(outboundPeersTarget - outboundPeerCount, maxPeers - targetPeers);
+  }
+
+  if (connectedPeerCount > targetPeers) {
+    pruneExcessPeers(connectedPeers, dutiesByPeer, activeAttnets, peersToDisconnect, outboundPeerCount, opts);
   }
 
   return {
@@ -347,21 +353,15 @@ function pruneExcessPeers(
   dutiesByPeer: Map<PeerInfo, number>,
   activeAttnets: RequestedSubnet[],
   peersToDisconnect: MapDef<ExcessPeerDisconnectReason, PeerId[]>,
+  outboundPeers: number,
   opts: PrioritizePeersOpts
 ): void {
   const {targetPeers, targetSubnetPeers = TARGET_SUBNET_PEERS, outboundPeersRatio = OUTBOUND_PEERS_RATIO} = opts;
   const connectedPeerCount = connectedPeers.length;
   const outboundPeersTarget = Math.round(outboundPeersRatio * connectedPeerCount);
 
-  // Count outbound peers
-  let outboundPeers = 0;
-  for (const peer of connectedPeers) {
-    if (peer.direction === "outbound") {
-      outboundPeers++;
-    }
-  }
-
   let outboundPeersEligibleForPruning = 0;
+  const outboundPeersToKeep = new Set<PeerInfo>();
 
   const sortedPeers = sortPeersToPrune(connectedPeers, dutiesByPeer);
 
@@ -373,6 +373,16 @@ function pruneExcessPeers(
         return false;
       }
 
+      // outbound peers up to OUTBOUND_PEER_RATIO sorted by highest score and not eligible for pruning
+      if (peer.direction === "outbound") {
+        if (outboundPeers - outboundPeersEligibleForPruning > outboundPeersTarget) {
+          outboundPeersEligibleForPruning++;
+        } else {
+          outboundPeersToKeep.add(peer);
+          return false;
+        }
+      }
+
       // Peers with duties are not eligible for pruning
       if ((dutiesByPeer.get(peer) ?? 0) > 0) {
         return false;
@@ -381,15 +391,6 @@ function pruneExcessPeers(
       // Peers far ahead when we're starved for data are not eligible for pruning
       if (opts.starved && peer.statusScore === StatusScore.FAR_AHEAD) {
         return false;
-      }
-
-      // outbound peers up to OUTBOUND_PEER_RATIO sorted by highest score and not eligible for pruning
-      if (peer.direction === "outbound") {
-        if (outboundPeers - outboundPeersEligibleForPruning > outboundPeersTarget) {
-          outboundPeersEligibleForPruning++;
-        } else {
-          return false;
-        }
       }
 
       return true;
@@ -467,7 +468,8 @@ function pruneExcessPeers(
         syncCommitteePeerCount,
         peersOnMostGroupedSubnet,
         targetSubnetPeers,
-        activeAttnets
+        activeAttnets,
+        outboundPeersToKeep
       );
 
       // If we have successfully found a candidate peer to prune, prune it,
@@ -496,12 +498,14 @@ function pruneExcessPeers(
     // otherwise we'll not able to accept new peer connection to consider better peers
     // see https://github.com/ChainSafe/lodestar/issues/5198
     const remainingPeersToDisconnect: PeerId[] = [];
-    for (const {id, direct} of sortedPeers) {
+    for (const peer of sortedPeers) {
+      const {id, direct} = peer;
       if (peersToDisconnectCount >= peersToDisconnectTarget) {
         break;
       }
       if (
         direct ||
+        outboundPeersToKeep.has(peer) ||
         noLongLivedSubnetPeersToDisconnect.includes(id) ||
         badScorePeersToDisconnect.includes(id) ||
         tooGroupedPeersToDisconnect.includes(id)
@@ -572,12 +576,13 @@ function findPeerToRemove(
   syncCommitteePeerCount: Map<number, number>,
   peersOnMostGroupedSubnet: PeerInfo[],
   targetSubnetPeers: number,
-  activeAttnets: RequestedSubnet[]
+  activeAttnets: RequestedSubnet[],
+  outboundPeersToKeep: Set<PeerInfo>
 ): PeerInfo | null {
   const peersOnSubnet = sortBy(peersOnMostGroupedSubnet, (peer) => peer.attnetsTrueBitIndices.length);
   let removedPeer: PeerInfo | null = null;
   for (const candidatePeer of peersOnSubnet) {
-    if (candidatePeer.direct) {
+    if (candidatePeer.direct || outboundPeersToKeep.has(candidatePeer)) {
       continue;
     }
 
