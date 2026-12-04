@@ -4,6 +4,7 @@ import {SlashingProtectionBlock} from "../types.js";
 import {ZERO_ROOT, isEqualNonZeroRoot, isEqualRoot} from "../utils.js";
 import {BlockBySlotRepository} from "./blockBySlotRepository.js";
 import {InvalidBlockError, InvalidBlockErrorCode} from "./errors.js";
+
 export {BlockBySlotRepository, InvalidBlockError, InvalidBlockErrorCode};
 
 enum SafeStatus {
@@ -104,9 +105,14 @@ export class SlashingProtectionBlockService {
       if (previous !== undefined) {
         await previous;
       }
+      // Skip blocks below the lowest recorded slot, they would lower the slot lower bound
+      const minBlock = await this.blockBySlot.getFirst(pubkey);
       // Never replace a recorded block with a different signing root, a zero root refuses any block at that slot
       const blocksBySlot = new Map<Slot, SlashingProtectionBlock>();
       for (const block of blocks) {
+        if (minBlock !== null && block.slot < minBlock.slot) {
+          continue;
+        }
         const prevBlock = blocksBySlot.get(block.slot) ?? (await this.blockBySlot.get(pubkey, block.slot));
         if (prevBlock === null || isEqualRoot(prevBlock.signingRoot, block.signingRoot)) {
           blocksBySlot.set(block.slot, block);

@@ -219,9 +219,12 @@ export const testData: GenericServerTestCases<Endpoints> = {
     },
   },
   postStateValidatorIdentities: {
-    args: {stateId: "head", validatorIds: [1300]},
+    args: {stateId: "head", validatorIds: [1300, 1301]},
     res: {
-      data: [{index: 1300, pubkey: ssz.BLSPubkey.defaultValue(), activationEpoch: 1}],
+      data: [
+        {index: 1300, pubkey: ssz.BLSPubkey.defaultValue(), activationEpoch: 1},
+        {index: 1301, pubkey: ssz.BLSPubkey.defaultValue(), activationEpoch: Infinity},
+      ],
       meta: {executionOptimistic: true, finalized: false},
     },
   },
@@ -331,10 +334,10 @@ export const testData: GenericServerTestCases<Endpoints> = {
         totalRewards: [
           {
             head: 0,
-            target: 10,
-            source: 20,
+            target: -10,
+            source: -20,
             inclusionDelay: 30,
-            inactivity: 40,
+            inactivity: -40,
             validatorIndex: 50,
           },
         ],
@@ -344,7 +347,7 @@ export const testData: GenericServerTestCases<Endpoints> = {
   },
   getSyncCommitteeRewards: {
     args: {blockId: "head", validatorIds: [1300]},
-    res: {data: [{validatorIndex: 1300, reward}], meta: {executionOptimistic: true, finalized: false}},
+    res: {data: [{validatorIndex: 1300, reward: -reward}], meta: {executionOptimistic: true, finalized: false}},
   },
 
   // -

@@ -12,7 +12,11 @@ import {
   isForkPostElectra,
   isForkPostGloas,
 } from "@lodestar/params";
-import {computeTimeAtSlot, signedBlockToSignedHeader} from "@lodestar/state-transition";
+import {
+  computeTimeAtSlot,
+  getBlockHeaderProposerSignatureSetByHeaderSlot,
+  signedBlockToSignedHeader,
+} from "@lodestar/state-transition";
 import {
   Root,
   RootHex,
@@ -21,11 +25,11 @@ import {
   Slot,
   SubnetID,
   UintNum64,
-  deneb,
   fulu,
   gloas,
   isGloasBeaconBlock,
   isGloasDataColumnSidecar,
+  phase0,
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
@@ -39,13 +43,11 @@ import {
 } from "../../chain/blocks/blockInput/index.js";
 import {PayloadError, PayloadErrorCode} from "../../chain/blocks/importExecutionPayload.js";
 import {PayloadEnvelopeInput, PayloadEnvelopeInputSource} from "../../chain/blocks/payloadEnvelopeInput/index.js";
-import {BlobSidecarValidation, InclusionListSource} from "../../chain/blocks/types.js";
+import {InclusionListSource} from "../../chain/blocks/types.js";
 import {ChainEvent} from "../../chain/emitter.js";
 import {
   AttestationError,
   AttestationErrorCode,
-  BlobSidecarErrorCode,
-  BlobSidecarGossipError,
   BlockError,
   BlockErrorCode,
   BlockGossipError,
@@ -60,13 +62,15 @@ import {
   SyncCommitteeError,
 } from "../../chain/errors/index.js";
 import {IBeaconChain} from "../../chain/interface.js";
-import {validateGossipBlobSidecar} from "../../chain/validation/blobSidecar.js";
 import {
   validateGossipFuluDataColumnSidecar,
   validateGossipGloasDataColumnSidecar,
 } from "../../chain/validation/dataColumnSidecar.js";
 import {validateGossipExecutionPayloadBid} from "../../chain/validation/executionPayloadBid.js";
-import {validateGossipExecutionPayloadEnvelope} from "../../chain/validation/executionPayloadEnvelope.js";
+import {
+  validateGossipExecutionPayloadEnvelope,
+  validateGossipExecutionPayloadEnvelopeSerialized,
+} from "../../chain/validation/executionPayloadEnvelope.js";
 import {InclusionListValidationResult, validateGossipInclusionList} from "../../chain/validation/inclusionList.js";
 import {
   AggregateAndProofValidationResult,
@@ -89,9 +93,8 @@ import {validateGossipPayloadAttestationMessage} from "../../chain/validation/pa
 import {validateGossipProposerPreferences} from "../../chain/validation/proposerPreferences.js";
 import {OpSource} from "../../chain/validatorMonitor.js";
 import {Metrics} from "../../metrics/index.js";
-import {kzgCommitmentToVersionedHash} from "../../util/blobs.js";
 import {getBlobKzgCommitments, getDataColumnSidecarSlot} from "../../util/dataColumns.js";
-import {callInNextEventLoop} from "../../util/eventLoop.js";
+import {callAfterIO, callInNextEventLoop} from "../../util/eventLoop.js";
 import {INetworkCore} from "../core/index.js";
 import {NetworkEventBus} from "../events.js";
 import {
@@ -185,7 +188,8 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
     blockRootHex: RootHex,
     fork: ForkName,
     peerIdStr: string,
-    seenTimestampSec: number
+    seenTimestampSec: number,
+    opts?: {unvalidated?: boolean}
   ): BlockInput {
     const blockInput = chain.seenBlockInputCache.getByBlock({
       block: signedBlock,
@@ -198,15 +202,18 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
     // Also seed the payload-envelope cache, so we have PayloadEnvelopeInput even through "PARENT_BLOCK_UNKNOWN" error
     // see https://github.com/ChainSafe/lodestar/issues/9475
     if (isForkPostGloas(fork)) {
-      chain.seenPayloadEnvelopeInputCache.add({
-        blockRootHex,
-        block: signedBlock as SignedBeaconBlock<ForkPostGloas>,
-        forkName: fork,
-        sampledColumns: chain.custodyConfig.sampledColumns,
-        custodyColumns: chain.custodyConfig.custodyColumns,
-        seenTimestampSec,
-        source: PayloadEnvelopeInputSource.gossip,
-      });
+      chain.seenPayloadEnvelopeInputCache.add(
+        {
+          blockRootHex,
+          block: signedBlock as SignedBeaconBlock<ForkPostGloas>,
+          forkName: fork,
+          sampledColumns: chain.custodyConfig.sampledColumns,
+          custodyColumns: chain.custodyConfig.custodyColumns,
+          seenTimestampSec,
+          source: PayloadEnvelopeInputSource.gossip,
+        },
+        opts
+      );
     }
 
     return blockInput;
@@ -271,6 +278,16 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
           // The block is retained for unknown parent sync without full validation. Authenticate it first, this
           // does not need the parent state
           const proposerIndex = signedBlock.message.proposerIndex;
+          // An active proposer missing from the cache comes from a branch that finalized validators this node never
+          // processed, range sync recovers that branch from peer status
+          if (proposerIndex >= chain.pubkeyCache.size) {
+            throw new BlockGossipError(GossipAction.REJECT, {
+              code: BlockErrorCode.UNKNOWN_PROPOSER,
+              slot,
+              root: blockRootHex,
+              proposerIndex,
+            });
+          }
           await verifyBlockProposerSignature(chain, signedBlock, blockRootHex);
           chain.seenBlockProposers.observeBlockRoot(
             slot,
@@ -292,7 +309,9 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
           }
           chain.seenBlockProposers.add(slot, proposerIndex, blockRootHex);
 
-          const blockInput = cacheSignatureVerifiedBlock(signedBlock, blockRootHex, fork, peerIdStr, seenTimestampSec);
+          const blockInput = cacheSignatureVerifiedBlock(signedBlock, blockRootHex, fork, peerIdStr, seenTimestampSec, {
+            unvalidated: true,
+          });
           chain.emitter.emit(ChainEvent.blockUnknownParent, {
             blockInput,
             peer: peerIdStr,
@@ -319,90 +338,6 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       if (chain.seenBlockProposers.isEquivocating(slot, proposerIndex)) {
         chain.processProposerEquivocation(slot, proposerIndex);
       }
-    }
-  }
-
-  async function validateBeaconBlob(
-    blobSidecar: deneb.BlobSidecar,
-    subnet: SubnetID,
-    peerIdStr: string,
-    seenTimestampSec: number
-  ): Promise<BlockInput> {
-    const blobBlockHeader = blobSidecar.signedBlockHeader.message;
-    const slot = blobBlockHeader.slot;
-    const fork = config.getForkName(slot);
-    const blockRootHex = toRootHex(ssz.phase0.BeaconBlockHeader.hashTreeRoot(blobBlockHeader));
-
-    const delaySec = chain.clock.secFromSlot(slot, seenTimestampSec);
-    const recvToValLatency = Date.now() / 1000 - seenTimestampSec;
-
-    try {
-      await validateGossipBlobSidecar(fork, chain, blobSidecar, subnet);
-      const blockInput = chain.seenBlockInputCache.getByBlob({
-        blockRootHex,
-        blobSidecar,
-        source: BlockInputSource.gossip,
-        seenTimestampSec,
-        peerIdStr,
-      });
-      const recvToValidation = Date.now() / 1000 - seenTimestampSec;
-      const validationTime = recvToValidation - recvToValLatency;
-
-      metrics?.gossipBlob.recvToValidation.observe(recvToValidation);
-      metrics?.gossipBlob.validationTime.observe(validationTime);
-
-      if (chain.emitter.listenerCount(routes.events.EventType.blobSidecar)) {
-        let versionedHash: Uint8Array;
-        if (blockInput.hasBlock()) {
-          // if block hasn't arrived yet then this will throw and need to calculate the versionedHash as a 1-off
-          versionedHash = blockInput.getVersionedHashes()[blobSidecar.index];
-        } else {
-          versionedHash = kzgCommitmentToVersionedHash(blobSidecar.kzgCommitment);
-        }
-        chain.emitter.emit(routes.events.EventType.blobSidecar, {
-          blockRoot: blockRootHex,
-          slot,
-          index: blobSidecar.index,
-          kzgCommitment: toHex(blobSidecar.kzgCommitment),
-          versionedHash: toHex(versionedHash),
-        });
-      }
-
-      logger.debug("Received gossip blob", {
-        ...blockInput.getLogMeta(),
-        currentSlot: chain.clock.currentSlot,
-        peerId: peerIdStr,
-        delaySec,
-        subnet,
-        recvToValLatency,
-        recvToValidation,
-        validationTime,
-      });
-
-      return blockInput;
-    } catch (e) {
-      if (e instanceof BlobSidecarGossipError) {
-        // Don't trigger this yet if full block and blobs haven't arrived yet
-        if (e.type.code === BlobSidecarErrorCode.PARENT_UNKNOWN) {
-          logger.debug("Gossip blob has error", {slot, root: blockRootHex, code: e.type.code});
-          // no need to trigger `unknownBlockParent` event here, as we already did it in `validateBeaconBlock()`
-          //
-          // TODO(fulu): is this note above correct? Could have random blob that we see that could trigger
-          //        unknownBlockSync.  And duplicate addition of a block will be deduplicated by the
-          //        BlockInputSync event handler. Check this!!
-          // events.emit(NetworkEvent.unknownBlockParent, {blockInput, peer: peerIdStr});
-        }
-
-        if (e.action === GossipAction.REJECT) {
-          chain.persistInvalidSszValue(
-            ssz.deneb.BlobSidecar,
-            blobSidecar,
-            `gossip_reject_slot_${slot}_index_${blobSidecar.index}`
-          );
-        }
-      }
-
-      throw e;
     }
   }
 
@@ -450,6 +385,28 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       }
     }
 
+    // The block input may have been pruned before the block was imported
+    if (
+      chain.seenDataColumnSidecars.isKnown(
+        slot,
+        dataColumnBlockHeader.proposerIndex,
+        dataColumnSidecar.index,
+        blockRootHex
+      )
+    ) {
+      metrics?.peerDas.dataColumnSidecarProcessingSkip.inc();
+      throw new DataColumnSidecarGossipError(GossipAction.IGNORE, {
+        code: DataColumnSidecarErrorCode.ALREADY_KNOWN,
+        columnIndex: dataColumnSidecar.index,
+        slot,
+      });
+    }
+
+    if (isRepeatColumnProposal(chain, dataColumnSidecar, blockRootHex)) {
+      await observeRepeatColumnProposal(chain, dataColumnSidecar, blockRootHex);
+      throw repeatColumnProposalError(dataColumnSidecar, blockRootHex);
+    }
+
     const verificationTimer = metrics?.peerDas.dataColumnSidecarGossipVerificationTime.startTimer();
 
     const delaySec = chain.clock.secFromSlot(slot, seenTimestampSec);
@@ -458,6 +415,17 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
 
     try {
       await validateGossipFuluDataColumnSidecar(chain, dataColumnSidecar, gossipSubnet, metrics);
+      observeColumnBlockHeader(chain, dataColumnSidecar.signedBlockHeader, blockRootHex);
+      // Another block root may have been seen for the same tuple while validating
+      if (isRepeatColumnProposal(chain, dataColumnSidecar, blockRootHex)) {
+        throw repeatColumnProposalError(dataColumnSidecar, blockRootHex);
+      }
+      chain.seenDataColumnSidecars.add(
+        slot,
+        dataColumnBlockHeader.proposerIndex,
+        dataColumnSidecar.index,
+        blockRootHex
+      );
       const blockInput = chain.seenBlockInputCache.getByColumn({
         blockRootHex,
         columnSidecar: dataColumnSidecar,
@@ -651,7 +619,8 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
     const delaySec = seenTimestampSec - computeTimeAtSlot(config, slot, chain.genesisTime);
     metrics?.gossipBlock.elapsedTimeTillReceived.observe({source: OpSource.gossip}, delaySec);
     chain.validatorMonitor?.registerBeaconBlock(OpSource.gossip, delaySec, signedBlock.message);
-    if (!blockInput.hasBlockAndAllData()) {
+    const missingData = !blockInput.hasBlockAndAllData();
+    if (missingData) {
       chain.logger.debug("Received gossip block, attempting fetch of unavailable data", blockInput.getLogMeta());
       // The data is not yet fully available, immediately trigger an aggressive pull via unknown block sync
       chain.emitter.emit(ChainEvent.incompleteBlockInput, {
@@ -676,8 +645,6 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         ignoreIfKnown: true,
         // proposer signature already checked in validateBeaconBlock()
         validProposerSignature: true,
-        // blobSidecars already checked in validateGossipBlobSidecars()
-        validBlobSidecars: BlobSidecarValidation.Individual,
         // It's critical to keep a good number of mesh peers.
         // To do that, the Gossip Job Wait Time should be consistently <3s to avoid the behavior penalties in gossip
         // Gossip Job Wait Time depends on the BLS Job Wait Time
@@ -705,10 +672,8 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
 
           // Immediately attempt fetch of data columns from execution engine as the bid contains kzg commitments
           // which is all the information we need so there is no reason to delay until execution payload arrives
-          // TODO GLOAS: If we want EL retries after this initial attempt, add an explicit retry policy here
-          // (for example later in the slot). Do not couple retries to incoming gossip columns.
-          // Columns fetched here feed payloadInput.addColumn, which resolves waitForAllData for any
-          // in-flight importExecutionPayload. No processExecutionPayload trigger needed from this path.
+          // Columns fetched here feed payloadInput.addColumn, which resolves the waitForAllData of a
+          // pending payload import. No processExecutionPayload trigger needed from this path.
           chain.getBlobsTracker.triggerGetBlobs(payloadInput);
         }
       })
@@ -748,8 +713,13 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         }
         metrics?.gossipBlock.processBlockErrors.inc({error: e instanceof BlockError ? e.type.code : "NOT_BLOCK_ERROR"});
         logger[logLevel]("Error processing block", {slot, root: blockInput.blockRootHex, peer: peerIdStr}, e as Error);
-        // TODO(fulu): Revisit when we prune block inputs
-        chain.seenBlockInputCache.prune(blockInput.blockRootHex);
+        // BlockInputSync retries the import of a block with missing data from this same BlockInput, pruning it here
+        // would put later gossip columns into a new BlockInput that is never imported. The entry is released once the
+        // block is persisted, BlockInputSync removes it, on finalization or by the cache size limit
+        if (!missingData) {
+          // TODO(fulu): Revisit when we prune block inputs
+          chain.seenBlockInputCache.prune(blockInput.blockRootHex);
+        }
       });
   }
 
@@ -765,8 +735,8 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       const signedBlock = sszDeserialize(topic, serializedData);
       try {
         const blockInput = await validateBeaconBlock(signedBlock, topic.boundary.fork, peerIdStr, seenTimestampSec);
-        // Handler - deferred to next event loop so the validation result propagates first
-        callInNextEventLoop(() => {
+        // Runs after the validation result is reported
+        callAfterIO(() => {
           try {
             chain.serializedCache.set(signedBlock, serializedData);
             handleValidBeaconBlock(blockInput, peerIdStr, seenTimestampSec);
@@ -787,7 +757,12 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
           e.type.code === BlockErrorCode.REPEAT_PROPOSAL &&
           // Only a signature-verified sibling recorded in the seen cache is imported. The cache holds at most two
           // roots per proposer and slot, which bounds full imports over gossip to one alternate
-          chain.seenBlockProposers.hasBlockRoot(signedBlock.message.slot, e.type.proposerIndex, e.type.root) &&
+          chain.seenBlockProposers.hasBlockSignature(
+            signedBlock.message.slot,
+            e.type.proposerIndex,
+            e.type.root,
+            signedBlock.signature
+          ) &&
           // A sibling with an unknown parent cannot be imported, sync fetches it if its branch becomes relevant
           chain.forkChoice.getBlockHexDefaultStatus(toRootHex(signedBlock.message.parentRoot)) !== null &&
           (!isGloasBeaconBlock(signedBlock.message) ||
@@ -801,7 +776,8 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
             e.type.root,
             topic.boundary.fork,
             peerIdStr,
-            seenTimestampSec
+            seenTimestampSec,
+            {unvalidated: false}
           );
           // We're returning IGNORE (thrown below), so this block is not forwarded to peers. Unlike the
           // happy path there is no rush to forward, so we don't need to wrap in callInNextEventLoop.
@@ -813,57 +789,6 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         // rethrow so gossipValidatorFn maps IGNORE -> TopicValidatorResult.Ignore (message not forwarded)
         throw e;
       }
-    },
-
-    [GossipType.blob_sidecar]: async ({
-      gossipData,
-      topic,
-      peerIdStr,
-      seenTimestampSec,
-    }: GossipHandlerParamGeneric<GossipType.blob_sidecar>) => {
-      const {serializedData} = gossipData;
-      const blobSidecar = sszDeserialize(topic, serializedData);
-      const blobSlot = blobSidecar.signedBlockHeader.message.slot;
-      const index = blobSidecar.index;
-
-      if (config.getForkSeq(blobSlot) < ForkSeq.deneb) {
-        throw new GossipActionError(GossipAction.REJECT, {code: "PRE_DENEB_BLOCK"});
-      }
-      const blockInput = await validateBeaconBlob(blobSidecar, topic.subnet, peerIdStr, seenTimestampSec);
-      // Handler - deferred to next event loop so the validation result propagates first
-      callInNextEventLoop(() => {
-        try {
-          chain.serializedCache.set(blobSidecar, serializedData);
-          if (!blockInput.hasBlockAndAllData()) {
-            const cutoffTimeMs = getCutoffTimeMs(chain, blobSlot, BLOCK_AVAILABILITY_CUTOFF_MS);
-            chain.logger.debug("Received gossip blob, waiting for full data availability", {
-              msToWait: cutoffTimeMs,
-              blobIndex: index,
-              ...blockInput.getLogMeta(),
-            });
-            blockInput.waitForAllData(cutoffTimeMs).catch((_e) => {
-              chain.logger.debug(
-                "Waited for data after receiving gossip blob. Cut-off reached so attempting to fetch remainder of BlockInput",
-                {
-                  blobIndex: index,
-                  ...blockInput.getLogMeta(),
-                }
-              );
-              chain.emitter.emit(ChainEvent.incompleteBlockInput, {
-                blockInput,
-                peer: peerIdStr,
-                source: BlockInputSource.gossip,
-              });
-            });
-          }
-        } catch (e) {
-          logger.debug(
-            "Error handling gossip blob",
-            {slot: blobSlot, root: blockInput.blockRootHex, index},
-            e as Error
-          );
-        }
-      });
     },
 
     [GossipType.data_column_sidecar]: async ({
@@ -929,7 +854,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
             }
 
             // NOTE: we do NOT call chain.processExecutionPayload here. That is triggered only by
-            // envelope arrival (gossip or API). An in-flight importExecutionPayload is awaiting
+            // envelope arrival (gossip or API). A pending payload import is awaiting
             // payloadInput.waitForAllData(); addColumn above will resolve it once hasAllData flips.
 
             scheduleIncompletePayloadEnvelope(payloadInput, peerIdStr);
@@ -1278,6 +1203,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       seenTimestampSec,
     }: GossipHandlerParamGeneric<GossipType.execution_payload>) => {
       const {serializedData} = gossipData;
+      validateGossipExecutionPayloadEnvelopeSerialized(chain, serializedData);
       const signedEnvelope = sszDeserialize(topic, serializedData);
       const envelope = signedEnvelope.message;
 
@@ -1330,18 +1256,22 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         });
       }
 
+      // Add the envelope in the same tick as validation, otherwise a by-root download that completes
+      // before the next event loop sees no envelope, validates it again and adds it first
+      if (!payloadInput.hasPayloadEnvelope()) {
+        chain.serializedCache.set(signedEnvelope, serializedData);
+
+        payloadInput.addPayloadEnvelope({
+          envelope: signedEnvelope,
+          source: PayloadEnvelopeInputSource.gossip,
+          seenTimestampSec,
+          peerIdStr,
+        });
+      }
+
       // Handler - deferred to next event loop so the validation result propagates first
       callInNextEventLoop(() => {
         try {
-          chain.serializedCache.set(signedEnvelope, serializedData);
-
-          payloadInput.addPayloadEnvelope({
-            envelope: signedEnvelope,
-            source: PayloadEnvelopeInputSource.gossip,
-            seenTimestampSec,
-            peerIdStr,
-          });
-
           scheduleIncompletePayloadEnvelope(payloadInput, peerIdStr);
 
           chain.emitter.emit(routes.events.EventType.executionPayloadGossip, {
@@ -1351,7 +1281,9 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
             blockRoot: blockRootHex,
           });
 
-          chain.processExecutionPayload(payloadInput, {validSignature: true}).catch((e) => {
+          // Signature is verified above only for this envelope, one added by another source is verified at import
+          const validSignature = payloadInput.getPayloadEnvelope() === signedEnvelope;
+          chain.processExecutionPayload(payloadInput, {validSignature}).catch((e) => {
             // Adjust verbosity based on error type
             let logLevel: LogLevel;
 
@@ -1369,11 +1301,17 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
                   // Errors might indicate an issue with our node or the connected EL client
                   logLevel = LogLevel.error;
                   break;
-                // INVALID_SIGNATURE should not happen, signature is verified during gossip validation
+                case PayloadErrorCode.BLOCK_EXECUTION_INVALID:
+                  logLevel = LogLevel.warn;
+                  break;
+                // INVALID_SIGNATURE only happens for an envelope added by another source
                 case PayloadErrorCode.INVALID_SIGNATURE:
                 case PayloadErrorCode.ENVELOPE_VERIFICATION_ERROR:
                 case PayloadErrorCode.EXECUTION_ENGINE_INVALID:
-                  core.reportPeer(peerIdStr, PeerAction.LowToleranceError, "BadGossipPayload");
+                  // Penalize only when the stored envelope is the one this peer sent, not one added by another source
+                  if (validSignature) {
+                    core.reportPeer(peerIdStr, PeerAction.LowToleranceError, "BadGossipPayload");
+                  }
                   // The builder may have signed another envelope that is valid, keeping this one would make
                   // by-root and range sync reuse it and never import the payload
                   chain.seenPayloadEnvelopeInputCache.removeInvalid(payloadInput);
@@ -1413,29 +1351,37 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         try {
           const delaySec = chain.clock.secFromSlot(payloadAttestationMessage.data.slot, seenTimestampSec);
           metrics?.gossipPayloadAttestationMessage.elapsedTimeTillReceived.observe({source: OpSource.gossip}, delaySec);
-          const nextSlotProposer = chain.getHeadState().getBeaconProposer(payloadAttestationMessage.data.slot + 1);
-          const isNextSlotProposer = chain.beaconProposerCache.has(nextSlotProposer);
-
-          if (isNextSlotProposer) {
-            try {
+          try {
+            const nextSlotProposer = chain.getHeadState().getBeaconProposer(payloadAttestationMessage.data.slot + 1);
+            if (chain.beaconProposerCache.has(nextSlotProposer)) {
               const insertOutcome = chain.payloadAttestationPool.add(
                 payloadAttestationMessage,
                 validationResult.attDataRootHex,
                 validationResult.validatorCommitteeIndices
               );
               metrics?.opPool.payloadAttestationPool.gossipInsertOutcome.inc({insertOutcome});
-            } catch (e) {
-              logger.debug("Error adding to payloadAttestation pool", {}, e as Error);
             }
+          } catch (e) {
+            logger.debug(
+              "Error adding to payloadAttestation pool",
+              {
+                slot: payloadAttestationMessage.data.slot,
+                root: toRootHex(payloadAttestationMessage.data.beaconBlockRoot),
+              },
+              e as Error
+            );
           }
 
-          chain.forkChoice.notifyPtcMessages(
-            toRootHex(payloadAttestationMessage.data.beaconBlockRoot),
-            payloadAttestationMessage.data.slot,
-            validationResult.validatorCommitteeIndices,
-            payloadAttestationMessage.data.payloadPresent,
-            payloadAttestationMessage.data.blobDataAvailable
-          );
+          // Gossip accepts adjacent slots within the clock disparity but fork choice only counts the current slot
+          if (payloadAttestationMessage.data.slot === chain.clock.currentSlot) {
+            chain.forkChoice.notifyPtcMessages(
+              toRootHex(payloadAttestationMessage.data.beaconBlockRoot),
+              payloadAttestationMessage.data.slot,
+              validationResult.validatorCommitteeIndices,
+              payloadAttestationMessage.data.payloadPresent,
+              payloadAttestationMessage.data.blobDataAvailable
+            );
+          }
 
           chain.emitter.emit(routes.events.EventType.payloadAttestationMessage, {
             version: config.getForkName(payloadAttestationMessage.data.slot),
@@ -1550,12 +1496,11 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         try {
           metrics?.inclusionListsValid.inc({source: InclusionListSource.gossip});
           metrics?.inclusionListsValidSize.inc(totalBytes);
-          // Timely only if received within its own slot before the deadline, so a list for the next slot that
-          // passed validation under clock disparity is untimely. Late lists are still stored, marked untimely
+          // A list received before its slot is timely, the spec delays it until the slot starts. Only gossip
+          // validation bounds how early a list can be. Late lists are still stored, marked untimely
           const secFromSlot = chain.clock.secFromSlot(slot, seenTimestampSec);
           metrics?.inclusionListArrivalTime.observe(secFromSlot);
-          const isTimely =
-            secFromSlot >= 0 && secFromSlot * 1000 < config.getInclusionListDueMs(config.getForkName(slot));
+          const isTimely = secFromSlot * 1000 < config.getInclusionListDueMs(config.getForkName(slot));
 
           const insertOutcome = chain.inclusionListStore.process(signedInclusionList, committeeIndices, isTimely);
           metrics?.inclusionListStore.insertOutcome.inc({insertOutcome});
@@ -1648,6 +1593,32 @@ function getBatchHandlers(modules: ValidatorFnsModules, options: GossipHandlerOp
               logger.debug("Error adding gossip unaggregated attestation to pool", {subnet}, e as Error);
             }
 
+            // Collected only for vote slots that an upcoming block of a connected validator can include
+            if (isForkPostElectra(fork) && chain.proposerTracker.shouldCollect(indexedAttestation.data.slot)) {
+              try {
+                const insertOutcome = chain.singleAttestationPool.add(
+                  attestation as SingleAttestation<ForkPostElectra>,
+                  attDataRootHex,
+                  validatorCommitteeIndex,
+                  committeeSize
+                );
+                metrics?.opPool.singleAttestationPool.gossipInsertOutcome.inc({insertOutcome});
+              } catch (e) {
+                logger.debug(
+                  "Error adding gossip single attestation to pool",
+                  {
+                    slot: indexedAttestation.data.slot,
+                    committeeIndex,
+                    validatorCommitteeIndex,
+                    validatorIndex: (attestation as SingleAttestation<ForkPostElectra>).attesterIndex,
+                    subnet,
+                    attDataRoot: attDataRootHex,
+                  },
+                  e as Error
+                );
+              }
+            }
+
             // Separate boundary: a pool insertion error above must not skip the fork-choice vote
             if (!options.dontSendGossipAttestationsToForkchoice) {
               try {
@@ -1734,4 +1705,65 @@ function getCutoffTimeMs(
     computeTimeAtSlot(chain.config, blockSlot, chain.genesisTime) * 1000 + cutoffMsFromSlotStart - Date.now(),
     0
   );
+}
+
+/**
+ * [IGNORE] The sidecar is the first sidecar for the tuple (block_header.slot, block_header.proposer_index, sidecar.index)
+ * with valid header signature, sidecar inclusion proof, and kzg proof
+ */
+function isRepeatColumnProposal(
+  chain: IBeaconChain,
+  dataColumnSidecar: fulu.DataColumnSidecar,
+  blockRootHex: RootHex
+): boolean {
+  const {slot, proposerIndex} = dataColumnSidecar.signedBlockHeader.message;
+  return chain.seenDataColumnSidecars.isRepeatProposal(slot, proposerIndex, dataColumnSidecar.index, blockRootHex);
+}
+
+function repeatColumnProposalError(
+  dataColumnSidecar: fulu.DataColumnSidecar,
+  blockRootHex: RootHex
+): DataColumnSidecarGossipError {
+  const {slot, proposerIndex} = dataColumnSidecar.signedBlockHeader.message;
+  return new DataColumnSidecarGossipError(GossipAction.IGNORE, {
+    code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL,
+    slot,
+    proposerIndex,
+    columnIndex: dataColumnSidecar.index,
+    root: blockRootHex,
+  });
+}
+
+function observeColumnBlockHeader(
+  chain: IBeaconChain,
+  signedBlockHeader: phase0.SignedBeaconBlockHeader,
+  blockRootHex: RootHex
+): void {
+  const {slot, proposerIndex} = signedBlockHeader.message;
+  chain.seenBlockProposers.observeBlockRoot(slot, proposerIndex, blockRootHex, signedBlockHeader);
+  if (chain.seenBlockProposers.isEquivocating(slot, proposerIndex)) {
+    chain.processProposerEquivocation(slot, proposerIndex);
+  }
+}
+
+async function observeRepeatColumnProposal(
+  chain: IBeaconChain,
+  dataColumnSidecar: fulu.DataColumnSidecar,
+  blockRootHex: RootHex
+): Promise<void> {
+  const {signedBlockHeader} = dataColumnSidecar;
+  const {slot, proposerIndex} = signedBlockHeader.message;
+  // Only needed as slashing evidence, so verify at most one conflicting header per slot and proposer
+  if (
+    chain.seenBlockProposers.hasBlockRoot(slot, proposerIndex, blockRootHex) ||
+    chain.seenBlockProposers.isEquivocating(slot, proposerIndex) ||
+    !chain.seenDataColumnSidecars.markEvidenceCheck(slot, proposerIndex)
+  ) {
+    return;
+  }
+
+  const signatureSet = getBlockHeaderProposerSignatureSetByHeaderSlot(chain.config, signedBlockHeader);
+  if (await chain.bls.verifySignatureSets([signatureSet])) {
+    observeColumnBlockHeader(chain, signedBlockHeader, blockRootHex);
+  }
 }

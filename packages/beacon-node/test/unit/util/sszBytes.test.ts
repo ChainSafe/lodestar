@@ -1,5 +1,5 @@
 import {describe, expect, it} from "vitest";
-import {BitArray} from "@chainsafe/ssz";
+import {BitArray, SerializedList} from "@chainsafe/ssz";
 import {createChainForkConfig} from "@lodestar/config";
 import {ForkName, MAX_COMMITTEES_PER_SLOT} from "@lodestar/params";
 import {computeStartSlotAtEpoch} from "@lodestar/state-transition";
@@ -48,7 +48,6 @@ import {
   getSignatureFromSingleAttestationSerialized,
   getSlotFromAttestationSerialized,
   getSlotFromBeaconStateSerialized,
-  getSlotFromBlobSidecarSerialized,
   getSlotFromDataColumnSidecarSerialized,
   getSlotFromExecutionPayloadEnvelopeSerialized,
   getSlotFromPayloadAttestationMessageSerialized,
@@ -56,6 +55,7 @@ import {
   getSlotFromSignedBeaconBlockSerialized,
   getSlotFromSignedExecutionPayloadBidSerialized,
   getSlotFromSingleAttestationSerialized,
+  getTransactionCountFromExecutionPayloadEnvelopeSerialized,
 } from "../../../src/util/sszBytes.js";
 import {generateRandomBlob} from "../../utils/kzg.js";
 
@@ -401,24 +401,6 @@ describe("getParentBlockHashFromGloasSignedBeaconBlockSerialized", () => {
   });
 });
 
-describe("BlobSidecar SSZ serialized picking", () => {
-  const testCases = [ssz.deneb.BlobSidecar.defaultValue(), blobSidecarFromValues(1_000_000)];
-
-  for (const [i, blobSidecar] of testCases.entries()) {
-    const bytes = ssz.deneb.BlobSidecar.serialize(blobSidecar);
-    it(`blobSidecar ${i}`, () => {
-      expect(getSlotFromBlobSidecarSerialized(bytes)).toBe(blobSidecar.signedBlockHeader.message.slot);
-    });
-  }
-
-  it("blobSidecar - invalid data", () => {
-    const invalidSlotDataSizes = [0, 20, 38];
-    for (const size of invalidSlotDataSizes) {
-      expect(getSlotFromBlobSidecarSerialized(Buffer.alloc(size))).toBeNull();
-    }
-  });
-});
-
 describe("getBlobKzgCommitmentsCountFromSignedBeaconBlockSerialized", () => {
   const config = createChainForkConfig({
     ALTAIR_FORK_EPOCH: 0,
@@ -466,6 +448,28 @@ describe("getBlobKzgCommitmentsCountFromSignedBeaconBlockSerialized", () => {
 
     expect(blobsCount).toBe(blobs.length);
   });
+
+  for (const [fork, epoch] of [
+    [ForkName.electra, 10],
+    [ForkName.fulu, 15],
+  ] as const) {
+    for (const blobCount of [0, 2]) {
+      it(`should return blob count ${blobCount} post ${fork} with execution requests`, () => {
+        const slot = computeStartSlotAtEpoch(epoch);
+        const block = ssz[fork].SignedBeaconBlock.defaultValue();
+        block.message.slot = slot;
+        block.message.body.blobKzgCommitments = Array.from({length: blobCount}, () => new Uint8Array(48));
+        block.message.body.executionRequests = {
+          deposits: [ssz.electra.DepositRequest.defaultValue()],
+          withdrawals: [ssz.electra.WithdrawalRequest.defaultValue()],
+          consolidations: [ssz.electra.ConsolidationRequest.defaultValue()],
+        };
+        const blockBytes = ssz[fork].SignedBeaconBlock.serialize(block);
+
+        expect(getBlobKzgCommitmentsCountFromSignedBeaconBlockSerialized(config, blockBytes)).toBe(blobCount);
+      });
+    }
+  }
 });
 
 describe("BeaconState ssz serialized picking", () => {
@@ -493,7 +497,7 @@ describe("BeaconState ssz serialized picking", () => {
   });
 
   it("getSlotFromBeaconStateSerialized - invalid data", () => {
-    const invalidSlotDataSizes = [0, 20, 39];
+    const invalidSlotDataSizes = [0, 20, 39, 40, 47];
     for (const size of invalidSlotDataSizes) {
       expect(getSlotFromBeaconStateSerialized(Buffer.alloc(size))).toBeNull();
     }
@@ -567,12 +571,6 @@ function signedBeaconBlockFromValues(slot: Slot): phase0.SignedBeaconBlock {
   return signedBeaconBlock;
 }
 
-function blobSidecarFromValues(slot: Slot): deneb.BlobSidecar {
-  const blobSidecar = ssz.deneb.BlobSidecar.defaultValue();
-  blobSidecar.signedBlockHeader.message.slot = slot;
-  return blobSidecar;
-}
-
 describe("SignedExecutionPayloadEnvelope SSZ serialized picking", () => {
   const testCases: {slot: Slot; blockRoot: RootHex}[] = [
     {slot: 0, blockRoot: "0x" + "00".repeat(32)},
@@ -607,6 +605,46 @@ describe("SignedExecutionPayloadEnvelope SSZ serialized picking", () => {
     for (const size of invalidSizes) {
       expect(getBeaconBlockRootFromExecutionPayloadEnvelopeSerialized(Buffer.alloc(size))).toBeNull();
     }
+  });
+
+  for (const count of [0, 1, 3, 1000]) {
+    it(`getTransactionCountFromExecutionPayloadEnvelopeSerialized - ${count} transactions`, () => {
+      const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
+      envelope.message.payload.extraData = new Uint8Array(5);
+      envelope.message.payload.transactions = SerializedList.fromArray(
+        Array.from({length: count}, (_, i) => new Uint8Array(i + 1))
+      );
+      const bytes = ssz.gloas.SignedExecutionPayloadEnvelope.serialize(envelope);
+
+      expect(getTransactionCountFromExecutionPayloadEnvelopeSerialized(bytes)).toBe(count);
+    });
+  }
+
+  it("getTransactionCountFromExecutionPayloadEnvelopeSerialized - invalid data", () => {
+    // withdrawals offset is at offset 688, need at least 692 bytes
+    const invalidSizes = [0, 100, 691];
+    for (const size of invalidSizes) {
+      expect(getTransactionCountFromExecutionPayloadEnvelopeSerialized(Buffer.alloc(size))).toBeNull();
+    }
+
+    const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
+    envelope.message.payload.transactions = SerializedList.fromArray([new Uint8Array(1), new Uint8Array(1)]);
+    const bytes = ssz.gloas.SignedExecutionPayloadEnvelope.serialize(envelope);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const transactionsOffset = view.getUint32(684, true);
+    const transactionsStart = 180 + transactionsOffset;
+
+    const firstOffsetNotAligned = Uint8Array.from(bytes);
+    new DataView(firstOffsetNotAligned.buffer).setUint32(transactionsStart, 6, true);
+    expect(getTransactionCountFromExecutionPayloadEnvelopeSerialized(firstOffsetNotAligned)).toBeNull();
+
+    const firstOffsetPastList = Uint8Array.from(bytes);
+    new DataView(firstOffsetPastList.buffer).setUint32(transactionsStart, 400, true);
+    expect(getTransactionCountFromExecutionPayloadEnvelopeSerialized(firstOffsetPastList)).toBeNull();
+
+    const transactionsAfterWithdrawals = Uint8Array.from(bytes);
+    new DataView(transactionsAfterWithdrawals.buffer).setUint32(684, transactionsOffset + 100, true);
+    expect(getTransactionCountFromExecutionPayloadEnvelopeSerialized(transactionsAfterWithdrawals)).toBeNull();
   });
 });
 

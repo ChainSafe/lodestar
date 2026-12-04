@@ -1,18 +1,19 @@
 import fs from "node:fs";
 import path from "node:path";
 import inquirer from "inquirer";
-import {Signature} from "@chainsafe/lodestar-z/blst";
 import {ApiClient, getClient} from "@lodestar/api";
 import {BeaconConfig, createBeaconConfig} from "@lodestar/config";
-import {
-  computeEpochAtSlot,
-  computeSigningRoot,
-  computeStartSlotAtEpoch,
-  getCurrentSlot,
-} from "@lodestar/state-transition";
-import {Epoch, ValidatorIndex, phase0, ssz} from "@lodestar/types";
+import {Signature} from "@lodestar/native/blst";
+import {computeEpochAtSlot, computeSigningRoot, getCurrentSlot} from "@lodestar/state-transition";
+import {Epoch, Slot, ValidatorIndex, phase0, ssz} from "@lodestar/types";
 import {CliCommand, fromHex, toPubkeyHex} from "@lodestar/utils";
-import {SignableMessageType, Signer, SignerType, externalSignerPostSignature} from "@lodestar/validator";
+import {
+  SignableMessageType,
+  Signer,
+  SignerType,
+  externalSignerPostSignature,
+  getVoluntaryExitDomainSlot,
+} from "@lodestar/validator";
 import {getBeaconConfigFromArgs} from "../../config/index.js";
 import {GlobalArgs} from "../../options/index.js";
 import {YargsError, ensure0xPrefix, wrapError, writeFile600Perm} from "../../util/index.js";
@@ -59,9 +60,7 @@ If no `pubkeys` are provided, it will exit all validators that have been importe
       string: true, // Ensures the pubkey string is not automatically converted to numbers
       coerce: (pubkeys: string[]): string[] =>
         // Parse ["0x11,0x22"] to ["0x11", "0x22"]
-        pubkeys
-          .flatMap((item) => item.split(","))
-          .map(ensure0xPrefix),
+        pubkeys.flatMap((item) => item.split(",")).map(ensure0xPrefix),
     },
 
     yes: {
@@ -84,7 +83,8 @@ If no `pubkeys` are provided, it will exit all validators that have been importe
     const config = createBeaconConfig(chainForkConfig, genesisValidatorsRoot);
 
     // Set exitEpoch to current epoch if unspecified
-    const exitEpoch = args.exitEpoch ?? computeEpochAtSlot(getCurrentSlot(config, genesisTime));
+    const currentSlot = getCurrentSlot(config, genesisTime);
+    const exitEpoch = args.exitEpoch ?? computeEpochAtSlot(currentSlot);
 
     // Ignore lockfiles to allow exiting while validator client is running
     args.force = true;
@@ -122,7 +122,7 @@ ${validatorsToExit.map((v) => `${v.pubkey} ${v.index} ${v.status}`).join("\n")}`
     const alreadySubmitted = [];
 
     for (const [i, validatorToExit] of validatorsToExit.entries()) {
-      const res = await wrapError(createSignedVoluntaryExit({config}, exitEpoch, validatorToExit));
+      const res = await wrapError(createSignedVoluntaryExit({config}, exitEpoch, currentSlot, validatorToExit));
       const {pubkey, index} = validatorToExit;
 
       if (res.err !== null) {
@@ -192,10 +192,11 @@ ${validatorsToExit.map((v) => `${v.pubkey} ${v.index} ${v.status}`).join("\n")}`
 async function createSignedVoluntaryExit(
   {config}: {config: BeaconConfig},
   exitEpoch: Epoch,
+  currentSlot: Slot,
   validatorToExit: {index: ValidatorIndex; signer: Signer; pubkey: string}
 ): Promise<phase0.SignedVoluntaryExit> {
   const {index, signer, pubkey} = validatorToExit;
-  const slot = computeStartSlotAtEpoch(exitEpoch);
+  const slot = getVoluntaryExitDomainSlot(config, exitEpoch, currentSlot);
   const domain = config.getDomainForVoluntaryExit(slot);
   const voluntaryExit: phase0.VoluntaryExit = {epoch: exitEpoch, validatorIndex: index};
   const signingRoot = computeSigningRoot(ssz.phase0.VoluntaryExit, voluntaryExit, domain);

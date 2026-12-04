@@ -302,7 +302,7 @@ describe("regen/reload states with n-historical states configuration", () => {
         params: testParams,
         options: {
           sync: {isSingleNode: true},
-          network: {allowPublishToZeroPeers: true, mdns: true, useWorker: false},
+          network: {allowPublishToZeroPeers: true, mdns: true},
           // by default, maxCPStateEpochsInMemory is 3 so that it does not have to persist/reload checkpoint states
           chain: {
             blsVerifyAllMainThread: true,
@@ -323,7 +323,7 @@ describe("regen/reload states with n-historical states configuration", () => {
         params: testParams,
         options: {
           api: {rest: {enabled: false}},
-          network: {mdns: true, useWorker: false},
+          network: {mdns: true},
           // configure this node to be reloaded via maxBlockStates, maxCPStateEpochsInMemory options
           chain: {
             blsVerifyAllMainThread: true,
@@ -416,21 +416,24 @@ describe("regen/reload states with n-historical states configuration", () => {
         ({slot}) => slot === LAST_SLOT
       );
 
-      const reloadMetricValues = await (followupBn.metrics?.cpStateCache.stateReloadDuration as Histogram).get();
+      const metrics = followupBn.metrics;
+      if (metrics === null) throw Error("followupBn metrics are not enabled");
+
+      const reloadMetricValues = await (metrics.cpStateCache.stateReloadDuration as Histogram).get();
       expect(
         reloadMetricValues?.values.find(
           (value) => value.metricName === "lodestar_cp_state_cache_state_reload_seconds_count"
         )?.value
       ).toEqual(reloadCount);
 
-      const stateSszMetricValues = await (followupBn.metrics?.stateSerializeDuration as Histogram).get();
+      const stateSszMetricValues = await (metrics.stateSerializeDuration as Histogram).get();
       expect(
         stateSszMetricValues?.values.find((value) => value.metricName === "lodestar_state_serialize_seconds_count")
           ?.value
       ).toEqual(persistCount);
 
       // assert number of persisted/in-memory states
-      const stateSizeMetricValues = await (followupBn.metrics?.cpStateCache.size as unknown as Gauge).get();
+      const stateSizeMetricValues = await (metrics.cpStateCache.size as unknown as Gauge).get();
       const numStateInMemoryItem = stateSizeMetricValues?.values.find(
         (value) => value.labels.type === CacheItemType.inMemory
       );
@@ -441,7 +444,7 @@ describe("regen/reload states with n-historical states configuration", () => {
       expect(numStatePersistedItem?.value).toEqual(numStatesPersisted);
 
       // assert number of epochs persisted/in-memory
-      const epochSizeMetricValues = await (followupBn.metrics?.cpStateCache.epochSize as unknown as Gauge).get();
+      const epochSizeMetricValues = await (metrics.cpStateCache.epochSize as unknown as Gauge).get();
       const numEpochsInMemoryItem = epochSizeMetricValues?.values.find(
         (value) => value.labels.type === CacheItemType.inMemory
       );

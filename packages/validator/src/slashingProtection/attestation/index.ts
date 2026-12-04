@@ -2,10 +2,11 @@ import {BLSPubkey, Epoch} from "@lodestar/types";
 import {defer, toPubkeyHex} from "@lodestar/utils";
 import {MinMaxSurround, SurroundAttestationError, SurroundAttestationErrorCode} from "../minMaxSurround/index.js";
 import {SlashingProtectionAttestation} from "../types.js";
-import {ZERO_ROOT, isEqualNonZeroRoot, isEqualRoot, minEpoch} from "../utils.js";
+import {ZERO_ROOT, assertValidAttestationEpochs, isEqualNonZeroRoot, isEqualRoot, minEpoch} from "../utils.js";
 import {AttestationByTargetRepository} from "./attestationByTargetRepository.js";
 import {AttestationLowerBoundRepository} from "./attestationLowerBoundRepository.js";
 import {InvalidAttestationError, InvalidAttestationErrorCode} from "./errors.js";
+
 export {
   AttestationByTargetRepository,
   AttestationLowerBoundRepository,
@@ -67,11 +68,7 @@ export class SlashingProtectionAttestationService {
    * Check an attestation from `pubKey` for slash safety.
    */
   async checkAttestation(pubKey: BLSPubkey, attestation: SlashingProtectionAttestation): Promise<SafeStatus> {
-    // Although it's not required to avoid slashing, we disallow attestations
-    // which are obviously invalid by virtue of their source epoch exceeding their target.
-    if (attestation.sourceEpoch > attestation.targetEpoch) {
-      throw new InvalidAttestationError({code: InvalidAttestationErrorCode.SOURCE_EXCEEDS_TARGET});
-    }
+    assertValidAttestationEpochs(attestation.sourceEpoch, attestation.targetEpoch);
 
     const latestAtt = await this.attestationByTarget.getLatest(pubKey);
 
@@ -237,11 +234,15 @@ export class SlashingProtectionAttestationService {
         await this.minMaxSurround.insertAttestation(pubkey, attestation);
       }
 
-      // Pre-compute and store lower-bound
+      // Pre-compute and store lower-bound, never lowering an existing one
       const minSourceEpoch = minEpoch(attestations.map((attestation) => attestation.sourceEpoch));
       const minTargetEpoch = minEpoch(attestations.map((attestation) => attestation.targetEpoch));
       if (minSourceEpoch != null && minTargetEpoch != null) {
-        await this.attestationLowerBound.set(pubkey, {minSourceEpoch, minTargetEpoch});
+        const prevLowerBound = await this.attestationLowerBound.get(pubkey);
+        await this.attestationLowerBound.set(pubkey, {
+          minSourceEpoch: Math.max(minSourceEpoch, prevLowerBound?.minSourceEpoch ?? 0),
+          minTargetEpoch: Math.max(minTargetEpoch, prevLowerBound?.minTargetEpoch ?? 0),
+        });
       }
     } finally {
       resolve();

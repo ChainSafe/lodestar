@@ -171,7 +171,7 @@ export interface IBeaconStateView {
 
   // Serialization
   /** Set `preloadValidatorsAndBalances` only when the whole state will be consumed
-   *  immediately (e.g. CP reload before block replay). */
+   *  immediately (e.g. CP reload before block replay). No-op on the native backend. */
   loadOtherState(
     stateBytes: Uint8Array,
     seedValidatorsBytes?: Uint8Array,
@@ -293,6 +293,7 @@ export interface IBeaconStateViewGloas extends IBeaconStateViewFulu {
   getBuilder(index: BuilderIndex): gloas.Builder;
   getBuildersLength(): number;
   canBuilderCoverBid(builderIndex: BuilderIndex, bidAmount: number): boolean;
+  getBuilderBidLimit(builderIndex: BuilderIndex): number;
   getEpochPTCs(epoch: Epoch): Uint32Array[];
   getPayloadTimelinessCommittee(slot: Slot): Uint32Array;
   getIndicesInPayloadTimelinessCommittee(validatorIndex: ValidatorIndex, slot: Slot): number[];
@@ -348,8 +349,6 @@ export type IBeaconStateViewNative = Omit<
   | "pendingConsolidations"
   | "pendingDeposits"
   | "pendingPartialWithdrawals"
-  | "preVerifyBuilderDepositsPreGloas"
-  | "clearPreGloasBuilderDepositCache"
   | "processSlots"
   | "proposerLookahead"
   | "stateTransition"

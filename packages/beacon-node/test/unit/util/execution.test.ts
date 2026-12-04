@@ -2,19 +2,27 @@ import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {SerializedList} from "@chainsafe/ssz";
 import {createChainForkConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
+import {ForkName} from "@lodestar/params";
 import {gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
+import {BlockInputColumns} from "../../../src/chain/blocks/blockInput/index.js";
+import {BlockInputSource} from "../../../src/chain/blocks/blockInput/types.js";
+import {ChainEvent, ChainEventEmitter} from "../../../src/chain/emitter.js";
 import {EnvelopeReconstructionError, EnvelopeReconstructionErrorCode} from "../../../src/chain/errors/index.js";
+import {SeenDataColumnSidecars} from "../../../src/chain/seenCache/seenDataColumnSidecars.js";
 import {BeaconDb} from "../../../src/db/beacon.js";
 import {encodeArchivedHeaderEnvelope} from "../../../src/db/repositories/index.js";
 import {ExecutionPayloadBodyV2} from "../../../src/execution/engine/types.js";
 import {IExecutionEngine} from "../../../src/execution/index.js";
 import {
+  DataColumnEngineResult,
+  getDataColumnSidecarsFromExecution,
   isRebuildMiss,
   reconstructExecutionPayloadEnvelopes,
   reconstructExecutionPayloadEnvelopesByRange,
 } from "../../../src/util/execution.js";
 import {toSignedHeaderEnvelope} from "../../../src/util/headerEnvelope.js";
+import {config as columnsConfig, generateBlockWithColumnSidecars} from "../../utils/blocksAndData.js";
 import {startIsolatedTmpBeaconDb} from "../../utils/db.js";
 import {generateSignedExecutionPayloadEnvelope, payloadBodiesOf} from "../../utils/typeGenerator.js";
 
@@ -269,233 +277,146 @@ describe("reconstructExecutionPayloadEnvelopesByRange", () => {
   });
 });
 
-// describe("fetchGetBlobsV1AndBuildSidecars", () => {
-//   let denebBlockWithBlobs: ReturnType<typeof generateBlockWithBlobSidecars>;
-//   let blobsAndProofs: deneb.BlobAndProof[];
-//   let blobMeta: BlobMeta[];
-//   const forkName = ForkName.deneb;
+describe("getDataColumnSidecarsFromExecution", () => {
+  it("records the columns of a fulu block for the repeat proposal check", async () => {
+    const {block, blobs, columnSidecars, rootHex} = generateBlockWithColumnSidecars({
+      forkName: ForkName.fulu,
+      returnBlobs: true,
+    });
+    if (blobs === undefined) {
+      throw Error("Missing generated blobs");
+    }
+    const sampledColumns = [0, 5];
+    const input = BlockInputColumns.createFromBlock({
+      forkName: ForkName.fulu,
+      block,
+      blockRootHex: rootHex,
+      source: BlockInputSource.gossip,
+      seenTimestampSec: 0,
+      daOutOfRange: false,
+      sampledColumns,
+      custodyColumns: sampledColumns,
+    });
+    const blobsAndProofs = blobs.map((blob, rowIndex) => ({
+      blob,
+      proofs: columnSidecars.map((columnSidecar) => columnSidecar.kzgProofs[rowIndex]),
+    }));
+    const seenDataColumnSidecars = new SeenDataColumnSidecars();
 
-//   beforeEach(() => {
-//     denebBlockWithBlobs = generateBlockWithBlobSidecars({forkName, count: 6});
-//     blobsAndProofs = denebBlockWithBlobs.blobSidecars.map(({blob, kzgProof}) => ({blob, proof: kzgProof}));
-//     blobMeta = denebBlockWithBlobs.versionedHashes.map((versionedHash, index) => ({index, versionedHash}) as BlobMeta);
-//   });
+    const result = await getDataColumnSidecarsFromExecution(
+      columnsConfig,
+      {getBlobs: async () => blobsAndProofs} as unknown as Pick<IExecutionEngine, "getBlobs">,
+      new ChainEventEmitter(),
+      seenDataColumnSidecars,
+      input,
+      null
+    );
 
-//   afterEach(() => {
-//     vi.resetAllMocks();
-//   });
+    expect(result).toBe(DataColumnEngineResult.SuccessResolved);
+    const {slot, proposerIndex} = block.message;
+    for (const columnIndex of sampledColumns) {
+      expect(
+        seenDataColumnSidecars.isRepeatProposal(slot, proposerIndex, columnIndex, toRootHex(Buffer.alloc(32, 0xab))),
+        `column ${columnIndex}`
+      ).toBe(true);
+    }
+  });
 
-//   it("should call getBlobs with the correct arguments", async () => {
-//     const getBlobsMock = vi.fn(() => Promise.resolve(blobsAndProofs));
-//     executionEngine = {
-//       getBlobs: getBlobsMock,
-//     } as unknown as IExecutionEngine;
+  it("does not publish a column of a fulu block if another block root was seen for its tuple", async () => {
+    const {block, blobs, columnSidecars, rootHex} = generateBlockWithColumnSidecars({
+      forkName: ForkName.fulu,
+      returnBlobs: true,
+    });
+    if (blobs === undefined) {
+      throw Error("Missing generated blobs");
+    }
+    const sampledColumns = [0, 5];
+    const input = BlockInputColumns.createFromBlock({
+      forkName: ForkName.fulu,
+      block,
+      blockRootHex: rootHex,
+      source: BlockInputSource.gossip,
+      seenTimestampSec: 0,
+      daOutOfRange: false,
+      sampledColumns,
+      custodyColumns: sampledColumns,
+    });
+    const blobsAndProofs = blobs.map((blob, rowIndex) => ({
+      blob,
+      proofs: columnSidecars.map((columnSidecar) => columnSidecar.kzgProofs[rowIndex]),
+    }));
+    const {slot, proposerIndex} = block.message;
+    const seenDataColumnSidecars = new SeenDataColumnSidecars();
+    seenDataColumnSidecars.add(slot, proposerIndex, 5, toRootHex(Buffer.alloc(32, 0xab)));
+    const emitter = new ChainEventEmitter();
+    const publishedColumns: number[] = [];
+    emitter.on(ChainEvent.publishDataColumns, (sidecars) => {
+      publishedColumns.push(...sidecars.map((sidecar) => sidecar.index));
+    });
 
-//     await fetchGetBlobsV1AndBuildSidecars({
-//       config,
-//       forkName,
-//       executionEngine,
-//       block: denebBlockWithBlobs.block,
-//       blobMeta: blobMeta,
-//     });
+    const result = await getDataColumnSidecarsFromExecution(
+      columnsConfig,
+      {getBlobs: async () => blobsAndProofs} as unknown as Pick<IExecutionEngine, "getBlobs">,
+      emitter,
+      seenDataColumnSidecars,
+      input,
+      null
+    );
 
-//     expect(getBlobsMock).toHaveBeenCalledOnce();
-//     expect(getBlobsMock).toHaveBeenCalledWith(forkName, denebBlockWithBlobs.versionedHashes);
-//   });
+    expect(result).toBe(DataColumnEngineResult.SuccessResolved);
+    expect(publishedColumns).toEqual([0]);
+    expect(input.hasColumn(5)).toBe(true);
+  });
 
-//   it("should return empty array when execution engine returns no blobs", async () => {
-//     const getBlobsMock = vi.fn(() => Promise.resolve([]));
-//     executionEngine = {
-//       getBlobs: getBlobsMock,
-//     } as unknown as IExecutionEngine;
+  it("does not publish or record the columns of a third block root of the same slot and proposer", async () => {
+    const {block, blobs, columnSidecars, rootHex} = generateBlockWithColumnSidecars({
+      forkName: ForkName.fulu,
+      returnBlobs: true,
+    });
+    if (blobs === undefined) {
+      throw Error("Missing generated blobs");
+    }
+    const sampledColumns = [0, 5];
+    const input = BlockInputColumns.createFromBlock({
+      forkName: ForkName.fulu,
+      block,
+      blockRootHex: rootHex,
+      source: BlockInputSource.gossip,
+      seenTimestampSec: 0,
+      daOutOfRange: false,
+      sampledColumns,
+      custodyColumns: sampledColumns,
+    });
+    const blobsAndProofs = blobs.map((blob, rowIndex) => ({
+      blob,
+      proofs: columnSidecars.map((columnSidecar) => columnSidecar.kzgProofs[rowIndex]),
+    }));
+    const {slot, proposerIndex} = block.message;
+    const seenDataColumnSidecars = new SeenDataColumnSidecars();
+    seenDataColumnSidecars.add(slot, proposerIndex, 1, toRootHex(Buffer.alloc(32, 0xab)));
+    seenDataColumnSidecars.add(slot, proposerIndex, 2, toRootHex(Buffer.alloc(32, 0xcd)));
+    const emitter = new ChainEventEmitter();
+    const publishedColumns: number[] = [];
+    emitter.on(ChainEvent.publishDataColumns, (sidecars) => {
+      publishedColumns.push(...sidecars.map((sidecar) => sidecar.index));
+    });
 
-//     const response = await fetchGetBlobsV1AndBuildSidecars({
-//       config,
-//       forkName,
-//       executionEngine,
-//       block: denebBlockWithBlobs.block,
-//       blobMeta: blobMeta,
-//     });
-//     expect(response).toEqual([]);
-//   });
+    const result = await getDataColumnSidecarsFromExecution(
+      columnsConfig,
+      {getBlobs: async () => blobsAndProofs} as unknown as Pick<IExecutionEngine, "getBlobs">,
+      emitter,
+      seenDataColumnSidecars,
+      input,
+      null
+    );
 
-//   it("should build valid blob sidecars from execution engine response", async () => {
-//     const getBlobsMock = vi.fn(() => Promise.resolve(blobsAndProofs));
-//     executionEngine = {
-//       getBlobs: getBlobsMock,
-//     } as unknown as IExecutionEngine;
-
-//     const response = await fetchGetBlobsV1AndBuildSidecars({
-//       config,
-//       forkName,
-//       executionEngine,
-//       block: denebBlockWithBlobs.block,
-//       blobMeta: blobMeta,
-//     });
-
-//     expect(getBlobsMock).toHaveBeenCalledOnce();
-//     expect(response).toBeDefined();
-//     expect(response).toBeInstanceOf(Array);
-//     expect(response.length).toEqual(blobsAndProofs.length);
-//     for (const blobSidecar of response) {
-//       blobSidecar.kzgCommitmentInclusionProof;
-//       expect(blobSidecar).toHaveProperty("index");
-//       expect(blobSidecar.index).toBeTypeOf("number");
-
-//       expect(blobSidecar).toHaveProperty("blob");
-//       expect(blobSidecar.blob).toBeInstanceOf(Uint8Array);
-//       expect(blobSidecar.blob.length).toEqual(BYTES_PER_BLOB);
-
-//       expect(blobSidecar).toHaveProperty("kzgProof");
-//       expect(blobSidecar.kzgProof).toBeInstanceOf(Uint8Array);
-//       expect(blobSidecar.kzgProof.length).toEqual(BYTES_PER_PROOF);
-
-//       expect(blobSidecar).toHaveProperty("kzgCommitment");
-//       expect(blobSidecar.kzgCommitment).toBeInstanceOf(Uint8Array);
-//       expect(blobSidecar.kzgCommitment.length).toEqual(BYTES_PER_COMMITMENT);
-
-//       expect(blobSidecar).toHaveProperty("kzgCommitmentInclusionProof");
-//       expect(blobSidecar.kzgCommitmentInclusionProof).toBeInstanceOf(Array);
-//       blobSidecar.kzgCommitmentInclusionProof.map((proof) => expect(proof).toBeInstanceOf(Uint8Array));
-
-//       expect(blobSidecar).toHaveProperty("signedBlockHeader");
-//       expect(blobSidecar.signedBlockHeader.message.slot).toBe(denebBlockWithBlobs.block.message.slot);
-//       expect(blobSidecar.signedBlockHeader.message.proposerIndex).toBe(denebBlockWithBlobs.block.message.proposerIndex);
-//       expect(blobSidecar.signedBlockHeader.message.parentRoot).toEqual(denebBlockWithBlobs.block.message.parentRoot);
-//       expect(blobSidecar.signedBlockHeader.message.stateRoot).toEqual(denebBlockWithBlobs.block.message.stateRoot);
-//     }
-
-//     await expect(
-//       validateBlockBlobSidecars(
-//         denebBlockWithBlobs.block.message.slot,
-//         denebBlockWithBlobs.blockRoot,
-//         denebBlockWithBlobs.block.message.body.blobKzgCommitments.length,
-//         response
-//       )
-//     ).resolves.toBeUndefined();
-//   });
-
-//   it("should handle partial blob response from execution engine", async () => {
-//     const engineResponse: (BlobAndProof | null)[] = [...blobsAndProofs];
-//     engineResponse[2] = null;
-//     engineResponse[4] = null;
-//     const getBlobsMock = vi.fn(() => Promise.resolve(engineResponse));
-//     executionEngine = {
-//       getBlobs: getBlobsMock,
-//     } as unknown as IExecutionEngine;
-
-//     const response = await fetchGetBlobsV1AndBuildSidecars({
-//       config,
-//       forkName,
-//       executionEngine,
-//       block: denebBlockWithBlobs.block,
-//       blobMeta: blobMeta,
-//     });
-
-//     expect(response.length).toEqual(4);
-//     expect(response.map(({index}) => index)).toEqual([0, 1, 3, 5]);
-//   });
-// });
-
-// describe("fetchGetBlobsV2AndBuildSidecars", () => {
-//   let fuluBlockWithColumns: ReturnType<typeof generateBlockWithColumnSidecars>;
-//   let blobAndProofs: fulu.BlobAndProofV2[];
-//   let versionedHashes: Uint8Array[];
-
-//   beforeEach(() => {
-//     fuluBlockWithColumns = generateBlockWithColumnSidecars({forkName: ForkName.fulu, returnBlobs: true});
-//     // biome-ignore lint/style/noNonNullAssertion: returnBlobs = true
-//     const blobs = fuluBlockWithColumns.blobs!;
-//     blobAndProofs = blobs.map((b) => kzg.computeCellsAndKzgProofs(b)).map(({proofs}, i) => ({proofs, blob: blobs[i]}));
-//     versionedHashes = fuluBlockWithColumns.block.message.body.blobKzgCommitments.map((c) =>
-//       kzgCommitmentToVersionedHash(c)
-//     );
-//   });
-
-//   afterEach(() => {
-//     vi.resetAllMocks();
-//   });
-
-//   it("should call getBlobs with the correct arguments", async () => {
-//     const getBlobsMock = vi.fn(() => Promise.resolve(blobAndProofs));
-//     executionEngine = {
-//       getBlobs: getBlobsMock,
-//     } as unknown as IExecutionEngine;
-
-//     const columnMeta = {
-//       missing: fuluBlockWithColumns.columnSidecars.map((c) => c.index),
-//       versionedHashes,
-//     };
-
-//     await fetchGetBlobsV2AndBuildSidecars({
-//       config,
-//       executionEngine,
-//       forkName: ForkName.fulu,
-//       block: fuluBlockWithColumns.block,
-//       columnMeta,
-//     });
-
-//     expect(getBlobsMock).toHaveBeenCalledOnce();
-//     expect(getBlobsMock).toHaveBeenCalledWith(ForkName.fulu, versionedHashes);
-//   });
-
-//   it("should return empty array when execution engine returns no response", async () => {
-//     const getBlobsMock = vi.fn(() => Promise.resolve(null));
-//     executionEngine = {
-//       getBlobs: getBlobsMock,
-//     } as unknown as IExecutionEngine;
-
-//     const columnMeta = {
-//       missing: fuluBlockWithColumns.columnSidecars.map((c) => c.index),
-//       versionedHashes,
-//     };
-
-//     const result = await fetchGetBlobsV2AndBuildSidecars({
-//       config,
-//       executionEngine,
-//       forkName: ForkName.fulu,
-//       block: fuluBlockWithColumns.block,
-//       columnMeta,
-//     });
-
-//     expect(getBlobsMock).toHaveBeenCalledOnce();
-//     expect(result).toEqual([]);
-//   });
-
-//   it("should build valid columnSidecars from execution engine blobs", async () => {
-//     const getBlobsMock = vi.fn(() => Promise.resolve(blobAndProofs));
-//     executionEngine = {
-//       getBlobs: getBlobsMock,
-//     } as unknown as IExecutionEngine;
-
-//     const columnMeta = {
-//       missing: fuluBlockWithColumns.columnSidecars.map((c) => c.index),
-//       versionedHashes,
-//     };
-
-//     const result = await fetchGetBlobsV2AndBuildSidecars({
-//       config,
-//       executionEngine,
-//       forkName: ForkName.fulu,
-//       block: fuluBlockWithColumns.block,
-//       columnMeta,
-//     });
-
-//     expect(getBlobsMock).toHaveBeenCalledOnce();
-//     expect(result).toBeDefined();
-//     expect(result).toBeInstanceOf(Array);
-//     expect(result.length).toEqual(NUMBER_OF_COLUMNS);
-
-//     // Verify the structure of the returned column sidecars
-//     for (const [_, columnSidecar] of Object.entries(result)) {
-//       expect(
-//         validateBlockDataColumnSidecars(
-//           columnSidecar.signedBlockHeader.message.slot,
-//           fuluBlockWithColumns.blockRoot,
-//           fuluBlockWithColumns.block.message.body.blobKzgCommitments.length,
-//           [columnSidecar]
-//         )
-//       ).resolves.toBeUndefined();
-//     }
-//   });
-// });
+    expect(result).toBe(DataColumnEngineResult.SuccessResolved);
+    expect(publishedColumns).toEqual([]);
+    for (const columnIndex of sampledColumns) {
+      expect(input.hasColumn(columnIndex), `column ${columnIndex} in block input`).toBe(true);
+      expect(seenDataColumnSidecars.isKnown(slot, proposerIndex, columnIndex, rootHex), `column ${columnIndex}`).toBe(
+        false
+      );
+    }
+  });
+});

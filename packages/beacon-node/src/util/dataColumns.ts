@@ -33,6 +33,7 @@ import {BlockInputColumns} from "../chain/blocks/blockInput/blockInput.js";
 import {BlockInputSource} from "../chain/blocks/blockInput/types.js";
 import {PayloadEnvelopeInput, PayloadEnvelopeInputSource} from "../chain/blocks/payloadEnvelopeInput/index.js";
 import {ChainEvent, ChainEventEmitter} from "../chain/emitter.js";
+import {SeenDataColumnSidecars} from "../chain/seenCache/seenDataColumnSidecars.js";
 import {Metrics} from "../metrics/metrics.js";
 import {NodeId} from "../network/subnets/index.js";
 import {dataColumnMatrixRecovery} from "./blobs.js";
@@ -288,7 +289,7 @@ export function getBlobKzgCommitments(
  * each blob in the block, assemble the sidecars which can be distributed to peers.
  *
  * SPEC FUNCTION
- * https://github.com/ethereum/consensus-specs/blob/v1.6.0-alpha.4/specs/fulu/validator.md#get_data_column_sidecars
+ * https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/fulu/validator.md#get_data_column_sidecars
  */
 export function getFuluDataColumnSidecars(
   signedBlockHeader: SignedBeaconBlockHeader,
@@ -298,6 +299,9 @@ export function getFuluDataColumnSidecars(
 ): fulu.DataColumnSidecar[] {
   if (cellsAndKzgProofs.length !== kzgCommitments.length) {
     throw Error("Invalid cellsAndKzgProofs length for getDataColumnSidecars");
+  }
+  if (kzgCommitments.length === 0) {
+    return [];
   }
 
   const sidecars: fulu.DataColumnSidecar[] = [];
@@ -431,6 +435,7 @@ export function getGloasDataColumnSidecars(
 export async function recoverDataColumnSidecars(
   input: BlockInputColumns | PayloadEnvelopeInput,
   emitter: ChainEventEmitter,
+  seenDataColumnSidecars: SeenDataColumnSidecars,
   metrics: Metrics | null
 ): Promise<DataColumnReconstructionCode> {
   const existingColumns = input.getAllColumns();
@@ -483,6 +488,7 @@ export async function recoverDataColumnSidecars(
   const sidecarsToPublish: DataColumnSidecar[] = [];
   for (const columnSidecar of fullSidecars) {
     if (!input.hasColumn(columnSidecar.index)) {
+      let isRepeatProposal = false;
       if (input instanceof PayloadEnvelopeInput) {
         if (!isGloasDataColumnSidecar(columnSidecar)) {
           throw new Error(`Expected gloas DataColumnSidecar for block ${input.blockRootHex}`);
@@ -502,9 +508,18 @@ export async function recoverDataColumnSidecars(
           seenTimestampSec: Date.now() / 1000,
           source: BlockInputSource.recovery,
         });
+        // Reconstructed columns count as received via gossip for the repeat proposal check
+        const {slot, proposerIndex} = columnSidecar.signedBlockHeader.message;
+        isRepeatProposal = seenDataColumnSidecars.isRepeatProposal(
+          slot,
+          proposerIndex,
+          columnSidecar.index,
+          input.blockRootHex
+        );
+        seenDataColumnSidecars.add(slot, proposerIndex, columnSidecar.index, input.blockRootHex);
       }
       sidecarsReconstructed.push(columnSidecar);
-      if (missingSampledColumns.has(columnSidecar.index)) {
+      if (missingSampledColumns.has(columnSidecar.index) && !isRepeatProposal) {
         sidecarsToPublish.push(columnSidecar);
       }
     }

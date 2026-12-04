@@ -1,7 +1,7 @@
 import path from "node:path";
 import {TestUserConfig, defineConfig} from "vitest/config";
 import {browserTestProject} from "./configs/vitest.config.browser.js";
-import {e2eMainnetProject, e2eMinimalProject} from "./configs/vitest.config.e2e.js";
+import {e2eMainnetProject, e2eMinimalProject, e2eSyncProject} from "./configs/vitest.config.e2e.js";
 import {specProjectComptest, specProjectMainnet, specProjectMinimal} from "./configs/vitest.config.spec.js";
 import {typesTestProject} from "./configs/vitest.config.types.js";
 import {unitTestMainnetProject, unitTestMinimalProject} from "./configs/vitest.config.unit.js";
@@ -34,6 +34,10 @@ export default defineConfig({
       },
       {
         extends: true,
+        ...e2eSyncProject,
+      },
+      {
+        extends: true,
         ...e2eMainnetProject,
       },
       {
@@ -54,8 +58,7 @@ export default defineConfig({
       },
     ],
     exclude: [
-      "**/spec-tests/**",
-      "**/spec-tests-bls/**",
+      "**/spec_tests/**",
       "**/*.browser.test.ts",
       "**/node_modules/**",
       "**/dist/**",
@@ -78,7 +81,7 @@ export default defineConfig({
     onConsoleLog: () => !process.env.TEST_QUIET_CONSOLE,
     coverage: {
       enabled: false,
-      include: ["packages/**/src/**.{ts}"],
+      include: ["packages/**/src/**/*.ts"],
       clean: true,
       provider: "v8",
       reporter: [["lcovonly", {file: "lcov.info"}], ["text"]],
@@ -93,8 +96,6 @@ export default defineConfig({
         "**/types/**",
         "**/bin/**",
         "**/node_modules/**",
-        "**/spec-tests/**",
-        "**/spec-tests-bls/**",
       ],
     },
   },

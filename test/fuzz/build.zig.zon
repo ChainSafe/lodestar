@@ -1,0 +1,23 @@
+.{
+    .name = .lodestar_z_fuzz,
+    .version = "0.1.0",
+    .fingerprint = 0xa5f5892cc2169277,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .blst = .{
+            .url = "git+https://github.com/ChainSafe/blst.zig#4b13f897d72fe7c9168f0f0eccf055e3941f56c7",
+            .hash = "blst_zig-0.0.0-cnAxzmIPAADDM1ada7PDap4MdWbHWq-zpVsnJYTWWt3q",
+        },
+        .lodestar_z = .{ .path = "../../" },
+        .afl = .{ .path = "../../pkg/afl++" },
+        .snappy = .{
+            .url = "git+https://github.com/ChainSafe/snappy.zig.git#faf702dc8b0d902742d1f3be0d349ac33019f8e6",
+            .hash = "snappy-0.1.0-n4Aaqh87AAB8Zy4C2ed_OkLUdbJb4Z1y2NUjHaUAd2kq",
+        },
+        .hashtree = .{
+            .url = "git+https://github.com/ChainSafe/hashtree-z.git#03081415880c8e74e1c47394ebd03d8b27527acf",
+            .hash = "hashtree-0.1.0-sBOovoUYAADmT-zt6r5C1PTVh7lYMkfcfB82Wr60ggzG",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "tools" },
+}

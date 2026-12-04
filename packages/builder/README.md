@@ -1,7 +1,7 @@
 # Lodestar Builder
 
 [![Discord](https://img.shields.io/discord/593655374469660673.svg?label=Discord&logo=discord)](https://discord.gg/aMxzVcr)
-[![Eth Consensus Spec v1.7.0-beta.4](https://img.shields.io/badge/ETH%20consensus--spec-1.7.0_beta.4-blue)](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.0-beta.4)
+[![Eth Consensus Spec v1.7.0-beta.5](https://img.shields.io/badge/ETH%20consensus--spec-1.7.0_beta.5-blue)](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.0-beta.5)
 ![ES Version](https://img.shields.io/badge/ES-2021-yellow)
 ![Node Version](https://img.shields.io/badge/node-24.x-green)
 
@@ -21,7 +21,7 @@ Typescript implementation of the Ethereum Consensus builder client.
 
 ## Limitations
 
-- The balance of a won bid is reserved for three epochs after its slot and released afterwards. The payment is only debited from the builder balance once its withdrawal is processed, so during a backlog of builder withdrawals the builder may bid more than it can pay. Reconciling against the pending payments and withdrawals of the state is a follow-up.
+- Won bids stay reserved until the builder state is polled, once per epoch. A win up to the slot of the polled head is then treated as paid in that state. If its block was not in the chain of that head and becomes canonical later, its payment is counted nowhere until the next poll, so the builder may bid more than it can cover. The beacon node rejects such bids.
 
 ## License
 

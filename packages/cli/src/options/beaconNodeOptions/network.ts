@@ -3,6 +3,7 @@ import os from "node:os";
 import {multiaddr} from "@multiformats/multiaddr";
 import {ENR} from "@chainsafe/enr";
 import {IBeaconNodeOptions, defaultOptions} from "@lodestar/beacon-node";
+import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {CliCommandOptions} from "@lodestar/utils";
 import {YargsError} from "../../util/index.js";
 
@@ -55,6 +56,7 @@ export type NetworkArgs = {
   targetPeers?: number;
   subscribeAllSubnets?: boolean;
   slotsToSubscribeBeforeAggregatorDuty?: number;
+  slotsToSubscribeBeforeProposalDuty?: number;
   disablePeerScoring?: boolean;
   quic?: boolean;
   tcp?: boolean;
@@ -72,18 +74,8 @@ export type NetworkArgs = {
   "network.disableFloodPublish"?: boolean;
   "network.rateLimitMultiplier"?: number;
   "network.maxGossipTopicConcurrency"?: number;
-  "network.useWorker"?: boolean;
   "network.maxYoungGenerationSizeMb"?: number;
   "network.targetGroupPeers"?: number;
-
-  /** @deprecated This option is deprecated and should be removed in next major release. */
-  "network.requestCountPeerLimit"?: number;
-  /** @deprecated This option is deprecated and should be removed in next major release. */
-  "network.blockCountTotalLimit"?: number;
-  /** @deprecated This option is deprecated and should be removed in next major release. */
-  "network.blockCountPeerLimit"?: number;
-  /** @deprecated This option is deprecated and should be removed in next major release. */
-  "network.rateTrackerTimeoutMs"?: number;
 };
 
 function validateMultiaddrArg<T extends Record<string, string | undefined>>(args: T, key: keyof T): void {
@@ -125,6 +117,19 @@ export function parseArgs(args: NetworkArgs): IBeaconNodeOptions["network"] {
 
   if (!quic && !tcp) {
     throw new YargsError("Cannot disable both TCP and QUIC transports");
+  }
+
+  const slotsToSubscribeBeforeProposalDuty =
+    args.slotsToSubscribeBeforeProposalDuty ?? defaultOptions.network.slotsToSubscribeBeforeProposalDuty;
+  if (
+    !Number.isInteger(slotsToSubscribeBeforeProposalDuty) ||
+    slotsToSubscribeBeforeProposalDuty < 0 ||
+    // proposers are only known one epoch ahead (fulu proposer lookahead)
+    slotsToSubscribeBeforeProposalDuty > SLOTS_PER_EPOCH
+  ) {
+    throw new YargsError(
+      `slotsToSubscribeBeforeProposalDuty must be an integer in [0, ${SLOTS_PER_EPOCH}], got ${slotsToSubscribeBeforeProposalDuty}`
+    );
   }
 
   // validate ip, ip6, ports
@@ -178,7 +183,12 @@ export function parseArgs(args: NetworkArgs): IBeaconNodeOptions["network"] {
   const quicMu6 = listenAddress6 && quic ? `${muArgs.listenAddress6}${muArgs.quicPort6}` : undefined;
 
   const targetPeers = args.targetPeers;
-  const maxPeers = args["network.maxPeers"] ?? (targetPeers !== undefined ? Math.floor(targetPeers * 1.1) : undefined);
+  if (targetPeers != null && targetPeers < 0) {
+    throw new YargsError("targetPeers must be greater than or equal to 0");
+  }
+  const maxPeers =
+    args["network.maxPeers"] ??
+    (targetPeers !== undefined ? Math.max(Math.floor(targetPeers * 1.1), targetPeers + 1) : undefined);
   if (targetPeers != null && maxPeers != null && targetPeers > maxPeers) {
     throw new YargsError("network.maxPeers must be greater than or equal to targetPeers");
   }
@@ -215,6 +225,7 @@ export function parseArgs(args: NetworkArgs): IBeaconNodeOptions["network"] {
     subscribeAllSubnets: args.subscribeAllSubnets,
     slotsToSubscribeBeforeAggregatorDuty:
       args.slotsToSubscribeBeforeAggregatorDuty ?? defaultOptions.network.slotsToSubscribeBeforeAggregatorDuty,
+    slotsToSubscribeBeforeProposalDuty,
     disablePeerScoring: args.disablePeerScoring,
     quic,
     tcp,
@@ -230,7 +241,6 @@ export function parseArgs(args: NetworkArgs): IBeaconNodeOptions["network"] {
     mdns: args.mdns,
     rateLimitMultiplier: args["network.rateLimitMultiplier"],
     maxGossipTopicConcurrency: args["network.maxGossipTopicConcurrency"],
-    useWorker: args["network.useWorker"],
     maxYoungGenerationSizeMb: args["network.maxYoungGenerationSizeMb"],
     targetGroupPeers: args["network.targetGroupPeers"] ?? defaultOptions.network.targetGroupPeers,
     directPeers: args.directPeers,
@@ -337,6 +347,15 @@ export const options: CliCommandOptions<NetworkArgs> = {
     group: "network",
   },
 
+  slotsToSubscribeBeforeProposalDuty: {
+    hidden: true,
+    type: "number",
+    description:
+      "Number of slots before a block proposal of a connected validator to subscribe to all attestation subnets, to pack their single attestations into the block. 0 disables",
+    defaultDescription: String(defaultOptions.network.slotsToSubscribeBeforeProposalDuty),
+    group: "network",
+  },
+
   disablePeerScoring: {
     type: "boolean",
     description: "Disable peer scoring, used for testing on devnets",
@@ -406,38 +425,6 @@ export const options: CliCommandOptions<NetworkArgs> = {
     group: "network",
   },
 
-  "network.requestCountPeerLimit": {
-    type: "number",
-    description: "Max block req/resp requests per peer per rateTrackerTimeoutMs",
-    hidden: true,
-    group: "network",
-    deprecated: true,
-  },
-
-  "network.blockCountTotalLimit": {
-    type: "number",
-    description: "Max block count requested per rateTrackerTimeoutMs",
-    hidden: true,
-    group: "network",
-    deprecated: true,
-  },
-
-  "network.blockCountPeerLimit": {
-    type: "number",
-    description: "Max block count requested per peer per rateTrackerTimeoutMs",
-    hidden: true,
-    group: "network",
-    deprecated: true,
-  },
-
-  "network.rateTrackerTimeoutMs": {
-    type: "number",
-    description: "Time window to track rate limit in milliseconds",
-    hidden: true,
-    group: "network",
-    deprecated: true,
-  },
-
   "network.dontSendGossipAttestationsToForkchoice": {
     hidden: true,
     type: "boolean",
@@ -496,12 +483,6 @@ export const options: CliCommandOptions<NetworkArgs> = {
 
   "network.maxGossipTopicConcurrency": {
     type: "number",
-    hidden: true,
-    group: "network",
-  },
-
-  "network.useWorker": {
-    type: "boolean",
     hidden: true,
     group: "network",
   },
