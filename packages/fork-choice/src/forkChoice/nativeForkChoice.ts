@@ -694,8 +694,8 @@ export class NativeForkChoice implements IForkChoice {
         }
       }
       const didRecomputeHead = this.runFastConfirmation();
-      // A checkpoint pulled up at the epoch boundary can move the head before the next block arrives
-      if (didUpdateCheckpoints && !didRecomputeHead) {
+      // A checkpoint pull-up at the epoch boundary or applied queued votes can move the head before the next block
+      if ((didUpdateCheckpoints || this.queuedAttestationsPreviousSlot > 0) && !didRecomputeHead) {
         this.updateHead();
       }
     }
