@@ -29,6 +29,7 @@ pub fn main(init: std.process.Init) !void {
             allocator,
             io,
             consensus_releases ++ consensus_version ++ "/" ++ name ++ ".tar.gz",
+            @field(spec_test_options, "spec_test_" ++ name ++ "_sha256"),
             out_dir ++ "/" ++ consensus_version ++ "/" ++ name,
         );
     }
@@ -37,18 +38,21 @@ pub fn main(init: std.process.Init) !void {
         allocator,
         io,
         consensus_releases ++ spec_test_options.ssz_generic_spec_test_version ++ "/general.tar.gz",
+        spec_test_options.ssz_generic_spec_test_sha256,
         out_dir ++ "/" ++ spec_test_options.ssz_generic_spec_test_version ++ "/general",
     );
     try fixture_archive.fetch(
         allocator,
         io,
         spec_test_options.bls_spec_test_url ++ "/releases/download/" ++ spec_test_options.bls_spec_test_version ++ "/bls_tests_yaml.tar.gz",
+        spec_test_options.bls_spec_test_sha256,
         out_dir ++ "/bls/" ++ spec_test_options.bls_spec_test_version,
     );
     try fixture_archive.fetch(
         allocator,
         io,
         spec_test_options.interchange_spec_test_url ++ "/archive/refs/tags/" ++ spec_test_options.interchange_spec_test_version ++ ".tar.gz",
+        spec_test_options.interchange_spec_test_sha256,
         out_dir ++ "/interchange/" ++ spec_test_options.interchange_spec_test_version,
     );
     try @import("download_ssz_spec_tests.zig").download(allocator, io);

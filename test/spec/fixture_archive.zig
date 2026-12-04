@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
+const Sha256 = std.crypto.hash.sha2.Sha256;
 
 const max_attempts = 3;
 const retry_delay: std.Io.Clock.Duration = .{ .raw = .fromSeconds(2), .clock = .awake };
@@ -18,8 +19,13 @@ pub fn lock(io: std.Io, out_dir: []const u8) !std.Io.File {
 ///
 /// The archive lands in a sibling `<out_dir>.extracting` directory that is renamed into place only
 /// after extraction completes, so an interrupted run never leaves a partial directory that passes
-/// as downloaded. A failed attempt is retried up to `max_attempts` times.
-pub fn fetch(allocator: Allocator, io: std.Io, url: []const u8, out_dir: []const u8) !void {
+/// as downloaded. Nothing is extracted unless the archive hashes to `sha256`. A failed attempt is
+/// retried up to `max_attempts` times.
+pub fn fetch(allocator: Allocator, io: std.Io, url: []const u8, sha256: []const u8, out_dir: []const u8) !void {
+    var expected: [Sha256.digest_length]u8 = undefined;
+    if (sha256.len != 2 * expected.len) return error.InvalidArchiveDigest;
+    _ = try std.fmt.hexToBytes(&expected, sha256);
+
     const cwd = std.Io.Dir.cwd();
     if (cwd.access(io, out_dir, .{})) |_| {
         std.log.info("already downloaded {s}", .{out_dir});
@@ -38,7 +44,7 @@ pub fn fetch(allocator: Allocator, io: std.Io, url: []const u8, out_dir: []const
     var attempt: usize = 1;
     while (true) : (attempt += 1) {
         try parent.deleteTree(io, staging_name);
-        downloadAndExtract(allocator, io, url, parent, staging_name) catch |err| {
+        downloadAndExtract(allocator, io, url, &expected, parent, staging_name) catch |err| {
             if (attempt >= max_attempts) {
                 parent.deleteTree(io, staging_name) catch {};
                 return err;
@@ -53,11 +59,26 @@ pub fn fetch(allocator: Allocator, io: std.Io, url: []const u8, out_dir: []const
     std.log.info("extracted {s}", .{out_dir});
 }
 
-fn downloadAndExtract(allocator: Allocator, io: std.Io, url: []const u8, parent: std.Io.Dir, staging_name: []const u8) !void {
+fn downloadAndExtract(
+    allocator: Allocator,
+    io: std.Io,
+    url: []const u8,
+    expected: *const [Sha256.digest_length]u8,
+    parent: std.Io.Dir,
+    staging_name: []const u8,
+) !void {
     var staging = try parent.createDirPathOpen(io, staging_name, .{});
     defer staging.close(io);
 
-    try download(allocator, io, url, staging, archive_name);
+    const actual = try download(allocator, io, url, staging, archive_name);
+    if (!std.mem.eql(u8, &actual, expected)) {
+        std.log.err("{s}: sha256 {s} does not match the pinned {s}", .{
+            url,
+            &std.fmt.bytesToHex(actual, .lower),
+            &std.fmt.bytesToHex(expected.*, .lower),
+        });
+        return error.ArchiveDigestMismatch;
+    }
     try extractTarball(io, staging, archive_name);
 }
 
@@ -74,7 +95,7 @@ fn extractTarball(io: std.Io, dir: std.Io.Dir, name: []const u8) !void {
 
 /// Streams the whole archive to disk before extracting: extracting many small files inline
 /// stalls the connection long enough for the server to close it.
-fn download(allocator: Allocator, io: std.Io, url: []const u8, dir: std.Io.Dir, name: []const u8) !void {
+fn download(allocator: Allocator, io: std.Io, url: []const u8, dir: std.Io.Dir, name: []const u8) ![Sha256.digest_length]u8 {
     std.log.info("downloading {s}", .{url});
     var client: std.http.Client = .{ .allocator = allocator, .io = io };
     defer client.deinit();
@@ -94,14 +115,18 @@ fn download(allocator: Allocator, io: std.Io, url: []const u8, dir: std.Io.Dir, 
     defer file.close(io);
     var write_buffer: [64 * 1024]u8 = undefined;
     var file_writer = file.writer(io, &write_buffer);
+    var hash_buffer: [64 * 1024]u8 = undefined;
+    var hashed = file_writer.interface.hashed(Sha256.init(.{}), &hash_buffer);
     var transfer_buffer: [64 * 1024]u8 = undefined;
     const body = response.reader(&transfer_buffer);
-    const bytes = body.streamRemaining(&file_writer.interface) catch |err| switch (err) {
+    const bytes = body.streamRemaining(&hashed.writer) catch |err| switch (err) {
         error.ReadFailed => return response.bodyErr() orelse err,
         else => return err,
     };
+    try hashed.writer.flush();
     try file_writer.end();
     std.log.info("downloaded {d} bytes", .{bytes});
+    return hashed.hasher.finalResult();
 }
 
 const keepalive_idle_seconds: c_int = 30;
