@@ -15,15 +15,21 @@ pub fn build(b: *std.Build) !void {
     );
 
     const spec_test_options = manifest.options_modules.spec_test_options;
+    var archive_digests: std.crypto.hash.sha2.Sha256 = .init(.{});
+    inline for (@typeInfo(@TypeOf(spec_test_options)).@"struct".field_names) |name| {
+        if (comptime std.mem.endsWith(u8, name, "_sha256")) {
+            archive_digests.update(@field(spec_test_options, name).default);
+        }
+    }
     const print_spec_test_version = b.addSystemCommand(&.{
         "echo",
-        b.fmt("{s}-generic-{s}-ssz-{s}-{s}-bls-{s}-interchange-{s}", .{
+        b.fmt("{s}-generic-{s}-ssz-{s}-bls-{s}-interchange-{s}-{s}", .{
             spec_test_options.spec_test_version.default,
             spec_test_options.ssz_generic_spec_test_version.default,
             spec_test_options.ssz_spec_test_version.default,
-            spec_test_options.ssz_spec_test_sha256.default,
             spec_test_options.bls_spec_test_version.default,
             spec_test_options.interchange_spec_test_version.default,
+            &std.fmt.bytesToHex(archive_digests.finalResult(), .lower),
         }),
     });
     b.step("spec-test-version", "Print the pinned spec test cache key").dependOn(&print_spec_test_version.step);

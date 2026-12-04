@@ -437,11 +437,7 @@ export declare class BeaconStateView {
   createdWithTransferCache: boolean;
   isStateValidatorsNodesPopulated(): boolean;
 
-  loadOtherState(
-    stateBytes: Uint8Array,
-    seedValidatorsBytes?: Uint8Array,
-    opts?: {preloadValidatorsAndBalances?: boolean}
-  ): BeaconStateView;
+  loadOtherState(stateBytes: Uint8Array, seedValidatorsBytes?: Uint8Array): BeaconStateView;
   loadOtherStateBench(stateBytes: Uint8Array, seedValidatorsBytes?: Uint8Array): void;
   // biome-ignore lint/suspicious/noExplicitAny: structurally a BeaconState (fork-narrowed),
   // but typing the union here would duplicate types from @lodestar/types. Caller narrows by forkName.
