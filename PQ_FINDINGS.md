@@ -1,6 +1,6 @@
 # PQ fork findings
 
-Working notes from implementing the consensus-specs `pq` feature (commit `4595f0fc`) in Lodestar with leanVM (`351f7ae4`, bindings v0.19.0, the experimental prover with its CPU tiers) as the prover. The leanXMSS and aggregation measurements were taken at leanVM `1e674918a`. Three kinds of finding: spec deficiencies, implementation difficulties, and measurements.
+Working notes from implementing the consensus-specs `pq` feature (commit `4595f0fc`) in Lodestar with leanVM (`17cb5cc6`, bindings v0.19.2, the experimental prover with its CPU tiers) as the prover. The leanXMSS and aggregation measurements were taken at leanVM `1e674918a`. Three kinds of finding: spec deficiencies, implementation difficulties, and measurements.
 
 Measurements are from one machine, an AMD Threadripper 1950X (16 cores, 32 threads, no AVX-512), with `zig build build-exe:bench_pq_signer -Doptimize=ReleaseFast`. They are single runs.
 
