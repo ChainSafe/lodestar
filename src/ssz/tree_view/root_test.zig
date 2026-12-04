@@ -194,8 +194,8 @@ test "TreeView serialize matches the value type and the pinned vectors" {
     }
 }
 
-// Generic clone-contract adapter parameterized by SSZ type, target index/field,
-// and committed/updated values.
+/// Generic clone-contract adapter parameterized by SSZ type, target index/field,
+/// and committed/updated values.
 fn CloneCase(
     comptime T: type,
     comptime target: anytype,
