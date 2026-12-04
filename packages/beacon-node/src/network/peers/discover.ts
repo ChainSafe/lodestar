@@ -252,7 +252,7 @@ export class PeerDiscovery {
     }
     cachedENRsReverse.reverse();
 
-    this.peersToConnect += peersToConnect;
+    this.peersToConnect = peersToConnect;
 
     // starting from PeerDAS, we need to prioritize column subnet peers first in order to have stable subnet sampling
     const groupsToDiscover = new Set<CustodyIndex>();
