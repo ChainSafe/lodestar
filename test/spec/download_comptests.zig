@@ -10,6 +10,7 @@ pub fn main(init: std.process.Init) !void {
         std.heap.smp_allocator,
         init.io,
         spec_test_options.spec_test_url ++ "/releases/download/" ++ spec_test_options.spec_test_version ++ "/comptests.tar.gz",
+        spec_test_options.spec_test_comptests_sha256,
         spec_test_options.spec_test_out_dir ++ "/" ++ spec_test_options.spec_test_version ++ "/comptests",
     );
 }
