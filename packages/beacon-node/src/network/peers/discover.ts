@@ -411,7 +411,14 @@ export class PeerDiscovery {
     if (this.randomNodeQuery.code === QueryStatusCode.Active) {
       this.randomNodeQuery.count++;
     }
-    const peerId = enr.peerId;
+    let peerId: PeerId;
+    try {
+      peerId = enr.peerId;
+    } catch (e) {
+      this.logger.debug("Discovered ENR with invalid public key", {nodeId: enr.nodeId}, e as Error);
+      this.metrics?.discovery.discoveredStatus.inc({status: DiscoveredPeerStatus.error});
+      return;
+    }
     // At least one transport is known to be present, checked inside the worker
     const multiaddrTCP = enr.getLocationMultiaddr(ENRKey.tcp);
     const multiaddrQUIC = enr.getLocationMultiaddr(ENRKey.quic);
