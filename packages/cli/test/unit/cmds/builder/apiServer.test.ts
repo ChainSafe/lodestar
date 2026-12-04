@@ -23,19 +23,12 @@ describe("cmds / builder / api server", () => {
     await server?.close();
   });
 
-  function getServer(
-    api: Partial<BuilderApi> = {},
-    {
-      logger = testLogger(),
-      isInitialized = () => true,
-    }: {logger?: ReturnType<typeof testLogger>; isInitialized?: () => boolean} = {}
-  ): TestBuilderRestApiServer {
+  function getServer(api: Partial<BuilderApi> = {}, logger = testLogger()): TestBuilderRestApiServer {
     server = new TestBuilderRestApiServer(
       {},
       {
         config,
         logger,
-        isInitialized,
         metrics: null,
         api: {
           status: vi.fn(),
@@ -71,7 +64,6 @@ describe("cmds / builder / api server", () => {
       {
         config,
         logger,
-        isInitialized: () => true,
         metrics: null,
         api: {
           status: vi.fn(),
@@ -124,7 +116,6 @@ describe("cmds / builder / api server", () => {
       {
         config,
         logger,
-        isInitialized: () => true,
         metrics: null,
         api: {
           status: vi.fn(),
@@ -197,16 +188,16 @@ describe("cmds / builder / api server", () => {
       const warn = vi.spyOn(logger, LogLevel.warn);
       const info = vi.spyOn(logger, LogLevel.info);
       const debug = vi.spyOn(logger, LogLevel.debug);
-      const api = getDeferredBuilderApi(() => null);
-      const submitBuilderPreferences = vi.spyOn(api, "submitBuilderPreferences");
-      const deferred = getServer(api, {logger, isInitialized: () => false});
+      const deferred = getServer(
+        getDeferredBuilderApi(() => null),
+        logger
+      );
 
       expect((await deferred.inject({method: "GET", url: "/eth/v1/builder/status"})).statusCode).toBe(200);
 
       const res = await deferred.inject(preferencesRequest);
       expect(res.statusCode).toBe(503);
       expect(res.json()).toEqual({code: 503, message: "Builder is not initialized yet"});
-      expect(submitBuilderPreferences).not.toHaveBeenCalled();
       expect(warn).not.toHaveBeenCalled();
       expect(debug).toHaveBeenCalledWith(expect.stringMatching(/^Req \S+ submitBuilderPreferences failed$/), {
         reason: "Builder is not initialized yet",
@@ -217,7 +208,7 @@ describe("cmds / builder / api server", () => {
       const bid = await deferred.inject({
         method: "POST",
         url: `/eth/v1/builder/execution_payload_bid/1/${root}/${root}/${toHex(Buffer.alloc(48, 1))}`,
-        headers: {"Eth-Consensus-Version": "gloas"},
+        headers: {"Eth-Consensus-Version": "gloas", "Date-Milliseconds": String(Date.now()), "X-Timeout-Ms": "500"},
         payload: ssz.gloas.SignedBuilderRequestAuth.toJson(ssz.gloas.SignedBuilderRequestAuth.defaultValue()) as object,
       });
       expect(bid.statusCode).toBe(503);
