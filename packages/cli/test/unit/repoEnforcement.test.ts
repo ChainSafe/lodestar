@@ -154,4 +154,15 @@ describe("repo enforcement checks", () => {
       }
     });
   });
+
+  describe("agent instructions hygiene", () => {
+    it("keeps root AGENTS.md concise, em-dash free, and linked from CLAUDE.md", () => {
+      const agentsMd = fs.readFileSync(path.join(REPO_ROOT, "AGENTS.md"), "utf8");
+      const claudeMd = fs.readFileSync(path.join(REPO_ROOT, "CLAUDE.md"), "utf8").trim();
+
+      expect(claudeMd).toBe("@AGENTS.md");
+      expect(Buffer.byteLength(agentsMd, "utf8")).toBeLessThanOrEqual(2048);
+      expect(agentsMd.includes("\u2014")).toBe(false);
+    });
+  });
 });
