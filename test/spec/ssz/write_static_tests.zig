@@ -33,7 +33,7 @@ pub fn main(init: std.process.Init) !void {
 
     const preset_tests_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{
         spec_test_options.spec_test_out_dir,
-        spec_test_options.spec_test_version,
+        spec_test_options.version.consensus,
         preset_str,
         "tests",
         preset_str,
@@ -160,7 +160,7 @@ fn writeStaticTest(
         \\test "Static - {s} {s} {s} {s}" {{
         \\    const test_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{{
         \\        spec_test_options.spec_test_out_dir,
-        \\        spec_test_options.spec_test_version,
+        \\        spec_test_options.version.consensus,
         \\        build_options.preset,
         \\        "tests",
         \\        build_options.preset,

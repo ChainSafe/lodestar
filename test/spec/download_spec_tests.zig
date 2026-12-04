@@ -3,8 +3,8 @@ const spec_test_options = @import("spec_test_options");
 const fixture_archive = @import("fixture_archive.zig");
 
 const out_dir = spec_test_options.spec_test_out_dir;
-const consensus_version = spec_test_options.spec_test_version;
-const consensus_releases = spec_test_options.spec_test_url ++ "/releases/download/";
+const consensus_version = spec_test_options.version.consensus;
+const consensus_releases = spec_test_options.url.consensus ++ "/releases/download/";
 
 /// Written by the nightly downloader to point the TypeScript spec tests at an unreleased
 /// consensus-specs run. Downloading the pinned release puts them back on the pin. It lives in
@@ -29,7 +29,7 @@ pub fn main(init: std.process.Init) !void {
             allocator,
             io,
             consensus_releases ++ consensus_version ++ "/" ++ name ++ ".tar.gz",
-            @field(spec_test_options, "spec_test_" ++ name ++ "_sha256"),
+            @field(spec_test_options.sha256, name),
             out_dir ++ "/" ++ consensus_version ++ "/" ++ name,
         );
     }
@@ -37,23 +37,23 @@ pub fn main(init: std.process.Init) !void {
     try fixture_archive.fetch(
         allocator,
         io,
-        consensus_releases ++ spec_test_options.ssz_generic_spec_test_version ++ "/general.tar.gz",
-        spec_test_options.ssz_generic_spec_test_sha256,
-        out_dir ++ "/" ++ spec_test_options.ssz_generic_spec_test_version ++ "/general",
+        consensus_releases ++ spec_test_options.version.ssz_generic ++ "/general.tar.gz",
+        spec_test_options.sha256.ssz_generic,
+        out_dir ++ "/" ++ spec_test_options.version.ssz_generic ++ "/general",
     );
     try fixture_archive.fetch(
         allocator,
         io,
-        spec_test_options.bls_spec_test_url ++ "/releases/download/" ++ spec_test_options.bls_spec_test_version ++ "/bls_tests_yaml.tar.gz",
-        spec_test_options.bls_spec_test_sha256,
-        out_dir ++ "/bls/" ++ spec_test_options.bls_spec_test_version,
+        spec_test_options.url.bls ++ "/releases/download/" ++ spec_test_options.version.bls ++ "/bls_tests_yaml.tar.gz",
+        spec_test_options.sha256.bls,
+        out_dir ++ "/bls/" ++ spec_test_options.version.bls,
     );
     try fixture_archive.fetch(
         allocator,
         io,
-        spec_test_options.interchange_spec_test_url ++ "/archive/refs/tags/" ++ spec_test_options.interchange_spec_test_version ++ ".tar.gz",
-        spec_test_options.interchange_spec_test_sha256,
-        out_dir ++ "/interchange/" ++ spec_test_options.interchange_spec_test_version,
+        spec_test_options.url.interchange ++ "/archive/refs/tags/" ++ spec_test_options.version.interchange ++ ".tar.gz",
+        spec_test_options.sha256.interchange,
+        out_dir ++ "/interchange/" ++ spec_test_options.version.interchange,
     );
     try @import("download_ssz_spec_tests.zig").download(allocator, io);
 

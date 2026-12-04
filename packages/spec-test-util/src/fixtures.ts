@@ -23,14 +23,20 @@ const nightlyMarkerFile = path.join(repoRoot, "test/spec/nightly.txt");
 
 export type SpecFixtureVersions = {consensus: string; ssz: string; bls: string; interchange: string};
 
-/** Fixture tags pinned under `spec_test_options` in build.zig.zon, shared with the Zig spec tests. */
+/** Fixture tags pinned under `spec_test_options.version` in build.zig.zon, shared with the Zig spec tests. */
 export function pinnedSpecFixtureVersions(): SpecFixtureVersions {
-  const zon = readBuildZon();
+  const match = readBuildZon().match(/\.version = \.\{\s*\.type = \.string_map,\s*\.entries = \.\{([^}]+)\}/);
+  if (!match) throw new Error("Option version not found in build.zig.zon");
+  const version = (source: string): string => {
+    const tag = match[1].match(new RegExp(`\\.${source} = "([^"]+)"`));
+    if (!tag) throw new Error(`Version of ${source} not found in build.zig.zon`);
+    return tag[1];
+  };
   return {
-    consensus: zonOptionDefault(zon, "spec_test_version"),
-    ssz: zonOptionDefault(zon, "ssz_spec_test_version"),
-    bls: zonOptionDefault(zon, "bls_spec_test_version"),
-    interchange: zonOptionDefault(zon, "interchange_spec_test_version"),
+    consensus: version("consensus"),
+    ssz: version("ssz"),
+    bls: version("bls"),
+    interchange: version("interchange"),
   };
 }
 
@@ -43,12 +49,6 @@ export function eraFilePaths(): string[] {
 
 function readBuildZon(): string {
   return fs.readFileSync(path.join(repoRoot, "build.zig.zon"), "utf8");
-}
-
-function zonOptionDefault(zon: string, option: string): string {
-  const match = zon.match(new RegExp(`\\.${option} = \\.\\{[^}]*\\.default = "([^"]+)"`));
-  if (!match) throw new Error(`Option ${option} not found in build.zig.zon`);
-  return match[1];
 }
 
 /** Consensus fixture version on disk: the last nightly download, else the pinned release. */

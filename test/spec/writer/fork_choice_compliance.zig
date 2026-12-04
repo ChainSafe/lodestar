@@ -44,7 +44,7 @@ const test_template =
     \\    defer test_case.releasePool();
     \\    const test_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{{
     \\        spec_test_options.spec_test_out_dir,
-    \\        spec_test_options.spec_test_version,
+    \\        spec_test_options.version.consensus,
     \\        "comptests/tests/" ++ @tagName(active_preset) ++ "/{s}/fork_choice_compliance/{s}/pyspec_tests/{s}",
     \\    }});
     \\    defer allocator.free(test_dir_name);

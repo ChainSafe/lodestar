@@ -19,8 +19,8 @@ pub fn download(gpa: std.mem.Allocator, io: std.Io) !void {
     defer arena.deinit();
     const allocator = arena.allocator();
 
-    const version = options.ssz_spec_test_version;
-    const expected_hex = options.ssz_spec_test_sha256;
+    const version = options.version.ssz;
+    const expected_hex = options.sha256.ssz;
     var expected: [32]u8 = undefined;
     if (expected_hex.len != 64) return error.InvalidArchiveDigest;
     _ = try std.fmt.hexToBytes(&expected, expected_hex);
@@ -42,7 +42,7 @@ pub fn download(gpa: std.mem.Allocator, io: std.Io) !void {
 
     const url = try allocator.print(
         "{s}/releases/download/{s}/ssz-test-vectors-{s}.tar.gz",
-        .{ options.ssz_spec_test_url, version, version },
+        .{ options.url.ssz, version, version },
     );
     std.log.info("downloading SSZ fixtures {s}", .{url});
 

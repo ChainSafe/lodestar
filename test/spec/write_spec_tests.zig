@@ -138,7 +138,7 @@ pub fn writeTests(
         &presets;
     try TestWriter(kind).writeHeader(writer);
 
-    var root_dir = try std.Io.Dir.openDir(.cwd(), io, spec_test_options.spec_test_out_dir ++ "/" ++ spec_test_options.spec_test_version, .{});
+    var root_dir = try std.Io.Dir.openDir(.cwd(), io, spec_test_options.spec_test_out_dir ++ "/" ++ spec_test_options.version.consensus, .{});
     defer root_dir.close(io);
 
     inline for (forks) |fork| {

@@ -31,7 +31,7 @@ const test_template =
     \\test "{s} transition {s}" {{
     \\    const test_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{{
     \\        spec_test_options.spec_test_out_dir,
-    \\        spec_test_options.spec_test_version,
+    \\        spec_test_options.version.consensus,
     \\        @tagName(active_preset) ++ "/tests/" ++ @tagName(active_preset) ++ "/{s}/transition/{s}/{s}",
     \\    }});
     \\    defer allocator.free(test_dir_name);

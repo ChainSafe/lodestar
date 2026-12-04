@@ -34,7 +34,7 @@ pub fn main(init: std.process.Init) !void {
 
     const bls_tests_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{
         spec_test_options.spec_test_out_dir,
-        spec_test_options.spec_test_version,
+        spec_test_options.version.consensus,
         "general",
         "tests",
         "general",
@@ -105,7 +105,7 @@ fn writeTest(
         \\test "{s} - {s} - {s}" {{
         \\    const test_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{{
         \\        spec_test_options.spec_test_out_dir,
-        \\        spec_test_options.spec_test_version,
+        \\        spec_test_options.version.consensus,
         \\        bls_tests_dir_name,
         \\        "{s}/bls/{s}/bls/{s}",
         \\    }});

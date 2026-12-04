@@ -15,20 +15,20 @@ pub fn build(b: *std.Build) !void {
     );
 
     const spec_test_options = manifest.options_modules.spec_test_options;
+    const sha256 = spec_test_options.sha256.entries;
     var archive_digests: std.crypto.hash.sha2.Sha256 = .init(.{});
-    inline for (@typeInfo(@TypeOf(spec_test_options)).@"struct".field_names) |name| {
-        if (comptime std.mem.endsWith(u8, name, "_sha256")) {
-            archive_digests.update(@field(spec_test_options, name).default);
-        }
+    inline for (@typeInfo(@TypeOf(sha256)).@"struct".field_names) |name| {
+        archive_digests.update(@field(sha256, name));
     }
+    const version = spec_test_options.version.entries;
     const print_spec_test_version = b.addSystemCommand(&.{
         "echo",
         b.fmt("{s}-generic-{s}-ssz-{s}-bls-{s}-interchange-{s}-{s}", .{
-            spec_test_options.spec_test_version.default,
-            spec_test_options.ssz_generic_spec_test_version.default,
-            spec_test_options.ssz_spec_test_version.default,
-            spec_test_options.bls_spec_test_version.default,
-            spec_test_options.interchange_spec_test_version.default,
+            version.consensus,
+            version.ssz_generic,
+            version.ssz,
+            version.bls,
+            version.interchange,
             &std.fmt.bytesToHex(archive_digests.finalResult(), .lower),
         }),
     });

@@ -20,7 +20,7 @@ pub fn main(init: std.process.Init) !void {
     const fixtures_path = try std.Io.Dir.path.join(allocator, &.{
         options.spec_test_out_dir,
         "ssz",
-        options.ssz_spec_test_version,
+        options.version.ssz,
         "fixtures",
     });
     var fixtures = try std.Io.Dir.cwd().openDir(io, fixtures_path, .{});
@@ -59,7 +59,7 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
         try writer.print(
-            \\    const path = try std.Io.Dir.path.join(std.testing.allocator, &.{{ options.spec_test_out_dir, "ssz", options.ssz_spec_test_version, "fixtures/{f}" }});
+            \\    const path = try std.Io.Dir.path.join(std.testing.allocator, &.{{ options.spec_test_out_dir, "ssz", options.version.ssz, "fixtures/{f}" }});
             \\    defer std.testing.allocator.free(path);
             \\    try test_case.{s}(
         , .{ std.zig.fmtString(path), runner });
@@ -74,9 +74,9 @@ pub fn main(init: std.process.Init) !void {
     try out.writeStreamingAll(io, buffer.written());
     std.log.info("generated {d} YAML cases from {s}, {d} JSON cases from {s}", .{
         yaml_total,
-        options.ssz_generic_spec_test_version,
+        options.version.ssz_generic,
         total,
-        options.ssz_spec_test_version,
+        options.version.ssz,
     });
 }
 
@@ -181,7 +181,7 @@ const yaml_categories = [_][]const u8{
 fn writeYamlTests(allocator: std.mem.Allocator, io: std.Io, writer: *std.Io.Writer) !usize {
     const cases_path = try std.Io.Dir.path.join(allocator, &.{
         options.spec_test_out_dir,
-        options.ssz_generic_spec_test_version,
+        options.version.ssz_generic,
         yaml_cases_path,
     });
     var cases_dir = try std.Io.Dir.cwd().openDir(io, cases_path, .{});
@@ -265,7 +265,7 @@ fn writeYamlTest(writer: *std.Io.Writer, valid: bool, category: []const u8, test
         \\test "{s} - {s}" {{
         \\    const test_dir_name = try std.Io.Dir.path.join(std.testing.allocator, &.{{
         \\        options.spec_test_out_dir,
-        \\        options.ssz_generic_spec_test_version,
+        \\        options.version.ssz_generic,
         \\        "{s}/{s}/{s}/{s}",
         \\    }});
         \\    defer std.testing.allocator.free(test_dir_name);
