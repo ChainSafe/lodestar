@@ -735,7 +735,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       const signedBlock = sszDeserialize(topic, serializedData);
       try {
         const blockInput = await validateBeaconBlock(signedBlock, topic.boundary.fork, peerIdStr, seenTimestampSec);
-        // Runs after the validation result is reported, except with `network.useWorker: false`
+        // Runs after the validation result is reported
         callAfterIO(() => {
           try {
             chain.serializedCache.set(signedBlock, serializedData);

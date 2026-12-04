@@ -8,24 +8,9 @@ import {Network} from "../../../src/network/index.js";
 import {connect, onPeerConnect} from "../../utils/network.js";
 import {getNetworkForTest} from "../../utils/networkWithMockDb.js";
 
-describe("gossipsub / main thread", () => {
-  vi.setConfig({testTimeout: 3000});
+describe("gossipsub", () => {
+  vi.setConfig({testTimeout: 10_000});
 
-  runTests({useWorker: false});
-});
-
-/**
- * This is nice to have to investigate networking issue in local environment.
- * Since we use vitest to run tests in parallel, including this causes the test to be unstable.
- * See https://github.com/ChainSafe/lodestar/issues/6358
- */
-describe.skip("gossipsub / worker", () => {
-  vi.setConfig({testTimeout: 3000});
-
-  runTests({useWorker: true});
-});
-
-function runTests({useWorker}: {useWorker: boolean}): void {
   const afterEachCallbacks: (() => Promise<void> | void)[] = [];
   afterEach(async () => {
     while (afterEachCallbacks.length > 0) {
@@ -44,12 +29,10 @@ function runTests({useWorker}: {useWorker: boolean}): void {
   const START_SLOT = computeStartSlotAtEpoch(config.ALTAIR_FORK_EPOCH);
 
   async function mockModules(gossipHandlersPartial?: Partial<GossipHandlers>) {
-    const [netA, closeA] = await getNetworkForTest(`gossipsub-${useWorker ? "worker" : "main"}-A`, config, {
-      opts: {useWorker},
+    const [netA, closeA] = await getNetworkForTest("gossipsub-A", config, {
       gossipHandlersPartial,
     });
-    const [netB, closeB] = await getNetworkForTest(`gossipsub-${useWorker ? "worker" : "main"}-B`, config, {
-      opts: {useWorker},
+    const [netB, closeB] = await getNetworkForTest("gossipsub-B", config, {
       gossipHandlersPartial,
     });
 
@@ -283,7 +266,7 @@ function runTests({useWorker}: {useWorker: boolean}): void {
       Buffer.from(ssz.capella.LightClientFinalityUpdate.serialize(lightClientFinalityUpdate))
     );
   });
-}
+});
 
 async function hasSomeMeshPeer(net: Network): Promise<boolean> {
   return Object.values(await net.dumpMeshPeers()).some((peers) => peers.length > 0);
