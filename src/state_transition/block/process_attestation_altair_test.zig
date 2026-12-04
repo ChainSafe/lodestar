@@ -65,6 +65,7 @@ test "memory_safety: processAttestationsAltair should cap its buffer for oversiz
         &.{attestation},
         null,
         false,
+        null,
     );
     try std.testing.expectError(error.InvalidAttestationAggregationBitsTooLong, result);
     const byte_limit = 2 * MAX_AGGREGATION_BITS * @sizeOf(ct.primitive.ValidatorIndex.Type);
@@ -117,6 +118,7 @@ test "processAttestationsAltair should set Gloas participation past the unfolded
         cached,
         attestation_slot + preset.MIN_ATTESTATION_INCLUSION_DELAY,
         null,
+        null,
     );
     const state = try cached.state.tryCastToFork(.gloas);
 
@@ -127,11 +129,11 @@ test "processAttestationsAltair should set Gloas participation past the unfolded
         .data = .{
             .slot = attestation_slot,
             .index = 0,
-            .beacon_block_root = (try getBlockRootAtSlot(.gloas, state, attestation_slot)).*,
+            .beacon_block_root = (try getBlockRootAtSlot(.gloas, state, attestation_slot, null)).*,
             .source = source,
             .target = .{
                 .epoch = gloas_epoch,
-                .root = (try getBlockRootAtSlot(.gloas, state, epoch_start_slot)).*,
+                .root = (try getBlockRootAtSlot(.gloas, state, epoch_start_slot, null)).*,
             },
         },
         .signature = std.mem.zeroes(ct.primitive.BLSSignature.Type),
@@ -140,16 +142,16 @@ test "processAttestationsAltair should set Gloas participation past the unfolded
     defer attestation.aggregation_bits.deinit(allocator);
     var is_attester: [validator_count]bool = @splat(false);
     const epoch_cache = cached.epoch_cache;
-    for (0..try epoch_cache.getCommitteeCountPerSlot(gloas_epoch)) |committee_index| {
+    for (0..try epoch_cache.getCommitteeCountPerSlot(gloas_epoch, null)) |committee_index| {
         try attestation.committee_bits.set(committee_index, true);
-        const committee = try epoch_cache.getBeaconCommittee(attestation_slot, committee_index);
+        const committee = try epoch_cache.getBeaconCommittee(attestation_slot, committee_index, null);
         for (committee) |validator_index| {
             const bit_len = attestation.aggregation_bits.bit_len;
             try attestation.aggregation_bits.set(allocator, bit_len, true);
             is_attester[validator_index] = true;
         }
     }
-    const late_attester = std.mem.indexOfScalar(bool, is_attester[second_leaf_start..], true);
+    const late_attester = std.mem.findScalar(bool, is_attester[second_leaf_start..], true);
     try std.testing.expect(late_attester != null);
 
     // A clone shares participation nodes, so editing the state must leave the clone unchanged.
@@ -168,13 +170,14 @@ test "processAttestationsAltair should set Gloas participation past the unfolded
         &.{attestation},
         null,
         false,
+        null,
     );
     try cached.state.commit();
 
     const participation = try state.currentEpochParticipation();
     const values = try participation.getAll(allocator);
     defer allocator.free(values);
-    const first_attester = std.mem.indexOfScalar(bool, &is_attester, true).?;
+    const first_attester = std.mem.findScalar(bool, &is_attester, true).?;
     const flags = values[first_attester];
     const source_and_target = (1 << c.TIMELY_SOURCE_FLAG_INDEX) | (1 << c.TIMELY_TARGET_FLAG_INDEX);
     try std.testing.expectEqual(source_and_target, flags & source_and_target);

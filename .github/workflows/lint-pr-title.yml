@@ -1,13 +1,17 @@
 name: "Lint PR title"
 
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
+      - reopened
       - edited
       - synchronize
       - labeled
       - unlabeled
+
+permissions:
+  pull-requests: read
 
 jobs:
   main:

@@ -47,7 +47,7 @@ pub fn getNumCpus(gpa: Allocator, io: Io) !usize {
 /// unopenable cgroup dir) or malformed content — so a *readable* quota is never
 /// silently masked.
 fn cgroupsNumCpus(gpa: Allocator, io: Io) !?usize {
-    if (builtin.os.tag != .linux) return null;
+    if (builtin.target.os.tag != .linux) return null;
 
     const cwd = Io.Dir.cwd();
 
@@ -62,7 +62,7 @@ fn cgroupsNumCpus(gpa: Allocator, io: Io) !?usize {
     const subsys = Subsys.load(cgroup) orelse return null; // no cpu controller
     const mnt = MountInfo.load(mountinfo, subsys.version) orelse return null; // no cgroup mount
 
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const base = translate(mnt.root, mnt.mount_point, subsys.base, &path_buf) orelse return null;
 
     return try cpuQuotaChain(io, cwd, base, mnt.mount_point.len, subsys.version);
@@ -138,7 +138,7 @@ fn cpuQuotaChain(
 
     var path = leaf;
     while (path.len > mount_point_len) {
-        const parent = std.fs.path.dirnamePosix(path) orelse break;
+        const parent = std.Io.Dir.path.dirnamePosix(path) orelse break;
         assert(parent.len < path.len);
         assert(parent.len >= mount_point_len);
         path = parent;
@@ -493,7 +493,7 @@ fn expectTranslate(
     base: []const u8,
     expected: ?[]const u8,
 ) !void {
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const got = translate(root, mount_point, base, &buf);
     if (expected) |exp| {
         try std.testing.expect(got != null);
@@ -695,7 +695,7 @@ test "readProcFile: errors past limit" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "f", .data = "a" ** (100 * 1024) });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "f", .data = &@as([(100 * 1024)]u8, @splat('a')) });
     try std.testing.expectError(
         error.StreamTooLong,
         readProcFile(std.testing.allocator, std.testing.io, tmp.dir, "f", .limited(64 * 1024)),

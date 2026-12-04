@@ -1,4 +1,3 @@
-import path from "node:path";
 import {generateKeyPair} from "@libp2p/crypto/keys";
 import {expect, vi} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
@@ -83,6 +82,9 @@ const EXECUTION_PAYLOAD_ENVELOPE_FILE_NAME = "^(execution_payload_envelope)_([0-
 
 const logger = testLogger("spec-test");
 
+/** `LODESTAR_NATIVE_FORK_CHOICE=true` runs the vectors against the native (Zig) fork choice */
+const nativeForkChoice = process.env.LODESTAR_NATIVE_FORK_CHOICE === "true";
+
 const fastConfirmationTest =
   (opts: {onlyPredefinedResponses: boolean}): TestRunnerFn<FastConfirmationTestCase, void> =>
   (fork) => {
@@ -142,6 +144,7 @@ const fastConfirmationTest =
             proposerBoost: true,
             proposerBoostReorg: true,
             fastConfirmation: true,
+            nativeForkChoice,
           },
           {
             privateKey: await generateKeyPair("secp256k1"),
@@ -817,7 +820,7 @@ function isCheck(step: Step): step is Checks {
 }
 
 specTestIterator(
-  path.join(ethereumConsensusSpecsTests.outputDir, "tests", ACTIVE_PRESET),
+  ethereumConsensusSpecsTests.testsDir(ACTIVE_PRESET),
   {
     fast_confirmation: {type: RunnerType.default, fn: fastConfirmationTest({onlyPredefinedResponses: false})},
   },
