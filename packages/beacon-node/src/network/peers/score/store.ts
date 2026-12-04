@@ -83,8 +83,7 @@ export class PeerRpcScoreStore implements IPeerRpcScoreStore {
     for (const [peerIdStr, peerScore] of this.scores) {
       const newScore = peerScore.update();
 
-      // Prune scores below threshold
-      if (Math.abs(newScore) < SCORE_THRESHOLD) {
+      if (Math.abs(newScore) < SCORE_THRESHOLD && !peerScore.isCoolingDown()) {
         this.scores.delete(peerIdStr);
       }
     }

@@ -37,6 +37,30 @@ describe("simple block provider score tracking", () => {
     expect(score).toBe(0);
   });
 
+  it("keeps a zero-score peer until its reconnection cooldown expires", ({onTestFinished}) => {
+    vi.useFakeTimers({now: 0});
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    const store = new PeerRpcScoreStore();
+    const peerId = peer.toString();
+    const minutes = store.applyReconnectionCoolDown(peerId, GoodByeReasonCode.TOO_MANY_PEERS);
+    expect(minutes).toBe(5);
+    expect(store.getScore(peer)).toBe(0);
+
+    store.update();
+    expect(store.isCoolingDown(peerId)).toBe(true);
+    vi.setSystemTime(minutes * 60_000 - 1);
+    store.update();
+    expect(store.isCoolingDown(peerId)).toBe(true);
+
+    vi.setSystemTime(minutes * 60_000);
+    expect(store.isCoolingDown(peerId)).toBe(false);
+    store.update();
+    expect(store.dumpPeerScoreStats()).toHaveLength(0);
+  });
+
   const timesToBan: [PeerAction, number][] = [
     [PeerAction.Fatal, 1],
     [PeerAction.LowToleranceError, 5],
