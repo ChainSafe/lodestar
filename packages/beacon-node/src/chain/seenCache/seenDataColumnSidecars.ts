@@ -1,7 +1,6 @@
 import {ColumnIndex, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
 import {MapDef} from "@lodestar/utils";
-
-const MAX_BLOCK_ROOTS_PER_PROPOSAL = 2;
+import {MIN_EQUIVOCATION_BLOCK_ROOTS_PER_PROPOSAL} from "./seenBlockProposers.js";
 
 /**
  * Tracks the column indices of valid gossip data column sidecars per slot, proposer and block root,
@@ -20,7 +19,7 @@ export class SeenDataColumnSidecars {
     if (columnIndicesByRoot === undefined) {
       return false;
     }
-    if (!columnIndicesByRoot.has(blockRoot) && columnIndicesByRoot.size >= MAX_BLOCK_ROOTS_PER_PROPOSAL) {
+    if (!columnIndicesByRoot.has(blockRoot) && columnIndicesByRoot.size >= MIN_EQUIVOCATION_BLOCK_ROOTS_PER_PROPOSAL) {
       return true;
     }
     for (const [root, columnIndices] of columnIndicesByRoot) {
