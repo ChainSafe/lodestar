@@ -113,7 +113,7 @@ describe("NativeForkChoice attestations", () => {
     expect(() => forkChoice.onAttesterSlashing(slashing(limit))).toThrow("ValidatorIndexOutOfRange");
   });
 
-  it("moves the head at the tick to the block that the previous slot's queued votes support", () => {
+  it("moves the head to the block voted for in the previous slot when the next slot starts", () => {
     const store = makeStore();
     const slot = store.currentSlot;
     const forkChoice = createForkChoice(store);
