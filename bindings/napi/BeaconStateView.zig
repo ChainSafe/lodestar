@@ -1255,7 +1255,6 @@ pub fn loadOtherState(
     self: *BeaconStateView,
     state_bytes: js.Uint8Array,
     seed_validators_bytes: ?js.Uint8Array,
-    opts: ?js.Value,
 ) !BeaconStateView {
     var diagnostics: st.Diagnostics = .{};
     const old_cached_state = try self.acquireState();
@@ -1305,30 +1304,6 @@ pub fn loadOtherState(
         old_cached_state.epoch_cache.builder_deposit_signature_cache,
     );
     new_cached_state_initialized = true;
-
-    if (opts) |value| {
-        const raw = value.toValue();
-        if (try raw.hasNamedProperty("preloadValidatorsAndBalances") and
-            (try (try raw.getNamedProperty("preloadValidatorsAndBalances")).getValueBool()))
-        {
-            //TODO(bing): These unnecessarily allocate and return memory that we throw away.
-            // This doesn't matter for typescript lodestar because GC clears it anyway,
-            // but we're losing some savings here. Consider implementating something like
-            // a `prefetchAll` that only does `populateAllNodes` that returns void
-            const validators_view = try new_cached_state.state.validators();
-            const validators = validators_view.getAllReadonlyValues(allocator) catch |err| {
-                try js.env().throwError("STATE_ERROR", "Failed to preload validators");
-                return err;
-            };
-            allocator.free(validators);
-            const balances_view = try new_cached_state.state.balances();
-            const balances = balances_view.getAll(allocator) catch |err| {
-                try js.env().throwError("STATE_ERROR", "Failed to preload balances");
-                return err;
-            };
-            allocator.free(balances);
-        }
-    }
 
     return .{
         .cached_state = new_cached_state,
