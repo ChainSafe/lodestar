@@ -84,3 +84,30 @@ describe("native fork choice anchored at the Gloas fork over a pre-Gloas block",
     });
   });
 });
+
+describe("native fork choice anchored at a Gloas genesis block", () => {
+  it("starts with a head that is not optimistic", () => {
+    const config = getConfig(ForkName.gloas, 0);
+    const state = generateState({slot: 0}, config) as BeaconStateGloas;
+    state.latestBlockHash = new Uint8Array(32).fill(0x10);
+    const cachedState = createCachedBeaconStateTest(state, config);
+    const anchorRoot = computeAnchorCheckpoint(config, cachedState).checkpoint.root;
+    const forkChoice = initializeForkChoice(
+      config,
+      new ChainEventEmitter(),
+      0,
+      new BeaconStateView(cachedState),
+      true,
+      {nativeForkChoice: true},
+      () => getEffectiveBalanceIncrementsZeroed(0),
+      () => null,
+      null
+    );
+
+    expect(forkChoice.getHead()).toMatchObject({
+      blockRoot: toRootHex(anchorRoot),
+      payloadStatus: PayloadStatus.EMPTY,
+      executionStatus: ExecutionStatus.Valid,
+    });
+  });
+});
