@@ -253,7 +253,13 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
         }
       }
     } catch (e) {
-      if (
+      if (e instanceof BlockError && e.type.code === BlockErrorCode.INVALID_SIGNATURE) {
+        const input = blocks.find((block) => block.slot === e.signedBlock.message.slot);
+        // Retries look up the unsigned root and would reuse this rejected signed input.
+        if (input && this.chain.seenBlockInputCache.get(input.blockRootHex) === input) {
+          this.chain.seenBlockInputCache.remove(input.blockRootHex);
+        }
+      } else if (
         e instanceof PayloadError &&
         (e.type.code === PayloadErrorCode.INVALID_SIGNATURE ||
           e.type.code === PayloadErrorCode.ENVELOPE_VERIFICATION_ERROR ||
