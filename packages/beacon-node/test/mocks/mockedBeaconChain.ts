@@ -90,6 +90,7 @@ vi.mock("@lodestar/fork-choice", async (importActual) => {
       runFastConfirmation: vi.fn(),
       hasBlock: vi.fn(),
       hasBlockHex: vi.fn(),
+      hasBlockHexUnsafe: vi.fn(),
       getBlockSummariesAtSlot: vi.fn(),
       notifyPtcMessages: vi.fn(),
       getPtcQuorum: vi.fn(),

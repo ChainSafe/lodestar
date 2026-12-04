@@ -70,6 +70,7 @@ export enum NotReorgedReason {
   NotProposingOnTime = "notProposingOnTime",
   NotProposerOfNextSlot = "notProposerOfNextSlot",
   HeadBlockNotAvailable = "headBlockNotAvailable", // Should not happen because head block should be in cache
+  HeadStateNotAvailable = "headStateNotAvailable",
   Unknown = "unknown", // A placeholder in case reason is not provided
 }
 

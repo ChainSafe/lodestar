@@ -1,10 +1,10 @@
 import {config} from "@lodestar/config/default";
 import * as era from "@lodestar/era";
+import {eraFilePaths} from "@lodestar/spec-test-util/fixtures";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {type phase0, ssz} from "@lodestar/types";
 import {afterAll, beforeAll, describe, expect, it} from "vitest";
 import bindings from "../src/index.js";
-import {getFirstEraFilePath} from "./eraFiles.ts";
 
 const MAINNET_PUBKEY_CACHE_LIMIT = 2_000_000;
 const SYNTHETIC_VALIDATOR_COUNT = 16;
@@ -71,7 +71,7 @@ describe("BeaconStateView", () => {
   };
 
   beforeAll(async () => {
-    const reader = await era.era.EraReader.open(config, getFirstEraFilePath());
+    const reader = await era.era.EraReader.open(config, eraFilePaths()[0]);
     try {
       stateBytes = await reader.readSerializedState();
     } finally {
@@ -812,7 +812,10 @@ describe("BeaconStateView", () => {
         expect(() => state.stateTransition(dummyBlockBytes, false, opts)).toThrow();
       }
       expect(() => state.stateTransition(dummyBlockBytes, false, {source: "unknown"})).toThrow(
-        "InvalidProcessBlockSource"
+        expect.objectContaining({
+          code: "InvalidProcessBlockSource",
+          message: 'InvalidProcessBlockSource source expected=block|regen|get_historical_state actual="unknown"',
+        })
       );
     });
   });

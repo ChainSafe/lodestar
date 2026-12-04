@@ -9,7 +9,8 @@ describe("BeaconStateView.getValidatorsByStatus", () => {
   Object.assign(value.validators[1], {activationEligibilityEpoch: epoch - 1, activationEpoch: Infinity});
   Object.assign(value.validators[2], {exitEpoch: epoch - 1, withdrawableEpoch: epoch + 100});
   Object.assign(value.validators[3], {exitEpoch: epoch - 1, slashed: true, withdrawableEpoch: epoch + 100});
-  Object.assign(value.validators[4], {effectiveBalance: 0, exitEpoch: epoch - 10, withdrawableEpoch: epoch - 1});
+  Object.assign(value.validators[4], {exitEpoch: epoch - 10, withdrawableEpoch: epoch - 1});
+  value.balances[4] = 0;
 
   bindings.pubkeys.ensureCapacity(value.validators.length);
   const config = new bindings.BeaconConfig(stfConfig, value.genesisValidatorsRoot);
@@ -21,12 +22,13 @@ describe("BeaconStateView.getValidatorsByStatus", () => {
     [["exited"]],
     [["withdrawal"]],
     [["active_ongoing"]],
+    [["withdrawal_done"]],
     [["exited_slashed", "pending"]],
     [["unknown"]],
   ])("filters by %j", (statuses) => {
     const filter = new Set<string>(statuses);
-    const expected = value.validators.filter((validator) => {
-      const status = getValidatorStatus(validator, epoch);
+    const expected = value.validators.filter((validator, i) => {
+      const status = getValidatorStatus(validator, value.balances[i], epoch);
       return filter.has(status) || filter.has(mapToGeneralStatus(status));
     });
 
