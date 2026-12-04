@@ -126,6 +126,7 @@ export class BlockProposingService {
       const debugLogCtx = {...logCtx, validator: pubkeyHex};
 
       const strictFeeRecipientCheck = this.validatorStore.strictFeeRecipientCheck(pubkeyHex);
+      const checkFeeRecipient = this.validatorStore.shouldCheckFeeRecipient(pubkeyHex);
       const {selection: builderSelection, boostFactor: builderBoostFactor} =
         this.validatorStore.getBuilderSelectionParams(pubkeyHex, slot);
       const feeRecipient = this.validatorStore.getFeeRecipient(pubkeyHex);
@@ -153,7 +154,8 @@ export class BlockProposingService {
         graffiti,
         builderBoostFactor,
         produceOpts,
-        builderSelection
+        builderSelection,
+        checkFeeRecipient
       ).catch((e: Error) => {
         this.metrics?.blockProposingErrors.inc({error: "produce"});
         throw extendError(e, "Failed to produce block");
@@ -214,6 +216,7 @@ export class BlockProposingService {
     const graffiti = this.validatorStore.getGraffiti(pubkeyHex);
     const feeRecipient = this.validatorStore.getFeeRecipient(pubkeyHex);
     const strictFeeRecipientCheck = this.validatorStore.strictFeeRecipientCheck(pubkeyHex);
+    const checkFeeRecipient = this.validatorStore.shouldCheckFeeRecipient(pubkeyHex);
     const {broadcastValidation, payloadLocal} = this.opts;
     const {selection: builderSelection, boostFactor: builderBoostFactor} =
       this.validatorStore.getBuilderSelectionParams(pubkeyHex, slot);
@@ -293,7 +296,7 @@ export class BlockProposingService {
         `Block not produced as per desired builderSelection=${builderSelection} builderIndex=${builderIndex}`
       );
     }
-    if (strictFeeRecipientCheck && !isSelfBuild) {
+    if (checkFeeRecipient && !isSelfBuild) {
       const bidFeeRecipient = block.body.signedExecutionPayloadBid.message.feeRecipient;
       assertFeeRecipient(feeRecipient, bidFeeRecipient, this.metrics?.blockProposingErrors);
     }
@@ -350,7 +353,7 @@ export class BlockProposingService {
         const {executionPayloadEnvelope, kzgProofs, blobs} = blockOrContents as BlockContents<ForkPostGloas>;
 
         // Step 3: Sign and publish the envelope with blobs and KZG proofs
-        if (strictFeeRecipientCheck) {
+        if (checkFeeRecipient) {
           const payloadFeeRecipient = executionPayloadEnvelope.payload.feeRecipient;
           assertFeeRecipient(feeRecipient, payloadFeeRecipient, this.metrics?.payloadEnvelopeProposingErrors);
         }
@@ -391,7 +394,7 @@ export class BlockProposingService {
         this.logger.debug("Retrieved execution payload envelope", debugLogCtx);
 
         // Step 3: Sign and publish the envelope, beacon node attaches blobs and KZG proofs from its cache
-        if (strictFeeRecipientCheck) {
+        if (checkFeeRecipient) {
           assertFeeRecipient(feeRecipient, envelope.payload.feeRecipient, this.metrics?.payloadEnvelopeProposingErrors);
         }
         const signedEnvelope = await this.validatorStore.signExecutionPayloadEnvelope(
@@ -460,7 +463,8 @@ export class BlockProposingService {
     graffiti: string | undefined,
     builderBoostFactor: bigint,
     {feeRecipient, strictFeeRecipientCheck, blindedLocal}: routes.validator.ExtraProduceBlockOpts,
-    builderSelection: routes.validator.BuilderSelection
+    builderSelection: routes.validator.BuilderSelection,
+    checkFeeRecipient: boolean
   ): Promise<BlindedBlockOrBlockContents & DebugLogCtx> => {
     const res = await this.api.validator.produceBlockV3({
       slot,
@@ -488,7 +492,7 @@ export class BlockProposingService {
     };
 
     const result = parseProduceBlockResponse({data: res.value(), ...meta}, debugLogCtx, builderSelection);
-    if (strictFeeRecipientCheck && feeRecipient && isForkPostBellatrix(config.getForkName(slot))) {
+    if (checkFeeRecipient && feeRecipient && isForkPostBellatrix(config.getForkName(slot))) {
       if (!result.executionPayloadBlinded) {
         const block = result.blockContents.block as bellatrix.BeaconBlock;
         assertFeeRecipient(feeRecipient, block.body.executionPayload.feeRecipient);

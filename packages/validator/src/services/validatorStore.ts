@@ -84,7 +84,7 @@ export type SignerRemote = {
 type DefaultProposerConfig = {
   graffiti?: string;
   strictFeeRecipientCheck: boolean;
-  feeRecipient: ExecutionAddress;
+  feeRecipient?: ExecutionAddress;
   builder: {
     // Left undefined when not configured so the fork-appropriate default can be resolved per slot
     gasLimit?: number;
@@ -234,7 +234,7 @@ export class ValidatorStore {
     this.defaultProposerConfig = {
       graffiti: defaultConfig.graffiti,
       strictFeeRecipientCheck: defaultConfig.strictFeeRecipientCheck ?? false,
-      feeRecipient: defaultConfig.feeRecipient ?? defaultOptions.suggestedFeeRecipient,
+      feeRecipient: defaultConfig.feeRecipient,
       builder: {
         gasLimit: defaultConfig.builder?.gasLimit,
         selection: defaultConfig.builder?.selection,
@@ -286,12 +286,16 @@ export class ValidatorStore {
     if (validatorData === undefined) {
       throw Error(`Validator pubkey ${pubkeyHex} not known`);
     }
-    return validatorData.feeRecipient ?? this.defaultProposerConfig.feeRecipient;
+    return validatorData.feeRecipient ?? this.getDefaultFeeRecipient();
   }
 
   getFeeRecipientByIndex(index: ValidatorIndex): ExecutionAddress {
     const pubkey = this.indicesService.index2pubkey.get(index);
-    return pubkey ? this.getFeeRecipient(pubkey) : this.defaultProposerConfig.feeRecipient;
+    return pubkey ? this.getFeeRecipient(pubkey) : this.getDefaultFeeRecipient();
+  }
+
+  private getDefaultFeeRecipient(): ExecutionAddress {
+    return this.defaultProposerConfig.feeRecipient ?? defaultOptions.suggestedFeeRecipient;
   }
 
   setFeeRecipient(pubkeyHex: PubkeyHex, feeRecipient: ExecutionAddress): void {
@@ -380,6 +384,11 @@ export class ValidatorStore {
     return (
       this.validators.get(pubkeyHex)?.strictFeeRecipientCheck ?? this.defaultProposerConfig?.strictFeeRecipientCheck
     );
+  }
+
+  shouldCheckFeeRecipient(pubkeyHex: PubkeyHex): boolean {
+    const feeRecipient = this.validators.get(pubkeyHex)?.feeRecipient ?? this.defaultProposerConfig.feeRecipient;
+    return this.strictFeeRecipientCheck(pubkeyHex) || feeRecipient !== undefined;
   }
 
   getConfiguredDefaultGasLimit(): number | undefined {
