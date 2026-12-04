@@ -206,6 +206,14 @@ fn CloneCase(
         const Type = T;
         const initial = initial_val;
         const written = written_val;
+        // A mutable get() of a composite element marks it changed, and clone drops changed
+        // entries, so those cases commit before cloning. A basic read must leave the view
+        // clean without a commit.
+        const read_marks_changed = switch (T.kind) {
+            .vector, .list => !isBasicType(T.Element),
+            .container => false,
+            else => unreachable,
+        };
 
         fn initView(allocator: std.mem.Allocator, pool: *Node.Pool) !*T.TreeView {
             const zero_root = switch (T.kind) {
@@ -342,7 +350,7 @@ fn expectCloneWithoutCacheTransfer(comptime Case: type) !void {
     defer source.deinit();
 
     _ = try Case.read(source, &pool);
-    try source.commit();
+    if (Case.read_marks_changed) try source.commit();
     try std.testing.expect(Case.cachedChildren(source) > 0);
     const cloned = try source.clone(.{ .transfer_cache = false });
     defer cloned.deinit();
@@ -360,7 +368,7 @@ fn expectCloneTransfersCache(comptime Case: type) !void {
     defer source.deinit();
 
     _ = try Case.read(source, &pool);
-    try source.commit();
+    if (Case.read_marks_changed) try source.commit();
     try std.testing.expect(Case.cachedChildren(source) > 0);
     const cloned = try source.clone(.{});
     defer cloned.deinit();
