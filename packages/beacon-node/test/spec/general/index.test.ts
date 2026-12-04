@@ -1,4 +1,3 @@
-import path from "node:path";
 import {ethereumConsensusSpecsTests} from "../specTestVersioning.js";
 import {SkipOpts, specTestIterator} from "../utils/specTestIterator.js";
 import {RunnerType} from "../utils/types.js";
@@ -17,12 +16,12 @@ import {kzgTestRunner} from "./kzg.js";
 // ],
 // ```
 const skipOpts: SkipOpts = {
-  skippedHandlers: ["compute_challenge", "compute_verify_cell_kzg_proof_batch_challenge"],
+  skippedHandlers: [],
   skippedTests: [],
 };
 
 specTestIterator(
-  path.join(ethereumConsensusSpecsTests.outputDir, "tests", "general"),
+  ethereumConsensusSpecsTests.testsDir("general"),
   {
     bls: {type: RunnerType.default, fn: blsTestRunner},
     kzg: {type: RunnerType.default, fn: kzgTestRunner},

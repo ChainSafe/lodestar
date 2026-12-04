@@ -66,7 +66,7 @@ describe("chain / blocks / processBlocks", () => {
     block.message.proposerIndex = proposerIndex;
     const blockRoot = toRootHex(ssz.deneb.BeaconBlock.hashTreeRoot(block.message));
     blockInput = new MockBlockInput({forkName: ForkName.deneb, slot, blockRootHex: blockRoot});
-    blockInput._block = block;
+    blockInput.block = block;
 
     vi.mocked(verifyBlocksSanityChecks).mockReturnValue({
       relevantBlocks: [blockInput],
@@ -134,6 +134,37 @@ describe("chain / blocks / processBlocks", () => {
 
     expect(seenBlockProposers.isKnown(slot, proposerIndex)).toBe(true);
     expect(importBlock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    {
+      name: "stamps the block with the fractional import time when opts carry no seen timestamp",
+      opts: {},
+      expected: 12.75,
+    },
+    {name: "prefers the seen timestamp passed in opts", opts: {seenTimestampSec: 3.5}, expected: 3.5},
+  ])("$name", async ({opts, expected}) => {
+    const dateNow = vi.spyOn(Date, "now").mockReturnValue(12_750);
+    vi.mocked(verifyBlocksInEpoch).mockResolvedValue({
+      postStates: [{forkName: ForkName.deneb} as IBeaconStateView],
+      proposerBalanceDeltas: [0],
+      segmentExecStatus: {
+        execAborted: null,
+        executionStatuses: [ExecutionStatus.Valid],
+        executionTime: 0,
+      },
+      blockDAStatuses: [DataAvailabilityStatus.Available],
+      payloadDAStatuses: new Map(),
+      indexedAttestationsByBlock: [[]],
+    });
+
+    try {
+      await processBlocks.call(chain, [blockInput], null, opts);
+    } finally {
+      dateNow.mockRestore();
+    }
+
+    expect(importBlock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({seenTimestampSec: expected}), opts);
   });
 
   it.each([
@@ -295,12 +326,12 @@ describe("chain / blocks / processBlocks", () => {
         DataAvailabilityStatus.NotRequired,
         {validSignature: false}
       );
-      expect(chain.seenPayloadEnvelopeInputCache.prune).toHaveBeenCalledExactlyOnceWith(
+      expect(chain.seenPayloadEnvelopeInputCache.remove).toHaveBeenCalledExactlyOnceWith(
         parent.payloadInput.blockRootHex
       );
     } else {
       expect([...(envelopesForDa?.keys() ?? [])]).toEqual([slot - 1, slot]);
-      expect(chain.seenPayloadEnvelopeInputCache.prune).not.toHaveBeenCalled();
+      expect(chain.seenPayloadEnvelopeInputCache.remove).not.toHaveBeenCalled();
     }
     // the batch's own map is left untouched, range sync still owns it
     expect(payloadEnvelopes.size).toBe(2);
@@ -375,7 +406,7 @@ describe("chain / blocks / processBlocks", () => {
     expect(importBlock).not.toHaveBeenCalled();
     if (headOnEmpty && skipAttestations) {
       expect(importExecutionPayload).not.toHaveBeenCalled();
-      expect(chain.seenPayloadEnvelopeInputCache.prune).toHaveBeenCalledExactlyOnceWith(blockRootHex);
+      expect(chain.seenPayloadEnvelopeInputCache.remove).toHaveBeenCalledExactlyOnceWith(blockRootHex);
       expect(chain.recomputeForkChoiceHead).not.toHaveBeenCalled();
       // the skipped orphaned envelope is returned so range sync can log the serving peer/client
       expect(result).toEqual({orphaned: [{slot, payloadEnvelopeInput: payloadInput}], skipped: true});
@@ -383,7 +414,7 @@ describe("chain / blocks / processBlocks", () => {
       expect(importExecutionPayload).toHaveBeenCalledExactlyOnceWith(payloadInput, DataAvailabilityStatus.NotRequired, {
         validSignature: false,
       });
-      expect(chain.seenPayloadEnvelopeInputCache.prune).not.toHaveBeenCalled();
+      expect(chain.seenPayloadEnvelopeInputCache.remove).not.toHaveBeenCalled();
       expect(chain.recomputeForkChoiceHead).toHaveBeenCalledOnce();
       expect(result).toEqual({orphaned: [], skipped: false});
     }

@@ -1,12 +1,12 @@
 import {toBufferBE} from "@vekexasia/bigint-buffer2";
 import {Mocked, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from "vitest";
-import {SecretKey} from "@chainsafe/lodestar-z/blst";
 import {toHexString} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
 import {createChainForkConfig} from "@lodestar/config";
 import {config as defaultConfig} from "@lodestar/config/default";
 import {getConfig} from "@lodestar/config/test-utils";
-import {ForkName} from "@lodestar/params";
+import {SecretKey} from "@lodestar/native/blst";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {toHex} from "@lodestar/utils";
 import {BlockDutiesService} from "../../../src/services/blockDuties.js";
 import {ChainHeaderTracker, HeadEventData} from "../../../src/services/chainHeaderTracker.js";
@@ -51,7 +51,32 @@ describe("BlockDutiesService", () => {
       onNewHeadCallback = callback;
     });
   });
-  afterEach(() => controller.abort());
+  afterEach(() => {
+    controller.abort();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it.each([6000, 24000])(
+    "polls before the boundary using the current duration, next duration %i ms",
+    async (nextDuration) => {
+      vi.useFakeTimers({now: 0});
+      const config = createChainForkConfig({ALTAIR_FORK_EPOCH: 1});
+      config.getSlotDurationMs = (fork) => (fork === ForkName.phase0 ? 12000 : nextDuration);
+      const clock = new ClockMock();
+      clock.msToSlot = () => 12000 - Date.now();
+      api.validator.getProposerDuties.mockResolvedValue(
+        mockApiResponse({data: [], meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false}})
+      );
+      new BlockDutiesService(config, loggerVc, api, clock, validatorStore, chainHeaderTracker, null);
+
+      await clock.tickSlotFns(SLOTS_PER_EPOCH - 1, controller.signal);
+      await vi.advanceTimersByTimeAsync(10999);
+      expect(api.validator.getProposerDuties).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(api.validator.getProposerDuties).toHaveBeenCalledExactlyOnceWith({epoch: 1});
+    }
+  );
 
   it("Should fetch and persist block duties on epoch tick, notify on slot tick", async () => {
     const slot = 0;
@@ -269,6 +294,40 @@ describe("BlockDutiesService", () => {
     // Each epoch refetched once
     const refetchEpochs = api.validator.getProposerDutiesV2.mock.calls.slice(2).map((c) => c[0].epoch);
     expect(refetchEpochs.sort()).toEqual([0, 1]);
+  });
+
+  it("Pre-Gloas head event in the epoch before the fork refetches the first Gloas epoch as well", async () => {
+    const depRoot = toHex(Buffer.alloc(32, 10));
+    const depRootReorg = toHex(Buffer.alloc(32, 20));
+    const gloasAtEpoch1Config = createChainForkConfig({...getConfig(ForkName.fulu), GLOAS_FORK_EPOCH: 1});
+
+    let currentDepRoot = depRoot;
+    api.validator.getProposerDuties.mockImplementation(async () =>
+      mockApiResponse({data: [], meta: {dependentRoot: currentDepRoot, executionOptimistic: false}})
+    );
+    api.validator.getProposerDutiesV2.mockImplementation(async () =>
+      mockApiResponse({data: [], meta: {dependentRoot: currentDepRoot, executionOptimistic: false}})
+    );
+
+    const clock = new ClockMock();
+    new BlockDutiesService(gloasAtEpoch1Config, loggerVc, api, clock, validatorStore, chainHeaderTracker, null);
+
+    // Epoch 0 is fetched via v1, the first Gloas epoch via v2 ahead of the fork
+    await clock.tickEpochFns(0, controller.signal);
+    expect(api.validator.getProposerDuties).toHaveBeenCalledExactlyOnceWith({epoch: 0});
+    expect(api.validator.getProposerDutiesV2).toHaveBeenCalledExactlyOnceWith({epoch: 1});
+
+    // A boundary reorg in epoch 0 changes the dependent root of both epochs
+    currentDepRoot = depRootReorg;
+    await onNewHeadCallback({
+      slot: 0,
+      head: ZERO_HASH_HEX,
+      previousDutyDependentRoot: ZERO_HASH_HEX,
+      currentDutyDependentRoot: depRootReorg,
+    });
+
+    expect(api.validator.getProposerDuties).toHaveBeenCalledTimes(2);
+    expect(api.validator.getProposerDutiesV2).toHaveBeenCalledTimes(2);
   });
 
   it("Pre-Fulu last slot of epoch schedules a boundary fetch for nextEpoch", async () => {

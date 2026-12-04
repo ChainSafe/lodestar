@@ -33,10 +33,11 @@ export async function resolveBuilderIdentity(
 export async function getBuilderStatus(
   api: ApiClient,
   logger: Logger,
-  id: routes.beacon.BuilderId
+  id: routes.beacon.BuilderId,
+  stateId: routes.beacon.StateId = "head"
 ): Promise<{status: BuilderStatus; balance: number} | null> {
   try {
-    const builderEntry = await fetchBuilder(api, logger, id);
+    const builderEntry = await fetchBuilder(api, logger, id, stateId);
     if (builderEntry) {
       return {
         status: builderEntry.status,
@@ -99,11 +100,10 @@ async function waitForBuilder(
     }
     if (builder?.status === "pending") {
       logger.info("Waiting for builder deposit to be finalized", {id, slot: clock.getCurrentSlot()});
-      await sleep(msToNextEpochPoll(clock), signal);
     } else {
       logger.info("Waiting for builder to be known to the beacon node", {id, slot: clock.getCurrentSlot()});
-      await sleep(msToNextSlotPoll(clock), signal);
     }
+    await sleep(msToNextSlotPoll(clock), signal);
   }
   throw new ErrorAborted("waitForBuilder");
 }
@@ -111,11 +111,12 @@ async function waitForBuilder(
 async function fetchBuilder(
   api: ApiClient,
   logger: Logger,
-  id: routes.beacon.BuilderId
+  id: routes.beacon.BuilderId,
+  stateId: routes.beacon.StateId = "head"
 ): Promise<routes.beacon.BuilderResponse | null> {
   try {
     const builderRes = await api.beacon.getStateBuilders({
-      stateId: "head",
+      stateId,
       builderIds: [id],
     });
 
@@ -145,8 +146,9 @@ async function fetchBuilder(
   }
 }
 
+/** Polls at the second slot of the next epoch, the head state has gone through the epoch transition by then */
 function msToNextEpochPoll(clock: IClock): number {
-  return clock.msToSlot(computeStartSlotAtEpoch(clock.getCurrentEpoch() + 1));
+  return clock.msToSlot(computeStartSlotAtEpoch(clock.getCurrentEpoch() + 1) + 1);
 }
 
 function msToNextSlotPoll(clock: IClock): number {

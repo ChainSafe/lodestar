@@ -47,8 +47,9 @@ export type SeenPayloadEnvelopeInputModules = {
  * Created whenever we have a block because it needs block bid.
  * Steady state (linear chain, healthy progression): the cache holds ~2 entries — the head
  * (parent for next-slot production) and its parent (proposer-boost-reorg fallback). It can
- * transiently hold more during forks, range-sync bursts, or when `prepareNextSlot` skips
- * ticks; subsequent ticks settle it back.
+ * hold more during forks and range sync, or while an entry's payload is not FULL on the head's
+ * branch or its columns are still being gathered. Such entries are evicted on a later block
+ * import, on finalization or by the size cap.
  */
 export class SeenPayloadEnvelopeInput {
   private readonly config: ChainForkConfig;
@@ -63,6 +64,7 @@ export class SeenPayloadEnvelopeInput {
   private readonly metrics: Metrics | null;
   private readonly logger?: Logger;
   private payloadInputs = new Map<RootHex, PayloadEnvelopeInput>();
+  private readonly unvalidatedRoots = new Set<RootHex>();
   // Dedup concurrent DB reloads of the same root so callers share one reconstructed object.
   private readonly reloading = new Map<RootHex, Promise<PayloadEnvelopeInput | undefined>>();
 
@@ -126,9 +128,17 @@ export class SeenPayloadEnvelopeInput {
     });
   };
 
-  add(props: Omit<CreateFromBlockProps, "daOutOfRange">): PayloadEnvelopeInput {
+  /**
+   * Set `unvalidated` for a block of which only the proposer signature is verified, e.g. one retained for unknown
+   * parent sync. Such entries are evicted first when the cache is over its max size, until the block passes gossip
+   * validation or is imported. Adding an existing entry without `unvalidated` promotes it without replacing it.
+   */
+  add(props: Omit<CreateFromBlockProps, "daOutOfRange">, opts?: {unvalidated?: boolean}): PayloadEnvelopeInput {
     const existing = this.payloadInputs.get(props.blockRootHex);
     if (existing !== undefined) {
+      if (!opts?.unvalidated) {
+        this.unvalidatedRoots.delete(props.blockRootHex);
+      }
       this.logger?.verbose("SeenPayloadEnvelopeInput.add reused existing entry", {
         slot: existing.slot,
         root: props.blockRootHex,
@@ -138,6 +148,9 @@ export class SeenPayloadEnvelopeInput {
     const daOutOfRange = isDaOutOfRange(this.config, props.forkName, props.block.message.slot, this.clock.currentEpoch);
     const input = PayloadEnvelopeInput.createFromBlock({...props, daOutOfRange});
     this.payloadInputs.set(props.blockRootHex, input);
+    if (opts?.unvalidated) {
+      this.unvalidatedRoots.add(props.blockRootHex);
+    }
     this.metrics?.seenCache.payloadEnvelopeInput.created.inc({source: props.source});
     this.logger?.verbose("SeenPayloadEnvelopeInput.add created new entry", {
       slot: input.slot,
@@ -256,37 +269,68 @@ export class SeenPayloadEnvelopeInput {
     return this.payloadInputs.size;
   }
 
-  prune(blockRootHex: RootHex): void {
+  /** Removes the single PayloadEnvelopeInput from the cache */
+  remove(blockRootHex: RootHex): void {
     const input = this.payloadInputs.get(blockRootHex);
     if (input) {
-      this.evictPayloadInput(input, "prune");
+      this.evictPayloadInput(input, "remove");
+    }
+  }
+
+  /**
+   * Removes a PayloadEnvelopeInput whose envelope failed import with a definitive invalid verdict. The envelope
+   * cannot be replaced in place, sync recreates the entry via `getOrReload()` or `add()` to fetch another one.
+   * No-op if the cached entry is a different object, it may already be the recreated one.
+   */
+  removeInvalid(payloadInput: PayloadEnvelopeInput): void {
+    if (this.payloadInputs.get(payloadInput.blockRootHex) === payloadInput) {
+      this.evictPayloadInput(payloadInput, "invalid");
     }
   }
 
   pruneBelowParent(parentBlock: ProtoBlock): void {
-    for (const block of this.forkChoice.getAllAncestorBlocks(parentBlock.blockRoot, parentBlock.payloadStatus)) {
-      // Only evict once the payload is FULL (revealed/imported) — on an EMPTY/PENDING branch we may
-      // still need to download the FULL envelope (see #9475), and evicting would make payload-by-root
-      // sync throw "Missing PayloadEnvelopeInput for known block".
-      if (block.slot < parentBlock.slot && block.payloadStatus === PayloadStatus.FULL) {
-        const input = this.payloadInputs.get(block.blockRoot);
-        // ...and don't evict while columns are still being gathered: writeDataColumnsToDb awaits the
-        // same hasComputedAllData() before persisting. Such entries are pruned by a later call.
-        if (input?.hasComputedAllData()) {
-          this.evictPayloadInput(input, "belowParent");
-        }
+    for (const input of this.payloadInputs.values()) {
+      if (
+        input.slot < parentBlock.slot &&
+        // Don't evict while columns are still being gathered: writeDataColumnsToDb awaits the same
+        // hasComputedAllData() before persisting. Such entries are pruned by a later call.
+        input.hasComputedAllData() &&
+        // Only evict once the payload is FULL (revealed/imported) on the parent's branch. On an EMPTY/PENDING
+        // branch we may still need to download the FULL envelope (see #9475), and without the entry gossip
+        // for the block is ignored until by-root sync reloads it.
+        this.forkChoice.isDescendant(
+          input.blockRootHex,
+          PayloadStatus.FULL,
+          parentBlock.blockRoot,
+          parentBlock.payloadStatus
+        )
+      ) {
+        this.evictPayloadInput(input, "belowParent");
       }
     }
   }
 
   /**
    * Bound this cache to have at most MAX_PAYLOAD_ENVELOPE_INPUT_CACHE_SIZE items.
-   * Evicts by insertion order so a just-reloaded old-slot entry is not evicted right after.
+   * Evicts entries of unvalidated blocks that are not imported yet first, then the rest by insertion order so a
+   * just-reloaded old-slot entry is not evicted right after.
    * On unstable network, we may need to query an evicted item, UnknownBlockInput will recover
    * it from db via getOrReload() api. Runs after every single insert, so it evicts ~1 per call.
    */
   private pruneToMaxSize(): void {
     let evicted = 0;
+    for (const blockRootHex of this.unvalidatedRoots) {
+      if (this.payloadInputs.size <= MAX_PAYLOAD_ENVELOPE_INPUT_CACHE_SIZE) {
+        break;
+      }
+      const input = this.payloadInputs.get(blockRootHex);
+      if (input === undefined || this.forkChoice.hasBlockHex(blockRootHex)) {
+        this.unvalidatedRoots.delete(blockRootHex);
+        continue;
+      }
+      this.evictPayloadInput(input, "capUnvalidated");
+      evicted++;
+    }
     for (const input of this.payloadInputs.values()) {
       if (this.payloadInputs.size <= MAX_PAYLOAD_ENVELOPE_INPUT_CACHE_SIZE) {
         break;
@@ -312,5 +356,6 @@ export class SeenPayloadEnvelopeInput {
     });
     this.serializedCache.delete(payloadInput.getSerializedCacheKeys());
     this.payloadInputs.delete(payloadInput.blockRootHex);
+    this.unvalidatedRoots.delete(payloadInput.blockRootHex);
   }
 }
