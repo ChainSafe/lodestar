@@ -1,16 +1,19 @@
 import {describe, expect, it} from "vitest";
 import {getConfig} from "@lodestar/config/test-utils";
-import {ExecutionStatus} from "@lodestar/fork-choice";
+import {ExecutionStatus, UpdateHeadOpt} from "@lodestar/fork-choice";
 import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {BeaconStateView, DataAvailabilityStatus} from "@lodestar/state-transition";
 import {phase0, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {ChainEventEmitter} from "../../../../src/chain/emitter.js";
-import {initializeForkChoiceFromFinalizedState} from "../../../../src/chain/forkChoice/index.js";
+import {initializeForkChoice} from "../../../../src/chain/forkChoice/index.js";
 import {createCachedBeaconStateTest} from "../../../utils/cachedBeaconState.js";
 import {generateState} from "../../../utils/state.js";
 
-describe("checkpoint-sync fork choice", () => {
+describe.each([
+  {name: "proto-array", nativeForkChoice: false},
+  {name: "native", nativeForkChoice: true},
+])("checkpoint-sync $name fork choice", ({nativeForkChoice}) => {
   const config = getConfig(ForkName.phase0);
 
   function createState(slot: number, justifiedCheckpoint = ssz.phase0.Checkpoint.defaultValue()): BeaconStateView {
@@ -29,12 +32,13 @@ describe("checkpoint-sync fork choice", () => {
   function initialize(anchorEpoch = 2) {
     const anchorState = createState(anchorEpoch * SLOTS_PER_EPOCH);
     const checkpoint = anchorState.computeAnchorCheckpoint().checkpoint;
-    const forkChoice = initializeForkChoiceFromFinalizedState(
+    const forkChoice = initializeForkChoice(
       config,
       new ChainEventEmitter(),
       anchorState.slot,
       anchorState,
-      {computeUnrealized: true},
+      true,
+      {nativeForkChoice},
       (_checkpoint, state) => state.getEffectiveBalanceIncrementsZeroInactive(),
       () => null,
       null
@@ -69,7 +73,9 @@ describe("checkpoint-sync fork choice", () => {
     forkChoice.updateTime(currentSlot);
     forkChoice.onBlock(block, state, 0, 0, currentSlot, ExecutionStatus.PreMerge, DataAvailabilityStatus.PreData);
 
-    expect(forkChoice.updateHead().blockRoot).toBe(toRootHex(ssz.phase0.BeaconBlock.hashTreeRoot(block)));
+    expect(forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead}).head.blockRoot).toBe(
+      toRootHex(ssz.phase0.BeaconBlock.hashTreeRoot(block))
+    );
     expect(forkChoice.getFinalizedCheckpoint().rootHex).toBe(toRootHex(checkpoint.root));
   });
 
@@ -93,6 +99,8 @@ describe("checkpoint-sync fork choice", () => {
     expect(imported.unrealizedJustifiedEpoch).toBe(expected.justifiedCheckpoint.epoch);
     expect(imported.unrealizedJustifiedRoot).toBe(toRootHex(expected.justifiedCheckpoint.root));
     expect(imported.unrealizedFinalizedEpoch).toBe(expected.finalizedCheckpoint.epoch);
-    expect(forkChoice.updateHead().blockRoot).toBe(toRootHex(checkpoint.root));
+    expect(forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead}).head.blockRoot).toBe(
+      toRootHex(checkpoint.root)
+    );
   });
 });
