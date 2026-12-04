@@ -5,7 +5,17 @@ import {wordlist} from "ethereum-cryptography/bip39/wordlists/english.js";
 import {deriveEth2ValidatorKeys, deriveKeyFromMnemonic} from "@chainsafe/bls-keygen";
 import {SecretKey} from "@lodestar/native/blst";
 import {interopSecretKey} from "@lodestar/state-transition";
-import {LogLevel, Logger, fetch, isValidHttpUrl, retry, toHex, toPubkeyHex} from "@lodestar/utils";
+import {
+  LogLevel,
+  Logger,
+  byteArrayEquals,
+  fetch,
+  fromHex,
+  isValidHttpUrl,
+  retry,
+  toHex,
+  toPubkeyHex,
+} from "@lodestar/utils";
 import {
   Erc8517Role,
   Signer,
@@ -21,12 +31,18 @@ import {
   getXmssPublicParameter,
   hasXmssTrees,
   interopXmssSigner,
+  isErc8519Keystore,
 } from "@lodestar/validator";
 import {getBeaconConfigFromArgs} from "../../../config/index.js";
 import {GlobalArgs, defaultNetwork} from "../../../options/index.js";
 import {YargsError, assertValidPubkeysHex} from "../../../util/index.js";
 import {showProgress} from "../../../util/progress.js";
-import {decryptKeystoreDefinitions} from "../keymanager/decryptKeystoreDefinitions.js";
+import {
+  KeystoreDecryptOptions,
+  decryptErc8519KeystoreDefinitions,
+  decryptKeystoreDefinitions,
+} from "../keymanager/decryptKeystoreDefinitions.js";
+import {LocalKeystoreDefinition} from "../keymanager/interface.js";
 import {PersistedKeysBackend} from "../keymanager/persistedKeys.js";
 import {IValidatorCliArgs} from "../options.js";
 import {getAccountPaths} from "../paths.js";
@@ -59,11 +75,22 @@ const KEYSTORE_IMPORT_PROGRESS_MS = 10000;
  * - Via CLI argument
  * - Fetched directly from remote signer API
  * - Remote signer definition imported from keymanager api
+ *
+ * With `xmssOpts`, of a network that starts at the pq fork, an ERC-8519 keystore among the local
+ * keystores gives the leanXMSS signer of its account. Without, it is refused as no BLS keystore.
  */
 export async function getSignersFromArgs(
   args: IValidatorCliArgs & GlobalArgs,
   network: string,
-  {logger, signal}: {logger: Pick<Logger, LogLevel.info | LogLevel.warn | LogLevel.debug>; signal: AbortSignal}
+  {
+    logger,
+    signal,
+    xmssOpts,
+  }: {
+    logger: Pick<Logger, LogLevel.info | LogLevel.warn | LogLevel.debug | LogLevel.error>;
+    signal: AbortSignal;
+    xmssOpts?: XmssSignerOpts;
+  }
 ): Promise<Signer[]> {
   const accountPaths = getAccountPaths(args, network);
 
@@ -112,14 +139,18 @@ export async function getSignersFromArgs(
         );
       },
     });
-    return decryptKeystoreDefinitions(keystoreDefinitions, {
-      ignoreLockFile: args.force,
-      onDecrypt: needle,
-      cacheFilePath: path.join(accountPaths.cacheDir, "imported_keystores.cache"),
-      disableThreadPool: args.disableKeystoresThreadPool,
-      logger,
-      signal,
-    });
+    return decryptKeystores(
+      keystoreDefinitions,
+      {
+        ignoreLockFile: args.force,
+        onDecrypt: needle,
+        cacheFilePath: path.join(accountPaths.cacheDir, "imported_keystores.cache"),
+        disableThreadPool: args.disableKeystoresThreadPool,
+        logger,
+        signal,
+      },
+      xmssOpts
+    );
   }
 
   // Remote keys are declared manually or will be fetched from external signer
@@ -146,20 +177,51 @@ export async function getSignersFromArgs(
     },
   });
 
-  const keystoreSigners = await decryptKeystoreDefinitions(keystoreDefinitions, {
-    ignoreLockFile: args.force,
-    onDecrypt: needle,
-    cacheFilePath: path.join(accountPaths.cacheDir, "local_keystores.cache"),
-    disableThreadPool: args.disableKeystoresThreadPool,
-    logger,
-    signal,
-  });
+  const keystoreSigners = await decryptKeystores(
+    keystoreDefinitions,
+    {
+      ignoreLockFile: args.force,
+      onDecrypt: needle,
+      cacheFilePath: path.join(accountPaths.cacheDir, "local_keystores.cache"),
+      disableThreadPool: args.disableKeystoresThreadPool,
+      logger,
+      signal,
+    },
+    xmssOpts
+  );
 
   // Read local remote keys, imported via keymanager api
   const signerDefinitions = persistedKeysBackend.readAllRemoteKeys();
   const remoteSigners = signerDefinitions.map(({url, pubkey}): Signer => ({type: SignerType.Remote, url, pubkey}));
 
   return [...keystoreSigners, ...remoteSigners];
+}
+
+async function decryptKeystores(
+  keystoreDefinitions: LocalKeystoreDefinition[],
+  opts: KeystoreDecryptOptions & {
+    logger: Pick<Logger, LogLevel.info | LogLevel.warn | LogLevel.debug | LogLevel.error>;
+  },
+  xmssOpts?: XmssSignerOpts
+): Promise<Signer[]> {
+  const erc8519Definitions = xmssOpts
+    ? keystoreDefinitions.filter(({keystorePath}) => isErc8519Keystore(fs.readFileSync(keystorePath, "utf8")))
+    : [];
+  if (!xmssOpts || erc8519Definitions.length === 0) {
+    return decryptKeystoreDefinitions(keystoreDefinitions, opts);
+  }
+
+  const blsSigners = await decryptKeystoreDefinitions(
+    keystoreDefinitions.filter((definition) => !erc8519Definitions.includes(definition)),
+    opts
+  );
+  const accounts = await decryptErc8519KeystoreDefinitions(erc8519Definitions, opts);
+  const xmssSigners = await getXmssSigners(
+    accounts.map(({accountSeed, publicKey}) => getAccountXmssKey(accountSeed, publicKey)),
+    xmssOpts,
+    opts.logger
+  );
+  return [...blsSigners, ...xmssSigners];
 }
 
 function getMnemonicIndexes(args: IValidatorCliArgs, network: string): number[] {
@@ -172,8 +234,16 @@ function getMnemonicIndexes(args: IValidatorCliArgs, network: string): number[] 
   return Array.from(new Set(args.mnemonicIndexes));
 }
 
-/** The seeds of a pq validator, and the name its trees are kept under between runs */
-export type XmssKeySource = {seeds: XmssSeeds; name: string};
+/**
+ * The seeds of a pq validator, the name its trees are kept under between runs, and the leanXMSS
+ * public key its keystore states, if it is of one
+ */
+export type XmssKeySource = {seeds: XmssSeeds; name: string; publicKey?: Uint8Array};
+
+function getAccountXmssKey(accountSeed: Uint8Array, publicKey?: Uint8Array): XmssKeySource {
+  const seeds = getAccountXmssSeeds(accountSeed);
+  return {seeds, name: toHex(getXmssPublicParameter(seeds.xmssSeed)), publicKey};
+}
 
 /**
  * UNSAFE, ONLY USE FOR TESTNETS: the pq validators of --fromMnemonic at --mnemonicIndexes, each
@@ -187,10 +257,37 @@ export function getMnemonicXmssKeys(args: IValidatorCliArgs, network: string, ch
     throw new YargsError("fromMnemonic is not a valid mnemonic");
   }
   const seed = mnemonicToSeedSync(mnemonic);
-  return indexes.map((index) => {
-    const seeds = getAccountXmssSeeds(deriveAccountSeed(seed, chainId, Erc8517Role.validator, index));
-    return {seeds, name: toHex(getXmssPublicParameter(seeds.xmssSeed))};
-  });
+  return indexes.map((index) => getAccountXmssKey(deriveAccountSeed(seed, chainId, Erc8517Role.validator, index)));
+}
+
+/**
+ * UNSAFE, ONLY USE FOR TESTNETS: the pq validators of the ERC-8517 account seeds in the file of
+ * --pqSeedsFile. Each line is an account seed in hex, or what `eth2-val-tools pq-seeds` prints
+ * for an account: a JSON object with its `account_seed`. The file may also be the JSON list that
+ * tool prints.
+ */
+export function getSeedsFileXmssKeys(args: IValidatorCliArgs, network: string): XmssKeySource[] {
+  if (network === defaultNetwork) {
+    throw new YargsError("pqSeedsFile must only be used in testnets");
+  }
+  const content = fs.readFileSync(args.pqSeedsFile ?? "", "utf8").trim();
+  const entries: unknown[] = content.startsWith("[")
+    ? JSON.parse(content)
+    : content
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line !== "")
+        .map((line): unknown => (line.startsWith("{") ? JSON.parse(line) : line));
+
+  const accountSeeds = new Set<string>();
+  for (const [index, entry] of entries.entries()) {
+    const accountSeed = typeof entry === "string" ? entry : (entry as {account_seed?: unknown} | null)?.account_seed;
+    if (typeof accountSeed !== "string" || !/^(0x)?[0-9a-fA-F]{64}$/.test(accountSeed)) {
+      throw new YargsError(`pqSeedsFile entry ${index} has no account seed of 32 bytes in hex`);
+    }
+    accountSeeds.add(accountSeed.replace(/^0x/, "").toLowerCase());
+  }
+  return Array.from(accountSeeds, (accountSeed) => getAccountXmssKey(fromHex(accountSeed)));
 }
 
 type XmssSignerOpts = {
@@ -204,8 +301,9 @@ type XmssSignerOpts = {
 
 /**
  * On pq-devnet-0 and pq-devnet-1, a validator's BLS keystore stands for its leanXMSS key and its
- * VRF tree, both derived from the keystore's secret key. ERC-8517 keys are of a mnemonic instead:
- * {@link getMnemonicXmssKeys}.
+ * VRF tree, both derived from the keystore's secret key. ERC-8517 keys are of an ERC-8519
+ * keystore, a mnemonic or a file of account seeds instead: {@link getSignersFromArgs},
+ * {@link getMnemonicXmssKeys}, {@link getSeedsFileXmssKeys}.
  */
 export async function toXmssSigners(
   signers: Signer[],
@@ -297,17 +395,20 @@ export async function getXmssSigners(
   logger.info("Loading leanXMSS keys", {count: keys.length});
   const deriveStart = Date.now();
   const xmssSigners = await Promise.all(
-    keys.map(
-      async (key): Promise<Signer & {type: SignerType.Xmss}> => ({
-        type: SignerType.Xmss,
-        signer: await XmssSigner.fromSeeds(key.seeds, {
-          vrfStates,
-          treeStore: getTreeStore(key),
-          vrfTreeStore: getVrfTreeStore(key),
-          trees: fetchedTrees.get(toHex(getXmssPublicParameter(key.seeds.xmssSeed))),
-        }),
-      })
-    )
+    keys.map(async (key): Promise<Signer & {type: SignerType.Xmss}> => {
+      const signer = await XmssSigner.fromSeeds(key.seeds, {
+        vrfStates,
+        treeStore: getTreeStore(key),
+        vrfTreeStore: getVrfTreeStore(key),
+        trees: fetchedTrees.get(toHex(getXmssPublicParameter(key.seeds.xmssSeed))),
+      });
+      if (key.publicKey && !byteArrayEquals(signer.publicKey, key.publicKey)) {
+        throw Error(
+          `Keystore of leanXMSS public key ${toHex(key.publicKey)} holds the account seed of ${toHex(signer.publicKey)}`
+        );
+      }
+      return {type: SignerType.Xmss, signer};
+    })
   );
 
   const treesSources = {stored: 0, given: 0, built: 0};

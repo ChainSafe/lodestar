@@ -79,6 +79,7 @@ export type IValidatorCliArgs = AccountValidatorArgs &
     interopIndexes?: number[];
     fromMnemonic?: string;
     mnemonicIndexes?: number[];
+    pqSeedsFile?: string;
 
     metrics?: boolean;
     "metrics.port"?: number;
@@ -539,5 +540,12 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
     coerce: (indexes: string[]): number[] =>
       // Parse ["11..13,15..17"] to ["11..13", "15..17"]
       indexes.flatMap((item) => item.split(",")).flatMap(parseRange),
+  },
+
+  pqSeedsFile: {
+    hidden: true,
+    description:
+      "UNSAFE. On a network that starts at the pq fork: run the validators of the ERC-8517 account seeds in a file. Each line is an account seed in hex or a line of `eth2-val-tools pq-seeds` output",
+    type: "string",
   },
 };

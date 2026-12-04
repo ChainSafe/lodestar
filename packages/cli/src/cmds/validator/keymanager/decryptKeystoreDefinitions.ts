@@ -3,7 +3,7 @@ import path from "node:path";
 import {Keystore} from "@chainsafe/bls-keystore";
 import {SecretKey} from "@lodestar/native/blst";
 import {LogLevel, Logger} from "@lodestar/utils";
-import {SignerLocal, SignerType} from "@lodestar/validator";
+import {Erc8519Account, SignerLocal, SignerType, decryptErc8519Keystore} from "@lodestar/validator";
 import {lockFilepath, unlockFilepath} from "../../../util/lockfile.js";
 import {DecryptKeystoresThreadPool} from "./decryptKeystores/index.js";
 import {LocalKeystoreDefinition} from "./interface.js";
@@ -24,6 +24,9 @@ type KeystoreDecryptError = {
   keystoreFile: string;
   error: Error;
 };
+
+/** The key derivations of ERC-8519 keystores run on Node's thread pool, which is of 4 threads by default */
+const ERC8519_DECRYPT_CONCURRENCY = 4;
 
 /**
  * Decrypt keystore definitions using a thread pool
@@ -142,6 +145,49 @@ export async function decryptKeystoreDefinitions(
   return signers;
 }
 
+/**
+ * Decrypt ERC-8519 keystore definitions to the accounts they hold, in their order. Locks the
+ * keystores as {@link decryptKeystoreDefinitions} does, and keeps no cache of what it decrypts.
+ */
+export async function decryptErc8519KeystoreDefinitions(
+  keystoreDefinitions: LocalKeystoreDefinition[],
+  opts: KeystoreDecryptOptions
+): Promise<Erc8519Account[]> {
+  const keystoreCount = keystoreDefinitions.length;
+  const accounts = new Array<Erc8519Account>(keystoreCount);
+  const errors: KeystoreDecryptError[] = [];
+
+  for (const {keystorePath} of keystoreDefinitions) {
+    lockKeystore(keystorePath, opts);
+  }
+
+  let next = 0;
+  await Promise.all(
+    Array.from({length: Math.min(ERC8519_DECRYPT_CONCURRENCY, keystoreCount)}, async () => {
+      while (next < keystoreCount && errors.length === 0 && !opts.signal.aborted) {
+        const index = next++;
+        const {keystorePath, password} = keystoreDefinitions[index];
+        try {
+          accounts[index] = await decryptErc8519Keystore(fs.readFileSync(keystorePath, "utf8"), password);
+          opts.onDecrypt?.(index);
+        } catch (e) {
+          errors.push({keystoreFile: keystorePath, error: e as Error});
+        }
+      }
+    })
+  );
+
+  if (errors.length > 0 || opts.signal.aborted) {
+    for (const {keystorePath} of keystoreDefinitions) {
+      unlockFilepath(keystorePath);
+    }
+
+    throw formattedError(errors, accounts, keystoreCount);
+  }
+
+  return accounts;
+}
+
 function lockKeystore(keystorePath: string, opts: KeystoreDecryptOptions): void {
   try {
     lockFilepath(keystorePath);
@@ -156,7 +202,7 @@ function lockKeystore(keystorePath: string, opts: KeystoreDecryptOptions): void 
   }
 }
 
-function formattedError(errors: KeystoreDecryptError[], signers: SignerLocal[], keystoreCount: number): Error {
+function formattedError(errors: KeystoreDecryptError[], signers: unknown[], keystoreCount: number): Error {
   // Filter out errors due to terminating the thread pool
   // https://github.com/ChainSafe/threads.js/blob/df351552cb7d08b8465f5d1e7c543c952d74ac67/src/master/pool.ts#L244
   const decryptErrors = errors.filter(({error}) => !error.message.startsWith("Pool has been terminated"));
