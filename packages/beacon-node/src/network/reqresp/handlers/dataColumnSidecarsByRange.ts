@@ -36,17 +36,17 @@ export async function* onDataColumnSidecarsByRange(
 
   // endSlot is exclusive, so highest served slot is endSlot - 1.
   // Throw only when the entire requested range is below earliestAvailableSlot.
-  if (endSlot - 1 < chain.earliestCustodiedSlot) {
+  if (endSlot - 1 < chain.earliestAvailableSlot) {
     chain.logger.verbose("Peer requested range before earliestAvailableSlot for DataColumnSidecarsByRange", {
       peer: prettyPrintPeerId(peerId),
       client: peerClient,
       startSlot,
       count,
-      earliestAvailableSlot: chain.earliestCustodiedSlot,
+      earliestAvailableSlot: chain.earliestAvailableSlot,
     });
     throw new ResponseError(
       RespStatus.RESOURCE_UNAVAILABLE,
-      `Requested range is before earliestAvailableSlot startSlot=${startSlot} count=${count} earliestAvailableSlot=${chain.earliestCustodiedSlot}`
+      `Requested range is before earliestAvailableSlot startSlot=${startSlot} count=${count} earliestAvailableSlot=${chain.earliestAvailableSlot}`
     );
   }
 

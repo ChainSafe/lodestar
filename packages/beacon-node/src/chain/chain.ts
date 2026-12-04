@@ -33,6 +33,7 @@ import {
   computeEndSlotAtEpoch,
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
+  getBlobDataRetentionStartEpoch,
   getEffectiveBalancesFromStateBytes,
   isStatePostAltair,
   isStatePostElectra,
@@ -281,11 +282,17 @@ export class BeaconChain implements IBeaconChain {
   }
 
   /**
-   * Earliest slot from which the node holds the blocks and the data columns of all its custody groups,
-   * this is what Status advertises as `earliest_available_slot`
+   * What Status advertises as `earliest_available_slot`: the earliest slot from which the node holds the blocks
+   * and the data columns of all its custody groups, or the earliest available block once it holds all custody
+   * columns throughout the data column retention period
    */
   get earliestCustodiedSlot(): Slot {
-    return Math.max(this._earliestAvailableSlot, this.custodyUpdateSlot);
+    const retentionStartSlot = computeStartSlotAtEpoch(
+      Math.max(getBlobDataRetentionStartEpoch(this.config, this.clock.currentEpoch), this.config.FULU_FORK_EPOCH)
+    );
+    return this.custodyUpdateSlot > retentionStartSlot
+      ? Math.max(this._earliestAvailableSlot, this.custodyUpdateSlot)
+      : this._earliestAvailableSlot;
   }
 
   constructor(
@@ -327,7 +334,7 @@ export class BeaconChain implements IBeaconChain {
       anchorState: IBeaconStateView;
       isAnchorStateFinalized: boolean;
       earliestAvailableSlot: Slot;
-      custodyUpdateSlot?: Slot | null;
+      custodyUpdateSlot?: Slot;
       executionEngine: IExecutionEngine;
       executionBuilder?: IExecutionBuilder;
       builderApiClientOpts?: BuilderApiClientOpts;
@@ -2153,23 +2160,24 @@ export class BeaconChain implements IBeaconChain {
     const targetCustodyGroupCount = getValidatorsCustodyRequirement(this.config, effectiveBalances);
     // Only update if target is increased
     if (targetCustodyGroupCount > this.custodyConfig.targetCustodyGroupCount) {
+      // Only blocks imported after the update persist the columns of the new custody groups,
+      // the block of the current slot may already be imported with the previous custody columns
+      const nextSlot = this.clock.currentSlot + 1;
+      const custodyUpdateSlot = isForkPostFulu(this.config.getForkName(nextSlot)) ? nextSlot : 0;
+      // Persisted before the count is raised so that a failed write is retried on the next update
+      await this.db.custodyUpdate.set({custodyGroupCount: targetCustodyGroupCount, slot: custodyUpdateSlot});
+      this.custodyUpdateSlot = custodyUpdateSlot;
+
       this.custodyConfig.updateTargetCustodyGroupCount(targetCustodyGroupCount);
       this.metrics?.peerDas.custodyGroupCount.set(targetCustodyGroupCount);
       this.logger.verbose("Updated target custody group count", {
         finalizedEpoch: finalizedCheckpoint.epoch,
         validatorCount: validatorIndices.length,
         targetCustodyGroupCount,
+        custodyUpdateSlot,
       });
       this.emitter.emit(ChainEvent.updateTargetCustodyGroupCount, targetCustodyGroupCount);
-
-      // Only blocks imported after the update persist the columns of the new custody groups,
-      // the block of the current slot may already be imported with the previous custody columns
-      const custodyUpdateSlot = this.clock.currentSlot + 1;
-      if (isForkPostFulu(this.config.getForkName(custodyUpdateSlot))) {
-        this.custodyUpdateSlot = custodyUpdateSlot;
-        this.emitter.emit(ChainEvent.updateStatus);
-        await this.db.custodyUpdateSlot.set(custodyUpdateSlot);
-      }
+      this.emitter.emit(ChainEvent.updateStatus);
     }
   }
 

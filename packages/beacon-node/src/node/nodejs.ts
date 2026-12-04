@@ -12,7 +12,7 @@ import {
   unregisterLocalValidator as unregisterNativeLocalValidator,
 } from "@lodestar/native/metrics";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
-import {ZERO_HASH_HEX} from "@lodestar/params";
+import {ZERO_HASH_HEX, isForkPostFulu} from "@lodestar/params";
 import {
   IBeaconStateView,
   computeStartSlotAtEpoch,
@@ -272,6 +272,16 @@ export class BeaconNode {
       };
     }
 
+    const initialCustodyGroupCount = opts.chain.initialCustodyGroupCount ?? config.CUSTODY_REQUIREMENT;
+    const storedCustodyUpdate = await db.custodyUpdate.get();
+    let custodyUpdateSlot = storedCustodyUpdate?.slot ?? 0;
+    // Custody raised without a recorded slot, e.g. by a version that did not persist it or by --supernode on restart
+    if (initialCustodyGroupCount > (storedCustodyUpdate?.custodyGroupCount ?? config.CUSTODY_REQUIREMENT)) {
+      const nextSlot = clock.currentSlot + 1;
+      custodyUpdateSlot = isForkPostFulu(config.getForkName(nextSlot)) ? nextSlot : 0;
+      await db.custodyUpdate.set({custodyGroupCount: initialCustodyGroupCount, slot: custodyUpdateSlot});
+    }
+
     const chain = new BeaconChain(opts.chain, {
       privateKey,
       config,
@@ -288,7 +298,7 @@ export class BeaconNode {
       anchorState,
       isAnchorStateFinalized,
       earliestAvailableSlot,
-      custodyUpdateSlot: await db.custodyUpdateSlot.get(),
+      custodyUpdateSlot,
       executionEngine: initializeExecutionEngine(executionEngineOpts, {
         metrics,
         signal,

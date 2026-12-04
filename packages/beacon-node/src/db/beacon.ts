@@ -8,7 +8,7 @@ import {FlatFileStore} from "./flatFileStore/flatFileStore.js";
 import type {FlatFileStoreMetrics} from "./flatFileStore/metrics.js";
 import {IBeaconDb} from "./interface.js";
 import {CheckpointStateRepository} from "./repositories/checkpointState.js";
-import {CustodyUpdateSlotRepository} from "./repositories/custodyUpdateSlot.js";
+import {CustodyUpdateRepository} from "./repositories/custodyUpdate.js";
 import {EarliestAvailableSlotRepository} from "./repositories/earliestAvailableSlot.js";
 import {
   AttesterSlashingRepository,
@@ -55,7 +55,7 @@ export class BeaconDb implements IBeaconDb {
   stateArchive: StateArchiveRepository;
   checkpointState: CheckpointStateRepository;
   earliestAvailableSlot: EarliestAvailableSlotRepository;
-  custodyUpdateSlot: CustodyUpdateSlotRepository;
+  custodyUpdate: CustodyUpdateRepository;
 
   voluntaryExit: VoluntaryExitRepository;
   proposerSlashing: ProposerSlashingRepository;
@@ -94,7 +94,7 @@ export class BeaconDb implements IBeaconDb {
     this.stateArchive = new StateArchiveRepository(config, db);
     this.checkpointState = new CheckpointStateRepository(config, db);
     this.earliestAvailableSlot = new EarliestAvailableSlotRepository(db);
-    this.custodyUpdateSlot = new CustodyUpdateSlotRepository(db);
+    this.custodyUpdate = new CustodyUpdateRepository(db);
     this.voluntaryExit = new VoluntaryExitRepository(config, db);
     this.blsToExecutionChange = new BLSToExecutionChangeRepository(config, db);
     this.proposerSlashing = new ProposerSlashingRepository(config, db);
