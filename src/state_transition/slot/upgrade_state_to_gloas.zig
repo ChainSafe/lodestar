@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const BeaconConfig = @import("config").BeaconConfig;
@@ -17,7 +18,7 @@ const metrics = @import("../metrics.zig");
 const time = @import("time");
 
 /// Consumes fulu_state only on success. Compatible element roots remain shared.
-pub fn upgradeStateToGloas(allocator: Allocator, io: std.Io, config: *const BeaconConfig, epoch_cache: *const EpochCache, fulu_state: *BeaconState(.fulu)) !BeaconState(.gloas) {
+pub fn upgradeStateToGloas(allocator: Allocator, io: std.Io, config: *const BeaconConfig, epoch_cache: *const EpochCache, fulu_state: *BeaconState(.fulu), diag: ?*Diagnostics) !BeaconState(.gloas) {
     try fulu_state.commit();
     var state = try fulu_state.upgradeUnsafe();
     errdefer state.deinit();
@@ -57,7 +58,7 @@ pub fn upgradeStateToGloas(allocator: Allocator, io: std.Io, config: *const Beac
     for (0..preset.SLOTS_PER_HISTORICAL_ROOT) |i| try availability.set(i, true);
     // process_slot of the last pre-fork slot ran with Fulu rules and did not unset the fork slot
     try availability.set(@intCast((try state.slot()) % preset.SLOTS_PER_HISTORICAL_ROOT), false);
-    const ptc_window = try gloas.initializePtcWindow(.fulu, allocator, io, epoch_cache, fulu_state);
+    const ptc_window = try gloas.initializePtcWindow(.fulu, allocator, io, epoch_cache, fulu_state, diag);
     try state.inner.setValue("ptc_window", &ptc_window);
     try onboardBuilders(allocator, io, config, epoch_cache, &state);
     try state.commit();

@@ -16,8 +16,9 @@ const Quota = struct {
 };
 pub const source_quota: Quota = .{ .interval_ms = 250, .burst = 4 };
 pub const global_quota: Quota = .{ .interval_ms = 50, .burst = 20 };
-// Each share is half of the node-wide challenge budget, so spoofed sources cannot spend the
-// half kept for routing entries at their recorded endpoint.
+// Each share is half of the node-wide challenge budget. A source that is not the recorded
+// endpoint of a routing entry cannot spend the half kept for routing entries. Recorded
+// endpoints are not authenticated here, so a sender that spoofs them still can.
 pub const challenge_share_quota: Quota = .{ .interval_ms = 2 * global_quota.interval_ms, .burst = global_quota.burst / 2 };
 pub const ChallengeShare = enum { open, routed };
 // Packet and expected-response stages each permit two complete NODES exchanges per burst.
