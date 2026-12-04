@@ -127,6 +127,7 @@ import {
   SeenAttesters,
   SeenBlockProposers,
   SeenContributionAndProof,
+  SeenDataColumnSidecars,
   SeenExecutionPayloadBids,
   SeenPayloadAttesters,
   SeenPayloadEnvelopeInput,
@@ -224,6 +225,7 @@ export class BeaconChain implements IBeaconChain {
   readonly seenAggregatedAttestations: SeenAggregatedAttestations;
   readonly seenExecutionPayloadBids = new SeenExecutionPayloadBids();
   readonly seenBlockProposers = new SeenBlockProposers();
+  readonly seenDataColumnSidecars = new SeenDataColumnSidecars();
   /** Proposer indexes with an in-flight proposer slashing production */
   private readonly producingProposerSlashing = new Set<ValidatorIndex>();
   readonly seenSyncCommitteeMessages = new SeenSyncCommitteeMessages();
@@ -501,12 +503,14 @@ export class BeaconChain implements IBeaconChain {
     });
 
     const anchorBlockSlot = anchorState.latestBlockHeader.slot;
-    if (isStatePostGloas(anchorState) && anchorBlockSlot > 0) {
+    const anchorBlockFork = config.getForkName(anchorBlockSlot);
+    // A pre-Gloas anchor in a state upgraded to Gloas carried its own payload, no envelope follows it
+    if (isStatePostGloas(anchorState) && anchorBlockSlot > 0 && isForkPostGloas(anchorBlockFork)) {
       const anchorBid = anchorState.latestExecutionPayloadBid;
       this.seenPayloadEnvelopeInputCache.addFromBid({
         blockRootHex: toRootHex(checkpoint.root),
         slot: anchorBlockSlot,
-        forkName: anchorState.forkName,
+        forkName: anchorBlockFork,
         proposerIndex: anchorState.latestBlockHeader.proposerIndex,
         bid: anchorBid,
         sampledColumns: this.custodyConfig.sampledColumns,
@@ -525,12 +529,14 @@ export class BeaconChain implements IBeaconChain {
       logger,
       executionEngine: this.executionEngine,
       emitter,
+      seenDataColumnSidecars: this.seenDataColumnSidecars,
       metrics,
       config,
     });
     this.columnReconstructionTracker = new ColumnReconstructionTracker({
       logger,
       emitter,
+      seenDataColumnSidecars: this.seenDataColumnSidecars,
       metrics,
       config,
       signal,
@@ -2037,9 +2043,18 @@ export class BeaconChain implements IBeaconChain {
 
     const finalizedSlot = computeStartSlotAtEpoch(cp.epoch);
     this.seenBlockProposers.prune(finalizedSlot);
+    this.seenDataColumnSidecars.prune(finalizedSlot);
 
     // Update validator custody to account for effective balance changes
-    await this.updateValidatorsCustodyRequirement(cp);
+    try {
+      await this.updateValidatorsCustodyRequirement(cp);
+    } catch (e) {
+      this.logger.warn(
+        "Error updating validators custody requirement",
+        {epoch: cp.epoch, root: cp.rootHex},
+        e as Error
+      );
+    }
 
     // TODO: Improve using regen here
     const {blockRoot, stateRoot, slot} = this.forkChoice.getHead();
@@ -2050,7 +2065,19 @@ export class BeaconChain implements IBeaconChain {
     }
 
     if (headState) {
-      this.opPool.pruneAll(blockResult.block, headState);
+      // The finalized checkpoint state may be loaded from disk, it is only needed to prune voluntary exits
+      let finalizedState: IBeaconStateView | Uint8Array | null = null;
+      if (this.opPool.voluntaryExitsSize > 0) {
+        finalizedState = await this.regen.getCheckpointStateOrBytes({epoch: cp.epoch, rootHex: cp.rootHex});
+        if (finalizedState === null) {
+          // A newer finalization can prune this checkpoint state while this handler awaits, its handler prunes exits
+          this.logger.debug("Finalized checkpoint state not available, skip pruning voluntary exits", {
+            epoch: cp.epoch,
+            root: cp.rootHex,
+          });
+        }
+      }
+      this.opPool.pruneAll(blockResult.block, headState, finalizedState);
     }
 
     if (headState === null) {
@@ -2133,7 +2160,9 @@ export class BeaconChain implements IBeaconChain {
       if (stateOrBytes instanceof Uint8Array) {
         effectiveBalances = getEffectiveBalancesFromStateBytes(this.config, stateOrBytes, validatorIndices);
       } else {
-        effectiveBalances = validatorIndices.map((index) => stateOrBytes.getValidator(index).effectiveBalance ?? 0);
+        effectiveBalances = validatorIndices.map((index) =>
+          index < stateOrBytes.validatorCount ? stateOrBytes.getValidator(index).effectiveBalance : 0
+        );
       }
     }
 

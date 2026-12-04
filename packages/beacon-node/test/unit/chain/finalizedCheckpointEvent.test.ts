@@ -1,6 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {routes} from "@lodestar/api";
 import {CheckpointWithHex, ExecutionStatus, ProtoBlock} from "@lodestar/fork-choice";
+import {computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {defer, fromHex} from "@lodestar/utils";
 import {BeaconChain} from "../../../src/chain/chain.js";
 import {ChainEventEmitter} from "../../../src/chain/emitter.js";
@@ -35,6 +36,7 @@ describe("BeaconChain finalized_checkpoint event", () => {
         getHead: vi.fn().mockReturnValue(generateProtoBlock()),
       },
       seenBlockProposers: {prune: vi.fn()},
+      seenDataColumnSidecars: {prune: vi.fn()},
       updateValidatorsCustodyRequirement: vi.fn().mockReturnValue(custodyUpdate),
       regen: {getStateSync: vi.fn().mockReturnValue(null)},
       getBlockByRoot: vi.fn().mockResolvedValue({block: generateSignedBlockAtSlot(0)}),
@@ -73,6 +75,7 @@ describe("BeaconChain finalized_checkpoint event", () => {
     expect(events).toHaveLength(0);
     expect(chain.metrics.finalizedEpoch.set).toHaveBeenCalledWith(cp.epoch);
     expect(chain.seenBlockProposers.prune).toHaveBeenCalledOnce();
+    expect(chain.seenDataColumnSidecars.prune).toHaveBeenCalledWith(computeStartSlotAtEpoch(cp.epoch));
     expect(chain.updateValidatorsCustodyRequirement).toHaveBeenCalledWith(cp);
     expect(chain.getBlockByRoot).toHaveBeenCalledOnce();
   });
