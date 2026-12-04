@@ -1093,10 +1093,12 @@ test "onAttestation accepts a payload vote for a pre-Gloas block, and for a Gloa
 /// Justified balances with validator 0 zeroed, as a slashed validator's are, and validator 0
 /// the head's only committee member.
 const SlashedEquivocatorProvider = struct {
-    fn justifiedBalances(ctx: *anyopaque, allocator: std.mem.Allocator, checkpoint: Checkpoint) anyerror!JustifiedBalances {
-        var balances = try Provider.justifiedBalances(ctx, allocator, checkpoint);
-        balances.effective_balance_increments[0] = 0;
-        return balances;
+    fn justifiedBalances(_: *anyopaque, allocator: std.mem.Allocator, _: Checkpoint) anyerror!JustifiedBalances {
+        const increments = try allocator.dupe(u16, &.{ 0, 32 });
+        errdefer allocator.free(increments);
+        var active = try std.bit_set.Dynamic.initEmpty(allocator, increments.len);
+        active.set(1);
+        return .{ .effective_balance_increments = increments, .active_unslashed = active };
     }
 
     fn slotCommitteeMembers(_: *anyopaque, allocator: std.mem.Allocator, _: store_mod.Root, _: store_mod.Slot, out: *std.ArrayList(store_mod.ValidatorIndex)) anyerror!void {
@@ -1759,6 +1761,68 @@ test "getHead returns the justified EMPTY node when nothing under a Gloas justif
     // too old for the current epoch 3: no leaf under 0x20 is viable.
     store.justified_checkpoint = .{ .epoch = 1, .root = tagRoot(0x20) };
     store.head_cache.dirty = true;
+    const head = try store.getHead();
+    try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, head.block);
+    try testing.expectEqual(store_mod.PayloadStatus.empty, head.payload_status);
+}
+
+test "getHead skips a block whose children all turn non-viable, whichever child was heavier before" {
+    const allocator = testing.allocator;
+    const config = &@import("config").mainnet.config;
+    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
+    defer store.deinit();
+    const target: Checkpoint = .{ .epoch = 0, .root = tagRoot(1) };
+    try store.onTick(store.slotStartMs(3));
+    // 0x20's voting source is epoch 1, its children 0x30 and 0x40 keep the genesis checkpoint.
+    var parent = optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .status = .pre_merge });
+    parent.justified_checkpoint = .{ .epoch = 1, .root = tagRoot(1) };
+    parent.unrealized_justified_checkpoint = parent.justified_checkpoint;
+    try store.onBlockSummary(parent);
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .status = .pre_merge }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x20, .slot = 2, .status = .pre_merge }));
+
+    // The lower root carries the vote, so it is the head and the parent's best child.
+    var v0 = [_]u64{0};
+    var vote_low = indexedAttestation(&v0, 2, tagRoot(0x30), target);
+    try store.onAttestation(.{ .electra = &vote_low }, false);
+    try testing.expectEqual(store.blockIndex(tagRoot(0x30)).?, (try store.getHead()).block);
+
+    // The other child overtakes it in the same run that makes both children non-viable.
+    var v12 = [_]u64{ 1, 2 };
+    var vote_high = indexedAttestation(&v12, 2, tagRoot(0x40), target);
+    try store.onAttestation(.{ .electra = &vote_high }, false);
+    try store.onTick(store.slotStartMs(3 * preset.SLOTS_PER_EPOCH));
+    store.justified_checkpoint = .{ .epoch = 1, .root = tagRoot(1) };
+    store.head_cache.dirty = true;
+
+    // Neither child is viable, so 0x20 is not either (only leaves are checked) and the
+    // head is the justified block.
+    const head = try store.getHead();
+    try testing.expectEqual(store.blockIndex(tagRoot(1)).?, head.block);
+}
+
+test "getHead takes the EMPTY node of a Gloas block whose FULL node only has non-viable children" {
+    const config = gloasConfig();
+    var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
+    defer store.deinit();
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try store.onTick(store.slotStartMs(3));
+    // 0x20 hangs off 1's FULL node with voting source epoch 1. 0x30 and 0x40 hang off
+    // 0x20's FULL node and keep the genesis checkpoint.
+    var parent = optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 });
+    parent.justified_checkpoint = .{ .epoch = 1, .root = tagRoot(1) };
+    parent.unrealized_justified_checkpoint = parent.justified_checkpoint;
+    try store.onBlockSummary(parent);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .valid, null);
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
+    try testing.expectEqual(store.blockIndex(tagRoot(0x40)).?, (try store.getHead()).block);
+
+    try store.onTick(store.slotStartMs(3 * preset.SLOTS_PER_EPOCH));
+    store.justified_checkpoint = .{ .epoch = 1, .root = tagRoot(1) };
+    store.head_cache.dirty = true;
+
+    // 0x20's FULL node has children and none is viable, so only its childless EMPTY node is.
     const head = try store.getHead();
     try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, head.block);
     try testing.expectEqual(store_mod.PayloadStatus.empty, head.payload_status);
