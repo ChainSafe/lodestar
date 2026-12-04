@@ -1,6 +1,9 @@
 import {beforeEach, describe, expect, it} from "vitest";
+import {createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
-import {ForkName} from "@lodestar/params";
+import {testLogger} from "@lodestar/logger/test-utils";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
 import {RootHex, gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {
@@ -14,17 +17,21 @@ import {
   CreateFromBidProps,
   PayloadEnvelopeInputSource,
 } from "../../../../src/chain/blocks/payloadEnvelopeInput/types.js";
+import {INetwork} from "../../../../src/network/index.js";
 import {
+  DownloadByRangeError,
   DownloadByRangeErrorCode,
   ParentPayload,
   ValidatedBlock,
   cacheByRangeResponses,
+  downloadByRange,
   getBlocksForDataValidation,
   validateBlockByRangeResponse,
   validateColumnsByRangeResponse,
   validateEnvelopesByRangeResponse,
   validateResponses,
 } from "../../../../src/sync/utils/downloadByRange.js";
+import {getRateLimitedUntilMs} from "../../../../src/sync/utils/rateLimit.js";
 import {
   config as blocksAndDataConfig,
   generateBlockWithColumnSidecars,
@@ -387,6 +394,99 @@ describe("getBlocksForDataValidation", () => {
 //   it("should handle far future slot requests");
 // });
 // });
+
+describe("downloadByRange request errors", () => {
+  const blocksRequest = {startSlot: 64, count: 32, step: 1};
+
+  function networkRejectingWith(error: Error): INetwork {
+    return {sendBeaconBlocksByRange: () => Promise.reject(error)} as Partial<INetwork> as INetwork;
+  }
+
+  async function downloadError(error: Error): Promise<unknown> {
+    try {
+      await downloadByRange({
+        config,
+        network: networkRejectingWith(error),
+        logger: testLogger(),
+        peerIdStr: "peer",
+        blocksRequest,
+      });
+    } catch (e) {
+      return e;
+    }
+    throw new Error("downloadByRange did not throw");
+  }
+
+  it("keeps rate limit metadata when the peer rate limits us", async () => {
+    const rateLimitedUntilMs = Date.now() + 5_000;
+    const err = await downloadError(new RequestError({code: RequestErrorCode.RESP_RATE_LIMITED, rateLimitedUntilMs}));
+    expect(getRateLimitedUntilMs(err)).toBe(rateLimitedUntilMs);
+  });
+
+  it("keeps rate limit metadata when we rate limit ourselves", async () => {
+    const rateLimitedUntilMs = Date.now() + 5_000;
+    const err = await downloadError(
+      new RequestError({code: RequestErrorCode.REQUEST_SELF_RATE_LIMITED, rateLimitedUntilMs})
+    );
+    expect(getRateLimitedUntilMs(err)).toBe(rateLimitedUntilMs);
+  });
+
+  it("wraps other request errors as REQ_RESP_ERROR", async () => {
+    const err = await downloadError(new RequestError({code: RequestErrorCode.REQUEST_TIMEOUT}));
+    expect(err).toBeInstanceOf(DownloadByRangeError);
+    expect((err as DownloadByRangeError).type.code).toBe(DownloadByRangeErrorCode.REQ_RESP_ERROR);
+    expect(getRateLimitedUntilMs(err)).toBeNull();
+  });
+});
+
+describe("block commitment limit", () => {
+  const forkConfig = createChainForkConfig({
+    FULU_FORK_EPOCH: 0,
+    BLOB_SCHEDULE: [
+      {EPOCH: 0, MAX_BLOBS_PER_BLOCK: 1},
+      {EPOCH: 1, MAX_BLOBS_PER_BLOCK: 2},
+    ],
+  });
+
+  it("accepts a pre-Deneb block without consulting a blob schedule", () => {
+    const block = ssz.phase0.SignedBeaconBlock.defaultValue();
+    expect(validateBlockByRangeResponse(config, {startSlot: 0, count: 1, step: 1}, [block]).result).toHaveLength(1);
+  });
+
+  it("uses the bid commitments for a Gloas block", () => {
+    const gloasConfig = createChainForkConfig({
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+      BLOB_SCHEDULE: [{EPOCH: 0, MAX_BLOBS_PER_BLOCK: 1}],
+    });
+    const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+    block.message.body.signedExecutionPayloadBid.message.blobKzgCommitments = [new Uint8Array(48), new Uint8Array(48)];
+    expect(() => validateBlockByRangeResponse(gloasConfig, {startSlot: 0, count: 1, step: 1}, [block])).toThrowError(
+      expect.objectContaining({
+        type: {code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS, slot: 0, count: 2, limit: 1},
+      })
+    );
+  });
+
+  it("applies the blob schedule at the block's own slot", () => {
+    const block = ssz.fulu.SignedBeaconBlock.defaultValue();
+    const request = {startSlot: 0, count: 1, step: 1};
+    block.message.body.blobKzgCommitments.push(new Uint8Array(48));
+    expect(validateBlockByRangeResponse(forkConfig, request, [block]).result).toHaveLength(1);
+
+    block.message.body.blobKzgCommitments.push(new Uint8Array(48));
+    expect(() => validateBlockByRangeResponse(forkConfig, request, [block])).toThrowError(
+      expect.objectContaining({
+        type: {code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS, slot: 0, count: 2, limit: 1},
+      })
+    );
+
+    block.message.slot = SLOTS_PER_EPOCH;
+    expect(
+      validateBlockByRangeResponse(forkConfig, {...request, startSlot: SLOTS_PER_EPOCH}, [block]).result
+    ).toHaveLength(1);
+  });
+});
 
 describe("0-block epoch", () => {
   const blocksRequest = {startSlot: 64, count: 32, step: 1};
