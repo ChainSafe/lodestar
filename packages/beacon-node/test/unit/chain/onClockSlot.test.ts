@@ -33,6 +33,7 @@ describe("BeaconChain onClockSlot fast confirmation", () => {
         fastConfirmation: {skippedSlots},
       },
       opts: {},
+      fastConfirmationSlot: null,
       blockProductionCache: new Set(),
       forkChoice: {
         getTime: () => time,
@@ -96,6 +97,14 @@ describe("BeaconChain onClockSlot fast confirmation", () => {
 
     expect(runs).toEqual([{slot: epochStartSlot, state}]);
     expect(getHeadStateAtEpoch).toHaveBeenCalledOnce();
+  });
+
+  it("runs when fork choice was already ticked to the slot by a proposer head computation", async () => {
+    const {chain, runs, statesByRoot} = makeChain({time: epochStartSlot + 1, headStateEpoch: 2});
+
+    await chain.onClockSlot(epochStartSlot + 1);
+
+    expect(runs).toEqual([{slot: epochStartSlot + 1, state: statesByRoot.get(rootA)}]);
   });
 
   it("uses the new head state when block 0 becomes head while pulling up", async () => {

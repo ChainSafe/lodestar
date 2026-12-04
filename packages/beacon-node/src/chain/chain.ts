@@ -208,6 +208,8 @@ export class BeaconChain implements IBeaconChain {
    * alone is not enough: a reorg onto a branch without blocks in a whole epoch keeps the root but moves the epoch
    */
   private localProposalsKey: string | null = null;
+  /** Latest clock slot that started a fast confirmation run */
+  private fastConfirmationSlot: Slot | null = null;
   readonly syncCommitteeMessagePool: SyncCommitteeMessagePool;
   readonly syncContributionAndProofPool;
   readonly executionPayloadBidPool: ExecutionPayloadBidPool;
@@ -1901,7 +1903,6 @@ export class BeaconChain implements IBeaconChain {
 
     // updateTime() recomputes the head on epoch-boundary checkpoint pull-up and under fast confirmation
     const prevHead = this.forkChoice.getHead();
-    const didAdvanceTime = this.forkChoice.getTime() < slot;
     try {
       this.forkChoice.updateTime(slot);
     } catch (e) {
@@ -1944,8 +1945,10 @@ export class BeaconChain implements IBeaconChain {
         });
     }
 
-    // Run fast confirmation once per fork choice slot: a repeated or later tick would rotate its per-slot heads twice
-    if (!didAdvanceTime) return;
+    // Run fast confirmation once per slot: a repeated tick would rotate its per-slot heads twice. Not gated on
+    // fork choice time, the native fork choice ticks it when the proposer head is computed before this tick
+    if (this.fastConfirmationSlot !== null && slot <= this.fastConfirmationSlot) return;
+    this.fastConfirmationSlot = slot;
     const epoch = computeEpochAtSlot(slot);
     // Reads the checkpoint cache first, so only the first slot of an epoch misses the current epoch.
     // A paused rule ignores the state, skip the regen
@@ -1969,7 +1972,7 @@ export class BeaconChain implements IBeaconChain {
         }
       } catch (e) {
         // Keep the per-slot run with the previous epoch head state: the rule treats it as unavailable, so its
-        // variables and resets still run and only the advance step scores conservatively
+        // variables still rotate. The TS rule scores conservatively, the native rule falls back to finalized
         this.logger.warn("Error pulling up head state for fast confirmation", {slot}, e as Error);
         currentEpochHeadState = this.getHeadState();
       }

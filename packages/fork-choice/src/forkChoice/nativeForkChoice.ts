@@ -179,6 +179,8 @@ export class NativeForkChoice implements IForkChoice {
 
   private readonly fastConfirmation: boolean;
   private fastConfirmationPaused = false;
+  /** Head state pulled up to the current epoch by the caller, set only while the rule runs */
+  private currentEpochHeadState: IBeaconStateView | null = null;
 
   constructor(
     private readonly config: ChainForkConfig,
@@ -565,22 +567,22 @@ export class NativeForkChoice implements IForkChoice {
     });
   }
 
-  /** Returns whether it recomputed the head */
-  private runFastConfirmation(): boolean {
-    if (!this.fastConfirmation) return false;
+  isFastConfirmationActive(): boolean {
+    return this.fastConfirmation && !this.fastConfirmationPaused;
+  }
+
+  runFastConfirmation(currentEpochHeadState: IBeaconStateView): void {
+    if (!this.fastConfirmation) return;
 
     if (this.fastConfirmationPaused) {
       this.fcStore.confirmedRoot = this.fcStore.finalizedCheckpoint.rootHex;
       this.notifyConfirmedRoot();
-      return false;
+      return;
     }
 
     withObservedDuration(this.metrics?.fastConfirmation.totalDuration.startTimer(), () => {
+      this.currentEpochHeadState = currentEpochHeadState;
       try {
-        withObservedDuration(
-          this.metrics?.fastConfirmation.stepsDuration.startTimer({step: FastConfirmationSteps.updateHead}),
-          () => this.updateHead()
-        );
         const previousConfirmedRoot = this.fcStore.confirmedRoot;
         withObservedDuration(
           this.metrics?.fastConfirmation.stepsDuration.startTimer({step: FastConfirmationSteps.runRules}),
@@ -611,11 +613,12 @@ export class NativeForkChoice implements IForkChoice {
           },
           err as Error
         );
+      } finally {
+        this.currentEpochHeadState = null;
       }
     });
 
     this.notifyConfirmedRoot();
-    return true;
   }
 
   private updateFastConfirmationMetrics(previousConfirmedRoot: RootHex): void {
@@ -693,9 +696,9 @@ export class NativeForkChoice implements IForkChoice {
           });
         }
       }
-      const didRecomputeHead = this.runFastConfirmation();
-      // A checkpoint pulled up at the epoch boundary can move the head before the next block arrives
-      if (didUpdateCheckpoints && !didRecomputeHead) {
+      // A checkpoint pulled up at the epoch boundary can move the head before the next block arrives. Fast
+      // confirmation runs after updateTime() returns and needs the head with the queued votes applied
+      if (this.isFastConfirmationActive() || didUpdateCheckpoints) {
         this.updateHead();
       }
     }
@@ -804,16 +807,17 @@ export class NativeForkChoice implements IForkChoice {
   }
 
   private providePulledUpBalanceSource(root: Uint8Array, epoch: number): BalanceSource {
+    const state = this.currentEpochHeadState;
     const blockRoot = toRootHex(root);
-    const block = this.getDefaultNode(blockRoot);
-    const headState = block === undefined ? null : this.fcStore.stateGetter({stateRoot: block.stateRoot});
-    if (!headState) {
+    // The store has no path for an unavailable state: a missing or other epoch state fails the run, which falls
+    // back to finalized. The store recomputes its head lazily, so votes applied after the caller picked the state
+    // can move it to a block the state does not belong to
+    if (state === null || state.epoch !== epoch || blockRoot !== this.head.blockRoot) {
       throw new ForkChoiceError({
         code: ForkChoiceErrorCode.BEACON_STATE_ERROR,
-        error: Error(`Missing state for fast confirmation, blockRoot=${blockRoot}`),
+        error: Error(`Missing current epoch head state for fast confirmation, blockRoot=${blockRoot}`),
       });
     }
-    const state = headState.epoch < epoch ? headState.processSlots(computeStartSlotAtEpoch(epoch)) : headState;
     return balanceSourceOf(state);
   }
 
