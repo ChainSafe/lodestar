@@ -274,21 +274,24 @@ export class BeaconNode {
     }
 
     const nodeId = computeNodeIdFromPrivateKey(privateKey);
-    const storedRecord = await db.custodyUpdate.get();
+    const storedCustodyUpdate = await db.custodyUpdate.get();
     // Stored data columns only match the custody groups of the node id they were stored for
-    const storedCustodyUpdate =
-      storedRecord !== null && byteArrayEquals(storedRecord.nodeId, nodeId) ? storedRecord : null;
-    const storedCustodyGroupCount = storedCustodyUpdate?.custodyGroupCount ?? config.CUSTODY_REQUIREMENT;
+    const isSameNodeId = storedCustodyUpdate !== null && byteArrayEquals(storedCustodyUpdate.nodeId, nodeId);
+    const storedCustodyGroupCount = isSameNodeId ? storedCustodyUpdate.custodyGroupCount : config.CUSTODY_REQUIREMENT;
     // The ENR is only persisted on graceful shutdown, so it may lag behind the stored count
     const initialCustodyGroupCount = Math.max(
       opts.chain.initialCustodyGroupCount ?? config.CUSTODY_REQUIREMENT,
       storedCustodyGroupCount
     );
-    let custodyUpdateSlot = storedCustodyUpdate?.slot ?? 0;
-    // Custody raised without a recorded slot, e.g. by a version that did not persist it or by --supernode on restart
-    if (initialCustodyGroupCount > storedCustodyGroupCount) {
+    const isCustodyIncreased = initialCustodyGroupCount > storedCustodyGroupCount;
+    let custodyUpdateSlot = isSameNodeId ? storedCustodyUpdate.slot : 0;
+    // Custody raised without a recorded slot, e.g. by a version that did not persist it or by --supernode on restart,
+    // or a new node id whose custody columns were never stored
+    if (isCustodyIncreased || (storedCustodyUpdate !== null && !isSameNodeId)) {
       const nextSlot = clock.currentSlot + 1;
       custodyUpdateSlot = isForkPostFulu(config.getForkName(nextSlot)) ? nextSlot : 0;
+    }
+    if (isCustodyIncreased || !isSameNodeId) {
       await db.custodyUpdate.set({nodeId, custodyGroupCount: initialCustodyGroupCount, slot: custodyUpdateSlot});
     }
 
