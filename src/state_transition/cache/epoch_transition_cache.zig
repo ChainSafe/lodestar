@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const types = @import("consensus_types");
 const metrics = @import("../metrics.zig");
@@ -516,6 +517,17 @@ pub const EpochTransitionCache = struct {
         epoch_cache: *EpochCache,
         state: *AnyBeaconState,
     ) !EpochTransitionCache {
+        return initWithDiagnostics(allocator, io, config, epoch_cache, state, null);
+    }
+
+    pub fn initWithDiagnostics(
+        allocator: Allocator,
+        io: std.Io,
+        config: *const BeaconConfig,
+        epoch_cache: *EpochCache,
+        state: *AnyBeaconState,
+        diag: ?*Diagnostics,
+    ) !EpochTransitionCache {
         const fork_seq = state.forkSeq();
         const current_epoch = epoch_cache.epoch;
         const prev_epoch = epoch_cache.getPreviousShuffling().epoch;
@@ -539,7 +551,12 @@ pub const EpochTransitionCache = struct {
         var validators_view = try state.validators();
         try validators_view.commit();
         const validator_count = try validators_view.length();
-        if (validator_count > std.math.maxInt(u32)) return error.InvalidValidatorCount;
+        if (validator_count > std.math.maxInt(u32)) try Diagnostics.fail(
+            diag,
+            error.InvalidValidatorCount,
+            "epoch={d} maximum={d} actual={d}",
+            .{ current_epoch, std.math.maxInt(u32), validator_count },
+        );
 
         var reused_cache = try getReusedEpochTransitionCache(
             allocator,
@@ -548,7 +565,15 @@ pub const EpochTransitionCache = struct {
         );
         const validator_flat_cache = &reused_cache.validator_flat_cache;
         switch (validators_view.inner) {
-            inline else => |view| try validator_flat_cache.sync(@TypeOf(view.*).SszType, view.getRoot(), validator_count),
+            inline else => |view| {
+                const Validators = @TypeOf(view.*).SszType;
+                errdefer Diagnostics.fallback(
+                    diag,
+                    "operation=sync_validator_cache validators={d} limit={d}",
+                    .{ validator_count, Validators.limit },
+                );
+                try validator_flat_cache.sync(Validators, view.getRoot(), validator_count);
+            },
         }
 
         // Clone before being mutated in processEffectiveBalanceUpdates
@@ -602,8 +627,7 @@ pub const EpochTransitionCache = struct {
             total_active_stake_by_increment += result.total_active_stake_by_increment;
             scan_unslashed_stakes.merge(result.unslashed_stakes);
 
-            std.mem.copyForwards(
-                u32,
+            @memmove(
                 scan.next_active[next_epoch_shuffling_active_indices_length..][0..result.next_active_count],
                 scan.next_active[chunk.start..][0..result.next_active_count],
             );
@@ -691,6 +715,7 @@ pub const EpochTransitionCache = struct {
                 FLAG_PREV_SOURCE_ATTESTER,
                 FLAG_PREV_TARGET_ATTESTER,
                 FLAG_PREV_HEAD_ATTESTER,
+                diag,
             );
             try processPendingAttestations(
                 .phase0,
@@ -706,6 +731,7 @@ pub const EpochTransitionCache = struct {
                 FLAG_CURR_SOURCE_ATTESTER,
                 FLAG_CURR_TARGET_ATTESTER,
                 FLAG_CURR_HEAD_ATTESTER,
+                diag,
             );
 
             for (0..validator_count) |i| {
@@ -784,13 +810,18 @@ pub const EpochTransitionCache = struct {
     pub fn startShuffling(self: *EpochTransitionCache, allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch) !void {
         std.debug.assert(self.shuffling_job == null);
         const active_indices = try allocator.alloc(u32, self.next_shuffling_active_indices.len);
-        std.mem.copyForwards(u32, active_indices, self.next_shuffling_active_indices);
+        @memmove(active_indices, self.next_shuffling_active_indices);
         self.shuffling_job = ShufflingJob.start(allocator, io, seed, epoch, active_indices);
     }
 
-    pub fn joinShuffling(self: *EpochTransitionCache) !*EpochShuffling {
-        var job = self.shuffling_job orelse return error.ShufflingJobNotStarted;
+    pub fn joinShuffling(self: *EpochTransitionCache, diag: ?*Diagnostics) !*EpochShuffling {
+        var job = self.shuffling_job orelse try Diagnostics.fail(diag, error.ShufflingJobNotStarted, "cache_epoch={d}", .{self.current_epoch});
         self.shuffling_job = null;
+        errdefer Diagnostics.fallback(
+            diag,
+            "operation=shuffle_validators cache_epoch={d} active_validators={d}",
+            .{ self.current_epoch, self.next_shuffling_active_indices.len },
+        );
         return job.join();
     }
 

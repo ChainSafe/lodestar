@@ -1,6 +1,9 @@
 const std = @import("std");
 const isBasicType = @import("type_kind.zig").isBasicType;
+const isBitListType = @import("bit_list.zig").isBitListType;
+const isBitVectorType = @import("bit_vector.zig").isBitVectorType;
 const Gindex = @import("persistent_merkle_tree").Gindex;
+const UintType = @import("uint.zig").UintType;
 const BYTES_PER_CHUNK = @import("root.zig").BYTES_PER_CHUNK;
 
 const PathItemType = union(enum) {
@@ -116,8 +119,13 @@ fn nextPathItem(comptime ST: type, comptime path_str: []const u8) NextPathItem {
     }
 }
 
-pub fn getPathItems(ST: type, comptime path_str: []const u8) [std.mem.count(u8, path_str, ".") + 1]PathItem {
-    const path_len = std.mem.count(u8, path_str, ".") + 1;
+/// An empty path has no items and names the root.
+fn pathLen(comptime path_str: []const u8) usize {
+    return if (path_str.len == 0) 0 else std.mem.count(u8, path_str, ".") + 1;
+}
+
+pub fn getPathItems(ST: type, comptime path_str: []const u8) [pathLen(path_str)]PathItem {
+    const path_len = pathLen(path_str);
     var path: [path_len]PathItem = undefined;
 
     var T = ST;
@@ -139,12 +147,14 @@ pub fn getPathItems(ST: type, comptime path_str: []const u8) [std.mem.count(u8, 
 }
 
 pub fn PathType(comptime ST: type, comptime path_str: []const u8) type {
+    if (path_str.len == 0) return ST;
     var T = ST;
     var rest_path_str = path_str;
     while (true) {
         switch (nextPathItem(T, rest_path_str)) {
-            .last => |last| {
-                return last.item_type.child.ST;
+            .last => |last| return switch (last.item_type) {
+                .child => |child| child.ST,
+                .length => UintType(64),
             },
             .not_last => |not_last| {
                 T = not_last.next.item_type.child.ST;
@@ -172,12 +182,14 @@ fn getFieldGindex(comptime item: PathItem) Gindex {
                     else
                         child.index;
                     // The contents root is the left child of the length mix-in.
-                    return Gindex.concat(&.{ @enumFromInt(2), @import("progressive.zig").chunkGindex(chunk_index) });
+                    return Gindex.concat(&.{ @fromBackingInt(2), @import("progressive.zig").chunkGindex(chunk_index) });
                 },
                 .vector, .list => {
                     // Lists have an extra depth level for the length mixin
                     const depth = ST.chunk_depth + @as(u8, if (ST.kind == .list) 1 else 0);
-                    const chunk_index = if (comptime isBasicType(ST.Element))
+                    const chunk_index = if (comptime isBitVectorType(ST) or isBitListType(ST))
+                        child.index / 256
+                    else if (comptime isBasicType(ST.Element))
                         child.index / (BYTES_PER_CHUNK / ST.Element.fixed_size)
                     else
                         child.index;
@@ -195,7 +207,7 @@ fn getFieldGindex(comptime item: PathItem) Gindex {
 
 /// Get the gindex for a path relative to the root of the type.
 pub fn getPathGindex(comptime ST: type, comptime path_str: []const u8) Gindex {
-    const items = getPathItems(ST, path_str);
+    const items = comptime getPathItems(ST, path_str);
     var gindices: [items.len + 1]Gindex = undefined;
     gindices[0] = Gindex.fromUint(1); // root
 

@@ -21,15 +21,28 @@ test "Heze fork activation and inclusion list domains" {
     try std.testing.expect(!std.mem.eql(u8, domain, try config.domain_cache.get(.gloas, domain_type)));
 }
 
-test "Heze timing uses the fork-specific slot duration" {
-    const chain = @import("networks/mainnet.zig").chain_config.merge(.{ .SLOT_DURATION_MS_HEZE = 6000 });
-    const config = BeaconConfig.init(chain, @splat(0));
-    try std.testing.expectEqual(12000, config.getSlotDurationMs(.gloas));
-    try std.testing.expectEqual(6000, config.getSlotDurationMs(.heze));
-    try std.testing.expectEqual(3000, config.getAttestationDueMs(.gloas));
-    try std.testing.expectEqual(1500, config.getAttestationDueMs(.heze));
-    try std.testing.expectEqual(4000, config.getInclusionListDueMs(.heze));
-    try std.testing.expectEqual(1000, config.getProposerReorgCutoffMs(.heze));
+test "getDomainAtEpoch selects the fork from the message epoch" {
+    const domain_type = @import("constants").DOMAIN_BEACON_ATTESTER;
+    const chain = @import("networks/mainnet.zig").chain_config.merge(.{ .GLOAS_FORK_EPOCH = 1, .HEZE_FORK_EPOCH = 3 });
+    const config = BeaconConfig.init(chain, @splat(7));
+    try std.testing.expectEqualSlices(u8, try config.domain_cache.get(.gloas, domain_type), try config.getDomainAtEpoch(3, domain_type, 2));
+    try std.testing.expectEqualSlices(u8, try config.domain_cache.get(.heze, domain_type), try config.getDomainAtEpoch(3, domain_type, std.math.maxInt(u64)));
+}
+
+test "slot component durations derive from the slot duration" {
+    const mainnet = @import("networks/mainnet.zig").chain_config;
+    // slot duration, attestation due, gloas attestation due, proposer reorg cutoff, inclusion list due
+    inline for (.{
+        .{ 12000, 4000, 3000, 2000, 9000 },
+        .{ 6000, 2000, 1500, 1000, 4500 },
+    }) |case| {
+        const config = BeaconConfig.init(mainnet.merge(.{ .SLOT_DURATION_MS = case[0] }), @splat(0));
+        try std.testing.expectEqual(case[0], config.getSlotDurationMs(.fulu));
+        try std.testing.expectEqual(case[1], config.getAttestationDueMs(.fulu));
+        try std.testing.expectEqual(case[2], config.getAttestationDueMs(.gloas));
+        try std.testing.expectEqual(case[3], config.getProposerReorgCutoffMs(.fulu));
+        try std.testing.expectEqual(case[4], config.getInclusionListDueMs(.heze));
+    }
 }
 
 test "getDomain matches independently computed domain bytes" {
@@ -43,6 +56,14 @@ test "getDomain matches independently computed domain bytes" {
     const attester_domain = b(32, "0x01000000afcaaba0efab1ca832a15152469bb09bb84641c405171dfa2d3fb45f");
     try std.testing.expectEqualSlices(u8, &exit_domain, try config.getDomain(mainnet.chain_config.ALTAIR_FORK_EPOCH, DOMAIN_VOLUNTARY_EXIT, null));
     try std.testing.expectEqualSlices(u8, &attester_domain, try config.getDomain(mainnet.chain_config.ALTAIR_FORK_EPOCH, @import("constants").DOMAIN_BEACON_ATTESTER, null));
+}
+
+test "getDomainForVoluntaryExit selects the fork from the exit epoch before Deneb" {
+    const mainnet = @import("networks/mainnet.zig");
+    const config = BeaconConfig.init(mainnet.chain_config, mainnet.genesis_validators_root);
+    const capella_epoch = mainnet.chain_config.CAPELLA_FORK_EPOCH;
+    try std.testing.expectEqualSlices(u8, try config.domain_cache.get(.bellatrix, DOMAIN_VOLUNTARY_EXIT), try config.getDomainForVoluntaryExit(capella_epoch, capella_epoch - 1));
+    try std.testing.expectEqualSlices(u8, try config.domain_cache.get(.capella, DOMAIN_VOLUNTARY_EXIT), try config.getDomainForVoluntaryExit(capella_epoch, capella_epoch));
 }
 
 test "blob parameters select latest active entry and share payload bounds" {

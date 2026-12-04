@@ -39,6 +39,7 @@ import {
 } from "@lodestar/types";
 import {isErrorAborted, toRootHex} from "@lodestar/utils";
 import {GENESIS_SLOT, ZERO_HASH_HEX} from "../../constants/index.js";
+import {ExecutionPayloadStatus} from "../../execution/engine/interface.js";
 import {callInNextEventLoop} from "../../util/eventLoop.js";
 import {isOptimisticBlock} from "../../util/forkChoice.js";
 import {isQueueErrorAborted} from "../../util/queue/index.js";
@@ -146,13 +147,19 @@ export async function importBlock(
       dataAvailabilityStatus
     );
   } catch (e) {
-    // The parent can be invalidated by a forkchoiceUpdated verdict after verifyBlocksSanityChecks passed
-    if (
-      e instanceof ForkChoiceError &&
-      e.type.code === ForkChoiceErrorCode.INVALID_BLOCK &&
-      e.type.err.code === InvalidBlockCode.PARENT_EXECUTION_INVALID
-    ) {
-      throw new BlockError(block, {code: BlockErrorCode.PARENT_EXECUTION_INVALID, parentRoot: e.type.err.root});
+    if (e instanceof ForkChoiceError && e.type.code === ForkChoiceErrorCode.INVALID_BLOCK) {
+      // The parent can be invalidated by a forkchoiceUpdated verdict after verifyBlocksSanityChecks passed
+      if (e.type.err.code === InvalidBlockCode.PARENT_EXECUTION_INVALID) {
+        throw new BlockError(block, {code: BlockErrorCode.PARENT_EXECUTION_INVALID, parentRoot: e.type.err.root});
+      }
+      // A pre-Gloas block delivering a payload fork choice already invalidated
+      if (e.type.err.code === InvalidBlockCode.EXECUTION_INVALID) {
+        throw new BlockError(block, {
+          code: BlockErrorCode.EXECUTION_ENGINE_INVALID,
+          execStatus: ExecutionPayloadStatus.INVALID,
+          errorMessage: `payload ${e.type.err.hash} was invalidated in fork choice`,
+        });
+      }
     }
     throw e;
   }

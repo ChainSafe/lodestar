@@ -1,4 +1,5 @@
 const std = @import("std");
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
@@ -63,28 +64,40 @@ pub fn processDeposit(
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     deposit: *const types.phase0.Deposit.Type,
+    diag: ?*Diagnostics,
 ) !void {
+    errdefer Diagnostics.fallback(
+        diag,
+        "operation=process_deposit pubkey=0x{x} amount={d}",
+        .{ &deposit.data.pubkey, deposit.data.amount },
+    );
     // verify the merkle branch
     var deposit_data_root: Root = undefined;
     try types.phase0.DepositData.hashTreeRoot(&deposit.data, &deposit_data_root);
 
     var eth1_data = try state.eth1Data();
     const deposit_root = try eth1_data.getFieldRoot("deposit_root");
+    const deposit_index = try state.eth1DepositIndex();
     if (!verifyMerkleBranch(
         deposit_data_root,
         &deposit.proof,
         c.DEPOSIT_CONTRACT_TREE_DEPTH + 1,
-        @intCast(try state.eth1DepositIndex()),
+        @intCast(deposit_index),
         deposit_root.*,
     )) {
-        return error.InvalidMerkleProof;
+        try Diagnostics.fail(
+            diag,
+            error.InvalidMerkleProof,
+            "deposit_index={d} deposit_data_root=0x{x} deposit_root=0x{x}",
+            .{ deposit_index, &deposit_data_root, deposit_root },
+        );
     }
 
     // deposits must be processed in order
     try state.incrementEth1DepositIndex();
     try applyDeposit(fork, io, config, epoch_cache, state, &.{
         .phase0 = deposit.data,
-    });
+    }, diag);
 }
 
 /// Adds a new validator into the registry. Or increase balance if already exist.
@@ -96,6 +109,7 @@ pub fn applyDeposit(
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     deposit: *const DepositData,
+    diag: ?*Diagnostics,
 ) !void {
     const pubkey = deposit.pubkey();
     const withdrawal_credentials = deposit.withdrawalCredentials();
@@ -108,7 +122,7 @@ pub fn applyDeposit(
     if (comptime fork.lt(.electra)) {
         if (is_new_validator) {
             if (validateDepositSignature(config, pubkey, withdrawal_credentials, amount, signature)) {
-                try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, amount);
+                try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, amount, diag);
             } else |_| {
                 // invalid deposit signature, ignore the deposit
                 // TODO may be a useful metric to track
@@ -130,7 +144,7 @@ pub fn applyDeposit(
         var pending_deposits = try state.pendingDeposits();
         if (is_new_validator) {
             if (validateDepositSignature(config, pubkey, withdrawal_credentials, amount, signature)) {
-                try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, 0);
+                try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, 0, diag);
                 try pending_deposits.pushValue(&pending_deposit);
             } else |_| {
                 // invalid deposit signature, ignore the deposit
@@ -150,7 +164,9 @@ pub fn addValidatorToRegistry(
     pubkey: *const BLSPubkey,
     withdrawal_credentials: *const WithdrawalCredentials,
     amount: u64,
+    diag: ?*Diagnostics,
 ) !void {
+    errdefer Diagnostics.fallback(diag, "operation=add_validator pubkey=0x{x} amount={d}", .{ pubkey, amount });
     var validators = try state.validators();
     // add validator and balance entries
     const effective_balance = @min(
@@ -179,7 +195,7 @@ pub fn addValidatorToRegistry(
     // - Should have equal performance since it sets a value in a flat array
     try epoch_cache.effectiveBalanceIncrementsAppend(validator_index, effective_balance);
 
-    try epoch_cache.pubkey_cache.append(io, pubkey.*, validator_index);
+    try epoch_cache.pubkey_cache.appendWithDiagnostics(io, pubkey.*, validator_index, diag);
 
     // Only after altair:
     if (comptime fork.gte(.altair)) {

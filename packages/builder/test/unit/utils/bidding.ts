@@ -48,7 +48,8 @@ export function createBiddingModules({
   payloadSource,
   signal,
   index = 1,
-  getBuilderStatus = () => ({status: "active", balance: 10_000_000_000}),
+  getBuilderStatus = () => ({status: "active", balance: 10_000_000_000, pendingPaymentsGwei: 0}),
+  requestTimeout,
 }: {
   api: ApiClient;
   config: ChainForkConfig;
@@ -60,8 +61,14 @@ export function createBiddingModules({
   payloadStore: PayloadStore;
   payloadSource: PayloadSource;
   signal: AbortSignal;
+  /** Timeout in milliseconds of requests to the beacon node */
+  requestTimeout?: number;
   index?: BuilderIndex;
-  getBuilderStatus?: () => {status: BuilderStatus | undefined; balance: number | undefined};
+  getBuilderStatus?: () => {
+    status: BuilderStatus | undefined;
+    balance: number | undefined;
+    pendingPaymentsGwei: number;
+  };
 }): {ledger: BidLedger; bidder: Bidder; revealer: Revealer} {
   const ledger = new BidLedger();
   const bidder = new Bidder(
@@ -102,13 +109,14 @@ export function createBiddingModules({
       logger,
       clock,
       bidSelector: new BidSelector({config, ledger, builderIndex: index}),
+      ledger,
       payloadStore,
       envelopePublisher: new EnvelopePublisher({api, signer: builderSigner, ledger, builderIndex: index}),
       builderIndex: index,
       metrics: null,
       signal,
     },
-    {cutoffBps: config.PAYLOAD_ATTESTATION_DUE_BPS}
+    {cutoffBps: config.PAYLOAD_ATTESTATION_DUE_BPS, requestTimeout}
   );
   return {ledger, bidder, revealer};
 }

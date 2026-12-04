@@ -25,7 +25,6 @@ export type ChainArgs = {
   "chain.preaggregateSlotDistance"?: number;
   "chain.singleAttestationIgnoreProposalDuty"?: boolean;
   "chain.attDataCacheSlotDistance"?: number;
-  "chain.computeUnrealized"?: boolean;
   "chain.fastConfirmation"?: boolean;
   "chain.maxSkipSlots"?: number;
   "chain.disableProposerSlashings"?: boolean;
@@ -37,6 +36,7 @@ export type ChainArgs = {
   "chain.archiveMode": ArchiveMode;
   "chain.nHistoricalStatesFileDataStore"?: boolean;
   "chain.nativeStateTransition"?: boolean;
+  "chain.nativeForkChoice"?: boolean;
   "chain.maxBlockStates"?: number;
   "chain.maxCPStateEpochsInMemory"?: number;
   "chain.maxCPStateEpochsOnDisk"?: number;
@@ -68,7 +68,6 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs): IBeaconNodeOpti
     preaggregateSlotDistance: args["chain.preaggregateSlotDistance"],
     singleAttestationIgnoreProposalDuty: args["chain.singleAttestationIgnoreProposalDuty"],
     attDataCacheSlotDistance: args["chain.attDataCacheSlotDistance"],
-    computeUnrealized: args["chain.computeUnrealized"],
     fastConfirmation: args["chain.fastConfirmation"],
     maxSkipSlots: args["chain.maxSkipSlots"],
     disableProposerSlashings: args["chain.disableProposerSlashings"],
@@ -82,6 +81,7 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs): IBeaconNodeOpti
     nHistoricalStatesFileDataStore:
       args["chain.nHistoricalStatesFileDataStore"] ?? defaultOptions.chain.nHistoricalStatesFileDataStore,
     nativeStateTransition: args["chain.nativeStateTransition"] ?? defaultOptions.chain.nativeStateTransition,
+    nativeForkChoice: args["chain.nativeForkChoice"] ?? defaultOptions.chain.nativeForkChoice,
     maxBlockStates: args["chain.maxBlockStates"] ?? defaultOptions.chain.maxBlockStates,
     maxCPStateEpochsInMemory: args["chain.maxCPStateEpochsInMemory"] ?? defaultOptions.chain.maxCPStateEpochsInMemory,
     maxCPStateEpochsOnDisk: args["chain.maxCPStateEpochsOnDisk"] ?? defaultOptions.chain.maxCPStateEpochsOnDisk,
@@ -249,14 +249,6 @@ Will double processing times. Use only for debugging purposes.",
     group: "chain",
   },
 
-  "chain.computeUnrealized": {
-    hidden: true,
-    type: "boolean",
-    description: "Compute unrealized checkpoints and use it in fork choice or not",
-    defaultDescription: String(defaultOptions.chain.computeUnrealized),
-    group: "chain",
-  },
-
   "chain.fastConfirmation": {
     type: "boolean",
     description: "Enable Fast Confirmation Rule for faster block confirmation",
@@ -315,7 +307,8 @@ Will double processing times. Use only for debugging purposes.",
 
   "chain.archiveDataEpochs": {
     alias: "chain.archiveBlobEpochs",
-    description: "Number of epochs to retain finalized data columns (minimum of the MIN_BLOB_DATA_RETENTION_MS window)",
+    description:
+      "Number of epochs to retain finalized data columns (minimum of MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS)",
     type: "number",
     group: "chain",
   },
@@ -333,6 +326,14 @@ Will double processing times. Use only for debugging purposes.",
     description: "Use native (Zig) state transition instead of JS implementation",
     type: "boolean",
     default: defaultOptions.chain.nativeStateTransition,
+    group: "chain",
+  },
+
+  "chain.nativeForkChoice": {
+    hidden: true,
+    description: "Use native (Zig) fork choice instead of JS implementation",
+    type: "boolean",
+    default: defaultOptions.chain.nativeForkChoice,
     group: "chain",
   },
 
