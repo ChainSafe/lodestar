@@ -207,14 +207,21 @@ fn CloneCase(
         const initial = initial_val;
         const written = written_val;
 
+        // Commits `initial` through a temporary view so each case starts from a non-default
+        // committed value with a cold cache. A clone that reset the view instead of restoring
+        // it would pass on a default value, and the pool does not ref count zero subtrees.
         fn initView(allocator: std.mem.Allocator, pool: *Node.Pool) !*T.TreeView {
-            const root_id = switch (T.kind) {
+            const zero_root = switch (T.kind) {
                 // Start lists with 4 zero/default elements so every list case can read/write its target index.
                 .list => try T.tree.zeros(pool, 4),
                 .vector, .container => try T.tree.fromValue(pool, &T.default_value),
                 else => comptime unreachable,
             };
-            return T.TreeView.init(allocator, pool, root_id);
+            const setup = try T.TreeView.init(allocator, pool, zero_root);
+            defer setup.deinit();
+            try write(setup, allocator, pool, initial);
+            try setup.commit();
+            return T.TreeView.init(allocator, pool, setup.getRoot());
         }
 
         fn write(view: *T.TreeView, allocator: std.mem.Allocator, pool: *Node.Pool, val: @TypeOf(initial)) !void {
@@ -267,13 +274,13 @@ fn CloneCase(
 }
 
 const clone_cases = .{
-    CloneCase(FixedVectorType(UintType(16), 4, .{}), 1, @as(u16, 0), @as(u16, 9)),
-    CloneCase(FixedVectorType(Pair, 2, .{}), 1, pair_zero, pair_some),
-    CloneCase(BitListType(64), 2, false, true),
-    CloneCase(BitVectorType(44), 2, false, true),
-    CloneCase(Pair, "a", @as(u64, 0), @as(u64, 9)),
-    CloneCase(FixedListType(UintType(32), 16, .{}), 1, @as(u32, 0), @as(u32, 9)),
-    CloneCase(FixedListType(Pair, 16, .{}), 0, pair_zero, pair_some),
+    CloneCase(FixedVectorType(UintType(16), 4, .{}), 1, @as(u16, 2), @as(u16, 9)),
+    CloneCase(FixedVectorType(Pair, 2, .{}), 1, pair_some, four_pairs[2]),
+    CloneCase(BitListType(64), 2, true, false),
+    CloneCase(BitVectorType(44), 2, true, false),
+    CloneCase(Pair, "a", @as(u64, 2), @as(u64, 9)),
+    CloneCase(FixedListType(UintType(32), 16, .{}), 1, @as(u32, 2), @as(u32, 9)),
+    CloneCase(FixedListType(Pair, 16, .{}), 0, pair_some, four_pairs[2]),
 };
 
 fn expectCloneWriteIsolated(comptime Case: type) !void {
