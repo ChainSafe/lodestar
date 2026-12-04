@@ -99,6 +99,11 @@ describe("computeGossipPeerScoreParams", () => {
       const scoreAtBoundary = scoresAtEpoch(epoch - FORK_EPOCH_LOOKAHEAD)?.[topic];
       expect(scoreAtBoundary?.meshMessageDeliveriesWeight, topic).toBeLessThan(0);
       expect(scoresFromGenesis?.[topic], topic).toEqual(scoreAtBoundary);
+
+      const activationOnceActive = scoresAtEpoch(epoch)?.[topic].meshMessageDeliveriesActivation ?? Number.NaN;
+      expect(scoreAtBoundary?.meshMessageDeliveriesActivation, topic).toBe(
+        activationOnceActive + FORK_EPOCH_LOOKAHEAD * SLOTS_PER_EPOCH * config.SLOT_DURATION_MS
+      );
     }
 
     const oldTopic = stringifyGossipTopic(config, {

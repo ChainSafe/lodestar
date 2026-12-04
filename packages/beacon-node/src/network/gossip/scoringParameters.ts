@@ -141,6 +141,11 @@ function getAllTopicsScoreParams(
       eth2Context.currentSlot,
       computeStartSlotAtEpoch(boundary.epoch - FORK_EPOCH_LOOKAHEAD)
     );
+    // The node subscribes to a boundary's topics FORK_EPOCH_LOOKAHEAD epochs early, but peers only publish on
+    // them from the boundary epoch. Hold back the mesh delivery penalty until then, otherwise every mesh peer
+    // is penalized for an empty topic.
+    const subscribeEpoch = Math.max(eth2Context.currentEpoch, boundary.epoch - FORK_EPOCH_LOOKAHEAD);
+    const activationDelayMs = Math.max(0, boundary.epoch - subscribeEpoch) * epochDurationMs;
     //first all fixed topics
     topicsParams[
       stringifyGossipTopic(config, {
@@ -229,7 +234,7 @@ function getAllTopicsScoreParams(
       meshMessageInfo: {
         decaySlots: SLOTS_PER_EPOCH * 5,
         capFactor: 3,
-        activationWindow: epochDurationMs,
+        activationWindow: activationDelayMs + epochDurationMs,
         currentSlot,
       },
     });
@@ -245,7 +250,7 @@ function getAllTopicsScoreParams(
       meshMessageInfo: {
         decaySlots: SLOTS_PER_EPOCH * 5,
         capFactor: 3,
-        activationWindow: epochDurationMs,
+        activationWindow: activationDelayMs + epochDurationMs,
         currentSlot,
       },
     });
@@ -272,7 +277,7 @@ function getAllTopicsScoreParams(
       meshMessageInfo: {
         decaySlots: SLOTS_PER_EPOCH * 2,
         capFactor: 4,
-        activationWindow: epochDurationMs,
+        activationWindow: activationDelayMs + epochDurationMs,
         currentSlot,
       },
     });
@@ -284,9 +289,9 @@ function getAllTopicsScoreParams(
       meshMessageInfo: {
         decaySlots: multipleBurstsPerSubnetPerEpoch ? SLOTS_PER_EPOCH * 4 : SLOTS_PER_EPOCH * 16,
         capFactor: 16,
-        activationWindow: multipleBurstsPerSubnetPerEpoch
-          ? slotDurationMs * (SLOTS_PER_EPOCH / 2 + 1)
-          : epochDurationMs,
+        activationWindow:
+          activationDelayMs +
+          (multipleBurstsPerSubnetPerEpoch ? slotDurationMs * (SLOTS_PER_EPOCH / 2 + 1) : epochDurationMs),
         currentSlot,
       },
     });
