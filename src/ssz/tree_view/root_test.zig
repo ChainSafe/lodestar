@@ -207,9 +207,6 @@ fn CloneCase(
         const initial = initial_val;
         const written = written_val;
 
-        // Commits `initial` through a temporary view so each case starts from a non-default
-        // committed value with a cold cache. A clone that reset the view instead of restoring
-        // it would pass on a default value, and the pool does not ref count zero subtrees.
         fn initView(allocator: std.mem.Allocator, pool: *Node.Pool) !*T.TreeView {
             const zero_root = switch (T.kind) {
                 // Start lists with 4 zero/default elements so every list case can read/write its target index.
@@ -217,6 +214,9 @@ fn CloneCase(
                 .vector, .container => try T.tree.fromValue(pool, &T.default_value),
                 else => comptime unreachable,
             };
+            // We have to setup and re-init on the committed root so the test view
+            // starts with a cold cache,
+            // otherwise reads in the cache-transfer tests are already cache hits.
             const setup = try T.TreeView.init(allocator, pool, zero_root);
             defer setup.deinit();
             try write(setup, allocator, pool, initial);
