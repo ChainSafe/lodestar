@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import {BitArray} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
 import {ForkSeq} from "@lodestar/params";
@@ -25,6 +26,11 @@ export enum SubnetType {
 
 export type MetadataOpts = {
   metadata?: fulu.Metadata;
+  /**
+   * File to persist `seqNumber` to. Must only be set if the node id persists across restarts: peers that remember
+   * the metadata of a node id reject a lower `seqNumber` from it.
+   */
+  seqNumberFile?: string;
 };
 
 export type MetadataModules = {
@@ -43,15 +49,25 @@ export class MetadataController {
   private networkConfig: NetworkConfig;
   private logger: Logger;
   private metadata: fulu.Metadata;
+  private readonly seqNumberFile: string | undefined;
 
   constructor(opts: MetadataOpts, modules: MetadataModules) {
     this.networkConfig = modules.networkConfig;
     this.logger = modules.logger;
     this.onSetValue = modules.onSetValue;
+    this.seqNumberFile = opts.seqNumberFile;
     this.metadata = opts.metadata ?? {
       ...ssz.fulu.Metadata.defaultValue(),
       custodyGroupCount: modules.networkConfig.custodyConfig.targetCustodyGroupCount,
     };
+
+    const persistedSeqNumber = this.readPersistedSeqNumber();
+    if (persistedSeqNumber !== null) {
+      // attnets and syncnets start empty, which is a change from the metadata peers last saw
+      this.metadata.seqNumber = persistedSeqNumber + 1n;
+      this.logger.debug("Loaded persisted metadata seqNumber", {persistedSeqNumber});
+    }
+    this.persistSeqNumber();
   }
 
   upstreamValues(currentEpoch: Epoch): void {
@@ -82,7 +98,7 @@ export class MetadataController {
 
   set syncnets(syncnets: BitArray) {
     this.onSetValue(ENRKey.syncnets, ssz.altair.SyncSubnets.serialize(syncnets));
-    this.metadata.seqNumber++;
+    this.incrementSeqNumber();
     this.metadata.syncnets = syncnets;
   }
 
@@ -92,7 +108,7 @@ export class MetadataController {
 
   set attnets(attnets: BitArray) {
     this.onSetValue(ENRKey.attnets, ssz.phase0.AttestationSubnets.serialize(attnets));
-    this.metadata.seqNumber++;
+    this.incrementSeqNumber();
     this.metadata.attnets = attnets;
   }
 
@@ -106,7 +122,7 @@ export class MetadataController {
     }
     this.onSetValue(ENRKey.cgc, serializeCgc(custodyGroupCount));
     this.logger.debug("Updated cgc field in ENR", {custodyGroupCount});
-    this.metadata.seqNumber++;
+    this.incrementSeqNumber();
     this.metadata.custodyGroupCount = custodyGroupCount;
   }
 
@@ -146,6 +162,45 @@ export class MetadataController {
     this.logger.debug("Updated nfd field in ENR", {nextForkDigest: toHex(nextForkDigest)});
 
     return enrForkId;
+  }
+
+  private incrementSeqNumber(): void {
+    this.metadata.seqNumber++;
+    this.persistSeqNumber();
+  }
+
+  private readPersistedSeqNumber(): bigint | null {
+    if (this.seqNumberFile === undefined) {
+      return null;
+    }
+
+    try {
+      const persisted = JSON.parse(fs.readFileSync(this.seqNumberFile, "utf8")) as {nodeId: string; seqNumber: string};
+      // A seqNumber persisted for another node id says nothing about what peers know of this one
+      return persisted.nodeId === toHex(this.networkConfig.nodeId) ? BigInt(persisted.seqNumber) : null;
+    } catch (e) {
+      if ((e as {code?: string}).code !== "ENOENT") {
+        this.logger.warn("Unable to read persisted metadata seqNumber", {file: this.seqNumberFile}, e as Error);
+      }
+      return null;
+    }
+  }
+
+  private persistSeqNumber(): void {
+    if (this.seqNumberFile === undefined) {
+      return;
+    }
+
+    try {
+      const tmpFile = `${this.seqNumberFile}.tmp`;
+      fs.writeFileSync(
+        tmpFile,
+        JSON.stringify({nodeId: toHex(this.networkConfig.nodeId), seqNumber: this.metadata.seqNumber.toString()})
+      );
+      fs.renameSync(tmpFile, this.seqNumberFile);
+    } catch (e) {
+      this.logger.warn("Unable to persist metadata seqNumber", {file: this.seqNumberFile}, e as Error);
+    }
   }
 }
 
