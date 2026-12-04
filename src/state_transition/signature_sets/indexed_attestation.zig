@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const bls = @import("bls");
@@ -31,13 +32,11 @@ pub fn getAttestationWithIndicesSignatureSet(
     data: *const AttestationData,
     signature: BLSSignature,
     attesting_indices: []u64,
+    diag: ?*Diagnostics,
 ) !AggregatedSignatureSet {
     const pubkeys = try allocator.alloc(PublicKey, attesting_indices.len);
     errdefer allocator.free(pubkeys);
-    epoch_cache.pubkey_cache.getPubkeys(io, attesting_indices, pubkeys) catch |err| switch (err) {
-        error.InvalidIndex => return error.PubkeyNotFound,
-        else => return err,
-    };
+    try epoch_cache.pubkey_cache.getParticipantPubkeys(io, attesting_indices, pubkeys, diag);
 
     var signing_root: Root = undefined;
     try getAttestationDataSigningRoot(config, epoch_cache.epoch, data, &signing_root);
@@ -53,6 +52,7 @@ pub fn getIndexedAttestationSignatureSet(
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
     indexed_attestation: *const ForkTypes(fork).IndexedAttestation.Type,
+    diag: ?*Diagnostics,
 ) !AggregatedSignatureSet {
     return try getAttestationWithIndicesSignatureSet(
         allocator,
@@ -62,6 +62,7 @@ pub fn getIndexedAttestationSignatureSet(
         &indexed_attestation.data,
         indexed_attestation.signature,
         indexed_attestation.attesting_indices.items,
+        diag,
     );
 }
 

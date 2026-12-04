@@ -2,6 +2,9 @@ const std = @import("std");
 const options = @import("spec_test_options");
 
 pub fn main(init: std.process.Init) !void {
+    const out_dir_lock = try @import("fixture_archive.zig").lock(init.io, options.spec_test_out_dir);
+    defer out_dir_lock.close(init.io);
+
     try download(std.heap.page_allocator, init.io);
 }
 
@@ -67,7 +70,7 @@ pub fn download(gpa: std.mem.Allocator, io: std.Io) !void {
     var decompress_buf: [std.compress.flate.max_window_len]u8 = undefined;
     var decompressor = std.compress.flate.Decompress.init(&reader, .gzip, &decompress_buf);
     try std.tar.extract(io, staging, &decompressor.reader, .{});
-    var fixtures = try staging.openDir(io, "fixtures/ssz/ssz", .{});
+    var fixtures = try staging.openDir(io, "fixtures/ssz", .{});
     fixtures.close(io);
 
     const digest_file = try staging.createFile(io, "archive.sha256", .{});

@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const DynamicBitSet = std.bit_set.Dynamic;
@@ -60,13 +61,13 @@ pub const SlashingsCache = struct {
         return self.latest_block_slot != null and self.latest_block_slot.? == latest_block_slot;
     }
 
-    pub fn checkInitialized(self: *const SlashingsCache, latest_block_slot: Slot) !void {
+    pub fn checkInitialized(self: *const SlashingsCache, latest_block_slot: Slot, diag: ?*Diagnostics) !void {
         if (self.isInitialized(latest_block_slot)) return;
-        return error.SlashingsCacheUninitialized;
+        try Diagnostics.fail(diag, error.SlashingsCacheUninitialized, "block_slot={d} cached_slot={?d}", .{ latest_block_slot, self.latest_block_slot });
     }
 
-    pub fn recordValidatorSlashing(self: *SlashingsCache, block_slot: Slot, validator_index: ValidatorIndex) !void {
-        try self.checkInitialized(block_slot);
+    pub fn recordValidatorSlashing(self: *SlashingsCache, block_slot: Slot, validator_index: ValidatorIndex, diag: ?*Diagnostics) !void {
+        try self.checkInitialized(block_slot, diag);
         const idx: usize = @intCast(validator_index);
         if (idx >= self.slashed_validators.capacity()) {
             try self.slashed_validators.resize(self.allocator, idx + 1, false);

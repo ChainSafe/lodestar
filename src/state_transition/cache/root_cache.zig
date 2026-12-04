@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const getBlockRootFn = @import("../utils/block_root.zig").getBlockRoot;
@@ -41,21 +42,21 @@ pub fn RootCache(comptime fork: ForkSeq) type {
             return instance;
         }
 
-        pub fn getBlockRoot(self: *Self, epoch: Epoch) !*const Root {
+        pub fn getBlockRoot(self: *Self, epoch: Epoch, diag: ?*Diagnostics) !*const Root {
             if (self.block_root_epoch_cache.get(epoch)) |root| {
                 return root;
             } else {
-                const root = try getBlockRootFn(fork, self.state, epoch);
+                const root = try getBlockRootFn(fork, self.state, epoch, diag);
                 try self.block_root_epoch_cache.put(epoch, root);
                 return root;
             }
         }
 
-        pub fn getBlockRootAtSlot(self: *Self, slot: Slot) !*const Root {
+        pub fn getBlockRootAtSlot(self: *Self, slot: Slot, diag: ?*Diagnostics) !*const Root {
             if (self.block_root_slot_cache.get(slot)) |root| {
                 return root;
             } else {
-                const root = try getBlockRootAtSlotFn(fork, self.state, slot);
+                const root = try getBlockRootAtSlotFn(fork, self.state, slot, diag);
                 try self.block_root_slot_cache.put(slot, root);
                 return root;
             }

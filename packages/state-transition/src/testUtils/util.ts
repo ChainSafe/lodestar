@@ -183,6 +183,7 @@ export function generatePerfTestCachedStatePhase0(opts?: {goBackOneSlot: boolean
         })
       );
     }
+    phase0CachedState23637.commit();
   }
   if (!phase0CachedState23638) {
     phase0CachedState23638 = processSlots(
