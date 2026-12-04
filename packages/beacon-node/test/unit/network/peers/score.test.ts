@@ -1,5 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {MapDef} from "@lodestar/utils";
+import {GoodByeReasonCode} from "../../../../src/constants/network.js";
 import {
   PeerAction,
   PeerRpcScoreStore,
@@ -74,6 +75,41 @@ describe("simple block provider score tracking", () => {
     scoreStore.applyAction(peer, PeerAction.Fatal, actionName);
     scoreStore.applyAction(peer, PeerAction.Fatal, actionName);
     expect(scoreStore.getScore(peer)).toBeGreaterThanOrEqual(MIN_SCORE);
+  });
+
+  it("should not shorten the ban freeze on a reconnection cooldown", ({onTestFinished}) => {
+    vi.useFakeTimers({now: 0});
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    const {scoreStore} = mockStore();
+    scoreStore.applyAction(peer, PeerAction.Fatal, actionName);
+    scoreStore.applyReconnectionCoolDown(peer.toString(), GoodByeReasonCode.INBOUND_DISCONNECT);
+
+    vi.setSystemTime(30 * 60 * 1000);
+    scoreStore.update();
+    expect(scoreStore.getScore(peer)).toBe(MIN_SCORE);
+  });
+
+  it("should decay the score of a banned peer that keeps reconnecting", ({onTestFinished}) => {
+    vi.useFakeTimers({now: 0});
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    const {scoreStore} = mockStore();
+    const peerId = peer.toString();
+    scoreStore.applyAction(peer, PeerAction.Fatal, actionName);
+
+    for (let minute = 1; minute <= 60; minute++) {
+      vi.setSystemTime(minute * 60 * 1000);
+      scoreStore.applyReconnectionCoolDown(peerId, GoodByeReasonCode.INBOUND_DISCONNECT);
+      scoreStore.update();
+    }
+
+    expect(scoreStore.isCoolingDown(peerId)).toBe(true);
+    expect(scoreStore.getScoreState(peer)).toBe(ScoreState.Healthy);
   });
 });
 

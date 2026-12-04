@@ -67,9 +67,7 @@ export class PeerRpcScoreStore implements IPeerRpcScoreStore {
   }
 
   /**
-   * Apply a reconnection cool-down period to prevent automatic reconnection. Sets peer
-   * banning period and updates gossip score to -1 so next update removes the negative
-   * score
+   * Apply a reconnection cool-down period to prevent automatic reconnection
    */
   applyReconnectionCoolDown(peer: PeerIdStr, reason: GoodByeReasonCode): number {
     const peerScore = this.scores.getOrDefault(peer);
