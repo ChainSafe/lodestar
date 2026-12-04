@@ -22,7 +22,7 @@ import type {IClock} from "../../../../src/util/clock.js";
 import {getCustodyGroups} from "../../../../src/util/dataColumns.js";
 import {peerIdFromString} from "../../../../src/util/peerId.js";
 import {getMockedLogger} from "../../../mocks/loggerMock.js";
-import {getValidPeerId} from "../../../utils/peer.js";
+import {getRandPeerIdStr, getValidPeerId} from "../../../utils/peer.js";
 
 describe("network / peers / discover", () => {
   it("PeerId API", () => {
@@ -262,5 +262,48 @@ describe("network / peers / discover", () => {
 
     const errorMessages = logger.error.mock.calls.map((args) => String(args[0]));
     expect(errorMessages).not.toContain("Error onDiscovered");
+  });
+
+  it("does not carry over peersToConnect from previous heartbeats", async () => {
+    let dialCount = 0;
+    const address = multiaddr("/ip4/127.0.0.1/tcp/9000");
+    const libp2p = Object.assign(new EventTarget(), {
+      dial: async () => {
+        dialCount++;
+      },
+      peerStore: {merge: async () => ({addresses: [{multiaddr: address}]})},
+      services: {
+        components: {
+          transportManager: {getTransports: () => [{[Symbol.toStringTag]: "@libp2p/tcp"}]},
+          connectionManager: {getConnectionsMap: () => ({map: new Map()}), getDialQueue: () => []},
+        },
+      },
+    });
+    const discovery = new PeerDiscovery(
+      {
+        privateKey: await generateKeyPair("secp256k1"),
+        networkConfig: {config} as unknown as NetworkConfig,
+        libp2p: libp2p as unknown as Libp2p,
+        clock: {currentSlot: 0, genesisTime: 0} as unknown as IClock,
+        peerRpcScores: {
+          getScoreState: () => ScoreState.Healthy,
+          isCoolingDown: () => false,
+        } as unknown as IPeerRpcScoreStore,
+        peersData: new PeersData(),
+        metrics: null,
+        logger: getMockedLogger() as unknown as LoggerNode,
+      },
+      {maxPeers: 50, discv5FirstQueryDelayMs: 0, discv5: {bootEnrs: []} as unknown as LodestarDiscv5Opts},
+      {on: () => {}, findRandomNode: async () => []} as unknown as Discv5Worker
+    );
+
+    discovery.discoverPeers(10, new Map());
+    discovery.discoverPeers(1, new Map());
+
+    for (const id of [getValidPeerId(), peerIdFromString(await getRandPeerIdStr())]) {
+      libp2p.dispatchEvent(new CustomEvent("peer:discovery", {detail: {id, multiaddrs: [address]}}));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(dialCount).toBe(1);
   });
 });
