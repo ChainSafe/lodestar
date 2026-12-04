@@ -13,7 +13,6 @@ import {
   MIN_SYNC_COMMITTEE_PARTICIPANTS,
   SLOTS_PER_EPOCH,
   SYNC_COMMITTEE_SIZE,
-  isForkPostElectra,
   isForkPostGloas,
 } from "@lodestar/params";
 import {
@@ -48,7 +47,6 @@ import {
 } from "@lodestar/types";
 import {Logger, MapDef, byteArrayEquals, pruneSetToMax, toRootHex} from "@lodestar/utils";
 import {IBeaconDb} from "../../db/index.js";
-import {NUM_WITNESS, NUM_WITNESS_ELECTRA} from "../../db/repositories/lightclientSyncCommitteeWitness.js";
 import {Metrics} from "../../metrics/index.js";
 import {IClock} from "../../util/clock.js";
 import {ChainEventEmitter} from "../emitter.js";
@@ -94,6 +92,9 @@ export type BlockLightClientCache = {
   attestedHeader: LightClientHeader;
   /** Precomputed root to prevent re-hashing */
   blockRoot: Uint8Array;
+  /** A best update may still use this proof after archival deletes the stored witness. */
+  nextSyncCommitteeRoot: Root;
+  nextSyncCommitteeBranch: Uint8Array[];
   syncAggregate: altair.SyncAggregate;
   signatureSlot: Slot;
   bestUpdateRoot: BlockRooHex | null;
@@ -136,8 +137,8 @@ const MAX_CACHED_FINALIZED_HEADERS = 3;
  *
  * This is not a correctness bound: collected data is kept until it falls below finality, see
  * `pruneBlockData`. The bound only applies when finality stalls for longer than this. On mainnet it
- * is 32768 slots, about 4.5 days, around 20 MB when full, in line with fork choice keeping every
- * non-finalized block during the same period.
+ * is 32768 slots, about 4.5 days, in line with fork choice keeping every non-finalized block
+ * during the same period.
  *
  * A block collected after its parent was pruned by this bound has an incomplete history for the rest
  * of its period. `updateHead` then only replaces served updates of that period with better ones and
@@ -414,6 +415,8 @@ export class LightClientServer {
       this.blockData.set(toRootHex(blockRoot), {
         attestedHeader: header,
         blockRoot,
+        nextSyncCommitteeRoot: syncCommitteeWitness.nextSyncCommitteeRoot,
+        nextSyncCommitteeBranch: getNextSyncCommitteeBranch(syncCommitteeWitness),
         syncAggregate: ssz.altair.SyncAggregate.defaultValue(),
         signatureSlot: anchorSlot,
         bestUpdateRoot: null,
@@ -609,6 +612,8 @@ export class LightClientServer {
     this.blockData.set(blockRootHex, {
       attestedHeader: header,
       blockRoot,
+      nextSyncCommitteeRoot: syncCommitteeWitness.nextSyncCommitteeRoot,
+      nextSyncCommitteeBranch: getNextSyncCommitteeBranch(syncCommitteeWitness),
       syncAggregate: input.syncAggregate,
       signatureSlot: blockSlot,
       bestUpdateRoot,
@@ -702,27 +707,19 @@ export class LightClientServer {
   /**
    * Build the summary of the update for `syncAggregate` attesting to `attestedData`, without
    * reading the next sync committee.
-   *
-   * Returns `null` if the block witness is not available locally.
    */
   private async buildUpdateSummary(
     syncAggregate: altair.SyncAggregate,
     signatureSlot: Slot,
     attestedData: BlockLightClientCache
-  ): Promise<LightClientUpdateSummary | null> {
-    const syncCommitteeWitness = await this.readSyncCommitteeWitness(attestedData);
-    if (!syncCommitteeWitness) {
-      return null;
-    }
-
-    const nextSyncCommitteeBranch = getNextSyncCommitteeBranch(syncCommitteeWitness);
+  ): Promise<LightClientUpdateSummary> {
     const {finalizedHeader, finalityBranch} = await this.resolveFinality(attestedData);
 
     return summarizeUpdate(
       syncAggregate,
       signatureSlot,
       attestedData.attestedHeader,
-      nextSyncCommitteeBranch,
+      attestedData.nextSyncCommitteeBranch,
       finalizedHeader,
       finalityBranch
     );
@@ -738,18 +735,12 @@ export class LightClientServer {
     signatureSlot: Slot,
     attestedData: BlockLightClientCache
   ): Promise<{update: LightClientUpdate; summary: LightClientUpdateSummary; hasFinality: boolean} | null> {
-    const syncCommitteeWitness = await this.readSyncCommitteeWitness(attestedData);
-    if (!syncCommitteeWitness) {
-      return null;
-    }
-
-    const nextSyncCommittee = await this.db.syncCommittee.get(syncCommitteeWitness.nextSyncCommitteeRoot);
+    const {nextSyncCommitteeRoot, nextSyncCommitteeBranch} = attestedData;
+    const nextSyncCommittee = await this.db.syncCommittee.get(nextSyncCommitteeRoot);
     if (!nextSyncCommittee) {
       this.logger.debug("nextSyncCommittee not available", {root: toRootHex(attestedData.blockRoot)});
       return null;
     }
-    const nextSyncCommitteeBranch = getNextSyncCommitteeBranch(syncCommitteeWitness);
-
     const {finalizedHeader, finalityBranch, hasFinality} = await this.resolveFinality(attestedData);
 
     const update = {
@@ -774,35 +765,6 @@ export class LightClientServer {
       ),
       hasFinality,
     };
-  }
-
-  /**
-   * Read the sync committee witness of `attestedData`, validating its shape for the attested fork.
-   */
-  private async readSyncCommitteeWitness(attestedData: BlockLightClientCache): Promise<SyncCommitteeWitness | null> {
-    const syncCommitteeWitness = await this.db.syncCommitteeWitness.get(attestedData.blockRoot);
-    if (!syncCommitteeWitness) {
-      this.logger.debug("syncCommitteeWitness not available", {root: toRootHex(attestedData.blockRoot)});
-      return null;
-    }
-
-    const attestedFork = this.config.getForkName(attestedData.attestedHeader.beacon.slot);
-    const numWitness = syncCommitteeWitness.witness.length;
-    if (
-      isForkPostGloas(attestedFork) &&
-      (syncCommitteeWitness.currentSyncCommitteeBranch === undefined ||
-        syncCommitteeWitness.nextSyncCommitteeBranch === undefined)
-    ) {
-      throw Error("Expected post-Gloas sync committee branches");
-    }
-    if (!isForkPostGloas(attestedFork) && isForkPostElectra(attestedFork) && numWitness !== NUM_WITNESS_ELECTRA) {
-      throw Error(`Expected ${NUM_WITNESS_ELECTRA} witnesses in post-Electra numWitness=${numWitness}`);
-    }
-    if (!isForkPostGloas(attestedFork) && !isForkPostElectra(attestedFork) && numWitness !== NUM_WITNESS) {
-      throw Error(`Expected ${NUM_WITNESS} witnesses in pre-Electra numWitness=${numWitness}`);
-    }
-
-    return syncCommitteeWitness;
   }
 
   /**

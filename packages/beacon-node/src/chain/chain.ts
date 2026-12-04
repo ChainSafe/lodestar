@@ -1565,9 +1565,7 @@ export class BeaconChain implements IBeaconChain {
   }
 
   /**
-   * Emit `head` and `head_v2` when the fork choice head differs between two observations. Every caller that
-   * can move the head, `updateAndGetHead()`, `updateTime()` and `onExecutionPayload()`, must capture the head before
-   * and pass both.
+   * Emit `head` and `head_v2` when the fork choice head differs between two observations.
    */
   emitHeadEvents(prevHead: ProtoBlock, head: ProtoBlock): void {
     const headRootChanged = head.blockRoot !== prevHead.blockRoot;
@@ -1576,14 +1574,9 @@ export class BeaconChain implements IBeaconChain {
       return;
     }
 
-    // Every path that moves the head goes through here. Kept ahead of the event emission below, which
-    // may throw on missing dependent roots and must not prevent the light client data from following.
-    if (headRootChanged && this.lightClientServer) {
-      this.lightClientServer
-        .updateHead(fromHex(head.blockRoot), this.forkChoice.getFinalizedCheckpoint())
-        .catch((e) => {
-          this.logger.error("Error updating light client head", {slot: head.slot, root: head.blockRoot}, e as Error);
-        });
+    // Missing dependent roots below must not prevent light-client reconciliation.
+    if (headRootChanged) {
+      this.updateLightClientHead(head);
     }
 
     try {
@@ -1627,6 +1620,12 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
+  private updateLightClientHead(head: ProtoBlock): void {
+    this.lightClientServer?.updateHead(fromHex(head.blockRoot), this.forkChoice.getFinalizedCheckpoint()).catch((e) => {
+      this.logger.error("Error updating light client head", {slot: head.slot, root: head.blockRoot}, e as Error);
+    });
+  }
+
   predictProposerHead(): ProtoBlock {
     this.metrics?.forkChoice.requests.inc();
     const timer = this.metrics?.forkChoice.findHead.startTimer({caller: FindHeadFnName.predictProposerHead});
@@ -1647,6 +1646,7 @@ export class BeaconChain implements IBeaconChain {
     this.metrics?.forkChoice.requests.inc();
     const timer = this.metrics?.forkChoice.findHead.startTimer({caller: FindHeadFnName.getProposerHead});
     const msFromSlot = this.clock.msFromSlot(slot);
+    const prevHead = this.forkChoice.getHead();
 
     try {
       // Do not emit head event here, when proposing we rely on the one emitted when importing our own block
@@ -1665,6 +1665,11 @@ export class BeaconChain implements IBeaconChain {
       throw e;
     } finally {
       timer?.();
+      // Proposer selection refreshes the canonical head and can return its parent for block production.
+      const canonicalHead = this.forkChoice.getHead();
+      if (canonicalHead.blockRoot !== prevHead.blockRoot) {
+        this.updateLightClientHead(canonicalHead);
+      }
     }
   }
 

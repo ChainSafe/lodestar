@@ -200,6 +200,7 @@ describe("chain / blocks / importExecutionPayload head", () => {
         push: vi.fn().mockResolvedValue(undefined),
       },
       emitHeadEvents: BeaconChain.prototype.emitHeadEvents,
+      updateLightClientHead: BeaconChain.prototype["updateLightClientHead"],
       recomputeForkChoiceHead: BeaconChain.prototype.recomputeForkChoiceHead,
       onHeadChanged,
     } as unknown as BeaconChain;

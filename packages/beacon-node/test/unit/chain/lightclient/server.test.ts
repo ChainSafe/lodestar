@@ -53,7 +53,7 @@ function zeroBranch(length: number): Uint8Array[] {
 }
 
 describe("Gloas light client server", () => {
-  it("persists native witnesses and serves valid Gloas bootstrap and update branches", async () => {
+  it("persists native witnesses and rebuilds valid Gloas updates after witness pruning", async () => {
     const config = createBeaconConfig(getConfig(ForkName.gloas), new Uint8Array(32));
     const value = (generateState({slot: 3 * SLOTS_PER_EPOCH + 3}, config, true) as BeaconStateGloas).toValue();
     value.inactivityScores = value.validators.map(() => 0);
@@ -131,6 +131,9 @@ describe("Gloas light client server", () => {
         )
       ).toBe(false);
 
+      await server.pruneNonCheckpointData([blockRoot]);
+      expect(await db.syncCommitteeWitness.get(blockRoot)).toBeNull();
+
       const attestedData = server["blockData"].get(toRootHex(blockRoot));
       if (!attestedData?.finalizedCheckpoint) throw Error("Expected the native finalized checkpoint proof");
       const built = await server["buildUpdate"](ssz.altair.SyncAggregate.defaultValue(), block.slot + 1, attestedData);
@@ -204,18 +207,9 @@ describe("Gloas light client server", () => {
 
   it("stores a serializable non-finality update with Gloas zero values", async () => {
     const putBestUpdate = vi.fn(async (_period: number, _update: LightClientUpdate) => undefined);
-    const nextSyncCommitteeRoot = new Uint8Array(32).fill(0xbb);
-    const syncCommitteeWitness = {
-      witness: [],
-      currentSyncCommitteeRoot: new Uint8Array(32).fill(0xaa),
-      nextSyncCommitteeRoot,
-      currentSyncCommitteeBranch: zeroBranch(CURRENT_SYNC_COMMITTEE_DEPTH_GLOAS),
-      nextSyncCommitteeBranch: zeroBranch(NEXT_SYNC_COMMITTEE_DEPTH_GLOAS),
-    };
     const nextSyncCommittee = ssz.altair.SyncCommittee.defaultValue();
     const db = {
       bestLightClientUpdate: {get: vi.fn(async () => null), put: putBestUpdate},
-      syncCommitteeWitness: {get: vi.fn(async () => syncCommitteeWitness)},
       syncCommittee: {get: vi.fn(async () => nextSyncCommittee)},
     } as unknown as IBeaconDb;
     const server = new LightClientServer(
@@ -230,20 +224,7 @@ describe("Gloas light client server", () => {
         signal: new AbortController().signal,
       }
     );
-    const attestedHeader = ssz.gloas.LightClientHeader.defaultValue();
-    attestedHeader.beacon.slot = gloasSlot;
-    const attestedData: BlockLightClientCache = {
-      attestedHeader,
-      blockRoot: new Uint8Array(32),
-      syncAggregate: ssz.altair.SyncAggregate.defaultValue(),
-      signatureSlot: gloasSlot,
-      bestUpdateRoot: null,
-      bestUpdateSummary: null,
-      latestSignatureSlot: gloasSlot,
-      finalizedCheckpoint: {epoch: 0, root: new Uint8Array(32)},
-      finalityBranch: zeroBranch(FINALIZED_ROOT_DEPTH_GLOAS),
-      hasCompleteHistory: true,
-    };
+    const attestedData = createBlockData(gloasSlot);
 
     const built = await server["buildUpdate"](ssz.altair.SyncAggregate.defaultValue(), gloasSlot + 1, attestedData);
     const nextBuilt = await server["buildUpdate"](ssz.altair.SyncAggregate.defaultValue(), gloasSlot + 1, attestedData);
@@ -334,24 +315,13 @@ describe("LightClientServer.updateHead", () => {
   } {
     const putBestUpdate = vi.fn(async () => undefined);
     const deleteBestUpdate = vi.fn(async () => undefined);
-    // Pre-Electra witness, the slots used here are in the Altair fork
     const db = {
       bestLightClientUpdate: {
         get: vi.fn(async () => stored),
         put: putBestUpdate,
         delete: deleteBestUpdate,
       },
-      syncCommitteeWitness: {
-        // Satisfies both the pre-Electra witness count and the post-Gloas branch requirement
-        get: vi.fn(async () => ({
-          witness: zeroBranch(4),
-          currentSyncCommitteeRoot: new Uint8Array(32).fill(0xaa),
-          nextSyncCommitteeRoot: new Uint8Array(32).fill(0xbb),
-          currentSyncCommitteeBranch: zeroBranch(CURRENT_SYNC_COMMITTEE_DEPTH_GLOAS),
-          nextSyncCommitteeBranch: zeroBranch(NEXT_SYNC_COMMITTEE_DEPTH_GLOAS),
-        })),
-        put: vi.fn(async () => undefined),
-      },
+      syncCommitteeWitness: {put: vi.fn(async () => undefined)},
       syncCommittee: {
         get: vi.fn(async () => ssz.altair.SyncCommittee.defaultValue()),
         has: vi.fn(async () => true),
@@ -993,6 +963,8 @@ function createBlockData(slot: number): BlockLightClientCache {
   return {
     attestedHeader,
     blockRoot: new Uint8Array(32),
+    nextSyncCommitteeRoot: new Uint8Array(32).fill(0xbb),
+    nextSyncCommitteeBranch: zeroBranch(NEXT_SYNC_COMMITTEE_DEPTH_GLOAS),
     syncAggregate: ssz.altair.SyncAggregate.defaultValue(),
     signatureSlot: slot,
     bestUpdateRoot: null,
@@ -1007,15 +979,6 @@ function createBlockData(slot: number): BlockLightClientCache {
 function createServerForFinalityTest(): {server: LightClientServer} {
   const db = {
     bestLightClientUpdate: {get: vi.fn(async () => null), put: vi.fn(async () => undefined)},
-    syncCommitteeWitness: {
-      get: vi.fn(async () => ({
-        witness: [],
-        currentSyncCommitteeRoot: new Uint8Array(32).fill(0xaa),
-        nextSyncCommitteeRoot: new Uint8Array(32).fill(0xbb),
-        currentSyncCommitteeBranch: zeroBranch(CURRENT_SYNC_COMMITTEE_DEPTH_GLOAS),
-        nextSyncCommitteeBranch: zeroBranch(NEXT_SYNC_COMMITTEE_DEPTH_GLOAS),
-      })),
-    },
     syncCommittee: {get: vi.fn(async () => ssz.altair.SyncCommittee.defaultValue())},
     // Finalized header is never available in this setup
     checkpointHeader: {get: vi.fn(async () => null)},
