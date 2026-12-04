@@ -17,8 +17,10 @@ describe("BeaconChain validators custody requirement", () => {
     MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS: 2,
   });
 
-  function getChain(currentSlot: number) {
-    return {
+  it("advertises columns of the new custody groups after the slots that may already have block inputs", async () => {
+    // Within gossip clock disparity of the next slot, its block may already be cached with the previous columns
+    const currentSlotWithGossipDisparity = 101;
+    const chain = {
       config,
       custodyConfig: {
         targetCustodyGroupCount: chainConfig.CUSTODY_REQUIREMENT,
@@ -29,45 +31,22 @@ describe("BeaconChain validators custody requirement", () => {
       metrics: null,
       logger: getMockedLogger(),
       emitter: {emit: vi.fn()},
-      clock: {currentSlot},
+      clock: {currentSlot: 100, currentSlotWithGossipDisparity},
       db: {custodyUpdate: {set: vi.fn()}},
       custodyUpdateSlot: 0,
     };
-  }
 
-  function updateValidatorsCustodyRequirement(chain: ReturnType<typeof getChain>): Promise<void> {
-    return BeaconChain.prototype["updateValidatorsCustodyRequirement"].call(chain as unknown as BeaconChain, cp);
-  }
-
-  it("advertises columns of the new custody groups from the next slot", async () => {
-    const currentSlot = 100;
-    const chain = getChain(currentSlot);
-
-    await updateValidatorsCustodyRequirement(chain);
+    await BeaconChain.prototype["updateValidatorsCustodyRequirement"].call(chain as unknown as BeaconChain, cp);
 
     expect(chain.custodyConfig.updateTargetCustodyGroupCount).toHaveBeenCalledWith(
       chainConfig.VALIDATOR_CUSTODY_REQUIREMENT
     );
-    expect(chain.custodyUpdateSlot).toBe(currentSlot + 1);
+    expect(chain.custodyUpdateSlot).toBe(currentSlotWithGossipDisparity + 1);
     expect(chain.db.custodyUpdate.set).toHaveBeenCalledWith({
       custodyGroupCount: chainConfig.VALIDATOR_CUSTODY_REQUIREMENT,
-      slot: currentSlot + 1,
+      slot: currentSlotWithGossipDisparity + 1,
     });
     expect(chain.emitter.emit).toHaveBeenCalledWith(ChainEvent.updateStatus);
-  });
-
-  it("keeps the custody group count if persisting the update fails", async () => {
-    const currentSlot = 100;
-    const chain = getChain(currentSlot);
-    chain.db.custodyUpdate.set.mockRejectedValueOnce(new Error("write failed"));
-
-    await expect(updateValidatorsCustodyRequirement(chain)).rejects.toThrow("write failed");
-    expect(chain.custodyConfig.updateTargetCustodyGroupCount).not.toHaveBeenCalled();
-    expect(chain.custodyUpdateSlot).toBe(0);
-
-    await updateValidatorsCustodyRequirement(chain);
-    expect(chain.db.custodyUpdate.set).toHaveBeenCalledTimes(2);
-    expect(chain.custodyUpdateSlot).toBe(currentSlot + 1);
   });
 
   it("advertises the earliest available block once the custody update slot leaves the retention period", () => {

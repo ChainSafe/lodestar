@@ -3,7 +3,7 @@ import {Db, encodeKey} from "@lodestar/db";
 import {ssz} from "@lodestar/types";
 import {Bucket, getBucketNameByValue} from "../buckets.js";
 
-const CustodyUpdate = new ContainerType({custodyGroupCount: ssz.UintNum64, slot: ssz.Slot});
+const CustodyUpdate = new ContainerType({nodeId: ssz.Bytes32, custodyGroupCount: ssz.UintNum64, slot: ssz.Slot});
 export type CustodyUpdate = ValueOf<typeof CustodyUpdate>;
 
 export class CustodyUpdateRepository {

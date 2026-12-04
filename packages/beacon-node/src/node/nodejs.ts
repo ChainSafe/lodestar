@@ -20,7 +20,7 @@ import {
   isStatePostGloas,
 } from "@lodestar/state-transition";
 import {Slot} from "@lodestar/types";
-import {defer, sleep, toRootHex} from "@lodestar/utils";
+import {byteArrayEquals, defer, sleep, toRootHex} from "@lodestar/utils";
 import {ProcessShutdownCallback} from "@lodestar/validator";
 import {BeaconRestApiServer, getApi} from "../api/index.js";
 import {getDataColumnSidecarsMinEpoch} from "../chain/archiveStore/utils/archiveBlocks.js";
@@ -31,6 +31,7 @@ import {initializeExecutionBuilder, initializeExecutionEngine} from "../executio
 import {HttpMetricsServer, Metrics, createMetrics, getHttpMetricsServer} from "../metrics/index.js";
 import {MonitoringService} from "../monitoring/index.js";
 import {Network, getReqRespHandlers} from "../network/index.js";
+import {computeNodeIdFromPrivateKey} from "../network/subnets/interface.js";
 import {BeaconSync, IBeaconSync} from "../sync/index.js";
 import {Clock} from "../util/clock.js";
 import {startDeferredVoluntaryExitPublisher} from "./deferredVoluntaryExitPublisher.js";
@@ -272,17 +273,27 @@ export class BeaconNode {
       };
     }
 
-    const initialCustodyGroupCount = opts.chain.initialCustodyGroupCount ?? config.CUSTODY_REQUIREMENT;
-    const storedCustodyUpdate = await db.custodyUpdate.get();
+    const nodeId = computeNodeIdFromPrivateKey(privateKey);
+    const storedRecord = await db.custodyUpdate.get();
+    // Stored data columns only match the custody groups of the node id they were stored for
+    const storedCustodyUpdate =
+      storedRecord !== null && byteArrayEquals(storedRecord.nodeId, nodeId) ? storedRecord : null;
+    const storedCustodyGroupCount = storedCustodyUpdate?.custodyGroupCount ?? config.CUSTODY_REQUIREMENT;
+    // The ENR is only persisted on graceful shutdown, so it may lag behind the stored count
+    const initialCustodyGroupCount = Math.max(
+      opts.chain.initialCustodyGroupCount ?? config.CUSTODY_REQUIREMENT,
+      storedCustodyGroupCount
+    );
     let custodyUpdateSlot = storedCustodyUpdate?.slot ?? 0;
     // Custody raised without a recorded slot, e.g. by a version that did not persist it or by --supernode on restart
-    if (initialCustodyGroupCount > (storedCustodyUpdate?.custodyGroupCount ?? config.CUSTODY_REQUIREMENT)) {
+    if (initialCustodyGroupCount > storedCustodyGroupCount) {
       const nextSlot = clock.currentSlot + 1;
       custodyUpdateSlot = isForkPostFulu(config.getForkName(nextSlot)) ? nextSlot : 0;
-      await db.custodyUpdate.set({custodyGroupCount: initialCustodyGroupCount, slot: custodyUpdateSlot});
+      await db.custodyUpdate.set({nodeId, custodyGroupCount: initialCustodyGroupCount, slot: custodyUpdateSlot});
     }
 
-    const chain = new BeaconChain(opts.chain, {
+    const chainOpts = {...opts.chain, initialCustodyGroupCount};
+    const chain = new BeaconChain(chainOpts, {
       privateKey,
       config,
       clock,
