@@ -26,8 +26,6 @@ export enum RequestErrorCode {
   EMPTY_RESPONSE = "REQUEST_ERROR_EMPTY_RESPONSE",
   /** Response transfer timeout exceeded */
   RESP_TIMEOUT = "REQUEST_ERROR_RESP_TIMEOUT",
-  /** Request rate limited */
-  REQUEST_RATE_LIMITED = "REQUEST_ERROR_RATE_LIMITED",
   /** Request self rate limited */
   REQUEST_SELF_RATE_LIMITED = "REQUEST_ERROR_SELF_RATE_LIMITED",
   /** Response rate limited */
@@ -48,7 +46,6 @@ export type RequestErrorType =
   | {code: RequestErrorCode.REQUEST_ERROR; error: Error}
   | {code: RequestErrorCode.EMPTY_RESPONSE}
   | {code: RequestErrorCode.RESP_TIMEOUT}
-  | {code: RequestErrorCode.REQUEST_RATE_LIMITED}
   | {code: RequestErrorCode.REQUEST_SELF_RATE_LIMITED; rateLimitedUntilMs?: number}
   | {code: RequestErrorCode.RESP_RATE_LIMITED; rateLimitedUntilMs: number}
   | {code: RequestErrorCode.SSZ_OVER_MAX_SIZE};
