@@ -1393,7 +1393,8 @@ export class ProtoArray {
    *
    * Returns the ProtoNode representing the head.
    * For pre-Gloas forks, only FULL variants exist (payload embedded).
-   * For Gloas, may return PENDING/EMPTY/FULL variants.
+   * For Gloas, once applyScoreChanges has refreshed the best-descendant links, returns an EMPTY or FULL variant,
+   * or the justified EMPTY node if no descendant is viable.
    */
   findHead(justifiedRoot: RootHex, currentSlot: Slot): ProtoNode {
     // Get canonical node: FULL for pre-Gloas, PENDING for Gloas
@@ -1428,6 +1429,18 @@ export class ProtoArray {
         code: ProtoArrayErrorCode.INVALID_BEST_DESCENDANT_INDEX,
         index: bestDescendantIndex,
       });
+    }
+
+    // Spec get_head returns the justified EMPTY node if no node is viable, never a PENDING node
+    if (justifiedNode.payloadStatus === PayloadStatus.PENDING && justifiedNode.bestDescendant === undefined) {
+      const emptyNode = this.getNode(justifiedRoot, PayloadStatus.EMPTY);
+      if (emptyNode === undefined) {
+        throw new ProtoArrayError({
+          code: ProtoArrayErrorCode.JUSTIFIED_NODE_UNKNOWN,
+          root: justifiedRoot,
+        });
+      }
+      return emptyNode;
     }
 
     /**
@@ -1655,7 +1668,11 @@ export class ProtoArray {
             newChildAndDescendant = noChange;
             break outer;
           }
-          // Both nodes lead to viable heads (or both don't), need to pick winner
+          if (!childLeadsToViableHead && !bestChildLeadsToViableHead) {
+            newChildAndDescendant = changeToNull;
+            break outer;
+          }
+          // Both nodes lead to viable heads, need to pick winner
 
           // Pre-fulu we pick whichever has higher weight, tie-breaker by root
           // Post-fulu we pick whichever has higher weight, then tie-breaker by root, then tie-breaker by `getPayloadStatusTiebreaker`
@@ -1783,13 +1800,9 @@ export class ProtoArray {
         continue;
       }
       if (this.justifiedEpoch !== GENESIS_EPOCH) {
-        // Same-root short-circuit: every payload-status variant of the justified block itself is
-        // in the filtered tree, but `isDescendant` from the default (PENDING) variant does not
-        // reach the sibling EMPTY/FULL variants of the same root.
         const descendsFromJustified =
-          node.blockRoot === this.justifiedRoot ||
-          (justifiedVariant !== undefined &&
-            this.isDescendant(this.justifiedRoot, justifiedVariant, node.blockRoot, node.payloadStatus));
+          justifiedVariant !== undefined &&
+          this.isDescendant(this.justifiedRoot, justifiedVariant, node.blockRoot, node.payloadStatus);
         if (!descendsFromJustified) {
           continue;
         }
@@ -2268,8 +2281,12 @@ export class ProtoArray {
       return false;
     }
 
-    if (ancestorRoot === descendantRoot && ancestorPayloadStatus === descendantPayloadStatus) {
-      return true;
+    if (ancestorRoot === descendantRoot) {
+      // The ancestor walk below starts at the parent block, so variants of the same block are compared here
+      return (
+        this.getNode(descendantRoot, descendantPayloadStatus) !== undefined &&
+        (ancestorPayloadStatus === descendantPayloadStatus || ancestorPayloadStatus === PayloadStatus.PENDING)
+      );
     }
 
     for (const node of this.iterateAncestorNodes(descendantRoot, descendantPayloadStatus)) {

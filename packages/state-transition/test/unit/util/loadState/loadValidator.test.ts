@@ -139,8 +139,9 @@ describe("getEffectiveBalancesFromStateBytes", () => {
     expect(effectiveBalances).toEqual(Array.from({length: validatorIndices.length}, () => balance));
   });
 
-  it("should throw an error if validator index is out of range", () => {
-    const validatorIndices = [numValidators];
-    expect(() => getEffectiveBalancesFromStateBytes(config, stateBytes, validatorIndices)).toThrowError();
+  it("should return 0 if validator index is out of range", () => {
+    const validatorIndices = [1, numValidators];
+    const effectiveBalances = getEffectiveBalancesFromStateBytes(config, stateBytes, validatorIndices);
+    expect(effectiveBalances).toEqual([balance, 0]);
   });
 });

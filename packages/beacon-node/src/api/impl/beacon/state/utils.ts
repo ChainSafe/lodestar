@@ -109,7 +109,7 @@ export function toValidatorResponse(
 ): routes.beacon.ValidatorResponse {
   return {
     index,
-    status: getValidatorStatus(validator, currentEpoch),
+    status: getValidatorStatus(validator, balance, currentEpoch),
     balance,
     validator,
   };

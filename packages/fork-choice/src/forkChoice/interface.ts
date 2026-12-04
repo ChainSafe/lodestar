@@ -70,6 +70,7 @@ export enum NotReorgedReason {
   NotProposingOnTime = "notProposingOnTime",
   NotProposerOfNextSlot = "notProposerOfNextSlot",
   HeadBlockNotAvailable = "headBlockNotAvailable", // Should not happen because head block should be in cache
+  HeadStateNotAvailable = "headStateNotAvailable",
   Unknown = "unknown", // A placeholder in case reason is not provided
 }
 
@@ -296,7 +297,8 @@ export interface IForkChoice {
    * Returns true if the `descendantRoot` has an ancestor with `ancestorRoot`.
    *
    * Always returns `false` if either input roots are unknown.
-   * Still returns `true` if `ancestorRoot===descendantRoot` (and the roots are known)
+   * Still returns `true` if `ancestorRoot===descendantRoot` and the ancestor payload status is `PENDING` or equal
+   * to the descendant payload status (and both nodes are known)
    */
   isDescendant(
     ancestorRoot: RootHex,

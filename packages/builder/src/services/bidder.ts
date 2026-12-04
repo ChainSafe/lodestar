@@ -35,7 +35,7 @@ export type BidderModules = {
   bidPublisher: BidPublisher;
   proposerPreferencesTracker: ProposerPreferencesTracker;
   headTracker: HeadTracker;
-  getBuilderStatus: () => {status: BuilderStatus | undefined; balance: number | undefined};
+  getBuilderStatus: () => {status: BuilderStatus | undefined; balance: number | undefined; pendingPaymentsGwei: number};
   builderIndex: BuilderIndex;
   executionFeeRecipient: ExecutionAddress;
   metrics: Metrics | null;
@@ -126,10 +126,16 @@ export class Bidder {
         return;
       }
 
-      const {status, balance} = this.modules.getBuilderStatus();
-      if (status !== "active" || balance === undefined) {
+      const {status, balance, pendingPaymentsGwei} = this.modules.getBuilderStatus();
+
+      if (status !== "active") {
         logger.warn("Builder is not active, not bidding", {...logCtx, status});
         metrics?.bids.total.inc({result: BidResult.inactive});
+        return;
+      }
+      if (balance === undefined) {
+        logger.warn("Builder balance is unknown, not bidding", logCtx);
+        metrics?.bids.total.inc({result: BidResult.unknownBalance});
         return;
       }
       if (balance < this.opts.minOperatingBalanceGwei) {
@@ -142,12 +148,31 @@ export class Bidder {
         return;
       }
 
+      // Bids won before the builder was last polled are part of its pending payments or already debited from the
+      // balance, the ledger covers the bids won since
       const unsettledGwei = ledger.getUnsettledValueGwei(computeEpochAtSlot(slot));
-      const coverableGwei = Math.max(balance - MIN_DEPOSIT_AMOUNT - unsettledGwei, 0);
-      const payloadValueGwei = Number(payload.executionPayloadValue / GWEI_TO_WEI);
-      const value = this.modules.policy.computeValue({payloadValueGwei, coverableGwei});
+      const coverableGwei = balance - MIN_DEPOSIT_AMOUNT - pendingPaymentsGwei - unsettledGwei;
+      // `can_builder_cover_bid` rejects a bid of any value, zero included, below this balance
+      if (coverableGwei < 0) {
+        logger.warn("Builder balance does not cover its pending payments, not bidding", {
+          ...logCtx,
+          balance: prettyGweiToEth(balance),
+          pendingPayments: prettyGweiToEth(pendingPaymentsGwei + unsettledGwei),
+        });
+        metrics?.bids.total.inc({result: BidResult.lowBalance});
+        return;
+      }
+      // Round up, a bid below the payload value by less than a gwei can lose against the same payload
+      const payloadValueGwei = Number((payload.executionPayloadValue + GWEI_TO_WEI - 1n) / GWEI_TO_WEI);
+      const value = this.modules.policy.computeValue({slot, payloadValueGwei, coverableGwei});
       if (value === null) {
-        logger.info("Bid policy declined to bid", {...logCtx, payloadValueGwei, coverableGwei, unsettledGwei});
+        logger.info("Bid policy declined to bid", {
+          ...logCtx,
+          payloadValueGwei,
+          coverableGwei,
+          pendingPaymentsGwei,
+          unsettledGwei,
+        });
         metrics?.bids.total.inc({result: BidResult.policyDeclined});
         return;
       }

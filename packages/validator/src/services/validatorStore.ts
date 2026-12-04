@@ -54,10 +54,12 @@ import {
 import {fromHex, isValidAsciiHttpUrl, toHex, toPubkeyHex, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
 import {ISlashingProtection, InvalidBlockError, InvalidBlockErrorCode} from "../slashingProtection/index.js";
+import {assertValidAttestationEpochs} from "../slashingProtection/utils.js";
 import {PubkeyHex} from "../types.js";
 import {SignableMessage, SignableMessageType, externalSignerPostSignature} from "../util/externalSignerClient.js";
 import {isValidatePubkeyHex} from "../util/format.js";
 import {LoggerVc} from "../util/logger.js";
+import {getVoluntaryExitDomainSlot} from "../util/voluntaryExit.js";
 import {DoppelgangerService} from "./doppelgangerService.js";
 import {IndicesService} from "./indices.js";
 
@@ -1027,9 +1029,10 @@ export class ValidatorStore {
   async signVoluntaryExit(
     pubkey: BLSPubkeyMaybeHex,
     validatorIndex: number,
-    exitEpoch: Epoch
+    exitEpoch: Epoch,
+    currentSlot: Slot
   ): Promise<phase0.SignedVoluntaryExit> {
-    const signingSlot = computeStartSlotAtEpoch(exitEpoch);
+    const signingSlot = getVoluntaryExitDomainSlot(this.config, exitEpoch, currentSlot);
     const domain = this.config.getDomainForVoluntaryExit(signingSlot);
 
     const voluntaryExit: phase0.VoluntaryExit = {epoch: exitEpoch, validatorIndex};
@@ -1218,6 +1221,7 @@ export class ValidatorStore {
     if (duty.slot !== data.slot) {
       throw Error(`Inconsistent duties during signing: duty.slot ${duty.slot} != att.slot ${data.slot}`);
     }
+    assertValidAttestationEpochs(data.source.epoch, data.target.epoch);
     if (data.target.epoch !== computeEpochAtSlot(data.slot)) {
       throw Error(
         `Inconsistent attestation data during signing: att.target.epoch ${data.target.epoch} != epoch of att.slot ${data.slot}`
