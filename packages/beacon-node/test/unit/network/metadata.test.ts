@@ -1,4 +1,7 @@
-import {describe, expect, it, vi} from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/test-utils";
 import {testLogger} from "@lodestar/logger/test-utils";
@@ -112,6 +115,52 @@ describe("network / metadata", () => {
       const initialSeqNumber = metadata.seqNumber;
       metadata.custodyGroupCount = 128;
       expect(metadata.seqNumber).toBe(initialSeqNumber);
+    });
+
+    describe("persisted seqNumber", () => {
+      let seqNumberFile: string;
+
+      function getMetadataController(nodeId: Uint8Array): MetadataController {
+        const networkConfig: NetworkConfig = {nodeId, config, custodyConfig: new CustodyConfig({nodeId, config})};
+        return new MetadataController({seqNumberFile}, {onSetValue: vi.fn(), networkConfig, logger});
+      }
+
+      beforeEach(() => {
+        seqNumberFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "lodestar-metadata-")), "metadata.json");
+      });
+
+      afterEach(() => {
+        fs.rmSync(path.dirname(seqNumberFile), {recursive: true});
+      });
+
+      it("should start above the seqNumber persisted for the same node id", () => {
+        const nodeId = computeNodeId(getValidPeerId());
+        const metadata = getMetadataController(nodeId);
+        expect(metadata.seqNumber).toBe(0n);
+        metadata.attnets = ssz.phase0.AttestationSubnets.defaultValue();
+        metadata.syncnets = ssz.altair.SyncSubnets.defaultValue();
+        metadata.custodyGroupCount = 128;
+        expect(metadata.seqNumber).toBe(3n);
+
+        expect(getMetadataController(nodeId).seqNumber).toBe(4n);
+        expect(getMetadataController(nodeId).seqNumber).toBe(5n);
+      });
+
+      it("should start at 0 if the seqNumber was persisted for another node id", () => {
+        const nodeId = computeNodeId(getValidPeerId());
+        getMetadataController(nodeId).custodyGroupCount = 128;
+
+        const otherNodeId = nodeId.slice();
+        otherNodeId[0] ^= 1;
+        expect(getMetadataController(otherNodeId).seqNumber).toBe(0n);
+      });
+
+      it("should start at 0 if the persisted file is not readable", () => {
+        fs.writeFileSync(seqNumberFile, "not json");
+        const nodeId = computeNodeId(getValidPeerId());
+        expect(getMetadataController(nodeId).seqNumber).toBe(0n);
+        expect(getMetadataController(nodeId).seqNumber).toBe(1n);
+      });
     });
   });
 });
