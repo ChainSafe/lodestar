@@ -204,6 +204,29 @@ describe("PayloadOrchestrator", () => {
     expect(source.prepareCalls).toHaveLength(0);
   });
 
+  it("aborts a single branch and builds it again for a later job", async () => {
+    const source = new StubPayloadSource();
+    const orchestrator = createOrchestrator(source);
+
+    const full = orchestrator.run(buildJob("slot-1-full"));
+    const empty = orchestrator.run(buildJob("slot-1-empty"));
+    const fullExpectation = expect(full).rejects.toBeInstanceOf(ErrorAborted);
+    await vi.advanceTimersByTimeAsync(0);
+    orchestrator.abort("slot-1-full");
+    orchestrator.abort("slot-1-unknown");
+    const rebuilt = orchestrator.run(buildJob("slot-1-full"));
+    expect(rebuilt).not.toBe(full);
+
+    await fullExpectation;
+    // The aborted job must not unregister the job that replaced it
+    expect(orchestrator.run(buildJob("slot-1-full"))).toBe(rebuilt);
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(empty).resolves.toEqual(builtPayload());
+    await expect(rebuilt).resolves.toEqual(builtPayload());
+    expect(source.prepareCalls).toHaveLength(3);
+    expect(source.getPayloadCalls).toHaveLength(2);
+  });
+
   it("stops when aborted during preparation", async () => {
     const source = new StubPayloadSource();
     const pendingPrepare = defer<BuildHandle>();
