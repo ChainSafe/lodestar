@@ -4,7 +4,7 @@ import {ENR} from "@chainsafe/enr";
 import {BeaconConfig} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
 import {ATTESTATION_SUBNET_COUNT, ForkSeq, SYNC_COMMITTEE_SUBNET_COUNT} from "@lodestar/params";
-import {CustodyIndex, SubnetID} from "@lodestar/types";
+import {SubnetID} from "@lodestar/types";
 import {bytesToInt, pruneSetToMax, sleep, toHex} from "@lodestar/utils";
 import {IClock} from "../../util/clock.js";
 import {getCustodyGroups} from "../../util/dataColumns.js";
@@ -268,29 +268,19 @@ export class PeerDiscovery {
     this.peersToConnect += peersToConnect;
 
     // starting from PeerDAS, we need to prioritize column subnet peers first in order to have stable subnet sampling
-    const groupsToDiscover = new Set<CustodyIndex>();
-    let groupPeersToDiscover = 0;
-
-    const forkSeq = this.config.getForkSeq(this.clock.currentSlot);
-    if (forkSeq >= ForkSeq.fulu) {
-      group: for (const [group, maxPeersToConnect] of custodyGroupRequests) {
-        let cachedENRsInGroup = 0;
-        for (const cachedENR of cachedENRsReverse) {
-          if (cachedENR.custodyGroups?.includes(group)) {
-            cachedENRsToDial.set(cachedENR.peerId.toString(), cachedENR);
-
-            if (++cachedENRsInGroup >= maxPeersToConnect) {
-              continue group;
-            }
-          }
-
-          const groupPeersToConnect = Math.max(maxPeersToConnect - cachedENRsInGroup, 0);
-          this.custodyGroupQueries.set(group, groupPeersToConnect);
-          groupsToDiscover.add(group);
-          groupPeersToDiscover += groupPeersToConnect;
+    this.custodyGroupQueries.clear();
+    if (this.config.getForkSeq(this.clock.currentSlot) >= ForkSeq.fulu) {
+      for (const [group, count] of custodyGroupRequests) {
+        if (count > 0) this.custodyGroupQueries.set(group, count);
+      }
+      for (const cachedENR of cachedENRsReverse) {
+        if (this.custodyGroupQueries.size === 0) break;
+        if (this.consumeCustodyGroupRequests(cachedENR)) {
+          cachedENRsToDial.set(cachedENR.peerId.toString(), cachedENR);
         }
       }
     }
+    const groupPeersToDiscover = Array.from(this.custodyGroupQueries.values()).reduce((sum, count) => sum + count, 0);
 
     subnet: for (const subnetRequest of subnetRequests) {
       // Get cached ENRs from the discovery service that are in the requested `subnetId`, but not connected yet
@@ -325,7 +315,7 @@ export class PeerDiscovery {
     }
 
     // If subnetRequests won't connect enough peers for peersToConnect, add more
-    if (cachedENRsToDial.size < peersToConnect) {
+    if (groupPeersToDiscover === 0 && cachedENRsToDial.size < peersToConnect) {
       for (const cachedENR of cachedENRsReverse) {
         cachedENRsToDial.set(cachedENR.peerId.toString(), cachedENR);
         if (cachedENRsToDial.size >= peersToConnect) {
@@ -343,7 +333,8 @@ export class PeerDiscovery {
     }
 
     // Run a discv5 subnet query to try to discover new peers
-    const shouldRunFindRandomNodeQuery = subnetsToDiscoverPeers.length > 0 || cachedENRsToDial.size < peersToConnect;
+    const shouldRunFindRandomNodeQuery =
+      groupPeersToDiscover > 0 || subnetsToDiscoverPeers.length > 0 || cachedENRsToDial.size < peersToConnect;
     if (shouldRunFindRandomNodeQuery) {
       void this.runFindRandomNodeQuery();
     }
@@ -352,7 +343,7 @@ export class PeerDiscovery {
       peersToConnect,
       peersAvailableToDial: cachedENRsToDial.size,
       subnetsToDiscover: subnetsToDiscoverPeers.length,
-      groupsToDiscover: Array.from(groupsToDiscover).join(","),
+      groupsToDiscover: Array.from(this.custodyGroupQueries.keys()).join(","),
       groupPeersToDiscover,
       shouldRunFindRandomNodeQuery,
     });
@@ -424,7 +415,14 @@ export class PeerDiscovery {
     if (this.randomNodeQuery.code === QueryStatusCode.Active) {
       this.randomNodeQuery.count++;
     }
-    const peerId = enr.peerId;
+    let peerId: PeerId;
+    try {
+      peerId = enr.peerId;
+    } catch (e) {
+      this.logger.debug("Discovered ENR with invalid public key", {nodeId: enr.nodeId}, e as Error);
+      this.metrics?.discovery.discoveredStatus.inc({status: DiscoveredPeerStatus.error});
+      return;
+    }
     const peerIdStr = peerId.toString();
     const encodedEnr = encodeEnr(enr, this.logger);
     if (encodedEnr) {
@@ -557,32 +555,24 @@ export class PeerDiscovery {
     }
   }
 
-  private shouldDialPeer(peer: CachedENR): boolean {
-    const forkSeq = this.config.getForkSeq(this.clock.currentSlot);
-    if (forkSeq >= ForkSeq.fulu && peer.custodyGroups !== null) {
-      // pre-fulu `this.custodyGroupQueries` is empty
-      // starting from fulu, we need to make sure we have stable subnet sampling peers first
-      // given SAMPLES_PER_SLOT = 8 and 100 peers, we have 800 custody columns from peers
-      // with NUMBER_OF_CUSTODY_GROUPS = 128, we have 800 / 128 = 6.25 peers per column in average
-      // it would not be hard to find TARGET_SUBNET_PEERS(6) peers per sampling columns columns and TARGET_GROUP_PEERS_PER_SUBNET(4) peers per non-sampling columns
-      // after some first heartbeats, we should have no more column requested, then go with conditions of prior forks
-      let hasMatchingGroup = false;
-      let custodyGroupRequestCount = 0;
-      for (const [group, peersToConnect] of this.custodyGroupQueries.entries()) {
-        if (peersToConnect <= 0) {
-          this.custodyGroupQueries.delete(group);
-        } else if (peer.custodyGroups.includes(group)) {
-          this.custodyGroupQueries.set(group, Math.max(0, peersToConnect - 1));
-          hasMatchingGroup = true;
-          custodyGroupRequestCount += peersToConnect;
-        }
-      }
+  private consumeCustodyGroupRequests(peer: CachedENR): boolean {
+    let matched = false;
+    for (const group of peer.custodyGroups ?? []) {
+      const remaining = this.custodyGroupQueries.get(group);
+      if (remaining === undefined) continue;
 
-      // if subnet sampling peers are not stable and this peer is not in the requested columns, ignore it
-      if (custodyGroupRequestCount > 0 && !hasMatchingGroup) {
-        this.metrics?.discovery.notDialReason.inc({reason: NotDialReason.not_contain_requested_sampling_groups});
-        return false;
-      }
+      if (remaining === 1) this.custodyGroupQueries.delete(group);
+      else this.custodyGroupQueries.set(group, remaining - 1);
+      matched = true;
+    }
+    return matched;
+  }
+
+  private shouldDialPeer(peer: CachedENR): boolean {
+    const needsCustodyPeers = this.custodyGroupQueries.size > 0;
+    if (needsCustodyPeers && !this.consumeCustodyGroupRequests(peer)) {
+      this.metrics?.discovery.notDialReason.inc({reason: NotDialReason.not_contain_requested_sampling_groups});
+      return false;
     }
 
     // logics up to Deneb fork
@@ -607,7 +597,7 @@ export class PeerDiscovery {
     // ideally we may want to leave this cheap condition at the top of the function
     // however we want to also update peersToConnect in this.subnetRequests
     // the this.subnetRequests[type] gradually has 0 subnet so this function should be cheap enough
-    if (this.peersToConnect > 0) {
+    if (needsCustodyPeers || this.peersToConnect > 0) {
       return true;
     }
 
