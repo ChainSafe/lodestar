@@ -9,7 +9,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://chainsafe.github.io/lodestar/images/favicon-512x512.png">
 <script src="https://plausible.io/js/script.js" defer="defer" data-domain="chainsafe.github.io/lodestar"></script><link rel="stylesheet" href="/lodestar/assets/css/styles.a0c064e1.css">
-<script src="/lodestar/assets/js/runtime~main.58b97883.js" defer="defer"></script>
+<script src="/lodestar/assets/js/runtime~main.17935b7e.js" defer="defer"></script>
 <script src="/lodestar/assets/js/main.8c1eaeec.js" defer="defer"></script>
 </head>
 <body class="navigation-with-keyboard">
@@ -352,7 +352,7 @@
 <p>A yaml file to specify detailed default and per validator public key customized proposer configs. PS: This feature and its format is in alpha and subject to change</p>
 <p>type: <code>string</code></p>
 <h4 class="anchor anchorWithStickyNavbar_d3C5" id="--strictfeerecipientcheck"><code>--strictFeeRecipientCheck</code><a href="#--strictfeerecipientcheck" class="hash-link" aria-label="Direct link to --strictfeerecipientcheck" title="Direct link to --strictfeerecipientcheck">​</a></h4>
-<p>Enable strict checking of the validator&#x27;s <code>feeRecipient</code> with the one returned by engine</p>
+<p>Enable strict checking of the validator&#x27;s <code>feeRecipient</code> with the one returned by engine. The validator client checks a configured <code>feeRecipient</code> before signing regardless of this flag</p>
 <p>type: <code>boolean</code></p>
 <h4 class="anchor anchorWithStickyNavbar_d3C5" id="--defaultgaslimit"><code>--defaultGasLimit</code><a href="#--defaultgaslimit" class="hash-link" aria-label="Direct link to --defaultgaslimit" title="Direct link to --defaultgaslimit">​</a></h4>
 <p>Override the gas limit preference sent to the engine/builder. If unset, the network GAS_LIMIT_SCHEDULE is evaluated for each duty epoch from Gloas, with the current default used before Gloas or its first entry.</p>
