@@ -18,6 +18,7 @@
 //!   printed as `event <name> ...`. Library logs go to stderr under RUST_LOG. `findnode` is
 //!   sigp's find_node_designated_peer, which answers with the first NODES packet only; `lookup`
 //!   is find_node, which collects every packet.
+//!   TODO: https://github.com/sigp/discv5/issues/322 tracks the first-packet-only answer.
 //!
 //! discv5_sigp_node grind <anchor-node-id> <distance> <count> [first-key]
 //!   Prints the smallest secret keys, counting from first-key, whose node IDs lie at the given

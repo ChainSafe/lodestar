@@ -340,6 +340,7 @@ scenario_swarm() {
   check "the 16 records the node relayed are unchanged" [ "$discovered" = "$expected" ]
 
   ask lookup l findnode "$zig_enr" 256,255,254
+  # TODO: make this a plain check once https://github.com/sigp/discv5/issues/322 is fixed and the sigp pin is bumped.
   known_failure "sigp find_node_designated_peer returns all 16 records" \
     "sigp answers its caller after the first NODES packet, service.rs:740" [ "${answer%% enr:*}" = "ok n=16" ]
   quiet
