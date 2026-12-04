@@ -5,7 +5,12 @@ import {SecretKey} from "@lodestar/native/blst";
 import {ForkName} from "@lodestar/params";
 import {BuilderStatus, ssz} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
-import {Bidder, PayloadAttributesEvent} from "../../../src/services/bidder.js";
+import {
+  Bidder,
+  MAX_PENDING_PAYLOAD_ATTRIBUTES,
+  MIN_BUILD_TIME,
+  PayloadAttributesEvent,
+} from "../../../src/services/bidder.js";
 import {BidLedger} from "../../../src/services/bidLedger.js";
 import {ProportionalBidPolicy} from "../../../src/services/bidPolicy.js";
 import {BuilderSigner} from "../../../src/services/builderSigner.js";
@@ -27,6 +32,8 @@ const prevRandao = Buffer.alloc(32, 6);
 const proposerFeeRecipient = Buffer.alloc(20, 8);
 // ClockMock is at the start of slot 0, the deadline is at 85% of that slot
 const msToDeadline = 10_200;
+// The attestation deadline is at 25% of the proposal slot
+const attestationDueMs = 3000;
 
 describe("Bidder", () => {
   let api: ReturnType<typeof getApiClientStub>;
@@ -35,6 +42,7 @@ describe("Bidder", () => {
   let payloadStore: PayloadStore;
   let proposerPreferencesTracker: ProposerPreferencesTracker;
   let headTracker: HeadTracker;
+  let clock: ClockMock;
   let controller: AbortController;
 
   beforeEach(() => {
@@ -54,6 +62,7 @@ describe("Bidder", () => {
     payloadStore = new PayloadStore();
     proposerPreferencesTracker = new ProposerPreferencesTracker();
     headTracker = new HeadTracker();
+    clock = new ClockMock();
     controller = new AbortController();
   });
 
@@ -78,7 +87,7 @@ describe("Bidder", () => {
       api,
       config,
       logger,
-      clock: new ClockMock(),
+      clock,
       builderSigner: new BuilderSigner(createBeaconConfig(config, Buffer.alloc(32)), {
         secretKey,
         publicKey: secretKey.toPublicKey(),
@@ -102,11 +111,24 @@ describe("Bidder", () => {
     proposerPreferencesTracker.onProposerPreferences(preferences);
   }
 
-  function payloadAttributesEvent(): PayloadAttributesEvent {
+  function announceHead(headSlot: number): void {
+    headTracker.onHead({
+      slot: headSlot,
+      block: toRootHex(Buffer.alloc(32, 10 + headSlot)),
+      state: toRootHex(Buffer.alloc(32, 1)),
+      payloadStatus: "empty",
+      epochTransition: false,
+      currentEpochDependentRoot: dependentRoot,
+      nextEpochDependentRoot: toRootHex(Buffer.alloc(32, 8)),
+      executionOptimistic: false,
+    });
+  }
+
+  function payloadAttributesEvent(parent = {root: parentBlockRoot, hash: parentBlockHash}): PayloadAttributesEvent {
     const data = ssz.gloas.SSEPayloadAttributes.defaultValue();
     data.proposalSlot = slot;
-    data.parentBlockRoot = parentBlockRoot;
-    data.parentBlockHash = parentBlockHash;
+    data.parentBlockRoot = parent.root;
+    data.parentBlockHash = parent.hash;
     data.safeBlockHash = Buffer.alloc(32, 2);
     data.finalizedBlockHash = Buffer.alloc(32, 3);
     data.payloadAttributes.prevRandao = prevRandao;
@@ -241,6 +263,209 @@ describe("Bidder", () => {
 
     expect(payloadSource.prepare).not.toHaveBeenCalled();
     expect(api.beacon.publishExecutionPayloadBid).not.toHaveBeenCalled();
+  });
+
+  describe("proposer preferences received after the payload attributes", () => {
+    const missingPreferences = "No proposer preferences known for slot, not bidding";
+
+    it("bids once the proposer preferences of the slot are known", async () => {
+      const {bidder} = createBidder();
+      await bidder.onPayloadAttributes(payloadAttributesEvent());
+
+      addProposerPreferences();
+      const bidding = bidder.onProposerPreferences(slot);
+      await vi.advanceTimersByTimeAsync(msToDeadline);
+      await bidding;
+
+      expect(payloadSource.prepare).toHaveBeenCalledOnce();
+      expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
+
+      // Not bid on again
+      await bidder.onProposerPreferences(slot);
+      expect(payloadSource.prepare).toHaveBeenCalledOnce();
+    });
+
+    it("bids if preferences of several slots were added", async () => {
+      const {bidder} = createBidder();
+      await bidder.onPayloadAttributes(payloadAttributesEvent());
+
+      addProposerPreferences();
+      const bidding = bidder.onProposerPreferences();
+      await vi.advanceTimersByTimeAsync(msToDeadline);
+      await bidding;
+
+      expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
+    });
+
+    it("keeps waiting for the proposer preferences of the slot", async () => {
+      const {bidder} = createBidder();
+      await bidder.onPayloadAttributes(payloadAttributesEvent());
+
+      // Preferences of another slot, and of the slot but for another dependent root
+      await bidder.onProposerPreferences(slot + 1);
+      await bidder.onProposerPreferences(slot);
+      await bidder.onProposerPreferences();
+
+      expect(payloadSource.prepare).not.toHaveBeenCalled();
+      // Reported once, not every time other proposer preferences are received
+      expect(logger.debug.mock.calls.filter(([message]) => message === missingPreferences)).toHaveLength(1);
+
+      addProposerPreferences();
+      const bidding = bidder.onProposerPreferences(slot);
+      await vi.advanceTimersByTimeAsync(msToDeadline);
+      await bidding;
+      expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
+    });
+
+    it("keeps the latest payload attributes if too many are waiting", async () => {
+      const {bidder} = createBidder();
+      // One more parent than can be kept, the first one is dropped
+      const parents = Array.from({length: MAX_PENDING_PAYLOAD_ATTRIBUTES + 1}, (_, i) => ({
+        root: Buffer.alloc(32, 100 + i),
+        hash: Buffer.alloc(32, 150 + i),
+      }));
+      for (const parent of parents) {
+        await bidder.onPayloadAttributes(payloadAttributesEvent(parent));
+      }
+
+      addProposerPreferences();
+      const bidding = bidder.onProposerPreferences(slot);
+      await vi.advanceTimersByTimeAsync(msToDeadline);
+      await bidding;
+
+      const builtOn = payloadSource.prepare.mock.calls.map(([request]) => request.forkchoiceState.headBlockHash);
+      expect(builtOn).toEqual(parents.slice(1).map(({hash}) => toRootHex(hash)));
+    });
+
+    it("does not resolve the dependent root of the parent again", async () => {
+      const {bidder} = createBidder();
+      // The parent is not a tracked head, its dependent root is taken from the proposer duties
+      await bidder.onPayloadAttributes(payloadAttributesEvent());
+      expect(api.validator.getProposerDutiesV2).toHaveBeenCalledOnce();
+
+      // The head of the beacon node is on another branch by the time the proposer preferences are received
+      api.validator.getProposerDutiesV2.mockResolvedValue(
+        mockApiResponse({data: [], meta: {executionOptimistic: false, dependentRoot: toRootHex(Buffer.alloc(32, 8))}})
+      );
+      addProposerPreferences();
+      const bidding = bidder.onProposerPreferences(slot);
+      await vi.advanceTimersByTimeAsync(msToDeadline);
+      await bidding;
+
+      expect(api.validator.getProposerDutiesV2).toHaveBeenCalledOnce();
+      expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
+    });
+
+    it("bids once the bid deadline has passed", async () => {
+      const {bidder} = createBidder();
+      await bidder.onPayloadAttributes(payloadAttributesEvent());
+
+      // Before the slot, the deadline is reached with the remaining time to the slot
+      const msToSlot = clock.msToSlot(slot);
+      vi.spyOn(clock, "msToSlot").mockReturnValue(msToSlot - msToDeadline);
+      addProposerPreferences();
+      const bidding = bidder.onProposerPreferences(slot);
+
+      // The execution client is given time to build the payload
+      await vi.advanceTimersByTimeAsync(MIN_BUILD_TIME - 1);
+      expect(payloadSource.prepare).toHaveBeenCalledOnce();
+      expect(payloadSource.getPayload).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await bidding;
+
+      expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it("does not bid once the block of the slot was proposed", async () => {
+      const {bidder} = createBidder();
+      await bidder.onPayloadAttributes(payloadAttributesEvent());
+
+      clock.currentSlot = slot;
+      announceHead(slot);
+      addProposerPreferences();
+      await bidder.onProposerPreferences(slot);
+
+      expect(payloadSource.prepare).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("proposal slot", () => {
+    it("bids until the attestation deadline", async () => {
+      addProposerPreferences();
+      const {bidder} = createBidder();
+      vi.spyOn(clock, "msToSlot").mockReturnValue(-(attestationDueMs - MIN_BUILD_TIME));
+
+      const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+      await vi.advanceTimersByTimeAsync(MIN_BUILD_TIME);
+      await bidding;
+
+      expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
+    });
+
+    it("does not bid if the payload can not be built until the attestation deadline", async () => {
+      addProposerPreferences();
+      const {bidder} = createBidder();
+      vi.spyOn(clock, "msToSlot").mockReturnValue(-(attestationDueMs - MIN_BUILD_TIME + 1));
+
+      await bidder.onPayloadAttributes(payloadAttributesEvent());
+
+      expect(payloadSource.prepare).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it("does not publish a bid if the block of the slot was proposed while the payload was built", async () => {
+      addProposerPreferences();
+      const {bidder, ledger} = createBidder();
+      clock.currentSlot = slot;
+
+      const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+      await vi.advanceTimersByTimeAsync(MIN_BUILD_TIME - 1);
+      announceHead(slot);
+      await vi.advanceTimersByTimeAsync(1);
+      await bidding;
+
+      expect(payloadSource.getPayload).toHaveBeenCalledOnce();
+      expect(api.beacon.publishExecutionPayloadBid).not.toHaveBeenCalled();
+      expect(ledger.getBidsForSlot(slot)).toEqual([]);
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it("does not publish a bid if the payload is retrieved after the attestation deadline", async () => {
+      addProposerPreferences();
+      const {bidder, ledger} = createBidder();
+      // The payload is retrieved at the attestation deadline
+      const msToSlot = vi.spyOn(clock, "msToSlot").mockReturnValue(-(attestationDueMs - MIN_BUILD_TIME));
+      payloadSource.getPayload.mockImplementation(async () => {
+        msToSlot.mockReturnValue(-(attestationDueMs + 1));
+        return {...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}), fork: ForkName.gloas};
+      });
+
+      const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+      await vi.advanceTimersByTimeAsync(MIN_BUILD_TIME);
+      await bidding;
+
+      expect(payloadSource.getPayload).toHaveBeenCalledOnce();
+      expect(api.beacon.publishExecutionPayloadBid).not.toHaveBeenCalled();
+      expect(ledger.getBidsForSlot(slot)).toEqual([]);
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+  });
+
+  it("gives the execution client time to build a payload close to the bid deadline", async () => {
+    addProposerPreferences();
+    const {bidder} = createBidder();
+    const msToSlot = clock.msToSlot(slot);
+    vi.spyOn(clock, "msToSlot").mockReturnValue(msToSlot - msToDeadline + 1);
+
+    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(MIN_BUILD_TIME - 1);
+    expect(payloadSource.getPayload).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await bidding;
+
+    expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
   });
 
   it.each([
