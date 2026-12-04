@@ -29,13 +29,13 @@ const PairWithList = VariableContainerType(struct { a: ListU64, b: Uint64 });
 
 const four_u64_values = [4]u64{ 100000, 200000, 300000, 400000 };
 const eight_u8_values = [8]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
-const four_roots = [4][32]u8{ [_]u8{0xaa} ** 32, [_]u8{0xbb} ** 32, [_]u8{0xcc} ** 32, [_]u8{0xdd} ** 32 };
+const four_roots = [4][32]u8{ @as([32]u8, @splat(0xaa)), @as([32]u8, @splat(0xbb)), @as([32]u8, @splat(0xcc)), @as([32]u8, @splat(0xdd)) };
 const pair_zero: Pair.Type = .{ .a = 0, .b = 0 };
 const pair_some: Pair.Type = .{ .a = 123456, .b = 654321 };
 const four_pairs = [4]Pair.Type{ pair_zero, pair_some, .{ .a = 234567, .b = 765432 }, .{ .a = 345678, .b = 876543 } };
 
 const four_u64_serialized = hexToBytesComptime(32, "a086010000000000400d030000000000e093040000000000801a060000000000");
-const pair_zero_serialized = [_]u8{0} ** 16;
+const pair_zero_serialized = @as([16]u8, @splat(0));
 const pair_some_serialized = hexToBytesComptime(16, "40e2010000000000f1fb090000000000");
 const empty_composite_list_root = hexToBytesComptime(32, "96559674a79656e540871e1f39c9b91e152aa8cddb71493e754827c4cc809d57");
 
@@ -59,7 +59,7 @@ const serialize_cases = blk: {
         .{
             .T = FixedVectorType(Root32, four_roots.len, .{}),
             .value = four_roots,
-            .serialized = &([_]u8{0xaa} ** 32 ++ [_]u8{0xbb} ** 32 ++ [_]u8{0xcc} ** 32 ++ [_]u8{0xdd} ** 32),
+            .serialized = &(@as([32]u8, @splat(0xaa)) ++ @as([32]u8, @splat(0xbb)) ++ @as([32]u8, @splat(0xcc)) ++ @as([32]u8, @splat(0xdd))),
         },
         .{
             .T = FixedVectorType(Pair, four_pairs.len, .{}),
@@ -117,8 +117,8 @@ const serialize_cases = blk: {
         },
         .{
             .T = FixedListType(Root32, list_limit, .{}),
-            .items = &[_][32]u8{ [_]u8{0xdd} ** 32, [_]u8{0xee} ** 32 },
-            .serialized = &([_]u8{0xdd} ** 32 ++ [_]u8{0xee} ** 32),
+            .items = &[_][32]u8{ @as([32]u8, @splat(0xdd)), @as([32]u8, @splat(0xee)) },
+            .serialized = &(@as([32]u8, @splat(0xdd)) ++ @as([32]u8, @splat(0xee))),
             .root = hexToBytesComptime(32, "0cb947377e177f774719ead8d210af9c6461f41baf5b4082f86a3911454831b8"),
         },
         .{

@@ -101,7 +101,7 @@ test "readAllGroupIndices - groups with empty slots are ordered oldest first" {
     defer tmp_dir.cleanup();
     const tmp_dir_path = try tmp_dir.dir.realPathFileAlloc(io, ".", allocator);
     defer allocator.free(tmp_dir_path);
-    const out_path = try std.fs.path.join(allocator, &[_][]const u8{ tmp_dir_path, "out.era" });
+    const out_path = try std.Io.Dir.path.join(allocator, &[_][]const u8{ tmp_dir_path, "out.era" });
     defer allocator.free(out_path);
 
     const first_era: u64 = 2;
@@ -125,7 +125,7 @@ test "readAllGroupIndices - groups with empty slots are ordered oldest first" {
         defer last_group.deinit(allocator);
         const blocks_index = last_group.blocks_index orelse return error.MissingBlockIndex;
         const first_offset_position = blocks_index.record_start + e2s.header_size + @sizeOf(u64);
-        try file.writePositionalAll(io, &([_]u8{0} ** @sizeOf(i64)), first_offset_position);
+        try file.writePositionalAll(io, &@as([@sizeOf(i64)]u8, @splat(0)), first_offset_position);
     }
 
     var reader = try Reader.open(allocator, io, c.mainnet.config, era_path);
@@ -141,4 +141,36 @@ test "readAllGroupIndices - groups with empty slots are ordered oldest first" {
         defer if (block) |data| allocator.free(data);
         try std.testing.expectEqual(null, block);
     }
+}
+
+test "getShortEraRoot - the era that ends at the Capella fork uses its historical root" {
+    const ct = @import("consensus_types");
+    const fork_types = @import("fork_types");
+    const Node = @import("persistent_merkle_tree").Node;
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 500_000 });
+    defer pool.deinit();
+    var state = try fork_types.AnyBeaconState.fromValue(allocator, &pool, .capella, &ct.capella.BeaconState.default_value);
+    defer state.deinit();
+
+    var roots = try state.historicalRoots();
+    try roots.pushValue(&@as([32]u8, @splat(0x11)));
+    try roots.pushValue(&@as([32]u8, @splat(0x22)));
+    try state.setSlot(2 * preset.SLOTS_PER_HISTORICAL_ROOT);
+    try std.testing.expectEqualStrings("22222222", &try era.getShortEraRoot(allocator, state));
+
+    try state.setSlot(3 * preset.SLOTS_PER_HISTORICAL_ROOT);
+    try std.testing.expectError(error.MissingHistoricalSummary, era.getShortEraRoot(allocator, state));
+
+    const summary: ct.capella.HistoricalSummary.Type = .{
+        .block_summary_root = @splat(0x33),
+        .state_summary_root = @splat(0x44),
+    };
+    var summaries = try state.historicalSummaries();
+    try summaries.pushValue(&summary);
+    var summary_root: [32]u8 = undefined;
+    try ct.capella.HistoricalSummary.hashTreeRoot(&summary, &summary_root);
+    var expected: [8]u8 = undefined;
+    _ = try std.fmt.bufPrint(&expected, "{x}", .{summary_root[0..4]});
+    try std.testing.expectEqualStrings(&expected, &try era.getShortEraRoot(allocator, state));
 }

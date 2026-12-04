@@ -1,4 +1,5 @@
 const std = @import("std");
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const types = @import("consensus_types");
 pub const bls = @import("bls");
 const PublicKey = bls.PublicKey;
@@ -42,6 +43,20 @@ pub fn verifyAggregatedSignatureSet(set: *const AggregatedSignatureSet) !bool {
     );
 }
 
+pub fn validateAggregatedSignatureSet(
+    set: *const AggregatedSignatureSet,
+    slot: u64,
+    comptime invalid: anytype,
+    comptime field: []const u8,
+    diag: ?*Diagnostics,
+) !void {
+    const fmt = field ++ " slot={d} participants={d} signing_root=0x{x}";
+    const args = .{ slot, set.pubkeys.len, &set.signing_root };
+    errdefer Diagnostics.fallback(diag, fmt, args);
+    const valid = try verifyAggregatedSignatureSet(set);
+    if (!valid) try Diagnostics.fail(diag, invalid, fmt, args);
+}
+
 pub fn createSingleSignatureSetFromComponents(pubkey: *const PublicKey, signing_root: SigningRoot, signature: BLSSignature) SingleSignatureSet {
     return .{
         .pubkey = pubkey,
@@ -59,8 +74,8 @@ pub fn createAggregateSignatureSetFromComponents(pubkeys: []const PublicKey, sig
 }
 
 test "signature sets reject signatures outside G2 subgroup" {
-    const ikm = [_]u8{1} ** 32;
-    const signing_root = [_]u8{2} ** 32;
+    const ikm = @as([32]u8, @splat(1));
+    const signing_root = @as([32]u8, @splat(2));
     const secret_key = try bls.SecretKey.keyGen(&ikm, null);
     const public_key = secret_key.toPublicKey();
     const valid_signature = secret_key.sign(&signing_root, bls.DST, null);

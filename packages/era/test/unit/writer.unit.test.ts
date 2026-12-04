@@ -3,8 +3,10 @@ import {tmpdir} from "node:os";
 import {basename, join} from "node:path";
 import {afterEach, assert, beforeEach, describe, it} from "vitest";
 import {config} from "@lodestar/config/default";
-import {SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {capella, ssz} from "@lodestar/types";
 import {EraReader, EraWriter} from "../../src/era/index.js";
+import {getShortEraRoot} from "../../src/era/util.js";
 
 describe("EraWriter (unit)", () => {
   let tmpDir: string;
@@ -37,5 +39,41 @@ describe("EraWriter (unit)", () => {
     await writer.writeCompressedState(SLOTS_PER_HISTORICAL_ROOT, "00000000", Uint8Array.of(1));
 
     assert.equal(basename(await writer.finish()), `${config.CONFIG_NAME}-00000-00000000.era`);
+  });
+});
+
+describe("getShortEraRoot", () => {
+  // The mainnet Capella fork starts at slot 6209536, where era 758 ends
+  const capellaEra = (config.CAPELLA_FORK_EPOCH * SLOTS_PER_EPOCH) / SLOTS_PER_HISTORICAL_ROOT;
+
+  function capellaState(eraNumber: number, summaryCount: number): capella.BeaconState {
+    const state = ssz.capella.BeaconState.defaultValue();
+    state.slot = eraNumber * SLOTS_PER_HISTORICAL_ROOT;
+    state.historicalRoots = Array.from({length: capellaEra}, (_, i) => new Uint8Array(32).fill(i % 256));
+    state.historicalSummaries = Array.from({length: summaryCount}, (_, i) => ({
+      blockSummaryRoot: new Uint8Array(32).fill(1 + i),
+      stateSummaryRoot: new Uint8Array(32).fill(2 + i),
+    }));
+    return state;
+  }
+
+  it("should name the era that ends at the Capella fork by its historical root", () => {
+    const state = capellaState(capellaEra, 0);
+    assert.equal(
+      getShortEraRoot(state),
+      Buffer.from(state.historicalRoots[capellaEra - 1])
+        .subarray(0, 4)
+        .toString("hex")
+    );
+  });
+
+  it("should name the next era by its historical summary", () => {
+    const state = capellaState(capellaEra + 1, 1);
+    assert.equal(
+      getShortEraRoot(state),
+      Buffer.from(ssz.capella.HistoricalSummary.hashTreeRoot(state.historicalSummaries[0]))
+        .subarray(0, 4)
+        .toString("hex")
+    );
   });
 });

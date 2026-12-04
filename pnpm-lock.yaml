@@ -80,6 +80,9 @@ importers:
       '@lodestar/params':
         specifier: 'workspace:'
         version: link:packages/params
+      '@lodestar/spec-test-util':
+        specifier: workspace:^
+        version: link:packages/spec-test-util
       '@lodestar/state-transition':
         specifier: workspace:^
         version: link:packages/state-transition
@@ -150,8 +153,8 @@ importers:
   bindings:
     dependencies:
       '@chainsafe/zapi':
-        specifier: 4.5.0
-        version: 4.5.0
+        specifier: 5.0.0
+        version: 5.0.0
     devDependencies:
       '@chainsafe/benchmark':
         specifier: 2.1.0
@@ -389,9 +392,6 @@ importers:
       '@types/tmp':
         specifier: ^0.2.3
         version: 0.2.3
-      dotenv:
-        specifier: ^16.4.5
-        version: 16.4.5
       js-yaml:
         specifier: ^4.1.0
         version: 4.3.2
@@ -595,6 +595,10 @@ importers:
       '@lodestar/utils':
         specifier: workspace:^
         version: link:../utils
+    devDependencies:
+      '@lodestar/spec-test-util':
+        specifier: workspace:^
+        version: link:../spec-test-util
 
   packages/db:
     dependencies:
@@ -635,6 +639,10 @@ importers:
       '@lodestar/utils':
         specifier: workspace:^
         version: link:../utils
+    devDependencies:
+      '@lodestar/spec-test-util':
+        specifier: workspace:^
+        version: link:../spec-test-util
 
   packages/fork-choice:
     dependencies:
@@ -644,6 +652,9 @@ importers:
       '@lodestar/config':
         specifier: workspace:^
         version: link:../config
+      '@lodestar/native':
+        specifier: workspace:^
+        version: link:../../bindings
       '@lodestar/params':
         specifier: workspace:^
         version: link:../params
@@ -690,6 +701,9 @@ importers:
 
   packages/params:
     devDependencies:
+      '@lodestar/spec-test-util':
+        specifier: workspace:^
+        version: link:../spec-test-util
       '@types/js-yaml':
         specifier: ^4.0.5
         version: 4.0.5
@@ -760,9 +774,6 @@ importers:
       '@chainsafe/ssz':
         specifier: ^1.9.2
         version: 1.9.2
-      '@lodestar/types':
-        specifier: workspace:^
-        version: link:../types
       '@lodestar/utils':
         specifier: workspace:^
         version: link:../utils
@@ -1271,8 +1282,8 @@ packages:
   '@chainsafe/threads@1.11.3':
     resolution: {integrity: sha512-wTIHTOOJ3MMRFtnJJT6KJCuauyv8pgs79m5ipspyPjHdKM9HJnkeZcoo06G3qArx2xMvd6MqNj1TLfnh5iFvaQ==}
 
-  '@chainsafe/zapi@4.5.0':
-    resolution: {integrity: sha512-mElQsSjOupKibf07ywLS/62ZSpiY4BOrNhG/VsCip/bUuYFnnhOpuV3bm0LW6WK8BTrWzhftWh9jhRGcqQQenw==}
+  '@chainsafe/zapi@5.0.0':
+    resolution: {integrity: sha512-bZ+cAWu73KM/d5mC/c//0kEy/B7chCUfuszScifE6rpTaTNOycaH4nhlwO9MjaNdepHFeVIlFhoBTKXFkunNOA==}
     hasBin: true
 
   '@colors/colors@1.5.0':
@@ -6594,7 +6605,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@chainsafe/zapi@4.5.0': {}
+  '@chainsafe/zapi@5.0.0': {}
 
   '@colors/colors@1.5.0': {}
 
