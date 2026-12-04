@@ -64,6 +64,7 @@ export class SeenPayloadEnvelopeInput {
   private readonly metrics: Metrics | null;
   private readonly logger?: Logger;
   private payloadInputs = new Map<RootHex, PayloadEnvelopeInput>();
+  private readonly unvalidatedRoots = new Set<RootHex>();
   // Dedup concurrent DB reloads of the same root so callers share one reconstructed object.
   private readonly reloading = new Map<RootHex, Promise<PayloadEnvelopeInput | undefined>>();
 
@@ -127,9 +128,17 @@ export class SeenPayloadEnvelopeInput {
     });
   };
 
-  add(props: Omit<CreateFromBlockProps, "daOutOfRange">): PayloadEnvelopeInput {
+  /**
+   * Set `unvalidated` for a block of which only the proposer signature is verified, e.g. one retained for unknown
+   * parent sync. Such entries are evicted first when the cache is over its max size, until the block passes gossip
+   * validation or is imported. Adding an existing entry without `unvalidated` promotes it without replacing it.
+   */
+  add(props: Omit<CreateFromBlockProps, "daOutOfRange">, opts?: {unvalidated?: boolean}): PayloadEnvelopeInput {
     const existing = this.payloadInputs.get(props.blockRootHex);
     if (existing !== undefined) {
+      if (!opts?.unvalidated) {
+        this.unvalidatedRoots.delete(props.blockRootHex);
+      }
       this.logger?.verbose("SeenPayloadEnvelopeInput.add reused existing entry", {
         slot: existing.slot,
         root: props.blockRootHex,
@@ -139,6 +148,9 @@ export class SeenPayloadEnvelopeInput {
     const daOutOfRange = isDaOutOfRange(this.config, props.forkName, props.block.message.slot, this.clock.currentEpoch);
     const input = PayloadEnvelopeInput.createFromBlock({...props, daOutOfRange});
     this.payloadInputs.set(props.blockRootHex, input);
+    if (opts?.unvalidated) {
+      this.unvalidatedRoots.add(props.blockRootHex);
+    }
     this.metrics?.seenCache.payloadEnvelopeInput.created.inc({source: props.source});
     this.logger?.verbose("SeenPayloadEnvelopeInput.add created new entry", {
       slot: input.slot,
@@ -300,12 +312,25 @@ export class SeenPayloadEnvelopeInput {
 
   /**
    * Bound this cache to have at most MAX_PAYLOAD_ENVELOPE_INPUT_CACHE_SIZE items.
-   * Evicts by insertion order so a just-reloaded old-slot entry is not evicted right after.
+   * Evicts entries of unvalidated blocks that are not imported yet first, then the rest by insertion order so a
+   * just-reloaded old-slot entry is not evicted right after.
    * On unstable network, we may need to query an evicted item, UnknownBlockInput will recover
    * it from db via getOrReload() api. Runs after every single insert, so it evicts ~1 per call.
    */
   private pruneToMaxSize(): void {
     let evicted = 0;
+    for (const blockRootHex of this.unvalidatedRoots) {
+      if (this.payloadInputs.size <= MAX_PAYLOAD_ENVELOPE_INPUT_CACHE_SIZE) {
+        break;
+      }
+      const input = this.payloadInputs.get(blockRootHex);
+      if (input === undefined || this.forkChoice.hasBlockHex(blockRootHex)) {
+        this.unvalidatedRoots.delete(blockRootHex);
+        continue;
+      }
+      this.evictPayloadInput(input, "capUnvalidated");
+      evicted++;
+    }
     for (const input of this.payloadInputs.values()) {
       if (this.payloadInputs.size <= MAX_PAYLOAD_ENVELOPE_INPUT_CACHE_SIZE) {
         break;
@@ -331,5 +356,6 @@ export class SeenPayloadEnvelopeInput {
     });
     this.serializedCache.delete(payloadInput.getSerializedCacheKeys());
     this.payloadInputs.delete(payloadInput.blockRootHex);
+    this.unvalidatedRoots.delete(payloadInput.blockRootHex);
   }
 }
