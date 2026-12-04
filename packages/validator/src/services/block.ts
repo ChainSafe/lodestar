@@ -1,6 +1,12 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {BUILDER_INDEX_SELF_BUILD, ForkPostGloas, ForkPreGloas, isForkPostGloas} from "@lodestar/params";
+import {
+  BUILDER_INDEX_SELF_BUILD,
+  ForkPostGloas,
+  ForkPreGloas,
+  isForkPostBellatrix,
+  isForkPostGloas,
+} from "@lodestar/params";
 import {IClock} from "@lodestar/state-transition";
 import {
   BLSPubkey,
@@ -13,9 +19,19 @@ import {
   SignedBlindedBeaconBlock,
   SignedBlockContents,
   Slot,
+  bellatrix,
   isBlindedSignedBeaconBlock,
 } from "@lodestar/types";
-import {extendError, prettyBytes, prettyGweiToEth, prettyWeiToEth, toPubkeyHex, toRootHex} from "@lodestar/utils";
+import {
+  LodestarError,
+  extendError,
+  prettyBytes,
+  prettyGweiToEth,
+  prettyWeiToEth,
+  toHex,
+  toPubkeyHex,
+  toRootHex,
+} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
 import {PubkeyHex} from "../types.js";
 import {LoggerVc} from "../util/index.js";
@@ -277,6 +293,10 @@ export class BlockProposingService {
         `Block not produced as per desired builderSelection=${builderSelection} builderIndex=${builderIndex}`
       );
     }
+    if (strictFeeRecipientCheck && !isSelfBuild) {
+      const bidFeeRecipient = block.body.signedExecutionPayloadBid.message.feeRecipient;
+      assertFeeRecipient(feeRecipient, bidFeeRecipient, this.metrics?.blockProposingErrors);
+    }
     const beaconBlockRoot = this.config.getForkTypes(slot).BeaconBlock.hashTreeRoot(block);
     const blockRootHex = toRootHex(beaconBlockRoot);
 
@@ -330,6 +350,10 @@ export class BlockProposingService {
         const {executionPayloadEnvelope, kzgProofs, blobs} = blockOrContents as BlockContents<ForkPostGloas>;
 
         // Step 3: Sign and publish the envelope with blobs and KZG proofs
+        if (strictFeeRecipientCheck) {
+          const payloadFeeRecipient = executionPayloadEnvelope.payload.feeRecipient;
+          assertFeeRecipient(feeRecipient, payloadFeeRecipient, this.metrics?.payloadEnvelopeProposingErrors);
+        }
         const signedEnvelope = await this.validatorStore.signExecutionPayloadEnvelope(
           pubkey,
           executionPayloadEnvelope,
@@ -367,6 +391,9 @@ export class BlockProposingService {
         this.logger.debug("Retrieved execution payload envelope", debugLogCtx);
 
         // Step 3: Sign and publish the envelope, beacon node attaches blobs and KZG proofs from its cache
+        if (strictFeeRecipientCheck) {
+          assertFeeRecipient(feeRecipient, envelope.payload.feeRecipient, this.metrics?.payloadEnvelopeProposingErrors);
+        }
         const signedEnvelope = await this.validatorStore.signExecutionPayloadEnvelope(
           pubkey,
           envelope,
@@ -427,7 +454,7 @@ export class BlockProposingService {
   };
 
   private produceBlockWrapper = async (
-    _config: ChainForkConfig,
+    config: ChainForkConfig,
     slot: Slot,
     randaoReveal: BLSSignature,
     graffiti: string | undefined,
@@ -460,8 +487,25 @@ export class BlockProposingService {
       api: "produceBlockV3",
     };
 
-    return parseProduceBlockResponse({data: res.value(), ...meta}, debugLogCtx, builderSelection);
+    const result = parseProduceBlockResponse({data: res.value(), ...meta}, debugLogCtx, builderSelection);
+    if (strictFeeRecipientCheck && feeRecipient && isForkPostBellatrix(config.getForkName(slot))) {
+      if (!result.executionPayloadBlinded) {
+        const block = result.blockContents.block as bellatrix.BeaconBlock;
+        assertFeeRecipient(feeRecipient, block.body.executionPayload.feeRecipient);
+      } else if (result.executionPayloadSource !== ProducedBlockSource.builder) {
+        assertFeeRecipient(feeRecipient, result.block.body.executionPayloadHeader.feeRecipient);
+      }
+    }
+    return result;
   };
+}
+
+function assertFeeRecipient(expected: string, recipient: Uint8Array, errors?: Metrics["blockProposingErrors"]): void {
+  const actual = toHex(recipient);
+  if (actual !== expected.toLowerCase()) {
+    errors?.inc({error: "produce"});
+    throw new LodestarError({code: "FEE_RECIPIENT_MISMATCH", expected, actual});
+  }
 }
 
 function parseProduceBlockResponse(

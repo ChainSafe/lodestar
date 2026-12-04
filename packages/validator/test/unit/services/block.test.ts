@@ -1,12 +1,12 @@
 import {Mocked, afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
-import {createChainForkConfig} from "@lodestar/config";
+import {ChainForkConfig, createChainForkConfig} from "@lodestar/config";
 import {config as mainnetConfig} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
 import {BUILDER_INDEX_SELF_BUILD, ForkName} from "@lodestar/params";
 import {ProducedBlockSource, ssz} from "@lodestar/types";
-import {sleep} from "@lodestar/utils";
+import {fromHex, sleep} from "@lodestar/utils";
 import {BlockProposingService} from "../../../src/services/block.js";
 import {BlockDutiesService} from "../../../src/services/blockDuties.js";
 import {ChainHeaderTracker} from "../../../src/services/chainHeaderTracker.js";
@@ -223,6 +223,7 @@ describe("BlockDutiesService", () => {
     const signedBlock = ssz[fork].SignedBeaconBlock.defaultValue();
     signedBlock.message.body.signedExecutionPayloadBid.message.builderIndex = 1;
     const feeRecipient = "0xcccccccccccccccccccccccccccccccccccccccc";
+    signedBlock.message.body.signedExecutionPayloadBid.message.feeRecipient = fromHex(feeRecipient);
     validatorStore.signRandao.mockResolvedValue(signedBlock.message.body.randaoReveal);
     validatorStore.signBlock.mockResolvedValue(signedBlock);
     validatorStore.getBuilderSelectionParams.mockReturnValue({
@@ -352,4 +353,113 @@ describe("BlockDutiesService", () => {
       expect(api.beacon.publishBlockV2).toHaveBeenCalledTimes(published ? 1 : 0);
     }
   );
+
+  describe("strictFeeRecipientCheck", () => {
+    const feeRecipient = `0x${"CC".repeat(20)}`;
+    const otherFeeRecipient = `0x${"dd".repeat(20)}`;
+    const gloasConfig = createChainForkConfig({...mainnetConfig, GLOAS_FORK_EPOCH: 0});
+    const meta = {executionPayloadValue: 1n, consensusBlockValue: 1n};
+
+    beforeEach(() => {
+      validatorStore.signRandao.mockResolvedValue(ssz.phase0.BeaconBlockBody.defaultValue().randaoReveal);
+      validatorStore.getBuilderSelectionParams.mockReturnValue({
+        selection: routes.validator.BuilderSelection.MaxProfit,
+        boostFactor: 100n,
+      });
+      validatorStore.getBuilderMinBid.mockReturnValue(0n);
+      validatorStore.getResolvedBuilderEntries.mockReturnValue([]);
+      validatorStore.getFeeRecipient.mockReturnValue(feeRecipient);
+      validatorStore.strictFeeRecipientCheck.mockReturnValue(true);
+      api.beacon.publishBlockV2.mockResolvedValue(mockApiResponse({}));
+      api.beacon.publishBlindedBlockV2.mockResolvedValue(mockApiResponse({}));
+      api.beacon.publishExecutionPayloadEnvelope.mockResolvedValue(mockApiResponse({}));
+    });
+
+    async function propose(forkConfig: ChainForkConfig, blindedLocal = false, payloadLocal = false): Promise<void> {
+      const clock = new ClockMock();
+      const duties = new BlockDutiesService(forkConfig, loggerVc, api, clock, validatorStore, chainHeaderTracker, null);
+      const service = new BlockProposingService(forkConfig, loggerVc, api, clock, validatorStore, duties, null, {
+        broadcastValidation: routes.beacon.BroadcastValidation.consensus,
+        blindedLocal,
+        payloadLocal,
+      });
+      service["dutiesService"]["notifyBlockProductionFn"](1, [pubkeys[0]]);
+      await sleep(20, controller.signal);
+    }
+
+    it.each([
+      {source: ProducedBlockSource.engine, blinded: false, recipient: otherFeeRecipient, signed: false},
+      {source: ProducedBlockSource.engine, blinded: true, recipient: otherFeeRecipient, signed: false},
+      {source: ProducedBlockSource.builder, blinded: true, recipient: otherFeeRecipient, signed: true},
+      {source: ProducedBlockSource.engine, blinded: false, recipient: feeRecipient, signed: true},
+      {source: ProducedBlockSource.engine, blinded: true, recipient: feeRecipient, signed: true},
+    ])("pre-gloas source=$source blinded=$blinded signed=$signed", async ({source, blinded, recipient, signed}) => {
+      const block = ssz.bellatrix.BeaconBlock.defaultValue();
+      block.body.executionPayload.feeRecipient = fromHex(recipient);
+      const blindedBlock = ssz.bellatrix.BlindedBeaconBlock.defaultValue();
+      blindedBlock.body.executionPayloadHeader.feeRecipient = fromHex(recipient);
+      validatorStore.signBlock.mockResolvedValue(ssz.bellatrix.SignedBeaconBlock.defaultValue());
+      api.validator.produceBlockV3.mockResolvedValue(
+        mockApiResponse({
+          data: blinded ? blindedBlock : {block},
+          meta: {
+            ...meta,
+            version: ForkName.bellatrix,
+            executionPayloadBlinded: blinded,
+            executionPayloadSource: source,
+          },
+        })
+      );
+
+      await propose(createChainForkConfig({...mainnetConfig, ALTAIR_FORK_EPOCH: 0, BELLATRIX_FORK_EPOCH: 0}), blinded);
+
+      expect(validatorStore.signBlock).toHaveBeenCalledTimes(signed ? 1 : 0);
+    });
+
+    it("gloas builder bid paying another recipient is not signed", async () => {
+      const block = ssz.gloas.BeaconBlock.defaultValue();
+      block.body.signedExecutionPayloadBid.message.builderIndex = 1;
+      block.body.signedExecutionPayloadBid.message.feeRecipient = fromHex(otherFeeRecipient);
+      api.validator.produceBlockV4.mockResolvedValue(
+        mockApiResponse({data: block, meta: {...meta, version: ForkName.gloas, executionPayloadIncluded: false}})
+      );
+
+      await propose(gloasConfig);
+
+      expect(validatorStore.signBlock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {payloadLocal: false, recipient: otherFeeRecipient, envelopeSigned: false},
+      {payloadLocal: true, recipient: otherFeeRecipient, envelopeSigned: false},
+      {payloadLocal: false, recipient: feeRecipient, envelopeSigned: true},
+      {payloadLocal: true, recipient: feeRecipient, envelopeSigned: true},
+    ])(
+      "gloas self-build payloadLocal=$payloadLocal envelopeSigned=$envelopeSigned",
+      async ({payloadLocal, recipient, envelopeSigned}) => {
+        const block = ssz.gloas.BeaconBlock.defaultValue();
+        block.body.signedExecutionPayloadBid.message.builderIndex = BUILDER_INDEX_SELF_BUILD;
+        const executionPayloadEnvelope = ssz.gloas.ExecutionPayloadEnvelope.defaultValue();
+        executionPayloadEnvelope.payload.feeRecipient = fromHex(recipient);
+        validatorStore.signBlock.mockResolvedValue(ssz.gloas.SignedBeaconBlock.defaultValue());
+        validatorStore.signExecutionPayloadEnvelope.mockResolvedValue(
+          ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue()
+        );
+        api.validator.produceBlockV4.mockResolvedValue(
+          mockApiResponse({
+            data: payloadLocal ? block : {block, executionPayloadEnvelope, kzgProofs: [], blobs: []},
+            meta: {...meta, version: ForkName.gloas, executionPayloadIncluded: !payloadLocal},
+          })
+        );
+        api.validator.getExecutionPayloadEnvelope.mockResolvedValue(
+          mockApiResponse({data: executionPayloadEnvelope, meta: {version: ForkName.gloas}})
+        );
+
+        await propose(gloasConfig, false, payloadLocal);
+
+        expect(api.beacon.publishBlockV2).toHaveBeenCalledOnce();
+        expect(validatorStore.signExecutionPayloadEnvelope).toHaveBeenCalledTimes(envelopeSigned ? 1 : 0);
+      }
+    );
+  });
 });
