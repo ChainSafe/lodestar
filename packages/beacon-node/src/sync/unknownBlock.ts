@@ -1899,6 +1899,7 @@ export class BlockInputSync {
           this.scheduleRateLimitBackoffRetry();
         } else if (e instanceof RequestError) {
           switch (e.type.code) {
+            case RequestErrorCode.REQUEST_RATE_LIMITED:
             case RequestErrorCode.REQUEST_TIMEOUT:
               break;
             default:
@@ -2190,6 +2191,7 @@ export class BlockInputSync {
             this.scheduleRateLimitBackoffRetry();
           } else {
             switch (e.type.code) {
+              case RequestErrorCode.REQUEST_RATE_LIMITED:
               case RequestErrorCode.RESP_RATE_LIMITED:
               case RequestErrorCode.REQUEST_SELF_RATE_LIMITED:
               case RequestErrorCode.REQUEST_TIMEOUT:
