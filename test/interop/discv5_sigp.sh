@@ -399,8 +399,7 @@ scenario_dual() {
   check "sigp FINDNODE [0] returns the node's dual-stack record" [ "$answer" = "ok n=1 $zig_enr" ]
   # The node logs a routing change before it reads the next datagram, so the answer above
   # means the log already shows what the PING did. Until here the sigp node is its only peer.
-  known_failure "node keeps a verified dual-stack peer verified when it calls from its other address family" \
-    "RoutingTable.refreshEntry clears last_verified_ms when the endpoint moves" \
+  check "node keeps a verified dual-stack peer verified when it calls from its other address family" \
     [ "$(grep -c "routing .* verified=0" "$zig_log")" -eq "$unverified_before" ]
   check "node relays the dual-stack record unchanged to a requester of the family it is stored under" dual_record_relayed
   quiet
