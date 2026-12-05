@@ -812,10 +812,13 @@ export function getDefinitions(_config: ChainForkConfig): RouteDefinitions<Endpo
           params: {pubkey},
           body: {builder_boost_factor: builderBoostFactor.toString(10)},
         }),
-        parseReqJson: ({params: {pubkey}, body: {builder_boost_factor}}) => ({
-          pubkey,
-          builderBoostFactor: BigInt(builder_boost_factor),
-        }),
+        parseReqJson: ({params: {pubkey}, body: {builder_boost_factor}}) => {
+          const builderBoostFactor = BigInt(builder_boost_factor);
+          if (builderBoostFactor < 0n || builderBoostFactor > UINT64_MAX) {
+            throw Error(`Builder boost factor is not valid builderBoostFactor=${builderBoostFactor}`);
+          }
+          return {pubkey, builderBoostFactor};
+        },
         schema: {
           params: {pubkey: Schema.StringRequired},
           body: Schema.Object,
@@ -923,7 +926,7 @@ function parseGasLimit(gasLimitInput: string | number): number {
     throw Error("Not valid Gas Limit");
   }
   const gasLimit = Number(gasLimitInput);
-  if (Number.isNaN(gasLimit) || gasLimit === 0) {
+  if (!Number.isSafeInteger(gasLimit) || gasLimit <= 0) {
     throw Error(`Gas Limit is not valid gasLimit=${gasLimit}`);
   }
   return gasLimit;
