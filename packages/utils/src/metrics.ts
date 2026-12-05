@@ -40,38 +40,56 @@ export interface Counter<Labels extends LabelsGeneric = NoLabels> {
   inc: NoLabels extends Labels ? (value?: number) => void : (labels: Labels, value?: number) => void;
 }
 
-export type GaugeConfig<Labels extends LabelsGeneric> = {
-  name: string;
+type ForbiddenMetricTimeSuffix = "ms" | "msec" | "millis" | "milliseconds" | "sec" | "secs" | "minutes" | "hours";
+/** Rejects non-seconds time unit suffixes at compile time; time metrics must use `_seconds`. */
+export type ValidMetricName<Name extends string = string> = Name extends `${string}_${ForbiddenMetricTimeSuffix}`
+  ? never
+  : Name;
+
+export type GaugeConfig<Labels extends LabelsGeneric, Name extends string = string> = {
+  name: ValidMetricName<Name>;
   help: string;
 } & (NoLabels extends Labels ? {labelNames?: never} : {labelNames: NonEmptyArray<LabelKeys<Labels>>});
 
-export type HistogramConfig<Labels extends LabelsGeneric> = GaugeConfig<Labels> & {
+export type HistogramConfig<Labels extends LabelsGeneric, Name extends string = string> = GaugeConfig<Labels, Name> & {
   buckets: number[];
 };
 
-export type AvgMinMaxConfig<Labels extends LabelsGeneric> = GaugeConfig<Labels>;
+export type AvgMinMaxConfig<Labels extends LabelsGeneric, Name extends string = string> = GaugeConfig<Labels, Name>;
 
-export type CounterConfig<Labels extends LabelsGeneric> = GaugeConfig<Labels>;
+export type CounterConfig<Labels extends LabelsGeneric, Name extends string = string> = GaugeConfig<Labels, Name>;
 
-export type StaticConfig<Labels extends LabelsGeneric> = {
-  name: GaugeConfig<Labels>["name"];
-  help: GaugeConfig<Labels>["help"];
+export type StaticConfig<Labels extends LabelsGeneric, Name extends string = string> = {
+  name: GaugeConfig<Labels, Name>["name"];
+  help: GaugeConfig<Labels, Name>["help"];
   value: Record<LabelKeys<Labels>, string>;
 };
 
 export interface MetricsRegister {
-  gauge<Labels extends LabelsGeneric = NoLabels>(config: GaugeConfig<Labels>): Gauge<Labels>;
-  histogram<Labels extends LabelsGeneric = NoLabels>(config: HistogramConfig<Labels>): Histogram<Labels>;
-  counter<Labels extends LabelsGeneric = NoLabels>(config: CounterConfig<Labels>): Counter<Labels>;
+  gauge<Labels extends LabelsGeneric = NoLabels, Name extends string = string>(
+    config: GaugeConfig<Labels, Name>
+  ): Gauge<Labels>;
+  histogram<Labels extends LabelsGeneric = NoLabels, Name extends string = string>(
+    config: HistogramConfig<Labels, Name>
+  ): Histogram<Labels>;
+  counter<Labels extends LabelsGeneric = NoLabels, Name extends string = string>(
+    config: CounterConfig<Labels, Name>
+  ): Counter<Labels>;
 }
 
 export interface MetricsRegisterExtra extends MetricsRegister {
-  gauge<Labels extends LabelsGeneric = NoLabels>(config: GaugeConfig<Labels>): GaugeExtra<Labels>;
+  gauge<Labels extends LabelsGeneric = NoLabels, Name extends string = string>(
+    config: GaugeConfig<Labels, Name>
+  ): GaugeExtra<Labels>;
 }
 
 export interface MetricsRegisterCustom extends MetricsRegisterExtra {
-  avgMinMax<Labels extends LabelsGeneric = NoLabels>(config: AvgMinMaxConfig<Labels>): AvgMinMax<Labels>;
-  static<Labels extends LabelsGeneric = NoLabels>(config: StaticConfig<Labels>): void;
+  avgMinMax<Labels extends LabelsGeneric = NoLabels, Name extends string = string>(
+    config: AvgMinMaxConfig<Labels, Name>
+  ): AvgMinMax<Labels>;
+  static<Labels extends LabelsGeneric = NoLabels, Name extends string = string>(
+    config: StaticConfig<Labels, Name>
+  ): void;
 }
 
 export type EndTimer = () => number;

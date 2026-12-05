@@ -1,6 +1,6 @@
 import {DynamicProperty, MetricProperty, StaticProperty} from "./properties.js";
 import {Client} from "./service.js";
-import system from "./system.js";
+import {system} from "./system.js";
 import {ClientStats, JsonType, ProcessType} from "./types.js";
 
 // Definition of client stats based on specification

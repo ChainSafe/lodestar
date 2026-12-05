@@ -53,9 +53,9 @@
     }
   },
   "scripts": {
-    "prepare-mainnet": "zapi build --variant mainnet --optimize ReleaseSafe --zig-cwd .. --prefix bindings/zig-out",
-    "prepare-minimal": "zapi build --variant minimal --optimize ReleaseSafe --zig-cwd .. --prefix bindings/zig-out",
-    "prepare-gnosis": "zapi build --variant gnosis --optimize ReleaseSafe --zig-cwd .. --prefix bindings/zig-out",
+    "prepare-mainnet": "node scripts/build-preset.mjs mainnet",
+    "prepare-minimal": "node scripts/build-preset.mjs minimal",
+    "prepare-gnosis": "node scripts/build-preset.mjs gnosis",
     "lint": "biome check",
     "test": "NODE_OPTIONS='--expose-gc' vitest run",
     "benchmark": "NODE_OPTIONS='--import tsx' benchmark 'perf/**/*.test.ts' --isolate --config .benchrc.yaml --defaultBranch unstable",

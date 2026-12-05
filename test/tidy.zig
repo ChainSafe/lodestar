@@ -787,8 +787,7 @@ test "tidy" {
 
     if (errors.count > 0) {
         std.debug.print(
-            "\n{d} tidy violation(s). See AGENTS.md `Code style` and `Test file layout` " ++
-                "for the rules.\n",
+            "\n{d} tidy violation(s). See `test/tidy.zig` for the enforced rules.\n",
             .{errors.count},
         );
         return error.Untidy;
