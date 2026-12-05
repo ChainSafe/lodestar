@@ -65,6 +65,8 @@ const unimported_file_allowlist = [_][]const u8{
     // Narrow roots for running one subtree's tests without compiling the rest.
     "src/state_transition/block_test_root.zig",
     "src/state_transition/utils_test_root.zig",
+    // The root of the object `build.zig` links next to the leanVM archive.
+    "src/leanvm/allocator_fallback.zig",
 };
 
 /// Rule scoping.
