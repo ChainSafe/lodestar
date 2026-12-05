@@ -139,7 +139,6 @@ export async function getDataColumnSidecarsFromExecution(
   }
 
   // Publish columns if and only if subscribed to them
-
   const columnsToPublish = sampledColumns.filter(
     (columnSidecar) =>
       isGloasDataColumnSidecar(columnSidecar) ||
