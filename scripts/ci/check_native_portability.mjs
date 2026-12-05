@@ -11,6 +11,7 @@
 
 import {spawnSync} from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 
@@ -280,20 +281,52 @@ function getBinaryName(binaryFile) {
   return relativePath.replace(/\/[^/]*\.node$/, "");
 }
 
+/**
+ * The lines of a text file that the checks read. The disassembly of a large module does not fit
+ * a string, so it is read in pieces.
+ */
+function readCheckedLines(file) {
+  const fd = fs.openSync(file, "r");
+  const chunk = Buffer.alloc(1 << 20);
+  const kept = [];
+  let rest = "";
+  try {
+    for (;;) {
+      const bytesRead = fs.readSync(fd, chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      // objdump writes ASCII, so a chunk boundary never splits a character
+      const lines = (rest + chunk.toString("latin1", 0, bytesRead)).split("\n");
+      rest = lines.pop() ?? "";
+      for (const line of lines) {
+        if (/ymm|cpuid/.test(line) || vexInstructionPattern.test(line)) kept.push(line);
+      }
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (/ymm|cpuid/.test(rest) || vexInstructionPattern.test(rest)) kept.push(rest);
+  return kept.join("\n");
+}
+
 function disassemble(binaryFile) {
-  const result = spawnSync("objdump", ["-d", binaryFile], {
-    encoding: "utf8",
-    maxBuffer: 256 * 1024 * 1024,
-  });
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "objdump-"));
+  const outFile = path.join(outDir, "disassembly.txt");
+  const outFd = fs.openSync(outFile, "w");
+  try {
+    const result = spawnSync("objdump", ["-d", binaryFile], {stdio: ["ignore", outFd, "pipe"], encoding: "utf8"});
 
-  if (result.error !== undefined) {
-    return {disassembly: "", error: result.error.message};
-  }
-  if (result.status !== 0) {
-    return {disassembly: "", error: result.stderr.trim() || `objdump exited with status ${result.status}`};
-  }
+    if (result.error !== undefined) {
+      return {disassembly: "", error: result.error.message};
+    }
+    if (result.status !== 0) {
+      return {disassembly: "", error: result.stderr.trim() || `objdump exited with status ${result.status}`};
+    }
 
-  return {disassembly: result.stdout, error: null};
+    return {disassembly: readCheckedLines(outFile), error: null};
+  } finally {
+    fs.closeSync(outFd);
+    fs.rmSync(outDir, {recursive: true, force: true});
+  }
 }
 
 function checkCpuPortability(binaryFiles, disassembleBinary = disassemble) {
