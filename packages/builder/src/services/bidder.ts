@@ -19,6 +19,7 @@ export type PayloadAttributesEvent = routes.events.EventData[routes.events.Event
 export type BidderOptions = {
   /**
    * Point within the slot before the proposal slot at which the payload is retrieved and bid on, in basis points.
+   * Must not be before the payload attestation deadline, bids received earlier are ignored on gossip.
    * Payload attributes that can only be bid on later are bid on until the attestation deadline of the proposal slot
    */
   deadlineBps: number;
@@ -45,6 +46,11 @@ export type BidderModules = {
   signal: AbortSignal;
 };
 
+type ActiveBuild = {
+  slot: Slot;
+  parentBlockRoot: RootHex;
+};
+
 /**
  * Minimum time in milliseconds the execution client is given to build a payload. Applies to payload attributes that
  * can only be bid on close to or after the time the payload is retrieved at
@@ -59,7 +65,7 @@ export const MAX_PENDING_PAYLOAD_ATTRIBUTES = 16;
  * retrieves the payload at the deadline, prices it and publishes the signed bid.
  */
 export class Bidder {
-  private readonly activeBuilds = new Set<string>();
+  private readonly activeBuilds = new Map<string, ActiveBuild>();
   /**
    * Payload attributes of upcoming slots that could not be bid on yet, by build id. The dependent root of their
    * parent does not change, it is not resolved again as the head of the beacon node may be on another branch by then
@@ -85,18 +91,45 @@ export class Bidder {
     const parentBlockHash = toRootHex(data.parentBlockHash);
     const logCtx = {slot, parentBlockRoot, parentBlockHash};
 
+    // TODO: the beacon node emits payload attributes late in the slot, revisit to start the build earlier
+    const buildId = `${slot}:${parentBlockRoot}:${parentBlockHash}`;
+
+    // The beacon node emits payload attributes again if the parent payload variant it would build on changes.
+    // Bids are only propagated for the variant selected by fork choice, a bid on the other one is of no use.
+    // Done before known payload attributes are skipped, a variant that was already bid on can be selected again.
+    for (const [supersededBuildId, {slot: buildSlot, parentBlockRoot: buildParentBlockRoot}] of this.activeBuilds) {
+      if (supersededBuildId !== buildId && buildSlot === slot && buildParentBlockRoot === parentBlockRoot) {
+        logger.verbose("Parent payload variant changed, aborting superseded build", {...logCtx, supersededBuildId});
+        metrics?.bids.total.inc({result: BidResult.superseded});
+        this.activeBuilds.delete(supersededBuildId);
+        orchestrator.abort(supersededBuildId);
+      }
+    }
+    // Payload attributes of the other variant that wait for proposer preferences must not be bid on later either
+    for (const [pendingBuildId, {event: pendingEvent}] of this.pendingPayloadAttributes) {
+      const {proposalSlot, parentBlockRoot: pendingParentBlockRoot} = pendingEvent.data;
+      if (
+        pendingBuildId !== buildId &&
+        proposalSlot === slot &&
+        toRootHex(pendingParentBlockRoot) === parentBlockRoot
+      ) {
+        this.pendingPayloadAttributes.delete(pendingBuildId);
+      }
+    }
+
+    if (this.activeBuilds.has(buildId) || ledger.hasSubmitted(slot, parentBlockHash, parentBlockRoot)) {
+      return;
+    }
+
+    // Payload attributes that are emitted again can arrive too late to bid on, e.g. on a late PTC quorum.
+    // Only skipped after aborting the superseded build, it may still be retrieving its payload to bid on.
     if (this.getMsToGetPayload(slot) === null) {
       logger.debug("Ignoring payload attributes for slot that can no longer be bid on", logCtx);
       return;
     }
 
-    // TODO: the beacon node emits payload attributes once per slot, late in the slot and only for the parent
-    // payload variant it would build on, revisit to start the build earlier and to bid on both variants
-    const buildId = `${slot}:${parentBlockRoot}:${parentBlockHash}`;
-    if (this.activeBuilds.has(buildId) || ledger.hasSubmitted(slot, parentBlockHash, parentBlockRoot)) {
-      return;
-    }
-    this.activeBuilds.add(buildId);
+    const build: ActiveBuild = {slot, parentBlockRoot};
+    this.activeBuilds.set(buildId, build);
 
     try {
       // Heze bids require inclusion list bits which are not tracked yet
@@ -108,6 +141,12 @@ export class Bidder {
       const dependentRoot =
         this.pendingPayloadAttributes.get(buildId)?.dependentRoot ??
         (await this.getDependentRoot(parentBlockRoot, slot, logCtx));
+
+      // Superseded before the payload build was started, there is nothing to abort yet
+      if (this.activeBuilds.get(buildId) !== build) {
+        return;
+      }
+
       const proposerPreferences = proposerPreferencesTracker.get(slot, dependentRoot);
       if (proposerPreferences === null) {
         // Emitted once per parent, the proposer preferences can still arrive while the slot can be bid on
@@ -152,6 +191,10 @@ export class Bidder {
         },
         getPayloadAt: Date.now() + msToGetPayload,
       });
+      // The payload can be retrieved in the same moment the build is superseded
+      if (this.activeBuilds.get(buildId) !== build) {
+        return;
+      }
 
       // The beacon node only accepts a bid that builds on its head
       if (this.isSlotProposed(slot)) {
@@ -228,7 +271,7 @@ export class Bidder {
       const bid = createExecutionPayloadBid({
         slot,
         parentBlockRoot: data.parentBlockRoot,
-        prevRandao: data.payloadAttributes.prevRandao,
+        payloadAttributes: data.payloadAttributes,
         builderIndex: this.modules.builderIndex,
         feeRecipient,
         value,
@@ -254,7 +297,10 @@ export class Bidder {
         logger.error("Failed to bid", logCtx, e as Error);
       }
     } finally {
-      this.activeBuilds.delete(buildId);
+      // A superseded build may already be replaced by a new build with the same ID
+      if (this.activeBuilds.get(buildId) === build) {
+        this.activeBuilds.delete(buildId);
+      }
     }
   }
 
