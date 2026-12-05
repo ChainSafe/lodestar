@@ -854,7 +854,7 @@ export class NativeForkChoice implements IForkChoice {
       block.body.proposerSlashings.length === 0 &&
       block.body.attesterSlashings.length === 0 &&
       parentBlock.unrealizedJustifiedEpoch === blockEpoch &&
-      parentBlock.unrealizedFinalizedEpoch + 1 >= blockEpoch
+      parentBlock.unrealizedFinalizedEpoch + 1 === blockEpoch
     ) {
       unrealizedJustifiedCheckpoint = {
         epoch: parentBlock.unrealizedJustifiedEpoch,
