@@ -193,7 +193,7 @@ describe("options / beaconNodeOptions", () => {
         archiveMode: ArchiveMode.Frequency,
         graffitiAppend: false,
         nHistoricalStatesFileDataStore: true,
-        nativeStateTransition: false,
+        nativeStateTransition: true,
         nativeForkChoice: false,
         maxBlockStates: 100,
         maxCPStateEpochsInMemory: 100,

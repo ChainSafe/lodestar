@@ -1,7 +1,7 @@
 import {CompactMultiProof} from "@chainsafe/persistent-merkle-tree";
 import {BitArray, ByteViews} from "@chainsafe/ssz";
 import type {BeaconConfig} from "@lodestar/config";
-import {ForkName, ForkPostElectra, ForkSeq} from "@lodestar/params";
+import {ForkName, ForkPostElectra, ForkPostGloas, ForkSeq} from "@lodestar/params";
 import {
   BeaconBlock,
   BeaconState,
@@ -27,14 +27,13 @@ import {
   isBlindedBeaconBlock,
   phase0,
   rewards,
-  ssz,
   sszTypesFor,
 } from "@lodestar/types";
 import {Checkpoint, Fork} from "@lodestar/types/phase0";
 import {VoluntaryExitValidity} from "../block/processVoluntaryExit.js";
 import {EffectiveBalanceIncrements} from "../cache/effectiveBalanceIncrements.js";
 import {RewardCache} from "../cache/rewardCache.js";
-import {SyncCommitteeCache} from "../cache/syncCommitteeCache.js";
+import {SyncCommitteeCache, SyncCommitteeCacheEmpty} from "../cache/syncCommitteeCache.js";
 import {EMPTY_SIGNATURE} from "../constants/constants.js";
 import {SyncCommitteeWitness} from "../lightClient/types.js";
 import {StateTransitionModules, StateTransitionOpts} from "../stateTransition.js";
@@ -732,7 +731,9 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
 
   get currentSyncCommitteeIndexed(): SyncCommitteeCache {
     if (this.cachedCurrentSyncCommitteeIndexed === null) {
-      this.cachedCurrentSyncCommitteeIndexed = this.binding.currentSyncCommitteeIndexed;
+      // A pq state has no sync committee
+      this.cachedCurrentSyncCommitteeIndexed =
+        this.forkName === ForkName.pq ? new SyncCommitteeCacheEmpty() : this.binding.currentSyncCommitteeIndexed;
     }
     return this.cachedCurrentSyncCommitteeIndexed;
   }
@@ -970,8 +971,8 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
     return this.binding.getPayloadTimelinessCommittee(slot);
   }
 
-  getAggregationCommittee(_slot: Slot, _index: CommitteeIndex): ValidatorIndex[] {
-    throw new Error("The native state view does not support pq");
+  getAggregationCommittee(slot: Slot, index: CommitteeIndex): ValidatorIndex[] {
+    return Array.from(this.binding.getAggregationCommittee(slot, index));
   }
 
   getIndicesInPayloadTimelinessCommittee(validatorIndex: ValidatorIndex, slot: Slot): number[] {
@@ -979,7 +980,7 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   }
 
   withParentPayloadApplied(executionRequests: gloas.ExecutionRequests): IBeaconStateViewGloas {
-    const bytes = ssz.gloas.ExecutionRequests.serialize(executionRequests);
+    const bytes = sszTypesFor(this.forkName as ForkPostGloas).ExecutionRequests.serialize(executionRequests);
     const state = new NativeBeaconStateView(this.config, this.binding.withParentPayloadApplied(bytes));
     if (!isStatePostGloas(state)) {
       state.release();
