@@ -26,28 +26,34 @@ pub fn decreaseBalance(comptime fork: ForkSeq, state: *BeaconState(fork), index:
 pub fn getEffectiveBalanceIncrementsZeroInactive(allocator: Allocator, cached_state: *CachedBeaconState) !EffectiveBalanceIncrements {
     const active_indices = cached_state.epoch_cache.getCurrentShuffling().active_indices;
 
-    var validators_view = try cached_state.state.validators();
-    try validators_view.commit();
-    const validator_count = try validators_view.length();
-    var validators_it = validators_view.iteratorReadonly(0);
+    // The validators of a pq state have a type of their own, so each fork reads its own list.
+    switch (cached_state.state.*) {
+        inline else => |state| {
+            var validators_view = try state.getReadonly("validators");
+            try validators_view.commit();
+            const validator_count = try validators_view.length();
+            var validators_it = validators_view.iteratorReadonly(0);
 
-    const effective_balance_increments = cached_state.epoch_cache.getEffectiveBalanceIncrements();
-    var effective_balance_increments_zero_inactive = try EffectiveBalanceIncrements.initCapacity(allocator, validator_count);
-    effective_balance_increments_zero_inactive.appendSliceAssumeCapacity(effective_balance_increments.items[0..validator_count]);
+            const effective_balance_increments = cached_state.epoch_cache.getEffectiveBalanceIncrements();
+            var effective_balance_increments_zero_inactive = try EffectiveBalanceIncrements.initCapacity(allocator, validator_count);
+            errdefer effective_balance_increments_zero_inactive.deinit(allocator);
+            effective_balance_increments_zero_inactive.appendSliceAssumeCapacity(effective_balance_increments.items[0..validator_count]);
 
-    var j: usize = 0;
-    for (0..validator_count) |i| {
-        const validator = try validators_it.nextValuePtr();
-        const slashed = validator.slashed;
-        if (j < active_indices.len and i == active_indices[j]) {
-            j += 1;
-            if (slashed) {
-                effective_balance_increments_zero_inactive.items[i] = 0;
+            var j: usize = 0;
+            for (0..validator_count) |i| {
+                const validator = try validators_it.nextValuePtr();
+                const slashed = validator.slashed;
+                if (j < active_indices.len and i == active_indices[j]) {
+                    j += 1;
+                    if (slashed) {
+                        effective_balance_increments_zero_inactive.items[i] = 0;
+                    }
+                } else {
+                    effective_balance_increments_zero_inactive.items[i] = 0;
+                }
             }
-        } else {
-            effective_balance_increments_zero_inactive.items[i] = 0;
-        }
-    }
 
-    return effective_balance_increments_zero_inactive;
+            return effective_balance_increments_zero_inactive;
+        },
+    }
 }

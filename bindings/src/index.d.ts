@@ -329,7 +329,9 @@ export declare class BeaconStateView {
   getPayloadTimelinessCommittee(slot: number): Uint32Array;
   getInclusionListCommittee(slot: number): Uint32Array;
   getIndicesInPayloadTimelinessCommittee(validatorIndex: number, slot: number): number[];
-  /** Clone this view and apply serialized Gloas ExecutionRequests from the full parent. */
+  /** From pq: the aggregators of the beacon committee at `slot` for `index`. */
+  getAggregationCommittee(slot: number, index: number): Uint32Array;
+  /** Clone this view and apply the serialized ExecutionRequests of the state's fork from the full parent. */
   withParentPayloadApplied(executionRequestsBytes: Uint8Array): BeaconStateView;
 
   getShufflingAtEpoch(epoch: number): EpochShuffling;
