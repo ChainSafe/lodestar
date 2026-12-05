@@ -15,9 +15,9 @@ import {Logger, toRootHex} from "@lodestar/utils";
 import {IClock} from "../../util/clock.js";
 
 export const PUSH_PEERS = 2;
-export const PUSH_PHASE_MS = 250;
+export const PUSH_PHASE_MS = 0;
 export const ANNOUNCE_INTERVAL_MS = 50;
-export const REQUEST_DELAY_MS = 100;
+export const REQUEST_DELAY_MS = 0;
 export const REQUEST_TIMEOUT_MS = 500;
 export const REQUEST_TIMEOUT_PER_BYTE_US = 16;
 export const TICK_INTERVAL_MS = 50;
