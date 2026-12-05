@@ -49,7 +49,7 @@ const syncnetsZero = BitArray.fromBitLen(SYNC_COMMITTEE_SUBNET_COUNT);
 
 type SubnetDiscvQuery = {subnet: SubnetID; toSlot: number; maxPeersToDiscover: number};
 
-export type RequestedSubnetWithPeerCount = RequestedSubnet & {peerCount: number};
+export type RequestedSubnetWithSubscribers = RequestedSubnet & {subscribers: ReadonlySet<string>};
 
 /**
  * A map of das custody group index to maxPeersToDiscover
@@ -101,8 +101,6 @@ type PeerInfo = {
   direct: boolean;
   direction: MessageStreamDirection | null;
   statusScore: StatusScore;
-  attnets: phase0.AttestationSubnets;
-  syncnets: altair.SyncSubnets;
   samplingGroups: CustodyIndex[];
   attnetsTrueBitIndices: number[];
   syncnetsTrueBitIndices: number[];
@@ -149,8 +147,8 @@ export function prioritizePeers(
     samplingGroups: CustodyIndex[] | null;
     score: number;
   }[],
-  activeAttnets: RequestedSubnetWithPeerCount[],
-  activeSyncnets: RequestedSubnetWithPeerCount[],
+  activeAttnets: RequestedSubnetWithSubscribers[],
+  activeSyncnets: RequestedSubnetWithSubscribers[],
   samplingGroups: CustodyIndex[] | undefined,
   opts: PrioritizePeersOpts,
   config: ChainConfig,
@@ -174,11 +172,9 @@ export function prioritizePeers(
       direct: peer.direct ?? false,
       direction: peer.direction,
       statusScore: computeStatusScore(opts.status, peer.status, opts),
-      attnets: peer.attnets ?? attnetsZero,
-      syncnets: peer.syncnets ?? syncnetsZero,
       samplingGroups: peer.samplingGroups ?? [],
-      attnetsTrueBitIndices: peer.attnets?.getTrueBitIndexes() ?? [],
-      syncnetsTrueBitIndices: peer.syncnets?.getTrueBitIndexes() ?? [],
+      attnetsTrueBitIndices: getSubnetIndices(peer.id, peer.attnets ?? attnetsZero, activeAttnets),
+      syncnetsTrueBitIndices: getSubnetIndices(peer.id, peer.syncnets ?? syncnetsZero, activeSyncnets),
       score: peer.score,
     })
   );
@@ -230,14 +226,25 @@ export function prioritizePeers(
   };
 }
 
+/** For active duties, use the current gossip topic subscriptions in place of long-lived metadata. */
+function getSubnetIndices(peerId: PeerId, advertised: BitArray, active: RequestedSubnetWithSubscribers[]): number[] {
+  if (active.length === 0) return advertised.getTrueBitIndexes();
+  const subnets = advertised.clone();
+  const id = peerId.toString();
+  for (const {subnet, subscribers} of active) {
+    subnets.set(subnet, subscribers.has(id));
+  }
+  return subnets.getTrueBitIndexes();
+}
+
 /**
  * If more peers are needed in attnets and syncnets and column subnets, create SubnetDiscvQuery for each subnet
  * pre-fulu samplingGroups is not used and this function returns empty custodyGroupQueries
  */
 function requestSubnetPeers(
   connectedPeers: PeerInfo[],
-  activeAttnets: RequestedSubnetWithPeerCount[],
-  activeSyncnets: RequestedSubnetWithPeerCount[],
+  activeAttnets: RequestedSubnetWithSubscribers[],
+  activeSyncnets: RequestedSubnetWithSubscribers[],
   ourSamplingGroups: CustodyIndex[] | undefined,
   opts: PrioritizePeersOpts,
   config: ChainConfig,
@@ -268,7 +275,8 @@ function requestSubnetPeers(
       dutiesByPeer.set(peer, dutyCount);
     }
 
-    for (const {subnet, toSlot, peerCount} of activeAttnets) {
+    for (const {subnet, toSlot, subscribers} of activeAttnets) {
+      const peerCount = subscribers.size;
       metrics?.peerManager.peersPerActiveSubnet.observe({type: SubnetType.attnets}, peerCount);
       if (peerCount < targetSubnetPeers) {
         // We need more peers
@@ -290,7 +298,8 @@ function requestSubnetPeers(
       dutiesByPeer.set(peer, dutyCount);
     }
 
-    for (const {subnet, toSlot, peerCount} of activeSyncnets) {
+    for (const {subnet, toSlot, subscribers} of activeSyncnets) {
+      const peerCount = subscribers.size;
       metrics?.peerManager.peersPerActiveSubnet.observe({type: SubnetType.syncnets}, peerCount);
       if (peerCount < targetSubnetPeers) {
         // We need more peers
@@ -361,39 +370,20 @@ function pruneExcessPeers(
     }
   }
 
-  let outboundPeersEligibleForPruning = 0;
+  // All pruning stages share these candidates. Direct peers count toward the outbound minimum.
+  const candidates = new Set<PeerInfo>();
+  for (const peer of sortPeersToPrune(connectedPeers, dutiesByPeer)) {
+    if (peer.direct) continue;
+    if (peer.direction === "outbound") {
+      if (outboundPeers <= outboundPeersTarget) continue;
+      outboundPeers--;
+    }
+    candidates.add(peer);
+  }
 
-  const sortedPeers = sortPeersToPrune(connectedPeers, dutiesByPeer);
-
-  const peersEligibleForPruning = sortedPeers
-    // Then, iterate from highest score to lowest doing a manual filter for duties and outbound ratio
-    .filter((peer) => {
-      // Direct peers are pinned by the operator, they count towards all targets but are never pruned
-      if (peer.direct) {
-        return false;
-      }
-
-      // Peers with duties are not eligible for pruning
-      if ((dutiesByPeer.get(peer) ?? 0) > 0) {
-        return false;
-      }
-
-      // Peers far ahead when we're starved for data are not eligible for pruning
-      if (opts.starved && peer.statusScore === StatusScore.FAR_AHEAD) {
-        return false;
-      }
-
-      // outbound peers up to OUTBOUND_PEER_RATIO sorted by highest score and not eligible for pruning
-      if (peer.direction === "outbound") {
-        if (outboundPeers - outboundPeersEligibleForPruning > outboundPeersTarget) {
-          outboundPeersEligibleForPruning++;
-        } else {
-          return false;
-        }
-      }
-
-      return true;
-    });
+  const peersEligibleForPruning = Array.from(candidates).filter(
+    (peer) => (dutiesByPeer.get(peer) ?? 0) === 0 && !(opts.starved && peer.statusScore === StatusScore.FAR_AHEAD)
+  );
 
   let peersToDisconnectCount = 0;
   const noLongLivedSubnetPeersToDisconnect: PeerId[] = [];
@@ -466,6 +456,7 @@ function pruneExcessPeers(
         subnetToPeers,
         syncCommitteePeerCount,
         peersOnMostGroupedSubnet,
+        candidates,
         targetSubnetPeers,
         activeAttnets
       );
@@ -489,19 +480,14 @@ function pruneExcessPeers(
 
     peersToDisconnect.set(ExcessPeerDisconnectReason.TOO_GROUPED_SUBNET, tooGroupedPeersToDisconnect);
 
-    // 4. Ensure to always to prune to target peers
-    // In rare case, all peers may have duties and good score but very low long lived subnet,
-    // and not too grouped to any subnets, we need to always disconnect peers until it reaches targetPeers
-    // because we want to keep improving peers (long lived subnets + score)
-    // otherwise we'll not able to accept new peer connection to consider better peers
-    // see https://github.com/ChainSafe/lodestar/issues/5198
+    // 4. Prune remaining candidates even if they have duties, to leave room for new connections.
+    // See https://github.com/ChainSafe/lodestar/issues/5198
     const remainingPeersToDisconnect: PeerId[] = [];
-    for (const {id, direct} of sortedPeers) {
+    for (const {id} of candidates) {
       if (peersToDisconnectCount >= peersToDisconnectTarget) {
         break;
       }
       if (
-        direct ||
         noLongLivedSubnetPeersToDisconnect.includes(id) ||
         badScorePeersToDisconnect.includes(id) ||
         tooGroupedPeersToDisconnect.includes(id)
@@ -571,13 +557,14 @@ function findPeerToRemove(
   subnetToPeers: Map<number, PeerInfo[]>,
   syncCommitteePeerCount: Map<number, number>,
   peersOnMostGroupedSubnet: PeerInfo[],
+  candidates: ReadonlySet<PeerInfo>,
   targetSubnetPeers: number,
   activeAttnets: RequestedSubnet[]
 ): PeerInfo | null {
   const peersOnSubnet = sortBy(peersOnMostGroupedSubnet, (peer) => peer.attnetsTrueBitIndices.length);
   let removedPeer: PeerInfo | null = null;
   for (const candidatePeer of peersOnSubnet) {
-    if (candidatePeer.direct) {
+    if (!candidates.has(candidatePeer)) {
       continue;
     }
 
