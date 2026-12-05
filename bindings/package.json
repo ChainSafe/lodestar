@@ -50,6 +50,10 @@
     "./execution-block-hash": {
       "types": "./src/execution-block-hash.d.ts",
       "import": "./src/execution-block-hash.js"
+    },
+    "./leanvm": {
+      "types": "./src/leanvm.d.ts",
+      "import": "./src/leanvm.js"
     }
   },
   "scripts": {
