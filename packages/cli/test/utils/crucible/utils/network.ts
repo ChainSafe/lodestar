@@ -153,7 +153,10 @@ export async function fetchBlock(
   {tries, delay, slot, signal}: {slot: number; tries: number; delay: number; signal?: AbortSignal}
 ): Promise<SignedBeaconBlock | undefined> {
   for (let i = 0; i < tries; i++) {
-    const res = await node.beacon.api.beacon.getBlockV2({blockId: slot});
+    if (signal?.aborted) {
+      return;
+    }
+    const res = await node.beacon.api.beacon.getBlockV2({blockId: slot}, {signal});
     if (!res.ok) {
       await sleep(delay, signal);
       continue;
