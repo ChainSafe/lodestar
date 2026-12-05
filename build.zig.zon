@@ -260,7 +260,7 @@
         },
         .era = .{
             .root_source_file = "src/era/root.zig",
-            .imports = .{ .consensus_types, .config, .fork_types, .preset, .state_transition, .snappy, .persistent_merkle_tree },
+            .imports = .{ .consensus_types, .config, .fork_types, .preset, .snappy, .persistent_merkle_tree },
         },
         .fork_choice = .{
             .root_source_file = "src/fork_choice/root.zig",

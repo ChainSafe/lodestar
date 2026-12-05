@@ -3,8 +3,8 @@ import {createBeaconConfig, defaultChainConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {FAR_FUTURE_EPOCH, ForkName, ForkSeq, MAX_EFFECTIVE_BALANCE, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {ssz} from "@lodestar/types";
-import {DataAvailabilityStatus, ExecutionPayloadStatus} from "../../../src/index.js";
+import {gloas, ssz} from "@lodestar/types";
+import {DataAvailabilityStatus, ExecutionPayloadStatus, SyncCommitteeCacheEmpty} from "../../../src/index.js";
 import type {StateTransitionOpts} from "../../../src/stateTransition.js";
 import {BeaconStateView} from "../../../src/stateView/beaconStateView.js";
 import {computeNewStateRootStateTransitionOpts} from "../../../src/stateView/computeNewStateRoot.js";
@@ -94,6 +94,7 @@ describe("NativeBeaconStateView", () => {
     requests.builderExits.push(ssz.gloas.BuilderExitRequest.defaultValue());
     const postBinding = {forkName: "gloas", release: vi.fn()} as unknown as IBeaconStateViewNative;
     const binding = {
+      forkName: "gloas",
       withParentPayloadApplied: vi.fn(() => postBinding),
       release: vi.fn(),
     } as unknown as IBeaconStateViewNative;
@@ -104,6 +105,35 @@ describe("NativeBeaconStateView", () => {
     post.release();
     expect(postBinding.release).toHaveBeenCalledOnce();
     expect(binding.release).not.toHaveBeenCalled();
+  });
+
+  it("serializes the parent requests of a pq state with the pq type", () => {
+    const requests = ssz.pq.ExecutionRequests.defaultValue();
+    requests.validatorPreregistrations.push(ssz.pq.ValidatorPreregistrationRequest.defaultValue());
+    const postBinding = {forkName: "pq", release: vi.fn()} as unknown as IBeaconStateViewNative;
+    const binding = {
+      forkName: "pq",
+      withParentPayloadApplied: vi.fn(() => postBinding),
+    } as unknown as IBeaconStateViewNative;
+    const view = new NativeBeaconStateView(config, binding);
+    view.withParentPayloadApplied(requests as unknown as gloas.ExecutionRequests).release();
+    const [bytes] = vi.mocked(binding.withParentPayloadApplied).mock.calls[0];
+    expect(ssz.pq.ExecutionRequests.deserialize(bytes)).toEqual(requests);
+  });
+
+  it("gives a pq state its aggregation committees and an empty sync committee", () => {
+    const binding = {
+      forkName: "pq",
+      getAggregationCommittee: vi.fn(() => Uint32Array.from([5, 1, 9])),
+      get currentSyncCommitteeIndexed(): never {
+        throw Error("Sync committee not available");
+      },
+    } as unknown as IBeaconStateViewNative;
+    const view = new NativeBeaconStateView(config, binding);
+
+    expect(view.getAggregationCommittee(12, 1)).toEqual([5, 1, 9]);
+    expect(binding.getAggregationCommittee).toHaveBeenCalledWith(12, 1);
+    expect(view.currentSyncCommitteeIndexed).toBeInstanceOf(SyncCommitteeCacheEmpty);
   });
 
   it("caches forwarded properties so the binding is hit once", () => {

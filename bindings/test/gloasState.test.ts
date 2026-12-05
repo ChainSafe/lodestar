@@ -150,6 +150,7 @@ describe("Gloas native state view", () => {
         value.ptcWindow.slice(slotsPerEpoch, slotsPerEpoch * 2)
       );
       expect(() => state.getPayloadTimelinessCommittee(state.slot - slotsPerEpoch * 2)).toThrow("EpochOutOfRange");
+      expect(() => state.getAggregationCommittee(state.slot, 0)).toThrow("InvalidAtFork");
       expect(() => state.getEpochPTCs(state.epoch - 1)).toThrow("EpochOutOfRange");
       expect(() => state.getBuilder(-1)).toThrow("InvalidBuilderIndex");
       expect(() => state.canBuilderCoverBid(0, Number.MAX_SAFE_INTEGER + 1)).toThrow("InvalidBidAmount");

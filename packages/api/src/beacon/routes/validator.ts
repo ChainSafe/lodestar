@@ -1,4 +1,4 @@
-import {ByteListType, ContainerType, Type, ValueOf} from "@chainsafe/ssz";
+import {ByteListType, ContainerType, Type, ValueOf, ValueOfFields} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
 import {
   ForkBls,
@@ -127,7 +127,18 @@ export type ProduceBlockV4Meta = ValueOf<typeof ProduceBlockV4MetaType> & {
   builderUrl?: string;
 };
 
-export const AttesterDutyType = new ContainerType(
+/**
+ * `is_aggregator` and `aggregator_position` are not in the beacon API of the forks before pq, so a
+ * beacon node of another client does not send them: a duty without them names no aggregator.
+ */
+class AttesterDutyContainerType<Fields extends Record<string, Type<unknown>>> extends ContainerType<Fields> {
+  fromJson(json: unknown): ValueOfFields<Fields> {
+    if (typeof json !== "object" || json === null) return super.fromJson(json);
+    return super.fromJson({is_aggregator: false, aggregator_position: "0", ...json});
+  }
+}
+
+export const AttesterDutyType = new AttesterDutyContainerType(
   {
     /** The validator's public key, uniquely identifying them */
     pubkey: ApiPubkey,
