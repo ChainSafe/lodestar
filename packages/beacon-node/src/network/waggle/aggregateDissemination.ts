@@ -14,6 +14,7 @@ import {Slot, pq, ssz} from "@lodestar/types";
 import {Logger, toRootHex} from "@lodestar/utils";
 import {IClock} from "../../util/clock.js";
 
+export const PUSH_PEERS = 2;
 export const PUSH_PHASE_MS = 250;
 export const ANNOUNCE_INTERVAL_MS = 50;
 export const REQUEST_DELAY_MS = 100;
@@ -21,7 +22,7 @@ export const REQUEST_TIMEOUT_MS = 500;
 export const REQUEST_TIMEOUT_PER_BYTE_US = 16;
 export const TICK_INTERVAL_MS = 50;
 
-/** A request not answered within this is re-advertised, sized for the largest chunk */
+/** How long a requested chunk is waited for before it is requested again, sized for the largest chunk */
 export function requestRefreshMs(): number {
   return REQUEST_TIMEOUT_MS + Math.ceil((REQUEST_TIMEOUT_PER_BYTE_US * MAX_PROOF_CHUNK_SIZE) / 1000);
 }
@@ -47,17 +48,27 @@ export type HeaderVerdict = {valid: boolean; reject: boolean};
 export interface AggregateDisseminationCallbacks {
   validateHeader(key: AggregateKey, headerBytes: Uint8Array, from: string): void;
   onCompleted(key: AggregateKey, headerBytes: Uint8Array, proofBytes: Uint8Array, from: string): void;
-  publish(objectId: Uint8Array): void;
-  advertise(objectId: Uint8Array, fanout?: number): void;
+  /** Offer every peer the chunk `getPieces` has for it, again and again until none is left to send */
+  push(objectId: Uint8Array): void;
+  /** Send every peer the metadata `getMetadata` has for it, if it differs from what the peer was last sent */
+  advertise(objectId: Uint8Array): void;
   forget(objectId: Uint8Array): void;
+  /** The peer sent data that cannot come from an honest node */
+  penalize(peer: string, reason: string): void;
 }
 
 type PeerAggregateState = {
+  /** Chunks the peer announced in its `have` */
+  announced: boolean[];
+  /** Chunks the peer is known to hold: those it announced, sent to us, or got from us */
   have: boolean[];
   sentChunks: Set<number>;
   sentHeader: boolean;
   receivedChunks: Set<number>;
+  /** Chunks the peer asked us for and has not got yet */
   request: boolean[];
+  /** The one chunk we asked the peer for and wait on */
+  requested: {index: number; atMs: number} | null;
 };
 
 type TrackedAggregate = {
@@ -65,15 +76,21 @@ type TrackedAggregate = {
   objectId: Uint8Array;
   signedHeader: pq.SignedAggregateHeader | null;
   headerStatus: "none" | "pending" | "valid" | "invalid";
+  headerFrom: string | null;
   chunks: Array<pq.ProofChunk | null>;
   chunkCount: number;
+  /** How many peers each chunk was pushed to */
+  pushCount: number[];
+  /** The `have` peers are told, which follows `chunks` once every `ANNOUNCE_INTERVAL_MS` */
+  announcedHave: boolean[];
+  announcedCount: number;
   peers: Map<string, PeerAggregateState>;
   pendingPieces: Array<{piece: pq.AggregatePiece; from: string}>;
   firstChunkValidAtMs: number | null;
   publishedLocally: boolean;
   completed: boolean;
   invalid: boolean;
-  announceDirty: boolean;
+  moreToServe: boolean;
   announceAtMs: number;
   requestAtMs: number;
   expiresAtMs: number;
@@ -82,15 +99,19 @@ type TrackedAggregate = {
 type ChunkOutcome = "gained" | "duplicate" | "invalid";
 
 /**
- * The WOOF aggregate engine of one waggle topic, one per fork digest:
- * https://notes.ethereum.org/9UKySJrWQSiChqHlPDlLwg
+ * The WOOF aggregate engine of one waggle topic, one per fork digest (EIP-8529).
  *
  * Tracks each aggregate from the first valid message about it. The header travels with the first
  * chunk a peer gets and is checked out of band before any of its chunks count; chunks verify
- * individually against the signed `proofChunksRoot`. Chunks are pushed for `PUSH_PHASE_MS` after
- * the first one, then only announced through the metadata bitmaps and served on request. A node
- * holding no chunk still advertises an empty `have` with its wants, which is how a first chunk is
- * requested.
+ * individually against the signed `proofChunksRoot`.
+ *
+ * - Push: each chunk goes to `PUSH_PEERS` peers that are not known to hold it. The aggregator
+ *   pushes all of its chunks, every other node only those it gets within `PUSH_PHASE_MS` of the
+ *   first one.
+ * - Announce: every peer is told our `have`, at most once per `ANNOUNCE_INTERVAL_MS`.
+ * - Request: each peer is asked for one chunk at a time among those it announced, the chunk the
+ *   fewest peers announced first, and never a chunk another peer is being asked for.
+ * - Serve: a chunk a peer asked for is sent unless the peer got it from us before.
  */
 export class AggregateDissemination {
   private readonly config: BeaconConfig;
@@ -138,9 +159,9 @@ export class AggregateDissemination {
       }
     }
     aggregate.completed = true;
-    aggregate.announceDirty = true;
+    this.announceNow(aggregate);
 
-    this.callbacks.publish(aggregate.objectId);
+    this.callbacks.push(aggregate.objectId);
   }
 
   onHeaderVerdict(key: AggregateKey, verdict: HeaderVerdict): void {
@@ -150,7 +171,11 @@ export class AggregateDissemination {
     }
 
     if (!verdict.valid) {
+      if (verdict.reject && aggregate.headerFrom !== null) {
+        this.callbacks.penalize(aggregate.headerFrom, "invalid_aggregate_header");
+      }
       aggregate.signedHeader = null;
+      aggregate.headerFrom = null;
       aggregate.headerStatus = verdict.reject ? "invalid" : "none";
       aggregate.pendingPieces = [];
       return;
@@ -160,12 +185,15 @@ export class AggregateDissemination {
     const pending = aggregate.pendingPieces;
     aggregate.pendingPieces = [];
     for (const {piece, from} of pending) {
-      this.processChunk(aggregate, piece.chunk, from);
+      if (this.processChunk(aggregate, piece.chunk, from) === "invalid") {
+        this.callbacks.penalize(from, "invalid_proof_chunk");
+      }
     }
     this.logger.debug("Aggregate header valid", {key, replayed: pending.length, chunks: aggregate.chunkCount});
 
     if (aggregate.chunkCount === 0) {
       aggregate.signedHeader = null;
+      aggregate.headerFrom = null;
       aggregate.headerStatus = "none";
       return;
     }
@@ -181,21 +209,38 @@ export class AggregateDissemination {
     }
   }
 
-  getMetadata = (objectId: Uint8Array): Uint8Array | undefined => {
+  /**
+   * What `peer` is told about the aggregate: the chunks we hold, and the one chunk we ask it for.
+   * Nothing while we hold no chunk and ask the peer for none.
+   */
+  getMetadata = (objectId: Uint8Array, peer?: PeerId): Uint8Array | undefined => {
     const aggregate = this.tracked.get(keyOfBytes(objectId));
     if (aggregate == null || aggregate.invalid) {
       return undefined;
     }
 
-    const have = BitArray.fromBoolArray(aggregate.chunks.map((chunk) => chunk !== null));
-    const wants = !aggregate.completed;
-    const request = BitArray.fromBoolArray(aggregate.chunks.map((chunk) => wants && chunk === null));
+    const requested = peer != null ? aggregate.peers.get(peer.toString())?.requested : null;
+    const requestIndex = requested != null && aggregate.chunks[requested.index] === null ? requested.index : null;
+    if (requestIndex === null && aggregate.announcedCount === 0) {
+      return undefined;
+    }
+
+    const have = BitArray.fromBoolArray(aggregate.announcedHave);
+    const request = BitArray.fromBitLen(TOTAL_PROOF_CHUNKS);
+    if (requestIndex !== null) {
+      request.set(requestIndex, true);
+    }
     return ssz.pq.ProofChunkMetadata.serialize({have, request});
   };
 
+  /**
+   * The next chunk for `peer`, one per call: a chunk it asked for, or else a chunk to push to it.
+   * What the peer holds comes from `onPeerMetadata` and `onPieces`, not from the view passed here,
+   * which also holds what this node assumed about the peer.
+   */
   getPieces = (
     objectId: Uint8Array,
-    remoteMetadata: Uint8Array | undefined,
+    _remoteMetadata: Uint8Array | undefined,
     peer: PeerId
   ): {pieces: Uint8Array; remoteMetadataAfter?: Uint8Array} | undefined => {
     const aggregate = this.tracked.get(keyOfBytes(objectId));
@@ -209,13 +254,13 @@ export class AggregateDissemination {
     }
 
     const peerState = this.getOrCreatePeerState(aggregate, peer.toString());
-    if (remoteMetadata != null) {
-      applyRemoteMetadata(peerState, remoteMetadata);
-    }
-
-    const index = this.selectChunkFor(aggregate, peerState);
+    let index = nextRequestedChunk(aggregate, peerState);
     if (index === null) {
-      return undefined;
+      index = this.inPushPhase(aggregate) ? nextChunkToPush(aggregate, peerState) : null;
+      if (index === null) {
+        return undefined;
+      }
+      aggregate.pushCount[index]++;
     }
 
     const chunk = aggregate.chunks[index];
@@ -223,7 +268,7 @@ export class AggregateDissemination {
       return undefined;
     }
 
-    const includeHeader = !peerState.sentHeader && !peerState.have.some(Boolean) && peerState.receivedChunks.size === 0;
+    const includeHeader = !peerState.sentHeader && !peerState.have.some(Boolean);
     const piece: pq.AggregatePiece = {
       signedHeader: includeHeader ? [aggregate.signedHeader] : [],
       chunk,
@@ -235,13 +280,13 @@ export class AggregateDissemination {
     if (includeHeader) {
       peerState.sentHeader = true;
     }
+    if (nextRequestedChunk(aggregate, peerState) !== null) {
+      aggregate.moreToServe = true;
+    }
 
     return {
       pieces: compressPiece(ssz.pq.AggregatePiece.serialize(piece)),
-      remoteMetadataAfter: ssz.pq.ProofChunkMetadata.serialize({
-        have: BitArray.fromBoolArray(peerState.have),
-        request: BitArray.fromBoolArray(peerState.request),
-      }),
+      remoteMetadataAfter: peerViewOf(peerState),
     };
   };
 
@@ -275,15 +320,18 @@ export class AggregateDissemination {
       piece = decompressPiece(evt.pieces);
     } catch (e) {
       this.logger.debug("Invalid aggregate piece", {key}, e as Error);
+      this.callbacks.penalize(from, "malformed_aggregate_piece");
       return {verdict: "reject", gainedPieces: false};
     }
 
     const peerState = this.getOrCreatePeerState(aggregate, from);
-    if (evt.metadata != null && applyRemoteMetadata(peerState, evt.metadata) === "violation") {
+    if (evt.metadata != null && applyPeerMetadata(peerState, evt.metadata) === "violation") {
       return {verdict: "reject", gainedPieces: false};
     }
 
-    if (piece.chunk.index >= TOTAL_PROOF_CHUNKS) {
+    const index = piece.chunk.index;
+    if (index >= TOTAL_PROOF_CHUNKS) {
+      this.callbacks.penalize(from, "invalid_proof_chunk");
       return {verdict: "reject", gainedPieces: false};
     }
 
@@ -292,56 +340,57 @@ export class AggregateDissemination {
     }
 
     if (aggregate.headerStatus === "valid") {
-      if (peerState.receivedChunks.has(piece.chunk.index)) {
+      if (peerState.receivedChunks.has(index)) {
         return {verdict: "reject", gainedPieces: false};
       }
-      peerState.receivedChunks.add(piece.chunk.index);
-      peerState.have[piece.chunk.index] = true;
+      markReceived(peerState, index);
 
       const outcome = this.processChunk(aggregate, piece.chunk, from);
       if (outcome === "invalid") {
+        this.callbacks.penalize(from, "invalid_proof_chunk");
         return {verdict: "reject", gainedPieces: false};
       }
-      return {verdict: "accept", gainedPieces: outcome === "gained", senderMetadata: this.peerMetadataOf(peerState)};
+      if (this.scheduleRequests(aggregate, Date.now())) {
+        this.callbacks.advertise(aggregate.objectId);
+      }
+      return {verdict: "accept", gainedPieces: outcome === "gained", senderMetadata: peerViewOf(peerState)};
     }
 
     const header = piece.signedHeader[0];
     if (header == null && aggregate.headerStatus === "none") {
-      if (peerState.receivedChunks.has(piece.chunk.index)) {
-        return {verdict: "ignore", gainedPieces: false};
+      if (!peerState.receivedChunks.has(index)) {
+        markReceived(peerState, index);
       }
-      peerState.receivedChunks.add(piece.chunk.index);
-      peerState.have[piece.chunk.index] = true;
       return {verdict: "ignore", gainedPieces: false};
     }
 
     if (header != null && aggregate.headerStatus === "none") {
       const headerRoot = ssz.pq.AggregateHeader.hashTreeRoot(header.message);
-      if (toRootHex(headerRoot) !== toRootHex(aggregate.id.headerRoot)) {
-        return {verdict: "reject", gainedPieces: false};
-      }
-      if (header.message.aggregate.data.slot !== aggregate.id.slot) {
-        return {verdict: "reject", gainedPieces: false};
-      }
-      if (header.message.aggregatorIndex !== aggregate.id.aggregatorIndex) {
+      if (
+        toRootHex(headerRoot) !== toRootHex(aggregate.id.headerRoot) ||
+        header.message.aggregate.data.slot !== aggregate.id.slot ||
+        header.message.aggregatorIndex !== aggregate.id.aggregatorIndex
+      ) {
+        this.callbacks.penalize(from, "aggregate_header_mismatch");
         return {verdict: "reject", gainedPieces: false};
       }
       aggregate.signedHeader = header;
+      aggregate.headerFrom = from;
       aggregate.headerStatus = "pending";
       this.logger.debug("Aggregate header pending validation", {key, slot: aggregate.id.slot});
       this.callbacks.validateHeader(key, ssz.pq.SignedAggregateHeader.serialize(header), from);
     }
 
-    if (!peerState.receivedChunks.has(piece.chunk.index)) {
-      peerState.receivedChunks.add(piece.chunk.index);
-      peerState.have[piece.chunk.index] = true;
+    if (!peerState.receivedChunks.has(index)) {
+      markReceived(peerState, index);
       if (aggregate.pendingPieces.length < TOTAL_PROOF_CHUNKS) {
         aggregate.pendingPieces.push({piece, from});
       }
     }
-    return {verdict: "accept", gainedPieces: false, senderMetadata: this.peerMetadataOf(peerState)};
+    return {verdict: "accept", gainedPieces: false, senderMetadata: peerViewOf(peerState)};
   };
 
+  /** Whether to start tracking an aggregate a peer told us about */
   onMetadata = (evt: {from: PeerId; objectId: Uint8Array; metadata: Uint8Array}): "track" | "ignore" => {
     let id: pq.AggregateId;
     try {
@@ -363,6 +412,24 @@ export class AggregateDissemination {
     return "track";
   };
 
+  /** A peer told us what it holds of a tracked aggregate, and what it asks us for */
+  onPeerMetadata = (evt: {from: PeerId; objectId: Uint8Array; metadata: Uint8Array}): "track" | "ignore" | "reject" => {
+    const aggregate = this.tracked.get(keyOfBytes(evt.objectId));
+    if (aggregate == null || aggregate.invalid) {
+      return "ignore";
+    }
+
+    const peerState = this.getOrCreatePeerState(aggregate, evt.from.toString());
+    if (applyPeerMetadata(peerState, evt.metadata) === "violation") {
+      return "reject";
+    }
+
+    if (this.scheduleRequests(aggregate, Date.now())) {
+      this.callbacks.advertise(aggregate.objectId);
+    }
+    return "track";
+  };
+
   private processChunk(aggregate: TrackedAggregate, chunk: pq.ProofChunk, from: string): ChunkOutcome {
     const header = requireHeader(aggregate);
     if (!verifyProofChunkInclusionProof(chunk, header.message.proofChunksRoot)) {
@@ -374,7 +441,6 @@ export class AggregateDissemination {
 
     aggregate.chunks[chunk.index] = chunk;
     aggregate.chunkCount++;
-    aggregate.announceDirty = true;
     if (aggregate.firstChunkValidAtMs === null) {
       aggregate.firstChunkValidAtMs = Date.now();
     }
@@ -387,12 +453,13 @@ export class AggregateDissemination {
       } else {
         this.logger.debug("Aggregate proof complete", {key: keyOf(aggregate.id), slot: aggregate.id.slot});
         this.callbacks.onCompleted(keyOf(aggregate.id), ssz.pq.SignedAggregateHeader.serialize(header), proof, from);
-        this.callbacks.advertise(aggregate.objectId, Number.POSITIVE_INFINITY);
+        this.announceNow(aggregate);
+        this.callbacks.advertise(aggregate.objectId);
       }
     }
 
     if (this.inPushPhase(aggregate)) {
-      this.callbacks.publish(aggregate.objectId);
+      this.callbacks.push(aggregate.objectId);
     }
     return "gained";
   }
@@ -416,34 +483,113 @@ export class AggregateDissemination {
       if (aggregate.invalid) {
         continue;
       }
-      if (aggregate.announceDirty && nowMs >= aggregate.announceAtMs && aggregate.headerStatus === "valid") {
-        aggregate.announceDirty = false;
+
+      let advertise = false;
+      if (aggregate.announcedCount !== aggregate.chunkCount && nowMs >= aggregate.announceAtMs) {
+        this.announceNow(aggregate);
         aggregate.announceAtMs = nowMs + ANNOUNCE_INTERVAL_MS;
+        advertise = true;
+      }
+      if (this.scheduleRequests(aggregate, nowMs)) {
+        advertise = true;
+      }
+      if (advertise) {
         this.callbacks.advertise(aggregate.objectId);
       }
-      if (!aggregate.completed && nowMs >= aggregate.requestAtMs) {
-        aggregate.requestAtMs = nowMs + requestRefreshMs();
-        this.callbacks.advertise(aggregate.objectId);
+      if (aggregate.moreToServe) {
+        aggregate.moreToServe = false;
+        this.callbacks.push(aggregate.objectId);
       }
     }
   }
 
-  private selectChunkFor(aggregate: TrackedAggregate, peerState: PeerAggregateState): number | null {
-    for (let index = 0; index < TOTAL_PROOF_CHUNKS; index++) {
-      if (peerState.request[index] && aggregate.chunks[index] !== null && !peerState.sentChunks.has(index)) {
-        return index;
+  /** From now on peers are told every chunk held */
+  private announceNow(aggregate: TrackedAggregate): void {
+    aggregate.announcedHave = aggregate.chunks.map((chunk) => chunk !== null);
+    aggregate.announcedCount = aggregate.chunkCount;
+  }
+
+  /**
+   * Gives every peer that is not being waited on one chunk to be asked for. Returns whether what
+   * any peer is asked for changed, in which case the peers have to be told.
+   */
+  private scheduleRequests(aggregate: TrackedAggregate, nowMs: number): boolean {
+    if (
+      aggregate.completed ||
+      aggregate.invalid ||
+      aggregate.headerStatus === "pending" ||
+      aggregate.headerStatus === "invalid" ||
+      nowMs < aggregate.requestAtMs
+    ) {
+      return false;
+    }
+
+    let changed = false;
+    const inFlight = new Set<number>();
+    const timedOut = new Map<PeerAggregateState, number>();
+    for (const peerState of aggregate.peers.values()) {
+      const requested = peerState.requested;
+      if (requested === null) {
+        continue;
+      }
+      if (aggregate.chunks[requested.index] !== null) {
+        peerState.requested = null;
+        changed = true;
+      } else if (nowMs - requested.atMs >= requestRefreshMs()) {
+        peerState.requested = null;
+        timedOut.set(peerState, requested.index);
+        changed = true;
+      } else {
+        inFlight.add(requested.index);
       }
     }
 
-    if (!this.inPushPhase(aggregate)) {
-      return null;
-    }
-    for (let index = 0; index < TOTAL_PROOF_CHUNKS; index++) {
-      if (aggregate.chunks[index] !== null && !peerState.have[index] && !peerState.sentChunks.has(index)) {
-        return index;
+    const announcers = new Array<number>(TOTAL_PROOF_CHUNKS).fill(0);
+    for (const peerState of aggregate.peers.values()) {
+      for (let index = 0; index < TOTAL_PROOF_CHUNKS; index++) {
+        if (peerState.have[index]) {
+          announcers[index]++;
+        }
       }
     }
-    return null;
+
+    for (const peerState of aggregate.peers.values()) {
+      if (peerState.requested !== null) {
+        continue;
+      }
+
+      let best: number | null = null;
+      for (let index = 0; index < TOTAL_PROOF_CHUNKS; index++) {
+        if (
+          aggregate.chunks[index] !== null ||
+          !peerState.have[index] ||
+          inFlight.has(index) ||
+          peerState.receivedChunks.has(index) ||
+          // A chunk the peer did not send in time is left to the other peers first
+          timedOut.get(peerState) === index
+        ) {
+          continue;
+        }
+        if (best === null || announcers[index] < announcers[best]) {
+          best = index;
+        }
+      }
+
+      if (best !== null) {
+        peerState.requested = {index: best, atMs: nowMs};
+        inFlight.add(best);
+        changed = true;
+      }
+    }
+
+    for (const [peerState, index] of timedOut) {
+      if (peerState.requested === null && !inFlight.has(index)) {
+        peerState.requested = {index, atMs: nowMs};
+        inFlight.add(index);
+      }
+    }
+
+    return changed;
   }
 
   private inPushPhase(aggregate: TrackedAggregate): boolean {
@@ -451,13 +597,6 @@ export class AggregateDissemination {
       return true;
     }
     return aggregate.firstChunkValidAtMs !== null && Date.now() - aggregate.firstChunkValidAtMs < PUSH_PHASE_MS;
-  }
-
-  private peerMetadataOf(peerState: PeerAggregateState): Uint8Array {
-    return ssz.pq.ProofChunkMetadata.serialize({
-      have: BitArray.fromBoolArray(peerState.have),
-      request: BitArray.fromBoolArray(peerState.request),
-    });
   }
 
   private getOrCreateTracked(key: AggregateKey, id: pq.AggregateId): TrackedAggregate {
@@ -468,15 +607,19 @@ export class AggregateDissemination {
         objectId: ssz.pq.AggregateId.serialize(id),
         signedHeader: null,
         headerStatus: "none",
+        headerFrom: null,
         chunks: Array.from({length: TOTAL_PROOF_CHUNKS}, () => null),
         chunkCount: 0,
+        pushCount: new Array<number>(TOTAL_PROOF_CHUNKS).fill(0),
+        announcedHave: new Array<boolean>(TOTAL_PROOF_CHUNKS).fill(false),
+        announcedCount: 0,
         peers: new Map(),
         pendingPieces: [],
         firstChunkValidAtMs: null,
         publishedLocally: false,
         completed: false,
         invalid: false,
-        announceDirty: false,
+        moreToServe: false,
         announceAtMs: 0,
         requestAtMs: Date.now() + REQUEST_DELAY_MS,
         expiresAtMs: this.trackingEndMs(id.slot),
@@ -490,11 +633,13 @@ export class AggregateDissemination {
     let state = aggregate.peers.get(peer);
     if (state == null) {
       state = {
-        have: Array.from({length: TOTAL_PROOF_CHUNKS}, () => false),
+        announced: new Array<boolean>(TOTAL_PROOF_CHUNKS).fill(false),
+        have: new Array<boolean>(TOTAL_PROOF_CHUNKS).fill(false),
         sentChunks: new Set(),
         sentHeader: false,
         receivedChunks: new Set(),
-        request: Array.from({length: TOTAL_PROOF_CHUNKS}, () => false),
+        request: new Array<boolean>(TOTAL_PROOF_CHUNKS).fill(false),
+        requested: null,
       };
       aggregate.peers.set(peer, state);
     }
@@ -568,12 +713,54 @@ function keyOfBytes(objectId: Uint8Array): AggregateKey {
   return toRootHex(ssz.pq.AggregateId.hashTreeRoot(ssz.pq.AggregateId.deserialize(objectId)));
 }
 
+/** A chunk the peer asked for that it did not get from us yet */
+function nextRequestedChunk(aggregate: TrackedAggregate, peerState: PeerAggregateState): number | null {
+  for (let index = 0; index < TOTAL_PROOF_CHUNKS; index++) {
+    if (peerState.request[index] && aggregate.chunks[index] !== null && !peerState.sentChunks.has(index)) {
+      return index;
+    }
+  }
+  return null;
+}
+
+/** The chunk pushed to the fewest peers among those the peer is not known to hold */
+function nextChunkToPush(aggregate: TrackedAggregate, peerState: PeerAggregateState): number | null {
+  let best: number | null = null;
+  for (let index = 0; index < TOTAL_PROOF_CHUNKS; index++) {
+    if (
+      aggregate.chunks[index] !== null &&
+      !peerState.have[index] &&
+      aggregate.pushCount[index] < PUSH_PEERS &&
+      (best === null || aggregate.pushCount[index] < aggregate.pushCount[best])
+    ) {
+      best = index;
+    }
+  }
+  return best;
+}
+
+function markReceived(peerState: PeerAggregateState, index: number): void {
+  peerState.receivedChunks.add(index);
+  peerState.have[index] = true;
+  if (peerState.requested?.index === index) {
+    peerState.requested = null;
+  }
+}
+
+/** What this node assumes the peer holds and still waits for, in the peer's own format */
+function peerViewOf(peerState: PeerAggregateState): Uint8Array {
+  return ssz.pq.ProofChunkMetadata.serialize({
+    have: BitArray.fromBoolArray(peerState.have),
+    request: BitArray.fromBoolArray(peerState.request),
+  });
+}
+
 /**
- * Merges a peer's advertised metadata into its tracked state. `have` only ever grows; a peer whose
- * advertisement regresses its `have`, requests chunks it claims to hold, or does not decode is a
- * protocol violation.
+ * Takes in what a peer announced. Its `have` only ever grows, and it does not ask for a chunk it
+ * announced or sent, so anything else is a protocol violation. A chunk this node sent the peer is
+ * not one the peer announced: its metadata may have been on the way when the chunk was.
  */
-function applyRemoteMetadata(peerState: PeerAggregateState, metadata: Uint8Array): "ok" | "violation" {
+function applyPeerMetadata(peerState: PeerAggregateState, metadata: Uint8Array): "ok" | "violation" {
   let decoded: pq.ProofChunkMetadata;
   try {
     decoded = ssz.pq.ProofChunkMetadata.deserialize(metadata);
@@ -585,16 +772,17 @@ function applyRemoteMetadata(peerState: PeerAggregateState, metadata: Uint8Array
   for (let index = 0; index < TOTAL_PROOF_CHUNKS; index++) {
     const has = decoded.have.get(index);
     const requests = decoded.request.get(index);
-    if (peerState.have[index] && !has) {
+    if (peerState.announced[index] && !has) {
       violation = true;
     }
-    if (requests && (has || peerState.receivedChunks.has(index))) {
+    if (requests && (has || peerState.announced[index] || peerState.receivedChunks.has(index))) {
       violation = true;
     }
     if (has) {
+      peerState.announced[index] = true;
       peerState.have[index] = true;
     }
-    peerState.request[index] = requests && !peerState.have[index];
+    peerState.request[index] = requests && !peerState.sentChunks.has(index);
   }
   return violation ? "violation" : "ok";
 }
