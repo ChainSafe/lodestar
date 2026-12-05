@@ -360,26 +360,25 @@ export async function importBlock(
         }
       }
     }
+  }
 
-    // Lightclient server support (only after altair)
-    // - Persist state witness
-    // - Use block's syncAggregate
-    if (blockEpoch >= this.config.ALTAIR_FORK_EPOCH) {
-      // we want to import block asap so do this in the next event loop
-      callInNextEventLoop(() => {
-        try {
-          if (isStatePostAltair(postState)) {
-            this.lightClientServer?.onImportBlockHead(
-              block.message as BeaconBlock<ForkPostAltair>,
-              postState,
-              parentBlockSlot
-            );
-          }
-        } catch (e) {
-          this.logger.verbose("Error lightClientServer.onImportBlock", {slot: blockSlot}, e as Error);
+  // Light client data is collected for every block, not only for the head: a side branch can become
+  // canonical later, and only canonical data is served, see `LightClientServer.updateHead`
+  if (blockEpoch >= this.config.ALTAIR_FORK_EPOCH) {
+    // we want to import block asap so do this in the next event loop
+    callInNextEventLoop(() => {
+      try {
+        if (isStatePostAltair(postState)) {
+          void this.lightClientServer?.onImportBlock(
+            block.message as BeaconBlock<ForkPostAltair>,
+            postState,
+            parentBlockSlot
+          );
         }
-      });
-    }
+      } catch (e) {
+        this.logger.verbose("Error lightClientServer.onImportBlock", {slot: blockSlot}, e as Error);
+      }
+    });
   }
 
   // 6. Queue notifyForkchoiceUpdate to engine api
