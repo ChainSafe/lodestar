@@ -64,7 +64,7 @@ export class TelemetrySession {
    * with and does not follow a step of the wall clock: for the windows of traffic alone, which no
    * clock was read at. Every other point is a reading, `now`.
    *
-   * https://github.com/ethDreamer/pq-measurement-spec/blob/efdd060bd5814c10c31f2d1bef6e9a2e7fa8843c/spec/pq.md#short-aggregate-traffic-buckets
+   * https://github.com/ethDreamer/pq-measurement-spec/blob/2644078e0afb5e9f3d5de3f77cbd3767ea3882a4/spec/pq.md#short-aggregate-traffic-buckets
    */
   timeAt(hrtimeNs: bigint): TimePoint {
     const monoNs = hrtimeNs - this.originMonoNs;

@@ -1,9 +1,9 @@
 /**
  * The records of the `pq.*` measurement events, in the normalized form of the contract:
- * https://github.com/ethDreamer/pq-measurement-spec/blob/efdd060bd5814c10c31f2d1bef6e9a2e7fa8843c/spec/pq.md
+ * https://github.com/ethDreamer/pq-measurement-spec/blob/2644078e0afb5e9f3d5de3f77cbd3767ea3882a4/spec/pq.md
  */
 
-export const SCHEMA_VERSION = "eth.telemetry/0.5";
+export const SCHEMA_VERSION = "eth.telemetry/0.6";
 
 export enum PqEvent {
   context = "pq.context",
@@ -19,7 +19,7 @@ export enum PqEvent {
 
 /**
  * The events of the `cl` family, of signed blocks and signed payload envelopes:
- * https://github.com/ethDreamer/pq-measurement-spec/blob/efdd060bd5814c10c31f2d1bef6e9a2e7fa8843c/spec/cl.md
+ * https://github.com/ethDreamer/pq-measurement-spec/blob/2644078e0afb5e9f3d5de3f77cbd3767ea3882a4/spec/cl.md
  */
 export enum ClEvent {
   context = "eth.cl.context",
@@ -44,8 +44,10 @@ export const NOT_EXPOSED: Point = {missing: "not_exposed"};
 export const NOT_REACHED: Point = {missing: "not_reached"};
 export const NOT_APPLICABLE: Point = {missing: "not_applicable"};
 export type Ref = {process_id: string; id: string};
-/** A gossip message, by the topic it is on and its message id */
+/** A gossip message of the `cl` family, by the topic it is on and its message id */
 export type Message = {topic: string; gossip_id: string};
+/** An aggregate, by the transport that carries it and the id that transport gives it */
+export type AggregateMessage = {topic: string; transport: "gossipsub"; gossip_message_id: string};
 
 /**
  * What the queue an attempt was submitted to made of it. Every gossip queue of this node takes what

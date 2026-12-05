@@ -20,7 +20,7 @@ import {
 } from "./types.js";
 
 export const INSTRUMENTATION_SCOPE = "lodestar-pq-telemetry";
-export const INSTRUMENTATION_VERSION = "5";
+export const INSTRUMENTATION_VERSION = "6";
 
 /**
  * Records admitted and not yet handed to a collector. Kept below the queue of the batch processor,
@@ -78,7 +78,7 @@ const PROCESSING_FAILURES = ["rejected", "error", "dropped", "decode_error"];
  * The `error.type` attribute of a record that tells of a failure, as the contract derives it: the
  * reason of the first of its outcomes that is a failure, or that outcome if it has no reason
  *
- * https://github.com/ethDreamer/pq-measurement-spec/blob/efdd060bd5814c10c31f2d1bef6e9a2e7fa8843c/spec/common.md#failure-attribute
+ * https://github.com/ethDreamer/pq-measurement-spec/blob/2644078e0afb5e9f3d5de3f77cbd3767ea3882a4/spec/common.md#failure-attribute
  */
 export function getErrorType({event_name, data}: TelemetryRecord): string | null {
   let checks: [result: unknown, outcomeField: string, failures: string[], reasonField: string][];
