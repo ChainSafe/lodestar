@@ -87,29 +87,31 @@ pub fn TestCase(comptime fork: ForkSeq, comptime epoch_process_fn: EpochProcessi
 
         fn runTest(self: *Self) !void {
             if (self.post) |post| {
-                try self.process();
+                try self.process(null);
                 try expectEqualBeaconStates(post, self.pre.cached_state.state);
             } else {
-                self.process() catch |err| {
-                    return test_case.expectConsensusInvalid(err);
+                var diagnostics: state_transition.Diagnostics = .{};
+                self.process(&diagnostics) catch |err| {
+                    return test_case.expectConsensusDiagnostic(err, &diagnostics);
                 };
                 return error.ExpectedError;
             }
         }
 
-        fn process(self: *Self) !void {
+        fn process(self: *Self, diag: ?*state_transition.Diagnostics) !void {
             const allocator = self.pre.allocator;
             const cached_state = self.pre.cached_state;
             const config = cached_state.config;
             const epoch_cache = cached_state.epoch_cache;
             const state = cached_state.state;
 
-            var epoch_transition_cache = try EpochTransitionCache.init(
+            var epoch_transition_cache = try EpochTransitionCache.initWithDiagnostics(
                 allocator,
                 std.testing.io,
                 config,
                 epoch_cache,
                 state,
+                diag,
             );
             defer epoch_transition_cache.deinit();
 
@@ -120,20 +122,20 @@ pub fn TestCase(comptime fork: ForkSeq, comptime epoch_process_fn: EpochProcessi
                 .eth1_data_reset => try state_transition.processEth1DataReset(fork, fork_state, &epoch_transition_cache),
                 .historical_roots_update => try state_transition.processHistoricalRootsUpdate(fork, fork_state, &epoch_transition_cache),
                 .inactivity_updates => try state_transition.processInactivityUpdates(fork, std.testing.io, config, epoch_cache, fork_state, &epoch_transition_cache),
-                .justification_and_finalization => try state_transition.processJustificationAndFinalization(fork, fork_state, &epoch_transition_cache),
+                .justification_and_finalization => try state_transition.processJustificationAndFinalization(fork, fork_state, &epoch_transition_cache, diag),
                 .participation_flag_updates => try state_transition.processParticipationFlagUpdates(fork, fork_state),
                 .participation_record_updates => try state_transition.processParticipationRecordUpdates(fork, fork_state),
                 .randao_mixes_reset => try state_transition.processRandaoMixesReset(fork, fork_state, &epoch_transition_cache),
-                .registry_updates => try state_transition.processRegistryUpdates(fork, config, epoch_cache, fork_state, &epoch_transition_cache),
-                .rewards_and_penalties => try state_transition.processRewardsAndPenalties(fork, std.testing.io, config, epoch_cache, fork_state, &epoch_transition_cache, null),
+                .registry_updates => try state_transition.processRegistryUpdates(fork, config, epoch_cache, fork_state, &epoch_transition_cache, diag),
+                .rewards_and_penalties => try state_transition.processRewardsAndPenalties(fork, std.testing.io, config, epoch_cache, fork_state, &epoch_transition_cache, null, diag),
                 .slashings => _ = try state_transition.processSlashings(fork, epoch_cache, fork_state, &epoch_transition_cache, true),
                 .slashings_reset => try state_transition.processSlashingsReset(fork, epoch_cache, fork_state, &epoch_transition_cache),
-                .sync_committee_updates => try state_transition.processSyncCommitteeUpdates(fork, allocator, std.testing.io, epoch_cache, fork_state),
+                .sync_committee_updates => try state_transition.processSyncCommitteeUpdates(fork, allocator, std.testing.io, epoch_cache, fork_state, diag),
                 .historical_summaries_update => try state_transition.processHistoricalSummariesUpdate(fork, fork_state, &epoch_transition_cache),
-                .pending_deposits, .pending_deposits_churn => try state_transition.processPendingDeposits(fork, allocator, std.testing.io, config, epoch_cache, fork_state, &epoch_transition_cache),
+                .pending_deposits, .pending_deposits_churn => try state_transition.processPendingDeposits(fork, allocator, std.testing.io, config, epoch_cache, fork_state, &epoch_transition_cache, diag),
                 .pending_consolidations => try state_transition.processPendingConsolidations(fork, epoch_cache, fork_state, &epoch_transition_cache),
                 .proposer_lookahead => {
-                    try state_transition.processProposerLookahead(fork, allocator, std.testing.io, epoch_cache, fork_state, &epoch_transition_cache);
+                    try state_transition.processProposerLookahead(fork, std.testing.io, epoch_cache, fork_state, &epoch_transition_cache, diag);
                 },
                 .builder_pending_payments => try state_transition.processBuilderPendingPayments(fork, allocator, fork_state, epoch_cache),
                 .ptc_window => try state_transition.processPtcWindow(fork, allocator, std.testing.io, epoch_cache, fork_state, &epoch_transition_cache),

@@ -188,7 +188,8 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
     blockRootHex: RootHex,
     fork: ForkName,
     peerIdStr: string,
-    seenTimestampSec: number
+    seenTimestampSec: number,
+    opts?: {unvalidated?: boolean}
   ): BlockInput {
     const blockInput = chain.seenBlockInputCache.getByBlock({
       block: signedBlock,
@@ -201,15 +202,18 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
     // Also seed the payload-envelope cache, so we have PayloadEnvelopeInput even through "PARENT_BLOCK_UNKNOWN" error
     // see https://github.com/ChainSafe/lodestar/issues/9475
     if (isForkPostGloas(fork)) {
-      chain.seenPayloadEnvelopeInputCache.add({
-        blockRootHex,
-        block: signedBlock as SignedBeaconBlock<ForkPostGloas>,
-        forkName: fork,
-        sampledColumns: chain.custodyConfig.sampledColumns,
-        custodyColumns: chain.custodyConfig.custodyColumns,
-        seenTimestampSec,
-        source: PayloadEnvelopeInputSource.gossip,
-      });
+      chain.seenPayloadEnvelopeInputCache.add(
+        {
+          blockRootHex,
+          block: signedBlock as SignedBeaconBlock<ForkPostGloas>,
+          forkName: fork,
+          sampledColumns: chain.custodyConfig.sampledColumns,
+          custodyColumns: chain.custodyConfig.custodyColumns,
+          seenTimestampSec,
+          source: PayloadEnvelopeInputSource.gossip,
+        },
+        opts
+      );
     }
 
     return blockInput;
@@ -305,7 +309,9 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
           }
           chain.seenBlockProposers.add(slot, proposerIndex, blockRootHex);
 
-          const blockInput = cacheSignatureVerifiedBlock(signedBlock, blockRootHex, fork, peerIdStr, seenTimestampSec);
+          const blockInput = cacheSignatureVerifiedBlock(signedBlock, blockRootHex, fork, peerIdStr, seenTimestampSec, {
+            unvalidated: true,
+          });
           chain.emitter.emit(ChainEvent.blockUnknownParent, {
             blockInput,
             peer: peerIdStr,
@@ -580,7 +586,8 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
     const delaySec = seenTimestampSec - computeTimeAtSlot(config, slot, chain.genesisTime);
     metrics?.gossipBlock.elapsedTimeTillReceived.observe({source: OpSource.gossip}, delaySec);
     chain.validatorMonitor?.registerBeaconBlock(OpSource.gossip, delaySec, signedBlock.message);
-    if (!blockInput.hasBlockAndAllData()) {
+    const missingData = !blockInput.hasBlockAndAllData();
+    if (missingData) {
       chain.logger.debug("Received gossip block, attempting fetch of unavailable data", blockInput.getLogMeta());
       // The data is not yet fully available, immediately trigger an aggressive pull via unknown block sync
       chain.emitter.emit(ChainEvent.incompleteBlockInput, {
@@ -673,8 +680,13 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         }
         metrics?.gossipBlock.processBlockErrors.inc({error: e instanceof BlockError ? e.type.code : "NOT_BLOCK_ERROR"});
         logger[logLevel]("Error processing block", {slot, root: blockInput.blockRootHex, peer: peerIdStr}, e as Error);
-        // TODO(fulu): Revisit when we prune block inputs
-        chain.seenBlockInputCache.prune(blockInput.blockRootHex);
+        // BlockInputSync retries the import of a block with missing data from this same BlockInput, pruning it here
+        // would put later gossip columns into a new BlockInput that is never imported. The entry is released once the
+        // block is persisted, BlockInputSync removes it, on finalization or by the cache size limit
+        if (!missingData) {
+          // TODO(fulu): Revisit when we prune block inputs
+          chain.seenBlockInputCache.prune(blockInput.blockRootHex);
+        }
       });
   }
 
@@ -740,7 +752,8 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
             e.type.root,
             topic.boundary.fork,
             peerIdStr,
-            seenTimestampSec
+            seenTimestampSec,
+            {unvalidated: false}
           );
           // We're returning IGNORE (thrown below), so this block is not forwarded to peers. Unlike the
           // happy path there is no rush to forward, so we don't need to wrap in callInNextEventLoop.
@@ -1355,21 +1368,29 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         try {
           const delaySec = chain.clock.secFromSlot(payloadAttestationMessage.data.slot, seenTimestampSec);
           metrics?.gossipPayloadAttestationMessage.elapsedTimeTillReceived.observe({source: OpSource.gossip}, delaySec);
-          const nextSlotProposer = chain.getHeadState().getBeaconProposer(payloadAttestationMessage.data.slot + 1);
-          const isNextSlotProposer = chain.beaconProposerCache.has(nextSlotProposer);
-
-          // A pq block carries no payload attestations: they reach fork choice only
-          if (isNextSlotProposer && config.getForkName(payloadAttestationMessage.data.slot) !== ForkName.pq) {
-            try {
+          try {
+            const nextSlotProposer = chain.getHeadState().getBeaconProposer(payloadAttestationMessage.data.slot + 1);
+            // A pq block carries no payload attestations: they reach fork choice only
+            if (
+              chain.beaconProposerCache.has(nextSlotProposer) &&
+              config.getForkName(payloadAttestationMessage.data.slot) !== ForkName.pq
+            ) {
               const insertOutcome = chain.payloadAttestationPool.add(
                 payloadAttestationMessage,
                 validationResult.attDataRootHex,
                 validationResult.validatorCommitteeIndices
               );
               metrics?.opPool.payloadAttestationPool.gossipInsertOutcome.inc({insertOutcome});
-            } catch (e) {
-              logger.debug("Error adding to payloadAttestation pool", {}, e as Error);
             }
+          } catch (e) {
+            logger.debug(
+              "Error adding to payloadAttestation pool",
+              {
+                slot: payloadAttestationMessage.data.slot,
+                root: toRootHex(payloadAttestationMessage.data.beaconBlockRoot),
+              },
+              e as Error
+            );
           }
 
           // Gossip accepts adjacent slots within the clock disparity but fork choice only counts the current slot

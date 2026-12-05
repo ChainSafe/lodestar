@@ -4,6 +4,9 @@ const std = @import("std");
 const preset = @import("preset").preset;
 const EpochShuffling = @import("epoch_shuffling.zig").EpochShuffling;
 const computeEpochShuffling = @import("epoch_shuffling.zig").computeEpochShuffling;
+const CommitteeCount = @import("epoch_shuffling.zig").CommitteeCount;
+const committeeCountOf = @import("epoch_shuffling.zig").committeeCountOf;
+const minimal_chain_config = @import("config").minimal.chain_config;
 const Node = @import("persistent_merkle_tree").Node;
 const TestCachedBeaconState = @import("../test_utils/root.zig").TestCachedBeaconState;
 const innerShuffleList = @import("swap_or_not_shuffle").innerShuffleList;
@@ -23,7 +26,7 @@ test "memory_safety: computeEpochShuffling retains caller ownership on allocatio
     var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
     try std.testing.expectError(
         error.OutOfMemory,
-        computeEpochShuffling(failing.allocator(), std.testing.io, test_state.cached_state.state, input, test_state.cached_state.epoch_cache.epoch),
+        computeEpochShuffling(failing.allocator(), std.testing.io, &test_state.cached_state.config.chain, test_state.cached_state.state, input, test_state.cached_state.epoch_cache.epoch),
     );
     try std.testing.expect(failing.has_induced_failure);
     try std.testing.expectEqualSlices(u32, &.{ 1, 7, 42 }, input);
@@ -36,7 +39,7 @@ test "EpochShuffling matches u64 shuffling near the u32 index limit" {
             const input = try allocator.alloc(u32, count);
             defer allocator.free(input);
             for (input, 0..) |*index, i| index.* = std.math.maxInt(u32) - @as(u32, @intCast(i * 17));
-            const seed = [_]u8{seed_byte} ** 32;
+            const seed = @as([32]u8, @splat(seed_byte));
 
             const expected = try allocator.alloc(u64, input.len);
             defer allocator.free(expected);
@@ -46,7 +49,7 @@ test "EpochShuffling matches u64 shuffling near the u32 index limit" {
             const actual = blk: {
                 const active_indices = try allocator.dupe(u32, input);
                 errdefer allocator.free(active_indices);
-                break :blk try EpochShuffling.init(allocator, std.testing.io, seed, 42, active_indices, preset.MAX_COMMITTEES_PER_SLOT);
+                break :blk try EpochShuffling.init(allocator, std.testing.io, seed, 42, active_indices, .{ .at_most = preset.MAX_COMMITTEES_PER_SLOT });
             };
             defer actual.deinit();
 
@@ -72,7 +75,7 @@ test "memory_safety: EpochShuffling.init frees output when committee allocation 
     var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 1 });
     try std.testing.expectError(
         error.OutOfMemory,
-        EpochShuffling.init(failing.allocator(), std.testing.io, [_]u8{0} ** 32, 0, active_indices, preset.MAX_COMMITTEES_PER_SLOT),
+        EpochShuffling.init(failing.allocator(), std.testing.io, @as([32]u8, @splat(0)), 0, active_indices, .{ .at_most = preset.MAX_COMMITTEES_PER_SLOT }),
     );
     try std.testing.expect(failing.has_induced_failure);
     try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
@@ -86,7 +89,7 @@ test "memory_safety: EpochShuffling.init should free partial allocations on OOM"
             errdefer allocator.free(active_indices);
             for (active_indices, 0..) |*index, i| index.* = @intCast(i);
 
-            const shuffling = try EpochShuffling.init(allocator, std.testing.io, [_]u8{0} ** 32, 0, active_indices, preset.MAX_COMMITTEES_PER_SLOT);
+            const shuffling = try EpochShuffling.init(allocator, std.testing.io, @as([32]u8, @splat(0)), 0, active_indices, .{ .at_most = preset.MAX_COMMITTEES_PER_SLOT });
             defer shuffling.deinit();
         }
     }.run, .{});
@@ -97,7 +100,7 @@ test "memory_safety: EpochShuffling.init should free partial allocations on OOM"
 fn initAfterCancelRequest(allocator: std.mem.Allocator, io: std.Io, active_indices: []const u32) !*EpochShuffling {
     while (true) io.checkCancel() catch break;
     io.recancel();
-    return EpochShuffling.init(allocator, io, [_]u8{0} ** 32, 0, active_indices, preset.MAX_COMMITTEES_PER_SLOT);
+    return EpochShuffling.init(allocator, io, @as([32]u8, @splat(0)), 0, active_indices, .{ .at_most = preset.MAX_COMMITTEES_PER_SLOT });
 }
 
 test "memory_safety: EpochShuffling.init frees the shuffle output when canceled" {
@@ -118,4 +121,49 @@ test "memory_safety: EpochShuffling.init frees the shuffle output when canceled"
     // No round was still waiting on its tasks, so nothing observed the cancel.
     shuffling.deinit();
     return error.SkipZigTest;
+}
+
+test "committeeCountOf holds each committee count of a rotating pq devnet for eight epochs" {
+    const rotating = minimal_chain_config.merge(.{
+        .PQ_FORK_EPOCH = 0,
+        .X_MAX_COMMITTEE_COUNT_PER_SLOT = 4,
+        .X_COMMITTEE_COUNTS = &.{ 4, 2, 1 },
+    });
+    for ([_]struct { u64, usize }{
+        .{ 0, 4 },  .{ 7, 4 },
+        .{ 8, 2 },  .{ 15, 2 },
+        .{ 16, 1 }, .{ 23, 1 },
+        .{ 24, 4 }, .{ 47, 1 },
+        .{ 48, 4 },
+    }) |case| {
+        try std.testing.expectEqual(CommitteeCount{ .exactly = case[1] }, committeeCountOf(&rotating, .pq, case[0]));
+    }
+
+    const static = rotating.merge(.{ .X_COMMITTEE_COUNTS = &.{} });
+    try std.testing.expectEqual(CommitteeCount{ .at_most = 4 }, committeeCountOf(&static, .pq, 8));
+    try std.testing.expectEqual(CommitteeCount{ .at_most = preset.MAX_COMMITTEES_PER_SLOT }, committeeCountOf(&rotating, .gloas, 8));
+}
+
+test "EpochShuffling.init splits the validators of a slot into exactly the committees asked for" {
+    const allocator = std.testing.allocator;
+    const validator_count = 3 * preset.SLOTS_PER_EPOCH + 5;
+    var shufflings: [2]*EpochShuffling = undefined;
+    for ([_]usize{ 1, 2 }, &shufflings) |committees_per_slot, *out| {
+        const active_indices = try allocator.alloc(u32, validator_count);
+        errdefer allocator.free(active_indices);
+        for (active_indices, 0..) |*index, i| index.* = @intCast(i);
+        out.* = try EpochShuffling.init(allocator, std.testing.io, @splat(3), 8, active_indices, .{ .exactly = committees_per_slot });
+        errdefer comptime unreachable;
+    }
+    defer for (shufflings) |shuffling| shuffling.deinit();
+    const whole, const halved = shufflings;
+
+    try std.testing.expectEqual(1, whole.committees_per_slot);
+    try std.testing.expectEqual(2, halved.committees_per_slot);
+    for (whole.committees, halved.committees) |whole_slot, halved_slot| {
+        try std.testing.expectEqual(1, whole_slot.len);
+        try std.testing.expectEqual(2, halved_slot.len);
+        try std.testing.expectEqualSlices(u32, whole_slot[0][0..halved_slot[0].len], halved_slot[0]);
+        try std.testing.expectEqualSlices(u32, whole_slot[0][halved_slot[0].len..], halved_slot[1]);
+    }
 }

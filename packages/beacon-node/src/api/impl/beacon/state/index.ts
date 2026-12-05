@@ -115,16 +115,12 @@ export function getBeaconStateApi({
           if (resp.valid) {
             const validatorIndex = resp.validatorIndex;
             const validator = state.getValidator(validatorIndex);
-            const status = getValidatorStatus(validator, currentEpoch);
+            const balance = state.getBalance(validatorIndex);
+            const status = getValidatorStatus(validator, balance, currentEpoch);
             if (statuses.length && !statuses.includes(status) && !statuses.includes(mapToGeneralStatus(status))) {
               continue;
             }
-            const validatorResponse = toValidatorResponse(
-              validatorIndex,
-              validator,
-              state.getBalance(validatorIndex),
-              currentEpoch
-            );
+            const validatorResponse = toValidatorResponse(validatorIndex, validator, balance, currentEpoch);
             validatorResponses.push(validatorResponse);
           }
         }

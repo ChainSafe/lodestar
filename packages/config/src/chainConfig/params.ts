@@ -155,6 +155,8 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     AGGREGATION_CUTOFF_BPS: pqForkRelevant,
     AGGREGATE_DUE_BPS_PQ: pqForkRelevant,
     AGGREGATOR_DELAY_BPS: pqForkRelevant,
+    X_MAX_COMMITTEE_COUNT_PER_SLOT: pqForkRelevant,
+    X_COMMITTEE_COUNTS: pqForkRelevant,
     // heze
     HEZE_FORK_VERSION: hezeForkRelevant,
     HEZE_FORK_EPOCH: hezeForkRelevant,
@@ -357,7 +359,7 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD: pqForkRelevant,
     MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD: pqForkRelevant,
     PREREGISTRATIONS_LIMIT: pqForkRelevant,
-    PREREGISTRATION_EXPIRY_SLOTS: pqForkRelevant,
+    PREREGISTRATION_EXPIRY_EPOCHS: pqForkRelevant,
     MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE_PQ: false,
     MAX_SIGNED_AGGREGATE_HEADER_SIZE: false,
     MAX_ATTESTER_SLASHING_SIZE_PQ: false,

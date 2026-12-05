@@ -63,8 +63,8 @@ pub fn generateElectraState(allocator: Allocator, pool: *Node.Pool, chain_config
         .state_root = try hex.hexToRoot("0x2761ae355e8a53c11e0e37d5e417f8984db0c53fa83f1bc65f89c6af35a196a7"),
         .body_root = try hex.hexToRoot("0x249a1962eef90e122fa2447040bfac102798b1dba9c73e5593bc5aa32eb92bfd"),
     };
-    electra_state.block_roots = [_][32]u8{[_]u8{1} ** 32} ** preset.SLOTS_PER_HISTORICAL_ROOT;
-    electra_state.state_roots = [_][32]u8{[_]u8{2} ** 32} ** preset.SLOTS_PER_HISTORICAL_ROOT;
+    electra_state.block_roots = @as([preset.SLOTS_PER_HISTORICAL_ROOT][32]u8, @splat(@as([32]u8, @splat(1))));
+    electra_state.state_roots = @as([preset.SLOTS_PER_HISTORICAL_ROOT][32]u8, @splat(@as([32]u8, @splat(2))));
 
     const pubkeys = try allocator.alloc(BLSPubkey, validator_count);
     defer allocator.free(pubkeys);
@@ -73,7 +73,7 @@ pub fn generateElectraState(allocator: Allocator, pool: *Node.Pool, chain_config
     for (0..validator_count) |i| {
         const validator = types.phase0.Validator.Type{
             .pubkey = pubkeys[i],
-            .withdrawal_credentials = [_]u8{0} ** 32,
+            .withdrawal_credentials = @as([32]u8, @splat(0)),
             .effective_balance = EFFECTIVE_BALANCE,
             .slashed = false,
             .activation_eligibility_epoch = 0,
@@ -107,7 +107,7 @@ pub fn generateElectraState(allocator: Allocator, pool: *Node.Pool, chain_config
     // no need to populate eth1_data_votes
     electra_state.eth1_deposit_index = pubkeys.len;
     // enable this will cause some tests failed
-    // electra_state.randao_mixes = [_][32]u8{[_]u8{4} ** 32} ** preset.EPOCHS_PER_HISTORICAL_VECTOR;
+    // electra_state.randao_mixes = @splat(@splat(4));
     // no need to populate slashings
     // finality
     electra_state.justification_bits = types.phase0.JustificationBits.default_value;
@@ -140,6 +140,7 @@ pub fn generateElectraState(allocator: Allocator, pool: *Node.Pool, chain_config
         active_validator_indices.items,
         effective_balance_increments,
         &next_sync_committee_indices,
+        null,
     );
 
     var next_sync_committee_pubkeys: [preset.SYNC_COMMITTEE_SIZE]BLSPubkey = undefined;
@@ -178,6 +179,7 @@ pub const TestCachedBeaconState = struct {
     epoch_transition_cache: *state_transition.EpochTransitionCache,
     owned_config_name: []const u8,
     owned_blob_schedule: []const ChainConfig.BlobScheduleEntry,
+    owned_committee_counts: []const u64,
 
     pub fn init(allocator: Allocator, pool: *Node.Pool, validator_count: usize) !TestCachedBeaconState {
         const configured_epoch = active_chain_config.ELECTRA_FORK_EPOCH;
@@ -217,8 +219,11 @@ pub const TestCachedBeaconState = struct {
         errdefer allocator.free(owned_config_name);
         const owned_blob_schedule = try allocator.dupe(ChainConfig.BlobScheduleEntry, chain_config.BLOB_SCHEDULE);
         errdefer allocator.free(owned_blob_schedule);
+        const owned_committee_counts = try allocator.dupe(u64, chain_config.X_COMMITTEE_COUNTS);
+        errdefer allocator.free(owned_committee_counts);
         chain_config.CONFIG_NAME = owned_config_name;
         chain_config.BLOB_SCHEDULE = owned_blob_schedule;
+        chain_config.X_COMMITTEE_COUNTS = owned_committee_counts;
 
         const pubkey_cache = try allocator.create(PubkeyCache);
         errdefer allocator.destroy(pubkey_cache);
@@ -272,6 +277,7 @@ pub const TestCachedBeaconState = struct {
             .epoch_transition_cache = epoch_transition_cache,
             .owned_config_name = owned_config_name,
             .owned_blob_schedule = owned_blob_schedule,
+            .owned_committee_counts = owned_committee_counts,
         };
     }
 
@@ -284,6 +290,7 @@ pub const TestCachedBeaconState = struct {
         @import("../state_transition.zig").deinitReusedEpochTransitionCache();
         self.allocator.destroy(self.epoch_transition_cache);
         self.allocator.destroy(self.config);
+        self.allocator.free(self.owned_committee_counts);
         self.allocator.free(self.owned_blob_schedule);
         self.allocator.free(self.owned_config_name);
     }

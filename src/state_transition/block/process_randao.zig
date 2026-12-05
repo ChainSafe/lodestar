@@ -1,6 +1,7 @@
 const std = @import("std");
 const pq = @import("../utils/pq.zig");
 const c = @import("constants");
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
@@ -21,10 +22,12 @@ pub fn processRandao(
     body: *const BeaconBlockBody(block_type, fork),
     proposer_idx: u64,
     verify_signature: bool,
+    diag: ?*Diagnostics,
 ) !void {
     const epoch = epoch_cache.epoch;
     const randao_reveal = body.randaoReveal();
 
+    errdefer Diagnostics.fallback(diag, "operation=process_randao proposer_index={d} epoch={d}", .{ proposer_idx, epoch });
     // From PQ the reveal is a secret that a leaf of the tree under the proposer's VRF
     // root commits to, which the proposer committed to before it knew the slot's randomness.
     if (comptime fork == .pq) {
@@ -40,6 +43,7 @@ pub fn processRandao(
 
     // verify RANDAO reveal
     if (verify_signature) {
+        errdefer Diagnostics.fallback(diag, "operation=verify_randao proposer_index={d} epoch={d}", .{ proposer_idx, epoch });
         if (!try verifyRandaoSignature(
             io,
             beacon_config,
@@ -47,8 +51,14 @@ pub fn processRandao(
             randao_reveal,
             try state.slot(),
             proposer_idx,
+            diag,
         )) {
-            return error.InvalidRandaoSignature;
+            try Diagnostics.fail(
+                diag,
+                error.InvalidRandaoSignature,
+                "proposer_index={d} epoch={d}",
+                .{ proposer_idx, epoch },
+            );
         }
     }
 

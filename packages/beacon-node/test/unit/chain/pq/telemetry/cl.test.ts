@@ -31,7 +31,7 @@ import {
 } from "../../../../../src/chain/pq/telemetry/index.js";
 import {ExecutionPayloadStatus} from "../../../../../src/execution/engine/interface.js";
 
-// The schema of ethDreamer/pq-measurement-spec at efdd060bd5814c10c31f2d1bef6e9a2e7fa8843c
+// The schema of ethDreamer/pq-measurement-spec at 2644078e0afb5e9f3d5de3f77cbd3767ea3882a4
 const schemaPath = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../../../fixtures/pqTelemetry/cl.schema.json"
@@ -595,7 +595,7 @@ describe("ClTelemetry", () => {
     publish.failed(Error("PublishError.NoPeersSubscribedToTopic"));
 
     const attributes = toLogAttributes(records[1]);
-    expect(attributes["eth.telemetry.schema_version"]).toBe("eth.telemetry/0.5");
+    expect(attributes["eth.telemetry.schema_version"]).toBe("eth.telemetry/0.6");
     expect(attributes["eth.telemetry.context_id"]).toBe("cl-context-1");
     expect(attributes["eth.cl.result"]).toMatchObject({outcome: "failed", reason: "no_peers"});
     expect(attributes["eth.cl.object"]).toMatchObject({kind: "beacon_block", slot: 90});

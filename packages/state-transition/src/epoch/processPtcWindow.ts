@@ -15,7 +15,7 @@ import {computePayloadTimelinessCommitteesForEpoch} from "../util/seed.js";
 export function processPtcWindow(state: CachedBeaconStateGloas, cache: EpochTransitionCache): void {
   const nextEpoch = state.epochCtx.epoch + MIN_SEED_LOOKAHEAD + 1;
   const nextEpochShuffling =
-    cache.nextShuffling ?? computeEpochShuffling(state, cache.nextShufflingActiveIndices, nextEpoch);
+    cache.nextShuffling ?? computeEpochShuffling(state.config, state, cache.nextShufflingActiveIndices, nextEpoch);
   cache.nextShuffling = nextEpochShuffling;
 
   const newNextPayloadTimelinessCommittees = computePayloadTimelinessCommitteesForEpoch(

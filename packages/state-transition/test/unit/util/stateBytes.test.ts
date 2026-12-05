@@ -5,6 +5,7 @@ import {phase0, ssz, sszTypesFor} from "@lodestar/types";
 import {BeaconStateAllForks, BeaconStatePhase0, BeaconStatePq, BeaconStatePreHeze} from "../../../src/types.js";
 import {
   getValidatorCountFromStateBytes,
+  getValidatorFromStateBytes,
   getValidatorPubkeyFromStateBytes,
   readBeaconStateBytesMetadata,
   scanActiveValidatorsFromStateBytes,
@@ -263,6 +264,24 @@ describe("state bytes weak subjectivity", () => {
     expect(getValidatorPubkeyFromStateBytes(config, bytes, 3)).toBeNull();
     expect(getValidatorPubkeyFromStateBytes(config, bytes, -1)).toBeNull();
     expect(getValidatorPubkeyFromStateBytes(config, new Uint8Array(48), 0)).toBeNull();
+  });
+
+  it("reads validators", () => {
+    const config = createChainForkConfig({});
+    const state = ssz.phase0.BeaconState.defaultViewDU();
+    const validators = [5, Infinity].map((exitEpoch, i) => ({
+      ...ssz.phase0.Validator.defaultValue(),
+      pubkey: new Uint8Array(48).fill(i + 1),
+      exitEpoch,
+    }));
+    for (const validator of validators) state.validators.push(ssz.phase0.Validator.toViewDU(validator));
+    const bytes = state.serialize();
+    for (let i = 0; i < validators.length; i++) {
+      expect(getValidatorFromStateBytes(config, bytes, i), `wrong validator at index ${i}`).toEqual(validators[i]);
+    }
+    expect(getValidatorFromStateBytes(config, bytes, 2)).toBeNull();
+    expect(getValidatorFromStateBytes(config, bytes, -1)).toBeNull();
+    expect(getValidatorFromStateBytes(config, new Uint8Array(48), 0)).toBeNull();
   });
 
   it("returns null for a partial validator record", () => {

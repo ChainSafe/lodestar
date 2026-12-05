@@ -31,5 +31,5 @@ pub fn processVoluntaryExitRequest(
     if (current_epoch < try validator.get("activation_epoch") + config.chain.SHARD_COMMITTEE_PERIOD) return;
     if (try getPendingBalanceToWithdraw(fork, state, validator_index) != 0) return;
 
-    try initiateValidatorExit(fork, config, epoch_cache, state, validator);
+    try initiateValidatorExit(fork, config, epoch_cache, state, validator, validator_index, null);
 }

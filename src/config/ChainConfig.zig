@@ -4,6 +4,8 @@
 ///! see https://github.com/ethereum/consensus-specs/tree/master/configs.
 const std = @import("std");
 const Preset = @import("preset").Preset;
+const preset = @import("preset").preset;
+const GENESIS_EPOCH = @import("preset").GENESIS_EPOCH;
 
 const ChainConfig = @This();
 
@@ -50,6 +52,9 @@ UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: u64,
 AGGREGATION_CUTOFF_BPS: u64,
 AGGREGATE_DUE_BPS_PQ: u64,
 AGGREGATOR_DELAY_BPS: u64,
+X_MAX_COMMITTEE_COUNT_PER_SLOT: u64,
+/// Empty unless a pq devnet rotates its committee counts, each held for eight epochs from genesis.
+X_COMMITTEE_COUNTS: []const u64,
 // HEZE
 HEZE_FORK_VERSION: [4]u8,
 HEZE_FORK_EPOCH: u64,
@@ -80,6 +85,7 @@ MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA: u64,
 PROPOSER_SCORE_BOOST: u64,
 REORG_HEAD_WEIGHT_THRESHOLD: u64,
 REORG_PARENT_WEIGHT_THRESHOLD: u64,
+CONFIRMATION_BYZANTINE_THRESHOLD: u64,
 REORG_MAX_EPOCHS_SINCE_FINALIZATION: u64,
 PROPOSER_REORG_CUTOFF_BPS: u64,
 
@@ -154,12 +160,38 @@ pub const OptionalChainConfig = Optional(ChainConfig);
 /// Otherwise the original value is kept. Precedence is always given to `overrides`.
 pub fn merge(config: *const ChainConfig, overrides: OptionalChainConfig) ChainConfig {
     var merged = config.*;
-    inline for (std.meta.fields(@TypeOf(overrides))) |field| {
-        if (@field(overrides, field.name)) |value| {
-            @field(merged, field.name) = value;
+    inline for (@typeInfo(@TypeOf(overrides)).@"struct".field_names) |field| {
+        if (@field(overrides, field)) |value| {
+            @field(merged, field) = value;
         }
     }
     return merged;
+}
+
+pub const CommitteeCountsError = error{
+    InvalidMaxCommitteeCountPerSlot,
+    CommitteeCountsWithoutPqGenesis,
+    InvalidCommitteeCount,
+    RepeatedCommitteeCount,
+};
+
+/// Checks the committee counts of a pq devnet as far as its config alone allows.
+///
+/// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/_features/pq/beacon-chain.md#experimental-committee-rotation
+pub fn validateCommitteeCounts(config: *const ChainConfig) CommitteeCountsError!void {
+    const max_count = config.X_MAX_COMMITTEE_COUNT_PER_SLOT;
+    if (max_count < 1 or max_count > preset.MAX_COMMITTEES_PER_SLOT_PQ) return error.InvalidMaxCommitteeCountPerSlot;
+
+    const counts = config.X_COMMITTEE_COUNTS;
+    if (counts.len == 0) return;
+    if (config.PQ_FORK_EPOCH != GENESIS_EPOCH) return error.CommitteeCountsWithoutPqGenesis;
+
+    for (counts, 0..) |count, i| {
+        if (count < 1 or count > max_count or !std.math.isPowerOfTwo(count)) return error.InvalidCommitteeCount;
+        for (counts[0..i]) |earlier| {
+            if (earlier == count) return error.RepeatedCommitteeCount;
+        }
+    }
 }
 
 /// Utility to create a struct type with all optional fields
@@ -168,13 +200,13 @@ fn Optional(comptime T: type) type {
     if (type_info != .@"struct") {
         @compileError("Optional can only be used with struct types");
     }
-    const t_fields = type_info.@"struct".fields;
+    const t_fields = type_info.@"struct".field_names;
     var names: [t_fields.len][:0]const u8 = undefined;
     var types: [t_fields.len]type = undefined;
-    var attrs: [t_fields.len]std.builtin.Type.StructField.Attributes = undefined;
+    var attrs: [t_fields.len]std.lang.Type.Struct.FieldAttributes = undefined;
     inline for (t_fields, 0..) |field, i| {
-        const optional_type = ?field.type;
-        names[i] = field.name;
+        const optional_type = ?type_info.@"struct".field_types[i];
+        names[i] = field;
         types[i] = optional_type;
         attrs[i] = .{
             .default_value_ptr = &@as(optional_type, null),

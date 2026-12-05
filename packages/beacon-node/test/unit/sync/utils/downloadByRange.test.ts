@@ -21,10 +21,15 @@ import {
   cacheByRangeResponses,
   getBlocksForDataValidation,
   validateBlockByRangeResponse,
+  validateColumnsByRangeResponse,
   validateEnvelopesByRangeResponse,
   validateResponses,
 } from "../../../../src/sync/utils/downloadByRange.js";
-import {generateChainOfBlockMaybeSidecars} from "../../../utils/blocksAndData.js";
+import {
+  config as blocksAndDataConfig,
+  generateBlockWithColumnSidecars,
+  generateChainOfBlockMaybeSidecars,
+} from "../../../utils/blocksAndData.js";
 
 /**
  * Logic errors and gaps identified during test case creation:
@@ -437,6 +442,22 @@ describe("0-block epoch", () => {
       ).rejects.toMatchObject({type: {code: DownloadByRangeErrorCode.DATA_WITHOUT_BLOCKS, payloadEnvelopeCount: 1}});
     }
   );
+});
+
+describe("validateColumnsByRangeResponse", () => {
+  it("warns about column indices out of order within a slot", async () => {
+    const {block, blockRoot, columnSidecars} = generateBlockWithColumnSidecars({forkName: ForkName.fulu});
+    const slot = block.message.slot;
+
+    const {warnings} = await validateColumnsByRangeResponse(
+      blocksAndDataConfig,
+      {startSlot: slot, count: 1, columns: [0, 5]},
+      [{blockRoot, block}],
+      [columnSidecars[5], columnSidecars[0]]
+    );
+
+    expect(warnings?.map((w) => w.type.code)).toEqual([DownloadByRangeErrorCode.OUT_OF_ORDER_COLUMNS]);
+  });
 });
 
 describe("validateEnvelopesByRangeResponse", () => {

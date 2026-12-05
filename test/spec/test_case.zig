@@ -102,8 +102,12 @@ pub fn TestCaseUtils(comptime fork: ForkSeq) type {
         }
 
         pub fn loadPreState(allocator: Allocator, pool: *Node.Pool, dir: std.Io.Dir) !TestCachedBeaconState {
+            return loadCachedState(allocator, pool, dir, "pre.ssz_snappy");
+        }
+
+        pub fn loadCachedState(allocator: Allocator, pool: *Node.Pool, dir: std.Io.Dir, file_name: []const u8) !TestCachedBeaconState {
             var pre_state = ForkTypes.BeaconState.default_value;
-            try loadSszSnappyValue(ForkTypes.BeaconState, allocator, dir, "pre.ssz_snappy", &pre_state);
+            try loadSszSnappyValue(ForkTypes.BeaconState, allocator, dir, file_name, &pre_state);
             defer ForkTypes.BeaconState.deinit(allocator, &pre_state);
 
             const pre_state_all_forks = try allocator.create(AnyBeaconState);
@@ -175,9 +179,10 @@ fn parseSpecTestConfig(allocator: Allocator, contents: []const u8) !SpecTestConf
     if (document.docs.items.len != 1) return error.InvalidSpecConfig;
     const map = try document.docs.items[0].asMap();
     var overrides: ChainConfig.OptionalChainConfig = .{};
-    inline for (std.meta.fields(ChainConfig)) |field| {
-        if (map.get(field.name)) |value| {
-            if (comptime std.mem.eql(u8, field.name, "BLOB_SCHEDULE")) {
+    const info = @typeInfo(ChainConfig).@"struct";
+    inline for (info.field_names, info.field_types) |field_name, Field| {
+        if (map.get(field_name)) |value| {
+            if (comptime std.mem.eql(u8, field_name, "BLOB_SCHEDULE")) {
                 const entries = try value.asList();
                 if (entries.len > 1024) return error.InvalidBlobSchedule;
                 const schedule = try a.alloc(ChainConfig.BlobScheduleEntry, entries.len);
@@ -191,25 +196,33 @@ fn parseSpecTestConfig(allocator: Allocator, contents: []const u8) !SpecTestConf
                         .MAX_BLOBS_PER_BLOCK = try std.fmt.parseInt(u64, try max_blobs.asScalar(), 0),
                     };
                 }
-                @field(overrides, field.name) = schedule;
+                @field(overrides, field_name) = schedule;
+            } else if (comptime std.mem.eql(u8, field_name, "X_COMMITTEE_COUNTS")) {
+                const entries = try value.asList();
+                if (entries.len > 1024) return error.InvalidCommitteeCounts;
+                const counts = try a.alloc(u64, entries.len);
+                for (entries, counts) |entry, *out| {
+                    out.* = try std.fmt.parseInt(u64, try entry.asScalar(), 0);
+                }
+                @field(overrides, field_name) = counts;
             } else {
                 const scalar = try value.asScalar();
-                @field(overrides, field.name) = switch (@typeInfo(field.type)) {
-                    .int => try std.fmt.parseInt(field.type, scalar, 0),
+                @field(overrides, field_name) = switch (@typeInfo(Field)) {
+                    .int => try std.fmt.parseInt(Field, scalar, 0),
                     .array => |array| blk: {
                         comptime std.debug.assert(array.child == u8);
                         if (scalar.len != 2 + 2 * array.len or !std.mem.startsWith(u8, scalar, "0x")) return error.InvalidConfigBytes;
-                        var bytes: field.type = undefined;
+                        var bytes: Field = undefined;
                         _ = try std.fmt.hexToBytes(&bytes, scalar[2..]);
                         break :blk bytes;
                     },
                     .@"enum" => blk: {
-                        const preset = std.meta.stringToEnum(field.type, scalar) orelse return error.InvalidPreset;
+                        const preset = std.meta.stringToEnum(Field, scalar) orelse return error.InvalidPreset;
                         if (preset != active_preset) return error.SpecPresetMismatch;
                         break :blk preset;
                     },
                     .pointer => scalar,
-                    else => @compileError("Unsupported spec config field type: " ++ field.name),
+                    else => @compileError("Unsupported spec config field type: " ++ field_name),
                 };
             }
         }
@@ -254,6 +267,7 @@ test "spec metadata and negative fixtures reject malformed data and resource fai
         \\    MAX_BLOBS_PER_BLOCK: 9
         \\  - EPOCH: 7
         \\    MAX_BLOBS_PER_BLOCK: 12
+        \\X_COMMITTEE_COUNTS: [4, 2, 1]
         \\IGNORED_NETWORK_FIELD: {future: true}
         ;
     var parsed = try parseSpecTestConfig(allocator, fixture);
@@ -266,6 +280,7 @@ test "spec metadata and negative fixtures reject malformed data and resource fai
     try std.testing.expectEqual(@as(usize, 2), parsed.overrides.BLOB_SCHEDULE.?.len);
     try std.testing.expectEqual(@as(u64, 7), parsed.overrides.BLOB_SCHEDULE.?[1].EPOCH);
     try std.testing.expectEqual(@as(u64, 12), parsed.overrides.BLOB_SCHEDULE.?[1].MAX_BLOBS_PER_BLOCK);
+    try std.testing.expectEqualSlices(u64, &.{ 4, 2, 1 }, parsed.overrides.X_COMMITTEE_COUNTS.?);
     try std.testing.expectEqual(@as(?u64, null), parsed.overrides.ALTAIR_FORK_EPOCH);
 
     var empty_schedule = try parseSpecTestConfig(allocator, "BLOB_SCHEDULE: []\n");
@@ -275,6 +290,8 @@ test "spec metadata and negative fixtures reject malformed data and resource fai
     try std.testing.expectError(error.Overflow, parseSpecTestConfig(allocator, "GLOAS_FORK_EPOCH: 18446744073709551616\n"));
     try std.testing.expectError(error.TypeMismatch, parseSpecTestConfig(allocator, "MIN_BUILDER_WITHDRAWABILITY_DELAY: []\n"));
     try std.testing.expectError(error.InvalidBlobSchedule, parseSpecTestConfig(allocator, "BLOB_SCHEDULE: [{EPOCH: 1}]\n"));
+    try std.testing.expectError(error.TypeMismatch, parseSpecTestConfig(allocator, "X_COMMITTEE_COUNTS: 4\n"));
+    try std.testing.expectError(error.InvalidCharacter, parseSpecTestConfig(allocator, "X_COMMITTEE_COUNTS: [four]\n"));
     try std.testing.expectError(error.DuplicateMapKey, parseSpecTestConfig(allocator, "GLOAS_FORK_EPOCH: 1\nGLOAS_FORK_EPOCH: 2\n"));
 
     const other_preset = if (active_preset == .minimal) "mainnet" else "minimal";
@@ -356,6 +373,21 @@ pub fn expectConsensusInvalid(err: anyerror) !void {
         => return err,
         else => {},
     }
+}
+
+pub fn expectConsensusDiagnostic(err: anyerror, diagnostics: *const state_transition.Diagnostics) !void {
+    try expectConsensusInvalid(err);
+    if (diagnostics.detail == null) {
+        std.debug.print("Missing STF diagnostic for {s}\n", .{@errorName(err)});
+        return error.MissingTransitionDiagnostic;
+    }
+    var buffer: [state_transition.Diagnostics.max_message_len]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try diagnostics.write(err, &writer);
+    const message = writer.buffered();
+    const code = @errorName(err);
+    try std.testing.expect(message.len > code.len + 1 and message[code.len] == ' ');
+    try std.testing.expectEqualStrings(code, message[0..code.len]);
 }
 
 pub fn loadBlsSetting(allocator: Allocator, dir: std.Io.Dir) !BlsSetting {

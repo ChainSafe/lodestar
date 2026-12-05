@@ -13,7 +13,7 @@ const config = @import("config");
 // CPU: Intel(R) Xeon(R) E-2386G CPU @ 3.50GHz
 // CPUs: 12
 // Memory: 31Gi
-// zig build run:bench_ssz_block -Doptimize=ReleaseSafe -Dcpu=baseline
+// zig build run:bench_ssz_block -Doptimize=safe -Dcpu=baseline
 //
 // benchmark                           runs     total time     time/run (avg ± σ)    (min ... max)                p75        p99        p995
 // ------------------------------------------------------------------------------------------------------------------------------------------------
@@ -31,6 +31,7 @@ const SerializeBlock = struct {
     block: *BeaconBlock.Type,
     pub fn run(self: *SerializeBlock, allocator: std.mem.Allocator) void {
         const out = allocator.alloc(u8, BeaconBlock.serializedSize(self.block)) catch unreachable;
+        defer allocator.free(out);
         _ = BeaconBlock.serializeIntoBytes(self.block, out);
     }
 };
@@ -97,17 +98,17 @@ const HashBlockNoAlloc = struct {
 
 const HashBlockOneshot = struct {
     block: *BeaconBlock.Type,
-    pub fn run(self: *HashBlockOneshot, allocator: std.mem.Allocator) void {
+    pub fn run(self: *HashBlockOneshot, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        BeaconBlock.hashTreeRoot(allocator, self.block, &out) catch unreachable;
+        BeaconBlock.hashTreeRoot(self.block, &out) catch unreachable;
     }
 };
 
 const HashBlockSerialized = struct {
     bytes: []const u8,
-    pub fn run(self: *HashBlockSerialized, allocator: std.mem.Allocator) void {
+    pub fn run(self: *HashBlockSerialized, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        BeaconBlock.serialized.hashTreeRoot(allocator, self.bytes, &out) catch unreachable;
+        BeaconBlock.serialized.hashTreeRoot(self.bytes, &out) catch unreachable;
     }
 };
 
@@ -117,7 +118,7 @@ pub fn main(init: std.process.Init) !void {
     var bench = zbench.Benchmark.init(allocator, .{});
     defer bench.deinit();
 
-    const era_path = try std.fs.path.join(
+    const era_path = try std.Io.Dir.path.join(
         allocator,
         &[_][]const u8{ download_era_options.era_out_dir, download_era_options.era_files[1] },
     );

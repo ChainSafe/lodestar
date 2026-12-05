@@ -24,6 +24,7 @@ test "memory_safety: proposer lookahead shuffling belongs to the epoch cache all
             test_state.cached_state.config,
             test_state.cached_state.epoch_cache,
             try test_state.cached_state.state.tryCastToFork(.electra),
+            null,
         );
         test_state.cached_state.state.* = .{ .fulu = fulu_state.inner };
 
@@ -33,7 +34,7 @@ test "memory_safety: proposer lookahead shuffling belongs to the epoch cache all
         const expected_shuffling = blk: {
             const expected_indices = try allocator.dupe(u32, test_state.epoch_transition_cache.next_shuffling_active_indices);
             errdefer allocator.free(expected_indices);
-            break :blk try computeEpochShufflingForFork(.fulu, allocator, std.testing.io, fulu, expected_indices, new_epoch);
+            break :blk try computeEpochShufflingForFork(.fulu, allocator, std.testing.io, &test_state.cached_state.config.chain, fulu, expected_indices, new_epoch);
         };
         defer expected_shuffling.deinit();
 
@@ -47,19 +48,16 @@ test "memory_safety: proposer lookahead shuffling belongs to the epoch cache all
             );
         }
 
-        var caller_allocator_state = std.testing.FailingAllocator.init(allocator, .{});
-
         try processProposerLookahead(
             .fulu,
-            caller_allocator_state.allocator(),
             std.testing.io,
             test_state.cached_state.epoch_cache,
             test_state.cached_state.state.castToFork(.fulu),
             test_state.epoch_transition_cache,
+            null,
         );
 
         const next_shuffling = test_state.epoch_transition_cache.next_shuffling.?;
-        try std.testing.expectEqual(caller_allocator_state.allocated_bytes, caller_allocator_state.freed_bytes);
         try std.testing.expectEqual(allocator.ptr, next_shuffling.allocator.ptr);
 
         const actual_shuffling = next_shuffling.get();
@@ -83,6 +81,7 @@ test "memory_safety: proposer lookahead should leave the shuffle job for deinit 
         test_state.cached_state.config,
         test_state.cached_state.epoch_cache,
         try test_state.cached_state.state.tryCastToFork(.electra),
+        null,
     );
     test_state.cached_state.state.* = .{ .fulu = fulu_state.inner };
 
@@ -103,11 +102,11 @@ test "memory_safety: proposer lookahead should leave the shuffle job for deinit 
 
     try std.testing.expectError(error.InvalidIndexCount, processProposerLookahead(
         .fulu,
-        allocator,
         std.testing.io,
         epoch_cache,
         fulu,
         test_state.epoch_transition_cache,
+        null,
     ));
 
     try std.testing.expect(test_state.epoch_transition_cache.shuffling_job != null);

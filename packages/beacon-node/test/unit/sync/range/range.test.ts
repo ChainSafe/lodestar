@@ -2,7 +2,7 @@ import {beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
 import {ForkName} from "@lodestar/params";
-import {IBeaconStateView, IBeaconStateViewGloas} from "@lodestar/state-transition";
+import {IBeaconStateView, IBeaconStateViewGloas, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {BlockInputColumns, BlockInputNoData} from "../../../../src/chain/blocks/blockInput/blockInput.js";
@@ -13,7 +13,7 @@ import {PayloadEnvelopeInputSource} from "../../../../src/chain/blocks/payloadEn
 import {DataColumnSidecarErrorCode} from "../../../../src/chain/errors/index.js";
 import {ZERO_HASH} from "../../../../src/constants/index.js";
 import {ExecutionPayloadStatus} from "../../../../src/execution/index.js";
-import {Batch} from "../../../../src/sync/range/batch.js";
+import {Batch, BatchStatus} from "../../../../src/sync/range/batch.js";
 import {SyncChain} from "../../../../src/sync/range/chain.js";
 import {RangeSync} from "../../../../src/sync/range/range.js";
 import {
@@ -24,6 +24,7 @@ import {
 import {RangeSyncType} from "../../../../src/sync/utils/remoteSyncType.js";
 import {MockedBeaconChain, getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {getMockedNetwork} from "../../../mocks/mockedNetwork.js";
+import {clock, custodyConfig, config as gloasForkConfig} from "../../../utils/blocksAndData.js";
 import {validPeerIdStr} from "../../../utils/peer.js";
 
 vi.mock("../../../../src/sync/range/chain.js", () => ({
@@ -305,6 +306,76 @@ describe("sync / range / column header signature mismatch", () => {
     const removedRoots = {poisoned: poisoned.blockRootHex, sibling: sibling.blockRootHex};
     expect(chain.seenBlockInputCache.remove.mock.calls.map(([root]) => root)).toEqual(
       removed.map((name) => removedRoots[name])
+    );
+  });
+});
+
+describe("sync / range / envelope of the head block before the first batch", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const gloasStartSlot = computeStartSlotAtEpoch(gloasForkConfig.GLOAS_FORK_EPOCH);
+  it.each<[string, number, boolean]>([
+    ["should not request an envelope for a Fulu head block", gloasStartSlot - 1, false],
+    ["should request the envelope of a Gloas head block before processing the batch", gloasStartSlot, true],
+  ])("%s", (_, headSlot, requestsHeadEnvelope) => {
+    const chain = getMockedBeaconChain({config: gloasForkConfig});
+    const latestBlockHeader = ssz.phase0.BeaconBlockHeader.defaultValue();
+    latestBlockHeader.slot = headSlot;
+    latestBlockHeader.stateRoot = Buffer.alloc(32, 0x01);
+    const headRoot = ssz.phase0.BeaconBlockHeader.hashTreeRoot(latestBlockHeader);
+    const latestExecutionPayloadBid = ssz.gloas.ExecutionPayloadBid.defaultValue();
+    latestExecutionPayloadBid.blockHash = Buffer.alloc(32, 0x22);
+    chain.getHeadState.mockReturnValue({
+      forkName: ForkName.gloas,
+      latestBlockHeader,
+      latestExecutionPayloadBid,
+    } as IBeaconStateViewGloas);
+    const rangeSync = new RangeSync({
+      chain,
+      network: getMockedNetwork(),
+      config: chain.config,
+      logger: chain.logger,
+      metrics: null,
+    });
+    const localStatus = ssz.fulu.Status.defaultValue();
+    rangeSync.addPeer(validPeerIdStr, localStatus, {
+      ...localStatus,
+      finalizedEpoch: gloasForkConfig.GLOAS_FORK_EPOCH + 2,
+    });
+    const parentPayload = vi.mocked(SyncChain).mock.calls[0][5];
+
+    // The first batch starts one epoch after the Gloas fork, so the slot before it is a Gloas slot
+    const batch = new Batch(
+      gloasForkConfig.GLOAS_FORK_EPOCH + 1,
+      gloasForkConfig,
+      clock,
+      custodyConfig,
+      true,
+      parentPayload,
+      Number.MAX_SAFE_INTEGER
+    );
+    batch.startDownloading({peerId: validPeerIdStr, client: "lodestar", custodyColumns: custodyConfig.sampledColumns});
+    const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+    block.message.slot = batch.startSlot;
+    block.message.parentRoot = headRoot;
+    block.message.body.signedExecutionPayloadBid.message.parentBlockHash = latestExecutionPayloadBid.blockHash;
+    const blockInput = BlockInputNoData.createFromBlock({
+      block,
+      blockRootHex: toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block.message)),
+      forkName: ForkName.gloas,
+      daOutOfRange: false,
+      source: BlockInputSource.byRange,
+      seenTimestampSec: 0,
+      peerIdStr: validPeerIdStr,
+    });
+
+    batch.downloadingSuccess(validPeerIdStr, [blockInput], null);
+
+    expect(batch.requests.parentPayloadRequest?.envelopeBlockRoot).toEqual(requestsHeadEnvelope ? headRoot : undefined);
+    expect(batch.state.status).toBe(
+      requestsHeadEnvelope ? BatchStatus.AwaitingDownload : BatchStatus.AwaitingProcessing
     );
   });
 });

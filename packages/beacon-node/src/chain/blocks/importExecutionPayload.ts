@@ -371,11 +371,13 @@ export async function importExecutionPayload(
     );
     this.clTelemetry?.envelopeImported(signedEnvelope);
   } catch (e) {
-    // The payload chain can be invalidated by a forkchoiceUpdated verdict while the engine was awaited
+    // The payload chain can be invalidated by a forkchoiceUpdated verdict while the engine was awaited, and the
+    // payload itself may already be invalidated through another block delivering it
     if (
       e instanceof ForkChoiceError &&
       e.type.code === ForkChoiceErrorCode.INVALID_BLOCK &&
-      e.type.err.code === InvalidBlockCode.PARENT_EXECUTION_INVALID
+      (e.type.err.code === InvalidBlockCode.PARENT_EXECUTION_INVALID ||
+        e.type.err.code === InvalidBlockCode.EXECUTION_INVALID)
     ) {
       throw new PayloadError(payloadInput, {code: PayloadErrorCode.BLOCK_EXECUTION_INVALID, blockRootHex});
     }
