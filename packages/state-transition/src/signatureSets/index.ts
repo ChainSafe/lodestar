@@ -59,7 +59,7 @@ export function getBlockSignatureSets(
     ...getAttesterSlashingsSignatureSets(config, signedBlock),
     ...getAttestationsSignatureSets(config, signedBlock, indexedAttestations, opts?.attestationShufflings),
     ...signedBlock.message.body.voluntaryExits.map((voluntaryExit) =>
-      getVoluntaryExitSignatureSet(config, state, voluntaryExit)
+      getVoluntaryExitSignatureSet(config, state.slot, voluntaryExit)
     ),
   ];
 
