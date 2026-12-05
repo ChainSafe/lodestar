@@ -33,6 +33,7 @@ import {
   computeEndSlotAtEpoch,
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
+  getBlobDataRetentionStartEpoch,
   getEffectiveBalancesFromStateBytes,
   isStatePostAltair,
   isStatePostElectra,
@@ -268,6 +269,8 @@ export class BeaconChain implements IBeaconChain {
   private abortController = new AbortController();
   private processShutdownCallback: ProcessShutdownCallback;
   private _earliestAvailableSlot: Slot;
+  /** First slot from which data columns of the current custody groups are persisted */
+  private custodyUpdateSlot: Slot;
 
   get earliestAvailableSlot(): Slot {
     return this._earliestAvailableSlot;
@@ -278,6 +281,20 @@ export class BeaconChain implements IBeaconChain {
       this._earliestAvailableSlot = slot;
       this.emitter.emit(ChainEvent.updateStatus);
     }
+  }
+
+  /**
+   * What Status advertises as `earliest_available_slot`: the earliest slot from which the node holds the blocks
+   * and the data columns of all its custody groups, or the earliest available block once it holds all custody
+   * columns throughout the data column retention period
+   */
+  get earliestCustodiedSlot(): Slot {
+    const retentionStartSlot = computeStartSlotAtEpoch(
+      Math.max(getBlobDataRetentionStartEpoch(this.config, this.clock.currentEpoch), this.config.FULU_FORK_EPOCH)
+    );
+    return this.custodyUpdateSlot > retentionStartSlot
+      ? Math.max(this._earliestAvailableSlot, this.custodyUpdateSlot)
+      : this._earliestAvailableSlot;
   }
 
   constructor(
@@ -298,6 +315,7 @@ export class BeaconChain implements IBeaconChain {
       anchorState,
       isAnchorStateFinalized,
       earliestAvailableSlot,
+      custodyUpdateSlot,
       executionEngine,
       executionBuilder,
       builderApiClientOpts,
@@ -318,6 +336,7 @@ export class BeaconChain implements IBeaconChain {
       anchorState: IBeaconStateView;
       isAnchorStateFinalized: boolean;
       earliestAvailableSlot: Slot;
+      custodyUpdateSlot?: Slot;
       executionEngine: IExecutionEngine;
       executionBuilder?: IExecutionBuilder;
       builderApiClientOpts?: BuilderApiClientOpts;
@@ -386,6 +405,7 @@ export class BeaconChain implements IBeaconChain {
     });
 
     this._earliestAvailableSlot = earliestAvailableSlot;
+    this.custodyUpdateSlot = custodyUpdateSlot ?? 0;
 
     this.shufflingCache = new ShufflingCache(metrics, logger, this.opts, [
       {
@@ -1405,7 +1425,7 @@ export class BeaconChain implements IBeaconChain {
       // TODO: PERFORMANCE: Memoize to prevent re-computing every time
       headRoot: fromHex(head.blockRoot),
       headSlot: head.slot,
-      earliestAvailableSlot: this._earliestAvailableSlot,
+      earliestAvailableSlot: this.earliestCustodiedSlot,
     };
   }
 
@@ -2169,14 +2189,30 @@ export class BeaconChain implements IBeaconChain {
     const targetCustodyGroupCount = getValidatorsCustodyRequirement(this.config, effectiveBalances);
     // Only update if target is increased
     if (targetCustodyGroupCount > this.custodyConfig.targetCustodyGroupCount) {
+      // No await between the check and the update, so an older result cannot lower the count
       this.custodyConfig.updateTargetCustodyGroupCount(targetCustodyGroupCount);
+      // Block inputs keep the custody columns they were created with, inputs may already exist for the
+      // current slot and for the next slot if it is within gossip clock disparity
+      const nextSlot = this.clock.currentSlotWithGossipDisparity + 1;
+      const custodyUpdateSlot = isForkPostFulu(this.config.getForkName(nextSlot)) ? nextSlot : 0;
+      this.custodyUpdateSlot = custodyUpdateSlot;
+
       this.metrics?.peerDas.custodyGroupCount.set(targetCustodyGroupCount);
       this.logger.verbose("Updated target custody group count", {
         finalizedEpoch: finalizedCheckpoint.epoch,
         validatorCount: validatorIndices.length,
         targetCustodyGroupCount,
+        custodyUpdateSlot,
       });
       this.emitter.emit(ChainEvent.updateTargetCustodyGroupCount, targetCustodyGroupCount);
+      this.emitter.emit(ChainEvent.updateStatus);
+
+      // If this write fails, startup records a new slot as the ENR count is higher than the stored one
+      await this.db.custodyUpdate.set({
+        nodeId: this.custodyConfig.nodeId,
+        custodyGroupCount: targetCustodyGroupCount,
+        slot: custodyUpdateSlot,
+      });
     }
   }
 

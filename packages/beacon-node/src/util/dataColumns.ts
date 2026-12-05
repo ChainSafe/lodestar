@@ -99,7 +99,7 @@ export class CustodyConfig {
   sampledSubnets: number[];
 
   private config: ChainForkConfig;
-  private nodeId: NodeId;
+  readonly nodeId: NodeId;
 
   constructor(opts: CustodyConfigOpts) {
     this.config = opts.config;
