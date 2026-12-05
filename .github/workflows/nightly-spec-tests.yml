@@ -101,6 +101,23 @@ jobs:
         run: NODE_OPTIONS='--max-old-space-size=4096' pnpm test:spec:mainnet 2>&1 | tee spec-tests-mainnet.log
         working-directory: packages/beacon-node
 
+      - name: Spec tests native minimal
+        id: spec_native_minimal
+        continue-on-error: true
+        env:
+          LODESTAR_NATIVE_STATE_TRANSITION: "true"
+        run: pnpm test:spec:minimal 2>&1 | tee spec-tests-native-minimal.log
+        working-directory: packages/beacon-node
+
+      - name: Spec tests native mainnet
+        id: spec_native_mainnet
+        continue-on-error: true
+        env:
+          LODESTAR_NATIVE_STATE_TRANSITION: "true"
+          NODE_OPTIONS: "--max-old-space-size=4096"
+        run: pnpm test:spec:mainnet 2>&1 | tee spec-tests-native-mainnet.log
+        working-directory: packages/beacon-node
+
       - name: Spec tests validator
         id: spec_validator
         continue-on-error: true
@@ -113,6 +130,8 @@ jobs:
           steps.spec_bls.outcome == 'failure' ||
           steps.spec_minimal.outcome == 'failure' ||
           steps.spec_mainnet.outcome == 'failure' ||
+          steps.spec_native_minimal.outcome == 'failure' ||
+          steps.spec_native_mainnet.outcome == 'failure' ||
           steps.spec_validator.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -129,6 +148,8 @@ jobs:
           steps.spec_bls.outcome == 'failure' ||
           steps.spec_minimal.outcome == 'failure' ||
           steps.spec_mainnet.outcome == 'failure' ||
+          steps.spec_native_minimal.outcome == 'failure' ||
+          steps.spec_native_mainnet.outcome == 'failure' ||
           steps.spec_validator.outcome == 'failure'
         run: |
           echo "One or more spec-test suites failed:"
@@ -136,5 +157,7 @@ jobs:
           echo "  bls:       ${{ steps.spec_bls.outcome }}"
           echo "  minimal:   ${{ steps.spec_minimal.outcome }}"
           echo "  mainnet:   ${{ steps.spec_mainnet.outcome }}"
+          echo "  native minimal: ${{ steps.spec_native_minimal.outcome }}"
+          echo "  native mainnet: ${{ steps.spec_native_mainnet.outcome }}"
           echo "  validator: ${{ steps.spec_validator.outcome }}"
           exit 1
