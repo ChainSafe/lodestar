@@ -111,6 +111,14 @@ export interface IForkChoice {
   resumeFastConfirmation(): void;
   /** Pause the fast confirmation rule (e.g. while syncing); pins the confirmed root to the finalized root */
   pauseFastConfirmation(): void;
+  /** True when the fast confirmation rule is configured and not paused */
+  isFastConfirmationActive(): boolean;
+  /**
+   * Run the fast confirmation rule for the current slot. Call once per slot after `updateTime()`, which leaves
+   * the head final. `currentEpochHeadState` is the head state pulled up to the current epoch, a state of another
+   * epoch is treated as unavailable.
+   */
+  runFastConfirmation(currentEpochHeadState: IBeaconStateView): void;
   updateAndGetHead(mode: UpdateAndGetHeadOpt): {
     head: ProtoBlock;
     isHeadTimely?: boolean;

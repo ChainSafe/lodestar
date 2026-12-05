@@ -56,7 +56,6 @@ import {ForkChoiceError, ForkChoiceErrorCode, InvalidAttestationCode, InvalidBlo
 import {
   type FastConfirmationContext,
   FastConfirmationRule,
-  FastConfirmationSteps,
   type IFastConfirmationRule,
   type IFastConfirmationSpecStore,
 } from "./fastConfirmation/fastConfirmationRule.js";
@@ -261,6 +260,10 @@ export class ForkChoice implements IForkChoice {
 
   pauseFastConfirmation(): void {
     this.toggleFastConfirmation(true);
+  }
+
+  isFastConfirmationActive(): boolean {
+    return this.fastConfirmationRule !== undefined && !this.fastConfirmationPaused;
   }
 
   private toggleFastConfirmation(paused: boolean): void {
@@ -1214,15 +1217,13 @@ export class ForkChoice implements IForkChoice {
         }
       }
       this.queuedAttestationsPreviousSlot = 0;
-      // Process any attestations that might now be eligible before running FCR for this slot.
       this.processAttestationQueue();
-      const didRecomputeHead = this.runFastConfirmation();
 
       // An epoch-boundary checkpoint pull-up can move the head's dependent root and stale the cached
       // head before block 0 of the new epoch is imported, making isProposerBoostSameDependentRoot()
-      // wrong for that block. Recompute the head so it reflects the new checkpoint and the queued
-      // votes — unless fast confirmation already did, to avoid a redundant head calculation.
-      if (didUpdateCheckpoints && !didRecomputeHead) {
+      // wrong for that block. Fast confirmation runs after updateTime() returns and needs the head
+      // with the queued votes applied.
+      if (this.isFastConfirmationActive() || didUpdateCheckpoints) {
         this.updateHead();
       }
 
@@ -2376,11 +2377,10 @@ export class ForkChoice implements IForkChoice {
     return {prelimProposerHead};
   }
 
-  /** Returns whether it recomputed the head, so the caller can avoid a redundant `updateHead()`. */
-  private runFastConfirmation(): boolean {
+  runFastConfirmation(currentEpochHeadState: IBeaconStateView): void {
     const fastConfirmationRule = this.fastConfirmationRule;
     const fastConfirmationContext = this.fastConfirmationContext;
-    if (!fastConfirmationRule || !fastConfirmationContext) return false;
+    if (!fastConfirmationRule || !fastConfirmationContext) return;
 
     if (this.fastConfirmationPaused) {
       // Keep consumers on a safe, available root while the rule is paused
@@ -2391,19 +2391,15 @@ export class ForkChoice implements IForkChoice {
         // Runs outside the timed try/catch below; a throw would escape to the clock listener
         this.logger?.debug("Fast confirmation notify failed", {slot: this.fcStore.currentSlot}, err as Error);
       }
-      return false;
+      return;
     }
 
     withObservedDuration(this.metrics?.fastConfirmation.totalDuration.startTimer(), () => {
       try {
-        withObservedDuration(
-          this.metrics?.fastConfirmation.stepsDuration.startTimer({
-            step: FastConfirmationSteps.updateHead,
-          }),
-          () => this.updateHead()
+        const result = fastConfirmationRule.onSlotStartAfterPastAttestationsApplied(
+          fastConfirmationContext,
+          currentEpochHeadState
         );
-
-        const result = fastConfirmationRule.onSlotStartAfterPastAttestationsApplied(fastConfirmationContext);
         this.fcStore.confirmedRoot = result.confirmedRoot;
       } catch (err) {
         const previousConfirmedRoot = this.fcStore.confirmedRoot;
@@ -2438,8 +2434,6 @@ export class ForkChoice implements IForkChoice {
     } catch (err) {
       this.logger?.debug("Fast confirmation notify failed", {slot: this.fcStore.currentSlot}, err as Error);
     }
-
-    return true;
   }
 
   private createFastConfirmationContext(): FastConfirmationContext {

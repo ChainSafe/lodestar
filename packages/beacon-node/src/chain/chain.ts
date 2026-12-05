@@ -119,7 +119,7 @@ import {computeNewStateRoot} from "./produceBlock/computeNewStateRoot.js";
 import {AssembledBlockType, BlockType, ProduceResult} from "./produceBlock/index.js";
 import {BlockAttributes, produceBlockBody, produceCommonBlockBody} from "./produceBlock/produceBlockBody.js";
 import {ProposerTracker} from "./proposerTracker.js";
-import {QueuedStateRegenerator, RegenCaller} from "./regen/index.js";
+import {QueuedStateRegenerator, RegenCaller, StateRegenerationOpts} from "./regen/index.js";
 import {ReprocessController} from "./reprocess.js";
 import {
   PayloadEnvelopeInput,
@@ -209,6 +209,8 @@ export class BeaconChain implements IBeaconChain {
    * alone is not enough: a reorg onto a branch without blocks in a whole epoch keeps the root but moves the epoch
    */
   private localProposalsKey: string | null = null;
+  /** Latest clock slot that started a fast confirmation run */
+  private fastConfirmationSlot: Slot | null = null;
   readonly syncCommitteeMessagePool: SyncCommitteeMessagePool;
   readonly syncContributionAndProofPool;
   readonly executionPayloadBidPool: ExecutionPayloadBidPool;
@@ -581,7 +583,9 @@ export class BeaconChain implements IBeaconChain {
     }
 
     // Event handlers. emitter is created internally and dropped on close(). Not need to .removeListener()
-    clock.addListener(ClockEvent.slot, this.onClockSlot.bind(this));
+    clock.addListener(ClockEvent.slot, (slot: Slot) => {
+      this.onClockSlot(slot).catch((e) => this.logger.error("Error on clock slot", {slot}, e));
+    });
     clock.addListener(ClockEvent.epoch, this.onClockEpoch.bind(this));
     emitter.addListener(ChainEvent.forkChoiceFinalized, this.onForkChoiceFinalized.bind(this));
     emitter.addListener(ChainEvent.forkChoiceJustified, this.onForkChoiceJustified.bind(this));
@@ -675,7 +679,11 @@ export class BeaconChain implements IBeaconChain {
     return this.getHeadStateAtEpoch(this.clock.currentEpoch, regenCaller);
   }
 
-  async getHeadStateAtEpoch(epoch: Epoch, regenCaller: RegenCaller): Promise<IBeaconStateView> {
+  async getHeadStateAtEpoch(
+    epoch: Epoch,
+    regenCaller: RegenCaller,
+    opts: StateRegenerationOpts = {dontTransferCache: true}
+  ): Promise<IBeaconStateView> {
     // using getHeadState() means we'll use checkpointStateCache if it's available
     const headState = this.getHeadState();
     // head state is in the same epoch, or we pulled up head state already from past epoch
@@ -686,7 +694,7 @@ export class BeaconChain implements IBeaconChain {
     // only use regen queue if necessary, it'll cache in checkpointStateCache if regen gets through epoch transition
     const head = this.forkChoice.getHead();
     const startSlot = computeStartSlotAtEpoch(epoch);
-    return this.regen.getBlockSlotState(head, startSlot, {dontTransferCache: true}, regenCaller);
+    return this.regen.getBlockSlotState(head, startSlot, opts, regenCaller);
   }
 
   async getStateBySlot(
@@ -1894,7 +1902,7 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  private onClockSlot(slot: Slot): void {
+  async onClockSlot(slot: Slot): Promise<void> {
     this.logger.verbose("Clock slot", {slot});
 
     // updateTime() recomputes the head on epoch-boundary checkpoint pull-up and under fast confirmation
@@ -1940,6 +1948,49 @@ export class BeaconChain implements IBeaconChain {
           if (!isErrorAborted(e)) this.logger.error("Error on validator monitor onceEveryEndOfEpoch", {slot}, e);
         });
     }
+
+    // Run fast confirmation once per slot: a repeated tick would rotate its per-slot heads twice. Not gated on
+    // fork choice time, the native fork choice ticks it when the proposer head is computed before this tick.
+    // Skip pre-genesis ticks, the native fork choice clamps its time to 0
+    if (slot < GENESIS_SLOT || (this.fastConfirmationSlot !== null && slot <= this.fastConfirmationSlot)) return;
+    this.fastConfirmationSlot = slot;
+    const epoch = computeEpochAtSlot(slot);
+    // Reads the checkpoint cache first, so only the first slot of an epoch misses the current epoch.
+    // A paused rule ignores the state, skip the regen
+    let currentEpochHeadState = this.getHeadState();
+    if (this.forkChoice.isFastConfirmationActive() && currentEpochHeadState.epoch < epoch) {
+      // Pull up through regen so the state lands in the checkpoint cache. Transfer the cache: this pulled-up state
+      // may become the pre-state of block 0
+      const regenOpts = {dontTransferCache: false};
+      try {
+        const head = this.forkChoice.getHead();
+        currentEpochHeadState = await this.getHeadStateAtEpoch(epoch, RegenCaller.fastConfirmation, regenOpts);
+        const liveHead = this.forkChoice.getHead();
+        if (liveHead.blockRoot !== head.blockRoot || liveHead.payloadStatus !== head.payloadStatus) {
+          // A block imported while pulling up became head, the rule must score it with its own state. Block 0 of the
+          // epoch already has a current epoch state, otherwise pull up once more. Max 1 retry: another head change
+          // during it is not handled
+          currentEpochHeadState = this.getHeadState();
+          if (currentEpochHeadState.epoch < epoch) {
+            currentEpochHeadState = await this.getHeadStateAtEpoch(epoch, RegenCaller.fastConfirmation, regenOpts);
+          }
+        }
+      } catch (e) {
+        // Keep the per-slot run with the previous epoch head state: the rule treats it as unavailable, so its
+        // variables still rotate. The TS rule scores conservatively, the native rule falls back to finalized
+        this.logger.warn("Error pulling up head state for fast confirmation", {slot}, e as Error);
+        currentEpochHeadState = this.getHeadState();
+      }
+    }
+    // A later tick advanced fork choice while pulling up, only the latest slot runs. A skipped epoch start slot leaves
+    // the observed justified checkpoints one epoch stale until the next rotation
+    if (this.forkChoice.getTime() !== slot) {
+      this.metrics?.fastConfirmation.skippedSlots.inc();
+      this.logger.debug("Skipped fast confirmation for a past slot", {slot, forkChoiceSlot: this.forkChoice.getTime()});
+      return;
+    }
+    // Also runs while paused to keep the confirmed root pinned to finalized
+    this.forkChoice.runFastConfirmation(currentEpochHeadState);
   }
 
   /**

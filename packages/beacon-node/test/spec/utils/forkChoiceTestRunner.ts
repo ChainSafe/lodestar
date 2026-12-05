@@ -56,7 +56,6 @@ import {ZERO_HASH_HEX} from "../../../src/constants/constants.js";
 import {ExecutionPayloadStatus} from "../../../src/execution/engine/interface.js";
 import {ExecutionEngineMockBackend} from "../../../src/execution/engine/mock.js";
 import {getExecutionEngineFromBackend} from "../../../src/execution/index.js";
-import {ClockEvent} from "../../../src/util/clock.js";
 import {ClockStopped} from "../../mocks/clock.js";
 import {getMockedBeaconDb} from "../../mocks/mockedBeaconDb.js";
 import {
@@ -179,7 +178,7 @@ export const forkChoiceTestRunner =
               tickTime = bnToNum(step.tick);
               const currentSlot = Math.floor(tickTime / (config.SLOT_DURATION_MS / 1000));
               logger.debug(`Step ${i}/${stepsLen} tick`, {currentSlot, valid: Boolean(step.valid), time: tickTime});
-              clock.emit(ClockEvent.slot, currentSlot);
+              await chain.onClockSlot(currentSlot);
               clock.setSlot(currentSlot);
             }
 

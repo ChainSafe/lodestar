@@ -56,8 +56,8 @@ export function initializeForkChoice(opts: Opts): ForkChoice {
 
   const balances = new Uint16Array(Array.from({length: opts.initialValidatorCount}, () => 32));
 
-  // Lightweight stub state so the FCR's FFG-justification path (getCurrentEpochState ->
-  // getHeadState -> ...) has a state to read. Reuses the same stub the unit tests use, with
+  // Lightweight stub state so the FCR committee sweep (getHeadState) and FFG-justification path
+  // (getCurrentEpochState) have a state to read. Reuses the same stub the unit tests use, with
   // mainnet-shaped committees: each epoch spreads the validator set over its slots, rotated per
   // epoch so ranges crossing an epoch boundary see validators in both epochs' committees.
   const baseState = makeState(opts.initialValidatorCount, 32, []);
