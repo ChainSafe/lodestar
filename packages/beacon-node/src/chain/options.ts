@@ -136,7 +136,7 @@ export const defaultChainOptions: IChainOptions = {
   //   - users can prune the persisted checkpoint state files manually to save disc space
   //   - it helps debug easier when network is unfinalized
   nHistoricalStatesFileDataStore: true,
-  // The native state view does not support pq
+  // Opt-in on pq with --chain.nativeStateTransition until it has run on a devnet node
   nativeStateTransition: false,
   nativeForkChoice: false,
   maxBlockStates: DEFAULT_MAX_BLOCK_STATES,
