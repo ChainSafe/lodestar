@@ -58,7 +58,7 @@ docker run -d --name lodestar-builder --network kt-builder-dev \
   --keystorePassword /config/password.txt \
   --builderPubkey 0x8ec9cc826ea7735329831dbe89c28ae700e39b51c817f1086483621a2104145343f912b3bf167027256780a62a1995bd \
   --beaconNodeUrl http://cl-1-lodestar-geth:4000 \
-  --execution.urls http://el-1-geth-lodestar:8551 \
+  --execution.url http://el-1-geth-lodestar:8551 \
   --execution.jwtSecret /config/jwt/jwtsecret \
   --executionFeeRecipient 0x8943545177806ed17b9f23f0a21ee5948ecaa776 \
   --paramsFile /config/netcfg/config.yaml \

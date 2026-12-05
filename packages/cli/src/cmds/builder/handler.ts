@@ -70,11 +70,6 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
   // Before the keystore is loaded and the builder waits for genesis, the fork and its activation
   validateBiddingArgs(args, config);
 
-  // Payload ids are local to the execution client that issued them, fallback urls can't be used
-  if (args["execution.urls"].length !== 1) {
-    throw Error("Exactly one execution client url is required");
-  }
-  const executionUrl = args["execution.urls"][0];
   const jwtSecretHex = args["execution.jwtSecret"]
     ? extractJwtHexSecret(fs.readFileSync(args["execution.jwtSecret"], "utf-8").trim())
     : undefined;
@@ -110,6 +105,7 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
 
   logger.info("Beacon node", {beaconNode: toPrintableUrl(args.beaconNodeUrl), timeoutMs: args.requestTimeout});
 
+  const executionUrl = args["execution.url"];
   const engine = initializeExecutionEngine(
     {
       mode: "http",
