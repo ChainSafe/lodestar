@@ -1,11 +1,10 @@
-import type {Waggle} from "@libp2p/waggle";
-import {waggle} from "@libp2p/waggle";
 import snappyWasm from "@chainsafe/snappy-wasm";
 import {BeaconConfig, ForkBoundary} from "@lodestar/config";
 import {ForkName} from "@lodestar/params";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {Logger} from "@lodestar/utils";
+import {Waggle, waggle} from "@lodestar/waggle";
 import {IClock} from "../../util/clock.js";
 import {NetworkEvent, NetworkEventBus} from "../events.js";
 import {Libp2p} from "../interface.js";

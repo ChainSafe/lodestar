@@ -280,9 +280,6 @@ importers:
       '@libp2p/utils':
         specifier: ^7.4.6
         version: 7.4.6
-      '@libp2p/waggle':
-        specifier: github:bomanaps/waggle-js#327be9ce9ec5d65fa6abc697b9181c26ddb7318b
-        version: https://codeload.github.com/bomanaps/waggle-js/tar.gz/327be9ce9ec5d65fa6abc697b9181c26ddb7318b
       '@lodestar/api':
         specifier: workspace:^
         version: link:../api
@@ -319,6 +316,9 @@ importers:
       '@lodestar/validator':
         specifier: workspace:^
         version: link:../validator
+      '@lodestar/waggle':
+        specifier: workspace:^
+        version: link:../waggle
       '@multiformats/multiaddr':
         specifier: ^13.0.1
         version: 13.0.3
@@ -956,6 +956,30 @@ importers:
       '@vekexasia/bigint-buffer2':
         specifier: ^1.1.1
         version: 1.1.1
+
+  packages/waggle:
+    dependencies:
+      '@libp2p/interface':
+        specifier: ^3.4.0
+        version: 3.4.0
+      '@libp2p/interface-internal':
+        specifier: ^3.2.3
+        version: 3.2.3
+      '@libp2p/utils':
+        specifier: ^7.4.6
+        version: 7.4.6
+      protons-runtime:
+        specifier: ^7.0.0
+        version: 7.1.2
+      uint8-varint:
+        specifier: ^3.0.0
+        version: 3.0.0
+      uint8arraylist:
+        specifier: ^3.0.2
+        version: 3.0.2
+      uint8arrays:
+        specifier: ^6.1.1
+        version: 6.1.1
 
 packages:
 
@@ -2051,10 +2075,6 @@ packages:
 
   '@libp2p/utils@7.4.6':
     resolution: {integrity: sha512-Z4kYxfj66u09aIOmcqHaLcgGRRDc1Oqo5ccDufU4DqIif/9x++VC4wJol8yEy6CL+Py7miBlDb5ISnOX0xZ9hQ==}
-
-  '@libp2p/waggle@https://codeload.github.com/bomanaps/waggle-js/tar.gz/327be9ce9ec5d65fa6abc697b9181c26ddb7318b':
-    resolution: {tarball: https://codeload.github.com/bomanaps/waggle-js/tar.gz/327be9ce9ec5d65fa6abc697b9181c26ddb7318b}
-    version: 0.0.0
 
   '@lukeed/ms@2.0.2':
     resolution: {integrity: sha512-9I2Zn6+NJLfaGoz9jN3lpwDgAYvfGeNYdbAIjJOqzs4Tpc+VU3Jqq4IofSUBKajiDS8k9fZIg18/z13mpk1bsA==}
@@ -7746,16 +7766,6 @@ snapshots:
       progress-events: 1.1.0
       protons-runtime: 7.1.2
       race-signal: 2.0.2
-      uint8-varint: 3.0.0
-      uint8arraylist: 3.0.2
-      uint8arrays: 6.1.1
-
-  '@libp2p/waggle@https://codeload.github.com/bomanaps/waggle-js/tar.gz/327be9ce9ec5d65fa6abc697b9181c26ddb7318b':
-    dependencies:
-      '@libp2p/interface': 3.4.0
-      '@libp2p/interface-internal': 3.2.3
-      '@libp2p/utils': 7.4.6
-      protons-runtime: 7.1.2
       uint8-varint: 3.0.0
       uint8arraylist: 3.0.2
       uint8arrays: 6.1.1
