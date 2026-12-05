@@ -36,10 +36,10 @@ const {
   Bytes32,
   BuilderIndex,
   CommitteeIndex,
+  Epoch,
   EpochInf,
   ExecutionAddress,
   Root,
-  Slot,
   Uint8,
   UintNum64,
   ValidatorIndex,
@@ -257,7 +257,7 @@ export const ValidatorPreregistration = new ContainerType(
     pubkey: XMSSPubkey,
     withdrawalCredentials: Bytes32,
     vrfRoot: Root,
-    expirySlot: Slot,
+    expiryEpoch: Epoch,
   },
   {typeName: "ValidatorPreregistration", jsonCase: "eth2"}
 );
@@ -274,7 +274,7 @@ export const BuilderPreregistration = new ContainerType(
   {
     pubkey: XMSSPubkey,
     withdrawalCredentials: Bytes32,
-    expirySlot: Slot,
+    expiryEpoch: Epoch,
   },
   {typeName: "BuilderPreregistration", jsonCase: "eth2"}
 );
@@ -301,7 +301,7 @@ export const VoluntaryExitRequests = new ProgressiveListCompositeType(VoluntaryE
   limit: MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD,
 });
 
-// Unbounded: `PREREGISTRATIONS_LIMIT` caps the active records, and expired ones stay until swept
+// Unbounded: `PREREGISTRATIONS_LIMIT` is checked where a preregistration is stored
 export const ValidatorPreregistrations = new ProgressiveListCompositeType(ValidatorPreregistration, {
   typeName: "ValidatorPreregistrations",
 });

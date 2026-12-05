@@ -38,6 +38,37 @@ describe("BeaconConfig", () => {
     expect(() => new bindings.BeaconConfig(config, new Uint8Array(32))).toThrow("InvalidVersionLength");
   });
 
+  describe("X_COMMITTEE_COUNTS", () => {
+    const rotating = {...mainnetChainConfig, PQ_FORK_EPOCH: 0};
+
+    it.each([[[]], [[16, 8, 4, 2, 1]], [[1, 4]]])("accepts %j", (counts) => {
+      const config = {...rotating, X_COMMITTEE_COUNTS: counts};
+      expect(() => new bindings.BeaconConfig(config, new Uint8Array(32))).not.toThrow();
+    });
+
+    it.each([
+      {counts: [0], error: "InvalidCommitteeCount"},
+      {counts: [3], error: "InvalidCommitteeCount"},
+      {counts: [32], error: "InvalidCommitteeCount"},
+      {counts: [2, 1, 2], error: "RepeatedCommitteeCount"},
+      {counts: [1.5], error: "InvalidChainConfigFieldValue"},
+      {counts: Array.from({length: 17}, () => 1), error: "CommitteeCountsTooLong"},
+    ])("rejects $counts", ({counts, error}) => {
+      const config = {...rotating, X_COMMITTEE_COUNTS: counts};
+      expect(() => new bindings.BeaconConfig(config, new Uint8Array(32))).toThrow(error);
+    });
+
+    it("rejects a rotation that does not start at a pq genesis", () => {
+      const config = {...mainnetChainConfig, PQ_FORK_EPOCH: 1, X_COMMITTEE_COUNTS: [2, 1]};
+      expect(() => new bindings.BeaconConfig(config, new Uint8Array(32))).toThrow("CommitteeCountsWithoutPqGenesis");
+    });
+
+    it.each([0, 17])("rejects a cap of %s", (maxCount) => {
+      const config = {...mainnetChainConfig, X_MAX_COMMITTEE_COUNT_PER_SLOT: maxCount};
+      expect(() => new bindings.BeaconConfig(config, new Uint8Array(32))).toThrow("InvalidMaxCommitteeCountPerSlot");
+    });
+  });
+
   describe("SLOT_DURATION_MS", () => {
     it.each([1000, 5000, 10000, 24000])("accepts %s ms", (value) => {
       const config = {...mainnetChainConfig, SLOT_DURATION_MS: value};

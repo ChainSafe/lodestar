@@ -6,7 +6,7 @@ import {computeEpochAtSlot} from "../util/epoch.js";
 import {initiateBuilderExit, isBuilderWithdrawalCredential, isValidBuilderDepositSignature} from "../util/gloas.js";
 import {computeDepositPubkey, isLegacyPubkey} from "../util/pq.js";
 import {IndexedBuilderState} from "./indexedBuilderState.js";
-import {getActivePreregistration, removePreregistration} from "./processPreregistrationRequest.js";
+import {getPreregistration, removePreregistration} from "./processPreregistrationRequest.js";
 
 /**
  * Process a builder deposit request from the execution layer: register a new builder
@@ -35,7 +35,7 @@ export function processBuilderDepositRequest(
   // and it consumes the binding
   if (isPq) {
     const statePq = state as unknown as CachedBeaconStatePq;
-    const preregistration = getActivePreregistration(statePq, "builder", builderPubkey);
+    const preregistration = getPreregistration(statePq, "builder", builderPubkey);
     if (preregistration !== null) {
       if (!byteArrayEquals(withdrawalCredentials, preregistration.withdrawalCredentials)) return;
       removePreregistration(statePq, "builder", builderPubkey);

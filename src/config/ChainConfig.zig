@@ -4,6 +4,8 @@
 ///! see https://github.com/ethereum/consensus-specs/tree/master/configs.
 const std = @import("std");
 const Preset = @import("preset").Preset;
+const preset = @import("preset").preset;
+const GENESIS_EPOCH = @import("preset").GENESIS_EPOCH;
 
 const ChainConfig = @This();
 
@@ -50,6 +52,9 @@ UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: u64,
 AGGREGATION_CUTOFF_BPS: u64,
 AGGREGATE_DUE_BPS_PQ: u64,
 AGGREGATOR_DELAY_BPS: u64,
+X_MAX_COMMITTEE_COUNT_PER_SLOT: u64,
+/// Empty unless a pq devnet rotates its committee counts, each held for eight epochs from genesis.
+X_COMMITTEE_COUNTS: []const u64,
 // HEZE
 HEZE_FORK_VERSION: [4]u8,
 HEZE_FORK_EPOCH: u64,
@@ -161,6 +166,32 @@ pub fn merge(config: *const ChainConfig, overrides: OptionalChainConfig) ChainCo
         }
     }
     return merged;
+}
+
+pub const CommitteeCountsError = error{
+    InvalidMaxCommitteeCountPerSlot,
+    CommitteeCountsWithoutPqGenesis,
+    InvalidCommitteeCount,
+    RepeatedCommitteeCount,
+};
+
+/// Checks the committee counts of a pq devnet as far as its config alone allows.
+///
+/// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/_features/pq/beacon-chain.md#experimental-committee-rotation
+pub fn validateCommitteeCounts(config: *const ChainConfig) CommitteeCountsError!void {
+    const max_count = config.X_MAX_COMMITTEE_COUNT_PER_SLOT;
+    if (max_count < 1 or max_count > preset.MAX_COMMITTEES_PER_SLOT_PQ) return error.InvalidMaxCommitteeCountPerSlot;
+
+    const counts = config.X_COMMITTEE_COUNTS;
+    if (counts.len == 0) return;
+    if (config.PQ_FORK_EPOCH != GENESIS_EPOCH) return error.CommitteeCountsWithoutPqGenesis;
+
+    for (counts, 0..) |count, i| {
+        if (count < 1 or count > max_count or !std.math.isPowerOfTwo(count)) return error.InvalidCommitteeCount;
+        for (counts[0..i]) |earlier| {
+            if (earlier == count) return error.RepeatedCommitteeCount;
+        }
+    }
 }
 
 /// Utility to create a struct type with all optional fields

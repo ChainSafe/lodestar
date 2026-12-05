@@ -41,6 +41,7 @@ const validator_chunks = @import("../utils/validator_chunks.zig");
 const ValidatorFlatCache = vfc.ValidatorFlatCache;
 const EpochShufflingRc = @import("../utils/epoch_shuffling.zig").EpochShufflingRc;
 const EpochShuffling = @import("../utils/epoch_shuffling.zig").EpochShuffling;
+const CommitteeCount = @import("../utils/epoch_shuffling.zig").CommitteeCount;
 
 const BoolArray = std.ArrayList(bool);
 const UsizeArray = std.ArrayList(usize);
@@ -281,18 +282,18 @@ const ShufflingJob = struct {
         duration: std.Io.Duration align(8),
     };
 
-    fn worker(allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch, active_indices: []u32, max_committees_per_slot: usize) Error!Result {
+    fn worker(allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch, active_indices: []u32, committee_count: CommitteeCount) Error!Result {
         errdefer allocator.free(active_indices);
 
         const timer = time.start(io);
-        const shuffling = try EpochShuffling.init(allocator, io, seed, epoch, active_indices, max_committees_per_slot);
+        const shuffling = try EpochShuffling.init(allocator, io, seed, epoch, active_indices, committee_count);
         return .{ .shuffling = shuffling, .duration = time.since(io, timer) };
     }
 
-    fn start(allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch, active_indices: []u32, max_committees_per_slot: usize) @This() {
+    fn start(allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch, active_indices: []u32, committee_count: CommitteeCount) @This() {
         return .{
             .io = io,
-            .future = std.Io.async(io, worker, .{ allocator, io, seed, epoch, active_indices, max_committees_per_slot }),
+            .future = std.Io.async(io, worker, .{ allocator, io, seed, epoch, active_indices, committee_count }),
         };
     }
 
@@ -810,11 +811,11 @@ pub const EpochTransitionCache = struct {
         };
     }
 
-    pub fn startShuffling(self: *EpochTransitionCache, allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch, max_committees_per_slot: usize) !void {
+    pub fn startShuffling(self: *EpochTransitionCache, allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch, committee_count: CommitteeCount) !void {
         std.debug.assert(self.shuffling_job == null);
         const active_indices = try allocator.alloc(u32, self.next_shuffling_active_indices.len);
         @memmove(active_indices, self.next_shuffling_active_indices);
-        self.shuffling_job = ShufflingJob.start(allocator, io, seed, epoch, active_indices, max_committees_per_slot);
+        self.shuffling_job = ShufflingJob.start(allocator, io, seed, epoch, active_indices, committee_count);
     }
 
     pub fn joinShuffling(self: *EpochTransitionCache, diag: ?*Diagnostics) !*EpochShuffling {

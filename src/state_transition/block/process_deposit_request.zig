@@ -14,7 +14,7 @@ pub fn processDepositRequest(comptime fork: ForkSeq, allocator: Allocator, state
     // only a deposit that matches the binding is accepted, and it consumes the binding.
     if (comptime fork == .pq) {
         const pubkey = pq.computeDepositPubkey(&deposit_request.pubkey);
-        if (try preregistrations.getActivePreregistration(.validator, state, &pubkey)) |preregistration| {
+        if (try preregistrations.getPreregistration(.validator, state, &pubkey)) |preregistration| {
             if (!std.mem.eql(u8, &deposit_request.withdrawal_credentials, &preregistration.withdrawal_credentials)) return;
             if (!std.mem.eql(u8, deposit_request.signature[0..32], &preregistration.vrf_root)) return;
             try preregistrations.removePreregistration(.validator, allocator, state, &pubkey);

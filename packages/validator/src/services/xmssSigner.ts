@@ -11,6 +11,7 @@ import {
 import {computeEpochAtSlot, computeXmssAttestationLeafIndex, computeXmssLeafIndex} from "@lodestar/state-transition";
 import {Slot} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
+import {deriveVrfSeed, deriveXmssSeed} from "../util/erc8517.js";
 import {SignableMessage, SignableMessageType} from "../util/externalSignerClient.js";
 
 /** What a pq validator answers a signing request with: a leaf to sign at, or its VRF proof for a slot */
@@ -64,16 +65,32 @@ export type XmssTreeStore = {
  */
 export type XmssTrees = {publicKey: Uint8Array; trees: Uint8Array};
 
-function xmssSeed(blsSecretKey: Uint8Array): Uint8Array {
-  return createHash("sha256").update("leanxmss-seed").update(blsSecretKey).digest();
+/** What a pq validator's secrets are generated from: the seed of its leanXMSS key, and of its VRF tree */
+export type XmssSeeds = {xmssSeed: Uint8Array; vrfSeed: Uint8Array};
+
+/** The seeds of the validator of an ERC-8517 account seed */
+export function getAccountXmssSeeds(accountSeed: Uint8Array): XmssSeeds {
+  return {xmssSeed: deriveXmssSeed(accountSeed), vrfSeed: deriveVrfSeed(accountSeed)};
 }
 
 /**
- * The public parameter of the leanXMSS key of a BLS keystore: the last 16 bytes of its public
- * key, which take no tree to derive. Enough to look the key's trees up before it is built.
+ * The seeds of the validator of a BLS keystore, as the genesis tooling of pq-devnet-0 and
+ * pq-devnet-1 derives them: both are hashes of the keystore's secret key. Not ERC-8517, which no
+ * BLS key gives the seeds of.
  */
-export function getXmssPublicParameter(blsSecretKey: Uint8Array): Uint8Array {
-  return xmssPublicParameter(xmssSeed(blsSecretKey));
+export function getBlsKeystoreXmssSeeds(blsSecretKey: Uint8Array): XmssSeeds {
+  return {
+    xmssSeed: createHash("sha256").update("leanxmss-seed").update(blsSecretKey).digest(),
+    vrfSeed: createHash("sha256").update("vrf-seed").update(blsSecretKey).digest(),
+  };
+}
+
+/**
+ * The public parameter of the leanXMSS key of `xmssSeed`: the last 16 bytes of its public key,
+ * which take no tree to derive. Enough to look the key's trees up before it is built.
+ */
+export function getXmssPublicParameter(xmssSeed: Uint8Array): Uint8Array {
+  return xmssPublicParameter(xmssSeed);
 }
 
 const TREE_TAG_SIZE = 32;
@@ -111,11 +128,11 @@ class SealedTrees {
 }
 
 /**
- * Whether `store` holds trees that the leanXMSS key of a BLS keystore wrote: such a key needs
- * none from elsewhere.
+ * Whether `store` holds trees that the leanXMSS key of `xmssSeed` wrote: such a key needs none
+ * from elsewhere.
  */
-export function hasXmssTrees(blsSecretKey: Uint8Array, store: XmssTreeStore): boolean {
-  return new SealedTrees(store, xmssSeed(blsSecretKey)).read() !== null;
+export function hasXmssTrees(xmssSeed: Uint8Array, store: XmssTreeStore): boolean {
+  return new SealedTrees(store, xmssSeed).read() !== null;
 }
 
 /** Where a key's trees are from: those it stored, those it was given, or none, so it built them */
@@ -242,8 +259,7 @@ export class XmssSigner {
   }
 
   /**
-   * The pq validator of a BLS keystore, as the devnet genesis tooling derives it: both seeds are
-   * hashes of the keystore's secret key.
+   * The pq validator of `seeds`, as the devnet genesis tooling builds it.
    *
    * Only the first 2^20 slots of its VRF tree are hashed. A full tree takes 2^32 hashes, so what
    * stands above those slots comes from `vrfStates`, precomputed states of full trees with this
@@ -254,14 +270,12 @@ export class XmssSigner {
    * built. The VRF tree is back from `vrfTreeStore` without hashing a leaf, if it was built with
    * that store before.
    */
-  static async fromBlsSecretKey(
-    secretKey: Uint8Array,
+  static async fromSeeds(
+    {xmssSeed, vrfSeed}: XmssSeeds,
     opts: {vrfStates?: Uint8Array; treeStore?: XmssTreeStore; vrfTreeStore?: XmssTreeStore; trees?: XmssTrees} = {}
   ): Promise<XmssSigner> {
-    const seed = xmssSeed(secretKey);
-    const vrfSeed = createHash("sha256").update("vrf-seed").update(secretKey).digest();
-    const stored = opts.treeStore && new SealedTrees(opts.treeStore, seed);
-    const {key, treesSource} = await loadXmssKey(seed, stored, opts.trees);
+    const stored = opts.treeStore && new SealedTrees(opts.treeStore, xmssSeed);
+    const {key, treesSource} = await loadXmssKey(xmssSeed, stored, opts.trees);
     const vrfStored =
       opts.vrfTreeStore && new SealedVrfSubtreeRoots(opts.vrfTreeStore, vrfSeed, KEYSTORE_VRF_POPULATED_DEPTH);
     return new XmssSigner(
@@ -342,7 +356,7 @@ export class XmssSigner {
 /** A leaf index names its bottom tree above this many bits */
 const XMSS_BOTTOM_TREE_HEIGHT = 16;
 
-/** Slots a keystore's validator has a VRF proof for: the devnet convention */
+/** Slots a validator loaded from its seeds has a VRF proof for: the devnet convention */
 const KEYSTORE_VRF_POPULATED_DEPTH = 20;
 
 /**

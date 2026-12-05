@@ -63,3 +63,36 @@ test "merge preserves or overrides Heze fork version independently" {
     try std.testing.expectEqual(chain.HEZE_FORK_EPOCH, merged.HEZE_FORK_EPOCH);
     try std.testing.expectEqualSlices(u8, &chain.GLOAS_FORK_VERSION, &merged.GLOAS_FORK_VERSION);
 }
+
+test "validateCommitteeCounts takes distinct powers of two up to the cap, on a pq genesis" {
+    const preset = @import("preset").preset;
+    const base = @import("networks/minimal.zig").chain_config.merge(.{
+        .PQ_FORK_EPOCH = 0,
+        .X_MAX_COMMITTEE_COUNT_PER_SLOT = 4,
+    });
+    try base.validateCommitteeCounts();
+    try base.merge(.{ .X_COMMITTEE_COUNTS = &.{ 4, 2, 1 } }).validateCommitteeCounts();
+    try base.merge(.{ .X_COMMITTEE_COUNTS = &.{ 1, 4 } }).validateCommitteeCounts();
+
+    const Error = ChainConfig.CommitteeCountsError;
+    inline for (.{
+        .{ Error.InvalidCommitteeCount, &[_]u64{0} },
+        .{ Error.InvalidCommitteeCount, &[_]u64{3} },
+        .{ Error.InvalidCommitteeCount, &[_]u64{ 2, 8 } },
+        .{ Error.RepeatedCommitteeCount, &[_]u64{ 2, 1, 2 } },
+    }) |case| {
+        try std.testing.expectError(case[0], base.merge(.{ .X_COMMITTEE_COUNTS = case[1] }).validateCommitteeCounts());
+    }
+
+    try std.testing.expectError(
+        Error.CommitteeCountsWithoutPqGenesis,
+        base.merge(.{ .PQ_FORK_EPOCH = 1, .X_COMMITTEE_COUNTS = &.{ 2, 1 } }).validateCommitteeCounts(),
+    );
+    try base.merge(.{ .PQ_FORK_EPOCH = std.math.maxInt(u64) }).validateCommitteeCounts();
+    inline for (.{ 0, preset.MAX_COMMITTEES_PER_SLOT_PQ + 1 }) |max_count| {
+        try std.testing.expectError(
+            Error.InvalidMaxCommitteeCountPerSlot,
+            base.merge(.{ .X_MAX_COMMITTEE_COUNT_PER_SLOT = max_count }).validateCommitteeCounts(),
+        );
+    }
+}
