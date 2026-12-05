@@ -87,6 +87,7 @@ Nim
 NodeJS
 NodeSource
 OSI
+OTLP
 PR
 PRs
 Plaintext
@@ -116,6 +117,7 @@ UID
 UPnP
 UTF
 VM
+VRF
 Vitalik
 Vitest
 Wagyu
@@ -195,6 +197,7 @@ keyrings
 keystore
 keystores
 leanVM
+leanXMSS
 libp
 lifecycle
 lightclient
@@ -228,7 +231,9 @@ pid
 plaintext
 plataberget
 pnpm
+pq
 pre
+precomputed
 premined
 produceBlockV
 protolambda
