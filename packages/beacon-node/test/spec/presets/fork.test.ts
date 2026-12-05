@@ -82,7 +82,7 @@ export function getPreviousFork(config: ChainForkConfig, fork: ForkName): ForkNa
     throw Error(`Fork ${fork} not found`);
   }
   const previous = config.forksAscendingEpochOrder[forkIndex - 1].name;
-  // pq builds on gloas and is not on the way to heze
+  // pq sits between gloas and heze in this fork order, and the heze vectors fork from gloas
   return fork === ForkName.heze && previous === ForkName.pq ? ForkName.gloas : previous;
 }
 
