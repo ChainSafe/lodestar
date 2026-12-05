@@ -44,6 +44,7 @@ const {
   EpochInf,
   ExecutionAddress,
   Root,
+  Slot,
   Uint8,
   UintNum64,
   ValidatorIndex,
