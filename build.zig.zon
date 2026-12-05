@@ -321,7 +321,7 @@
         },
         .beacon_node = .{
             .root_source_file = "src/beacon_node/root.zig",
-            .imports = .{ .consensus_types, .state_transition, .persistent_merkle_tree, .testing_allocators, .metrics, .hex, .time },
+            .imports = .{ .consensus_types, .state_transition, .persistent_merkle_tree, .testing_allocators, .metrics, .hex, .time, .config, .fork_choice, .fork_types, .constants },
         },
         .fault_io = .{
             .root_source_file = "test/fault_io.zig",
@@ -489,6 +489,7 @@
                     .state_transition,
                     .fork_choice,
                     .metrics,
+                    .beacon_node,
                     .hex,
                     .ere_verifier,
                     "zapi:zapi",
