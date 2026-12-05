@@ -1617,12 +1617,20 @@ pub fn stateTransition(
     const bls_message_offset = 4 + 96;
     const xmss_message_offset = 4 + constants.XMSS_SIGNATURE_SIZE;
     const offset = std.mem.readInt(u32, bytes[0..4], .little);
-    if ((offset != bls_message_offset and offset != xmss_message_offset) or bytes.len < offset + 8) {
+    if (offset != bls_message_offset and offset != xmss_message_offset) {
         return throwStfValidationError(
             &diagnostics,
             error.InvalidSignedBlockBytes,
-            "expected_message_offset={d}|{d} actual={d} bytes={d}",
-            .{ bls_message_offset, xmss_message_offset, offset, bytes.len },
+            "expected_message_offset={d}|{d} actual={d}",
+            .{ bls_message_offset, xmss_message_offset, offset },
+        );
+    }
+    if (bytes.len < offset + 8) {
+        return throwStfValidationError(
+            &diagnostics,
+            error.InvalidSignedBlockBytes,
+            "minimum_length={d} actual={d}",
+            .{ offset + 8, bytes.len },
         );
     }
     const block_slot = std.mem.readInt(u64, bytes[offset..][0..8], .little);
