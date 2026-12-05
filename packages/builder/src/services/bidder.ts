@@ -99,7 +99,6 @@ export class Bidder {
     this.activeBuilds.add(buildId);
 
     try {
-      // Heze bids require inclusion list bits which are not tracked yet
       if (event.version !== ForkName.gloas) {
         logger.warn("Bidding is not supported for fork", {...logCtx, fork: event.version});
         return;

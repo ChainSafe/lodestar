@@ -12,7 +12,7 @@ const supported_forks = [_]ForkSeq{
     .electra,
     .fulu,
     .gloas,
-    .heze,
+    // TODO: add .heze back once the pinned spec tests no longer include EIP-7805 in Heze
 };
 
 const supported_test_runners = [_]RunnerKind{

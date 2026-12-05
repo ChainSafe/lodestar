@@ -49,7 +49,7 @@ pub fn main(init: std.process.Init) !void {
         "electra",
         "fulu",
         "gloas",
-        "heze",
+        // TODO: add "heze" back once the pinned spec tests no longer include EIP-7805 in Heze
     };
 
     for (supported_forks) |fork| {

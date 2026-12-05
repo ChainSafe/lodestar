@@ -1764,23 +1764,6 @@ fn readPayloadTimelinessCommittee(cached_state: *CachedBeaconState, slot_value: 
     try committee.toValue(cached_state.allocator, out);
 }
 
-pub fn getInclusionListCommittee(self: *BeaconStateView, slot_arg: js.Number) !js.Uint32Array {
-    var diagnostics: st.Diagnostics = .{};
-    const cached_state = try self.acquireState();
-    defer self.finishState();
-    const slot_value = slot_arg.toSafeInteger() catch return error.InvalidSlot;
-    const shuffling = cached_state.epoch_cache.getShufflingAtEpochOrNull(st.computeEpochAtSlot(slot_value)) orelse {
-        return throwStfValidationError(
-            &diagnostics,
-            error.ShufflingNotAvailable,
-            "slot={d} epoch={d}",
-            .{ slot_value, st.computeEpochAtSlot(slot_value) },
-        );
-    };
-    const committee = st.getInclusionListCommittee(shuffling, slot_value, &diagnostics) catch |err| return throwStfError(&diagnostics, err);
-    return js_types.wrap(js.Uint32Array, try numberSliceToNapiValue(js.env(), u64, &committee, .{ .typed_array = .uint32 }));
-}
-
 pub fn getPayloadTimelinessCommittee(self: *BeaconStateView, slot_arg: js.Number) !js.Uint32Array {
     const cached_state = try self.acquireState();
     defer self.finishState();
