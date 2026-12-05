@@ -1,16 +1,7 @@
 import {BitArray} from "@chainsafe/ssz";
 import {Logger} from "@lodestar/logger";
 import {ForkName, ForkPostFulu, ForkSeq, SLOTS_PER_EPOCH, isForkPostBellatrix} from "@lodestar/params";
-import {
-  BlobsBundle,
-  ColumnIndex,
-  ExecutionPayload,
-  ExecutionRequests,
-  Root,
-  RootHex,
-  Wei,
-  bellatrix,
-} from "@lodestar/types";
+import {BlobsBundle, ColumnIndex, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {ErrorAborted, isErrorAborted} from "@lodestar/utils";
 import {Metrics} from "../../metrics/index.js";
@@ -129,12 +120,10 @@ const ENGINE_API_METHODS: Exclude<keyof EngineApiRpcParamTypes, "engine_exchange
   "engine_newPayloadV3",
   "engine_newPayloadV4",
   "engine_newPayloadV5",
-  "engine_newPayloadV6",
   "engine_forkchoiceUpdatedV1",
   "engine_forkchoiceUpdatedV2",
   "engine_forkchoiceUpdatedV3",
   "engine_forkchoiceUpdatedV4",
-  "engine_forkchoiceUpdatedV5",
   "engine_getPayloadV1",
   "engine_getPayloadV2",
   "engine_getPayloadV3",
@@ -145,7 +134,6 @@ const ENGINE_API_METHODS: Exclude<keyof EngineApiRpcParamTypes, "engine_exchange
   "engine_getClientVersionV1",
   "engine_getBlobsV2",
   "engine_getBlobsV4",
-  "engine_getInclusionListV1",
 ];
 
 /**
@@ -266,13 +254,9 @@ export class ExecutionEngineHttp implements IExecutionEngine {
     executionPayload: ExecutionPayload,
     versionedHashes?: VersionedHashes,
     parentBlockRoot?: Root,
-    executionRequests?: ExecutionRequests,
-    inclusionListTransactions?: bellatrix.Transactions
+    executionRequests?: ExecutionRequests
   ): Promise<ExecutePayloadResponse> {
     // Validate before queueing, argument errors must not be reported as an unavailable execution client
-    if (ForkSeq[fork] >= ForkSeq.heze && inclusionListTransactions === undefined) {
-      throw Error(`inclusionListTransactions required in notifyNewPayload for fork=${fork}`);
-    }
     if (ForkSeq[fork] >= ForkSeq.deneb) {
       if (versionedHashes === undefined) {
         throw Error(`versionedHashes required in notifyNewPayload for fork=${fork}`);
@@ -289,14 +273,7 @@ export class ExecutionEngineHttp implements IExecutionEngine {
     try {
       result = await this.enqueue(() =>
         this.withTransport(fork, undefined, (transport) =>
-          transport.newPayload(
-            fork,
-            executionPayload,
-            versionedHashes,
-            parentBlockRoot,
-            executionRequests,
-            inclusionListTransactions
-          )
+          transport.newPayload(fork, executionPayload, versionedHashes, parentBlockRoot, executionRequests)
         )
       );
     } catch (e) {
@@ -317,12 +294,7 @@ export class ExecutionEngineHttp implements IExecutionEngine {
 
     switch (status) {
       case ExecutionPayloadStatus.VALID:
-        return {
-          status,
-          latestValidHash: latestValidHash ?? "0x0",
-          validationError: null,
-          inclusionListSatisfied: result.inclusionListSatisfied ?? null,
-        };
+        return {status, latestValidHash: latestValidHash ?? "0x0", validationError: null};
 
       case ExecutionPayloadStatus.INVALID:
         // As per latest specs if latestValidHash can be null and it would mean only
@@ -421,14 +393,7 @@ export class ExecutionEngineHttp implements IExecutionEngine {
           }
 
           const payloadAttributesRpc = serializePayloadAttributes(payloadAttributes);
-          this.payloadIdCache.add(
-            {
-              headBlockHash,
-              ...payloadAttributesRpc,
-              inclusionListTransactions: payloadAttributes.inclusionListTransactions,
-            },
-            payloadId
-          );
+          this.payloadIdCache.add({headBlockHash, ...payloadAttributesRpc}, payloadId);
           void this.prunePayloadIdCache();
         }
         return result;
@@ -508,18 +473,6 @@ export class ExecutionEngineHttp implements IExecutionEngine {
 
   setCustodyColumns(columns: ColumnIndex[]): void {
     this.custodyColumns = columnsToBitArray(columns);
-  }
-
-  /**
-   * `engine_getInclusionListV1`, JSON-RPC only as the REST engine API defines no inclusion list route.
-   * Queued so it runs after the forkchoiceUpdated of a payload imported just before, which prunes that
-   * payload's transactions from the mempool the list is built from.
-   */
-  async getInclusionList(): Promise<bellatrix.Transactions> {
-    return this.enqueue(() => {
-      this.metrics?.engineApiRequests.inc({transport: "json-rpc"});
-      return this.jsonRpc.getInclusionList();
-    });
   }
 
   private enqueue<T>(job: () => Promise<T>): Promise<T> {

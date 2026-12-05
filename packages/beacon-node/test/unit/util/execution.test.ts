@@ -454,4 +454,56 @@ describe("getDataColumnSidecarsFromExecution", () => {
     expect(publishedColumns).toEqual([0]);
     expect(input.hasColumn(5)).toBe(true);
   });
+
+  it("does not publish or record the columns of a third block root of the same slot and proposer", async () => {
+    const {block, blobs, columnSidecars, rootHex} = generateBlockWithColumnSidecars({
+      forkName: ForkName.fulu,
+      returnBlobs: true,
+    });
+    if (blobs === undefined) {
+      throw Error("Missing generated blobs");
+    }
+    const sampledColumns = [0, 5];
+    const input = BlockInputColumns.createFromBlock({
+      forkName: ForkName.fulu,
+      block,
+      blockRootHex: rootHex,
+      source: BlockInputSource.gossip,
+      seenTimestampSec: 0,
+      daOutOfRange: false,
+      sampledColumns,
+      custodyColumns: sampledColumns,
+    });
+    const blobsAndProofs = blobs.map((blob, rowIndex) => ({
+      blob,
+      proofs: columnSidecars.map((columnSidecar) => columnSidecar.kzgProofs[rowIndex]),
+    }));
+    const {slot, proposerIndex} = block.message;
+    const seenDataColumnSidecars = new SeenDataColumnSidecars();
+    seenDataColumnSidecars.add(slot, proposerIndex, 1, toRootHex(Buffer.alloc(32, 0xab)));
+    seenDataColumnSidecars.add(slot, proposerIndex, 2, toRootHex(Buffer.alloc(32, 0xcd)));
+    const emitter = new ChainEventEmitter();
+    const publishedColumns: number[] = [];
+    emitter.on(ChainEvent.publishDataColumns, (sidecars) => {
+      publishedColumns.push(...sidecars.map((sidecar) => sidecar.index));
+    });
+
+    const result = await getDataColumnSidecarsFromExecution(
+      columnsConfig,
+      {getBlobs: async () => blobsAndProofs, supportsGetBlobsV4: () => false} as unknown as IExecutionEngine,
+      emitter,
+      seenDataColumnSidecars,
+      input,
+      null
+    );
+
+    expect(result).toBe(DataColumnEngineResult.SuccessResolved);
+    expect(publishedColumns).toEqual([]);
+    for (const columnIndex of sampledColumns) {
+      expect(input.hasColumn(columnIndex), `column ${columnIndex} in block input`).toBe(true);
+      expect(seenDataColumnSidecars.isKnown(slot, proposerIndex, columnIndex, rootHex), `column ${columnIndex}`).toBe(
+        false
+      );
+    }
+  });
 });

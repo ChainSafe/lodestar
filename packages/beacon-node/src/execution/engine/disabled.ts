@@ -38,8 +38,4 @@ export class ExecutionEngineDisabled implements IExecutionEngine {
   }
 
   setCustodyColumns(): void {}
-
-  getInclusionList(): Promise<never> {
-    throw Error("Execution engine disabled");
-  }
 }

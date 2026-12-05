@@ -7,7 +7,7 @@ import {
   LVHVerdictResult,
 } from "@lodestar/fork-choice";
 import {ForkName, ForkPostFulu} from "@lodestar/params";
-import {ColumnIndex, RootHex, bellatrix} from "@lodestar/types";
+import {ColumnIndex, RootHex} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {LogDataBasic, Logger} from "@lodestar/utils";
 import {ExecutionPayloadBodyV2} from "../execution/engine/types.js";
@@ -108,10 +108,6 @@ export class ForkChoiceExecutionEngine {
 
   getPayload(...args: Parameters<IExecutionEngine["getPayload"]>): ReturnType<IExecutionEngine["getPayload"]> {
     return this.engine.getPayload(...args);
-  }
-
-  getInclusionList(): Promise<bellatrix.Transactions> {
-    return this.engine.getInclusionList();
   }
 
   getPayloadBodiesByHashV2(blockHashes: DATA[]): Promise<(ExecutionPayloadBodyV2 | null)[]> {

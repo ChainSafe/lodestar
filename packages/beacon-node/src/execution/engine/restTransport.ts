@@ -6,7 +6,6 @@ import {
   ExecutionRequests,
   Root,
   RootHex,
-  bellatrix,
   capella,
   deneb,
   electra,
@@ -501,10 +500,6 @@ export class RestEngineTransport implements IEngineTransport {
         commit: strip0xPrefix(cv.commit),
       };
     });
-  }
-
-  getInclusionList(): Promise<bellatrix.Transactions> {
-    throw Error("engine_getInclusionListV1 is not available over the REST engine API");
   }
 }
 

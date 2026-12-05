@@ -28,6 +28,20 @@ describe("SeenDataColumnSidecars", () => {
     expect(cache.isKnown(slot, proposerIndex, 1, blockRoot), "other column index").toBe(false);
   });
 
+  it("flags a third block root for the same slot and proposer", () => {
+    const cache = new SeenDataColumnSidecars();
+    const thirdBlockRoot = toRootHex(Buffer.alloc(32, 3));
+    cache.add(slot, proposerIndex, 0, blockRoot);
+    cache.add(slot, proposerIndex, 1, otherBlockRoot);
+    cache.add(slot, proposerIndex, 2, thirdBlockRoot);
+
+    expect(cache.isRepeatProposal(slot, proposerIndex, 2, thirdBlockRoot), "third block root").toBe(true);
+    expect(cache.isKnown(slot, proposerIndex, 2, thirdBlockRoot), "third block root not recorded").toBe(false);
+    expect(cache.isRepeatProposal(slot, proposerIndex, 2, blockRoot), "first block root").toBe(false);
+    expect(cache.isRepeatProposal(slot, proposerIndex, 3, otherBlockRoot), "second block root").toBe(false);
+    expect(cache.isRepeatProposal(slot, proposerIndex + 1, 2, thirdBlockRoot), "other proposer").toBe(false);
+  });
+
   it("keeps the first block root seen for a column index", () => {
     const cache = new SeenDataColumnSidecars();
     cache.add(slot, proposerIndex, 0, blockRoot);

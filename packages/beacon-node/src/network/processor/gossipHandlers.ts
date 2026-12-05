@@ -43,7 +43,6 @@ import {
 } from "../../chain/blocks/blockInput/index.js";
 import {PayloadError, PayloadErrorCode} from "../../chain/blocks/importExecutionPayload.js";
 import {PayloadEnvelopeInput, PayloadEnvelopeInputSource} from "../../chain/blocks/payloadEnvelopeInput/index.js";
-import {InclusionListSource} from "../../chain/blocks/types.js";
 import {ChainEvent} from "../../chain/emitter.js";
 import {
   AttestationError,
@@ -71,7 +70,6 @@ import {
   validateGossipExecutionPayloadEnvelope,
   validateGossipExecutionPayloadEnvelopeSerialized,
 } from "../../chain/validation/executionPayloadEnvelope.js";
-import {InclusionListValidationResult, validateGossipInclusionList} from "../../chain/validation/inclusionList.js";
 import {
   AggregateAndProofValidationResult,
   GossipAttestation,
@@ -735,7 +733,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       const signedBlock = sszDeserialize(topic, serializedData);
       try {
         const blockInput = await validateBeaconBlock(signedBlock, topic.boundary.fork, peerIdStr, seenTimestampSec);
-        // Runs after the validation result is reported, except with `network.useWorker: false`
+        // Runs after the validation result is reported
         callAfterIO(() => {
           try {
             chain.serializedCache.set(signedBlock, serializedData);
@@ -1463,55 +1461,6 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
             {proposalSlot: signedProposerPreferences.message.proposalSlot},
             e as Error
           );
-        }
-      });
-    },
-
-    [GossipType.inclusion_list]: async ({
-      gossipData,
-      topic,
-      seenTimestampSec,
-    }: GossipHandlerParamGeneric<GossipType.inclusion_list>) => {
-      const {serializedData} = gossipData;
-      const signedInclusionList = sszDeserialize(topic, serializedData);
-      const {slot} = signedInclusionList.message;
-
-      metrics?.inclusionListsReceived.inc({source: InclusionListSource.gossip});
-      metrics?.inclusionListTransactionsReceived.inc(
-        {source: InclusionListSource.gossip},
-        signedInclusionList.message.transactions.length
-      );
-
-      const timer = metrics?.inclusionListsValidationTime.startTimer();
-      let validationResult: InclusionListValidationResult;
-      try {
-        validationResult = await validateGossipInclusionList(chain, signedInclusionList);
-      } finally {
-        timer?.({source: InclusionListSource.gossip});
-      }
-      const {committeeIndices, totalBytes} = validationResult;
-
-      // Handler - deferred to next event loop so the validation result propagates first
-      callInNextEventLoop(() => {
-        try {
-          metrics?.inclusionListsValid.inc({source: InclusionListSource.gossip});
-          metrics?.inclusionListsValidSize.inc(totalBytes);
-          // A list received before its slot is timely, the spec delays it until the slot starts. Only gossip
-          // validation bounds how early a list can be. Late lists are still stored, marked untimely
-          const secFromSlot = chain.clock.secFromSlot(slot, seenTimestampSec);
-          metrics?.inclusionListArrivalTime.observe(secFromSlot);
-          const isTimely = secFromSlot * 1000 < config.getInclusionListDueMs(config.getForkName(slot));
-
-          const insertOutcome = chain.inclusionListStore.process(signedInclusionList, committeeIndices, isTimely);
-          metrics?.inclusionListStore.insertOutcome.inc({insertOutcome});
-          metrics?.inclusionListStore.size.set(chain.inclusionListStore.size);
-
-          chain.emitter.emit(routes.events.EventType.inclusionList, {
-            version: config.getForkName(slot),
-            data: signedInclusionList,
-          });
-        } catch (e) {
-          logger.debug("Error handling gossip inclusion list", {slot}, e as Error);
         }
       });
     },

@@ -1,15 +1,6 @@
 import {BitArray} from "@chainsafe/ssz";
 import {ForkName} from "@lodestar/params";
-import {
-  BlobsBundle,
-  ColumnIndex,
-  ExecutionPayload,
-  ExecutionRequests,
-  Root,
-  RootHex,
-  Wei,
-  bellatrix,
-} from "@lodestar/types";
+import {BlobsBundle, ColumnIndex, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {
   BlobCellsAndProofs,
@@ -44,8 +35,7 @@ export interface IEngineTransport {
     executionPayload: ExecutionPayload,
     versionedHashes?: VersionedHashes,
     parentBeaconBlockRoot?: Root,
-    executionRequests?: ExecutionRequests,
-    inclusionListTransactions?: bellatrix.Transactions
+    executionRequests?: ExecutionRequests
   ): Promise<PayloadStatusResult>;
 
   forkchoiceUpdated(
@@ -69,6 +59,4 @@ export interface IEngineTransport {
   exchangeCapabilities(methods: string[]): Promise<string[]>;
 
   getClientVersion(clientVersion: ClientVersion): Promise<ClientVersion[]>;
-
-  getInclusionList(): Promise<bellatrix.Transactions>;
 }
