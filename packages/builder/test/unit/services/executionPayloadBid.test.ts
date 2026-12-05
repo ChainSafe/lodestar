@@ -1,12 +1,9 @@
-import {describe, expect, expectTypeOf, it} from "vitest";
-import {BitArray} from "@chainsafe/ssz";
-import {ForkName, type ForkPostGloas, INCLUSION_LIST_COMMITTEE_SIZE} from "@lodestar/params";
+import {describe, expect, it} from "vitest";
+import {ForkName, type ForkPostGloas} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {
   ExecutionPayloadBidError,
   ExecutionPayloadBidErrorCode,
-  type ExecutionPayloadBidInput,
-  type HezeBidInput,
   createExecutionPayloadBid,
 } from "../../../src/services/executionPayloadBid.js";
 import type {BuiltPayload} from "../../../src/services/payloadSource.js";
@@ -50,62 +47,6 @@ describe("createExecutionPayloadBid", () => {
     });
   });
 
-  it("requires and preserves Heze inclusion-list bits", () => {
-    const payload = createBuiltPayload(ForkName.heze);
-    payload.blobsBundle.commitments.push(Buffer.alloc(48, 6));
-    const inclusionListBits = BitArray.fromBitLen(INCLUSION_LIST_COMMITTEE_SIZE);
-    inclusionListBits.set(3, true);
-
-    const bid = createExecutionPayloadBid({
-      slot,
-      parentBlockRoot,
-      prevRandao,
-      builderIndex,
-      feeRecipient,
-      value: 456,
-      payload,
-      inclusionListBits,
-    });
-
-    expect(bid).toEqual({
-      parentBlockHash: payload.executionPayload.parentHash,
-      parentBlockRoot,
-      blockHash: payload.executionPayload.blockHash,
-      prevRandao: payload.executionPayload.prevRandao,
-      feeRecipient,
-      gasLimit: 0n,
-      builderIndex,
-      slot,
-      value: 456,
-      executionPayment: 0n,
-      blobKzgCommitments: payload.blobsBundle.commitments,
-      executionRequestsRoot: ssz.heze.ExecutionRequests.hashTreeRoot(payload.executionRequests),
-      inclusionListBits,
-    });
-  });
-
-  it.each([1, INCLUSION_LIST_COMMITTEE_SIZE - 1, INCLUSION_LIST_COMMITTEE_SIZE + 1, 24])(
-    "rejects Heze inclusion-list bits with length %s",
-    (bitLen) => {
-      expect(() =>
-        createExecutionPayloadBid({
-          slot,
-          parentBlockRoot,
-          prevRandao,
-          builderIndex,
-          feeRecipient,
-          value: 1,
-          payload: createBuiltPayload(ForkName.heze),
-          inclusionListBits: BitArray.fromBitLen(bitLen),
-        })
-      ).toThrowError(
-        expect.objectContaining({
-          type: {code: ExecutionPayloadBidErrorCode.INVALID_INCLUSION_LIST_BITS, bitLen},
-        })
-      );
-    }
-  );
-
   it.each([ForkName.gloas, ForkName.heze] as const)("rejects a %s payload with a different prevRandao", (fork) => {
     const payload = createBuiltPayload(fork);
     payload.executionPayload.prevRandao = Buffer.alloc(32, 6);
@@ -119,15 +60,7 @@ describe("createExecutionPayloadBid", () => {
       payload,
     };
 
-    expect(() =>
-      fork === ForkName.heze
-        ? createExecutionPayloadBid({
-            ...input,
-            payload: {...payload, fork: ForkName.heze},
-            inclusionListBits: BitArray.fromBitLen(INCLUSION_LIST_COMMITTEE_SIZE),
-          })
-        : createExecutionPayloadBid({...input, payload: {...payload, fork: ForkName.gloas}})
-    ).toThrowError(
+    expect(() => createExecutionPayloadBid(input)).toThrowError(
       expect.objectContaining({
         type: {
           code: ExecutionPayloadBidErrorCode.PREV_RANDAO_MISMATCH,
@@ -193,27 +126,6 @@ describe("createExecutionPayloadBid", () => {
       );
     }
   );
-
-  it("requires Heze bits in the input type", () => {
-    expectTypeOf<HezeBidInput["inclusionListBits"]>().toEqualTypeOf<BitArray>();
-    expectTypeOf<Omit<HezeBidInput, "inclusionListBits">>().not.toExtend<ExecutionPayloadBidInput>();
-  });
-
-  it.each([ForkName.gloas, ForkName.heze] as const)("accepts a union-typed %s input", (fork) => {
-    const common = {slot, parentBlockRoot, prevRandao, builderIndex, feeRecipient, value: 1};
-    const input: ExecutionPayloadBidInput =
-      fork === ForkName.heze
-        ? {
-            ...common,
-            payload: createBuiltPayload(ForkName.heze),
-            inclusionListBits: BitArray.fromBitLen(INCLUSION_LIST_COMMITTEE_SIZE),
-          }
-        : {...common, payload: createBuiltPayload(ForkName.gloas)};
-
-    const bid = createExecutionPayloadBid(input);
-    expect("inclusionListBits" in bid).toBe(fork === ForkName.heze);
-    expect(bid.blockHash).toEqual(input.payload.executionPayload.blockHash);
-  });
 
   it.each(["slot", "parent"] as const)("rejects inconsistent payload %s before assembling a bid", (field) => {
     const payload = createBuiltPayload(ForkName.gloas);
