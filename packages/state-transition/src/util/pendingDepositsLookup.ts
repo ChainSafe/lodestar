@@ -9,17 +9,8 @@ type PendingDepositsValidation = {
 };
 
 /**
- * Mutable lookup for the pending-deposit sequence used by builder-routing logic.
- *
- * This is to implement the spec's `is_pending_validator(pending_deposits, pubkey)` lazily:
- * deposits are grouped by pubkey without verifying signatures, and BLS verification is
- * deferred until a builder deposit needs to know whether the same pubkey already has a
- * valid pending validator deposit.
- *
- * Call `add()` whenever a deposit is appended to the represented sequence. A cached `true`
- * result short-circuits all subsequent checks for that pubkey; a cached `false` records
- * how many deposits were already verified, so appending a new deposit only verifies the
- * newly-appended tail rather than re-running BLS on previously-invalid entries.
+ * Tracks deposits retained during the Fulu-to-Gloas upgrade. Builder onboarding consults
+ * this lookup when an invalid builder deposit could still top up a pending validator.
  */
 export class PendingDepositsLookup {
   private signaturesFromCache = 0;
@@ -47,24 +38,15 @@ export class PendingDepositsLookup {
     }
   }
 
-  /**
-   * Returns true if any pending deposit for `pubkeyHex` has a valid BLS deposit signature.
-   * Memoizes the result in `validationCache` so repeated checks for the same pubkey
-   * within a block only verify deposits that have not already been checked.
-   *
-   * Most of the time it should hit the BuilderDepositSignatureCache so we don't have to validate
-   * signatures here.
-   */
-  /**
-   * Signature checks performed inside `hasPendingValidator()`, split by whether the pre-verify
-   * cache served them. These are the scan the caller never sees: when a builder-routed deposit is
-   * preceded by same-pubkey validator deposits this walk dominates, and on a `true` result the
-   * caller skips its own signature check entirely.
-   */
+  /** Signature checks performed by `hasPendingValidator()` during the upgrade. */
   get signatureChecks(): {fromCache: number; verified: number} {
     return {fromCache: this.signaturesFromCache, verified: this.signaturesVerified};
   }
 
+  /**
+   * Returns true once a retained deposit for this pubkey has a valid signature.
+   * After a miss, the next call checks only deposits added since the last lookup.
+   */
   hasPendingValidator(config: BeaconConfig, pubkeyHex: PubkeyHex, cache: BuilderDepositSignatureCache): boolean {
     const validation = this.validationCache.get(pubkeyHex);
     if (validation?.hasValidSignature === true) {
