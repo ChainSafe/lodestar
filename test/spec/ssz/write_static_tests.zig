@@ -40,6 +40,9 @@ pub fn main(init: std.process.Init) !void {
     });
     defer allocator.free(preset_tests_dir_name);
 
+    // v1.7.0-beta.5 still has EIP-7805 in Heze, removed in https://github.com/ethereum/consensus-specs/pull/5927.
+    // Remove with the next spec release.
+    const skip_heze = comptime std.mem.eql(u8, spec_test_options.spec_test_version, "v1.7.0-beta.5");
     const supported_forks = [_][]const u8{
         "phase0",
         "altair",
@@ -49,8 +52,7 @@ pub fn main(init: std.process.Init) !void {
         "electra",
         "fulu",
         "gloas",
-        // TODO: add "heze" back once the pinned spec tests no longer include EIP-7805 in Heze
-    };
+    } ++ if (skip_heze) [_][]const u8{} else [_][]const u8{"heze"};
 
     for (supported_forks) |fork| {
         const static_tests_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{
