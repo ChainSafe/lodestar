@@ -101,6 +101,17 @@ fn configureLeanvm(b: *std.Build, result: zbuild.BuildResult) void {
     run.addDirectoryArg(b.path(crate));
     run.addArgs(&.{ rust_triple, cpu });
     module.addObjectFile(run.addOutputFileArg("liblodestar_leanvm.a"));
+
+    const allocator_fallback = b.addObject(.{
+        .name = "leanvm_allocator_fallback",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/leanvm/allocator_fallback.zig"),
+            .target = target,
+            .optimize = module.optimize orelse .Debug,
+            .link_libc = true,
+        }),
+    });
+    module.addObject(allocator_fallback);
 }
 
 /// A hash of everything that determines the archive: the crate's files, which pin leanVM and
