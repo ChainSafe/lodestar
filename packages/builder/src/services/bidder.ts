@@ -93,19 +93,32 @@ export class Bidder {
 
     // TODO: the beacon node emits payload attributes late in the slot, revisit to start the build earlier
     const buildId = `${slot}:${parentBlockRoot}:${parentBlockHash}`;
-    if (this.activeBuilds.has(buildId) || ledger.hasSubmitted(slot, parentBlockHash, parentBlockRoot)) {
-      return;
-    }
 
     // The beacon node emits payload attributes again if the parent payload variant it would build on changes.
     // Bids are only propagated for the variant selected by fork choice, a bid on the other one is of no use.
+    // Done before known payload attributes are skipped, a variant that was already bid on can be selected again.
     for (const [supersededBuildId, {slot: buildSlot, parentBlockRoot: buildParentBlockRoot}] of this.activeBuilds) {
-      if (buildSlot === slot && buildParentBlockRoot === parentBlockRoot) {
+      if (supersededBuildId !== buildId && buildSlot === slot && buildParentBlockRoot === parentBlockRoot) {
         logger.verbose("Parent payload variant changed, aborting superseded build", {...logCtx, supersededBuildId});
         metrics?.bids.total.inc({result: BidResult.superseded});
         this.activeBuilds.delete(supersededBuildId);
         orchestrator.abort(supersededBuildId);
       }
+    }
+    // Payload attributes of the other variant that wait for proposer preferences must not be bid on later either
+    for (const [pendingBuildId, {event: pendingEvent}] of this.pendingPayloadAttributes) {
+      const {proposalSlot, parentBlockRoot: pendingParentBlockRoot} = pendingEvent.data;
+      if (
+        pendingBuildId !== buildId &&
+        proposalSlot === slot &&
+        toRootHex(pendingParentBlockRoot) === parentBlockRoot
+      ) {
+        this.pendingPayloadAttributes.delete(pendingBuildId);
+      }
+    }
+
+    if (this.activeBuilds.has(buildId) || ledger.hasSubmitted(slot, parentBlockHash, parentBlockRoot)) {
+      return;
     }
 
     // Payload attributes that are emitted again can arrive too late to bid on, e.g. on a late PTC quorum.

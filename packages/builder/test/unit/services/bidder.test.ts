@@ -396,6 +396,37 @@ describe("Bidder", () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
+  it("aborts the build on another parent payload variant if a variant that was bid on is selected again", async () => {
+    addProposerPreferences();
+    const {bidder, ledger} = createBidder();
+    const otherParentBlockHash = Buffer.alloc(32, 10);
+
+    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(msToDeadline);
+    await bidding;
+    expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
+
+    // The bid deadline is 1800 ms before the proposal slot
+    vi.spyOn(clock, "msToSlot").mockReturnValue(1800);
+    payloadSource.getPayload.mockResolvedValue({
+      ...mockBuiltPayload({slot, parentHash: otherParentBlockHash, prevRandao}),
+      fork: ForkName.gloas,
+    });
+    const superseded = bidder.onPayloadAttributes(
+      payloadAttributesEvent({root: parentBlockRoot, hash: otherParentBlockHash})
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(payloadSource.prepare).toHaveBeenCalledTimes(2);
+    await bidder.onPayloadAttributes(payloadAttributesEvent());
+    await vi.advanceTimersByTimeAsync(MIN_BUILD_TIME);
+    await superseded;
+
+    expect(payloadSource.prepare).toHaveBeenCalledTimes(2);
+    expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
+    expect(ledger.hasSubmitted(slot, toRootHex(otherParentBlockHash), toRootHex(parentBlockRoot))).toBe(false);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
   it("does not build without proposer preferences", async () => {
     const {bidder} = createBidder();
 
@@ -455,6 +486,57 @@ describe("Bidder", () => {
       await vi.advanceTimersByTimeAsync(msToDeadline);
       await bidding;
       expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
+    });
+
+    it("only bids on the latest parent payload variant", async () => {
+      const {bidder} = createBidder();
+      const otherParentBlockHash = Buffer.alloc(32, 10);
+      await bidder.onPayloadAttributes(payloadAttributesEvent());
+      await bidder.onPayloadAttributes(payloadAttributesEvent({root: parentBlockRoot, hash: otherParentBlockHash}));
+      payloadSource.getPayload.mockResolvedValue({
+        ...mockBuiltPayload({slot, parentHash: otherParentBlockHash, prevRandao}),
+        fork: ForkName.gloas,
+      });
+
+      addProposerPreferences();
+      const bidding = bidder.onProposerPreferences(slot);
+      await vi.advanceTimersByTimeAsync(msToDeadline);
+      await bidding;
+
+      expect(payloadSource.prepare).toHaveBeenCalledOnce();
+      expect(payloadSource.prepare.mock.calls[0][0].forkchoiceState.headBlockHash).toBe(
+        toRootHex(otherParentBlockHash)
+      );
+      expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it("does not bid on a superseded parent payload variant while the latest one resolves its dependent root", async () => {
+      const {bidder} = createBidder();
+      const otherParentBlockHash = Buffer.alloc(32, 10);
+      await bidder.onPayloadAttributes(payloadAttributesEvent());
+
+      const pendingDuties = defer<Awaited<ReturnType<typeof api.validator.getProposerDutiesV2>>>();
+      api.validator.getProposerDutiesV2.mockReturnValueOnce(pendingDuties.promise);
+      payloadSource.getPayload.mockResolvedValue({
+        ...mockBuiltPayload({slot, parentHash: otherParentBlockHash, prevRandao}),
+        fork: ForkName.gloas,
+      });
+      const bidding = bidder.onPayloadAttributes(
+        payloadAttributesEvent({root: parentBlockRoot, hash: otherParentBlockHash})
+      );
+      addProposerPreferences();
+      const replay = bidder.onProposerPreferences(slot);
+      pendingDuties.resolve(mockApiResponse({data: [], meta: {executionOptimistic: false, dependentRoot}}));
+      await vi.advanceTimersByTimeAsync(msToDeadline);
+      await Promise.all([bidding, replay]);
+
+      expect(payloadSource.prepare).toHaveBeenCalledOnce();
+      expect(payloadSource.prepare.mock.calls[0][0].forkchoiceState.headBlockHash).toBe(
+        toRootHex(otherParentBlockHash)
+      );
+      expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
+      expect(logger.error).not.toHaveBeenCalled();
     });
 
     it("keeps the latest payload attributes if too many are waiting", async () => {
