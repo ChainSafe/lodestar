@@ -29,7 +29,7 @@ import {msgIdFn, msgIdToStrFn} from "../../../../../src/network/gossip/encoding.
 import {GossipType} from "../../../../../src/network/gossip/interface.js";
 import {GossipTopicCache, stringifyGossipTopic} from "../../../../../src/network/gossip/topic.js";
 
-// The schema of ethDreamer/pq-measurement-spec at efdd060bd5814c10c31f2d1bef6e9a2e7fa8843c
+// The schema of ethDreamer/pq-measurement-spec at 2644078e0afb5e9f3d5de3f77cbd3767ea3882a4
 const schemaPath = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../../../fixtures/pqTelemetry/schema.json"
@@ -232,7 +232,7 @@ describe("PqTelemetry", () => {
     const [received] = dataOf(PqEvent.aggregateReceived);
     const [processed] = dataOf(PqEvent.aggregateProcessed);
     expect(dataOf(PqEvent.aggregateProcessed)).toHaveLength(1);
-    expect(received.message).toEqual({topic, gossip_id: gossipId});
+    expect(received.message).toEqual({topic, transport: "gossipsub", gossip_message_id: gossipId});
     expect(processed).toMatchObject({
       message: received.message,
       attempt: received.attempt,
@@ -351,7 +351,7 @@ describe("PqTelemetry", () => {
     const completed = dataOf(PqEvent.dutyCompleted);
     const [scheduled] = dataOf(PqEvent.dutyScheduled);
     expect(first).toMatchObject({
-      message: {topic, gossip_id: getGossipId(topic, bytes)},
+      message: {topic, transport: "gossipsub", gossip_message_id: getGossipId(topic, bytes)},
       result: {outcome: "accepted", stage: "network", reason: "none"},
       recipient_count: 5,
       duty: scheduled.duty,
@@ -476,7 +476,7 @@ describe("PqTelemetry", () => {
       outcome: "failed",
       reason: "other",
       selected_operations: [],
-      reused_messages: [{topic, gossip_id: gossipId}],
+      reused_messages: [{topic, transport: "gossipsub", gossip_message_id: gossipId}],
     });
   });
 
@@ -533,7 +533,7 @@ describe("PqTelemetry", () => {
 
   it("maps a record to log attributes without flattening its structures", () => {
     const attributes = toLogAttributes(records[0]);
-    expect(attributes["eth.telemetry.schema_version"]).toBe("eth.telemetry/0.5");
+    expect(attributes["eth.telemetry.schema_version"]).toBe("eth.telemetry/0.6");
     expect(attributes["eth.telemetry.event_seq"]).toBe(0);
     expect(attributes["pq.network"]).toBe(config.CONFIG_NAME);
     expect(attributes["pq.proof_parameters"]).toEqual({log_inverse_rate: 2});

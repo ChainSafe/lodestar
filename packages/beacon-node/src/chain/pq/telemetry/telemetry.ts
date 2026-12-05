@@ -9,9 +9,9 @@ import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
 import {TelemetrySession} from "./session.js";
 import {PqTrafficBatch, TRAFFIC_BUCKETS, TRAFFIC_BUCKET_NS} from "./traffic.js";
 import {
+  AggregateMessage,
   DutyOutcome,
   MergeWorkload,
-  Message,
   NOT_EXPOSED,
   NOT_REACHED,
   OperationOutcome,
@@ -85,7 +85,7 @@ export class PqTelemetry {
   private readonly metrics: TelemetrySession["metrics"];
   private readonly duties = new Map<string, Duty>();
   /** What made a proof the pool holds: an operation of this node, or a message from gossip */
-  private readonly proofSources = new WeakMap<Uint8Array, Ref | Message>();
+  private readonly proofSources = new WeakMap<Uint8Array, Ref | AggregateMessage>();
   /** By the bytes of the message, which the network processor and the gossip handler both hold */
   private readonly aggregateAttempts = new WeakMap<Uint8Array, PqAggregateAttempt>();
   private readonly mergeAttempts = new Map<Slot, number>();
@@ -112,16 +112,38 @@ export class PqTelemetry {
       // leanVM starts a thread per core
       effective_prover_threads: os.availableParallelism(),
       schedule_ref: `config:${config.CONFIG_NAME}`,
-      gossip_id_algorithm: "sha256(MESSAGE_DOMAIN_VALID_SNAPPY + uint64(len(topic)) + topic + uncompressed)[:20]",
+      aggregate_transports: {
+        gossipsub: {
+          // The name Lighthouse gives the same rule: records join across clients by it
+          identity_rule: "ethereum-altair:sha256(domain4||topic_len_le_u64||topic||uncompressed_ssz)[0..20]",
+          receipt: {
+            code_location:
+              "NetworkProcessor.onPendingGossipsubMessage, on the main thread: after the network worker handed the " +
+              "message over, before any gate",
+            decompression: "before",
+            deduplication: "before",
+          },
+          incomplete_receive: {
+            coverage: "not_applicable",
+            code_location: "not applicable: gossipsub delivers a message whole",
+          },
+          publish: {
+            code_location:
+              "Network.publishGossip on the main thread, around the call that hands the serialized message to the " +
+              "network worker: invoked to the result holds the hop to the worker and back, snappy compression and " +
+              "gossipsub's publish. Invocation only: a message that cannot be serialized has no record. The call " +
+              "returns the number of peers gossipsub sent the message to, accepted_zero_recipients when it is " +
+              "zero, which is also what a duplicate gossipsub suppressed returns. A call that throws is failed, " +
+              "no_peers when gossipsub says so",
+            acceptance: "peer_queue",
+            origin_dispatch:
+              "unavailable: gossipsub sends in the network worker, which does not report when a peer's outbound " +
+              "stream took the message",
+          },
+        },
+      },
       instrumentation_revision: `${INSTRUMENTATION_SCOPE}/${INSTRUMENTATION_VERSION}`,
       hooks: {
-        receipt: {
-          code_location:
-            "NetworkProcessor.onPendingGossipsubMessage, on the main thread: after the network worker handed the " +
-            "message over, before any gate",
-          decompression: "before",
-          deduplication: "before",
-        },
         validation_start:
           "before validateGossipAggregateAndProof in the beacon_aggregate_and_proof gossip handler, after SSZ " +
           "decoding: it holds the cheap gates, the state and committee lookups and the verification of the " +
@@ -132,12 +154,6 @@ export class PqTelemetry {
           "wait for an unknown block, an eviction) has a receipt and no summary",
         validation_finish: "when validateGossipAggregateAndProof returns or throws",
         usable: "PqAttestationPool.addAggregate returning a new aggregate, on the event loop turn after validation",
-        publish:
-          "Network.publishGossip on the main thread, around the call that hands the serialized message to the " +
-          "network worker: invoked to the result holds the hop to the worker and back, snappy compression and " +
-          "gossipsub's publish. Invocation only: a message that cannot be serialized has no record. The call " +
-          "returns the number of recipients, accepted_zero_recipients when it is zero, which is also what a " +
-          "duplicate gossipsub suppressed returns. A call that throws is failed, no_peers when gossipsub says so",
         backend_start: "unavailable: the leanVM addon does not expose it",
         backend_finish: "unavailable: the leanVM addon does not expose it",
         backend_scope: "unavailable: the leanVM addon does not expose the native call",
@@ -276,7 +292,7 @@ export class PqTelemetry {
       selection_time: selectionTime,
       parent_root: parentRoot,
       selected_operations: proofSource && "id" in proofSource ? [proofSource] : [],
-      reused_messages: proofSource && "gossip_id" in proofSource ? [proofSource] : [],
+      reused_messages: proofSource && "gossip_message_id" in proofSource ? [proofSource] : [],
       attestation_records: attestations.length,
       claims_by_slot: Array.from(claimsBySlot, ([voteSlot, claims]) => ({slot: voteSlot, claims})).sort(
         (a, b) => a.slot - b.slot
@@ -335,9 +351,10 @@ export class PqTelemetry {
       this.emit(
         PqEvent.aggregatePublication,
         {
-          message: {topic, gossip_id: getGossipId(topic, data)},
+          message: {topic, transport: "gossipsub", gossip_message_id: getGossipId(topic, data)},
           publication,
           invoked,
+          origin_dispatch: NOT_EXPOSED,
           result,
           ...dutyRef,
           ...fields,
@@ -382,7 +399,10 @@ export class PqTelemetry {
   /** An aggregate from gossip, as the network hands it over. `data` is its uncompressed message. */
   aggregateReceived(topic: string, gossipId: string, data: Uint8Array): void {
     this.guard("pq.aggregateReceived", () => {
-      this.aggregateAttempts.set(data, new PqAggregateAttempt(this, {topic, gossip_id: gossipId}));
+      this.aggregateAttempts.set(
+        data,
+        new PqAggregateAttempt(this, {topic, transport: "gossipsub", gossip_message_id: gossipId})
+      );
     });
   }
 
@@ -427,7 +447,7 @@ export class PqTelemetry {
   }
 
   /** Remembers what made a proof the pool holds, for the proposal that takes it as it is */
-  noteProof(proof: Uint8Array, source: Ref | Message): void {
+  noteProof(proof: Uint8Array, source: Ref | AggregateMessage): void {
     this.proofSources.set(proof, source);
   }
 
