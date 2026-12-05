@@ -7,7 +7,7 @@ import type {PqTelemetry} from "./telemetry.js";
 import {
   ADMISSION_ACCEPTED,
   ADMISSION_UNKNOWN,
-  Message,
+  AggregateMessage,
   NOT_APPLICABLE,
   NOT_EXPOSED,
   NOT_REACHED,
@@ -83,7 +83,7 @@ export class PqAggregateAttempt {
 
   constructor(
     private readonly telemetry: PqTelemetry,
-    private readonly message: Message
+    private readonly message: AggregateMessage
   ) {
     this.attempt = telemetry.newRef("aggregate");
     const received = telemetry.now();
