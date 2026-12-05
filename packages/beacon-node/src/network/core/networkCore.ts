@@ -213,7 +213,14 @@ export class NetworkCore implements INetworkCore {
       events,
     });
 
-    const waggle = new Eth2Waggle({config, libp2p, logger, clock, events});
+    const waggle = new Eth2Waggle({
+      config,
+      libp2p,
+      logger,
+      clock,
+      events,
+      reportPeer: (peer, action, actionName) => peerRpcScores.applyAction(peerIdFromString(peer), action, actionName),
+    });
 
     // Note: should not be necessary, already called in createNodeJsLibp2p()
     await libp2p.start();

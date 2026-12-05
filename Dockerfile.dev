@@ -65,6 +65,7 @@ COPY packages/test-utils/package.json packages/test-utils/
 COPY packages/types/package.json packages/types/
 COPY packages/utils/package.json packages/utils/
 COPY packages/validator/package.json packages/validator/
+COPY packages/waggle/package.json packages/waggle/
 
 RUN pnpm install --frozen-lockfile
 

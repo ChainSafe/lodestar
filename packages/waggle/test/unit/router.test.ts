@@ -20,7 +20,7 @@ function state(overrides: Partial<RouterState> = {}): RouterState {
 
 function handler(overrides: Partial<RouterHandler> = {}): RouterHandler {
   return {
-    ourMetadata: uint8ArrayFromString("meta"),
+    getMetadata: () => uint8ArrayFromString("meta"),
     getPieces: () => undefined,
     ...overrides,
   };
@@ -167,7 +167,7 @@ describe("router", () => {
         advertisedTo: new Set(["a"]),
         lastSentMetadata: new Map([["a", uint8ArrayFromString("meta")]]),
       }),
-      handler({ourMetadata}),
+      handler({getMetadata: () => ourMetadata}),
       fanouts,
       takeFirst
     );
@@ -320,7 +320,7 @@ describe("router convergence", () => {
           advertisedTo: record.advertisedTo,
         },
         {
-          ourMetadata: topicHandler.getMetadata(objectId),
+          getMetadata: () => topicHandler.getMetadata(objectId),
           getPieces: (view) => topicHandler.getPieces(objectId, view, undefined as any),
         },
         {publishFanout: 3, forwardFanout: Infinity, metadataFanout: 3},
@@ -389,7 +389,7 @@ describe("router convergence", () => {
               advertisedTo: targetRecord.advertisedTo,
             },
             {
-              ourMetadata: targetHandler.getMetadata(objectId),
+              getMetadata: () => targetHandler.getMetadata(objectId),
               getPieces: (view) => targetHandler.getPieces(objectId, view, undefined as any),
             }
           );
