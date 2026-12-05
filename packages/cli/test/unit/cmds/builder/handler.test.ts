@@ -43,7 +43,7 @@ describe("cmds / builder / args handler", () => {
   describe("bidding options", () => {
     const validArgs = {
       "params.GLOAS_FORK_EPOCH": String(chainConfig.FULU_FORK_EPOCH + 1),
-      "execution.urls": ["http://localhost:8551"],
+      "execution.url": "http://localhost:8551",
       "bidding.shareBps": defaultOptions.bidding.shareBps,
       "bidding.fixedCostGwei": defaultOptions.bidding.fixedCostGwei,
       "bidding.subsidyGwei": defaultOptions.bidding.subsidyGwei,
@@ -92,6 +92,7 @@ describe("cmds / builder / args handler", () => {
   describe("execution options", () => {
     const validArgs = {
       "params.GLOAS_FORK_EPOCH": String(chainConfig.FULU_FORK_EPOCH + 1),
+      "execution.url": "http://localhost:8551",
       "bidding.shareBps": defaultOptions.bidding.shareBps,
       "bidding.fixedCostGwei": defaultOptions.bidding.fixedCostGwei,
       "bidding.subsidyGwei": defaultOptions.bidding.subsidyGwei,
@@ -102,11 +103,11 @@ describe("cmds / builder / args handler", () => {
     };
 
     // Rejected with these errors rather than on the missing keystore, which is only loaded afterwards
-    it.each([{urls: []}, {urls: ["http://localhost:8551", "http://localhost:8552"]}])(
-      "Should reject execution.urls=$urls",
-      async ({urls}) => {
-        await expect(runBuilderHandler({...validArgs, "execution.urls": urls})).rejects.toThrow(
-          "Exactly one execution client url is required"
+    it.each(["", "localhost:8551", "ws://localhost:8551", "http://localhost:8551,http://localhost:8552"])(
+      "Should reject execution.url=%s",
+      async (url) => {
+        await expect(runBuilderHandler({...validArgs, "execution.url": url})).rejects.toThrow(
+          "--execution.url must be a valid http(s) URL"
         );
       }
     );
@@ -115,7 +116,6 @@ describe("cmds / builder / args handler", () => {
       await expect(
         runBuilderHandler({
           ...validArgs,
-          "execution.urls": ["http://localhost:8551"],
           "execution.jwtSecret": path.join(testFilesDir, "missing-jwt-secret.hex"),
         })
       ).rejects.toThrow(/ENOENT.*missing-jwt-secret\.hex/);
