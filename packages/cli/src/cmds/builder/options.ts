@@ -93,7 +93,6 @@ export const builderOptions: CliCommandOptions<IBuilderCliArgs> = {
       "Url to the execution client engine API that builds the payloads. The execution client must be kept in sync by a beacon node",
     default: defaultExecutionEngineHttpOpts.urls[0],
     type: "string",
-    alias: ["execution.urls"], // for backwards compatibility
     group: "execution",
   },
 

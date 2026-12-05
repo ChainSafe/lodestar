@@ -43,6 +43,7 @@ describe("cmds / builder / args handler", () => {
   describe("bidding options", () => {
     const validArgs = {
       "params.GLOAS_FORK_EPOCH": String(chainConfig.FULU_FORK_EPOCH + 1),
+      "execution.url": "http://localhost:8551",
       "bidding.shareBps": defaultOptions.bidding.shareBps,
       "bidding.fixedCostGwei": defaultOptions.bidding.fixedCostGwei,
       "bidding.subsidyGwei": defaultOptions.bidding.subsidyGwei,
@@ -91,6 +92,7 @@ describe("cmds / builder / args handler", () => {
   describe("execution options", () => {
     const validArgs = {
       "params.GLOAS_FORK_EPOCH": String(chainConfig.FULU_FORK_EPOCH + 1),
+      "execution.url": "http://localhost:8551",
       "bidding.shareBps": defaultOptions.bidding.shareBps,
       "bidding.fixedCostGwei": defaultOptions.bidding.fixedCostGwei,
       "bidding.subsidyGwei": defaultOptions.bidding.subsidyGwei,
@@ -100,7 +102,16 @@ describe("cmds / builder / args handler", () => {
       "bidding.minOperatingBalanceGwei": defaultOptions.bidding.minOperatingBalanceGwei,
     };
 
-    // Rejected with this error rather than on the missing keystore, which is only loaded afterwards
+    // Rejected with these errors rather than on the missing keystore, which is only loaded afterwards
+    it.each(["", "localhost:8551", "ws://localhost:8551", "http://localhost:8551,http://localhost:8552"])(
+      "Should reject execution.url=%s",
+      async (url) => {
+        await expect(runBuilderHandler({...validArgs, "execution.url": url})).rejects.toThrow(
+          "--execution.url must be a valid http(s) URL"
+        );
+      }
+    );
+
     it("Should reject a jwt secret file that can not be read", async () => {
       await expect(
         runBuilderHandler({
