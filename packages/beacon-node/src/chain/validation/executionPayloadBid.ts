@@ -1,13 +1,13 @@
 import {ProtoBlock} from "@lodestar/fork-choice";
-import {ForkName, PAYLOAD_BUILDER_VERSION, isForkPostHeze} from "@lodestar/params";
+import {PAYLOAD_BUILDER_VERSION, isForkPostHeze} from "@lodestar/params";
 import {
   computeEpochAtSlot,
   createSingleSignatureSetFromComponents,
-  fromRequestPubkey,
   getExecutionPayloadBidSigningRoot,
   getXmssBidLeafIndex,
   isActiveBuilder,
   isGasLimitTargetCompatible,
+  isRequestForPubkey,
   isStartSlotOfEpoch,
   isStatePostGloas,
 } from "@lodestar/state-transition";
@@ -420,12 +420,10 @@ async function validateExecutionPayloadBid(
         parentBlockHash: bidParentBlockHash,
       });
     });
-    // A PQ builder holds a 32-byte leanXMSS key, which an exit request names after 16 zero bytes
-    const isPq = state.forkName === ForkName.pq;
     if (
       requests.builderExits.some(
         (request) =>
-          byteArrayEquals(isPq ? fromRequestPubkey(request.pubkey) : request.pubkey, builder.pubkey) &&
+          isRequestForPubkey(request.pubkey, builder.pubkey) &&
           byteArrayEquals(request.sourceAddress, builder.executionAddress)
       )
     ) {
