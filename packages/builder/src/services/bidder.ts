@@ -112,7 +112,6 @@ export class Bidder {
     // Only skipped after aborting the superseded build, it may still be retrieving its payload to bid on.
     if (this.getMsToGetPayload(slot) === null) {
       logger.debug("Ignoring payload attributes for slot that can no longer be bid on", logCtx);
-      metrics?.bids.total.inc({result: BidResult.deadlinePassed});
       return;
     }
 

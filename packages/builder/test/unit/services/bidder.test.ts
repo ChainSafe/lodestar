@@ -44,7 +44,6 @@ describe("Bidder", () => {
   let headTracker: HeadTracker;
   let clock: ClockMock;
   let controller: AbortController;
-  let clock: ClockMock;
 
   beforeEach(() => {
     vi.useFakeTimers({now: 0});
@@ -65,7 +64,6 @@ describe("Bidder", () => {
     headTracker = new HeadTracker();
     clock = new ClockMock();
     controller = new AbortController();
-    clock = new ClockMock();
   });
 
   afterEach(() => {
@@ -271,7 +269,7 @@ describe("Bidder", () => {
       fork: ForkName.gloas,
     });
     const bidding = bidder.onPayloadAttributes(
-      payloadAttributesEvent({parentBlockRoot, parentBlockHash: otherParentBlockHash})
+      payloadAttributesEvent({root: parentBlockRoot, hash: otherParentBlockHash})
     );
     await vi.advanceTimersByTimeAsync(msToDeadline);
     await Promise.all([superseded, bidding]);
@@ -288,7 +286,7 @@ describe("Bidder", () => {
   it("bids on a parent payload variant that is selected again", async () => {
     addProposerPreferences();
     const {bidder, ledger} = createBidder();
-    const otherParent = {parentBlockRoot, parentBlockHash: Buffer.alloc(32, 10)};
+    const otherParent = {root: parentBlockRoot, hash: Buffer.alloc(32, 10)};
 
     const first = bidder.onPayloadAttributes(payloadAttributesEvent());
     const other = bidder.onPayloadAttributes(payloadAttributesEvent(otherParent));
@@ -315,7 +313,7 @@ describe("Bidder", () => {
 
     const superseded = bidder.onPayloadAttributes(payloadAttributesEvent());
     const bidding = bidder.onPayloadAttributes(
-      payloadAttributesEvent({parentBlockRoot, parentBlockHash: otherParentBlockHash})
+      payloadAttributesEvent({root: parentBlockRoot, hash: otherParentBlockHash})
     );
     pendingDuties.resolve(mockApiResponse({data: [], meta: {executionOptimistic: false, dependentRoot}}));
     await vi.advanceTimersByTimeAsync(msToDeadline);
@@ -332,7 +330,7 @@ describe("Bidder", () => {
 
     const first = bidder.onPayloadAttributes(payloadAttributesEvent());
     const other = bidder.onPayloadAttributes(
-      payloadAttributesEvent({parentBlockRoot: Buffer.alloc(32, 11), parentBlockHash})
+      payloadAttributesEvent({root: Buffer.alloc(32, 11), hash: parentBlockHash})
     );
     await vi.advanceTimersByTimeAsync(msToDeadline);
     await Promise.all([first, other]);
@@ -341,28 +339,40 @@ describe("Bidder", () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it("ignores another parent payload variant emitted after the bid deadline", async () => {
+  it("bids on another parent payload variant emitted after the bid deadline", async () => {
     addProposerPreferences();
     const {bidder, ledger} = createBidder();
+    const otherParentBlockHash = Buffer.alloc(32, 10);
+    const pendingPayload = defer<Awaited<ReturnType<typeof payloadSource.getPayload>>>();
+    payloadSource.getPayload.mockReturnValueOnce(pendingPayload.promise);
 
-    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
+    const superseded = bidder.onPayloadAttributes(payloadAttributesEvent());
     await vi.advanceTimersByTimeAsync(msToDeadline);
-    await bidding;
+    expect(payloadSource.getPayload).toHaveBeenCalledOnce();
     // The bid deadline is 1800 ms before the proposal slot
-    clock.msToSlot = () => 1800;
-    await bidder.onPayloadAttributes(payloadAttributesEvent({parentBlockRoot, parentBlockHash: Buffer.alloc(32, 10)}));
+    vi.spyOn(clock, "msToSlot").mockReturnValue(1800);
+    payloadSource.getPayload.mockResolvedValue({
+      ...mockBuiltPayload({slot, parentHash: otherParentBlockHash, prevRandao}),
+      fork: ForkName.gloas,
+    });
+    const bidding = bidder.onPayloadAttributes(
+      payloadAttributesEvent({root: parentBlockRoot, hash: otherParentBlockHash})
+    );
+    pendingPayload.resolve({
+      ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),
+      fork: ForkName.gloas,
+    });
+    await vi.advanceTimersByTimeAsync(MIN_BUILD_TIME);
+    await Promise.all([superseded, bidding]);
 
-    expect(payloadSource.prepare).toHaveBeenCalledOnce();
     expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
-    expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(true);
+    const {signedExecutionPayloadBid} = api.beacon.publishExecutionPayloadBid.mock.calls[0][0];
+    expect(signedExecutionPayloadBid.message.parentBlockHash).toEqual(otherParentBlockHash);
+    expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(false);
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it.each([
-    // The bid deadline is 1800 ms before the proposal slot
-    {moment: "the bid deadline", advanceClock: () => (clock.msToSlot = () => 1800)},
-    {moment: "the proposal slot started", advanceClock: () => (clock.currentSlot = slot)},
-  ])("aborts a build retrieving its payload when superseded after $moment", async ({advanceClock}) => {
+  it("aborts a build retrieving its payload when superseded while the slot can no longer be bid on", async () => {
     addProposerPreferences();
     const {bidder, ledger} = createBidder();
     const pendingPayload = defer<Awaited<ReturnType<typeof payloadSource.getPayload>>>();
@@ -371,8 +381,9 @@ describe("Bidder", () => {
     const superseded = bidder.onPayloadAttributes(payloadAttributesEvent());
     await vi.advanceTimersByTimeAsync(msToDeadline);
     expect(payloadSource.getPayload).toHaveBeenCalledOnce();
-    advanceClock();
-    await bidder.onPayloadAttributes(payloadAttributesEvent({parentBlockRoot, parentBlockHash: Buffer.alloc(32, 10)}));
+    // Not enough time left to build another payload until the attestation deadline
+    vi.spyOn(clock, "msToSlot").mockReturnValue(-(attestationDueMs - MIN_BUILD_TIME + 1));
+    await bidder.onPayloadAttributes(payloadAttributesEvent({root: parentBlockRoot, hash: Buffer.alloc(32, 10)}));
     pendingPayload.resolve({
       ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),
       fork: ForkName.gloas,
