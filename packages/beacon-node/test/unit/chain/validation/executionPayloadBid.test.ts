@@ -280,4 +280,53 @@ describe("validateGossipExecutionPayloadBid", () => {
       type: {code: ExecutionPayloadBidErrorCode.BID_TOO_HIGH},
     });
   });
+
+  describe("parent payload exiting the builder", () => {
+    // The address the builder registered, which the exit request must come from
+    const executionAddress = Buffer.alloc(20, 3);
+
+    // A parent state whose latest payload is the bid's parent, so the exit check runs
+    function stateWithExitingParent(forkName: ForkName, builderPubkey: Uint8Array): IBeaconStateView {
+      const builder = activeBuilder(ETH_TO_GWEI);
+      builder.pubkey = builderPubkey;
+      builder.executionAddress = executionAddress;
+      return {
+        ...mockState({builder}),
+        forkName,
+        latestExecutionPayloadBid: {blockHash: parentBlockHash},
+      } as unknown as IBeaconStateView;
+    }
+
+    // The parent payload's requests: one exit naming `pubkey`, sent from the builder's address
+    function builderExit(pubkey: Uint8Array): ReturnType<typeof ssz.gloas.ExecutionRequests.defaultValue> {
+      const requests = ssz.gloas.ExecutionRequests.defaultValue();
+      requests.builderExits = [{sourceAddress: executionAddress, pubkey}];
+      return requests;
+    }
+
+    it("ignores a bid whose builder the parent payload exits", async () => {
+      // Gloas: the builder key and the exit request key are the same 48 bytes
+      const pubkey = Buffer.alloc(48, 0xaa);
+      chain.regen.getBlockSlotState.mockResolvedValue(stateWithExitingParent(ForkName.gloas, pubkey));
+      vi.mocked(chain.getParentExecutionRequests).mockResolvedValue(builderExit(pubkey));
+      await expect(validateGossipExecutionPayloadBid(chain, signedBid)).rejects.toMatchObject({
+        type: {code: ExecutionPayloadBidErrorCode.BUILDER_MAY_EXIT},
+      });
+    });
+
+    it("ignores a PQ bid whose builder the parent payload exits by its leanXMSS key", async () => {
+      // PQ: the builder holds a 32-byte key, and the request names it after 16 zero bytes
+      //
+      //     builder.pubkey : aa..aa              (32 bytes)
+      //     request.pubkey : 00..00 ++ aa..aa    (48 bytes)
+      const xmssPubkey = Buffer.alloc(32, 0xaa);
+      chain.regen.getBlockSlotState.mockResolvedValue(stateWithExitingParent(ForkName.pq, xmssPubkey));
+      vi.mocked(chain.getParentExecutionRequests).mockResolvedValue(
+        builderExit(Buffer.concat([Buffer.alloc(16), xmssPubkey]))
+      );
+      await expect(validateGossipExecutionPayloadBid(chain, signedBid)).rejects.toMatchObject({
+        type: {code: ExecutionPayloadBidErrorCode.BUILDER_MAY_EXIT},
+      });
+    });
+  });
 });
