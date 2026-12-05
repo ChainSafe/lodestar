@@ -11,6 +11,7 @@ import {ChainTarget} from "./chainTarget.js";
 
 export type PeerSyncInfo = PeerSyncMeta & {
   target: ChainTarget;
+  rateLimited?: boolean;
 };
 
 type PeerInfoColumn = {syncInfo: PeerSyncInfo; columns: number; hasEarliestAvailableSlots: boolean};
@@ -53,7 +54,7 @@ export class ChainPeersBalancer {
   /**
    * Return the most suitable peer to retry
    * Sort peers by (1) fewer failed attempts for this batch (2) less active requests (3) most columns we need.
-   * Peers that failed this batch or already succeeded for the same request are excluded inside `filterPeers`.
+   * Only peers with the fewest failures for this batch are eligible, subject to backoff and available capacity.
    */
   bestPeerToRetryBatch(batch: Batch): PeerSyncMeta | undefined {
     if (batch.state.status !== BatchStatus.AwaitingDownload) {
@@ -119,24 +120,10 @@ export class ChainPeersBalancer {
       return eligiblePeers;
     }
 
-    // Skip peers that failed this batch, or that already returned the exact current request shape.
-    const failedPeers = new Set<PeerIdStr>(batch.getFailedPeers());
-
     for (const peer of this.peers) {
-      const {earliestAvailableSlot, target, peerId} = peer;
+      const {earliestAvailableSlot, target} = peer;
 
-      if (failedPeers.has(peerId) || batch.hasPeerSucceededCurrentRequest(peer)) {
-        continue;
-      }
-
-      const activeRequest = this.activeRequestsByPeer.get(peerId) ?? 0;
-      if (noActiveRequest && activeRequest > 0) {
-        // consumer wants to find peer with no active request, but this peer has active request
-        continue;
-      }
-
-      if (activeRequest >= this.maxConcurrentRequests) {
-        // consumer wants to find peer with no more than MAX_CONCURRENT_REQUESTS active requests
+      if (batch.hasPeerSucceededCurrentRequest(peer)) {
         continue;
       }
 
@@ -188,6 +175,22 @@ export class ChainPeersBalancer {
       }
     }
 
-    return eligiblePeers;
+    const failures = new Map<PeerIdStr, number>();
+    for (const peerId of batch.getFailedPeers()) {
+      failures.set(peerId, (failures.get(peerId) ?? 0) + 1);
+    }
+    // Include busy and backed-off peers when choosing the retry round. A temporary backoff
+    // should not let another peer consume all the remaining attempts for this batch.
+    const minFailures = eligiblePeers.reduce(
+      (min, {syncInfo}) => Math.min(min, failures.get(syncInfo.peerId) ?? 0),
+      Infinity
+    );
+    const requestLimit = noActiveRequest ? 1 : this.maxConcurrentRequests;
+    return eligiblePeers.filter(
+      ({syncInfo}) =>
+        !syncInfo.rateLimited &&
+        (failures.get(syncInfo.peerId) ?? 0) === minFailures &&
+        (this.activeRequestsByPeer.get(syncInfo.peerId) ?? 0) < requestLimit
+    );
   }
 }

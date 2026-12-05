@@ -158,6 +158,7 @@ export class SyncChain {
    */
   private isFirstBatch = true;
   private readonly peerset = new Map<PeerIdStr, ChainTarget>();
+  private exhaustedDownloadPeers?: Set<PeerIdStr>;
   /**
    * Tracks peers that have rate-limited us, mapped to the timestamp (ms) until which we should avoid them.
    * This is a sync-layer optimization to avoid assigning batches to backed-off peers.
@@ -279,7 +280,11 @@ export class SyncChain {
   removePeer(peerId: PeerIdStr): boolean {
     const deleted = this.peerset.delete(peerId);
     this.rateLimitedPeers.delete(peerId);
-    this.computeTarget();
+    if (deleted && this.peerset.size > 0) {
+      this.computeTarget();
+      this.triggerBatchDownloader();
+      this.triggerBatchProcessor();
+    }
     return deleted;
   }
 
@@ -307,8 +312,8 @@ export class SyncChain {
     return this.peerset.size;
   }
 
-  getPeers(): PeerIdStr[] {
-    return Array.from(this.peerset.keys());
+  getPeersToReStatus(): PeerIdStr[] {
+    return Array.from(this.peerset.keys()).filter((peer) => !this.exhaustedDownloadPeers?.has(peer));
   }
 
   /** Full debug state for lodestar API */
@@ -399,7 +404,12 @@ export class SyncChain {
       // If a batch exceeds it's retry limit, maybe downscore peers.
       // shouldDownscoreOnBatchError() functions enforces that all BatchErrorCode values are covered
       if (e instanceof BatchError) {
-        const shouldReportPeer = shouldReportPeerOnBatchError(e.type.code, this.batches.get(e.type.startEpoch));
+        const failedBatch = this.batches.get(e.type.startEpoch);
+        if (e.type.code === BatchErrorCode.MAX_DOWNLOAD_ATTEMPTS) {
+          // Leave these peers on the normal STATUS schedule. An immediate re-status can recreate the exhausted target.
+          this.exhaustedDownloadPeers = new Set(failedBatch?.getFailedPeers());
+        }
+        const shouldReportPeer = shouldReportPeerOnBatchError(e.type.code, failedBatch);
         if (shouldReportPeer) {
           // Only the peers actually at fault are reported, never the whole peerset.
           for (const peer of shouldReportPeer.peers) {
@@ -486,17 +496,14 @@ export class SyncChain {
     const now = Date.now();
     const peersSyncInfo: PeerSyncInfo[] = [];
     for (const [peerId, target] of this.peerset.entries()) {
-      // Skip peers that are currently in rate-limit backoff
       const rateLimitedUntil = this.rateLimitedPeers.get(peerId);
-      if (rateLimitedUntil !== undefined) {
-        if (now < rateLimitedUntil) {
-          continue;
-        }
+      const rateLimited = rateLimitedUntil !== undefined && now < rateLimitedUntil;
+      if (rateLimitedUntil !== undefined && !rateLimited) {
         this.rateLimitedPeers.delete(peerId);
       }
 
       try {
-        peersSyncInfo.push({...this.getConnectedPeerSyncMeta(peerId), target});
+        peersSyncInfo.push({...this.getConnectedPeerSyncMeta(peerId), target, rateLimited});
       } catch (e) {
         this.logger.debug("Failed to get peer sync meta", {peerId}, e as Error);
       }
