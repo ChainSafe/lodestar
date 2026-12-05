@@ -38,7 +38,10 @@ export class PendingDepositsLookup {
     }
   }
 
-  /** Signature checks performed by `hasPendingValidator()` during the upgrade. */
+  /**
+   * Gloas builder onboarding includes these checks on earlier deposits with the same pubkey
+   * in its signature totals. Cache misses require BLS verification during the fork transition.
+   */
   get signatureChecks(): {fromCache: number; verified: number} {
     return {fromCache: this.signaturesFromCache, verified: this.signaturesVerified};
   }
