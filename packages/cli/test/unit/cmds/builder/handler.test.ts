@@ -1,3 +1,4 @@
+import path from "node:path";
 import {describe, expect, it} from "vitest";
 import {defaultOptions} from "@lodestar/builder";
 import {chainConfig} from "@lodestar/config/default";
@@ -42,6 +43,7 @@ describe("cmds / builder / args handler", () => {
   describe("bidding options", () => {
     const validArgs = {
       "params.GLOAS_FORK_EPOCH": String(chainConfig.FULU_FORK_EPOCH + 1),
+      "execution.urls": ["http://localhost:8551"],
       "bidding.shareBps": defaultOptions.bidding.shareBps,
       "bidding.fixedCostGwei": defaultOptions.bidding.fixedCostGwei,
       "bidding.subsidyGwei": defaultOptions.bidding.subsidyGwei,
@@ -84,6 +86,39 @@ describe("cmds / builder / args handler", () => {
       await expect(
         runBuilderHandler({...validArgs, "bidding.deadlineBps": chainConfig.PAYLOAD_ATTESTATION_DUE_BPS})
       ).rejects.not.toThrow(/^Invalid/);
+    });
+  });
+
+  describe("execution options", () => {
+    const validArgs = {
+      "params.GLOAS_FORK_EPOCH": String(chainConfig.FULU_FORK_EPOCH + 1),
+      "bidding.shareBps": defaultOptions.bidding.shareBps,
+      "bidding.fixedCostGwei": defaultOptions.bidding.fixedCostGwei,
+      "bidding.subsidyGwei": defaultOptions.bidding.subsidyGwei,
+      "bidding.minValueGwei": defaultOptions.bidding.minValueGwei,
+      "bidding.deadlineBps": defaultOptions.bidding.deadlineBps,
+      "bidding.getPayloadTimeout": defaultOptions.bidding.getPayloadTimeout,
+      "bidding.minOperatingBalanceGwei": defaultOptions.bidding.minOperatingBalanceGwei,
+    };
+
+    // Rejected with these errors rather than on the missing keystore, which is only loaded afterwards
+    it.each([{urls: []}, {urls: ["http://localhost:8551", "http://localhost:8552"]}])(
+      "Should reject execution.urls=$urls",
+      async ({urls}) => {
+        await expect(runBuilderHandler({...validArgs, "execution.urls": urls})).rejects.toThrow(
+          "Exactly one execution client url is required"
+        );
+      }
+    );
+
+    it("Should reject a jwt secret file that can not be read", async () => {
+      await expect(
+        runBuilderHandler({
+          ...validArgs,
+          "execution.urls": ["http://localhost:8551"],
+          "execution.jwtSecret": path.join(testFilesDir, "missing-jwt-secret.hex"),
+        })
+      ).rejects.toThrow(/ENOENT.*missing-jwt-secret\.hex/);
     });
   });
 });
