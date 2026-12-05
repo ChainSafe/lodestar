@@ -7,6 +7,7 @@ pub const Bytes8 = ssz.ByteVectorType(8);
 pub const Bytes20 = ssz.ByteVectorType(20);
 pub const Bytes32 = ssz.ByteVectorType(32);
 pub const Bytes48 = ssz.ByteVectorType(48);
+pub const Bytes64 = ssz.ByteVectorType(64);
 pub const Bytes96 = ssz.ByteVectorType(96);
 pub const Uint8 = ssz.UintType(8);
 pub const Uint16 = ssz.UintType(16);

@@ -27,6 +27,7 @@ pub const Operation = enum {
     bls_to_execution_change,
     builder_deposit_request,
     builder_exit_request,
+    builder_pq_registration_request,
     consolidation_request,
     deposit,
     deposit_request,
@@ -37,6 +38,7 @@ pub const Operation = enum {
     proposer_slashing,
     sync_aggregate,
     sync_aggregate_random,
+    validator_pq_registration_request,
     voluntary_exit,
     voluntary_exit_churn,
     withdrawal_request,
@@ -62,6 +64,7 @@ pub const Operation = enum {
             .bls_to_execution_change => "SignedBLSToExecutionChange",
             .builder_deposit_request => "BuilderDepositRequest",
             .builder_exit_request => "BuilderExitRequest",
+            .builder_pq_registration_request => "BuilderPQRegistrationRequest",
             .consolidation_request => "ConsolidationRequest",
             .deposit => "Deposit",
             .deposit_request => "DepositRequest",
@@ -71,6 +74,7 @@ pub const Operation = enum {
             .payload_attestation => "PayloadAttestation",
             .proposer_slashing => "ProposerSlashing",
             .sync_aggregate, .sync_aggregate_random => "SyncAggregate",
+            .validator_pq_registration_request => "ValidatorPQRegistrationRequest",
             .voluntary_exit, .voluntary_exit_churn => "SignedVoluntaryExit",
             .withdrawal_request => "WithdrawalRequest",
             .withdrawals => "ExecutionPayload",
@@ -216,6 +220,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 },
                 .builder_deposit_request => try state_transition.processBuilderDepositRequest(fork, allocator, cached_state.config, state, &self.op),
                 .builder_exit_request => try state_transition.processBuilderExitRequest(fork, allocator, cached_state.config, state, &self.op),
+                .builder_pq_registration_request => try state_transition.processBuilderPqRegistrationRequest(fork, allocator, state, &self.op),
                 .consolidation_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
@@ -289,6 +294,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         diag,
                     );
                 },
+                .validator_pq_registration_request => try state_transition.processValidatorPqRegistrationRequest(fork, io, cached_state.epoch_cache, state, &self.op),
                 .voluntary_exit, .voluntary_exit_churn => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;

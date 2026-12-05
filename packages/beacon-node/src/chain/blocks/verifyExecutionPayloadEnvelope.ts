@@ -1,10 +1,11 @@
 import {BeaconConfig} from "@lodestar/config";
+import {isForkPostGloas} from "@lodestar/params";
 import {
   type IBeaconStateViewGloas,
   computeTimeAtSlot,
   getExecutionPayloadEnvelopeSignatureSet,
 } from "@lodestar/state-transition";
-import {gloas, ssz} from "@lodestar/types";
+import {ExecutionPayloadEnvelope, SignedExecutionPayloadEnvelope, ssz, sszTypesFor} from "@lodestar/types";
 import {byteArrayEquals, toHex, toRootHex} from "@lodestar/utils";
 import {IBlsVerifier} from "../bls/index.js";
 
@@ -24,7 +25,7 @@ export type VerifyExecutionPayloadEnvelopeOpts = {
 export function verifyExecutionPayloadEnvelope(
   config: BeaconConfig,
   state: IBeaconStateViewGloas,
-  envelope: gloas.ExecutionPayloadEnvelope,
+  envelope: ExecutionPayloadEnvelope,
   opts?: VerifyExecutionPayloadEnvelopeOpts
 ): void {
   const {verifyExecutionRequestsRoot = true} = opts ?? {};
@@ -71,7 +72,10 @@ export function verifyExecutionPayloadEnvelope(
   // Verify execution_requests_root matches bid commitment.
   // Can be skipped if already verified during gossip validation.
   if (verifyExecutionRequestsRoot) {
-    const requestsRoot = ssz.gloas.ExecutionRequests.hashTreeRoot(envelope.executionRequests);
+    const requestsType = isForkPostGloas(state.forkName)
+      ? sszTypesFor(state.forkName).ExecutionRequests
+      : ssz.gloas.ExecutionRequests;
+    const requestsRoot = requestsType.hashTreeRoot(envelope.executionRequests);
     if (!byteArrayEquals(requestsRoot, bid.executionRequestsRoot)) {
       throw new Error(
         `Execution requests root mismatch envelope=${toRootHex(requestsRoot)} bid=${toRootHex(bid.executionRequestsRoot)}`
@@ -118,7 +122,7 @@ export function verifyExecutionPayloadEnvelope(
 export async function verifyExecutionPayloadEnvelopeSignature(
   config: BeaconConfig,
   state: IBeaconStateViewGloas,
-  signedEnvelope: gloas.SignedExecutionPayloadEnvelope,
+  signedEnvelope: SignedExecutionPayloadEnvelope,
   proposerIndex: number,
   bls: IBlsVerifier
 ): Promise<boolean> {

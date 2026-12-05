@@ -2,10 +2,12 @@ import {routes} from "@lodestar/api";
 import {
   BUILDER_DEPOSIT_REQUEST_TYPE,
   BUILDER_EXIT_REQUEST_TYPE,
+  BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
   CONSOLIDATION_REQUEST_TYPE,
   DEPOSIT_REQUEST_TYPE,
   ForkName,
   ForkPostFulu,
+  VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
 import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei, capella} from "@lodestar/types";
@@ -54,7 +56,9 @@ export type ExecutionRequestType =
   | typeof WITHDRAWAL_REQUEST_TYPE
   | typeof CONSOLIDATION_REQUEST_TYPE
   | typeof BUILDER_DEPOSIT_REQUEST_TYPE
-  | typeof BUILDER_EXIT_REQUEST_TYPE;
+  | typeof BUILDER_EXIT_REQUEST_TYPE
+  | typeof VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE
+  | typeof BUILDER_PQ_REGISTRATION_REQUEST_TYPE;
 
 export function isExecutionRequestType(type: number): type is ExecutionRequestType {
   return (
@@ -62,7 +66,9 @@ export function isExecutionRequestType(type: number): type is ExecutionRequestTy
     type === WITHDRAWAL_REQUEST_TYPE ||
     type === CONSOLIDATION_REQUEST_TYPE ||
     type === BUILDER_DEPOSIT_REQUEST_TYPE ||
-    type === BUILDER_EXIT_REQUEST_TYPE
+    type === BUILDER_EXIT_REQUEST_TYPE ||
+    type === VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE ||
+    type === BUILDER_PQ_REGISTRATION_REQUEST_TYPE
   );
 }
 

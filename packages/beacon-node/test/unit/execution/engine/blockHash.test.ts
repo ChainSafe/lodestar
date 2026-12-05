@@ -3,7 +3,7 @@ import path from "node:path";
 import {describe, expect, it} from "vitest";
 import {SerializedList} from "@chainsafe/ssz";
 import {ForkName, ForkPostBellatrix, ForkSeq} from "@lodestar/params";
-import {ExecutionPayload, ExecutionRequests, capella, deneb, electra, gloas, ssz} from "@lodestar/types";
+import {ExecutionPayload, ExecutionRequests, capella, deneb, electra, gloas, heze, ssz} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
 import {computeExecutionBlockHash} from "../../../../src/execution/engine/blockHash.js";
 import {ExecutionPayloadRpc, parseExecutionPayload} from "../../../../src/execution/engine/types.js";
@@ -81,6 +81,12 @@ function buildPayload(fork: ForkPostBellatrix): {
     const requests = {...ssz.gloas.ExecutionRequests.defaultValue(), ...executionRequests};
     requests.builderDeposits.push(ssz.gloas.BuilderDepositRequest.defaultValue());
     requests.builderExits.push(ssz.gloas.BuilderExitRequest.defaultValue());
+    executionRequests = requests;
+  }
+  if (forkSeq >= ForkSeq.heze) {
+    const requests: heze.ExecutionRequests = {...ssz.heze.ExecutionRequests.defaultValue(), ...executionRequests};
+    requests.validatorPqRegistrations.push(ssz.heze.ValidatorPQRegistrationRequest.defaultValue());
+    requests.builderPqRegistrations.push(ssz.heze.BuilderPQRegistrationRequest.defaultValue());
     executionRequests = requests;
   }
 
@@ -161,6 +167,7 @@ describe.each(implementations)("execution / engine / blockHash / $id", ({compute
     [ForkName.deneb, "0xe4719330bc2498bf325ca88bd3a80baa9c250a9bbff7390c54d4cb68ffec3d68"],
     [ForkName.electra, "0x1941d61f1d59dc8efee161dfe1810bde75996f499087dccccf44bf34e432ce45"],
     [ForkName.gloas, "0x0384d7d2f4f88f1ac3927ae9059a08e063e6a5cf7a9088572b52a693ac71ce5f"],
+    [ForkName.heze, "0x0ce43b495822aaaf39cfb7172fece1f3f3f351f77a86d05ac07d4bdf31d14af6"],
   ];
 
   for (const [fork, expectedHash] of expectedHashes) {

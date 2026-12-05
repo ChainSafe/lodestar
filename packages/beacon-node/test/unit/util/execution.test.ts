@@ -69,6 +69,7 @@ describe("reconstructExecutionPayloadEnvelopesByRange", () => {
     const out = [];
     try {
       for await (const {slot, envelopeBytes} of reconstructExecutionPayloadEnvelopesByRange(
+        config,
         db,
         executionEngine,
         logger,
@@ -225,6 +226,7 @@ describe("reconstructExecutionPayloadEnvelopesByRange", () => {
     let err: unknown = null;
     try {
       for await (const {slot} of reconstructExecutionPayloadEnvelopesByRange(
+        config,
         db,
         executionEngine,
         logger,
