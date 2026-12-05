@@ -5,9 +5,11 @@ import {
   ISignatureSet,
   SignatureSetType,
   computeEpochAtSlot,
+  computeProofChunksRoot,
   createAggregateSignatureSetFromComponents,
   getAttestationClaims,
   getXmssAggregateAndProofSignatureSet,
+  getXmssAggregateHeaderSignatureSet,
   isAggregatorFromCommitteeLength,
 } from "@lodestar/state-transition";
 import {
@@ -54,6 +56,61 @@ export async function validateApiAggregateAndProof(
   });
 }
 
+/**
+ * The aggregator signed the header, not the aggregate-and-proof, so the signature check runs over
+ * the header and the proof is bound to it through `proofChunksRoot`.
+ */
+export async function validateApiPqAggregate(
+  chain: IBeaconChain,
+  signedPqAggregate: pq.SignedPqAggregate
+): Promise<AggregateAndProofValidationResult> {
+  const {signedAggregateHeader, proof} = signedPqAggregate;
+  const {message} = signedAggregateHeader;
+
+  if (!ssz.Root.equals(message.proofChunksRoot, computeProofChunksRoot(proof))) {
+    throw new AttestationError(GossipAction.REJECT, {code: AttestationErrorCode.PROOF_CHUNKS_ROOT_MISMATCH});
+  }
+
+  const signedAggregateAndProof = {
+    message: {aggregatorIndex: message.aggregatorIndex, aggregate: message.aggregate, proof},
+    signature: signedAggregateHeader.signature,
+  } as SignedAggregateAndProof<ForkName.pq>;
+
+  return validateAggregateAndProof(ForkName.pq, chain, signedAggregateAndProof, null, {
+    skipValidationKnownAttesters: true,
+    prioritizeBls: true,
+    signedHeader: signedAggregateHeader,
+  });
+}
+
+/**
+ * The header checks that need neither the proof nor what else was seen, run as soon as a header
+ * arrives with a first chunk. The proof is verified once every chunk arrived.
+ */
+export async function validatePqAggregateHeader(
+  chain: IBeaconChain,
+  signedHeader: pq.SignedAggregateHeader
+): Promise<AggregateAndProofValidationResult> {
+  const {message} = signedHeader;
+  const signedAggregateAndProof = {
+    message: {
+      aggregatorIndex: message.aggregatorIndex,
+      aggregate: message.aggregate,
+      proof: ssz.pq.AttestationProof.defaultValue(),
+    },
+    signature: signedHeader.signature,
+  } as SignedAggregateAndProof<ForkName.pq>;
+
+  return validateAggregateAndProof(ForkName.pq, chain, signedAggregateAndProof, null, {
+    skipValidationKnownAttesters: true,
+    prioritizeBls: true,
+    signedHeader,
+    skipProofVerification: true,
+    skipSeenAggregator: true,
+    skipSeenUpdate: true,
+  });
+}
+
 export async function validateGossipAggregateAndProof(
   fork: ForkName,
   chain: IBeaconChain,
@@ -68,12 +125,26 @@ async function validateAggregateAndProof(
   chain: IBeaconChain,
   signedAggregateAndProof: SignedAggregateAndProof,
   serializedData: Uint8Array | null = null,
-  opts: {skipValidationKnownAttesters: boolean; prioritizeBls: boolean} = {
+  opts: {
+    skipValidationKnownAttesters: boolean;
+    prioritizeBls: boolean;
+    signedHeader?: pq.SignedAggregateHeader;
+    skipProofVerification?: boolean;
+    skipSeenAggregator?: boolean;
+    skipSeenUpdate?: boolean;
+  } = {
     skipValidationKnownAttesters: false,
     prioritizeBls: false,
   }
 ): Promise<AggregateAndProofValidationResult> {
-  const {skipValidationKnownAttesters, prioritizeBls} = opts;
+  const {
+    skipValidationKnownAttesters,
+    prioritizeBls,
+    signedHeader,
+    skipProofVerification,
+    skipSeenAggregator,
+    skipSeenUpdate,
+  } = opts;
   // Do checks in this order:
   // - do early checks (w/o indexed attestation)
   // - > obtain indexed attestation and committes per slot
@@ -193,7 +264,7 @@ async function validateAggregateAndProof(
   // [IGNORE] The aggregate is the first valid aggregate received for the aggregator with
   // index aggregate_and_proof.aggregator_index for the epoch aggregate.data.target.epoch.
   const aggregatorIndex = aggregateAndProof.aggregatorIndex;
-  if (chain.seenAggregators.isKnown(targetEpoch, aggregatorIndex)) {
+  if (skipSeenAggregator !== true && chain.seenAggregators.isKnown(targetEpoch, aggregatorIndex)) {
     throw new AttestationError(GossipAction.IGNORE, {
       code: AttestationErrorCode.AGGREGATOR_ALREADY_KNOWN,
       targetEpoch,
@@ -311,19 +382,27 @@ async function validateAggregateAndProof(
   if ("proof" in indexedAttestation) {
     // [REJECT] The aggregator signature is valid, at the leaf of the aggregate's slot.
     // [REJECT] The proof covers a signature of every attester.
-    const claims = getAttestationClaims(chain.config, attSlot, getXmssPubkey, attData, attestingIndices);
-    const [signatureValid, proofValid] = await Promise.all([
-      chain.pq.verifySignatureSets([
-        getXmssAggregateAndProofSignatureSet(
-          chain.config,
-          getXmssPubkey,
-          signedAggregateAndProof as SignedAggregateAndProof<ForkName.pq>
-        ),
-      ]),
-      chain.pq.verifyProofSets([{claims, proof: indexedAttestation.proof}]),
-    ]);
-    if (!signatureValid || !proofValid) {
-      throw new AttestationError(GossipAction.REJECT, {code: AttestationErrorCode.INVALID_SIGNATURE});
+    const signatureSet =
+      signedHeader != null
+        ? getXmssAggregateHeaderSignatureSet(chain.config, getXmssPubkey, signedHeader)
+        : getXmssAggregateAndProofSignatureSet(
+            chain.config,
+            getXmssPubkey,
+            signedAggregateAndProof as SignedAggregateAndProof<ForkName.pq>
+          );
+    if (skipProofVerification === true) {
+      if (!(await chain.pq.verifySignatureSets([signatureSet]))) {
+        throw new AttestationError(GossipAction.REJECT, {code: AttestationErrorCode.INVALID_SIGNATURE});
+      }
+    } else {
+      const claims = getAttestationClaims(chain.config, attSlot, getXmssPubkey, attData, attestingIndices);
+      const [signatureValid, proofValid] = await Promise.all([
+        chain.pq.verifySignatureSets([signatureSet]),
+        chain.pq.verifyProofSets([{claims, proof: indexedAttestation.proof}]),
+      ]);
+      if (!signatureValid || !proofValid) {
+        throw new AttestationError(GossipAction.REJECT, {code: AttestationErrorCode.INVALID_SIGNATURE});
+      }
     }
   } else {
     const indexedAttestationSignatureSet: ISignatureSet =
@@ -359,7 +438,7 @@ async function validateAggregateAndProof(
   // It's important to double check that the attestation still hasn't been observed, since
   // there can be a race-condition if we receive two attestations at the same time and
   // process them in different threads.
-  if (chain.seenAggregators.isKnown(targetEpoch, aggregatorIndex)) {
+  if (skipSeenAggregator !== true && chain.seenAggregators.isKnown(targetEpoch, aggregatorIndex)) {
     throw new AttestationError(GossipAction.IGNORE, {
       code: AttestationErrorCode.AGGREGATOR_ALREADY_KNOWN,
       targetEpoch,
@@ -379,14 +458,16 @@ async function validateAggregateAndProof(
     });
   }
 
-  chain.seenAggregators.add(targetEpoch, aggregatorIndex);
-  chain.seenAggregatedAttestations.add(
-    targetEpoch,
-    committeeIndex,
-    attDataRootHex,
-    {aggregationBits, trueBitCount: attestingIndices.length},
-    false
-  );
+  if (skipSeenUpdate !== true) {
+    chain.seenAggregators.add(targetEpoch, aggregatorIndex);
+    chain.seenAggregatedAttestations.add(
+      targetEpoch,
+      committeeIndex,
+      attDataRootHex,
+      {aggregationBits, trueBitCount: attestingIndices.length},
+      false
+    );
+  }
 
   return {indexedAttestation, committeeValidatorIndices, attDataRootHex};
 }

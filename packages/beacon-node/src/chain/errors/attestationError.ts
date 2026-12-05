@@ -66,6 +66,10 @@ export enum AttestationErrorCode {
    */
   INVALID_SIGNATURE = "ATTESTATION_ERROR_INVALID_SIGNATURE",
   /**
+   * The header's proofChunksRoot does not commit to the chunks of the proof.
+   */
+  PROOF_CHUNKS_ROOT_MISMATCH = "ATTESTATION_ERROR_PROOF_CHUNKS_ROOT_MISMATCH",
+  /**
    * The unaggregated attestation doesn't have only one aggregation bit set.
    */
   NOT_EXACTLY_ONE_AGGREGATION_BIT_SET = "ATTESTATION_ERROR_NOT_EXACTLY_ONE_AGGREGATION_BIT_SET",
@@ -190,6 +194,7 @@ export type AttestationErrorType =
   | {code: AttestationErrorCode.COMMITTEE_INDEX_OUT_OF_RANGE; index: number}
   | {code: AttestationErrorCode.MISSING_STATE_TO_VERIFY_ATTESTATION; error: Error}
   | {code: AttestationErrorCode.INVALID_AGGREGATOR}
+  | {code: AttestationErrorCode.PROOF_CHUNKS_ROOT_MISMATCH}
   | {code: AttestationErrorCode.INVALID_INDEXED_ATTESTATION}
   | {code: AttestationErrorCode.INVALID_SERIALIZED_BYTES}
   | {code: AttestationErrorCode.TOO_MANY_SKIPPED_SLOTS; headBlockSlot: Slot; attestationSlot: Slot}

@@ -150,6 +150,10 @@ export const testData: GenericServerTestCases<Endpoints> = {
     args: {signedAggregateAndProofs: [ssz.electra.SignedAggregateAndProof.defaultValue()]},
     res: undefined,
   },
+  publishPqAggregates: {
+    args: {signedPqAggregates: [ssz.pq.SignedPqAggregate.defaultValue()]},
+    res: undefined,
+  },
   publishContributionAndProofs: {
     args: {contributionAndProofs: [ssz.altair.SignedContributionAndProof.defaultValue()]},
     res: undefined,

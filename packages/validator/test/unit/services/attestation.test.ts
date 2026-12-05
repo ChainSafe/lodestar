@@ -248,7 +248,7 @@ describe("AttestationService", () => {
     const config = createChainForkConfig({...defaultConfig, GLOAS_FORK_EPOCH: 0, PQ_FORK_EPOCH: 0});
     const attestation = ssz.electra.SingleAttestation.defaultValue();
     const aggregate = ssz.pq.AggregatedAttestation.defaultValue();
-    const signedAggregateAndProof = ssz.pq.SignedAggregateAndProof.defaultValue();
+    const signedAggregateHeader = ssz.pq.SignedAggregateHeader.defaultValue();
     // Two aggregators of one committee, the second of them first in the aggregation committee
     const aggregatorPositions = [2, 1];
 
@@ -295,9 +295,9 @@ describe("AttestationService", () => {
       vi.spyOn(attestationService["dutiesService"], "getDutiesAtSlot").mockImplementation(() => duties);
       api.validator.produceAttestationData.mockResolvedValue(mockApiResponse({data: attestation.data}));
       api.beacon.submitPoolAttestationsV2.mockResolvedValue(mockApiResponse({}));
-      api.validator.publishAggregateAndProofsV2.mockResolvedValue(mockApiResponse({}));
+      api.validator.publishPqAggregates.mockResolvedValue(mockApiResponse({}));
       validatorStore.signAttestation.mockResolvedValue(attestation);
-      validatorStore.signAggregateAndProof.mockResolvedValue(signedAggregateAndProof);
+      validatorStore.signPqAggregateHeader.mockResolvedValue(signedAggregateHeader);
     });
 
     it("Should aggregate as the first of its aggregators of a committee, when that position is due", async () => {
@@ -310,13 +310,9 @@ describe("AttestationService", () => {
 
       expect(getAggregateDueMs).toHaveBeenCalledExactlyOnceWith(ForkName.pq, 1);
       expect(api.validator.getAggregatedAttestationV2).toHaveBeenCalledOnce();
-      expect(validatorStore.signAggregateAndProof).toHaveBeenCalledExactlyOnceWith(
-        duties[1].duty,
-        duties[1].selectionProof,
-        aggregate
-      );
-      expect(api.validator.publishAggregateAndProofsV2).toHaveBeenCalledExactlyOnceWith({
-        signedAggregateAndProofs: [signedAggregateAndProof],
+      expect(validatorStore.signPqAggregateHeader).toHaveBeenCalledExactlyOnceWith(duties[1].duty, aggregate);
+      expect(api.validator.publishPqAggregates).toHaveBeenCalledExactlyOnceWith({
+        signedPqAggregates: [{signedAggregateHeader, proof: aggregate.proof}],
       });
     });
 
@@ -331,8 +327,8 @@ describe("AttestationService", () => {
       await clock.tickSlotFns(slot, controller.signal);
 
       expect(api.validator.getAggregatedAttestationV2).toHaveBeenCalledOnce();
-      expect(validatorStore.signAggregateAndProof).not.toHaveBeenCalled();
-      expect(api.validator.publishAggregateAndProofsV2).not.toHaveBeenCalled();
+      expect(validatorStore.signPqAggregateHeader).not.toHaveBeenCalled();
+      expect(api.validator.publishPqAggregates).not.toHaveBeenCalled();
     });
   });
 });

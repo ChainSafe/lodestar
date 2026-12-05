@@ -41,6 +41,7 @@ import {
   getGossipValidatorFn,
   rejectPeerAction,
 } from "./gossipValidatorFn.js";
+import {subscribePqAggregateEvents} from "./pqAggregateHandlers.js";
 import {PendingGossipsubMessage} from "./types.js";
 
 export * from "./types.js";
@@ -303,6 +304,7 @@ export class NetworkProcessor {
     );
 
     events.on(NetworkEvent.pendingGossipsubMessage, this.onPendingGossipsubMessage);
+    subscribePqAggregateEvents({chain, events, logger});
     this.chain.emitter.on(routes.events.EventType.block, this.onBlockProcessed);
     this.chain.emitter.on(routes.events.EventType.executionPayload, this.onPayloadEnvelopeProcessed);
     this.chain.clock.on(ClockEvent.slot, this.onClockSlot);

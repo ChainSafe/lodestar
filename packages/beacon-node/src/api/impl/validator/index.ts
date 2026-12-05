@@ -99,6 +99,7 @@ import {CheckpointHex} from "../../../chain/stateCache/types.js";
 import {
   InclusionListValidationResult,
   validateApiAggregateAndProof,
+  validateApiPqAggregate,
   validateGossipInclusionList,
 } from "../../../chain/validation/index.js";
 import {validateGossipProposerPreferences} from "../../../chain/validation/proposerPreferences.js";
@@ -1999,6 +2000,10 @@ export function getValidatorApi(
       const failures: FailureList = [];
       const fork = chain.config.getForkName(chain.clock.currentSlot);
 
+      if (fork === ForkName.pq) {
+        throw new ApiError(400, "From pq aggregates are published as signed headers via publishPqAggregates");
+      }
+
       await Promise.all(
         signedAggregateAndProofs.map(async (signedAggregateAndProof, i) => {
           try {
@@ -2053,6 +2058,51 @@ export function getValidatorApi(
 
       if (failures.length > 0) {
         throw new IndexedError("Error processing aggregate and proofs", failures);
+      }
+    },
+
+    async publishPqAggregates({signedPqAggregates}) {
+      notWhileSyncing(chain, sync.state);
+
+      const seenTimestampSec = Date.now() / 1000;
+      const failures: FailureList = [];
+
+      await Promise.all(
+        signedPqAggregates.map(async (signedPqAggregate, i) => {
+          const {message} = signedPqAggregate.signedAggregateHeader;
+          try {
+            const {indexedAttestation, attDataRootHex} = await validateApiPqAggregate(chain, signedPqAggregate);
+
+            const insertOutcome = addPqAggregate(
+              chain.config,
+              chain.pqAttestationPool,
+              {aggregatorIndex: message.aggregatorIndex, aggregate: message.aggregate, proof: signedPqAggregate.proof},
+              attDataRootHex,
+              indexedAttestation.attestingIndices
+            );
+            metrics?.opPool.aggregatedAttestationPool.apiInsertOutcome.inc({insertOutcome});
+
+            await network.publishPqAggregate(signedPqAggregate);
+            chain.validatorMonitor?.onPoolSubmitAggregatedAttestation(seenTimestampSec, indexedAttestation, 0);
+          } catch (e) {
+            const logCtx = {slot: message.aggregate.data.slot, index: message.aggregate.data.index};
+
+            if (e instanceof AttestationError && e.type.code === AttestationErrorCode.AGGREGATOR_ALREADY_KNOWN) {
+              logger.debug("Ignoring known pq aggregate", logCtx);
+              return;
+            }
+
+            failures.push({index: i, message: (e as Error).message});
+            logger.verbose(`Error on publishPqAggregates [${i}]`, logCtx, e as Error);
+            if (e instanceof AttestationError && e.action === GossipAction.REJECT) {
+              chain.persistInvalidSszValue(ssz.pq.SignedPqAggregate, signedPqAggregate, "api_reject");
+            }
+          }
+        })
+      );
+
+      if (failures.length > 0) {
+        throw new IndexedError("Error processing pq aggregates", failures);
       }
     },
 

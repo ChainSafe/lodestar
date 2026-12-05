@@ -41,6 +41,7 @@ export function getApiClientStub(): ApiClientStub {
       getAggregatedAttestationV2: vi.fn(),
       publishAggregateAndProofs: vi.fn(),
       publishAggregateAndProofsV2: vi.fn(),
+      publishPqAggregates: vi.fn(),
       submitBeaconCommitteeSelections: vi.fn(),
       prepareBeaconProposer: vi.fn(),
       registerValidator: vi.fn(),

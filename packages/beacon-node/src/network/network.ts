@@ -29,6 +29,8 @@ import {
   heze,
   isGloasDataColumnSidecar,
   phase0,
+  pq,
+  ssz,
 } from "@lodestar/types";
 import {defer, prettyPrintIndices, sleep} from "@lodestar/utils";
 import {BlockInputSource} from "../chain/blocks/blockInput/types.js";
@@ -419,6 +421,13 @@ export class Network implements INetwork {
       }
       throw e;
     }
+  }
+
+  async publishPqAggregate(signedPqAggregate: pq.SignedPqAggregate): Promise<void> {
+    return this.core.publishPqAggregate(
+      ssz.pq.SignedAggregateHeader.serialize(signedPqAggregate.signedAggregateHeader),
+      signedPqAggregate.proof
+    );
   }
 
   async publishBeaconAggregateAndProof(aggregateAndProof: SignedAggregateAndProof): Promise<number> {

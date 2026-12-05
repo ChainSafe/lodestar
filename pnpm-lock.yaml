@@ -316,6 +316,9 @@ importers:
       '@lodestar/validator':
         specifier: workspace:^
         version: link:../validator
+      '@lodestar/waggle':
+        specifier: workspace:^
+        version: link:../waggle
       '@multiformats/multiaddr':
         specifier: ^13.0.1
         version: 13.0.3
@@ -953,6 +956,30 @@ importers:
       '@vekexasia/bigint-buffer2':
         specifier: ^1.1.1
         version: 1.1.1
+
+  packages/waggle:
+    dependencies:
+      '@libp2p/interface':
+        specifier: ^3.4.0
+        version: 3.4.0
+      '@libp2p/interface-internal':
+        specifier: ^3.2.3
+        version: 3.2.3
+      '@libp2p/utils':
+        specifier: ^7.4.6
+        version: 7.4.6
+      protons-runtime:
+        specifier: ^7.0.0
+        version: 7.1.2
+      uint8-varint:
+        specifier: ^3.0.0
+        version: 3.0.0
+      uint8arraylist:
+        specifier: ^3.0.2
+        version: 3.0.2
+      uint8arrays:
+        specifier: ^6.1.1
+        version: 6.1.1
 
 packages:
 

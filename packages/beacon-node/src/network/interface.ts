@@ -34,6 +34,7 @@ import {
   gloas,
   heze,
   phase0,
+  pq,
 } from "@lodestar/types";
 import {BlockInputSource} from "../chain/blocks/blockInput/types.js";
 import {GoodByeReasonCode} from "../constants/index.js";
@@ -100,6 +101,7 @@ export interface INetwork extends INetworkCorePublic {
   // Gossip
   publishBeaconBlock(signedBlock: SignedBeaconBlock): Promise<number>;
   publishBeaconAggregateAndProof(aggregateAndProof: SignedAggregateAndProof): Promise<number>;
+  publishPqAggregate(signedPqAggregate: pq.SignedPqAggregate): Promise<void>;
   publishBeaconAttestation(attestation: SingleAttestation, subnet: SubnetID): Promise<number>;
   publishDataColumnSidecar(
     dataColumnSideCar: DataColumnSidecar
