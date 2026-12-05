@@ -136,8 +136,17 @@ describe("sync / range / batch", async () => {
   const custodyConfig = new CustodyConfig({config, nodeId});
   const peer = validPeerIdStr;
   const peerSyncMeta = {peerId: peer, client: "lodestar", custodyColumns: custodyConfig.sampledColumns};
-  // Minimal PayloadError context; these tests only read err.type, not the payloadInput.
-  const payloadInput = {slot: 1, blockRootHex: "0x1234"} as unknown as PayloadEnvelopeInput;
+  const payloadBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
+  const payloadInput = PayloadEnvelopeInput.createFromBlock({
+    block: payloadBlock,
+    blockRootHex: toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(payloadBlock.message)),
+    forkName: ForkName.gloas,
+    sampledColumns: [],
+    custodyColumns: [],
+    seenTimestampSec: 0,
+    source: PayloadEnvelopeInputSource.gossip,
+    daOutOfRange: false,
+  });
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -862,7 +871,7 @@ describe("sync / range / batch", async () => {
         }
       );
 
-      it("EXECUTION_ENGINE_INVALID => executionErrorAttempts, peer attributable", () => {
+      it("EXECUTION_ENGINE_INVALID => executionErrorAttempts, not peer attributable", () => {
         const batch = downloadedBatch();
         batch.startProcessing();
         batch.processingError(executionInvalidBlockError());
@@ -870,8 +879,8 @@ describe("sync / range / batch", async () => {
         // shares the EL budget rather than the processing budget
         expect(batch.failedProcessingAttempts.length).toBe(0);
         expect(batch.executionErrorAttempts.length).toBe(1);
-        expect(batch.executionErrorAttempts[0].peerAttributable).toBe(true);
-        expect(batch.getPeerAttributableAttempts().flatMap((a) => a.peers)).toEqual([peer]);
+        expect(batch.executionErrorAttempts[0].peerAttributable).toBe(false);
+        expect(batch.getPeerAttributableAttempts()).toEqual([]);
       });
 
       // Under this PR, processBlocks passes PayloadError through UNWRAPPED, so range sync sees it
@@ -892,7 +901,7 @@ describe("sync / range / batch", async () => {
         expect(batch.executionErrorAttempts[0].peerAttributable).toBe(false);
       });
 
-      it("PayloadError EXECUTION_ENGINE_INVALID => executionErrorAttempts, peer attributable", () => {
+      it("PayloadError EXECUTION_ENGINE_INVALID => executionErrorAttempts, not peer attributable", () => {
         const batch = downloadedBatch();
         batch.startProcessing();
         batch.processingError(
@@ -904,7 +913,7 @@ describe("sync / range / batch", async () => {
         );
 
         expect(batch.executionErrorAttempts.length).toBe(1);
-        expect(batch.executionErrorAttempts[0].peerAttributable).toBe(true);
+        expect(batch.executionErrorAttempts[0].peerAttributable).toBe(false);
       });
 
       it("non execution error => failedProcessingAttempts, peer attributable", () => {
@@ -916,6 +925,40 @@ describe("sync / range / batch", async () => {
         expect(batch.failedProcessingAttempts.length).toBe(1);
         expect(batch.failedProcessingAttempts[0].peerAttributable).toBe(true);
         expect(batch.getFailedPeers()).toContain(peer);
+      });
+
+      it.each([
+        {source: PayloadEnvelopeInputSource.gossip, servedBy: peer, peerAttributable: false},
+        {source: PayloadEnvelopeInputSource.byRoot, servedBy: peer, peerAttributable: false},
+        {source: PayloadEnvelopeInputSource.byRange, servedBy: peer, peerAttributable: true},
+        {source: PayloadEnvelopeInputSource.byRange, servedBy: "otherPeer", peerAttributable: false},
+      ])("attributes envelope failures from $source served by $servedBy", ({source, servedBy, peerAttributable}) => {
+        const batch = downloadedBatch();
+        batch.startProcessing();
+
+        const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+        const blockRoot = ssz.gloas.BeaconBlock.hashTreeRoot(block.message);
+        const envelopeInput = PayloadEnvelopeInput.createFromBlock({
+          block,
+          blockRootHex: toRootHex(blockRoot),
+          forkName: ForkName.gloas,
+          sampledColumns: [],
+          custodyColumns: [],
+          seenTimestampSec: 0,
+          source: PayloadEnvelopeInputSource.byRange,
+          daOutOfRange: false,
+        });
+        const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
+        envelope.message.beaconBlockRoot = blockRoot;
+        envelopeInput.addPayloadEnvelope({envelope, source, seenTimestampSec: 0, peerIdStr: servedBy});
+
+        batch.processingError(
+          new PayloadError(envelopeInput, {code: PayloadErrorCode.ENVELOPE_VERIFICATION_ERROR, message: "invalid"})
+        );
+
+        expect(batch.failedProcessingAttempts).toHaveLength(1);
+        expect(batch.failedProcessingAttempts[0].peerAttributable).toBe(peerAttributable);
+        expect(batch.getFailedPeers().includes(peer)).toBe(peerAttributable);
       });
 
       it("PER_BLOCK_PROCESSING_ERROR (invalid block) => failedProcessingAttempts, peer attributable", () => {
@@ -1044,13 +1087,13 @@ describe("sync / range / batch", async () => {
         expect(batch.getPeerAttributableAttempts()).toEqual([]);
       });
 
-      it("EXECUTION_ENGINE_INVALID => executionErrorAttempts, peer attributable", () => {
+      it("EXECUTION_ENGINE_INVALID => executionErrorAttempts, not peer attributable", () => {
         const batch = batchAwaitingValidation();
         batch.validationError(executionInvalidBlockError());
 
         expect(batch.executionErrorAttempts.length).toBe(1);
-        expect(batch.executionErrorAttempts[0].peerAttributable).toBe(true);
-        expect(batch.getPeerAttributableAttempts().length).toBe(1);
+        expect(batch.executionErrorAttempts[0].peerAttributable).toBe(false);
+        expect(batch.getPeerAttributableAttempts()).toEqual([]);
       });
 
       it("PayloadError EXECUTION_ENGINE_ERROR => executionErrorAttempts, not peer attributable", () => {
@@ -1087,16 +1130,54 @@ describe("sync / range / batch", async () => {
       expect(batch.getFailedPeers()).not.toContain(peer);
     });
 
-    it("getFailedPeers includes a peer that served a definitively invalid payload (BlockError)", () => {
+    it("getFailedPeers avoids an execution-invalid block supplier unless fallback is needed", () => {
       const batch = downloadedBatch();
       batch.startProcessing();
       batch.processingError(executionInvalidBlockError());
 
-      // stored in executionErrorAttempts but peer-attributable => must not be retried
       expect(batch.getFailedPeers()).toContain(peer);
+      expect(batch.getFailedPeers(false)).not.toContain(peer);
+      expect(batch.hasPeerSucceededCurrentRequest(peerSyncMeta)).toBe(false);
     });
 
-    it("getFailedPeers includes a peer that served a definitively invalid payload (PayloadError)", () => {
+    it.each([
+      {source: PayloadEnvelopeInputSource.byRange, servedBy: peer, excluded: true},
+      {source: PayloadEnvelopeInputSource.byRange, servedBy: "otherPeer", excluded: false},
+      {source: PayloadEnvelopeInputSource.gossip, servedBy: peer, excluded: false},
+    ])(
+      "avoids invalid envelope supplier $servedBy from $source without downscoring",
+      ({source, servedBy, excluded}) => {
+        const batch = downloadedBatch();
+        const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+        const blockRoot = ssz.gloas.BeaconBlock.hashTreeRoot(block.message);
+        const input = PayloadEnvelopeInput.createFromBlock({
+          block,
+          blockRootHex: toRootHex(blockRoot),
+          forkName: ForkName.gloas,
+          sampledColumns: [],
+          custodyColumns: [],
+          seenTimestampSec: 0,
+          source: PayloadEnvelopeInputSource.byRange,
+          daOutOfRange: false,
+        });
+        const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
+        envelope.message.beaconBlockRoot = blockRoot;
+        input.addPayloadEnvelope({envelope, source, peerIdStr: servedBy, seenTimestampSec: 0});
+        batch.startProcessing();
+        batch.processingError(
+          new PayloadError(input, {
+            code: PayloadErrorCode.EXECUTION_ENGINE_INVALID,
+            execStatus: ExecutionPayloadStatus.INVALID,
+            errorMessage: "invalid execution payload",
+          })
+        );
+        expect(batch.getFailedPeers().includes(peer)).toBe(excluded);
+        expect(batch.getFailedPeers(false)).not.toContain(peer);
+        expect(batch.getPeerAttributableAttempts()).toEqual([]);
+      }
+    );
+
+    it("getFailedPeers excludes a peer that served an execution-invalid payload (PayloadError)", () => {
       const batch = downloadedBatch();
       batch.startProcessing();
       batch.processingError(
@@ -1107,7 +1188,7 @@ describe("sync / range / batch", async () => {
         })
       );
 
-      expect(batch.getFailedPeers()).toContain(peer);
+      expect(batch.getFailedPeers()).not.toContain(peer);
     });
   });
 
@@ -1152,7 +1233,7 @@ describe("sync / range / batch", async () => {
       expect(batch.failedProcessingAttempts[0].peers).toEqual([peer]);
     });
 
-    it("preserves the original peer across retain: an EL INVALID on reprocess is attributable", () => {
+    it("preserves the original peer across retain without attributing an EL INVALID to it", () => {
       const batch = batchInProcessing();
       batch.retainForReprocessing();
       batch.startProcessing();
@@ -1165,10 +1246,10 @@ describe("sync / range / batch", async () => {
       );
 
       expect(batch.executionErrorAttempts).toHaveLength(1);
-      expect(batch.executionErrorAttempts[0].peerAttributable).toBe(true);
+      expect(batch.executionErrorAttempts[0].peerAttributable).toBe(false);
       expect(batch.executionErrorAttempts[0].peers).toEqual([peer]);
-      // and it must be excluded from the next retry
       expect(batch.getFailedPeers()).toContain(peer);
+      expect(batch.getFailedPeers(false)).not.toContain(peer);
     });
   });
 });
