@@ -26,6 +26,7 @@ const MAX_PROMISES = 2;
 enum CacheItemType {
   shuffling,
   promise,
+  failed,
 }
 
 type ShufflingCacheItem = {
@@ -41,7 +42,11 @@ type PromiseCacheItem = {
   resolveFn: (shuffling: EpochShuffling | null) => void;
 };
 
-type CacheItem = ShufflingCacheItem | PromiseCacheItem;
+type FailedCacheItem = {
+  type: CacheItemType.failed;
+};
+
+type CacheItem = ShufflingCacheItem | PromiseCacheItem | FailedCacheItem;
 
 export enum ShufflingPromiseCancelReason {
   regenError = "regen_error",
@@ -126,6 +131,7 @@ export class ShufflingCache {
    * Most of the time, this should return a shuffling immediately.
    * If there's a promise, it means we are computing the same shuffling, so we wait for the promise to resolve.
    * Return null if we don't have a shuffling for this epoch and dependentRootHex.
+   * Throw REGEN_FAILED if computing it was cancelled, so that callers do not compute it again.
    */
   async get(epoch: Epoch, decisionRoot: RootHex): Promise<EpochShuffling | null> {
     const cacheItem = this.itemsByDecisionRootByEpoch.get(epoch)?.get(decisionRoot);
@@ -138,8 +144,15 @@ export class ShufflingCache {
       this.metrics?.shufflingCache.hit.inc();
       return cacheItem.shuffling;
     }
-    this.metrics?.shufflingCache.shufflingPromiseNotResolved.inc();
-    return cacheItem.promise;
+    if (isPromiseCacheItem(cacheItem)) {
+      this.metrics?.shufflingCache.shufflingPromiseNotResolved.inc();
+      const shuffling = await cacheItem.promise;
+      if (shuffling !== null) {
+        return shuffling;
+      }
+    }
+
+    throw new ShufflingCacheError({code: ShufflingCacheErrorCode.REGEN_FAILED, epoch, decisionRoot});
   }
 
   /**
@@ -192,7 +205,8 @@ export class ShufflingCache {
   }
 
   /**
-   * Resolve a pending promise with null so that waiters don't hang, then remove it.
+   * Settle a pending promise so that waiters throw REGEN_FAILED, and keep a failed item so that later `get()` calls
+   * throw too until the shuffling is set.
    */
   cancelPromise(epoch: Epoch, decisionRoot: RootHex, reason: ShufflingPromiseCancelReason): void {
     const itemsByDecisionRoot = this.itemsByDecisionRootByEpoch.get(epoch);
@@ -202,10 +216,7 @@ export class ShufflingCache {
     }
 
     cacheItem.resolveFn(null);
-    itemsByDecisionRoot.delete(decisionRoot);
-    if (itemsByDecisionRoot.size === 0) {
-      this.itemsByDecisionRootByEpoch.delete(epoch);
-    }
+    itemsByDecisionRoot.set(decisionRoot, {type: CacheItemType.failed});
     this.metrics?.shufflingCache.cancelledPromises.inc({reason});
     this.logger?.debug("Cancelled shuffling promise", {epoch, decisionRoot, reason});
   }
@@ -265,7 +276,7 @@ export class ShufflingCache {
         this.metrics?.shufflingCache.shufflingPromiseResolutionTime.observe(
           (Date.now() - cacheItem.timeInsertedMs) / 1000
         );
-      } else {
+      } else if (isShufflingCacheItem(cacheItem)) {
         this.metrics?.shufflingCache.shufflingSetMultipleTimes.inc();
         return;
       }
@@ -327,7 +338,7 @@ export class ShufflingCache {
         if (isPromiseCacheItem(cacheItem)) {
           cacheItem.resolveFn(null);
           this.metrics?.shufflingCache.cancelledPromises.inc({reason: ShufflingPromiseCancelReason.pruned});
-        } else {
+        } else if (isShufflingCacheItem(cacheItem)) {
           prunedShufflings++;
           if (cacheItem.shuffling.committeePubkeysId !== undefined) {
             releaseCommitteePubkeys(cacheItem.shuffling.committeePubkeysId);
@@ -359,10 +370,11 @@ function isPromiseCacheItem(item: CacheItem): item is PromiseCacheItem {
 
 export enum ShufflingCacheErrorCode {
   NO_SHUFFLING_FOUND = "SHUFFLING_CACHE_ERROR_NO_SHUFFLING_FOUND",
+  REGEN_FAILED = "SHUFFLING_CACHE_ERROR_REGEN_FAILED",
 }
 
 type ShufflingCacheErrorType = {
-  code: ShufflingCacheErrorCode.NO_SHUFFLING_FOUND;
+  code: ShufflingCacheErrorCode.NO_SHUFFLING_FOUND | ShufflingCacheErrorCode.REGEN_FAILED;
   epoch: Epoch;
   decisionRoot: RootHex;
 };

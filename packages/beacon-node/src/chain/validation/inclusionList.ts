@@ -175,11 +175,11 @@ async function getShuffling(
   dependentRootHex: RootHex,
   dependentBlock: ProtoBlock
 ): Promise<EpochShuffling | null> {
-  const cached = await chain.shufflingCache.get(epoch, dependentRootHex);
-  if (cached !== null) {
-    return cached;
-  }
   try {
+    const cached = await chain.shufflingCache.get(epoch, dependentRootHex);
+    if (cached !== null) {
+      return cached;
+    }
     return await chain.regenStateForAttestationVerification(
       epoch,
       dependentRootHex,
