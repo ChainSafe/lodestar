@@ -466,6 +466,10 @@ jobs:
         run: |
           zig build test:leanvm
 
+      - name: Run vrf_tree tests
+        run: |
+          zig build test:vrf_tree
+
       - name: Add loopback addresses for the UDP source tests
         if: matrix.os == 'macos-latest'
         run: |

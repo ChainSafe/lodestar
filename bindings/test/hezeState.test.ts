@@ -50,7 +50,7 @@ describe("Heze native state view", () => {
     const {value, bytes, state} = createNative();
     try {
       expect(state.forkName).toBe("heze");
-      expect(state.forkSeq).toBe(8);
+      expect(state.forkSeq).toBe(9);
       expect(Buffer.compare(state.serialize(), bytes)).toBe(0);
       expect(state.hashTreeRoot()).toEqual(HEZE_STATE.hashTreeRoot(value));
       expect(Buffer.compare(HEZE_STATE.serialize(state.toValue()), bytes)).toBe(0);

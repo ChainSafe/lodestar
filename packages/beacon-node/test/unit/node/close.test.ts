@@ -45,7 +45,6 @@ describe("beacon node close", () => {
       reentrant = node.close();
     });
     const first = node.close();
-    expect(reentrant).toBe(first);
     expect(node.close()).toBe(first);
     expect(node.status).toBe(BeaconNodeStatus.closing);
     let settled = false;
@@ -54,6 +53,8 @@ describe("beacon node close", () => {
     });
 
     await vi.advanceTimersByTimeAsync(0);
+    // The pq timing record and the telemetry close before sync does
+    expect(reentrant).toBe(first);
     expect(steps.network).toHaveBeenCalledOnce();
     expect(steps.persist).not.toHaveBeenCalled();
     expect(controller.signal.aborted).toBe(false);
