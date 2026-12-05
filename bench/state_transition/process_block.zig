@@ -398,7 +398,7 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
             ) catch unreachable;
             recordSegment(.operations, @as(u64, @intCast(time.since(io, ops_start).nanoseconds)));
 
-            if (comptime fork.gte(.altair)) {
+            if (comptime fork.gte(.altair) and fork != .pq) {
                 const sync_start = time.start(io);
                 state_transition.processSyncAggregate(
                     fork,
@@ -569,7 +569,7 @@ fn runBenchmark(
     try bench.addParam("operations", &ProcessOperationsBench(fork, .{ .verify_signature = true }){ .body = body, .io = io }, .{ .hooks = hooks });
     try bench.addParam("operations_no_sig", &ProcessOperationsBench(fork, .{ .verify_signature = false }){ .body = body, .io = io }, .{ .hooks = hooks });
 
-    if (comptime fork.gte(.altair)) {
+    if (comptime fork.gte(.altair) and fork != .pq) {
         try bench.addParam("sync_aggregate", &ProcessSyncAggregateBench(fork, .{ .verify_signature = true }){ .body = body, .io = io }, .{ .hooks = hooks });
         try bench.addParam("sync_aggregate_no_sig", &ProcessSyncAggregateBench(fork, .{ .verify_signature = false }){ .body = body, .io = io }, .{ .hooks = hooks });
     }
