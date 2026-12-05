@@ -12,7 +12,21 @@ import {loadConfigYaml} from "../yaml.js";
  * Fields that we filter from local config when doing comparison.
  * Ideally this should be empty as it is not spec compliant
  */
-const ignoredLocalPresetFields: (keyof BeaconPreset)[] = [];
+const ignoredLocalPresetFields: (keyof BeaconPreset)[] = [
+  // pq is a feature of the consensus specs, which has no preset file in a release
+  "MAX_STARK_PROOF_SIZE",
+  "MAX_ATTESTATIONS_PQ",
+  "MAX_COMMITTEES_PER_SLOT_PQ",
+  "MIN_ATTESTATION_INCLUSION_DELAY_PQ",
+  "MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD",
+  "MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD",
+  "MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD",
+  "PREREGISTRATIONS_LIMIT",
+  "PREREGISTRATION_EXPIRY_SLOTS",
+  "MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE_PQ",
+  "MAX_ATTESTER_SLASHING_SIZE_PQ",
+  "MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_PQ",
+];
 
 const ignoredRemotePresetFields: string[] = [];
 
@@ -66,6 +80,7 @@ async function downloadRemoteConfig(preset: "mainnet" | "minimal", commit: strin
   const downloadedParams: Record<string, unknown>[] = [];
 
   for (const forkName of Object.values(ForkName)) {
+    if (forkName === ForkName.pq) continue;
     const response = await axios({
       url: `https://raw.githubusercontent.com/ethereum/consensus-specs/${commit}/presets/${preset}/${forkName}.yaml`,
       timeout: 30 * 1000,

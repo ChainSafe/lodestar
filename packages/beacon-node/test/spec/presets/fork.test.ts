@@ -81,7 +81,9 @@ export function getPreviousFork(config: ChainForkConfig, fork: ForkName): ForkNa
   if (forkIndex < 1) {
     throw Error(`Fork ${fork} not found`);
   }
-  return config.forksAscendingEpochOrder[forkIndex - 1].name;
+  const previous = config.forksAscendingEpochOrder[forkIndex - 1].name;
+  // pq builds on gloas and is not on the way to heze
+  return fork === ForkName.heze && previous === ForkName.pq ? ForkName.gloas : previous;
 }
 
 specTestIterator(path.join(ethereumConsensusSpecsTests.outputDir, "tests", ACTIVE_PRESET), {
