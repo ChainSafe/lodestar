@@ -1,6 +1,12 @@
 import {describe, expect, it} from "vitest";
 import {fromHex, toHex} from "@lodestar/utils";
-import {computeDepositPubkey, computeDepositVrfRoot, isLegacyPubkey} from "../../../src/util/pq.js";
+import {
+  computeDepositPubkey,
+  computeDepositVrfRoot,
+  isLegacyPubkey,
+  isRequestForPubkey,
+  toRequestPubkey,
+} from "../../../src/util/pq.js";
 
 describe("deposit public keys", () => {
   it("takes the leanXMSS public key and the VRF root that a deposit names", () => {
@@ -27,5 +33,24 @@ describe("deposit public keys", () => {
     expect(toHex(computeDepositVrfRoot(blsPubkey, new Uint8Array(96).fill(9)))).toBe(
       "0xd77f30c800f849d86f186fbfdba4f80c67dd4f4cdbe73147bd531f2cbe25db8c"
     );
+  });
+});
+
+describe("request public keys", () => {
+  const xmssPubkey = new Uint8Array(32).fill(0xaa);
+  const blsPubkey = new Uint8Array(48).fill(0xaa);
+
+  it("matches a leanXMSS public key named after the zero prefix", () => {
+    expect(isRequestForPubkey(toRequestPubkey(xmssPubkey), xmssPubkey)).toBe(true);
+    expect(isRequestForPubkey(toRequestPubkey(new Uint8Array(32).fill(0xbb)), xmssPubkey)).toBe(false);
+  });
+
+  it("matches a BLS public key named in full", () => {
+    expect(isRequestForPubkey(blsPubkey, blsPubkey)).toBe(true);
+  });
+
+  // A legacy request names a BLS key, even when its last 32 bytes equal a leanXMSS key
+  it("never matches a leanXMSS public key from a legacy request", () => {
+    expect(isRequestForPubkey(blsPubkey, xmssPubkey)).toBe(false);
   });
 });
