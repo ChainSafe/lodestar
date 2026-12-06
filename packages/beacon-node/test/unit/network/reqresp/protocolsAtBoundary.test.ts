@@ -42,14 +42,14 @@ describe("network / reqresp / protocols at boundary", () => {
   it("registers no light client method at pq", () => {
     const methods = methodsAt({fork: ForkName.pq, epoch: 8});
     for (const method of lightClientMethods) {
-      expect(methods).not.toContain(method);
+      expect(methods, `pq still registers ${method}`).not.toContain(method);
     }
   });
 
   it("registers the light client methods at gloas", () => {
     const methods = methodsAt({fork: ForkName.gloas, epoch: 7});
     for (const method of lightClientMethods) {
-      expect(methods).toContain(method);
+      expect(methods, `gloas no longer registers ${method}`).toContain(method);
     }
   });
 });

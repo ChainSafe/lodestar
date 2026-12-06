@@ -576,7 +576,7 @@ describe("network / gossip / topic", () => {
         disableLightClientServer: false,
       }).map((topic) => topic.type);
       for (const type of removedAtPq) {
-        expect(types).not.toContain(type);
+        expect(types, `pq still subscribes to ${type}`).not.toContain(type);
       }
     });
 
@@ -586,7 +586,7 @@ describe("network / gossip / topic", () => {
         disableLightClientServer: false,
       }).map((topic) => topic.type);
       for (const type of removedAtPq) {
-        expect(types).toContain(type);
+        expect(types, `gloas no longer subscribes to ${type}`).toContain(type);
       }
     });
   });
