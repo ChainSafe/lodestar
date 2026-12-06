@@ -11,6 +11,7 @@ import {
 } from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {IndexedBuilderState} from "../../../src/block/indexedBuilderState.js";
+import type {CachedBeaconStateGloas} from "../../../src/types.js";
 
 const isValidBuilderDepositSignatureMock = vi.hoisted(() =>
   // Treat the first byte of the BLS signature as the verification flag so each test can opt in
@@ -37,6 +38,7 @@ vi.mock("../../../src/util/gloas.js", async (importOriginal) => {
 
 const {processBuilderDepositRequest} = await import("../../../src/block/processBuilderDepositRequest.js");
 const {createCachedBeaconState} = await import("../../../src/index.js");
+const {computeDepositPubkey} = await import("../../../src/util/pq.js");
 
 function buildGloasState(slot = 0) {
   const config = getConfig(ForkName.gloas);
@@ -55,6 +57,26 @@ function buildGloasState(slot = 0) {
     },
     {skipSyncCommitteeCache: true}
   );
+}
+
+// From pq the state's builder fields are those of gloas
+function buildPqState(slot = 0): CachedBeaconStateGloas {
+  const config = getConfig(ForkName.pq);
+  const view = ssz.pq.BeaconState.defaultViewDU();
+  view.slot = slot;
+  view.fork = ssz.phase0.Fork.toViewDU({
+    previousVersion: config.GLOAS_FORK_VERSION,
+    currentVersion: config.PQ_FORK_VERSION,
+    epoch: 0,
+  });
+  return createCachedBeaconState(
+    view,
+    {
+      config: createBeaconConfig(config, view.genesisValidatorsRoot),
+      pubkeyCache,
+    },
+    {skipSyncCommitteeCache: true}
+  ) as unknown as CachedBeaconStateGloas;
 }
 
 function makeBuilderWithdrawalCredentials(
@@ -311,5 +333,46 @@ describe("indexed builder deposit sequences", () => {
     expect(indexed.findBuilderIndexByPubkey(oldPubkey)).toBe(1);
     expect(state.builders.length).toBe(2);
     expect(state.builders.getReadonly(0).withdrawableEpoch).toBe(FAR_FUTURE_EPOCH);
+  });
+});
+
+describe("pq legacy builder deposits", () => {
+  // A BLS public key: its first 16 bytes are not zero, so a deposit for it is a legacy one
+  const blsPubkey = new Uint8Array(48).fill(0xaa);
+  const legacyAddress = new Uint8Array(20).fill(0x11);
+
+  // A regular deposit for the key derived from `blsPubkey` registers a builder at `executionAddress`
+  function stateWithBuilder(executionAddress: Uint8Array) {
+    const state = buildPqState(SLOTS_PER_EPOCH);
+    const indexed = new IndexedBuilderState(state);
+    const pubkey = new Uint8Array(48);
+    pubkey.set(computeDepositPubkey(blsPubkey), 16);
+    processBuilderDepositRequest(indexed, makeBuilderDepositRequest({pubkey, executionAddress}));
+    expect(state.builders.length).toBe(1);
+    return {state, indexed};
+  }
+
+  it("does not top up a builder with another execution address", () => {
+    const {state, indexed} = stateWithBuilder(new Uint8Array(20).fill(0x77));
+
+    processBuilderDepositRequest(
+      indexed,
+      makeBuilderDepositRequest({pubkey: blsPubkey, executionAddress: legacyAddress})
+    );
+
+    expect(state.builders.length).toBe(1);
+    expect(state.builders.getReadonly(0).balance).toBe(makeBuilderDepositRequest().amount);
+  });
+
+  it("tops up a builder with the same execution address", () => {
+    const {state, indexed} = stateWithBuilder(legacyAddress);
+
+    processBuilderDepositRequest(
+      indexed,
+      makeBuilderDepositRequest({pubkey: blsPubkey, executionAddress: legacyAddress})
+    );
+
+    expect(state.builders.length).toBe(1);
+    expect(state.builders.getReadonly(0).balance).toBe(2 * makeBuilderDepositRequest().amount);
   });
 });
