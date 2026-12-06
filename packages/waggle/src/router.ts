@@ -24,7 +24,8 @@ export interface RouterState {
 }
 
 export interface RouterHandler {
-  ourMetadata: Uint8Array | undefined;
+  /** Our metadata as told to this peer. Undefined when there is nothing to tell it. */
+  getMetadata(peer: string): Uint8Array | undefined;
   getPieces(
     view: Uint8Array | undefined,
     peer: string
@@ -34,17 +35,19 @@ export interface RouterHandler {
 export type Selector = (candidates: string[], count: number) => string[];
 
 function metadataFor(peer: string, state: RouterState, handler: RouterHandler): Uint8Array | undefined {
-  if (handler.ourMetadata == null) {
+  const ours = handler.getMetadata(peer);
+
+  if (ours == null) {
     return undefined;
   }
 
   const lastSent = state.lastSentMetadata.get(peer);
 
-  if (lastSent != null && equals(lastSent, handler.ourMetadata)) {
+  if (lastSent != null && equals(lastSent, ours)) {
     return undefined;
   }
 
-  return handler.ourMetadata;
+  return ours;
 }
 
 function cap(candidates: string[], fanout: number, selector: Selector): string[] {
@@ -85,10 +88,18 @@ export function planDissemination(
   const covered = new Set<string>();
 
   if (trigger === "advertise") {
-    const candidates = state.subscribers.filter((peer) => metadataFor(peer, state, handler) != null);
+    const metadataByPeer = new Map<string, Uint8Array>();
 
-    for (const peer of cap(candidates, fanouts.metadataFanout, selector)) {
-      sends.push({peer, kind: "metadata", metadata: handler.ourMetadata});
+    for (const peer of state.subscribers) {
+      const metadata = metadataFor(peer, state, handler);
+
+      if (metadata != null) {
+        metadataByPeer.set(peer, metadata);
+      }
+    }
+
+    for (const peer of cap([...metadataByPeer.keys()], fanouts.metadataFanout, selector)) {
+      sends.push({peer, kind: "metadata", metadata: metadataByPeer.get(peer)});
     }
 
     return sends;

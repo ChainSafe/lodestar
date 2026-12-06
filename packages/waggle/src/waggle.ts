@@ -615,6 +615,26 @@ export class WaggleService extends TypedEventEmitter<WaggleEvents> implements Wa
       return;
     }
 
+    if (entry.handler.onPeerMetadata != null && frame.piecesMetadata != null) {
+      let verdict: MetadataVerdict;
+
+      try {
+        verdict = entry.handler.onPeerMetadata({from, objectId: frame.objectId, metadata: frame.piecesMetadata});
+      } catch (e) {
+        const err = e as Error;
+        this.safeDispatchEvent("handler:error", {detail: {err, from, topic: topicId, objectId: frame.objectId}});
+        return;
+      }
+
+      if (verdict === "reject") {
+        this.safeDispatchEvent("metadata:reject", {detail: {from, topic: topicId, objectId: frame.objectId}});
+      }
+
+      if (verdict !== "track") {
+        return;
+      }
+    }
+
     const metadata = frame.piecesMetadata ?? new Uint8Array(0);
     const previous = record.views.get(peer);
 
@@ -899,7 +919,7 @@ export class WaggleService extends TypedEventEmitter<WaggleEvents> implements Wa
 
   private routerHandler(entry: TopicEntry, record: ObjectRecord): RouterHandler {
     return {
-      ourMetadata: entry.handler.getMetadata(record.objectId),
+      getMetadata: (peer) => entry.handler.getMetadata(record.objectId, this.peers.getPeer(peer)?.peerId),
       getPieces: (view, peer) => {
         const peerId = this.peers.getPeer(peer)?.peerId;
 

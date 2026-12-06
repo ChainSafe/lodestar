@@ -1,6 +1,6 @@
 import snappyWasm from "@chainsafe/snappy-wasm";
 import {BeaconConfig, ForkBoundary} from "@lodestar/config";
-import {ForkName} from "@lodestar/params";
+import {AGGREGATORS_PER_COMMITTEE, ForkName, MAX_COMMITTEES_PER_SLOT_PQ, TOTAL_PROOF_CHUNKS} from "@lodestar/params";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {Logger} from "@lodestar/utils";
@@ -8,10 +8,15 @@ import {Waggle, waggle} from "@lodestar/waggle";
 import {IClock} from "../../util/clock.js";
 import {NetworkEvent, NetworkEventBus} from "../events.js";
 import {Libp2p} from "../interface.js";
-import {AggregateDissemination, AggregateKey, maxPieceLength} from "./aggregateDissemination.js";
+import {PeerAction} from "../peers/score/interface.js";
+import {AggregateDissemination, AggregateKey, PUSH_PEERS, maxPieceLength} from "./aggregateDissemination.js";
 
 const WAGGLE_TOPIC_TYPE = "beacon_aggregate_and_proof";
 const WAGGLE_FRAME_HEADROOM = 1024;
+/** First announcements of aggregates accepted from one peer in a second: four slots' worth at once */
+const FIRST_ANNOUNCEMENTS_PER_SECOND = 4 * MAX_COMMITTEES_PER_SLOT_PQ * AGGREGATORS_PER_COMMITTEE;
+/** One step sends a peer one chunk, so no push needs more steps than this */
+const MAX_PUSH_STEPS = PUSH_PEERS * TOTAL_PROOF_CHUNKS;
 
 export type Eth2WaggleModules = {
   config: BeaconConfig;
@@ -19,6 +24,7 @@ export type Eth2WaggleModules = {
   logger: Logger;
   clock: IClock;
   events: NetworkEventBus;
+  reportPeer: (peer: string, action: PeerAction, actionName: string) => void;
 };
 
 /**
@@ -31,21 +37,47 @@ export class Eth2Waggle {
   private readonly logger: Logger;
   private readonly clock: IClock;
   private readonly events: NetworkEventBus;
+  private readonly reportPeer: Eth2WaggleModules["reportPeer"];
   private readonly waggle: Waggle;
   private readonly engines = new Map<string, AggregateDissemination>();
   private readonly engineByAggregate = new Map<AggregateKey, AggregateDissemination>();
+  /** Objects being pushed, and whether a push was asked for again meanwhile */
+  private readonly pushing = new Map<string, boolean>();
 
   constructor(modules: Eth2WaggleModules) {
     this.config = modules.config;
     this.logger = modules.logger;
     this.clock = modules.clock;
     this.events = modules.events;
+    this.reportPeer = modules.reportPeer;
 
     this.waggle = waggle({
       maxFrameSize: snappyWasm.max_compress_len(maxPieceLength()) + WAGGLE_FRAME_HEADROOM,
       maxObjectIdLength: ssz.pq.AggregateId.fixedSize ?? 48,
       maxMetadataLength: ssz.pq.ProofChunkMetadata.fixedSize ?? 16,
+      metadataRateLimitPoints: FIRST_ANNOUNCEMENTS_PER_SECOND,
     })(modules.libp2p.services.components);
+
+    this.waggle.addEventListener("protocol:violation", ({detail}) => {
+      const peer = detail.peerId.toString();
+      this.logger.debug("Waggle protocol violation", {peer, reason: detail.reason});
+      this.reportPeer(peer, PeerAction.MidToleranceError, `waggle_${detail.reason}`);
+    });
+    this.waggle.addEventListener("pieces:reject", ({detail}) => {
+      this.logger.debug("Rejected waggle pieces", {peer: detail.from.toString()});
+    });
+    this.waggle.addEventListener("metadata:reject", ({detail}) => {
+      this.logger.debug("Rejected waggle metadata", {peer: detail.from.toString()});
+    });
+    this.waggle.addEventListener("limit:exceeded", ({detail}) => {
+      this.logger.debug("Waggle limit exceeded", {peer: detail.peerId?.toString(), limit: detail.limit});
+    });
+    this.waggle.addEventListener("peer:slow", ({detail}) => {
+      this.logger.debug("Waggle peer does not keep up", {peer: detail.peerId.toString()});
+    });
+    this.waggle.addEventListener("handler:error", ({detail}) => {
+      this.logger.debug("Error handling waggle frame", {peer: detail.from?.toString()}, detail.err);
+    });
 
     this.events.on(NetworkEvent.pqAggregateHeaderValidationResult, ({aggregateKey, valid, reject}) => {
       this.engineByAggregate.get(aggregateKey)?.onHeaderVerdict(aggregateKey, {valid, reject});
@@ -89,30 +121,39 @@ export class Eth2Waggle {
       onCompleted: (key, headerBytes, proofBytes, from) => {
         this.events.emit(NetworkEvent.pqAggregateCompleted, {aggregateKey: key, headerBytes, proofBytes, from});
       },
-      publish: (objectId) => {
-        this.waggle.publish(topic, objectId).catch((e) => {
-          this.logger.debug("Error publishing aggregate pieces", {topic}, e as Error);
+      push: (objectId) => {
+        this.push(topic, objectId).catch((e) => {
+          this.logger.debug("Error pushing aggregate pieces", {topic}, e as Error);
         });
       },
-      advertise: (objectId, fanout) => {
-        this.waggle.advertise(topic, objectId, fanout != null ? {fanout} : undefined).catch((e) => {
+      advertise: (objectId) => {
+        this.waggle.advertise(topic, objectId).catch((e) => {
           this.logger.debug("Error advertising aggregate", {topic}, e as Error);
         });
       },
       forget: (objectId) => {
         this.waggle.forget(topic, objectId);
       },
+      penalize: (peer, reason) => {
+        this.logger.debug("Penalizing waggle peer", {peer, reason});
+        this.reportPeer(peer, PeerAction.MidToleranceError, reason);
+      },
     });
 
     this.engines.set(topic, engine);
     engine.start();
 
-    await this.waggle.subscribe(topic, {
-      getMetadata: engine.getMetadata,
-      getPieces: engine.getPieces,
-      onPieces: engine.onPieces,
-      onMetadata: engine.onMetadata,
-    });
+    await this.waggle.subscribe(
+      topic,
+      {
+        getMetadata: engine.getMetadata,
+        getPieces: engine.getPieces,
+        onPieces: engine.onPieces,
+        onMetadata: engine.onMetadata,
+        onPeerMetadata: engine.onPeerMetadata,
+      },
+      {publishFanout: PUSH_PEERS, metadataFanout: Number.POSITIVE_INFINITY}
+    );
     this.logger.info("Subscribed waggle aggregate topic", {topic});
   }
 
@@ -146,6 +187,31 @@ export class Eth2Waggle {
     }
 
     engine.publishLocalAggregate(signedHeader, proofBytes);
+  }
+
+  /**
+   * One step offers each peer a single chunk, so steps repeat until none sends anything. Pushes
+   * of one object asked for meanwhile join the one that is running.
+   */
+  private async push(topic: string, objectId: Uint8Array): Promise<void> {
+    const objectKey = Buffer.from(objectId).toString("base64");
+    if (this.pushing.has(objectKey)) {
+      this.pushing.set(objectKey, true);
+      return;
+    }
+
+    this.pushing.set(objectKey, false);
+    try {
+      for (let step = 0; step < MAX_PUSH_STEPS; step++) {
+        const {sentTo} = await this.waggle.publish(topic, objectId);
+        if (sentTo.length === 0 && this.pushing.get(objectKey) !== true) {
+          break;
+        }
+        this.pushing.set(objectKey, false);
+      }
+    } finally {
+      this.pushing.delete(objectKey);
+    }
   }
 
   private topicAtBoundary(boundary: ForkBoundary): string {

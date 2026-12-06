@@ -70,6 +70,7 @@ export interface WaggleEvents {
   "pieces:reject": CustomEvent<PiecesEventDetail>;
   "pieces:unwanted": CustomEvent<{from: PeerId; topic: Uint8Array}>;
   "metadata:receive": CustomEvent<PiecesEventDetail>;
+  "metadata:reject": CustomEvent<PiecesEventDetail>;
   "protocol:violation": CustomEvent<{peerId: PeerId; reason: ProtocolViolationReason; message: string}>;
   "limit:exceeded": CustomEvent<{peerId?: PeerId; topic?: Uint8Array; limit: LimitKind}>;
   "peer:slow": CustomEvent<{peerId: PeerId}>;
@@ -84,10 +85,10 @@ export interface WaggleEvents {
  */
 export interface TopicHandler {
   /**
-   * Our current view of the object, as opaque metadata bytes. Return undefined
-   * when we hold nothing for this object.
+   * Our current view of the object as told to `peer`, as opaque metadata bytes.
+   * Return undefined when there is nothing to tell that peer about this object.
    */
-  getMetadata(objectId: Uint8Array): Uint8Array | undefined;
+  getMetadata(objectId: Uint8Array, peer?: PeerId): Uint8Array | undefined;
 
   /**
    * The pieces we hold that a peer with the given view lacks. An undefined
@@ -125,6 +126,13 @@ export interface TopicHandler {
    * drops the advertisement.
    */
   onMetadata?(evt: {from: PeerId; objectId: Uint8Array; metadata: Uint8Array}): MaybePromise<MetadataVerdict>;
+
+  /**
+   * Optional observer of a peer's metadata about an object we track, called
+   * before the library answers it. 'track' lets the library answer the frame,
+   * anything else drops it, and 'reject' is reported as `metadata:reject`.
+   */
+  onPeerMetadata?(evt: {from: PeerId; objectId: Uint8Array; metadata: Uint8Array}): MetadataVerdict;
 }
 
 export interface TopicOptions {
