@@ -157,3 +157,115 @@ test "a pubkey cached beyond the state's validators is added as a new validator"
     var balances = try state.balances();
     try std.testing.expectEqual(amount, try balances.get(new_validator));
 }
+
+const ct = @import("consensus_types");
+const c = @import("constants");
+const config_module = @import("config");
+const AnyBeaconState = @import("fork_types").AnyBeaconState;
+const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+const PubkeyCache = @import("../cache/pubkey_cache.zig").PubkeyCache;
+const EpochTransitionCache = @import("../cache/epoch_transition_cache.zig").EpochTransitionCache;
+const deinitReusedEpochTransitionCache = @import("../cache/epoch_transition_cache.zig").deinitReusedEpochTransitionCache;
+const getConfig = @import("../test_utils/generate_state.zig").getConfig;
+const pq = @import("../utils/pq.zig");
+const PendingDeposit = types.electra.PendingDeposit.Type;
+
+// Its first 16 bytes are not zero, so a deposit for it is a legacy one.
+const legacy_pubkey: [48]u8 = @splat(0xaa);
+const max_effective_balance = 32_000_000_000;
+
+fn withdrawalCredentials(address: u8) [32]u8 {
+    var credentials: [32]u8 = @splat(0);
+    credentials[0] = c.ETH1_ADDRESS_WITHDRAWAL_PREFIX;
+    @memset(credentials[12..32], address);
+    return credentials;
+}
+
+fn legacyDeposit(credentials: u8, amount: u64) PendingDeposit {
+    var deposit = types.electra.PendingDeposit.default_value;
+    deposit.pubkey = legacy_pubkey;
+    deposit.withdrawal_credentials = withdrawalCredentials(credentials);
+    deposit.amount = amount;
+    return deposit;
+}
+
+/// The balance of each validator and the queue length after processing `deposits` at pq.
+/// With `validator_credentials`, an active validator holds the key derived from `legacy_pubkey`.
+const PqOutcome = struct { balances: [2]?u64, queued: usize };
+
+fn processPqDeposits(validator_credentials: ?u8, deposits: []const PendingDeposit) !PqOutcome {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 400_000 });
+    defer pool.deinit();
+    var any_state = try AnyBeaconState.fromValue(allocator, &pool, .pq, &ct.pq.BeaconState.default_value);
+    defer any_state.deinit();
+    const state = any_state.castToFork(.pq);
+    if (validator_credentials) |credentials| {
+        var validators = try state.validators();
+        var validator = ct.pq.Validator.default_value;
+        validator.pubkey = pq.computeDepositPubkey(&legacy_pubkey);
+        validator.withdrawal_credentials = withdrawalCredentials(credentials);
+        validator.effective_balance = max_effective_balance;
+        validator.exit_epoch = c.FAR_FUTURE_EPOCH;
+        validator.withdrawable_epoch = c.FAR_FUTURE_EPOCH;
+        try validators.pushValue(&validator);
+        var balances = try state.balances();
+        try balances.push(max_effective_balance);
+        var inactivity_scores = try state.inner.get("inactivity_scores");
+        try inactivity_scores.push(0);
+        var previous_participation = try state.inner.get("previous_epoch_participation");
+        try previous_participation.push(0);
+        var current_participation = try state.inner.get("current_epoch_participation");
+        try current_participation.push(0);
+    }
+    var pending_deposits = try state.pendingDeposits();
+    for (deposits) |*deposit| try pending_deposits.pushValue(deposit);
+    try any_state.commit();
+
+    const active_config = if (@import("preset").active_preset == .mainnet) config_module.mainnet.chain_config else config_module.minimal.chain_config;
+    var config = config_module.BeaconConfig.init(getConfig(active_config, .pq, 0), c.ZERO_HASH);
+    var pubkeys = PubkeyCache.init(allocator, std.testing.io);
+    defer pubkeys.deinit();
+    const epoch_cache = try EpochCache.createFromState(allocator, std.testing.io, &any_state, .{ .config = &config, .pubkey_cache = &pubkeys }, .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = false });
+    defer epoch_cache.deinit();
+    // The reused cache is bound to this test's pool, so it must not outlive it.
+    defer deinitReusedEpochTransitionCache();
+    var cache = try EpochTransitionCache.init(allocator, std.testing.io, &config, epoch_cache, &any_state);
+    defer cache.deinit();
+
+    try processPendingDeposits(.pq, allocator, std.testing.io, &config, epoch_cache, state, &cache, null);
+
+    var outcome: PqOutcome = .{ .balances = @splat(null), .queued = 0 };
+    var balances = try state.balances();
+    for (0..try balances.length()) |index| outcome.balances[index] = try balances.get(index);
+    var queued_deposits = try state.pendingDeposits();
+    outcome.queued = try queued_deposits.length();
+    return outcome;
+}
+
+test "pq: a legacy deposit does not top up a validator with other withdrawal credentials" {
+    const outcome = try processPqDeposits(0x77, &.{legacyDeposit(0x11, 1_000_000_000)});
+    try std.testing.expectEqual(max_effective_balance, outcome.balances[0]);
+    try std.testing.expectEqual(0, outcome.queued);
+}
+
+test "pq: a legacy deposit tops up a validator with the same withdrawal credentials" {
+    const outcome = try processPqDeposits(0x11, &.{legacyDeposit(0x11, 1_000_000_000)});
+    try std.testing.expectEqual(max_effective_balance + 1_000_000_000, outcome.balances[0]);
+    try std.testing.expectEqual(0, outcome.queued);
+}
+
+test "pq: a legacy deposit consumes churn" {
+    // Far above the churn limit of one epoch.
+    const outcome = try processPqDeposits(0x11, &.{legacyDeposit(0x11, 10_000 * 1_000_000_000)});
+    try std.testing.expectEqual(max_effective_balance, outcome.balances[0]);
+    try std.testing.expectEqual(1, outcome.queued);
+}
+
+test "pq: a deposit after a legacy one that adds its validator is postponed" {
+    // The first deposit adds a validator that exits at once, so the second one waits for it to be withdrawable.
+    const outcome = try processPqDeposits(null, &.{ legacyDeposit(0x11, 1_000_000_000), legacyDeposit(0x11, 1_000_000_000) });
+    try std.testing.expectEqual(1_000_000_000, outcome.balances[0]);
+    try std.testing.expectEqual(null, outcome.balances[1]);
+    try std.testing.expectEqual(1, outcome.queued);
+}
