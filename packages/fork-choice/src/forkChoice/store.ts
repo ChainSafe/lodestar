@@ -1,7 +1,7 @@
 import {EffectiveBalanceIncrements, IBeaconStateView} from "@lodestar/state-transition";
 import {RootHex, Slot, ValidatorIndex, phase0} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
-import {ForkChoiceStateGetter, IFastConfirmationStore} from "./fastConfirmation/types.js";
+import {ActiveBalances, ForkChoiceStateGetter, IFastConfirmationStore} from "./fastConfirmation/types.js";
 import {CheckpointWithBalance, CheckpointWithTotalBalance, PtcQuorumEvent} from "./interface.js";
 
 /**
@@ -73,6 +73,9 @@ export class ForkChoiceStore implements IForkChoiceStore {
   previousEpochObservedJustifiedBalances: JustifiedBalances;
   currentEpochObservedJustifiedBalances: JustifiedBalances;
   previousEpochGreatestUnrealizedBalances: JustifiedBalances;
+  previousEpochObservedJustifiedActiveBalances: ActiveBalances | null = null;
+  currentEpochObservedJustifiedActiveBalances: ActiveBalances | null = null;
+  previousEpochGreatestUnrealizedActiveBalances: ActiveBalances | null = null;
   stateGetter: ForkChoiceStateGetter;
 
   constructor(
