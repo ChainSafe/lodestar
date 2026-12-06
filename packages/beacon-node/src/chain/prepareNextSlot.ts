@@ -430,7 +430,11 @@ export class PrepareNextSlotScheduler {
         parentBlockHash = state.latestExecutionPayloadBid.blockHash;
         // Skip applying parent payload unless we're proposing the next slot or have to emit payload_attributes events
         if (feeRecipient !== undefined || this.chain.opts.emitPayloadAttributes === true) {
-          const parentExecutionRequests = await this.chain.getParentExecutionRequests(head.slot, head.blockRoot);
+          const parentExecutionRequests = await this.chain.getParentExecutionRequests(
+            head.slot,
+            head.blockRoot,
+            prepareSlot
+          );
           stateAfterParentPayload = state.withParentPayloadApplied(parentExecutionRequests);
         }
       } else {

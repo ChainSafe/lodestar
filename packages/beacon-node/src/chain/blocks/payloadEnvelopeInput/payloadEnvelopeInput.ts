@@ -1,5 +1,13 @@
 import {ForkName, NUMBER_OF_COLUMNS} from "@lodestar/params";
-import {ColumnIndex, RootHex, Slot, ValidatorIndex, deneb, gloas} from "@lodestar/types";
+import {
+  ColumnIndex,
+  RootHex,
+  SignedExecutionPayloadEnvelope,
+  Slot,
+  ValidatorIndex,
+  deneb,
+  gloas,
+} from "@lodestar/types";
 import {toRootHex, withTimeout} from "@lodestar/utils";
 import {VersionedHashes} from "../../../execution/index.js";
 import {kzgCommitmentToVersionedHash} from "../../../util/blobs.js";
@@ -28,14 +36,14 @@ export type PayloadEnvelopeInputState =
       hasPayload: true;
       hasAllData: false;
       hasComputedAllData: false;
-      payloadEnvelope: gloas.SignedExecutionPayloadEnvelope;
+      payloadEnvelope: SignedExecutionPayloadEnvelope;
       payloadEnvelopeSource: SourceMeta;
     }
   | {
       hasPayload: true;
       hasAllData: true;
       hasComputedAllData: boolean;
-      payloadEnvelope: gloas.SignedExecutionPayloadEnvelope;
+      payloadEnvelope: SignedExecutionPayloadEnvelope;
       payloadEnvelopeSource: SourceMeta;
       timeCompleteSec: number;
     };
@@ -81,7 +89,7 @@ export class PayloadEnvelopeInput {
 
   private timeCreatedSec: number;
 
-  private readonly payloadEnvelopeDataPromise: PromiseParts<gloas.SignedExecutionPayloadEnvelope>;
+  private readonly payloadEnvelopeDataPromise: PromiseParts<SignedExecutionPayloadEnvelope>;
   private readonly allDataPromise: PromiseParts<gloas.DataColumnSidecar[]>;
   private readonly columnsDataPromise: PromiseParts<gloas.DataColumnSidecar[]>;
 
@@ -296,7 +304,7 @@ export class PayloadEnvelopeInput {
     return this.state.hasPayload;
   }
 
-  getPayloadEnvelope(): gloas.SignedExecutionPayloadEnvelope {
+  getPayloadEnvelope(): SignedExecutionPayloadEnvelope {
     if (!this.state.hasPayload) throw new Error("Payload envelope not set");
     return this.state.payloadEnvelope;
   }
@@ -402,7 +410,7 @@ export class PayloadEnvelopeInput {
     return this.state.hasPayload && this.state.hasAllData;
   }
 
-  async waitForData(): Promise<gloas.SignedExecutionPayloadEnvelope> {
+  async waitForData(): Promise<SignedExecutionPayloadEnvelope> {
     return this.payloadEnvelopeDataPromise.promise;
   }
 

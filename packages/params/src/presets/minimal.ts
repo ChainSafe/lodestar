@@ -150,6 +150,10 @@ export const minimalPreset: BeaconPreset = {
   MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD: 16, // 2**4
   MAX_BUILDERS_PER_WITHDRAWALS_SWEEP: 16, // 2**4
 
+  // HEZE
+  MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: 1024, // 2**10
+  MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: 1024, // 2**10
+
   // Type-specific SSZ bounds
   // ---------------------------------------------------------------
   MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE: 1462,

@@ -9,6 +9,7 @@ import {
   LightClientOptimisticUpdate,
   SignedAggregateAndProof,
   SignedBeaconBlock,
+  SignedExecutionPayloadEnvelope,
   SingleAttestation,
   Slot,
   SubnetID,
@@ -105,7 +106,7 @@ export type GossipTypeMap = {
   [GossipType.light_client_finality_update]: LightClientFinalityUpdate;
   [GossipType.light_client_optimistic_update]: LightClientOptimisticUpdate;
   [GossipType.bls_to_execution_change]: capella.SignedBLSToExecutionChange;
-  [GossipType.execution_payload]: gloas.SignedExecutionPayloadEnvelope;
+  [GossipType.execution_payload]: SignedExecutionPayloadEnvelope;
   [GossipType.payload_attestation_message]: gloas.PayloadAttestationMessage;
   [GossipType.execution_payload_bid]: gloas.SignedExecutionPayloadBid;
   [GossipType.proposer_preferences]: gloas.SignedProposerPreferences;

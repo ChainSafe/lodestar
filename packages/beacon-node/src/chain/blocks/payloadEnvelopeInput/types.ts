@@ -1,5 +1,5 @@
 import {ForkName, ForkPostGloas} from "@lodestar/params";
-import {ColumnIndex, RootHex, SignedBeaconBlock, gloas} from "@lodestar/types";
+import {ColumnIndex, RootHex, SignedBeaconBlock, SignedExecutionPayloadEnvelope, gloas} from "@lodestar/types";
 
 export enum PayloadEnvelopeInputSource {
   gossip = "gossip",
@@ -69,5 +69,5 @@ export type CreateFromBidProps = SourceMeta & {
 };
 
 export type AddPayloadEnvelopeProps = SourceMeta & {
-  envelope: gloas.SignedExecutionPayloadEnvelope;
+  envelope: SignedExecutionPayloadEnvelope;
 };

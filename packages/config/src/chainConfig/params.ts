@@ -345,5 +345,9 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     CHURN_LIMIT_QUOTIENT_GLOAS: gloasForkRelevant,
     CONSOLIDATION_CHURN_LIMIT_QUOTIENT: gloasForkRelevant,
     MAX_PER_EPOCH_ACTIVATION_CHURN_LIMIT_GLOAS: gloasForkRelevant,
+
+    // HEZE
+    MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: hezeForkRelevant,
+    MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: hezeForkRelevant,
   };
 }

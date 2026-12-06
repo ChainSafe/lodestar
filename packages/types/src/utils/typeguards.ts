@@ -7,7 +7,6 @@ import {
   ForkPostGloas,
   ForkPreGloas,
 } from "@lodestar/params";
-import {SignedExecutionPayloadEnvelope, SignedExecutionPayloadEnvelopeContents} from "../gloas/types.js";
 import {
   Attestation,
   BeaconBlock,
@@ -24,6 +23,8 @@ import {
   SignedBeaconBlock,
   SignedBlindedBeaconBlock,
   SignedBlockContents,
+  SignedExecutionPayloadEnvelope,
+  SignedExecutionPayloadEnvelopeContents,
   SingleAttestation,
 } from "../types.js";
 
