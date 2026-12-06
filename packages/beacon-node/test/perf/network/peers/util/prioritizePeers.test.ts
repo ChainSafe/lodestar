@@ -6,7 +6,7 @@ import {config} from "@lodestar/config/default";
 import {ATTESTATION_SUBNET_COUNT, SLOTS_PER_EPOCH, SYNC_COMMITTEE_SUBNET_COUNT} from "@lodestar/params";
 import {altair, phase0, ssz} from "@lodestar/types";
 import {defaultNetworkOptions} from "../../../../../src/network/options.js";
-import {RequestedSubnetWithPeerCount, prioritizePeers} from "../../../../../src/network/peers/utils/index.js";
+import {RequestedSubnetWithSubscribers, prioritizePeers} from "../../../../../src/network/peers/utils/index.js";
 import {getAttnets, getSyncnets} from "../../../../utils/network.js";
 
 describe("prioritizePeers", () => {
@@ -108,23 +108,27 @@ describe("prioritizePeers", () => {
           status: ssz.phase0.Status.defaultValue(),
         }));
 
-        const attnets: RequestedSubnetWithPeerCount[] = [];
+        const attnets: RequestedSubnetWithSubscribers[] = [];
         for (let i = 0; i < requestedAttnets.count; i++) {
           const subnet = requestedAttnets.start + i;
           attnets.push({
             subnet,
             toSlot: 1_000_000,
-            peerCount: connectedPeers.filter((peer) => peer.attnets?.get(subnet)).length,
+            subscribers: new Set(
+              connectedPeers.filter((peer) => peer.attnets?.get(subnet)).map(({id}) => id.toString())
+            ),
           });
         }
 
-        const syncnets: RequestedSubnetWithPeerCount[] = [];
+        const syncnets: RequestedSubnetWithSubscribers[] = [];
         for (let i = 0; i < requestedSyncNets.count; i++) {
           const subnet = requestedSyncNets.start + i;
           syncnets.push({
             subnet,
             toSlot: 1_000_000,
-            peerCount: connectedPeers.filter((peer) => peer.syncnets?.get(subnet)).length,
+            subscribers: new Set(
+              connectedPeers.filter((peer) => peer.syncnets?.get(subnet)).map(({id}) => id.toString())
+            ),
           });
         }
         return {connectedPeers, attnets, syncnets, samplingGroups: []};

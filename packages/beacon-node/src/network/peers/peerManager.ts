@@ -611,11 +611,7 @@ export class PeerManager {
           boundary,
           subnet: request.subnet,
         });
-        let peerCount = 0;
-        for (const peer of subscribers) {
-          if (connectedHealthyPeerIds.has(peer)) peerCount++;
-        }
-        return {...request, peerCount};
+        return {...request, subscribers: new Set([...subscribers].filter((id) => connectedHealthyPeerIds.has(id)))};
       }),
       this.syncnetsService.getActiveSubnets().map((request) => {
         const subscribers = this.gossipsub.getSubscribersWithOutboundStream({
@@ -623,11 +619,7 @@ export class PeerManager {
           boundary,
           subnet: request.subnet,
         });
-        let peerCount = 0;
-        for (const peer of subscribers) {
-          if (connectedHealthyPeerIds.has(peer)) peerCount++;
-        }
-        return {...request, peerCount};
+        return {...request, subscribers: new Set([...subscribers].filter((id) => connectedHealthyPeerIds.has(id)))};
       }),
       // ignore samplingGroups for pre-fulu forks
       forkSeq >= ForkSeq.fulu ? this.networkConfig.custodyConfig.sampleGroups : undefined,
