@@ -76,7 +76,8 @@ export function responseStatusErrorToRequestError(e: ResponseError): RequestErro
   const {errorMessage, status} = e;
   // Rate limit error detection: clients use different status codes and messages.
   // We match on the error message text because status codes are inconsistent:
-  //   - Lodestar: status 2 (SERVER_ERROR), message: "REQUEST_ERROR_RATE_LIMITED"
+  //   - Lodestar: status 139, message: "Rate limited"
+  //     Versions that banned the rate limited peer: status 2 (SERVER_ERROR), message: "REQUEST_ERROR_RATE_LIMITED"
   //   - Lighthouse/Grandine: status 139 (non-standard RateLimited code)
   //     message: "Rate limited. There are already 2 active requests with the same protocol"
   //   - Prysm: status 1 (INVALID_REQUEST), message: "rate limited"
