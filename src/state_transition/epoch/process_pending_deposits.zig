@@ -177,6 +177,8 @@ fn applyPendingDeposit(
             if (cache.balances) |*balances| balances.items[validator_index.?] += amount;
             return;
         }
+        // Do not create validators with BLS withdrawal credentials, the deposit is skipped without a refund.
+        if (withdrawal_credentials[0] == c.BLS_WITHDRAWAL_PREFIX) return;
         const new_index = try addXmssValidatorToRegistry(
             fork,
             io,
