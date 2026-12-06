@@ -60,8 +60,13 @@ pub fn processPendingDeposits(
     // and only for deposits this epoch applies. Applying a deposit cannot change how a later one
     // is handled: at most it tops up a balance or adds a validator that is neither exited nor
     // withdrawn, which consumes churn just like the unknown pubkey it was.
+    // From pq the one exception is a legacy deposit, whose new validator exits at once.
+    // So the walk keeps the keys it adds and whether each one exits.
     var deposits_to_apply: [preset.MAX_PENDING_DEPOSITS_PER_EPOCH]PendingDeposit = undefined;
     var deposits_to_apply_count: usize = 0;
+    var added_keys: [preset.MAX_PENDING_DEPOSITS_PER_EPOCH][48]u8 = undefined;
+    var added_exited: [preset.MAX_PENDING_DEPOSITS_PER_EPOCH]bool = undefined;
+    var added_count: usize = 0;
     while (next_deposit_index < @min(pending_deposits_len, preset.MAX_PENDING_DEPOSITS_PER_EPOCH)) {
         const deposit = try pending_deposits_it.nextValue();
         if (eth1_bridge_pending and deposit.slot > GENESIS_SLOT) break;
@@ -71,16 +76,29 @@ pub fn processPendingDeposits(
         // Read validator state
         var is_validator_exited = false;
         var is_validator_withdrawn = false;
-        const validator_index = epoch_cache.pubkey_cache.get(io, depositCacheKey(fork, &deposit.pubkey));
+        const cache_key = depositCacheKey(fork, &deposit.pubkey);
+        const validator_index = epoch_cache.pubkey_cache.get(io, cache_key);
+        // Whether applying this deposit adds its validator.
+        var adds_validator = false;
 
         if (try isValidatorKnown(fork, state, validator_index)) {
             var validators = try state.validators();
             var validator = try validators.getReadonly(validator_index.?);
             is_validator_exited = try validator.get("exit_epoch") < c.FAR_FUTURE_EPOCH;
             is_validator_withdrawn = try validator.get("withdrawable_epoch") < next_epoch;
+        } else if (comptime fork == .pq) {
+            adds_validator = true;
+            for (added_keys[0..added_count], added_exited[0..added_count]) |added_key, exited| {
+                if (std.mem.eql(u8, &added_key, &cache_key)) {
+                    adds_validator = false;
+                    // Its withdrawable epoch is the delay after this epoch, so it is not withdrawn.
+                    is_validator_exited = exited;
+                    break;
+                }
+            }
         }
 
-        if (is_validator_withdrawn or (comptime fork == .pq) and pq.isLegacyPubkey(&deposit.pubkey)) {
+        if (is_validator_withdrawn) {
             // Deposited balance will never become active. Increase balance but do not consume churn
             deposits_to_apply[deposits_to_apply_count] = deposit;
             deposits_to_apply_count += 1;
@@ -97,6 +115,11 @@ pub fn processPendingDeposits(
             processed_amount += deposit.amount;
             deposits_to_apply[deposits_to_apply_count] = deposit;
             deposits_to_apply_count += 1;
+            if (adds_validator) {
+                added_keys[added_count] = cache_key;
+                added_exited[added_count] = pq.isLegacyPubkey(&deposit.pubkey);
+                added_count += 1;
+            }
         }
 
         // Regardless of how the deposit was handled, we move on in the queue.
@@ -173,6 +196,14 @@ fn applyPendingDeposit(
 
     if (comptime fork == .pq) {
         if (is_validator_known) {
+            // Anyone can deposit for the key derived from a BLS public key, so a legacy deposit
+            // tops up only a validator with its withdrawal credentials and is discarded otherwise.
+            if (pq.isLegacyPubkey(pubkey)) {
+                var validators = try state.validators();
+                var validator = try validators.getReadonly(validator_index.?);
+                const validator_credentials = try validator.getFieldRoot("withdrawal_credentials");
+                if (!std.mem.eql(u8, withdrawal_credentials, validator_credentials)) return;
+            }
             try increaseBalance(fork, state, validator_index.?, amount);
             if (cache.balances) |*balances| balances.items[validator_index.?] += amount;
             return;
