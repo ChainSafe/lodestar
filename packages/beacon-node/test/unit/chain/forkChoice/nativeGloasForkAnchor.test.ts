@@ -63,6 +63,10 @@ describe("native fork choice anchor around the Gloas fork", () => {
     const childState = {
       currentJustifiedCheckpoint: state.currentJustifiedCheckpoint,
       finalizedCheckpoint: state.finalizedCheckpoint,
+      computeUnrealizedCheckpoints: () => ({
+        justifiedCheckpoint: state.currentJustifiedCheckpoint,
+        finalizedCheckpoint: state.finalizedCheckpoint,
+      }),
       getBlockRootAtSlot: () => anchorRoot,
       validatorCount: state.validators.length,
     } as unknown as IBeaconStateView;

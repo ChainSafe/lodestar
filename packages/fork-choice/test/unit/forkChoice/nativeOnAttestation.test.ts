@@ -41,6 +41,10 @@ describe("NativeForkChoice validator index bound", () => {
     return {
       currentJustifiedCheckpoint: genesisCheckpoint,
       finalizedCheckpoint: genesisCheckpoint,
+      computeUnrealizedCheckpoints: () => ({
+        justifiedCheckpoint: genesisCheckpoint,
+        finalizedCheckpoint: genesisCheckpoint,
+      }),
       getBlockRootAtSlot: () => genesisRoot,
       validatorCount,
     } as unknown as IBeaconStateView;
