@@ -184,7 +184,10 @@ describe("network / waggle / AggregateDissemination", () => {
     const announcement = origin.engine.getMetadata(objectId, receiverPeer) as Uint8Array;
     expect(receiver.engine.onMetadata({from: originPeer, objectId, metadata: announcement})).toBe("track");
     expect(receiver.engine.onPeerMetadata({from: originPeer, objectId, metadata: announcement})).toBe("track");
-    expect(decodeMetadata(receiver.engine.getMetadata(objectId, originPeer)).request, "before the delay").toEqual([]);
+    expect(
+      decodeMetadata(receiver.engine.getMetadata(objectId, originPeer)).request.length,
+      "outstanding requests before the delay"
+    ).toBe(REQUEST_DELAY_MS > 0 ? 0 : 1);
 
     vi.advanceTimersByTime(REQUEST_DELAY_MS + TICK_INTERVAL_MS);
 
