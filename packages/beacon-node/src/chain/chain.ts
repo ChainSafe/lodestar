@@ -369,7 +369,6 @@ export class BeaconChain implements IBeaconChain {
     });
 
     this.beaconProposerCache = new BeaconProposerCache(opts);
-    this.checkpointBalancesCache = new CheckpointBalancesCache();
     this.serializedCache = new SerializedCache();
     this.seenBlockInputCache = new SeenBlockInput({
       config,
@@ -424,6 +423,7 @@ export class BeaconChain implements IBeaconChain {
     blockStateCache.add(anchorState);
     blockStateCache.setHeadState(anchorState);
     checkpointStateCache.add(checkpoint, anchorState);
+    this.checkpointBalancesCache = new CheckpointBalancesCache(checkpointStateCache);
 
     const forkChoiceStateGetter: ForkChoiceStateGetter = ({stateRoot, checkpoint}) => {
       if (stateRoot) return blockStateCache.get(stateRoot);
