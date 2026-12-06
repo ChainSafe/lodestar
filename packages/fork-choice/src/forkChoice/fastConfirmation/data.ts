@@ -1,4 +1,4 @@
-import {computeEpochAtSlot} from "@lodestar/state-transition";
+import {IBeaconStateView, computeEpochAtSlot} from "@lodestar/state-transition";
 import {
   FastConfirmationCache,
   FastConfirmationContext,
@@ -7,7 +7,7 @@ import {
 } from "./types.js";
 import {getBlock, getUnrealizedJustification} from "./utils.js";
 
-export function createFastConfirmationCache(): FastConfirmationCache {
+export function createFastConfirmationCache(currentEpochHeadState: IBeaconStateView): FastConfirmationCache {
   return {
     blockByRoot: new Map(),
     ancestorRoots: new Map(),
@@ -17,6 +17,7 @@ export function createFastConfirmationCache(): FastConfirmationCache {
     voteWeightBySource: new Map(),
     activeBalancesByKey: new Map(),
     checkpointStateByKey: new Map(),
+    currentEpochHeadState,
   };
 }
 

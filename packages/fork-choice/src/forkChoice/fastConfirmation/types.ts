@@ -138,7 +138,8 @@ export type FastConfirmationCache = {
   /** active balances and their total, keyed by the balance source's state or balances reference */
   activeBalancesByKey: Map<BalanceSourceCacheKey, ActiveBalances>;
   headState?: IBeaconStateView;
-  pulledUpHeadState?: IBeaconStateView;
+  /** Head state pulled up to the current epoch by the caller */
+  currentEpochHeadState: IBeaconStateView;
   checkpointStateByKey: Map<string, IBeaconStateView | null>;
 };
 
@@ -162,5 +163,8 @@ export type FastConfirmationContext = {
 
 export interface IFastConfirmationRule {
   getConfirmedRoot(): RootHex;
-  onSlotStartAfterPastAttestationsApplied(ctx: FastConfirmationContext): FastConfirmationResult;
+  onSlotStartAfterPastAttestationsApplied(
+    ctx: FastConfirmationContext,
+    currentEpochHeadState: IBeaconStateView
+  ): FastConfirmationResult;
 }

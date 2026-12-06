@@ -55,7 +55,7 @@ describe("fast confirmation rules", () => {
       state
     );
 
-    const result = resetIfConfirmedUnavailable(snapshot, ctx, store, createFastConfirmationCache(), {
+    const result = resetIfConfirmedUnavailable(snapshot, ctx, store, createFastConfirmationCache(state), {
       ...BASE_DECISION,
       confirmedRoot: rootFromNumber(99),
     });
@@ -104,7 +104,7 @@ describe("fast confirmation rules", () => {
       state
     );
 
-    const result = resetIfBehindOrNotAncestorOrUnsafe(snapshot, ctx, store, createFastConfirmationCache(), {
+    const result = resetIfBehindOrNotAncestorOrUnsafe(snapshot, ctx, store, createFastConfirmationCache(state), {
       ...BASE_DECISION,
       confirmedRoot: oldConfirmed.blockRoot,
     });
@@ -170,14 +170,14 @@ describe("fast confirmation rules", () => {
       midEpochSnapshot,
       ctx,
       store,
-      createFastConfirmationCache(),
+      createFastConfirmationCache(state),
       {...BASE_DECISION, confirmedRoot: confirmed.blockRoot}
     );
     const epochStartResult = resetIfBehindOrNotAncestorOrUnsafe(
       startEpochSnapshot,
       ctx,
       store,
-      createFastConfirmationCache(),
+      createFastConfirmationCache(state),
       {...BASE_DECISION, confirmedRoot: confirmed.blockRoot}
     );
 
@@ -228,7 +228,7 @@ describe("fast confirmation rules", () => {
       0
     );
 
-    const result = resetIfBehindOrNotAncestorOrUnsafe(snapshot, ctx, store, createFastConfirmationCache(), {
+    const result = resetIfBehindOrNotAncestorOrUnsafe(snapshot, ctx, store, createFastConfirmationCache(state), {
       ...BASE_DECISION,
       confirmedRoot: reorgedConfirmed.blockRoot,
     });
@@ -294,11 +294,11 @@ describe("fast confirmation rules", () => {
       0
     );
 
-    const advanced = advanceIfObservedJustified(epochStartSnapshot, ctx, store, createFastConfirmationCache(), {
+    const advanced = advanceIfObservedJustified(epochStartSnapshot, ctx, store, createFastConfirmationCache(state), {
       ...BASE_DECISION,
       confirmedRoot: confirmed.blockRoot,
     });
-    const unchanged = advanceIfObservedJustified(midEpochSnapshot, ctx, store, createFastConfirmationCache(), {
+    const unchanged = advanceIfObservedJustified(midEpochSnapshot, ctx, store, createFastConfirmationCache(state), {
       ...BASE_DECISION,
       confirmedRoot: confirmed.blockRoot,
     });
@@ -350,7 +350,7 @@ describe("fast confirmation rules", () => {
       4
     );
 
-    const result = advanceIfObservedJustified(snapshot, ctx, store, createFastConfirmationCache(), {
+    const result = advanceIfObservedJustified(snapshot, ctx, store, createFastConfirmationCache(state), {
       ...BASE_DECISION,
       confirmedRoot: finalized.blockRoot,
       didReset: true,
@@ -397,7 +397,7 @@ describe("fast confirmation rules", () => {
       2
     );
 
-    const result = advanceToLatestConfirmedDescendant(snapshot, ctx, store, createFastConfirmationCache(), {
+    const result = advanceToLatestConfirmedDescendant(snapshot, ctx, store, createFastConfirmationCache(state), {
       ...BASE_DECISION,
       confirmedRoot: oldConfirmed.blockRoot,
     });
@@ -457,7 +457,7 @@ describe("fast confirmation rules", () => {
       null
     );
 
-    const result = advanceToLatestConfirmedDescendant(snapshot, ctx, store, createFastConfirmationCache(), {
+    const result = advanceToLatestConfirmedDescendant(snapshot, ctx, store, createFastConfirmationCache(state), {
       ...BASE_DECISION,
       confirmedRoot: confirmed.blockRoot,
     });

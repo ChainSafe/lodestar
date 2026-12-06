@@ -71,18 +71,22 @@ function runFCRRulesBenchmark(opts: Opts): void {
       const store = forkChoice["fcStore"] as unknown as IFastConfirmationStore;
       if (!ctx) throw Error("fastConfirmationContext not initialized");
 
-      return {ctx, store};
+      const headState = store.stateGetter({stateRoot: head.stateRoot});
+      if (!headState) throw Error("head state not found");
+      const currentEpochHeadState = headState.processSlots(computeStartSlotAtEpoch(computeEpochAtSlot(currentSlot)));
+
+      return {ctx, store, currentEpochHeadState};
     },
     // Pass-through: the bench harness invokes fn(beforeEach(inputAll)), so without a
     // beforeEach fn would receive undefined. store is not mutated by the rule runner so
     // no per-iteration reset is required.
     beforeEach: (data) => data,
-    fn: ({ctx, store}) => {
+    fn: ({ctx, store, currentEpochHeadState}) => {
       // Measure ONLY the FCR rules — build cache + snapshot + run rules.
       // store is not mutated by runFastConfirmationRules (only the rule runner's caller
       // would assign store.confirmedRoot), so each iteration replays the same work and
       // no beforeEach reset is needed.
-      const cache = createFastConfirmationCache();
+      const cache = createFastConfirmationCache(currentEpochHeadState);
       const snapshot = buildFastConfirmationSnapshot(ctx, store, cache);
       runFastConfirmationRules(snapshot, ctx, store, cache);
     },

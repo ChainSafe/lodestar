@@ -1,7 +1,7 @@
 import {describe, expect, it, vi} from "vitest";
 import {fromHexString} from "@chainsafe/ssz";
 import {config} from "@lodestar/config/default";
-import {DataAvailabilityStatus} from "@lodestar/state-transition";
+import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {RootHex, Slot} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
 import {
@@ -23,6 +23,7 @@ describe("fast confirmation pause/resume", () => {
   const finalizedRoot = getBlockRoot(genesisSlot);
   const parentRoot = toHex(Buffer.alloc(32, 0xff));
   const validatorCount = 100;
+  const headState = {} as IBeaconStateView;
 
   function makeProtoArr(): ProtoArray {
     return ProtoArray.initialize(
@@ -128,6 +129,7 @@ describe("fast confirmation pause/resume", () => {
     // Simulate a stale confirmed root that the paused path must pin back to finalized
     fcStore.confirmedRoot = `0x${"12".repeat(32)}`;
     forkchoice.updateTime((genesisSlot + 2) as Slot);
+    forkchoice.runFastConfirmation(headState);
 
     expect(fcStore.confirmedRoot).toBe(finalizedRoot);
     expect(notify).toHaveBeenCalledTimes(2);
@@ -158,11 +160,13 @@ describe("fast confirmation pause/resume", () => {
     forkchoice.pauseFastConfirmation();
 
     forkchoice.updateTime((genesisSlot + 2) as Slot);
+    forkchoice.runFastConfirmation(headState);
     expect(notify).toHaveBeenCalledTimes(2);
     expect(notify).toHaveBeenLastCalledWith({block: finalizedRoot, slot: genesisSlot, currentSlot: genesisSlot + 2});
 
     forkchoice.resumeFastConfirmation();
     forkchoice.updateTime((genesisSlot + 3) as Slot);
+    forkchoice.runFastConfirmation(headState);
     expect(notify).toHaveBeenCalledTimes(3);
     expect(fcStore.confirmedRoot).toBe(finalizedRoot);
   });
@@ -175,7 +179,30 @@ describe("fast confirmation pause/resume", () => {
     });
 
     forkchoice.updateTime((genesisSlot + 2) as Slot);
+    forkchoice.runFastConfirmation(headState);
     expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the rule to runFastConfirmation and passes it the current epoch state", () => {
+    const fcStore = makeFcStore(vi.fn());
+    const forkchoice = new ForkChoice(config, fcStore, makeProtoArr(), validatorCount, null, {
+      fastConfirmation: true,
+    });
+    const currentEpochHeadState = {} as IBeaconStateView;
+    const ruleSpy = vi
+      .spyOn(FastConfirmationRule.prototype, "onSlotStartAfterPastAttestationsApplied")
+      .mockReturnValue({confirmedRoot: finalizedRoot});
+
+    try {
+      forkchoice.updateTime((genesisSlot + 2) as Slot);
+      expect(ruleSpy).not.toHaveBeenCalled();
+
+      forkchoice.runFastConfirmation(currentEpochHeadState);
+      expect(ruleSpy).toHaveBeenCalledTimes(1);
+      expect(ruleSpy.mock.calls[0][1]).toBe(currentEpochHeadState);
+    } finally {
+      ruleSpy.mockRestore();
+    }
   });
 
   it("reverts confirmed root to finalized and emits the event when the rule throws", () => {
@@ -194,6 +221,7 @@ describe("fast confirmation pause/resume", () => {
     try {
       fcStore.confirmedRoot = `0x${"12".repeat(32)}`;
       forkchoice.updateTime((genesisSlot + 2) as Slot);
+      forkchoice.runFastConfirmation(headState);
     } finally {
       spy.mockRestore();
     }
@@ -227,6 +255,7 @@ describe("fast confirmation pause/resume", () => {
 
     try {
       forkchoice.updateTime((genesisSlot + 2) as Slot);
+      forkchoice.runFastConfirmation(headState);
     } finally {
       ruleSpy.mockRestore();
       getBlockSpy.mockRestore();
