@@ -7,6 +7,7 @@ import {
   getXmssBidLeafIndex,
   isActiveBuilder,
   isGasLimitTargetCompatible,
+  isRequestForPubkey,
   isStartSlotOfEpoch,
   isStatePostGloas,
 } from "@lodestar/state-transition";
@@ -422,7 +423,7 @@ async function validateExecutionPayloadBid(
     if (
       requests.builderExits.some(
         (request) =>
-          byteArrayEquals(request.pubkey, builder.pubkey) &&
+          isRequestForPubkey(request.pubkey, builder.pubkey) &&
           byteArrayEquals(request.sourceAddress, builder.executionAddress)
       )
     ) {
