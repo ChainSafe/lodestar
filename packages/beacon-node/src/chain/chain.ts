@@ -1894,7 +1894,6 @@ export class BeaconChain implements IBeaconChain {
   private onClockSlot(slot: Slot): void {
     this.logger.verbose("Clock slot", {slot});
 
-    // updateTime() recomputes the head on epoch-boundary checkpoint pull-up and under fast confirmation
     const prevHead = this.forkChoice.getHead();
     try {
       this.forkChoice.updateTime(slot);
