@@ -20,6 +20,7 @@ pub const buildSlashingsCacheFromStateIfNeeded = @import("./cache/slashings_cach
 pub const EpochCacheImmutableData = @import("./cache/epoch_cache.zig").EpochCacheImmutableData;
 pub const EpochCache = @import("./cache/epoch_cache.zig").EpochCache;
 pub const SyncCommitteeCache = @import("./cache/sync_committee_cache.zig").SyncCommitteeCache;
+pub const SyncCommitteeCacheRc = @import("./cache/sync_committee_cache.zig").SyncCommitteeCacheRc;
 
 pub const committee_indices = @import("./utils/committee_indices.zig");
 pub const PubkeyCache = @import("./cache/pubkey_cache.zig").PubkeyCache;
@@ -126,6 +127,7 @@ pub const DataAvailabilityStatus = state_transition.DataAvailabilityStatus;
 pub const preset = @import("preset").preset;
 const EpochShuffling = @import("./utils/epoch_shuffling.zig");
 pub const calculateShufflingDecisionRoot = EpochShuffling.calculateShufflingDecisionRoot;
+pub const EpochShufflingRc = EpochShuffling.EpochShufflingRc;
 pub const processProposerLookahead = @import("./epoch/process_proposer_lookahead.zig").processProposerLookahead;
 pub const startProposerLookaheadShuffling = @import("./epoch/process_proposer_lookahead.zig").startProposerLookaheadShuffling;
 

@@ -321,7 +321,7 @@
         },
         .beacon_node = .{
             .root_source_file = "src/beacon_node/root.zig",
-            .imports = .{ .consensus_types, .state_transition, .persistent_merkle_tree, .testing_allocators, .metrics, .hex, .time },
+            .imports = .{ .consensus_types, .state_transition, .persistent_merkle_tree, .testing_allocators, .metrics, .hex, .time, .config, .bls, .constants, .preset },
         },
         .fault_io = .{
             .root_source_file = "test/fault_io.zig",
@@ -441,6 +441,12 @@
                 .imports = .{ .state_transition, .fork_types, .consensus_types, .config, .zbench, .persistent_merkle_tree, .download_era_options, .era, .time },
                 .strip = false,
                 .omit_frame_pointer = false,
+            },
+        },
+        .sim_gossip_projection = .{
+            .root_module = .{
+                .root_source_file = "test/sim/gossip_projection_sim.zig",
+                .imports = .{ .state_transition, .fork_types, .consensus_types, .config, .persistent_merkle_tree, .download_era_options, .era, .bls, .beacon_node },
             },
         },
         .bench_process_epoch = .{
