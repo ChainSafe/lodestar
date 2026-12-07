@@ -403,9 +403,11 @@ fn writeHeader(
 fn aesCtr(key: *const [16]u8, iv: *const [16]u8, bytes: []u8) void {
     std.debug.assert(bytes.len <= constants.header_size_max);
     const aes = Aes128.initEnc(key.*);
-    // `bytes` is both source and destination. That is safe because the keystream depends only
-    // on the key and counter, and each position is read before that same position is written.
-    // The "ctr mode" test in std makes the same in-place call.
+    // SAFETY: In-place bytes (`dst == src`) is safe:
+    // `ctr` has no `noalias` requirement, derives the keystream solely from key and counter,
+    // and reads each block/byte before overwriting it.
+    //
+    // See: https://codeberg.org/ziglang/zig/src/commit/be248cc1fdc3cc654f9ec8ba68514bcb93b204fe/lib/std/crypto/modes.zig#L52-L72
     std.crypto.core.modes.ctr(@TypeOf(aes), aes, bytes, bytes, iv.*, .big);
 }
 
