@@ -297,8 +297,8 @@ export function getCoreTopicsAtFork(
     topics.push({type: GossipType.bls_to_execution_change});
   }
 
-  // Any fork after altair included
-  if (ForkSeq[fork] >= ForkSeq.altair) {
+  // Any fork after altair included, except pq, which removes sync committees and the light client protocol
+  if (ForkSeq[fork] >= ForkSeq.altair && fork !== ForkName.pq) {
     topics.push({type: GossipType.sync_committee_contribution_and_proof});
     if (!opts.disableLightClientServer) {
       topics.push({type: GossipType.light_client_optimistic_update});
@@ -310,7 +310,7 @@ export function getCoreTopicsAtFork(
     for (let subnet = 0; subnet < ATTESTATION_SUBNET_COUNT; subnet++) {
       topics.push({type: GossipType.beacon_attestation, subnet});
     }
-    if (ForkSeq[fork] >= ForkSeq.altair) {
+    if (ForkSeq[fork] >= ForkSeq.altair && fork !== ForkName.pq) {
       for (let subnet = 0; subnet < SYNC_COMMITTEE_SUBNET_COUNT; subnet++) {
         topics.push({type: GossipType.sync_committee, subnet});
       }

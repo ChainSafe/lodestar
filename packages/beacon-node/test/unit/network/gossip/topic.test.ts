@@ -540,4 +540,54 @@ describe("network / gossip / topic", () => {
       );
     });
   });
+
+  describe("getCoreTopicsAtFork at pq", () => {
+    const pqConfig = createBeaconConfig(
+      {
+        ...chainConfig,
+        ALTAIR_FORK_EPOCH: 1,
+        BELLATRIX_FORK_EPOCH: 2,
+        CAPELLA_FORK_EPOCH: 3,
+        DENEB_FORK_EPOCH: 4,
+        ELECTRA_FORK_EPOCH: 5,
+        FULU_FORK_EPOCH: 6,
+        GLOAS_FORK_EPOCH: 7,
+        PQ_FORK_EPOCH: 8,
+      },
+      ZERO_HASH
+    );
+    const nodeId = computeNodeId(getValidPeerId());
+    const networkConfig: NetworkConfig = {
+      nodeId,
+      config: pqConfig,
+      custodyConfig: new CustodyConfig({nodeId, config: pqConfig}),
+    };
+    // pq removes sync committees and with them the light client protocol
+    const removedAtPq = [
+      GossipType.sync_committee_contribution_and_proof,
+      GossipType.sync_committee,
+      GossipType.light_client_optimistic_update,
+      GossipType.light_client_finality_update,
+    ];
+
+    it("subscribes to no sync committee or light client topic", () => {
+      const types = getCoreTopicsAtFork(networkConfig, ForkName.pq, {
+        subscribeAllSubnets: true,
+        disableLightClientServer: false,
+      }).map((topic) => topic.type);
+      for (const type of removedAtPq) {
+        expect(types, `pq still subscribes to ${type}`).not.toContain(type);
+      }
+    });
+
+    it("still subscribes to them at gloas", () => {
+      const types = getCoreTopicsAtFork(networkConfig, ForkName.gloas, {
+        subscribeAllSubnets: true,
+        disableLightClientServer: false,
+      }).map((topic) => topic.type);
+      for (const type of removedAtPq) {
+        expect(types, `gloas no longer subscribes to ${type}`).toContain(type);
+      }
+    });
+  });
 });

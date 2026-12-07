@@ -1,5 +1,5 @@
 import {BeaconConfig, ForkBoundary} from "@lodestar/config";
-import {SYNC_COMMITTEE_SUBNET_COUNT} from "@lodestar/params";
+import {ForkName, SYNC_COMMITTEE_SUBNET_COUNT} from "@lodestar/params";
 import {computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {Epoch, ssz} from "@lodestar/types";
 import {Logger} from "@lodestar/utils";
@@ -72,6 +72,7 @@ export class SyncnetsService implements SubnetsService {
 
   /** Call ONLY ONCE: Two epoch before the fork, re-subscribe all existing random subscriptions to the new fork  */
   subscribeSubnetsNextBoundary(boundary: ForkBoundary): void {
+    if (!hasSyncCommittees(boundary)) return;
     this.logger.info("Subscribing to random attnets for next fork boundary", boundary);
     for (const subnet of this.subscriptionsCommittee.getAll()) {
       this.gossip.subscribeTopic({type: GossipType.sync_committee, boundary, subnet});
@@ -116,7 +117,7 @@ export class SyncnetsService implements SubnetsService {
 
   /** Tigger a gossip subcription only if not already subscribed */
   private subscribeToSubnets(subnets: number[]): void {
-    const boundaries = getActiveForkBoundaries(this.config, this.clock.currentEpoch);
+    const boundaries = getActiveForkBoundaries(this.config, this.clock.currentEpoch).filter(hasSyncCommittees);
     for (const subnet of subnets) {
       if (!this.subscriptionsCommittee.has(subnet)) {
         for (const boundary of boundaries) {
@@ -129,7 +130,7 @@ export class SyncnetsService implements SubnetsService {
 
   /** Trigger a gossip un-subscrition only if no-one is still subscribed */
   private unsubscribeSubnets(subnets: number[]): void {
-    const boundaries = getActiveForkBoundaries(this.config, this.clock.currentEpoch);
+    const boundaries = getActiveForkBoundaries(this.config, this.clock.currentEpoch).filter(hasSyncCommittees);
     for (const subnet of subnets) {
       // No need to check if active in subscriptionsCommittee since we only have a single SubnetMap
       if (!this.opts?.subscribeAllSubnets) {
@@ -144,4 +145,9 @@ export class SyncnetsService implements SubnetsService {
   private onScrapeLodestarMetrics(metrics: NetworkCoreMetrics): void {
     metrics.syncnetsService.subscriptionsCommittee.set(this.subscriptionsCommittee.size);
   }
+}
+
+/** pq removes sync committees, so no sync committee subnet exists from its boundary on */
+function hasSyncCommittees(boundary: ForkBoundary): boolean {
+  return boundary.fork !== ForkName.pq;
 }

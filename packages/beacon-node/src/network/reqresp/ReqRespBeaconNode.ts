@@ -248,7 +248,8 @@ export class ReqRespBeaconNode extends ReqResp {
       );
     }
 
-    if (ForkSeq[fork] >= ForkSeq.altair && !this.disableLightClientServer) {
+    // pq removes sync committees and with them the light client protocol
+    if (ForkSeq[fork] >= ForkSeq.altair && fork !== ForkName.pq && !this.disableLightClientServer) {
       // Should be okay to enable before altair, but for consistency only enable afterwards
       protocolsAtFork.push(
         [protocols.LightClientBootstrap(fork, this.config), this.getHandler(ReqRespMethod.LightClientBootstrap)],
