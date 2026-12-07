@@ -54,6 +54,7 @@ describe("NativeForkChoice isDescendant", () => {
     const state = {
       currentJustifiedCheckpoint: jCheckpoint,
       finalizedCheckpoint: jCheckpoint,
+      computeUnrealizedCheckpoints: () => ({justifiedCheckpoint: jCheckpoint, finalizedCheckpoint: jCheckpoint}),
       getBlockRootAtSlot: () => jRoot,
       validatorCount: VALIDATOR_COUNT,
     } as unknown as IBeaconStateView;
