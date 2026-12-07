@@ -4,6 +4,8 @@ import {DataAvailabilityStatus, computeEpochAtSlot, computeStartSlotAtEpoch} fro
 import {Epoch, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
 import {bitCount, toRootHex} from "@lodestar/utils";
 import {ForkChoiceError, ForkChoiceErrorCode} from "../forkChoice/errors.js";
+import {ForkChoiceSnapshotError, ForkChoiceSnapshotErrorCode} from "../snapshot/codec.js";
+import {ForkChoiceSnapshot, PtcVotesSnapshot} from "../snapshot/types.js";
 import {ExecutionStatusTransition, ProtoArrayError, ProtoArrayErrorCode} from "./errors.js";
 import {
   ExecutionStatus,
@@ -164,6 +166,101 @@ export class ProtoArray {
     );
 
     return protoArray;
+  }
+
+  /**
+   * Rebuild a proto array from `toSnapshot()` output. Weights and best child links start empty, the next
+   * `applyScoreChanges()` recomputes them for every node.
+   */
+  static fromSnapshot(
+    snapshot: Pick<ForkChoiceSnapshot, "nodes" | "ptcVotes">,
+    checkpoints: {justifiedEpoch: Epoch; justifiedRoot: RootHex; finalizedEpoch: Epoch; finalizedRoot: RootHex}
+  ): ProtoArray {
+    const protoArray = new ProtoArray({pruneThreshold: DEFAULT_PRUNE_THRESHOLD, ...checkpoints});
+    const gloasVariants = new Map<RootHex, (number | undefined)[]>();
+
+    for (let i = 0; i < snapshot.nodes.length; i++) {
+      const node = snapshot.nodes[i];
+      if (node.parent !== undefined) {
+        // A PENDING or pre-Gloas node hangs off its parent block, an EMPTY or FULL node off its own PENDING node
+        const isPayloadVariant = isGloasBlock(node) && node.payloadStatus !== PayloadStatus.PENDING;
+        const expectedParentRoot = isPayloadVariant ? node.blockRoot : node.parentRoot;
+        if (node.parent >= i || protoArray.nodes[node.parent].blockRoot !== expectedParentRoot) {
+          throw malformedSnapshot(`node ${i} has an inconsistent parent ${node.parent}`);
+        }
+      }
+
+      // A late payload variant whose PENDING node was pruned stays in the array, unreachable and unindexed
+      const isPrunedPayloadVariant =
+        node.parent === undefined && isGloasBlock(node) && node.payloadStatus !== PayloadStatus.PENDING;
+      if (isGloasBlock(node) && !isPrunedPayloadVariant) {
+        let variants = gloasVariants.get(node.blockRoot);
+        if (variants === undefined) {
+          variants = [];
+          gloasVariants.set(node.blockRoot, variants);
+        }
+        if (variants[node.payloadStatus] !== undefined) {
+          throw malformedSnapshot(`duplicate ${node.payloadStatus} node ${node.blockRoot}`);
+        }
+        variants[node.payloadStatus] = i;
+      } else if (!isGloasBlock(node)) {
+        if (node.payloadStatus !== PayloadStatus.FULL || protoArray.indices.has(node.blockRoot)) {
+          throw malformedSnapshot(`duplicate or non FULL pre-Gloas node ${node.blockRoot}`);
+        }
+        protoArray.indices.set(node.blockRoot, i);
+      }
+
+      protoArray.nodes.push({
+        ...node,
+        weight: 0n,
+        attestationScore: 0n,
+        bestChild: undefined,
+        bestDescendant: undefined,
+      });
+    }
+
+    for (const [blockRoot, variants] of gloasVariants) {
+      const pending = variants[PayloadStatus.PENDING];
+      const empty = variants[PayloadStatus.EMPTY];
+      const full = variants[PayloadStatus.FULL];
+      if (pending === undefined || empty === undefined || protoArray.indices.has(blockRoot)) {
+        throw malformedSnapshot(`Gloas block ${blockRoot} without PENDING and EMPTY nodes`);
+      }
+      protoArray.indices.set(blockRoot, full === undefined ? [pending, empty] : [pending, empty, full]);
+    }
+
+    const ptcBytes = Math.ceil(PTC_SIZE / 8);
+    for (const {blockRoot, timeliness, dataAvailability, attested} of snapshot.ptcVotes) {
+      if (!Array.isArray(protoArray.indices.get(blockRoot))) {
+        throw malformedSnapshot(`PTC votes for unknown Gloas block ${blockRoot}`);
+      }
+      if (timeliness.length !== ptcBytes || dataAvailability.length !== ptcBytes || attested.length !== ptcBytes) {
+        throw malformedSnapshot(`PTC votes of ${blockRoot} do not match PTC_SIZE ${PTC_SIZE}`);
+      }
+      protoArray.payloadTimelinessVotes.set(blockRoot, new BitArray(timeliness.slice(), PTC_SIZE));
+      protoArray.payloadDataAvailabilityVotes.set(blockRoot, new BitArray(dataAvailability.slice(), PTC_SIZE));
+      protoArray.ptcAttested.set(blockRoot, new BitArray(attested.slice(), PTC_SIZE));
+    }
+
+    return protoArray;
+  }
+
+  /** Nodes and PTC votes needed by `fromSnapshot()`, copied so that later updates do not leak in */
+  toSnapshot(): Pick<ForkChoiceSnapshot, "nodes" | "ptcVotes"> {
+    const nodes = this.nodes.map((node) => ({...node}));
+    const ptcVotes: PtcVotesSnapshot[] = [];
+    for (const [blockRoot, attested] of this.ptcAttested) {
+      const timeliness = this.payloadTimelinessVotes.get(blockRoot);
+      const dataAvailability = this.payloadDataAvailabilityVotes.get(blockRoot);
+      if (timeliness === undefined || dataAvailability === undefined) continue;
+      ptcVotes.push({
+        blockRoot,
+        timeliness: timeliness.uint8Array.slice(),
+        dataAvailability: dataAvailability.uint8Array.slice(),
+        attested: attested.uint8Array.slice(),
+      });
+    }
+    return {nodes, ptcVotes};
   }
 
   /**
@@ -2340,4 +2437,8 @@ export class ProtoArray {
     }
     return result;
   }
+}
+
+function malformedSnapshot(reason: string): ForkChoiceSnapshotError {
+  return new ForkChoiceSnapshotError({code: ForkChoiceSnapshotErrorCode.MALFORMED, reason});
 }

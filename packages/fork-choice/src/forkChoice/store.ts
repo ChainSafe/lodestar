@@ -1,6 +1,7 @@
 import {EffectiveBalanceIncrements, IBeaconStateView} from "@lodestar/state-transition";
 import {RootHex, Slot, ValidatorIndex, phase0} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
+import {ForkChoiceSnapshot} from "../snapshot/types.js";
 import {ForkChoiceStateGetter, IFastConfirmationStore} from "./fastConfirmation/types.js";
 import {CheckpointWithBalance, CheckpointWithTotalBalance, PtcQuorumEvent} from "./interface.js";
 
@@ -117,6 +118,28 @@ export class ForkChoiceStore implements IForkChoiceStore {
     this.previousEpochGreatestUnrealizedBalances = finalizedBalances;
     this.previousSlotHead = anchorRoot;
     this.currentSlotHead = anchorRoot;
+  }
+
+  /** Store restored from a fork choice snapshot, without firing justified or finalized events */
+  static fromSnapshot(
+    snapshot: ForkChoiceSnapshot,
+    justifiedBalancesGetter: JustifiedBalancesGetter,
+    stateGetter: ForkChoiceStateGetter,
+    events?: ConstructorParameters<typeof ForkChoiceStore>[6]
+  ): ForkChoiceStore {
+    const store = new ForkChoiceStore(
+      snapshot.currentSlot,
+      snapshot.justified.checkpoint,
+      snapshot.finalized,
+      snapshot.justified.balances,
+      justifiedBalancesGetter,
+      stateGetter,
+      events
+    );
+    store.unrealizedJustified = snapshot.unrealizedJustified;
+    store.unrealizedFinalizedCheckpoint = snapshot.unrealizedFinalized;
+    store.equivocatingIndices = new Set(snapshot.equivocatingIndices);
+    return store;
   }
 
   get justified(): CheckpointWithTotalBalance {
