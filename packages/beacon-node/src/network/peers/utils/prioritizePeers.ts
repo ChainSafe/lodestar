@@ -207,6 +207,18 @@ export function prioritizePeers(
 
   const outboundPeersTarget = Math.round(outboundPeersRatio * targetPeers);
 
+  let peersToDisconnectCount = 0;
+  if (connectedPeerCount > targetPeers) {
+    peersToDisconnectCount = pruneExcessPeers(
+      connectedPeers,
+      dutiesByPeer,
+      activeAttnets,
+      peersToDisconnect,
+      outboundPeerCount,
+      opts
+    );
+  }
+
   if (connectedPeerCount < targetPeers) {
     // Need more peers.
     // Instead of attempting to connect the exact amount necessary this will overshoot a little since the success
@@ -219,12 +231,10 @@ export function prioritizePeers(
     );
   } else if (outboundPeerCount < outboundPeersTarget) {
     // Inbound peers alone can keep us at target peers. The target uses targetPeers instead of the connected peer count
-    // so it never exceeds the outbound peers kept by pruneExcessPeers
-    peersToConnect = Math.min(outboundPeersTarget - outboundPeerCount, maxPeers - targetPeers);
-  }
-
-  if (connectedPeerCount > targetPeers) {
-    pruneExcessPeers(connectedPeers, dutiesByPeer, activeAttnets, peersToDisconnect, outboundPeerCount, opts);
+    // so it never exceeds the outbound peers kept by pruneExcessPeers. Bound by free slots plus peers selected for
+    // pruning so we do not dial past maxPeers when excess peers cannot be pruned (e.g. direct peers).
+    const dialBudget = Math.max(0, maxPeers - (connectedPeerCount - peersToDisconnectCount));
+    peersToConnect = Math.min(outboundPeersTarget - outboundPeerCount, dialBudget);
   }
 
   return {
@@ -355,7 +365,7 @@ function pruneExcessPeers(
   peersToDisconnect: MapDef<ExcessPeerDisconnectReason, PeerId[]>,
   outboundPeers: number,
   opts: PrioritizePeersOpts
-): void {
+): number {
   const {targetPeers, targetSubnetPeers = TARGET_SUBNET_PEERS, outboundPeersRatio = OUTBOUND_PEERS_RATIO} = opts;
   const connectedPeerCount = connectedPeers.length;
   const outboundPeersTarget = Math.round(outboundPeersRatio * connectedPeerCount);
@@ -518,6 +528,8 @@ function pruneExcessPeers(
 
     peersToDisconnect.set(ExcessPeerDisconnectReason.FIND_BETTER_PEERS, remainingPeersToDisconnect);
   }
+
+  return peersToDisconnectCount;
 }
 
 /**

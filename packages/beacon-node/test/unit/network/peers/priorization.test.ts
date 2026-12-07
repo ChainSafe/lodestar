@@ -760,9 +760,34 @@ describe("network / peers / priorization", async () => {
     {name: "dials missing outbound peers above target peers", inbound: 5, outbound: 0, maxPeers: 8, peersToConnect: 2},
     {name: "dials outbound peers only up to maxPeers", inbound: 4, outbound: 0, maxPeers: 5, peersToConnect: 1},
     {name: "does not dial with enough outbound peers", inbound: 2, outbound: 2, maxPeers: 8, peersToConnect: 0},
-  ])("$name", ({inbound, outbound, maxPeers, peersToConnect}) => {
+    {
+      name: "does not dial when at maxPeers with unprunable direct peers",
+      inbound: 5,
+      outbound: 0,
+      direct: 5,
+      maxPeers: 5,
+      peersToConnect: 0,
+    },
+    {
+      name: "dials only up to peers selected for pruning when at maxPeers",
+      inbound: 5,
+      outbound: 0,
+      direct: 4,
+      maxPeers: 5,
+      peersToConnect: 1,
+    },
+    {
+      name: "dials only up to free slots when excess direct peers cannot be pruned",
+      inbound: 5,
+      outbound: 0,
+      direct: 5,
+      maxPeers: 6,
+      peersToConnect: 1,
+    },
+  ])("$name", ({inbound, outbound, direct = 0, maxPeers, peersToConnect}) => {
     const connectedPeers = peers.slice(0, inbound + outbound).map((id, i) => ({
       id,
+      direct: i < direct,
       direction: i < inbound ? ("inbound" as const) : ("outbound" as const),
       status,
       attnets: getAttnets([i]),
