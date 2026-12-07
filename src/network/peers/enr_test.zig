@@ -59,13 +59,13 @@ test "peer ENR mapped IPv6 projection preserves signed content and IPv4 fallback
         .{ .key = "udp", .value = .{ .uint = local.udp.? } },
         .{ .key = "udp6", .value = .{ .uint = local.udp6.? } },
     };
-    const record = try d.identity.enr.Record.createFields(&key, 7, &fields);
+    const record = try d.identity.enr.Record.initFieldsTrusted(&key, 7, &fields);
     const candidate = try adapter.decode(&record, &context);
     try std.testing.expectEqual(@as(u8, 1), candidate.address_count);
     try std.testing.expectEqualDeep(types.Address{ .ip4 = .{ .octets = local.ip4.?, .port = local.quic.? } }, candidate.addresses[0]);
     try std.testing.expectEqual(try record.contentHash(), candidate.hints.record_hash);
     try std.testing.expectEqualSlices(u8, &mapped, (try record.fieldBytes("ip6")).?);
-    const no_fallback = try d.identity.enr.Record.createFields(&key, 7, &(fields[0..2].* ++ fields[3..].*));
+    const no_fallback = try d.identity.enr.Record.initFieldsTrusted(&key, 7, &(fields[0..2].* ++ fields[3..].*));
     try std.testing.expectEqual(@as(u8, 0), (try adapter.decode(&no_fallback, &context)).address_count);
 }
 

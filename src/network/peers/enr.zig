@@ -128,7 +128,7 @@ pub fn build(key: *const d.identity.crypto.KeyPair, sequence: u64, local: *const
     if (local.syncnets) |*value| append(&fields, &count, "syncnets", .{ .bytes = std.mem.asBytes(value) });
     if (local.udp) |value| append(&fields, &count, "udp", .{ .uint = value });
     if (local.udp6) |value| append(&fields, &count, "udp6", .{ .uint = value });
-    const record = try Record.createFields(key, sequence, fields[0..count]);
+    const record = try Record.initFieldsTrusted(key, sequence, fields[0..count]);
     _ = try decode(&record, context);
     return record;
 }
