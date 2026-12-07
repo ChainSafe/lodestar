@@ -49,7 +49,7 @@ pub fn decode(record: *const Record, context: *const types.ForkContext) Error!Ca
         .node_id = record.node_id,
         .hints = .{
             .sequence = record.sequence,
-            .record_hash = try record.contentHash(),
+            .record_hash = record.contentHash(),
             .fork = .{ .digest = eth2[0..4].*, .next_version = eth2[4..8].*, .next_epoch = std.mem.readInt(u64, eth2[8..16], .little) },
             .next_fork_digest = try fixed(record, "nfd", 4),
             .attnets = try fixed(record, "attnets", 8),
