@@ -33,12 +33,7 @@ function createNative() {
       epoch: 0,
       previousVersion: gloasConfig.GLOAS_FORK_VERSION,
     },
-    latestExecutionPayloadBid: {
-      ...gloas.latestExecutionPayloadBid,
-      inclusionListBits: ssz.heze.ExecutionPayloadBid.defaultValue().inclusionListBits,
-    },
   };
-  value.latestExecutionPayloadBid.inclusionListBits.set(15, true);
   const bytes = HEZE_STATE.serialize(value);
   pubkeyCache.ensureCapacity(value.validators.length);
   const config = new bindings.BeaconConfig({...gloasConfig, HEZE_FORK_EPOCH: 0}, value.genesisValidatorsRoot);
@@ -46,7 +41,7 @@ function createNative() {
 }
 
 describe("Heze native state view", () => {
-  it("preserves updated SSZ bytes, roots, bid bits and Gloas helpers", () => {
+  it("preserves updated SSZ bytes, roots, bid and Gloas helpers", () => {
     const {value, bytes, state} = createNative();
     try {
       expect(state.forkName).toBe("heze");
@@ -73,21 +68,6 @@ describe("Heze native state view", () => {
       } finally {
         cloned.release();
       }
-    } finally {
-      state.release();
-    }
-  });
-
-  it("selects inclusion list committees from the cached shuffling", () => {
-    const {value, state} = createNative();
-    try {
-      const shuffling = state.getShufflingAtEpoch(state.epoch);
-      const slotsPerEpoch = value.builderPendingPayments.length / 2;
-      const members = shuffling.committees[state.slot % slotsPerEpoch].flatMap((committee) => Array.from(committee));
-      const expected = Array.from({length: 16}, (_, index) => members[index % members.length] ?? 0);
-      expect(Array.from(state.getInclusionListCommittee(state.slot))).toEqual(expected);
-      expect(() => state.getInclusionListCommittee(-1)).toThrow("InvalidSlot");
-      expect(() => state.getInclusionListCommittee(state.slot + 4 * slotsPerEpoch)).toThrow("ShufflingNotAvailable");
     } finally {
       state.release();
     }

@@ -78,8 +78,6 @@ export type ChainConfig = {
   PAYLOAD_ATTESTATION_DUE_BPS: number;
   PAYLOAD_DUE_BPS: number;
 
-  INCLUSION_LIST_DUE_BPS: number;
-
   // Validator cycle
   INACTIVITY_SCORE_BIAS: number;
   INACTIVITY_SCORE_RECOVERY_RATE: number;
@@ -142,11 +140,6 @@ export type ChainConfig = {
 
   // Gas Limit Scheduling
   GAS_LIMIT_SCHEDULE: GasLimitSchedule;
-
-  // HEZE
-  MAX_REQUEST_INCLUSION_LIST: number;
-  MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS: number;
-  MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST: number;
 
   // Fast Confirmation Rule
   CONFIRMATION_BYZANTINE_THRESHOLD: number;
@@ -215,8 +208,6 @@ export const chainConfigTypes: SpecTypes<ChainConfig> = {
   PAYLOAD_ATTESTATION_DUE_BPS: "number",
   PAYLOAD_DUE_BPS: "number",
 
-  INCLUSION_LIST_DUE_BPS: "number",
-
   // Validator cycle
   INACTIVITY_SCORE_BIAS: "number",
   INACTIVITY_SCORE_RECOVERY_RATE: "number",
@@ -269,11 +260,6 @@ export const chainConfigTypes: SpecTypes<ChainConfig> = {
   CUSTODY_REQUIREMENT: "number",
   VALIDATOR_CUSTODY_REQUIREMENT: "number",
   BALANCE_PER_ADDITIONAL_CUSTODY_GROUP: "number",
-
-  // HEZE
-  MAX_REQUEST_INCLUSION_LIST: "number",
-  MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS: "number",
-  MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST: "number",
 
   // Gloas
   MAX_REQUEST_PAYLOADS: "number",
