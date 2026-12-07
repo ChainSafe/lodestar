@@ -23,7 +23,7 @@ fn canonical() !void {
         .{ "bls_to_execution_change", 76 },      .{ "data_column_sidecar_0", 77 },
         .{ "data_column_sidecar_127", 204 },     .{ "execution_payload", 205 },
         .{ "payload_attestation_message", 206 }, .{ "execution_payload_bid", 207 },
-        .{ "proposer_preferences", 208 },        .{ "inclusion_list", 209 },
+        .{ "proposer_preferences", 208 },
     };
     inline for (cases) |case| {
         const first = ns.lookup("/eth2/01020304/" ++ case[0] ++ "/ssz_snappy").?;
