@@ -34,5 +34,5 @@ pub fn changedRecord(name: []const u8, replacement: ?d.identity.enr.Field.Value)
         fields[count] = .{ .key = name, .value = replacement.? };
         count += 1;
     }
-    return d.identity.enr.Record.createFields(&key, 8, fields[0..count]);
+    return d.identity.enr.Record.initFieldsTrusted(&key, 8, fields[0..count]);
 }
