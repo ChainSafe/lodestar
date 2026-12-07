@@ -403,6 +403,9 @@ fn writeHeader(
 fn aesCtr(key: *const [16]u8, iv: *const [16]u8, bytes: []u8) void {
     std.debug.assert(bytes.len <= constants.header_size_max);
     const aes = Aes128.initEnc(key.*);
+    // `bytes` is both source and destination. That is safe because the keystream depends only
+    // on the key and counter, and each position is read before that same position is written.
+    // The "ctr mode" test in std makes the same in-place call.
     std.crypto.core.modes.ctr(@TypeOf(aes), aes, bytes, bytes, iv.*, .big);
 }
 
