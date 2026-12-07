@@ -14,8 +14,6 @@ const bigint_fields = .{
     .{ ct.gloas.ExecutionPayload, "excess_blob_gas" },
     .{ ct.gloas.ExecutionPayloadBid, "gas_limit" },
     .{ ct.gloas.ExecutionPayloadBid, "execution_payment" },
-    .{ ct.heze.ExecutionPayloadBid, "gas_limit" },
-    .{ ct.heze.ExecutionPayloadBid, "execution_payment" },
     .{ ct.electra.BeaconState, "deposit_requests_start_index" },
     .{ ct.electra.BeaconState, "deposit_balance_to_consume" },
     .{ ct.electra.BeaconState, "exit_balance_to_consume" },

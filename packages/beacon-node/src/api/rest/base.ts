@@ -7,7 +7,7 @@ import {NUMBER_OF_COLUMNS} from "@lodestar/params";
 import {ErrorAborted, Gauge, Histogram, Logger} from "@lodestar/utils";
 import {GossipActionError} from "../../chain/errors/gossipValidation.js";
 import {isLocalhostIP} from "../../util/ip.js";
-import {ApiError, FailureList, IndexedError, NodeIsSyncing} from "../impl/errors.js";
+import {ApiError, FailureList, IndexedError, NodeIsSyncing, ServiceNotReady} from "../impl/errors.js";
 import {HttpActiveSocketsTracker, SocketMetrics} from "./activeSockets.js";
 
 export type RestApiServerOpts = {
@@ -178,7 +178,9 @@ export class RestApiServer {
 
       const operationId = getOperationId(req);
 
-      if (
+      if (err instanceof ServiceNotReady) {
+        this.logger.debug(`Req ${req.id} ${operationId} failed`, {reason: err.message});
+      } else if (
         err instanceof ApiError ||
         err instanceof GossipActionError ||
         [INVALID_MEDIA_TYPE_CODE, SCHEMA_VALIDATION_ERROR_CODE].includes(err.code)

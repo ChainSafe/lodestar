@@ -102,8 +102,12 @@ pub fn TestCaseUtils(comptime fork: ForkSeq) type {
         }
 
         pub fn loadPreState(allocator: Allocator, pool: *Node.Pool, dir: std.Io.Dir) !TestCachedBeaconState {
+            return loadCachedState(allocator, pool, dir, "pre.ssz_snappy");
+        }
+
+        pub fn loadCachedState(allocator: Allocator, pool: *Node.Pool, dir: std.Io.Dir, file_name: []const u8) !TestCachedBeaconState {
             var pre_state = ForkTypes.BeaconState.default_value;
-            try loadSszSnappyValue(ForkTypes.BeaconState, allocator, dir, "pre.ssz_snappy", &pre_state);
+            try loadSszSnappyValue(ForkTypes.BeaconState, allocator, dir, file_name, &pre_state);
             defer ForkTypes.BeaconState.value.deinit(allocator, &pre_state);
 
             const pre_state_all_forks = try allocator.create(AnyBeaconState);
@@ -357,6 +361,21 @@ pub fn expectConsensusInvalid(err: anyerror) !void {
         => return err,
         else => {},
     }
+}
+
+pub fn expectConsensusDiagnostic(err: anyerror, diagnostics: *const state_transition.Diagnostics) !void {
+    try expectConsensusInvalid(err);
+    if (diagnostics.detail == null) {
+        std.debug.print("Missing STF diagnostic for {s}\n", .{@errorName(err)});
+        return error.MissingTransitionDiagnostic;
+    }
+    var buffer: [state_transition.Diagnostics.max_message_len]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try diagnostics.write(err, &writer);
+    const message = writer.buffered();
+    const code = @errorName(err);
+    try std.testing.expect(message.len > code.len + 1 and message[code.len] == ' ');
+    try std.testing.expectEqualStrings(code, message[0..code.len]);
 }
 
 pub fn loadBlsSetting(allocator: Allocator, dir: std.Io.Dir) !BlsSetting {

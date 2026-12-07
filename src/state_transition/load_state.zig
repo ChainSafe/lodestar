@@ -1,3 +1,4 @@
+const Diagnostics = @import("diagnostics.zig").Diagnostics;
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -36,12 +37,15 @@ pub fn loadState(
     seed_state: *AnyBeaconState,
     state_bytes: []const u8,
     seed_validators_bytes: ?[]const u8,
+    diag: ?*Diagnostics,
 ) !MigrateStateOutput {
-    const fork = try ssz_bytes.getForkFromStateBytes(config, state_bytes);
+    if (diag) |d| d.* = .{};
+    errdefer Diagnostics.fallback(diag, "operation=load_state seed_fork={s} bytes={d}", .{ @tagName(seed_state.forkSeq()), state_bytes.len });
+    const fork = try ssz_bytes.getForkFromStateBytes(config, state_bytes, diag);
     const pool = seed_state.nodePool();
 
     return switch (fork) {
-        inline else => |f| try loadStateForFork(allocator, pool, f, seed_state, ForkTypes(f).BeaconState, state_bytes, seed_validators_bytes),
+        inline else => |f| try loadStateForFork(allocator, pool, f, seed_state, ForkTypes(f).BeaconState, state_bytes, seed_validators_bytes, diag),
     };
 }
 
@@ -66,10 +70,11 @@ fn deserializeBeaconStateTreeViewWithSeedOverrides(
     state_bytes: []const u8,
     ranges: *const [StateST.fields.len][2]usize,
     seed_validators_node: Node.Id,
+    diag: ?*Diagnostics,
 ) !*StateST.TreeView {
     if (comptime @hasField(StateST.Type, "inactivity_scores")) {
         if (canReuseField(seed_state, StateST, "inactivity_scores")) {
-            const scores_node = try inactivityScoresNodeId(seed_state);
+            const scores_node = try inactivityScoresNodeId(seed_state, diag);
             return try ssz_container.deserializeContainerOverrideFieldsWithRanges(
                 allocator,
                 pool,
@@ -99,7 +104,9 @@ fn loadStateForFork(
     comptime StateST: type,
     state_bytes: []const u8,
     seed_validators_bytes: ?[]const u8,
+    diag: ?*Diagnostics,
 ) !MigrateStateOutput {
+    errdefer Diagnostics.fallback(diag, "operation=load_state fork={s} bytes={d}", .{ @tagName(out_fork), state_bytes.len });
     const ranges = try StateST.bytes.fieldRanges(state_bytes);
 
     const validators_field_index = comptime StateST.getFieldIndex("validators");
@@ -110,7 +117,7 @@ fn loadStateForFork(
     if (!canReuseField(seed_state, StateST, "validators")) {
         const migrated_view = try StateST.TreeView.fromBytes(allocator, pool, state_bytes);
         errdefer migrated_view.deinit();
-        const modified = try findModifiedAndAppendedValidators(allocator, seed_state, new_validators_bytes, seed_validators_bytes);
+        const modified = try findModifiedAndAppendedValidators(allocator, seed_state, new_validators_bytes, seed_validators_bytes, diag);
         return .{ .state = @unionInit(AnyBeaconState, @tagName(out_fork), migrated_view), .modified_validators = modified };
     }
 
@@ -124,10 +131,11 @@ fn loadStateForFork(
         state_bytes,
         &ranges,
         seed_validators_node,
+        diag,
     );
     errdefer migrated_view.deinit();
 
-    const modified_validators = try loadValidators(allocator, StateST, migrated_view, pool, seed_validators_node, new_validators_bytes, seed_validators_bytes);
+    const modified_validators = try loadValidators(allocator, StateST, migrated_view, pool, seed_validators_node, new_validators_bytes, seed_validators_bytes, diag);
     errdefer allocator.free(modified_validators);
 
     if (comptime @hasField(StateST.Type, "inactivity_scores")) {
@@ -135,8 +143,8 @@ fn loadStateForFork(
             const scores_field_index = comptime StateST.getFieldIndex("inactivity_scores");
             const scores_range = ranges[scores_field_index];
             const inactivity_scores_bytes = state_bytes[scores_range[0]..scores_range[1]];
-            const seed_scores_node = try inactivityScoresNodeId(seed_state);
-            try loadInactivityScores(allocator, StateST, migrated_view, pool, seed_scores_node, inactivity_scores_bytes);
+            const seed_scores_node = try inactivityScoresNodeId(seed_state, diag);
+            try loadInactivityScores(allocator, StateST, migrated_view, pool, seed_scores_node, inactivity_scores_bytes, diag);
         }
     }
 
@@ -157,8 +165,14 @@ fn loadInactivityScores(
     pool: *Node.Pool,
     seed_scores_node: Node.Id,
     inactivity_scores_bytes: []const u8,
+    diag: ?*Diagnostics,
 ) !void {
-    if (inactivity_scores_bytes.len % INACTIVITY_SCORE_SIZE != 0) return error.InvalidSize;
+    if (inactivity_scores_bytes.len % INACTIVITY_SCORE_SIZE != 0) try Diagnostics.fail(
+        diag,
+        error.InvalidSize,
+        "field=inactivity_scores element_size={d} bytes={d}",
+        .{ INACTIVITY_SCORE_SIZE, inactivity_scores_bytes.len },
+    );
 
     const Scores = StateST.getFieldType("inactivity_scores");
     const seed_scores = try Scores.TreeView.init(allocator, pool, seed_scores_node);
@@ -207,10 +221,21 @@ fn loadValidators(
     seed_validators_node: Node.Id,
     new_validators_bytes: []const u8,
     seed_state_validators_bytes: ?[]const u8,
+    diag: ?*Diagnostics,
 ) ![]ValidatorIndex {
-    if (new_validators_bytes.len % types.phase0.Validator.fixed_size != 0) return error.InvalidSize;
+    if (new_validators_bytes.len % types.phase0.Validator.fixed_size != 0) try Diagnostics.fail(
+        diag,
+        error.InvalidSize,
+        "field=validators element_size={d} bytes={d}",
+        .{ types.phase0.Validator.fixed_size, new_validators_bytes.len },
+    );
     if (seed_state_validators_bytes) |bytes| {
-        if (bytes.len % types.phase0.Validator.fixed_size != 0) return error.InvalidSize;
+        if (bytes.len % types.phase0.Validator.fixed_size != 0) try Diagnostics.fail(
+            diag,
+            error.InvalidSize,
+            "field=seed_validators element_size={d} bytes={d}",
+            .{ types.phase0.Validator.fixed_size, bytes.len },
+        );
     }
 
     const Validators = StateST.getFieldType("validators");
@@ -221,7 +246,12 @@ fn loadValidators(
     const new_count = new_validators_bytes.len / types.phase0.Validator.fixed_size;
     const min_count = @min(seed_count, new_count);
     if (seed_state_validators_bytes) |bytes| {
-        if (bytes.len / types.phase0.Validator.fixed_size < min_count) return error.InvalidSize;
+        if (bytes.len / types.phase0.Validator.fixed_size < min_count) try Diagnostics.fail(
+            diag,
+            error.InvalidSize,
+            "field=seed_validators required_count={d} actual_count={d}",
+            .{ min_count, bytes.len / types.phase0.Validator.fixed_size },
+        );
     }
 
     var migrated_validators = try seed_validators.clone(.{ .transfer_cache = false });
@@ -287,9 +317,15 @@ fn findModifiedAndAppendedValidators(
     seed_state: *AnyBeaconState,
     new_bytes: []const u8,
     seed_bytes_opt: ?[]const u8,
+    diag: ?*Diagnostics,
 ) ![]ValidatorIndex {
     const element_size = types.phase0.Validator.fixed_size;
-    if (new_bytes.len % element_size != 0) return error.InvalidSize;
+    if (new_bytes.len % element_size != 0) try Diagnostics.fail(
+        diag,
+        error.InvalidSize,
+        "field=validators element_size={d} bytes={d}",
+        .{ element_size, new_bytes.len },
+    );
     var validators = try seed_state.validators();
     const old_count = try validators.length();
     const new_count = new_bytes.len / element_size;
@@ -302,7 +338,12 @@ fn findModifiedAndAppendedValidators(
         _ = try validators.toBytes(bytes);
         break :blk bytes;
     };
-    if (old_bytes.len % element_size != 0 or old_bytes.len / element_size < common_count) return error.InvalidSize;
+    if (old_bytes.len % element_size != 0 or old_bytes.len / element_size < common_count) try Diagnostics.fail(
+        diag,
+        error.InvalidSize,
+        "field=seed_validators element_size={d} required_count={d} bytes={d}",
+        .{ element_size, common_count, old_bytes.len },
+    );
     var modified: std.ArrayList(ValidatorIndex) = .empty;
     errdefer modified.deinit(allocator);
     try findModifiedIndices(element_size, allocator, old_bytes[0 .. common_count * element_size], new_bytes[0 .. common_count * element_size], &modified);
@@ -469,9 +510,9 @@ fn validatorsNodeId(state: *AnyBeaconState) !Node.Id {
     };
 }
 
-fn inactivityScoresNodeId(state: *AnyBeaconState) !Node.Id {
+fn inactivityScoresNodeId(state: *AnyBeaconState, diag: ?*Diagnostics) !Node.Id {
     return switch (state.*) {
-        .phase0 => error.InvalidAtFork,
+        .phase0 => try Diagnostics.fail(diag, error.InvalidAtFork, "field=inactivity_scores fork={s}", .{@tagName(state.forkSeq())}),
         inline else => |s| s.root.getNode(s.pool, comptime @TypeOf(s.*).SszType.getFieldGindex("inactivity_scores")),
     };
 }
@@ -632,7 +673,7 @@ test "loadState scenarios" {
         };
         defer if (mutated_bytes.ptr != seed_bytes.ptr) allocator.free(mutated_bytes);
 
-        var out = try loadState(allocator, &beacon_config, &seed_all, mutated_bytes, null);
+        var out = try loadState(allocator, &beacon_config, &seed_all, mutated_bytes, null, null);
         defer {
             allocator.free(out.modified_validators);
             var s = out.state;
@@ -649,7 +690,7 @@ test "loadState scenarios" {
 
         try std.testing.expectEqual(case.expect_validators_len, try migrated_validators.length());
 
-        var scores = try types.altair.InactivityScores.TreeView.init(allocator, out.state.nodePool(), try inactivityScoresNodeId(&out.state));
+        var scores = try types.altair.InactivityScores.TreeView.init(allocator, out.state.nodePool(), try inactivityScoresNodeId(&out.state, null));
         defer scores.deinit();
 
         try std.testing.expectEqual(case.expect_scores_len, try scores.length());
@@ -853,7 +894,7 @@ test "loadValidators/loadInactivityScores: rejection scenarios" {
         const bad_bytes = @as([(types.phase0.Validator.fixed_size + 1)]u8, @splat(0));
         try std.testing.expectError(
             error.InvalidSize,
-            loadValidators(allocator, StateST, migrated_view, &pool, seed_validators_node, bad_bytes[0..], null),
+            loadValidators(allocator, StateST, migrated_view, &pool, seed_validators_node, bad_bytes[0..], null, null),
         );
     }
 
@@ -864,17 +905,17 @@ test "loadValidators/loadInactivityScores: rejection scenarios" {
         const bad_seed_bytes = @as([(types.phase0.Validator.fixed_size + 1)]u8, @splat(0));
         try std.testing.expectError(
             error.InvalidSize,
-            loadValidators(allocator, StateST, migrated_view, &pool, seed_validators_node, good_new_bytes[0..], bad_seed_bytes[0..]),
+            loadValidators(allocator, StateST, migrated_view, &pool, seed_validators_node, good_new_bytes[0..], bad_seed_bytes[0..], null),
         );
     }
 
     {
         // inactivity scores bytes length is not a multiple of INACTIVITY_SCORE_SIZE
-        const seed_scores_node = try inactivityScoresNodeId(state_ptr);
+        const seed_scores_node = try inactivityScoresNodeId(state_ptr, null);
         const bad_bytes = @as([(INACTIVITY_SCORE_SIZE + 1)]u8, @splat(0));
         try std.testing.expectError(
             error.InvalidSize,
-            loadInactivityScores(allocator, StateST, migrated_view, &pool, seed_scores_node, bad_bytes[0..]),
+            loadInactivityScores(allocator, StateST, migrated_view, &pool, seed_scores_node, bad_bytes[0..], null),
         );
     }
 }
@@ -913,20 +954,20 @@ test "memory_safety: loadState releases new inactivity scores on failure" {
     const baseline = pool.getNodesInUse();
 
     bytes[justification_offset] = 0x80;
-    try std.testing.expectError(error.trailingData, loadState(allocator, &beacon_config, &seed, bytes, null));
+    try std.testing.expectError(error.trailingData, loadState(allocator, &beacon_config, &seed, bytes, null, null));
     try std.testing.expectEqual(baseline, pool.getNodesInUse());
     try std.testing.expectEqualSlices(u8, &seed_root, try seed.hashTreeRoot());
     bytes[justification_offset] = 0;
 
     // The pool uses its own allocator; the first loadState allocation creates the completed container's view.
     var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
-    try std.testing.expectError(error.OutOfMemory, loadState(failing.allocator(), &beacon_config, &seed, bytes, null));
+    try std.testing.expectError(error.OutOfMemory, loadState(failing.allocator(), &beacon_config, &seed, bytes, null, null));
     try std.testing.expect(failing.has_induced_failure);
     try std.testing.expectEqual(baseline, pool.getNodesInUse());
     try std.testing.expectEqualSlices(u8, &seed_root, try seed.hashTreeRoot());
 
     {
-        var loaded = try loadState(allocator, &beacon_config, &seed, bytes, null);
+        var loaded = try loadState(allocator, &beacon_config, &seed, bytes, null, null);
         defer loaded.state.deinit();
         defer allocator.free(loaded.modified_validators);
         var expected_root: [32]u8 = undefined;
@@ -977,7 +1018,7 @@ test "loadState shares compatible field schemas across forks and refuses incompa
             _ = Target.value.toBytes(target_value, bytes);
             var expected_root: [32]u8 = undefined;
             try Target.value.hashTreeRoot(target_value, &expected_root);
-            var result = try loadStateForFork(allocator, &pool, forks[1], &seed, Target, bytes, null);
+            var result = try loadStateForFork(allocator, &pool, forks[1], &seed, Target, bytes, null, null);
             defer result.state.deinit();
             defer allocator.free(result.modified_validators);
             try std.testing.expectEqualSlices(ValidatorIndex, &.{ 1, 3 }, result.modified_validators);

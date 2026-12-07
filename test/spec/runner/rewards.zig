@@ -191,6 +191,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                 &epoch_transition_cache,
                 epoch_transition_cache.validator_scratch,
                 epoch_transition_cache.penalties,
+                null,
             );
 
             self.actual_rewards = epoch_transition_cache.validator_scratch;

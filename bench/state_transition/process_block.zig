@@ -43,6 +43,7 @@ fn ProcessBlockHeaderBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 .full,
                 self.block,
+                null,
             ) catch unreachable;
         }
     };
@@ -64,6 +65,7 @@ fn ProcessWithdrawalsBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.epoch_cache,
                 state,
                 &withdrawals_result,
+                null,
             ) catch unreachable;
 
             const actual_withdrawals = self.body.executionPayload().inner.withdrawals;
@@ -96,6 +98,7 @@ fn ProcessExecutionPayloadBench(comptime fork: ForkSeq) type {
                 .full,
                 self.body,
                 external_data,
+                null,
             ) catch unreachable;
         }
     };
@@ -118,6 +121,7 @@ fn ProcessRandaoBench(comptime fork: ForkSeq, comptime opts: BenchOpts) type {
                 self.body,
                 self.block.proposerIndex(),
                 opts.verify_signature,
+                null,
             ) catch unreachable;
         }
     };
@@ -176,6 +180,7 @@ fn ProcessSyncAggregateBench(comptime fork: ForkSeq, comptime opts: BenchOpts) t
                 &BenchState.cloned_cached_state.proposer_rewards,
                 self.body.syncAggregate(),
                 opts.verify_signature,
+                null,
             ) catch unreachable;
         }
     };
@@ -304,6 +309,7 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                 state,
                 .full,
                 self.block,
+                null,
             ) catch unreachable;
             recordSegment(.block_header, @as(u64, @intCast(time.since(io, header_start).nanoseconds)));
 
@@ -319,6 +325,7 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                     epoch_cache,
                     state,
                     &withdrawals_result,
+                    null,
                 ) catch unreachable;
                 const actual_withdrawals = self.body.executionPayload().inner.withdrawals;
                 var payload_withdrawals_root: [32]u8 = undefined;
@@ -345,6 +352,7 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                     .full,
                     self.body,
                     external_data,
+                    null,
                 ) catch unreachable;
                 recordSegment(.execution_payload, @as(u64, @intCast(time.since(io, exec_start).nanoseconds)));
             }
@@ -360,6 +368,7 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                 self.body,
                 self.block.proposerIndex(),
                 true,
+                null,
             ) catch unreachable;
             recordSegment(.randao, @as(u64, @intCast(time.since(io, randao_start).nanoseconds)));
 
@@ -400,6 +409,7 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                     &BenchState.cloned_cached_state.proposer_rewards,
                     self.body.syncAggregate(),
                     true,
+                    null,
                 ) catch unreachable;
                 recordSegment(.sync_aggregate, @as(u64, @intCast(time.since(io, sync_start).nanoseconds)));
             }
@@ -528,6 +538,7 @@ fn runBenchmark(
         io,
         cached_state,
         block_slot,
+        null,
         null,
     );
     try cached_state.state.commit();

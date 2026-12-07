@@ -152,7 +152,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
             }
         }
 
-        pub fn process(self: *Self) !void {
+        pub fn process(self: *Self, diag: ?*state_transition.Diagnostics) !void {
             const verify = self.bls_setting.verify();
             const allocator = self.pre.allocator;
             const io = std.testing.io;
@@ -176,6 +176,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         attestations[0..],
                         if (fork.gte(.gloas)) try state.latestBlockHeaderSlot() else null,
                         verify,
+                        diag,
                     );
                 },
                 .attester_slashing => {
@@ -194,6 +195,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         current_epoch,
                         &self.op,
                         verify,
+                        diag,
                     );
                 },
                 .block_header => {
@@ -205,11 +207,12 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         state,
                         .full,
                         &fork_block,
+                        diag,
                     );
                 },
                 .bls_to_execution_change => {
                     const config = cached_state.config;
-                    try state_transition.processBlsToExecutionChange(fork, config, state, &self.op);
+                    try state_transition.processBlsToExecutionChange(fork, config, state, &self.op, diag);
                 },
                 .builder_deposit_request => try state_transition.processBuilderDepositRequest(fork, allocator, cached_state.config, state, &self.op),
                 .builder_exit_request => try state_transition.processBuilderExitRequest(fork, allocator, cached_state.config, state, &self.op),
@@ -221,7 +224,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 .deposit => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
-                    try state_transition.processDeposit(fork, io, config, epoch_cache, state, &self.op);
+                    try state_transition.processDeposit(fork, io, config, epoch_cache, state, &self.op, diag);
                 },
                 .deposit_request => {
                     try state_transition.processDepositRequest(fork, state, &self.op);
@@ -243,16 +246,17 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                             .data_availability_status = .available,
                             .execution_payload_status = self.execution_payload_status,
                         },
+                        diag,
                     );
                 },
-                .execution_payload_bid => try state_transition.processExecutionPayloadBid(fork, allocator, cached_state.config, cached_state.epoch_cache, state, &self.op, true),
+                .execution_payload_bid => try state_transition.processExecutionPayloadBid(fork, allocator, cached_state.config, cached_state.epoch_cache, state, &self.op, true, diag),
                 .parent_execution_payload => {
                     const block = BeaconBlock(.full, fork){ .inner = self.op };
-                    try state_transition.processParentExecutionPayload(fork, allocator, io, cached_state.config, cached_state.epoch_cache, state, &block);
+                    try state_transition.processParentExecutionPayload(fork, allocator, io, cached_state.config, cached_state.epoch_cache, state, &block, diag);
                 },
                 // Standalone payload-attestation vectors include invalid signatures
                 // without bls_setting metadata, matching Lodestar's operation runner.
-                .payload_attestation => try state_transition.processPayloadAttestation(fork, io, cached_state.config, cached_state.epoch_cache, state, &self.op, true),
+                .payload_attestation => try state_transition.processPayloadAttestation(fork, io, cached_state.config, cached_state.epoch_cache, state, &self.op, true, diag),
                 .proposer_slashing => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
@@ -267,6 +271,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         &cached_state.slashings_cache,
                         &self.op,
                         verify,
+                        diag,
                     );
                 },
                 .sync_aggregate, .sync_aggregate_random => {
@@ -281,6 +286,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         &cached_state.proposer_rewards,
                         &self.op,
                         verify,
+                        diag,
                     );
                 },
                 .voluntary_exit, .voluntary_exit_churn => {
@@ -294,12 +300,13 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         state,
                         &self.op,
                         verify,
+                        diag,
                     );
                 },
                 .withdrawal_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
-                    try state_transition.processWithdrawalRequest(fork, io, config, epoch_cache, state, &self.op);
+                    try state_transition.processWithdrawalRequest(fork, io, config, epoch_cache, state, &self.op, diag);
                 },
                 .withdrawals => {
                     const epoch_cache = cached_state.epoch_cache;
@@ -314,6 +321,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         epoch_cache,
                         state,
                         &withdrawals_result,
+                        diag,
                     );
 
                     var payload_withdrawals_root: Root = @splat(0);
@@ -326,7 +334,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         state,
                         withdrawals_result,
                         payload_withdrawals_root,
-                        null,
+                        diag,
                     );
                 },
             }
@@ -334,11 +342,12 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
 
         pub fn runTest(self: *Self) !void {
             if (self.post) |post| {
-                try self.process();
+                try self.process(null);
                 try expectEqualBeaconStates(post, self.pre.cached_state.state);
             } else {
-                self.process() catch |err| {
-                    return test_case.expectConsensusInvalid(err);
+                var diagnostics: state_transition.Diagnostics = .{};
+                self.process(&diagnostics) catch |err| {
+                    return test_case.expectConsensusDiagnostic(err, &diagnostics);
                 };
                 return error.ExpectedError;
             }

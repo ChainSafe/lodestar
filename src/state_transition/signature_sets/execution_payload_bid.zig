@@ -42,7 +42,6 @@ test "execution payload bid signing domain follows bid slot across Gloas and Hez
         for ([_]u64{ fork_slot - 1, fork_slot, fork_slot + 1 }) |slot| {
             var bid = ST.default_value;
             bid.slot = slot;
-            if (comptime fork == .heze) try bid.inclusion_list_bits.set(15, true);
             var signing_data: types.phase0.SigningData.Type = undefined;
             try ST.value.hashTreeRoot(&bid, &signing_data.object_root);
             try computeDomain(

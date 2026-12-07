@@ -11,7 +11,6 @@ test "Heze block wrappers preserve bid fields and reject legacy accessors" {
     var value = ct.heze.SignedBeaconBlock.default_value;
     value.message.slot = 17;
     value.message.body.signed_execution_payload_bid.message.block_hash = @splat(3);
-    try value.message.body.signed_execution_payload_bid.message.inclusion_list_bits.set(15, true);
     const bytes = try allocator.alloc(u8, ct.heze.SignedBeaconBlock.value.serializedSize(&value));
     defer allocator.free(bytes);
     _ = ct.heze.SignedBeaconBlock.value.toBytes(&value, bytes);
