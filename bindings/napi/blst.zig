@@ -212,18 +212,17 @@ pub const Signature = struct {
     pub fn aggregate(signatures: js.Array, sigs_groupcheck: ?js.Boolean) !Signature {
         const signatures_len = try signatures.length();
         if (signatures_len == 0) return error.EmptySignatureArray;
+        const groupcheck = try boolOrDefault(sigs_groupcheck, false);
 
-        const sigs = try allocator.alloc(NativeSignature, signatures_len);
-        defer allocator.free(sigs);
+        const first = try unwrapClass(Signature, try signatures.get(0));
+        if (groupcheck) first.raw.validate(false) catch return error.AggregationFailed;
+        var agg_sig = AggregateSignature.fromSignature(&first.raw);
 
-        for (0..signatures_len) |i| {
+        for (1..signatures_len) |i| {
             const wrapped = try unwrapClass(Signature, try signatures.get(@intCast(i)));
-            sigs[i] = wrapped.raw;
+            if (groupcheck) wrapped.raw.validate(false) catch return error.AggregationFailed;
+            agg_sig.add(&wrapped.raw);
         }
-
-        const agg_sig = AggregateSignature.aggregate(sigs, try boolOrDefault(sigs_groupcheck, false)) catch
-            return error.AggregationFailed;
-
         return .{ .raw = agg_sig.toSignature() };
     }
 
@@ -500,18 +499,17 @@ pub fn verifyMultipleAggregateSignatures(sets: js.Array, pks_validate: ?js.Boole
 pub fn aggregateSignatures(signatures: js.Array, sigs_groupcheck: ?js.Boolean) !Signature {
     const signatures_len = try signatures.length();
     if (signatures_len == 0) return error.EmptySignatureArray;
+    const groupcheck = try boolOrDefault(sigs_groupcheck, false);
 
-    const sigs = try allocator.alloc(NativeSignature, signatures_len);
-    defer allocator.free(sigs);
+    const first = try unwrapClass(Signature, try signatures.get(0));
+    if (groupcheck) first.raw.validate(false) catch return error.AggregationFailed;
+    var agg_sig = AggregateSignature.fromSignature(&first.raw);
 
-    for (0..signatures_len) |i| {
+    for (1..signatures_len) |i| {
         const wrapped = try unwrapClass(Signature, try signatures.get(@intCast(i)));
-        sigs[i] = wrapped.raw;
+        if (groupcheck) wrapped.raw.validate(false) catch return error.AggregationFailed;
+        agg_sig.add(&wrapped.raw);
     }
-
-    const agg_sig = AggregateSignature.aggregate(sigs, try boolOrDefault(sigs_groupcheck, false)) catch
-        return error.AggregationFailed;
-
     return .{ .raw = agg_sig.toSignature() };
 }
 
