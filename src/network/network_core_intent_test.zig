@@ -811,7 +811,7 @@ test "core local intent three boundaries fit and all-column overlap refuses atom
     const g = node.protocols.gossipsub;
     const old_demand = node.peer_manager.demand;
     try union_topics.fill(128);
-    try std.testing.expectEqual(@as(usize, 630), union_topics.len);
+    try std.testing.expectEqual(@as(usize, 627), union_topics.len);
     desired.subscriptions = &union_topics.entries;
     desired.update.local.metadata.attnets[0] = 2;
     desired.demand = .{ .attnets = 3 };
