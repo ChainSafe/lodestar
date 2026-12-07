@@ -10,7 +10,9 @@ pub const Error = error{
     UnexpectedType,
 };
 
+// A writer buffer holds under 64 KiB, so a list length takes at most two bytes after the prefix byte.
 const list_prefix_reserve: usize = 3;
+pub const prefix_size_max: usize = 9;
 
 pub const ListMark = struct {
     offset: usize,
@@ -41,7 +43,7 @@ pub const Writer = struct {
         std.debug.assert(mark.offset + list_prefix_reserve <= self.length);
         const content_start = mark.offset + list_prefix_reserve;
         const content_length = self.length - content_start;
-        var prefix: [9]u8 = undefined;
+        var prefix: [prefix_size_max]u8 = undefined;
         const prefix_length = listPrefix(&prefix, content_length);
         std.debug.assert(prefix_length <= list_prefix_reserve);
 
@@ -64,7 +66,7 @@ pub const Writer = struct {
             return;
         }
 
-        var prefix: [9]u8 = undefined;
+        var prefix: [prefix_size_max]u8 = undefined;
         const prefix_length = encodeLengthPrefix(&prefix, 0x80, 0xb7, data.len);
         const encoded_length = std.math.add(usize, prefix_length, data.len) catch
             return error.Overflow;
@@ -103,6 +105,14 @@ pub const Reader = struct {
     data: []const u8,
     position: usize = 0,
 
+    const Kind = enum { string, list };
+
+    const Item = struct {
+        kind: Kind,
+        payload_start: usize,
+        payload_end: usize,
+    };
+
     pub fn init(data: []const u8) Reader {
         return .{ .data = data };
     }
@@ -140,14 +150,6 @@ pub const Reader = struct {
         for (bytes) |byte| value = (value << 8) | byte;
         return value;
     }
-
-    const Kind = enum { string, list };
-
-    const Item = struct {
-        kind: Kind,
-        payload_start: usize,
-        payload_end: usize,
-    };
 
     // Non-canonical forms are rejected. That covers a prefixed single byte, a long form for a
     // payload under 56 bytes, and a length with leading zeros.
@@ -188,7 +190,7 @@ pub const Reader = struct {
         const length_bytes = self.data[length_start..][0..length_size];
         if (length_bytes[0] == 0) return error.InvalidEncoding;
 
-        const payload_length = try readLength(length_bytes);
+        const payload_length = readLength(length_bytes);
         if (payload_length < 56) return error.InvalidEncoding;
         const payload_start = length_start + length_size;
         if (payload_length > self.data.len - payload_start) return error.InvalidEncoding;
@@ -198,12 +200,12 @@ pub const Reader = struct {
     }
 };
 
-pub fn listPrefix(out: *[9]u8, payload_length: usize) usize {
+pub fn listPrefix(out: *[prefix_size_max]u8, payload_length: usize) usize {
     return encodeLengthPrefix(out, 0xc0, 0xf7, payload_length);
 }
 
 fn encodeLengthPrefix(
-    out: *[9]u8,
+    out: *[prefix_size_max]u8,
     short_base: u8,
     long_base: u8,
     payload_length: usize,
@@ -231,14 +233,11 @@ fn encodedLengthSize(payload_length: usize) usize {
     return size;
 }
 
-fn readLength(bytes: []const u8) Error!usize {
+fn readLength(bytes: []const u8) usize {
     std.debug.assert(bytes.len > 0);
     std.debug.assert(bytes.len <= @sizeOf(usize));
     var value: usize = 0;
-    for (bytes) |byte| {
-        value = std.math.mul(usize, value, 256) catch return error.Overflow;
-        value = std.math.add(usize, value, @as(usize, byte)) catch return error.Overflow;
-    }
+    for (bytes) |byte| value = (value << 8) | byte;
     return value;
 }
 

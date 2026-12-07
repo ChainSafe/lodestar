@@ -8,5 +8,5 @@
 ## Reporting a Vulnerability
 
 - :lock: Please report vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/ChainSafe/lodestar/security/advisories/new).
-- :rotating_light: Alternatively, send vulnerability reports to `security@chainsafe.io`.
+- :rotating_light: Alternatively, send vulnerability reports to `lodestar@chainsafe.io`.
 - :warning: **Please do not file a public ticket** mentioning the vulnerability, as doing so could increase the likelihood of the vulnerability being used before a fix has been created, released and installed on the network.

@@ -24,7 +24,7 @@ const Network = struct {
         self.* = .{ .nodes = undefined, .records = undefined };
         for (0..2) |index| {
             const key = try support.keyPair(@intCast(0x11 + index * 0x11));
-            self.records[index] = try enr.Record.create(&key, 1, support.loopback(@intCast(index + 1), @intCast(9_001 + index)));
+            self.records[index] = try enr.Record.initTrusted(&key, 1, support.loopback(@intCast(index + 1), @intCast(9_001 + index)));
         }
         try self.nodes[0].init(std.testing.allocator, try support.keyPair(0x11), self.records[0], support.engineConfig());
         errdefer self.nodes[0].deinit(std.testing.allocator);

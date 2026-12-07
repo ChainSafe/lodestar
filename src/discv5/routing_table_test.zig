@@ -893,7 +893,7 @@ test "routing FINDNODE does not relay special-scope addresses" {
 test "routing FINDNODE returns the local record before endpoint discovery" {
     const key = try test_support.keyPair(1);
     const public_key = crypto.compressedPublicKey(&key);
-    const local = try enr.Record.createFields(&key, 7, &.{
+    const local = try enr.Record.initFieldsTrusted(&key, 7, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
     });

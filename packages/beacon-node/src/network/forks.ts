@@ -29,10 +29,14 @@ import {Epoch} from "@lodestar/types";
 export const FORK_EPOCH_LOOKAHEAD = 2;
 
 /**
- * Return the list of `ForkBoundary`s meant to be active at `epoch`
+ * Return the fork boundaries active at any epoch in the inclusive range.
  * @see FORK_EPOCH_LOOKAHEAD for details on when fork boundaries are considered 'active'
  */
-export function getActiveForkBoundaries(config: ChainForkConfig, epoch: Epoch): ForkBoundary[] {
+export function getActiveForkBoundaries(
+  config: ChainForkConfig,
+  fromEpoch: Epoch,
+  toEpoch = fromEpoch
+): ForkBoundary[] {
   const activeBoundaries: ForkBoundary[] = [];
   const {forkBoundariesAscendingEpochOrder} = config;
 
@@ -48,7 +52,7 @@ export function getActiveForkBoundaries(config: ChainForkConfig, epoch: Epoch): 
       continue;
     }
 
-    if (epoch >= currentEpoch - FORK_EPOCH_LOOKAHEAD && epoch <= nextEpoch + FORK_EPOCH_LOOKAHEAD) {
+    if (toEpoch >= currentEpoch - FORK_EPOCH_LOOKAHEAD && fromEpoch <= nextEpoch + FORK_EPOCH_LOOKAHEAD) {
       activeBoundaries.push(currentForkBoundary);
     }
   }

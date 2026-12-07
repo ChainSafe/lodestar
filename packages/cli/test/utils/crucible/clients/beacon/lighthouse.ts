@@ -102,12 +102,12 @@ export const generateLighthouseBeaconNode: BeaconNodeGenerator<BeaconClient.Ligh
   ]);
 
   const api = getClient(
-    {baseUrl: `http://127.0.0.1:${ports.beacon.httpPort}`},
+    {baseUrl: `http://127.0.0.1:${ports.beacon.httpPort}`, globalInit: {signal: opts.signal}},
     {config: forkConfig}
   ) as unknown as LighthouseAPI;
   api.lighthouse = {
     async getPeers() {
-      const res = await fetch(`http://127.0.0.1:${ports.beacon.httpPort}/lighthouse/peers`);
+      const res = await fetch(`http://127.0.0.1:${ports.beacon.httpPort}/lighthouse/peers`, {signal: opts.signal});
       if (!res.ok) {
         throw new Error(`Failed to get peers: ${res.status} ${res.statusText}`);
       }

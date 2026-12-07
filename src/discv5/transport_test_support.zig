@@ -31,8 +31,8 @@ pub const Pair = struct {
 
         const key_a = try keyPair(0x11);
         const key_b = try keyPair(0x22);
-        self.record_a = try enr.Record.create(&key_a, 1, self.transport_a.localAddress());
-        self.record_b = try enr.Record.create(&key_b, 1, self.transport_b.localAddress());
+        self.record_a = try enr.Record.initTrusted(&key_a, 1, self.transport_a.localAddress());
+        self.record_b = try enr.Record.initTrusted(&key_b, 1, self.transport_b.localAddress());
         const config = Engine.Config{
             .session_capacity = 4,
             .challenge_capacity = 4,
