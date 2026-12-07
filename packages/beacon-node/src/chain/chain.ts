@@ -23,6 +23,7 @@ import {
   ForkName,
   type ForkPostFulu,
   type ForkPostGloas,
+  ForkSeq,
   GENESIS_SLOT,
   SLOTS_PER_EPOCH,
   isForkPostFulu,
@@ -2061,6 +2062,7 @@ export class BeaconChain implements IBeaconChain {
    * the network only subscribes to all attestation subnets before them. Proposals only change when the decision block
    * of next epoch proposers changes (the head enters a new epoch or reorgs that block) or a new validator connects,
    * set localProposalsKey to null before calling for the latter.
+   * Proposals from pq are not tracked, a pq block packs from PqAttestationPool only.
    * Never throws, it runs during block import.
    */
   private refreshLocalProposals(): void {
@@ -2090,6 +2092,7 @@ export class BeaconChain implements IBeaconChain {
         const proposalSlot = startSlot + i;
         if (
           proposalSlot >= clockSlot &&
+          this.config.getForkSeq(proposalSlot) < ForkSeq.pq &&
           this.beaconProposerCache.has(proposerIndex) &&
           this.proposerTracker.addProposal(proposalSlot)
         ) {
