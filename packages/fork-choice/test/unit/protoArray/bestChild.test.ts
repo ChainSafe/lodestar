@@ -155,4 +155,47 @@ describe("Gloas best descendant invariants", () => {
       expect.objectContaining({type: expect.objectContaining({code: ProtoArrayErrorCode.INVALID_BEST_NODE})})
     );
   });
+
+  it("rejects a PENDING best descendant in findHead", () => {
+    const protoArray = setup(true);
+    update(protoArray, true, currentSlot, 4, [10, 25]);
+    const justified = protoArray.getNode(justifiedRoot, PayloadStatus.PENDING);
+    const pendingIndex = protoArray.getNodeIndexByRootAndStatus(parentRoot, PayloadStatus.PENDING);
+    if (justified === undefined || pendingIndex === undefined) throw Error("Missing test nodes");
+    justified.bestDescendant = pendingIndex;
+    expect(() => protoArray.findHead(justifiedRoot, currentSlot)).toThrow(
+      expect.objectContaining({type: expect.objectContaining({code: ProtoArrayErrorCode.INVALID_BEST_NODE})})
+    );
+  });
+
+  it("links PENDING to EMPTY before attaching to parent so direct findHead never returns PENDING", () => {
+    const protoArray = new ProtoArray({
+      pruneThreshold: 0,
+      justifiedEpoch: 0,
+      justifiedRoot: genesisRoot,
+      finalizedEpoch: 0,
+      finalizedRoot: genesisRoot,
+    });
+    protoArray.onBlock(createBlock(0, genesisRoot, "0x00", 0, false), 0, null);
+    protoArray.onBlock(createBlock(1, parentRoot, genesisRoot, 0, true), 1, null);
+
+    const head = protoArray.findHead(genesisRoot, 1);
+    expect(head.blockRoot).toBe(parentRoot);
+    expect(head.payloadStatus).toBe(PayloadStatus.EMPTY);
+  });
+
+  it("rebuilds corrupted best-child links during applyScoreChanges", () => {
+    const protoArray = setup(true);
+    update(protoArray, true, startSlot + 4, 3, [10, 5]);
+    const pendingChildIndex = protoArray.getNodeIndexByRootAndStatus(childRoots[0], PayloadStatus.PENDING);
+    const justified = protoArray.getNode(justifiedRoot, PayloadStatus.PENDING);
+    if (justified === undefined || pendingChildIndex === undefined) throw Error("Missing test nodes");
+    justified.bestChild = pendingChildIndex;
+    justified.bestDescendant = pendingChildIndex;
+
+    update(protoArray, true, currentSlot, 4, [0, 20]);
+    const head = protoArray.findHead(justifiedRoot, currentSlot);
+    expect(head.blockRoot).toBe(parentRoot);
+    expect(head.payloadStatus).toBe(PayloadStatus.FULL);
+  });
 });
