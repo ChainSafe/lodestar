@@ -398,7 +398,7 @@ fn budgetEntry(id: u16) RoutingTable.Entry {
 
 fn initEngine() !Engine {
     const key = try keyPair(0x11);
-    const local_record = try enr.Record.create(
+    const local_record = try enr.Record.initTrusted(
         &key,
         1,
         address4(203, 0, 113, 1, 9_000),
@@ -474,7 +474,7 @@ test "lookup confirmed result retains global IPv6 provenance over private IPv4 r
     const public_key = crypto.compressedPublicKey(&key);
     const ip4: [4]u8 = .{ 10, 0, 0, 1 };
     const ip6: [16]u8 = .{ 0x26, 0x06, 0x47, 0x00 } ++ @as([11]u8, @splat(0)) ++ .{1};
-    const record = try enr.Record.createFields(&key, 1, &.{
+    const record = try enr.Record.initFieldsTrusted(&key, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &ip4 } },
         .{ .key = "ip6", .value = .{ .bytes = &ip6 } },
@@ -548,7 +548,7 @@ test "dual lookup chooses a relay-eligible endpoint before rejecting a signed re
     const public_key = crypto.compressedPublicKey(&remote_key);
     const ip4: [4]u8 = .{ 10, 0, 0, 1 };
     const ip6: [16]u8 = .{ 0x26, 0x06, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{1};
-    const remote = try enr.Record.createFields(&remote_key, 1, &.{
+    const remote = try enr.Record.initFieldsTrusted(&remote_key, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &ip4 } },
         .{ .key = "ip6", .value = .{ .bytes = &ip6 } },
@@ -579,7 +579,7 @@ test "dual lookup chooses a relay-eligible endpoint before rejecting a signed re
 fn dualRecord(ip4: [4]u8, ip6: [16]u8, port6: u16) !enr.Record {
     const key = try keyPair(9);
     const public_key = crypto.compressedPublicKey(&key);
-    return enr.Record.createFields(&key, 1, &.{
+    return enr.Record.initFieldsTrusted(&key, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &ip4 } },
         .{ .key = "ip6", .value = .{ .bytes = &ip6 } },
@@ -819,7 +819,7 @@ test "lookup ignores a signed NODES record without an IP address" {
     defer operation.cancel(&core);
     const key = try keyPair(0x44);
     const public_key = crypto.compressedPublicKey(&key);
-    const unaddressed = try enr.Record.createFields(&key, 1, &.{
+    const unaddressed = try enr.Record.initFieldsTrusted(&key, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
         .{ .key = "udp", .value = .{ .uint = 9_000 } },

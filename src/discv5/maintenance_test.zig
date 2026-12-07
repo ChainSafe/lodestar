@@ -202,7 +202,7 @@ fn testConfig() Maintenance.Config {
 
 fn record(seed: u8, sequence: u64) !enr.Record {
     const key = try test_support.keyPair(seed);
-    return enr.Record.create(
+    return enr.Record.initTrusted(
         &key,
         sequence,
         test_support.address4(203, seed, 1, 1, 9_000 + @as(u16, seed)),
@@ -292,7 +292,7 @@ test "PING hints require an existing record and the recorded endpoint" {
     try std.testing.expect((try start(&controller, &core, &out, 1, 1000)) == null);
     _ = try core.confirmPeer(&peer, &original, 1000);
     const key = try test_support.keyPair(2);
-    const moved = try enr.Record.create(&key, 2, test_support.address4(198, 1, 2, 3, 9000));
+    const moved = try enr.Record.initTrusted(&key, 2, test_support.address4(198, 1, 2, 3, 9000));
     test_support.installSession(&core, test_support.endpoint(&moved), 0x55);
     try receivePingHint(&core, &moved, 2, 1001, 11);
     try std.testing.expect((try start(&controller, &core, &out, 2, 2000)) == null);
@@ -409,7 +409,7 @@ test "maintenance ENR refresh rejects an advertised endpoint that did not authen
     const old_record = try record(2, 1);
     const peer = test_support.endpoint(&old_record);
     const remote_key = try test_support.keyPair(2);
-    const moved_record = try enr.Record.create(
+    const moved_record = try enr.Record.initTrusted(
         &remote_key,
         2,
         test_support.address4(198, 1, 2, 3, 9_999),
@@ -669,7 +669,7 @@ test "maintenance ignores unrelated PONG hints from an unconfirmed endpoint" {
     const original = try record(2, 1);
     const original_peer = test_support.endpoint(&original);
     const key = try test_support.keyPair(2);
-    const moved = try enr.Record.create(&key, 2, test_support.address4(198, 1, 2, 3, 9_999));
+    const moved = try enr.Record.initTrusted(&key, 2, test_support.address4(198, 1, 2, 3, 9_999));
     const moved_peer = test_support.endpoint(&moved);
     _ = try core.confirmPeer(&original_peer, &original, 0);
     test_support.installSession(&core, moved_peer, 0x55);
@@ -854,7 +854,7 @@ test "observation probes bypass fresh liveness, alternate families, and never pu
     const public_key = crypto.compressedPublicKey(&key);
     const ip4 = [_]u8{ 203, 2, 1, 1 };
     const ip6 = [_]u8{ 0x20, 1, 0xd, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1};
-    const remote = try enr.Record.createFields(&key, 1, &.{
+    const remote = try enr.Record.initFieldsTrusted(&key, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &ip4 } },
         .{ .key = "ip6", .value = .{ .bytes = &ip6 } },
@@ -897,7 +897,7 @@ test "observation family rotation survives intervening routing probes" {
     const ip6 = [_]u8{ 0x20, 1, 0xd, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1};
     const key = try test_support.keyPair(2);
     const public_key = crypto.compressedPublicKey(&key);
-    const remote = try enr.Record.createFields(&key, 1, &.{
+    const remote = try enr.Record.initFieldsTrusted(&key, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &.{ 203, 2, 1, 1 } } },
         .{ .key = "ip6", .value = .{ .bytes = &ip6 } },
@@ -964,7 +964,7 @@ fn expectReplacementEndpointMove(retry_first: bool) !void {
     const key = try test_support.keyPair(0x22);
     var moved_address = first.peer.address;
     moved_address.ip4.port = 9_003;
-    const moved = try enr.Record.create(&key, 2, moved_address);
+    const moved = try enr.Record.initTrusted(&key, 2, moved_address);
     const moved_peer = test_support.endpoint(&moved);
     try std.testing.expect(!first.peer.eql(&moved_peer));
     try std.testing.expectEqual(RoutingTable.PutResult.updated, try core.routing.upsertContact(&moved_peer, &moved));
@@ -1010,7 +1010,7 @@ test "a peer that moves on every probe and never answers is unresponsive within 
         const probe = (try start(&controller, &core, &out, probes + 1, now_ms)) orelse break;
         probes += 1;
         try std.testing.expectEqual(test_support.endpoint(&remote), probe.peer);
-        remote = try enr.Record.create(&key, remote.sequence + 1, test_support.address4(203, 2, 1, 1, 9_100 + @as(u16, probes)));
+        remote = try enr.Record.initTrusted(&key, remote.sequence + 1, test_support.address4(203, 2, 1, 1, 9_100 + @as(u16, probes)));
         _ = try core.routing.upsertContact(&test_support.endpoint(&remote), &remote);
         try std.testing.expectEqual(@as(?u64, null), core.peerRecord(&remote.node_id).?.last_verified_ms);
         try std.testing.expect(controller.onFailure(&core, probe.call.handle, now_ms + 100, .expired));
@@ -1020,7 +1020,7 @@ test "a peer that moves on every probe and never answers is unresponsive within 
     const failed = core.peerRecord(&remote.node_id).?;
     try std.testing.expectEqual(@as(?u64, null), failed.last_verified_ms);
     try std.testing.expectEqual(now_ms + controller.config.reprobe_interval_ms, failed.probe_after_ms);
-    remote = try enr.Record.create(&key, remote.sequence + 1, test_support.address4(203, 2, 1, 1, 9_200));
+    remote = try enr.Record.initTrusted(&key, remote.sequence + 1, test_support.address4(203, 2, 1, 1, 9_200));
     _ = try core.routing.upsertContact(&test_support.endpoint(&remote), &remote);
     try std.testing.expectEqual(failed.probe_after_ms, core.peerRecord(&remote.node_id).?.probe_after_ms);
     try std.testing.expect((try start(&controller, &core, &out, 9, now_ms + 1_000)) == null);
@@ -1036,7 +1036,7 @@ test "a peer that moves during a probe and answers at its new endpoint stays ver
     defer controller.cancel(&core);
     var out: [1_280]u8 = undefined;
     const first = (try start(&controller, &core, &out, 1, 10)).?;
-    const moved = try enr.Record.create(&try test_support.keyPair(2), 2, test_support.address4(203, 2, 1, 1, 9_100));
+    const moved = try enr.Record.initTrusted(&try test_support.keyPair(2), 2, test_support.address4(203, 2, 1, 1, 9_100));
     const moved_peer = test_support.endpoint(&moved);
     _ = try core.routing.upsertContact(&moved_peer, &moved);
     test_support.installSession(&core, moved_peer, 0x55);
@@ -1075,7 +1075,7 @@ test "a peer that moves away and back during a probe still earns one more attemp
         probes += 1;
         try std.testing.expectEqual(home_peer, probe.peer);
         if (probes == 1) {
-            const away = try enr.Record.create(&try test_support.keyPair(2), 2, test_support.address4(203, 2, 1, 1, 9_100));
+            const away = try enr.Record.initTrusted(&try test_support.keyPair(2), 2, test_support.address4(203, 2, 1, 1, 9_100));
             _ = try core.routing.upsertContact(&test_support.endpoint(&away), &away);
             const back = try record(2, 3);
             _ = try core.routing.upsertContact(&home_peer, &back);
@@ -1092,7 +1092,7 @@ test "a peer that moves away and back during a probe still earns one more attemp
 fn dualRecord(sequence: u64) !enr.Record {
     const key = try test_support.keyPair(2);
     const public_key = crypto.compressedPublicKey(&key);
-    return enr.Record.createFields(&key, sequence, &.{
+    return enr.Record.initFieldsTrusted(&key, sequence, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &.{ 203, 2, 1, 1 } } },
         .{ .key = "ip6", .value = .{ .bytes = &(.{ 0x26, 6, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{2}) } },
@@ -1462,7 +1462,7 @@ test "a PONG to a probe in flight does not bring back an entry its newer record 
         try std.testing.expectEqual(old_peer, probe.peer);
 
         const new_address = test_support.address4(198, 51, 100, 9, 9_500);
-        const moved = try enr.Record.create(&key, 2, new_address);
+        const moved = try enr.Record.initTrusted(&key, 2, new_address);
         var remote: Engine = undefined;
         try remote.init(std.testing.allocator, key, moved, test_support.engineConfig());
         defer remote.deinit(std.testing.allocator);

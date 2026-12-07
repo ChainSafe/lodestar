@@ -27,14 +27,14 @@ test "transport inbound PING refreshes ENR through FINDNODE zero even while main
         var occupied: ?CallTable.Handle = null;
         if (busy) {
             const other_key = try test_support.keyPair(3);
-            const other = try enr.Record.create(&other_key, 1, address4(203, 3, 1, 1, 9000));
+            const other = try enr.Record.initTrusted(&other_key, 1, address4(203, 3, 1, 1, 9000));
             _ = try pair.transport_a.engine.routing.addKnown(&endpoint(&other), &other);
             const call = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), now, &test_support.sealEntropy(1))).?;
             occupied = call.call.handle;
         }
         _ = try pair.transport_a.engine.routing.upsertContact(&endpoint(&pair.record_b), &pair.record_b);
         const key_b = try test_support.keyPair(0x22);
-        const updated = try enr.Record.create(&key_b, 2, pair.record_b.endpoint().?);
+        const updated = try enr.Record.initTrusted(&key_b, 2, pair.record_b.endpoint().?);
         try pair.transport_b.engine.updateLocalRecord(&updated);
         const ping: message.Message = .{ .ping = .{ .request_id = try .init(&.{2}), .enr_sequence = 2 } };
         const ping_handle = try pair.transport_b.startCall(std.testing.io, endpoint(&pair.record_a), &pair.record_a, &ping, now);
@@ -407,7 +407,7 @@ test "a local send failure after an endpoint move is retried on the retry interv
     _ = try core.confirmPeer(&endpoint(&pair.record_b), &pair.record_b, 0);
     var moved_address = pair.record_b.endpoint().?;
     moved_address.ip4.port = if (moved_address.ip4.port == 65_535) 65_534 else moved_address.ip4.port + 1;
-    const moved = try enr.Record.create(&try test_support.keyPair(0x22), 2, moved_address);
+    const moved = try enr.Record.initTrusted(&try test_support.keyPair(0x22), 2, moved_address);
     _ = try core.routing.upsertContact(&endpoint(&moved), &moved);
     try std.testing.expectEqual(@as(?u64, null), core.peerRecord(&moved.node_id).?.last_verified_ms);
 

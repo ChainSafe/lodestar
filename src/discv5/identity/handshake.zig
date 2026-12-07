@@ -1,5 +1,6 @@
 //! The v4 handshake derives session keys with HKDF and proves the static key with a signature
-//! bound to one challenge, following the discv5 theory spec.
+//! bound to one challenge, following the discv5 wire spec:
+//! https://github.com/ethereum/devp2p/blob/master/discv5/discv5-wire.md
 
 const std = @import("std");
 const crypto = @import("crypto.zig");
@@ -21,13 +22,13 @@ pub const Keys = struct {
 /// Runs HKDF-SHA256 with the challenge data as salt and both node IDs as info. The `initiator`
 /// key belongs to whichever side answered the WHOAREYOU.
 pub fn deriveKeys(
-    private_key: *const crypto.KeyPair,
-    public_key: *const [33]u8,
+    local_key: *const crypto.KeyPair,
+    remote_public_key: *const [33]u8,
     initiator_id: *const types.NodeId,
     recipient_id: *const types.NodeId,
     challenge_data: *const [constants.whoareyou_packet_size]u8,
 ) Error!Keys {
-    var shared_secret = try crypto.ecdh(public_key, private_key);
+    var shared_secret = try crypto.ecdh(remote_public_key, local_key);
     defer std.crypto.secureZero(u8, &shared_secret);
     var pseudo_random_key = HkdfSha256.extract(challenge_data, &shared_secret);
     defer std.crypto.secureZero(u8, &pseudo_random_key);
