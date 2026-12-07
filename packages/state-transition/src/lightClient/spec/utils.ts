@@ -89,7 +89,9 @@ export function getZeroFinalityBranch(fork: ForkName): Uint8Array[] {
   return Array.from({length: getGindexDepth(finalizedRootGindexAtFork(fork))}, () => ZERO_HASH);
 }
 
-export function isSyncCommitteeUpdate(update: LightClientUpdate): boolean {
+export function isSyncCommitteeUpdate(
+  update: Pick<LightClientUpdate, "nextSyncCommitteeBranch" | "finalityBranch">
+): boolean {
   return (
     // Fast return for when constructing full LightClientUpdate from partial updates
     update.nextSyncCommitteeBranch !==
@@ -98,7 +100,7 @@ export function isSyncCommitteeUpdate(update: LightClientUpdate): boolean {
   );
 }
 
-export function isFinalityUpdate(update: LightClientUpdate): boolean {
+export function isFinalityUpdate(update: Pick<LightClientUpdate, "finalityBranch">): boolean {
   return (
     // Fast return for when constructing full LightClientUpdate from partial updates
     update.finalityBranch !==

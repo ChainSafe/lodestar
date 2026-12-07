@@ -17,7 +17,6 @@ import {
 } from "@lodestar/params";
 import {
   type IBeaconStateViewAltair,
-  ZERO_HASH,
   computeStartSlotAtEpoch,
   computeSyncPeriodAtSlot,
   executionPayloadToPayloadHeader,
@@ -45,7 +44,7 @@ import {
   phase0,
   ssz,
 } from "@lodestar/types";
-import {Logger, MapDef, byteArrayEquals, pruneSetToMax, toRootHex} from "@lodestar/utils";
+import {Logger, MapDef, pruneSetToMax, toRootHex} from "@lodestar/utils";
 import {IBeaconDb} from "../../db/index.js";
 import {Metrics} from "../../metrics/index.js";
 import {IClock} from "../../util/clock.js";
@@ -705,14 +704,14 @@ export class LightClientServer {
   ): Promise<LightClientUpdateSummary> {
     const {finalizedHeader, finalityBranch} = await this.resolveFinality(attestedData);
 
-    return summarizeUpdate(
+    return toLightClientUpdateSummary({
       syncAggregate,
       signatureSlot,
-      attestedData.attestedHeader,
-      attestedData.nextSyncCommitteeBranch,
+      attestedHeader: attestedData.attestedHeader,
+      nextSyncCommitteeBranch: attestedData.nextSyncCommitteeBranch,
       finalizedHeader,
-      finalityBranch
-    );
+      finalityBranch,
+    });
   }
 
   /**
@@ -745,14 +744,7 @@ export class LightClientServer {
 
     return {
       update,
-      summary: summarizeUpdate(
-        syncAggregate,
-        signatureSlot,
-        attestedData.attestedHeader,
-        nextSyncCommitteeBranch,
-        finalizedHeader,
-        finalityBranch
-      ),
+      summary: toLightClientUpdateSummary(update),
       hasFinality,
     };
   }
@@ -1055,28 +1047,6 @@ function isSameServedUpdate(
 
 export function sumBits(bits: BitArray): number {
   return bits.getTrueBitIndexes().length;
-}
-
-/**
- * Summary of the update built from these parts. Mirrors `toLightClientUpdateSummary`, which only
- * reads these fields, so that a summary can be computed without the next sync committee.
- */
-function summarizeUpdate(
-  syncAggregate: altair.SyncAggregate,
-  signatureSlot: Slot,
-  attestedHeader: LightClientHeader,
-  nextSyncCommitteeBranch: Uint8Array[],
-  finalizedHeader: LightClientHeader,
-  finalityBranch: Uint8Array[]
-): LightClientUpdateSummary {
-  return {
-    activeParticipants: sumBits(syncAggregate.syncCommitteeBits),
-    attestedHeaderSlot: attestedHeader.beacon.slot,
-    signatureSlot,
-    finalizedHeaderSlot: finalizedHeader.beacon.slot,
-    isSyncCommitteeUpdate: nextSyncCommitteeBranch.some((node) => !byteArrayEquals(node, ZERO_HASH)),
-    isFinalityUpdate: finalityBranch.some((node) => !byteArrayEquals(node, ZERO_HASH)),
-  };
 }
 
 export function blockToLightClientHeader(fork: ForkName, block: BeaconBlock<ForkPostAltair>): LightClientHeader {
