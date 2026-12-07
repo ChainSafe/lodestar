@@ -435,8 +435,7 @@ pub fn execution(store: *const Store, node: ForkChoiceNode) ExecutionStatus {
     return store.head_cache.execution.items[nodeId(node)];
 }
 
-/// Spec `get_payload_status_tiebreaker`, plus consensus-specs#5769: during its own slot a
-/// Heze payload known to fail its inclusion list ranks below its EMPTY variant.
+/// Spec `get_payload_status_tiebreaker`.
 fn payloadStatusTiebreaker(store: *const Store, node: ForkChoiceNode) !u8 {
     if (store.isPreviousSlotPayloadDecision(node)) {
         if (node.payload_status == .empty) return 1;
@@ -444,9 +443,7 @@ fn payloadStatusTiebreaker(store: *const Store, node: ForkChoiceNode) !u8 {
     }
     return switch (node.payload_status) {
         .empty => 1,
-        .full => if (store.blockSlot(node.block) == store.currentSlot() and
-            store.blocks.items(.fork)[node.block].gte(.heze) and
-            store.blocks.items(.inclusion_list_satisfaction)[node.block] == .unsatisfied) 0 else 2,
+        .full => 2,
         .pending => 3,
     };
 }

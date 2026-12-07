@@ -179,7 +179,7 @@ pub fn processSlots(
             if (state_epoch == config.chain.HEZE_FORK_EPOCH) {
                 step = "upgradeStateToHeze";
                 const gloas_state = try state.tryCastToFork(.gloas);
-                const upgraded = try upgradeStateToHeze(allocator, config, gloas_state);
+                const upgraded = try upgradeStateToHeze(config, gloas_state);
                 state.* = .{ .heze = upgraded.inner };
             }
 

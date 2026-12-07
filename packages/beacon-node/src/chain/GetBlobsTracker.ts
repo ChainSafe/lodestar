@@ -8,6 +8,7 @@ import {DataColumnEngineResult, getDataColumnSidecarsFromExecution} from "../uti
 import {IBlockInput, isBlockInputColumns} from "./blocks/blockInput/index.js";
 import {PayloadEnvelopeInput} from "./blocks/payloadEnvelopeInput/index.js";
 import {ChainEventEmitter} from "./emitter.js";
+import {SeenDataColumnSidecars} from "./seenCache/seenDataColumnSidecars.js";
 
 /** A `null` answer only changes if the EL receives the transactions later, so retries are few and spaced out */
 export const MAX_GET_BLOBS_ATTEMPTS = 3;
@@ -18,6 +19,7 @@ export type GetBlobsTrackerInit = {
   logger: Logger;
   executionEngine: Pick<IExecutionEngine, "getBlobs">;
   emitter: ChainEventEmitter;
+  seenDataColumnSidecars: SeenDataColumnSidecars;
   metrics: Metrics | null;
   config: ChainForkConfig;
 };
@@ -29,6 +31,7 @@ export class GetBlobsTracker {
   logger: Logger;
   executionEngine: Pick<IExecutionEngine, "getBlobs">;
   emitter: ChainEventEmitter;
+  seenDataColumnSidecars: SeenDataColumnSidecars;
   metrics: Metrics | null;
   config: ChainForkConfig;
   activeReconstructions = new Set<string>();
@@ -42,6 +45,7 @@ export class GetBlobsTracker {
     this.logger = init.logger;
     this.executionEngine = init.executionEngine;
     this.emitter = init.emitter;
+    this.seenDataColumnSidecars = init.seenDataColumnSidecars;
     this.metrics = init.metrics;
     this.config = init.config;
   }
@@ -101,6 +105,7 @@ export class GetBlobsTracker {
       this.config,
       this.executionEngine,
       this.emitter,
+      this.seenDataColumnSidecars,
       input,
       this.metrics,
       this.blobsAndProofsBuffers[freeIndex].buffers

@@ -46,6 +46,11 @@ const ignoredRemoteConfigFields: (keyof ChainConfig)[] = [
   // EIP-8198 quick slots are not implemented.
   "MIN_BLOB_DATA_RETENTION_MS" as keyof ChainConfig,
   "SLOT_DURATION_MS_EIP8198" as keyof ChainConfig,
+  // EIP-7805 is no longer part of Heze, see https://github.com/ethereum/consensus-specs/pull/5927
+  "INCLUSION_LIST_DUE_BPS" as keyof ChainConfig,
+  "MAX_REQUEST_INCLUSION_LIST" as keyof ChainConfig,
+  "MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS" as keyof ChainConfig,
+  "MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST" as keyof ChainConfig,
 ];
 
 /**
