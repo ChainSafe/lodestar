@@ -186,7 +186,7 @@ pub const Record = struct {
 
     pub fn endpointFor(self: *const Record, mode: types.Mode) ?types.Address {
         for (self.endpoints()) |candidate| if (candidate) |address| {
-            if (mode.supports(address) and address.isUsable()) return address;
+            if (mode.supports(address)) return address;
         };
         return null;
     }
@@ -194,10 +194,12 @@ pub const Record = struct {
     pub fn endpoints(self: *const Record) [2]?types.Address {
         var result: [2]?types.Address = .{ null, null };
         if (self.ip4) |ip| if (self.udp) |port| {
-            result[0] = .{ .ip4 = .{ .octets = ip, .port = port } };
+            const candidate: types.Address = .{ .ip4 = .{ .octets = ip, .port = port } };
+            if (candidate.isUsable()) result[0] = candidate;
         };
         if (self.ip6) |ip| if (self.udp6 orelse self.udp) |port| {
-            if (!types.Address.isIp4Mapped(ip)) result[1] = .{ .ip6 = .{ .octets = ip, .port = port } };
+            const candidate: types.Address = .{ .ip6 = .{ .octets = ip, .port = port } };
+            if (candidate.isUsable()) result[1] = candidate;
         };
         return result;
     }
