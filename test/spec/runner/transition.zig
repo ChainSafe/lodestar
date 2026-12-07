@@ -85,7 +85,7 @@ pub fn Transition(comptime fork: ForkSeq) type {
                 // The fork_block is the index in the test data of the last block of the initial fork.
                 const fork_block = if (fork_block_idx == null or i > fork_block_idx.?) fork else tc_utils.getForkPre();
 
-                const block_filename = try std.fmt.allocPrint(allocator, "blocks_{d}.ssz_snappy", .{i});
+                const block_filename = try allocator.print("blocks_{d}.ssz_snappy", .{i});
                 defer allocator.free(block_filename);
                 tc.blocks[i] = try loadSignedBeaconBlock(allocator, fork_block, dir, block_filename);
             }
@@ -112,7 +112,7 @@ pub fn Transition(comptime fork: ForkSeq) type {
             }
         }
 
-        pub fn process(self: *Self) !*state_transition.CachedBeaconState {
+        pub fn process(self: *Self, diag: ?*state_transition.Diagnostics) !*state_transition.CachedBeaconState {
             var result: ?*state_transition.CachedBeaconState = null;
             for (self.blocks) |beacon_block| {
                 const input_cached_state = if (result) |res| res else self.pre.cached_state;
@@ -132,6 +132,7 @@ pub fn Transition(comptime fork: ForkSeq) type {
                         .verify_state_root = true,
                         .verify_proposer = true,
                         .verify_signatures = true,
+                        .diagnostics = diag,
                     },
                     null,
                 );
@@ -148,15 +149,16 @@ pub fn Transition(comptime fork: ForkSeq) type {
 
         pub fn runTest(self: *Self) !void {
             if (self.post) |post| {
-                const actual = try self.process();
+                const actual = try self.process(null);
                 defer {
                     actual.deinit();
                     self.pre.allocator.destroy(actual);
                 }
                 try expectEqualBeaconStates(post, actual.state);
             } else {
-                const unexpected = self.process() catch |err| {
-                    return test_case.expectConsensusInvalid(err);
+                var diagnostics: state_transition.Diagnostics = .{};
+                const unexpected = self.process(&diagnostics) catch |err| {
+                    return test_case.expectConsensusDiagnostic(err, &diagnostics);
                 };
                 defer {
                     unexpected.deinit();

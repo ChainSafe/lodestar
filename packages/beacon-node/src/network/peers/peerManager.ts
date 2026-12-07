@@ -1,4 +1,5 @@
 import {Connection, PeerId, PrivateKey} from "@libp2p/interface";
+import {createNodeId} from "@chainsafe/enr";
 import {BitArray} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
@@ -27,6 +28,7 @@ import {PeerDiscovery, SubnetDiscvQueryMs} from "./discover.js";
 import {PeerData, PeersData} from "./peersData.js";
 import {NO_COOL_DOWN_APPLIED} from "./score/constants.js";
 import {IPeerRpcScoreStore, PeerAction, PeerScoreStats, ScoreState, updateGossipsubScores} from "./score/index.js";
+import {encodeEnr} from "./utils/encodeEnr.js";
 import {
   assertPeerRelevance,
   getConnectedPeerIds,
@@ -165,6 +167,7 @@ export class PeerManager {
   private connectedPeers: Map<PeerIdStr, PeerData>;
   private opts: PeerManagerOpts;
   private intervals: NodeJS.Timeout[] = [];
+  private updatingPeerEnrs = false;
 
   constructor(modules: PeerManagerModules, opts: PeerManagerOpts, discovery: PeerDiscovery | null) {
     const {networkConfig} = modules;
@@ -220,6 +223,7 @@ export class PeerManager {
     // opts.discv5 === null, discovery is disabled
     const discovery = opts.discv5
       ? await PeerDiscovery.init(modules, {
+          maxPeers: opts.maxPeers,
           discv5FirstQueryDelayMs: opts.discv5FirstQueryDelayMs ?? DEFAULT_DISCV5_FIRST_QUERY_DELAY_MS,
           discv5: opts.discv5,
           connectToDiscv5Bootnodes: opts.connectToDiscv5Bootnodes,
@@ -449,7 +453,8 @@ export class PeerManager {
         .catch((e) => this.logger.verbose("cannot tag peer", {peerId: peer.toString()}, e as Error));
       peerData.relevantStatus = RelevantPeerStatus.relevant;
     }
-    if (getConnection(this.libp2p, peer.toString())) {
+    // A peer rejected on connect is not tracked and may still send a status before its goodbye completes
+    if (peerData && getConnection(this.libp2p, peer.toString())) {
       const nodeId = peerData?.nodeId ?? computeNodeId(peer);
       // TODO(fulu): Are we sure we've run Metadata before this?
       const custodyGroupCount = peerData?.metadata?.custodyGroupCount ?? this.config.CUSTODY_REQUIREMENT;
@@ -554,6 +559,11 @@ export class PeerManager {
     // ban and disconnect peers with bad score, collect rest of healthy peers
     const connectedHealthyPeers: PeerId[] = [];
     for (const peer of connectedPeers) {
+      // Direct peers are trusted by the operator, a bad score never disconnects them
+      if (this.gossipsub.isDirectPeer(peer.toString())) {
+        connectedHealthyPeers.push(peer);
+        continue;
+      }
       switch (this.peerRpcScores.getScoreState(peer)) {
         case ScoreState.Banned:
           this.metrics?.peerManager.peersPruned.inc({reason: "banned"});
@@ -584,9 +594,11 @@ export class PeerManager {
     const prioritizeTimer = this.metrics?.peerManager.prioritizePeersDuration.startTimer();
     const {peersToDisconnect, peersToConnect, attnetQueries, syncnetQueries, custodyGroupQueries} = prioritizePeers(
       connectedHealthyPeers.map((peer) => {
-        const peerData = this.connectedPeers.get(peer.toString());
+        const peerIdStr = peer.toString();
+        const peerData = this.connectedPeers.get(peerIdStr);
         return {
           id: peer,
+          direct: this.gossipsub.isDirectPeer(peerIdStr),
           direction: peerData?.direction ?? null,
           status: peerData?.status ?? null,
           attnets: peerData?.metadata?.attnets ?? null,
@@ -703,11 +715,49 @@ export class PeerManager {
       attnetQueries: attnetQueries.length,
       syncnetQueries: syncnetQueries.length,
     });
+
+    void this.updatePeerEnrs(connectedPeers);
+  }
+
+  private async updatePeerEnrs(connectedPeers: PeerId[]): Promise<void> {
+    if (!this.discovery || this.updatingPeerEnrs) return;
+
+    const missingPeerIds = new Map<string, PeerIdStr>();
+    for (const peer of connectedPeers) {
+      const peerIdStr = peer.toString();
+      const peerData = this.connectedPeers.get(peerIdStr);
+      if (peerData?.enr === null && peerData.nodeId) {
+        missingPeerIds.set(createNodeId(peerData.nodeId), peerIdStr);
+      }
+    }
+    if (missingPeerIds.size === 0) return;
+
+    this.updatingPeerEnrs = true;
+    try {
+      for (const enr of await this.discovery.discv5.getKadValues(Array.from(missingPeerIds.keys()))) {
+        const peerIdStr = missingPeerIds.get(enr.nodeId);
+        if (peerIdStr === undefined) continue;
+
+        const peerData = this.connectedPeers.get(peerIdStr);
+        const connections = getConnectionsMap(this.libp2p).get(peerIdStr)?.value;
+        if (peerData?.enr === null && connections?.some((connection) => connection.status === "open")) {
+          peerData.enr = encodeEnr(enr, this.logger);
+        }
+      }
+    } catch (e) {
+      this.logger.debug("Could not update peer ENRs from discv5", {}, e as Error);
+    } finally {
+      this.updatingPeerEnrs = false;
+    }
   }
 
   private updateGossipsubScores(): void {
     const gossipsubScores = new Map<string, number>();
     for (const peerIdStr of this.connectedPeers.keys()) {
+      // Direct peers are never disconnected, they must not take the negative score allowance of other peers
+      if (this.gossipsub.isDirectPeer(peerIdStr)) {
+        continue;
+      }
       gossipsubScores.set(peerIdStr, this.gossipsub.getScore(peerIdStr));
     }
 
@@ -786,6 +836,18 @@ export class PeerManager {
       return false;
     }
 
+    // The heartbeat only disconnects peers that are already connected, a peer with a bad score
+    // could otherwise reconnect right after and stay connected until the next heartbeat
+    const scoreState = this.peerRpcScores.getScoreState(remotePeer);
+    if (scoreState !== ScoreState.Healthy && !this.gossipsub.isDirectPeer(remotePeerStr)) {
+      this.logger.debug("Peer with bad score connected, disconnecting", {peer: remotePeerPrettyStr, scoreState});
+      void this.goodbyeAndDisconnect(
+        remotePeer,
+        scoreState === ScoreState.Banned ? GoodByeReasonCode.BANNED : GoodByeReasonCode.SCORE_TOO_LOW
+      );
+      return false;
+    }
+
     if (!opts.overwriteExisting && this.connectedPeers.has(remotePeerStr)) {
       return false;
     }
@@ -811,6 +873,7 @@ export class PeerManager {
       direction,
       nodeId,
       peerId: remotePeer,
+      enr: existingPeerData?.enr ?? this.discovery?.getDiscoveredEnr(remotePeerStr) ?? null,
       status: existingPeerData?.status ?? null,
       metadata: existingPeerData?.metadata ?? null,
       agentVersion: existingPeerData?.agentVersion ?? null,

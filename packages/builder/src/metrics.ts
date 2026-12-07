@@ -17,7 +17,9 @@ export const builderStatusValue: Record<BuilderStatus, number> = {pending: 0, ac
 export enum BidResult {
   published = "published",
   noProposerPreferences = "no_proposer_preferences",
+  optimisticHead = "optimistic_head",
   inactive = "inactive",
+  unknownBalance = "unknown_balance",
   lowBalance = "low_balance",
   policyDeclined = "policy_declined",
   error = "error",
@@ -28,6 +30,12 @@ export enum RevealResult {
   unknownPayload = "unknown_payload",
   late = "late",
   error = "error",
+}
+
+export enum BidRequestResult {
+  served = "served",
+  noBid = "no_bid",
+  rejected = "rejected",
 }
 
 export function getMetrics(register: MetricsRegisterExtra, gitData: LodestarGitData) {
@@ -50,6 +58,11 @@ export function getMetrics(register: MetricsRegisterExtra, gitData: LodestarGitD
       help: "Current builder balance in gwei",
     }),
 
+    builderPendingPayments: register.gauge({
+      name: "bc_builder_pending_payments_gwei",
+      help: "Value of won bids the builder still has to pay in gwei, pending payments and pending withdrawals",
+    }),
+
     bids: {
       total: register.gauge<{result: BidResult}>({
         name: "bc_builder_bids_total",
@@ -67,6 +80,18 @@ export function getMetrics(register: MetricsRegisterExtra, gitData: LodestarGitD
         name: "bc_builder_reveals_total",
         help: "Total count of payload reveal attempts by result",
         labelNames: ["result"],
+      }),
+    },
+
+    api: {
+      bidRequests: register.gauge<{result: BidRequestResult}>({
+        name: "bc_builder_api_bid_requests_total",
+        help: "Total count of bid requests received over the builder API by result",
+        labelNames: ["result"],
+      }),
+      blockSubmissions: register.gauge({
+        name: "bc_builder_api_block_submissions_total",
+        help: "Total count of signed beacon blocks received over the builder API and published to the beacon node",
       }),
     },
 

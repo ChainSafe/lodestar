@@ -1,6 +1,5 @@
 import {BeaconConfig} from "@lodestar/config";
-import {phase0, ssz} from "@lodestar/types";
-import {IBeaconStateView} from "../stateView/interface.js";
+import {Slot, phase0, ssz} from "@lodestar/types";
 import {
   ISignatureSet,
   SignatureSetType,
@@ -11,10 +10,10 @@ import {
 
 export function verifyVoluntaryExitSignature(
   config: BeaconConfig,
-  state: IBeaconStateView,
+  stateSlot: Slot,
   signedVoluntaryExit: phase0.SignedVoluntaryExit
 ): boolean {
-  return verifySignatureSet(getVoluntaryExitSignatureSet(config, state, signedVoluntaryExit));
+  return verifySignatureSet(getVoluntaryExitSignatureSet(config, stateSlot, signedVoluntaryExit));
 }
 
 /**
@@ -22,11 +21,11 @@ export function verifyVoluntaryExitSignature(
  */
 export function getVoluntaryExitSignatureSet(
   config: BeaconConfig,
-  state: IBeaconStateView,
+  stateSlot: Slot,
   signedVoluntaryExit: phase0.SignedVoluntaryExit
 ): ISignatureSet {
   const messageSlot = computeStartSlotAtEpoch(signedVoluntaryExit.message.epoch);
-  const domain = config.getDomainForVoluntaryExit(state.slot, messageSlot);
+  const domain = config.getDomainForVoluntaryExit(stateSlot, messageSlot);
 
   return {
     type: SignatureSetType.indexed,

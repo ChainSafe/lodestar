@@ -99,7 +99,7 @@ Note that to run `test:e2e`, first ensure that the environment is correctly setu
 ./scripts/run_e2e_env.sh start
 ```
 
-Similarly, run `pnpm download-spec-tests` before running `pnpm test:spec`.
+Similarly, run `zig build run:download_spec_tests` before running `pnpm test:spec`.
 
 Contributing to tests:
 
@@ -111,7 +111,7 @@ Contributing to tests:
 ## Zig and Native Bindings
 
 Zig modules live in `src/`, and the Node.js addon, wrappers, and binding tests live in
-`bindings/`. Use Zig 0.16.0.
+`bindings/`. Use Zig 0.17.1.
 Run Zig commands from the repository root. The native package uses the root pnpm
 lockfile and shared monorepo version.
 
@@ -121,7 +121,7 @@ Run the tests relevant to your changes, for example:
 
 ```sh
 zig build test:ssz
-zig build test:ssz -Dtest:ssz.filters="my full test name"
+zig build test:ssz -Dssz.filters="my full test name"
 zig fmt --check .
 zig build test:tidy
 ```
@@ -148,6 +148,11 @@ zig build test:spec_tests -Dpreset=mainnet
 
 The spec test version is pinned in `build.zig.zon`. To run the full Zig test suite,
 use `zig build test`.
+
+The downloads are several GB. Set `LODESTAR_TEST_DATA_DIR` to a directory outside the
+checkout to share one copy between checkouts. Spec tests go to
+`<dir>/spec_tests` and era files to `<dir>/era`, and both the Zig and TypeScript tests
+read them from there. Set it for the download, `run:write_*` and test commands alike.
 
 ### Native Bindings
 

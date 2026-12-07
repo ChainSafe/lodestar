@@ -25,6 +25,7 @@ import {
 } from "@lodestar/state-transition";
 import {
   ProducedBlockSource,
+  RootHex,
   SignedBeaconBlock,
   SignedBlindedBeaconBlock,
   SignedBlockContents,
@@ -190,28 +191,31 @@ export function getBeaconBlockApi(
 
     switch (broadcastValidation) {
       case routes.beacon.BroadcastValidation.gossip: {
-        if (!blockLocallyProduced) {
-          try {
+        try {
+          if (blockLocallyProduced) {
+            // Block production does not cover the proposer signature, the validator client signs the block
+            await verifyBlockProposerSignature(chain, signedBlock, blockRoot);
+          } else {
             await validateGossipBlock(config, chain, signedBlock, fork);
-          } catch (error) {
-            if (error instanceof BlockGossipError) {
-              switch (error.type.code) {
-                case BlockErrorCode.ALREADY_KNOWN:
-                  // Block has already been seen, e.g. via gossip racing the publish API. Benign.
-                  chain.logger.debug("Ignoring already-known block during publishing", valLogMeta);
-                  return;
-              }
-            }
-
-            chain.logger.error("Gossip validations failed while publishing the block", valLogMeta, error as Error);
-            chain.persistInvalidSszValue(
-              chain.config.getForkTypes(slot).SignedBeaconBlock,
-              signedBlock,
-              "api_reject_gossip_failure",
-              blockRoot
-            );
-            throw error;
           }
+        } catch (error) {
+          if (error instanceof BlockGossipError) {
+            switch (error.type.code) {
+              case BlockErrorCode.ALREADY_KNOWN:
+                // Block has already been seen, e.g. via gossip racing the publish API. Benign.
+                chain.logger.debug("Ignoring already-known block during publishing", valLogMeta);
+                return;
+            }
+          }
+
+          chain.logger.error("Gossip validations failed while publishing the block", valLogMeta, error as Error);
+          chain.persistInvalidSszValue(
+            chain.config.getForkTypes(slot).SignedBeaconBlock,
+            signedBlock,
+            "api_reject_gossip_failure",
+            blockRoot
+          );
+          throw error;
         }
         chain.logger.debug("Gossip checks validated while publishing the block", valLogMeta);
         break;
@@ -507,35 +511,38 @@ export function getBeaconBlockApi(
 
       const result: routes.beacon.BlockHeaderResponse[] = [];
       if (parentRoot) {
+        let finalizedRoot: RootHex | null = null;
         const finalizedBlock = await db.blockArchive.getByParentRoot(fromHex(parentRoot));
         if (finalizedBlock) {
-          result.push(toBeaconHeaderResponse(config, finalizedBlock, true));
+          const header = toBeaconHeaderResponse(config, finalizedBlock, true);
+          finalizedRoot = toRootHex(header.root);
+          result.push(header);
         }
         const nonFinalizedBlocks = chain.forkChoice.getBlockSummariesByParentRoot(parentRoot);
         await Promise.all(
           nonFinalizedBlocks.map(async (summary) => {
+            // The finalized block stays in fork choice as its anchor after it is archived
+            if (summary.blockRoot === finalizedRoot) {
+              return;
+            }
             const blockResult = await chain.getBlockByRoot(summary.blockRoot);
             if (blockResult) {
+              // There is no canonical block at the slot of a child that was reorged out by a later sibling
               const canonical = chain.forkChoice.getCanonicalBlockAtSlot(blockResult.block.message.slot);
-              if (canonical) {
-                result.push(
-                  toBeaconHeaderResponse(config, blockResult.block, canonical.blockRoot === summary.blockRoot)
-                );
-                if (isOptimisticBlock(canonical)) {
-                  executionOptimistic = true;
-                }
-                // Block from hot db which only contains unfinalized blocks
+              result.push(
+                toBeaconHeaderResponse(config, blockResult.block, canonical?.blockRoot === summary.blockRoot)
+              );
+              if (isOptimisticBlock(summary)) {
+                executionOptimistic = true;
+              }
+              if (!blockResult.finalized) {
                 finalized = false;
               }
             }
           })
         );
         return {
-          data: result.filter(
-            (item) =>
-              // skip if no slot filter
-              !(slot !== undefined && slot !== 0) || item.header.message.slot === slot
-          ),
+          data: result.filter((item) => slot === undefined || item.header.message.slot === slot),
           meta: {executionOptimistic, finalized},
         };
       }
@@ -551,36 +558,38 @@ export function getBeaconBlockApi(
           return {data: [], meta: {executionOptimistic: false, finalized: false}};
         }
 
+        let canonicalRoot: RootHex | null = null;
         const canonicalBlock = await chain.getCanonicalBlockAtSlot(slot);
-        // skip slot
-        if (!canonicalBlock) {
-          return {data: [], meta: {executionOptimistic: false, finalized: false}};
-        }
-        const canonicalRoot = config
-          .getForkTypes(canonicalBlock.block.message.slot)
-          .BeaconBlock.hashTreeRoot(canonicalBlock.block.message);
-        result.push(toBeaconHeaderResponse(config, canonicalBlock.block, true));
-        if (!canonicalBlock.finalized) {
-          finalized = false;
+        if (canonicalBlock) {
+          const header = toBeaconHeaderResponse(config, canonicalBlock.block, true);
+          canonicalRoot = toRootHex(header.root);
+          result.push(header);
+          if (!canonicalBlock.finalized) {
+            finalized = false;
+          }
         }
 
-        // fork blocks
-        // TODO: What is this logic?
+        // Non-canonical blocks at the slot, also if the canonical chain skipped it
         await Promise.all(
           chain.forkChoice.getBlockSummariesAtSlot(slot).map(async (summary) => {
             if (isOptimisticBlock(summary)) {
               executionOptimistic = true;
             }
-            finalized = false;
 
-            if (summary.blockRoot !== toRootHex(canonicalRoot)) {
+            if (summary.blockRoot !== canonicalRoot) {
               const blockResult = await chain.getBlockByRoot(summary.blockRoot);
               if (blockResult) {
                 result.push(toBeaconHeaderResponse(config, blockResult.block));
+                finalized = false;
               }
             }
           })
         );
+
+        // skip slot
+        if (result.length === 0) {
+          return {data: [], meta: {executionOptimistic: false, finalized: false}};
+        }
       }
 
       return {
@@ -646,11 +655,15 @@ export function getBeaconBlockApi(
             : parseInt(blockId, 10);
       if (!Number.isNaN(slot)) {
         const head = chain.forkChoice.getHead();
+        // The head can be the FULL variant, a block reports the status of the payload it builds on
+        const executionOptimistic = isOptimisticBlock(
+          chain.forkChoice.getBlockHexDefaultStatus(head.blockRoot) ?? head
+        );
 
         if (slot === head.slot) {
           return {
             data: {root: fromHex(head.blockRoot)},
-            meta: {executionOptimistic: isOptimisticBlock(head), finalized: false},
+            meta: {executionOptimistic, finalized: false},
           };
         }
 
@@ -659,7 +672,7 @@ export function getBeaconBlockApi(
           return {
             data: {root: state.getBlockRootAtSlot(slot)},
             meta: {
-              executionOptimistic: isOptimisticBlock(head),
+              executionOptimistic,
               finalized: computeEpochAtSlot(slot) <= chain.forkChoice.getFinalizedCheckpoint().epoch,
             },
           };
@@ -668,7 +681,10 @@ export function getBeaconBlockApi(
         const head = chain.forkChoice.getHead();
         return {
           data: {root: fromHex(head.blockRoot)},
-          meta: {executionOptimistic: isOptimisticBlock(head), finalized: false},
+          meta: {
+            executionOptimistic: isOptimisticBlock(chain.forkChoice.getBlockHexDefaultStatus(head.blockRoot) ?? head),
+            finalized: false,
+          },
         };
       }
 
@@ -1066,10 +1082,10 @@ export function getBeaconBlockApi(
       const blockRoot = config.getForkTypes(slot).BeaconBlock.hashTreeRoot(block.message);
       const blockRootHex = toRootHex(blockRoot);
 
-      // The block's own flag is the status of the payload it builds on, the envelope's is that of its
-      // FULL variant. An unfinalized block without one has not imported its envelope yet.
-      const payload = finalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
-      if (!finalized && payload === null) {
+      // A Gloas checkpoint finalizes the payload its block builds on.
+      const payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
+      const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+      if (!payloadFinalized && payload === null) {
         throw new ApiError(404, `Execution payload envelope not found for slot=${slot}, blockRoot=${blockRootHex}`);
       }
 
@@ -1183,13 +1199,16 @@ export function getBeaconBlockApi(
         data = [];
       }
 
+      let payloadExecutionOptimistic = executionOptimistic;
+      if (isForkPostGloas(fork)) {
+        const payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
+        const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+        payloadExecutionOptimistic = !payloadFinalized && (payload === null || isOptimisticBlock(payload));
+      }
+
       return {
         data,
-        meta: {
-          executionOptimistic,
-          finalized,
-          version: config.getForkName(block.message.slot),
-        },
+        meta: {executionOptimistic: payloadExecutionOptimistic, finalized, version: fork},
       };
     },
 
@@ -1284,12 +1303,16 @@ export function getBeaconBlockApi(
         blobs = [];
       }
 
+      let payloadExecutionOptimistic = executionOptimistic;
+      if (isForkPostGloas(fork)) {
+        const payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
+        const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+        payloadExecutionOptimistic = !payloadFinalized && (payload === null || isOptimisticBlock(payload));
+      }
+
       return {
         data: blobs,
-        meta: {
-          executionOptimistic,
-          finalized,
-        },
+        meta: {executionOptimistic: payloadExecutionOptimistic, finalized},
       };
     },
   };

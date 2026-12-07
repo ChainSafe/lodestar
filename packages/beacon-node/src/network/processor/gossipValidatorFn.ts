@@ -12,7 +12,7 @@ import {
   ExecutionPayloadEnvelopeErrorCode,
   GossipAction,
   GossipActionError,
-  InclusionListErrorCode,
+  GossipErrorCode,
   PayloadAttestationErrorCode,
   ProposerPreferencesErrorCode,
   ProposerSlashingErrorCode,
@@ -82,10 +82,6 @@ const gossipRejectPeerAction: Record<GossipType, RejectPeerActionRule> = {
     default: PeerAction.MidToleranceError,
     byCode: {[PayloadAttestationErrorCode.INVALID_SIGNATURE]: PeerAction.Fatal},
   },
-  [GossipType.inclusion_list]: {
-    default: PeerAction.MidToleranceError,
-    byCode: {[InclusionListErrorCode.INVALID_SIGNATURE]: PeerAction.Fatal},
-  },
   [GossipType.execution_payload_bid]: {
     default: PeerAction.HighToleranceError,
     byCode: {[ExecutionPayloadBidErrorCode.INVALID_SIGNATURE]: PeerAction.Fatal},
@@ -116,6 +112,9 @@ const gossipRejectPeerAction: Record<GossipType, RejectPeerActionRule> = {
 };
 
 export function rejectPeerAction(type: GossipType, code: string): PeerAction {
+  if (code === GossipErrorCode.INVALID_SERIALIZED_BYTES_ERROR_CODE) {
+    return PeerAction.LowToleranceError;
+  }
   const rule = gossipRejectPeerAction[type];
   return rule.byCode?.[code] ?? rule.default;
 }

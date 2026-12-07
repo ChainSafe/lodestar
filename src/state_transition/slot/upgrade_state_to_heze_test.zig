@@ -1,5 +1,6 @@
 const std = @import("std");
 const ct = @import("consensus_types");
+const constants = @import("constants");
 const preset = @import("preset").preset;
 const config_module = @import("config");
 const BeaconConfig = config_module.BeaconConfig;
@@ -7,7 +8,7 @@ const BeaconState = @import("fork_types").BeaconState;
 const Node = @import("persistent_merkle_tree").Node;
 const upgradeStateToHeze = @import("upgrade_state_to_heze.zig").upgradeStateToHeze;
 
-test "Heze upgrade preserves bid fields and initializes inclusion list bits" {
+test "Heze upgrade preserves bid fields" {
     const allocator = std.testing.allocator;
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 500_000 });
     defer pool.deinit();
@@ -35,7 +36,7 @@ test "Heze upgrade preserves bid fields and initializes inclusion list bits" {
     var source = BeaconState(.gloas){ .inner = try ct.gloas.BeaconState.TreeView.fromValue(allocator, &pool, &value) };
     var source_owned = true;
     defer if (source_owned) source.deinit();
-    var upgraded = try upgradeStateToHeze(allocator, &config, &source);
+    var upgraded = try upgradeStateToHeze(&config, &source);
     source_owned = false;
     defer upgraded.deinit();
     try std.testing.expectEqualSlices(u8, &config.chain.HEZE_FORK_VERSION, &try upgraded.forkCurrentVersion());
@@ -46,22 +47,23 @@ test "Heze upgrade preserves bid fields and initializes inclusion list bits" {
     inline for (ct.gloas.ExecutionPayloadBid.fields) |field| {
         try std.testing.expect(field.type.equals(&@field(value.latest_execution_payload_bid, field.name), &@field(bid, field.name)));
     }
-    try std.testing.expect(bid.inclusion_list_bits.equals(&ct.heze.InclusionListBits.default_value));
     var balances = try upgraded.balances();
     try std.testing.expectEqual(17, try balances.get(0));
 }
 
-test "Heze upgrade rejects undrained legacy deposits without consuming the source" {
+test "Heze upgrade accepts an unset deposit requests start index" {
     const allocator = std.testing.allocator;
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 500_000 });
     defer pool.deinit();
     const config = BeaconConfig.init(config_module.mainnet.chain_config, @splat(0));
     var source = BeaconState(.gloas){ .inner = try ct.gloas.BeaconState.TreeView.fromValue(allocator, &pool, &ct.gloas.BeaconState.default_value) };
-    defer source.deinit();
-    try source.setDepositRequestsStartIndex(1);
-    const root = (try source.hashTreeRoot()).*;
-    try std.testing.expectError(error.LegacyDepositsNotDrained, upgradeStateToHeze(allocator, &config, &source));
-    try std.testing.expectEqualSlices(u8, &root, try source.hashTreeRoot());
+    var source_owned = true;
+    defer if (source_owned) source.deinit();
+    try source.setDepositRequestsStartIndex(constants.UNSET_DEPOSIT_REQUESTS_START_INDEX);
+    var upgraded = try upgradeStateToHeze(&config, &source);
+    source_owned = false;
+    defer upgraded.deinit();
+    try std.testing.expectEqualSlices(u8, &config.chain.HEZE_FORK_VERSION, &try upgraded.forkCurrentVersion());
 }
 
 test "memory_safety: Heze upgrade retains source ownership on allocation failure" {
@@ -83,7 +85,7 @@ test "memory_safety: Heze upgrade retains source ownership on allocation failure
         failing.fail_index = failing.alloc_index + fail_index;
         pool.allocator = failing.allocator();
         defer pool.allocator = allocator;
-        if (upgradeStateToHeze(failing.allocator(), &config, &source)) |result| {
+        if (upgradeStateToHeze(&config, &source)) |result| {
             var upgraded = result;
             upgraded.deinit();
             succeeded = true;

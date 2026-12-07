@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const BeaconConfig = @import("config").BeaconConfig;
@@ -102,10 +103,21 @@ pub fn canBuilderCoverBid(comptime fork: ForkSeq, state: *BeaconState(fork), bui
     try builders.getValue(undefined, builder_index, &builder);
 
     const pending_balance = try getPendingBalanceToWithdrawForBuilder(fork, state, builder_index);
-    const min_balance = std.math.add(u64, preset.MIN_DEPOSIT_AMOUNT, pending_balance) catch return false;
+    return isBidCovered(builder.balance, pending_balance, bid_amount);
+}
 
-    if (builder.balance < min_balance) return false;
-    return builder.balance - min_balance >= bid_amount;
+pub fn isBidCovered(balance: u64, pending_balance: u64, bid_amount: u64) bool {
+    const min_balance = std.math.add(u64, preset.MIN_DEPOSIT_AMOUNT, pending_balance) catch return false;
+    return balance >= min_balance and balance - min_balance >= bid_amount;
+}
+
+pub fn getBuilderBidLimit(comptime fork: ForkSeq, state: *BeaconState(fork), builder_index: u64) !u64 {
+    var builders = try state.inner.getReadonly("builders");
+    var builder: ForkTypes(fork).Builder.Type = undefined;
+    try builders.getValue(undefined, builder_index, &builder);
+
+    const pending_balance = try getPendingBalanceToWithdrawForBuilder(fork, state, builder_index);
+    return (builder.balance -| pending_balance) / c.ETH_TO_GWEI;
 }
 
 pub fn initiateBuilderExit(comptime fork: ForkSeq, config: *const BeaconConfig, state: *BeaconState(fork), builder_index: u64) !void {
@@ -202,22 +214,22 @@ pub fn isValidBuilderDepositSignature(
 pub fn isAttestationSameSlot(comptime fork: ForkSeq, state: *BeaconState(fork), data: *const ct.phase0.AttestationData.Type) !bool {
     if (data.slot == 0) return true;
 
-    const block_root = try getBlockRootAtSlot(fork, state, data.slot);
+    const block_root = try getBlockRootAtSlot(fork, state, data.slot, null);
     const is_matching = std.mem.eql(u8, &data.beacon_block_root, block_root);
 
-    const prev_block_root = try getBlockRootAtSlot(fork, state, data.slot - 1);
+    const prev_block_root = try getBlockRootAtSlot(fork, state, data.slot - 1, null);
     const is_current = !std.mem.eql(u8, &data.beacon_block_root, prev_block_root);
 
     return is_matching and is_current;
 }
 
-pub fn isAttestationSameSlotRootCache(comptime fork: ForkSeq, root_cache: *RootCache(fork), data: *const ct.phase0.AttestationData.Type) !bool {
+pub fn isAttestationSameSlotRootCache(comptime fork: ForkSeq, root_cache: *RootCache(fork), data: *const ct.phase0.AttestationData.Type, diag: ?*Diagnostics) !bool {
     if (data.slot == 0) return true;
 
-    const block_root = try root_cache.getBlockRootAtSlot(data.slot);
+    const block_root = try root_cache.getBlockRootAtSlot(data.slot, diag);
     const is_matching = std.mem.eql(u8, &data.beacon_block_root, block_root);
 
-    const prev_block_root = try root_cache.getBlockRootAtSlot(data.slot - 1);
+    const prev_block_root = try root_cache.getBlockRootAtSlot(data.slot - 1, diag);
     const is_current = !std.mem.eql(u8, &data.beacon_block_root, prev_block_root);
 
     return is_matching and is_current;
@@ -236,6 +248,7 @@ pub fn initializePtcWindow(
     io: std.Io,
     epoch_cache: *const EpochCache,
     state: *BeaconState(fork),
+    diag: ?*Diagnostics,
 ) !ct.gloas.PtcWindow.Type {
     var window = ct.gloas.PtcWindow.default_value;
     const current_epoch = computeEpochAtSlot(try state.slot());
@@ -246,7 +259,12 @@ pub fn initializePtcWindow(
         const shuffling = epoch_cache.getShufflingAtEpochOrNull(epoch) orelse blk: {
             var validators = try state.validators();
             const count = try validators.length();
-            if (count > std.math.maxInt(u32)) return error.InvalidValidatorCount;
+            if (count > std.math.maxInt(u32)) try Diagnostics.fail(
+                diag,
+                error.InvalidValidatorCount,
+                "maximum={d} actual={d}",
+                .{ std.math.maxInt(u32), count },
+            );
             var active: std.ArrayList(u32) = .empty;
             defer active.deinit(allocator);
             try active.ensureTotalCapacity(allocator, count);
@@ -272,11 +290,21 @@ pub fn initializePtcWindow(
     return window;
 }
 
-pub fn getPayloadTimelinessCommittee(comptime fork: ForkSeq, config: *const BeaconConfig, state: *BeaconState(fork), slot: u64, out: *ForkTypes(fork).PayloadTimelinessCommittee.Type) !void {
+pub fn getPayloadTimelinessCommittee(comptime fork: ForkSeq, config: *const BeaconConfig, state: *BeaconState(fork), slot: u64, out: *ForkTypes(fork).PayloadTimelinessCommittee.Type, diag: ?*Diagnostics) !void {
     const current_epoch = computeEpochAtSlot(try state.slot());
     const epoch = computeEpochAtSlot(slot);
-    if (epoch < config.chain.GLOAS_FORK_EPOCH) return error.PayloadTimelinessCommitteeBeforeGloas;
-    if (epoch + 1 < current_epoch or epoch > current_epoch + preset.MIN_SEED_LOOKAHEAD) return error.PayloadTimelinessCommitteeOutOfRange;
+    if (epoch < config.chain.GLOAS_FORK_EPOCH) try Diagnostics.fail(
+        diag,
+        error.PayloadTimelinessCommitteeBeforeGloas,
+        "slot={d} requested_epoch={d} gloas_epoch={d}",
+        .{ slot, epoch, config.chain.GLOAS_FORK_EPOCH },
+    );
+    if (epoch + 1 < current_epoch or epoch > current_epoch + preset.MIN_SEED_LOOKAHEAD) try Diagnostics.fail(
+        diag,
+        error.PayloadTimelinessCommitteeOutOfRange,
+        "requested_epoch={d} first_epoch={d} last_epoch={d}",
+        .{ epoch, current_epoch -| 1, current_epoch + preset.MIN_SEED_LOOKAHEAD },
+    );
     const epoch_offset = epoch + 1 - current_epoch;
     var window = try state.inner.getReadonly("ptc_window");
     try window.getValue(undefined, epoch_offset * preset.SLOTS_PER_EPOCH + slot % preset.SLOTS_PER_EPOCH, out);

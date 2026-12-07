@@ -2,7 +2,7 @@ import EventEmitter from "node:events";
 import {privateKeyToProtobuf} from "@libp2p/crypto/keys";
 import {PrivateKey} from "@libp2p/interface";
 import {StrictEventEmitter} from "strict-event-emitter-types";
-import {ENR, ENRData, SignableENR} from "@chainsafe/enr";
+import {ENR, ENRData, NodeId, SignableENR} from "@chainsafe/enr";
 import {Thread, Worker, spawn} from "@chainsafe/threads";
 import {BeaconConfig, chainConfigFromJson, chainConfigToJson} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
@@ -89,6 +89,10 @@ export class Discv5Worker extends (EventEmitter as {new (): StrictEventEmitter<E
 
   async kadValues(): Promise<ENR[]> {
     return this.decodeEnrs(await this.workerApi.kadValues());
+  }
+
+  async getKadValues(nodeIds: NodeId[]): Promise<ENR[]> {
+    return this.decodeEnrs(await this.workerApi.getKadValues(nodeIds));
   }
 
   discoverKadValues(): Promise<void> {

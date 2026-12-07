@@ -123,10 +123,6 @@ export const {
   MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE,
   MAX_ATTESTER_SLASHING_SIZE,
   MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE,
-
-  INCLUSION_LIST_COMMITTEE_SIZE,
-  MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE,
-  MAX_SIGNED_INCLUSION_LIST_SIZE,
 } = activePreset;
 
 ////////////
@@ -173,7 +169,6 @@ export const DOMAIN_BEACON_BUILDER = Uint8Array.from([11, 0, 0, 0]);
 export const DOMAIN_PTC_ATTESTER = Uint8Array.from([12, 0, 0, 0]);
 export const DOMAIN_PROPOSER_PREFERENCES = Uint8Array.from([13, 0, 0, 0]);
 export const DOMAIN_BUILDER_DEPOSIT = Uint8Array.from([14, 0, 0, 0]);
-export const DOMAIN_INCLUSION_LIST_COMMITTEE = Uint8Array.from([16, 0, 0, 0]);
 
 // Application specific domains
 
@@ -312,13 +307,6 @@ export const NEXT_SYNC_COMMITTEE_INDEX = 23;
 export const MAX_REQUEST_LIGHT_CLIENT_UPDATES = 128;
 export const MAX_REQUEST_LIGHT_CLIENT_COMMITTEE_HASHES = 128;
 
-/**
- * Optimistic sync
- * @deprecated All networks have completed the merge transition, blocks are always safe to import optimistically.
- */
-export const SAFE_SLOTS_TO_IMPORT_OPTIMISTICALLY = 128;
-/** @deprecated */
-export const INTERVALS_PER_SLOT = 3;
 export const BASIS_POINTS = 10000;
 
 // EIP-4844: Crypto const

@@ -2,9 +2,8 @@ import {describe, expect, it, vi} from "vitest";
 import {HttpStatusCode} from "@lodestar/api";
 import {createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
-import {SecretKey, Signature, verify} from "@lodestar/native/blst";
+import {SecretKey} from "@lodestar/native/blst";
 import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {getExecutionPayloadBidSigningRoot} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {defer, toRootHex} from "@lodestar/utils";
 import {type BidIdentity, BidLedger, BidLedgerErrorCode} from "../../../src/services/bidLedger.js";
@@ -33,36 +32,9 @@ describe("BidPublisher", () => {
     expect(ledger.recordWin({...bidIdentity(bid), signedBidRoot}, toRootHex(Buffer.alloc(32, 8)))?.blockHash).toBe(
       blockHash
     );
-  });
-
-  it("signs all Heze bid fields under the Heze fork", async () => {
-    const bid = ssz.heze.ExecutionPayloadBid.defaultValue();
-    bid.slot = 10;
-    bid.builderIndex = builderIndex;
-    bid.parentBlockHash = Buffer.alloc(32, 2);
-    bid.parentBlockRoot = Buffer.alloc(32, 3);
-    bid.blockHash = Buffer.alloc(32, 4);
-    bid.value = 5;
-    bid.inclusionListBits.set(1, true);
-    const {api, config, keys, ledger, publisher} = createPublisher({
-      hasPayload: vi.fn(() => true),
-      fork: ForkName.heze,
-    });
-
-    const signedBid = await publisher.publish(bid, new AbortController().signal);
-
-    expect(signedBid.message.inclusionListBits.get(1)).toBe(true);
-    const signature = Signature.fromBytes(signedBid.signature, true);
-    expect(verify(getExecutionPayloadBidSigningRoot(config, bid), keys.publicKey, signature)).toBe(true);
-    expect(ledger.getBidsForSlot(bid.slot)[0].signedBidRoot).toBe(
-      toRootHex(ssz.heze.SignedExecutionPayloadBid.hashTreeRoot(signedBid))
-    );
-    expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledWith(
-      {signedExecutionPayloadBid: signedBid},
-      {signal: expect.any(AbortSignal)}
-    );
-    bid.inclusionListBits.set(1, false);
-    expect(verify(getExecutionPayloadBidSigningRoot(config, bid), keys.publicKey, signature)).toBe(false);
+    const {slot, parentBlockHash, parentBlockRoot} = bidIdentity(bid);
+    expect(ledger.getSignedBid(slot, parentBlockHash, parentBlockRoot)).toBe(signedBid);
+    expect(ledger.getPublishedSignedBid(slot, parentBlockHash, parentBlockRoot)).toBe(signedBid);
   });
 
   it("rejects a bid for another Builder before signing or recording", async () => {
@@ -198,6 +170,9 @@ describe("BidPublisher", () => {
       expect.objectContaining({status: HttpStatusCode.BAD_REQUEST})
     );
     expect(ledger.hasSubmitted(bid.slot, toRootHex(bid.parentBlockHash), toRootHex(bid.parentBlockRoot))).toBe(true);
+    expect(
+      ledger.getPublishedSignedBid(bid.slot, toRootHex(bid.parentBlockHash), toRootHex(bid.parentBlockRoot))
+    ).toBeNull();
   });
 });
 

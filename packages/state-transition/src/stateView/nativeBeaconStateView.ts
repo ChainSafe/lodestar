@@ -607,12 +607,8 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
 
   // Serialization
 
-  loadOtherState(
-    stateBytes: Uint8Array,
-    seedValidatorsBytes?: Uint8Array,
-    opts?: {preloadValidatorsAndBalances?: boolean}
-  ): IBeaconStateView {
-    return new NativeBeaconStateView(this.config, this.binding.loadOtherState(stateBytes, seedValidatorsBytes, opts));
+  loadOtherState(stateBytes: Uint8Array, seedValidatorsBytes?: Uint8Array): IBeaconStateView {
+    return new NativeBeaconStateView(this.config, this.binding.loadOtherState(stateBytes, seedValidatorsBytes));
   }
 
   toValue(): BeaconState {
@@ -956,6 +952,10 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
 
   canBuilderCoverBid(builderIndex: BuilderIndex, bidAmount: number): boolean {
     return this.binding.canBuilderCoverBid(builderIndex, bidAmount);
+  }
+
+  getBuilderBidLimit(builderIndex: BuilderIndex): number {
+    return this.binding.getBuilderBidLimit(builderIndex);
   }
 
   getEpochPTCs(epoch: Epoch): Uint32Array[] {

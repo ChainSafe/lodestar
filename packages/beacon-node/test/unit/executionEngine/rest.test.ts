@@ -7,7 +7,11 @@ import {ForkName, ForkSeq} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {fromHex, toHex} from "@lodestar/utils";
 import {EngineApiMode} from "../../../src/execution/engine/http.js";
-import {PayloadAttributes} from "../../../src/execution/engine/interface.js";
+import {
+  ExecutionEngineError,
+  ExecutionEngineErrorCode,
+  PayloadAttributes,
+} from "../../../src/execution/engine/interface.js";
 import {decodeJwtToken} from "../../../src/execution/engine/jwt.js";
 import {
   BlobsRequest,
@@ -336,12 +340,7 @@ describe("ExecutionEngine / rest", () => {
 
         const res = await engine.notifyNewPayload(fork, payload, [], hash, executionRequests);
 
-        expect(res).toEqual({
-          status: "VALID",
-          latestValidHash: hashHex,
-          validationError: null,
-          inclusionListSatisfied: null,
-        });
+        expect(res).toEqual({status: "VALID", latestValidHash: hashHex, validationError: null});
 
         const req = lastRequest("/engine/v1/payloads");
         expect(req.headers["eth-execution-version"]).toBe(executionForkName[fork]);
@@ -425,7 +424,7 @@ describe("ExecutionEngine / rest", () => {
           prevRandao: toHex(hash),
           suggestedFeeRecipient: attributes.suggestedFeeRecipient,
         })
-      ).toBe(payloadIdHex);
+      ).toMatchObject({payloadId: payloadIdHex});
     });
 
     it("throws when the execution client is syncing and a payload was requested", async () => {
@@ -435,9 +434,11 @@ describe("ExecutionEngine / rest", () => {
         payloadId: [],
       });
 
-      await expect(
-        engine.notifyForkchoiceUpdate(ForkName.deneb, hashHex, hashHex, hashHex, attributes)
-      ).rejects.toThrow("Execution Layer Syncing");
+      const error = await engine
+        .notifyForkchoiceUpdate(ForkName.deneb, hashHex, hashHex, hashHex, attributes)
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(ExecutionEngineError);
+      expect((error as ExecutionEngineError).type.code).toBe(ExecutionEngineErrorCode.SYNCING);
     });
 
     it("surfaces problem responses", async () => {
