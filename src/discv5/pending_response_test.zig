@@ -137,9 +137,11 @@ fn maximumRecord() enr.Record {
     return recordOfSize(constants.enr_size_max);
 }
 
-// A zero-filled RLP list of exactly `size` bytes. No single list item is 57 or 258 bytes long.
+/// A fake ENR for size tests. One zero-filled RLP list of `size` bytes in total.
 fn recordOfSize(size: u16) enr.Record {
     std.debug.assert(size >= 1 and size <= constants.enr_size_max);
+    // `size` cannot be 57 or 258. When the contents grow past 55 or 255 bytes the prefix
+    // grows by a byte too, so the total skips from 56 to 58 and from 257 to 259.
     std.debug.assert(size != 57 and size != 258);
     var record: enr.Record = undefined;
     @memset(&record.bytes, 0);
