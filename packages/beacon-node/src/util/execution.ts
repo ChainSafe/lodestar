@@ -52,7 +52,7 @@ export async function getDataColumnSidecarsFromExecution(
   seenDataColumnSidecars: SeenDataColumnSidecars,
   input: IBlockInput | PayloadEnvelopeInput,
   metrics: Metrics | null,
-  blobAndProofBuffers?: Uint8Array[]
+  blobBuffers?: Uint8Array[]
 ): Promise<DataColumnEngineResult> {
   const isPayloadInput = input instanceof PayloadEnvelopeInput;
 
@@ -76,7 +76,7 @@ export async function getDataColumnSidecarsFromExecution(
   // Get blobs from execution engine
   metrics?.peerDas.getBlobsV2Requests.inc();
   const timer = metrics?.peerDas.getBlobsV2RequestDuration.startTimer();
-  const blobs = await executionEngine.getBlobs(input.forkName as ForkPostFulu, versionedHashes, blobAndProofBuffers);
+  const blobs = await executionEngine.getBlobs(input.forkName as ForkPostFulu, versionedHashes, blobBuffers);
   timer?.();
 
   // Execution engine was unable to find one or more blobs

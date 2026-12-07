@@ -234,10 +234,8 @@ export type BlobAndProofV2Rpc = {
   proofs: DATA[];
 };
 
-const BLOB_BYTES = BYTES_PER_FIELD_ELEMENT * FIELD_ELEMENTS_PER_BLOB;
+export const BLOB_BYTES = BYTES_PER_FIELD_ELEMENT * FIELD_ELEMENTS_PER_BLOB;
 const PROOF_BYTES = 48;
-
-export const BLOB_AND_PROOF_V2_RPC_BYTES = BLOB_BYTES + PROOF_BYTES * CELLS_PER_EXT_BLOB;
 
 export type VersionedHashesRpc = DATA[];
 
@@ -666,13 +664,13 @@ export function deserializeBlobAndProofsV2(data: BlobAndProofV2Rpc): BlobAndProo
 }
 
 /**
- * The same to deserializeBlobAndProofsV2 but using preallocated buffers since BlobAndProofV2Rpc is fixed size
+ * The same to deserializeBlobAndProofsV2 but decodes the blob into a preallocated buffer of BLOB_BYTES.
+ * The returned blob borrows `buffer` and is only valid until the buffer is reused. Proofs are owned
+ * copies because they outlive the request as `DataColumnSidecar.kzgProofs`.
  */
 export function deserializeBlobAndProofsV2IntoBytes(data: BlobAndProofV2Rpc, buffer: Uint8Array): BlobAndProofV2 {
-  if (buffer.length !== BLOB_AND_PROOF_V2_RPC_BYTES) {
-    throw Error(
-      `Invalid buffer length ${buffer.length}, expected ${BLOB_AND_PROOF_V2_RPC_BYTES} to hold BlobAndProofV2Rpc`
-    );
+  if (buffer.length !== BLOB_BYTES) {
+    throw Error(`Invalid buffer length ${buffer.length}, expected ${BLOB_BYTES} to hold a blob`);
   }
 
   // https://github.com/ethereum/execution-apis/blob/main/src/engine/osaka.md#blobandproofv2
@@ -681,22 +679,9 @@ export function deserializeBlobAndProofsV2IntoBytes(data: BlobAndProofV2Rpc, buf
     throw Error(`Invalid proofs length ${data.proofs.length}, expected ${CELLS_PER_EXT_BLOB}`);
   }
 
-  const blob = dataIntoBytes(data.blob, buffer.subarray(0, BLOB_BYTES));
-  const proofs: Uint8Array[] = [];
-  for (let i = 0; i < CELLS_PER_EXT_BLOB; i++) {
-    const proof = dataIntoBytes(
-      data.proofs[i],
-      buffer.subarray(BLOB_BYTES + i * PROOF_BYTES, BLOB_BYTES + (i + 1) * PROOF_BYTES)
-    );
-    if (proof.length !== PROOF_BYTES) {
-      throw Error(`Invalid proof length ${proof.length}, expected ${PROOF_BYTES}`);
-    }
-    proofs.push(proof);
-  }
-
   return {
-    blob,
-    proofs,
+    blob: dataIntoBytes(data.blob, buffer),
+    proofs: data.proofs.map((proof) => dataToBytes(proof, PROOF_BYTES)),
   };
 }
 
