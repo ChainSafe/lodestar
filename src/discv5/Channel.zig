@@ -291,7 +291,7 @@ fn receivePacket(
         .whoareyou => |who| .{ .whoareyou = .{
             .from = from,
             .request_nonce = decoded.static_header.nonce,
-            .challenge_data = challengeData(&decoded),
+            .challenge_data = decoded.associated_data[0..constants.whoareyou_packet_size].*,
             .enr_sequence = who.enr_sequence,
         } },
         .handshake => |authdata| self.receiveHandshake(
@@ -554,15 +554,6 @@ fn selectIdentity(
     }
     const identity = known orelse return error.MissingIdentity;
     return .{ .public_key = identity.public_key, .update = null };
-}
-
-fn challengeData(decoded: *const packet.Packet) [constants.whoareyou_packet_size]u8 {
-    const header_length = decoded.header.len + constants.masking_iv_size;
-    std.debug.assert(header_length == constants.whoareyou_packet_size);
-    var data: [constants.whoareyou_packet_size]u8 = undefined;
-    @memcpy(data[0..constants.masking_iv_size], &decoded.masking_iv);
-    @memcpy(data[constants.masking_iv_size..], decoded.header);
-    return data;
 }
 
 comptime {

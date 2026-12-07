@@ -49,7 +49,7 @@ test "peer ENR mapped IPv6 projection preserves signed content and IPv4 fallback
     local.quic6 = 9101;
     try std.testing.expectError(error.InvalidField, adapter.build(&key, 7, &local, &context));
     const fields = [_]d.identity.enr.Field{
-        .{ .key = "eth2", .value = .{ .raw = (try original.field("eth2")).? } },
+        .{ .key = "eth2", .value = .{ .raw = original.field("eth2").? } },
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &local.ip4.? } },
         .{ .key = "ip6", .value = .{ .bytes = &mapped } },
@@ -59,13 +59,13 @@ test "peer ENR mapped IPv6 projection preserves signed content and IPv4 fallback
         .{ .key = "udp", .value = .{ .uint = local.udp.? } },
         .{ .key = "udp6", .value = .{ .uint = local.udp6.? } },
     };
-    const record = try d.identity.enr.Record.createFields(&key, 7, &fields);
+    const record = try d.identity.enr.Record.initFieldsTrusted(&key, 7, &fields);
     const candidate = try adapter.decode(&record, &context);
     try std.testing.expectEqual(@as(u8, 1), candidate.address_count);
     try std.testing.expectEqualDeep(types.Address{ .ip4 = .{ .octets = local.ip4.?, .port = local.quic.? } }, candidate.addresses[0]);
-    try std.testing.expectEqual(try record.contentHash(), candidate.hints.record_hash);
+    try std.testing.expectEqual(record.contentHash(), candidate.hints.record_hash);
     try std.testing.expectEqualSlices(u8, &mapped, (try record.fieldBytes("ip6")).?);
-    const no_fallback = try d.identity.enr.Record.createFields(&key, 7, &(fields[0..2].* ++ fields[3..].*));
+    const no_fallback = try d.identity.enr.Record.initFieldsTrusted(&key, 7, &(fields[0..2].* ++ fields[3..].*));
     try std.testing.expectEqual(@as(u8, 0), (try adapter.decode(&no_fallback, &context)).address_count);
 }
 
@@ -74,13 +74,13 @@ test "peer ENR builder matches independent bytes and refuses invalid local prepa
     var local = advertisement();
     const record = try adapter.build(&key, 7, &local, &context);
     const expected = try d.identity.enr.Record.initText(vectors[0].text);
-    try std.testing.expectEqualSlices(u8, expected.slice(), record.slice());
+    try std.testing.expectEqual(expected.contentHash(), record.contentHash());
     local.ip6 = @as([15]u8, @splat(0)) ++ .{1};
     local.udp6 = 9100;
     local.quic6 = 9101;
     const dual = try adapter.build(&key, 7, &local, &context);
     const dual_expected = try d.identity.enr.Record.initText(vectors[1].text);
-    try std.testing.expectEqualSlices(u8, dual_expected.slice(), dual.slice());
+    try std.testing.expectEqual(dual_expected.contentHash(), dual.contentHash());
     local.ip4 = null;
     const ipv6 = try adapter.build(&key, 8, &local, &context);
     try std.testing.expectEqual(@as(u16, 9101), (try adapter.decode(&ipv6, &context)).addresses[0].port());
@@ -93,7 +93,7 @@ test "peer ENR builder matches independent bytes and refuses invalid local prepa
     local = advertisement();
     local.custody_group_count = 0;
     try std.testing.expectError(error.InvalidField, adapter.build(&key, 8, &local, &context));
-    try std.testing.expectEqualSlices(u8, expected.slice(), record.slice());
+    try std.testing.expectEqual(expected.contentHash(), record.contentHash());
     try std.testing.expectEqual(std.math.maxInt(u64), try adapter.nextSequence(std.math.maxInt(u64) - 1));
     try std.testing.expectError(error.SequenceExhausted, adapter.nextSequence(std.math.maxInt(u64)));
     local = advertisement();

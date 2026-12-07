@@ -31,7 +31,7 @@ pub fn bytes(limits: *const Limits) usize {
     return total;
 }
 
-pub const priority = [_]Kind{ .beacon_block, .execution_payload, .data_column_sidecar, .beacon_aggregate_and_proof, .voluntary_exit, .bls_to_execution_change, .beacon_attestation, .proposer_slashing, .attester_slashing, .sync_committee_contribution_and_proof, .sync_committee, .light_client_finality_update, .light_client_optimistic_update, .payload_attestation_message, .execution_payload_bid, .proposer_preferences, .inclusion_list };
+pub const priority = [_]Kind{ .beacon_block, .execution_payload, .data_column_sidecar, .beacon_aggregate_and_proof, .voluntary_exit, .bls_to_execution_change, .beacon_attestation, .proposer_slashing, .attester_slashing, .sync_committee_contribution_and_proof, .sync_committee, .light_client_finality_update, .light_client_optimistic_update, .payload_attestation_message, .execution_payload_bid, .proposer_preferences };
 
 comptime {
     std.debug.assert(@backingInt(Kind.execution_payload_segment) == kind_count);

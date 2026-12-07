@@ -143,7 +143,6 @@ describe("options / beaconNodeOptions", () => {
       "network.gossipsubAwaitHandler": true,
       "network.rateLimitMultiplier": 1,
       "network.maxGossipTopicConcurrency": 64,
-      "network.useWorker": true,
       "network.maxYoungGenerationSizeMb": 152,
       "network.targetGroupPeers": 12,
       directPeers: ["/ip4/192.168.1.1/tcp/9000/p2p/16Uiu2HAkuWPWqF4W3aw9oo5Yw79v5muzBaaGTGKMmuqjPfEyfkwu"],
@@ -258,7 +257,6 @@ describe("options / beaconNodeOptions", () => {
         quic: true,
         rateLimitMultiplier: 1,
         maxGossipTopicConcurrency: 64,
-        useWorker: true,
         maxYoungGenerationSizeMb: 152,
         targetGroupPeers: 12,
         tcp: true,
@@ -303,13 +301,6 @@ describe("options / network / tcp and quic flags", () => {
   ] satisfies [NetworkArgs, string][])("names unsupported native settings %j", (args, message) => {
     expect(() => parseNetworkArgs({"network.backend": "native", tcp: false, ...args})).toThrow(message);
     expect(() => parseNetworkArgs(args)).not.toThrow();
-  });
-
-  it.each([true, false])("accepts native networking independently of useWorker=%s", (useWorker) => {
-    expect(parseNetworkArgs({"network.backend": "native", tcp: false, "network.useWorker": useWorker})).toMatchObject({
-      backend: "native",
-      useWorker,
-    });
   });
 
   it("keeps stock default and selects native explicitly", () => {

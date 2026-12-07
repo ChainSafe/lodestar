@@ -59,7 +59,6 @@ test "capabilities fork sets match every implemented host protocol in both direc
                 expected.insert(.{ .reqresp = .execution_payload_envelopes_by_range_v1 });
                 expected.insert(.{ .reqresp = .execution_payload_envelopes_by_root_v1 });
             }
-            if (fork.gte(.heze)) expected.insert(.{ .reqresp = .inclusion_lists_by_indices_v1 });
             expected.insert(.{ .meshsub = .v1_2 });
             expected.insert(.{ .meshsub = .v1_1 });
             var receive = expected;

@@ -194,7 +194,6 @@ fn topicBoundary(cfg: *const config.BeaconConfig, fork: config.ForkSeq, digest: 
                 r[@backingInt(topics.Kind.light_client_optimistic_update)] = try rule(types.LightClientOptimisticUpdate, 1, max);
             }
             if (comptime selected.gte(.capella)) r[@backingInt(topics.Kind.bls_to_execution_change)] = try rule(ct.capella.SignedBLSToExecutionChange, 1, max);
-            if (comptime selected.gte(.heze)) r[@backingInt(topics.Kind.inclusion_list)] = try rule(types.SignedInclusionList, 1, @min(max, preset.preset.MAX_SIGNED_INCLUSION_LIST_SIZE));
             if (comptime selected.gte(.gloas)) {
                 r[@backingInt(topics.Kind.execution_payload)] = try rule(types.SignedExecutionPayloadEnvelope, 1, max);
                 if (seacast) {

@@ -28,7 +28,6 @@ pub const Kind = enum(u8) {
     payload_attestation_message,
     execution_payload_bid,
     proposer_preferences,
-    inclusion_list,
     /// SEACAST chunks of the execution payload. Its messages never enter stock validation.
     execution_payload_segment,
 

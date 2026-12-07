@@ -64,10 +64,6 @@ export interface ExecutionPayloadBid {
   executionRequestsRoot: Uint8Array;
 }
 
-export interface HezeExecutionPayloadBid extends ExecutionPayloadBid {
-  inclusionListBits: {uint8Array: Uint8Array; bitLen: number};
-}
-
 export interface Builder {
   pubkey: Uint8Array;
   version: number;
@@ -316,7 +312,7 @@ export declare class BeaconStateView {
   // Gloas fields throw when called on an earlier fork.
   latestBlockHash: Uint8Array;
   executionPayloadAvailability: {uint8Array: Uint8Array; bitLen: number};
-  latestExecutionPayloadBid: ExecutionPayloadBid | HezeExecutionPayloadBid;
+  latestExecutionPayloadBid: ExecutionPayloadBid;
   payloadExpectedWithdrawals: Withdrawal[];
   builderPendingPayments: BuilderPendingPayment[];
   builderPendingWithdrawals: BuilderPendingWithdrawal[];
@@ -325,7 +321,6 @@ export declare class BeaconStateView {
   getBuilderBidLimit(builderIndex: number): number;
   getEpochPTCs(epoch: number): Uint32Array[];
   getPayloadTimelinessCommittee(slot: number): Uint32Array;
-  getInclusionListCommittee(slot: number): Uint32Array;
   getIndicesInPayloadTimelinessCommittee(validatorIndex: number, slot: number): number[];
   /** Clone this view and apply serialized Gloas ExecutionRequests from the full parent. */
   withParentPayloadApplied(executionRequestsBytes: Uint8Array): BeaconStateView;
@@ -437,11 +432,7 @@ export declare class BeaconStateView {
   createdWithTransferCache: boolean;
   isStateValidatorsNodesPopulated(): boolean;
 
-  loadOtherState(
-    stateBytes: Uint8Array,
-    seedValidatorsBytes?: Uint8Array,
-    opts?: {preloadValidatorsAndBalances?: boolean}
-  ): BeaconStateView;
+  loadOtherState(stateBytes: Uint8Array, seedValidatorsBytes?: Uint8Array): BeaconStateView;
   loadOtherStateBench(stateBytes: Uint8Array, seedValidatorsBytes?: Uint8Array): void;
   // biome-ignore lint/suspicious/noExplicitAny: structurally a BeaconState; callers narrow by forkName rather than duplicating the @lodestar/types union here.
   toValue(): any;
