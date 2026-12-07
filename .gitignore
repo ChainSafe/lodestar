@@ -98,6 +98,7 @@ checkpoint_states/
 zig-out/
 zig-pkg
 test/spec/spec_tests/
+test/spec/nightly.txt
 test/spec/test_case/
 test/fuzz/zig-pkg
 *.ssz

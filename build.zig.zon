@@ -126,12 +126,37 @@
                 .default = "v1.7.0-beta.5",
                 .description = "Consensus spec tests version tag.",
             },
+            .spec_test_general_sha256 = .{
+                .type = .string,
+                .default = "c4f395f71f606c28093500e32067990e430cc73a2277be6f3bf5090adcce3f67",
+                .description = "SHA-256 of the pinned general.tar.gz.",
+            },
+            .spec_test_minimal_sha256 = .{
+                .type = .string,
+                .default = "d27cebe9faf09dc688abd6fd046434b45a13687e3b2c7bae18fe750ac58f3bc5",
+                .description = "SHA-256 of the pinned minimal.tar.gz.",
+            },
+            .spec_test_mainnet_sha256 = .{
+                .type = .string,
+                .default = "b11803f2fbbf5a01910c06d37e7001f32e8ce9c16d52ee78d2cb60ddfe52d775",
+                .description = "SHA-256 of the pinned mainnet.tar.gz.",
+            },
+            .spec_test_comptests_sha256 = .{
+                .type = .string,
+                .default = "4d569d66cbffb7df413649e192d4b9cc67ad162db2c2c36b7113b8f95193d4c8",
+                .description = "SHA-256 of the pinned comptests.tar.gz.",
+            },
             // Keep the existing YAML corpus for invalid-encoding coverage alongside the JSON fixtures.
             // Consensus releases dropped ssz_generic in alpha.14 (ethereum/consensus-specs#5524).
             .ssz_generic_spec_test_version = .{
                 .type = .string,
                 .default = "v1.7.0-alpha.11",
                 .description = "Legacy YAML ssz_generic fixture tag.",
+            },
+            .ssz_generic_spec_test_sha256 = .{
+                .type = .string,
+                .default = "b330e90553b611b8bcfdbc1b8961695ba1f87398319e9537840512df5005d361",
+                .description = "SHA-256 of the pinned legacy general.tar.gz.",
             },
             .ssz_spec_test_url = .{
                 .type = .string,
@@ -147,6 +172,36 @@
                 .type = .string,
                 .default = "a4431f19f99b6f153517cc53c96a0aba6e0713255e7283f795452b13ca91a776",
                 .description = "SHA-256 of the pinned SSZ fixture archive.",
+            },
+            .bls_spec_test_url = .{
+                .type = .string,
+                .default = "https://github.com/ethereum/bls12-381-tests",
+                .description = "Git repo URL for the BLS12-381 test vectors.",
+            },
+            .bls_spec_test_version = .{
+                .type = .string,
+                .default = "v0.1.1",
+                .description = "BLS12-381 test vectors tag.",
+            },
+            .bls_spec_test_sha256 = .{
+                .type = .string,
+                .default = "93c7d006e7c5b882cbd11dc9ec6c5d0e07f4a8c6b27a32f964eb17cf2db9763a",
+                .description = "SHA-256 of the pinned BLS12-381 test vectors archive.",
+            },
+            .interchange_spec_test_url = .{
+                .type = .string,
+                .default = "https://github.com/eth-clients/slashing-protection-interchange-tests",
+                .description = "Git repo URL for the slashing protection interchange tests.",
+            },
+            .interchange_spec_test_version = .{
+                .type = .string,
+                .default = "v5.3.0",
+                .description = "Slashing protection interchange tests tag.",
+            },
+            .interchange_spec_test_sha256 = .{
+                .type = .string,
+                .default = "516d551cfb3e50e4ac2f42db0992f4ceb573a7cb1616d727a725c8161485329f",
+                .description = "SHA-256 of the pinned slashing protection interchange tests archive.",
             },
             .spec_test_out_dir = .{
                 .type = .string,
@@ -309,6 +364,12 @@
         .download_ssz_spec_tests = .{
             .root_module = .{
                 .root_source_file = "test/spec/download_ssz_spec_tests.zig",
+                .imports = .{.spec_test_options},
+            },
+        },
+        .download_comptests = .{
+            .root_module = .{
+                .root_source_file = "test/spec/download_comptests.zig",
                 .imports = .{.spec_test_options},
             },
         },
