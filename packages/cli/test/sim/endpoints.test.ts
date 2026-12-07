@@ -110,6 +110,28 @@ await env.tracker.assert(
   }
 );
 
+// Check syncing status before submitPoolAttestationsV2, which waits for the next slot
+// when retrying an unknown block root and would otherwise race slot 3's block import
+await env.tracker.assert("BN Not Synced", async () => {
+  const expectedSyncStatus: routes.node.SyncingStatus = {
+    headSlot: 2,
+    syncDistance: 0,
+    isSyncing: false,
+    isOptimistic: false,
+    elOffline: false,
+  };
+
+  const res = await node.api.node.getSyncingStatus();
+
+  assert.deepEqual(res.value(), expectedSyncStatus);
+});
+
+await env.tracker.assert("Return READY pre genesis", async () => {
+  const {status} = await node.api.node.getHealth();
+
+  assert.equal(status, routes.node.NodeHealth.READY);
+});
+
 await env.tracker.assert("should return HTTP error responses in a spec compliant format", async () => {
   // ApiError with status 400 is thrown by handler
   const res1 = await node.api.beacon.getStateValidator({stateId: "current", validatorId: 1});
@@ -137,26 +159,6 @@ await env.tracker.assert("should return HTTP error responses in a spec compliant
     code: 404,
     message: "Route GET:/not/implemented/route not found",
   });
-});
-
-await env.tracker.assert("BN Not Synced", async () => {
-  const expectedSyncStatus: routes.node.SyncingStatus = {
-    headSlot: 2,
-    syncDistance: 0,
-    isSyncing: false,
-    isOptimistic: false,
-    elOffline: false,
-  };
-
-  const res = await node.api.node.getSyncingStatus();
-
-  assert.deepEqual(res.value(), expectedSyncStatus);
-});
-
-await env.tracker.assert("Return READY pre genesis", async () => {
-  const {status} = await node.api.node.getHealth();
-
-  assert.equal(status, routes.node.NodeHealth.READY);
 });
 
 await env.stop();

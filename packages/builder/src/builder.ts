@@ -1,8 +1,8 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig, assertEqualParams, createBeaconConfig} from "@lodestar/config";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
-import {Clock, ClockOptions, IClock} from "@lodestar/state-transition";
-import {BuilderIndex, ExecutionAddress, Slot} from "@lodestar/types";
+import {Clock, ClockOptions, IClock, computeEpochAtSlot} from "@lodestar/state-transition";
+import {BuilderIndex, Epoch, ExecutionAddress, Slot} from "@lodestar/types";
 import {Logger, isErrorAborted, toHex, toRootHex} from "@lodestar/utils";
 import {BuilderApi, BuilderApiOptions, getBuilderApi} from "./api/impl.js";
 import {waitForGenesis} from "./genesis.js";
@@ -25,12 +25,6 @@ import {PayloadStore} from "./services/payloadStore.js";
 import {ProposerDutiesTracker} from "./services/proposerDutiesTracker.js";
 import {ProposerPreferencesTracker} from "./services/proposerPreferencesTracker.js";
 import {Revealer} from "./services/revealer.js";
-
-// Payments of won bids are assumed to be reflected in the builder balance after this many slots.
-// The payment is queued as a builder withdrawal at the epoch transition after the bid epoch and only debited once that
-// withdrawal is processed, so with a backlog of withdrawals the ledger releases the reservation before the balance drops.
-// Reconciling against the pending payments and pending withdrawals of the state is a follow-up.
-const PAYMENT_SETTLEMENT_SLOTS = 3 * SLOTS_PER_EPOCH;
 
 export type BuilderModules = {
   opts: BuilderOptions;
@@ -91,6 +85,9 @@ export class Builder {
   private readonly proposerDutiesTracker: ProposerDutiesTracker;
   private readonly blockObserver: BlockObserver;
   private readonly builderStatusTracker: BuilderStatusTracker;
+  /** Whether the last poll of the builder failed, balance and pending payments are older than an epoch */
+  private builderStatusStale: boolean;
+  private builderStatusPolling = false;
   private readonly controller: AbortController;
   private readonly clock: IClock;
   private readonly index: BuilderIndex;
@@ -140,7 +137,8 @@ export class Builder {
 
     this.blockObserver.runOnBlock((block) => this.revealer.onBlock(block));
     this.clock.runEverySlot(async (slot) => this.onSlot(slot));
-    this.clock.runEveryEpoch((epoch) => this.builderStatusTracker.poll(epoch));
+    this.builderStatusStale = this.builderStatusTracker.getStatus().balance === undefined;
+    this.clock.runEveryEpoch((epoch) => this.pollBuilderStatus(epoch));
     // Requests of proposers must not wait for their duties to be fetched
     this.clock.runEveryEpoch((epoch) => this.proposerDutiesTracker.prefetch(epoch));
     this.clock.start(this.controller.signal);
@@ -184,7 +182,10 @@ export class Builder {
     );
 
     const builderStatusTracker = new BuilderStatusTracker(api, logger, index, opts.metrics);
-    await builderStatusTracker.poll(clock.getCurrentEpoch());
+    const head = await builderStatusTracker.fetchHead();
+    if (head !== null) {
+      await builderStatusTracker.poll(clock.getCurrentEpoch(), head.state);
+    }
     const blockObserver = new BlockObserver(config, logger, api);
     const proposerPreferencesTracker = new ProposerPreferencesTracker();
     const headTracker = new HeadTracker();
@@ -276,8 +277,42 @@ export class Builder {
     this.payloadStore.prune(slot);
     this.proposerPreferencesTracker.prune(slot);
     this.headTracker.prune(slot);
-    this.ledger.settlePaymentsBefore(slot - PAYMENT_SETTLEMENT_SLOTS);
     this.ledger.prune(slot);
+
+    // Do not wait an epoch for balance and pending payments after a failed poll, the epoch start has its own poll
+    if (this.builderStatusStale && slot % SLOTS_PER_EPOCH !== 0) {
+      await this.pollBuilderStatus(computeEpochAtSlot(slot));
+    }
+  }
+
+  /**
+   * Reconciles the bid ledger with the polled builder state. The payment of a won bid is part of the state from
+   * the block that selected it. It is a pending payment at first, becomes a pending withdrawal with the next block
+   * built on the payload or at the end of the following epoch, and is then debited from the balance. Balance,
+   * pending payments and pending withdrawals are read from the state of the head announced before the poll, or of
+   * the head block before the first announced head, and the ledger stops reserving the bids won up to its slot.
+   */
+  private async pollBuilderStatus(epoch: Epoch): Promise<void> {
+    // One poll at a time, a poll completing after a later one would bring back the balance of an older state
+    if (this.builderStatusPolling) {
+      return;
+    }
+
+    this.builderStatusPolling = true;
+    try {
+      const head = this.headTracker.getHead() ?? (await this.builderStatusTracker.fetchHead());
+      if (head === null) {
+        this.builderStatusStale = true;
+        return;
+      }
+      const polled = await this.builderStatusTracker.poll(epoch, head.state);
+      this.builderStatusStale = !polled;
+      if (polled) {
+        this.ledger.settlePayments(head.slot);
+      }
+    } finally {
+      this.builderStatusPolling = false;
+    }
   }
 
   private subscribeToEvents(api: ApiClient): void {
@@ -339,6 +374,7 @@ export class Builder {
         this.proposerPreferencesTracker.onProposerPreferences(signedProposerPreferences);
       }
       this.logger.verbose("Fetched proposer preferences", {count: preferences.length});
+      await this.bidder.onProposerPreferences();
     } catch (error) {
       if (!signal.aborted && !isErrorAborted(error)) {
         this.logger.warn(
@@ -391,6 +427,7 @@ export class Builder {
           break;
         case routes.events.EventType.proposerPreferences:
           this.proposerPreferencesTracker.onProposerPreferences(event.message.data);
+          await this.bidder.onProposerPreferences(event.message.data.message.proposalSlot);
           break;
         case routes.events.EventType.payloadAttributes:
           this.headSlotsWithoutPayloadAttributes = 0;

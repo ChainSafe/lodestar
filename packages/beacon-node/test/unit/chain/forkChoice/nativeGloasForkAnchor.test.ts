@@ -18,7 +18,7 @@ import {generateState} from "../../../utils/state.js";
 
 vi.unmock("@lodestar/fork-choice");
 
-describe("native fork choice anchored at the Gloas fork over a pre-Gloas block", () => {
+describe("native fork choice anchor around the Gloas fork", () => {
   const config = getConfig(ForkName.gloas, 1);
   const forkSlot = SLOTS_PER_EPOCH;
   const fuluPayload = new Uint8Array(32).fill(0x11);
@@ -80,6 +80,31 @@ describe("native fork choice anchored at the Gloas fork over a pre-Gloas block",
 
     expect(forkChoice.getBlockHexDefaultStatus(toRootHex(anchorRoot))).toMatchObject({
       payloadStatus: PayloadStatus.FULL,
+      executionStatus: ExecutionStatus.Valid,
+    });
+  });
+
+  it("starts a Gloas genesis anchor with a head that is not optimistic", () => {
+    const genesisConfig = getConfig(ForkName.gloas, 0);
+    const state = generateState({slot: 0}, genesisConfig) as BeaconStateGloas;
+    state.latestBlockHash = new Uint8Array(32).fill(0x10);
+    const cachedState = createCachedBeaconStateTest(state, genesisConfig);
+    const anchorRoot = computeAnchorCheckpoint(genesisConfig, cachedState).checkpoint.root;
+    const forkChoice = initializeForkChoice(
+      genesisConfig,
+      new ChainEventEmitter(),
+      0,
+      new BeaconStateView(cachedState),
+      true,
+      {nativeForkChoice: true},
+      () => getEffectiveBalanceIncrementsZeroed(0),
+      () => null,
+      null
+    );
+
+    expect(forkChoice.getHead()).toMatchObject({
+      blockRoot: toRootHex(anchorRoot),
+      payloadStatus: PayloadStatus.EMPTY,
       executionStatus: ExecutionStatus.Valid,
     });
   });

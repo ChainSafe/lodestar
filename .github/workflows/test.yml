@@ -113,13 +113,6 @@ jobs:
           restore-keys: |
             interop-pubkeys-${{ runner.os }}-
 
-      # Cache validator slashing protection data tests
-      - name: Restore spec tests cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: packages/validator/spec-tests
-          key: spec-test-data-${{ hashFiles('packages/validator/test/spec/params.ts') }}
-
       - name: Unit tests
         run: pnpm vitest run --project unit --project unit-minimal --coverage
 
@@ -233,17 +226,23 @@ jobs:
         with:
           node: ${{ matrix.node }}
 
-      # Download spec tests with cache
+      - name: Install Zig
+        uses: ./.github/actions/setup-zig
+        with:
+          cache-key: spec-tests-warp-ubuntu-2204-x64
+      - name: Read spec test cache key
+        id: spec-test-version
+        run: |
+          version=$(zig build spec-test-version)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Restore spec tests cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            packages/beacon-node/spec-tests
-            packages/beacon-node/spec-tests-ssz
-            packages/beacon-node/spec-tests-bls
-          key: spec-test-data-${{ hashFiles('spec-tests-version.json') }}
+          path: test/spec/spec_tests
+          key: zig-spec-test-data-${{ steps.spec-test-version.outputs.version }}
       - name: Download spec tests
-        run: pnpm download-spec-tests
+        run: zig build run:download_spec_tests
       # Run them in different steps to quickly identifying which command failed
       # Otherwise just doing `pnpm test:spec` you can't tell which specific suite failed
       # many of the suites have identical names for minimal and mainnet
@@ -278,17 +277,23 @@ jobs:
         with:
           node: ${{ matrix.node }}
 
-      # Download spec tests with cache
+      - name: Install Zig
+        uses: ./.github/actions/setup-zig
+        with:
+          cache-key: spec-tests-warp-ubuntu-2204-x64
+      - name: Read spec test cache key
+        id: spec-test-version
+        run: |
+          version=$(zig build spec-test-version)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Restore spec tests cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            packages/beacon-node/spec-tests
-            packages/beacon-node/spec-tests-ssz
-            packages/beacon-node/spec-tests-bls
-          key: spec-test-data-${{ hashFiles('spec-tests-version.json') }}
+          path: test/spec/spec_tests
+          key: zig-spec-test-data-${{ steps.spec-test-version.outputs.version }}
       - name: Download spec tests
-        run: pnpm download-spec-tests
+        run: zig build run:download_spec_tests
       # Run them in different steps to quickly identifying which command failed
       # Otherwise just doing `pnpm test:spec` you can't tell which specific suite failed
       # many of the suites have identical names for minimal and mainnet
@@ -314,7 +319,7 @@ jobs:
         with:
           node: ${{ matrix.node }}
       - uses: ./.github/actions/setup-llvm
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - uses: ./.github/actions/setup-zig
       - name: Restore era files cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -372,14 +377,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-llvm
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: ${{ matrix.os }}
 
       # Zig fmt is failing on windows and is redundant to run all platforms. So we run only on linux.
       - name: Check formatting
         if: matrix.os == 'ubuntu-latest'
-        run: zig fmt --check .
+        run: zig fmt --check --exclude zig-pkg .
 
       # Repo-wide lint rules that `zig fmt` cannot express. Platform independent,
       # so it runs once rather than across the matrix.
@@ -494,7 +499,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-llvm
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: ubuntu-latest
       - name: Restore spec tests cache
@@ -519,7 +524,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-llvm
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: ubuntu-latest
       - name: Read spec test cache key
@@ -577,7 +582,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-llvm
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: ubuntu-latest
       - name: Restore spec tests cache
@@ -614,7 +619,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-llvm
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: ubuntu-latest
       - name: Restore spec tests cache
@@ -670,7 +675,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-llvm
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: ubuntu-latest
       - name: Restore spec tests cache
@@ -700,7 +705,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: ubuntu-latest
       - name: Install AFL++ and LLVM
@@ -734,7 +739,7 @@ jobs:
         with:
           node: 26
       - uses: ./.github/actions/setup-llvm
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - uses: ./.github/actions/setup-zig
       - name: Build release artifacts
         run: |
           pnpm --filter @lodestar/native exec zapi build-artifacts --optimize ReleaseSafe --zig-cwd .. --artifacts-dir "$PWD/bindings/artifacts"

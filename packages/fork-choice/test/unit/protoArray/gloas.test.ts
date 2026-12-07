@@ -533,7 +533,7 @@ describe("Gloas Fork Choice", () => {
       expect(head.payloadStatus).toBe(PayloadStatus.EMPTY);
     });
 
-    it("returns the justified EMPTY node when the best descendant is a heavier non-viable FULL node", () => {
+    it("clears non-viable siblings before returning the justified EMPTY node", () => {
       const protoArray = new ProtoArray({
         pruneThreshold: 0,
         justifiedEpoch: genesisEpoch,
@@ -576,7 +576,7 @@ describe("Gloas Fork Choice", () => {
       });
       expect(protoArray.nodes[pendingIndex].bestChild).toBe(emptyIndex);
 
-      // Both siblings become non-viable and FULL overtakes EMPTY, so FULL is kept as best child
+      // Both siblings become non-viable, so neither should remain the best child despite FULL gaining weight
       const currentSlot = computeStartSlotAtEpoch(gloasForkEpoch + 3);
       protoArray.applyScoreChanges({
         attestationDeltas: deltas(0, 20),
@@ -587,7 +587,8 @@ describe("Gloas Fork Choice", () => {
         finalizedRoot: genesisRoot,
         currentSlot,
       });
-      expect(protoArray.nodes[pendingIndex].bestChild).toBe(fullIndex);
+      expect(protoArray.nodes[pendingIndex].bestChild).toBeUndefined();
+      expect(protoArray.nodes[pendingIndex].bestDescendant).toBeUndefined();
 
       const head = protoArray.findHead(justifiedRoot, currentSlot);
       expect(head.blockRoot).toBe(justifiedRoot);
