@@ -584,7 +584,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             const root = signed.message.beacon_block_root;
             const state = self.block_states.get(root) orelse return error.UnknownBlock;
             try self.verifyExecutionPayloadEnvelope(state, &signed);
-            try self.store.onExecutionPayloadEnvelope(root, .valid, if (comptime fork.gte(.heze)) true else null);
+            try self.store.onExecutionPayloadEnvelope(root, .valid);
         }
 
         /// Spec `verify_execution_payload_envelope` without the execution engine call.
