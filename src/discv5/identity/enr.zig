@@ -227,38 +227,8 @@ fn writeGenericFields(writer: *rlp.Writer, sequence: u64, fields: []const Field)
     }
 }
 
-/// Validates nested RLP items iteratively using a stack of open-list end offsets.
-/// Each byte can trigger at most one item read and one list exit, so 2 * 300 + 1
-/// iterations and a 300-entry stack cover any valid <= 300-byte ENR.
 fn validateRawItem(encoded: []const u8) Error!void {
-    if (encoded.len == 0 or encoded.len > constants.enr_size_max) return error.InvalidRecord;
-    var outer = rlp.Reader.init(encoded);
-    _ = outer.readRawItem() catch return error.InvalidRecord;
-    if (!outer.atEnd()) return error.InvalidRecord;
-    var ends: [constants.enr_size_max]u16 = undefined;
-    ends[0] = @intCast(encoded.len);
-    var depth: usize = 1;
-    var position: usize = 0;
-    for (0..2 * constants.enr_size_max + 1) |_| {
-        if (depth == 0) return;
-        const end = ends[depth - 1];
-        std.debug.assert(position <= end);
-        if (position == end) {
-            depth -= 1;
-            continue;
-        }
-        var reader = rlp.Reader.init(encoded[position..end]);
-        const item = reader.readRawItem() catch return error.InvalidRecord;
-        position += item.len;
-        if (item[0] < 0xc0) continue;
-        var list_reader = rlp.Reader.init(item);
-        const children = list_reader.readList() catch return error.InvalidRecord;
-        if (depth == ends.len) return error.InvalidRecord;
-        ends[depth] = @intCast(position);
-        depth += 1;
-        position -= children.data.len;
-    }
-    return error.InvalidRecord;
+    rlp.validateItem(constants.enr_size_max, encoded) catch return error.InvalidRecord;
 }
 
 fn writeFields(
