@@ -134,6 +134,10 @@ function applyPendingDeposit(
 
   // From pq a deposit carries no signature to check
   if (fork === ForkSeq.pq && !isValidatorKnown(state, validatorIndex)) {
+    // Do not create validators with BLS withdrawal credentials, the deposit is skipped without a refund
+    if (withdrawalCredentials[0] === BLS_WITHDRAWAL_PREFIX) {
+      return;
+    }
     const vrfRoot = computeDepositVrfRoot(pubkey, signature);
     addValidatorToRegistry(fork, state, computeDepositPubkey(pubkey), withdrawalCredentials, amount, vrfRoot);
     const newValidatorIndex = state.validators.length - 1;

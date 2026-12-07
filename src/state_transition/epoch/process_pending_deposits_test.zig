@@ -157,3 +157,103 @@ test "a pubkey cached beyond the state's validators is added as a new validator"
     var balances = try state.balances();
     try std.testing.expectEqual(amount, try balances.get(new_validator));
 }
+
+const ct = @import("consensus_types");
+const c = @import("constants");
+const config_module = @import("config");
+const AnyBeaconState = @import("fork_types").AnyBeaconState;
+const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+const PubkeyCache = @import("../cache/pubkey_cache.zig").PubkeyCache;
+const EpochTransitionCache = @import("../cache/epoch_transition_cache.zig").EpochTransitionCache;
+const deinitReusedEpochTransitionCache = @import("../cache/epoch_transition_cache.zig").deinitReusedEpochTransitionCache;
+const getConfig = @import("../test_utils/generate_state.zig").getConfig;
+
+const xmss_pubkey: [32]u8 = @splat(9);
+const pq_amount = 1_000_000_000;
+const max_effective_balance = 32_000_000_000;
+
+/// A deposit for `xmss_pubkey`, or a legacy one for a BLS public key.
+fn pqDeposit(legacy: bool, prefix: u8) types.electra.PendingDeposit.Type {
+    var deposit = types.electra.PendingDeposit.default_value;
+    if (legacy) deposit.pubkey = @splat(0xaa) else deposit.pubkey[16..48].* = xmss_pubkey;
+    deposit.withdrawal_credentials = @splat(0x11);
+    deposit.withdrawal_credentials[0] = prefix;
+    deposit.amount = pq_amount;
+    return deposit;
+}
+
+const PqOutcome = struct { validators: usize, balance: ?u64, queued: usize };
+
+/// Processes `deposit` at pq; with `with_validator`, an active validator holds `xmss_pubkey`.
+fn processPqDeposit(with_validator: bool, deposit: types.electra.PendingDeposit.Type) !PqOutcome {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 400_000 });
+    defer pool.deinit();
+    var any_state = try AnyBeaconState.fromValue(allocator, &pool, .pq, &ct.pq.BeaconState.default_value);
+    defer any_state.deinit();
+    const state = any_state.castToFork(.pq);
+    if (with_validator) {
+        var validators = try state.validators();
+        var validator = ct.pq.Validator.default_value;
+        validator.pubkey = xmss_pubkey;
+        validator.withdrawal_credentials = @splat(0x11);
+        validator.withdrawal_credentials[0] = c.ETH1_ADDRESS_WITHDRAWAL_PREFIX;
+        validator.effective_balance = max_effective_balance;
+        validator.exit_epoch = c.FAR_FUTURE_EPOCH;
+        validator.withdrawable_epoch = c.FAR_FUTURE_EPOCH;
+        try validators.pushValue(&validator);
+        var balances = try state.balances();
+        try balances.push(max_effective_balance);
+        var inactivity_scores = try state.inner.get("inactivity_scores");
+        try inactivity_scores.push(0);
+        var previous_participation = try state.inner.get("previous_epoch_participation");
+        try previous_participation.push(0);
+        var current_participation = try state.inner.get("current_epoch_participation");
+        try current_participation.push(0);
+    }
+    var pending_deposits = try state.pendingDeposits();
+    try pending_deposits.pushValue(&deposit);
+    try state.setDepositBalanceToConsume(pq_amount);
+    try any_state.commit();
+
+    const active_config = if (@import("preset").active_preset == .mainnet) config_module.mainnet.chain_config else config_module.minimal.chain_config;
+    var config = config_module.BeaconConfig.init(getConfig(active_config, .pq, 0), c.ZERO_HASH);
+    var pubkeys = PubkeyCache.init(allocator, std.testing.io);
+    defer pubkeys.deinit();
+    const epoch_cache = try EpochCache.createFromState(allocator, std.testing.io, &any_state, .{ .config = &config, .pubkey_cache = &pubkeys }, .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = false });
+    defer epoch_cache.deinit();
+    // The reused cache is bound to this test's pool, so it must not outlive it.
+    defer deinitReusedEpochTransitionCache();
+    var cache = try EpochTransitionCache.init(allocator, std.testing.io, &config, epoch_cache, &any_state);
+    defer cache.deinit();
+
+    try processPendingDeposits(.pq, allocator, std.testing.io, &config, epoch_cache, state, &cache, null);
+
+    var balances = try state.balances();
+    var queued_deposits = try state.pendingDeposits();
+    return .{
+        .validators = try state.validatorsCount(),
+        .balance = if (try balances.length() > 0) try balances.get(0) else null,
+        .queued = try queued_deposits.length(),
+    };
+}
+
+test "pq: no validator is created with BLS withdrawal credentials" {
+    const outcome = try processPqDeposit(false, pqDeposit(false, c.BLS_WITHDRAWAL_PREFIX));
+    try std.testing.expectEqual(PqOutcome{ .validators = 0, .balance = null, .queued = 0 }, outcome);
+}
+
+test "pq: no validator is created with BLS withdrawal credentials for a legacy deposit" {
+    const outcome = try processPqDeposit(false, pqDeposit(true, c.BLS_WITHDRAWAL_PREFIX));
+    try std.testing.expectEqual(PqOutcome{ .validators = 0, .balance = null, .queued = 0 }, outcome);
+}
+
+test "pq: a validator is created with execution withdrawal credentials" {
+    const outcome = try processPqDeposit(false, pqDeposit(false, c.ETH1_ADDRESS_WITHDRAWAL_PREFIX));
+    try std.testing.expectEqual(PqOutcome{ .validators = 1, .balance = pq_amount, .queued = 0 }, outcome);
+}
+
+test "pq: an existing validator is topped up with BLS withdrawal credentials" {
+    const outcome = try processPqDeposit(true, pqDeposit(false, c.BLS_WITHDRAWAL_PREFIX));
+    try std.testing.expectEqual(PqOutcome{ .validators = 1, .balance = max_effective_balance + pq_amount, .queued = 0 }, outcome);
+}
