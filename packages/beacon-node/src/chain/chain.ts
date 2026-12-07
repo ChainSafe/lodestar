@@ -497,6 +497,8 @@ export class BeaconChain implements IBeaconChain {
       logger,
       metrics,
     });
+    // Intentionally send sampledColumns (min SAMPLES_PER_SLOT) rather than custodyColumns (min CUSTODY_REQUIREMENT)
+    // so the EL blobpool fetches every column getBlobsV4 requests on a default non-validating node (8 vs 4)
     this.executionEngine.setCustodyColumns(this.custodyConfig.sampledColumns);
 
     this.builderCircuitBreaker = new BuilderCircuitBreaker(
