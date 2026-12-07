@@ -3,10 +3,12 @@ import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {createReadStream} from "node:fs";
 import {copyFile, mkdir, mkdtemp, opendir, rm, stat} from "node:fs/promises";
+import {createRequire} from "node:module";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {performance} from "node:perf_hooks";
 import {parseArgs} from "node:util";
+import bindings from "../src/index.js";
 import {LevelDb, type LevelDbOptions} from "../src/leveldb.js";
 
 const MIB = 1024 * 1024;
@@ -181,9 +183,12 @@ const root = await mkdtemp(join(resolve(values["work-dir"]), "lodestar-leveldb-b
 try {
   const source = values["offline-sample"] ? resolve(values["offline-sample"]) : join(root, "seed");
   if (!values["offline-sample"]) await seed(source);
-  const addon = resolve(import.meta.dirname, "../zig-out/lib/bindings.node");
+  const addon = Object.values(createRequire(import.meta.url).cache).find(
+    (module) => module?.filename.endsWith(".node") && module.exports === bindings
+  );
+  assert(addon, "Could not identify the loaded Lodestar addon");
   const hash = createHash("sha256");
-  for await (const bytes of createReadStream(addon)) hash.update(bytes);
+  for await (const bytes of createReadStream(addon.filename)) hash.update(bytes);
   const archive = payload(archiveBytes);
   const cases = [];
   for (const archiveWrites of [false, true]) {

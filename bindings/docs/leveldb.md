@@ -140,6 +140,10 @@ not reliably enforce that requirement. Existing databases keep their binary key
 and value encodings. Lodestar forwards `fillCache` to native reads; the binding
 owns the read-output limits and cursor batching policy.
 
+The native peer datastore accepts an abort signal for point reads, writes and batch commits. An abort
+while the database is opening prevents submission. Once LevelDB has accepted an
+operation, aborting releases the caller and the native operation runs to completion.
+
 Storage bounds do not certify a block's consensus validity, canonicality,
 execution status, or provenance. Those checks remain with Lodestar. Returned-value
 bounds do not bound LevelDB's engine workspace.
@@ -164,39 +168,28 @@ keeps the stable error category in `Error.code`.
 The sibling suites are `src/leveldb/root_test.zig` for database operations,
 `src/leveldb/cursor_test.zig` for cursor traversal and ownership, and
 `src/leveldb/raw_test.zig` for raw handles. Run validation from the repository
-root:
+root with Zig 0.17.1 and `LODESTAR_TEST_DATA_DIR` set to the shared test data directory.
 
 ```sh
 zig build test:leveldb
-zig build test:leveldb -Doptimize=ReleaseSafe
-zig build build-lib:bindings -Doptimize=ReleaseSafe -Dpreset=mainnet -Dtarget=x86_64-linux-gnu.2.35 -Dcpu=znver1
+zig build test:leveldb -Doptimize=safe
+pnpm --filter @lodestar/native prepare-mainnet
 pnpm --filter @lodestar/native check-types
-NODE_OPTIONS=--expose-gc pnpm exec vitest run bindings/test/leveldb*.test.ts
+pnpm --filter @lodestar/native test leveldb
 ```
 
 ## Native dependencies and attribution
 
-The root `build.zig.zon` pins the `leveldb_c` dependency to
-[ChainSafe/leveldb.zig commit e44b7544178a7fdcf12f41e15b5d043cf2ac3be9](https://github.com/ChainSafe/leveldb.zig/tree/e44b7544178a7fdcf12f41e15b5d043cf2ac3be9)
-from the `chore/zig-0.16` branch. The local `leveldb` module's
-`.link_libraries = .{"leveldb_c:leveldb"}` consumes only the upstream C library
-artifact. `src/leveldb/raw.zig` uses `@cImport` for the C API; the upstream Zig
-wrapper is not imported. Lodestar-z owns the bounded API in `src/leveldb/root.zig`.
-There is no separate package manifest.
-
-The root `build.zig` uses public build APIs to enable position-independent code
-for LevelDB and Snappy so they can link into the Node addon. It also defines
-`HAVE_O_CLOEXEC` on non-Windows targets to correct the pinned upstream build's
-macro spelling and keep database descriptors out of child processes. The upstream
-and root Snappy dependencies use commit
-`713942410426051da6107a955b29f3f152815622` with the same content hash. These root
-build settings allow consumption of the published artifact on Zig 0.16 without
-an upstream patch.
+The [root manifest](../../build.zig.zon) pins ChainSafe's LevelDB build as
+`leveldb_c`. Its [dependency manifest](https://github.com/ChainSafe/leveldb.zig/blob/57c482f7cb3feefcac412222e7515d1b43ea944b/build.zig.zon)
+pins Google LevelDB and the Snappy library it uses for table compression.
+Lodestar's [build script](../../build.zig) enables position-independent code for
+these static libraries and translates the installed `leveldb/c.h` header for
+`src/leveldb/raw.zig`. The bounded Zig API lives in `src/leveldb/root.zig`.
 
 The raw handles in `src/leveldb/raw.zig` are adapted
 from [ChainSafe/leveldb.zig revision 186c4ddb4d4569a54103cd00749ca5d81623d6aa](https://github.com/ChainSafe/leveldb.zig/tree/186c4ddb4d4569a54103cd00749ca5d81623d6aa).
-Lodestar-z maintains these adaptations for Zig 0.16. The original ChainSafe MIT
-license is retained in [src/leveldb/LICENSE](../../src/leveldb/LICENSE). Google LevelDB
+The original ChainSafe MIT license is retained in [src/leveldb/LICENSE](../../src/leveldb/LICENSE). Google LevelDB
 and Snappy retain their own licenses.
 
 ## Raw handle ownership
@@ -264,7 +257,7 @@ The cursor retains its snapshot throughout each case, as a serving iterator does
 
 JSON output includes operation counts and p50/p95/p99/max latency in milliseconds,
 synchronous submission time separately, `leveldb.stats` before and after each case,
-options, Node version, commit and local addon SHA-256. Submission time captures input
+options, Node version, commit and the SHA-256 of the loaded addon. Submission time captures input
 copying before the promise returns. Read latency starts at that read's invocation,
 so it excludes an earlier archive write's synchronous submission stall. RSS is a
 point observation; peak RSS is cumulative across both cases in the same process.
