@@ -57,7 +57,6 @@ describe("BeaconChain onClockSlot fast confirmation", () => {
       executionPayloadBidPool: prune,
       seenExecutionPayloadBids: prune,
       proposerPreferencesPool: prune,
-      inclusionListStore: prune,
       seenAttestationDatas: {onSlot: vi.fn()},
       reprocessController: {onSlot: vi.fn()},
     });
