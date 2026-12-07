@@ -318,9 +318,7 @@ export function initializeNativeForkChoice(
             : isPostGloas
               ? Number(state.latestExecutionPayloadBid.gasLimit)
               : state.latestExecutionPayloadHeader.gasLimit,
-          // A Gloas payload is judged when its envelope arrives, the genesis one included
-          executionStatus:
-            blockHeader.slot === GENESIS_SLOT && !isPostGloasAnchor ? ExecutionStatus.Valid : ExecutionStatus.Syncing,
+          executionStatus: blockHeader.slot === GENESIS_SLOT ? ExecutionStatus.Valid : ExecutionStatus.Syncing,
         }
       : {executionPayloadBlockHash: null, executionStatus: ExecutionStatus.PreMerge}),
 

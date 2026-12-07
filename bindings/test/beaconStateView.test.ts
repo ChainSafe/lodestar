@@ -826,5 +826,38 @@ describe("BeaconStateView", () => {
       expect(increments).toBeInstanceOf(Uint16Array);
       expect(increments.length).toBe(state.validatorCount);
     });
+
+    it("getEffectiveBalanceIncrementsZeroInactive should zero inactive and slashed validators", () => {
+      const increments = state.getEffectiveBalanceIncrementsZeroInactive();
+      const allIncrements = state.effectiveBalanceIncrements;
+      const epoch = computeEpochAtSlot(state.slot);
+      const step = Math.max(1, Math.floor(state.validatorCount / 2000));
+      let nonZeroCount = 0;
+      for (let i = 0; i < state.validatorCount; i += step) {
+        const v = state.getValidator(i);
+        const isActive = v.activationEpoch <= epoch && epoch < v.exitEpoch;
+        const expected = isActive && !v.slashed ? allIncrements[i] : 0;
+        if (increments[i] !== expected) {
+          expect.fail(`wrong increment for validator ${i}: expected ${expected} got ${increments[i]}`);
+        }
+        if (expected > 0) nonZeroCount++;
+      }
+      expect(nonZeroCount).toBeGreaterThan(0);
+    });
+
+    it("getEffectiveBalanceIncrementsZeroInactive should return an independent buffer per call", () => {
+      const first = state.getEffectiveBalanceIncrementsZeroInactive();
+      const second = state.getEffectiveBalanceIncrementsZeroInactive();
+      expect(second.buffer).not.toBe(first.buffer);
+      expect(first.byteOffset).toBe(0);
+      expect(first.buffer.byteLength).toBe(state.validatorCount * Uint16Array.BYTES_PER_ELEMENT);
+      expect(Buffer.from(second.buffer).equals(Buffer.from(first.buffer))).toBe(true);
+
+      const index = first.findIndex((increment) => increment > 0);
+      expect(index).toBeGreaterThanOrEqual(0);
+      const original = second[index];
+      first[index] = 0;
+      expect(second[index]).toBe(original);
+    });
   });
 });

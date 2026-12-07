@@ -1,5 +1,6 @@
 // Export generic RestApi server for CLI
 
+export {ServiceNotReady} from "./api/impl/errors.js";
 export type {RestApiServerMetrics, RestApiServerModules, RestApiServerOpts} from "./api/rest/base.js";
 export {RestApiServer} from "./api/rest/base.js";
 export {persistAnchorState} from "./chain/index.js";

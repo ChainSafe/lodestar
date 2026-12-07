@@ -15,7 +15,12 @@ const specVersion = pinnedSpecFixtureVersions().consensus;
  */
 const ignoredLocalPresetFields: (keyof BeaconPreset)[] = [];
 
-const ignoredRemotePresetFields: string[] = [];
+// EIP-7805 is no longer part of Heze, see https://github.com/ethereum/consensus-specs/pull/5927
+const ignoredRemotePresetFields: string[] = [
+  "INCLUSION_LIST_COMMITTEE_SIZE",
+  "MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE",
+  "MAX_SIGNED_INCLUSION_LIST_SIZE",
+];
 
 describe("Ensure config is synced", () => {
   vi.setConfig({testTimeout: 60 * 1000});
