@@ -382,7 +382,7 @@ jobs:
       # Zig fmt is failing on windows and is redundant to run all platforms. So we run only on linux.
       - name: Check formatting
         if: matrix.os == 'ubuntu-latest'
-        run: zig fmt --check .
+        run: zig fmt --check --exclude zig-pkg .
 
       # Repo-wide lint rules that `zig fmt` cannot express. Platform independent,
       # so it runs once rather than across the matrix.
