@@ -115,10 +115,10 @@ const HashAttestationSerialized = struct {
 };
 
 const EqualsAttestation = struct {
-    a: *Attestation.Type,
-    b: *Attestation.Type,
+    a: *const Attestation.Type,
+    b: *const Attestation.Type,
     pub fn run(self: *EqualsAttestation, _: std.mem.Allocator) void {
-        _ = Attestation.equals(self.a, self.b);
+        std.mem.doNotOptimizeAway(Attestation.equals(self.a, self.b));
     }
 };
 
@@ -189,7 +189,13 @@ pub fn main(init: std.process.Init) !void {
     const hash_attestation_serialized = HashAttestationSerialized{ .bytes = attestation_bytes };
     try bench.addParam("hash attestation serialized", &hash_attestation_serialized, .{});
 
-    const equals_attestation = EqualsAttestation{ .a = attestation, .b = attestation };
+    const attestation_copy = try allocator.create(Attestation.Type);
+    defer allocator.destroy(attestation_copy);
+    attestation_copy.* = Attestation.default_value;
+    defer Attestation.deinit(allocator, attestation_copy);
+    try Attestation.deserializeFromBytes(allocator, attestation_bytes, attestation_copy);
+
+    const equals_attestation = EqualsAttestation{ .a = attestation, .b = attestation_copy };
     try bench.addParam("equals attestation", &equals_attestation, .{});
 
     try bench.run(io, std.Io.File.stdout());
