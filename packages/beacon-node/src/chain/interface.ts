@@ -188,14 +188,11 @@ export interface IBeaconChain {
    * for data availability. Returns false on timeout.
    */
   drainUnfinalizedWrites(): Promise<boolean>;
-  /** Write a fork choice snapshot for the next restart, errors are logged and not thrown */
-  persistForkChoice(reason: PersistForkChoiceReason, skipIfBusy?: boolean): Promise<void>;
   /**
-   * Set once a block or payload envelope imported to fork choice failed to reach the hot DB, or the writes could not
-   * be drained on shutdown. A persisted fork choice must never reference data that is not durable, so persistence
-   * stops for this run.
+   * Write a fork choice snapshot for the next restart. Returns the finalized checkpoint of the written snapshot, or
+   * null when skipped. Errors are logged and not thrown.
    */
-  hotDbWritePoisoned: boolean;
+  persistForkChoice(reason: PersistForkChoiceReason, skipIfBusy?: boolean): Promise<CheckpointWithHex | null>;
 
   validatorSeenAtEpoch(index: ValidatorIndex, epoch: Epoch): boolean;
 

@@ -1,7 +1,7 @@
 import {mkdtemp, rm} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import {afterEach, beforeEach, describe, expect, it} from "vitest";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {ForkChoice, ForkChoiceSnapshot} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {toHex} from "@lodestar/utils";
@@ -36,6 +36,7 @@ describe("ForkChoicePersister", () => {
     },
     getHead: () => generateProtoBlock({blockRoot: root}),
     getFinalizedCheckpoint: () => checkpoint,
+    getTime: () => captures,
   } as unknown as ForkChoice;
 
   beforeEach(async () => {
@@ -85,12 +86,25 @@ describe("ForkChoicePersister", () => {
     expect((await store.readAll()).snapshots.map((s) => s.meta.generation)).toEqual([2, 1]);
   });
 
+  it("retries a failed write with the same generation", async () => {
+    await persister.persist(forkChoice, PersistForkChoiceReason.finalized, durable);
+    const write = store.write.bind(store);
+    store.write = vi.fn().mockRejectedValueOnce(Error("disk full")).mockImplementation(write);
+
+    await expect(persister.persist(forkChoice, PersistForkChoiceReason.finalized, durable)).rejects.toThrow(
+      "disk full"
+    );
+    await persister.persist(forkChoice, PersistForkChoiceReason.finalized, durable);
+
+    expect((await store.readAll()).snapshots.map((s) => s.meta.generation)).toEqual([2, 1]);
+  });
+
   it("skips when busy if asked, and does not write data that could not be made durable", async () => {
     const first = persister.persist(forkChoice, PersistForkChoiceReason.finalized, durable);
-    expect(await persister.persist(forkChoice, PersistForkChoiceReason.nonFinality, durable, true)).toBe(false);
-    expect(await first).toBe(true);
+    expect(await persister.persist(forkChoice, PersistForkChoiceReason.nonFinality, durable, true)).toBeNull();
+    expect(await first).toEqual(checkpoint);
 
-    expect(await persister.persist(forkChoice, PersistForkChoiceReason.shutdown, async () => false)).toBe(false);
+    expect(await persister.persist(forkChoice, PersistForkChoiceReason.shutdown, async () => false)).toBeNull();
     expect((await store.readAll()).snapshots.map((s) => s.meta.generation)).toEqual([1]);
   });
 });

@@ -3,9 +3,9 @@ import {CheckpointWithHex, JustifiedBalances} from "../forkChoice/store.js";
 import {ProtoBlock} from "../protoArray/interface.js";
 
 /**
- * Fork choice inputs needed to rebuild it after a restart. Derived data is left out: node weights, best child and
- * descendant links, applied votes and proposer boost are recomputed by the first head update. Queued attestations of
- * the capture slot and fast confirmation state are not kept either.
+ * Fork choice inputs needed to rebuild it after a restart. Node weights, best child and descendant links and applied
+ * votes are left out, the first head update recomputes them. The proposer boost, queued attestations of the capture
+ * slot and fast confirmation state are not kept.
  */
 export type ForkChoiceSnapshot = {
   currentSlot: Slot;

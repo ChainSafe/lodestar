@@ -3,7 +3,7 @@ import {LoggerNode} from "@lodestar/logger/node";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {Slot} from "@lodestar/types";
 import {Checkpoint} from "@lodestar/types/phase0";
-import {callFnWhenAwait} from "@lodestar/utils";
+import {callFnWhenAwait, defer} from "@lodestar/utils";
 import {IBeaconDb} from "../../db/index.js";
 import {Metrics} from "../../metrics/metrics.js";
 import {callInNextEventLoop} from "../../util/eventLoop.js";
@@ -63,6 +63,7 @@ export class ArchiveStore {
   private readonly signal: AbortSignal;
 
   private historicalStateRegen?: HistoricalStateRegen;
+  private readonly started = defer<void>();
   private readonly unknownHotEntries: UnknownHotEntries = {
     blocks: new Map(),
     payloadEnvelopes: new Map(),
@@ -188,10 +189,15 @@ export class ArchiveStore {
   }
 
   /**
-   * Archive latest finalized state
+   * Archive the latest finalized state, or the state of `finalized` when given
    * */
-  async persistToDisk(): Promise<void> {
-    return this.statesArchiverStrategy.archiveState(this.chain.forkChoice.getFinalizedCheckpoint());
+  async persistToDisk(finalized?: CheckpointWithHex): Promise<void> {
+    return this.statesArchiverStrategy.archiveState(finalized ?? this.chain.forkChoice.getFinalizedCheckpoint());
+  }
+
+  /** Let queued finalized checkpoints be processed, called once the chain finished starting */
+  start(): void {
+    this.started.resolve();
   }
 
   //-------------------------------------------------------------------------
@@ -236,6 +242,8 @@ export class ArchiveStore {
   };
 
   private processFinalizedCheckpoint = async (finalized: CheckpointWithHex): Promise<void> => {
+    // Blocks migrated here could be the ones the startup head state regen is replaying
+    await this.started.promise;
     try {
       const finalizedEpoch = finalized.epoch;
       this.logger.verbose("Start processing finalized checkpoint", {epoch: finalizedEpoch, rootHex: finalized.rootHex});

@@ -50,7 +50,8 @@ export function encodeForkChoiceSnapshot(snapshot: ForkChoiceSnapshot): Uint8Arr
   const w = new Writer(estimateSize(snapshot));
   w.u32(FORK_CHOICE_SNAPSHOT_VERSION);
   w.u64(snapshot.currentSlot);
-  writeCheckpointWithBalances(w, snapshot.justified);
+  w.checkpoint(snapshot.justified.checkpoint);
+  w.u16Array(snapshot.justified.balances);
   // Most of the time the unrealized justified checkpoint is the justified one, skip its balances then
   const sharedBalances = snapshot.unrealizedJustified.balances === snapshot.justified.balances;
   w.checkpoint(snapshot.unrealizedJustified.checkpoint);
@@ -84,7 +85,7 @@ export function decodeForkChoiceSnapshot(bytes: Uint8Array): ForkChoiceSnapshot 
     throw new ForkChoiceSnapshotError({code: ForkChoiceSnapshotErrorCode.UNSUPPORTED_VERSION, version});
   }
   const currentSlot = r.u64();
-  const justified = readCheckpointWithBalances(r);
+  const justified: CheckpointWithBalances = {checkpoint: r.checkpoint(), balances: r.u16Array()};
   const unrealizedJustifiedCheckpoint = r.checkpoint();
   const unrealizedJustified: CheckpointWithBalances = {
     checkpoint: unrealizedJustifiedCheckpoint,
@@ -129,15 +130,6 @@ function readSharedFlag(r: Reader): boolean {
   const flag = r.u8();
   if (flag > 1) malformed(`shared balances flag ${flag}`);
   return flag === 1;
-}
-
-function writeCheckpointWithBalances(w: Writer, {checkpoint, balances}: CheckpointWithBalances): void {
-  w.checkpoint(checkpoint);
-  w.u16Array(balances);
-}
-
-function readCheckpointWithBalances(r: Reader): CheckpointWithBalances {
-  return {checkpoint: r.checkpoint(), balances: r.u16Array()};
 }
 
 /** slot + 4 roots + 4 checkpoints + flags + proposer + 3 enums + parent */
@@ -302,13 +294,21 @@ function readVotes(r: Reader, nodeCount: number): {voteNextIndices: Uint32Array;
   return {voteNextIndices, voteNextSlots};
 }
 
+/** Encoded size for the common case, so the writer allocates once. It grows when votes are unusually spread out */
 function estimateSize(snapshot: ForkChoiceSnapshot): number {
+  // parentBlockHash, then execution payload hash, number and gas limit
+  const nodeOptionalFields = 32 + 32 + 8 + 8;
+  let ptcSize = 0;
+  for (const ptc of snapshot.ptcVotes) {
+    ptcSize += 32 + 3 * 4 + ptc.timeliness.length + ptc.dataAvailability.length + ptc.attested.length;
+  }
+  const fixedFields = 1024;
   return (
-    1024 +
+    fixedFields +
     2 * (snapshot.justified.balances.length + snapshot.unrealizedJustified.balances.length) +
     4 * snapshot.equivocatingIndices.length +
-    (NODE_MIN_SIZE + 32 + 48) * snapshot.nodes.length +
-    (32 + 3 * 132) * snapshot.ptcVotes.length +
+    (NODE_MIN_SIZE + nodeOptionalFields) * snapshot.nodes.length +
+    ptcSize +
     2 * snapshot.voteNextIndices.length
   );
 }
@@ -346,6 +346,7 @@ class Writer {
   }
 
   u64(value: number): void {
+    if (!Number.isSafeInteger(value) || value < 0) throw Error(`Not a u64: ${value}`);
     this.reserve(8);
     this.view.setUint32(this.offset, value % 2 ** 32, true);
     this.view.setUint32(this.offset + 4, Math.floor(value / 2 ** 32), true);

@@ -376,14 +376,12 @@ export type UnknownHotEntries = {
 
 /**
  * Clean up hot DB blocks and payload envelopes that fork choice does not know and that are older than the finalized
- * block. `deleteOrphanedBlocks()` only sees orphans that are still in fork choice. This catches the rest, such as
- * blocks written after the last persisted fork choice before a crash, or a cleanup interrupted after pruning.
+ * block, such as blocks written after the last persisted fork choice before a crash. `deleteOrphanedBlocks()` only
+ * sees orphans still in fork choice.
  *
  * Canonical blocks can be in the same state, when their write landed after the archive run that should have migrated
- * them, or when a restart anchors on a finalized state archived before its blocks. A block is canonical when an
- * archived block, the finalized block or another canonical block has it as parent. Going from the newest slot down,
- * canonical blocks are migrated to the archive instead of deleted. Envelopes of canonical blocks are kept, since
- * whether their payload is canonical is not known here.
+ * them, or when a restart anchors on a finalized state archived before its blocks. They are migrated instead, and
+ * their envelopes kept since whether their payload is canonical is not known here.
  *
  * Precondition: hot DB writes of imported blocks have completed.
  */
@@ -397,7 +395,7 @@ export async function sweepUnknownHotBlocks(
   unknownHotEntries: UnknownHotEntries,
   persistOrphanedBlocks?: boolean,
   persistOrphanedBlocksDir?: string
-): Promise<{migratedBlocks: number; deletedBlocks: number; deletedPayloadEnvelopes: number}> {
+): Promise<void> {
   const finalizedBlockSlot = finalizedBlock.slot;
 
   const oldBlocks = await findOldUnknownEntries(
@@ -481,11 +479,6 @@ export async function sweepUnknownHotBlocks(
       payloadEnvelopeSlots: prettyPrintIndices(orphanedPayloads.map(({slot}) => slot).sort((a, b) => a - b)),
     });
   }
-  return {
-    migratedBlocks: canonical.length,
-    deletedBlocks: orphans.length,
-    deletedPayloadEnvelopes: orphanedPayloads.length,
-  };
 }
 
 /**

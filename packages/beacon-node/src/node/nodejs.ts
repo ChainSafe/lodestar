@@ -239,6 +239,7 @@ export class BeaconNode {
         ? null
         : await loadPersistedForkChoice({
             config,
+            nativeStateTransition: opts.chain.nativeStateTransition ?? false,
             store: new ForkChoiceSnapshotStore(dataDir),
             db,
             anchorState,

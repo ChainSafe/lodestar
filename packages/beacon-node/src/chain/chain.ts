@@ -102,6 +102,7 @@ import {BlockProcessor, ImportBlockOpts} from "./blocks/index.js";
 import {PayloadEnvelopeInputSource} from "./blocks/payloadEnvelopeInput/index.js";
 import {PayloadEnvelopeProcessor} from "./blocks/payloadEnvelopeProcessor.js";
 import {ImportPayloadOpts, ProcessBlocksResult} from "./blocks/types.js";
+import {BLOB_AVAILABILITY_TIMEOUT} from "./blocks/verifyBlocksDataAvailability.js";
 import {persistBlockInput} from "./blocks/writeBlockInputToDb.js";
 import {persistPayloadEnvelopeInput} from "./blocks/writePayloadEnvelopeInputToDb.js";
 import {BlsMultiThreadWorkerPool, BlsSingleThreadVerifier, IBlsVerifier} from "./bls/index.js";
@@ -183,7 +184,7 @@ const DEFAULT_MAX_PENDING_UNFINALIZED_BLOCK_WRITES = 16;
  * Upper bound for flushing pending hot DB writes. Above BLOB_AVAILABILITY_TIMEOUT so a column write that is still
  * waiting for data can finish.
  */
-const DRAIN_UNFINALIZED_WRITES_TIMEOUT_MS = 15_000;
+const DRAIN_UNFINALIZED_WRITES_TIMEOUT_MS = BLOB_AVAILABILITY_TIMEOUT + 3_000;
 
 /** Epochs without finality before fork choice is also persisted periodically, and how often */
 const NON_FINALITY_PERSIST_MIN_EPOCHS = 2;
@@ -630,52 +631,70 @@ export class BeaconChain implements IBeaconChain {
       metrics?.unfinalizedPayloadEnvelopeWritesQueue
     );
 
-    // always run PrepareNextSlotScheduler except for fork_choice spec tests
-    if (!opts?.disablePrepareNextSlot) {
-      new PrepareNextSlotScheduler(this, this.config, metrics, this.logger, signal);
-    }
-
     if (metrics) {
       metrics.clockSlot.addCollect(() => this.onScrapeMetrics(metrics));
     }
 
+    // A restored head has no state until init() regenerates it, clock handlers read it
+    if (!this.isForkChoiceRestored) this.startClockHandlers();
+
     // Event handlers. emitter is created internally and dropped on close(). Not need to .removeListener()
-    clock.addListener(ClockEvent.slot, this.onClockSlot.bind(this));
-    clock.addListener(ClockEvent.epoch, this.onClockEpoch.bind(this));
     emitter.addListener(ChainEvent.forkChoiceFinalized, this.onForkChoiceFinalized.bind(this));
     emitter.addListener(ChainEvent.forkChoiceJustified, this.onForkChoiceJustified.bind(this));
     emitter.addListener(ChainEvent.checkpoint, this.onCheckpoint.bind(this));
+  }
+
+  private startClockHandlers(): void {
+    // always run PrepareNextSlotScheduler except for fork_choice spec tests
+    if (!this.opts.disablePrepareNextSlot) {
+      new PrepareNextSlotScheduler(this, this.config, this.metrics, this.logger, this.abortController.signal);
+    }
+    this.clock.addListener(ClockEvent.slot, this.onClockSlot.bind(this));
+    this.clock.addListener(ClockEvent.epoch, this.onClockEpoch.bind(this));
   }
 
   async init(): Promise<void> {
     await this.archiveStore.init();
     await this.regen.init();
     if (this.isForkChoiceRestored) {
-      // Rebuild the head state from the seed or anchor state with hot DB blocks before anything reads it
-      let head = this.forkChoice.getHead();
-      try {
-        // Ticking slot by slot expires the proposer boost and pulls up checkpoints at epoch boundaries as if live.
-        // Fast confirmation would recompute the head on every slot of the downtime, sync resumes it once synced.
-        this.forkChoice.pauseFastConfirmation();
-        this.forkChoice.updateTime(this.clock.currentSlot);
-        head = this.forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead}).head;
-        if (this.regen.getClosestHeadState(head) === null) {
-          const headState = await this.regen.getState(head.stateRoot, RegenCaller.restoreForkChoice);
-          this.regen.updateHeadState(head, headState);
-        }
-        this.notifyHeadToExecutionEngine(head);
-      } catch (e) {
-        // Without this the same snapshot would be restored and fail on every start
-        await this.forkChoiceSnapshotStore.quarantine();
-        this.logger.error(
-          "Failed to resume the restored fork choice, the next start uses the finalized state",
-          {slot: head.slot, root: head.blockRoot},
-          e as Error
-        );
-        throw e;
-      }
+      await this.resumeRestoredForkChoice();
+      this.startClockHandlers();
     }
+    // Finalizations of the restore tick are archived from here on, after the head state regen read its blocks
+    this.archiveStore.start();
     await this.loadFromDisk();
+  }
+
+  /** Advance the restored fork choice to the clock and rebuild its head state from the seed or anchor state */
+  private async resumeRestoredForkChoice(): Promise<void> {
+    let head = this.forkChoice.getHead();
+    try {
+      // Fast confirmation would recompute the head on every slot of the downtime. Sync pauses it again if not synced
+      this.forkChoice.pauseFastConfirmation();
+      try {
+        this.forkChoice.updateTime(this.clock.currentSlot);
+      } finally {
+        this.forkChoice.resumeFastConfirmation();
+      }
+      head = this.forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead}).head;
+      let headState = this.regen.getClosestHeadState(head);
+      if (headState === null) {
+        headState = await this.regen.getState(head.stateRoot, RegenCaller.restoreForkChoice);
+        this.regen.updateHeadState(head, headState);
+      }
+      this.shufflingCache.processState(headState);
+      this.checkpointBalancesCache.processState(head.blockRoot, headState);
+      this.notifyHeadToExecutionEngine(head);
+    } catch (e) {
+      // Without this the same snapshot would be restored and fail on every start
+      await this.forkChoiceSnapshotStore.quarantine();
+      this.logger.error(
+        "Failed to resume the restored fork choice, the next start uses the finalized state",
+        {slot: head.slot, root: head.blockRoot},
+        e as Error
+      );
+      throw e;
+    }
   }
 
   async close(): Promise<void> {
@@ -739,8 +758,13 @@ export class BeaconChain implements IBeaconChain {
   /** Persist in-memory data to the DB. Call at least once before stopping the process */
   async persistToDisk(): Promise<void> {
     if (!(await this.drainUnfinalizedWrites())) this.hotDbWritePoisoned = true;
-    await this.archiveStore.persistToDisk();
-    await this.persistForkChoice(PersistForkChoiceReason.shutdown);
+    // The clock still ticks and can move finality, so archive the finalized state the snapshot refers to.
+    // The next start anchors on it, sparing a replay from an older archived state.
+    const finalized = await this.persistForkChoice(PersistForkChoiceReason.shutdown);
+    // The state may no longer be cached, e.g. restored from a seed state, the next start then replays from the archive
+    await this.archiveStore.persistToDisk(finalized ?? undefined).catch((e) => {
+      this.logger.warn("Error archiving the finalized state on shutdown", {epoch: finalized?.epoch}, e as Error);
+    });
     await this.opPool.toPersisted(this.db);
     await this.proposerPreferencesPool.toPersisted(this.db);
   }
@@ -763,25 +787,27 @@ export class BeaconChain implements IBeaconChain {
       });
   }
 
-  async persistForkChoice(reason: PersistForkChoiceReason, skipIfBusy = false): Promise<void> {
+  async persistForkChoice(reason: PersistForkChoiceReason, skipIfBusy = false): Promise<CheckpointWithHex | null> {
     // The native fork choice has no snapshot support yet
-    if (!(this.forkChoice instanceof ForkChoice)) return;
+    if (!(this.forkChoice instanceof ForkChoice)) return null;
     if (this.hotDbWritePoisoned) {
       this.metrics?.forkChoiceSnapshot.writeErrors.inc({reason});
       this.logger.warn("Not persisting fork choice after a failed hot DB write", {reason});
-      return;
+      return null;
     }
     try {
-      const written = await this.forkChoicePersister.persist(
+      const finalized = await this.forkChoicePersister.persist(
         this.forkChoice,
         reason,
         async () => (await this.drainUnfinalizedWrites()) && !this.hotDbWritePoisoned,
         skipIfBusy
       );
-      if (!written) this.logger.debug("Skipped persisting fork choice", {reason, skipIfBusy});
+      if (finalized === null) this.logger.debug("Skipped persisting fork choice", {reason, skipIfBusy});
+      return finalized;
     } catch (e) {
       this.metrics?.forkChoiceSnapshot.writeErrors.inc({reason});
       this.logger.error("Error persisting fork choice", {reason}, e as Error);
+      return null;
     }
   }
 

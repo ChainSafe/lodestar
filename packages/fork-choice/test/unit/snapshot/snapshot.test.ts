@@ -114,10 +114,7 @@ describe("fork choice snapshot", () => {
     expect(restored.getFinalizedCheckpoint()).toEqual(original.getFinalizedCheckpoint());
     expect(restored.getPTCVotes(bRoot)).toEqual(original.getPTCVotes(bRoot));
     expect(restored.getBlockHex(bRoot, PayloadStatus.FULL)?.executionStatus).toBe(ExecutionStatus.Valid);
-  });
-
-  it("keeps the equivocating validator's vote out of the restored weights", () => {
-    const restored = restore(encodeForkChoiceSnapshot(build().captureSnapshot()));
+    // D holds 5 votes, the equivocating validator's vote is left out
     const dWeight = restored.getAllNodes().find((n) => n.blockRoot === dRoot && n.payloadStatus === 0)?.weight;
     expect(dWeight).toBe(BigInt(5 * BALANCE_INCREMENT) * 1_000_000_000n);
   });

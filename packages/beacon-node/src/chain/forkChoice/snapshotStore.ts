@@ -15,10 +15,12 @@ const CONTAINER_VERSION = 1;
 /** Engine and profile let a Zig fork choice or a diagnostic capture share the container later */
 const ENGINE_TS = 0;
 const PROFILE_RESTART = 0;
+/** 0 is kept for uncompressed payloads */
 const COMPRESSION_ZSTD = 1;
 /** Far above a mainnet snapshot (~15 MB uncompressed), bounds the allocation for a corrupt length */
 const MAX_UNCOMPRESSED_BYTES = 512 * 1024 * 1024;
-const MAX_PRESET_NAME_BYTES = 64;
+/** Seed state epoch, block root and state root */
+const SEED_REF_BYTES = 8 + 32 + 32;
 
 /** Checkpoint state kept on disk to rebuild the head state of a restored fork choice */
 export type SeedStateRef = {epoch: Epoch; root: RootHex; stateRoot: RootHex};
@@ -62,7 +64,7 @@ export class ForkChoiceSnapshotStore {
   async write(meta: ForkChoiceSnapshotMeta, snapshotBytes: Uint8Array): Promise<number> {
     const payload = await zstdCompress(snapshotBytes);
     const file = encodeFile(meta, snapshotBytes.length, payload);
-    await atomicWrite(this.slotPath(meta.generation), file);
+    await atomicWrite(this.slotPath(meta.generation % 2), file);
     return file.length;
   }
 
@@ -72,7 +74,7 @@ export class ForkChoiceSnapshotStore {
     const errors: Error[] = [];
     for (const slot of [0, 1]) {
       try {
-        const file = await readFile(path.join(this.dir, slotFileName(slot)));
+        const file = await readFile(this.slotPath(slot));
         const {meta, uncompressedLength, payload} = decodeFile(file);
         const snapshotBytes = await zstdDecompress(payload, {maxOutputLength: uncompressedLength});
         if (snapshotBytes.length !== uncompressedLength) malformed("uncompressed length mismatch");
@@ -88,7 +90,7 @@ export class ForkChoiceSnapshotStore {
   /** Move the slot files aside so the next start does not load them again, kept for debugging */
   async quarantine(): Promise<void> {
     for (const slot of [0, 1]) {
-      const file = path.join(this.dir, slotFileName(slot));
+      const file = this.slotPath(slot);
       await rename(file, `${file}.rejected`).catch((e: NodeJS.ErrnoException) => {
         if (e.code !== "ENOENT") throw e;
       });
@@ -113,8 +115,8 @@ export class ForkChoiceSnapshotStore {
     }
   }
 
-  private slotPath(generation: number): string {
-    return path.join(this.dir, slotFileName(generation % 2));
+  private slotPath(slot: number): string {
+    return path.join(this.dir, `slot_${slot}.ldfc`);
   }
 }
 
@@ -124,14 +126,9 @@ function seedFileName(seed: SeedStateRef): string {
   return `${SEED_FILE_PREFIX}${seed.epoch}_${seed.root}.ssz`;
 }
 
-function slotFileName(slot: number): string {
-  return `slot_${slot}.ldfc`;
-}
-
 function encodeFile(meta: ForkChoiceSnapshotMeta, uncompressedLength: number, payload: Uint8Array): Uint8Array {
   const preset = Buffer.from(meta.preset, "ascii");
-  if (preset.length > MAX_PRESET_NAME_BYTES) throw Error(`Preset name too long: ${meta.preset}`);
-  const headerSize = 2 + 3 + 8 + 8 + 32 + 1 + preset.length + 1 + (meta.seedState ? 72 : 0) + 4;
+  const headerSize = 2 + 3 + 8 + 8 + 32 + 1 + preset.length + 1 + (meta.seedState ? SEED_REF_BYTES : 0) + 4;
   const file = new Uint8Array(MAGIC.length + 4 + headerSize + payload.length);
   const view = new DataView(file.buffer);
   file.set(MAGIC, 0);
@@ -155,7 +152,7 @@ function encodeFile(meta: ForkChoiceSnapshotMeta, uncompressedLength: number, pa
     setU64(view, offset, meta.seedState.epoch);
     file.set(fromHex(meta.seedState.root), offset + 8);
     file.set(fromHex(meta.seedState.stateRoot), offset + 40);
-    offset += 72;
+    offset += SEED_REF_BYTES;
   }
   view.setUint32(offset, uncompressedLength, true);
   offset += 4;
@@ -203,13 +200,13 @@ function decodeFile(file: Uint8Array): {meta: ForkChoiceSnapshotMeta; uncompress
   offset += 1;
   let seedState: SeedStateRef | null = null;
   if (hasSeed === 1) {
-    need(72);
+    need(SEED_REF_BYTES);
     seedState = {
       epoch: getU64(view, offset),
       root: toRootHex(file.subarray(offset + 8, offset + 40)),
       stateRoot: toRootHex(file.subarray(offset + 40, offset + 72)),
     };
-    offset += 72;
+    offset += SEED_REF_BYTES;
   } else if (hasSeed !== 0) {
     malformed(`seed flag ${hasSeed}`);
   }
@@ -226,6 +223,7 @@ function decodeFile(file: Uint8Array): {meta: ForkChoiceSnapshotMeta; uncompress
 }
 
 function setU64(view: DataView, offset: number, value: number): void {
+  if (!Number.isSafeInteger(value) || value < 0) throw Error(`Not a u64: ${value}`);
   view.setUint32(offset, value % 2 ** 32, true);
   view.setUint32(offset + 4, Math.floor(value / 2 ** 32), true);
 }

@@ -95,7 +95,9 @@ describe("block archiver task", () => {
       toHexString(key) === toHexString(root(6)) ? 22 : null
     );
     dbStub.blockArchive.getSlotByRoot = vi.fn(async () => null);
-    vi.spyOn(dbStub.executionPayloadEnvelope, "batchDelete");
+    dbStub.executionPayloadEnvelope.batchDelete = vi.fn(async (keys: Uint8Array[]) => {
+      for (const key of keys) hotEnvelopes.delete(toHexString(key));
+    });
     vi.spyOn(dbStub.blobSidecars, "batchDelete");
     const known = toHexString(root(1));
     forkChoiceStub.hasBlockHexUnsafe = vi.fn((blockRoot: string) => blockRoot === known);
@@ -103,25 +105,20 @@ describe("block archiver task", () => {
     const finalizedBlock = generateProtoBlock({slot: 32, parentRoot: toHexString(root(7))});
     const unknownHotEntries = {blocks: new Map(), payloadEnvelopes: new Map(), keptPayloadEnvelopes: new Set<string>()};
 
-    const swept = await sweepUnknownHotBlocks(
-      defaultConfig,
-      dbStub,
-      forkChoiceStub,
-      logger,
-      finalizedBlock,
-      1,
-      unknownHotEntries
-    );
+    await sweepUnknownHotBlocks(defaultConfig, dbStub, forkChoiceStub, logger, finalizedBlock, 1, unknownHotEntries);
 
-    expect(swept).toEqual({migratedBlocks: 2, deletedBlocks: 2, deletedPayloadEnvelopes: 1});
     expect(dbStub.blockArchive.batchPutBinary).toHaveBeenCalledWith(
       expect.arrayContaining([expect.objectContaining({slot: 18}), expect.objectContaining({slot: 20})])
     );
     expect(dbStub.block.batchDelete).toHaveBeenLastCalledWith([root(9), root(8)]);
     expect(dbStub.executionPayloadEnvelope.batchDelete).toHaveBeenCalledWith([root(9)]);
-    // the block above the finalized slot is remembered instead of read again next run
-    expect([...unknownHotEntries.blocks.keys()]).toEqual([toHexString(root(3))]);
-    expect([...unknownHotEntries.keptPayloadEnvelopes]).toEqual([toHexString(root(6))]);
+
+    // The block above the finalized slot and the envelope kept for the canonical block are not read again
+    vi.mocked(dbStub.block.getBinary).mockClear();
+    vi.mocked(dbStub.executionPayloadEnvelope.getBinary).mockClear();
+    await sweepUnknownHotBlocks(defaultConfig, dbStub, forkChoiceStub, logger, finalizedBlock, 1, unknownHotEntries);
+    expect(dbStub.block.getBinary).not.toHaveBeenCalled();
+    expect(dbStub.executionPayloadEnvelope.getBinary).not.toHaveBeenCalled();
   });
 
   it("should archive finalized blocks", async () => {
