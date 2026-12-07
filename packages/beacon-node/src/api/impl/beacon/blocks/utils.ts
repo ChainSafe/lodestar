@@ -1,11 +1,12 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {IForkChoice} from "@lodestar/fork-choice";
+import {IForkChoice, PayloadStatus} from "@lodestar/fork-choice";
 import {blockToHeader} from "@lodestar/state-transition";
 import {RootHex, SignedBeaconBlock, Slot} from "@lodestar/types";
 import {IBeaconChain} from "../../../../chain/interface.js";
 import {GENESIS_SLOT} from "../../../../constants/index.js";
 import {rootHexRegex} from "../../../../execution/engine/utils.js";
+import {isOptimisticBlock} from "../../../../util/forkChoice.js";
 import {ApiError, ValidationError} from "../../errors.js";
 
 export function toBeaconHeaderResponse(
@@ -72,4 +73,18 @@ export async function getBlockResponse(
   }
 
   return res;
+}
+
+export function getExecutionPayloadResponseMeta(
+  forkChoice: IForkChoice,
+  blockRoot: RootHex,
+  blockFinalized: boolean
+): {awaitingImport: boolean; executionOptimistic: boolean} {
+  // A finalized Gloas checkpoint commits to the payload its block builds on.
+  if (blockFinalized && blockRoot !== forkChoice.getFinalizedCheckpoint().rootHex) {
+    return {awaitingImport: false, executionOptimistic: false};
+  }
+
+  const payload = forkChoice.getBlockHex(blockRoot, PayloadStatus.FULL);
+  return {awaitingImport: payload === null, executionOptimistic: payload === null || isOptimisticBlock(payload)};
 }

@@ -8,7 +8,7 @@ import {fromHex, toRootHex} from "@lodestar/utils";
 import {getBlobKzgCommitments} from "../../../util/dataColumns.js";
 import {isOptimisticBlock} from "../../../util/forkChoice.js";
 import {getStateSlotFromBytes} from "../../../util/multifork.js";
-import {getBlockResponse} from "../beacon/blocks/utils.js";
+import {getBlockResponse, getExecutionPayloadResponseMeta} from "../beacon/blocks/utils.js";
 import {getStateResponseWithRegen} from "../beacon/state/utils.js";
 import {ApiModules} from "../types.js";
 import {assertUniqueItems} from "../utils.js";
@@ -186,15 +186,13 @@ export function getDebugApi({
         dataColumnSidecars = [];
       }
 
-      // Post-gloas sidecars belong to the block's own payload, its FULL variant only exists once imported
-      const payload = finalized ? null : chain.forkChoice.getBlockHex(toRootHex(blockRoot), PayloadStatus.FULL);
       return {
         data: (indices
           ? dataColumnSidecars.filter(({index}) => indices.includes(index))
           : dataColumnSidecars) as DataColumnSidecars,
         meta: {
           executionOptimistic: isForkPostGloas(fork)
-            ? !finalized && (payload === null || isOptimisticBlock(payload))
+            ? getExecutionPayloadResponseMeta(chain.forkChoice, toRootHex(blockRoot), finalized).executionOptimistic
             : executionOptimistic,
           finalized,
           version: fork,
