@@ -22,6 +22,7 @@ pub fn decreaseBalance(comptime fork: ForkSeq, state: *BeaconState(fork), index:
 }
 
 /// Returns `error.InvalidOutputLength` if `out.len` is not the validator count.
+/// `out` must not overlap the epoch cache's effective balance increments.
 pub fn getEffectiveBalanceIncrementsZeroInactiveInto(cached_state: *CachedBeaconState, out: []u16) !void {
     const active_indices = cached_state.epoch_cache.getCurrentShuffling().active_indices;
 
