@@ -75,15 +75,12 @@ fn proofDigest(
     ephemeral_public_key: *const [33]u8,
     recipient_id: *const types.NodeId,
 ) [32]u8 {
-    var input: [proof_label.len + constants.whoareyou_packet_size + 33 + 32]u8 = undefined;
-    @memcpy(input[0..proof_label.len], proof_label);
-    @memcpy(input[proof_label.len..][0..challenge_data.len], challenge_data);
-    const public_key_start = proof_label.len + challenge_data.len;
-    @memcpy(input[public_key_start..][0..33], ephemeral_public_key);
-    @memcpy(input[public_key_start + 33 ..], recipient_id);
-    var digest: [32]u8 = undefined;
-    Sha256.hash(&input, &digest, .{});
-    return digest;
+    var hasher = Sha256.init(.{});
+    hasher.update(proof_label);
+    hasher.update(challenge_data);
+    hasher.update(ephemeral_public_key);
+    hasher.update(recipient_id);
+    return hasher.finalResult();
 }
 
 comptime {
