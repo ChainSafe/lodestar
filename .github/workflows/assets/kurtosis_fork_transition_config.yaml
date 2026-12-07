@@ -1,5 +1,5 @@
-# Lodestar only, through the gloas and heze forks. The EL has to support the heze EL fork (bogota) incl. FOCIL,
-# nethermind and reth default branches do, geth, besu, erigon, nimbus-eth1 and ethrex do not yet.
+# Lodestar only, through the gloas and heze forks. Lodestar calls the amsterdam engine methods at heze, so the EL
+# has to accept them for the bogota fork, see https://github.com/ethereum/execution-apis/pull/1059.
 participants:
   - el_type: nethermind
     el_image: ethpandaops/nethermind:master

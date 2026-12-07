@@ -207,8 +207,7 @@ test "decrypt opens the spec AES-GCM vector and rejects short ciphertexts" {
     const associated_data = hexBytes("93a7400fa0d6a694ebc24d5cf570f65d04215b6ac00757875e3f3a5f42107903");
     const ciphertext = hexBytes("a5d12a2d94b8ccb3ba55558229867dc13bfa3648");
     var decoded = packet.Packet{
-        .masking_iv = associated_data[0..constants.masking_iv_size].*,
-        .header = associated_data[constants.masking_iv_size..],
+        .associated_data = associated_data,
         .static_header = .{ .flag = .message, .nonce = hexBytes("27b5af763c446acd2749fe8e").*, .authdata_size = 0 },
         .ciphertext = ciphertext,
         .form = .{ .message = .{ .source_id = @splat(0) } },
@@ -280,7 +279,7 @@ test "WHOAREYOU decode rejects message data and every truncation" {
     try std.testing.expectEqual(@as(u64, 1), decoded.form.whoareyou.enr_sequence);
     var encoded: [constants.whoareyou_packet_size]u8 = undefined;
     try std.testing.expectEqualSlices(u8, raw, try packet.encodeWhoareyou(&encoded, .{
-        .masking_iv = &decoded.masking_iv,
+        .masking_iv = decoded.maskingIv(),
         .recipient_id = &node_b_id,
         .request_nonce = &decoded.static_header.nonce,
         .id_nonce = &decoded.form.whoareyou.id_nonce,

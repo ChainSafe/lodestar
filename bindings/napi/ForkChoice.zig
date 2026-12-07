@@ -507,42 +507,13 @@ pub fn onPtcVotes(
     );
 }
 
-/// Spec `on_execution_payload_envelope` for a verified envelope. `inclusion_list_satisfied`
-/// is the Heze engine verdict, omitted when there is none.
-pub fn onExecutionPayload(
-    self: *ForkChoice,
-    beacon_block_root: js.Uint8Array,
-    execution_status: js.Number,
-    inclusion_list_satisfied: ?js.Boolean,
-) !void {
+/// Spec `on_execution_payload_envelope` for a verified envelope.
+pub fn onExecutionPayload(self: *ForkChoice, beacon_block_root: js.Uint8Array, execution_status: js.Number) !void {
     try self.enter();
-    const satisfied: ?bool = if (inclusion_list_satisfied) |value| try value.toBool() else null;
     try self.inner.store.onExecutionPayloadEnvelope(
         try rootArg(beacon_block_root),
         try toExecutionStatus(try execution_status.toU32Exact()),
-        satisfied,
     );
-}
-
-/// Returns whether the verdict changed.
-pub fn recordInclusionListSatisfaction(self: *ForkChoice, block: js.Number, satisfied: js.Boolean) !js.Boolean {
-    try self.enter();
-    return js.Boolean.from(self.inner.store.recordInclusionListSatisfaction(try self.blockArg(block), try satisfied.toBool()));
-}
-
-/// The recorded verdict, `undefined` when the engine reported none.
-pub fn inclusionListSatisfaction(self: *ForkChoice, block: js.Number) !?js.Boolean {
-    try self.enter();
-    return switch (self.inner.store.blocks.items(.inclusion_list_satisfaction)[try self.blockArg(block)]) {
-        .unknown => null,
-        .unsatisfied => js.Boolean.from(false),
-        .satisfied => js.Boolean.from(true),
-    };
-}
-
-pub fn isPayloadInclusionListSatisfied(self: *ForkChoice, block: js.Number) !js.Boolean {
-    try self.enter();
-    return js.Boolean.from(self.inner.store.isPayloadInclusionListSatisfied(try self.blockArg(block)));
 }
 
 /// Optimistic sync: the payload with `block_hash` and those below it are valid. Returns

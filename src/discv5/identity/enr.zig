@@ -23,7 +23,7 @@ pub const Field = struct {
 };
 
 /// An immutable authenticated ENR. Construct with init/initText for hostile bytes, or
-/// create/createFields for local signing. Trusted callers must preserve bytes and cached fields
+/// initTrusted/initFieldsTrusted for local signing. Trusted callers must preserve bytes and cached fields
 /// together; a copied Record retains the same contract. Authentication does not imply reachability.
 pub const Record = struct {
     bytes: [constants.enr_size_max]u8,
@@ -36,7 +36,7 @@ pub const Record = struct {
     udp: ?u16,
     udp6: ?u16,
 
-    pub fn create(
+    pub fn initTrusted(
         key_pair: *const crypto.KeyPair,
         sequence: u64,
         endpoint_value: types.Address,
@@ -63,7 +63,7 @@ pub const Record = struct {
     }
 
     /// Borrows a complete sorted field list, including id and secp256k1, for this call.
-    pub fn createFields(key_pair: *const crypto.KeyPair, sequence: u64, fields: []const Field) Error!Record {
+    pub fn initFieldsTrusted(key_pair: *const crypto.KeyPair, sequence: u64, fields: []const Field) Error!Record {
         if (fields.len > field_pairs_max) return error.TooManyFields;
         var content_buffer: [constants.enr_size_max]u8 = undefined;
         var content_writer = rlp.Writer.init(&content_buffer);
@@ -83,26 +83,27 @@ pub const Record = struct {
     }
 
     /// Returns one encoded RLP value borrowed until this record is released.
-    pub fn field(self: *const Record, key: []const u8) Error!?[]const u8 {
+    pub fn field(self: *const Record, key: []const u8) ?[]const u8 {
+        // Every Record is validated by `parse` at construction, so these RLP reads cannot fail.
         var outer = rlp.Reader.init(self.slice());
-        var list = try outer.readList();
-        _ = try list.readBytes();
-        _ = try list.readUint();
+        var list = outer.readList() catch unreachable;
+        _ = list.readBytes() catch unreachable;
+        _ = list.readUint() catch unreachable;
         for (0..field_pairs_max) |_| {
             if (list.atEnd()) return null;
-            const name = try list.readBytes();
-            const value = try list.readRawItem();
+            const name = list.readBytes() catch unreachable;
+            const value = list.readRawItem() catch unreachable;
             switch (std.mem.order(u8, name, key)) {
                 .eq => return value,
                 .gt => return null,
                 .lt => {},
             }
         }
-        return error.TooManyFields;
+        unreachable;
     }
 
     pub fn fieldBytes(self: *const Record, key: []const u8) Error!?[]const u8 {
-        return try decodeFieldBytes((try self.field(key)) orelse return null);
+        return try decodeFieldBytes(self.field(key) orelse return null);
     }
 
     /// Parses and verifies a signed record. Keys must be unique and sorted, and the signature
@@ -169,10 +170,11 @@ pub const Record = struct {
         return self.bytes[0..self.length];
     }
 
-    pub fn contentHash(self: *const Record) Error![32]u8 {
+    pub fn contentHash(self: *const Record) [32]u8 {
+        // Every Record is validated by `parse` at construction, so these RLP reads cannot fail.
         var outer = rlp.Reader.init(self.slice());
-        var fields = try outer.readList();
-        _ = try fields.readBytes();
+        var fields = outer.readList() catch unreachable;
+        _ = fields.readBytes() catch unreachable;
         var digest: [32]u8 = undefined;
         hashSignedPayload(fields.data[fields.position..], &digest);
         return digest;
@@ -186,7 +188,7 @@ pub const Record = struct {
 
     pub fn endpointFor(self: *const Record, mode: types.Mode) ?types.Address {
         for (self.endpoints()) |candidate| if (candidate) |address| {
-            if (mode.supports(address) and address.isUsable()) return address;
+            if (mode.supports(address)) return address;
         };
         return null;
     }
@@ -194,10 +196,12 @@ pub const Record = struct {
     pub fn endpoints(self: *const Record) [2]?types.Address {
         var result: [2]?types.Address = .{ null, null };
         if (self.ip4) |ip| if (self.udp) |port| {
-            result[0] = .{ .ip4 = .{ .octets = ip, .port = port } };
+            const candidate: types.Address = .{ .ip4 = .{ .octets = ip, .port = port } };
+            if (candidate.isUsable()) result[0] = candidate;
         };
         if (self.ip6) |ip| if (self.udp6 orelse self.udp) |port| {
-            if (!types.Address.isIp4Mapped(ip)) result[1] = .{ .ip6 = .{ .octets = ip, .port = port } };
+            const candidate: types.Address = .{ .ip6 = .{ .octets = ip, .port = port } };
+            if (candidate.isUsable()) result[1] = candidate;
         };
         return result;
     }
@@ -353,7 +357,7 @@ fn parsePort(bytes: []const u8) Error!u16 {
 // rebuilt for the shorter payload.
 fn hashSignedPayload(payload: []const u8, digest: *[32]u8) void {
     std.debug.assert(payload.len <= constants.enr_size_max);
-    var prefix: [9]u8 = undefined;
+    var prefix: [rlp.prefix_size_max]u8 = undefined;
     const prefix_length = rlp.listPrefix(&prefix, payload.len);
     var hasher = Keccak256.init(.{});
     hasher.update(prefix[0..prefix_length]);

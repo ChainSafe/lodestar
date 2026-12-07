@@ -73,7 +73,7 @@ test "official ordinary PING packet vector" {
     var encoded_buffer: [constants.packet_size_max]u8 = undefined;
     const encoded = try packet.encodeOrdinary(&encoded_buffer, .{
         .packet = .{
-            .masking_iv = &decoded.masking_iv,
+            .masking_iv = decoded.maskingIv(),
             .recipient_id = &node_b_id,
             .nonce = &decoded.static_header.nonce,
             .write_key = &read_key,
@@ -95,7 +95,7 @@ test "official WHOAREYOU packet vector" {
 
     var encoded_buffer: [constants.whoareyou_packet_size]u8 = undefined;
     const encoded = try packet.encodeWhoareyou(&encoded_buffer, .{
-        .masking_iv = &decoded.masking_iv,
+        .masking_iv = decoded.maskingIv(),
         .recipient_id = &node_b_id,
         .request_nonce = &decoded.static_header.nonce,
         .id_nonce = &decoded.form.whoareyou.id_nonce,
@@ -179,13 +179,13 @@ fn expectHandshakeVector(
     var encoded_buffer: [constants.packet_size_max]u8 = undefined;
     const encoded = try packet.encodeHandshake(&encoded_buffer, .{
         .packet = .{
-            .masking_iv = &decoded.masking_iv,
+            .masking_iv = decoded.maskingIv(),
             .recipient_id = &node_b_id,
             .nonce = &decoded.static_header.nonce,
             .write_key = read_key,
             .plaintext = plaintext,
         },
-        .authdata = decoded.header[constants.static_header_size..],
+        .authdata = decoded.header()[constants.static_header_size..],
     });
     try std.testing.expectEqualSlices(u8, raw, encoded);
 }
