@@ -403,28 +403,12 @@ fn writeHeader(
 fn aesCtr(key: *const [16]u8, iv: *const [16]u8, bytes: []u8) void {
     std.debug.assert(bytes.len <= constants.header_size_max);
     const aes = Aes128.initEnc(key.*);
-    var counter = iv.*;
-    var offset: usize = 0;
-    while (offset < bytes.len) {
-        var keystream: [16]u8 = undefined;
-        aes.encrypt(&keystream, &counter);
-        incrementCounter(&counter);
-        const block_size = @min(keystream.len, bytes.len - offset);
-        for (bytes[offset..][0..block_size], keystream[0..block_size]) |*byte, mask| {
-            byte.* ^= mask;
-        }
-        offset += block_size;
-    }
-    std.debug.assert(offset == bytes.len);
-}
-
-fn incrementCounter(counter: *[16]u8) void {
-    var index: usize = counter.len;
-    while (index > 0) {
-        index -= 1;
-        counter[index] +%= 1;
-        if (counter[index] != 0) break;
-    }
+    // SAFETY: In-place bytes (`dst == src`) is safe:
+    // `ctr` has no `noalias` requirement, derives the keystream solely from key and counter,
+    // and reads each block/byte before overwriting it.
+    //
+    // See: https://codeberg.org/ziglang/zig/src/commit/be248cc1fdc3cc654f9ec8ba68514bcb93b204fe/lib/std/crypto/modes.zig#L52-L72
+    std.crypto.core.modes.ctr(@TypeOf(aes), aes, bytes, bytes, iv.*, .big);
 }
 
 comptime {

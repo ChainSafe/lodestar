@@ -216,16 +216,7 @@ export declare class ForkChoice {
     blobDataAvailable: boolean
   ): void;
   /** Spec `on_execution_payload_envelope` for a verified envelope */
-  onExecutionPayload(
-    beaconBlockRoot: Uint8Array,
-    executionStatus: ExecutionStatus,
-    inclusionListSatisfied?: boolean
-  ): void;
-  /** Returns whether the verdict changed */
-  recordInclusionListSatisfaction(blockIndex: number, satisfied: boolean): boolean;
-  /** The recorded engine verdict, `undefined` when there is none */
-  inclusionListSatisfaction(blockIndex: number): boolean | undefined;
-  isPayloadInclusionListSatisfied(blockIndex: number): boolean;
+  onExecutionPayload(beaconBlockRoot: Uint8Array, executionStatus: ExecutionStatus): void;
   /** Optimistic sync: the payload with `blockHash` and those below it are valid */
   onPayloadValid(blockHash: Uint8Array): VerdictResult;
   /** Optimistic sync: the engine judged a payload INVALID, from block `fromRoot` whose payload chain holds `fromBlockHash` */

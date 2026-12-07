@@ -292,10 +292,6 @@ pub fn getSlotDurationMs(self: *const BeaconConfig, _: ForkSeq) u64 {
     return self.chain.SLOT_DURATION_MS;
 }
 
-pub fn getInclusionListDueMs(self: *const BeaconConfig, fork: ForkSeq) u64 {
-    return self.getSlotComponentDurationMs(fork, self.chain.INCLUSION_LIST_DUE_BPS);
-}
-
 /// Compute the signature domain for a message.
 ///
 /// - `state_slot` is the slot of the state used for verification.

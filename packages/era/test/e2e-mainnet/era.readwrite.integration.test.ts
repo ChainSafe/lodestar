@@ -5,15 +5,18 @@ import {beforeAll, describe, expect, it} from "vitest";
 import {ChainForkConfig, createChainForkConfig} from "@lodestar/config";
 import {mainnetChainConfig} from "@lodestar/config/networks";
 import {SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {eraFilePaths} from "@lodestar/spec-test-util/fixtures";
 import {EraReader, EraWriter} from "../../src/era/index.js";
+import {parseEraName} from "../../src/era/util.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 describe.runIf(!process.env.CI)("read original era and re-write our own era file", () => {
   let config: ChainForkConfig;
-  const eraPath = path.resolve(__dirname, "../mainnet-01506-4781865b.era");
-  const expectedEra = 1506;
+  // Downloaded by `zig build run:download_era_files`
+  const eraPath = eraFilePaths()[0];
+  const expectedEra = parseEraName(basename(eraPath)).eraNumber;
 
   beforeAll(() => {
     config = createChainForkConfig(mainnetChainConfig);

@@ -6,7 +6,7 @@ const crypto = @import("crypto.zig");
 const types = @import("../types.zig");
 const constants = @import("../wire/constants.zig");
 
-const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
+const HkdfSha256 = std.crypto.kdf.hkdf.HkdfSha256;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const agreement_label = "discovery v5 key agreement";
 const proof_label = "discovery v5 identity proof";
@@ -29,18 +29,16 @@ pub fn deriveKeys(
 ) Error!Keys {
     var shared_secret = try crypto.ecdh(public_key, private_key);
     defer std.crypto.secureZero(u8, &shared_secret);
-    var pseudo_random_key: [32]u8 = undefined;
+    var pseudo_random_key = HkdfSha256.extract(challenge_data, &shared_secret);
     defer std.crypto.secureZero(u8, &pseudo_random_key);
-    HmacSha256.create(&pseudo_random_key, &shared_secret, challenge_data);
 
-    var info: [agreement_label.len + 64 + 1]u8 = undefined;
+    var info: [agreement_label.len + 64]u8 = undefined;
     @memcpy(info[0..agreement_label.len], agreement_label);
     @memcpy(info[agreement_label.len..][0..32], initiator_id);
-    @memcpy(info[agreement_label.len + 32 ..][0..32], recipient_id);
-    info[info.len - 1] = 1;
+    @memcpy(info[agreement_label.len + 32 ..], recipient_id);
     var expanded: [32]u8 = undefined;
     defer std.crypto.secureZero(u8, &expanded);
-    HmacSha256.create(&expanded, &info, &pseudo_random_key);
+    HkdfSha256.expand(&expanded, &info, pseudo_random_key);
     return .{
         .initiator = expanded[0..16].*,
         .recipient = expanded[16..32].*,
@@ -75,15 +73,12 @@ fn proofDigest(
     ephemeral_public_key: *const [33]u8,
     recipient_id: *const types.NodeId,
 ) [32]u8 {
-    var input: [proof_label.len + constants.whoareyou_packet_size + 33 + 32]u8 = undefined;
-    @memcpy(input[0..proof_label.len], proof_label);
-    @memcpy(input[proof_label.len..][0..challenge_data.len], challenge_data);
-    const public_key_start = proof_label.len + challenge_data.len;
-    @memcpy(input[public_key_start..][0..33], ephemeral_public_key);
-    @memcpy(input[public_key_start + 33 ..], recipient_id);
-    var digest: [32]u8 = undefined;
-    Sha256.hash(&input, &digest, .{});
-    return digest;
+    var hasher = Sha256.init(.{});
+    hasher.update(proof_label);
+    hasher.update(challenge_data);
+    hasher.update(ephemeral_public_key);
+    hasher.update(recipient_id);
+    return hasher.finalResult();
 }
 
 comptime {
