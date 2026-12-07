@@ -107,8 +107,12 @@ pub fn prepareNodes(
 
     const id = request_id.slice();
     const id_size: usize = if (id.len == 1 and id[0] < 0x80) 1 else 1 + id.len;
-    // The 3-byte list prefix is exact here: a list small enough for a shorter prefix
-    // is far below the packet limit anyway.
+    // NODES plaintext is `0x04 || rlp([request_id, total, [enr, ...]])`:
+    //   fixed_size       = 1 (type) + 3 (outer list) + 1..9 (request_id) + 1 (total) + 3 (enr list)
+    //                    = 9..17 bytes
+    //   records_size_max = 1193 - fixed_size = 1176..1184 bytes
+    // A list prefix is < 3 bytes only for payloads <= 255 bytes (total <= 271 bytes), so both
+    // prefixes are always 3 bytes at any split and `records_size_max` is exact.
     const fixed_size = message_type_size + list_prefix_size_max + id_size + total_size +
         list_prefix_size_max;
     const records_size_max = constants.ordinary_plaintext_size_max - fixed_size;
