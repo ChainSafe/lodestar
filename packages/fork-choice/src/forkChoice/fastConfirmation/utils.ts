@@ -151,20 +151,6 @@ export function getHeadState(
   return cache.headState;
 }
 
-export function getPulledUpHeadState(
-  ctx: FastConfirmationContext,
-  store: IFastConfirmationStore,
-  cache: FastConfirmationCache
-): IBeaconStateView {
-  if (cache.pulledUpHeadState !== undefined) return cache.pulledUpHeadState;
-
-  const headState = getHeadState(ctx, store, cache);
-  const currentEpoch = computeEpochAtSlot(ctx.getCurrentSlot());
-  cache.pulledUpHeadState =
-    headState.epoch < currentEpoch ? headState.processSlots(computeStartSlotAtEpoch(currentEpoch)) : headState;
-  return cache.pulledUpHeadState;
-}
-
 export function getCheckpointState(
   store: IFastConfirmationStore,
   cache: FastConfirmationCache,
@@ -736,19 +722,16 @@ export function getCurrentTarget(ctx: FastConfirmationContext): CheckpointWithHe
 
 export function getCurrentEpochState(
   ctx: FastConfirmationContext,
-  store: IFastConfirmationStore,
   cache: FastConfirmationCache
 ): IBeaconStateView | null {
-  return getPulledUpHeadState(ctx, store, cache);
+  const state = cache.currentEpochHeadState;
+  if (state.epoch !== computeEpochAtSlot(ctx.getCurrentSlot())) return null;
+  return state;
 }
 
-export function getCurrentTargetScore(
-  ctx: FastConfirmationContext,
-  store: IFastConfirmationStore,
-  cache: FastConfirmationCache
-): number {
+export function getCurrentTargetScore(ctx: FastConfirmationContext, cache: FastConfirmationCache): number {
   const target = getCurrentTarget(ctx);
-  const targetState = getCurrentEpochState(ctx, store, cache);
+  const targetState = getCurrentEpochState(ctx, cache);
   if (!target || !targetState) return 0;
   const balances = getZeroInactiveBalances({state: targetState, balances: targetState.effectiveBalanceIncrements});
   const activeIndices = targetState.getCurrentShuffling().activeIndices;
@@ -805,12 +788,12 @@ export function computeHonestFfgSupportForCurrentTarget(
   const currentSlot = ctx.getCurrentSlot();
   if (currentSlot === 0) return 0n;
   const currentEpoch = computeEpochAtSlot(currentSlot);
-  const targetState = getCurrentEpochState(ctx, store, cache);
+  const targetState = getCurrentEpochState(ctx, cache);
   if (!targetState) return 0n;
   const targetBalanceSource = {state: targetState, balances: targetState.effectiveBalanceIncrements};
   const totalActiveBalance =
     BigInt(getTotalActiveBalance(targetBalanceSource, cache)) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
-  const ffgSupport = BigInt(getCurrentTargetScore(ctx, store, cache)) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
+  const ffgSupport = BigInt(getCurrentTargetScore(ctx, cache)) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
   const tillNowFFGWeight = computeCommitteeWeightBetweenSlots(
     ctx,
     store,
@@ -846,7 +829,7 @@ export function willNoConflictingCheckpointBeJustified(
   if (equalCheckpointWithHex(target, ctx.getUnrealizedJustified().checkpoint)) {
     return true;
   }
-  const targetState = getCurrentEpochState(ctx, store, cache);
+  const targetState = getCurrentEpochState(ctx, cache);
   if (!targetState) return false;
   const totalActiveBalance =
     BigInt(getTotalActiveBalance({state: targetState, balances: targetState.effectiveBalanceIncrements}, cache)) *
@@ -860,7 +843,7 @@ export function willCurrentTargetBeJustified(
   store: IFastConfirmationStore,
   cache: FastConfirmationCache
 ): boolean {
-  const targetState = getCurrentEpochState(ctx, store, cache);
+  const targetState = getCurrentEpochState(ctx, cache);
   if (!targetState) return false;
   const totalActiveBalance =
     BigInt(getTotalActiveBalance({state: targetState, balances: targetState.effectiveBalanceIncrements}, cache)) *

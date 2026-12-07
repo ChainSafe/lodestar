@@ -17,6 +17,7 @@ import {
   computeSafetyThreshold,
   findLatestConfirmedDescendant,
   getAttestationScore,
+  getCurrentEpochState,
   getCurrentTargetScore,
   getEquivocationScore,
   getNodeSupportBetweenSlots,
@@ -73,7 +74,7 @@ describe("fast confirmation", () => {
     const {threshold, proposerScore, maximumSupport, supportDiscount, adversarialWeight} = computeSafetyThreshold(
       ctx,
       store,
-      createFastConfirmationCache(),
+      createFastConfirmationCache(state),
       {state, balances: state.effectiveBalanceIncrements},
       block.blockRoot
     );
@@ -129,7 +130,7 @@ describe("fast confirmation", () => {
 
     it("counts each participant once across an epoch boundary and skips inactive validators", () => {
       const {ctx, store, balanceSource} = setup();
-      const cache = createFastConfirmationCache();
+      const cache = createFastConfirmationCache(balanceSource.state);
       const endSlot = (SLOTS_PER_EPOCH + 2) as Slot;
 
       // Shorter ranges after longer ones and vice versa, all sharing one end slot sweep
@@ -152,10 +153,10 @@ describe("fast confirmation", () => {
 
     it("matches direct ranges and shared sweeps across balance sources and query ordering", () => {
       const {ctx, store, balanceSource} = setup();
-      const cache = createFastConfirmationCache();
+      const cache = createFastConfirmationCache(balanceSource.state);
       const endSlot = (SLOTS_PER_EPOCH + 2) as Slot;
       const sweepContext = {...ctx, getCurrentSlot: () => (endSlot + 1) as Slot};
-      const sweepCache = createFastConfirmationCache();
+      const sweepCache = createFastConfirmationCache(balanceSource.state);
       const balances = Uint16Array.from({length: validatorCount}, (_, i) => i % 17);
       const sources = [balanceSource, {state: null, balances}];
       for (const source of sources) {
@@ -187,7 +188,7 @@ describe("fast confirmation", () => {
 
     it("returns the total active balance for a range covering a full epoch", () => {
       const {ctx, store, balanceSource} = setup();
-      const cache = createFastConfirmationCache();
+      const cache = createFastConfirmationCache(balanceSource.state);
 
       expect(
         computeCommitteeWeightBetweenSlots(
@@ -239,7 +240,7 @@ describe("fast confirmation", () => {
 
     // Evaluate every block on the chain with the same per-run cache, mirroring the per-block
     // is_one_confirmed calls of the chain-safety walk / descendant search at an epoch boundary.
-    const cache = createFastConfirmationCache();
+    const cache = createFastConfirmationCache(state);
     for (let slot = 1; slot <= blockCount; slot++) {
       computeSafetyThreshold(ctx, store, cache, balanceSource, blocks[slot].blockRoot);
     }
@@ -263,7 +264,7 @@ describe("fast confirmation", () => {
       {epoch: 0, rootHex: block.blockRoot},
       state
     );
-    const cache = createFastConfirmationCache();
+    const cache = createFastConfirmationCache(state);
     const totalActiveBalanceComputations = vi.spyOn(cache.activeBalancesByKey, "set");
 
     expect(willCurrentTargetBeJustified(ctx, store, cache)).toBe(true);
@@ -305,7 +306,7 @@ describe("fast confirmation", () => {
       isOneConfirmed(
         enoughSupportCtx,
         store,
-        createFastConfirmationCache(),
+        createFastConfirmationCache(state),
         {state, balances: state.effectiveBalanceIncrements},
         block.blockRoot,
         "current"
@@ -316,7 +317,7 @@ describe("fast confirmation", () => {
       isOneConfirmed(
         lowSupportCtx,
         store,
-        createFastConfirmationCache(),
+        createFastConfirmationCache(state),
         {state, balances: state.effectiveBalanceIncrements},
         block.blockRoot,
         "current"
@@ -349,7 +350,7 @@ describe("fast confirmation", () => {
         isOneConfirmed(
           ctxWithSupport(count),
           store,
-          createFastConfirmationCache(),
+          createFastConfirmationCache(state),
           balanceSource,
           block.blockRoot,
           "current"
@@ -358,8 +359,13 @@ describe("fast confirmation", () => {
       expect(isConfirmed(support)).toBe(false);
       expect(isConfirmed(support + 1)).toBe(true);
       expect(
-        computeSafetyThreshold(ctxWithSupport(0), store, createFastConfirmationCache(), balanceSource, block.blockRoot)
-          .threshold
+        computeSafetyThreshold(
+          ctxWithSupport(0),
+          store,
+          createFastConfirmationCache(state),
+          balanceSource,
+          block.blockRoot
+        ).threshold
       ).toBe(threshold);
     }
   );
@@ -380,12 +386,24 @@ describe("fast confirmation", () => {
           state
         ),
         store,
-        createFastConfirmationCache()
+        createFastConfirmationCache(state)
       );
 
     // Slots 32..40 hold 1154 ETH, so 3 * honest FFG support with 812 votes is 8194.5 ETH, short of 2 * 4098 ETH
     expect(isJustified(812)).toBe(false);
     expect(isJustified(813)).toBe(true);
+  });
+
+  it("getCurrentEpochState ignores a state that is not in the current epoch", () => {
+    const head = makeBlock(1, ZERO_ROOT);
+    const blocks = [makeBlock(0, ZERO_ROOT, {blockRoot: ZERO_ROOT}), head];
+    const state = makeState(4, 32, [head.slot]);
+    const currentSlot = (SLOTS_PER_EPOCH + 1) as Slot;
+    const ctx = makeContext(currentSlot, head.blockRoot, blocks, new Map(), {epoch: 0, rootHex: ZERO_ROOT}, state);
+    const pulledUpState = state.processSlots(SLOTS_PER_EPOCH);
+
+    expect(getCurrentEpochState(ctx, createFastConfirmationCache(state))).toBeNull();
+    expect(getCurrentEpochState(ctx, createFastConfirmationCache(pulledUpState))).toBe(pulledUpState);
   });
 
   it("isOneConfirmed returns false when execution validity is unknown", () => {
@@ -406,7 +424,7 @@ describe("fast confirmation", () => {
       isOneConfirmed(
         ctx,
         store,
-        createFastConfirmationCache(),
+        createFastConfirmationCache(state),
         {state, balances: state.effectiveBalanceIncrements},
         block.blockRoot,
         "current"
@@ -433,7 +451,7 @@ describe("fast confirmation", () => {
       getNodeSupportBetweenSlots(
         ctx,
         store,
-        createFastConfirmationCache(),
+        createFastConfirmationCache(state),
         {state, balances: state.effectiveBalanceIncrements},
         parent.blockRoot,
         payloadStatuses,
@@ -458,7 +476,7 @@ describe("fast confirmation", () => {
     const store = makeStore(parent.blockRoot, ZERO_ROOT, ZERO_ROOT, 0, 0, parent.blockRoot, child.blockRoot, state);
     const latestMessages = latestMessagesFor(4, parent.blockRoot, 0);
     const ctx = makeContext(3 as Slot, child.blockRoot, blocks, latestMessages, {epoch: 0, rootHex: ZERO_ROOT}, state);
-    const cache = createFastConfirmationCache();
+    const cache = createFastConfirmationCache(state);
 
     const support = (): number =>
       getNodeSupportBetweenSlots(
@@ -485,7 +503,7 @@ describe("fast confirmation", () => {
     const state = makeState(4, 32, [2 as Slot], [1], [2]);
     const store = makeStore(parent.blockRoot, ZERO_ROOT, ZERO_ROOT, 0, 0, parent.blockRoot, child.blockRoot, state);
     const ctx = makeContext(3 as Slot, child.blockRoot, blocks, new Map(), {epoch: 0, rootHex: ZERO_ROOT}, state);
-    const cache = createFastConfirmationCache();
+    const cache = createFastConfirmationCache(state);
     const balanceSource = {state, balances: state.effectiveBalanceIncrements};
 
     expect(computeCommitteeWeightBetweenSlots(ctx, store, cache, balanceSource, 2 as Slot, 2 as Slot)).toBe(gwei(96));
@@ -503,15 +521,14 @@ describe("fast confirmation", () => {
     const blocks = [makeBlock(0, ZERO_ROOT, {blockRoot: ZERO_ROOT}), parent, child];
     const state = makeState(4, 32, [2 as Slot], [1]);
     const getValidator = vi.spyOn(state, "getValidator");
-    const store = makeStore(parent.blockRoot, ZERO_ROOT, ZERO_ROOT, 0, 0, parent.blockRoot, child.blockRoot, state);
     const latestMessages = latestMessagesFor(4, child.blockRoot, 0);
     const ctx = makeContext(3 as Slot, child.blockRoot, blocks, latestMessages, {epoch: 0, rootHex: ZERO_ROOT}, state);
-    const cache = createFastConfirmationCache();
+    const cache = createFastConfirmationCache(state);
 
     expect(
       getAttestationScore(ctx, cache, {state, balances: state.effectiveBalanceIncrements}, parent.blockRoot, "current")
     ).toBe(96);
-    expect(getCurrentTargetScore(ctx, store, cache)).toBe(96);
+    expect(getCurrentTargetScore(ctx, cache)).toBe(96);
     expect(getValidator).not.toHaveBeenCalled();
   });
 
@@ -534,7 +551,7 @@ describe("fast confirmation", () => {
           getParentNodePayloadStatus: () => extended,
         },
         store,
-        createFastConfirmationCache(),
+        createFastConfirmationCache(state),
         balanceSource,
         block.blockRoot
       );
@@ -544,7 +561,7 @@ describe("fast confirmation", () => {
     const adversarialWeight = computeAdversarialWeight(
       ctx,
       store,
-      createFastConfirmationCache(),
+      createFastConfirmationCache(state),
       balanceSource,
       2 as Slot,
       2 as Slot
@@ -588,7 +605,7 @@ describe("fast confirmation", () => {
     const score = getEquivocationScore(
       ctx,
       store,
-      createFastConfirmationCache(),
+      createFastConfirmationCache(state),
       {state, balances: state.effectiveBalanceIncrements},
       2 as Slot,
       2 as Slot
@@ -617,7 +634,7 @@ describe("fast confirmation", () => {
     const score = getEquivocationScore(
       ctx,
       store,
-      createFastConfirmationCache(),
+      createFastConfirmationCache(state),
       {state, balances: state.effectiveBalanceIncrements},
       2 as Slot,
       2 as Slot
@@ -646,7 +663,7 @@ describe("fast confirmation", () => {
     const score = getEquivocationScore(
       ctx,
       store,
-      createFastConfirmationCache(),
+      createFastConfirmationCache(state),
       {state, balances: state.effectiveBalanceIncrements},
       2 as Slot,
       2 as Slot
@@ -680,7 +697,7 @@ describe("fast confirmation", () => {
       state
     );
 
-    expect(isConfirmedChainSafe(ctx, store, createFastConfirmationCache(), confirmed.blockRoot)).toBe(false);
+    expect(isConfirmedChainSafe(ctx, store, createFastConfirmationCache(state), confirmed.blockRoot)).toBe(false);
   });
 
   it("runFastConfirmationRules resets to finalized when the confirmed block is unavailable", () => {
@@ -708,7 +725,7 @@ describe("fast confirmation", () => {
       0
     );
 
-    const result = runFastConfirmationRules(snapshot, ctx, store, createFastConfirmationCache());
+    const result = runFastConfirmationRules(snapshot, ctx, store, createFastConfirmationCache(state));
 
     expect(result.confirmedRoot).toBe(ZERO_ROOT);
     expect(result.didReset).toBe(true);
@@ -745,7 +762,7 @@ describe("fast confirmation", () => {
       state
     );
 
-    const cache = createFastConfirmationCache();
+    const cache = createFastConfirmationCache(state);
     const snapshot = buildFastConfirmationSnapshot(ctx, store, cache);
     const result = runFastConfirmationRules(snapshot, ctx, store, cache);
 
@@ -827,7 +844,7 @@ describe("fast confirmation", () => {
       snapshot,
       ctx,
       store,
-      createFastConfirmationCache(),
+      createFastConfirmationCache(state),
       confirmed.blockRoot
     );
 
@@ -871,7 +888,7 @@ describe("fast confirmation", () => {
       0
     );
 
-    const result = runFastConfirmationRules(snapshot, ctx, store, createFastConfirmationCache());
+    const result = runFastConfirmationRules(snapshot, ctx, store, createFastConfirmationCache(state));
 
     expect(result.confirmedRoot).toBe(ZERO_ROOT);
     expect(result.didReset).toBe(true);
@@ -919,7 +936,7 @@ describe("fast confirmation", () => {
       0
     );
 
-    const result = runFastConfirmationRules(snapshot, ctx, store, createFastConfirmationCache());
+    const result = runFastConfirmationRules(snapshot, ctx, store, createFastConfirmationCache(state));
 
     expect(result.confirmedRoot).toBe(ZERO_ROOT);
     expect(result.didReset).toBe(true);
@@ -971,7 +988,7 @@ describe("fast confirmation", () => {
       ),
       ctx,
       store,
-      createFastConfirmationCache()
+      createFastConfirmationCache(state)
     );
 
     const epochStartResult = runFastConfirmationRules(
@@ -990,7 +1007,7 @@ describe("fast confirmation", () => {
       ),
       ctx,
       store,
-      createFastConfirmationCache()
+      createFastConfirmationCache(state)
     );
 
     expect(midEpochResult.confirmedRoot).toBe(confirmed.blockRoot);
@@ -1044,7 +1061,7 @@ describe("fast confirmation", () => {
       0
     );
 
-    const result = runFastConfirmationRules(snapshot, ctx, store, createFastConfirmationCache());
+    const result = runFastConfirmationRules(snapshot, ctx, store, createFastConfirmationCache(state));
 
     expect(result.confirmedRoot).toBe(confirmed.blockRoot);
     expect(result.didReset).toBe(false);
@@ -1071,7 +1088,7 @@ describe("fast confirmation", () => {
       unrealizedBalances
     );
 
-    new FastConfirmationRule(store, null).onSlotStartAfterPastAttestationsApplied(ctx);
+    new FastConfirmationRule(store, null).onSlotStartAfterPastAttestationsApplied(ctx, state);
 
     expect(store.previousEpochGreatestUnrealizedCheckpoint.rootHex).toBe(greatestUnrealizedRoot);
     expect(store.previousEpochGreatestUnrealizedCheckpoint.epoch).toBe(0);
@@ -1103,7 +1120,7 @@ describe("fast confirmation", () => {
       []
     );
 
-    new FastConfirmationRule(store, null).onSlotStartAfterPastAttestationsApplied(ctx);
+    new FastConfirmationRule(store, null).onSlotStartAfterPastAttestationsApplied(ctx, state);
 
     expect(store.previousEpochObservedJustifiedCheckpoint.rootHex).toBe(currentObservedRoot);
     expect(store.currentEpochObservedJustifiedCheckpoint.rootHex).toBe(greatestUnrealizedRoot);

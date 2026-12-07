@@ -1,4 +1,4 @@
-import {computeEpochAtSlot, isStartSlotOfEpoch} from "@lodestar/state-transition";
+import {IBeaconStateView, computeEpochAtSlot, isStartSlotOfEpoch} from "@lodestar/state-transition";
 import {RootHex} from "@lodestar/types";
 import {Logger, withObservedDuration} from "@lodestar/utils";
 import {buildFastConfirmationSnapshot, createFastConfirmationCache} from "./data.js";
@@ -26,7 +26,10 @@ export class FastConfirmationRule implements IFastConfirmationRule {
     return this.store.confirmedRoot;
   }
 
-  onSlotStartAfterPastAttestationsApplied(ctx: FastConfirmationContext): FastConfirmationResult {
+  onSlotStartAfterPastAttestationsApplied(
+    ctx: FastConfirmationContext,
+    currentEpochHeadState: IBeaconStateView
+  ): FastConfirmationResult {
     const currentSlot = ctx.getCurrentSlot();
     const previousConfirmedRoot = this.store.confirmedRoot;
 
@@ -40,7 +43,7 @@ export class FastConfirmationRule implements IFastConfirmationRule {
       this.metrics?.fastConfirmation.stepsDuration.startTimer({
         step: FastConfirmationSteps.buildCache,
       }),
-      createFastConfirmationCache
+      () => createFastConfirmationCache(currentEpochHeadState)
     );
 
     const snapshot = withObservedDuration(

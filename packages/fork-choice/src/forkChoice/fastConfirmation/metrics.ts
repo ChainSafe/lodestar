@@ -3,7 +3,6 @@ import {MetricsRegisterExtra} from "@lodestar/utils";
 export type FastConfirmationMetrics = ReturnType<typeof getFastConfirmationMetrics>;
 
 export enum FastConfirmationSteps {
-  updateHead = "updateHead",
   buildCache = "buildCache",
   buildSnapshot = "buildSnapshot",
   runRules = "runRules",
@@ -38,6 +37,10 @@ export function getFastConfirmationMetrics(register: MetricsRegisterExtra) {
       resets: register.counter({
         name: "lodestar_fast_confirmation_resets_total",
         help: "Total number of fast confirmation resets (any cause)",
+      }),
+      skippedSlots: register.counter({
+        name: "lodestar_fast_confirmation_skipped_slots_total",
+        help: "Total number of slots whose fast confirmation run was skipped because a later slot tick came first",
       }),
       // Standardized Fast Confirmation metrics
       slot: register.gauge({
