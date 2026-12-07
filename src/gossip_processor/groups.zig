@@ -2,13 +2,14 @@ const std = @import("std");
 const lists = @import("index_list.zig");
 const keys = @import("key_index.zig");
 const none = lists.none;
+const Cell = @import("GossipProcessor.zig").Cell;
 const assert = std.debug.assert;
 pub const minimum = 32;
 pub const delay_ms = 50;
 const Key = struct { attestation_data: @import("metadata.zig").AttestationDataBytes, fork_digest: [4]u8 };
 pub const Row = struct {
     key: Key = undefined,
-    members: lists.List = .{},
+    members: lists.LinkedList(Cell, .group_link) = .{},
     link: lists.Link = .{},
     due: u64 = 0,
     created_ms: u64 = 0,
@@ -20,8 +21,8 @@ pub const Groups = struct {
     index: keys.Index(Key),
     timers: []u32,
     timer_count: usize = 0,
-    free: lists.List = .{},
-    ready: lists.List = .{},
+    free: lists.LinkedList(Row, .link) = .{},
+    ready: lists.LinkedList(Row, .link) = .{},
 
     pub fn init(allocator: std.mem.Allocator, capacity: usize) !Groups {
         const rows = try allocator.alloc(Row, capacity);
@@ -31,7 +32,7 @@ pub const Groups = struct {
         errdefer index.deinit(allocator);
         const timers = try allocator.alloc(u32, capacity);
         var result: Groups = .{ .rows = rows, .index = index, .timers = timers };
-        for (0..capacity) |i| result.free.append(rows, "link", @intCast(i));
+        for (0..capacity) |i| result.free.append(rows, @intCast(i));
         return result;
     }
     pub fn deinit(self: *Groups, allocator: std.mem.Allocator) void {
@@ -39,42 +40,42 @@ pub const Groups = struct {
         self.index.deinit(allocator);
         allocator.free(self.timers);
     }
-    pub fn join(self: *Groups, cells: anytype, cell_index: u32, now: u64) void {
+    pub fn join(self: *Groups, cells: []Cell, cell_index: u32, now: u64) void {
         const cell = &cells[cell_index];
         const key: Key = .{ .attestation_data = cell.metadata.group.?, .fork_digest = cell.fork_digest };
         const index = self.index.find(self.rows, &key) orelse blk: {
-            const index = self.free.pop(self.rows, "link").?;
+            const index = self.free.pop(self.rows).?;
             self.rows[index] = .{ .key = key, .due = cell.admitted_ms +| delay_ms, .created_ms = cell.queued_ms };
             self.index.insert(self.rows, index);
             break :blk index;
         };
         const group = &self.rows[index];
         cell.group_index = index;
-        group.members.append(cells, "group_link", cell_index);
+        group.members.append(cells, cell_index);
         group.due = @min(group.due, cell.admitted_ms +| delay_ms);
         self.refresh(index, now);
     }
-    pub fn leave(self: *Groups, cells: anytype, cell_index: u32, now: u64) void {
+    pub fn leave(self: *Groups, cells: []Cell, cell_index: u32, now: u64) void {
         const cell = &cells[cell_index];
         const index = cell.group_index;
         if (index == none) return;
         const group = &self.rows[index];
-        group.members.remove(cells, "group_link", cell_index);
+        group.members.remove(cells, cell_index);
         cell.group_index = none;
         if (group.members.len > 0) return self.refresh(index, now);
         self.unschedule(index);
         self.index.remove(self.rows, &group.key);
-        self.free.append(self.rows, "link", index);
+        self.free.append(self.rows, index);
     }
     fn refresh(self: *Groups, index: u32, now: u64) void {
         const group = &self.rows[index];
         const ready = group.members.len >= minimum or now >= group.due;
         if (ready) {
             if (group.timer != none) self.removeTimer(index);
-            if (!group.ready) self.ready.append(self.rows, "link", index);
+            if (!group.ready) self.ready.append(self.rows, index);
             group.ready = true;
         } else {
-            if (group.ready) self.ready.remove(self.rows, "link", index);
+            if (group.ready) self.ready.remove(self.rows, index);
             group.ready = false;
             if (group.timer == none) {
                 assert(self.timer_count < self.timers.len);
@@ -86,7 +87,7 @@ pub const Groups = struct {
         }
     }
     fn unschedule(self: *Groups, index: u32) void {
-        if (self.rows[index].ready) self.ready.remove(self.rows, "link", index);
+        if (self.rows[index].ready) self.ready.remove(self.rows, index);
         if (self.rows[index].timer != none) self.removeTimer(index);
         self.rows[index].ready = false;
     }

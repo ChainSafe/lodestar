@@ -22,6 +22,7 @@ const SourceUsage = struct {
 const Groups = @import("groups.zig").Groups;
 const Dependencies = @import("dependencies.zig").Dependencies;
 const none = lists.none;
+const StateList = lists.LinkedList(Cell, .state_link);
 const state_count = @typeInfo(State).@"enum".field_names.len;
 const metadata_mod = @import("metadata.zig");
 pub const AttestationDataBytes = metadata_mod.AttestationDataBytes;
@@ -38,11 +39,11 @@ comptime {
 cells: []Cell,
 backing: std.mem.Allocator,
 occupied: usize = 0,
-ages: [policy.kind_count]lists.List = @splat(.{}),
+ages: [policy.kind_count]lists.LinkedList(Cell, .age_link) = @splat(.{}),
 order: u64 = 0,
-queues: [policy.kind_count][state_count]lists.List = @splat(@splat(.{})),
-ready: [policy.kind_count]lists.List = @splat(.{}),
-expiry: lists.List = .{},
+queues: [policy.kind_count][state_count]StateList = @splat(@splat(.{})),
+ready: [policy.kind_count]lists.LinkedList(Cell, .ready_link) = @splat(.{}),
+expiry: lists.LinkedList(Cell, .expiry_link) = .{},
 groups: Groups,
 dependencies: Dependencies,
 
@@ -158,7 +159,7 @@ pub fn init(backing: std.mem.Allocator, limits: policy.Limits, seed: u64) !Gossi
             end += limits[k].items;
         }
         cell.kind = @fromBackingInt(@intCast(k));
-        self.queues[k][@backingInt(State.free)].append(cells, "state_link", @intCast(i));
+        self.queues[k][@backingInt(State.free)].append(cells, @intCast(i));
     }
     return self;
 }
@@ -175,10 +176,10 @@ pub fn deinit(self: *GossipProcessor) void {
     self.dependencies.deinit(self.backing);
     self.sources.deinit(self.backing);
 }
-fn queue(self: *GossipProcessor, kind: Kind, state: State) *lists.List {
+fn queue(self: *GossipProcessor, kind: Kind, state: State) *StateList {
     return &self.queues[@backingInt(kind)][@backingInt(state)];
 }
-fn queueValue(self: *const GossipProcessor, kind: Kind, state: State) lists.List {
+fn queueValue(self: *const GossipProcessor, kind: Kind, state: State) StateList {
     return self.queues[@backingInt(kind)][@backingInt(state)];
 }
 fn token(self: *const GossipProcessor, index: u32) Token {
@@ -288,11 +289,11 @@ pub fn admit(self: *GossipProcessor, input: Input) !bool {
     row.value_ptr.items[k] += 1;
     row.value_ptr.bytes[k] += cost;
     row.value_ptr.total += 1;
-    self.ages[k].append(self.cells, "age_link", index);
+    self.ages[k].append(self.cells, index);
     self.used_bytes[k] += cost;
     self.occupied += 1;
     self.order = order;
-    self.expiry.append(self.cells, "expiry_link", index);
+    self.expiry.append(self.cells, index);
     self.transition(index, if (metadata.root != null) .needs_check else .queued);
     return true;
 }
@@ -301,7 +302,7 @@ fn transition(self: *GossipProcessor, index: u32, state: State) void {
     const previous = cell.state;
     const k = @backingInt(cell.kind);
     if (previous == .queued) {
-        if (cell.group_index != none) self.groups.leave(self.cells, index, self.last_now) else self.ready[k].remove(self.cells, "ready_link", index);
+        if (cell.group_index != none) self.groups.leave(self.cells, index, self.last_now) else self.ready[k].remove(self.cells, index);
     }
     if (previous == .waiting) {
         self.dependencies.leave(self.cells, index);
@@ -309,12 +310,12 @@ fn transition(self: *GossipProcessor, index: u32, state: State) void {
         self.waiting_items[k] -= 1;
         self.sources.getPtr(cell.peer).?.waiting[k] -= 1;
     }
-    self.queue(cell.kind, previous).remove(self.cells, "state_link", index);
+    self.queue(cell.kind, previous).remove(self.cells, index);
     cell.state = state;
-    self.queue(cell.kind, state).append(self.cells, "state_link", index);
+    self.queue(cell.kind, state).append(self.cells, index);
     if (state == .queued) {
         cell.queued_ms = @max(self.last_now, cell.admitted_ms);
-        if (cell.kind == .beacon_attestation and cell.metadata.group != null) self.groups.join(self.cells, index, self.last_now) else self.ready[k].append(self.cells, "ready_link", index);
+        if (cell.kind == .beacon_attestation and cell.metadata.group != null) self.groups.join(self.cells, index, self.last_now) else self.ready[k].append(self.cells, index);
     }
     if (state == .waiting) {
         self.dependencies.join(self.cells, index);
@@ -342,7 +343,7 @@ pub fn retire(self: *GossipProcessor, handle: Token) void {
     self.releasePayload(cell);
     self.releaseExecution(cell);
     self.transition(handle.index, .free);
-    self.ages[@backingInt(cell.kind)].remove(self.cells, "age_link", handle.index);
+    self.ages[@backingInt(cell.kind)].remove(self.cells, handle.index);
     const k = @backingInt(cell.kind);
     self.used_bytes[k] -= cell.context.len;
     self.backing.free(cell.context);
@@ -365,7 +366,7 @@ pub fn retire(self: *GossipProcessor, handle: Token) void {
 /// A cell whose last generation is spent leaves the free list for good.
 fn freed(self: *GossipProcessor, index: u32) void {
     const cell = &self.cells[index];
-    if (cell.generation == std.math.maxInt(u48)) self.queue(cell.kind, .free).remove(self.cells, "state_link", index);
+    if (cell.generation == std.math.maxInt(u48)) self.queue(cell.kind, .free).remove(self.cells, index);
 }
 /// Work an exchange can take now: dependency checks, and executable urgent and ordinary jobs.
 pub const Work = struct { checks: bool = false, urgent: bool = false, ordinary: bool = false };
@@ -383,7 +384,7 @@ pub fn readiness(self: *const GossipProcessor) Work {
 }
 fn unlinkExpiry(self: *GossipProcessor, index: u32) void {
     if (self.prune_cursor == index) self.prune_cursor = self.cells[index].expiry_link.next;
-    self.expiry.remove(self.cells, "expiry_link", index);
+    self.expiry.remove(self.cells, index);
 }
 fn schedulePrune(self: *GossipProcessor) void {
     self.prune_cursor = self.expiry.head;
