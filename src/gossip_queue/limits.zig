@@ -19,7 +19,7 @@ pub const Kind = enum(u8) {
 };
 pub const kind_count = @typeInfo(Kind).@"enum".field_names.len;
 pub const capacity_max = 65535;
-pub const context_max = 1024;
+pub const receipt_max = 1024;
 pub const single_attestation_bytes: u32 = @import("consensus_types").electra.SingleAttestation.fixed_size;
 pub const Limit = struct { items: u32, bytes: u32 };
 pub const Limits = [kind_count]Limit;
@@ -28,11 +28,11 @@ pub fn validate(limits: *const Limits) !void {
     var item_count: usize = 0;
     var byte_count: usize = 0;
     for (limits) |limit| {
-        if (limit.items < 2 or limit.items > capacity_max or limit.bytes < 4096 or limit.bytes % 4096 != 0) return error.InvalidGossipProcessorLimits;
+        if (limit.items < 2 or limit.items > capacity_max or limit.bytes < 4096 or limit.bytes % 4096 != 0) return error.InvalidGossipQueueLimits;
         item_count += limit.items;
         byte_count += limit.bytes;
     }
-    if (item_count > capacity_max or byte_count > 256 * 1024 * 1024) return error.InvalidGossipProcessorLimits;
+    if (item_count > capacity_max or byte_count > 256 * 1024 * 1024) return error.InvalidGossipQueueLimits;
 }
 
 pub fn items(limits: *const Limits) usize {
@@ -106,7 +106,7 @@ pub fn queueLimits(validators: u32) Limits {
     att.items = @intCast(@min(remaining, @max(att.items, expected)));
     // Both bytes and receipts count against admission. The byte limit must accommodate
     // one full slot of SingleAttestations even when every receipt is at its bound.
-    att.bytes = @max(att.bytes, std.mem.alignForward(u32, att.items * (single_attestation_bytes + context_max), 4096));
+    att.bytes = @max(att.bytes, std.mem.alignForward(u32, att.items * (single_attestation_bytes + receipt_max), 4096));
     return result;
 }
 pub fn executionLimits(limits: *const Limits, concurrency: u32) Limits {

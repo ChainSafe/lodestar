@@ -9,7 +9,7 @@ test "gossip limits reject invalid shares and aggregate bounds" {
         .{ .items = 8, .bytes = 32 * 1024 * 1024 },
     }) |limit| {
         const invalid: limits.Limits = @splat(limit);
-        try std.testing.expectError(error.InvalidGossipProcessorLimits, limits.validate(&invalid));
+        try std.testing.expectError(error.InvalidGossipQueueLimits, limits.validate(&invalid));
     }
     const valid: limits.Limits = @splat(.{ .items = 8, .bytes = 4096 });
     try limits.validate(&valid);
@@ -23,6 +23,6 @@ test "post-Electra attestation count and byte limits accommodate the same slot b
         const budgets = limits.queueLimits(validators);
         try limits.validate(&budgets);
         const att = budgets[@backingInt(limits.Kind.beacon_attestation)];
-        try std.testing.expect(att.bytes >= att.items * (limits.single_attestation_bytes + limits.context_max));
+        try std.testing.expect(att.bytes >= att.items * (limits.single_attestation_bytes + limits.receipt_max));
     }
 }

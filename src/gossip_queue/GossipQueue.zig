@@ -22,7 +22,7 @@ const SourceUsage = struct {
 const Groups = @import("groups.zig").Groups;
 const Dependencies = @import("dependencies.zig").Dependencies;
 const none = lists.none;
-const StateList = lists.LinkedList(Cell, .state_link);
+const StateList = lists.LinkedList(MessageCell, .state_link);
 const state_count = @typeInfo(State).@"enum".field_names.len;
 const metadata_mod = @import("metadata.zig");
 pub const AttestationDataBytes = metadata_mod.AttestationDataBytes;
@@ -36,14 +36,14 @@ comptime {
     assert(payload_max <= batch_bytes);
 }
 
-cells: []Cell,
-backing: std.mem.Allocator,
+cells: []MessageCell,
+allocator: std.mem.Allocator,
 occupied: usize = 0,
-ages: [policy.kind_count]lists.LinkedList(Cell, .age_link) = @splat(.{}),
+ages: [policy.kind_count]lists.LinkedList(MessageCell, .age_link) = @splat(.{}),
 order: u64 = 0,
 queues: [policy.kind_count][state_count]StateList = @splat(@splat(.{})),
-ready: [policy.kind_count]lists.LinkedList(Cell, .ready_link) = @splat(.{}),
-expiry: lists.LinkedList(Cell, .expiry_link) = .{},
+ready: [policy.kind_count]lists.LinkedList(MessageCell, .ready_link) = @splat(.{}),
+expiry: lists.LinkedList(MessageCell, .expiry_link) = .{},
 groups: Groups,
 dependencies: Dependencies,
 
@@ -63,7 +63,7 @@ executing_items: [policy.kind_count]usize = @splat(0),
 executing_bytes: [policy.kind_count]usize = @splat(0),
 
 sources: std.AutoHashMapUnmanaged(Peer, SourceUsage) = .empty,
-/// The victims `admit` selects and retires within one call. Fields rather than locals so
+/// The victims `enqueue` selects and retires within one call. Fields rather than locals so
 /// ReleaseSafe does not fill them for every admission.
 victims: [batch_max]u32 = undefined,
 
@@ -81,20 +81,22 @@ pub const WaitStats = struct {
 pub const Decision = enum(u8) { ready, await_block, await_payload, fatal_peer };
 pub const Token = struct { index: u16, generation: u64 };
 pub const State = enum { free, needs_check, checking, waiting, queued, copying, delivered };
-pub const Cell = struct {
+pub const MessageCell = struct {
     state: State = .free,
     generation: u64 = 0,
     /// Original admission order survives dependency promotion.
     order: u64 = 0,
     peer: Peer = undefined,
-    context: []const u8 = &.{},
+    /// Opaque to the queue. Returned to the caller on delivery.
+    receipt: []const u8 = &.{},
 
     fork_digest: [4]u8 = @splat(0),
     deadline: u64 = 0,
     admitted_ms: u64 = 0,
     queued_ms: u64 = 0,
     wait_for: ?WaitFor = null,
-    input: []const u8 = &.{},
+    /// Snappy-decompressed SSZ encoding of the gossip message.
+    ssz_bytes: []const u8 = &.{},
     kind: Kind = .beacon_block,
     metadata: metadata_mod.Metadata = .{},
     check_notification: u64 = 0,
@@ -112,7 +114,7 @@ pub const Cell = struct {
     retired: bool = false,
     age_link: lists.Link = .{},
 
-    pub fn replaceable(self: *const Cell) bool {
+    pub fn replaceable(self: *const MessageCell) bool {
         if (self.executing or self.retired) return false;
         return switch (self.state) {
             .queued, .needs_check, .checking, .waiting => true,
@@ -127,23 +129,23 @@ pub const Batch = struct {
     jobs: [batch_max]Job = undefined,
     job_count: usize = 0,
 };
-const GossipProcessor = @This();
+const GossipQueue = @This();
 
-pub fn init(backing: std.mem.Allocator, limits: policy.Limits, seed: u64) !GossipProcessor {
+pub fn init(allocator: std.mem.Allocator, limits: policy.Limits, seed: u64) !GossipQueue {
     try policy.validate(&limits);
     const capacity = policy.items(&limits);
-    const cells = try backing.alloc(Cell, capacity);
-    errdefer backing.free(cells);
+    const cells = try allocator.alloc(MessageCell, capacity);
+    errdefer allocator.free(cells);
     @memset(cells, .{});
-    var groups = try Groups.init(backing, limits[@backingInt(Kind.beacon_attestation)].items);
-    errdefer groups.deinit(backing);
-    var dependencies = try Dependencies.init(backing, capacity);
-    errdefer dependencies.deinit(backing);
+    var groups = try Groups.init(allocator, limits[@backingInt(Kind.beacon_attestation)].items);
+    errdefer groups.deinit(allocator);
+    var dependencies = try Dependencies.init(allocator, capacity);
+    errdefer dependencies.deinit(allocator);
     var execution = limits;
     for (&execution) |*limit| limit.items = @max(1, limit.items / 2);
-    var self: GossipProcessor = .{
+    var self: GossipQueue = .{
         .cells = cells,
-        .backing = backing,
+        .allocator = allocator,
         .groups = groups,
         .dependencies = dependencies,
         .limits = limits,
@@ -164,49 +166,55 @@ pub fn init(backing: std.mem.Allocator, limits: policy.Limits, seed: u64) !Gossi
     return self;
 }
 /// The owner must exclude concurrent admissions and claims during teardown.
-pub fn deinit(self: *GossipProcessor) void {
+pub fn deinit(self: *GossipQueue) void {
     self.close();
     for (self.cells, 0..) |cell, i| if (cell.state == .copying) {
         self.transition(@intCast(i), .delivered);
         self.retire(self.token(@intCast(i)));
     };
     assert(self.occupied == 0);
-    self.backing.free(self.cells);
-    self.groups.deinit(self.backing);
-    self.dependencies.deinit(self.backing);
-    self.sources.deinit(self.backing);
+    self.allocator.free(self.cells);
+    self.groups.deinit(self.allocator);
+    self.dependencies.deinit(self.allocator);
+    self.sources.deinit(self.allocator);
 }
-fn queue(self: *GossipProcessor, kind: Kind, state: State) *StateList {
+fn queue(self: *GossipQueue, kind: Kind, state: State) *StateList {
     return &self.queues[@backingInt(kind)][@backingInt(state)];
 }
-fn queueValue(self: *const GossipProcessor, kind: Kind, state: State) StateList {
+fn queueValue(self: *const GossipQueue, kind: Kind, state: State) StateList {
     return self.queues[@backingInt(kind)][@backingInt(state)];
 }
-fn token(self: *const GossipProcessor, index: u32) Token {
+fn token(self: *const GossipQueue, index: u32) Token {
     return .{ .index = @intCast(index), .generation = self.cells[index].generation };
 }
-pub fn get(self: *GossipProcessor, handle: Token) ?*Cell {
+pub fn get(self: *GossipQueue, handle: Token) ?*MessageCell {
     if (handle.index >= self.cells.len) return null;
     const cell = &self.cells[handle.index];
     return if (cell.state != .free and cell.generation == handle.generation) cell else null;
 }
-fn indexOf(self: *const GossipProcessor, cell: *const Cell) u32 {
-    return @intCast((@intFromPtr(cell) - @intFromPtr(self.cells.ptr)) / @sizeOf(Cell));
+fn indexOf(self: *const GossipQueue, cell: *const MessageCell) u32 {
+    return @intCast((@intFromPtr(cell) - @intFromPtr(self.cells.ptr)) / @sizeOf(MessageCell));
 }
-pub const Input = struct {
+pub const GossipMessage = struct {
+    /// libp2p peer id of the propagation source, zero-padded.
     peer: Peer,
     kind: Kind,
     fork: ForkSeq,
-    digest: [4]u8,
-    context: []const u8,
-    bytes: []const u8,
-    slot: u64,
-    latest: ?u64 = null,
-    now: u64,
-    deadline: u64,
+    fork_digest: [4]u8,
+    /// Opaque to the queue. Returned to the caller on delivery.
+    receipt: []const u8,
+    /// Snappy-decompressed SSZ encoding of the gossip message.
+    ssz_bytes: []const u8,
+    /// A verdict at or after this time is dropped. Never earlier than a prior message's deadline.
+    deadline_ms: u64,
+};
+pub const ClockSnapshot = struct {
+    now_ms: u64,
+    current_slot: u64,
+    current_slot_with_gossip_disparity: u64,
 };
 
-fn reject(self: *GossipProcessor, kind: Kind, reason: DropReason) bool {
+fn reject(self: *GossipQueue, kind: Kind, reason: DropReason) bool {
     self.drops[@backingInt(kind)].getPtr(reason).* +|= 1;
     return false;
 }
@@ -217,34 +225,34 @@ fn slotRejection(metadata: *const metadata_mod.Metadata, kind: Kind, deneb: bool
 }
 
 /// The adapter supplies serialized ingress time and a common validation timeout.
-pub fn admit(self: *GossipProcessor, input: Input) !bool {
-    const kind = input.kind;
+pub fn enqueue(self: *GossipQueue, message: GossipMessage, clock: ClockSnapshot) !bool {
+    const kind = message.kind;
     const k = @backingInt(kind);
     if (self.closed) return false;
-    if (input.now >= input.deadline) return self.reject(kind, .expired);
-    if (input.bytes.len > payload_max or input.context.len > policy.context_max) return self.reject(kind, .oversized);
-    const cost = input.bytes.len + input.context.len;
-    if (self.expiry.tail != none and self.cells[self.expiry.tail].deadline > input.deadline) return error.UnorderedDeadline;
+    if (clock.now_ms >= message.deadline_ms) return self.reject(kind, .expired);
+    if (message.ssz_bytes.len > payload_max or message.receipt.len > policy.receipt_max) return self.reject(kind, .oversized);
+    const cost = message.ssz_bytes.len + message.receipt.len;
+    if (self.expiry.tail_index != none and self.cells[self.expiry.tail_index].deadline > message.deadline_ms) return error.UnorderedDeadline;
     const limit = self.limits[k];
-    if (self.sources.getPtr(input.peer)) |source| {
+    if (self.sources.getPtr(message.peer)) |source| {
         if (source.fatal) return self.reject(kind, .fatal_peer);
-        if (source.items[k] >= policy.sourceItems(kind, limit) or cost > @max(limit.bytes / 2, payload_max + policy.context_max) -| source.bytes[k])
+        if (source.items[k] >= policy.sourceItems(kind, limit) or cost > @max(limit.bytes / 2, payload_max + policy.receipt_max) -| source.bytes[k])
             return self.reject(kind, .capacity);
     } else if (self.sources.count() >= 2 * self.cells.len) {
         // At most one additional table of source records can survive their last receipt during a ban.
         return self.reject(kind, .capacity);
     }
-    const metadata = metadata_mod.extract(kind, input.fork, input.bytes);
-    const deneb = input.fork.gte(.deneb);
-    if (input.latest) |latest| if (metadata.slot) |slot| {
-        if (slot > latest +| @intFromBool(kind == .execution_payload_bid)) return self.reject(kind, .future_slot);
-    };
-    if (slotRejection(&metadata, kind, deneb, input.slot)) |reason| return self.reject(kind, reason);
+    const metadata = metadata_mod.extract(kind, message.fork, message.ssz_bytes);
+    const deneb = message.fork.gte(.deneb);
+    if (metadata.slot) |slot| {
+        if (slot > clock.current_slot_with_gossip_disparity +| @intFromBool(kind == .execution_payload_bid)) return self.reject(kind, .future_slot);
+    }
+    if (slotRejection(&metadata, kind, deneb, clock.current_slot)) |reason| return self.reject(kind, reason);
     const order = try std.math.add(u64, self.order, 1);
     var free = self.queueValue(kind, .free).len;
     var used = self.used_bytes[k];
     var victims: usize = 0;
-    var index = self.ages[k].head;
+    var index = self.ages[k].head_index;
     var visited: usize = 0;
     while (free == 0 or cost > limit.bytes -| used) {
         if (!policy.newestFirst(kind) or index == none or visited == batch_max) {
@@ -256,35 +264,35 @@ pub fn admit(self: *GossipProcessor, input: Input) !bool {
             self.victims[victims] = index;
             victims += 1;
             free += @intFromBool(cell.generation < std.math.maxInt(u48));
-            used -= cell.input.len + cell.context.len;
+            used -= cell.ssz_bytes.len + cell.receipt.len;
         }
-        index = cell.age_link.next;
+        index = cell.age_link.next_index;
     }
-    const bytes = try self.backing.dupe(u8, input.bytes);
-    errdefer self.backing.free(bytes);
-    const context = try self.backing.dupe(u8, input.context);
-    errdefer self.backing.free(context);
-    try self.sources.ensureUnusedCapacity(self.backing, 1);
+    const ssz_bytes = try self.allocator.dupe(u8, message.ssz_bytes);
+    errdefer self.allocator.free(ssz_bytes);
+    const receipt = try self.allocator.dupe(u8, message.receipt);
+    errdefer self.allocator.free(receipt);
+    try self.sources.ensureUnusedCapacity(self.allocator, 1);
     for (self.victims[0..victims]) |victim| self.retire(self.token(victim));
     self.drops[k].getPtr(.capacity).* +|= victims;
-    index = self.queueValue(kind, .free).head;
+    index = self.queueValue(kind, .free).head_index;
     const cell = &self.cells[index];
     cell.* = .{
         .generation = cell.generation + 1,
         .state_link = cell.state_link,
         .order = order,
         .kind = kind,
-        .input = bytes,
-        .context = context,
+        .ssz_bytes = ssz_bytes,
+        .receipt = receipt,
         .metadata = metadata,
-        .fork_digest = input.digest,
+        .fork_digest = message.fork_digest,
         .deneb = deneb,
-        .peer = input.peer,
-        .deadline = input.deadline,
-        .admitted_ms = input.now,
+        .peer = message.peer,
+        .deadline = message.deadline_ms,
+        .admitted_ms = clock.now_ms,
         .source_charge = cost,
     };
-    const row = self.sources.getOrPutAssumeCapacity(input.peer);
+    const row = self.sources.getOrPutAssumeCapacity(message.peer);
     if (!row.found_existing) row.value_ptr.* = .{};
     row.value_ptr.items[k] += 1;
     row.value_ptr.bytes[k] += cost;
@@ -297,7 +305,7 @@ pub fn admit(self: *GossipProcessor, input: Input) !bool {
     self.transition(index, if (metadata.root != null) .needs_check else .queued);
     return true;
 }
-fn transition(self: *GossipProcessor, index: u32, state: State) void {
+fn transition(self: *GossipQueue, index: u32, state: State) void {
     const cell = &self.cells[index];
     const previous = cell.state;
     const k = @backingInt(cell.kind);
@@ -324,19 +332,19 @@ fn transition(self: *GossipProcessor, index: u32, state: State) void {
         self.sources.getPtr(cell.peer).?.waiting[k] += 1;
     }
 }
-fn releasePayload(self: *GossipProcessor, cell: *Cell) void {
-    self.used_bytes[@backingInt(cell.kind)] -= cell.input.len;
-    self.backing.free(cell.input);
-    cell.input = &.{};
+fn releasePayload(self: *GossipQueue, cell: *MessageCell) void {
+    self.used_bytes[@backingInt(cell.kind)] -= cell.ssz_bytes.len;
+    self.allocator.free(cell.ssz_bytes);
+    cell.ssz_bytes = &.{};
 }
-fn releaseExecution(self: *GossipProcessor, cell: *Cell) void {
+fn releaseExecution(self: *GossipQueue, cell: *MessageCell) void {
     if (!cell.executing) return;
     const k = @backingInt(cell.kind);
     self.executing_items[k] -= 1;
     self.executing_bytes[k] -= cell.execution_bytes;
     cell.executing = false;
 }
-pub fn retire(self: *GossipProcessor, handle: Token) void {
+pub fn retire(self: *GossipQueue, handle: Token) void {
     const cell = self.get(handle).?;
     assert(cell.state != .copying);
     if (cell.expiry_link.linked) self.unlinkExpiry(handle.index);
@@ -345,8 +353,8 @@ pub fn retire(self: *GossipProcessor, handle: Token) void {
     self.transition(handle.index, .free);
     self.ages[@backingInt(cell.kind)].remove(self.cells, handle.index);
     const k = @backingInt(cell.kind);
-    self.used_bytes[k] -= cell.context.len;
-    self.backing.free(cell.context);
+    self.used_bytes[k] -= cell.receipt.len;
+    self.allocator.free(cell.receipt);
     const usage = self.sources.getPtr(cell.peer).?;
     usage.items[k] -= 1;
     usage.bytes[k] -= cell.source_charge;
@@ -364,14 +372,14 @@ pub fn retire(self: *GossipProcessor, handle: Token) void {
     self.occupied -= 1;
 }
 /// A cell whose last generation is spent leaves the free list for good.
-fn freed(self: *GossipProcessor, index: u32) void {
+fn freed(self: *GossipQueue, index: u32) void {
     const cell = &self.cells[index];
     if (cell.generation == std.math.maxInt(u48)) self.queue(cell.kind, .free).remove(self.cells, index);
 }
 /// Work an exchange can take now: dependency checks, and executable urgent and ordinary jobs.
 pub const Work = struct { checks: bool = false, urgent: bool = false, ordinary: bool = false };
 /// O(kinds).
-pub fn readiness(self: *const GossipProcessor) Work {
+pub fn readiness(self: *const GossipQueue) Work {
     var result: Work = .{};
     if (self.closed) return result;
     for (policy.priority) |kind| {
@@ -382,22 +390,22 @@ pub fn readiness(self: *const GossipProcessor) Work {
     }
     return result;
 }
-fn unlinkExpiry(self: *GossipProcessor, index: u32) void {
-    if (self.prune_cursor == index) self.prune_cursor = self.cells[index].expiry_link.next;
+fn unlinkExpiry(self: *GossipQueue, index: u32) void {
+    if (self.prune_cursor == index) self.prune_cursor = self.cells[index].expiry_link.next_index;
     self.expiry.remove(self.cells, index);
 }
-fn schedulePrune(self: *GossipProcessor) void {
-    self.prune_cursor = self.expiry.head;
+fn schedulePrune(self: *GossipQueue) void {
+    self.prune_cursor = self.expiry.head_index;
     self.prune_until = self.order;
 }
-pub fn expire(self: *GossipProcessor, now: u64) void {
+pub fn expire(self: *GossipQueue, now: u64) void {
     self.last_now = @max(self.last_now, now);
     var bytes: usize = 0;
     for (0..batch_max) |_| {
-        const index = self.expiry.head;
+        const index = self.expiry.head_index;
         if (index == none or self.cells[index].deadline > now) break;
         const cell = &self.cells[index];
-        const cost = if (cell.state == .copying or cell.state == .delivered) 0 else cell.input.len;
+        const cost = if (cell.state == .copying or cell.state == .delivered) 0 else cell.ssz_bytes.len;
         if (bytes > 0 and cost > batch_bytes -| bytes) break;
         bytes += cost;
         self.unlinkExpiry(index);
@@ -406,7 +414,7 @@ pub fn expire(self: *GossipProcessor, now: u64) void {
         if (cell.state != .copying and cell.state != .delivered) self.retire(self.token(index));
     }
 }
-pub fn maintain(self: *GossipProcessor, now: u64, slot: u64) void {
+pub fn maintain(self: *GossipQueue, now: u64, slot: u64) void {
     if (self.closed) return;
     self.expire(now);
     self.groups.advance(now, batch_max);
@@ -426,31 +434,31 @@ pub fn maintain(self: *GossipProcessor, now: u64, slot: u64) void {
             self.prune_cursor = none;
             break;
         }
-        self.prune_cursor = cell.expiry_link.next;
+        self.prune_cursor = cell.expiry_link.next_index;
         if (cell.replaceable()) _ = self.discardIfStale(cell, now);
     }
 }
-fn searchable(self: *const GossipProcessor, cell: *const Cell) bool {
+fn searchable(self: *const GossipQueue, cell: *const MessageCell) bool {
     const slot = cell.metadata.slot.?;
     return slot >= self.slot -| dependency_search_slots.past and slot <= self.slot +| dependency_search_slots.future;
 }
-fn staleReason(self: *const GossipProcessor, cell: *const Cell, now: u64) ?DropReason {
+fn staleReason(self: *const GossipQueue, cell: *const MessageCell, now: u64) ?DropReason {
     if (now >= cell.deadline) return .expired;
     if (cell.order <= self.drop_before) return .cleared;
     if (self.peerDropped(cell)) return .fatal_peer;
     if (cell.state == .waiting and !self.searchable(cell)) return .dependency_window;
     return slotRejection(&cell.metadata, cell.kind, cell.deneb, self.slot);
 }
-fn discardIfStale(self: *GossipProcessor, cell: *Cell, now: u64) bool {
+fn discardIfStale(self: *GossipQueue, cell: *MessageCell, now: u64) bool {
     const reason = self.staleReason(cell, now) orelse return false;
     self.discard(cell, reason);
     return true;
 }
-fn discard(self: *GossipProcessor, cell: *Cell, reason: DropReason) void {
+fn discard(self: *GossipQueue, cell: *MessageCell, reason: DropReason) void {
     self.recordDrop(cell, reason);
     self.cancel(cell);
 }
-fn recordDrop(self: *GossipProcessor, cell: *const Cell, reason: DropReason) void {
+fn recordDrop(self: *GossipQueue, cell: *const MessageCell, reason: DropReason) void {
     _ = self.reject(cell.kind, reason);
     if (cell.wait_for) |target| {
         const stats = self.wait_stats[@backingInt(cell.kind)].getPtr(target);
@@ -465,7 +473,7 @@ fn recordDrop(self: *GossipProcessor, cell: *const Cell, reason: DropReason) voi
     }
 }
 
-pub fn close(self: *GossipProcessor) void {
+pub fn close(self: *GossipQueue) void {
     self.closed = true;
     for (self.cells, 0..) |*cell, i| {
         if (cell.state == .free) continue;
@@ -476,23 +484,23 @@ pub fn close(self: *GossipProcessor) void {
 /// One claim's bounds; `ordinary` admits ordinary kinds besides the urgent ones.
 pub const Claim = struct { items: usize = batch_max, bytes: usize = batch_bytes, ordinary: bool = true };
 /// Whether the kind's execution limits admit `cell`.
-fn executable(self: *const GossipProcessor, cell: *const Cell) bool {
+fn executable(self: *const GossipQueue, cell: *const MessageCell) bool {
     const execution = &self.execution;
     const k = @backingInt(cell.kind);
     // A single item may exceed its lane share. It then runs alone, within the per-message limit.
-    return self.executing_items[k] < execution[k].items and (self.executing_items[k] == 0 or cell.input.len <= execution[k].bytes -| self.executing_bytes[k]);
+    return self.executing_items[k] < execution[k].items and (self.executing_items[k] == 0 or cell.ssz_bytes.len <= execution[k].bytes -| self.executing_bytes[k]);
 }
-fn nextKind(self: *const GossipProcessor, kind: Kind) u32 {
+fn nextKind(self: *const GossipQueue, kind: Kind) u32 {
     const ready = self.ready[@backingInt(kind)];
-    const index = if (policy.newestFirst(kind)) ready.tail else ready.head;
-    if (kind != .beacon_attestation or self.groups.ready.tail == none) return index;
-    const group = self.groups.rows[self.groups.ready.tail].members.tail;
+    const index = if (policy.newestFirst(kind)) ready.tail_index else ready.head_index;
+    if (kind != .beacon_attestation or self.groups.ready.tail_index == none) return index;
+    const group = self.groups.rows[self.groups.ready.tail_index].members.tail_index;
     return if (index == none or self.cells[group].order > self.cells[index].order) group else index;
 }
-pub fn claim(self: *GossipProcessor, now: u64) Batch {
+pub fn claim(self: *GossipQueue, now: u64) Batch {
     return self.claimDemand(now, .{});
 }
-pub fn claimDemand(self: *GossipProcessor, now: u64, demand: Claim) Batch {
+pub fn claimDemand(self: *GossipQueue, now: u64, demand: Claim) Batch {
     var batch: Batch = .{};
     if (self.closed) return batch;
     var size: usize = 0;
@@ -514,7 +522,7 @@ pub fn claimDemand(self: *GossipProcessor, now: u64, demand: Claim) Batch {
             const group_count = if (group == none) 1 else self.groups.rows[group].members.len;
             for (0..@min(batch_max - work, group_count)) |_| {
                 if (batch.len >= @min(batch_max, demand.items)) break;
-                const member = if (group == none) index else self.groups.rows[group].members.tail;
+                const member = if (group == none) index else self.groups.rows[group].members.tail_index;
                 if (self.discardIfStale(&self.cells[member], now)) {
                     work += 1;
                     continue;
@@ -530,29 +538,29 @@ pub fn claimDemand(self: *GossipProcessor, now: u64, demand: Claim) Batch {
     }
     return batch;
 }
-fn append(self: *GossipProcessor, batch: *Batch, index: u32, size: *usize, limit: usize) bool {
+fn append(self: *GossipQueue, batch: *Batch, index: u32, size: *usize, limit: usize) bool {
     const cell = &self.cells[index];
-    assert(cell.input.len <= batch_bytes);
+    assert(cell.ssz_bytes.len <= batch_bytes);
     // An empty batch takes its first item whatever the host's byte cap, so no item blocks its lane.
-    if (batch.len > 0 and cell.input.len > @min(batch_bytes, limit) -| size.*) return false;
-    size.* += cell.input.len;
+    if (batch.len > 0 and cell.ssz_bytes.len > @min(batch_bytes, limit) -| size.*) return false;
+    size.* += cell.ssz_bytes.len;
     self.transition(index, .copying);
     cell.executing = true;
-    cell.execution_bytes = cell.input.len;
+    cell.execution_bytes = cell.ssz_bytes.len;
     self.executing_items[@backingInt(cell.kind)] += 1;
-    self.executing_bytes[@backingInt(cell.kind)] += cell.input.len;
+    self.executing_bytes[@backingInt(cell.kind)] += cell.ssz_bytes.len;
     batch.tokens[batch.len] = self.token(index);
     batch.len += 1;
     return true;
 }
-pub fn claimChecks(self: *GossipProcessor, now: u64, limit: usize) Batch {
+pub fn claimChecks(self: *GossipQueue, now: u64, limit: usize) Batch {
     var batch: Batch = .{};
     if (self.closed) return batch;
     var work: usize = 0;
     for (policy.priority) |kind| {
         for (0..batch_max) |_| {
             if (work == @min(batch_max, limit)) return batch;
-            const index = self.queueValue(kind, .needs_check).head;
+            const index = self.queueValue(kind, .needs_check).head_index;
             if (index == none) break;
             work += 1;
             const cell = &self.cells[index];
@@ -565,7 +573,7 @@ pub fn claimChecks(self: *GossipProcessor, now: u64, limit: usize) Batch {
     }
     return batch;
 }
-pub fn classify(self: *GossipProcessor, handle: Token, decision: Decision) bool {
+pub fn classify(self: *GossipQueue, handle: Token, decision: Decision) bool {
     const cell = self.get(handle) orelse return false;
     if (cell.state != .checking or cell.retired) return false;
     if (self.discardIfStale(cell, self.last_now)) return true;
@@ -606,22 +614,22 @@ pub fn classify(self: *GossipProcessor, handle: Token, decision: Decision) bool 
     } else self.transition(handle.index, .queued);
     return true;
 }
-pub fn notifyBlock(self: *GossipProcessor, root: [32]u8) void {
+pub fn notifyBlock(self: *GossipQueue, root: [32]u8) void {
     self.dependencies.notify(&root);
 }
-pub fn cancel(self: *GossipProcessor, cell: *Cell) void {
+pub fn cancel(self: *GossipQueue, cell: *MessageCell) void {
     assert(!cell.executing);
     self.retire(self.token(self.indexOf(cell)));
 }
-pub fn queuedForDelivery(self: *const GossipProcessor, cell: *const Cell) bool {
+pub fn queuedForDelivery(self: *const GossipQueue, cell: *const MessageCell) bool {
     return cell.state == .queued and self.staleReason(cell, self.last_now) == null;
 }
-pub fn dropQueued(self: *GossipProcessor) void {
+pub fn dropQueued(self: *GossipQueue) void {
     self.drop_before = self.order;
     self.schedulePrune();
 }
 /// The owner marks a peer while its validation claim is outstanding and lifts the ban on slot expiry.
-pub fn setPeerFatal(self: *GossipProcessor, peer: Peer, fatal: bool) void {
+pub fn setPeerFatal(self: *GossipQueue, peer: Peer, fatal: bool) void {
     const source = self.sources.getPtr(peer) orelse return;
     if (source.fatal == fatal) return;
     source.fatal = fatal;
@@ -633,21 +641,21 @@ pub fn setPeerFatal(self: *GossipProcessor, peer: Peer, fatal: bool) void {
         assert(removed);
     }
 }
-fn peerDropped(self: *const GossipProcessor, cell: *const Cell) bool {
+fn peerDropped(self: *const GossipQueue, cell: *const MessageCell) bool {
     return cell.order <= self.sources.getPtr(cell.peer).?.drop_before;
 }
 /// Transfers the claimed buffers to the caller while execution remains charged until completion.
-pub fn take(self: *GossipProcessor, handle: Token) struct { data: []const u8, context: []const u8 } {
+pub fn take(self: *GossipQueue, handle: Token) struct { ssz_bytes: []const u8, receipt: []const u8 } {
     const cell = self.get(handle).?;
     assert(cell.state == .copying);
-    const data = cell.input;
-    const context = cell.context;
-    self.used_bytes[@backingInt(cell.kind)] -= data.len + context.len;
-    cell.input = &.{};
-    cell.context = &.{};
-    return .{ .data = data, .context = context };
+    const ssz_bytes = cell.ssz_bytes;
+    const receipt = cell.receipt;
+    self.used_bytes[@backingInt(cell.kind)] -= ssz_bytes.len + receipt.len;
+    cell.ssz_bytes = &.{};
+    cell.receipt = &.{};
+    return .{ .ssz_bytes = ssz_bytes, .receipt = receipt };
 }
-pub fn finish(self: *GossipProcessor, batch: *const Batch) void {
+pub fn finish(self: *GossipQueue, batch: *const Batch) void {
     for (batch.tokens[0..batch.len]) |handle| {
         const cell = self.get(handle).?;
         assert(cell.state == .copying);
@@ -657,7 +665,7 @@ pub fn finish(self: *GossipProcessor, batch: *const Batch) void {
     }
 }
 /// Release the execution reservation once. Only a live claim may send its libp2p verdict.
-pub fn complete(self: *GossipProcessor, handle: Token, now: u64, skipped: bool) bool {
+pub fn complete(self: *GossipQueue, handle: Token, now: u64, skipped: bool) bool {
     const cell = self.get(handle) orelse return false;
     if (cell.state != .delivered) return false;
     const reason: ?DropReason = if (now >= cell.deadline) .expired else if (skipped and self.peerDropped(cell)) .fatal_peer else null;
@@ -669,14 +677,14 @@ pub fn complete(self: *GossipProcessor, handle: Token, now: u64, skipped: bool) 
     return live;
 }
 /// Work carried over to the next bounded maintenance turn.
-pub fn pending(self: *const GossipProcessor) bool {
+pub fn pending(self: *const GossipQueue) bool {
     return !self.closed and (self.prune_cursor != none or self.dependencies.promoting.len > 0);
 }
 /// Earliest attestation group or expiry deadline. O(1).
-pub fn deadline(self: *const GossipProcessor) ?u64 {
+pub fn deadline(self: *const GossipQueue) ?u64 {
     var result = self.groups.deadline();
-    if (self.expiry.head != none) {
-        const expiry = self.cells[self.expiry.head].deadline;
+    if (self.expiry.head_index != none) {
+        const expiry = self.cells[self.expiry.head_index].deadline;
         result = @min(result orelse expiry, expiry);
     }
     return result;
@@ -684,5 +692,5 @@ pub fn deadline(self: *const GossipProcessor) ?u64 {
 
 test {
     _ = metadata_mod;
-    _ = @import("gossip_processor_test.zig");
+    _ = @import("gossip_queue_test.zig");
 }

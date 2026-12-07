@@ -2,10 +2,10 @@ const std = @import("std");
 const lists = @import("index_list.zig");
 const keys = @import("key_index.zig");
 const none = lists.none;
-const Cell = @import("GossipProcessor.zig").Cell;
+const MessageCell = @import("GossipQueue.zig").MessageCell;
 pub const Row = struct {
     key: [32]u8 = undefined,
-    members: lists.LinkedList(Cell, .root_link) = .{},
+    members: lists.LinkedList(MessageCell, .root_link) = .{},
     link: lists.Link = .{},
     promoting: bool = false,
 };
@@ -28,7 +28,7 @@ pub const Dependencies = struct {
         allocator.free(self.rows);
         self.index.deinit(allocator);
     }
-    pub fn join(self: *Dependencies, cells: []Cell, cell_index: u32) void {
+    pub fn join(self: *Dependencies, cells: []MessageCell, cell_index: u32) void {
         const cell = &cells[cell_index];
         const root = &cell.metadata.root.?;
         const index = self.index.find(self.rows, root) orelse blk: {
@@ -40,7 +40,7 @@ pub const Dependencies = struct {
         cell.root_index = index;
         self.rows[index].members.append(cells, cell_index);
     }
-    pub fn leave(self: *Dependencies, cells: []Cell, cell_index: u32) void {
+    pub fn leave(self: *Dependencies, cells: []MessageCell, cell_index: u32) void {
         const cell = &cells[cell_index];
         const index = cell.root_index;
         if (index == none) return;
@@ -61,6 +61,6 @@ pub const Dependencies = struct {
         self.promoting.append(self.rows, index);
     }
     pub fn next(self: *const Dependencies) ?u32 {
-        return if (self.promoting.head == none) null else self.rows[self.promoting.head].members.head;
+        return if (self.promoting.head_index == none) null else self.rows[self.promoting.head_index].members.head_index;
     }
 };

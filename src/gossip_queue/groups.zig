@@ -2,14 +2,14 @@ const std = @import("std");
 const lists = @import("index_list.zig");
 const keys = @import("key_index.zig");
 const none = lists.none;
-const Cell = @import("GossipProcessor.zig").Cell;
+const MessageCell = @import("GossipQueue.zig").MessageCell;
 const assert = std.debug.assert;
 pub const minimum = 32;
 pub const delay_ms = 50;
 const Key = struct { attestation_data: @import("metadata.zig").AttestationDataBytes, fork_digest: [4]u8 };
 pub const Row = struct {
     key: Key = undefined,
-    members: lists.LinkedList(Cell, .group_link) = .{},
+    members: lists.LinkedList(MessageCell, .group_link) = .{},
     link: lists.Link = .{},
     due: u64 = 0,
     created_ms: u64 = 0,
@@ -40,7 +40,7 @@ pub const Groups = struct {
         self.index.deinit(allocator);
         allocator.free(self.timers);
     }
-    pub fn join(self: *Groups, cells: []Cell, cell_index: u32, now: u64) void {
+    pub fn join(self: *Groups, cells: []MessageCell, cell_index: u32, now: u64) void {
         const cell = &cells[cell_index];
         const key: Key = .{ .attestation_data = cell.metadata.group.?, .fork_digest = cell.fork_digest };
         const index = self.index.find(self.rows, &key) orelse blk: {
@@ -55,7 +55,7 @@ pub const Groups = struct {
         group.due = @min(group.due, cell.admitted_ms +| delay_ms);
         self.refresh(index, now);
     }
-    pub fn leave(self: *Groups, cells: []Cell, cell_index: u32, now: u64) void {
+    pub fn leave(self: *Groups, cells: []MessageCell, cell_index: u32, now: u64) void {
         const cell = &cells[cell_index];
         const index = cell.group_index;
         if (index == none) return;
