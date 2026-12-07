@@ -415,7 +415,7 @@ test "ENR UDP port shapes and family fallbacks select the matching endpoint" {
     });
     try std.testing.expectEqual(null, (try enr.Record.init(udp_without_ip.slice())).endpoint());
 
-    const unusable_endpoints = try enr.Record.createFields(&key_pair, 1, &.{
+    const unusable_endpoints = try enr.Record.initFieldsTrusted(&key_pair, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &.{ 0, 0, 0, 0 } } },
         .{ .key = "ip6", .value = .{ .bytes = &@as([16]u8, @splat(0)) } },
@@ -427,7 +427,7 @@ test "ENR UDP port shapes and family fallbacks select the matching endpoint" {
     try std.testing.expectEqual(null, parsed_unusable.endpoints()[0]);
     try std.testing.expectEqual(null, parsed_unusable.endpoints()[1]);
 
-    const ip6_zero_port = try enr.Record.createFields(&key_pair, 1, &.{
+    const ip6_zero_port = try enr.Record.initFieldsTrusted(&key_pair, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &.{ 192, 0, 2, 1 } } },
         .{ .key = "ip6", .value = .{ .bytes = &hexBytes(16, "20010db8000000000000000000000001") } },
