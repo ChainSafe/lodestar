@@ -59,12 +59,8 @@ export class RealScore implements IPeerScore {
   }
 
   applyReconnectionCoolDown(reason: GoodByeReasonCode): number {
-    let coolDownMin = NO_COOL_DOWN_APPLIED;
+    let coolDownMin: number;
     switch (reason) {
-      // let scoring system handle score decay by itself
-      case GoodByeReasonCode.BANNED:
-      case GoodByeReasonCode.SCORE_TOO_LOW:
-        return coolDownMin;
       case GoodByeReasonCode.INBOUND_DISCONNECT:
       case GoodByeReasonCode.TOO_MANY_PEERS:
         coolDownMin = 5;
@@ -76,9 +72,13 @@ export class RealScore implements IPeerScore {
       case GoodByeReasonCode.IRRELEVANT_NETWORK:
         coolDownMin = 240;
         break;
+      default:
+        // Score-based disconnects already depend on score decay.
+        return NO_COOL_DOWN_APPLIED;
     }
-    this.reconnectionCoolDownUntil = Date.now() + coolDownMin * 60 * 1000;
-    return coolDownMin;
+    const now = Date.now();
+    this.reconnectionCoolDownUntil = Math.max(this.reconnectionCoolDownUntil, now + coolDownMin * 60_000);
+    return Math.ceil((this.reconnectionCoolDownUntil - now) / 60_000);
   }
 
   /**
@@ -120,6 +120,7 @@ export class RealScore implements IPeerScore {
       ignoreNegativeGossipScore: this.ignoreNegativeGossipScore,
       score: this.score,
       lastUpdate: this.lastUpdate,
+      reconnectionCoolDownUntil: this.reconnectionCoolDownUntil,
     };
   }
 
@@ -203,6 +204,7 @@ export class MaxScore implements IPeerScore {
       ignoreNegativeGossipScore: false,
       score: MAX_SCORE,
       lastUpdate: Date.now(),
+      reconnectionCoolDownUntil: 0,
     };
   }
 }
