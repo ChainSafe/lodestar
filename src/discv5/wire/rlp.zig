@@ -202,6 +202,43 @@ pub fn listPrefix(out: *[9]u8, payload_length: usize) usize {
     return encodeLengthPrefix(out, 0xc0, 0xf7, payload_length);
 }
 
+/// Validates a single canonical RLP item and all nested list contents iteratively using a stack of
+/// open-list end offsets. Each byte can trigger at most one item read and one list exit, so
+/// `2 * max_len + 1` iterations and a `max_len`-entry stack cover any valid item up to `max_len`
+/// bytes.
+pub fn validateItem(comptime max_len: usize, encoded: []const u8) Error!void {
+    comptime std.debug.assert(max_len <= std.math.maxInt(u16));
+    if (encoded.len == 0 or encoded.len > max_len) return error.InvalidEncoding;
+    var reader = Reader.init(encoded);
+    const root = try reader.readItem();
+    if (!reader.atEnd()) return error.InvalidEncoding;
+    if (root.kind == .string) return;
+
+    var ends: [max_len]u16 = undefined;
+    ends[0] = @intCast(root.payload_end);
+    var depth: usize = 1;
+    var position: usize = root.payload_start;
+    for (0..2 * max_len + 1) |_| {
+        if (depth == 0) return;
+        const end = ends[depth - 1];
+        std.debug.assert(position <= end);
+        if (position == end) {
+            depth -= 1;
+            continue;
+        }
+        const item_start = position;
+        var child_reader = Reader.init(encoded[item_start..end]);
+        const item = try child_reader.readItem();
+        position = item_start + item.payload_end;
+        if (item.kind == .string) continue;
+        if (depth == ends.len) return error.InvalidEncoding;
+        ends[depth] = @intCast(position);
+        depth += 1;
+        position = item_start + item.payload_start;
+    }
+    return error.InvalidEncoding;
+}
+
 fn encodeLengthPrefix(
     out: *[9]u8,
     short_base: u8,
