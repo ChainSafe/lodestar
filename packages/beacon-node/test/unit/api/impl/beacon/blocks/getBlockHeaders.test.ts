@@ -2,6 +2,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {when} from "vitest-when";
 import {toHexString} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
+import {ApiError} from "@lodestar/api/server";
 import {ExecutionStatus} from "@lodestar/fork-choice";
 import {ssz} from "@lodestar/types";
 import {getBeaconBlockApi} from "../../../../../../src/api/impl/beacon/blocks/index.js";
@@ -350,5 +351,43 @@ describe("api - beacon - getBlockHeaders", () => {
     const {data: blockHeaders} = await api.getBlockHeaders({parentRoot: `0x${parentRootHex.slice(2).toUpperCase()}`});
 
     expect(blockHeaders).toHaveLength(1);
+  });
+
+  it("no filters - returns head slot", async () => {
+    const headBlock = generateSignedBlockAtSlot(1);
+    const headRoot = toHexString(ssz.phase0.BeaconBlock.hashTreeRoot(headBlock.message));
+
+    modules.forkChoice.getHead.mockReturnValue(generateProtoBlock({slot: 1, blockRoot: headRoot}));
+    when(modules.chain.getCanonicalBlockAtSlot)
+      .calledWith(1)
+      .thenResolve({block: headBlock, executionOptimistic: false, finalized: false});
+    when(modules.forkChoice.getBlockSummariesAtSlot)
+      .calledWith(1)
+      .thenReturn([generateProtoBlock({slot: 1, blockRoot: headRoot})]);
+
+    const {data: blockHeaders, meta} = (await api.getBlockHeaders({})) as {
+      data: routes.beacon.BlockHeaderResponse[];
+      meta: {executionOptimistic: boolean; finalized: boolean};
+    };
+
+    expect(blockHeaders).toHaveLength(1);
+    expect(blockHeaders[0].canonical).toBe(true);
+    expect(blockHeaders[0].header.message.slot).toBe(1);
+    expect(meta).toEqual({executionOptimistic: false, finalized: false});
+  });
+
+  it.each([
+    ["empty", ""],
+    ["short hex", "0x1234"],
+    ["non-hex", "0xzz"],
+    ["missing 0x prefix", "ab".repeat(32)],
+  ])("parent root - rejects invalid (%s)", async (_label, invalidParentRoot) => {
+    const err = await api.getBlockHeaders({parentRoot: invalidParentRoot}).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({statusCode: 400});
+    expect(modules.db.blockArchive.getByParentRoot).not.toHaveBeenCalled();
+    expect(modules.forkChoice.getBlockSummariesByParentRoot).not.toHaveBeenCalled();
+    expect(modules.forkChoice.getHead).not.toHaveBeenCalled();
   });
 });

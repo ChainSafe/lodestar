@@ -511,7 +511,7 @@ export function getBeaconBlockApi(
       let finalized = true;
 
       const result: routes.beacon.BlockHeaderResponse[] = [];
-      if (parentRoot) {
+      if (parentRoot !== undefined) {
         parentRoot = parentRoot.toLowerCase();
         if (!rootHexRegex.test(parentRoot)) {
           throw new ApiError(400, `Invalid parent root '${parentRoot}'`);
@@ -553,7 +553,7 @@ export function getBeaconBlockApi(
       }
 
       const headSlot = chain.forkChoice.getHead().slot;
-      if (!parentRoot && slot === undefined) {
+      if (slot === undefined) {
         slot = headSlot;
       }
 
