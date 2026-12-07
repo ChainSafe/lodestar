@@ -260,7 +260,7 @@ it.each([0, 1, 1_000_000])("starts with Heze active at epoch %s", async (epoch) 
   try {
     await runtime.applyIntent({coreTopics: true});
     const topics = (await runtime.getGossipDiagnostics()).topics.filter((topic) => topic.subscribed);
-    expect(topics.some((topic) => topic.topic.endsWith("/inclusion_list/ssz_snappy"))).toBe(true);
+    expect(topics.some((topic) => topic.topic.endsWith("/proposer_preferences/ssz_snappy"))).toBe(true);
   } finally {
     await runtime.close();
   }
