@@ -22,8 +22,28 @@
 //! - Node status is never stored. `head.zig` derives it from the node's payload chain.
 //! - A new verdict never overrides one the engine already gave, and invalidation never
 //!   reaches the justified block's payload chain.
-//! - Unlike the spec, `validate_merge_block` is not rerun when a merge block becomes valid,
-//!   and `on_merge_block` is not implemented.
+//!
+//! Votes:
+//! - Each validator's latest message is an id into `distinct_votes`, so validators that
+//!   vote the same way share one entry.
+//! - `head.zig` caches the vote weight per node and updates it incrementally.
+//!
+//! Errors:
+//! - Handlers run their checks and fallible loads before changing any fork choice state, so
+//!   a failed call can be retried.
+//!
+//! Differences from the spec:
+//! - The store holds no beacon states. Callers pass in what it needs through handler
+//!   arguments and `StateProvider`.
+//! - Attestations for a slot that has not ended are queued, and the tick that ends the slot
+//!   applies them. The spec rejects them and expects the caller to retry, but gossip
+//!   delivers attestations during their own slot.
+//! - `prune` drops every block except the finalized block and its descendants, keeping the
+//!   store bounded by finality. The spec never prunes.
+//! - `initFromUnfinalizedSummary` can anchor at a block that is not finalized, starting from
+//!   the anchor state's own checkpoints.
+//! - `validate_merge_block` is not rerun when a merge block becomes valid, and
+//!   `on_merge_block` is not implemented.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -505,10 +525,8 @@ pub const Store = struct {
     ptc_votes: std.ArrayList(PtcVotes),
     /// Dense by validator index: each validator's latest message as an id into `distinct_votes`.
     latest_votes: std.ArrayList(VoteId),
-    /// Votes whose slot has not ended yet, one per validator like `latest_votes`.
-    /// - The tick that ends their slot applies them.
-    /// - The spec rejects these attestations and expects the caller to retry, but gossip
-    ///   delivers attestations during their own slot.
+    /// Votes whose slot has not ended yet, one per validator like `latest_votes`. The tick
+    /// that ends their slot applies them.
     queued_votes: std.ArrayList(VoteId),
     /// The validators with a queued vote. Few validators attest per slot, so the tick
     /// visits these instead of every entry of `queued_votes`.
@@ -1911,7 +1929,7 @@ pub const Store = struct {
     // --- prune ------------------------------------------------------------------------
 
     /// Drops every block other than the finalized block and its descendants, then compacts the
-    /// table. The spec never prunes; this keeps the store bounded by finality.
+    /// table.
     /// - Block indices held by callers are invalid afterwards.
     /// - Latest messages for dropped blocks keep their slot but lose their block.
     /// - Numbers the kept blocks and payloads, then carries votes and per-node weights over.

@@ -11,8 +11,10 @@
 //!   available for the reorg helpers.
 //!
 //! What is kept between runs:
+//! - The result, recomputed only after the store changes.
 //! - The weight each node gets directly from votes.
-//! - A run recounts only validators whose vote or balance changed since the last run.
+//! - A run recounts only validators whose vote or balance changed since the last run. When
+//!   more than half changed, a full recount is cheaper and runs instead.
 //! - New justified balances adjust only the validators whose balance changed.
 //! - `prune` renumbers nodes in place, so it does not recount votes either.
 //!

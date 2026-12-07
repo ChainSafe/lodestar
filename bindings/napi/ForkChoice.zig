@@ -7,6 +7,12 @@
 //!   store was just given.
 //! - The store holds the callbacks weakly, so a provider that captures its owner does not
 //!   keep the owner alive; `fork-choice.js` keeps them reachable for the instance's lifetime.
+//! - A call made from inside a provider callback fails with `error.ReentrantCall`, because
+//!   the store is mid-call.
+//! - Attesting indices from JavaScript must stay below the largest registry length seen plus
+//!   the deposits epoch transitions since finality can add, because the store sizes its
+//!   per-validator arrays by index.
+//! - `onTick` ignores a time that is not later than the store's.
 
 const std = @import("std");
 const napi = @import("zapi:zapi").napi;

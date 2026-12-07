@@ -3,6 +3,11 @@
 //!
 //! - `FastConfirmation` holds the spec `FastConfirmationStore` fields and reads the fork
 //!   choice `Store` passed to each call.
+//! - Beacon states come from the store's `StateProvider` (`checkpointBalanceSource` and
+//!   `pulledUpBalanceSource`), since the store holds none.
+//! - Each run fixes the head and every input for its duration, and allocates from one arena
+//!   freed when the run ends.
+//! - `is_one_confirmed` rejects a block whose payload chain is not yet `VALID`.
 //! - A run sums each balance source's votes once per distinct vote, then adds them up the
 //!   block array, so `is_one_confirmed` reads a block's score instead of scanning every validator.
 //! - Committee membership is one byte per validator per epoch, built once per run from the
