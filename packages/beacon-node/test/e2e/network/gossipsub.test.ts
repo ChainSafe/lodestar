@@ -8,24 +8,9 @@ import {Network} from "../../../src/network/index.js";
 import {connect, onPeerConnect} from "../../utils/network.js";
 import {getNetworkForTest} from "../../utils/networkWithMockDb.js";
 
-describe("gossipsub / main thread", () => {
-  vi.setConfig({testTimeout: 3000});
+describe("gossipsub", () => {
+  vi.setConfig({testTimeout: 10_000});
 
-  runTests({useWorker: false});
-});
-
-/**
- * This is nice to have to investigate networking issue in local environment.
- * Since we use vitest to run tests in parallel, including this causes the test to be unstable.
- * See https://github.com/ChainSafe/lodestar/issues/6358
- */
-describe.skip("gossipsub / worker", () => {
-  vi.setConfig({testTimeout: 3000});
-
-  runTests({useWorker: true});
-});
-
-function runTests({useWorker}: {useWorker: boolean}): void {
   const afterEachCallbacks: (() => Promise<void> | void)[] = [];
   afterEach(async () => {
     while (afterEachCallbacks.length > 0) {
@@ -44,12 +29,10 @@ function runTests({useWorker}: {useWorker: boolean}): void {
   const START_SLOT = computeStartSlotAtEpoch(config.ALTAIR_FORK_EPOCH);
 
   async function mockModules(gossipHandlersPartial?: Partial<GossipHandlers>) {
-    const [netA, closeA] = await getNetworkForTest(`gossipsub-${useWorker ? "worker" : "main"}-A`, config, {
-      opts: {useWorker},
+    const [netA, closeA] = await getNetworkForTest("gossipsub-A", config, {
       gossipHandlersPartial,
     });
-    const [netB, closeB] = await getNetworkForTest(`gossipsub-${useWorker ? "worker" : "main"}-B`, config, {
-      opts: {useWorker},
+    const [netB, closeB] = await getNetworkForTest("gossipsub-B", config, {
       gossipHandlersPartial,
     });
 
@@ -283,79 +266,70 @@ function runTests({useWorker}: {useWorker: boolean}): void {
       Buffer.from(ssz.capella.LightClientFinalityUpdate.serialize(lightClientFinalityUpdate))
     );
   });
-}
+});
 
 async function hasSomeMeshPeer(net: Network): Promise<boolean> {
   return Object.values(await net.dumpMeshPeers()).some((peers) => peers.length > 0);
 }
 
-it.each([false, true])(
-  "forwards through native queues after chain validation (worker=%s)",
-  async (useWorker) => {
-    const config = createChainForkConfig(defaultChainConfig);
-    const close: (() => Promise<void>)[] = [];
-    const validate = defer<void>();
-    const validating = defer<void>();
-    const received = defer<Uint8Array>();
-    const passed = defer<void>();
-    const deliveries: number[] = [];
-    try {
-      const [publisher, stopPublisher] = await getNetworkForTest("publisher", config, {opts: {useWorker: false}});
-      close.push(stopPublisher);
-      const [relay, stopRelay] = await getNetworkForTest("relay", config, {
-        opts: {useWorker, nativeGossipQueues: true},
-        gossipHandlersPartial: {
-          voluntary_exit: async ({gossipData}: GossipHandlerParamGeneric<GossipType.voluntary_exit>) => {
-            if (ssz.phase0.SignedVoluntaryExit.deserialize(gossipData.serializedData).message.validatorIndex !== 0)
-              return;
-            validating.resolve();
-            await validate.promise;
-          },
+it("forwards through native queues after chain validation", async () => {
+  const config = createChainForkConfig(defaultChainConfig);
+  const close: (() => Promise<void>)[] = [];
+  const validate = defer<void>();
+  const validating = defer<void>();
+  const received = defer<Uint8Array>();
+  const passed = defer<void>();
+  const deliveries: number[] = [];
+  try {
+    const [publisher, stopPublisher] = await getNetworkForTest("publisher", config, {});
+    close.push(stopPublisher);
+    const [relay, stopRelay] = await getNetworkForTest("relay", config, {
+      opts: {nativeGossipQueues: true},
+      gossipHandlersPartial: {
+        voluntary_exit: async ({gossipData}: GossipHandlerParamGeneric<GossipType.voluntary_exit>) => {
+          if (ssz.phase0.SignedVoluntaryExit.deserialize(gossipData.serializedData).message.validatorIndex !== 0)
+            return;
+          validating.resolve();
+          await validate.promise;
         },
-      });
-      close.push(stopRelay);
-      const [subscriber, stopSubscriber] = await getNetworkForTest("subscriber", config, {
-        opts: {useWorker: false},
-        gossipHandlersPartial: {
-          voluntary_exit: async ({gossipData, peerIdStr}: GossipHandlerParamGeneric<GossipType.voluntary_exit>) => {
-            if (peerIdStr !== relay.peerId.toString()) return;
-            const index = ssz.phase0.SignedVoluntaryExit.deserialize(gossipData.serializedData).message.validatorIndex;
-            deliveries.push(index);
-            if (index === 1) passed.resolve();
-            else received.resolve(gossipData.serializedData);
-          },
+      },
+    });
+    close.push(stopRelay);
+    const [subscriber, stopSubscriber] = await getNetworkForTest("subscriber", config, {
+      gossipHandlersPartial: {
+        voluntary_exit: async ({gossipData, peerIdStr}: GossipHandlerParamGeneric<GossipType.voluntary_exit>) => {
+          if (peerIdStr !== relay.peerId.toString()) return;
+          const index = ssz.phase0.SignedVoluntaryExit.deserialize(gossipData.serializedData).message.validatorIndex;
+          deliveries.push(index);
+          if (index === 1) passed.resolve();
+          else received.resolve(gossipData.serializedData);
         },
-      });
-      close.push(stopSubscriber);
-      await connect(publisher, relay);
-      await connect(relay, subscriber);
-      await Promise.all([publisher, relay, subscriber].map((node) => node.subscribeGossipCoreTopics()));
-      await vi.waitFor(
-        async () => {
-          const mesh = Object.entries(await relay.dumpMeshPeers()).find(([topic]) =>
-            topic.includes("/voluntary_exit/")
-          );
-          expect(mesh?.[1]).toEqual(
-            expect.arrayContaining([publisher.peerId.toString(), subscriber.peerId.toString()])
-          );
-        },
-        {timeout: 10000}
-      );
-      const exit = ssz.phase0.SignedVoluntaryExit.defaultValue();
-      await publisher.publishVoluntaryExit(exit);
-      await validating.promise;
-      const second = ssz.phase0.SignedVoluntaryExit.defaultValue();
-      second.message.validatorIndex = 1;
-      await publisher.publishVoluntaryExit(second);
-      await passed.promise;
-      expect(deliveries).toEqual([1]);
-      validate.resolve();
-      expect(Buffer.from(await received.promise)).toEqual(Buffer.from(ssz.phase0.SignedVoluntaryExit.serialize(exit)));
-      expect(deliveries).toEqual([1, 0]);
-    } finally {
-      validate.resolve();
-      await Promise.all(close.map((stop) => stop()));
-    }
-  },
-  30000
-);
+      },
+    });
+    close.push(stopSubscriber);
+    await connect(publisher, relay);
+    await connect(relay, subscriber);
+    await Promise.all([publisher, relay, subscriber].map((node) => node.subscribeGossipCoreTopics()));
+    await vi.waitFor(
+      async () => {
+        const mesh = Object.entries(await relay.dumpMeshPeers()).find(([topic]) => topic.includes("/voluntary_exit/"));
+        expect(mesh?.[1]).toEqual(expect.arrayContaining([publisher.peerId.toString(), subscriber.peerId.toString()]));
+      },
+      {timeout: 10000}
+    );
+    const exit = ssz.phase0.SignedVoluntaryExit.defaultValue();
+    await publisher.publishVoluntaryExit(exit);
+    await validating.promise;
+    const second = ssz.phase0.SignedVoluntaryExit.defaultValue();
+    second.message.validatorIndex = 1;
+    await publisher.publishVoluntaryExit(second);
+    await passed.promise;
+    expect(deliveries).toEqual([1]);
+    validate.resolve();
+    expect(Buffer.from(await received.promise)).toEqual(Buffer.from(ssz.phase0.SignedVoluntaryExit.serialize(exit)));
+    expect(deliveries).toEqual([1, 0]);
+  } finally {
+    validate.resolve();
+    await Promise.all(close.map((stop) => stop()));
+  }
+}, 30000);

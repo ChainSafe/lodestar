@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const BeaconConfig = @import("config").BeaconConfig;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
@@ -15,12 +16,14 @@ pub fn verifyProposerSignature(
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
     signed_block: AnySignedBeaconBlock,
+    diag: ?*Diagnostics,
 ) !bool {
     const signature_set = try getBlockProposerSignatureSet(
         io,
         config,
         epoch_cache,
         signed_block,
+        diag,
     );
     return try verifySignatureSet(&signature_set);
 }
@@ -30,6 +33,7 @@ pub fn getBlockProposerSignatureSet(
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
     signed_block: AnySignedBeaconBlock,
+    diag: ?*Diagnostics,
 ) !SingleSignatureSet {
     const block = signed_block.beaconBlock();
     const domain = try config.getDomain(epoch_cache.epoch, c.DOMAIN_BEACON_PROPOSER, block.slot());
@@ -43,7 +47,7 @@ pub fn getBlockProposerSignatureSet(
     // put an out-of-range value here.
     const proposer_index = block.proposerIndex();
     const pubkey = epoch_cache.pubkey_cache.getPubkey(io, proposer_index) orelse
-        return error.InvalidProposerIndex;
+        try Diagnostics.fail(diag, error.InvalidProposerIndex, "slot={d} proposer_index={d}", .{ block.slot(), proposer_index });
 
     return .{
         .pubkey = pubkey,
@@ -57,6 +61,7 @@ pub fn getBlockHeaderProposerSignatureSet(
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
     signed_block_header: *const types.phase0.SignedBeaconBlockHeader.Type,
+    diag: ?*Diagnostics,
 ) !SingleSignatureSet {
     const domain = try config.getDomain(epoch_cache.epoch, c.DOMAIN_BEACON_PROPOSER, signed_block_header.message.slot);
     var signing_root: Root = undefined;
@@ -64,7 +69,12 @@ pub fn getBlockHeaderProposerSignatureSet(
 
     return .{
         .pubkey = epoch_cache.pubkey_cache.getPubkey(io, signed_block_header.message.proposer_index) orelse
-            return error.PubkeyNotFound,
+            try Diagnostics.fail(
+                diag,
+                error.PubkeyNotFound,
+                "slot={d} proposer_index={d}",
+                .{ signed_block_header.message.slot, signed_block_header.message.proposer_index },
+            ),
         .signing_root = signing_root,
         .signature = signed_block_header.signature,
     };

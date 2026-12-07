@@ -16,6 +16,7 @@ import {
   GetBlobsTracker,
   MAX_GET_BLOBS_ATTEMPTS,
 } from "../../../src/chain/GetBlobsTracker.js";
+import {SeenDataColumnSidecars} from "../../../src/chain/seenCache/seenDataColumnSidecars.js";
 import {IExecutionEngine} from "../../../src/execution/index.js";
 
 describe("GetBlobsTracker", () => {
@@ -56,6 +57,7 @@ describe("GetBlobsTracker", () => {
       logger: testLogger(),
       executionEngine: {getBlobs} as unknown as IExecutionEngine,
       emitter: new ChainEventEmitter(),
+      seenDataColumnSidecars: new SeenDataColumnSidecars(),
       metrics: null,
       config,
     });
@@ -184,6 +186,7 @@ describe("GetBlobsTracker", () => {
         logger: testLogger(),
         executionEngine: {getBlobs} as unknown as IExecutionEngine,
         emitter: new ChainEventEmitter(),
+        seenDataColumnSidecars: new SeenDataColumnSidecars(),
         metrics: null,
         config: gloasConfig,
       });

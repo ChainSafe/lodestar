@@ -105,7 +105,6 @@ import {
   AttestationPool,
   DeferredVoluntaryExitPool,
   ExecutionPayloadBidPool,
-  InclusionListStore,
   OpPool,
   PayloadAttestationPool,
   ProposerPreferencesPool,
@@ -127,6 +126,7 @@ import {
   SeenAttesters,
   SeenBlockProposers,
   SeenContributionAndProof,
+  SeenDataColumnSidecars,
   SeenExecutionPayloadBids,
   SeenPayloadAttesters,
   SeenPayloadEnvelopeInput,
@@ -213,7 +213,6 @@ export class BeaconChain implements IBeaconChain {
   readonly executionPayloadBidPool: ExecutionPayloadBidPool;
   readonly payloadAttestationPool: PayloadAttestationPool;
   readonly proposerPreferencesPool = new ProposerPreferencesPool();
-  readonly inclusionListStore: InclusionListStore;
   readonly opPool: OpPool;
   readonly deferredVoluntaryExitPool: DeferredVoluntaryExitPool;
 
@@ -224,6 +223,7 @@ export class BeaconChain implements IBeaconChain {
   readonly seenAggregatedAttestations: SeenAggregatedAttestations;
   readonly seenExecutionPayloadBids = new SeenExecutionPayloadBids();
   readonly seenBlockProposers = new SeenBlockProposers();
+  readonly seenDataColumnSidecars = new SeenDataColumnSidecars();
   /** Proposer indexes with an in-flight proposer slashing production */
   private readonly producingProposerSlashing = new Set<ValidatorIndex>();
   readonly seenSyncCommitteeMessages = new SeenSyncCommitteeMessages();
@@ -356,7 +356,6 @@ export class BeaconChain implements IBeaconChain {
     this.payloadAttestationPool = new PayloadAttestationPool(config, clock, metrics);
     this.opPool = new OpPool(config);
     this.deferredVoluntaryExitPool = new DeferredVoluntaryExitPool(logger);
-    this.inclusionListStore = new InclusionListStore(config);
 
     this.seenAggregatedAttestations = new SeenAggregatedAttestations(metrics);
     this.seenContributionAndProof = new SeenContributionAndProof(metrics);
@@ -505,12 +504,14 @@ export class BeaconChain implements IBeaconChain {
     });
 
     const anchorBlockSlot = anchorState.latestBlockHeader.slot;
-    if (isStatePostGloas(anchorState) && anchorBlockSlot > 0) {
+    const anchorBlockFork = config.getForkName(anchorBlockSlot);
+    // A pre-Gloas anchor in a state upgraded to Gloas carried its own payload, no envelope follows it
+    if (isStatePostGloas(anchorState) && anchorBlockSlot > 0 && isForkPostGloas(anchorBlockFork)) {
       const anchorBid = anchorState.latestExecutionPayloadBid;
       this.seenPayloadEnvelopeInputCache.addFromBid({
         blockRootHex: toRootHex(checkpoint.root),
         slot: anchorBlockSlot,
-        forkName: anchorState.forkName,
+        forkName: anchorBlockFork,
         proposerIndex: anchorState.latestBlockHeader.proposerIndex,
         bid: anchorBid,
         sampledColumns: this.custodyConfig.sampledColumns,
@@ -529,12 +530,14 @@ export class BeaconChain implements IBeaconChain {
       logger,
       executionEngine: this.executionEngine,
       emitter,
+      seenDataColumnSidecars: this.seenDataColumnSidecars,
       metrics,
       config,
     });
     this.columnReconstructionTracker = new ColumnReconstructionTracker({
       logger,
       emitter,
+      seenDataColumnSidecars: this.seenDataColumnSidecars,
       metrics,
       config,
       signal,
@@ -1920,7 +1923,6 @@ export class BeaconChain implements IBeaconChain {
     this.executionPayloadBidPool.prune(slot);
     this.seenExecutionPayloadBids.prune(slot);
     this.proposerPreferencesPool.prune(slot);
-    this.inclusionListStore.prune(slot);
     this.seenAttestationDatas.onSlot(slot);
     this.reprocessController.onSlot(slot);
 
@@ -2041,9 +2043,18 @@ export class BeaconChain implements IBeaconChain {
 
     const finalizedSlot = computeStartSlotAtEpoch(cp.epoch);
     this.seenBlockProposers.prune(finalizedSlot);
+    this.seenDataColumnSidecars.prune(finalizedSlot);
 
     // Update validator custody to account for effective balance changes
-    await this.updateValidatorsCustodyRequirement(cp);
+    try {
+      await this.updateValidatorsCustodyRequirement(cp);
+    } catch (e) {
+      this.logger.warn(
+        "Error updating validators custody requirement",
+        {epoch: cp.epoch, root: cp.rootHex},
+        e as Error
+      );
+    }
 
     // TODO: Improve using regen here
     const {blockRoot, stateRoot, slot} = this.forkChoice.getHead();
@@ -2149,7 +2160,9 @@ export class BeaconChain implements IBeaconChain {
       if (stateOrBytes instanceof Uint8Array) {
         effectiveBalances = getEffectiveBalancesFromStateBytes(this.config, stateOrBytes, validatorIndices);
       } else {
-        effectiveBalances = validatorIndices.map((index) => stateOrBytes.getValidator(index).effectiveBalance ?? 0);
+        effectiveBalances = validatorIndices.map((index) =>
+          index < stateOrBytes.validatorCount ? stateOrBytes.getValidator(index).effectiveBalance : 0
+        );
       }
     }
 

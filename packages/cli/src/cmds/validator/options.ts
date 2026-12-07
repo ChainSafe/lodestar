@@ -245,7 +245,8 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
   },
 
   strictFeeRecipientCheck: {
-    description: "Enable strict checking of the validator's `feeRecipient` with the one returned by engine",
+    description:
+      "Enable strict checking of the validator's `feeRecipient` with the one returned by engine. The validator client checks a configured `feeRecipient` before signing regardless of this flag",
     type: "boolean",
   },
 
