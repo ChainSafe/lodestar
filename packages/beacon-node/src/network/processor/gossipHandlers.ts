@@ -59,6 +59,7 @@ import {
   PayloadAttestationError,
   PayloadAttestationErrorCode,
   SyncCommitteeError,
+  SyncCommitteeErrorCode,
 } from "../../chain/errors/index.js";
 import {IBeaconChain} from "../../chain/interface.js";
 import {
@@ -1604,7 +1605,7 @@ function getBatchHandlers(modules: ValidatorFnsModules, options: GossipHandlerOp
 }
 
 /**
- * Retry a function if it throws error code UNKNOWN_OR_PREFINALIZED_BEACON_BLOCK_ROOT
+ * Retry validation if the referenced block is imported in time.
  */
 export async function validateGossipFnRetryUnknownRoot<T>(
   fn: () => Promise<T>,
@@ -1622,8 +1623,13 @@ export async function validateGossipFnRetryUnknownRoot<T>(
         e instanceof AttestationError && e.type.code === AttestationErrorCode.UNKNOWN_OR_PREFINALIZED_BEACON_BLOCK_ROOT;
       const isUnknownPayloadAttestationRoot =
         e instanceof PayloadAttestationError && e.type.code === PayloadAttestationErrorCode.UNKNOWN_BLOCK_ROOT;
+      // Contributions check the block root before the slot. Only wait for a contribution that can still be valid.
+      const isUnknownSyncCommitteeRoot =
+        e instanceof SyncCommitteeError &&
+        e.type.code === SyncCommitteeErrorCode.UNKNOWN_BEACON_BLOCK_ROOT &&
+        chain.clock.isCurrentSlotGivenGossipDisparity(slot);
 
-      if (isUnknownAttestationRoot || isUnknownPayloadAttestationRoot) {
+      if (isUnknownAttestationRoot || isUnknownPayloadAttestationRoot || isUnknownSyncCommitteeRoot) {
         if (unknownBlockRootRetries === 0) {
           // Trigger unknown block root search here
           const rootHex = toRootHex(blockRoot);

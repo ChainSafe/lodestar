@@ -1989,10 +1989,19 @@ export function getValidatorApi(
         contributionAndProofs.map(async (contributionAndProof, i) => {
           try {
             // TODO: Validate in batch
-            const {syncCommitteeParticipantIndices} = await validateSyncCommitteeGossipContributionAndProof(
+            const {slot, beaconBlockRoot} = contributionAndProof.message.contribution;
+            const validateFn = () =>
+              validateSyncCommitteeGossipContributionAndProof(
+                chain,
+                contributionAndProof,
+                true /* skip known participants */
+              );
+            const {syncCommitteeParticipantIndices} = await validateGossipFnRetryUnknownRoot(
+              validateFn,
+              network,
               chain,
-              contributionAndProof,
-              true // skip known participants check
+              slot,
+              beaconBlockRoot
             );
             const insertOutcome = chain.syncContributionAndProofPool.add(
               contributionAndProof.message,
