@@ -32,8 +32,8 @@
             .hash = "hashtree-0.1.0-sBOovoUYAADmT-zt6r5C1PTVh7lYMkfcfB82Wr60ggzG",
         },
         .snappy = .{
-            .url = "git+https://github.com/ChainSafe/snappy.zig.git#faf702dc8b0d902742d1f3be0d349ac33019f8e6",
-            .hash = "snappy-0.1.0-n4Aaqh87AAB8Zy4C2ed_OkLUdbJb4Z1y2NUjHaUAd2kq",
+            .url = "git+https://github.com/ChainSafe/snappy.zig.git#80dba14e1516a1b03b14afd2b7d78fbe8d58f601",
+            .hash = "snappy-0.1.0-n4Aaqv5AAACQ-OyXh3AzlXl7tmok_w7QQT4Qme9O8UyB",
         },
         .yaml = .{
             .url = "git+https://github.com/ChainSafe/zig-yaml.git#9e3ddb1db1049f800be4b61afe30011ffa26282b",
