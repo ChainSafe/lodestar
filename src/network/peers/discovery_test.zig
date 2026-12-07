@@ -21,7 +21,7 @@ test "peer discovery seeds the configured list without claiming reachability or 
     for (&records, 2..) |*record, index| {
         const scalar: u8 = @intCast(index);
         const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{scalar}));
-        record.* = try d.identity.enr.Record.create(&key, 1, .{ .ip4 = .{ .octets = .{ 203, scalar, 1, 1 }, .port = 9000 } });
+        record.* = try d.identity.enr.Record.initTrusted(&key, 1, .{ .ip4 = .{ .octets = .{ 203, scalar, 1, 1 }, .port = 9000 } });
     }
     const now = try d.Transport.monotonicMilliseconds(io);
     var owner: discovery.Discovery = undefined;
@@ -29,7 +29,7 @@ test "peer discovery seeds the configured list without claiming reachability or 
     var sockets_owned = true;
     defer if (sockets_owned) sockets.close(io);
     const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{1}));
-    const local_record = try d.identity.enr.Record.create(&key, 1, sockets.localAddress());
+    const local_record = try d.identity.enr.Record.initTrusted(&key, 1, sockets.localAddress());
     try owner.initBound(std.testing.allocator, sockets, &key, &local_record, &context, &records, now, .{}, .{ .session_capacity = 8, .challenge_capacity = 8, .call_capacity = 8 });
     sockets_owned = false;
     defer owner.deinit(io);
@@ -861,7 +861,7 @@ fn constructOwner(allocator: std.mem.Allocator) !void {
     var sockets_owned = true;
     defer if (sockets_owned) sockets.close(io);
     const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{119}));
-    const record = try d.identity.enr.Record.create(&key, 1, sockets.localAddress());
+    const record = try d.identity.enr.Record.initTrusted(&key, 1, sockets.localAddress());
     var owner: discovery.Discovery = undefined;
     try owner.initBound(allocator, sockets, &key, &record, &context, &.{}, 0, .{}, .{ .session_capacity = 8, .challenge_capacity = 8, .call_capacity = 8 });
     sockets_owned = false;
@@ -876,7 +876,7 @@ test "peer discovery validates complete bootstrap list before taking sockets" {
     var sockets = try SocketPair.bind(io, .{ .ip4 = .loopback(0) });
     defer sockets.close(io);
     const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{120}));
-    const record = try d.identity.enr.Record.create(&key, 1, sockets.localAddress());
+    const record = try d.identity.enr.Record.initTrusted(&key, 1, sockets.localAddress());
     const no_endpoint = try adapter.build(&key, 1, &.{ .fork = .{ .digest = context.digest, .next_version = @splat(0), .next_epoch = 0 } }, &context);
     var owner: discovery.Discovery = undefined;
     try std.testing.expectError(error.InvalidBootstrap, owner.initBound(std.testing.allocator, sockets, &key, &record, &context, &.{ record, no_endpoint }, 0, .{}, .{}));

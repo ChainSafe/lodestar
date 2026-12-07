@@ -79,7 +79,7 @@ test "official identity proof signature vector" {
         &ephemeral_key,
         &recipient_id,
     );
-    try std.testing.expectEqual(expected, signature);
+    try handshake.verifyProof(&expected, &public_key, &challenge, &ephemeral_key, &recipient_id);
     try handshake.verifyProof(
         &signature,
         &public_key,

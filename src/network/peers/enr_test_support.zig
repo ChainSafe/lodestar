@@ -26,7 +26,7 @@ pub fn changedRecord(name: []const u8, replacement: ?d.identity.enr.Field.Value)
     var fields: [11]d.identity.enr.Field = undefined;
     var count: usize = 0;
     for ([_][]const u8{ "attnets", "cgc", "eth2", "id", "ip", "nfd", "quic", "secp256k1", "syncnets", "udp" }) |field_name| {
-        const value = if (std.mem.eql(u8, name, field_name)) replacement orelse continue else d.identity.enr.Field.Value{ .raw = (try record.field(field_name)).? };
+        const value = if (std.mem.eql(u8, name, field_name)) replacement orelse continue else d.identity.enr.Field.Value{ .raw = record.field(field_name).? };
         fields[count] = .{ .key = field_name, .value = value };
         count += 1;
     }
@@ -34,5 +34,5 @@ pub fn changedRecord(name: []const u8, replacement: ?d.identity.enr.Field.Value)
         fields[count] = .{ .key = name, .value = replacement.? };
         count += 1;
     }
-    return d.identity.enr.Record.createFields(&key, 8, fields[0..count]);
+    return d.identity.enr.Record.initFieldsTrusted(&key, 8, fields[0..count]);
 }
