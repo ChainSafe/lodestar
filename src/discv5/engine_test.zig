@@ -424,11 +424,11 @@ test "engine limits malformed packets without touching reply output" {
         try std.testing.expectEqual(types.RejectReason.malformed_packet, result.rejected);
     }
     @memset(&pair.b_to_a, 0xaa);
-    @memset(&pair.scratch_b.channel.packet_decode.header, 0xbb);
+    @memset(&pair.scratch_b.channel.packet_decode.associated_data, 0xbb);
     const result = try pair.node_b.receive(&pair.b_to_a, &.{}, pair.address_a, receiveArgs(0, 0x30), &pair.scratch_b);
     try std.testing.expectEqual(types.RejectReason.admission_limited, result.rejected);
     try std.testing.expect(std.mem.allEqual(u8, &pair.b_to_a, 0xaa));
-    try std.testing.expect(std.mem.allEqual(u8, &pair.scratch_b.channel.packet_decode.header, 0xbb));
+    try std.testing.expect(std.mem.allEqual(u8, &pair.scratch_b.channel.packet_decode.associated_data, 0xbb));
 }
 
 test "authenticated PING and FINDNODE do not spend packet credit after global exhaustion" {

@@ -434,13 +434,11 @@ test "session preflight leaves handshake work gated and a miss does not retry AE
     pair.a_to_b[sealed.packet_length - 1] ^= 1;
     try std.testing.expect(pair.node_b.receiveEstablished(pair.a_to_b[0..sealed.packet_length], pair.address_a, 3, &pair.scratch) == null);
     try std.testing.expect(pair.node_b.admission.allow(.packet, &pair.address_a, 3));
-    @memset(&pair.scratch.packet_decrypt.associated_data, 0xaa);
     @memset(&pair.scratch.packet_decrypt.plaintext, 0xbb);
     const missed = pair.node_b.receiveAfterSessionMiss(pair.a_to_b[0..sealed.packet_length], pair.address_a, 3, &pair.scratch);
     try std.testing.expect(missed == .unauthenticated);
     try std.testing.expectEqualDeep(pair.peerA(), missed.unauthenticated.peer);
     try std.testing.expectEqual(sealed.nonce, missed.unauthenticated.request_nonce);
-    try std.testing.expect(std.mem.allEqual(u8, &pair.scratch.packet_decrypt.associated_data, 0xaa));
     try std.testing.expect(std.mem.allEqual(u8, &pair.scratch.packet_decrypt.plaintext, 0xbb));
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challengeCount());
     // Direct Channel.receive still owns complete decoding/authentication, not cached misses.
