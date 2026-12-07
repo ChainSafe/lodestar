@@ -2,7 +2,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {SecretKey} from "@lodestar/native/blst";
-import {ForkName} from "@lodestar/params";
+import {ForkName, type ForkPostGloas} from "@lodestar/params";
 import {BuilderStatus, ssz} from "@lodestar/types";
 import {defer, toHex, toRootHex} from "@lodestar/utils";
 import {
@@ -76,12 +76,13 @@ describe("Bidder", () => {
       status: BuilderStatus | undefined;
       balance: number | undefined;
       pendingPaymentsGwei: number;
-    }
+    },
+    fork: ForkPostGloas = ForkName.gloas
   ): {
     bidder: Bidder;
     ledger: BidLedger;
   } {
-    const config = getConfig(ForkName.gloas);
+    const config = getConfig(fork);
     const secretKey = SecretKey.fromBytes(Buffer.alloc(32, 1));
     return createBiddingModules({
       api,
@@ -136,50 +137,58 @@ describe("Bidder", () => {
     return {version: ForkName.gloas, data};
   }
 
-  it("builds on the emitted parent and publishes a bid at the deadline", async () => {
-    addProposerPreferences();
-    const {bidder, ledger} = createBidder();
+  it.each([ForkName.gloas, ForkName.heze] as const)(
+    "builds on the emitted parent and publishes a %s bid at the deadline",
+    async (fork) => {
+      payloadSource.prepare.mockResolvedValue({sourceId: "el", fork, payloadId: "0x01"});
+      payloadSource.getPayload.mockResolvedValue({
+        ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),
+        fork,
+      });
+      addProposerPreferences();
+      const {bidder, ledger} = createBidder(undefined, fork);
 
-    const bidding = bidder.onPayloadAttributes(payloadAttributesEvent());
-    await vi.advanceTimersByTimeAsync(msToDeadline - 1);
-    expect(payloadSource.prepare).toHaveBeenCalledExactlyOnceWith(
-      {
-        fork: ForkName.gloas,
-        forkchoiceState: {
-          headBlockHash: toRootHex(parentBlockHash),
-          safeBlockHash: toRootHex(Buffer.alloc(32, 2)),
-          finalizedBlockHash: toRootHex(Buffer.alloc(32, 3)),
+      const bidding = bidder.onPayloadAttributes({...payloadAttributesEvent(), version: fork});
+      await vi.advanceTimersByTimeAsync(msToDeadline - 1);
+      expect(payloadSource.prepare).toHaveBeenCalledExactlyOnceWith(
+        {
+          fork,
+          forkchoiceState: {
+            headBlockHash: toRootHex(parentBlockHash),
+            safeBlockHash: toRootHex(Buffer.alloc(32, 2)),
+            finalizedBlockHash: toRootHex(Buffer.alloc(32, 3)),
+          },
+          payloadAttributes: expect.objectContaining({
+            prevRandao,
+            suggestedFeeRecipient: toHex(Buffer.alloc(20, 9)),
+            targetGasLimit: 60_000_000n,
+          }),
         },
-        payloadAttributes: expect.objectContaining({
-          prevRandao,
-          suggestedFeeRecipient: toHex(Buffer.alloc(20, 9)),
-          targetGasLimit: 60_000_000n,
-        }),
-      },
-      expect.any(AbortSignal)
-    );
-    expect(payloadSource.getPayload).not.toHaveBeenCalled();
+        expect.any(AbortSignal)
+      );
+      expect(payloadSource.getPayload).not.toHaveBeenCalled();
 
-    await vi.advanceTimersByTimeAsync(1);
-    await bidding;
+      await vi.advanceTimersByTimeAsync(1);
+      await bidding;
 
-    expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
-    const {signedExecutionPayloadBid} = api.beacon.publishExecutionPayloadBid.mock.calls[0][0];
-    expect(signedExecutionPayloadBid.message).toMatchObject({
-      slot,
-      builderIndex,
-      parentBlockRoot,
-      parentBlockHash,
-      prevRandao,
-      feeRecipient: proposerFeeRecipient,
-      // 90% of the 1 ETH payload value
-      value: 900_000_000,
-    });
-    const blockHash = toRootHex(signedExecutionPayloadBid.message.blockHash);
-    expect(payloadStore.has(blockHash)).toBe(true);
-    expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(true);
-    expect(logger.error).not.toHaveBeenCalled();
-  });
+      expect(api.beacon.publishExecutionPayloadBid).toHaveBeenCalledOnce();
+      const {signedExecutionPayloadBid} = api.beacon.publishExecutionPayloadBid.mock.calls[0][0];
+      expect(signedExecutionPayloadBid.message).toMatchObject({
+        slot,
+        builderIndex,
+        parentBlockRoot,
+        parentBlockHash,
+        prevRandao,
+        feeRecipient: proposerFeeRecipient,
+        // 90% of the 1 ETH payload value
+        value: 900_000_000,
+      });
+      const blockHash = toRootHex(signedExecutionPayloadBid.message.blockHash);
+      expect(payloadStore.has(blockHash)).toBe(true);
+      expect(ledger.hasSubmitted(slot, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))).toBe(true);
+      expect(logger.error).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([
     {valueWei: 0n, expectedGwei: 0},

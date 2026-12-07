@@ -1,6 +1,6 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkName, MIN_DEPOSIT_AMOUNT, isForkPostGloas} from "@lodestar/params";
+import {MIN_DEPOSIT_AMOUNT, isForkPostGloas} from "@lodestar/params";
 import {IClock, computeEpochAtSlot} from "@lodestar/state-transition";
 import {BuilderIndex, BuilderStatus, ExecutionAddress, RootHex, Slot, gloas} from "@lodestar/types";
 import {GWEI_TO_WEI, LogData, Logger, isErrorAborted, prettyGweiToEth, toHex, toRootHex} from "@lodestar/utils";
@@ -132,12 +132,6 @@ export class Bidder {
     this.activeBuilds.set(buildId, build);
 
     try {
-      // Heze bids require inclusion list bits which are not tracked yet
-      if (event.version !== ForkName.gloas) {
-        logger.warn("Bidding is not supported for fork", {...logCtx, fork: event.version});
-        return;
-      }
-
       const dependentRoot =
         this.pendingPayloadAttributes.get(buildId)?.dependentRoot ??
         (await this.getDependentRoot(parentBlockRoot, slot, logCtx));
@@ -275,7 +269,7 @@ export class Bidder {
         builderIndex: this.modules.builderIndex,
         feeRecipient,
         value,
-        payload: {...payload, fork: ForkName.gloas},
+        payload,
       });
       await this.modules.bidPublisher.publish(bid, this.modules.signal);
 
