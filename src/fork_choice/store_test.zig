@@ -102,7 +102,7 @@ const Chain = struct {
         return self.test_state.cached_state;
     }
 
-    /// A valid empty block on `parent_state`; `graffiti` distinguishes siblings.
+    /// A valid empty block on `parent_state`; `graffiti` tells siblings apart.
     fn addBlock(self: *Chain, parent_state: *CachedBeaconState, parent_root: [32]u8, graffiti: u8) !struct { root: [32]u8, state: *CachedBeaconState } {
         const allocator = self.allocator;
         const signed = try allocator.create(ct.electra.SignedBeaconBlock.Type);
@@ -175,7 +175,7 @@ test "init starts the store at the anchor slot with the anchor as head" {
     try testing.expectEqual(anchor_slot + 1, store.currentSlot());
     try testing.expectEqual(@as(u64, 0), store.timeIntoSlotMs());
     try testing.expectError(error.PreGenesisTime, store.onTick(0));
-    // 3333 basis points round to a third of the slot
+    // 3333 basis points round to a third of the slot.
     try testing.expectEqual(store.config.chain.SLOT_DURATION_MS / 3, store.attestationDueMs());
 
     const heads = try store.viableHeads(testing.allocator);
@@ -261,7 +261,7 @@ test "store tracks blocks, votes, equivocations and pruning on a two-branch chai
     not_slashable.attestation_2 = vote;
     try testing.expectError(error.NotSlashableAttestationData, store.onAttesterSlashing(.{ .electra = &not_slashable }));
 
-    // Pruning at the anchor is a no-op; finalizing `a` drops the anchor and the sibling.
+    // Pruning at the anchor does nothing; finalizing `a` drops the anchor and the sibling.
     try testing.expectEqual(@as(usize, 0), try store.prune());
     store.finalized_checkpoint = .{ .epoch = target.epoch, .root = a.root };
     store.justified_checkpoint = store.finalized_checkpoint;
@@ -347,8 +347,8 @@ const VaryingProvider = struct {
     };
 };
 
-/// Compares the incremental totals with a full recount, then puts the incremental state
-/// back so a wrong count keeps showing in later rounds.
+/// Compares the incremental totals with a full recount, then restores the incremental state
+/// so a wrong count keeps showing up in later rounds.
 fn expectVoteWeightsMatchRecount(store: *Store) !void {
     const cache = &store.head_cache;
     _ = try store.getHead();
@@ -369,8 +369,8 @@ fn expectVoteWeightsMatchRecount(store: *Store) !void {
     cache.dirty = true;
     _ = try store.getHead();
     try testing.expectEqualSlices(u64, cache.vote_weight.items, weights);
-    // A vote on a pruned block may keep its target id where a recount records none;
-    // both count nowhere, so compare where each applied vote lands.
+    // A vote on a pruned block may keep its vote id where a recount records none. Neither
+    // counts anywhere, so compare the node each applied vote supports.
     const nodes = store.distinct_votes.nodes.items;
     for (cache.applied_votes.items, applied) |recounted, incremental| {
         try testing.expectEqual(nodes[recounted], nodes[incremental]);
@@ -470,7 +470,7 @@ test "getHead keeps incremental vote weights equal to a full recount" {
             branches = 1;
             try expectVoteWeightsMatchRecount(&store);
 
-            // A vote identical to one on a kept block reuses its renumbered target.
+            // A vote identical to one on a kept block reuses that entry's renumbered id.
             const kept_vote = for (0..validator_count) |validator| {
                 const message = store.latestMessage(validator) orelse continue;
                 if (message.block != NO_BLOCK) break message;
@@ -509,7 +509,7 @@ test "onAttestation shares an entry between identical votes and keeps the vote t
     defer store.deinit();
     const last_slot = 5000;
     try store.onTick(store.slotStartMs(last_slot + 1));
-    // Two sibling blocks, so a vote that lands on the wrong target lands on the wrong node.
+    // Two sibling blocks, so a vote mapped to the wrong entry supports the wrong node.
     var roots: [2][32]u8 = undefined;
     for (&roots, 1..) |*root, slot| {
         root.* = anchor_root;
@@ -537,7 +537,7 @@ test "onAttestation shares an entry between identical votes and keeps the vote t
     }
     try testing.expectEqual(before + 1, store.distinct_votes.len());
 
-    // Without finality `prune` never runs, yet every slot adds a target.
+    // Without finality `prune` never runs, yet every slot adds a distinct vote.
     for (3..last_slot + 1) |slot| {
         const epoch = slot / preset.SLOTS_PER_EPOCH;
         const block = (slot / validator_count) % 2;
@@ -548,7 +548,7 @@ test "onAttestation shares an entry between identical votes and keeps the vote t
         // Few enough validators change between checks to stay on the incremental path.
         if (slot % 16 == 0) try expectVoteWeightsMatchRecount(&store);
     }
-    // About 5000 targets were added, so the table only stays this small by compacting.
+    // About 5000 distinct votes were added, so the table only stays this small by compacting.
     try testing.expect(store.distinct_votes.len() < distinct_votes_mod.MIN_COMPACT_AT);
     for (0..validator_count) |validator| {
         const newest = last_slot - (last_slot + validator_count - validator) % validator_count;
@@ -859,7 +859,7 @@ test "onPayloadValid validates down to the merge boundary and onPayloadInvalid r
     try testing.expectEqual(ExecutionStatus.pre_merge, try store.executionStatus(pendingOf(&store, 1)));
     try testing.expect(!try store.isOptimistic(pendingOf(&store, 0x30)));
 
-    // The engine rejects a child of 0x31 with latest valid hash 0x30: only 0x31 is invalidated.
+    // The engine rejects a child of 0x31 with latest valid hash 0x30, so only 0x31 is invalidated.
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), tagHash(0x30), .child_payload));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x31)));
     try testing.expectEqual(pendingOf(&store, 0x30), try store.getHead());
@@ -935,7 +935,7 @@ test "onPayloadInvalid never crosses the justified block or a resolved payload" 
 
     try testing.expectError(error.UnknownBlock, store.onPayloadInvalid(tagRoot(0x31), tagHash(0x30), null, .from_block));
 
-    // A null or unknown hash leaves a rejected child payload nothing to invalidate.
+    // With a null or unknown hash, a rejected child payload leaves nothing to invalidate.
     try testing.expectEqual(VerdictResult.unusable_lvh, try store.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), null, .child_payload));
     try testing.expectEqual(VerdictResult.unusable_lvh, try store.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), tagHash(0x77), .child_payload));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x31)));
@@ -961,7 +961,7 @@ test "onPayloadInvalid never crosses the justified block or a resolved payload" 
     try testing.expectEqual(ExecutionStatus.syncing, try carried.executionStatus(pendingOf(&carried, 0x40)));
     try testing.expectEqual(ExecutionStatus.syncing, try carried.executionStatus(pendingOf(&carried, 0x50)));
 
-    // 0x30 carries 0x50's payload below the justified index, but 0x40 does not stand on it.
+    // 0x30 carries 0x50's payload below the justified index, but 0x40 does not build on it.
     var forked = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
     defer forked.deinit();
     try forked.onTick(forked.slotStartMs(8));
@@ -1048,8 +1048,8 @@ test "onAttestation accepts a payload vote for a pre-Gloas block, and for a Gloa
     try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, store.latestMessage(1).?.block);
 }
 
-/// Justified balances with validator 0 zeroed, as a slashed validator's are, and validator 0
-/// the head's only committee member.
+/// Justified balances with validator 0 zeroed, as a slashed validator's would be, and
+/// validator 0 as the head's only committee member.
 const SlashedEquivocatorProvider = struct {
     fn justifiedBalances(_: *anyopaque, allocator: std.mem.Allocator, _: Checkpoint) anyerror!JustifiedBalances {
         const increments = try allocator.dupe(u16, &.{ 0, 32 });
@@ -1108,11 +1108,11 @@ test "onPayloadInvalid invalidates through the merge block when the latest valid
     try testing.expectEqual(@as(usize, 1), heads.len);
     try testing.expectEqual(tagRoot(1), heads[0].root);
 
-    // A justified checkpoint standing on an invalidated payload has no head.
+    // A justified checkpoint that builds on an invalidated payload has no head.
     store.justified_checkpoint.root = tagRoot(0x20);
     store.head_cache.dirty = true;
     try testing.expectError(error.InvalidJustifiedPayload, store.getHead());
-    // A block on an invalidated payload is rejected for its parent before the head fails.
+    // A block on an invalidated payload is rejected because of its parent before the head computation fails.
     try testing.expectError(error.ParentPayloadInvalid, store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x30, .slot = 3 })));
 }
 
@@ -1133,8 +1133,8 @@ test "executionStatus skips the parent's own payload across a Gloas empty link" 
     defer store.deinit();
     try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try store.onTick(store.slotStartMs(8));
-    // 0x20 extends the anchor's payload (full link); 0x21 extends the anchor's payload
-    // too, hanging off 0x20's empty node, so 0x20's own payload is not below it.
+    // 0x20 extends the anchor's payload (full link). 0x21 also extends the anchor's payload,
+    // through 0x20's empty node, so 0x20's own payload is not below it.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x21, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 1 }));
@@ -1206,7 +1206,7 @@ test "onPayloadInvalid starts a Gloas from_block verdict at the node its hash na
     const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas });
 
-    // The bid's parent hash names 0x21's empty node, which stands on 0x20's payload.
+    // The bid's parent hash selects 0x21's empty node, which builds on 0x20's payload.
     var store = try Store.initFromSummary(allocator, &config, 0, anchor, anchor.slot, Provider.stateProvider());
     defer store.deinit();
     try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
@@ -1220,7 +1220,7 @@ test "onPayloadInvalid starts a Gloas from_block verdict at the node its hash na
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x21)));
     try testing.expectEqual(.syncing, store.ownPayloadStatus(store.blockIndex(tagRoot(0x21)).?));
 
-    // A Gloas justified block's own payload is not in the checkpoint: its pending node stays the head.
+    // A Gloas justified block's own payload is not part of the checkpoint, so its pending node stays the head.
     var justified = try Store.initFromSummary(allocator, &config, 0, anchor, anchor.slot, Provider.stateProvider());
     defer justified.deinit();
     try justified.onExecutionPayloadEnvelope(tagRoot(1), .valid);
@@ -1276,7 +1276,7 @@ test "getAncestor returns the anchor from its block's slot on and null before it
     try testing.expectEqual(@as(?store_mod.ForkChoiceNode, null), store.getAncestor(child, block_slot - 1));
     try testing.expectEqual(@as(?u32, 0), store.getCheckpointBlock(child.block, 2));
     try testing.expectEqual(@as(?u32, null), store.getCheckpointBlock(child.block, 1));
-    // Both dependent roots are older than the store, a block every chain shares.
+    // Both dependent roots are older than the store, so every chain shares that block.
     try testing.expectEqualSlices(u8, &tagRoot(2), &store.proposer_boost_root);
 }
 
@@ -1458,8 +1458,8 @@ test "onBlockSummary applies a valid verdict to every block delivering the paylo
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x41)));
     try expectPayloadsConsistent(&store);
 
-    // An INVALID verdict whose walk reaches the shared valid payload: a forkchoiceUpdated
-    // verdict falls back to the head's own payload, a newPayload verdict contradicts it.
+    // An INVALID verdict whose walk reaches the shared valid payload. A forkchoiceUpdated
+    // verdict falls back to the head's own payload; a newPayload verdict contradicts it.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x60, .parent = 0x30, .slot = 5 }));
     try testing.expectEqual(VerdictResult.contradiction, try store.onPayloadInvalid(tagRoot(0x60), tagHash(0x60), tagHash(0x20), .child_payload));
     try testing.expectEqual(ExecutionStatus.syncing, ownStatus(&store, 0x60));
@@ -1580,7 +1580,7 @@ test "prune drops payloads no kept block delivers" {
     try testing.expectEqual(VerdictResult.unknown_lvh, store.onPayloadValid(tagHash(1)));
     try testing.expectEqual(VerdictResult.unknown_lvh, store.onPayloadValid(tagHash(0x40)));
 
-    // 0x20's payload now stands on the dropped anchor's, the store's base.
+    // 0x20's payload now builds on the dropped anchor's payload, the store's base.
     try store.onTick(store.slotStartMs(preset.SLOTS_PER_EPOCH + 1));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x31, .parent = 0x20, .slot = preset.SLOTS_PER_EPOCH + 1, .fork = .gloas, .bid_parent = 0x20, .payload = 0x30 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x31), .valid);
@@ -1678,8 +1678,8 @@ test "onTick applies queued votes once their slot is past" {
     var v2 = [_]u64{2};
     var vote_2 = indexedAttestation(&v2, 5, tagRoot(0x30), target);
     try store.onAttestation(.{ .electra = &vote_2 }, false);
-    // A vote for the current slot lands on the next tick, which validator 2's vote waits
-    // through. Its validator index grows the per-validator arrays while validator 2 is queued.
+    // A vote for the current slot applies on the next tick, which validator 2's vote waits
+    // through. Validator 200's index grows the per-validator arrays while validator 2 is queued.
     var v200 = [_]u64{200};
     var vote_200 = indexedAttestation(&v200, 4, tagRoot(0x20), target);
     try store.onAttestation(.{ .electra = &vote_200 }, false);
@@ -1691,7 +1691,7 @@ test "onTick applies queued votes once their slot is past" {
     try store.onTick(store.slotStartMs(6));
     try testing.expectEqual(high, store.latestMessage(2).?.block);
 
-    // A queued vote for a block pruned before the drain lands as a slot-only message.
+    // A queued vote for a block pruned before the drain is applied as a slot-only message.
     var v3 = [_]u64{3};
     var vote_3 = indexedAttestation(&v3, 6, tagRoot(0x20), target);
     try store.onAttestation(.{ .electra = &vote_3 }, false);
@@ -1709,7 +1709,7 @@ test "getHead returns the justified EMPTY node when nothing under a Gloas justif
     defer store.deinit();
     try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try store.onTick(store.slotStartMs(3 * preset.SLOTS_PER_EPOCH));
-    // 0x30 hangs off 0x20's FULL node, so 0x20 has a FULL child and a childless EMPTY node.
+    // 0x30 extends 0x20's FULL node, so 0x20 has a FULL child and a childless EMPTY node.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x20), .valid);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
@@ -1765,8 +1765,8 @@ test "getHead takes the EMPTY node of a Gloas block whose FULL node only has non
     defer store.deinit();
     try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try store.onTick(store.slotStartMs(3));
-    // 0x20 hangs off 1's FULL node with voting source epoch 1. 0x30 and 0x40 hang off
-    // 0x20's FULL node and keep the genesis checkpoint.
+    // 0x20 extends 1's FULL node with voting source epoch 1. 0x30 and 0x40 extend 0x20's
+    // FULL node and keep the genesis checkpoint.
     var parent = optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 });
     parent.justified_checkpoint = .{ .epoch = 1, .root = tagRoot(1) };
     parent.unrealized_justified_checkpoint = parent.justified_checkpoint;
@@ -1808,7 +1808,7 @@ test "prune keeps the status a Gloas root inherited from dropped ancestors" {
     try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x30), .syncing);
-    // 0x40 hangs off 0x30's empty node, so it stands on 0x20's syncing payload.
+    // 0x40 extends 0x30's empty node, so it builds on 0x20's syncing payload.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x30, .slot = 3, .fork = .gloas, .bid_parent = 0x20 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x40), .syncing);
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x30)));
@@ -2023,7 +2023,7 @@ test "onPayloadInvalid does not invalidate an unfinalized anchor's own payload" 
     try testing.expectEqual(VerdictResult.nothing_to_invalidate, try store.onPayloadInvalid(tagRoot(1), tagHash(1), null, .from_block));
     try testing.expectEqual(pendingOf(&store, 1), try store.getHead());
 
-    // A descendant's payload is still invalidated, and the head falls back to the anchor
+    // A descendant's payload is still invalidated, and the head falls back to the anchor.
     try store.onBlockSummary(unfinalizedSummary(.{ .tag = 0x20, .parent = 1, .slot = unfinalized_anchor_slot + 1 }));
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x20), tagHash(0x20), null, .from_block));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 1)));

@@ -754,13 +754,13 @@ pub fn effectiveBalanceIncrements(self: *BeaconStateView) !js.Uint16Array {
 }
 
 pub fn getEffectiveBalanceIncrementsZeroInactive(self: *BeaconStateView) !js.Uint16Array {
-    const env = js.env();
     const cached_state = try self.acquireState();
     defer self.finishState();
-    const allocator = cached_state.allocator;
-    var result = try st.getEffectiveBalanceIncrementsZeroInactive(allocator, cached_state);
-    defer result.deinit(allocator);
-    return .{ .val = try numberSliceToNapiValue(env, u16, result.items, .{ .typed_array = .uint16 }) };
+
+    const validator_count = try cached_state.state.validatorsCount();
+    const result = try js.Uint16Array.alloc(validator_count);
+    try st.getEffectiveBalanceIncrementsZeroInactiveInto(cached_state, try result.toSlice());
+    return result;
 }
 
 pub fn getBalance(self: *BeaconStateView, index_arg: js.Number) !js.Number {
@@ -1313,13 +1313,15 @@ pub fn loadOtherState(
 }
 
 pub fn serialize(self: *BeaconStateView) !js.Uint8Array {
-    const env = js.env();
     const cached_state = try self.acquireState();
     defer self.finishState();
-    const allocator = cached_state.allocator;
-    const result = try cached_state.state.serialize(allocator);
-    defer allocator.free(result);
-    return .{ .val = try numberSliceToNapiValue(env, u8, result, .{ .typed_array = .uint8 }) };
+    return switch (cached_state.state.*) {
+        inline else => |state| blk: {
+            const result = try js.Uint8Array.alloc(try state.serializedSize());
+            _ = try state.serializeIntoBytes(try result.toSlice());
+            break :blk result;
+        },
+    };
 }
 
 pub fn preVerifyBuilderDepositsPreGloas(
