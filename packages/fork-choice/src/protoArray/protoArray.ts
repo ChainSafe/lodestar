@@ -124,11 +124,6 @@ export class ProtoArray {
    * when called with the negative parameter value.
    */
   private ptcAttested = new Map<RootHex, BitArray>();
-  /**
-   * Execution engine inclusion list verdict per block, recorded on payload import from heze.
-   * Spec: heze/fork-choice.md#modified-store (payload_inclusion_list_satisfaction)
-   */
-  private payloadInclusionListSatisfaction = new Map<RootHex, boolean>();
 
   constructor({
     pruneThreshold,
@@ -951,27 +946,6 @@ export class ProtoArray {
     return this.getParentPayloadStatus(block) === PayloadStatus.FULL;
   }
 
-  /** Spec: heze/fork-choice.md#new-record_payload_inclusion_list_satisfaction. Returns whether the verdict changed */
-  recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean): boolean {
-    const previous = this.payloadInclusionListSatisfaction.get(blockRoot);
-    this.payloadInclusionListSatisfaction.set(blockRoot, satisfied);
-    return previous !== satisfied;
-  }
-
-  /**
-   * Spec: heze/fork-choice.md#new-is_payload_inclusion_list_satisfied
-   *
-   * False until the payload is delivered. A delivered payload without a verdict is pre-heze, where
-   * no inclusion list constraints apply.
-   */
-  isPayloadInclusionListSatisfied(blockRoot: RootHex): boolean {
-    return this.hasPayload(blockRoot) && this.payloadInclusionListSatisfaction.get(blockRoot) !== false;
-  }
-
-  getPayloadInclusionListSatisfaction(blockRoot: RootHex): boolean | null {
-    return this.payloadInclusionListSatisfaction.get(blockRoot) ?? null;
-  }
-
   /**
    * Determine if we should extend the payload (prefer FULL over EMPTY)
    * Spec: gloas/fork-choice.md#new-should_extend_payload
@@ -987,10 +961,6 @@ export class ProtoArray {
    */
   shouldExtendPayload(blockRoot: RootHex, proposerBoostRoot: RootHex | null): boolean {
     if (!this.hasPayload(blockRoot)) {
-      return false;
-    }
-
-    if (this.payloadInclusionListSatisfaction.get(blockRoot) === false) {
       return false;
     }
 
@@ -1366,15 +1336,6 @@ export class ProtoArray {
 
     // For Gloas: check if from previous slot
     if (node.slot + 1 !== currentSlot) {
-      // During the block's own slot a payload known to not satisfy the inclusion list
-      // constraints ranks below its EMPTY variant, as it will from the next slot on
-      if (
-        node.slot === currentSlot &&
-        node.payloadStatus === PayloadStatus.FULL &&
-        this.payloadInclusionListSatisfaction.get(node.blockRoot) === false
-      ) {
-        return PayloadStatus.PENDING;
-      }
       return node.payloadStatus;
     }
 
@@ -1431,12 +1392,8 @@ export class ProtoArray {
       });
     }
 
-    // The best descendant can still be set if no child is viable, so check its viability too
-    const hasViableDescendant =
-      bestDescendantIndex !== justifiedIndex && this.nodeIsViableForHead(bestNode, currentSlot);
-
     // Spec get_head returns the justified EMPTY node if no node is viable, never a PENDING node
-    if (justifiedNode.payloadStatus === PayloadStatus.PENDING && !hasViableDescendant) {
+    if (justifiedNode.payloadStatus === PayloadStatus.PENDING && justifiedNode.bestDescendant === undefined) {
       const emptyNode = this.getNode(justifiedRoot, PayloadStatus.EMPTY);
       if (emptyNode === undefined) {
         throw new ProtoArrayError({
@@ -1454,7 +1411,7 @@ export class ProtoArray {
      * blocks = get_filtered_block_tree(store)
      * head = store.justified_checkpoint.root
      */
-    if (bestDescendantIndex !== justifiedIndex && !hasViableDescendant) {
+    if (bestDescendantIndex !== justifiedIndex && !this.nodeIsViableForHead(bestNode, currentSlot)) {
       throw new ProtoArrayError({
         code: ProtoArrayErrorCode.INVALID_BEST_NODE,
         startRoot: justifiedRoot,
@@ -1519,7 +1476,6 @@ export class ProtoArray {
       this.payloadTimelinessVotes.delete(root);
       this.ptcAttested.delete(root);
       this.payloadDataAvailabilityVotes.delete(root);
-      this.payloadInclusionListSatisfaction.delete(root);
     }
 
     // Store nodes prior to finalization
@@ -1672,7 +1628,11 @@ export class ProtoArray {
             newChildAndDescendant = noChange;
             break outer;
           }
-          // Both nodes lead to viable heads (or both don't), need to pick winner
+          if (!childLeadsToViableHead && !bestChildLeadsToViableHead) {
+            newChildAndDescendant = changeToNull;
+            break outer;
+          }
+          // Both nodes lead to viable heads, need to pick winner
 
           // Pre-fulu we pick whichever has higher weight, tie-breaker by root
           // Post-fulu we pick whichever has higher weight, then tie-breaker by root, then tie-breaker by `getPayloadStatusTiebreaker`

@@ -17,11 +17,11 @@ Typescript implementation of the Ethereum Consensus builder client.
 ## Requirements
 
 - A beacon node started with `--emitPayloadAttributes`, the builder bids on the `payload_attributes` events it emits for every slot. Without the flag a beacon node only emits them for slots it proposes itself.
-- An execution client the builder can send `engine_forkchoiceUpdated` and `engine_getPayload` to, configured with `--execution.urls` and `--execution.jwtSecret`.
+- An execution client the builder can send `engine_forkchoiceUpdated` and `engine_getPayload` to, configured with `--execution.url` and `--execution.jwtSecret`.
 
 ## Limitations
 
-- The balance of a won bid is reserved for three epochs after its slot and released afterwards. The payment is only debited from the builder balance once its withdrawal is processed, so during a backlog of builder withdrawals the builder may bid more than it can pay. Reconciling against the pending payments and withdrawals of the state is a follow-up.
+- Won bids stay reserved until the builder state is polled, once per epoch. A win up to the slot of the polled head is then treated as paid in that state. If its block was not in the chain of that head and becomes canonical later, its payment is counted nowhere until the next poll, so the builder may bid more than it can cover. The beacon node rejects such bids.
 
 ## License
 

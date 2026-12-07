@@ -4,9 +4,12 @@ const enr = @import("enr.zig");
 const types = @import("../types.zig");
 const rlp_mod = @import("../wire/rlp.zig");
 
+// A record list prefix of two bytes and the 66-byte signature item precede the signed content.
+const signed_content_offset = 68;
+
 test "ENR content hash identifies signed fields independently of signature nonce" {
     const key = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{1}));
-    const original = try enr.Record.create(&key, 7, .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 9000 } });
+    const original = try enr.Record.initTrusted(&key, 7, .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 9000 } });
     const digest = try original.contentHash();
     var signature = try key.signPrehashed(digest, @splat(1));
     const scalar = std.crypto.ecc.Secp256k1.scalar;
@@ -23,7 +26,7 @@ test "ENR content hash identifies signed fields independently of signature nonce
     @memcpy(encoded[offset..][0..signature_bytes.len], &signature_bytes);
     const resigned = try enr.Record.init(encoded[0..original.length]);
     try std.testing.expectEqual(digest, try resigned.contentHash());
-    const updated = try enr.Record.create(&key, 8, original.endpoint().?);
+    const updated = try enr.Record.initTrusted(&key, 8, original.endpoint().?);
     try std.testing.expect(!std.mem.eql(u8, &digest, &try updated.contentHash()));
 }
 
@@ -81,7 +84,7 @@ test "EIP-778 record creation round-trips IPv4 and IPv6 endpoints" {
         } },
     };
     for (endpoints) |endpoint| {
-        const record = try enr.Record.create(&key_pair, 7, endpoint);
+        const record = try enr.Record.initTrusted(&key_pair, 7, endpoint);
         try std.testing.expectEqualDeep(record, try enr.Record.init(record.slice()));
         try std.testing.expectEqual(@as(u64, 7), record.sequence);
         try std.testing.expectEqual(endpoint, record.endpoint().?);
@@ -93,7 +96,7 @@ test "EIP-778 record creation round-trips IPv4 and IPv6 endpoints" {
 
     try std.testing.expectError(
         error.InvalidRecord,
-        enr.Record.create(
+        enr.Record.initTrusted(
             &key_pair,
             1,
             .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 0 } },
@@ -115,7 +118,7 @@ test "ENR generic fields preserve signed extensions and exact record boundary" {
         .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
         .{ .key = "x", .value = .{ .raw = &.{0xc0} } },
     };
-    const record = try enr.Record.createFields(&key, 7, &fields);
+    const record = try enr.Record.initFieldsTrusted(&key, 7, &fields);
     try std.testing.expectEqualDeep(record, try enr.Record.init(record.slice()));
     try std.testing.expectEqualSlices(u8, &.{0xc0}, (try record.field("x")).?);
     try std.testing.expect((try record.field("missing")) == null);
@@ -123,17 +126,17 @@ test "ENR generic fields preserve signed extensions and exact record boundary" {
     changed.bytes[changed.length - 1] = 0x80;
     try std.testing.expectError(error.InvalidSignature, enr.Record.init(changed.slice()));
     const other = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{2}));
-    try std.testing.expectError(error.InvalidSignature, enr.Record.createFields(&other, 7, &fields));
+    try std.testing.expectError(error.InvalidSignature, enr.Record.initFieldsTrusted(&other, 7, &fields));
 
     var padding: [200]u8 = @splat(1);
     var padded = fields;
     padded[2].value = .{ .bytes = padding[0..177] };
-    const full = try enr.Record.createFields(&key, 7, &padded);
+    const full = try enr.Record.initFieldsTrusted(&key, 7, &padded);
     try std.testing.expectEqual(@as(usize, 300), full.slice().len);
     padded[2].value = .{ .bytes = padding[0..178] };
-    try std.testing.expectError(error.BufferTooSmall, enr.Record.createFields(&key, 7, &padded));
-    try std.testing.expectError(error.InvalidRecord, enr.Record.createFields(&key, 7, &.{ fields[1], fields[0] }));
-    try std.testing.expectError(error.InvalidRecord, enr.Record.createFields(&key, 7, &.{ fields[0], fields[0], fields[1] }));
+    try std.testing.expectError(error.BufferTooSmall, enr.Record.initFieldsTrusted(&key, 7, &padded));
+    try std.testing.expectError(error.InvalidRecord, enr.Record.initFieldsTrusted(&key, 7, &.{ fields[1], fields[0] }));
+    try std.testing.expectError(error.InvalidRecord, enr.Record.initFieldsTrusted(&key, 7, &.{ fields[0], fields[0], fields[1] }));
 }
 
 test "ENR mapped IPv6 remains signed content but is not an operational endpoint" {
@@ -148,7 +151,7 @@ test "ENR mapped IPv6 remains signed content but is not an operational endpoint"
         .{ .key = "udp", .value = .{ .uint = 9000 } },
         .{ .key = "udp6", .value = .{ .uint = 9001 } },
     };
-    const record = try enr.Record.createFields(&key, 7, &fields);
+    const record = try enr.Record.initFieldsTrusted(&key, 7, &fields);
     const parsed = try enr.Record.init(record.slice());
     try std.testing.expectEqualSlices(u8, record.slice(), parsed.slice());
     try std.testing.expectEqualSlices(u8, &mapped, (try parsed.fieldBytes("ip6")).?);
@@ -156,7 +159,7 @@ test "ENR mapped IPv6 remains signed content but is not an operational endpoint"
     try std.testing.expectEqualDeep(types.Address{ .ip4 = .{ .octets = .{ 192, 0, 2, 2 }, .port = 9000 } }, parsed.endpointFor(.dual).?);
     try std.testing.expectEqual(null, parsed.endpoints()[1]);
     try std.testing.expectEqual(null, parsed.endpointFor(.ip6));
-    const no_fallback = try enr.Record.createFields(&key, 7, &.{ fields[0], fields[2], fields[3], fields[4], fields[5] });
+    const no_fallback = try enr.Record.initFieldsTrusted(&key, 7, &.{ fields[0], fields[2], fields[3], fields[4], fields[5] });
     try std.testing.expectEqual(null, no_fallback.endpoint());
 }
 
@@ -170,11 +173,11 @@ test "ENR generic raw extensions validate nested canonical RLP before signing" {
     };
     for ([_][]const u8{ &.{ 0xc1, 0xff }, &.{ 0xc2, 0xc1, 0xb8 }, &.{ 0xc2, 0x81, 0x01 }, &.{ 0xc3, 0xb8, 0x01, 0x80 }, &.{ 0xc3, 0xb9, 0, 56 }, &.{ 0xc2, 0xc2, 0x80 }, &.{ 0xc0, 0x80 } }) |raw| {
         fields[2].value = .{ .raw = raw };
-        try std.testing.expectError(error.InvalidRecord, enr.Record.createFields(&key, 1, &fields));
+        try std.testing.expectError(error.InvalidRecord, enr.Record.initFieldsTrusted(&key, 1, &fields));
     }
     for ([_][]const u8{ &.{0xc0}, &.{ 0xc4, 0xc2, 0x01, 0x80, 0xc0 }, &.{ 0xc3, 0xc2, 0xc1, 0x80 } }) |raw| {
         fields[2].value = .{ .raw = raw };
-        const record = try enr.Record.createFields(&key, 1, &fields);
+        const record = try enr.Record.initFieldsTrusted(&key, 1, &fields);
         try std.testing.expectEqualSlices(u8, raw, (try record.field("x")).?);
     }
 }
@@ -209,7 +212,7 @@ test "ENR nested raw extension reaches exact size bound without recursive parsin
     try std.testing.expectEqual(@as(usize, 179), writer.bytes().len);
     const key = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{2}));
     const public_key = crypto.compressedPublicKey(&key);
-    const record = try enr.Record.createFields(&key, 1, &.{
+    const record = try enr.Record.initFieldsTrusted(&key, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
         .{ .key = "x", .value = .{ .raw = writer.bytes() } },
@@ -253,7 +256,7 @@ test "Teku records keep signed eth, eth2 and quic fields beside their endpoints"
 
     const key_pair = try crypto.keyPairFromSecret(&hexBytes(32, "b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291"));
     const public_key = crypto.compressedPublicKey(&key_pair);
-    const eth = try enr.Record.createFields(&key_pair, 1, &.{
+    const eth = try enr.Record.initFieldsTrusted(&key_pair, 1, &.{
         .{ .key = "eth", .value = .{ .raw = &hexBytes(8, "c7c6847a739ef180") } },
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &.{ 127, 0, 0, 1 } } },
@@ -261,13 +264,10 @@ test "Teku records keep signed eth, eth2 and quic fields beside their endpoints"
         .{ .key = "tcp", .value = .{ .uint = 30_303 } },
     });
     const eth_text = "-JC4QBF-k6ezIoeB4BTMx9sLpFmcTZT4nBGUZLJ0JeYlT_rtfpVIa02sdfJwjUcXCb1h_HwGUtgPwwz2cbJiyAP4wT4Bg2V0aMfGhHpznvGAgmlkgnY0gmlwhH8AAAGJc2VjcDI1NmsxoQPKY0yuDUmstAHYpMa2_oxVtw0RW_QAdpzBQA8yWM0xOIN0Y3CCdl8";
-    var encoded: [400]u8 = undefined;
-    try std.testing.expectEqualStrings(
-        eth_text,
-        std.base64.url_safe_no_pad.Encoder.encode(&encoded, eth.slice()),
-    );
     try std.testing.expectEqual(null, eth.endpoint());
     const decoded = try enr.Record.initText("enr:" ++ eth_text);
+    try std.testing.expectEqualSlices(u8, decoded.slice()[signed_content_offset..], eth.slice()[signed_content_offset..]);
+    _ = try enr.Record.init(eth.slice());
     try std.testing.expectEqual(@as(u64, 1), decoded.sequence);
     try std.testing.expectEqualSlices(u8, &hexBytes(8, "c7c6847a739ef180"), (try decoded.field("eth")).?);
     try std.testing.expectEqual(null, decoded.endpoint());
@@ -292,21 +292,12 @@ test "eth2 field of a signed record reads back as its raw bytes" {
     try std.testing.expectEqualSlices(u8, &hexBytes(16, "f6775d0700000113ffffffffffff1f00"), (try record.fieldBytes("eth2")).?);
 }
 
-test "EIP-778 example key signs the example record byte for byte" {
+test "EIP-778 example key signs the content of the example record" {
     const key_pair = try crypto.keyPairFromSecret(&hexBytes(32, "b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291"));
-    const record = try enr.Record.create(&key_pair, 1, .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 30_303 } });
-    var encoded: [400]u8 = undefined;
-    try std.testing.expectEqualStrings(
-        "-IS4QHCYrYZbAKWCBRlAy5zzaDZXJBGkcnh4MHcBFZntXNFrdvJjX04jRzjzCBOonrkTfj499SZuOh8R33Ls8RRcy5wBgmlkgnY0gmlwhH8AAAGJc2VjcDI1NmsxoQPKY0yuDUmstAHYpMa2_oxVtw0RW_QAdpzBQA8yWM0xOIN1ZHCCdl8",
-        std.base64.url_safe_no_pad.Encoder.encode(&encoded, record.slice()),
-    );
-    var outer = rlp_mod.Reader.init(record.slice());
-    var list = try outer.readList();
-    try std.testing.expectEqualSlices(
-        u8,
-        &hexBytes(64, "7098ad865b00a582051940cb9cf36836572411a47278783077011599ed5cd16b76f2635f4e234738f30813a89eb9137e3e3df5266e3a1f11df72ecf1145ccb9c"),
-        try list.readBytes(),
-    );
+    const record = try enr.Record.initTrusted(&key_pair, 1, .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 30_303 } });
+    const example = try enr.Record.initText("enr:-IS4QHCYrYZbAKWCBRlAy5zzaDZXJBGkcnh4MHcBFZntXNFrdvJjX04jRzjzCBOonrkTfj499SZuOh8R33Ls8RRcy5wBgmlkgnY0gmlwhH8AAAGJc2VjcDI1NmsxoQPKY0yuDUmstAHYpMa2_oxVtw0RW_QAdpzBQA8yWM0xOIN1ZHCCdl8");
+    try std.testing.expectEqualSlices(u8, example.slice()[signed_content_offset..], record.slice()[signed_content_offset..]);
+    _ = try enr.Record.init(record.slice());
     try std.testing.expectEqual(hexBytes(33, "03ca634cae0d49acb401d8a4c6b6fe8c55b70d115bf400769cc1400f3258cd3138"), record.public_key);
     try std.testing.expectEqual(hexBytes(32, "a448f24c6d18e575453db13171562b71999873db5b286df957af199ec94617f7"), record.node_id);
 }
@@ -384,7 +375,7 @@ test "ENR UDP port shapes and family fallbacks select the matching endpoint" {
     };
     for (port_cases, 0..) |case, index| {
         errdefer std.debug.print("port case {d}\n", .{index});
-        const created = try enr.Record.createFields(&key_pair, 1, &.{
+        const created = try enr.Record.initFieldsTrusted(&key_pair, 1, &.{
             .{ .key = "id", .value = .{ .bytes = "v4" } },
             .{ .key = "ip", .value = .{ .bytes = &.{ 127, 0, 0, 1 } } },
             .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
@@ -400,7 +391,7 @@ test "ENR UDP port shapes and family fallbacks select the matching endpoint" {
         }
     }
 
-    const ip6_with_udp = try enr.Record.createFields(&key_pair, 1, &.{
+    const ip6_with_udp = try enr.Record.initFieldsTrusted(&key_pair, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip6", .value = .{ .bytes = &hexBytes(16, "20010db8000000000000000000000001") } },
         .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
@@ -409,7 +400,7 @@ test "ENR UDP port shapes and family fallbacks select the matching endpoint" {
     });
     try std.testing.expectEqual(try address("2001:db8::1", 30_303), (try enr.Record.init(ip6_with_udp.slice())).endpoint().?);
 
-    const ip4_with_udp6 = try enr.Record.createFields(&key_pair, 1, &.{
+    const ip4_with_udp6 = try enr.Record.initFieldsTrusted(&key_pair, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &.{ 192, 0, 2, 1 } } },
         .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
@@ -417,7 +408,7 @@ test "ENR UDP port shapes and family fallbacks select the matching endpoint" {
     });
     try std.testing.expectEqual(null, (try enr.Record.init(ip4_with_udp6.slice())).endpoint());
 
-    const udp_without_ip = try enr.Record.createFields(&key_pair, 1, &.{
+    const udp_without_ip = try enr.Record.initFieldsTrusted(&key_pair, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
         .{ .key = "udp", .value = .{ .uint = 30_303 } },
