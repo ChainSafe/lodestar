@@ -1,4 +1,4 @@
-import {describe, expect, it} from "vitest";
+import {describe, expect, it, vi} from "vitest";
 import snappyWasm from "@chainsafe/snappy-wasm";
 import {createBeaconConfig} from "@lodestar/config";
 import {config as chainConfig} from "@lodestar/config/default";
@@ -26,6 +26,7 @@ import {
   getGossipSSZType,
   gossipTopicAllowPublishToZeroPeers,
   parseGossipTopic,
+  sszDeserialize,
   stringifyGossipTopic,
 } from "../../../../src/network/gossip/topic.js";
 import {NetworkConfig} from "../../../../src/network/networkConfig.js";
@@ -538,6 +539,35 @@ describe("network / gossip / topic", () => {
           GossipType.light_client_optimistic_update,
         ].sort()
       );
+    });
+  });
+
+  describe("sszDeserialize", () => {
+    const blockTopic = {
+      type: GossipType.beacon_block,
+      boundary: {fork: ForkName.deneb, epoch: 0},
+      encoding,
+    } as const;
+    const serialized = ssz.deneb.SignedBeaconBlock.serialize(ssz.deneb.SignedBeaconBlock.defaultValue());
+
+    it("forwards deserialize options to the SSZ type", () => {
+      const deserialize = vi.spyOn(getGossipSSZType(blockTopic), "deserialize");
+      try {
+        sszDeserialize(blockTopic, serialized, {reuseBytes: true});
+        expect(deserialize).toHaveBeenCalledExactlyOnceWith(serialized, {reuseBytes: true});
+      } finally {
+        deserialize.mockRestore();
+      }
+    });
+
+    it("returns views into the input buffer when reuseBytes is set", () => {
+      const signedBlock = sszDeserialize(blockTopic, serialized, {reuseBytes: true});
+      expect(signedBlock.message.parentRoot.buffer).toBe(serialized.buffer);
+    });
+
+    it("copies byte fields out of the input buffer by default", () => {
+      const signedBlock = sszDeserialize(blockTopic, serialized);
+      expect(signedBlock.message.parentRoot.buffer).not.toBe(serialized.buffer);
     });
   });
 });

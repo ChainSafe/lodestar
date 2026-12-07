@@ -682,7 +682,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
     }: GossipHandlerParamGeneric<GossipType.beacon_block>) => {
       const {serializedData} = gossipData;
 
-      const signedBlock = sszDeserialize(topic, serializedData);
+      const signedBlock = sszDeserialize(topic, serializedData, {reuseBytes: true});
       try {
         const blockInput = await validateBeaconBlock(signedBlock, topic.boundary.fork, peerIdStr, seenTimestampSec);
         // Runs after the validation result is reported, except with `network.useWorker: false`
@@ -743,7 +743,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
     }: GossipHandlerParamGeneric<GossipType.data_column_sidecar>) => {
       const {fork} = topic.boundary;
       const {serializedData} = gossipData;
-      const dataColumnSidecar = sszDeserialize(topic, serializedData);
+      const dataColumnSidecar = sszDeserialize(topic, serializedData, {reuseBytes: true});
       const dataColumnSlot = getDataColumnSidecarSlot(dataColumnSidecar);
       const index = dataColumnSidecar.index;
       const delaySec = chain.clock.secFromSlot(dataColumnSlot, seenTimestampSec);
@@ -1148,7 +1148,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
     }: GossipHandlerParamGeneric<GossipType.execution_payload>) => {
       const {serializedData} = gossipData;
       validateGossipExecutionPayloadEnvelopeSerialized(chain, serializedData);
-      const signedEnvelope = sszDeserialize(topic, serializedData);
+      const signedEnvelope = sszDeserialize(topic, serializedData, {reuseBytes: true});
       const envelope = signedEnvelope.message;
 
       // unlike BlockInput, we send the envelope into UnknownBlockInput sync
