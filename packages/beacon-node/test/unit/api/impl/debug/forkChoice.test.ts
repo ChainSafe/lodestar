@@ -9,6 +9,65 @@ import {generateProtoBlock} from "../../../../utils/typeGenerator.js";
 
 const root = (byte: number): string => `0x${byte.toString(16).padStart(2, "0").repeat(32)}`;
 
+describe("getDebugChainHeadsV2", () => {
+  it("returns each leaf once as its empty or full node", async () => {
+    const modules = getApiTestModules();
+    const api = getDebugApi(modules);
+    const currentSlot = 320;
+    const block = generateProtoBlock({
+      slot: 1,
+      blockRoot: root(2),
+      parentRoot: root(1),
+      executionPayloadBlockHash: root(12),
+      executionStatus: ExecutionStatus.Valid,
+      dataAvailabilityStatus: DataAvailabilityStatus.Available,
+      justifiedEpoch: 1,
+      unrealizedJustifiedEpoch: 1,
+    });
+    const protoArray = ProtoArray.initialize(block, currentSlot);
+    // Not viable for head: its voting source is behind the store's justified checkpoint, so its
+    // pending node has no best child even though it has an empty child
+    protoArray.onBlock(
+      {
+        ...block,
+        slot: 2,
+        blockRoot: root(3),
+        parentRoot: root(2),
+        parentBlockHash: root(12),
+        justifiedEpoch: 0,
+        unrealizedJustifiedEpoch: 0,
+      },
+      currentSlot,
+      null
+    );
+    protoArray.onBlock(
+      {...block, slot: 3, blockRoot: root(4), parentRoot: root(2), parentBlockHash: root(12)},
+      currentSlot,
+      null
+    );
+    protoArray.onExecutionPayload(
+      root(4),
+      currentSlot,
+      root(14),
+      2,
+      30_000_000,
+      null,
+      ExecutionStatus.Syncing,
+      DataAvailabilityStatus.Available
+    );
+    // Same leaf definition as `ForkChoice.getHeads()`
+    modules.forkChoice.getHeads = vi.fn(() => protoArray.nodes.filter((node) => node.bestChild === undefined));
+
+    const {data} = await api.getDebugChainHeadsV2();
+    assert(!(data instanceof Uint8Array));
+    expect(data.map((head) => [head.root, head.slot, head.payloadStatus, head.executionOptimistic])).toEqual([
+      [root(3), 2, "empty", false],
+      [root(4), 3, "empty", false],
+      [root(4), 3, "full", true],
+    ]);
+  });
+});
+
 describe("getDebugForkChoiceV2", () => {
   let modules: ApiTestModules;
   let protoArray: ProtoArray;
