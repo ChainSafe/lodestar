@@ -9,6 +9,7 @@ export const Bytes8 = new ByteVectorType(8);
 export const Bytes20 = new ByteVectorType(20);
 export const Bytes32 = new ByteVectorType(32);
 export const Bytes48 = new ByteVectorType(48);
+export const Bytes64 = new ByteVectorType(64);
 export const Bytes96 = new ByteVectorType(96);
 export const Uint8 = new UintNumberType(1);
 export const Uint16 = new UintNumberType(2);

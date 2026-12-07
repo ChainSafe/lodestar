@@ -1,7 +1,7 @@
 import {BuilderIndex, Epoch, PubkeyHex} from "@lodestar/types";
 import {Builder} from "@lodestar/types/gloas";
 import {toPubkeyHex} from "@lodestar/utils";
-import {CachedBeaconStateGloas} from "../types.js";
+import {CachedBeaconStateGloas, CachedBeaconStateHeze} from "../types.js";
 import {computeEpochAtSlot} from "../util/epoch.js";
 import {createBuilderView} from "../util/gloas.js";
 
@@ -16,7 +16,7 @@ export class IndexedBuilderState {
   private readonly reusableIndexCandidates: BuilderIndex[] = [];
   private candidateCursor = 0;
 
-  constructor(readonly state: CachedBeaconStateGloas) {
+  constructor(readonly state: CachedBeaconStateGloas | CachedBeaconStateHeze) {
     state.builders.commit();
     const builders = state.builders.getAllReadonlyValues();
     this.currentEpoch = computeEpochAtSlot(state.slot);

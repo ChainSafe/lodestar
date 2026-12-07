@@ -8,6 +8,7 @@ const c = @import("constants");
 const FAR_FUTURE_EPOCH = c.FAR_FUTURE_EPOCH;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const computeExitEpochAndUpdateChurn = @import("../utils/epoch.zig").computeExitEpochAndUpdateChurn;
+const removeValidatorPqRegistration = @import("../utils/heze.zig").removeValidatorPqRegistration;
 
 /// Initiate the exit of the validator with index ``index``
 ///
@@ -71,4 +72,6 @@ pub fn initiateValidatorExit(
     const withdrawable_epoch = std.math.add(u64, exit_epoch, delay) catch
         try Diagnostics.fail(diag, error.Overflow, "validator_index={d} exit_epoch={d} min_validator_withdrawability_delay={d}", .{ validator_index, exit_epoch, delay });
     try validator.set("withdrawable_epoch", withdrawable_epoch);
+
+    try removeValidatorPqRegistration(fork, state, validator_index);
 }

@@ -10,6 +10,7 @@ export type Bytes8 = ValueOf<typeof ssz.Bytes8>;
 export type Bytes20 = ValueOf<typeof ssz.Bytes20>;
 export type Bytes32 = ValueOf<typeof ssz.Bytes32>;
 export type Bytes48 = ValueOf<typeof ssz.Bytes48>;
+export type Bytes64 = ValueOf<typeof ssz.Bytes64>;
 export type Bytes96 = ValueOf<typeof ssz.Bytes96>;
 export type Uint8 = ValueOf<typeof ssz.Uint8>;
 export type Uint16 = ValueOf<typeof ssz.Uint16>;

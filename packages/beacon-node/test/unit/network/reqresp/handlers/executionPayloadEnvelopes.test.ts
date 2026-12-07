@@ -4,8 +4,9 @@ import {SerializedList} from "@chainsafe/ssz";
 import {createChainForkConfig} from "@lodestar/config";
 import {PayloadStatus} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {RespStatus, ResponseError} from "@lodestar/reqresp";
-import {gloas, ssz} from "@lodestar/types";
+import {gloas, heze, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {BeaconChain} from "../../../../../src/chain/chain.js";
 import {EnvelopeReconstructionError, EnvelopeReconstructionErrorCode} from "../../../../../src/chain/errors/index.js";
@@ -236,6 +237,95 @@ describe("ExecutionPayloadEnvelopes serving paths", () => {
       expect(await chain.getSerializedExecutionPayloadEnvelope(10, rootHex)).toBeNull();
       expect(await chain.getExecutionPayloadEnvelope(10, rootHex)).toBeNull();
       expect(getPayloadBodiesByHashV2).not.toHaveBeenCalled();
+    });
+
+    it("pads Gloas parent execution requests with empty PQ arrays when requested for a Heze child slot", async () => {
+      const forkConfig = createChainForkConfig({GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 2});
+      const parentSlot = 2 * SLOTS_PER_EPOCH - 1;
+      const childSlot = 2 * SLOTS_PER_EPOCH;
+      const gloasEnvelope = generateSignedExecutionPayloadEnvelope(parentSlot);
+      await db.executionPayloadEnvelope.put(gloasEnvelope.message.beaconBlockRoot, gloasEnvelope);
+
+      const boundaryChain = {
+        ...chain,
+        config: forkConfig,
+        getParentExecutionRequests: BeaconChain.prototype.getParentExecutionRequests,
+      } as unknown as IBeaconChain;
+
+      const rootHex = toRootHex(gloasEnvelope.message.beaconBlockRoot);
+      const gloasRequests = await boundaryChain.getParentExecutionRequests(parentSlot, rootHex, parentSlot);
+      expect("validatorPqRegistrations" in gloasRequests).toBe(false);
+
+      const hezeRequests = (await boundaryChain.getParentExecutionRequests(
+        parentSlot,
+        rootHex,
+        childSlot
+      )) as heze.ExecutionRequests;
+      expect(hezeRequests.deposits).toEqual(gloasEnvelope.message.executionRequests.deposits);
+      expect(hezeRequests.validatorPqRegistrations).toEqual([]);
+      expect(hezeRequests.builderPqRegistrations).toEqual([]);
+    });
+
+    it("preserves Heze PQ requests through hot DB and header-envelope archive reconstruction", async () => {
+      const hezeConfig = createChainForkConfig({GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 0});
+      const {db: hezeDb, close: closeHezeDb} = await startIsolatedTmpBeaconDb(
+        hezeConfig,
+        "lodestar-heze-envelope-handlers-"
+      );
+      try {
+        const base = generateSignedExecutionPayloadEnvelope(10);
+        const hezeEnvelope: heze.SignedExecutionPayloadEnvelope = {
+          ...base,
+          message: {
+            ...base.message,
+            executionRequests: {
+              ...base.message.executionRequests,
+              validatorPqRegistrations: [
+                {
+                  sourceAddress: new Uint8Array(20).fill(0x11),
+                  validatorPubkey: new Uint8Array(48).fill(0x22),
+                  pqData: new Uint8Array(64).fill(0x33),
+                },
+              ],
+              builderPqRegistrations: [
+                {
+                  sourceAddress: new Uint8Array(20).fill(0x44),
+                  builderPubkey: new Uint8Array(48).fill(0x55),
+                  pqData: new Uint8Array(32).fill(0x66),
+                },
+              ],
+            },
+          },
+        };
+
+        await hezeDb.executionPayloadEnvelope.put(hezeEnvelope.message.beaconBlockRoot, hezeEnvelope);
+        const fromHot = (await hezeDb.executionPayloadEnvelope.get(
+          hezeEnvelope.message.beaconBlockRoot
+        )) as heze.SignedExecutionPayloadEnvelope | null;
+        if (fromHot === null) throw Error("expected hot envelope");
+        expect(ssz.heze.SignedExecutionPayloadEnvelope.equals(fromHot, hezeEnvelope)).toBe(true);
+
+        await hezeDb.executionPayloadEnvelopeArchive.putBinary(
+          10,
+          encodeArchivedHeaderEnvelope(toSignedHeaderEnvelope(hezeEnvelope), ForkName.heze)
+        );
+        elServes([hezeEnvelope]);
+        const hezeChain = {
+          ...chain,
+          config: hezeConfig,
+          db: hezeDb,
+          getParentExecutionRequests: BeaconChain.prototype.getParentExecutionRequests,
+        } as unknown as IBeaconChain;
+
+        const fromArchive = (await hezeChain.getExecutionPayloadEnvelope(
+          10,
+          toRootHex(hezeEnvelope.message.beaconBlockRoot)
+        )) as heze.SignedExecutionPayloadEnvelope | null;
+        if (fromArchive === null) throw Error("expected archived envelope");
+        expect(ssz.heze.SignedExecutionPayloadEnvelope.equals(fromArchive, hezeEnvelope)).toBe(true);
+      } finally {
+        await closeHezeDb();
+      }
     });
   });
 });

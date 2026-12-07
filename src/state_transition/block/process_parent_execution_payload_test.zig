@@ -81,3 +81,28 @@ test "Gloas request operation limits apply independently of SSZ decoding" {
         );
     }
 }
+
+test "Heze PQ registration request limits apply independently of SSZ decoding" {
+    inline for (.{
+        .{ "validator_pq_registrations", preset.MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD },
+        .{ "builder_pq_registrations", preset.MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD },
+    }) |field_limit| {
+        const field = field_limit[0];
+        const limit = field_limit[1];
+        const Element = ct.heze.ExecutionRequests.getFieldType(field).Element;
+        var values: [limit + 1]Element.Type = @splat(Element.default_value);
+        var requests = ct.heze.ExecutionRequests.default_value;
+        @field(requests, field) = .empty;
+        @field(requests, field).items = values[0..limit];
+        @field(requests, field).capacity = limit + 1;
+        try validateExecutionRequests(.heze, &requests, null);
+        @field(requests, field).items = values[0..];
+        var diag: Diagnostics = .{};
+        try std.testing.expectError(error.TooManyExecutionRequests, validateExecutionRequests(.heze, &requests, &diag));
+        var buffer: [128]u8 = undefined;
+        try std.testing.expectEqualStrings(
+            std.fmt.comptimePrint("TooManyExecutionRequests field={s} limit={d} actual={d}", .{ field, limit, limit + 1 }),
+            try std.fmt.bufPrint(&buffer, "{f}", .{&diag.detail.?}),
+        );
+    }
+}

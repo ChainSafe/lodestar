@@ -65,7 +65,37 @@ pub const WithdrawalRequests = gloas.WithdrawalRequests;
 pub const ConsolidationRequests = gloas.ConsolidationRequests;
 pub const BuilderDepositRequests = gloas.BuilderDepositRequests;
 pub const BuilderExitRequests = gloas.BuilderExitRequests;
-pub const ExecutionRequests = gloas.ExecutionRequests;
+pub const ValidatorPQRegistrationRequest = ssz.FixedContainerType(struct {
+    source_address: p.ExecutionAddress,
+    validator_pubkey: p.BLSPubkey,
+    pq_data: p.Bytes64,
+});
+pub const ValidatorPQRegistrationRequests = ssz.FixedProgressiveListType(ValidatorPQRegistrationRequest, .{});
+pub const ValidatorPQRegistration = ssz.FixedContainerType(struct {
+    validator_index: p.ValidatorIndex,
+    pq_data: p.Bytes64,
+});
+pub const ValidatorPQRegistrations = ssz.FixedProgressiveListType(ValidatorPQRegistration, .{});
+pub const BuilderPQRegistrationRequest = ssz.FixedContainerType(struct {
+    source_address: p.ExecutionAddress,
+    builder_pubkey: p.BLSPubkey,
+    pq_data: p.Bytes32,
+});
+pub const BuilderPQRegistrationRequests = ssz.FixedProgressiveListType(BuilderPQRegistrationRequest, .{});
+pub const BuilderPQRegistration = ssz.FixedContainerType(struct {
+    builder_pubkey: p.BLSPubkey,
+    pq_data: p.Bytes32,
+});
+pub const BuilderPQRegistrations = ssz.FixedProgressiveListType(BuilderPQRegistration, .{});
+pub const ExecutionRequests = ssz.VariableProgressiveContainerType(struct {
+    deposits: DepositRequests,
+    withdrawals: WithdrawalRequests,
+    consolidations: ConsolidationRequests,
+    builder_deposits: BuilderDepositRequests,
+    builder_exits: BuilderExitRequests,
+    validator_pq_registrations: ValidatorPQRegistrationRequests,
+    builder_pq_registrations: BuilderPQRegistrationRequests,
+}, &@as([7]u1, @splat(1)));
 pub const SingleAttestation = gloas.SingleAttestation;
 pub const AggregationBits = gloas.AggregationBits;
 pub const AttestingIndices = gloas.AttestingIndices;
@@ -83,7 +113,12 @@ pub const BlockAccessList = gloas.BlockAccessList;
 pub const Transaction = gloas.Transaction;
 pub const Transactions = gloas.Transactions;
 pub const ExecutionPayload = gloas.ExecutionPayload;
-pub const NewPayloadRequest = gloas.NewPayloadRequest;
+pub const NewPayloadRequest = ssz.VariableProgressiveContainerType(struct {
+    execution_payload: ExecutionPayload,
+    versioned_hashes: VersionedHashes,
+    parent_beacon_block_root: p.Root,
+    execution_requests: ExecutionRequests,
+}, &@as([4]u1, @splat(1)));
 pub const RowIndex = gloas.RowIndex;
 pub const ColumnIndex = gloas.ColumnIndex;
 pub const CustodyIndex = gloas.CustodyIndex;
@@ -115,8 +150,17 @@ pub const PayloadAttestationMessage = gloas.PayloadAttestationMessage;
 pub const IndexedPayloadAttestation = gloas.IndexedPayloadAttestation;
 pub const ProposerPreferences = gloas.ProposerPreferences;
 pub const SignedProposerPreferences = gloas.SignedProposerPreferences;
-pub const ExecutionPayloadEnvelope = gloas.ExecutionPayloadEnvelope;
-pub const SignedExecutionPayloadEnvelope = gloas.SignedExecutionPayloadEnvelope;
+pub const ExecutionPayloadEnvelope = ssz.VariableProgressiveContainerType(struct {
+    payload: ExecutionPayload,
+    execution_requests: ExecutionRequests,
+    builder_index: BuilderIndex,
+    beacon_block_root: p.Root,
+    parent_beacon_block_root: p.Root,
+}, &@as([5]u1, @splat(1)));
+pub const SignedExecutionPayloadEnvelope = ssz.VariableContainerType(struct {
+    message: ExecutionPayloadEnvelope,
+    signature: p.BLSSignature,
+});
 pub const DataColumnSidecar = gloas.DataColumnSidecar;
 pub const BlobSidecar = gloas.BlobSidecar;
 pub const Builders = gloas.Builders;
@@ -199,7 +243,9 @@ pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     latest_execution_payload_bid: ExecutionPayloadBid,
     payload_expected_withdrawals: Withdrawals,
     ptc_window: PtcWindow,
-}, &.{ 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 });
+    validator_pq_registrations: ValidatorPQRegistrations,
+    builder_pq_registrations: BuilderPQRegistrations,
+}, &.{ 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 });
 
 test {
     _ = @import("heze_test.zig");

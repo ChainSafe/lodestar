@@ -7,7 +7,7 @@ import {
 } from "@lodestar/params";
 import {electra, phase0, ssz} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
-import {CachedBeaconStateElectra, CachedBeaconStateGloas} from "../types.js";
+import {CachedBeaconStateElectra, CachedBeaconStateGloas, CachedBeaconStateHeze} from "../types.js";
 import {
   hasCompoundingWithdrawalCredential,
   hasExecutionWithdrawalCredential,
@@ -19,7 +19,7 @@ import {initiateValidatorExit} from "./initiateValidatorExit.js";
 
 export function processWithdrawalRequest(
   fork: ForkSeq,
-  state: CachedBeaconStateElectra | CachedBeaconStateGloas,
+  state: CachedBeaconStateElectra | CachedBeaconStateGloas | CachedBeaconStateHeze,
   withdrawalRequest: electra.WithdrawalRequest
 ): void {
   const amount = Number(withdrawalRequest.amount);
@@ -52,7 +52,7 @@ export function processWithdrawalRequest(
   if (isFullExitRequest) {
     // only exit validator if it has no pending withdrawals in the queue
     if (pendingBalanceToWithdraw === 0) {
-      initiateValidatorExit(fork, state, validator);
+      initiateValidatorExit(fork, state, validator, validatorIndex);
     }
     return;
   }
@@ -85,7 +85,7 @@ export function processWithdrawalRequest(
 function isValidatorEligibleForWithdrawOrExit(
   validator: phase0.Validator,
   sourceAddress: Uint8Array,
-  state: CachedBeaconStateElectra | CachedBeaconStateGloas
+  state: CachedBeaconStateElectra | CachedBeaconStateGloas | CachedBeaconStateHeze
 ): boolean {
   const {withdrawalCredentials} = validator;
   const addressStr = toHex(withdrawalCredentials.subarray(12));
