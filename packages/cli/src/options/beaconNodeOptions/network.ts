@@ -80,7 +80,6 @@ export type NetworkArgs = {
   "network.disableFloodPublish"?: boolean;
   "network.rateLimitMultiplier"?: number;
   "network.maxGossipTopicConcurrency"?: number;
-  "network.useWorker"?: boolean;
   "network.xrayAddress"?: string;
   "network.xrayWaitForAttach"?: boolean;
   "network.maxYoungGenerationSizeMb"?: number;
@@ -255,7 +254,6 @@ export function parseArgs(args: NetworkArgs): IBeaconNodeOptions["network"] {
     mdns: args.mdns,
     rateLimitMultiplier: args["network.rateLimitMultiplier"],
     maxGossipTopicConcurrency: args["network.maxGossipTopicConcurrency"],
-    useWorker: args["network.useWorker"],
     xrayAddress: args["network.xrayAddress"],
     xrayWaitForAttach: args["network.xrayWaitForAttach"],
     maxYoungGenerationSizeMb: args["network.maxYoungGenerationSizeMb"],
@@ -564,13 +562,6 @@ export const options: CliCommandOptions<NetworkArgs> = {
     type: "number",
     hidden: true,
     group: "network",
-  },
-
-  "network.useWorker": {
-    type: "boolean",
-    hidden: true,
-    group: "network",
-    description: "Run libp2p in a JavaScript worker. Native networking always uses its own network thread",
   },
 
   "network.maxYoungGenerationSizeMb": {

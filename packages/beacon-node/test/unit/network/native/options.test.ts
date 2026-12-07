@@ -66,12 +66,11 @@ describe("native option validation", () => {
     );
   });
 
-  it.each([undefined, false, true])("accepts defaults independently of useWorker=%s", (useWorker) => {
-    expect(() => validateNetworkOptions({...options, useWorker})).not.toThrow();
+  it("accepts defaults", () => {
+    expect(() => validateNetworkOptions(options)).not.toThrow();
     expect(() =>
       validateNetworkOptions({
         ...options,
-        useWorker,
         mdns: false,
         connectToDiscv5Bootnodes: false,
         gossipsubAwaitHandler: false,

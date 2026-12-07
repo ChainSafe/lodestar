@@ -542,11 +542,7 @@ export function getBeaconBlockApi(
           })
         );
         return {
-          data: result.filter(
-            (item) =>
-              // skip if no slot filter
-              !(slot !== undefined && slot !== 0) || item.header.message.slot === slot
-          ),
+          data: result.filter((item) => slot === undefined || item.header.message.slot === slot),
           meta: {executionOptimistic, finalized},
         };
       }
