@@ -1,0 +1,42 @@
+name: "Setup Zig"
+description: "Install Zig and fetch the packages of build.zig.zon through a cache shared by all jobs"
+inputs:
+  version:
+    description: Zig version override (defaults to minimum_zig_version in build.zig.zon)
+    required: false
+    default: ""
+  cache-key:
+    description: Additional key component for the Zig build cache, passed to mlugg/setup-zig
+    required: false
+    default: ""
+runs:
+  using: "composite"
+  steps:
+    - name: Install Zig
+      uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      with:
+        version: ${{ inputs.version }}
+        cache-key: ${{ inputs.cache-key }}
+
+    # mlugg/setup-zig keeps packages in its build cache, which it clears at its size limit and saves even
+    # after a failed fetch. This entry holds only packages and is saved only after a complete fetch, so
+    # builds do not depend on the package hosts being reachable.
+    # The path is relative because the cache version hashes the path string: Linux and macOS share the entry.
+    - name: Restore Zig packages
+      id: packages
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .zig-cache/p
+        key: zig-packages-${{ hashFiles('build.zig.zon') }}
+        restore-keys: zig-packages-
+
+    - name: Fetch Zig packages
+      shell: bash
+      run: zig build --fetch
+
+    - name: Save Zig packages
+      if: steps.packages.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .zig-cache/p
+        key: ${{ steps.packages.outputs.cache-primary-key }}
