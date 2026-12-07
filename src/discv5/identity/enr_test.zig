@@ -10,7 +10,7 @@ const signed_content_offset = 68;
 test "ENR content hash identifies signed fields independently of signature nonce" {
     const key = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{1}));
     const original = try enr.Record.initTrusted(&key, 7, .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 9000 } });
-    const digest = try original.contentHash();
+    const digest = original.contentHash();
     var signature = try key.signPrehashed(digest, @splat(1));
     const scalar = std.crypto.ecc.Secp256k1.scalar;
     if (std.mem.readInt(u256, &signature.s, .big) > scalar.field_order / 2) {
@@ -25,9 +25,9 @@ test "ENR content hash identifies signed fields independently of signature nonce
     var encoded = original.bytes;
     @memcpy(encoded[offset..][0..signature_bytes.len], &signature_bytes);
     const resigned = try enr.Record.init(encoded[0..original.length]);
-    try std.testing.expectEqual(digest, try resigned.contentHash());
+    try std.testing.expectEqual(digest, resigned.contentHash());
     const updated = try enr.Record.initTrusted(&key, 8, original.endpoint().?);
-    try std.testing.expect(!std.mem.eql(u8, &digest, &try updated.contentHash()));
+    try std.testing.expect(!std.mem.eql(u8, &digest, &updated.contentHash()));
 }
 
 test "EIP-778 record validates signature identity and endpoint" {
@@ -120,8 +120,8 @@ test "ENR generic fields preserve signed extensions and exact record boundary" {
     };
     const record = try enr.Record.initFieldsTrusted(&key, 7, &fields);
     try std.testing.expectEqualDeep(record, try enr.Record.init(record.slice()));
-    try std.testing.expectEqualSlices(u8, &.{0xc0}, (try record.field("x")).?);
-    try std.testing.expect((try record.field("missing")) == null);
+    try std.testing.expectEqualSlices(u8, &.{0xc0}, record.field("x").?);
+    try std.testing.expect(record.field("missing") == null);
     var changed = record;
     changed.bytes[changed.length - 1] = 0x80;
     try std.testing.expectError(error.InvalidSignature, enr.Record.init(changed.slice()));
@@ -155,7 +155,7 @@ test "ENR mapped IPv6 remains signed content but is not an operational endpoint"
     const parsed = try enr.Record.init(record.slice());
     try std.testing.expectEqualSlices(u8, record.slice(), parsed.slice());
     try std.testing.expectEqualSlices(u8, &mapped, (try parsed.fieldBytes("ip6")).?);
-    try std.testing.expectEqual(try record.contentHash(), try parsed.contentHash());
+    try std.testing.expectEqual(record.contentHash(), parsed.contentHash());
     try std.testing.expectEqualDeep(types.Address{ .ip4 = .{ .octets = .{ 192, 0, 2, 2 }, .port = 9000 } }, parsed.endpointFor(.dual).?);
     try std.testing.expectEqual(null, parsed.endpoints()[1]);
     try std.testing.expectEqual(null, parsed.endpointFor(.ip6));
@@ -178,7 +178,7 @@ test "ENR generic raw extensions validate nested canonical RLP before signing" {
     for ([_][]const u8{ &.{0xc0}, &.{ 0xc4, 0xc2, 0x01, 0x80, 0xc0 }, &.{ 0xc3, 0xc2, 0xc1, 0x80 } }) |raw| {
         fields[2].value = .{ .raw = raw };
         const record = try enr.Record.initFieldsTrusted(&key, 1, &fields);
-        try std.testing.expectEqualSlices(u8, raw, (try record.field("x")).?);
+        try std.testing.expectEqualSlices(u8, raw, record.field("x").?);
     }
 }
 
@@ -218,7 +218,7 @@ test "ENR nested raw extension reaches exact size bound without recursive parsin
         .{ .key = "x", .value = .{ .raw = writer.bytes() } },
     });
     try std.testing.expectEqual(@as(usize, 300), record.slice().len);
-    try std.testing.expectEqualSlices(u8, writer.bytes(), (try record.field("x")).?);
+    try std.testing.expectEqualSlices(u8, writer.bytes(), record.field("x").?);
 }
 
 // Bootnodes from @chainsafe/discv5 test/e2e/mainnetBootnodes.test.ts and packages/cli/src/networks.
@@ -269,7 +269,7 @@ test "Teku records keep signed eth, eth2 and quic fields beside their endpoints"
     try std.testing.expectEqualSlices(u8, decoded.slice()[signed_content_offset..], eth.slice()[signed_content_offset..]);
     _ = try enr.Record.init(eth.slice());
     try std.testing.expectEqual(@as(u64, 1), decoded.sequence);
-    try std.testing.expectEqualSlices(u8, &hexBytes(8, "c7c6847a739ef180"), (try decoded.field("eth")).?);
+    try std.testing.expectEqualSlices(u8, &hexBytes(8, "c7c6847a739ef180"), decoded.field("eth").?);
     try std.testing.expectEqual(null, decoded.endpoint());
 }
 
@@ -281,7 +281,7 @@ test "Lighthouse record of 286 bytes exposes both endpoints and list-valued fiel
     const endpoints = record.endpoints();
     try std.testing.expectEqual(try address("146.190.24.90", 9000), endpoints[0].?);
     try std.testing.expectEqual(try address("2a03:b0c0:2:f0::ca96:f001", 9000), endpoints[1].?);
-    try std.testing.expectEqualSlices(u8, &hexBytes(18, "d18a4c69676874686f75736585372e312e30"), (try record.field("client")).?);
+    try std.testing.expectEqualSlices(u8, &hexBytes(18, "d18a4c69676874686f75736585372e312e30"), record.field("client").?);
 }
 
 // Record from @chainsafe/enr test/unit/enr.test.ts.

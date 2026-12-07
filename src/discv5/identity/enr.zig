@@ -83,26 +83,27 @@ pub const Record = struct {
     }
 
     /// Returns one encoded RLP value borrowed until this record is released.
-    pub fn field(self: *const Record, key: []const u8) Error!?[]const u8 {
+    pub fn field(self: *const Record, key: []const u8) ?[]const u8 {
+        // Every Record is validated by `parse` at construction, so these RLP reads cannot fail.
         var outer = rlp.Reader.init(self.slice());
-        var list = try outer.readList();
-        _ = try list.readBytes();
-        _ = try list.readUint();
+        var list = outer.readList() catch unreachable;
+        _ = list.readBytes() catch unreachable;
+        _ = list.readUint() catch unreachable;
         for (0..field_pairs_max) |_| {
             if (list.atEnd()) return null;
-            const name = try list.readBytes();
-            const value = try list.readRawItem();
+            const name = list.readBytes() catch unreachable;
+            const value = list.readRawItem() catch unreachable;
             switch (std.mem.order(u8, name, key)) {
                 .eq => return value,
                 .gt => return null,
                 .lt => {},
             }
         }
-        return error.TooManyFields;
+        unreachable;
     }
 
     pub fn fieldBytes(self: *const Record, key: []const u8) Error!?[]const u8 {
-        return try decodeFieldBytes((try self.field(key)) orelse return null);
+        return try decodeFieldBytes(self.field(key) orelse return null);
     }
 
     /// Parses and verifies a signed record. Keys must be unique and sorted, and the signature
@@ -169,10 +170,11 @@ pub const Record = struct {
         return self.bytes[0..self.length];
     }
 
-    pub fn contentHash(self: *const Record) Error![32]u8 {
+    pub fn contentHash(self: *const Record) [32]u8 {
+        // Every Record is validated by `parse` at construction, so these RLP reads cannot fail.
         var outer = rlp.Reader.init(self.slice());
-        var fields = try outer.readList();
-        _ = try fields.readBytes();
+        var fields = outer.readList() catch unreachable;
+        _ = fields.readBytes() catch unreachable;
         var digest: [32]u8 = undefined;
         hashSignedPayload(fields.data[fields.position..], &digest);
         return digest;
