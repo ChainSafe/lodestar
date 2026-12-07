@@ -28,14 +28,14 @@ jobs:
       - name: Install pnpm before setup node
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           registry-url: "https://registry.npmjs.org"
           check-latest: true
           cache: pnpm
       # Required to build the @lodestar/native workspace package
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - uses: ./.github/actions/setup-zig
       - name: Node.js version
         id: node
         run: echo "v8CppApiVersion=$(node --print "process.versions.modules")" >> $GITHUB_OUTPUT
@@ -62,7 +62,6 @@ jobs:
           NEXT_VERSION=$(npx --yes semver --increment minor $PACKAGE_VERSION)
           export VERSION=${NEXT_VERSION}-dev.${GITHUB_SHA:0:10}
           echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "short_sha=${GITHUB_SHA:0:7}" >> $GITHUB_OUTPUT
           echo PACKAGE_VERSION $PACKAGE_VERSION GITHUB_SHA $GITHUB_SHA VERSION $VERSION
 
       - name: Change and commit version
@@ -113,13 +112,22 @@ jobs:
           --exact
     outputs:
       version: ${{ steps.version.outputs.version }}
-      short_sha: ${{ steps.version.outputs.short_sha }}
+
+  sha:
+    name: Get short sha
+    runs-on: ubuntu-latest
+    steps:
+      - id: sha
+        run: echo "short_sha=${GITHUB_SHA:0:7}" >> $GITHUB_OUTPUT
+    outputs:
+      short_sha: ${{ steps.sha.outputs.short_sha }}
 
   docker:
     name: Publish to Docker Hub
-    needs: npm
+    # The image is built from source, so it does not wait for the npm publish
+    needs: sha
     uses: ./.github/workflows/docker.yml
     with:
       tag: next
-      extra-tags: next-${{ needs.npm.outputs.short_sha }}
+      extra-tags: next-${{ needs.sha.outputs.short_sha }}
     secrets: inherit

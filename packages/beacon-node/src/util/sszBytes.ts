@@ -693,7 +693,7 @@ export function getLastProcessedSlotFromBeaconStateSerialized(data: Uint8Array):
 
 const SLOT_BYTES_POSITION_IN_BEACON_STATE = 8 + 32;
 export function getSlotFromBeaconStateSerialized(data: Uint8Array): Slot | null {
-  if (data.length < SLOT_BYTES_POSITION_IN_BEACON_STATE) {
+  if (data.length < SLOT_BYTES_POSITION_IN_BEACON_STATE + SLOT_SIZE) {
     return null;
   }
 
@@ -958,17 +958,16 @@ export function getBlobKzgCommitmentsCountFromSignedBeaconBlockSerialized(
   const bodyIndex = Object.keys(BeaconBlock.fields).indexOf("body");
   const bodyRange = blockFieldRanges[bodyIndex];
 
-  const bodyFieldRanges = BeaconBlockBody.getFieldRanges(
-    view,
-    messageRange.start + bodyRange.start,
-    messageRange.end + bodyRange.end
-  );
+  const bodyStart = messageRange.start + bodyRange.start;
+  const bodyEnd = messageRange.start + bodyRange.end;
+
+  const bodyFieldRanges = BeaconBlockBody.getFieldRanges(view, bodyStart, bodyEnd);
   const kzgCommitmentsIndex = Object.keys(BeaconBlockBody.fields).indexOf("blobKzgCommitments");
   const kzgCommitmentsRange = bodyFieldRanges[kzgCommitmentsIndex];
   const commitmentSize = KZGCommitment.fixedSize;
 
-  const end = messageRange.end + bodyRange.end + kzgCommitmentsRange.end;
-  const start = messageRange.start + bodyRange.start + kzgCommitmentsRange.start;
+  const end = bodyStart + kzgCommitmentsRange.end;
+  const start = bodyStart + kzgCommitmentsRange.start;
 
   return Math.round((Math.min(end, blockBytes.byteLength) - start) / commitmentSize);
 }

@@ -50,7 +50,6 @@ import {validateGossipAttesterSlashing} from "../../../src/chain/validation/atte
 import {validateGossipBlock} from "../../../src/chain/validation/block.js";
 import {validateGossipBlsToExecutionChange} from "../../../src/chain/validation/blsToExecutionChange.js";
 import {validateGossipExecutionPayloadEnvelope} from "../../../src/chain/validation/executionPayloadEnvelope.js";
-import {validateGossipInclusionList} from "../../../src/chain/validation/inclusionList.js";
 import {validateGossipProposerSlashing} from "../../../src/chain/validation/proposerSlashing.js";
 import {validateGossipSyncCommittee} from "../../../src/chain/validation/syncCommittee.js";
 import {validateSyncCommitteeGossipContributionAndProof} from "../../../src/chain/validation/syncCommitteeContributionAndProof.js";
@@ -175,7 +174,6 @@ const gossipTopicByHandler = {
   gossip_sync_committee_message: GossipType.sync_committee,
   gossip_sync_committee_contribution_and_proof: GossipType.sync_committee_contribution_and_proof,
   gossip_bls_to_execution_change: GossipType.bls_to_execution_change,
-  gossip_inclusion_list: GossipType.inclusion_list,
   gossip_execution_payload_envelope: GossipType.execution_payload,
 } as const satisfies Record<string, GossipType>;
 
@@ -324,7 +322,6 @@ function importBlockPayload(
       source: PayloadEnvelopeInputSource.gossip,
     })
     .addPayloadEnvelope({envelope, source: PayloadEnvelopeInputSource.gossip, seenTimestampSec: 0});
-  chain.forkChoice.recordPayloadInclusionListSatisfaction(blockRootHex, true);
   chain.forkChoice.onExecutionPayload(
     blockRootHex,
     toRootHex(payload.blockHash),
@@ -819,14 +816,6 @@ async function validateMessageForTopic(
       await validateGossipBlsToExecutionChange(chain, blsToExecutionChange);
       // Mirror gossip handler: insert into opPool so duplicate detection works
       chain.opPool.insertBlsToExecutionChange(blsToExecutionChange);
-      break;
-    }
-
-    case GossipType.inclusion_list: {
-      const signedInclusionList = rejectOnInvalidSerializedBytes(() => ssz.heze.SignedInclusionList.deserialize(bytes));
-      const {committeeIndices} = await validateGossipInclusionList(chain, signedInclusionList);
-      // Mirror gossip handler: store the list so later vectors see it
-      chain.inclusionListStore.process(signedInclusionList, committeeIndices, true);
       break;
     }
 
