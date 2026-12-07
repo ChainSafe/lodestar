@@ -621,6 +621,29 @@ test "dual lookup retries the alternate signed seed endpoint and confirms its ex
     }
 }
 
+test "dual lookup does not fall back to a seed endpoint with port zero" {
+    const record = try dualRecord(.{ 203, 0, 113, 9 }, .{ 0x26, 6, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{9}, 0);
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const seed: RoutingTable.Entry = .{
+        .peer = .{ .node_id = record.node_id, .address = record.endpointFor(.ip4).? },
+        .record = record,
+        .last_verified_ms = 0,
+        .direction = .outgoing,
+    };
+    var candidates: Lookup.Candidates = undefined;
+    var lookup: Lookup = undefined;
+    try lookup.init(&candidates, core.localRecord().node_id, record.node_id, &.{seed}, .dual);
+    defer lookup.cancel(&core);
+    var out: [1280]u8 = undefined;
+    const id = try message.RequestId.init(&.{1});
+    const first = (try lookup.startNext(&core, &out, id, 1, &sealEntropy(1))).?;
+    try std.testing.expectEqualDeep(seed.peer, first.peer);
+    try std.testing.expect(lookup.onFailure(&core, first.call.handle));
+    try std.testing.expect((try lookup.startNext(&core, &out, id, 2, &sealEntropy(2))) == null);
+    try std.testing.expectEqual(@as(u16, 1), lookup.statistics().queries_started);
+}
+
 test "a local failure requeues the candidate on the same endpoint within the query limit" {
     const record = try dualRecord(.{ 203, 0, 113, 9 }, .{ 0x26, 6, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{9}, 9000);
     var core = try initEngine();

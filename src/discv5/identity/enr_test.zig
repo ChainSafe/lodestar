@@ -393,8 +393,10 @@ test "ENR UDP port shapes and family fallbacks select the matching endpoint" {
         const record = try enr.Record.init(created.slice());
         if (case.port) |port| {
             try std.testing.expectEqual(types.Address{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = port } }, record.endpoint().?);
+            try std.testing.expectEqual(types.Address{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = port } }, record.endpoints()[0].?);
         } else {
             try std.testing.expectEqual(null, record.endpoint());
+            try std.testing.expectEqual(null, record.endpoints()[0]);
         }
     }
 
@@ -421,6 +423,30 @@ test "ENR UDP port shapes and family fallbacks select the matching endpoint" {
         .{ .key = "udp", .value = .{ .uint = 30_303 } },
     });
     try std.testing.expectEqual(null, (try enr.Record.init(udp_without_ip.slice())).endpoint());
+
+    const unusable_endpoints = try enr.Record.createFields(&key_pair, 1, &.{
+        .{ .key = "id", .value = .{ .bytes = "v4" } },
+        .{ .key = "ip", .value = .{ .bytes = &.{ 0, 0, 0, 0 } } },
+        .{ .key = "ip6", .value = .{ .bytes = &@as([16]u8, @splat(0)) } },
+        .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
+        .{ .key = "udp", .value = .{ .uint = 9000 } },
+        .{ .key = "udp6", .value = .{ .uint = 9001 } },
+    });
+    const parsed_unusable = try enr.Record.init(unusable_endpoints.slice());
+    try std.testing.expectEqual(null, parsed_unusable.endpoints()[0]);
+    try std.testing.expectEqual(null, parsed_unusable.endpoints()[1]);
+
+    const ip6_zero_port = try enr.Record.createFields(&key_pair, 1, &.{
+        .{ .key = "id", .value = .{ .bytes = "v4" } },
+        .{ .key = "ip", .value = .{ .bytes = &.{ 192, 0, 2, 1 } } },
+        .{ .key = "ip6", .value = .{ .bytes = &hexBytes(16, "20010db8000000000000000000000001") } },
+        .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
+        .{ .key = "udp", .value = .{ .uint = 9000 } },
+        .{ .key = "udp6", .value = .{ .uint = 0 } },
+    });
+    const parsed_ip6_zero = try enr.Record.init(ip6_zero_port.slice());
+    try std.testing.expectEqual(try address("192.0.2.1", 9000), parsed_ip6_zero.endpoints()[0].?);
+    try std.testing.expectEqual(null, parsed_ip6_zero.endpoints()[1]);
 }
 
 const enr_buffer_size = 512;
