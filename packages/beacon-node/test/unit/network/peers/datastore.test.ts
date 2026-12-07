@@ -5,6 +5,7 @@ import {Key} from "interface-datastore";
 import {DeleteFailedError, GetFailedError, NotFoundError, OpenFailedError, PutFailedError} from "interface-store";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {LevelDb} from "@lodestar/native/leveldb";
+import {defer} from "@lodestar/utils";
 import {Eth2PeerDataStore} from "../../../../src/network/peers/datastore.js";
 import {NativeDatastore} from "../../../../src/network/peers/nativeDatastore.js";
 
@@ -213,6 +214,28 @@ describe("native peer datastore", () => {
     expect(await peers.has(key)).toBe(false);
   });
 
+  it.each(["/a", "/d"])("persists a write to %s while earlier batches are finishing", async (lastKey) => {
+    const peers = new Eth2PeerDataStore(datastore, {threshold: 2, maxMemoryItems: 8});
+    const release = defer<void>();
+    const batch = LevelDb.prototype.batch;
+    vi.spyOn(LevelDb.prototype, "batch")
+      .mockImplementationOnce(batch)
+      .mockImplementationOnce(async function (this: LevelDb, operations, options) {
+        await batch.call(this, operations, options);
+        await release.promise;
+      });
+    await peers.put(new Key("/a"), Uint8Array.of(1));
+    const first = peers.put(new Key("/b"), Uint8Array.of(2));
+    const second = peers.put(new Key("/c"), Uint8Array.of(3));
+    await first;
+    const last = peers.put(new Key(lastKey), Uint8Array.of(4));
+    release.resolve();
+    await Promise.all([second, last]);
+    await peers.close();
+    await datastore.open();
+    await expect(datastore.get(new Key(lastKey))).resolves.toEqual(Uint8Array.of(4));
+  });
+
   it("closes the database even when the shutdown flush fails", async () => {
     const peers = new Eth2PeerDataStore(datastore, {threshold: 2, maxMemoryItems: 3});
     const key = new Key("/peer");
@@ -392,6 +415,49 @@ describe("native peer datastore", () => {
     await expect(pending.commit({signal})).rejects.toBe(signal.reason);
     expect(put).not.toHaveBeenCalled();
     expect(batch).not.toHaveBeenCalled();
+    expect(await datastore.has(key)).toBe(false);
+  });
+
+  it("aborts a peer lookup while its native read is pending", async () => {
+    const started = defer<void>();
+    const read = defer<Uint8Array>();
+    vi.spyOn(LevelDb.prototype, "get").mockImplementationOnce(() => {
+      started.resolve();
+      return read.promise;
+    });
+    const controller = new AbortController();
+    const peers = new Eth2PeerDataStore(datastore);
+    const key = new Key("/peer");
+    const lookup = peers.get(key, {signal: controller.signal});
+    await started.promise;
+    controller.abort();
+    try {
+      await expect(lookup).rejects.toBe(controller.signal.reason);
+    } finally {
+      read.resolve(Uint8Array.of(1));
+    }
+    expect(await peers.has(key)).toBe(false);
+  });
+
+  it("does not submit a write aborted while the datastore is opening", async () => {
+    await datastore.close();
+    const ready = defer<void>();
+    const open = LevelDb.open;
+    vi.spyOn(LevelDb, "open").mockImplementationOnce(async (path) => {
+      await ready.promise;
+      return open(path);
+    });
+    const opening = datastore.open();
+    const controller = new AbortController();
+    const key = new Key("/peer");
+    const write = datastore.put(key, Uint8Array.of(1), {signal: controller.signal});
+    controller.abort();
+    try {
+      await expect(write).rejects.toBe(controller.signal.reason);
+    } finally {
+      ready.resolve();
+    }
+    await opening;
     expect(await datastore.has(key)).toBe(false);
   });
 

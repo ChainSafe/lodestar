@@ -3,6 +3,7 @@ import {AbortOptions} from "@libp2p/interface";
 import {BaseDatastore} from "datastore-core";
 import {Batch, Key, KeyQuery, Pair, Query} from "interface-datastore";
 import {DeleteFailedError, GetFailedError, NotFoundError, OpenFailedError, PutFailedError} from "interface-store";
+import {raceSignal} from "race-signal";
 import {LevelDb, LevelDbOperation} from "@lodestar/native/leveldb";
 
 export class NativeDatastore extends BaseDatastore {
@@ -39,39 +40,22 @@ export class NativeDatastore extends BaseDatastore {
   }
 
   async put(key: Key, value: Uint8Array, options?: AbortOptions): Promise<Key> {
-    options?.signal?.throwIfAborted();
-    try {
-      await (await this.getDatabase()).put(keyBytes(key), value);
-      return key;
-    } catch (error) {
-      throw new PutFailedError(String(error));
-    }
+    await this.run(options, (db) => db.put(keyBytes(key), value), PutFailedError);
+    return key;
   }
 
   async get(key: Key, options?: AbortOptions): Promise<Uint8Array> {
-    options?.signal?.throwIfAborted();
-    let value: Uint8Array | null;
-    try {
-      value = await (await this.getDatabase()).get(keyBytes(key));
-    } catch (error) {
-      throw new GetFailedError(String(error));
-    }
+    const value = await this.run(options, (db) => db.get(keyBytes(key)), GetFailedError);
     if (value === null) throw new NotFoundError();
     return value;
   }
 
   async has(key: Key, options?: AbortOptions): Promise<boolean> {
-    options?.signal?.throwIfAborted();
-    return (await (await this.getDatabase()).get(keyBytes(key))) !== null;
+    return (await this.run(options, (db) => db.get(keyBytes(key)))) !== null;
   }
 
-  async delete(key: Key, options?: AbortOptions): Promise<void> {
-    options?.signal?.throwIfAborted();
-    try {
-      await (await this.getDatabase()).del(keyBytes(key));
-    } catch (error) {
-      throw new DeleteFailedError(String(error));
-    }
+  delete(key: Key, options?: AbortOptions): Promise<void> {
+    return this.run(options, (db) => db.del(keyBytes(key)), DeleteFailedError);
   }
 
   batch(): Batch {
@@ -79,10 +63,7 @@ export class NativeDatastore extends BaseDatastore {
     return {
       put: (key, value) => operations.push({type: "put", key: keyBytes(key), value}),
       delete: (key) => operations.push({type: "del", key: keyBytes(key)}),
-      commit: async (options) => {
-        options?.signal?.throwIfAborted();
-        await (await this.getDatabase()).batch(operations);
-      },
+      commit: (options) => this.run(options, (db) => db.batch(operations)),
     };
   }
 
@@ -107,6 +88,26 @@ export class NativeDatastore extends BaseDatastore {
   private getDatabase(): Promise<LevelDb> {
     if (this.database === undefined || this.closing !== undefined) throw new OpenFailedError("Datastore is not open");
     return this.database;
+  }
+
+  private async run<T>(
+    options: AbortOptions | undefined,
+    operation: (db: LevelDb) => Promise<T>,
+    ErrorType?: new (message: string) => Error
+  ): Promise<T> {
+    const signal = options?.signal;
+    signal?.throwIfAborted();
+    try {
+      const pending = this.getDatabase().then((db) => {
+        signal?.throwIfAborted();
+        return operation(db);
+      });
+      return await raceSignal(pending, signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (ErrorType) throw new ErrorType(String(error));
+      throw error;
+    }
   }
 }
 

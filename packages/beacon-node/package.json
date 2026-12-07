@@ -147,6 +147,7 @@
     "multiformats": "^13.4.2",
     "prom-client": "^15.1.0",
     "qs": "^6.14.2",
+    "race-signal": "^2.0.2",
     "snappy": "^7.4.3",
     "strict-event-emitter-types": "^2.0.0",
     "systeminformation": "^5.22.9",

@@ -101,15 +101,7 @@ export class Eth2PeerDataStore extends BaseDatastore implements Startable {
     }
 
     const keyStr = key.toString();
-    const memoryItem = this.memoryDatastore.get(keyStr);
-    if (memoryItem) {
-      // update existing
-      memoryItem.lastAccessedMs = Date.now();
-      memoryItem.data = val;
-    } else {
-      // new
-      this.memoryDatastore.set(keyStr, {data: val, lastAccessedMs: Date.now()});
-    }
+    this.memoryDatastore.set(keyStr, {data: val, lastAccessedMs: Date.now()});
 
     if (!fromDb) await this._addDirtyItem(keyStr);
     return key;
@@ -183,14 +175,19 @@ export class Eth2PeerDataStore extends BaseDatastore implements Startable {
 
   private async _commitData(): Promise<void> {
     const batch = this.dbDatastore.batch();
+    const pending = new Map<string, MemoryItem | undefined>();
     for (const keyStr of this.dirtyItems) {
       const memoryItem = this.memoryDatastore.get(keyStr);
+      pending.set(keyStr, memoryItem);
       if (memoryItem) {
         batch.put(new Key(keyStr), memoryItem.data);
       }
     }
     await batch.commit();
-    this.dirtyItems.clear();
+    // A newer put can replace the cached item while this batch is in flight.
+    for (const [keyStr, memoryItem] of pending) {
+      if (this.memoryDatastore.get(keyStr) === memoryItem) this.dirtyItems.delete(keyStr);
+    }
   }
 
   /**
