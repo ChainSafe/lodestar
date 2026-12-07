@@ -44,10 +44,11 @@ pub fn getProposerHead(store: *Store, head: ForkChoiceNode, slot: Slot) !ForkCho
     };
 }
 
-/// `get_proposer_head` with the first condition that keeps the head, proposing
-/// `time_into_slot_ms` into the current slot. Taking the time instead of ticking keeps
-/// the store's clock and head cache as they are. Where the spec asserts the proposer
-/// boost has worn off, this reports it as a reason like the others.
+/// `get_proposer_head` returning the first condition that prevents a reorg,
+/// evaluated at `time_into_slot_ms` into the current slot. Passing the timestamp
+/// directly avoids mutating the store's clock or invalidating the head cache.
+/// Where the spec asserts `proposer_boost_root` is unset, this returns a
+/// `KeepReason` instead.
 pub fn decide(store: *Store, head: ForkChoiceNode, slot: Slot, time_into_slot_ms: u64) !Decision {
     try head_mod.ensureComputed(store);
     const slots = store.blocks.items(.slot);

@@ -1,9 +1,9 @@
 //! Runner for https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/tests/formats/fork_choice/README.md
 //! and the `sync`, `fork_choice_compliance` and `fast_confirmation` vectors in the same format.
 //!
-//! The runner plays the part of the spec `Store` fields the Zig store does not hold:
+//! The runner manages the spec `Store` fields that the Zig store does not hold:
 //! `block_states` and `checkpoint_states`. It runs `state_transition`, indexes
-//! attestations against checkpoint states and verifies envelopes, then hands the
+//! attestations against checkpoint states, verifies envelopes, and passes the
 //! results to `fork_choice.Store`.
 //!
 //! Not covered: `on_merge_block` (needs `get_pow_block`) and KZG proof verification

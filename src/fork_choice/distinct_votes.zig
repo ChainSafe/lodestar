@@ -1,6 +1,6 @@
-//! Interned distinct votes. Validators that vote alike share one entry, so a vote is a
-//! 4-byte id, an epoch adds only a few hundred entries, and `prune` renumbers the
-//! entries instead of every validator's vote.
+//! Interned distinct votes. Identical votes share a single entry, so each
+//! validator's vote is stored as a 4-byte id, an epoch adds only a few hundred
+//! entries, and `prune` remaps this table instead of scanning every validator.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -64,9 +64,10 @@ pub const DistinctVotes = struct {
         return id;
     }
 
-    /// `prune` moved block `b` to `remap[b]`, `NO_BLOCK` when dropped. An entry on a
-    /// dropped block keeps its slot, so the replacement rule still sees it, and stops
-    /// counting.
+    /// Remaps block indices after `prune` (`block_remap[b]` is the new index, or
+    /// `NO_BLOCK` if pruned). Entries for pruned blocks keep their slot (for the
+    /// vote replacement check) and set their target node to `NO_NODE` so they no
+    /// longer contribute weight.
     pub fn remap(self: *DistinctVotes, block_remap: []const BlockIndex) void {
         self.ids.clearRetainingCapacity();
         for (self.messages.items[1..], self.nodes.items[1..], 1..) |*message, *node, id| {

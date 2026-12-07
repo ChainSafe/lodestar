@@ -3,8 +3,8 @@
 //!
 //! Mainnet shape, as in `update_head.zig`: about 2.43M validator indices of which about
 //! 838k vote, and about 25.3k of them attest per slot, in committee order. The votes are
-//! queued outside the timed region; the `no queued votes` case shows what a tick costs
-//! when nothing waits.
+//! queued outside the timed region; the `no queued votes` case measures tick overhead
+//! when the vote queue is empty.
 //!
 //! Run with: zig build run:bench_fork_choice_on_tick -Doptimize=fast
 

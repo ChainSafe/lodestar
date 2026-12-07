@@ -47,7 +47,7 @@ describe("NativeForkChoice iterateAncestorBlocks", () => {
     );
   }
 
-  // Every block carries the anchor's bid parent hash, so it hangs from its parent's EMPTY variant
+  // Every block uses the anchor's bid parent hash, so it builds on its parent's EMPTY variant
   function importBlock(
     forkChoice: NativeForkChoice,
     slot: Slot,
@@ -68,7 +68,7 @@ describe("NativeForkChoice iterateAncestorBlocks", () => {
     const forkChoice = newForkChoice();
     forkChoice.setPruneThreshold(0);
     const genesisRootHex = getBlockRoot(genesisSlot);
-    // A sibling imported before the canonical chain sits below it, so the prune shifts every kept index
+    // A sibling imported before the canonical chain has a lower index, so pruning shifts every kept index
     importBlock(forkChoice, genesisSlot + 1, genesisRootHex);
     const b1 = importBlock(forkChoice, genesisSlot + 2, genesisRootHex);
     const b2 = importBlock(forkChoice, genesisSlot + 3, b1);

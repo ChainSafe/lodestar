@@ -42,7 +42,7 @@ describe("NativeForkChoice non-ancestors", () => {
     );
   }
 
-  // Every block carries the anchor's bid parent hash, so it hangs from its parent's EMPTY variant
+  // Every block uses the anchor's bid parent hash, so it builds on its parent's EMPTY variant
   function importBlock(forkChoice: NativeForkChoice, slot: Slot, parentRoot: Uint8Array): RootHex {
     const block = ssz.gloas.BeaconBlock.defaultValue();
     block.slot = slot;

@@ -2,11 +2,12 @@
 //! with the Bellatrix and Gloas modifications.
 //!
 //! `FastConfirmation` holds the spec `FastConfirmationStore` fields and reads the fork
-//! choice `Store` passed to each call. A run sums each balance source's votes once per
-//! distinct vote and folds them up the block array, so `is_one_confirmed` reads a block's
-//! attestation score instead of scanning every validator. Committee membership is one
-//! byte per validator per epoch, built once per run from the head state's shuffling, and
-//! committee weights are prefix sums per range end slot.
+//! choice `Store` passed to each call. Each run aggregates validator weights per
+//! distinct vote and propagates totals from children to parents over the block array,
+//! so `is_one_confirmed` reads a block's attestation score instead of scanning every
+//! validator. Committee membership is stored as one byte per validator per epoch,
+//! built once per run from the head state's shuffling, and committee weights are
+//! prefix-summed per range end slot.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -299,7 +300,7 @@ const Run = struct {
         return offsets.items;
     }
 
-    /// Whether `validator` sits in a committee of a slot in `[start_slot, end_slot]`.
+    /// Whether `validator` is assigned to a committee in any slot within `[start_slot, end_slot]`.
     fn isInCommittees(self: *Run, validator: ValidatorIndex, start_slot: Slot, end_slot: Slot) !bool {
         var epoch = computeEpochAtSlot(start_slot);
         while (epoch <= computeEpochAtSlot(end_slot)) : (epoch += 1) {
@@ -608,7 +609,7 @@ fn isFullValidatorSetCovered(start_slot: Slot, end_slot: Slot) bool {
 
 /// Buckets each active validator's balance by how many slots before `end_slot` its latest
 /// committee slot at or before `end_slot` is, then prefix-sums the buckets. A validator is
-/// counted once even when it sits in a committee of both epochs.
+/// counted once even when assigned to committees in both epochs.
 fn committeeWeights(
     balances: *const BalanceSource,
     end_slot: Slot,
@@ -647,7 +648,7 @@ test "committeeWeights counts each active validator once with slashed ones inclu
     slashed.set(4);
     const balances: BalanceSource = .{ .effective_balance_increments = &increments, .active = active, .slashed = slashed };
 
-    // Validator 0 sits in both epochs, 3 is inactive, 4 is slashed and still counts.
+    // Validator 0 is assigned in both epochs, 3 is inactive, 4 is slashed and still counts.
     const previous_epoch_offsets = [_]u8{ epoch - 1, epoch - 2, NOT_ASSIGNED, epoch - 1, 0 };
     const end_epoch_offsets = [_]u8{ 0, 1, 1, 0 };
     const weights = committeeWeights(&balances, epoch + 1, &end_epoch_offsets, &previous_epoch_offsets);

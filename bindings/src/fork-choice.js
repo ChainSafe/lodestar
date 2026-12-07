@@ -24,7 +24,7 @@ export const NODES_PER_BLOCK = 3;
 /** The engine's verdict on a payload, ordered so the worse status has the higher value. */
 export const ExecutionStatus = Object.freeze({PreMerge: 0, Valid: 1, Syncing: 2, Invalid: 3});
 
-/** Node id of no node, as reported by `bestChildren` and `latestMessages`. */
+/** Sentinel node id indicating absence (used by `bestChildren` and `latestMessages`). */
 export const NO_NODE = 0xffffffff;
 
 /** Block index of a block dropped by `prune`. */

@@ -2,22 +2,21 @@
 //!
 //! The spec computes `get_weight` per node by scanning every latest message and
 //! recurses through `filter_node_tree`. Here each latest message adds its weight to
-//! the node it supports, and one reverse pass over the block table produces every
-//! node's attestation score and viability at once: a message supports exactly the nodes on
-//! the path from its supported node up to the justified root, which is the sum that
-//! accumulates when each block hands its `pending` weight to the parent node it
-//! hangs from. The proposer boost is the same kind of path, marked separately so
-//! `get_attestation_score` stays available for the reorg helpers.
+//! its supported node, and a single reverse pass over the block table computes every
+//! node's attestation score and viability: each block propagates its `pending` weight
+//! up to its parent node so every node on the path to the justified root accumulates
+//! the weight. The proposer boost chain is marked separately so `get_attestation_score`
+//! remains available for the reorg helpers.
 //!
-//! The per-node message weights persist between runs. A run recounts only the
-//! validators whose message or weight changed since the last one. New justified
-//! balances move only the weights that changed, and `prune` renumbers the counted
-//! nodes in place, so neither recounts every vote.
+//! Direct per-node vote weights persist between runs, so each run only updates
+//! validators whose vote or balance changed. Updating justified balances applies
+//! only the balance deltas, and `prune` remaps the cached node weights in place,
+//! avoiding a full recount.
 //!
-//! Optimistic sync: each block points at its own payload's verdict; a node's
-//! status is the worst verdict on the payloads it stands on, derived here in one forward
-//! pass. A node derived invalid is treated as removed: no weight reaches its parent and
-//! it is never viable.
+//! Optimistic sync: each block references its own payload's engine status; a node's
+//! effective status is the worst status among its ancestor payloads (plus its own
+//! payload when applicable), derived in one forward pass. An invalid node is treated
+//! as removed: its weight is not propagated to its parent and it is never viable.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -68,10 +67,10 @@ pub const Cache = struct {
     /// Spec `get_attestation_score` per node, in Gwei.
     weight: std.ArrayList(u64) = .empty,
     flags: std.ArrayList(NodeFlags) = .empty,
-    /// Per node: the worst engine verdict on the payloads the node stands on.
+    /// Per node: the worst engine status across this node's payload chain.
     execution: std.ArrayList(ExecutionStatus) = .empty,
     best_child: std.ArrayList(u32) = .empty,
-    /// Per node: the weight of the latest messages that land on it, kept across runs.
+    /// Per node: direct weight of latest messages targeting this node (before propagating to ancestors), persisted across runs.
     vote_weight: std.ArrayList(u64) = .empty,
     /// Per validator: the distinct vote counted in `vote_weight`, `NO_VOTE` if none.
     applied_votes: std.ArrayList(VoteId) = .empty,
@@ -130,8 +129,8 @@ pub const Cache = struct {
         self.markVoteChanged(validator_index);
     }
 
-    /// Carries the per-node vote totals over a `prune` that moved block `b` to `remap[b]`,
-    /// `NO_BLOCK` when dropped; the weight on dropped blocks goes with them. The cache
+    /// Remaps per-node vote totals after `prune` (`remap[b]` is the new index, or
+    /// `NO_BLOCK` if pruned); weights on pruned blocks are discarded. The cache
     /// must be up to date.
     pub fn remapVoteWeight(self: *Cache, remap: []const BlockIndex, kept: usize) void {
         std.debug.assert(!self.rescan_votes and self.vote_weight.items.len == remap.len * NODES_PER_BLOCK);
@@ -194,8 +193,8 @@ fn compute(store: *Store) !void {
         const empty = nodeId(.{ .block = index, .payload_status = .empty });
         const full = nodeId(.{ .block = index, .payload_status = .full });
 
-        // A node stands on the node it hangs from plus, before Gloas and for `.full` nodes,
-        // the block's own payload.
+        // Execution status is inherited from the parent node, combined with this block's own
+        // payload status (always pre-Gloas; only for `.full` nodes in Gloas).
         const base: ExecutionStatus = if (parent == NO_BLOCK) store.root_base_status else exec[nodeId(.{ .block = parent, .payload_status = parent_statuses[i] })];
         const with_own = base.worst(store.ownPayloadStatus(index));
         exec[pending] = if (gloas) base else with_own;
@@ -312,7 +311,7 @@ fn updateVoteWeights(store: *Store, node_count: usize) !void {
     try cache.applied_votes.ensureTotalCapacity(allocator, validator_count);
     try cache.changed_votes.resize(allocator, validator_count, false);
     cache.vote_changes_total += cache.changed_count + (validator_count -| cache.applied_votes.items.len);
-    // Moving a vote costs about twice counting one, so past half the validators a recount is cheaper.
+    // Updating a single vote does ~2x the work of counting it fresh, so recompute from scratch when >50% of validators changed.
     if (cache.changed_count * 2 > cache.applied_votes.items.len) cache.rescan_votes = true;
     if (cache.rescan_votes) {
         cache.vote_weight.clearRetainingCapacity();
@@ -430,7 +429,7 @@ pub fn attestationScore(store: *const Store, node: ForkChoiceNode) u64 {
     return store.head_cache.weight.items[nodeId(node)];
 }
 
-/// The worst engine verdict on the payloads `node` stands on, valid after `ensureComputed`.
+/// Worst engine status across `node`'s payload chain, valid after `ensureComputed`.
 pub fn execution(store: *const Store, node: ForkChoiceNode) ExecutionStatus {
     return store.head_cache.execution.items[nodeId(node)];
 }

@@ -9,7 +9,7 @@
 //! The `compacts` cases time one attestation whose distinct vote table is due for
 //! compaction, against the same call without it. Every one of the mainnet registry's
 //! ~2.43M validators has a vote and a queued slot, and all `MIN_COMPACT_AT` entries
-//! stay referenced, so each compaction scans and keeps the most it can.
+//! stay referenced, so each compaction runs the worst-case path where every entry stays live.
 //!
 //! Run with: zig build run:bench_fork_choice_on_attestation -Doptimize=fast
 

@@ -94,7 +94,7 @@ describe("native fork choice from an unfinalized state", () => {
 
     expect(forkChoice.getFinalizedCheckpoint().rootHex).toBe(anchorRoot);
     expect(forkChoice.getJustifiedCheckpoint().rootHex).toBe(anchorRoot);
-    // A state between epoch starts stands for the next epoch's checkpoint state, as computeAnchorCheckpoint has it
+    // A state between epoch boundaries corresponds to the next epoch's checkpoint state (matching computeAnchorCheckpoint)
     expect(anchorEpoch).toBe(4);
     expect(forkChoice.getFinalizedCheckpoint().epoch).toBe(anchorEpoch);
     expect(forkChoice.getJustifiedCheckpoint().epoch).toBe(anchorEpoch);

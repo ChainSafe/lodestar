@@ -17,7 +17,7 @@ export declare enum ExecutionStatus {
 
 /** Fork choice nodes per block, one per `PayloadStatus`. */
 export declare const NODES_PER_BLOCK: number;
-/** Node id of no node, as reported by `bestChildren` and `latestMessages`. */
+/** Sentinel node id indicating absence (used by `bestChildren` and `latestMessages`). */
 export declare const NO_NODE: number;
 /** Block index of a block dropped by `prune`. */
 export declare const NO_BLOCK: number;
@@ -91,8 +91,8 @@ export interface BalanceSource {
 }
 
 /**
- * Answers from beacon states, which the store does not hold. Each runs synchronously inside the
- * call that needs it and must not throw for a checkpoint or block the store was just given.
+ * Synchronous JS callbacks for querying beacon states (which the native store does not hold).
+ * Must not throw for any block or checkpoint already passed to the store.
  */
 export interface StateProvider {
   /** Effective balance increments of the checkpoint state, inactive and slashed validators zeroed */
@@ -142,8 +142,8 @@ export type KeepHeadReason =
   | "parent_not_strong";
 
 /**
- * The Zig fork choice store. It owns the block tree and every decision; blocks are addressed by
- * block index and fork choice nodes by node id (`blockIndex * 3 + payloadStatus`), both stable
+ * The Zig fork choice store. Owns the block tree and all fork-choice logic; blocks are addressed
+ * by block index and fork choice nodes by node id (`blockIndex * 3 + payloadStatus`), both stable
  * until `prune`. Failed calls throw an `Error` whose `code` is the Zig error name.
  */
 export declare class ForkChoice {
@@ -246,7 +246,7 @@ export declare class ForkChoice {
   attestationScores(): BigUint64Array;
   /** Best child of each node id, `NO_NODE` without a viable child */
   bestChildren(): Uint32Array;
-  /** Worst engine verdict on the payloads each node id stands on, also when the justified block has no head */
+  /** Worst engine status across each node id's payload chain (also returned if the justified block has an invalidated payload) */
   executionStatuses(): Uint8Array;
   viableHeads(): {root: Uint8Array; payloadStatus: PayloadStatus; weight: bigint}[];
 
@@ -261,7 +261,7 @@ export declare class ForkChoice {
     unrealizedFinalized: Checkpoint;
   };
   blockIndex(root: Uint8Array): number | undefined;
-  /** Node id the block's `pending` node hangs from, `undefined` for the root block */
+  /** Parent node id of the block's `pending` node, or `undefined` for the root block */
   parentNode(blockIndex: number): number | undefined;
   /** Spec `get_ancestor` on node ids, `undefined` when the ancestor is older than the store */
   getAncestor(node: number, slot: number): number | undefined;

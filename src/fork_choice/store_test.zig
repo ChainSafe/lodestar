@@ -236,7 +236,7 @@ test "store tracks blocks, votes, equivocations and pruning on a two-branch chai
     try testing.expect(!store.isAncestor(Store.pendingNode(b_index), Store.pendingNode(a2_index)));
     try testing.expect(!store.isAncestor(Store.pendingNode(a2_index), Store.pendingNode(b_index)));
 
-    // Validator 0 votes for the sibling branch once the boost on `b` has worn off.
+    // Validator 0 votes for the sibling branch once `b`'s proposer boost expires.
     try chain.tickToSlot(anchor_slot + 3);
     try store.onAttestation(.{ .electra = &vote }, false);
     try testing.expectEqual(a2_index, (try store.getHead()).block);
@@ -369,8 +369,8 @@ fn expectVoteWeightsMatchRecount(store: *Store) !void {
     cache.dirty = true;
     _ = try store.getHead();
     try testing.expectEqualSlices(u64, cache.vote_weight.items, weights);
-    // A vote on a pruned block may keep its target id where a recount records none;
-    // both count nowhere, so compare where each applied vote lands.
+    // A vote on a pruned block may keep its distinct-vote id whereas a recount records NO_VOTE;
+    // both resolve to NO_NODE, so compare the resolved target nodes.
     const nodes = store.distinct_votes.nodes.items;
     for (cache.applied_votes.items, applied) |recounted, incremental| {
         try testing.expectEqual(nodes[recounted], nodes[incremental]);
@@ -509,7 +509,7 @@ test "onAttestation shares an entry between identical votes and keeps the vote t
     defer store.deinit();
     const last_slot = 5000;
     try store.onTick(store.slotStartMs(last_slot + 1));
-    // Two sibling blocks, so a vote that lands on the wrong target lands on the wrong node.
+    // Two sibling blocks so a mismatched vote id maps to the wrong node.
     var roots: [2][32]u8 = undefined;
     for (&roots, 1..) |*root, slot| {
         root.* = anchor_root;
@@ -940,7 +940,7 @@ test "onPayloadInvalid never crosses the justified block or a resolved payload" 
     try testing.expectEqual(VerdictResult.unusable_lvh, try store.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), tagHash(0x77), .child_payload));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x31)));
 
-    // A justified 0x20 bounds the walk to the merge block: only 0x30 and 0x31 go.
+    // Justified block 0x20 bounds the invalidation walk, so only 0x30 and 0x31 are invalidated.
     store.justified_checkpoint.root = tagRoot(0x20);
     try testing.expectEqual(VerdictResult.nothing_to_invalidate, try store.onPayloadInvalid(tagRoot(0x20), tagHash(0x20), ZERO, .from_block));
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), ZERO, .child_payload));
@@ -961,7 +961,7 @@ test "onPayloadInvalid never crosses the justified block or a resolved payload" 
     try testing.expectEqual(ExecutionStatus.syncing, try carried.executionStatus(pendingOf(&carried, 0x40)));
     try testing.expectEqual(ExecutionStatus.syncing, try carried.executionStatus(pendingOf(&carried, 0x50)));
 
-    // 0x30 carries 0x50's payload below the justified index, but 0x40 does not stand on it.
+    // 0x30 delivers 0x50's payload below the justified block index, but 0x40 does not build on it.
     var forked = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
     defer forked.deinit();
     try forked.onTick(forked.slotStartMs(8));
@@ -1108,7 +1108,7 @@ test "onPayloadInvalid invalidates through the merge block when the latest valid
     try testing.expectEqual(@as(usize, 1), heads.len);
     try testing.expectEqual(tagRoot(1), heads[0].root);
 
-    // A justified checkpoint standing on an invalidated payload has no head.
+    // A justified checkpoint with an invalidated ancestor payload cannot produce a head.
     store.justified_checkpoint.root = tagRoot(0x20);
     store.head_cache.dirty = true;
     try testing.expectError(error.InvalidJustifiedPayload, store.getHead());
@@ -1133,8 +1133,8 @@ test "executionStatus skips the parent's own payload across a Gloas empty link" 
     defer store.deinit();
     try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try store.onTick(store.slotStartMs(8));
-    // 0x20 extends the anchor's payload (full link); 0x21 extends the anchor's payload
-    // too, hanging off 0x20's empty node, so 0x20's own payload is not below it.
+    // 0x20 extends the anchor's payload (full link); 0x21 also extends the anchor's payload
+    // via 0x20's empty node, so 0x20's own payload is not in 0x21's payload chain.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x21, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 1 }));
@@ -1206,7 +1206,7 @@ test "onPayloadInvalid starts a Gloas from_block verdict at the node its hash na
     const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas });
 
-    // The bid's parent hash names 0x21's empty node, which stands on 0x20's payload.
+    // The bid's parent hash identifies 0x21's empty node, whose payload chain includes 0x20's payload.
     var store = try Store.initFromSummary(allocator, &config, 0, anchor, anchor.slot, Provider.stateProvider());
     defer store.deinit();
     try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
@@ -1580,7 +1580,7 @@ test "prune drops payloads no kept block delivers" {
     try testing.expectEqual(VerdictResult.unknown_lvh, store.onPayloadValid(tagHash(1)));
     try testing.expectEqual(VerdictResult.unknown_lvh, store.onPayloadValid(tagHash(0x40)));
 
-    // 0x20's payload now stands on the dropped anchor's, the store's base.
+    // 0x20's payload parent was pruned, so its parent is now NO_PAYLOAD (inheriting root_base_status).
     try store.onTick(store.slotStartMs(preset.SLOTS_PER_EPOCH + 1));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x31, .parent = 0x20, .slot = preset.SLOTS_PER_EPOCH + 1, .fork = .gloas, .bid_parent = 0x20, .payload = 0x30 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x31), .valid);
@@ -1674,12 +1674,12 @@ test "onTick applies queued votes once their slot is past" {
     try store.onTick(store.slotStartMs(4));
     try testing.expectEqual(@as(?store_mod.LatestMessage, null), store.latestMessage(1));
 
-    // A vote for the next slot waits one more tick.
+    // A vote for the next slot remains queued until one tick later.
     var v2 = [_]u64{2};
     var vote_2 = indexedAttestation(&v2, 5, tagRoot(0x30), target);
     try store.onAttestation(.{ .electra = &vote_2 }, false);
-    // A vote for the current slot lands on the next tick, which validator 2's vote waits
-    // through. Its validator index grows the per-validator arrays while validator 2 is queued.
+    // A vote for the current slot is applied on the next tick while validator 2's vote stays
+    // queued. Its higher index also grows the per-validator arrays while validator 2 is queued.
     var v200 = [_]u64{200};
     var vote_200 = indexedAttestation(&v200, 4, tagRoot(0x20), target);
     try store.onAttestation(.{ .electra = &vote_200 }, false);
@@ -1691,7 +1691,7 @@ test "onTick applies queued votes once their slot is past" {
     try store.onTick(store.slotStartMs(6));
     try testing.expectEqual(high, store.latestMessage(2).?.block);
 
-    // A queued vote for a block pruned before the drain lands as a slot-only message.
+    // A queued vote for a block pruned before the tick is applied with NO_BLOCK while keeping its slot.
     var v3 = [_]u64{3};
     var vote_3 = indexedAttestation(&v3, 6, tagRoot(0x20), target);
     try store.onAttestation(.{ .electra = &vote_3 }, false);
@@ -1709,7 +1709,7 @@ test "getHead returns the justified EMPTY node when nothing under a Gloas justif
     defer store.deinit();
     try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try store.onTick(store.slotStartMs(3 * preset.SLOTS_PER_EPOCH));
-    // 0x30 hangs off 0x20's FULL node, so 0x20 has a FULL child and a childless EMPTY node.
+    // 0x30 builds on 0x20's FULL node, so 0x20 has a FULL child and a childless EMPTY node.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x20), .valid);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
@@ -1765,7 +1765,7 @@ test "getHead takes the EMPTY node of a Gloas block whose FULL node only has non
     defer store.deinit();
     try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try store.onTick(store.slotStartMs(3));
-    // 0x20 hangs off 1's FULL node with voting source epoch 1. 0x30 and 0x40 hang off
+    // 0x20 builds on 1's FULL node with voting source epoch 1; 0x30 and 0x40 build on
     // 0x20's FULL node and keep the genesis checkpoint.
     var parent = optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 });
     parent.justified_checkpoint = .{ .epoch = 1, .root = tagRoot(1) };
@@ -1808,7 +1808,7 @@ test "prune keeps the status a Gloas root inherited from dropped ancestors" {
     try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x30), .syncing);
-    // 0x40 hangs off 0x30's empty node, so it stands on 0x20's syncing payload.
+    // 0x40 builds on 0x30's empty node, so its payload chain includes 0x20's syncing payload.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x30, .slot = 3, .fork = .gloas, .bid_parent = 0x20 }));
     try store.onExecutionPayloadEnvelope(tagRoot(0x40), .syncing);
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x30)));

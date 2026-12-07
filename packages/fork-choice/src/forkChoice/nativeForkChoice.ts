@@ -69,7 +69,7 @@ import {
 } from "./interface.js";
 import {CheckpointWithHex, IForkChoiceStore, equalCheckpointWithHex, toCheckpointWithHex} from "./store.js";
 
-/** The anchor of a fork choice store: a block and the facts of its post-state */
+/** Anchor block and post-state fields used to initialize a native fork choice store */
 export type NativeForkChoiceAnchor = {
   /** The anchor block's default variant: FULL before Gloas, PENDING from Gloas on */
   block: ProtoBlock;
@@ -86,10 +86,10 @@ export type NativeForkChoiceAnchor = {
   /** The anchor block's Gloas bid `parent_block_hash` */
   bidParentBlockHash: Root | null;
   /**
-   * Set when the anchor is not finalized: the store then starts at `justifiedCheckpoint` and
-   * `finalizedCheckpoint` instead of at the anchor. Stand-ins for the anchor's ancestors, oldest
-   * first from the finalized block, holding both checkpoint blocks. Only `blockRoot` and `slot`
-   * reach the store; a stand-in is Gloas iff its slot is.
+   * Set when the anchor is not finalized: the store starts at `justifiedCheckpoint` and
+   * `finalizedCheckpoint` instead of at the anchor. Placeholder entries for the anchor's ancestors,
+   * ordered oldest first from the finalized block and including both checkpoint blocks. Only
+   * `blockRoot` and `slot` are passed to the native store; an entry is Gloas iff its slot is.
    */
   unfinalizedAncestors?: ProtoBlock[];
 };
@@ -142,16 +142,16 @@ type NativeScores = {weights: BigUint64Array; attestationScores: BigUint64Array;
 /**
  * `IForkChoice` on the Zig fork choice store (`src/fork_choice`).
  *
- * The native store owns the block tree, the votes and every decision. This class owns what the
- * rest of the node reads: one `ProtoBlock` per fork choice node, indexed by the store's node ids,
- * and the checkpoints mirrored into `fcStore` so its events fire. Beacon states never cross into
- * the store; it asks for justified balances and committees through the provider callbacks.
+ * The native store owns the block tree, votes, and all fork-choice logic. This class maintains
+ * what the rest of the node reads: one `ProtoBlock` per fork choice node (indexed by node id)
+ * and checkpoints mirrored into `fcStore` so its events fire. Beacon states remain in JS; the
+ * native store queries justified balances and committees via provider callbacks.
  *
  * Behaviour that follows the spec the store is written against:
  * - a finalized anchor is both the justified and the finalized checkpoint
  * - `prune` drops every block that does not descend from the finalized block
  * - the store always applies the proposer boost, so `proposerBoost: false` is rejected
- * - an unfinalized anchor's ancestors are stand-ins known by root and slot only, with no payload:
+ * - an unfinalized anchor's ancestors are placeholder entries known by root and slot only, with no payload:
  *   the safe and finalized block hashes stay zero until the store has imported those blocks
  * - justified balances arrive with inactive and slashed validators zeroed, so `is_head_weak` counts such
  *   an equivocator at its head state balance, where the spec reads the justified state's
@@ -161,7 +161,7 @@ export class NativeForkChoice implements IForkChoice {
   private readonly store: NativeStore;
   /** By node id. A pre-Gloas block has its single FULL variant in the PENDING slot */
   private nodes: (ProtoBlock | undefined)[] = [];
-  /** By block index: the node id the block hangs from, undefined for the root block */
+  /** By block index: parent node id of the block, or undefined for the root block */
   private parentNodes: (number | undefined)[] = [];
   private blockIndexByRoot = new Map<RootHex, number>();
   private head: ProtoBlock;
@@ -173,7 +173,7 @@ export class NativeForkChoice implements IForkChoice {
   private voteChangesTotal = 0;
   /** Post-state of the block being imported, the fallback source of justified balances */
   private importingState: IBeaconStateView | null = null;
-  /** Balances the provider last handed to the store, for the checkpoint they belong to */
+  /** Balances most recently returned to the native store, cached with their checkpoint */
   private providedBalances: {checkpoint: CheckpointWithHex; balances: EffectiveBalanceIncrements} | null = null;
   private scores: NativeScores | null = null;
 
@@ -210,7 +210,7 @@ export class NativeForkChoice implements IForkChoice {
         unrealizedFinalizedCheckpoint: anchor.finalizedCheckpoint,
         payloadBlockHash: anchor.payloadBlockHash ?? undefined,
         bidParentBlockHash: anchor.bidParentBlockHash ?? undefined,
-        // A Gloas payload is only judged when its envelope arrives
+        // A Gloas payload is only validated when its envelope arrives
         executionStatus: !anchorHasPayload
           ? NativeExecutionStatus.PreMerge
           : isGloasBlock(block)
@@ -315,7 +315,7 @@ export class NativeForkChoice implements IForkChoice {
 
   /**
    * As `ForkChoice.shouldOverrideForkChoiceUpdate`. The spec dropped `should_override_forkchoice_update`,
-   * so it reads only block facts here: the head slot's votes are still queued, and the head is assumed weak.
+   * so this checks only block metadata: the head slot's votes are still queued, and the head is assumed weak.
    */
   shouldOverrideForkChoiceUpdate(
     headBlock: ProtoBlock,
@@ -400,8 +400,8 @@ export class NativeForkChoice implements IForkChoice {
   }
 
   /**
-   * Spec `get_proposer_head`. `msFromSlot` is how far into `slot` the proposer is; the store takes
-   * it as an argument rather than a tick, so its clock and head cache stay where they are.
+   * Spec `get_proposer_head`. `msFromSlot` is how far into `slot` the proposer is; passed as an
+   * argument rather than ticking the store, avoiding clock mutation and head cache invalidation.
    */
   getProposerHead(
     headBlock: ProtoBlock,
@@ -708,8 +708,8 @@ export class NativeForkChoice implements IForkChoice {
 
     const unrealizedJustified = toCheckpointWithHex(checkpoints.unrealizedJustified);
     if (!equalCheckpointWithHex(unrealizedJustified, this.fcStore.unrealizedJustified.checkpoint)) {
-      // Captured while the block's state is at hand: the epoch boundary tick that realizes this
-      // checkpoint has no state to fall back to
+      // Cache balances while the block's post-state is still available: the epoch boundary tick
+      // that realizes this checkpoint has no state to fall back to
       this.fcStore.unrealizedJustified = {
         checkpoint: unrealizedJustified,
         balances: this.balancesOf(unrealizedJustified),
@@ -748,7 +748,7 @@ export class NativeForkChoice implements IForkChoice {
   }
 
   private provideJustifiedBalances(epoch: number, root: Uint8Array): EffectiveBalanceIncrements {
-    // The store hands out a view of its own memory, valid for this call only
+    // `root` is a borrowed view into native memory, only valid for the duration of this call
     const checkpoint = toCheckpointWithHex({epoch, root: root.slice()});
     const balances = this.balancesOf(checkpoint);
     this.providedBalances = {checkpoint, balances};
@@ -899,7 +899,7 @@ export class NativeForkChoice implements IForkChoice {
       unrealizedFinalizedCheckpoint,
       payloadBlockHash,
       bidParentBlockHash: bid?.parentBlockHash,
-      // A zero hash is no payload, and a Gloas payload is only judged when its envelope arrives
+      // A zero hash means no payload, and a Gloas payload is only validated when its envelope arrives
       executionStatus:
         payloadBlockHash === undefined || ssz.Root.equals(payloadBlockHash, ZERO_HASH)
           ? NativeExecutionStatus.PreMerge
@@ -918,7 +918,7 @@ export class NativeForkChoice implements IForkChoice {
     } catch (e) {
       throw this.toInvalidBlockError(e, block, blockRootHex, payloadBlockHash, parentRootHex, parentHashHex);
     } finally {
-      // Checkpoints the store adopted during the call are mirrored while the state is at hand
+      // Mirror any checkpoints adopted during onBlock while importingState is still available
       this.syncCheckpoints();
       this.importingState = null;
     }
@@ -983,7 +983,7 @@ export class NativeForkChoice implements IForkChoice {
 
   onAttestation(attestation: IndexedAttestation, _attDataRoot: string, forceImport?: boolean): void {
     const {data, attestingIndices} = attestation;
-    // The spec aliases the zero hash to genesis; such votes carry no information
+    // Ignore votes targeting ZERO_HASH (the spec aliases ZERO_HASH to genesis, which cannot influence head selection)
     if (ssz.Root.equals(data.beaconBlockRoot, ZERO_HASH)) {
       return;
     }
@@ -1139,7 +1139,7 @@ export class NativeForkChoice implements IForkChoice {
       const node = this.nodes[id];
       if (node === undefined || node.executionPayloadBlockHash === null) continue;
       const status = EXECUTION_STATUS_FROM_NATIVE[statuses[id]];
-      // A node past the merge with no payload left to judge below it stands on validated ground
+      // Post-merge nodes with no unvalidated ancestor payloads are valid
       const executionStatus = status === ExecutionStatus.PreMerge ? ExecutionStatus.Valid : status;
       if (node.executionStatus !== executionStatus) changed = true;
       node.executionStatus = executionStatus;

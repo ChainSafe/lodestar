@@ -108,7 +108,7 @@ describe("NativeForkChoice / invalidated parent payload chain", () => {
     ).toEqual({applied: true});
   }
 
-  // P hangs from genesis EMPTY and gets its payload
+  // P builds on genesis EMPTY and receives its payload
   function importParent(forkChoice: NativeForkChoice): RootHex {
     const parentRoot = importBlock(forkChoice, gloasBlock(genesisSlot + 1, genesisRoot, anchorParentPayload));
     importPayload(forkChoice, parentRoot, toRootHex(parentPayload), 1);
@@ -170,7 +170,7 @@ describe("NativeForkChoice / invalidated parent payload chain", () => {
       root: justifiedRoot,
     });
 
-    // Execution statuses still refresh while the justified block has no head
+    // Execution statuses still refresh even when the justified block has an invalidated payload
     invalidate(forkChoice, siblingRoot, siblingPayload);
     expect(forkChoice.getBlockHex(siblingRoot, PayloadStatus.FULL)?.executionStatus).toBe(ExecutionStatus.Invalid);
   });

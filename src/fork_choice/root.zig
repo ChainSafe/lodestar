@@ -2,11 +2,11 @@
 //! consensus-specs v1.7.0-beta.5 `specs/*/fork-choice.md`, plus the fast confirmation
 //! rule from `specs/*/fast-confirmation.md`.
 //!
-//! `Store` mirrors the spec `Store` minus the beacon states: states stay with the
-//! caller, which hands the fork choice the facts it needs (post-state checkpoints,
-//! indexed attestations, committees) through the handler arguments and
-//! `StateProvider`. Every spec helper keeps its name in camelCase so the two can
-//! be read side by side.
+//! `Store` mirrors the spec `Store` without storing beacon states: the caller
+//! holds the states and passes extracted inputs (post-state checkpoints,
+//! indexed attestations, committees) via handler arguments and
+//! `StateProvider`. Spec helpers keep their names in camelCase for easier
+//! comparison with the spec.
 
 const std = @import("std");
 

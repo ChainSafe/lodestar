@@ -32,8 +32,8 @@ describe("NativeForkChoice onExecutionPayload head", () => {
   const anchorParentPayload = new Uint8Array(32).fill(0x33);
   const bPayload = new Uint8Array(32).fill(0x11);
 
-  // B and C carry the anchor's bid parent hash, so B hangs from J.EMPTY and C from B.EMPTY. They arrive a slot
-  // late, so neither takes the proposer boost, as in the proto-array version of these tests
+  // B and C use the anchor's bid parent hash, so B builds on J.EMPTY and C on B.EMPTY. They arrive a slot
+  // late so neither receives proposer boost, matching the proto-array version of these tests
   function build(
     currentSlot: Slot,
     withC: boolean,

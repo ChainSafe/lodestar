@@ -209,10 +209,10 @@ export function initializeForkChoiceFromFinalizedState(
 }
 
 /**
- * Initialize the native fork choice. A finalized anchor is both the justified and the finalized
- * checkpoint, as in the spec's `get_forkchoice_store`. An unfinalized one keeps its state's
- * checkpoints, with stand-ins for the ancestors that connect it to them: nothing is reported as
- * finalized that the chain has not finalized.
+ * Initialize the native fork choice. A finalized anchor serves as both the justified and finalized
+ * checkpoint, matching spec `get_forkchoice_store`. An unfinalized anchor keeps its state's
+ * checkpoints and inserts placeholder ancestor entries connecting it down to the finalized block,
+ * so nothing unfinalized is reported as finalized.
  */
 export function initializeNativeForkChoice(
   config: ChainForkConfig,
@@ -236,8 +236,8 @@ export function initializeNativeForkChoice(
   // The state caches the bid of its latest block, except at genesis: the genesis block carries no bid
   const anchorBid = blockHeader.slot === GENESIS_SLOT ? null : bid;
 
-  // The store aliases no root to genesis, so a checkpoint the chain never moved off genesis is
-  // given the genesis block root. Only possible while that root is still in the state's history.
+  // The native store does not treat ZERO_HASH as an alias for genesis, so replace zero checkpoint
+  // roots with the actual genesis block root (only possible while genesis is still in state.blockRoots).
   const withGenesisRoot = (cp: phase0.Checkpoint): phase0.Checkpoint => {
     if (!ssz.Root.equals(cp.root, ZERO_HASH)) return cp;
     if (state.slot > GENESIS_SLOT + SLOTS_PER_HISTORICAL_ROOT) {
@@ -269,7 +269,7 @@ export function initializeNativeForkChoice(
     currentSlot,
     justifiedCheckpoint,
     finalizedCheckpoint,
-    // For an unfinalized anchor this is not the justified state, but no other state is at hand
+    // For an unfinalized anchor this is not the justified state, but no other state is available
     state.getEffectiveBalanceIncrementsZeroInactive(),
     justifiedBalancesGetter,
     stateGetter,
@@ -327,11 +327,10 @@ export function initializeNativeForkChoice(
     parentBlockHash: bid === null ? null : toRootHex(bid.parentBlockHash),
   };
 
-  // Ancestors of the anchor known by root only: the finalized block, the justified block, the
-  // anchor's parent, and for the anchor's epoch and the one before the checkpoint block, which the
-  // chain can still justify and which current votes target, and the block before it, the
-  // dependent root of the next epoch's duties. Their slots are upper bounds and their payloads
-  // unknown, so they carry none.
+  // Placeholder ancestors of an unfinalized anchor (known by root only, with upper-bound slots and
+  // no payloads): finalized block, justified block, anchor parent, plus for both the anchor epoch
+  // and previous epoch, the epoch boundary block (justifiable/attestation target) and its preceding
+  // block (shuffling dependent root).
   const unfinalizedAncestors: ProtoBlock[] = [];
   if (!isFinalizedState) {
     const finalizedSlot = computeStartSlotAtEpoch(finalizedCheckpoint.epoch);
