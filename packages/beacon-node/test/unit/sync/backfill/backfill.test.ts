@@ -23,6 +23,7 @@ import {toRootHex} from "@lodestar/utils";
 import {BlsSingleThreadVerifier} from "../../../../src/chain/bls/index.js";
 import {BeaconDb} from "../../../../src/db/index.js";
 import {decodeArchivedEnvelope} from "../../../../src/db/repositories/index.js";
+import {computeExecutionBlockHash} from "../../../../src/execution/engine/blockHash.js";
 import {INetwork, PeerAction} from "../../../../src/network/index.js";
 import {PeerSyncMeta} from "../../../../src/network/peers/peersData.js";
 import {BackfillSync, BackfillSyncModules} from "../../../../src/sync/backfill/index.js";
@@ -562,17 +563,29 @@ describe("sync / BackfillSync", () => {
           ? reusedBuilderIndex
           : BUILDER_INDEX_SELF_BUILD;
 
-    const blockHash = (slot: Slot): Uint8Array => Buffer.alloc(32, slot + 1);
+    const getBid = (block: SignedBeaconBlock): gloas.ExecutionPayloadBid =>
+      (block as gloas.SignedBeaconBlock).message.body.signedExecutionPayloadBid.message;
+    const getPayload = (block: SignedBeaconBlock): gloas.ExecutionPayload => ({
+      ...ssz.gloas.ExecutionPayload.defaultValue(),
+      slotNumber: block.message.slot,
+      parentHash: getBid(block).parentBlockHash,
+      blockAccessList: BLOCK_ACCESS_LIST,
+    });
     const setBid = (block: SignedBeaconBlock, parent: SignedBeaconBlock | undefined): void => {
-      const bid = (block as gloas.SignedBeaconBlock).message.body.signedExecutionPayloadBid.message;
+      const bid = getBid(block);
       const slot = block.message.slot;
-      bid.blockHash = blockHash(slot);
       bid.builderIndex = getBuilderIndex(slot);
       bid.executionRequestsRoot = ssz.gloas.ExecutionRequests.hashTreeRoot(ssz.gloas.ExecutionRequests.defaultValue());
       if (parent) {
-        bid.parentBlockHash =
-          parent.message.slot === emptySlot ? blockHash(emptySlot - 1) : blockHash(parent.message.slot);
+        const parentBid = getBid(parent);
+        bid.parentBlockHash = parent.message.slot === emptySlot ? parentBid.parentBlockHash : parentBid.blockHash;
       }
+      bid.blockHash = computeExecutionBlockHash(
+        ForkName.gloas,
+        getPayload(block),
+        block.message.parentRoot,
+        ssz.gloas.ExecutionRequests.defaultValue()
+      );
     };
     const blocks = buildChain(config, [0, ...range(firstSlot, anchorSlot + 2)], setBid);
 
@@ -590,14 +603,12 @@ describe("sync / BackfillSync", () => {
       return chain
         .filter((block) => slots.includes(block.message.slot))
         .map((block) => {
-          const {slot, proposerIndex, parentRoot, body} = (block as gloas.SignedBeaconBlock).message;
+          const {slot, proposerIndex, parentRoot} = block.message;
           const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
           envelope.message.beaconBlockRoot = getBlockRoot(config, block);
           envelope.message.parentBeaconBlockRoot = parentRoot;
           envelope.message.builderIndex = getBuilderIndex(slot);
-          envelope.message.payload.slotNumber = slot;
-          envelope.message.payload.blockHash = blockHash(slot);
-          envelope.message.payload.parentHash = body.signedExecutionPayloadBid.message.parentBlockHash;
+          envelope.message.payload = {...getPayload(block), blockHash: getBid(block).blockHash};
           signEnvelope(envelope, proposerIndex);
           // Signed by whoever held the index before
           if (slot === reusedBuilderSlot) envelope.signature = Buffer.alloc(96, 1);
@@ -675,11 +686,10 @@ describe("sync / BackfillSync", () => {
     });
 
     it("archives only the header of envelopes whose payload body the execution client has", async () => {
-      const envelopes = getEnvelopes((envelope) => {
-        envelope.message.payload.blockAccessList = BLOCK_ACCESS_LIST;
-        signEnvelope(envelope, envelope.message.payload.slotNumber % VALIDATOR_COUNT);
-      });
-      const elPayloadHashes = new Set(fullSlots.slice(1).map((slot) => toRootHex(blockHash(slot))));
+      const envelopes = getEnvelopes();
+      const elPayloadHashes = new Set(
+        envelopes.slice(1).map((envelope) => toRootHex(envelope.message.payload.blockHash))
+      );
       const {backfill, db} = await setup({
         config,
         blocks,
@@ -722,6 +732,13 @@ describe("sync / BackfillSync", () => {
         slot: firstSlot,
         modify: (envelope) => {
           envelope.message.payload.blockHash = Buffer.alloc(32, 0xff);
+        },
+      },
+      {
+        id: "payload does not hash to the block hash",
+        slot: firstSlot,
+        modify: (envelope) => {
+          envelope.message.payload.stateRoot = Buffer.alloc(32, 0xff);
         },
       },
       {

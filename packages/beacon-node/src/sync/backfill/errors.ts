@@ -19,6 +19,8 @@ export enum BackfillSyncErrorCode {
   ENVELOPE_UNAVAILABLE = "BACKFILL_SYNC_ERROR_ENVELOPE_UNAVAILABLE",
   /** Envelope does not match the block or the bid the proposer committed to */
   INCONSISTENT_ENVELOPE = "BACKFILL_SYNC_ERROR_INCONSISTENT_ENVELOPE",
+  /** The bid only commits to the block hash, the payload must hash to it */
+  INVALID_ENVELOPE_BLOCK_HASH = "BACKFILL_SYNC_ERROR_INVALID_ENVELOPE_BLOCK_HASH",
   INVALID_ENVELOPE_SIGNATURE = "BACKFILL_SYNC_ERROR_INVALID_ENVELOPE_SIGNATURE",
   /** Earliest available slot or backfill target moved while the batch was in flight */
   STALE_BATCH = "BACKFILL_SYNC_ERROR_STALE_BATCH",
@@ -35,6 +37,7 @@ export type BackfillSyncErrorType =
   | {code: BackfillSyncErrorCode.COLUMNS_UNAVAILABLE; startSlot: Slot; count: number; missingColumns: string}
   | {code: BackfillSyncErrorCode.ENVELOPE_UNAVAILABLE; slot: Slot; root: RootHex}
   | {code: BackfillSyncErrorCode.INCONSISTENT_ENVELOPE; slot: Slot; root: RootHex; field: string}
+  | {code: BackfillSyncErrorCode.INVALID_ENVELOPE_BLOCK_HASH; slot: Slot; root: RootHex; reason: string}
   | {code: BackfillSyncErrorCode.INVALID_ENVELOPE_SIGNATURE; startSlot: Slot; count: number}
   | {code: BackfillSyncErrorCode.STALE_BATCH; startSlot: Slot; earliestAvailableSlot: Slot; targetSlot: Slot};
 

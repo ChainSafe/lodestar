@@ -1,5 +1,5 @@
 import {BeaconConfig} from "@lodestar/config";
-import {BUILDER_INDEX_SELF_BUILD, DOMAIN_BEACON_PROPOSER, GENESIS_SLOT} from "@lodestar/params";
+import {BUILDER_INDEX_SELF_BUILD, DOMAIN_BEACON_PROPOSER, ForkPostGloas, GENESIS_SLOT} from "@lodestar/params";
 import {
   ISignatureSet,
   computeEpochAtSlot,
@@ -10,6 +10,7 @@ import {
 import {BuilderIndex, Root, SignedBeaconBlock, Slot, gloas, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {IBlsVerifier} from "../../chain/bls/index.js";
+import {computeExecutionBlockHash} from "../../execution/engine/blockHash.js";
 import {ValidatedBlock} from "../utils/downloadByRange.js";
 import {BackfillSyncError, BackfillSyncErrorCode} from "./errors.js";
 
@@ -133,6 +134,41 @@ export function assertEnvelopeConsistency(
       slot: block.slot,
       root: toRootHex(blockRoot),
       field: inconsistentField,
+    });
+  }
+}
+
+/**
+ * `is_valid_block_hash`: the bid commits to the block hash only, this binds the rest of the payload to it.
+ */
+export function assertEnvelopeBlockHash(
+  config: BeaconConfig,
+  envelope: gloas.ExecutionPayloadEnvelope,
+  slot: Slot,
+  blockRoot: Root
+): void {
+  const {payload} = envelope;
+  let reason: string | null = null;
+  try {
+    const computedBlockHash = computeExecutionBlockHash(
+      config.getForkName(slot) as ForkPostGloas,
+      payload,
+      envelope.parentBeaconBlockRoot,
+      envelope.executionRequests
+    );
+    if (!byteArrayEquals(computedBlockHash, payload.blockHash)) {
+      reason = `computed ${toRootHex(computedBlockHash)}, expected ${toRootHex(payload.blockHash)}`;
+    }
+  } catch (e) {
+    reason = (e as Error).message;
+  }
+
+  if (reason !== null) {
+    throw new BackfillSyncError({
+      code: BackfillSyncErrorCode.INVALID_ENVELOPE_BLOCK_HASH,
+      slot,
+      root: toRootHex(blockRoot),
+      reason,
     });
   }
 }

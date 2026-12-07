@@ -26,6 +26,7 @@ import {INetwork, PeerAction} from "../../network/index.js";
 import {PeerSyncMeta} from "../../network/peers/peersData.js";
 import {IClock} from "../../util/clock.js";
 import {CustodyConfig, getBlobKzgCommitments} from "../../util/dataColumns.js";
+import {nextEventLoop} from "../../util/eventLoop.js";
 import {isRebuildMiss, reconstructExecutionPayloadEnvelopes} from "../../util/execution.js";
 import {toSignedHeaderEnvelope} from "../../util/headerEnvelope.js";
 import {PeerIdStr} from "../../util/peerId.js";
@@ -38,6 +39,7 @@ import {
 } from "../utils/downloadByRange.js";
 import {BackfillSyncError, BackfillSyncErrorCode} from "./errors.js";
 import {
+  assertEnvelopeBlockHash,
   assertEnvelopeConsistency,
   assertLinearChainToRoot,
   getBackfillEnvelopeSignatureSet,
@@ -407,6 +409,9 @@ export class BackfillSync {
 
       const message = block.message as gloas.BeaconBlock;
       assertEnvelopeConsistency(envelope.message, message, blockRoot);
+      assertEnvelopeBlockHash(this.config, envelope.message, slot, blockRoot);
+      // Hashing a large payload takes milliseconds, a batch of them in one tick would delay gossip validation
+      await nextEventLoop();
       const signatureSet = getBackfillEnvelopeSignatureSet(this.config, envelope, message, this.getBuilder);
       if (signatureSet !== null) signatureSets.push(signatureSet);
       envelopes.set(slot, envelope);
