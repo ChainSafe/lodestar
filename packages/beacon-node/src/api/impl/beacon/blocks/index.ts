@@ -82,7 +82,7 @@ import {promiseAllMaybeAsync} from "../../../../util/promises.js";
 import {ApiOptions} from "../../../options.js";
 import {ApiModules} from "../../types.js";
 import {assertUniqueItems} from "../../utils.js";
-import {getBlockResponse, getExecutionPayloadResponseMeta, toBeaconHeaderResponse} from "./utils.js";
+import {getBlockResponse, toBeaconHeaderResponse} from "./utils.js";
 
 type PublishBlockOpts = ImportBlockOpts;
 
@@ -1082,12 +1082,10 @@ export function getBeaconBlockApi(
       const blockRoot = config.getForkTypes(slot).BeaconBlock.hashTreeRoot(block.message);
       const blockRootHex = toRootHex(blockRoot);
 
-      const {awaitingImport, executionOptimistic} = getExecutionPayloadResponseMeta(
-        chain.forkChoice,
-        blockRootHex,
-        finalized
-      );
-      if (awaitingImport) {
+      // A Gloas checkpoint finalizes the payload its block builds on.
+      const payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
+      const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+      if (!payloadFinalized && payload === null) {
         throw new ApiError(404, `Execution payload envelope not found for slot=${slot}, blockRoot=${blockRootHex}`);
       }
 
@@ -1115,7 +1113,7 @@ export function getBeaconBlockApi(
 
       return {
         data,
-        meta: {executionOptimistic, finalized, version: fork},
+        meta: {executionOptimistic: payload !== null && isOptimisticBlock(payload), finalized, version: fork},
       };
     },
 
@@ -1201,15 +1199,16 @@ export function getBeaconBlockApi(
         data = [];
       }
 
+      let payloadExecutionOptimistic = executionOptimistic;
+      if (isForkPostGloas(fork)) {
+        const payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
+        const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+        payloadExecutionOptimistic = !payloadFinalized && (payload === null || isOptimisticBlock(payload));
+      }
+
       return {
         data,
-        meta: {
-          executionOptimistic: isForkPostGloas(fork)
-            ? getExecutionPayloadResponseMeta(chain.forkChoice, blockRootHex, finalized).executionOptimistic
-            : executionOptimistic,
-          finalized,
-          version: config.getForkName(block.message.slot),
-        },
+        meta: {executionOptimistic: payloadExecutionOptimistic, finalized, version: fork},
       };
     },
 
@@ -1304,14 +1303,16 @@ export function getBeaconBlockApi(
         blobs = [];
       }
 
+      let payloadExecutionOptimistic = executionOptimistic;
+      if (isForkPostGloas(fork)) {
+        const payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
+        const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+        payloadExecutionOptimistic = !payloadFinalized && (payload === null || isOptimisticBlock(payload));
+      }
+
       return {
         data: blobs,
-        meta: {
-          executionOptimistic: isForkPostGloas(fork)
-            ? getExecutionPayloadResponseMeta(chain.forkChoice, blockRootHex, finalized).executionOptimistic
-            : executionOptimistic,
-          finalized,
-        },
+        meta: {executionOptimistic: payloadExecutionOptimistic, finalized},
       };
     },
   };
