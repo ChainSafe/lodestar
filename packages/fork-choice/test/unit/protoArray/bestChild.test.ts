@@ -152,7 +152,15 @@ describe("Gloas best descendant invariants", () => {
     // Deliberately break the invariant to exercise findHead's consistency check.
     justified.bestDescendant = invalidIndex;
     expect(() => protoArray.findHead(justifiedRoot, currentSlot)).toThrow(
-      expect.objectContaining({type: expect.objectContaining({code: ProtoArrayErrorCode.INVALID_BEST_NODE})})
+      expect.objectContaining({
+        type: expect.objectContaining({
+          code: ProtoArrayErrorCode.INVALID_BEST_NODE,
+          startRoot: justifiedRoot,
+          headRoot: childRoots[1],
+          headJustifiedEpoch: 3,
+          headFinalizedEpoch: 0,
+        }),
+      })
     );
   });
 
@@ -164,7 +172,15 @@ describe("Gloas best descendant invariants", () => {
     if (justified === undefined || pendingIndex === undefined) throw Error("Missing test nodes");
     justified.bestDescendant = pendingIndex;
     expect(() => protoArray.findHead(justifiedRoot, currentSlot)).toThrow(
-      expect.objectContaining({type: expect.objectContaining({code: ProtoArrayErrorCode.INVALID_BEST_NODE})})
+      expect.objectContaining({
+        type: expect.objectContaining({
+          code: ProtoArrayErrorCode.INVALID_BEST_NODE,
+          startRoot: justifiedRoot,
+          headRoot: parentRoot,
+          headJustifiedEpoch: 4,
+          headFinalizedEpoch: 0,
+        }),
+      })
     );
   });
 
@@ -187,11 +203,11 @@ describe("Gloas best descendant invariants", () => {
   it("rebuilds corrupted best-child links during applyScoreChanges", () => {
     const protoArray = setup(true);
     update(protoArray, true, startSlot + 4, 3, [10, 5]);
-    const pendingChildIndex = protoArray.getNodeIndexByRootAndStatus(childRoots[0], PayloadStatus.PENDING);
+    const pendingParentIndex = protoArray.getNodeIndexByRootAndStatus(parentRoot, PayloadStatus.PENDING);
     const justified = protoArray.getNode(justifiedRoot, PayloadStatus.PENDING);
-    if (justified === undefined || pendingChildIndex === undefined) throw Error("Missing test nodes");
-    justified.bestChild = pendingChildIndex;
-    justified.bestDescendant = pendingChildIndex;
+    if (justified === undefined || pendingParentIndex === undefined) throw Error("Missing test nodes");
+    justified.bestChild = pendingParentIndex;
+    justified.bestDescendant = pendingParentIndex;
 
     update(protoArray, true, currentSlot, 4, [0, 20]);
     const head = protoArray.findHead(justifiedRoot, currentSlot);

@@ -1423,9 +1423,9 @@ export class ProtoArray {
         startRoot: justifiedRoot,
         justifiedEpoch: this.justifiedEpoch,
         finalizedEpoch: this.finalizedEpoch,
-        headRoot: justifiedNode.blockRoot,
-        headJustifiedEpoch: justifiedNode.justifiedEpoch,
-        headFinalizedEpoch: justifiedNode.finalizedEpoch,
+        headRoot: bestNode.blockRoot,
+        headJustifiedEpoch: bestNode.justifiedEpoch,
+        headFinalizedEpoch: bestNode.finalizedEpoch,
       });
     }
 
