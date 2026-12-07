@@ -1313,13 +1313,15 @@ pub fn loadOtherState(
 }
 
 pub fn serialize(self: *BeaconStateView) !js.Uint8Array {
-    const env = js.env();
     const cached_state = try self.acquireState();
     defer self.finishState();
-    const allocator = cached_state.allocator;
-    const result = try cached_state.state.serialize(allocator);
-    defer allocator.free(result);
-    return .{ .val = try numberSliceToNapiValue(env, u8, result, .{ .typed_array = .uint8 }) };
+    return switch (cached_state.state.*) {
+        inline else => |state| blk: {
+            const result = try js.Uint8Array.alloc(try state.serializedSize());
+            _ = try state.serializeIntoBytes(try result.toSlice());
+            break :blk result;
+        },
+    };
 }
 
 pub fn preVerifyBuilderDepositsPreGloas(
