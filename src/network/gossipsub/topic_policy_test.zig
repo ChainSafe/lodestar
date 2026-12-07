@@ -59,7 +59,7 @@ test "topic namespace validates descriptors before allocation" {
     defer maximum.deinit(a);
     try std.testing.expectEqual(@as(u16, 13376), maximum.topic_count);
     var name: [root.topic.topic_max_len]u8 = undefined;
-    try std.testing.expectEqual(@as(u16, 13439), maximum.lookup(root.topic.buildCanonical(maximum.topicAt(13439), &name)).?.ordinal);
+    try std.testing.expectEqual(@as(u16, 13375), maximum.lookup(root.topic.buildCanonical(maximum.topicAt(13375), &name)).?.ordinal);
     inline for (.{ 0, 2, 7, 11 }) |kind| {
         boundary = full(.{ 1, 2, 3, 4 });
         boundary.rules[kind].count += 1;
