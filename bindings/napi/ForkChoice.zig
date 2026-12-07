@@ -1,18 +1,47 @@
-//! `fork_choice.Store` for JavaScript. The API contract is in `bindings/src/fork-choice.d.ts`.
-//! - JavaScript refers to blocks by block index and to nodes by node id,
-//!   `block index * 3 + payload status` (`empty = 0`, `full = 1`, `pending = 2`).
-//! - Both stay stable until `prune`, which returns how the block indices moved.
-//! - Beacon states stay in JavaScript. The `provider` callbacks read them synchronously
-//!   inside whichever call needs them, so they must not throw for a checkpoint or block the
-//!   store was just given.
-//! - The store holds the callbacks weakly, so a provider that captures its owner does not
-//!   keep the owner alive; `fork-choice.js` keeps them reachable for the instance's lifetime.
-//! - A call made from inside a provider callback fails with `error.ReentrantCall`, because
-//!   the store is mid-call.
-//! - Attesting indices from JavaScript must stay below the largest registry length seen plus
-//!   the deposits epoch transitions since finality can add, because the store sizes its
-//!   per-validator arrays by index.
-//! - `onTick` ignores a time that is not later than the store's.
+//! JavaScript binding for `fork_choice.Store`. The API contract is in
+//! `bindings/src/fork-choice.d.ts`.
+//!
+//! Each `ForkChoice` instance owns one heap-allocated store. Beacon states stay in JavaScript:
+//! the `provider` callbacks read them synchronously, inside whichever store call needs them, so
+//! they must not throw for a checkpoint or block the store was just given.
+//!
+//! Rationale
+//!
+//! JavaScript uses the store's own block indexes and node ids, and roots cross as 32-byte
+//! arrays. Per-node results such as weights and best children come back as typed arrays
+//! indexed by node id.
+//!
+//! The provider callbacks are held through weak references, so a provider that captures its
+//! owner does not keep the owner alive. `fork-choice.js` keeps them reachable for the
+//! instance's lifetime.
+//!
+//! A callback runs while the store is in the middle of a call. Any call into the binding from
+//! inside a callback fails with `error.ReentrantCall` instead of touching a half-updated store.
+//!
+//! Attesting indices from JavaScript must stay below the largest registry length seen plus the
+//! deposits that epoch transitions since finality can add, because the store sizes its
+//! per-validator arrays by the largest index.
+//!
+//! Layout
+//!
+//! A node id is `block index * 3 + payload status`, with `empty = 0`, `full = 1` and
+//! `pending = 2`. `0xffffffff` stands for no node or no block.
+//!
+//! Operations
+//!
+//! Indexes stay the same until `prune`, which returns where each old index moved. Starting from
+//! anchor A:
+//!
+//! ```text
+//! Operation             Returns               blockIndex of A, B, C
+//! init(anchor A)        -                     0, -, -
+//! onBlock(B on A)       1                     0, 1, -
+//! onBlock(C on B)       2                     0, 1, 2
+//! prune (B finalized)   [0xffffffff, 0, 1]    -, 0, 1
+//! ```
+//!
+//! `prune` returns `undefined` when it drops nothing, and `onTick` ignores a time that is not
+//! later than the store's.
 
 const std = @import("std");
 const napi = @import("zapi:zapi").napi;

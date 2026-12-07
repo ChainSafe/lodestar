@@ -1,7 +1,48 @@
-//! Interned votes: validators that vote the same way share one entry.
-//! - Each validator's vote is a 4-byte id into this table.
-//! - An epoch adds only a few hundred entries.
-//! - So `prune` only has to renumber the entries.
+//! Interned votes: validators that vote the same way share one table entry.
+//!
+//! A vote is a `LatestMessage`: slot, block and whether the payload was present. Each
+//! validator's latest vote is a 4-byte id into this table, and each entry also stores the node
+//! the vote supports.
+//!
+//! Rationale
+//!
+//! Hundreds of thousands of validators vote alike, so an epoch adds only a few hundred
+//! entries. `prune` then updates those entries instead of every validator's vote, and the
+//! supported node is resolved once per entry instead of once per validator.
+//!
+//! Layout
+//!
+//! `messages[id]` is the vote, `nodes[id]` the node it supports, and `ids` maps a vote back to
+//! its id. Id 0 is `NO_VOTE`.
+//!
+//! Example: validators 0 and 1 vote for C at slot 5, validator 2 for D at slot 5, and
+//! validator 3 has not voted.
+//!
+//! ```text
+//! Id:          0        1           2
+//! Vote:        none     C, slot 5   D, slot 5
+//! Node:        -        C pending   D pending
+//!
+//! Validator:   0   1   2   3
+//! Vote id:     1   1   2   0
+//! ```
+//!
+//! Operations
+//!
+//! `getOrInsert` returns the id of a known vote or appends a new entry. `remap` follows a
+//! `prune`: entries keep their ids, and an entry whose block was dropped keeps its slot but no
+//! longer supports any node. `compact` drops entries no id list refers to and renumbers the
+//! rest. Starting from the example:
+//!
+//! ```text
+//! Operation                         Entries                   Validator ids
+//! validator 2 votes C at slot 40    none, C@5, D@5, C@40      1, 1, 3, 0
+//! compact (nothing refers to D@5)   none, C@5, C@40           1, 1, 2, 0
+//! ```
+//!
+//! `compact` runs once the table reaches twice the entries kept by the last compaction, and
+//! never below `MIN_COMPACT_AT`. This keeps the table small even when finality stalls and
+//! `prune` stops running.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -64,9 +105,8 @@ pub const DistinctVotes = struct {
         return id;
     }
 
-    /// Updates entries after `prune` moved block `b` to `remap[b]` (`NO_BLOCK` if dropped).
-    /// - An entry on a dropped block keeps its slot, so the replacement rule still sees it.
-    /// - That entry no longer counts toward any node.
+    /// Follows a `prune` that moved block `b` to `remap[b]` (`NO_BLOCK` if dropped). An entry on
+    /// a dropped block keeps its slot, so the replacement rule still sees it.
     pub fn remap(self: *DistinctVotes, block_remap: []const BlockIndex) void {
         self.ids.clearRetainingCapacity();
         for (self.messages.items[1..], self.nodes.items[1..], 1..) |*message, *node, id| {
@@ -81,10 +121,8 @@ pub const DistinctVotes = struct {
         }
     }
 
-    /// Drops entries that no id in `id_lists` refers to and renumbers the rest.
-    /// - Allocates before changing anything, so a failure leaves the table and ids unchanged.
-    /// - Marks every referenced id, then numbers the marked entries in table order.
-    /// - Rewrites every id in `id_lists` to its new number.
+    /// Drops entries no id in `id_lists` refers to and renumbers the rest. Allocates before
+    /// changing anything, so a failure leaves the table and ids unchanged.
     pub fn compact(self: *DistinctVotes, allocator: Allocator, id_lists: []const []VoteId) !void {
         const old_len = self.messages.items.len;
         const id_remap = try allocator.alloc(VoteId, old_len);

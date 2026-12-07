@@ -1,29 +1,63 @@
-//! Spec `get_head`, `get_weight` and `filter_node_tree`, computed as passes over arrays
-//! instead of the spec's per-node scans and recursion.
+//! Head computation: the spec `get_head`, `get_weight` and `filter_node_tree`.
 //!
-//! How weights are computed:
-//! - Each latest message adds its weight to the one node it supports.
-//! - A message counts toward every node on the path from that node up to the justified root.
-//!   So one pass from newest to oldest block, adding each block's weight to its parent node,
-//!   gives every node's attestation score.
-//! - The same pass decides which nodes are viable (spec `filter_node_tree`).
-//! - The proposer boost is marked as a separate path, so plain `get_attestation_score` stays
-//!   available for the reorg helpers.
+//! Computes every node's weight, viability and execution status in a few passes over the store's
+//! arrays, then walks from the justified block to the head. The result is cached in `Cache` and
+//! recomputed only after the store changes.
 //!
-//! What is kept between runs:
-//! - The result, recomputed only after the store changes.
-//! - The weight each node gets directly from votes.
-//! - A run recounts only validators whose vote or balance changed since the last run. When
-//!   more than half changed, a full recount is cheaper and runs instead.
-//! - New justified balances adjust only the validators whose balance changed.
-//! - `prune` renumbers nodes in place, so it does not recount votes either.
+//! Rationale
 //!
-//! Optimistic sync:
-//! - Each block points at the engine's verdict on its own payload.
-//! - A node's status is the worst verdict in its payload chain, computed in one pass from
-//!   oldest to newest block.
-//! - A node that comes out invalid is treated as removed: its weight does not reach its
-//!   parent and it is never viable.
+//! The spec computes `get_weight` for each node by scanning every latest message, and
+//! `filter_node_tree` recurses through the tree. Here each vote adds its weight to the one node it
+//! supports, and one pass from the newest block to the oldest adds each node's total to its parent
+//! node. A vote counts toward every node on the path from its node up to the justified root, so
+//! this sum is the spec's weight.
+//!
+//! Recounting every vote on each run is still costly: on one mainnet node, TypeScript
+//! `computeDeltas` scanned 2.4 million validator entries to find about 25,400 changed votes per
+//! call (https://github.com/ChainSafe/lodestar/pull/10564). The per-node vote weights therefore
+//! persist between runs, and a run moves only the votes of validators whose vote or balance
+//! changed. When more than half changed, a full recount is cheaper and runs instead. New
+//! justified balances adjust only the validators whose balance changed, and `prune` renumbers
+//! nodes in place, so neither recounts every vote either.
+//!
+//! Layout
+//!
+//! `Cache` keeps one entry per node id (vote weight, total weight, flags, execution status, best
+//! child) and one per validator (the vote currently counted for it).
+//!
+//! Example: pre-Gloas blocks with A justified. Validators 0 and 1 vote for C, validator 2 for D,
+//! 32 ETH each.
+//!
+//! ```text
+//! Block:                  A      B      C      D
+//! Parent:                 -      A      B      B
+//! Vote weight (ETH):      0      0      64     32
+//! Weight after the pass:  96     96     64     32
+//! Best child:             B      C      -      -
+//! ```
+//!
+//! Operations
+//!
+//! `compute` runs these steps:
+//!
+//! 1. Update the vote weights from the validators that changed.
+//! 2. Oldest to newest block: derive each node's execution status and which nodes exist. A node
+//!    whose payload chain is invalid does not exist: its weight does not reach its parent and it
+//!    is never viable.
+//! 3. Newest to oldest block: decide viability (`filter_node_tree`) and add each node's weight
+//!    to its parent node.
+//! 4. Mark the proposer boost path when the boost applies. The boost stays apart from the
+//!    weights, so plain `get_attestation_score` remains available for the reorg helpers.
+//! 5. Pick each node's best viable child by weight, then root, then payload tiebreaker, and
+//!    follow best children from the justified block to the head.
+//!
+//! Continuing the example, validator 0 then moves its vote from C to D:
+//!
+//! ```text
+//! Run       Validators recounted   Vote weight of C, D   Head
+//! first     0, 1, 2                64, 32                C
+//! second    0                      32, 64                D
+//! ```
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -163,14 +197,7 @@ pub fn ensureComputed(store: *Store) !void {
     try compute(store);
 }
 
-/// Recomputes every node's weight, viability and execution status, then the head.
-/// - Updates the per-node vote weights (`updateVoteWeights`).
-/// - Oldest to newest block: derives execution status, whether the block descends from the
-///   finalized block, and which nodes exist. Invalid nodes do not exist.
-/// - Newest to oldest block: decides viability and adds each node's weight to its parent node.
-/// - Marks the proposer boost path when the boost applies.
-/// - Picks each node's best viable child by weight, then root, then payload tiebreaker.
-/// - Follows best children from the justified block down to the head.
+/// Recomputes weights, viability, execution status and the head; the steps are in the module doc.
 fn compute(store: *Store) !void {
     const allocator = store.allocator;
     const cache = &store.head_cache;
@@ -313,11 +340,8 @@ fn compute(store: *Store) !void {
     cache.dirty = false;
 }
 
-/// Brings `vote_weight` in line with the latest messages.
-/// - Allocates everything first, so a failure leaves the counts consistent.
-/// - Recounts from scratch when flagged, or when more than half the validators changed.
-/// - Otherwise moves each changed validator's weight from its old node to its new one.
-/// - Then counts validators seen for the first time.
+/// Brings `vote_weight` in line with the latest messages. Allocates first, so a failure leaves
+/// the counts consistent.
 fn updateVoteWeights(store: *Store, node_count: usize) !void {
     const allocator = store.allocator;
     const cache = &store.head_cache;

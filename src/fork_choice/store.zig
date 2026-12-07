@@ -1,49 +1,102 @@
-//! Spec `Store` and its handlers, with the Gloas (ePBS) changes:
+//! Fork choice store: the spec `Store` and its handlers, with the Gloas (ePBS) changes.
 //! https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/fork-choice.md
 //!
-//! Blocks:
-//! - Kept in a struct-of-arrays list, in insertion order.
-//! - `onBlock` needs a known parent, so a parent always has a smaller index than its
-//!   children. `head.zig` uses this to walk the array bottom-up instead of recursing.
-//! - Block indices stay stable until `prune` compacts the array.
+//! The store keeps the block tree down to the finalized block, each validator's latest vote and
+//! the execution engine's verdict on each payload. It holds no beacon states. Handlers take what
+//! they need from a state as arguments, and `StateProvider` loads balances and committees on
+//! demand.
 //!
-//! Nodes:
-//! - A fork choice node is a `(block, payload_status)` pair with id
-//!   `block * 3 + payload_status`, using the spec's status values.
-//! - Pre-Gloas blocks only use `.pending`, which plays the spec's one node per block.
-//! - A Gloas child block extends its parent's `.empty` or `.full` node, chosen by
-//!   `get_parent_payload_status`.
+//! Rationale
 //!
-//! Optimistic sync:
-//! - Each delivered payload has one row in `payloads`, holding its parent payload and the
-//!   engine's verdict.
-//! - Each block points at its payload's row. From Gloas a block may never get its envelope,
-//!   and several blocks can deliver the same payload; those blocks share one row.
-//! - Node status is never stored. `head.zig` derives it from the node's payload chain.
-//! - A new verdict never overrides one the engine already gave, and invalidation never
-//!   reaches the justified block's payload chain.
+//! The spec keeps blocks in maps keyed by root and walks the tree recursively. Here blocks sit in
+//! one array where a parent always comes before its children, so `head.zig` computes every
+//! weight in passes over the array, without recursion or child lists, and `prune` drops
+//! finalized history by compacting it.
 //!
-//! Votes:
-//! - Each validator's latest message is an id into `distinct_votes`, so validators that
-//!   vote the same way share one entry.
-//! - `head.zig` caches the vote weight per node and updates it incrementally.
+//! Proto-array keeps an execution status per node. Here the engine's verdict belongs to the
+//! payload: from Gloas a block may never get its envelope, and equivocating blocks can deliver
+//! the same payload. Verdicts therefore live in their own payload table, and a verdict on one
+//! payload reaches every block that delivers it.
 //!
-//! Errors:
-//! - Handlers run their checks and fallible loads before changing any fork choice state, so
-//!   a failed call can be retried.
+//! Layout
 //!
-//! Differences from the spec:
-//! - The store holds no beacon states. Callers pass in what it needs through handler
-//!   arguments and `StateProvider`.
-//! - Attestations for a slot that has not ended are queued, and the tick that ends the slot
-//!   applies them. The spec rejects them and expects the caller to retry, but gossip
-//!   delivers attestations during their own slot.
-//! - `prune` drops every block except the finalized block and its descendants, keeping the
-//!   store bounded by finality. The spec never prunes.
-//! - `initFromUnfinalizedSummary` can anchor at a block that is not finalized, starting from
-//!   the anchor state's own checkpoints.
-//! - `validate_merge_block` is not rerun when a merge block becomes valid, and
-//!   `on_merge_block` is not implemented.
+//! Blocks sit in `blocks` in insertion order. `onBlock` needs a known parent, so a parent always
+//! has a smaller index than its children. Indexes stay the same until `prune`. Each block has
+//! three fork choice nodes with ids `block * 3 + payload_status` (`empty = 0`, `full = 1`,
+//! `pending = 2`). A pre-Gloas block only uses `pending`. A Gloas block extends the parent node
+//! that `get_parent_payload_status` picks. Each validator's latest vote is an id into
+//! `distinct_votes`.
+//!
+//! Example: pre-Gloas anchor A, Gloas block B on A, then C on B's full node and D on B's
+//! empty node.
+//!
+//! ```text
+//! Block index:   0 (A)      1 (B)       2 (C)      3 (D)
+//! Fork:          electra    gloas       gloas      gloas
+//! Parent node:   -          A pending   B full     B empty
+//! Node ids:      2          3 4 5       6 7 8      9 10 11
+//! ```
+//!
+//! Delivered payloads sit in `payloads`, one row per payload, holding the parent payload's row
+//! and the engine's verdict. Each block's `own_payload` points at its row. A node's payload
+//! chain is the payloads it builds on: its block's own payload (before Gloas, or for a `full`
+//! node) and every payload below it, down to the store's root. A node's status is never stored:
+//! `head.zig` derives it as the worst verdict in the node's payload chain.
+//!
+//! Example: pre-Gloas blocks B and B' equivocate and deliver the same payload p1, and C on B
+//! delivers p2.
+//!
+//! ```text
+//! Payload row:   0 (p0)     1 (p1)     2 (p2)
+//! Parent row:    -          0          1
+//! Verdict:       valid      syncing    syncing
+//! Delivered by:  A          B, B'      C
+//! ```
+//!
+//! Operations
+//!
+//! Handlers run their checks and fallible loads before changing any fork choice state, so a
+//! failed call can be retried. Starting with anchor A at slot 0 and the clock at slot 1, apply
+//! these operations in order:
+//!
+//! ```text
+//! Operation                       Result
+//! onBlock(B on A, slot 1)         B gets index 1
+//! onAttestation(slot 1, for B)    slot 1 has not ended, so the vote is queued
+//! onTick(start of slot 2)         the tick applies the queued vote
+//! onBlock(C on B, slot 2)         C gets index 2
+//! prune (B finalized)             A is dropped, B and C move to 0 and 1, the vote follows B
+//! ```
+//!
+//! Engine verdicts change payload rows. Starting from the payload example:
+//!
+//! ```text
+//! Operation                               p0       p1       p2
+//! onPayloadValid(p1)                      valid    valid    syncing
+//! onPayloadInvalid(from C, p2, lvh p1)    valid    valid    invalid
+//! ```
+//!
+//! B and B' share p1, so both become valid together. `onPayloadValid` also validates every
+//! syncing payload below, and `onPayloadInvalid` marks payloads down to the latest valid hash.
+//! Neither overrides a verdict the engine already gave, and invalidation never reaches the
+//! justified block's payloads. `getHead` then treats C and its descendants as invalid.
+//!
+//! Differences from the spec
+//!
+//! - The store holds no beacon states, as described above.
+//! - Attestations for a slot that has not ended are queued until the tick that ends it. The
+//!   spec rejects them and expects the caller to retry, but gossip delivers attestations during
+//!   their own slot.
+//! - `prune` drops everything except the finalized block and its descendants, keeping the store
+//!   bounded by finality. The spec never prunes.
+//! - `initFromUnfinalizedSummary` can anchor at a block that is not finalized, starting from the
+//!   anchor state's own checkpoints.
+//! - `validate_merge_block` is not rerun when a merge block becomes valid, and `on_merge_block`
+//!   is not implemented.
+//! - `should_override_forkchoice_update` is not implemented. consensus-specs removed it in
+//!   https://github.com/ethereum/consensus-specs/pull/5174.
+//! - `getAncestor` returns null below the store's first block, where the spec's lookup would
+//!   fail.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -1156,7 +1209,6 @@ pub const Store = struct {
     ///   `BlockSummary.fromBlock`).
     /// - A block with an `.invalid` payload never enters the store; report it with
     ///   `onPayloadInvalid` from its parent instead.
-    /// - On error the store is unchanged, so the call can be retried.
     pub fn onBlock(self: *Store, io: std.Io, block: AnyBeaconBlock, block_root: Root, post_state: *CachedBeaconState, execution_status: ExecutionStatus) !void {
         if (self.hasBlock(block_root)) return;
         try self.validateBlock(block, block_root);
@@ -1170,7 +1222,6 @@ pub const Store = struct {
     /// - Payload attestations are not included; pass them to `onPayloadAttestationMessage`.
     /// - A block whose parent node has an invalidated payload in its chain is rejected.
     /// - A `.valid` payload also validates every not yet validated payload below it.
-    /// - On error the store is unchanged, so the call can be retried.
     pub fn onBlockSummary(self: *Store, summary: BlockSummary) !void {
         if (self.hasBlock(summary.root)) return;
         try self.validateSummary(&summary);
@@ -1585,7 +1636,6 @@ pub const Store = struct {
     /// Spec `on_execution_payload_envelope`, after the caller verified the envelope and data availability.
     /// - `execution_status` is the engine's verdict on the payload: `.valid` or `.syncing`.
     /// - `error.PayloadInvalidToValid` means the engine contradicted an earlier verdict.
-    /// - On any error the store is unchanged.
     pub fn onExecutionPayloadEnvelope(self: *Store, beacon_block_root: Root, execution_status: ExecutionStatus) Error!void {
         const block = self.blockIndex(beacon_block_root) orelse return error.UnknownBlock;
         if (execution_status != .valid and execution_status != .syncing) return error.ExecutionStatusMismatch;
@@ -1692,7 +1742,6 @@ pub const Store = struct {
     }
 
     /// Optimistic sync `NOT_VALIDATED -> VALID` for the payload with `block_hash`.
-    /// - Every block delivering that payload shares the verdict.
     /// - As the spec requires, every not yet validated payload below it becomes valid too.
     /// - The walk is checked before anything is written.
     pub fn onPayloadValid(self: *Store, block_hash: Root) VerdictResult {
@@ -1759,10 +1808,6 @@ pub const Store = struct {
     ///   arrived.
     /// - It marks payloads `invalid` from there down to `latest_valid_hash`, exclusive. A zero
     ///   hash goes down through the merge block.
-    /// - The mark is on the payload, so every block delivering it is affected; equivocating
-    ///   blocks can share a payload. `getHead` then treats their descendants as invalid.
-    /// - It never overrides a payload the engine already resolved, and never touches the
-    ///   justified block's payload chain.
     /// - With a null or unknown `latest_valid_hash`: `.from_block` invalidates only the start
     ///   node's own payload; `.child_payload` means the rejected payload is not in the store, so
     ///   nothing changes.
