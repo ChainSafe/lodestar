@@ -223,8 +223,9 @@ fn writeGenericFields(writer: *rlp.Writer, sequence: u64, fields: []const Field)
     }
 }
 
-// A byte bounds each entered item and each list exit. End offsets retain nesting without
-// recursion; all offsets fit because a complete ENR has at most 300 bytes.
+/// Validates nested RLP items iteratively using a stack of open-list end offsets.
+/// Each byte can trigger at most one item read and one list exit, so 2 * 300 + 1
+/// iterations and a 300-entry stack cover any valid <= 300-byte ENR.
 fn validateRawItem(encoded: []const u8) Error!void {
     if (encoded.len == 0 or encoded.len > constants.enr_size_max) return error.InvalidRecord;
     var outer = rlp.Reader.init(encoded);
@@ -382,7 +383,7 @@ fn parsePort(bytes: []const u8) Error!u16 {
 // rebuilt for the shorter payload.
 fn hashSignedPayload(payload: []const u8, digest: *[32]u8) void {
     std.debug.assert(payload.len <= constants.enr_size_max);
-    var prefix: [9]u8 = undefined;
+    var prefix: [rlp.prefix_size_max]u8 = undefined;
     const prefix_length = rlp.listPrefix(&prefix, payload.len);
     var hasher = Keccak256.init(.{});
     hasher.update(prefix[0..prefix_length]);
