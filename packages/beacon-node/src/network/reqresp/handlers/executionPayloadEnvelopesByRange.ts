@@ -10,6 +10,7 @@ import {IBeaconChain} from "../../../chain/index.js";
 import {IBeaconDb} from "../../../db/index.js";
 import {reconstructExecutionPayloadEnvelopesByRange} from "../../../util/execution.js";
 import {prettyPrintPeerId} from "../../util.js";
+import {collectHeadRange} from "./beaconBlocksByRange.js";
 
 export async function* onExecutionPayloadEnvelopesByRange(
   request: gloas.ExecutionPayloadEnvelopesByRangeRequest,
@@ -64,15 +65,8 @@ export async function* onExecutionPayloadEnvelopesByRange(
     // Non-finalized range of envelopes. The finalized block's own envelope may be archived by a
     // migration that ran since archiveMaxSlot was computed, so this read can reconstruct too.
     if (endSlot > archiveMaxSlot) {
-      const headBlock = chain.forkChoice.getHead();
-      const headRoot = headBlock.blockRoot;
-      const headChain = chain.forkChoice.getAllAncestorBlocks(headRoot, headBlock.payloadStatus);
-
-      // Iterate head chain with ascending block numbers
-      for (let i = headChain.length - 1; i >= 0; i--) {
-        const block = headChain[i];
-
-        if (block.slot > archiveMaxSlot && block.slot >= startSlot && block.slot < endSlot) {
+      for (const block of collectHeadRange(chain, startSlot, endSlot, archiveMaxSlot)) {
+        if (block.slot >= startSlot) {
           // Skip EMPTY blocks
           if (block.payloadStatus !== PayloadStatus.FULL) {
             continue;
@@ -91,8 +85,6 @@ export async function* onExecutionPayloadEnvelopesByRange(
             data: envelopeBytes,
             boundary: chain.config.getForkBoundaryAtEpoch(computeEpochAtSlot(block.slot)),
           };
-        } else if (block.slot >= endSlot) {
-          break;
         }
       }
     }

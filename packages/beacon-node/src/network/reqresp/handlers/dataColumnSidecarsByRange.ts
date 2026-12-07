@@ -56,7 +56,7 @@ export async function* onDataColumnSidecarsByRange(
   // fork-choice-backed section until the following finalization, matching ExecutionPayloadEnvelopesByRange.
   const isPostGloasFinalized = chain.config.getForkSeq(finalizedSlot) >= ForkSeq.gloas;
   const archiveMaxSlot = isPostGloasFinalized ? finalizedSlot - 1 : finalizedSlot;
-  const headChain = collectHeadRange(chain, startSlot, endSlot, -1).reverse();
+  const headChain = collectHeadRange(chain, startSlot, endSlot, -1);
 
   for await (const block of resolveCanonicalDataColumnBlocks(
     chain,
@@ -118,7 +118,7 @@ async function* resolveCanonicalDataColumnBlocks(
   finalizedSlot: number
 ): AsyncIterable<CanonicalDataColumnBlock> {
   const canonicalBlocksBySlot = new Map(headChain.map((block) => [block.slot, block]));
-  const oldestForkChoiceSlot = headChain.at(-1)?.slot ?? Number.POSITIVE_INFINITY;
+  const oldestForkChoiceSlot = headChain[0]?.slot ?? Number.POSITIVE_INFINITY;
   const archiveEnd = Math.min(endSlot, archiveMaxSlot + 1);
   const recentRoots = getRecentCanonicalRoots(chain, startSlot, Math.min(archiveEnd, oldestForkChoiceSlot));
 
@@ -157,9 +157,7 @@ async function* resolveCanonicalDataColumnBlocks(
     };
   }
 
-  for (let i = headChain.length - 1; i >= 0; i--) {
-    const block = headChain[i];
-    if (block.slot >= endSlot) break;
+  for (const block of headChain) {
     if (block.slot <= archiveMaxSlot || block.slot < startSlot || block.payloadStatus !== PayloadStatus.FULL) continue;
     yield {
       slot: block.slot,

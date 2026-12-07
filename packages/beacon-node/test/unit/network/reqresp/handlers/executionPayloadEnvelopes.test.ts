@@ -53,7 +53,7 @@ describe("ExecutionPayloadEnvelopes serving paths", () => {
       forkChoice: {
         getFinalizedBlock: () => generateProtoBlock({slot: finalizedSlot}),
         getHead: () => generateProtoBlock({slot: finalizedSlot, payloadStatus: PayloadStatus.FULL}),
-        getAllAncestorBlocks: () => [],
+        iterateAncestorBlocks: () => [].values(),
         getBlockHexDefaultStatus: () => null,
       },
       seenPayloadEnvelopeInputCache: {get: () => undefined},
@@ -141,13 +141,12 @@ describe("ExecutionPayloadEnvelopes serving paths", () => {
     it("maps an unservable finalized-block envelope on the non-finalized path to RESOURCE_UNAVAILABLE, not SERVER_ERROR", async () => {
       // A migration archived the finalized block's envelope after archiveMaxSlot was computed
       const full = await seed(finalizedSlot);
-      chain.forkChoice.getAllAncestorBlocks = () => [
+      chain.forkChoice.getHead = () =>
         generateProtoBlock({
           slot: finalizedSlot,
           blockRoot: toRootHex(full.message.beaconBlockRoot),
           payloadStatus: PayloadStatus.FULL,
-        }),
-      ];
+        });
       elServes([]);
       expect(await respStatusOf(byRange(finalizedSlot, 1))).toBe(RespStatus.RESOURCE_UNAVAILABLE);
     });
