@@ -1,6 +1,12 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {BUILDER_INDEX_SELF_BUILD, ForkPostGloas, ForkPreGloas, isForkPostGloas} from "@lodestar/params";
+import {
+  BUILDER_INDEX_SELF_BUILD,
+  ForkPostGloas,
+  ForkPreGloas,
+  isForkPostBellatrix,
+  isForkPostGloas,
+} from "@lodestar/params";
 import {IClock} from "@lodestar/state-transition";
 import {
   BLSPubkey,
@@ -13,9 +19,19 @@ import {
   SignedBlindedBeaconBlock,
   SignedBlockContents,
   Slot,
+  bellatrix,
   isBlindedSignedBeaconBlock,
 } from "@lodestar/types";
-import {extendError, prettyBytes, prettyGweiToEth, prettyWeiToEth, toPubkeyHex, toRootHex} from "@lodestar/utils";
+import {
+  LodestarError,
+  extendError,
+  prettyBytes,
+  prettyGweiToEth,
+  prettyWeiToEth,
+  toHex,
+  toPubkeyHex,
+  toRootHex,
+} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
 import {PubkeyHex} from "../types.js";
 import {LoggerVc} from "../util/index.js";
@@ -110,6 +126,7 @@ export class BlockProposingService {
       const debugLogCtx = {...logCtx, validator: pubkeyHex};
 
       const strictFeeRecipientCheck = this.validatorStore.strictFeeRecipientCheck(pubkeyHex);
+      const checkFeeRecipient = this.validatorStore.shouldCheckFeeRecipient(pubkeyHex);
       const {selection: builderSelection, boostFactor: builderBoostFactor} =
         this.validatorStore.getBuilderSelectionParams(pubkeyHex, slot);
       const feeRecipient = this.validatorStore.getFeeRecipient(pubkeyHex);
@@ -137,7 +154,8 @@ export class BlockProposingService {
         graffiti,
         builderBoostFactor,
         produceOpts,
-        builderSelection
+        builderSelection,
+        checkFeeRecipient
       ).catch((e: Error) => {
         this.metrics?.blockProposingErrors.inc({error: "produce"});
         throw extendError(e, "Failed to produce block");
@@ -198,6 +216,7 @@ export class BlockProposingService {
     const graffiti = this.validatorStore.getGraffiti(pubkeyHex);
     const feeRecipient = this.validatorStore.getFeeRecipient(pubkeyHex);
     const strictFeeRecipientCheck = this.validatorStore.strictFeeRecipientCheck(pubkeyHex);
+    const checkFeeRecipient = this.validatorStore.shouldCheckFeeRecipient(pubkeyHex);
     const {broadcastValidation, payloadLocal} = this.opts;
     const {selection: builderSelection, boostFactor: builderBoostFactor} =
       this.validatorStore.getBuilderSelectionParams(pubkeyHex, slot);
@@ -277,6 +296,10 @@ export class BlockProposingService {
         `Block not produced as per desired builderSelection=${builderSelection} builderIndex=${builderIndex}`
       );
     }
+    if (checkFeeRecipient && !isSelfBuild) {
+      const bidFeeRecipient = block.body.signedExecutionPayloadBid.message.feeRecipient;
+      assertFeeRecipient(feeRecipient, bidFeeRecipient, this.metrics?.blockProposingErrors);
+    }
     const beaconBlockRoot = this.config.getForkTypes(slot).BeaconBlock.hashTreeRoot(block);
     const blockRootHex = toRootHex(beaconBlockRoot);
 
@@ -330,6 +353,10 @@ export class BlockProposingService {
         const {executionPayloadEnvelope, kzgProofs, blobs} = blockOrContents as BlockContents<ForkPostGloas>;
 
         // Step 3: Sign and publish the envelope with blobs and KZG proofs
+        if (checkFeeRecipient) {
+          const payloadFeeRecipient = executionPayloadEnvelope.payload.feeRecipient;
+          assertFeeRecipient(feeRecipient, payloadFeeRecipient, this.metrics?.payloadEnvelopeProposingErrors);
+        }
         const signedEnvelope = await this.validatorStore.signExecutionPayloadEnvelope(
           pubkey,
           executionPayloadEnvelope,
@@ -367,6 +394,9 @@ export class BlockProposingService {
         this.logger.debug("Retrieved execution payload envelope", debugLogCtx);
 
         // Step 3: Sign and publish the envelope, beacon node attaches blobs and KZG proofs from its cache
+        if (checkFeeRecipient) {
+          assertFeeRecipient(feeRecipient, envelope.payload.feeRecipient, this.metrics?.payloadEnvelopeProposingErrors);
+        }
         const signedEnvelope = await this.validatorStore.signExecutionPayloadEnvelope(
           pubkey,
           envelope,
@@ -427,13 +457,14 @@ export class BlockProposingService {
   };
 
   private produceBlockWrapper = async (
-    _config: ChainForkConfig,
+    config: ChainForkConfig,
     slot: Slot,
     randaoReveal: BLSSignature,
     graffiti: string | undefined,
     builderBoostFactor: bigint,
     {feeRecipient, strictFeeRecipientCheck, blindedLocal}: routes.validator.ExtraProduceBlockOpts,
-    builderSelection: routes.validator.BuilderSelection
+    builderSelection: routes.validator.BuilderSelection,
+    checkFeeRecipient: boolean
   ): Promise<BlindedBlockOrBlockContents & DebugLogCtx> => {
     const res = await this.api.validator.produceBlockV3({
       slot,
@@ -460,8 +491,25 @@ export class BlockProposingService {
       api: "produceBlockV3",
     };
 
-    return parseProduceBlockResponse({data: res.value(), ...meta}, debugLogCtx, builderSelection);
+    const result = parseProduceBlockResponse({data: res.value(), ...meta}, debugLogCtx, builderSelection);
+    if (checkFeeRecipient && feeRecipient && isForkPostBellatrix(config.getForkName(slot))) {
+      if (!result.executionPayloadBlinded) {
+        const block = result.blockContents.block as bellatrix.BeaconBlock;
+        assertFeeRecipient(feeRecipient, block.body.executionPayload.feeRecipient);
+      } else if (result.executionPayloadSource !== ProducedBlockSource.builder) {
+        assertFeeRecipient(feeRecipient, result.block.body.executionPayloadHeader.feeRecipient);
+      }
+    }
+    return result;
   };
+}
+
+function assertFeeRecipient(expected: string, recipient: Uint8Array, errors?: Metrics["blockProposingErrors"]): void {
+  const actual = toHex(recipient);
+  if (actual !== expected.toLowerCase()) {
+    errors?.inc({error: "produce"});
+    throw new LodestarError({code: "FEE_RECIPIENT_MISMATCH", expected, actual});
+  }
 }
 
 function parseProduceBlockResponse(

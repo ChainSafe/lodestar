@@ -28,6 +28,16 @@ export class NodeIsSyncing extends ApiError {
   }
 }
 
+/**
+ * A service that is not ready to serve the request yet, e.g. while it is starting up. Expected to happen for every
+ * request until it is ready, the REST API server logs it at debug instead of as a warning
+ */
+export class ServiceNotReady extends ApiError {
+  constructor(message: string) {
+    super(503, message);
+  }
+}
+
 // Error thrown by beacon node APIs that are only supported by distributed validator middleware clients
 // For example https://github.com/ethereum/beacon-APIs/blob/f087fbf2764e657578a6c29bdf0261b36ee8db1e/apis/validator/beacon_committee_selections.yaml
 export class OnlySupportedByDVT extends ApiError {

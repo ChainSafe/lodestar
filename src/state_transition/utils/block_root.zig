@@ -20,7 +20,7 @@ pub fn getBlockRootAtSlot(comptime fork: ForkSeq, state: *BeaconState(fork), slo
         try Diagnostics.fail(diag, error.SlotTooSmall, "requested_slot={d} oldest_stored_slot={d} state_slot={d}", .{ slot, oldestStoredSlot, state_slot });
     }
 
-    var block_roots = try state.blockRoots();
+    var block_roots = try state.blockRootsReadonly();
     return try block_roots.getFieldRoot(slot % SLOTS_PER_HISTORICAL_ROOT);
 }
 

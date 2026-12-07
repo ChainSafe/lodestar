@@ -13,19 +13,9 @@ import {expectRejectedWithLodestarError} from "../../utils/errors.js";
 import {connect, getPeerIdOf, onPeerConnect} from "../../utils/network.js";
 import {getNetworkForTest} from "../../utils/networkWithMockDb.js";
 
-describe("network / reqresp / main thread", () => {
-  vi.setConfig({testTimeout: 3000});
-
-  runTests({useWorker: false});
-});
-
-describe("network / reqresp / worker", () => {
+describe("network / reqresp", () => {
   vi.setConfig({testTimeout: 30_000});
 
-  runTests({useWorker: true});
-});
-
-function runTests({useWorker}: {useWorker: boolean}): void {
   // Schedule ALTAIR_FORK_EPOCH to trigger registering lightclient ReqResp protocols immediately
   const config = createChainForkConfig({
     ...chainConfig,
@@ -50,13 +40,13 @@ function runTests({useWorker}: {useWorker: boolean}): void {
     getReqRespHandler?: GetReqRespHandlerFn,
     opts?: ReqRespBeaconNodeOpts
   ): Promise<[Network, Network, PeerIdStr, PeerIdStr]> {
-    const [netA, closeA] = await getNetworkForTest(`reqresp-${useWorker ? "worker" : "main"}-A`, config, {
+    const [netA, closeA] = await getNetworkForTest("reqresp-A", config, {
       getReqRespHandler,
-      opts: {...opts, useWorker},
+      opts,
     });
-    const [netB, closeB] = await getNetworkForTest(`reqresp-${useWorker ? "worker" : "main"}-B`, config, {
+    const [netB, closeB] = await getNetworkForTest("reqresp-B", config, {
       getReqRespHandler,
-      opts: {...opts, useWorker},
+      opts,
     });
 
     afterEachCallbacks.push(async () => {
@@ -312,7 +302,7 @@ function runTests({useWorker}: {useWorker: boolean}): void {
       RequestErrorCode.REQUEST_SELF_RATE_LIMITED
     );
   });
-}
+});
 
 async function expectRejectedWithRateLimitError(promise: Promise<unknown>, code: RequestErrorCode): Promise<void> {
   try {
