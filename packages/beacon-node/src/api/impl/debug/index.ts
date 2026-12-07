@@ -3,8 +3,16 @@ import {ApplicationMethods} from "@lodestar/api/server";
 import {ExecutionStatus, PayloadStatus} from "@lodestar/fork-choice";
 import {ForkPostDeneb, ZERO_HASH_HEX, isForkPostDeneb, isForkPostFulu, isForkPostGloas} from "@lodestar/params";
 import {computeTimeAtSlot} from "@lodestar/state-transition";
-import {BeaconState, DataColumnSidecar, DataColumnSidecars, type SignedBeaconBlock, sszTypesFor} from "@lodestar/types";
+import {
+  BeaconState,
+  DataColumnSidecar,
+  DataColumnSidecars,
+  RootHex,
+  type SignedBeaconBlock,
+  sszTypesFor,
+} from "@lodestar/types";
 import {fromHex, toRootHex} from "@lodestar/utils";
+import {ClockEvent} from "../../../util/clock.js";
 import {getBlobKzgCommitments} from "../../../util/dataColumns.js";
 import {isOptimisticBlock} from "../../../util/forkChoice.js";
 import {getStateSlotFromBytes} from "../../../util/multifork.js";
@@ -41,6 +49,8 @@ export function getDebugApi({
   config,
   sync,
 }: Pick<ApiModules, "chain" | "config" | "db" | "sync">): ApplicationMethods<routes.debug.Endpoints> {
+  let serializedState: {root: RootHex; bytes: Uint8Array} | undefined;
+
   return {
     async getDebugChainHeadsV2() {
       const heads = chain.forkChoice.getHeads();
@@ -149,7 +159,21 @@ export function getDebugApi({
         data = state;
       } else {
         slot = state.slot;
-        data = context?.returnBytes ? state.serialize() : state.toValue();
+        if (context?.returnBytes) {
+          const root = toRootHex(state.hashTreeRoot());
+          if (serializedState?.root !== root) {
+            const bytes = state.serialize();
+            if (!serializedState) {
+              chain.clock.once(ClockEvent.slot, () => {
+                serializedState = undefined;
+              });
+            }
+            serializedState = {root, bytes};
+          }
+          data = serializedState.bytes;
+        } else {
+          data = state.toValue();
+        }
       }
       return {
         data,
