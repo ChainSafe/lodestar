@@ -56,7 +56,7 @@
     "vitest": "catalog:"
   },
   "peerDependencies": {
-    "@chainsafe/ssz": "^1.9.2",
+    "@chainsafe/ssz": "^1.9.3",
     "vitest": "catalog:"
   }
 }

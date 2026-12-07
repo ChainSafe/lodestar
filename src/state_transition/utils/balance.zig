@@ -1,8 +1,6 @@
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const ForkSeq = @import("config").ForkSeq;
 const CachedBeaconState = @import("../cache/state_cache.zig").CachedBeaconState;
-const EffectiveBalanceIncrements = @import("../cache/effective_balance_increments.zig").EffectiveBalanceIncrements;
 const BeaconState = @import("fork_types").BeaconState;
 const ValidatorIndex = @import("consensus_types").primitive.ValidatorIndex.Type;
 
@@ -23,17 +21,19 @@ pub fn decreaseBalance(comptime fork: ForkSeq, state: *BeaconState(fork), index:
     try balances.set(index, next);
 }
 
-pub fn getEffectiveBalanceIncrementsZeroInactive(allocator: Allocator, cached_state: *CachedBeaconState) !EffectiveBalanceIncrements {
+/// Returns `error.InvalidOutputLength` if `out.len` is not the validator count.
+/// `out` must not overlap the epoch cache's effective balance increments.
+pub fn getEffectiveBalanceIncrementsZeroInactiveInto(cached_state: *CachedBeaconState, out: []u16) !void {
     const active_indices = cached_state.epoch_cache.getCurrentShuffling().active_indices;
 
     var validators_view = try cached_state.state.validators();
     try validators_view.commit();
     const validator_count = try validators_view.length();
+    if (out.len != validator_count) return error.InvalidOutputLength;
     var validators_it = validators_view.iteratorReadonly(0);
 
     const effective_balance_increments = cached_state.epoch_cache.getEffectiveBalanceIncrements();
-    var effective_balance_increments_zero_inactive = try EffectiveBalanceIncrements.initCapacity(allocator, validator_count);
-    effective_balance_increments_zero_inactive.appendSliceAssumeCapacity(effective_balance_increments.items[0..validator_count]);
+    @memcpy(out, effective_balance_increments.items[0..validator_count]);
 
     var j: usize = 0;
     for (0..validator_count) |i| {
@@ -42,12 +42,14 @@ pub fn getEffectiveBalanceIncrementsZeroInactive(allocator: Allocator, cached_st
         if (j < active_indices.len and i == active_indices[j]) {
             j += 1;
             if (slashed) {
-                effective_balance_increments_zero_inactive.items[i] = 0;
+                out[i] = 0;
             }
         } else {
-            effective_balance_increments_zero_inactive.items[i] = 0;
+            out[i] = 0;
         }
     }
+}
 
-    return effective_balance_increments_zero_inactive;
+test {
+    _ = @import("balance_test.zig");
 }
