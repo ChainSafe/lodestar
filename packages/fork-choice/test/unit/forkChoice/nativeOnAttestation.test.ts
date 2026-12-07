@@ -8,7 +8,7 @@ import {ExecutionStatus, IForkChoiceStore, NativeForkChoice, PayloadStatus} from
 import {getBlockRoot} from "../../utils/index.js";
 import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
 
-describe("NativeForkChoice validator index bound", () => {
+describe("NativeForkChoice attestations", () => {
   const genesisRoot = fromHexString(getBlockRoot(genesisSlot));
   const genesisCheckpoint = {epoch: 0, root: genesisRoot};
   const anchorPayload = new Uint8Array(32).fill(0x22);
@@ -111,5 +111,48 @@ describe("NativeForkChoice validator index bound", () => {
     forkChoice.onAttesterSlashing(slashing(limit - 1));
     expect(store.equivocatingIndices.has(limit - 1)).toBe(true);
     expect(() => forkChoice.onAttesterSlashing(slashing(limit))).toThrow("ValidatorIndexOutOfRange");
+  });
+
+  it("moves the head to the block voted for in the previous slot when the next slot starts", () => {
+    const store = makeStore();
+    const slot = store.currentSlot;
+    const forkChoice = createForkChoice(store);
+    // Two late siblings, so neither gets the proposer boost and the head is a root tiebreak
+    const roots = [0, 1].map((proposerIndex) => {
+      const block = ssz.gloas.BeaconBlock.defaultValue();
+      block.slot = slot;
+      block.proposerIndex = proposerIndex;
+      block.parentRoot = genesisRoot;
+      block.body.signedExecutionPayloadBid.message.parentBlockHash = anchorParentPayload;
+      block.body.signedExecutionPayloadBid.message.blockHash = new Uint8Array(32).fill(slot);
+      forkChoice.onBlock(
+        block,
+        state(VALIDATOR_COUNT),
+        gloasConfig.SLOT_DURATION_MS,
+        0,
+        slot,
+        ExecutionStatus.Syncing,
+        DataAvailabilityStatus.Available
+      );
+      return ssz.gloas.BeaconBlock.hashTreeRoot(block);
+    });
+    const head = forkChoice.updateHead().blockRoot;
+    const other = roots.find((root) => toRootHex(root) !== head);
+    if (other === undefined) throw Error("Head is not one of the siblings");
+
+    // Votes from the current slot are queued until the next tick
+    forkChoice.onAttestation(
+      {
+        attestingIndices: Array.from({length: VALIDATOR_COUNT}, (_, i) => i),
+        data: {slot, index: 0, beaconBlockRoot: other, source: genesisCheckpoint, target: genesisCheckpoint},
+        signature: new Uint8Array(96),
+      },
+      "",
+      true
+    );
+    expect(forkChoice.getHead().blockRoot).toBe(head);
+
+    forkChoice.updateTime(slot + 1);
+    expect(forkChoice.getHead().blockRoot).toBe(toRootHex(other));
   });
 });
