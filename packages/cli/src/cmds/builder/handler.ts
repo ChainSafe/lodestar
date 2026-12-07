@@ -22,7 +22,7 @@ import {
 import {ChainForkConfig} from "@lodestar/config";
 import {getNodeLogger} from "@lodestar/logger/node";
 import {ForkName, MAX_BUILDER_AUTH_DATA_SIZE} from "@lodestar/params";
-import {fromHex, toPrintableUrl} from "@lodestar/utils";
+import {fromHex, isValidHttpUrl, toPrintableUrl} from "@lodestar/utils";
 import {getBeaconConfigFromArgs} from "../../config/beaconParams.js";
 import {GlobalArgs} from "../../options/index.js";
 import {getGlobalPaths} from "../../paths/global.js";
@@ -70,6 +70,14 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
   // Before the keystore is loaded and the builder waits for genesis, the fork and its activation
   validateBiddingArgs(args, config);
 
+  const executionUrl = args["execution.url"];
+  if (!isValidHttpUrl(executionUrl)) {
+    throw new YargsError("--execution.url must be a valid http(s) URL, e.g. http://localhost:8551");
+  }
+  const jwtSecretHex = args["execution.jwtSecret"]
+    ? extractJwtHexSecret(fs.readFileSync(args["execution.jwtSecret"], "utf-8").trim())
+    : undefined;
+
   const keypair = await loadBuilderKeypair(logger, args.keystore, args.keystorePassword, args.builderPubkey);
 
   const onGracefulShutdownCbs: (() => Promise<void> | void)[] = [];
@@ -101,11 +109,6 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
 
   logger.info("Beacon node", {beaconNode: toPrintableUrl(args.beaconNodeUrl), timeoutMs: args.requestTimeout});
 
-  // Payload ids are local to the execution client that issued them, fallback urls can't be used
-  if (args["execution.urls"].length !== 1) {
-    throw Error("Exactly one execution client url is required");
-  }
-  const executionUrl = args["execution.urls"][0];
   const engine = initializeExecutionEngine(
     {
       mode: "http",
@@ -113,9 +116,7 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
       timeout: args["execution.timeout"] ?? defaultExecutionEngineHttpOpts.timeout,
       retries: args["execution.retries"],
       retryDelay: args["execution.retryDelay"],
-      jwtSecretHex: args["execution.jwtSecret"]
-        ? extractJwtHexSecret(fs.readFileSync(args["execution.jwtSecret"], "utf-8").trim())
-        : undefined,
+      jwtSecretHex,
       version,
       commit,
     },

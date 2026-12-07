@@ -32,7 +32,7 @@ test "execution payload bid signing domain follows bid slot across Gloas and Hez
         .GLOAS_FORK_EPOCH = 2,
         .HEZE_FORK_EPOCH = 3,
     });
-    const genesis_root = [_]u8{42} ** 32;
+    const genesis_root = @as([32]u8, @splat(42));
     const config = BeaconConfig.init(chain_config, genesis_root);
     inline for (.{ ForkSeq.gloas, ForkSeq.heze }) |fork| {
         const ST = ForkTypes(fork).ExecutionPayloadBid;
@@ -42,7 +42,6 @@ test "execution payload bid signing domain follows bid slot across Gloas and Hez
         for ([_]u64{ fork_slot - 1, fork_slot, fork_slot + 1 }) |slot| {
             var bid = ST.default_value;
             bid.slot = slot;
-            if (comptime fork == .heze) try bid.inclusion_list_bits.set(15, true);
             var signing_data: types.phase0.SigningData.Type = undefined;
             try ST.hashTreeRoot(&bid, &signing_data.object_root);
             try computeDomain(

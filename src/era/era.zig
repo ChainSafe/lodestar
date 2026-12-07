@@ -14,7 +14,7 @@ pub const EraFileName = struct {
         if (!std.mem.endsWith(u8, path, ".era")) {
             return error.InvalidEraFileName;
         }
-        var it = std.mem.splitScalar(u8, std.fs.path.stem(path), '-');
+        var it = std.mem.splitScalar(u8, std.Io.Dir.path.stem(path), '-');
         const config_name = it.next() orelse return error.InvalidEraFileName;
         const era_number = try std.fmt.parseUnsigned(u64, it.next() orelse return error.InvalidEraFileName, 10);
         var short_era_root: [8]u8 = undefined;
@@ -141,27 +141,33 @@ pub fn computeStartBlockSlotFromEraNumber(era_number: u64) !u64 {
     return (try std.math.sub(u64, era_number, 1)) * preset.SLOTS_PER_HISTORICAL_ROOT;
 }
 
+/// Names an era by `historical_roots[era - 1]` while that list covers it, which includes the era
+/// that ends at the Capella fork, and by the root of its historical summary afterwards.
 pub fn getShortEraRoot(allocator: std.mem.Allocator, state: fork_types.AnyBeaconState) ![8]u8 {
     var short_era_root: [8]u8 = undefined;
     var s = state;
     var era_root: [32]u8 = undefined;
-    if (try s.slot() == 0) {
+    const slot = try s.slot();
+    if (slot == 0) {
         era_root = (try s.genesisValidatorsRoot()).*;
-    } else if (s.forkSeq().gte(.capella)) {
-        var summaries = try s.historicalSummaries();
-        const len = try summaries.length();
-        if (len == 0) return error.EmptyHistoricalSummaries;
-        var last = try summaries.get(len - 1);
-        era_root = (try last.hashTreeRoot()).*;
     } else {
+        if (slot % preset.SLOTS_PER_HISTORICAL_ROOT != 0) return error.InvalidEraStateSlot;
+        const era_number = slot / preset.SLOTS_PER_HISTORICAL_ROOT;
         var roots = try s.historicalRoots();
-        const len = try roots.length();
-        if (len == 0) return error.EmptyHistoricalRoots;
-        var last = try roots.get(len - 1);
-        try last.toValue(allocator, &era_root);
+        const roots_count = try roots.length();
+        if (era_number <= roots_count) {
+            var root = try roots.get(era_number - 1);
+            try root.toValue(allocator, &era_root);
+        } else {
+            var summaries = try s.historicalSummaries();
+            const index = era_number - 1 - roots_count;
+            if (index >= try summaries.length()) return error.MissingHistoricalSummary;
+            var summary = try summaries.get(index);
+            era_root = (try summary.hashTreeRoot()).*;
+        }
     }
 
-    _ = try std.fmt.bufPrint(&short_era_root, "{x}", .{era_root[0..4]});
+    _ = try std.mem.print(&short_era_root, "{x}", .{era_root[0..4]});
     return short_era_root;
 }
 

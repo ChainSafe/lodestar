@@ -55,16 +55,26 @@ pub fn processBlock(
     external_data: BlockExternalData,
     opts: ProcessBlockOpts,
 ) !void {
+    const diag = opts.diagnostics;
+    if (diag) |d| d.* = .{};
+    var step: []const u8 = "processParentExecutionPayload";
+    errdefer Diagnostics.fallback(
+        diag,
+        "operation={s} fork={s} slot={d} proposer_index={d}",
+        .{ step, @tagName(fork), block.slot(), block.proposerIndex() },
+    );
     var operation_opts = opts;
     if (comptime fork.gte(.gloas)) {
         operation_opts.parent_slot = try state.latestBlockHeaderSlot();
-        try processParentExecutionPayload(fork, allocator, io, config, epoch_cache, state, block);
+        try processParentExecutionPayload(fork, allocator, io, config, epoch_cache, state, block, diag);
     }
 
     // Build slashings cache against the *current* latest_block_header slot (pre-header update).
+    step = "buildSlashingsCache";
     try buildSlashingsCacheIfNeeded(allocator, state, slashings_cache);
     var timer = time.start(io);
-    try processBlockHeader(fork, epoch_cache, state, block_type, block);
+    step = "processBlockHeader";
+    try processBlockHeader(fork, epoch_cache, state, block_type, block, diag);
     try metrics.state_transition.process_block_step.observe(
         .{ .step = .processBlockHeader },
         time.durationSeconds(time.since(io, timer)),
@@ -85,18 +95,21 @@ pub fn processBlock(
                 timer = time.start(io);
                 var withdrawals_buf: [preset.MAX_WITHDRAWALS_PER_PAYLOAD]types.capella.Withdrawal.Type = undefined;
                 var withdrawals_result = WithdrawalsResult{ .withdrawals = Withdrawals.initBuffer(&withdrawals_buf) };
+                step = "getExpectedWithdrawals";
                 try getExpectedWithdrawals(
                     fork,
                     epoch_cache,
                     state,
                     &withdrawals_result,
+                    diag,
                 );
 
+                step = "processWithdrawals";
                 const payload_withdrawals_root = switch (block_type) {
                     .full => blk: {
                         const actual_withdrawals = block.body().executionPayload().inner.withdrawals;
                         if (withdrawals_result.withdrawals.items.len != actual_withdrawals.items.len) {
-                            return diagnostics.withdrawalsLengthMismatch(
+                            try diagnostics.withdrawalsLengthMismatch(
                                 opts.diagnostics,
                                 withdrawals_result.withdrawals.items.len,
                                 actual_withdrawals.items.len,
@@ -116,6 +129,7 @@ pub fn processBlock(
             }
 
             timer = time.start(io);
+            step = "processExecutionPayload";
             try processExecutionPayload(
                 fork,
                 allocator,
@@ -125,6 +139,7 @@ pub fn processBlock(
                 block_type,
                 body,
                 external_data,
+                diag,
             );
             try metrics.state_transition.process_block_step.observe(
                 .{ .step = .processExecutionPayload },
@@ -134,28 +149,33 @@ pub fn processBlock(
     }
 
     if (comptime fork.gte(.gloas)) {
+        step = "processWithdrawals";
         if (try isParentBlockFull(fork, state)) {
             var withdrawals_buf: [preset.MAX_WITHDRAWALS_PER_PAYLOAD]types.capella.Withdrawal.Type = undefined;
             var result = WithdrawalsResult{ .withdrawals = Withdrawals.initBuffer(&withdrawals_buf) };
-            try gloas_withdrawals.getExpectedWithdrawals(fork, epoch_cache, state, &result);
-            try gloas_withdrawals.processWithdrawals(fork, state, &result);
+            try gloas_withdrawals.getExpectedWithdrawals(fork, epoch_cache, state, &result, diag);
+            try gloas_withdrawals.processWithdrawals(fork, state, &result, diag);
         }
-        try processExecutionPayloadBid(fork, allocator, config, epoch_cache, state, &body.inner.signed_execution_payload_bid, opts.verify_signature);
+        step = "processExecutionPayloadBid";
+        try processExecutionPayloadBid(fork, allocator, config, epoch_cache, state, &body.inner.signed_execution_payload_bid, opts.verify_signature, diag);
     }
 
     timer = time.start(io);
-    try processRandao(fork, io, config, epoch_cache, state, block_type, body, block.proposerIndex(), opts.verify_signature);
+    step = "processRandao";
+    try processRandao(fork, io, config, epoch_cache, state, block_type, body, block.proposerIndex(), opts.verify_signature, diag);
     try metrics.state_transition.process_block_step.observe(
         .{ .step = .processRandao },
         time.durationSeconds(time.since(io, timer)),
     );
     timer = time.start(io);
+    step = "processEth1Data";
     if (comptime fork.lt(.heze)) try processEth1Data(fork, state, body.eth1Data());
     try metrics.state_transition.process_block_step.observe(
         .{ .step = .processEth1Data },
         time.durationSeconds(time.since(io, timer)),
     );
     timer = time.start(io);
+    step = "processOperations";
     try processOperations(fork, allocator, io, config, epoch_cache, state, proposer_rewards, slashings_cache, block_type, body, operation_opts);
     try metrics.state_transition.process_block_step.observe(
         .{ .step = .processOperations },
@@ -163,6 +183,7 @@ pub fn processBlock(
     );
     if (comptime fork.gte(.altair)) {
         timer = time.start(io);
+        step = "processSyncAggregate";
         try processSyncAggregate(
             fork,
             io,
@@ -172,6 +193,7 @@ pub fn processBlock(
             proposer_rewards,
             body.syncAggregate(),
             opts.verify_signature,
+            diag,
         );
         try metrics.state_transition.process_block_step.observe(
             .{ .step = .processSyncAggregate },
@@ -181,7 +203,8 @@ pub fn processBlock(
 
     if (comptime fork.gte(.deneb)) {
         timer = time.start(io);
-        try processBlobKzgCommitments(external_data);
+        step = "processBlobKzgCommitments";
+        try processBlobKzgCommitments(external_data, diag);
         try metrics.state_transition.process_block_step.observe(
             .{ .step = .processBlobKzgCommitments },
             time.durationSeconds(time.since(io, timer)),
@@ -189,7 +212,12 @@ pub fn processBlock(
         // Only throw PreData so beacon can also sync/process blocks optimistically
         // and let forkChoice handle it
         if (external_data.data_availability_status == .pre_data) {
-            return error.DataAvailabilityPreData;
+            try Diagnostics.fail(
+                diag,
+                error.DataAvailabilityPreData,
+                "fork={s} slot={d} data_availability_status={s}",
+                .{ @tagName(fork), block.slot(), @tagName(external_data.data_availability_status) },
+            );
         }
     }
 }

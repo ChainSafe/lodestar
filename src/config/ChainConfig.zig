@@ -45,10 +45,6 @@ GLOAS_FORK_EPOCH: u64,
 // HEZE
 HEZE_FORK_VERSION: [4]u8,
 HEZE_FORK_EPOCH: u64,
-INCLUSION_LIST_DUE_BPS: u64,
-MAX_REQUEST_INCLUSION_LIST: u64,
-MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS: u64,
-MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST: u64,
 
 // Time parameters
 SECONDS_PER_SLOT: u64,
@@ -72,6 +68,7 @@ MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA: u64,
 PROPOSER_SCORE_BOOST: u64,
 REORG_HEAD_WEIGHT_THRESHOLD: u64,
 REORG_PARENT_WEIGHT_THRESHOLD: u64,
+CONFIRMATION_BYZANTINE_THRESHOLD: u64,
 REORG_MAX_EPOCHS_SINCE_FINALIZATION: u64,
 PROPOSER_REORG_CUTOFF_BPS: u64,
 
@@ -146,9 +143,9 @@ pub const OptionalChainConfig = Optional(ChainConfig);
 /// Otherwise the original value is kept. Precedence is always given to `overrides`.
 pub fn merge(config: *const ChainConfig, overrides: OptionalChainConfig) ChainConfig {
     var merged = config.*;
-    inline for (std.meta.fields(@TypeOf(overrides))) |field| {
-        if (@field(overrides, field.name)) |value| {
-            @field(merged, field.name) = value;
+    inline for (@typeInfo(@TypeOf(overrides)).@"struct".field_names) |field| {
+        if (@field(overrides, field)) |value| {
+            @field(merged, field) = value;
         }
     }
     return merged;
@@ -160,13 +157,13 @@ fn Optional(comptime T: type) type {
     if (type_info != .@"struct") {
         @compileError("Optional can only be used with struct types");
     }
-    const t_fields = type_info.@"struct".fields;
+    const t_fields = type_info.@"struct".field_names;
     var names: [t_fields.len][:0]const u8 = undefined;
     var types: [t_fields.len]type = undefined;
-    var attrs: [t_fields.len]std.builtin.Type.StructField.Attributes = undefined;
+    var attrs: [t_fields.len]std.lang.Type.Struct.FieldAttributes = undefined;
     inline for (t_fields, 0..) |field, i| {
-        const optional_type = ?field.type;
-        names[i] = field.name;
+        const optional_type = ?type_info.@"struct".field_types[i];
+        names[i] = field;
         types[i] = optional_type;
         attrs[i] = .{
             .default_value_ptr = &@as(optional_type, null),

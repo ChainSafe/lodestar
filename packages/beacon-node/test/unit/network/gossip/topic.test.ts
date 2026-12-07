@@ -10,8 +10,6 @@ import {
   MAX_ATTESTER_SLASHING_SIZE,
   MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE,
   MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE,
-  MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE,
-  MAX_SIGNED_INCLUSION_LIST_SIZE,
   SLOTS_PER_EPOCH,
   ZERO_HASH,
 } from "@lodestar/params";
@@ -199,16 +197,6 @@ describe("network / gossip / topic", () => {
         topicStr: "/eth2/a41d57bd/proposer_preferences/ssz_snappy",
       },
     ],
-    [GossipType.inclusion_list]: [
-      {
-        topic: {
-          type: GossipType.inclusion_list,
-          boundary: {fork: ForkName.heze, epoch: config.HEZE_FORK_EPOCH},
-          encoding,
-        },
-        topicStr: "/eth2/29065f35/inclusion_list/ssz_snappy",
-      },
-    ],
   };
 
   for (const topics of Object.values(testCases)) {
@@ -386,21 +374,6 @@ describe("network / gossip / topic", () => {
         `epoch ${epoch}`
       ).toThrow(`ssz_snappy decoded data length ${serialized.length + 1}`);
     }
-  });
-
-  it("should use the Heze bid size limit post-Heze", () => {
-    const boundary = {fork: ForkName.heze, epoch: config.HEZE_FORK_EPOCH};
-
-    expect(getMaxSize({type: GossipType.execution_payload_bid, boundary, encoding})).toBe(
-      MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE
-    );
-  });
-
-  it("should bound inclusion lists by the preset signed inclusion list size", () => {
-    const boundary = {fork: ForkName.heze, epoch: config.HEZE_FORK_EPOCH};
-
-    const topic = {type: GossipType.inclusion_list, boundary, encoding} as const;
-    expect(getGossipSSZMaxSize(topic, config, getGossipSSZType(topic))).toBe(MAX_SIGNED_INCLUSION_LIST_SIZE);
   });
 
   it("should cap Gloas progressive gossip objects at or below their theoretical SSZ max", () => {
