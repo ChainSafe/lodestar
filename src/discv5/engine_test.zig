@@ -622,7 +622,7 @@ test "alternate session read key authenticates without spoofable admission credi
 
 test "engine derives challenge storage from quotas and lifetime within the configured ceiling" {
     const key = try keyPair(0x11);
-    const record = try enr.Record.create(&key, 1, loopback(1, 9_001));
+    const record = try enr.Record.initTrusted(&key, 1, loopback(1, 9_001));
     for ([_]struct { config: Engine.Config, expected: usize }{
         .{ .config = .{}, .expected = 40 },
         .{ .config = .{ .challenge_timeout_ms = 1_001 }, .expected = 41 },
@@ -699,7 +699,7 @@ test "NODES keeps the records verified before record credit ran out" {
     defer pair.deinit();
     test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
     test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
-    const other = try enr.Record.create(&try keyPair(0x33), 1, loopback(3, 9_003));
+    const other = try enr.Record.initTrusted(&try keyPair(0x33), 1, loopback(3, 9_003));
     const distance = types.logDistance(&pair.record_b.node_id, &other.node_id);
     const request: message.Message = .{ .find_node = .{ .request_id = try .init(&.{1}), .distances = &.{ 0, distance } } };
     _ = try pair.node_a.startCall(&pair.a_to_b, pair.peerB(), &pair.record_b, &request, 1, &sealEntropy(0x20));
@@ -766,7 +766,7 @@ test "WHOAREYOU recovery with an existing session still requires response admiss
 
 test "engine construction releases all allocations on partial failure" {
     const key = try keyPair(0x11);
-    const record = try enr.Record.create(&key, 1, loopback(1, 9_001));
+    const record = try enr.Record.initTrusted(&key, 1, loopback(1, 9_001));
     const Construction = struct {
         fn run(allocator: std.mem.Allocator, local_key: *const crypto.KeyPair, local_record: *const enr.Record) !void {
             var engine: Engine = undefined;
@@ -857,8 +857,8 @@ const Pair = struct {
         self.address_b = loopback(2, 9_002);
         const key_a = try keyPair(0x11);
         const key_b = try keyPair(0x22);
-        self.record_a = try enr.Record.create(&key_a, 1, self.address_a);
-        self.record_b = try enr.Record.create(&key_b, 1, self.address_b);
+        self.record_a = try enr.Record.initTrusted(&key_a, 1, self.address_a);
+        self.record_b = try enr.Record.initTrusted(&key_b, 1, self.address_b);
         try self.node_a.init(std.testing.allocator, key_a, self.record_a, engineConfig());
         errdefer self.node_a.deinit(std.testing.allocator);
         try self.node_b.init(std.testing.allocator, key_b, self.record_b, engineConfig());
@@ -1037,7 +1037,7 @@ const Pair = struct {
 test "engine rejects a local record owned by another key" {
     const key_a = try keyPair(0x11);
     const key_b = try keyPair(0x22);
-    const record_b = try enr.Record.create(&key_b, 1, loopback(2, 9_002));
+    const record_b = try enr.Record.initTrusted(&key_b, 1, loopback(2, 9_002));
     var invalid: TestEngine = undefined;
     try std.testing.expectError(
         error.InvalidLocalRecord,
@@ -1047,12 +1047,12 @@ test "engine rejects a local record owned by another key" {
 
 test "cold oversized requests fail before transmission" {
     const key = try keyPair(0x11);
-    const local_record = try enr.Record.create(&key, 1, loopback(1, 9_001));
+    const local_record = try enr.Record.initTrusted(&key, 1, loopback(1, 9_001));
     var node: TestEngine = undefined;
     try node.init(std.testing.allocator, key, local_record, engineConfig());
     defer node.deinit(std.testing.allocator);
     const remote_key = try keyPair(0x22);
-    const remote_record = try enr.Record.create(&remote_key, 1, loopback(2, 9_002));
+    const remote_record = try enr.Record.initTrusted(&remote_key, 1, loopback(2, 9_002));
     const peer = types.Endpoint{
         .node_id = remote_record.node_id,
         .address = loopback(2, 9_002),
@@ -1095,7 +1095,7 @@ test "cold oversized requests fail before transmission" {
 
 test "engine configuration rejects zero retention windows" {
     const key = try keyPair(0x11);
-    const local_record = try enr.Record.create(&key, 1, loopback(1, 9_001));
+    const local_record = try enr.Record.initTrusted(&key, 1, loopback(1, 9_001));
     var node: TestEngine = undefined;
     var config = engineConfig();
     config.challenge_timeout_ms = 0;
@@ -1230,7 +1230,7 @@ test "NODES excludes irrelevant identities before signature verification" {
             var count: usize = 0;
             for (3..255) |scalar| {
                 const key = try keyPair(@intCast(scalar));
-                const record = try enr.Record.create(&key, 1, loopback(@intCast(scalar), 9000));
+                const record = try enr.Record.initTrusted(&key, 1, loopback(@intCast(scalar), 9000));
                 if (types.logDistance(&pair.record_b.node_id, &record.node_id) != distance) continue;
                 records[count] = record;
                 count += 1;
@@ -1322,7 +1322,7 @@ test "WHOAREYOU requests the ENR sequence of the stored routing entry" {
     var pair: Pair = undefined;
     try pair.init();
     defer pair.deinit();
-    const stored = try enr.Record.create(&try keyPair(0x11), 7, pair.address_a);
+    const stored = try enr.Record.initTrusted(&try keyPair(0x11), 7, pair.address_a);
     const peer_a = pair.peerA();
     try std.testing.expect(try pair.node_b.routing.addKnown(&peer_a, &stored));
     const ping = pair.ping(1);
@@ -1341,7 +1341,7 @@ test "an authenticated request from a peer's other listed address keeps its entr
     const key_b = try keyPair(0x22);
     const public_a = crypto.compressedPublicKey(&key_a);
     const other_a = test_support.address6(.{ 0x20, 1, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1}, 9_003);
-    pair.record_a = try enr.Record.createFields(&key_a, 1, &.{
+    pair.record_a = try enr.Record.initFieldsTrusted(&key_a, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &pair.address_a.ip4.octets } },
         .{ .key = "ip6", .value = .{ .bytes = &other_a.ip6.octets } },
@@ -1349,7 +1349,7 @@ test "an authenticated request from a peer's other listed address keeps its entr
         .{ .key = "udp", .value = .{ .uint = 9_001 } },
         .{ .key = "udp6", .value = .{ .uint = 9_003 } },
     });
-    pair.record_b = try enr.Record.create(&key_b, 1, pair.address_b);
+    pair.record_b = try enr.Record.initTrusted(&key_b, 1, pair.address_b);
     try pair.node_a.init(std.testing.allocator, key_a, pair.record_a, engineConfig());
     defer pair.node_a.deinit(std.testing.allocator);
     try pair.node_b.init(std.testing.allocator, key_b, pair.record_b, engineConfig());

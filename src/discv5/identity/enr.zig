@@ -23,7 +23,7 @@ pub const Field = struct {
 };
 
 /// An immutable authenticated ENR. Construct with init/initText for hostile bytes, or
-/// create/createFields for local signing. Trusted callers must preserve bytes and cached fields
+/// initTrusted/initFieldsTrusted for local signing. Trusted callers must preserve bytes and cached fields
 /// together; a copied Record retains the same contract. Authentication does not imply reachability.
 pub const Record = struct {
     bytes: [constants.enr_size_max]u8,
@@ -36,7 +36,7 @@ pub const Record = struct {
     udp: ?u16,
     udp6: ?u16,
 
-    pub fn create(
+    pub fn initTrusted(
         key_pair: *const crypto.KeyPair,
         sequence: u64,
         endpoint_value: types.Address,
@@ -63,7 +63,7 @@ pub const Record = struct {
     }
 
     /// Borrows a complete sorted field list, including id and secp256k1, for this call.
-    pub fn createFields(key_pair: *const crypto.KeyPair, sequence: u64, fields: []const Field) Error!Record {
+    pub fn initFieldsTrusted(key_pair: *const crypto.KeyPair, sequence: u64, fields: []const Field) Error!Record {
         if (fields.len > field_pairs_max) return error.TooManyFields;
         var content_buffer: [constants.enr_size_max]u8 = undefined;
         var content_writer = rlp.Writer.init(&content_buffer);

@@ -213,7 +213,7 @@ pub fn main(init: std.process.Init) !void {
     defer if (sockets_owned) sockets.close(io);
     const local = sockets.localAddresses();
     const record = if (local[0] != null and local[1] != null)
-        try enr.Record.createFields(&key, 1, &.{
+        try enr.Record.initFieldsTrusted(&key, 1, &.{
             .{ .key = "id", .value = .{ .bytes = "v4" } },
             .{ .key = "ip", .value = .{ .bytes = &local[0].?.ip4.octets } },
             .{ .key = "ip6", .value = .{ .bytes = &local[1].?.ip6.octets } },
@@ -222,7 +222,7 @@ pub fn main(init: std.process.Init) !void {
             .{ .key = "udp6", .value = .{ .uint = local[1].?.ip6.port } },
         })
     else
-        try enr.Record.create(&key, 1, sockets.localAddress());
+        try enr.Record.initTrusted(&key, 1, sockets.localAddress());
 
     const node = try init.arena.allocator().create(Node);
     try node.transport.init(init.gpa, sockets, key, record, .{});
