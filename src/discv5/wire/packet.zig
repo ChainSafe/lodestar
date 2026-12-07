@@ -1,4 +1,6 @@
-//! The packet codec handles header masking, the three packet forms, and AES-GCM sealing.
+//! The packet codec handles header masking, the ordinary message, WHOAREYOU and handshake packet
+//! forms, and AES-GCM sealing, following the discv5 wire spec:
+//! https://github.com/ethereum/devp2p/blob/master/discv5/discv5-wire.md#packet-encoding
 //! Decoding checks structure only and never proves who sent a packet.
 
 const std = @import("std");
@@ -49,19 +51,26 @@ pub const Form = union(Flag) {
 };
 
 pub const Packet = struct {
-    masking_iv: [constants.masking_iv_size]u8,
-    header: []const u8,
+    /// The masking IV followed by the unmasked header, as AES-GCM authenticates them.
+    associated_data: []const u8,
     static_header: StaticHeader,
     ciphertext: []const u8,
     form: Form,
+
+    pub fn maskingIv(self: *const Packet) *const [constants.masking_iv_size]u8 {
+        return self.associated_data[0..constants.masking_iv_size];
+    }
+
+    pub fn header(self: *const Packet) []const u8 {
+        return self.associated_data[constants.masking_iv_size..];
+    }
 };
 
 pub const DecodeScratch = struct {
-    header: [constants.header_size_max]u8 = undefined,
+    associated_data: [constants.associated_data_size_max]u8 = undefined,
 };
 
 pub const DecryptScratch = struct {
-    associated_data: [constants.associated_data_size_max]u8 = undefined,
     plaintext: [constants.ordinary_plaintext_size_max]u8 = undefined,
 };
 
@@ -106,14 +115,13 @@ pub fn decode(
     scratch: *DecodeScratch,
 ) Error!Packet {
     try validatePacketSize(raw.len);
-    const masking_iv = raw[0..constants.masking_iv_size].*;
-    var static_header_bytes: [constants.static_header_size]u8 = undefined;
-    @memcpy(
-        &static_header_bytes,
-        raw[constants.masking_iv_size..][0..constants.static_header_size],
-    );
-    aesCtr(recipient_id[0..constants.masking_iv_size], &masking_iv, &static_header_bytes);
-    const static_header = try parseStaticHeader(&static_header_bytes);
+    const masking_key = recipient_id[0..constants.masking_iv_size];
+    const masking_iv = raw[0..constants.masking_iv_size];
+    const static_end = constants.masking_iv_size + constants.static_header_size;
+    @memcpy(scratch.associated_data[0..static_end], raw[0..static_end]);
+    const static_header_bytes = scratch.associated_data[constants.masking_iv_size..static_end];
+    aesCtr(masking_key, masking_iv, static_header_bytes);
+    const static_header = try parseStaticHeader(static_header_bytes);
     const header_size = std.math.add(
         usize,
         constants.static_header_size,
@@ -123,16 +131,16 @@ pub fn decode(
     const message_offset = constants.masking_iv_size + header_size;
     if (message_offset > raw.len) return error.InvalidPacket;
 
-    const header = &scratch.header;
-    @memcpy(header[0..header_size], raw[constants.masking_iv_size..message_offset]);
-    aesCtr(recipient_id[0..constants.masking_iv_size], &masking_iv, header[0..header_size]);
-    const authdata = header[constants.static_header_size..header_size];
+    // CTR cannot resume inside a block, so the whole header is unmasked again from its start.
+    const header = scratch.associated_data[constants.masking_iv_size..message_offset];
+    @memcpy(header, raw[constants.masking_iv_size..message_offset]);
+    aesCtr(masking_key, masking_iv, header);
+    const authdata = header[constants.static_header_size..];
     const ciphertext = raw[message_offset..];
     try validateForm(static_header.flag, authdata, ciphertext.len, raw.len);
 
     return .{
-        .masking_iv = masking_iv,
-        .header = scratch.header[0..header_size],
+        .associated_data = scratch.associated_data[0..message_offset],
         .static_header = static_header,
         .ciphertext = ciphertext,
         .form = parseForm(static_header.flag, authdata),
@@ -150,12 +158,6 @@ pub fn decrypt(
     if (packet.ciphertext.len < constants.gcm_tag_size) return error.DecryptionFailed;
     const plaintext_length = packet.ciphertext.len - constants.gcm_tag_size;
     if (plaintext_length > constants.ordinary_plaintext_size_max) return error.InvalidPacket;
-    const associated_data_length = constants.masking_iv_size + packet.header.len;
-    if (associated_data_length > scratch.associated_data.len) return error.InvalidPacket;
-
-    const associated_data = scratch.associated_data[0..associated_data_length];
-    @memcpy(associated_data[0..constants.masking_iv_size], &packet.masking_iv);
-    @memcpy(associated_data[constants.masking_iv_size..], packet.header);
     const ciphertext = packet.ciphertext[0..plaintext_length];
     const tag = packet.ciphertext[plaintext_length..][0..constants.gcm_tag_size].*;
     const plaintext = scratch.plaintext[0..plaintext_length];
@@ -164,7 +166,7 @@ pub fn decrypt(
         plaintext,
         ciphertext,
         tag,
-        associated_data,
+        packet.associated_data,
         packet.static_header.nonce,
         read_key.*,
     ) catch return error.DecryptionFailed;
@@ -182,7 +184,6 @@ pub fn ordinaryPacketLength(plaintext_length: usize) Error!usize {
 }
 
 pub fn encodeHandshake(out: []u8, args: HandshakeArgs) Error![]u8 {
-    try validateHandshakeAuthdata(args.authdata);
     return encodeMessage(out, .handshake, args.authdata, args.packet);
 }
 
@@ -206,7 +207,6 @@ pub fn encodeWhoareyou(
         args.enr_sequence,
         .big,
     );
-    try validateForm(.whoareyou, &authdata, 0, constants.whoareyou_packet_size);
     if (out.len < constants.whoareyou_packet_size) return error.BufferTooSmall;
     const encoded = out[0..constants.whoareyou_packet_size];
     @memcpy(encoded[0..constants.masking_iv_size], args.masking_iv);
@@ -351,7 +351,7 @@ fn validateHandshakeAuthdata(authdata: []const u8) Error!void {
 
 fn parseForm(flag: Flag, authdata: []const u8) Form {
     return switch (flag) {
-        .message => .{ .message = .{ .source_id = authdata[0..32].* } },
+        .message => .{ .message = .{ .source_id = authdata[0..constants.node_id_size].* } },
         .whoareyou => .{ .whoareyou = .{
             .id_nonce = authdata[0..constants.id_nonce_size].*,
             .enr_sequence = std.mem.readInt(

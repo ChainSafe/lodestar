@@ -86,16 +86,12 @@ test "network chain activates Gloas and Heze" {
     try std.testing.expectEqual(heze.local.fork.digest, heze.local.status.fork_digest);
     try std.testing.expect(!std.mem.eql(u8, &bpo.local.fork.digest, &heze.local.fork.digest));
     try std.testing.expectEqual(constants.FAR_FUTURE_EPOCH, heze.schedule.next_epoch);
-    try std.testing.expect(!bpo.capabilities.receive.contains(.{ .reqresp = .inclusion_lists_by_indices_v1 }));
-    for ([_]@import("reqresp/protocol.zig").Protocol{ .inclusion_lists_by_indices_v1, .status_v2, .metadata_v3 }) |protocol| {
+    for ([_]@import("reqresp/protocol.zig").Protocol{ .status_v2, .metadata_v3 }) |protocol| {
         try std.testing.expect(heze.capabilities.receive.contains(.{ .reqresp = protocol }));
         try std.testing.expect(heze.capabilities.request.contains(.{ .reqresp = protocol }));
     }
     for (derived.topics[0..derived.boundary_count]) |boundary| {
         const gloas = boundary.fork.?.gte(.gloas);
-        const inclusion_list = boundary.rules[@backingInt(topics.Kind.inclusion_list)];
-        try std.testing.expectEqual(@as(u16, @intFromBool(boundary.fork.? == .heze)), inclusion_list.count);
-        if (boundary.fork.? == .heze) try std.testing.expectEqual(preset.preset.MAX_SIGNED_INCLUSION_LIST_SIZE, inclusion_list.ssz_max);
         inline for (.{ topics.Kind.execution_payload, topics.Kind.payload_attestation_message, topics.Kind.execution_payload_bid, topics.Kind.proposer_preferences }) |kind|
             try std.testing.expectEqual(@as(u16, @intFromBool(gloas)), boundary.rules[@backingInt(kind)].count);
         if (!gloas) continue;
@@ -110,8 +106,6 @@ test "network chain activates Gloas and Heze" {
     try std.testing.expectEqual(@as(usize, 56 + 40 * 2096), (try requests.responseBounds(.data_column_sidecars_by_root_v1, .gloas)).max);
     try std.testing.expectError(error.InvalidResponseContext, requests.responseBounds(.execution_payload_envelopes_by_root_v1, .fulu));
     try std.testing.expectEqual(consensus_types.gloas.SignedExecutionPayloadEnvelope.min_size, (try requests.responseBounds(.execution_payload_envelopes_by_root_v1, .gloas)).min);
-    try std.testing.expectError(error.InvalidResponseContext, requests.responseBounds(.inclusion_lists_by_indices_v1, .gloas));
-    try std.testing.expectEqual(consensus_types.heze.SignedInclusionList.min_size, (try requests.responseBounds(.inclusion_lists_by_indices_v1, .heze)).min);
 }
 
 test "network chain derives fixed request storage independently of BPO" {

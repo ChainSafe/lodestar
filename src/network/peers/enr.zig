@@ -49,7 +49,7 @@ pub fn decode(record: *const Record, context: *const types.ForkContext) Error!Ca
         .node_id = record.node_id,
         .hints = .{
             .sequence = record.sequence,
-            .record_hash = try record.contentHash(),
+            .record_hash = record.contentHash(),
             .fork = .{ .digest = eth2[0..4].*, .next_version = eth2[4..8].*, .next_epoch = std.mem.readInt(u64, eth2[8..16], .little) },
             .next_fork_digest = try fixed(record, "nfd", 4),
             .attnets = try fixed(record, "attnets", 8),
@@ -128,7 +128,7 @@ pub fn build(key: *const d.identity.crypto.KeyPair, sequence: u64, local: *const
     if (local.syncnets) |*value| append(&fields, &count, "syncnets", .{ .bytes = std.mem.asBytes(value) });
     if (local.udp) |value| append(&fields, &count, "udp", .{ .uint = value });
     if (local.udp6) |value| append(&fields, &count, "udp6", .{ .uint = value });
-    const record = try Record.createFields(key, sequence, fields[0..count]);
+    const record = try Record.initFieldsTrusted(key, sequence, fields[0..count]);
     _ = try decode(&record, context);
     return record;
 }

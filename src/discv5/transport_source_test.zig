@@ -28,7 +28,7 @@ const Nodes = struct {
         errdefer for (self.transports[0..started]) |*transport| transport.engine.deinit(std.testing.allocator);
         for (&self.transports, &self.records, advertised, [2]u8{ 0x11, 0x22 }) |*transport, *record, last, seed| {
             const key = try test_support.keyPair(seed);
-            record.* = try enr.Record.create(&key, 1, loopback(last, transport.localAddress().port()));
+            record.* = try enr.Record.initTrusted(&key, 1, loopback(last, transport.localAddress().port()));
             try transport.init(std.testing.allocator, transport.sockets, key, record.*, .{
                 .session_capacity = 4,
                 .challenge_capacity = 4,
