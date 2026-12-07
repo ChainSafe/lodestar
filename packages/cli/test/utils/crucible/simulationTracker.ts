@@ -6,6 +6,7 @@ import {routes} from "@lodestar/api/beacon";
 import {ChainForkConfig} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
 import {Epoch, Slot} from "@lodestar/types";
+import {isErrorAborted} from "@lodestar/utils";
 import {isNullish} from "../../utils.js";
 import {defaultAssertions} from "./assertions/defaults/index.js";
 import {EpochClock} from "./epochClock.js";
@@ -82,10 +83,15 @@ export class SimulationTracker {
   private lastSeenSlot: Map<NodeId, Slot> = new Map();
   private slotCapture: Map<Slot, NodeId[]> = new Map();
   private signal: AbortSignal;
+  private abortController = new AbortController();
+  private inFlightEvents = new Set<Promise<void>>();
   private nodes: NodePair[];
   private clock: EpochClock;
   private forkConfig: ChainForkConfig;
   private running = false;
+  private readonly onParentAbort = (): void => {
+    this.abortController.abort();
+  };
 
   private errors: AssertionError[] = [];
   private stores: Stores;
@@ -93,6 +99,11 @@ export class SimulationTracker {
   private assertionIdsMap: Record<string, boolean> = {};
   private constructor({signal, nodes, clock, config, logger, logsDir}: SimulationTrackerInitOptions) {
     this.signal = signal;
+    if (this.signal.aborted) {
+      this.abortController.abort();
+    } else {
+      this.signal.addEventListener("abort", this.onParentAbort, {once: true});
+    }
     this.nodes = nodes;
     this.clock = clock;
     this.forkConfig = config;
@@ -181,8 +192,16 @@ export class SimulationTracker {
     });
   }
 
+  private get isStopped(): boolean {
+    return !this.running || this.abortController.signal.aborted;
+  }
+
   async stop(opts: {dumpStores: boolean}): Promise<void> {
     this.running = false;
+    this.abortController.abort();
+    this.signal.removeEventListener("abort", this.onParentAbort);
+
+    await Promise.allSettled(this.inFlightEvents);
 
     if (opts.dumpStores) {
       if (!(await pathExists(path.join(this.logsDir, "data"))))
@@ -209,11 +228,19 @@ export class SimulationTracker {
   }
 
   async clockLoop(slot: number): Promise<void> {
-    while (this.running && !this.signal.aborted) {
-      // Wait for 2/3 of the slot to consider it missed
-      await this.clock.waitForStartOfSlot(slot + 2 / 3, slot > 0).catch((e) => {
-        this.logger.error("error on waitForStartOfSlot", e);
-      });
+    while (!this.isStopped) {
+      try {
+        // Wait for 2/3 of the slot to consider it missed
+        await this.clock.waitForStartOfSlot(slot + 2 / 3, slot > 0);
+      } catch (e) {
+        if (this.isStopped || isErrorAborted(e)) {
+          return;
+        }
+        this.logger.error("error on waitForStartOfSlot", {}, e as Error);
+      }
+      if (this.isStopped) {
+        return;
+      }
       this.reporter.progress(slot);
       slot++;
     }
@@ -278,6 +305,9 @@ export class SimulationTracker {
     event: routes.events.EventData[routes.events.EventType.block],
     node: NodePair
   ): Promise<void> {
+    if (this.isStopped) {
+      return;
+    }
     const slot = event.slot;
     const epoch = this.clock.getEpochForSlot(slot);
     const lastSeenSlot = this.lastSeenSlot.get(node.beacon.id);
@@ -291,7 +321,13 @@ export class SimulationTracker {
     }
 
     await this.processCapture({slot, epoch}, node);
+    if (this.isStopped) {
+      return;
+    }
     await this.processAssert({slot, epoch});
+    if (this.isStopped) {
+      return;
+    }
 
     this.emit(node, SimulationTrackerEvent.Slot, {slot});
   }
@@ -316,7 +352,10 @@ export class SimulationTracker {
     // It is observed that sometimes block is received on the node event stream
     // But the http-api does not respond with the block
     // This is a workaround to fetch the block with retries
-    const block = await fetchBlock(node, {slot, tries: 2, delay: 250, signal: this.signal});
+    const block = await fetchBlock(node, {slot, tries: 2, delay: 250, signal: this.abortController.signal});
+    if (this.isStopped) {
+      return;
+    }
     if (!block) {
       debug(`block could not be found node=${node.beacon.id} slot=${slot}`);
       // Incase of reorg the block may not be available
@@ -324,6 +363,9 @@ export class SimulationTracker {
     }
 
     for (const assertion of this.assertions) {
+      if (this.isStopped) {
+        return;
+      }
       const match = assertion.match({
         slot,
         epoch,
@@ -350,6 +392,10 @@ export class SimulationTracker {
         dependantStores: getStoresForAssertions(this.stores, [assertion, ...(assertion.dependencies ?? [])]),
       });
 
+      if (this.isStopped) {
+        return;
+      }
+
       if (!isNullish(value)) {
         this.stores[assertion.id][node.beacon.id][slot] = value;
       }
@@ -371,6 +417,9 @@ export class SimulationTracker {
 
     for (const node of this.nodes) {
       for (const assertion of this.assertions) {
+        if (this.isStopped) {
+          return;
+        }
         const match = assertion.match({
           slot,
           epoch,
@@ -431,23 +480,55 @@ export class SimulationTracker {
     signal?: AbortSignal
   ): void {
     debug("event stream initialized for", node.beacon.id);
-    void node.beacon.api.events.eventstream({
-      topics: events,
-      signal: signal ?? this.signal,
-      onEvent: async (event) => {
-        switch (event.type) {
-          case routes.events.EventType.block:
-            debug(`block received node=${node.beacon.id} slot=${event.message.slot}`);
-            await this.processOnBlock(event.message, node);
+    const streamSignal = signal ?? this.abortController.signal;
+    node.beacon.api.events
+      .eventstream({
+        topics: events,
+        signal: streamSignal,
+        onEvent: (event) => {
+          if (this.isStopped || streamSignal.aborted) {
             return;
-          case routes.events.EventType.head:
-            await this.processOnHead(event.message, node);
-            return;
-          case routes.events.EventType.finalizedCheckpoint:
-            this.processOnFinalizedCheckpoint(event.message, node);
-            return;
+          }
+          const task = this.handleEvent(event, node)
+            .catch((e: unknown) => {
+              if (this.isStopped || streamSignal.aborted || isErrorAborted(e)) {
+                debug(`ignoring event error after tracker stop node=${node.beacon.id}`, e);
+                return;
+              }
+              this.logger.error(`Error processing ${event.type} event for ${node.beacon.id}`, {}, e as Error);
+              this.record({
+                assertionId: "tracker",
+                nodeId: node.beacon.id,
+                slot: this.clock.currentSlot,
+                message: (e as Error).message,
+              });
+            })
+            .finally(() => {
+              this.inFlightEvents.delete(task);
+            });
+          this.inFlightEvents.add(task);
+        },
+      })
+      .catch((e: unknown) => {
+        if (this.isStopped || streamSignal.aborted || isErrorAborted(e)) {
+          return;
         }
-      },
-    });
+        this.logger.error(`Error initializing event stream for ${node.beacon.id}`, {}, e as Error);
+      });
+  }
+
+  private async handleEvent(event: routes.events.BeaconEvent, node: NodePair): Promise<void> {
+    switch (event.type) {
+      case routes.events.EventType.block:
+        debug(`block received node=${node.beacon.id} slot=${event.message.slot}`);
+        await this.processOnBlock(event.message, node);
+        return;
+      case routes.events.EventType.head:
+        await this.processOnHead(event.message, node);
+        return;
+      case routes.events.EventType.finalizedCheckpoint:
+        this.processOnFinalizedCheckpoint(event.message, node);
+        return;
+    }
   }
 }

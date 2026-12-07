@@ -74,7 +74,6 @@ export type NetworkArgs = {
   "network.disableFloodPublish"?: boolean;
   "network.rateLimitMultiplier"?: number;
   "network.maxGossipTopicConcurrency"?: number;
-  "network.useWorker"?: boolean;
   "network.maxYoungGenerationSizeMb"?: number;
   "network.targetGroupPeers"?: number;
 };
@@ -242,7 +241,6 @@ export function parseArgs(args: NetworkArgs): IBeaconNodeOptions["network"] {
     mdns: args.mdns,
     rateLimitMultiplier: args["network.rateLimitMultiplier"],
     maxGossipTopicConcurrency: args["network.maxGossipTopicConcurrency"],
-    useWorker: args["network.useWorker"],
     maxYoungGenerationSizeMb: args["network.maxYoungGenerationSizeMb"],
     targetGroupPeers: args["network.targetGroupPeers"] ?? defaultOptions.network.targetGroupPeers,
     directPeers: args.directPeers,
@@ -485,12 +483,6 @@ export const options: CliCommandOptions<NetworkArgs> = {
 
   "network.maxGossipTopicConcurrency": {
     type: "number",
-    hidden: true,
-    group: "network",
-  },
-
-  "network.useWorker": {
-    type: "boolean",
     hidden: true,
     group: "network",
   },

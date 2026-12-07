@@ -6,7 +6,7 @@ import {config as defaultConfig} from "@lodestar/config/default";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {ForkName} from "@lodestar/params";
 import {RootHex, SignedBeaconBlock, gloas, ssz, sszTypesFor} from "@lodestar/types";
-import {toRootHex} from "@lodestar/utils";
+import {defer, toRootHex} from "@lodestar/utils";
 import {BlockInputNoData, BlockInputPreData} from "../../../../src/chain/blocks/blockInput/blockInput.js";
 import {BlockInputSource} from "../../../../src/chain/blocks/blockInput/types.js";
 import {PayloadError, PayloadErrorCode, PayloadErrorType} from "../../../../src/chain/blocks/importExecutionPayload.js";
@@ -15,13 +15,16 @@ import {PayloadEnvelopeInputSource} from "../../../../src/chain/blocks/payloadEn
 import {BlockError, BlockErrorCode} from "../../../../src/chain/errors/blockError.js";
 import {
   BlockGossipError,
+  DataColumnSidecarErrorCode,
   ExecutionPayloadEnvelopeError,
   ExecutionPayloadEnvelopeErrorCode,
   GossipAction,
 } from "../../../../src/chain/errors/index.js";
 import {ChainEvent, ChainEventEmitter, IBeaconChain} from "../../../../src/chain/index.js";
 import {SeenBlockProposers} from "../../../../src/chain/seenCache/seenBlockProposers.js";
+import {SeenDataColumnSidecars} from "../../../../src/chain/seenCache/seenDataColumnSidecars.js";
 import {SeenBlockInput} from "../../../../src/chain/seenCache/seenGossipBlockInput.js";
+import {validateGossipFuluDataColumnSidecar} from "../../../../src/chain/validation/dataColumnSidecar.js";
 import {validateGossipExecutionPayloadEnvelope} from "../../../../src/chain/validation/executionPayloadEnvelope.js";
 import {validateGossipBlock} from "../../../../src/chain/validation/index.js";
 import {validateGossipPayloadAttestationMessage} from "../../../../src/chain/validation/payloadAttestationMessage.js";
@@ -57,6 +60,7 @@ vi.mock("../../../../src/chain/validation/payloadAttestationMessage.js", async (
 vi.mock("../../../../src/chain/validation/dataColumnSidecar.js", async (importActual) => ({
   ...(await importActual<typeof import("../../../../src/chain/validation/dataColumnSidecar.js")>()),
   validateGossipGloasDataColumnSidecar: vi.fn().mockResolvedValue(undefined),
+  validateGossipFuluDataColumnSidecar: vi.fn().mockResolvedValue(undefined),
 }));
 
 describe.each([ForkName.gloas, ForkName.heze] as const)("incomplete payload gossip %s", (fork) => {
@@ -373,6 +377,222 @@ describe.each([ForkName.gloas, ForkName.heze] as const)("incomplete payload goss
   });
 });
 
+describe("fulu data column sidecar gossip", () => {
+  const config = createBeaconConfig(
+    {
+      ...defaultConfig,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: Infinity,
+    },
+    Buffer.alloc(32, 0)
+  );
+
+  beforeEach(() => {
+    vi.mocked(validateGossipFuluDataColumnSidecar).mockClear();
+  });
+
+  function setup() {
+    const logger = testLogger();
+    const chain = {
+      config,
+      clock: new ClockStopped(1),
+      logger,
+      emitter: new ChainEventEmitter(),
+      forkChoice: {hasBlockHex: vi.fn().mockReturnValue(false)},
+      seenBlockInputCache: {
+        get: vi.fn().mockReturnValue(undefined),
+        getByColumn: vi.fn().mockReturnValue({getLogMeta: () => ({})}),
+      },
+      seenDataColumnSidecars: new SeenDataColumnSidecars(),
+      seenBlockProposers: new SeenBlockProposers(),
+      processProposerEquivocation: vi.fn(),
+      bls: {verifySignatureSets: vi.fn().mockResolvedValue(true)},
+    } as unknown as IBeaconChain;
+    const handler = getGossipHandlers(
+      {
+        chain,
+        config,
+        logger,
+        metrics: null,
+        core: {reportPeer: vi.fn()} as unknown as INetworkCore,
+        events: new NetworkEventBus(),
+        aggregatorTracker: {} as AggregatorTracker,
+      },
+      {}
+    )[GossipType.data_column_sidecar] as SequentialGossipHandler<GossipType.data_column_sidecar>;
+
+    const sendColumn = (bodyRootSeed: number, index: number): Promise<void> => {
+      const column = ssz.fulu.DataColumnSidecar.defaultValue();
+      column.index = index;
+      column.signedBlockHeader.message.slot = 1;
+      column.signedBlockHeader.message.proposerIndex = 1;
+      column.signedBlockHeader.message.bodyRoot = Buffer.alloc(32, bodyRootSeed);
+      return handler({
+        gossipData: {serializedData: ssz.fulu.DataColumnSidecar.serialize(column)},
+        topic: {boundary: {fork: ForkName.fulu, epoch: 0}, type: GossipType.data_column_sidecar, subnet: index},
+        peerIdStr: "16Uiu2HAmTestGossipPeer" as PeerIdStr,
+        seenTimestampSec: Date.now() / 1000,
+      });
+    };
+
+    return {chain, sendColumn};
+  }
+
+  it("ignores a sidecar of another block with the same slot, proposer and column index", async () => {
+    const {sendColumn} = setup();
+
+    await sendColumn(1, 0);
+    await expect(sendColumn(2, 0)).rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
+    });
+    expect(validateGossipFuluDataColumnSidecar).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a sidecar of another block validated concurrently after the first one", async () => {
+    const {sendColumn} = setup();
+    const first = defer<void>();
+    const second = defer<void>();
+    vi.mocked(validateGossipFuluDataColumnSidecar)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    const firstResult = sendColumn(1, 0);
+    const secondResult = sendColumn(2, 0);
+    first.resolve();
+    await firstResult;
+    second.resolve();
+    await expect(secondResult).rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
+    });
+    expect(validateGossipFuluDataColumnSidecar).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores the same sidecar again after its block input was pruned", async () => {
+    const {sendColumn} = setup();
+
+    await sendColumn(1, 0);
+    await expect(sendColumn(1, 0)).rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.ALREADY_KNOWN},
+    });
+    expect(validateGossipFuluDataColumnSidecar).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts a sidecar of another block if the first one failed validation", async () => {
+    const {sendColumn} = setup();
+    vi.mocked(validateGossipFuluDataColumnSidecar).mockRejectedValueOnce(Error("invalid sidecar"));
+
+    await expect(sendColumn(1, 0)).rejects.toThrow("invalid sidecar");
+    await sendColumn(2, 0);
+    expect(validateGossipFuluDataColumnSidecar).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores sidecars of a third block with the same slot and proposer before validation", async () => {
+    const {chain, sendColumn} = setup();
+
+    await sendColumn(1, 0);
+    await sendColumn(2, 1);
+    for (const index of [2, 3]) {
+      await expect(sendColumn(3, index), `column ${index}`).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
+      });
+    }
+    expect(validateGossipFuluDataColumnSidecar).toHaveBeenCalledTimes(2);
+    expect(chain.bls.verifySignatureSets).not.toHaveBeenCalled();
+  });
+
+  it("accepts a sidecar of another block for a different column index", async () => {
+    const {sendColumn} = setup();
+
+    await sendColumn(1, 0);
+    await sendColumn(2, 1);
+    expect(validateGossipFuluDataColumnSidecar).toHaveBeenCalledTimes(2);
+  });
+
+  it("produces a proposer slashing from validated sidecars of two blocks with the same slot and proposer", async () => {
+    const {chain, sendColumn} = setup();
+
+    await sendColumn(1, 0);
+    expect(chain.processProposerEquivocation).not.toHaveBeenCalled();
+    await sendColumn(2, 1);
+    expect(chain.processProposerEquivocation).toHaveBeenCalledWith(1, 1);
+  });
+
+  it("verifies the header of a repeated proposal once to produce a proposer slashing", async () => {
+    const {chain, sendColumn} = setup();
+
+    await sendColumn(1, 0);
+    await expect(sendColumn(2, 0), "first repeat").rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
+    });
+    expect(chain.bls.verifySignatureSets, "BLS after first repeat").toHaveBeenCalledTimes(1);
+    expect(chain.processProposerEquivocation).toHaveBeenCalledWith(1, 1);
+
+    await expect(sendColumn(3, 0), "second repeat").rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
+    });
+    expect(chain.bls.verifySignatureSets, "BLS after second repeat").toHaveBeenCalledTimes(1);
+    expect(validateGossipFuluDataColumnSidecar).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a repeated proposal with an invalid header signature without a proposer slashing", async () => {
+    const {chain, sendColumn} = setup();
+    vi.mocked(chain.bls.verifySignatureSets).mockResolvedValueOnce(false);
+
+    await sendColumn(1, 0);
+    await expect(sendColumn(2, 0)).rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
+    });
+    expect(chain.processProposerEquivocation).not.toHaveBeenCalled();
+  });
+
+  it("verifies at most one repeated proposal header per slot and proposer if verification fails", async () => {
+    const {chain, sendColumn} = setup();
+    vi.mocked(chain.bls.verifySignatureSets).mockResolvedValue(false);
+
+    await sendColumn(1, 0);
+    for (const bodyRootSeed of [2, 3, 4]) {
+      await expect(sendColumn(bodyRootSeed, 0), `bodyRootSeed ${bodyRootSeed}`).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
+      });
+    }
+    expect(chain.bls.verifySignatureSets).toHaveBeenCalledTimes(1);
+    expect(chain.processProposerEquivocation).not.toHaveBeenCalled();
+  });
+
+  it("verifies at most one repeated proposal header per slot and proposer while verification is pending", async () => {
+    const {chain, sendColumn} = setup();
+    const verification = defer<boolean>();
+    vi.mocked(chain.bls.verifySignatureSets).mockReturnValueOnce(verification.promise);
+
+    await sendColumn(1, 0);
+    const first = sendColumn(2, 0);
+    await expect(sendColumn(3, 0), "repeat while verification is pending").rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
+    });
+    verification.resolve(true);
+    await expect(first, "repeat being verified").rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.REPEAT_PROPOSAL},
+    });
+    expect(chain.bls.verifySignatureSets).toHaveBeenCalledTimes(1);
+    expect(chain.processProposerEquivocation).toHaveBeenCalledWith(1, 1);
+  });
+});
+
 describe("getGossipHandlers", () => {
   const denebConfig = createBeaconConfig(
     {
@@ -417,11 +637,24 @@ describe("getGossipHandlers", () => {
     expect(core.reportPeer).not.toHaveBeenCalled();
   });
 
+  it.each([BlockErrorCode.DATA_UNAVAILABLE, BlockErrorCode.EXECUTION_ENGINE_ERROR] as const)(
+    "keeps the cached block input of a block with missing data on %s",
+    async (code) => {
+      const {prune} = await runBeaconBlockProcessingError(denebConfig, code, {missingData: true});
+
+      expect(prune).not.toHaveBeenCalled();
+    }
+  );
+
   it("reports the gossip peer when block processing gets a definitive execution INVALID verdict", async () => {
-    const {core, peerIdStr} = await runBeaconBlockProcessingError(denebConfig, BlockErrorCode.EXECUTION_ENGINE_INVALID);
+    const {core, peerIdStr, prune} = await runBeaconBlockProcessingError(
+      denebConfig,
+      BlockErrorCode.EXECUTION_ENGINE_INVALID
+    );
 
     expect(core.reportPeer).toHaveBeenCalledOnce();
     expect(core.reportPeer).toHaveBeenCalledWith(peerIdStr, PeerAction.LowToleranceError, "ExecutionEngineInvalid");
+    expect(prune).toHaveBeenCalledOnce();
   });
 
   it("imports a signature-verified REPEAT_PROPOSAL (equivocating) block into fork choice but keeps IGNORE", async () => {
@@ -455,6 +688,16 @@ describe("getGossipHandlers", () => {
     expect(threw).toBe(true);
   });
 
+  it("does not import a REPEAT_PROPOSAL block whose root was recorded with another signature", async () => {
+    const {processBlock, threw, getByBlock} = await runBeaconBlockRepeatProposal(denebConfig, {
+      recorded: true,
+      recordedSignature: Buffer.alloc(96, 1),
+    });
+    expect(getByBlock).not.toHaveBeenCalled();
+    expect(processBlock).not.toHaveBeenCalled();
+    expect(threw).toBe(true);
+  });
+
   it("does not import a signature-verified REPEAT_PROPOSAL block whose parent is unknown", async () => {
     const {processBlock, threw, getByBlock} = await runBeaconBlockRepeatProposal(denebConfig, {
       recorded: true,
@@ -466,14 +709,30 @@ describe("getGossipHandlers", () => {
     expect(threw).toBe(true);
   });
 
+  it.each([BlockErrorCode.PARENT_BLOCK_UNKNOWN, BlockErrorCode.PARENT_PAYLOAD_UNKNOWN] as const)(
+    "seeds the payload input of a signature-verified gloas block with %s as unvalidated",
+    async (code) => {
+      const {addPayloadInput, threw} = await runBeaconBlockUnknownParent(gloasConfig, code);
+
+      expect(threw).toBe(true);
+      expect(addPayloadInput).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({forkName: ForkName.gloas}), {
+        unvalidated: true,
+      });
+    }
+  );
+
   it("imports a signature-verified REPEAT_PROPOSAL gloas block whose parent payload is known", async () => {
-    const {processBlock, threw, getBlockHexAndBlockHash} = await runBeaconBlockRepeatProposal(gloasConfig, {
-      recorded: true,
-    });
+    const {processBlock, threw, getBlockHexAndBlockHash, addPayloadInput} = await runBeaconBlockRepeatProposal(
+      gloasConfig,
+      {recorded: true}
+    );
     expect(getBlockHexAndBlockHash).toHaveBeenCalledExactlyOnceWith(
       toRootHex(Buffer.alloc(32, 0)),
       toRootHex(Buffer.alloc(32, 0xaa))
     );
+    expect(addPayloadInput).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({forkName: ForkName.gloas}), {
+      unvalidated: false,
+    });
 
     expect(processBlock).toHaveBeenCalledOnce();
     expect(threw).toBe(true);
@@ -725,10 +984,12 @@ async function runBeaconBlockProcessingError(
   code:
     | BlockErrorCode.EXECUTION_ENGINE_ERROR
     | BlockErrorCode.EXECUTION_ENGINE_INVALID
-    | BlockErrorCode.DATA_UNAVAILABLE
+    | BlockErrorCode.DATA_UNAVAILABLE,
+  {missingData = false}: {missingData?: boolean} = {}
 ): Promise<{
   core: Pick<INetworkCore, "reportPeer">;
   peerIdStr: PeerIdStr;
+  prune: ReturnType<typeof vi.fn>;
 }> {
   const logger = testLogger();
   const peerIdStr = "16Uiu2HAmTestGossipPeer" as PeerIdStr;
@@ -744,8 +1005,12 @@ async function runBeaconBlockProcessingError(
     seenTimestampSec: 0,
     peerIdStr,
   });
+  if (missingData) {
+    vi.spyOn(blockInput, "hasBlockAndAllData").mockReturnValue(false);
+  }
   const error = getExecutionBlockError(signedBlock, code);
   const core = {reportPeer: vi.fn()} as Pick<INetworkCore, "reportPeer">;
+  const prune = vi.fn();
   const chain = {
     clock: new ClockStopped(1),
     custodyConfig: {sampledColumns: [], custodyColumns: []} as unknown as CustodyConfig,
@@ -759,7 +1024,7 @@ async function runBeaconBlockProcessingError(
       getByBlock: vi.fn().mockReturnValue(blockInput),
       markValidatingBlock: vi.fn(),
       unmarkValidatingBlock: vi.fn(),
-      prune: vi.fn(),
+      prune,
     } as unknown as SeenBlockInput,
     seenPayloadEnvelopeInputCache: {
       add: vi.fn(),
@@ -800,7 +1065,7 @@ async function runBeaconBlockProcessingError(
   await new Promise((resolve) => setTimeout(resolve, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
 
-  return {core, peerIdStr};
+  return {core, peerIdStr, prune};
 }
 
 async function runBeaconBlockRepeatProposal(
@@ -810,12 +1075,20 @@ async function runBeaconBlockRepeatProposal(
     reject = false,
     parentKnown = true,
     parentPayloadKnown = true,
-  }: {recorded: boolean; reject?: boolean; parentKnown?: boolean; parentPayloadKnown?: boolean}
+    recordedSignature = Buffer.alloc(96, 0),
+  }: {
+    recorded: boolean;
+    reject?: boolean;
+    parentKnown?: boolean;
+    parentPayloadKnown?: boolean;
+    recordedSignature?: Uint8Array;
+  }
 ): Promise<{
   processBlock: ReturnType<typeof vi.fn>;
   threw: boolean;
   getByBlock: ReturnType<typeof vi.fn>;
   getBlockHexAndBlockHash: ReturnType<typeof vi.fn>;
+  addPayloadInput: ReturnType<typeof vi.fn>;
 }> {
   const logger = testLogger();
   const peerIdStr = "16Uiu2HAmTestGossipPeer" as PeerIdStr;
@@ -870,17 +1143,16 @@ async function runBeaconBlockRepeatProposal(
   if (recorded) {
     // observeBlockRoot runs only after the proposer signature is verified, so hasBlockRoot(root)
     // being true is the handler's proof the signature was checked (the 2nd distinct block)
-    seenBlockProposers.observeBlockRoot(
-      signedBlock.message.slot,
-      signedBlock.message.proposerIndex,
-      blockRootHex,
-      ssz.phase0.SignedBeaconBlockHeader.defaultValue()
-    );
+    seenBlockProposers.observeBlockRoot(signedBlock.message.slot, signedBlock.message.proposerIndex, blockRootHex, {
+      ...ssz.phase0.SignedBeaconBlockHeader.defaultValue(),
+      signature: recordedSignature,
+    });
   }
 
   const processBlock = vi.fn().mockResolvedValue(undefined);
   const getByBlock = vi.fn().mockReturnValue(blockInput);
   const getBlockHexAndBlockHash = vi.fn().mockReturnValue(parentPayloadKnown ? {} : null);
+  const addPayloadInput = vi.fn();
   const chain = {
     clock: new ClockStopped(1),
     custodyConfig: {sampledColumns: [], custodyColumns: []} as unknown as CustodyConfig,
@@ -902,7 +1174,7 @@ async function runBeaconBlockRepeatProposal(
       prune: vi.fn(),
     } as unknown as SeenBlockInput,
     seenPayloadEnvelopeInputCache: {
-      add: vi.fn(),
+      add: addPayloadInput,
       get: vi.fn().mockReturnValue(undefined),
       remove: vi.fn(),
     } as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
@@ -943,7 +1215,90 @@ async function runBeaconBlockRepeatProposal(
   await new Promise((resolve) => setTimeout(resolve, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
 
-  return {processBlock, threw, getByBlock, getBlockHexAndBlockHash};
+  return {processBlock, threw, getByBlock, getBlockHexAndBlockHash, addPayloadInput};
+}
+
+async function runBeaconBlockUnknownParent(
+  config: BeaconConfig,
+  code: BlockErrorCode.PARENT_BLOCK_UNKNOWN | BlockErrorCode.PARENT_PAYLOAD_UNKNOWN
+): Promise<{addPayloadInput: ReturnType<typeof vi.fn>; threw: boolean}> {
+  const logger = testLogger();
+  const peerIdStr = "16Uiu2HAmTestGossipPeer" as PeerIdStr;
+  const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+  block.message.slot = 1;
+  block.message.proposerIndex = 3;
+  const blockRootHex = toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block.message));
+  const blockInput = BlockInputNoData.createFromBlock({
+    block,
+    blockRootHex,
+    forkName: ForkName.gloas,
+    daOutOfRange: false,
+    source: BlockInputSource.gossip,
+    seenTimestampSec: 0,
+    peerIdStr,
+  });
+
+  const parentRoot = toRootHex(block.message.parentRoot);
+  vi.mocked(validateGossipBlock).mockRejectedValue(
+    new BlockGossipError(
+      GossipAction.IGNORE,
+      code === BlockErrorCode.PARENT_BLOCK_UNKNOWN
+        ? {code, parentRoot}
+        : {
+            code,
+            parentRoot,
+            parentBlockHash: toRootHex(block.message.body.signedExecutionPayloadBid.message.parentBlockHash),
+          }
+    )
+  );
+
+  const addPayloadInput = vi.fn();
+  const chain = {
+    clock: new ClockStopped(1),
+    custodyConfig: {sampledColumns: [], custodyColumns: []} as unknown as CustodyConfig,
+    emitter: new ChainEventEmitter(),
+    logger,
+    pubkeyCache: {size: 4},
+    seenBlockProposers: new SeenBlockProposers(),
+    seenBlockInputCache: {
+      getByBlock: vi.fn().mockReturnValue(blockInput),
+      isVerifiedProposerSignature: vi.fn().mockReturnValue(true),
+      markValidatingBlock: vi.fn(),
+      unmarkValidatingBlock: vi.fn(),
+    } as unknown as SeenBlockInput,
+    seenPayloadEnvelopeInputCache: {add: addPayloadInput} as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
+  } as unknown as IBeaconChain;
+
+  const handlers = getGossipHandlers(
+    {
+      aggregatorTracker: {} as AggregatorTracker,
+      chain,
+      config,
+      core: {reportPeer: vi.fn()} as unknown as INetworkCore,
+      events: new NetworkEventBus(),
+      logger,
+      metrics: null,
+    },
+    {}
+  );
+  const beaconBlockHandler = handlers[GossipType.beacon_block] as SequentialGossipHandler<GossipType.beacon_block>;
+
+  let threw = false;
+  try {
+    await beaconBlockHandler({
+      gossipData: {serializedData: ssz.gloas.SignedBeaconBlock.serialize(block)},
+      peerIdStr,
+      seenTimestampSec: 0,
+      topic: {
+        boundary: {fork: ForkName.gloas, epoch: 0},
+        type: GossipType.beacon_block,
+      },
+    });
+  } catch {
+    threw = true;
+  }
+
+  return {addPayloadInput, threw};
 }
 
 function getExecutionBlockError(
