@@ -6,7 +6,7 @@ const crypto = @import("crypto.zig");
 const types = @import("../types.zig");
 const constants = @import("../wire/constants.zig");
 
-const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
+const HkdfSha256 = std.crypto.kdf.hkdf.HkdfSha256;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const agreement_label = "discovery v5 key agreement";
 const proof_label = "discovery v5 identity proof";
@@ -29,18 +29,16 @@ pub fn deriveKeys(
 ) Error!Keys {
     var shared_secret = try crypto.ecdh(public_key, private_key);
     defer std.crypto.secureZero(u8, &shared_secret);
-    var pseudo_random_key: [32]u8 = undefined;
+    var pseudo_random_key = HkdfSha256.extract(challenge_data, &shared_secret);
     defer std.crypto.secureZero(u8, &pseudo_random_key);
-    HmacSha256.create(&pseudo_random_key, &shared_secret, challenge_data);
 
-    var info: [agreement_label.len + 64 + 1]u8 = undefined;
+    var info: [agreement_label.len + 64]u8 = undefined;
     @memcpy(info[0..agreement_label.len], agreement_label);
     @memcpy(info[agreement_label.len..][0..32], initiator_id);
-    @memcpy(info[agreement_label.len + 32 ..][0..32], recipient_id);
-    info[info.len - 1] = 1;
+    @memcpy(info[agreement_label.len + 32 ..], recipient_id);
     var expanded: [32]u8 = undefined;
     defer std.crypto.secureZero(u8, &expanded);
-    HmacSha256.create(&expanded, &info, &pseudo_random_key);
+    HkdfSha256.expand(&expanded, &info, pseudo_random_key);
     return .{
         .initiator = expanded[0..16].*,
         .recipient = expanded[16..32].*,
