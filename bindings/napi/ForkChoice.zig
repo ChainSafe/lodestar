@@ -1,15 +1,47 @@
-//! `fork_choice.Store` for JavaScript.
+//! JavaScript binding for `fork_choice.Store`. The API contract is in
+//! `bindings/src/fork-choice.d.ts`.
 //!
-//! The store owns the block tree and every decision. JavaScript addresses blocks by
-//! block index and fork choice nodes by node id, `block index * 3 + payload status`
-//! with the spec's status values (`empty = 0`, `full = 1`, `pending = 2`). Both are
-//! stable until `prune`, which returns how the block indices moved.
+//! Each `ForkChoice` instance owns one heap-allocated store. Beacon states stay in JavaScript:
+//! the `provider` callbacks read them synchronously, inside whichever store call needs them, so
+//! they must not throw for a checkpoint or block the store was just given.
 //!
-//! Beacon states stay in JavaScript: the `provider` callbacks answer from them and run
-//! synchronously inside whichever call needs them, so they must not throw for a
-//! checkpoint or block the store was just told about. The store holds them weakly so a
-//! provider that captures its owner does not keep the owner alive; `fork-choice.js`
-//! keeps them reachable for the life of the instance.
+//! Rationale
+//!
+//! JavaScript uses the store's own block indexes and node ids, and roots cross as 32-byte
+//! arrays. Per-node results such as weights and best children come back as typed arrays
+//! indexed by node id.
+//!
+//! The provider callbacks are held through weak references, so a provider that captures its
+//! owner does not keep the owner alive. `fork-choice.js` keeps them reachable for the
+//! instance's lifetime.
+//!
+//! A callback runs while the store is in the middle of a call. Any call into the binding from
+//! inside a callback fails with `error.ReentrantCall` instead of touching a half-updated store.
+//!
+//! Attesting indices from JavaScript must stay below the largest registry length seen plus the
+//! deposits that epoch transitions since finality can add, because the store sizes its
+//! per-validator arrays by the largest index.
+//!
+//! Layout
+//!
+//! A node id is `block index * 3 + payload status`, with `empty = 0`, `full = 1` and
+//! `pending = 2`. `0xffffffff` stands for no node or no block.
+//!
+//! Operations
+//!
+//! Indexes stay the same until `prune`, which returns where each old index moved. Starting from
+//! anchor A:
+//!
+//! ```text
+//! Operation             Returns               blockIndex of A, B, C
+//! init(anchor A)        -                     0, -, -
+//! onBlock(B on A)       1                     0, 1, -
+//! onBlock(C on B)       2                     0, 1, 2
+//! prune (B finalized)   [0xffffffff, 0, 1]    -, 0, 1
+//! ```
+//!
+//! `prune` returns `undefined` when it drops nothing, and `onTick` ignores a time that is not
+//! later than the store's.
 
 const std = @import("std");
 const napi = @import("zapi:zapi").napi;
@@ -67,30 +99,21 @@ const Inner = struct {
     indices_2: std.ArrayList(ValidatorIndex) = .empty,
     /// The largest `validatorCount` among the anchor and the imported blocks.
     validator_count: u64,
-    /// Set while a provider runs or its result is read, getters included: the store is mid-call.
+    /// Set while a provider runs or its result is read (getters included), because the store is mid-call.
     in_provider: bool = false,
 };
 
 inner: *Inner,
 const ForkChoice = @This();
 
-/// `anchor` is a block summary (see `onBlock`) whose `slot` is the anchor block's slot
-/// and whose checkpoints are its state's. Its optional `stateSlot` is the state's slot,
-/// which sets the store's time and the finalized anchor's checkpoint epoch (see
-/// `Store.initFromSummary`). The anchor takes its block's fork: a pre-Gloas block whose
-/// state is past the Gloas fork carries its own payload, and the first Gloas child extends
-/// it. `provider.justifiedBalances(epoch, root)` returns the effective balance increments
-/// of the checkpoint state with inactive and slashed validators zeroed;
-/// `provider.slotCommitteeMembers(root, slot)` returns the members of every beacon
-/// committee of `slot` in the state of block `root`; the optional
-/// `provider.stateBalanceIncrements(root)` returns that state's effective balance
-/// increments, which `is_head_weak` reads for an equivocator zeroed in the justified ones.
-/// A provider that also has `checkpointBalanceSource(epoch, root)` and
-/// `pulledUpBalanceSource(root, epoch)` turns on the fast confirmation rule; both return
-/// `{effectiveBalanceIncrements, zeroInactiveIncrements, activeIndices}` of the state
-/// at the checkpoint, or of block `root`'s state advanced to the start of `epoch`.
-/// With `unfinalized_ancestors` the anchor is not finalized: the store starts at the
-/// anchor's checkpoints, see `Store.initFromUnfinalizedSummary`.
+/// Creates the store from an anchor block; see the `ForkChoice` constructor in `fork-choice.d.ts`.
+/// - `anchor` is a block summary (see `onBlock`); its optional `stateSlot` is the state's slot.
+/// - The anchor keeps its block's fork: a pre-Gloas anchor carries its own payload even when
+///   its state is past the Gloas fork, and the first Gloas child extends it.
+/// - `provider` reads beacon states (see `StateProvider` in `fork-choice.d.ts`). Having
+///   `checkpointBalanceSource` turns on the fast confirmation rule.
+/// - With `unfinalized_ancestors` the anchor is not finalized and the store starts from its
+///   checkpoints (see `Store.initFromUnfinalizedSummary`).
 pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Value, provider: js.Value, unfinalized_ancestors: ?js.Array) !ForkChoice {
     const env = js.env();
     const provider_value = provider.toValue();
@@ -189,8 +212,8 @@ fn providerJustifiedBalances(ctx: *anyopaque, gpa: std.mem.Allocator, checkpoint
     const increments = try js_types.wrap(js.Uint16Array, result).toSlice();
     const owned = try gpa.dupe(u16, increments);
     errdefer gpa.free(owned);
-    // The increments arrive with inactive and slashed validators zeroed, so every
-    // validator can count as active here.
+    // The increments arrive with inactive and slashed validators zeroed, so every validator can
+    // be marked active here.
     var active = try std.bit_set.Dynamic.initFull(gpa, owned.len);
     errdefer active.deinit(gpa);
     return .{ .effective_balance_increments = owned, .active_unslashed = active };
@@ -255,9 +278,8 @@ fn providerPulledUpBalanceSource(ctx: *anyopaque, gpa: std.mem.Allocator, root: 
     return balanceSource(gpa, result);
 }
 
-/// A state's validators as the fast confirmation rule reads them. `zeroInactiveIncrements`
-/// has one entry per validator with inactive and slashed validators zeroed, so an active
-/// validator it zeroes despite a nonzero balance is slashed.
+/// A state's validators as the fast confirmation rule reads them. An active validator that
+/// `zeroInactiveIncrements` zeroes despite a nonzero balance is slashed.
 fn balanceSource(gpa: std.mem.Allocator, object: napi.Value) !fork_choice.BalanceSource {
     // Every getter runs before any slice is taken, so none can detach a buffer already read.
     const increments_value = try object.getNamedProperty("effectiveBalanceIncrements");
@@ -321,8 +343,8 @@ fn toExecutionStatus(value: u32) !ExecutionStatus {
     return std.enums.fromInt(ExecutionStatus, value) orelse error.InvalidExecutionStatus;
 }
 
-/// The facts of spec `on_block` as a JavaScript object. `payloadBlockHash` and
-/// `bidParentBlockHash` default to zero, `arrivalMsIntoSlot` to the store's time.
+/// The inputs of spec `on_block` as a JavaScript object. `payloadBlockHash` and
+/// `bidParentBlockHash` default to zero, and `arrivalMsIntoSlot` to the store's time.
 fn blockSummary(config: *const @import("config").BeaconConfig, object: napi.Value) !BlockSummary {
     const slot = try toU64(try object.getNamedProperty("slot"));
     var summary: BlockSummary = .{
@@ -374,14 +396,14 @@ fn toAttestationData(object: napi.Value) !AttestationData {
     };
 }
 
-/// Each epoch transition since finality, one ahead of the clock, adds at most `MAX_PENDING_DEPOSITS_PER_EPOCH` validators.
+/// Each epoch transition since finality, plus one ahead of the clock, adds at most `MAX_PENDING_DEPOSITS_PER_EPOCH` validators.
 fn validatorLimit(inner: *const Inner) u64 {
     const store = &inner.store;
     const epochs = @max(1, (store.currentSlot() / preset.SLOTS_PER_EPOCH + 1) -| store.finalized_checkpoint.epoch);
     return inner.validator_count +| preset.MAX_PENDING_DEPOSITS_PER_EPOCH *| epochs;
 }
 
-/// The store keeps per-validator slots up to the largest index, so indices are bounded.
+/// The store keeps per-validator entries up to the largest index, so indices must be bounded.
 fn widenIndices(list: *std.ArrayList(ValidatorIndex), indices: []const u32, limit: u64) ![]const ValidatorIndex {
     if (indices.len > max_attesting_indices) return error.TooManyAttestingIndices;
     list.clearRetainingCapacity();
@@ -435,7 +457,7 @@ pub fn onTick(self: *ForkChoice, time_ms: js.Number) !void {
 
 // --- handlers ---------------------------------------------------------------------
 
-/// Spec `on_block` from the block's facts. Returns the block's index.
+/// Spec `on_block` from a block summary. Returns the block's index.
 pub fn onBlock(self: *ForkChoice, block: js.Value) !js.Number {
     try self.enter();
     const store = &self.inner.store;
@@ -487,7 +509,7 @@ pub fn onAttesterSlashing(
     try self.inner.store.onAttesterSlashingData(&attestation_1, wide_1, &attestation_2, wide_2);
 }
 
-/// Spec `notify_ptc_messages` for one indexed payload attestation: `positions` are the
+/// Spec `notify_ptc_messages` for one resolved payload attestation. `positions` are the
 /// PTC positions that voted.
 pub fn onPtcVotes(
     self: *ForkChoice,
@@ -516,16 +538,18 @@ pub fn onExecutionPayload(self: *ForkChoice, beacon_block_root: js.Uint8Array, e
     );
 }
 
-/// Optimistic sync: the payload with `block_hash` and those below it are valid. Returns
-/// the `Store.VerdictResult` tag.
+/// Optimistic sync: marks the payload with `block_hash`, and every payload below it, valid.
+/// Returns the `Store.VerdictResult` tag.
 pub fn onPayloadValid(self: *ForkChoice, block_hash: js.Uint8Array) !js.String {
     try self.enter();
     return js.String.from(@tagName(self.inner.store.onPayloadValid(try rootArg(block_hash))));
 }
 
-/// Optimistic sync: the engine judged a payload INVALID, starting from block `from_root`
-/// whose payload chain holds `from_block_hash`. `judged` is a `Store.InvalidJudged` tag.
-/// Returns the `Store.VerdictResult` tag. See `Store.onPayloadInvalid`.
+/// Optimistic sync: the engine returned INVALID for a payload.
+/// - The walk starts at the node of block `from_root` whose payload chain starts at
+///   `from_block_hash`.
+/// - `judged` is a `Store.InvalidJudged` tag; returns the `Store.VerdictResult` tag.
+/// - See `Store.onPayloadInvalid` for the rules.
 pub fn onPayloadInvalid(
     self: *ForkChoice,
     from_root: js.Uint8Array,
@@ -564,9 +588,9 @@ pub fn getHead(self: *ForkChoice) !js.Number {
     return nodeNumber(try self.inner.store.getHead());
 }
 
-/// Spec `get_proposer_head` for the head node `head` and proposal `slot`, proposing
-/// `ms_into_slot` into the current slot: the node id to build on when the head is reorged
-/// out, otherwise the reason it is kept.
+/// Spec `get_proposer_head` for head node `head` and proposal `slot`, at `ms_into_slot` into
+/// the current slot. Returns the node id to build on when the head is reorged out, otherwise
+/// the reason it is kept.
 pub fn getProposerHead(self: *ForkChoice, head: js.Number, slot: js.Number, ms_into_slot: js.Number) !js.Value {
     try self.enter();
     const env = js.env();
@@ -630,8 +654,8 @@ pub fn bestChildren(self: *ForkChoice) !js.Uint32Array {
     return js.Uint32Array.from(store.head_cache.best_child.items);
 }
 
-/// The worst engine verdict on the payloads each node id stands on. Still returned when the
-/// justified block stands on an invalidated payload and there is no head.
+/// The worst engine verdict in each node id's payload chain. Still returned when the
+/// justified block's chain has an invalidated payload and there is no head.
 pub fn executionStatuses(self: *ForkChoice) !js.Uint8Array {
     try self.enter();
     const store = &self.inner.store;
@@ -662,7 +686,7 @@ pub fn blockCount(self: *ForkChoice) js.Number {
     return js.Number.from(self.inner.store.blockCount());
 }
 
-/// Validators the store has a latest message slot for.
+/// Length of the per-validator latest message array: one past the highest attesting index seen.
 pub fn voteCount(self: *ForkChoice) js.Number {
     return js.Number.from(self.inner.store.latest_votes.items.len);
 }
@@ -695,8 +719,7 @@ fn fastConfirmation(self: *ForkChoice) !*FastConfirmation {
     return error.FastConfirmationDisabled;
 }
 
-/// Spec `on_fast_confirmation`: once per slot, after the tick that applies the past
-/// slots' votes.
+/// Spec `on_fast_confirmation`. Call once per slot, after the tick that applies the past slots' votes.
 pub fn onFastConfirmation(self: *ForkChoice) !void {
     try self.enter();
     try (try self.fastConfirmation()).onFastConfirmation(&self.inner.store);
@@ -743,7 +766,7 @@ pub fn blockIndex(self: *ForkChoice, root: js.Uint8Array) !?js.Number {
     return js.Number.from(index);
 }
 
-/// The node id the block's `pending` node hangs from, `undefined` for the root block.
+/// The parent node id the block extends, `undefined` for the root block.
 pub fn parentNode(self: *ForkChoice, block: js.Number) !?js.Number {
     try self.enter();
     const store = &self.inner.store;
@@ -799,8 +822,8 @@ pub fn shouldBuildOnFull(self: *ForkChoice, head: js.Number, slot: js.Number) !j
     return js.Boolean.from(self.inner.store.shouldBuildOnFull(node, try slot.toSafeInteger()));
 }
 
-/// Every validator's latest message: its slot (`NaN` for none) and the node id it
-/// counts on (`0xffffffff` for none or a pruned block).
+/// Every validator's latest message: its slot (`NaN` for none) and the node id it supports
+/// (`0xffffffff` for none or a pruned block).
 pub fn latestMessages(self: *ForkChoice) !js.Value {
     try self.enter();
     const env = js.env();

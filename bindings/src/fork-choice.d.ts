@@ -7,7 +7,7 @@ export declare enum PayloadStatus {
   Pending = 2,
 }
 
-/** The engine's verdict on a payload, ordered so the worse status has the higher value. */
+/** The engine's verdict on a payload. A worse status has a higher value. */
 export declare enum ExecutionStatus {
   PreMerge = 0,
   Valid = 1,
@@ -38,25 +38,26 @@ export interface BlockSummary {
   justifiedCheckpoint: Checkpoint;
   /** Post-state `finalized_checkpoint` */
   finalizedCheckpoint: Checkpoint;
-  /** Spec `compute_pulled_up_tip`: the post-state after `process_justification_and_finalization` */
+  /** Spec `compute_pulled_up_tip`: the post-state's checkpoints after `process_justification_and_finalization` */
   unrealizedJustifiedCheckpoint: Checkpoint;
   unrealizedFinalizedCheckpoint: Checkpoint;
-  /** The block's own payload: the execution payload's hash before Gloas, the bid's from Gloas on. Omitted before the merge */
+  /** Hash of the block's own payload: the execution payload's before Gloas, the bid's from Gloas. Omitted before the merge */
   payloadBlockHash?: Uint8Array;
   /** Gloas bid `parent_block_hash` */
   bidParentBlockHash?: Uint8Array;
-  /** `PreMerge` iff the block has no payload, `Syncing` for a Gloas block with a bid */
+  /** `PreMerge` exactly when the block has no payload, `Syncing` for a Gloas block with a bid */
   executionStatus: ExecutionStatus;
-  /** Milliseconds into the block's slot at which it arrived. Defaults to the store's time */
+  /** When the block arrived, in milliseconds into its slot. Defaults to the store's time */
   arrivalMsIntoSlot?: number;
-  /** Post-state registry length. Attesting indices are bounded by the largest seen, plus the validators epoch transitions since finality may add */
+  /** Post-state registry length. Attesting indices must stay below the largest length seen plus what epoch transitions since finality can add */
   validatorCount: number;
 }
 
 /**
- * An ancestor of an unfinalized anchor, known only by root. `slot` is at or after the block's
- * real slot. Its payload is unknown. The store accepts a block on top of it, but a caller without
- * the ancestor's state cannot produce one.
+ * An ancestor of an unfinalized anchor, known only by its root.
+ * - `slot` may be later than the block's real slot, never earlier.
+ * - Its payload is unknown.
+ * - The store accepts a block built on it, but a caller without its state cannot make one.
  */
 export interface AnchorAncestor {
   root: Uint8Array;
@@ -66,7 +67,7 @@ export interface AnchorAncestor {
 /** The block a store starts from, and its state's slot */
 export interface AnchorSummary extends BlockSummary {
   /**
-   * The anchor state's slot, at or after `slot` when the state was advanced through empty slots.
+   * The anchor state's slot, later than `slot` when the state was advanced through empty slots.
    * Defaults to `slot`. It sets the store's time.
    */
   stateSlot?: number;
@@ -84,22 +85,22 @@ export interface AttestationData {
 export interface BalanceSource {
   /** At least one entry per validator */
   effectiveBalanceIncrements: Uint16Array;
-  /** One entry per validator, inactive and slashed validators zeroed */
+  /** One entry per validator, with inactive and slashed validators zeroed */
   zeroInactiveIncrements: Uint16Array;
   /** Validators active in the state's current epoch */
   activeIndices: Uint32Array;
 }
 
 /**
- * Answers from beacon states, which the store does not hold. Each runs synchronously inside the
- * call that needs it and must not throw for a checkpoint or block the store was just given.
+ * Callbacks that read beacon states, which the store does not hold. Each runs synchronously inside
+ * the call that needs it and must not throw for a checkpoint or block the store was just given.
  */
 export interface StateProvider {
-  /** Effective balance increments of the checkpoint state, inactive and slashed validators zeroed */
+  /** Effective balance increments of the checkpoint state, with inactive and slashed validators zeroed */
   justifiedBalances(epoch: number, root: Uint8Array): Uint16Array;
   /** Members of every beacon committee of `slot` in the state of block `root` */
   slotCommitteeMembers(root: Uint8Array, slot: number): Uint32Array;
-  /** Effective balance increments of the state of block `root`, for an equivocator zeroed in `justifiedBalances` */
+  /** Effective balance increments of the state of block `root`. `is_head_weak` reads it for equivocators zeroed in `justifiedBalances` */
   stateBalanceIncrements?(root: Uint8Array): Uint16Array;
   /** Fast confirmation: the checkpoint state. Providing it turns the rule on */
   checkpointBalanceSource?(epoch: number, root: Uint8Array): BalanceSource;
@@ -117,10 +118,10 @@ export interface FastConfirmationStore {
   currentSlotHead: Uint8Array;
 }
 
-/** `Store.InvalidJudged`: which payload the engine judged INVALID */
+/** `Store.InvalidJudged`: which payload the engine returned INVALID for */
 export type InvalidJudged = "from_block" | "child_payload";
 
-/** `Store.VerdictResult`: whether a payload verdict was applied, and if not, why */
+/** `Store.VerdictResult`: whether a payload verdict was applied and, if not, why */
 export type VerdictResult =
   | "applied"
   | "unknown_lvh"
@@ -142,23 +143,24 @@ export type KeepHeadReason =
   | "parent_not_strong";
 
 /**
- * The Zig fork choice store. It owns the block tree and every decision; blocks are addressed by
- * block index and fork choice nodes by node id (`blockIndex * 3 + payloadStatus`), both stable
- * until `prune`. Failed calls throw an `Error` whose `code` is the Zig error name.
+ * The Zig fork choice store, which owns the block tree and makes every decision.
+ * - Blocks are addressed by block index and nodes by node id (`blockIndex * 3 + payloadStatus`).
+ * - Both stay stable until `prune`.
+ * - Failed calls throw an `Error` whose `code` is the Zig error name.
  */
 export declare class ForkChoice {
   /**
-   * `anchor.slot` is the anchor block's slot and its checkpoints are its state's.
-   *
-   * Without `unfinalizedAncestors` the anchor is the justified and the finalized checkpoint, as in
-   * spec `get_forkchoice_store`, at the first epoch starting at or after `anchor.stateSlot`. With
-   * them the anchor is not finalized and the store starts at the anchor's checkpoints instead. The
-   * anchor's unrealized checkpoints must equal its realized ones. The ancestors run oldest first
-   * from the finalized block to the anchor, at most seven, with distinct non-zero roots and
-   * ascending slots, and must contain the justified and the finalized checkpoint blocks unless the
-   * anchor is that block itself. They should also hold the checkpoint blocks of the anchor's epoch
-   * and the one before: the head cannot be computed once the chain justifies a block the store
-   * does not hold.
+   * Creates the store from an anchor block.
+   * - `anchor.slot` is the anchor block's slot; its checkpoints are its state's.
+   * - Without `unfinalizedAncestors`, the anchor is both the justified and the finalized checkpoint
+   *   (spec `get_forkchoice_store`), at the first epoch starting at or after `anchor.stateSlot`.
+   * - With them, the anchor is not finalized and the store starts from the anchor's checkpoints.
+   *   Its unrealized checkpoints must then equal its realized ones.
+   * - Ancestors run oldest first from the finalized block to the anchor: at most seven, with
+   *   distinct non-zero roots and ascending slots.
+   * - They must include the justified and finalized checkpoint blocks, unless the anchor is that block.
+   * - They should also include the checkpoint blocks of the anchor's epoch and the previous epoch;
+   *   otherwise the head cannot be computed once the chain justifies a block the store lacks.
    */
   constructor(
     config: BeaconConfig,
@@ -171,7 +173,7 @@ export declare class ForkChoice {
   readonly timeMs: number;
   readonly currentSlot: number;
   readonly blockCount: number;
-  /** Validators the store has a latest message slot for */
+  /** Length of the per-validator latest message array: one past the highest attesting index seen */
   readonly voteCount: number;
   readonly queuedVoteCount: number;
   readonly equivocatingCount: number;
@@ -188,7 +190,7 @@ export declare class ForkChoice {
   /** Spec `on_tick`. Time does not run backwards: an earlier time is ignored */
   onTick(timeMs: number): void;
 
-  /** Spec `on_block`. Returns the block's index */
+  /** Spec `on_block` from a block summary. Returns the block's index */
   onBlock(block: BlockSummary): number;
   /** Spec `on_attestation` for an attestation verified against its target state */
   onAttestation(
@@ -207,7 +209,7 @@ export declare class ForkChoice {
     data2: AttestationData,
     indices2: Uint32Array
   ): void;
-  /** Spec `notify_ptc_messages` for one indexed payload attestation; `positions` are the PTC positions that voted */
+  /** Spec `notify_ptc_messages` for one resolved payload attestation. `positions` are the PTC positions that voted */
   onPtcVotes(
     beaconBlockRoot: Uint8Array,
     slot: number,
@@ -217,9 +219,9 @@ export declare class ForkChoice {
   ): void;
   /** Spec `on_execution_payload_envelope` for a verified envelope */
   onExecutionPayload(beaconBlockRoot: Uint8Array, executionStatus: ExecutionStatus): void;
-  /** Optimistic sync: the payload with `blockHash` and those below it are valid */
+  /** Optimistic sync: marks the payload with `blockHash`, and every payload below it, valid */
   onPayloadValid(blockHash: Uint8Array): VerdictResult;
-  /** Optimistic sync: the engine judged a payload INVALID, from block `fromRoot` whose payload chain holds `fromBlockHash` */
+  /** Optimistic sync: the engine returned INVALID for a payload. The walk starts at the node of block `fromRoot` whose payload chain starts at `fromBlockHash` */
   onPayloadInvalid(
     fromRoot: Uint8Array,
     fromBlockHash: Uint8Array,
@@ -232,8 +234,8 @@ export declare class ForkChoice {
   /** Spec `get_head` as a node id */
   getHead(): number;
   /**
-   * Spec `get_proposer_head`, proposing `msIntoSlot` into the current slot: the node id to build on
-   * when the head is reorged out, else why it is kept
+   * Spec `get_proposer_head`, proposing `msIntoSlot` into the current slot. Returns the node id to
+   * build on when the head is reorged out, otherwise the reason it is kept
    */
   getProposerHead(headNode: number, slot: number, msIntoSlot: number): number | KeepHeadReason;
   isHeadWeak(blockIndex: number): boolean;
@@ -244,13 +246,13 @@ export declare class ForkChoice {
   weights(): BigUint64Array;
   /** Spec `get_attestation_score` per node id, in Gwei */
   attestationScores(): BigUint64Array;
-  /** Best child of each node id, `NO_NODE` without a viable child */
+  /** Best child of each node id, `NO_NODE` for a node without a viable child */
   bestChildren(): Uint32Array;
-  /** Worst engine verdict on the payloads each node id stands on, also when the justified block has no head */
+  /** Worst engine verdict in each node id's payload chain. Still returned when the justified block's chain has an invalidated payload and there is no head */
   executionStatuses(): Uint8Array;
   viableHeads(): {root: Uint8Array; payloadStatus: PayloadStatus; weight: bigint}[];
 
-  /** Spec `on_fast_confirmation`: once per slot, after the tick that applies the past slots' votes */
+  /** Spec `on_fast_confirmation`. Call once per slot, after the tick that applies the past slots' votes */
   onFastConfirmation(): void;
   fastConfirmationStore(): FastConfirmationStore;
 
@@ -261,7 +263,7 @@ export declare class ForkChoice {
     unrealizedFinalized: Checkpoint;
   };
   blockIndex(root: Uint8Array): number | undefined;
-  /** Node id the block's `pending` node hangs from, `undefined` for the root block */
+  /** Parent node id that the block extends, `undefined` for the root block */
   parentNode(blockIndex: number): number | undefined;
   /** Spec `get_ancestor` on node ids, `undefined` when the ancestor is older than the store */
   getAncestor(node: number, slot: number): number | undefined;
@@ -274,6 +276,6 @@ export declare class ForkChoice {
   shouldExtendPayload(blockIndex: number): boolean;
   /** Spec `should_build_on_full` for an `Empty` or `Full` head node */
   shouldBuildOnFull(headNode: number, slot: number): boolean;
-  /** Each validator's latest message: its slot (`NaN` for none) and the node id it counts on (`NO_NODE` for none) */
+  /** Each validator's latest message: its slot (`NaN` for none) and the node id it supports (`NO_NODE` for none or a pruned block) */
   latestMessages(): {slots: Float64Array; nodes: Uint32Array};
 }
