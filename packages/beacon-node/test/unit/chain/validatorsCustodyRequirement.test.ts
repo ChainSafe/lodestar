@@ -24,8 +24,10 @@ describe("BeaconChain validators custody requirement", () => {
       config,
       custodyConfig: {
         targetCustodyGroupCount: chainConfig.CUSTODY_REQUIREMENT,
+        sampledColumns: [],
         updateTargetCustodyGroupCount: vi.fn(),
       },
+      executionEngine: {setCustodyColumns: vi.fn()},
       beaconProposerCache: {getValidatorIndices: () => [0]},
       checkpointBalancesCache: {get: () => [32]},
       metrics: null,
