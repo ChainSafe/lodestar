@@ -19,6 +19,7 @@ export enum BidResult {
   noProposerPreferences = "no_proposer_preferences",
   optimisticHead = "optimistic_head",
   inactive = "inactive",
+  unknownBalance = "unknown_balance",
   lowBalance = "low_balance",
   policyDeclined = "policy_declined",
   error = "error",
@@ -55,6 +56,11 @@ export function getMetrics(register: MetricsRegisterExtra, gitData: LodestarGitD
     builderBalance: register.gauge({
       name: "bc_builder_balance_gwei",
       help: "Current builder balance in gwei",
+    }),
+
+    builderPendingPayments: register.gauge({
+      name: "bc_builder_pending_payments_gwei",
+      help: "Value of won bids the builder still has to pay in gwei, pending payments and pending withdrawals",
     }),
 
     bids: {

@@ -104,7 +104,7 @@ test EpochShuffling {
     const validator_count_arr = comptime [_]usize{ 256, 2_000_000 };
     inline for (validator_count_arr) |validator_count| {
         const allocator = std.testing.allocator;
-        const seed: [32]u8 = [_]u8{0} ** 32;
+        const seed: [32]u8 = @as([32]u8, @splat(0));
         const active_indices = try allocator.alloc(u32, validator_count);
         // active_indices is transferred to EpochShuffling so no need to free it here
         for (0..validator_count) |i| {
@@ -132,7 +132,7 @@ pub fn computeEpochShufflingForFork(
     active_indices: []u32,
     epoch: Epoch,
 ) !*EpochShuffling {
-    var seed = [_]u8{0} ** 32;
+    var seed = @as([32]u8, @splat(0));
     try getSeed(fork, state, epoch, c.DOMAIN_BEACON_ATTESTER, &seed);
     return EpochShuffling.init(allocator, io, seed, epoch, active_indices);
 }
@@ -154,7 +154,7 @@ pub fn calculateDecisionRoot(state: *AnyBeaconState, epoch: Epoch) ![32]u8 {
     const start_slot = computeStartSlotAtEpoch(epoch -| 1) catch return error.SlotTooBig;
     const pivot_slot = start_slot -| 1;
     const block_root = switch (state.forkSeq()) {
-        inline else => |f| try getBlockRootAtSlot(f, state.castToFork(f), pivot_slot),
+        inline else => |f| try getBlockRootAtSlot(f, state.castToFork(f), pivot_slot, null),
     };
 
     return block_root.*;

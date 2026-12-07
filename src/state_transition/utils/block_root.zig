@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const types = @import("consensus_types");
 const preset = @import("preset").preset;
 const Slot = types.primitive.Slot.Type;
@@ -7,25 +8,25 @@ const BeaconState = @import("fork_types").BeaconState;
 const SLOTS_PER_HISTORICAL_ROOT = preset.SLOTS_PER_HISTORICAL_ROOT;
 const computeStartSlotAtEpoch = @import("./epoch.zig").computeStartSlotAtEpoch;
 
-pub fn getBlockRootAtSlot(comptime fork: ForkSeq, state: *BeaconState(fork), slot: Slot) !*const [32]u8 {
+pub fn getBlockRootAtSlot(comptime fork: ForkSeq, state: *BeaconState(fork), slot: Slot, diag: ?*Diagnostics) !*const [32]u8 {
     const state_slot = try state.slot();
     if (slot >= state_slot) {
-        return error.SlotTooBig;
+        try Diagnostics.fail(diag, error.SlotTooBig, "requested_slot={d} state_slot={d}", .{ slot, state_slot });
     }
 
     const oldestStoredSlot = if (state_slot > SLOTS_PER_HISTORICAL_ROOT) state_slot - SLOTS_PER_HISTORICAL_ROOT else 0;
 
     if (slot < oldestStoredSlot) {
-        return error.SlotTooSmall;
+        try Diagnostics.fail(diag, error.SlotTooSmall, "requested_slot={d} oldest_stored_slot={d} state_slot={d}", .{ slot, oldestStoredSlot, state_slot });
     }
 
-    var block_roots = try state.blockRoots();
+    var block_roots = try state.blockRootsReadonly();
     return try block_roots.getFieldRoot(slot % SLOTS_PER_HISTORICAL_ROOT);
 }
 
-pub fn getBlockRoot(comptime fork: ForkSeq, state: *BeaconState(fork), epoch: Epoch) !*const [32]u8 {
+pub fn getBlockRoot(comptime fork: ForkSeq, state: *BeaconState(fork), epoch: Epoch, diag: ?*Diagnostics) !*const [32]u8 {
     const slot = computeStartSlotAtEpoch(epoch) catch return error.SlotTooBig;
-    return getBlockRootAtSlot(fork, state, slot);
+    return getBlockRootAtSlot(fork, state, slot, diag);
 }
 
 test "getBlockRoot returns SlotTooBig on overflowing epoch" {
@@ -42,7 +43,7 @@ test "getBlockRoot returns SlotTooBig on overflowing epoch" {
 
     const state = test_state.cached_state.state;
     const result = switch (state.forkSeq()) {
-        inline else => |f| getBlockRoot(f, state.castToFork(f), std.math.maxInt(Epoch)),
+        inline else => |f| getBlockRoot(f, state.castToFork(f), std.math.maxInt(Epoch), null),
     };
     try std.testing.expectError(error.SlotTooBig, result);
 }

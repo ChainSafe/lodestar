@@ -18,13 +18,13 @@ pub fn generateElectraBlock(allocator: Allocator, cached_state: *CachedBeaconSta
     // no need to fill up to MAX_ATTESTATIONS_ELECTRA
     const att_slot: Slot = (try state.slot()) - 2;
     const att_index = 0;
-    const att_block_root = try getBlockRootAtSlot(.electra, fork_state, att_slot);
+    const att_block_root = try getBlockRootAtSlot(.electra, fork_state, att_slot, null);
     const target_epoch = cached_state.epoch_cache.epoch;
     const target_epoch_slot = try computeStartSlotAtEpoch(target_epoch);
     var source_checkpoint: types.phase0.Checkpoint.Type = undefined;
     try state.currentJustifiedCheckpoint(&source_checkpoint);
 
-    const att_target_root = try getBlockRootAtSlot(.electra, fork_state, target_epoch_slot);
+    const att_target_root = try getBlockRootAtSlot(.electra, fork_state, target_epoch_slot, null);
     const att_data: types.phase0.AttestationData.Type = .{
         .slot = att_slot,
         .index = att_index,
@@ -35,10 +35,10 @@ pub fn generateElectraBlock(allocator: Allocator, cached_state: *CachedBeaconSta
             .root = att_target_root.*,
         },
     };
-    const committee_count = try cached_state.epoch_cache.getCommitteeCountPerSlot(target_epoch);
+    const committee_count = try cached_state.epoch_cache.getCommitteeCountPerSlot(target_epoch, null);
     var total_committee_size: usize = 0;
     for (0..committee_count) |committee_index| {
-        const committee = try cached_state.epoch_cache.getBeaconCommittee(att_slot, committee_index);
+        const committee = try cached_state.epoch_cache.getBeaconCommittee(att_slot, committee_index, null);
         total_committee_size += committee.len;
     }
 
@@ -73,14 +73,14 @@ pub fn generateElectraBlock(allocator: Allocator, cached_state: *CachedBeaconSta
     out.* = .{
         .message = .{
             .slot = block_slot,
-            .proposer_index = try cached_state.epoch_cache.getBeaconProposer(block_slot),
+            .proposer_index = try cached_state.epoch_cache.getBeaconProposer(block_slot, null),
             .parent_root = parent_root.*,
             // this could be computed later
-            .state_root = [_]u8{0} ** 32,
+            .state_root = @as([32]u8, @splat(0)),
             .body = .{
-                .randao_reveal = [_]u8{0} ** 96,
+                .randao_reveal = @as([96]u8, @splat(0)),
                 .eth1_data = types.phase0.Eth1Data.default_value,
-                .graffiti = [_]u8{0} ** 32,
+                .graffiti = @as([32]u8, @splat(0)),
                 // TODO: populate data to test other operations
                 .proposer_slashings = types.phase0.ProposerSlashings.default_value,
                 .attester_slashings = types.phase0.AttesterSlashings.default_value,

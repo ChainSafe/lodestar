@@ -105,7 +105,7 @@ export const generateLodestarBeaconNode: BeaconNodeGenerator<BeaconClient.Lodest
     restPublicUrl: `http://127.0.0.1:${ports.beacon.httpPort}`,
     // Lodestar runs on the host machine, so it don't have a private url
     restPrivateUrl: `http://127.0.0.1:${ports.beacon.httpPort}`,
-    api: getClient({baseUrl: `http://127.0.0.1:${ports.beacon.httpPort}`}, {config}),
+    api: getClient({baseUrl: `http://127.0.0.1:${ports.beacon.httpPort}`, globalInit: {signal: opts.signal}}, {config}),
     job,
   };
 };

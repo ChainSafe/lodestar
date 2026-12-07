@@ -222,9 +222,7 @@
     </spec>
 
 - name: DOMAIN_INCLUSION_LIST_COMMITTEE#heze
-  sources:
-    - file: packages/params/src/index.ts
-      search: export const DOMAIN_INCLUSION_LIST_COMMITTEE =
+  sources: []
   spec: |
     <spec constant_var="DOMAIN_INCLUSION_LIST_COMMITTEE" fork="heze" hash="8346e582">
     DOMAIN_INCLUSION_LIST_COMMITTEE: DomainType = "0x10000000"
