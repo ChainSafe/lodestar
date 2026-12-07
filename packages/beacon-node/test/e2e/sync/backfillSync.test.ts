@@ -63,7 +63,7 @@ describe("sync / backfill sync", () => {
       options: {
         api: {rest: {enabled: false}},
         sync: {isSingleNode: true},
-        network: {allowPublishToZeroPeers: true, useWorker: false},
+        network: {allowPublishToZeroPeers: true},
         // The mock execution engine can't return the payloads to serve deduplicated envelopes
         chain: {blsVerifyAllMainThread: true, dedupePayloads: false},
       },
@@ -111,7 +111,6 @@ describe("sync / backfill sync", () => {
       params: testParams,
       options: {
         api: {rest: {enabled: false}},
-        network: {useWorker: false},
         chain: {blsVerifyAllMainThread: true},
         // every newPayload call returns SYNCING
         executionEngine: {mode: "mock", eth1BlockHash: "0x4242424242424242424242424242424242424242"},
