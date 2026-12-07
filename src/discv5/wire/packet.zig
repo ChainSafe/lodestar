@@ -1,4 +1,6 @@
-//! The packet codec handles header masking, the three packet forms, and AES-GCM sealing.
+//! The packet codec handles header masking, the ordinary message, WHOAREYOU and handshake packet
+//! forms, and AES-GCM sealing, following the discv5 wire spec:
+//! https://github.com/ethereum/devp2p/blob/master/discv5/discv5-wire.md#packet-encoding
 //! Decoding checks structure only and never proves who sent a packet.
 
 const std = @import("std");
@@ -182,7 +184,6 @@ pub fn ordinaryPacketLength(plaintext_length: usize) Error!usize {
 }
 
 pub fn encodeHandshake(out: []u8, args: HandshakeArgs) Error![]u8 {
-    try validateHandshakeAuthdata(args.authdata);
     return encodeMessage(out, .handshake, args.authdata, args.packet);
 }
 
@@ -206,7 +207,6 @@ pub fn encodeWhoareyou(
         args.enr_sequence,
         .big,
     );
-    try validateForm(.whoareyou, &authdata, 0, constants.whoareyou_packet_size);
     if (out.len < constants.whoareyou_packet_size) return error.BufferTooSmall;
     const encoded = out[0..constants.whoareyou_packet_size];
     @memcpy(encoded[0..constants.masking_iv_size], args.masking_iv);
@@ -351,7 +351,7 @@ fn validateHandshakeAuthdata(authdata: []const u8) Error!void {
 
 fn parseForm(flag: Flag, authdata: []const u8) Form {
     return switch (flag) {
-        .message => .{ .message = .{ .source_id = authdata[0..32].* } },
+        .message => .{ .message = .{ .source_id = authdata[0..constants.node_id_size].* } },
         .whoareyou => .{ .whoareyou = .{
             .id_nonce = authdata[0..constants.id_nonce_size].*,
             .enr_sequence = std.mem.readInt(
