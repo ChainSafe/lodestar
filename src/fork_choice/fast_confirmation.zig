@@ -1,12 +1,13 @@
-//! Spec fast confirmation rule: https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/fast-confirmation.md
-//! with the Bellatrix and Gloas modifications.
+//! Spec fast confirmation rule, with the Bellatrix and Gloas changes:
+//! https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/fast-confirmation.md
 //!
-//! `FastConfirmation` holds the spec `FastConfirmationStore` fields and reads the fork
-//! choice `Store` passed to each call. A run sums each balance source's votes once per
-//! distinct vote and folds them up the block array, so `is_one_confirmed` reads a block's
-//! attestation score instead of scanning every validator. Committee membership is one
-//! byte per validator per epoch, built once per run from the head state's shuffling, and
-//! committee weights are prefix sums per range end slot.
+//! - `FastConfirmation` holds the spec `FastConfirmationStore` fields and reads the fork
+//!   choice `Store` passed to each call.
+//! - A run sums each balance source's votes once per distinct vote, then adds them up the
+//!   block array, so `is_one_confirmed` reads a block's score instead of scanning every validator.
+//! - Committee membership is one byte per validator per epoch, built once per run from the
+//!   head state's shuffling.
+//! - Committee weights are prefix sums by distance from a range's end slot.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -50,10 +51,11 @@ pub const FastConfirmation = struct {
         };
     }
 
-    /// Spec `on_fast_confirmation`. Call once per slot, after the past slots' attestations.
-    /// A failed call may already have updated the slot's variables, so do not call again in
-    /// the same slot: a second update would shift them again. On failure `confirmed_root`
-    /// falls back to the finalized root.
+    /// Spec `on_fast_confirmation`.
+    /// - Call once per slot, after the attestations of past slots are applied.
+    /// - Do not retry a failed call in the same slot: it may already have shifted the slot's
+    ///   variables, and a second call would shift them again.
+    /// - On failure `confirmed_root` falls back to the finalized root.
     pub fn onFastConfirmation(self: *FastConfirmation, store: *Store) !void {
         errdefer self.confirmed_root = store.finalized_checkpoint.root;
         try self.updateFastConfirmationVariables(store);
@@ -100,18 +102,20 @@ const Source = struct {
 
 const NOT_ASSIGNED: u8 = std.math.maxInt(u8);
 
-/// The slot within `epoch` each validator is assigned to, `NOT_ASSIGNED` otherwise.
+/// Per validator: its assigned slot offset within `epoch`, or `NOT_ASSIGNED`.
 const CommitteeEpoch = struct {
     epoch: Epoch,
     slot_offsets: []const u8,
 };
 
-/// A range that covers no full epoch spans at most two epochs and is shorter than this.
+/// A range that does not cover a full epoch spans at most two epochs, so it is shorter than this.
 const MAX_PARTIAL_RANGE_SLOTS = 2 * preset.SLOTS_PER_EPOCH;
 
-/// `weights[i]`: active balance of `source`'s validators in the committees of
-/// `[end_slot - i, end_slot]`. Without `spans_previous_epoch` only the slots of the end
-/// slot's epoch are valid: the head state may not hold the shuffling of the epoch before.
+/// Committee weights of one balance source, ending at `end_slot`.
+/// - `weights[i]` is the active balance of `source`'s validators in the committees of
+///   `[end_slot - i, end_slot]`.
+/// - Without `spans_previous_epoch`, only slots in the end slot's epoch are valid: the head
+///   state may not hold the previous epoch's shuffling.
 const CommitteeWeights = struct {
     source: *const Source,
     end_slot: Slot,
@@ -255,8 +259,8 @@ const Run = struct {
         return weights;
     }
 
-    /// Spec `get_attestation_score` for every block: a vote counts toward each ancestor of
-    /// the block it supports, which a child-to-parent pass over the block array adds up.
+    /// Spec `get_attestation_score` for every block. A vote counts toward every ancestor of the
+    /// block it supports, so one child-to-parent pass over the block array adds them up.
     fn blockScores(self: *const Run, balances: *const BalanceSource) ![]u64 {
         const vote_weights = try self.voteWeights(balances);
         const scores = try self.allocator.alloc(u64, self.store.blocks.len);
@@ -394,7 +398,7 @@ const Run = struct {
         const parent = self.parentOf(block);
         const parent_slot = self.slotOf(parent);
         if (parent_slot + 1 == self.slotOf(block)) return 0;
-        // `is_one_confirmed` rejects a block without a parent, so the walk ends at the parent.
+        // `is_one_confirmed` rejects blocks without a parent, so this ancestor always exists.
         const parent_node = self.store.getAncestor(Store.pendingNode(block), parent_slot) orelse unreachable;
         const nodes = [_]ForkChoiceNode{ Store.pendingNode(parent), parent_node };
         const parent_support = try self.nodeSupportBetweenSlots(&src.balances, &nodes, parent_slot + 1, self.slotOf(block) - 1);
@@ -442,8 +446,8 @@ const Run = struct {
 
     // --- FFG helpers ----------------------------------------------------------------------
 
-    /// Spec `get_current_target_score`: the pulled-up head state's votes summed per vote
-    /// target, then each target's checkpoint compared once.
+    /// Spec `get_current_target_score`: sums the pulled-up head state's votes per vote target,
+    /// then checks each target's checkpoint once.
     fn currentTargetScore(self: *Run) !u64 {
         const src = try self.pulledUpSource();
         const target = self.currentTarget() orelse return 0;
@@ -606,9 +610,10 @@ fn isFullValidatorSetCovered(start_slot: Slot, end_slot: Slot) bool {
     return computeEpochAtSlot(start_slot + preset.SLOTS_PER_EPOCH - 1) < computeEpochAtSlot(end_slot + 1);
 }
 
-/// Buckets each active validator's balance by how many slots before `end_slot` its latest
-/// committee slot at or before `end_slot` is, then prefix-sums the buckets. A validator is
-/// counted once even when it sits in a committee of both epochs.
+/// Prefix sums of committee weight by distance from `end_slot`.
+/// - Each active validator's balance goes into the bucket for the distance between its
+///   latest committee slot at or before `end_slot` and `end_slot`.
+/// - A validator in a committee of both epochs is counted once.
 fn committeeWeights(
     balances: *const BalanceSource,
     end_slot: Slot,
