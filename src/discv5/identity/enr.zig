@@ -83,26 +83,27 @@ pub const Record = struct {
     }
 
     /// Returns one encoded RLP value borrowed until this record is released.
-    pub fn field(self: *const Record, key: []const u8) Error!?[]const u8 {
+    pub fn field(self: *const Record, key: []const u8) ?[]const u8 {
+        // Every Record is validated by `parse` at construction, so these RLP reads cannot fail.
         var outer = rlp.Reader.init(self.slice());
-        var list = try outer.readList();
-        _ = try list.readBytes();
-        _ = try list.readUint();
+        var list = outer.readList() catch unreachable;
+        _ = list.readBytes() catch unreachable;
+        _ = list.readUint() catch unreachable;
         for (0..field_pairs_max) |_| {
             if (list.atEnd()) return null;
-            const name = try list.readBytes();
-            const value = try list.readRawItem();
+            const name = list.readBytes() catch unreachable;
+            const value = list.readRawItem() catch unreachable;
             switch (std.mem.order(u8, name, key)) {
                 .eq => return value,
                 .gt => return null,
                 .lt => {},
             }
         }
-        return error.TooManyFields;
+        unreachable;
     }
 
     pub fn fieldBytes(self: *const Record, key: []const u8) Error!?[]const u8 {
-        return try decodeFieldBytes((try self.field(key)) orelse return null);
+        return try decodeFieldBytes(self.field(key) orelse return null);
     }
 
     /// Parses and verifies a signed record. Keys must be unique and sorted, and the signature
@@ -169,10 +170,11 @@ pub const Record = struct {
         return self.bytes[0..self.length];
     }
 
-    pub fn contentHash(self: *const Record) Error![32]u8 {
+    pub fn contentHash(self: *const Record) [32]u8 {
+        // Every Record is validated by `parse` at construction, so these RLP reads cannot fail.
         var outer = rlp.Reader.init(self.slice());
-        var fields = try outer.readList();
-        _ = try fields.readBytes();
+        var fields = outer.readList() catch unreachable;
+        _ = fields.readBytes() catch unreachable;
         var digest: [32]u8 = undefined;
         hashSignedPayload(fields.data[fields.position..], &digest);
         return digest;
@@ -186,7 +188,7 @@ pub const Record = struct {
 
     pub fn endpointFor(self: *const Record, mode: types.Mode) ?types.Address {
         for (self.endpoints()) |candidate| if (candidate) |address| {
-            if (mode.supports(address) and address.isUsable()) return address;
+            if (mode.supports(address)) return address;
         };
         return null;
     }
@@ -194,10 +196,12 @@ pub const Record = struct {
     pub fn endpoints(self: *const Record) [2]?types.Address {
         var result: [2]?types.Address = .{ null, null };
         if (self.ip4) |ip| if (self.udp) |port| {
-            result[0] = .{ .ip4 = .{ .octets = ip, .port = port } };
+            const candidate: types.Address = .{ .ip4 = .{ .octets = ip, .port = port } };
+            if (candidate.isUsable()) result[0] = candidate;
         };
         if (self.ip6) |ip| if (self.udp6 orelse self.udp) |port| {
-            if (!types.Address.isIp4Mapped(ip)) result[1] = .{ .ip6 = .{ .octets = ip, .port = port } };
+            const candidate: types.Address = .{ .ip6 = .{ .octets = ip, .port = port } };
+            if (candidate.isUsable()) result[1] = candidate;
         };
         return result;
     }
@@ -223,38 +227,8 @@ fn writeGenericFields(writer: *rlp.Writer, sequence: u64, fields: []const Field)
     }
 }
 
-/// Validates nested RLP items iteratively using a stack of open-list end offsets.
-/// Each byte can trigger at most one item read and one list exit, so 2 * 300 + 1
-/// iterations and a 300-entry stack cover any valid <= 300-byte ENR.
 fn validateRawItem(encoded: []const u8) Error!void {
-    if (encoded.len == 0 or encoded.len > constants.enr_size_max) return error.InvalidRecord;
-    var outer = rlp.Reader.init(encoded);
-    _ = outer.readRawItem() catch return error.InvalidRecord;
-    if (!outer.atEnd()) return error.InvalidRecord;
-    var ends: [constants.enr_size_max]u16 = undefined;
-    ends[0] = @intCast(encoded.len);
-    var depth: usize = 1;
-    var position: usize = 0;
-    for (0..2 * constants.enr_size_max + 1) |_| {
-        if (depth == 0) return;
-        const end = ends[depth - 1];
-        std.debug.assert(position <= end);
-        if (position == end) {
-            depth -= 1;
-            continue;
-        }
-        var reader = rlp.Reader.init(encoded[position..end]);
-        const item = reader.readRawItem() catch return error.InvalidRecord;
-        position += item.len;
-        if (item[0] < 0xc0) continue;
-        var list_reader = rlp.Reader.init(item);
-        const children = list_reader.readList() catch return error.InvalidRecord;
-        if (depth == ends.len) return error.InvalidRecord;
-        ends[depth] = @intCast(position);
-        depth += 1;
-        position -= children.data.len;
-    }
-    return error.InvalidRecord;
+    rlp.validateItem(constants.enr_size_max, encoded) catch return error.InvalidRecord;
 }
 
 fn writeFields(

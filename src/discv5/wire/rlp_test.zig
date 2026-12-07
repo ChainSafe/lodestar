@@ -64,3 +64,30 @@ test "RLP raw item requires exactly one canonical item" {
     );
     try std.testing.expectEqual(@as(usize, 0), writer.bytes().len);
 }
+
+test "RLP validateItem checks nested canonical items within max_len" {
+    for ([_][]const u8{
+        &.{0x00},
+        &.{0x80},
+        &.{0xc0},
+        &.{ 0xc4, 0xc2, 0x01, 0x80, 0xc0 },
+        &.{ 0xc3, 0xc2, 0xc1, 0x80 },
+    }) |valid| {
+        try rlp.validateItem(16, valid);
+    }
+
+    for ([_][]const u8{
+        &.{},
+        &.{ 0xc0, 0x80 },
+        &.{ 0x81, 0x01 },
+        &.{ 0xc1, 0xff },
+        &.{ 0xc2, 0x81, 0x01 },
+        &.{ 0xc2, 0xc1, 0xb8 },
+        &.{ 0xc3, 0xb8, 0x01, 0x80 },
+        &.{ 0xc3, 0xb9, 0x00, 56 },
+    }) |invalid| {
+        try std.testing.expectError(error.InvalidEncoding, rlp.validateItem(16, invalid));
+    }
+
+    try std.testing.expectError(error.InvalidEncoding, rlp.validateItem(2, &.{ 0xc2, 0x01, 0x02 }));
+}
