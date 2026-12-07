@@ -381,6 +381,7 @@ describe("api - beacon - getBlockHeaders", () => {
     ["short hex", "0x1234"],
     ["non-hex", "0xzz"],
     ["missing 0x prefix", "ab".repeat(32)],
+    ["uppercase 0X prefix", `0X${"ab".repeat(32)}`],
   ])("parent root - rejects invalid (%s)", async (_label, invalidParentRoot) => {
     const err = await api.getBlockHeaders({parentRoot: invalidParentRoot}).catch((e: unknown) => e);
 

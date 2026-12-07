@@ -37,7 +37,7 @@ import {
   isSignedExecutionPayloadEnvelopeContents,
   sszTypesFor,
 } from "@lodestar/types";
-import {fromHex, prettyGweiToEth, sleep, toHex, toRootHex} from "@lodestar/utils";
+import {fromHex, isRootHex, prettyGweiToEth, sleep, toHex, toRootHex} from "@lodestar/utils";
 import {BlockInputSource, isBlockInputColumns} from "../../../../chain/blocks/blockInput/index.js";
 import {PayloadEnvelopeInputSource} from "../../../../chain/blocks/payloadEnvelopeInput/index.js";
 import {ImportBlockOpts} from "../../../../chain/blocks/types.js";
@@ -66,7 +66,6 @@ import {validateGossipBlock, verifyBlockProposerSignature} from "../../../../cha
 import {validateGossipExecutionPayloadBid} from "../../../../chain/validation/executionPayloadBid.js";
 import {validateApiExecutionPayloadEnvelope} from "../../../../chain/validation/executionPayloadEnvelope.js";
 import {OpSource} from "../../../../chain/validatorMonitor.js";
-import {rootHexRegex} from "../../../../execution/engine/utils.js";
 import {
   computePreFuluKzgCommitmentsInclusionProof,
   kzgCommitmentToVersionedHash,
@@ -512,10 +511,10 @@ export function getBeaconBlockApi(
 
       const result: routes.beacon.BlockHeaderResponse[] = [];
       if (parentRoot !== undefined) {
-        parentRoot = parentRoot.toLowerCase();
-        if (!rootHexRegex.test(parentRoot)) {
+        if (!isRootHex(parentRoot)) {
           throw new ApiError(400, `Invalid parent root '${parentRoot}'`);
         }
+        parentRoot = parentRoot.toLowerCase();
         let finalizedRoot: RootHex | null = null;
         const finalizedBlock = await db.blockArchive.getByParentRoot(fromHex(parentRoot));
         if (finalizedBlock) {
