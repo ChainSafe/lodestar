@@ -85,7 +85,7 @@ describe("CheckpointBalancesCache", () => {
       cache.processState(rootHex, state);
       cache.processState(rootHex, state);
 
-      expect(getBalances).toHaveBeenCalledTimes(1);
+      expect(getBalances, `checkpoint epoch ${checkpointEpoch}`).toHaveBeenCalledTimes(1);
       checkpoints.push({epoch: checkpointEpoch, root, rootHex});
     }
     for (const checkpoint of checkpoints) {
