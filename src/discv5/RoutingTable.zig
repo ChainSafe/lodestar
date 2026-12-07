@@ -608,7 +608,7 @@ fn supersedes(record: *const enr.Record, entry: *const Entry) bool {
 fn recordRelayAllowed(record: *const enr.Record, requester: ?types.Address) bool {
     const source = requester orelse return true;
     for (record.endpoints()) |candidate| if (candidate) |address| {
-        if (address.isUsable() and address_policy.relayAllowed(source, address)) return true;
+        if (address_policy.relayAllowed(source, address)) return true;
     };
     return false;
 }
