@@ -70,6 +70,7 @@ export enum NotReorgedReason {
   NotProposingOnTime = "notProposingOnTime",
   NotProposerOfNextSlot = "notProposerOfNextSlot",
   HeadBlockNotAvailable = "headBlockNotAvailable", // Should not happen because head block should be in cache
+  HeadStateNotAvailable = "headStateNotAvailable",
   Unknown = "unknown", // A placeholder in case reason is not provided
 }
 
@@ -281,12 +282,8 @@ export interface IForkChoice {
   shouldExtendPayload(blockRoot: RootHex): boolean;
   /** Spec: should_build_on_full(store, head, slot) */
   shouldBuildOnFull(head: ProtoBlock, slot: Slot): boolean;
-  /** Inclusion list verdict for the payload of `blockRoot`, as reported by the execution engine. True if it changed */
-  recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean): boolean;
-  /** True once the payload is delivered and not recorded unsatisfied */
-  isPayloadInclusionListSatisfied(blockRoot: RootHex): boolean;
-  /** Engine verdict recorded for the payload of `blockRoot`, null when none was recorded */
-  getPayloadInclusionListSatisfaction(blockRoot: RootHex): boolean | null;
+  /** Spec: is_proposer_equivocation(store, root) */
+  isProposerEquivocation(block: ProtoBlock): boolean;
   getFinalizedBlock(): ProtoBlock;
   getJustifiedBlock(): ProtoBlock;
   getFinalizedCheckpointSlot(): Slot;
@@ -294,7 +291,8 @@ export interface IForkChoice {
    * Returns true if the `descendantRoot` has an ancestor with `ancestorRoot`.
    *
    * Always returns `false` if either input roots are unknown.
-   * Still returns `true` if `ancestorRoot===descendantRoot` (and the roots are known)
+   * Still returns `true` if `ancestorRoot===descendantRoot` and the ancestor payload status is `PENDING` or equal
+   * to the descendant payload status (and both nodes are known)
    */
   isDescendant(
     ancestorRoot: RootHex,

@@ -63,8 +63,8 @@ pub fn generateElectraState(allocator: Allocator, pool: *Node.Pool, chain_config
         .state_root = try hex.hexToRoot("0x2761ae355e8a53c11e0e37d5e417f8984db0c53fa83f1bc65f89c6af35a196a7"),
         .body_root = try hex.hexToRoot("0x249a1962eef90e122fa2447040bfac102798b1dba9c73e5593bc5aa32eb92bfd"),
     };
-    electra_state.block_roots = [_][32]u8{[_]u8{1} ** 32} ** preset.SLOTS_PER_HISTORICAL_ROOT;
-    electra_state.state_roots = [_][32]u8{[_]u8{2} ** 32} ** preset.SLOTS_PER_HISTORICAL_ROOT;
+    electra_state.block_roots = @as([preset.SLOTS_PER_HISTORICAL_ROOT][32]u8, @splat(@as([32]u8, @splat(1))));
+    electra_state.state_roots = @as([preset.SLOTS_PER_HISTORICAL_ROOT][32]u8, @splat(@as([32]u8, @splat(2))));
 
     const pubkeys = try allocator.alloc(BLSPubkey, validator_count);
     defer allocator.free(pubkeys);
@@ -73,7 +73,7 @@ pub fn generateElectraState(allocator: Allocator, pool: *Node.Pool, chain_config
     for (0..validator_count) |i| {
         const validator = types.phase0.Validator.Type{
             .pubkey = pubkeys[i],
-            .withdrawal_credentials = [_]u8{0} ** 32,
+            .withdrawal_credentials = @as([32]u8, @splat(0)),
             .effective_balance = EFFECTIVE_BALANCE,
             .slashed = false,
             .activation_eligibility_epoch = 0,
@@ -107,7 +107,7 @@ pub fn generateElectraState(allocator: Allocator, pool: *Node.Pool, chain_config
     // no need to populate eth1_data_votes
     electra_state.eth1_deposit_index = pubkeys.len;
     // enable this will cause some tests failed
-    // electra_state.randao_mixes = [_][32]u8{[_]u8{4} ** 32} ** preset.EPOCHS_PER_HISTORICAL_VECTOR;
+    // electra_state.randao_mixes = @splat(@splat(4));
     // no need to populate slashings
     // finality
     electra_state.justification_bits = types.phase0.JustificationBits.default_value;
@@ -140,6 +140,7 @@ pub fn generateElectraState(allocator: Allocator, pool: *Node.Pool, chain_config
         active_validator_indices.items,
         effective_balance_increments,
         &next_sync_committee_indices,
+        null,
     );
 
     var next_sync_committee_pubkeys: [preset.SYNC_COMMITTEE_SIZE]BLSPubkey = undefined;
@@ -198,9 +199,12 @@ pub const TestCachedBeaconState = struct {
         return initFromStateWithConfig(allocator, pool, state, fork, fork_epoch, .{});
     }
 
-    /// Apply explicit fixture overrides after scheduling the test fork. Copies all borrowed
-    /// config slices, so the fixture parser may be released immediately after this call.
-    /// Takes ownership of `state` only on success; callers retain it on every error path.
+    /// Schedule the test fork from the state after applying explicit fixture overrides. Since
+    /// consensus-specs#5757 every state test's config.yaml pins the tested fork epoch to 0, while
+    /// some vectors move `state.fork.epoch` after setup and the spec reads `state.fork`, so the
+    /// state wins for fork epochs. Copies all borrowed config slices, so the fixture parser may be
+    /// released immediately after this call. Takes ownership of `state` only on success; callers
+    /// retain it on every error path.
     pub fn initFromStateWithConfig(
         allocator: Allocator,
         pool: *Node.Pool,
@@ -209,7 +213,7 @@ pub const TestCachedBeaconState = struct {
         fork_epoch: Epoch,
         overrides: ChainConfig.OptionalChainConfig,
     ) !TestCachedBeaconState {
-        var chain_config = getConfig(active_chain_config, fork, fork_epoch).merge(overrides);
+        var chain_config = getConfig(active_chain_config.merge(overrides), fork, fork_epoch);
         const owned_config_name = try allocator.dupe(u8, chain_config.CONFIG_NAME);
         errdefer allocator.free(owned_config_name);
         const owned_blob_schedule = try allocator.dupe(ChainConfig.BlobScheduleEntry, chain_config.BLOB_SCHEDULE);

@@ -1,5 +1,5 @@
 import {ProtoBlock} from "@lodestar/fork-choice";
-import {PAYLOAD_BUILDER_VERSION, isForkPostHeze} from "@lodestar/params";
+import {PAYLOAD_BUILDER_VERSION} from "@lodestar/params";
 import {
   computeEpochAtSlot,
   createSingleSignatureSetFromComponents,
@@ -9,7 +9,7 @@ import {
   isStartSlotOfEpoch,
   isStatePostGloas,
 } from "@lodestar/state-transition";
-import {RootHex, Slot, ValidatorIndex, gloas, heze} from "@lodestar/types";
+import {RootHex, Slot, ValidatorIndex, gloas} from "@lodestar/types";
 import {byteArrayEquals, toHex, toRootHex} from "@lodestar/utils";
 import {getShufflingDependentRoot} from "../../util/dependentRoot.js";
 import {ExecutionPayloadBidError, ExecutionPayloadBidErrorCode, GossipAction} from "../errors/index.js";
@@ -19,8 +19,9 @@ import {RegenCaller} from "../regen/index.js";
 /**
  * Check whether a bid builds on one of the paths compatible with the local head branch.
  *
- * Building directly on the parent is allowed for proposer-boost reorgs, including at epoch
- * boundaries when the head is weak enough that a reorg onto the strong parent is predicted.
+ * Building directly on the parent is allowed for the slot after the head if the head was late or
+ * its proposer equivocated, the conditions under which a proposer may re-org the head. At epoch
+ * boundaries the parent must also be the predicted proposer head.
  * Otherwise the bid must build on the local head's full or empty payload variant, as selected for its slot.
  */
 function isBidCompatibleWithHead(
@@ -34,6 +35,11 @@ function isBidCompatibleWithHead(
   const buildsOnParentPayload = bidParentBlockHash === head.parentBlockHash;
 
   if (buildsOnParentBlock && buildsOnParentPayload) {
+    const bidSlotOk = head.slot + 1 === bidSlot;
+    const headLate = !head.timeliness;
+    if (!bidSlotOk || !(headLate || chain.forkChoice.isProposerEquivocation(head))) {
+      return false;
+    }
     if (!isStartSlotOfEpoch(bidSlot)) {
       return true;
     }
@@ -114,13 +120,13 @@ async function validateExecutionPayloadBid(
     });
   }
 
-  // [IGNORE] The bid is received after the inclusion list deadline of `bid.slot - 1`
+  // [IGNORE] The bid is received after the payload attestation deadline of `bid.slot - 1`
   if (
-    isForkPostHeze(chain.config.getForkName(bid.slot)) &&
-    chain.clock.msFromSlot(bid.slot - 1) < chain.config.getInclusionListDueMs(chain.config.getForkName(bid.slot - 1))
+    chain.clock.msFromSlot(bid.slot - 1) <
+    chain.config.getPayloadAttestationDueMs(chain.config.getForkName(bid.slot - 1))
   ) {
     throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
-      code: ExecutionPayloadBidErrorCode.BEFORE_INCLUSION_LIST_DEADLINE,
+      code: ExecutionPayloadBidErrorCode.BEFORE_PAYLOAD_ATTESTATION_DEADLINE,
       builderIndex: bid.builderIndex,
       slot: bid.slot,
     });
@@ -189,32 +195,6 @@ async function validateExecutionPayloadBid(
       parentSlot: parentBlock.slot,
       slot: bid.slot,
     });
-  }
-
-  // [IGNORE] bid.inclusionListBits is inclusive of our timely inclusion lists for
-  // (bid.slot - 1, get_shuffling_dependent_root(store, bid.parent_block_root, epoch)).
-  if (isForkPostHeze(chain.config.getForkName(bid.slot))) {
-    const {inclusionListBits} = bid as heze.ExecutionPayloadBid;
-    const inclusionListSlot = bid.slot - 1;
-    const inclusionListDependentRoot = getShufflingDependentRoot(
-      chain.forkChoice,
-      computeEpochAtSlot(inclusionListSlot),
-      computeEpochAtSlot(parentBlock.slot),
-      parentBlock
-    );
-    if (
-      !chain.inclusionListStore.isInclusionListBitsInclusive(
-        inclusionListSlot,
-        inclusionListDependentRoot,
-        inclusionListBits
-      )
-    ) {
-      throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
-        code: ExecutionPayloadBidErrorCode.INCLUSION_LIST_BITS_NOT_INCLUSIVE,
-        builderIndex: bid.builderIndex,
-        slot: bid.slot,
-      });
-    }
   }
 
   // [IGNORE] A `SignedProposerPreferences` matching `bid.slot` and the bid's branch has been

@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const BeaconConfig = @import("config").BeaconConfig;
@@ -17,7 +18,7 @@ const metrics = @import("../metrics.zig");
 const time = @import("time");
 
 /// Consumes fulu_state only on success. Compatible element roots remain shared.
-pub fn upgradeStateToGloas(allocator: Allocator, io: std.Io, config: *const BeaconConfig, epoch_cache: *const EpochCache, fulu_state: *BeaconState(.fulu)) !BeaconState(.gloas) {
+pub fn upgradeStateToGloas(allocator: Allocator, io: std.Io, config: *const BeaconConfig, epoch_cache: *const EpochCache, fulu_state: *BeaconState(.fulu), diag: ?*Diagnostics) !BeaconState(.gloas) {
     try fulu_state.commit();
     var state = try fulu_state.upgradeUnsafe();
     errdefer state.deinit();
@@ -50,12 +51,14 @@ pub fn upgradeStateToGloas(allocator: Allocator, io: std.Io, config: *const Beac
     bid.gas_limit = header.gas_limit;
     bid.builder_index = c.BUILDER_INDEX_SELF_BUILD;
     bid.slot = try block_header.get("slot");
-    try ct.gloas.ExecutionRequests.hashTreeRoot(allocator, &ct.gloas.ExecutionRequests.default_value, &bid.execution_requests_root);
+    try ct.gloas.ExecutionRequests.hashTreeRoot(&ct.gloas.ExecutionRequests.default_value, &bid.execution_requests_root);
     try state.inner.setValue("latest_execution_payload_bid", &bid);
     try state.inner.setValue("latest_block_hash", &header.block_hash);
     var availability = try state.inner.get("execution_payload_availability");
-    for (0..preset.SLOTS_PER_HISTORICAL_ROOT) |slot| try availability.set(slot, true);
-    const ptc_window = try gloas.initializePtcWindow(.fulu, allocator, io, epoch_cache, fulu_state);
+    for (0..preset.SLOTS_PER_HISTORICAL_ROOT) |i| try availability.set(i, true);
+    // process_slot of the last pre-fork slot ran with Fulu rules and did not unset the fork slot
+    try availability.set(@intCast((try state.slot()) % preset.SLOTS_PER_HISTORICAL_ROOT), false);
+    const ptc_window = try gloas.initializePtcWindow(.fulu, allocator, io, epoch_cache, fulu_state, diag);
     try state.inner.setValue("ptc_window", &ptc_window);
     try onboardBuilders(allocator, io, config, epoch_cache, &state);
     try state.commit();
@@ -105,9 +108,7 @@ fn onboardBuilders(allocator: Allocator, io: std.Io, config: *const BeaconConfig
         const result = try lookup.getOrPutContext(allocator, deposit.pubkey, context);
         if (!result.found_existing) result.value_ptr.* = .{};
         const entry = result.value_ptr;
-        const validator_index = epoch_cache.pubkey_cache.get(io, deposit.pubkey);
-        const known_validator = try isValidatorKnown(.gloas, state, validator_index);
-        if (!known_validator) {
+        if (gloas.isBuilderWithdrawalCredential(&deposit.withdrawal_credentials)) {
             if (entry.builder_index) |builder_index| {
                 var builder: ct.gloas.Builder.Type = undefined;
                 try builders.getValue(undefined, builder_index, &builder);
@@ -116,7 +117,29 @@ fn onboardBuilders(allocator: Allocator, io: std.Io, config: *const BeaconConfig
                 topups += 1;
                 continue;
             }
-            if (gloas.isBuilderWithdrawalCredential(&deposit.withdrawal_credentials)) {
+            if (try isValidCachedDeposit(
+                config,
+                epoch_cache.builder_deposit_signature_cache,
+                &deposit,
+                item.root,
+                &checks,
+            )) {
+                const builder = ct.gloas.Builder.Type{
+                    .pubkey = deposit.pubkey,
+                    .version = c.PAYLOAD_BUILDER_VERSION,
+                    .execution_address = deposit.withdrawal_credentials[12..32].*,
+                    .balance = deposit.amount,
+                    .deposit_epoch = computeEpochAtSlot(deposit.slot),
+                    .withdrawable_epoch = c.FAR_FUTURE_EPOCH,
+                };
+                const builder_index = try builders.length();
+                try builders.pushValue(&builder);
+                entry.builder_index = builder_index;
+                onboarded += 1;
+                continue;
+            }
+            const validator_index = epoch_cache.pubkey_cache.get(io, deposit.pubkey);
+            if (!try isValidatorKnown(.gloas, state, validator_index)) {
                 // Walk oldest first: a valid validator deposit suppresses all later
                 // signatures for this pubkey, matching the pre-verification scanner.
                 while (!entry.has_pending_validator and entry.unchecked_head != std.math.maxInt(usize)) {
@@ -135,28 +158,7 @@ fn onboardBuilders(allocator: Allocator, io: std.Io, config: *const BeaconConfig
                     entry.has_pending_validator = true;
                 }
                 if (!entry.has_pending_validator) {
-                    if (!try isValidCachedDeposit(
-                        config,
-                        epoch_cache.builder_deposit_signature_cache,
-                        &deposit,
-                        item.root,
-                        &checks,
-                    )) {
-                        dropped += 1;
-                        continue;
-                    }
-                    const builder = ct.gloas.Builder.Type{
-                        .pubkey = deposit.pubkey,
-                        .version = c.PAYLOAD_BUILDER_VERSION,
-                        .execution_address = deposit.withdrawal_credentials[12..32].*,
-                        .balance = deposit.amount,
-                        .deposit_epoch = computeEpochAtSlot(deposit.slot),
-                        .withdrawable_epoch = c.FAR_FUTURE_EPOCH,
-                    };
-                    const builder_index = try builders.length();
-                    try builders.pushValue(&builder);
-                    entry.builder_index = builder_index;
-                    onboarded += 1;
+                    dropped += 1;
                     continue;
                 }
             }

@@ -20,6 +20,7 @@ catalogs:
       version: 4.0.7
 
 overrides:
+  '@ethereumjs/rlp': ^10.1.3
   dns-over-http-resolver: ^2.1.1
   elliptic: '>=6.6.1'
   loupe: ^2.3.6
@@ -79,6 +80,9 @@ importers:
       '@lodestar/params':
         specifier: 'workspace:'
         version: link:packages/params
+      '@lodestar/spec-test-util':
+        specifier: workspace:^
+        version: link:packages/spec-test-util
       '@lodestar/state-transition':
         specifier: workspace:^
         version: link:packages/state-transition
@@ -149,24 +153,24 @@ importers:
   bindings:
     dependencies:
       '@chainsafe/zapi':
-        specifier: 4.5.0
-        version: 4.5.0
+        specifier: 5.0.0
+        version: 5.0.0
     devDependencies:
       '@chainsafe/benchmark':
         specifier: 2.1.0
         version: 2.1.0(encoding@0.1.13)
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.3
+        version: 1.9.3
 
   packages/api:
     dependencies:
       '@chainsafe/persistent-merkle-tree':
-        specifier: ^1.3.1
-        version: 1.3.1
+        specifier: ^1.3.2
+        version: 1.3.2
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.3
+        version: 1.9.3
       '@lodestar/config':
         specifier: workspace:^
         version: link:../config
@@ -217,8 +221,8 @@ importers:
         specifier: ^2.1.6
         version: 2.1.6
       '@chainsafe/persistent-merkle-tree':
-        specifier: ^1.3.1
-        version: 1.3.1
+        specifier: ^1.3.2
+        version: 1.3.2
       '@chainsafe/prometheus-gc-stats':
         specifier: ^1.0.0
         version: 1.0.2(prom-client@15.1.3)
@@ -226,8 +230,8 @@ importers:
         specifier: ^0.5.2
         version: 0.5.2
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.3
+        version: 1.9.3
       '@chainsafe/threads':
         specifier: ^1.11.3
         version: 1.11.3
@@ -365,8 +369,8 @@ importers:
         version: 1.0.2
     devDependencies:
       '@ethereumjs/rlp':
-        specifier: ^4.0.1
-        version: 4.0.1
+        specifier: ^10.1.3
+        version: 10.1.3
       '@libp2p/interface-internal':
         specifier: ^3.2.3
         version: 3.2.3
@@ -388,9 +392,6 @@ importers:
       '@types/tmp':
         specifier: ^0.2.3
         version: 0.2.3
-      dotenv:
-        specifier: ^16.4.5
-        version: 16.4.5
       js-yaml:
         specifier: ^4.1.0
         version: 4.3.2
@@ -401,8 +402,8 @@ importers:
   packages/builder:
     dependencies:
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.3
+        version: 1.9.3
       '@lodestar/api':
         specifier: workspace:^
         version: link:../api
@@ -447,11 +448,11 @@ importers:
         specifier: ^6.0.2
         version: 6.0.2
       '@chainsafe/persistent-merkle-tree':
-        specifier: ^1.3.1
-        version: 1.3.1
+        specifier: ^1.3.2
+        version: 1.3.2
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.3
+        version: 1.9.3
       '@chainsafe/threads':
         specifier: ^1.11.3
         version: 1.11.3
@@ -535,8 +536,8 @@ importers:
         specifier: ^1.2.5
         version: 1.2.5
       '@ethereumjs/rlp':
-        specifier: ^4.0.1
-        version: 4.0.1
+        specifier: ^10.1.3
+        version: 10.1.3
       '@lodestar/test-utils':
         specifier: workspace:^
         version: link:../test-utils
@@ -583,8 +584,8 @@ importers:
         specifier: ^1.2.5
         version: 1.2.5
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.3
+        version: 1.9.3
       '@lodestar/params':
         specifier: workspace:^
         version: link:../params
@@ -594,12 +595,16 @@ importers:
       '@lodestar/utils':
         specifier: workspace:^
         version: link:../utils
+    devDependencies:
+      '@lodestar/spec-test-util':
+        specifier: workspace:^
+        version: link:../spec-test-util
 
   packages/db:
     dependencies:
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.3
+        version: 1.9.3
       '@lodestar/config':
         specifier: workspace:^
         version: link:../config
@@ -634,15 +639,22 @@ importers:
       '@lodestar/utils':
         specifier: workspace:^
         version: link:../utils
+    devDependencies:
+      '@lodestar/spec-test-util':
+        specifier: workspace:^
+        version: link:../spec-test-util
 
   packages/fork-choice:
     dependencies:
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.3
+        version: 1.9.3
       '@lodestar/config':
         specifier: workspace:^
         version: link:../config
+      '@lodestar/native':
+        specifier: workspace:^
+        version: link:../../bindings
       '@lodestar/params':
         specifier: workspace:^
         version: link:../params
@@ -675,8 +687,8 @@ importers:
         version: 4.6.0
     devDependencies:
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.3
+        version: 1.9.3
       '@chainsafe/threads':
         specifier: ^1.11.3
         version: 1.11.3
@@ -689,6 +701,9 @@ importers:
 
   packages/params:
     devDependencies:
+      '@lodestar/spec-test-util':
+        specifier: workspace:^
+        version: link:../spec-test-util
       '@types/js-yaml':
         specifier: ^4.0.5
         version: 4.0.5
@@ -733,8 +748,8 @@ importers:
         version: 3.0.2
     devDependencies:
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.3
+        version: 1.9.3
       '@libp2p/crypto':
         specifier: ^5.2.0
         version: 5.2.0
@@ -757,11 +772,8 @@ importers:
         specifier: ^0.5.2
         version: 0.5.2
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
-      '@lodestar/types':
-        specifier: workspace:^
-        version: link:../types
+        specifier: ^1.9.3
+        version: 1.9.3
       '@lodestar/utils':
         specifier: workspace:^
         version: link:../utils
@@ -775,11 +787,11 @@ importers:
         specifier: ^1.2.5
         version: 1.2.5
       '@chainsafe/persistent-merkle-tree':
-        specifier: ^1.3.1
-        version: 1.3.1
+        specifier: ^1.3.2
+        version: 1.3.2
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.3
+        version: 1.9.3
       '@lodestar/config':
         specifier: workspace:^
         version: link:../config
@@ -843,8 +855,8 @@ importers:
   packages/types:
     dependencies:
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.3
+        version: 1.9.3
       '@lodestar/params':
         specifier: workspace:^
         version: link:../params
@@ -883,8 +895,8 @@ importers:
   packages/validator:
     dependencies:
       '@chainsafe/ssz':
-        specifier: ^1.9.1
-        version: 1.9.1
+        specifier: ^1.9.3
+        version: 1.9.3
       '@lodestar/api':
         specifier: workspace:^
         version: link:../api
@@ -1252,8 +1264,8 @@ packages:
   '@chainsafe/netmask@2.0.0':
     resolution: {integrity: sha512-I3Z+6SWUoaljh3TBzCnCxjlUyN8tA+NAk5L6m9IxvCf1BENQTePzPMis97CoN/iMW1St3WN+AWCCRp+TTBRiDg==}
 
-  '@chainsafe/persistent-merkle-tree@1.3.1':
-    resolution: {integrity: sha512-f8E1ftNhHK9zUEgb+Tdcx8TM57qeO4u9RU1kKDUDgCQyiMXrC+3rjAPAvum2HN7Du81myG7nz1WpIMZAPVWLTg==}
+  '@chainsafe/persistent-merkle-tree@1.3.2':
+    resolution: {integrity: sha512-t/h/TMQ/J7NpcYk4YrjNaRpbbmaFe3+UdKZrKYW51XDm8t7hElC5wUjMIaVQNj/dvdIRMlg+dNa8JOnjYE6Cig==}
 
   '@chainsafe/prometheus-gc-stats@1.0.2':
     resolution: {integrity: sha512-h3mFKduSX85XMVbOdWOYvx9jNq99jGcRVNyW5goGOqju1CsI+ZJLhu5z4zBb/G+ksL0R4uLVulu/mIMe7Y0rNg==}
@@ -1264,14 +1276,14 @@ packages:
   '@chainsafe/snappy-wasm@0.5.2':
     resolution: {integrity: sha512-RcjdySH0LuUgCv4tx+FsS3YBbVOc5lIXklWR6HItbriGpEcPSxuHsH8RNw1vqaSDvkA0C18Kl8Tk3kECJnAvUQ==}
 
-  '@chainsafe/ssz@1.9.1':
-    resolution: {integrity: sha512-DFiJbxnuimgnyHAVlHmWX4QgjsALF+Ixzb9kMRnm3SbdZsp+wDDEgXuxiCZr+qx56hOvzGjpT5/xPzGQ7e9evg==}
+  '@chainsafe/ssz@1.9.3':
+    resolution: {integrity: sha512-4+yb6sNTMJMk0bm//PHt8kUEDnrnb0nno1RSuP0Yq1RWokeZ/xpz0QsJJ7t5Ut0qUEZZtdhcrR3yaNs0DRLT5A==}
 
   '@chainsafe/threads@1.11.3':
     resolution: {integrity: sha512-wTIHTOOJ3MMRFtnJJT6KJCuauyv8pgs79m5ipspyPjHdKM9HJnkeZcoo06G3qArx2xMvd6MqNj1TLfnh5iFvaQ==}
 
-  '@chainsafe/zapi@4.5.0':
-    resolution: {integrity: sha512-mElQsSjOupKibf07ywLS/62ZSpiY4BOrNhG/VsCip/bUuYFnnhOpuV3bm0LW6WK8BTrWzhftWh9jhRGcqQQenw==}
+  '@chainsafe/zapi@5.0.0':
+    resolution: {integrity: sha512-bZ+cAWu73KM/d5mC/c//0kEy/B7chCUfuszScifE6rpTaTNOycaH4nhlwO9MjaNdepHFeVIlFhoBTKXFkunNOA==}
     hasBin: true
 
   '@colors/colors@1.5.0':
@@ -1654,14 +1666,9 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@ethereumjs/rlp@10.1.1':
-    resolution: {integrity: sha512-jbnWTEwcpoY+gE0r+wxfDG9zgiu54DcTcwnc9sX3DsqKR4l5K7x2V8mQL3Et6hURa4DuT9g7z6ukwpBLFchszg==}
+  '@ethereumjs/rlp@10.1.3':
+    resolution: {integrity: sha512-d795YWkN6O8EJh/PgJ2zZKCdBMl8OlqkuVQESoidH666gaFtUuJ01jDtiuqfyOqTNcTdGhHi8LkQv1WEZzvZZw==}
     engines: {node: '>=20'}
-    hasBin: true
-
-  '@ethereumjs/rlp@4.0.1':
-    resolution: {integrity: sha512-tqsQiBQDQdmPWE1xkkBq4rlSW5QZpLOUJ5RJh2/9fug+q9tnUhuZoVLk7s0scUIKTOzEtR72DFBXI4WiZcMpvw==}
-    engines: {node: '>=14'}
     hasBin: true
 
   '@ethersproject/abi@5.7.0':
@@ -6455,7 +6462,7 @@ snapshots:
   '@chainsafe/discv5@12.0.2':
     dependencies:
       '@chainsafe/enr': 6.0.2
-      '@ethereumjs/rlp': 10.1.1
+      '@ethereumjs/rlp': 10.1.3
       '@libp2p/crypto': 5.2.0
       '@libp2p/interface': 3.4.0
       '@libp2p/peer-id': 6.0.18
@@ -6469,7 +6476,7 @@ snapshots:
 
   '@chainsafe/enr@6.0.2':
     dependencies:
-      '@ethereumjs/rlp': 10.1.1
+      '@ethereumjs/rlp': 10.1.3
       '@libp2p/crypto': 5.2.0
       '@libp2p/interface': 3.4.0
       '@libp2p/peer-id': 6.0.18
@@ -6570,7 +6577,7 @@ snapshots:
     dependencies:
       '@chainsafe/is-ip': 2.1.0
 
-  '@chainsafe/persistent-merkle-tree@1.3.1':
+  '@chainsafe/persistent-merkle-tree@1.3.2':
     dependencies:
       '@chainsafe/as-sha256': 1.2.5
       '@chainsafe/hashtree': 1.0.2
@@ -6582,10 +6589,10 @@ snapshots:
 
   '@chainsafe/snappy-wasm@0.5.2': {}
 
-  '@chainsafe/ssz@1.9.1':
+  '@chainsafe/ssz@1.9.3':
     dependencies:
       '@chainsafe/as-sha256': 1.2.5
-      '@chainsafe/persistent-merkle-tree': 1.3.1
+      '@chainsafe/persistent-merkle-tree': 1.3.2
 
   '@chainsafe/threads@1.11.3':
     dependencies:
@@ -6598,7 +6605,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@chainsafe/zapi@4.5.0': {}
+  '@chainsafe/zapi@5.0.0': {}
 
   '@colors/colors@1.5.0': {}
 
@@ -6818,9 +6825,7 @@ snapshots:
   '@esbuild/win32-x64@0.28.1':
     optional: true
 
-  '@ethereumjs/rlp@10.1.1': {}
-
-  '@ethereumjs/rlp@4.0.1': {}
+  '@ethereumjs/rlp@10.1.3': {}
 
   '@ethersproject/abi@5.7.0':
     dependencies:
@@ -11642,7 +11647,7 @@ snapshots:
 
   web3-eth-accounts@4.0.3:
     dependencies:
-      '@ethereumjs/rlp': 4.0.1
+      '@ethereumjs/rlp': 10.1.3
       crc-32: 1.2.2
       ethereum-cryptography: 2.2.1
       web3-errors: 1.1.4

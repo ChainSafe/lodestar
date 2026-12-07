@@ -14,7 +14,7 @@ const config = @import("config");
 // CPU: Intel(R) Xeon(R) E-2386G CPU @ 3.50GHz
 // CPUs: 12
 // Memory: 31Gi
-// zig build run:bench_ssz_attestation -Doptimize=ReleaseSafe -Dcpu=baseline
+// zig build run:bench_ssz_attestation -Doptimize=safe -Dcpu=baseline
 //
 // benchmark                                 runs     total time     time/run (avg ± σ)    (min ... max)                p75        p99        p995
 // ------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -33,6 +33,7 @@ const SerializeAttestation = struct {
     attestation: *Attestation.Type,
     pub fn run(self: *SerializeAttestation, allocator: std.mem.Allocator) void {
         const out = allocator.alloc(u8, Attestation.serializedSize(self.attestation)) catch unreachable;
+        defer allocator.free(out);
         _ = Attestation.serializeIntoBytes(self.attestation, out);
     }
 };
@@ -99,25 +100,25 @@ const HashAttestationNoAlloc = struct {
 
 const HashAttestationOneshot = struct {
     attestation: *Attestation.Type,
-    pub fn run(self: *HashAttestationOneshot, allocator: std.mem.Allocator) void {
+    pub fn run(self: *HashAttestationOneshot, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        Attestation.hashTreeRoot(allocator, self.attestation, &out) catch unreachable;
+        Attestation.hashTreeRoot(self.attestation, &out) catch unreachable;
     }
 };
 
 const HashAttestationSerialized = struct {
     bytes: []const u8,
-    pub fn run(self: *HashAttestationSerialized, allocator: std.mem.Allocator) void {
+    pub fn run(self: *HashAttestationSerialized, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        Attestation.serialized.hashTreeRoot(allocator, self.bytes, &out) catch unreachable;
+        Attestation.serialized.hashTreeRoot(self.bytes, &out) catch unreachable;
     }
 };
 
 const EqualsAttestation = struct {
-    a: *Attestation.Type,
-    b: *Attestation.Type,
+    a: *const Attestation.Type,
+    b: *const Attestation.Type,
     pub fn run(self: *EqualsAttestation, _: std.mem.Allocator) void {
-        _ = Attestation.equals(self.a, self.b);
+        std.mem.doNotOptimizeAway(Attestation.equals(self.a, self.b));
     }
 };
 
@@ -127,7 +128,7 @@ pub fn main(init: std.process.Init) !void {
     var bench = zbench.Benchmark.init(allocator, .{});
     defer bench.deinit();
 
-    const era_path = try std.fs.path.join(
+    const era_path = try std.Io.Dir.path.join(
         allocator,
         &[_][]const u8{ download_era_options.era_out_dir, download_era_options.era_files[1] },
     );
@@ -188,7 +189,13 @@ pub fn main(init: std.process.Init) !void {
     const hash_attestation_serialized = HashAttestationSerialized{ .bytes = attestation_bytes };
     try bench.addParam("hash attestation serialized", &hash_attestation_serialized, .{});
 
-    const equals_attestation = EqualsAttestation{ .a = attestation, .b = attestation };
+    const attestation_copy = try allocator.create(Attestation.Type);
+    defer allocator.destroy(attestation_copy);
+    attestation_copy.* = Attestation.default_value;
+    defer Attestation.deinit(allocator, attestation_copy);
+    try Attestation.deserializeFromBytes(allocator, attestation_bytes, attestation_copy);
+
+    const equals_attestation = EqualsAttestation{ .a = attestation, .b = attestation_copy };
     try bench.addParam("equals attestation", &equals_attestation, .{});
 
     try bench.run(io, std.Io.File.stdout());

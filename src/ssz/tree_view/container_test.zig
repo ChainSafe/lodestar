@@ -79,8 +79,8 @@ test "StructContainerTreeView - basic get/set/commit/root" {
     defer pool.deinit();
 
     const v: StructValidator.Type = .{
-        .pubkey = [_]u8{0} ** 48,
-        .withdrawal_credentials = [_]u8{1} ** 32,
+        .pubkey = @as([48]u8, @splat(0)),
+        .withdrawal_credentials = @as([32]u8, @splat(1)),
         .effective_balance = 32_000_000_000,
         .slashed = false,
         .activation_eligibility_epoch = 0,
@@ -199,7 +199,7 @@ test "TreeView container field roundtrip" {
     defer pool.deinit();
     const checkpoint: Checkpoint.Type = .{
         .epoch = 42,
-        .root = [_]u8{1} ** 32,
+        .root = @as([32]u8, @splat(1)),
     };
 
     const root_node = try Checkpoint.tree.fromValue(&pool, &checkpoint);
@@ -211,17 +211,17 @@ test "TreeView container field roundtrip" {
 
     // get field "root"
     var root_view = try cp_view.get("root");
-    var root = [_]u8{0} ** 32;
+    var root = @as([32]u8, @splat(0));
     const RootView = @typeInfo(Checkpoint.TreeView.Field("root")).pointer.child;
     try RootView.SszType.tree.toValue(root_view.getRoot(), &pool, root[0..]);
-    try std.testing.expectEqualSlices(u8, ([_]u8{1} ** 32)[0..], root[0..]);
+    try std.testing.expectEqualSlices(u8, (@as([32]u8, @splat(1)))[0..], root[0..]);
 
     // modify field "epoch"
     try cp_view.set("epoch", 100);
     try std.testing.expectEqual(100, try cp_view.get("epoch"));
 
     // modify field "root"
-    var new_root = [_]u8{2} ** 32;
+    var new_root = @as([32]u8, @splat(2));
     const new_root_node = try RootView.SszType.tree.fromValue(&pool, &new_root);
     const new_root_view = try RootView.init(std.testing.allocator, &pool, new_root_node);
     try cp_view.set("root", new_root_view);
@@ -229,14 +229,14 @@ test "TreeView container field roundtrip" {
     // confirm "root" has been modified
     root_view = try cp_view.get("root");
     try RootView.SszType.tree.toValue(root_view.getRoot(), &pool, root[0..]);
-    try std.testing.expectEqualSlices(u8, ([_]u8{2} ** 32)[0..], root[0..]);
+    try std.testing.expectEqualSlices(u8, (@as([32]u8, @splat(2)))[0..], root[0..]);
 
     // commit and check hash_tree_root
     try cp_view.commit();
     var htr_from_value: [32]u8 = undefined;
     const expected_checkpoint: Checkpoint.Type = .{
         .epoch = 100,
-        .root = [_]u8{2} ** 32,
+        .root = @as([32]u8, @splat(2)),
     };
     try Checkpoint.hashTreeRoot(&expected_checkpoint, &htr_from_value);
 
@@ -258,7 +258,7 @@ test "StructContainerTreeView clone drops uncommitted changes" {
         epoch: UintType(64),
         root: ByteVectorType(32),
     });
-    const value: StructCheckpoint.Type = .{ .epoch = 1, .root = [_]u8{1} ** 32 };
+    const value: StructCheckpoint.Type = .{ .epoch = 1, .root = @as([32]u8, @splat(1)) };
     var view = try StructCheckpoint.TreeView.fromValue(std.testing.allocator, &pool, &value);
     defer view.deinit();
     const committed_root = view.getRoot();
@@ -277,6 +277,48 @@ test "StructContainerTreeView clone drops uncommitted changes" {
     defer kept.deinit();
     try std.testing.expectEqual(@as(u64, 1), try kept.get("epoch"));
     try std.testing.expectEqual(@as(u64, 5), try view.get("epoch"));
+}
+
+test "struct container memory stats track shared views and failed node creation" {
+    const Container = StructContainerType(struct { epoch: UintType(64) });
+    const value: Container.Type = .{ .epoch = 1 };
+    var heap = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    const allocator = heap.allocator();
+    var pool = try Node.Pool.init(.{
+        .allocator = allocator,
+        .pool_size = 1,
+    });
+    defer pool.deinit();
+
+    {
+        const view = try Container.TreeView.fromValue(allocator, &pool, &value);
+        defer view.deinit();
+        const single = pool.memoryStats();
+        try std.testing.expectEqual(1, single.container_structs.count);
+        try std.testing.expectEqual(1, single.struct_container_tree_views.count);
+        try std.testing.expectEqual(
+            heap.allocated_bytes - heap.freed_bytes,
+            single.container_structs.bytes + single.struct_container_tree_views.bytes,
+        );
+
+        const clone = try view.clone(.{});
+        defer clone.deinit();
+        const shared = pool.memoryStats();
+        try std.testing.expectEqual(single.container_structs, shared.container_structs);
+        try std.testing.expectEqual(2, shared.struct_container_tree_views.count);
+        try std.testing.expectEqual(2 * single.struct_container_tree_views.bytes, shared.struct_container_tree_views.bytes);
+
+        try std.testing.expectError(error.PoolExhausted, Container.tree.fromValue(&pool, &value));
+        try std.testing.expectEqual(shared, pool.memoryStats());
+        try std.testing.expectEqual(
+            heap.allocated_bytes - heap.freed_bytes,
+            shared.container_structs.bytes + shared.struct_container_tree_views.bytes,
+        );
+    }
+
+    const released = pool.memoryStats();
+    try std.testing.expectEqual(Node.Pool.AllocationStats{}, released.container_structs);
+    try std.testing.expectEqual(Node.Pool.AllocationStats{}, released.struct_container_tree_views);
 }
 
 test "TreeView container nested types set/get/commit" {
@@ -429,179 +471,7 @@ test "TreeView container nested types set/get/commit" {
     try std.testing.expectEqualSlices(u8, &[_]u8{0x5A}, roundtrip.comp_list.items[0].payload.items);
 }
 
-test "TreeView container clone isolates updates" {
-    const allocator = std.testing.allocator;
-    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
-    defer pool.deinit();
-
-    const Uint64 = UintType(64);
-    const C = FixedContainerType(struct {
-        n: Uint64,
-    });
-
-    const value: C.Type = .{ .n = 1 };
-    const root = try C.tree.fromValue(&pool, &value);
-
-    var v1 = try C.TreeView.init(allocator, &pool, root);
-    defer v1.deinit();
-
-    var v2 = try v1.clone(.{});
-    defer v2.deinit();
-
-    try v2.set("n", @as(u64, 99));
-    try v2.commit();
-
-    try std.testing.expectEqual(@as(u64, 1), try v1.get("n"));
-    try std.testing.expectEqual(@as(u64, 99), try v2.get("n"));
-}
-
-test "TreeView container clone drops uncommitted changes" {
-    const allocator = std.testing.allocator;
-    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
-    defer pool.deinit();
-
-    const Uint64 = UintType(64);
-    const C = FixedContainerType(struct {
-        n: Uint64,
-    });
-
-    const value: C.Type = .{ .n = 1 };
-    const root = try C.tree.fromValue(&pool, &value);
-
-    var v = try C.TreeView.init(allocator, &pool, root);
-    defer v.deinit();
-
-    try v.set("n", @as(u64, 7));
-    try std.testing.expectEqual(@as(u64, 7), try v.get("n"));
-
-    var dropped = try v.clone(.{});
-    defer dropped.deinit();
-
-    try std.testing.expectEqual(@as(u64, 1), try v.get("n"));
-    try std.testing.expectEqual(@as(u64, 1), try dropped.get("n"));
-}
-
-test "TreeView container clone(false) does not transfer cache" {
-    const allocator = std.testing.allocator;
-    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
-    defer pool.deinit();
-
-    const Uint64 = UintType(64);
-    const C = FixedContainerType(struct {
-        n: Uint64,
-    });
-
-    const value: C.Type = .{ .n = 1 };
-    const root = try C.tree.fromValue(&pool, &value);
-
-    var v = try C.TreeView.init(allocator, &pool, root);
-    defer v.deinit();
-
-    _ = try v.get("n");
-    try std.testing.expect(v.child_data[0] != null);
-
-    var cloned_no_cache = try v.clone(.{ .transfer_cache = false });
-    defer cloned_no_cache.deinit();
-
-    try std.testing.expect(v.child_data[0] != null);
-    try std.testing.expect(cloned_no_cache.child_data[0] == null);
-}
-
-test "TreeView container clone(true) transfers cache and clears source" {
-    const allocator = std.testing.allocator;
-    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
-    defer pool.deinit();
-
-    const Uint64 = UintType(64);
-    const C = FixedContainerType(struct {
-        n: Uint64,
-    });
-
-    const value: C.Type = .{ .n = 1 };
-    const root = try C.tree.fromValue(&pool, &value);
-
-    var v = try C.TreeView.init(allocator, &pool, root);
-    defer v.deinit();
-
-    _ = try v.get("n");
-    try std.testing.expect(v.child_data[0] != null);
-
-    var cloned = try v.clone(.{});
-    defer cloned.deinit();
-
-    try std.testing.expect(v.child_data[0] == null);
-    try std.testing.expect(cloned.child_data[0] != null);
-}
-
 // Tests ported from TypeScript ssz packages/ssz/test/unit/byType/container/tree.test.ts
-test "ContainerTreeView - serialize (basic fields)" {
-    const allocator = std.testing.allocator;
-
-    const Uint64 = UintType(64);
-    const TestContainer = FixedContainerType(struct {
-        a: UintType(64),
-        b: UintType(64),
-    });
-    _ = Uint64;
-
-    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
-    defer pool.deinit();
-
-    const TestCase = struct {
-        id: []const u8,
-        a: u64,
-        b: u64,
-        expected_serialized: []const u8,
-        expected_root: [32]u8,
-    };
-
-    const test_cases = [_]TestCase{
-        .{
-            .id = "zero",
-            .a = 0,
-            .b = 0,
-            // 0x00000000000000000000000000000000
-            .expected_serialized = &[_]u8{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
-            // 0xf5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b
-            .expected_root = [_]u8{ 0xf5, 0xa5, 0xfd, 0x42, 0xd1, 0x6a, 0x20, 0x30, 0x27, 0x98, 0xef, 0x6e, 0xd3, 0x09, 0x97, 0x9b, 0x43, 0x00, 0x3d, 0x23, 0x20, 0xd9, 0xf0, 0xe8, 0xea, 0x98, 0x31, 0xa9, 0x27, 0x59, 0xfb, 0x4b },
-        },
-        .{
-            .id = "some value",
-            .a = 123456,
-            .b = 654321,
-            // 0x40e2010000000000f1fb090000000000
-            .expected_serialized = &[_]u8{ 0x40, 0xe2, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf1, 0xfb, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00 },
-            // 0x53b38aff7bf2dd1a49903d07a33509b980c6acc9f2235a45aac342b0a9528c22
-            .expected_root = [_]u8{ 0x53, 0xb3, 0x8a, 0xff, 0x7b, 0xf2, 0xdd, 0x1a, 0x49, 0x90, 0x3d, 0x07, 0xa3, 0x35, 0x09, 0xb9, 0x80, 0xc6, 0xac, 0xc9, 0xf2, 0x23, 0x5a, 0x45, 0xaa, 0xc3, 0x42, 0xb0, 0xa9, 0x52, 0x8c, 0x22 },
-        },
-    };
-
-    for (test_cases) |tc| {
-        const value: TestContainer.Type = .{ .a = tc.a, .b = tc.b };
-
-        var value_serialized: [TestContainer.fixed_size]u8 = undefined;
-        _ = TestContainer.serializeIntoBytes(&value, &value_serialized);
-
-        const tree_node = try TestContainer.tree.fromValue(&pool, &value);
-        var view = try TestContainer.TreeView.init(allocator, &pool, tree_node);
-        defer view.deinit();
-
-        var view_serialized: [TestContainer.fixed_size]u8 = undefined;
-        const written = try view.serializeIntoBytes(&view_serialized);
-        try std.testing.expectEqual(view_serialized.len, written);
-
-        try std.testing.expectEqualSlices(u8, tc.expected_serialized, &view_serialized);
-        try std.testing.expectEqualSlices(u8, &value_serialized, &view_serialized);
-
-        const view_size = try view.serializedSize();
-        try std.testing.expectEqual(tc.expected_serialized.len, view_size);
-
-        var hash_root: [32]u8 = undefined;
-        try view.hashTreeRootInto(&hash_root);
-        try std.testing.expectEqualSlices(u8, &tc.expected_root, &hash_root);
-    }
-}
-
 test "ContainerTreeView - get and set basic fields" {
     const allocator = std.testing.allocator;
 
@@ -636,55 +506,8 @@ test "ContainerTreeView - get and set basic fields" {
     try std.testing.expectEqualSlices(u8, &expected_serialized, &serialized);
 }
 
-test "ContainerTreeView - serialize (with nested list)" {
-    const allocator = std.testing.allocator;
-
-    const Uint64 = UintType(64);
-    const ListU64 = FixedListType(Uint64, 128, .{});
-    const TestContainer = VariableContainerType(struct {
-        a: FixedListType(UintType(64), 128, .{}),
-        b: UintType(64),
-    });
-    _ = ListU64;
-
-    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
-    defer pool.deinit();
-
-    var value: TestContainer.Type = .{
-        .a = FixedListType(UintType(64), 128, .{}).default_value,
-        .b = 0,
-    };
-    defer TestContainer.deinit(allocator, &value);
-
-    const value_serialized = try allocator.alloc(u8, TestContainer.serializedSize(&value));
-    defer allocator.free(value_serialized);
-    _ = TestContainer.serializeIntoBytes(&value, value_serialized);
-
-    const tree_node = try TestContainer.tree.fromValue(&pool, &value);
-    var view = try TestContainer.TreeView.init(allocator, &pool, tree_node);
-    defer view.deinit();
-
-    const view_size = try view.serializedSize();
-    const view_serialized = try allocator.alloc(u8, view_size);
-    defer allocator.free(view_serialized);
-    const written = try view.serializeIntoBytes(view_serialized);
-    try std.testing.expectEqual(view_size, written);
-
-    // Expected: offset (4 bytes) + b (8 bytes) + empty list data (0 bytes)
-    // 0x0c0000000000000000000000
-    const expected_serialized = [_]u8{ 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
-    try std.testing.expectEqualSlices(u8, &expected_serialized, view_serialized);
-    try std.testing.expectEqualSlices(u8, value_serialized, view_serialized);
-
-    var hash_root: [32]u8 = undefined;
-    try view.hashTreeRootInto(&hash_root);
-    // 0xdc3619cbbc5ef0e0a3b38e3ca5d31c2b16868eacb6e4bcf8b4510963354315f5
-    const expected_root = [_]u8{ 0xdc, 0x36, 0x19, 0xcb, 0xbc, 0x5e, 0xf0, 0xe0, 0xa3, 0xb3, 0x8e, 0x3c, 0xa5, 0xd3, 0x1c, 0x2b, 0x16, 0x86, 0x8e, 0xac, 0xb6, 0xe4, 0xbc, 0xf8, 0xb4, 0x51, 0x09, 0x63, 0x35, 0x43, 0x15, 0xf5 };
-    try std.testing.expectEqualSlices(u8, &expected_root, &hash_root);
-}
-
 test "memory_safety: TreeView container setValue/commit - OOM does not double-free" {
-    const new_root_bytes: [32]u8 = [_]u8{0xee} ** 32;
+    const new_root_bytes: [32]u8 = @as([32]u8, @splat(0xee));
 
     var backing = DoubleFreeDetectAllocator.init(std.testing.allocator, std.math.maxInt(usize));
     defer backing.deinit();
@@ -698,7 +521,7 @@ test "memory_safety: TreeView container setValue/commit - OOM does not double-fr
             });
             defer pool.deinit();
 
-            const checkpoint: Checkpoint.Type = .{ .epoch = 1, .root = [_]u8{1} ** 32 };
+            const checkpoint: Checkpoint.Type = .{ .epoch = 1, .root = @as([32]u8, @splat(1)) };
             var view = try Checkpoint.TreeView.fromValue(allocator, &pool, &checkpoint);
             defer view.deinit();
             try view.setValue("root", &new_root_bytes);
@@ -743,7 +566,7 @@ test "memory_safety: ContainerTreeView commit should reclaim basic nodes after p
     }
     try std.testing.expectEqual(
         pool.nodes.len,
-        @as(usize, @intFromEnum(pool.next_free_node)),
+        @as(usize, @backingInt(pool.next_free_node)),
     );
     try std.testing.expect(filler.items.len >= 2);
     // Reserve two slots for the basic leaves; their parent exhausts the pool.
@@ -811,7 +634,7 @@ test "memory_safety: ContainerTreeView retry should adopt a child committed befo
         }
         try std.testing.expectEqual(
             pool.nodes.len,
-            @as(usize, @intFromEnum(pool.next_free_node)),
+            @as(usize, @backingInt(pool.next_free_node)),
         );
         try std.testing.expect(filler.items.len >= 2);
         // Reserve two slots for the child leaf and inner branch; the outer parent exhausts
@@ -847,7 +670,7 @@ test "memory_safety: ContainerTreeView retry should adopt a child committed befo
 
 test "memory_safety: TreeView container fromValue - view allocation OOM leaves no orphan pool nodes" {
     inline for (.{ Checkpoint, StructContainerType(struct { epoch: UintType(64), root: ByteVectorType(32) }) }) |ST| {
-        const checkpoint: ST.Type = .{ .epoch = 7, .root = [_]u8{7} ** 32 };
+        const checkpoint: ST.Type = .{ .epoch = 7, .root = @as([32]u8, @splat(7)) };
         var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 64 });
         defer pool.deinit();
 
@@ -873,7 +696,7 @@ test "memory_safety: TreeView container getFieldRoot on a dirty basic field leav
     var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 256 });
     defer pool.deinit();
 
-    const checkpoint: Checkpoint.Type = .{ .epoch = 1, .root = [_]u8{1} ** 32 };
+    const checkpoint: Checkpoint.Type = .{ .epoch = 1, .root = @as([32]u8, @splat(1)) };
     const root_node = try Checkpoint.tree.fromValue(&pool, &checkpoint);
     var view = try Checkpoint.TreeView.init(std.testing.allocator, &pool, root_node);
     defer view.deinit();
@@ -881,7 +704,7 @@ test "memory_safety: TreeView container getFieldRoot on a dirty basic field leav
     try view.set("epoch", 99);
     const baseline = pool.getNodesInUse();
 
-    var expected = [_]u8{0} ** 32;
+    var expected = @as([32]u8, @splat(0));
     std.mem.writeInt(u64, expected[0..8], 99, .little);
     for (0..10) |_| {
         const field_root = try view.getFieldRoot("epoch");
@@ -891,7 +714,7 @@ test "memory_safety: TreeView container getFieldRoot on a dirty basic field leav
 }
 
 test "memory_safety: TreeView container deserialize - view allocation OOM leaves no orphan pool nodes" {
-    const value: Checkpoint.Type = .{ .epoch = 7, .root = [_]u8{0x5a} ** 32 };
+    const value: Checkpoint.Type = .{ .epoch = 7, .root = @as([32]u8, @splat(0x5a)) };
     var bytes: [Checkpoint.fixed_size]u8 = undefined;
     _ = Checkpoint.serializeIntoBytes(&value, &bytes);
 
@@ -922,7 +745,7 @@ test "memory_safety: TreeView container init preserves caller roots on allocatio
         defer pool.deinit();
 
         for ([_]u32{ 0, 1 }) |caller_refs| {
-            const value: ST.Type = .{ .epoch = 7, .root = [_]u8{7} ** 32 };
+            const value: ST.Type = .{ .epoch = 7, .root = @as([32]u8, @splat(7)) };
             const root = try ST.tree.fromValue(&pool, &value);
             defer pool.unref(root);
             if (caller_refs == 1) try pool.ref(root);
@@ -943,10 +766,10 @@ test "memory_safety: TreeView container init releases the view on reference over
         var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 32 });
         defer pool.deinit();
 
-        const value: ST.Type = .{ .epoch = 7, .root = [_]u8{7} ** 32 };
+        const value: ST.Type = .{ .epoch = 7, .root = @as([32]u8, @splat(7)) };
         const root = try ST.tree.fromValue(&pool, &value);
         defer pool.unref(root);
-        const state = &pool.nodes.items(.state)[@intFromEnum(root)];
+        const state = &pool.nodes.items(.state)[@backingInt(root)];
         const original_state = state.*;
         defer state.* = original_state;
         state.* = Node.State.initInUse(original_state.kind(), Node.max_ref_count);
@@ -985,7 +808,7 @@ test "ContainerTreeView should commit and clone a sparse progressive container a
         try view.setValue("tail", &tail);
         expected.tail = tail;
         var root: [32]u8 = undefined;
-        try ST.hashTreeRoot(allocator, &expected, &root);
+        try ST.hashTreeRoot(&expected, &root);
         try std.testing.expectEqualSlices(u8, &root, try view.hashTreeRoot());
         try std.testing.expectEqual(@as(u64, 42), try view.getReadonly("a"));
         const clone = try view.clone(.{ .transfer_cache = true });

@@ -26,7 +26,6 @@ import {
   capella,
   fulu,
   gloas,
-  heze,
   isGloasDataColumnSidecar,
   phase0,
 } from "@lodestar/types";
@@ -36,7 +35,7 @@ import {ChainEvent, IBeaconChain} from "../chain/index.js";
 import {computeSubnetForDataColumnSidecar} from "../chain/validation/dataColumnSidecar.js";
 import {GoodByeReasonCode} from "../constants/index.js";
 import {IBeaconDb} from "../db/interface.js";
-import {Metrics, RegistryMetricCreator} from "../metrics/index.js";
+import {Metrics} from "../metrics/index.js";
 import {IClock} from "../util/clock.js";
 import {CustodyConfig} from "../util/dataColumns.js";
 import {PeerIdStr, peerIdToString} from "../util/peerId.js";
@@ -46,7 +45,7 @@ import {
   DataColumnSidecarsByRootRequest,
   ExecutionPayloadEnvelopesByRootRequest,
 } from "../util/types.js";
-import {INetworkCore, NetworkCore, WorkerNetworkCore} from "./core/index.js";
+import {INetworkCore, WorkerNetworkCore} from "./core/index.js";
 import {INetworkEventBus, NetworkEvent, NetworkEventBus, NetworkEventData} from "./events.js";
 import {getActiveForkBoundaries} from "./forks.js";
 import {GossipHandlers, GossipTopicMap, GossipType, GossipTypeMap} from "./gossip/index.js";
@@ -100,12 +99,7 @@ export type NetworkInitModules = {
 };
 
 /**
- * Must support running both on worker and on main thread.
- *
- * Exists a front class that's what consumers interact with.
- * This class will multiplex between:
- * - libp2p in worker
- * - libp2p in main thread
+ * Front class that consumers interact with. libp2p runs in a worker thread.
  */
 export class Network implements INetwork {
   readonly peerId: PeerId;
@@ -173,42 +167,23 @@ export class Network implements INetwork {
     const initialStatus = chain.getStatus();
     const initialCustodyGroupCount = chain.custodyConfig.targetCustodyGroupCount;
 
-    if (opts.useWorker) {
-      logger.info("running libp2p instance in worker thread");
-    }
-
-    const core = opts.useWorker
-      ? await WorkerNetworkCore.init({
-          opts: {
-            ...opts,
-            peerStoreDir,
-            metricsEnabled: Boolean(metrics),
-            activeValidatorCount,
-            genesisTime: chain.genesisTime,
-            initialStatus,
-            initialCustodyGroupCount,
-          },
-          config,
-          privateKey,
-          logger,
-          events,
-          metrics,
-          getReqRespHandler,
-        })
-      : await NetworkCore.init({
-          opts,
-          config,
-          privateKey,
-          peerStoreDir,
-          logger,
-          clock: chain.clock,
-          events,
-          getReqRespHandler,
-          metricsRegistry: metrics ? new RegistryMetricCreator() : null,
-          initialStatus,
-          initialCustodyGroupCount,
-          activeValidatorCount,
-        });
+    const core = await WorkerNetworkCore.init({
+      opts: {
+        ...opts,
+        peerStoreDir,
+        metricsEnabled: Boolean(metrics),
+        activeValidatorCount,
+        genesisTime: chain.genesisTime,
+        initialStatus,
+        initialCustodyGroupCount,
+      },
+      config,
+      privateKey,
+      logger,
+      events,
+      metrics,
+      getReqRespHandler,
+    });
 
     const networkProcessor = new NetworkProcessor(
       {chain, db, config, logger, metrics, events, gossipHandlers, core, aggregatorTracker},
@@ -424,8 +399,8 @@ export class Network implements INetwork {
   }
 
   async publishVoluntaryExit(voluntaryExit: phase0.SignedVoluntaryExit): Promise<number> {
-    const epoch = voluntaryExit.message.epoch;
-    const boundary = this.config.getForkBoundaryAtEpoch(epoch);
+    // An exit stays valid indefinitely but peers unsubscribe from the topics of previous forks
+    const boundary = this.config.getForkBoundaryAtEpoch(this.clock.currentEpoch);
 
     return this.publishGossip<GossipType.voluntary_exit>({type: GossipType.voluntary_exit, boundary}, voluntaryExit);
   }
@@ -455,8 +430,8 @@ export class Network implements INetwork {
   }
 
   async publishProposerSlashing(proposerSlashing: phase0.ProposerSlashing): Promise<number> {
-    const epoch = computeEpochAtSlot(Number(proposerSlashing.signedHeader1.message.slot as bigint));
-    const boundary = this.config.getForkBoundaryAtEpoch(epoch);
+    // The slashed headers can be from a previous fork but peers unsubscribe from the topics of previous forks
+    const boundary = this.config.getForkBoundaryAtEpoch(this.clock.currentEpoch);
 
     return this.publishGossip<GossipType.proposer_slashing>(
       {type: GossipType.proposer_slashing, boundary},
@@ -465,8 +440,8 @@ export class Network implements INetwork {
   }
 
   async publishAttesterSlashing(attesterSlashing: AttesterSlashing): Promise<number> {
-    const epoch = computeEpochAtSlot(Number(attesterSlashing.attestation1.data.slot as bigint));
-    const boundary = this.config.getForkBoundaryAtEpoch(epoch);
+    // The slashed attestations can be from a previous fork but peers unsubscribe from the topics of previous forks
+    const boundary = this.config.getForkBoundaryAtEpoch(this.clock.currentEpoch);
 
     return this.publishGossip<GossipType.attester_slashing>(
       {type: GossipType.attester_slashing, boundary},
@@ -542,16 +517,6 @@ export class Network implements INetwork {
     return this.publishGossip<GossipType.payload_attestation_message>(
       {type: GossipType.payload_attestation_message, boundary},
       payloadAttestationMessage
-    );
-  }
-
-  async publishInclusionList(signedInclusionList: heze.SignedInclusionList): Promise<number> {
-    const epoch = computeEpochAtSlot(signedInclusionList.message.slot);
-    const boundary = this.config.getForkBoundaryAtEpoch(epoch);
-
-    return this.publishGossip<GossipType.inclusion_list>(
-      {type: GossipType.inclusion_list, boundary},
-      signedInclusionList
     );
   }
 

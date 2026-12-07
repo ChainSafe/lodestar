@@ -81,9 +81,7 @@ function formatActiveResources(): string {
 }
 
 /**
- * This class is meant to work both:
- * - In a libp2p worker
- * - In the main thread
+ * This class runs in the libp2p worker.
  *
  * libp2p holds the reference to the TCP transport socket. libp2p is in a worker, what components
  * must be in a worker too?
@@ -496,7 +494,7 @@ export class NetworkCore implements INetworkCore {
         (peerData.status as fulu.Status).earliestAvailableSlot ?? 0;
     }
     return {
-      ...formatNodePeer(peerIdStr, connections),
+      ...formatNodePeer(peerIdStr, connections, peerData?.enr?.txt),
       agentVersion: peerData?.agentVersion ?? "NA",
       status: peerData?.status ? sszTypesFor(fork).Status.toJson(peerData.status) : null,
       metadata: peerData?.metadata ? sszTypesFor(fork).Metadata.toJson(peerData.metadata) : null,

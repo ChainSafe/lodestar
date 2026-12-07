@@ -23,7 +23,6 @@ pub const AnyExecutionPayload = union(enum) {
                 );
                 errdefer out.deinit(allocator);
                 try ct.bellatrix.Transactions.hashTreeRoot(
-                    allocator,
                     &payload.transactions,
                     &out.bellatrix.transactions_root,
                 );
@@ -38,12 +37,10 @@ pub const AnyExecutionPayload = union(enum) {
                 );
                 errdefer out.deinit(allocator);
                 try ct.bellatrix.Transactions.hashTreeRoot(
-                    allocator,
                     &payload.transactions,
                     &out.capella.transactions_root,
                 );
                 try ct.capella.Withdrawals.hashTreeRoot(
-                    allocator,
                     &payload.withdrawals,
                     &out.capella.withdrawals_root,
                 );
@@ -58,12 +55,10 @@ pub const AnyExecutionPayload = union(enum) {
                 );
                 errdefer out.deinit(allocator);
                 try ct.bellatrix.Transactions.hashTreeRoot(
-                    allocator,
                     &payload.transactions,
                     &out.deneb.transactions_root,
                 );
                 try ct.capella.Withdrawals.hashTreeRoot(
-                    allocator,
                     &payload.withdrawals,
                     &out.deneb.withdrawals_root,
                 );

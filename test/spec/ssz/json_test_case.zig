@@ -2,18 +2,9 @@ const std = @import("std");
 const ssz = @import("ssz");
 const hex = @import("hex");
 const Node = @import("persistent_merkle_tree").Node;
+const Gindex = @import("persistent_merkle_tree").Gindex;
+const proof = @import("persistent_merkle_tree").proof;
 const Allocator = std.mem.Allocator;
-
-fn unwrapData(json: std.json.Value) std.json.Value {
-    return if (json == .object) json.object.get("data") orelse json else json;
-}
-
-fn numberString(json: std.json.Value) ![]const u8 {
-    return switch (json) {
-        .string, .number_string => |value| value,
-        else => error.InvalidFixtureNumber,
-    };
-}
 
 fn containsUnion(comptime ST: type) bool {
     switch (ST.kind) {
@@ -28,21 +19,13 @@ fn containsUnion(comptime ST: type) bool {
 }
 
 /// Read the fixture's independent value representation without decoding its SSZ
-/// bytes. parse_numbers=false is required: uint256 fixtures exceed f64 and i64.
+/// bytes, except for bitfields, whose value is written as their SSZ bytes.
 fn parseValue(comptime ST: type, fixture_allocator: Allocator, json: std.json.Value, out: *ST.Type) !void {
     if (comptime ssz.isBitListType(ST) or ssz.isProgressiveBitListType(ST) or ssz.isBitVectorType(ST)) {
-        const values = unwrapData(json).array.items;
         out.* = ST.default_value;
-        if (comptime ssz.isBitVectorType(ST)) {
-            try std.testing.expectEqual(ST.length, values.len);
-            for (values, 0..) |value, i| try out.set(i, value.bool);
-        } else {
-            try out.resize(fixture_allocator, values.len);
-            for (values, 0..) |value, i| try out.set(fixture_allocator, i, value.bool);
-        }
+        try deserializeFromBytes(ST, fixture_allocator, try decodeHex(fixture_allocator, json.string), out);
     } else if (comptime ssz.isByteVectorType(ST) or ssz.isByteListType(ST) or ssz.isProgressiveByteListType(ST)) {
-        const encoded = unwrapData(json).string;
-        const bytes = try decodeHex(fixture_allocator, encoded);
+        const bytes = try decodeHex(fixture_allocator, json.string);
         if (comptime ssz.isByteVectorType(ST)) {
             try std.testing.expectEqual(ST.fixed_size, bytes.len);
             out.* = bytes[0..ST.fixed_size].*;
@@ -52,25 +35,25 @@ fn parseValue(comptime ST: type, fixture_allocator: Allocator, json: std.json.Va
         }
     } else switch (ST.kind) {
         .bool => out.* = json.bool,
-        .uint => out.* = try std.fmt.parseInt(ST.Type, try numberString(json), 10),
+        .uint => out.* = try std.fmt.parseInt(ST.Type, json.string, 10),
         .container, .progressive_container => {
             inline for (ST.fields) |field| {
                 try parseValue(field.type, fixture_allocator, json.object.get(field.name).?, &@field(out, field.name));
             }
         },
         .list, .progressive_list => {
-            const values = unwrapData(json).array.items;
+            const values = json.array.items;
             out.* = ST.default_value;
             try out.resize(fixture_allocator, values.len);
             for (values, 0..) |value, i| try parseValue(ST.Element, fixture_allocator, value, &out.items[i]);
         },
         .vector => {
-            const values = unwrapData(json).array.items;
+            const values = json.array.items;
             try std.testing.expectEqual(ST.length, values.len);
             for (values, 0..) |value, i| try parseValue(ST.Element, fixture_allocator, value, &out[i]);
         },
         .compatible_union => {
-            const selector = try std.fmt.parseInt(u8, try numberString(json.object.get("selector").?), 10);
+            const selector = try std.fmt.parseInt(u8, json.object.get("selector").?.string, 10);
             inline for (ST._union_options) |option| {
                 if (selector == option.@"0") {
                     const name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
@@ -97,19 +80,23 @@ const Fixture = struct {
     rejected: bool,
 };
 
-fn loadFixture(fixture_allocator: Allocator, file: []const u8, test_id: []const u8) !Fixture {
+fn loadCase(fixture_allocator: Allocator, file: []const u8) !std.json.ObjectMap {
     const content = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, file, fixture_allocator, .limited(16 * 1024 * 1024));
-    const parsed = try std.json.parseFromSlice(std.json.Value, fixture_allocator, content, .{ .parse_numbers = false });
-    const case = parsed.value.object.get(test_id) orelse return error.MissingTestCase;
+    const parsed = try std.json.parseFromSlice(std.json.Value, fixture_allocator, content, .{});
+    return parsed.value.object;
+}
+
+fn loadFixture(fixture_allocator: Allocator, file: []const u8) !Fixture {
+    const case = try loadCase(fixture_allocator, file);
     return .{
-        .value = case.object.get("value").?,
-        .bytes = try decodeHex(fixture_allocator, (case.object.get("rawBytes") orelse case.object.get("serialized").?).string),
-        .root_hex = case.object.get("root").?.string,
-        .rejected = case.object.contains("rejectionReason"),
+        .value = case.get("value") orelse .null,
+        .bytes = try decodeHex(fixture_allocator, case.get("serialized").?.string),
+        .root_hex = if (case.get("root")) |root| root.string else "",
+        .rejected = !case.get("valid").?.bool,
     };
 }
 
-/// Invalid fixtures carry an empty root, so root parsing stays on the valid path.
+/// Invalid fixtures have no root, so root parsing stays on the valid path.
 fn parseRoot(root_hex: []const u8) ![32]u8 {
     try std.testing.expectEqual(66, root_hex.len);
     return hex.hexToRoot(root_hex[0..66]);
@@ -118,16 +105,6 @@ fn parseRoot(root_hex: []const u8) ![32]u8 {
 fn deserializeFromBytes(comptime ST: type, fixture_allocator: Allocator, bytes: []const u8, out: *ST.Type) !void {
     if (comptime ssz.isFixedType(ST)) return ST.deserializeFromBytes(bytes, out);
     return ST.deserializeFromBytes(fixture_allocator, bytes, out);
-}
-
-fn hashTreeRoot(comptime ST: type, fixture_allocator: Allocator, value: *const ST.Type, out: *[32]u8) !void {
-    if (comptime ssz.isFixedType(ST)) return ST.hashTreeRoot(value, out);
-    return ST.hashTreeRoot(fixture_allocator, value, out);
-}
-
-fn serializedHashTreeRoot(comptime ST: type, fixture_allocator: Allocator, bytes: []const u8, out: *[32]u8) !void {
-    if (comptime ssz.isFixedType(ST)) return ST.serialized.hashTreeRoot(bytes, out);
-    return ST.serialized.hashTreeRoot(fixture_allocator, bytes, out);
 }
 
 fn serializedSize(comptime ST: type, value: *const ST.Type) usize {
@@ -152,7 +129,7 @@ fn expectInvalid(result: anyerror!void) !void {
     }
 }
 
-/// A fixture marked with rejectionReason must fail validation, value decoding,
+/// An invalid fixture must fail validation, value decoding,
 /// and tree decoding. Any success is a failure.
 fn expectFixtureRejected(comptime ST: type, fixture_allocator: Allocator, pool: *Node.Pool, bytes: []const u8) !void {
     try expectInvalid(ST.serialized.validate(bytes));
@@ -182,11 +159,11 @@ fn expectBytesDeserializeTo(comptime ST: type, fixture_allocator: Allocator, byt
 
 /// Merkleization of the value and of the serialized bytes both match the
 /// fixture's root.
-fn expectHashTreeRoot(comptime ST: type, fixture_allocator: Allocator, value: *const ST.Type, bytes: []const u8, root: *const [32]u8) !void {
+fn expectHashTreeRoot(comptime ST: type, value: *const ST.Type, bytes: []const u8, root: *const [32]u8) !void {
     var actual: [32]u8 = undefined;
-    try hashTreeRoot(ST, fixture_allocator, value, &actual);
+    try ST.hashTreeRoot(value, &actual);
     try std.testing.expectEqualSlices(u8, root, &actual);
-    try serializedHashTreeRoot(ST, fixture_allocator, bytes, &actual);
+    try ST.serialized.hashTreeRoot(bytes, &actual);
     try std.testing.expectEqualSlices(u8, root, &actual);
 }
 
@@ -248,21 +225,21 @@ fn expectViewRoundTrip(
 /// Uses two allocators:
 /// - `backing_allocator`: manages the arena, pool and tree view
 /// - `fixture_allocator`: the arena allocator which does smaller and more frequent allocations for fixtures
-pub fn run(comptime ST: type, backing_allocator: Allocator, file: []const u8, test_id: []const u8) !void {
-    try runLayout(ST, backing_allocator, file, test_id);
+pub fn run(comptime ST: type, backing_allocator: Allocator, file: []const u8) !void {
+    try runLayout(ST, backing_allocator, file);
     // Basic progressive lists can also store their chunks in chunked leaves. That layout has the
     // same root and bytes, so it must pass the same fixtures.
-    if (comptime ST.kind == .progressive_list and ssz.isBasicType(ST.Element) and !ST.opts.chunked_leaf) {
+    if (comptime ST.kind == .progressive_list and !ssz.isProgressiveByteListType(ST) and ssz.isBasicType(ST.Element) and !ST.opts.chunked_leaf) {
         const Chunked = ssz.FixedProgressiveListType(ST.Element, .{ .chunked_leaf = true, .limit = ST.opts.limit });
-        try runLayout(Chunked, backing_allocator, file, test_id);
+        try runLayout(Chunked, backing_allocator, file);
     }
 }
 
-fn runLayout(comptime ST: type, backing_allocator: Allocator, file: []const u8, test_id: []const u8) !void {
+fn runLayout(comptime ST: type, backing_allocator: Allocator, file: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(backing_allocator);
     defer arena.deinit();
     const fixture_allocator = arena.allocator();
-    const fixture = try loadFixture(fixture_allocator, file, test_id);
+    const fixture = try loadFixture(fixture_allocator, file);
 
     var pool = try Node.Pool.init(.{ .allocator = backing_allocator, .page_allocator = backing_allocator, .pool_size = 100_000 });
     defer pool.deinit();
@@ -279,7 +256,7 @@ fn runLayout(comptime ST: type, backing_allocator: Allocator, file: []const u8, 
     try parseValue(ST, fixture_allocator, fixture.value, &expected);
     try expectValueSerializesTo(ST, fixture_allocator, &expected, fixture.bytes);
     try expectBytesDeserializeTo(ST, fixture_allocator, fixture.bytes, &expected);
-    try expectHashTreeRoot(ST, fixture_allocator, &expected, fixture.bytes, &root);
+    try expectHashTreeRoot(ST, &expected, fixture.bytes, &root);
     const node = try expectTreeRoundTrip(ST, fixture_allocator, &pool, &expected, fixture.bytes, &root);
     defer pool.unref(node);
 
@@ -287,6 +264,79 @@ fn runLayout(comptime ST: type, backing_allocator: Allocator, file: []const u8, 
     if (comptime !containsUnion(ST) and @hasDecl(ST, "TreeView")) {
         try expectViewRoundTrip(ST, backing_allocator, fixture_allocator, &pool, node, fixture.bytes, &root);
     }
+}
+
+/// A valid document parses to the fixture's bytes and is written back unchanged.
+pub fn runJson(comptime ST: type, backing_allocator: Allocator, file: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(backing_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const case = try loadCase(allocator, file);
+    const document = try std.json.Stringify.valueAlloc(allocator, case.get("document").?, .{});
+
+    var scanner = std.json.Scanner.initCompleteInput(allocator, document);
+    var value = ST.init;
+    const parsed: anyerror!void = if (comptime ssz.isFixedType(ST))
+        ST.deserializeFromJson(&scanner, &value)
+    else
+        ST.deserializeFromJson(allocator, &scanner, &value);
+    if (!case.get("valid").?.bool) return expectInvalid(parsed);
+    try parsed;
+    try expectValueSerializesTo(ST, allocator, &value, try decodeHex(allocator, case.get("serialized").?.string));
+
+    var written = std.Io.Writer.Allocating.init(allocator);
+    var writer: std.json.Stringify = .{ .writer = &written.writer };
+    if (comptime ssz.isFixedType(ST)) try ST.serializeIntoJson(&writer, &value) else try ST.serializeIntoJson(allocator, &writer, &value);
+    try std.testing.expectEqualStrings(document, written.written());
+}
+
+pub fn runGindex(comptime ST: type, comptime path: []const u8, backing_allocator: Allocator, file: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(backing_allocator);
+    defer arena.deinit();
+    const case = try loadCase(arena.allocator(), file);
+    try expectGindex(case.get("gindex").?.string, ssz.getPathGindex(ST, path));
+}
+
+fn expectGindex(expected: []const u8, actual: Gindex) !void {
+    try std.testing.expectEqual(try std.fmt.parseInt(Gindex.Uint, expected, 10), @backingInt(actual));
+}
+
+/// A valid proof matches the one the library creates and rebuilds the root; an invalid one does not.
+pub fn runProof(comptime ST: type, comptime path: []const u8, backing_allocator: Allocator, file: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(backing_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const case = try loadCase(allocator, file);
+    const valid = case.get("valid").?.bool;
+    const gindex = ssz.getPathGindex(ST, path);
+    try expectGindex(case.get("index").?.string, gindex);
+
+    var pool = try Node.Pool.init(.{ .allocator = backing_allocator, .page_allocator = backing_allocator, .pool_size = 100_000 });
+    defer pool.deinit();
+    const tree = try ST.tree.deserializeFromBytes(&pool, try decodeHex(allocator, case.get("serialized").?.string));
+    defer pool.unref(tree);
+    const created = proof.createSingleProof(allocator, &pool, tree, gindex);
+
+    // Without a leaf, the value's tree has no node at the index.
+    const leaf_json = case.get("leaf") orelse {
+        return if (created) |_| error.ExpectedInvalidProof else |err| expectInvalid(err);
+    };
+    const leaf = try parseRoot(leaf_json.string);
+    const branch_json = case.get("branch").?.array.items;
+    const branch = try allocator.alloc([32]u8, branch_json.len);
+    for (branch, branch_json) |*node, json| node.* = try parseRoot(json.string);
+
+    if (valid) {
+        const single = try created;
+        try std.testing.expectEqual(leaf, single.leaf);
+        try std.testing.expectEqualSlices([32]u8, branch, single.witnesses);
+    }
+    const rebuilt = proof.createNodeFromSingleProof(&pool, gindex, leaf, branch) catch |err| {
+        return if (valid) err else expectInvalid(err);
+    };
+    defer pool.unref(rebuilt);
+    const root = try parseRoot(case.get("root").?.string);
+    try std.testing.expectEqual(valid, std.mem.eql(u8, &root, rebuilt.getRoot(&pool)));
 }
 
 test "expectInvalid should preserve resource errors" {

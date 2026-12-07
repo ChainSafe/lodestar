@@ -1,4 +1,4 @@
-version: v1.7.0-beta.4
+version: v1.7.0-beta.5
 style: full
 
 specrefs:
@@ -16,6 +16,13 @@ specrefs:
     - types.yml
 
 exceptions:
+  configs:
+    # heze (EIP-7805, removed from Heze in consensus-specs#5927 after v1.7.0-beta.5)
+    - INCLUSION_LIST_DUE_BPS#heze
+    - MAX_REQUEST_INCLUSION_LIST#heze
+    - MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST#heze
+    - MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS#heze
+
   constants:
     # phase0
     - UINT64_MAX#phase0
@@ -31,6 +38,9 @@ exceptions:
     - ATTESTATION_TIMELINESS_INDEX#gloas
     - NUM_BLOCK_TIMELINESS_DEADLINES#gloas
     - PTC_TIMELINESS_INDEX#gloas
+
+    # heze (EIP-7805, removed from Heze in consensus-specs#5927 after v1.7.0-beta.5)
+    - DOMAIN_INCLUSION_LIST_COMMITTEE#heze
 
   containers:
     # fulu (not implemented)
@@ -50,6 +60,14 @@ exceptions:
 
     # heze (InclusionListsByIndices streams each SignedInclusionList as its own chunk; no list type)
     - SignedInclusionLists#heze
+
+    # heze (EIP-7805, removed from Heze in consensus-specs#5927 after v1.7.0-beta.5)
+    - ExecutionPayloadBid#heze
+    - InclusionList#heze
+    - InclusionListBits#heze
+    - InclusionListCommittee#heze
+    - SignedExecutionPayloadBid#heze
+    - SignedInclusionList#heze
 
   dataclasses:
     # phase0
@@ -76,12 +94,24 @@ exceptions:
 
     # gloas
     - LatestMessage#gloas
+    - OptimisticStore#gloas
     - Seen#gloas
 
     # heze
     - Seen#heze
 
-  presets: []
+    # heze (EIP-7805, removed from Heze in consensus-specs#5927 after v1.7.0-beta.5)
+    - GetInclusionListResponse#heze
+    - InclusionListEntry#heze
+    - InclusionListStore#heze
+    - PayloadAttributes#heze
+    - Store#heze
+
+  presets:
+    # heze (EIP-7805, removed from Heze in consensus-specs#5927 after v1.7.0-beta.5)
+    - INCLUSION_LIST_COMMITTEE_SIZE#heze
+    - MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE#heze
+    - MAX_SIGNED_INCLUSION_LIST_SIZE#heze
 
   functions:
     # phase0
@@ -146,6 +176,7 @@ exceptions:
     - compute_max_partial_data_column_sidecar_size#gloas
     - get_node_children#gloas
     - get_upcoming_proposal_slots#gloas
+    - latest_verified_ancestor#gloas
     - is_current_or_next_slot#gloas
     - validate_partial_data_column_sidecar_gossip#gloas
 
@@ -162,6 +193,28 @@ exceptions:
     - compute_min_epochs_for_block_requests#phase0
     # The pre-Gloas retention minimum exceeds the reduced Gloas minimum.
     - compute_min_epochs_for_block_requests#gloas
+
+    # heze (EIP-7805, removed from Heze in consensus-specs#5927 after v1.7.0-beta.5)
+    - get_forkchoice_store#heze
+    - get_inclusion_list_bits#heze
+    - get_inclusion_list_committee#heze
+    - get_inclusion_list_committee_assignment#heze
+    - get_inclusion_list_due_ms#heze
+    - get_inclusion_list_signature#heze
+    - get_inclusion_list_store#heze
+    - get_inclusion_list_transactions#heze
+    - get_signed_inclusion_list#heze
+    - is_inclusion_list_bits_inclusive#heze
+    - is_payload_inclusion_list_satisfied#heze
+    - is_valid_inclusion_list_signature#heze
+    - on_execution_payload_envelope#heze
+    - on_inclusion_list#heze
+    - prepare_execution_payload#heze
+    - process_inclusion_list#heze
+    - record_payload_inclusion_list_satisfaction#heze
+    - should_extend_payload#heze
+    - validate_execution_payload_bid_gossip#heze
+    - validate_inclusion_list_gossip#heze
 
   custom_types:
     # phase0

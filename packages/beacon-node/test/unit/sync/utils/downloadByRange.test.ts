@@ -1,5 +1,9 @@
 import {beforeEach, describe, expect, it} from "vitest";
-import {ForkName} from "@lodestar/params";
+import {createChainForkConfig} from "@lodestar/config";
+import {config} from "@lodestar/config/default";
+import {testLogger} from "@lodestar/logger/test-utils";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
 import {RootHex, gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {
@@ -13,15 +17,27 @@ import {
   CreateFromBidProps,
   PayloadEnvelopeInputSource,
 } from "../../../../src/chain/blocks/payloadEnvelopeInput/types.js";
+import {INetwork} from "../../../../src/network/index.js";
 import {
+  DownloadByRangeError,
   DownloadByRangeErrorCode,
   ParentPayload,
   ValidatedBlock,
   cacheByRangeResponses,
+  downloadByRange,
   getBlocksForDataValidation,
+  validateBlockByRangeResponse,
+  validateColumnsByRangeResponse,
   validateEnvelopesByRangeResponse,
+  validateResponses,
 } from "../../../../src/sync/utils/downloadByRange.js";
-import {generateChainOfBlockMaybeSidecars} from "../../../utils/blocksAndData.js";
+import {getRateLimitedUntilMs} from "../../../../src/sync/utils/rateLimit.js";
+import {
+  config as blocksAndDataConfig,
+  generateBlockWithColumnSidecars,
+  generateChainOfBlockMaybeSidecars,
+  slots,
+} from "../../../utils/blocksAndData.js";
 
 /**
  * Logic errors and gaps identified during test case creation:
@@ -379,6 +395,211 @@ describe("getBlocksForDataValidation", () => {
 //   it("should handle far future slot requests");
 // });
 // });
+
+describe("downloadByRange request errors", () => {
+  const blocksRequest = {startSlot: 64, count: 32, step: 1};
+
+  function networkRejectingWith(error: Error): INetwork {
+    return {sendBeaconBlocksByRange: () => Promise.reject(error)} as Partial<INetwork> as INetwork;
+  }
+
+  async function downloadError(error: Error): Promise<unknown> {
+    try {
+      await downloadByRange({
+        config,
+        network: networkRejectingWith(error),
+        logger: testLogger(),
+        peerIdStr: "peer",
+        blocksRequest,
+      });
+    } catch (e) {
+      return e;
+    }
+    throw new Error("downloadByRange did not throw");
+  }
+
+  it("keeps rate limit metadata when the peer rate limits us", async () => {
+    const rateLimitedUntilMs = Date.now() + 5_000;
+    const err = await downloadError(new RequestError({code: RequestErrorCode.RESP_RATE_LIMITED, rateLimitedUntilMs}));
+    expect(getRateLimitedUntilMs(err)).toBe(rateLimitedUntilMs);
+  });
+
+  it("keeps rate limit metadata when we rate limit ourselves", async () => {
+    const rateLimitedUntilMs = Date.now() + 5_000;
+    const err = await downloadError(
+      new RequestError({code: RequestErrorCode.REQUEST_SELF_RATE_LIMITED, rateLimitedUntilMs})
+    );
+    expect(getRateLimitedUntilMs(err)).toBe(rateLimitedUntilMs);
+  });
+
+  it("wraps other request errors as REQ_RESP_ERROR", async () => {
+    const err = await downloadError(new RequestError({code: RequestErrorCode.REQUEST_TIMEOUT}));
+    expect(err).toBeInstanceOf(DownloadByRangeError);
+    expect((err as DownloadByRangeError).type.code).toBe(DownloadByRangeErrorCode.REQ_RESP_ERROR);
+    expect(getRateLimitedUntilMs(err)).toBeNull();
+  });
+});
+
+describe("block commitment limit", () => {
+  const forkConfig = createChainForkConfig({
+    FULU_FORK_EPOCH: 0,
+    BLOB_SCHEDULE: [
+      {EPOCH: 0, MAX_BLOBS_PER_BLOCK: 1},
+      {EPOCH: 1, MAX_BLOBS_PER_BLOCK: 2},
+    ],
+  });
+
+  it("accepts a pre-Deneb block without consulting a blob schedule", () => {
+    const block = ssz.phase0.SignedBeaconBlock.defaultValue();
+    expect(validateBlockByRangeResponse(config, {startSlot: 0, count: 1, step: 1}, [block]).result).toHaveLength(1);
+  });
+
+  it("uses the bid commitments for a Gloas block", () => {
+    const gloasConfig = createChainForkConfig({
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+      BLOB_SCHEDULE: [{EPOCH: 0, MAX_BLOBS_PER_BLOCK: 1}],
+    });
+    const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+    block.message.body.signedExecutionPayloadBid.message.blobKzgCommitments = [new Uint8Array(48), new Uint8Array(48)];
+    expect(() => validateBlockByRangeResponse(gloasConfig, {startSlot: 0, count: 1, step: 1}, [block])).toThrowError(
+      expect.objectContaining({
+        type: {code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS, slot: 0, count: 2, limit: 1},
+      })
+    );
+  });
+
+  it("applies the blob schedule at the block's own slot", () => {
+    const block = ssz.fulu.SignedBeaconBlock.defaultValue();
+    const request = {startSlot: 0, count: 1, step: 1};
+    block.message.body.blobKzgCommitments.push(new Uint8Array(48));
+    expect(validateBlockByRangeResponse(forkConfig, request, [block]).result).toHaveLength(1);
+
+    block.message.body.blobKzgCommitments.push(new Uint8Array(48));
+    expect(() => validateBlockByRangeResponse(forkConfig, request, [block])).toThrowError(
+      expect.objectContaining({
+        type: {code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS, slot: 0, count: 2, limit: 1},
+      })
+    );
+
+    block.message.slot = SLOTS_PER_EPOCH;
+    expect(
+      validateBlockByRangeResponse(forkConfig, {...request, startSlot: SLOTS_PER_EPOCH}, [block]).result
+    ).toHaveLength(1);
+  });
+});
+
+describe("0-block epoch", () => {
+  const blocksRequest = {startSlot: 64, count: 32, step: 1};
+  const columnsRequest = {startSlot: 64, count: 32, columns: [0, 1, 2, 3]};
+
+  it("validateBlockByRangeResponse returns no blocks with a MISSING_BLOCKS_RESPONSE warning", () => {
+    const {result, warnings} = validateBlockByRangeResponse(config, blocksRequest, []);
+    expect(result).toEqual([]);
+    expect(warnings?.map((w) => w.type.code)).toEqual([DownloadByRangeErrorCode.MISSING_BLOCKS_RESPONSE]);
+  });
+
+  it("validateResponses skips by-range column validation when the range has no blocks", async () => {
+    const {result, warnings} = await validateResponses({
+      config,
+      blocksRequest,
+      columnsRequest,
+      blocks: [],
+      columnSidecars: [],
+    });
+    expect(result.responses.validatedBlocks).toEqual([]);
+    expect(result.responses.validatedColumnSidecars).toBeUndefined();
+    expect(warnings?.map((w) => w.type.code)).toEqual([DownloadByRangeErrorCode.MISSING_BLOCKS_RESPONSE]);
+  });
+
+  it("validateResponses throws DATA_WITHOUT_BLOCKS for columns returned without blocks", async () => {
+    await expect(
+      validateResponses({
+        config,
+        blocksRequest,
+        columnsRequest,
+        blocks: [],
+        columnSidecars: [ssz.fulu.DataColumnSidecar.defaultValue()],
+      })
+    ).rejects.toMatchObject({type: {code: DownloadByRangeErrorCode.DATA_WITHOUT_BLOCKS, columnSidecarCount: 1}});
+  });
+
+  it.each([
+    {name: "with", withColumns: true},
+    {name: "without", withColumns: false},
+  ])(
+    "validateResponses throws DATA_WITHOUT_BLOCKS for envelopes returned without blocks, $name columns request",
+    async ({withColumns}) => {
+      await expect(
+        validateResponses({
+          config,
+          blocksRequest,
+          columnsRequest: withColumns ? columnsRequest : undefined,
+          envelopesRequest: {startSlot: blocksRequest.startSlot, count: blocksRequest.count},
+          blocks: [],
+          columnSidecars: [],
+          payloadEnvelopes: [ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue()],
+        })
+      ).rejects.toMatchObject({type: {code: DownloadByRangeErrorCode.DATA_WITHOUT_BLOCKS, payloadEnvelopeCount: 1}});
+    }
+  );
+});
+
+describe("validateColumnsByRangeResponse", () => {
+  it("warns about column indices out of order within a slot", async () => {
+    const {block, blockRoot, columnSidecars} = generateBlockWithColumnSidecars({forkName: ForkName.fulu});
+    const slot = block.message.slot;
+
+    const {warnings} = await validateColumnsByRangeResponse(
+      blocksAndDataConfig,
+      {startSlot: slot, count: 1, columns: [0, 5]},
+      [{blockRoot, block}],
+      [columnSidecars[5], columnSidecars[0]]
+    );
+
+    expect(warnings?.map((w) => w.type.code)).toEqual([DownloadByRangeErrorCode.OUT_OF_ORDER_COLUMNS]);
+  });
+});
+
+describe("downloadByRange dangling parent columns", () => {
+  it("does not check the parent columns by root against the order of columns by range", async () => {
+    const parent = generateBlockWithColumnSidecars({forkName: ForkName.gloas, slot: slots.gloas});
+    const child = generateBlockWithColumnSidecars({
+      forkName: ForkName.gloas,
+      slot: slots.gloas + 1,
+      parentRoot: parent.blockRoot,
+    });
+    const network = {
+      sendBeaconBlocksByRange: async () => [child.block],
+      sendDataColumnSidecarsByRange: async () => [child.columnSidecars[0]],
+      sendDataColumnSidecarsByRoot: async () => [parent.columnSidecars[0]],
+    } as Partial<INetwork> as INetwork;
+
+    const {result, warnings} = await downloadByRange({
+      config: blocksAndDataConfig,
+      network,
+      logger: testLogger(),
+      peerIdStr: "peer",
+      blocksRequest: {startSlot: child.block.message.slot, count: 1, step: 1},
+      columnsRequest: {startSlot: child.block.message.slot, count: 1, columns: [0]},
+      parentPayloadRequest: {blockRoot: parent.blockRoot, columns: [0]},
+      parentPayload: {
+        blockRoot: parent.blockRoot,
+        blockRootHex: parent.rootHex,
+        slot: parent.block.message.slot,
+        proposerIndex: parent.block.message.proposerIndex,
+        forkName: ForkName.gloas,
+        bid: parent.block.message.body.signedExecutionPayloadBid.message,
+      },
+    });
+
+    expect(warnings).toBeNull();
+    expect(result.responses.validatedColumnSidecars?.map(({blockRoot}) => toRootHex(blockRoot))).toEqual([
+      child.rootHex,
+      parent.rootHex,
+    ]);
+  });
+});
 
 describe("validateEnvelopesByRangeResponse", () => {
   const blockHash = Buffer.alloc(32, 0x11);

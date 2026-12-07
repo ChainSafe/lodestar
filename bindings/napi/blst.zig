@@ -74,8 +74,8 @@ const State = struct {
 
 pub var state: State = .{};
 
-var gpa: std.heap.DebugAllocator(.{}) = .init;
-const allocator = if (builtin.mode == .Debug)
+var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+const allocator = if (builtin.optimize == .debug)
     gpa.allocator()
 else
     std.heap.c_allocator;
@@ -90,7 +90,7 @@ fn hexFromString(hex_string: js.String, buf: []u8) ![]const u8 {
 }
 
 fn formatHex(bytes: []const u8) !js.String {
-    const hex = try std.fmt.allocPrint(allocator, "0x{x}", .{bytes});
+    const hex = try allocator.print("0x{x}", .{bytes});
     defer allocator.free(hex);
     return js.String.from(hex);
 }
@@ -210,21 +210,7 @@ pub const Signature = struct {
     /// 1) sigs_array: Signature[]
     /// 2) sigs_groupcheck: ?bool
     pub fn aggregate(signatures: js.Array, sigs_groupcheck: ?js.Boolean) !Signature {
-        const signatures_len = try signatures.length();
-        if (signatures_len == 0) return error.EmptySignatureArray;
-
-        const sigs = try allocator.alloc(NativeSignature, signatures_len);
-        defer allocator.free(sigs);
-
-        for (0..signatures_len) |i| {
-            const wrapped = try unwrapClass(Signature, try signatures.get(@intCast(i)));
-            sigs[i] = wrapped.raw;
-        }
-
-        const agg_sig = AggregateSignature.aggregate(sigs, try boolOrDefault(sigs_groupcheck, false)) catch
-            return error.AggregationFailed;
-
-        return .{ .raw = agg_sig.toSignature() };
+        return aggregateSignatures(signatures, sigs_groupcheck);
     }
 
     /// Serializes this signature to bytes.
@@ -500,18 +486,17 @@ pub fn verifyMultipleAggregateSignatures(sets: js.Array, pks_validate: ?js.Boole
 pub fn aggregateSignatures(signatures: js.Array, sigs_groupcheck: ?js.Boolean) !Signature {
     const signatures_len = try signatures.length();
     if (signatures_len == 0) return error.EmptySignatureArray;
+    const groupcheck = try boolOrDefault(sigs_groupcheck, false);
 
-    const sigs = try allocator.alloc(NativeSignature, signatures_len);
-    defer allocator.free(sigs);
+    const first = try unwrapClass(Signature, try signatures.get(0));
+    if (groupcheck) first.raw.validate(false) catch return error.AggregationFailed;
+    var agg_sig = AggregateSignature.fromSignature(&first.raw);
 
-    for (0..signatures_len) |i| {
+    for (1..signatures_len) |i| {
         const wrapped = try unwrapClass(Signature, try signatures.get(@intCast(i)));
-        sigs[i] = wrapped.raw;
+        if (groupcheck) wrapped.raw.validate(false) catch return error.AggregationFailed;
+        agg_sig.add(&wrapped.raw);
     }
-
-    const agg_sig = AggregateSignature.aggregate(sigs, try boolOrDefault(sigs_groupcheck, false)) catch
-        return error.AggregationFailed;
-
     return .{ .raw = agg_sig.toSignature() };
 }
 
@@ -567,7 +552,7 @@ pub fn aggregateSerializedPublicKeys(serialized_public_keys: js.Array, pks_valid
 /// a bare string, so they can branch on `err.code` cleanly.
 fn rejectWithError(env: napi.Env, deferred: napi.Deferred, where: []const u8, code: []const u8) !void {
     var msg_buf: [256]u8 = undefined;
-    const msg = std.fmt.bufPrint(&msg_buf, "{s}: {s}", .{ where, code }) catch code;
+    const msg = std.mem.print(&msg_buf, "{s}: {s}", .{ where, code }) catch code;
 
     const code_val = try env.createStringUtf8(code);
     const msg_val = try env.createStringUtf8(msg);

@@ -426,12 +426,10 @@
     </spec>
 
 - name: INCLUSION_LIST_DUE_BPS#heze
-  sources:
-    - file: packages/config/src/chainConfig/configs/mainnet.ts
-      search: "INCLUSION_LIST_DUE_BPS:"
+  sources: []
   spec: |
-    <spec config_var="INCLUSION_LIST_DUE_BPS" fork="heze" hash="2b6a4401">
-    INCLUSION_LIST_DUE_BPS: Uint64 = 6667
+    <spec config_var="INCLUSION_LIST_DUE_BPS" fork="heze" hash="6418ed66">
+    INCLUSION_LIST_DUE_BPS: Uint64 = 7500
     </spec>
 
 - name: MAXIMUM_GOSSIP_CLOCK_DISPARITY#phase0
@@ -516,9 +514,7 @@
     </spec>
 
 - name: MAX_REQUEST_INCLUSION_LIST#heze
-  sources:
-    - file: packages/config/src/chainConfig/configs/mainnet.ts
-      search: "MAX_REQUEST_INCLUSION_LIST:"
+  sources: []
   spec: |
     <spec config_var="MAX_REQUEST_INCLUSION_LIST" fork="heze" hash="b64ddfd1">
     MAX_REQUEST_INCLUSION_LIST: Uint64 = 16
@@ -534,9 +530,7 @@
     </spec>
 
 - name: MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST#heze
-  sources:
-    - file: packages/config/src/chainConfig/configs/mainnet.ts
-      search: "MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST:"
+  sources: []
   spec: |
     <spec config_var="MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST" fork="heze" hash="5e36c7cc">
     MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST: Uint64 = 8192
@@ -624,12 +618,19 @@
     </spec>
 
 - name: MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS#heze
-  sources:
-    - file: packages/config/src/chainConfig/configs/mainnet.ts
-      search: "MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS:"
+  sources: []
   spec: |
     <spec config_var="MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS" fork="heze" hash="4bab088f">
     MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS: Slot = 1
+    </spec>
+
+- name: MIN_TRANSACTION_GAS#gloas
+  sources:
+    - file: packages/config/src/chainConfig/configs/mainnet.ts
+      search: "MIN_TRANSACTION_GAS:"
+  spec: |
+    <spec config_var="MIN_TRANSACTION_GAS" fork="gloas" hash="7aee0cb2">
+    MIN_TRANSACTION_GAS: Uint64 = 4096
     </spec>
 
 - name: MIN_VALIDATOR_WITHDRAWABILITY_DELAY#phase0
