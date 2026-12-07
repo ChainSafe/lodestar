@@ -473,22 +473,26 @@ export class BackfillSync {
 
       try {
         const sidecars = await this.network.sendDataColumnSidecarsByRange(peer.peerId, request);
-        const {result} = await validateColumnsByRangeResponse(
-          this.config,
-          request,
-          pendingBlocks,
-          sidecars,
-          this.metrics?.peerDas
-        );
-        for (const {blockRoot, columnSidecars} of result) {
-          const blockRootHex = toRootHex(blockRoot);
-          const blockColumns = columns.get(blockRootHex);
-          const block = blocksByRoot.get(blockRootHex);
-          if (blockColumns === undefined || block === undefined) continue;
-          for (const sidecar of columnSidecars) {
-            if (!request.columns.includes(sidecar.index)) continue;
-            assertSidecarHeaderSignature(block, sidecar);
-            blockColumns.set(sidecar.index, sidecar);
+        // One block at a time: validating a whole batch at once runs the inclusion proofs of thousands of
+        // sidecars in one tick and queues a KZG job per block, which delays gossip validation.
+        for (const pendingBlock of pendingBlocks) {
+          const {result} = await validateColumnsByRangeResponse(
+            this.config,
+            request,
+            [pendingBlock],
+            sidecars,
+            this.metrics?.peerDas
+          );
+          for (const {blockRoot, columnSidecars} of result) {
+            const blockRootHex = toRootHex(blockRoot);
+            const blockColumns = columns.get(blockRootHex);
+            const block = blocksByRoot.get(blockRootHex);
+            if (blockColumns === undefined || block === undefined) continue;
+            for (const sidecar of columnSidecars) {
+              if (!request.columns.includes(sidecar.index)) continue;
+              assertSidecarHeaderSignature(block, sidecar);
+              blockColumns.set(sidecar.index, sidecar);
+            }
           }
         }
       } catch (e) {
