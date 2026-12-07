@@ -43,6 +43,7 @@ describe("chain / blocks / importBlock", () => {
     const chain = {
       config,
       forkChoice,
+      checkpointBalancesCache: {processState: vi.fn()},
       logger: getMockedLogger(),
       clock: {secFromSlot: vi.fn().mockReturnValue(0), msFromSlot: vi.fn().mockReturnValue(0)},
       unfinalizedBlockWrites: {
