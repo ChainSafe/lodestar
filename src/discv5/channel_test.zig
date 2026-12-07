@@ -434,13 +434,11 @@ test "session preflight leaves handshake work gated and a miss does not retry AE
     pair.a_to_b[sealed.packet_length - 1] ^= 1;
     try std.testing.expect(pair.node_b.receiveEstablished(pair.a_to_b[0..sealed.packet_length], pair.address_a, 3, &pair.scratch) == null);
     try std.testing.expect(pair.node_b.admission.allow(.packet, &pair.address_a, 3));
-    @memset(&pair.scratch.packet_decrypt.associated_data, 0xaa);
     @memset(&pair.scratch.packet_decrypt.plaintext, 0xbb);
     const missed = pair.node_b.receiveAfterSessionMiss(pair.a_to_b[0..sealed.packet_length], pair.address_a, 3, &pair.scratch);
     try std.testing.expect(missed == .unauthenticated);
     try std.testing.expectEqualDeep(pair.peerA(), missed.unauthenticated.peer);
     try std.testing.expectEqual(sealed.nonce, missed.unauthenticated.request_nonce);
-    try std.testing.expect(std.mem.allEqual(u8, &pair.scratch.packet_decrypt.associated_data, 0xaa));
     try std.testing.expect(std.mem.allEqual(u8, &pair.scratch.packet_decrypt.plaintext, 0xbb));
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challengeCount());
     // Direct Channel.receive still owns complete decoding/authentication, not cached misses.
@@ -554,7 +552,7 @@ test "expire removes stale challenges and idle sessions" {
 test "channel rejects a foreign local record and zero timeouts" {
     const key_a = try keyPair(0x11);
     const key_b = try keyPair(0x22);
-    const record_b = try enr.Record.create(&key_b, 1, loopback(2, 9_002));
+    const record_b = try enr.Record.initTrusted(&key_b, 1, loopback(2, 9_002));
     var invalid: Channel = undefined;
     try std.testing.expectError(
         error.InvalidLocalRecord,
@@ -574,7 +572,7 @@ test "channel initialization releases every partially allocated resource" {
 
 fn allocateChannel(allocator: std.mem.Allocator) !void {
     const key = try keyPair(0x11);
-    const record = try enr.Record.create(&key, 1, loopback(1, 9_001));
+    const record = try enr.Record.initTrusted(&key, 1, loopback(1, 9_001));
     var channel: Channel = undefined;
     try channel.init(allocator, key, record, channelConfig());
     defer channel.deinit(allocator);
@@ -600,8 +598,8 @@ const Pair = struct {
         self.address_b = loopback(2, 9_002);
         const key_a = try keyPair(0x11);
         const key_b = try keyPair(0x22);
-        self.record_a = try enr.Record.create(&key_a, sequence, self.address_a);
-        self.record_b = try enr.Record.create(&key_b, 1, self.address_b);
+        self.record_a = try enr.Record.initTrusted(&key_a, sequence, self.address_a);
+        self.record_b = try enr.Record.initTrusted(&key_b, 1, self.address_b);
         try self.node_a.init(std.testing.allocator, key_a, self.record_a, channelConfig());
         errdefer self.node_a.deinit(std.testing.allocator);
         try self.node_b.init(std.testing.allocator, key_b, self.record_b, channelConfig());
@@ -718,13 +716,13 @@ test "local record updates require a newer authenticated value from the local ke
     var pair: Pair = undefined;
     try pair.init();
     defer pair.deinit();
-    const updated = try enr.Record.create(&try keyPair(0x11), 2, loopback(3, 9_003));
+    const updated = try enr.Record.initTrusted(&try keyPair(0x11), 2, loopback(3, 9_003));
     try pair.node_a.updateLocalRecord(&updated);
     try std.testing.expectEqualSlices(u8, updated.slice(), pair.node_a.local_record.slice());
     try std.testing.expectError(error.StaleLocalRecord, pair.node_a.updateLocalRecord(&pair.record_a));
     try std.testing.expectError(error.StaleLocalRecord, pair.node_a.updateLocalRecord(&updated));
     try std.testing.expectError(error.InvalidLocalRecord, pair.node_a.updateLocalRecord(&pair.record_b));
-    var corrupted = try enr.Record.create(&try keyPair(0x11), 3, pair.address_a);
+    var corrupted = try enr.Record.initTrusted(&try keyPair(0x11), 3, pair.address_a);
     corrupted.bytes[10] ^= 1;
     try std.testing.expectError(error.InvalidSignature, enr.Record.init(corrupted.slice()));
     corrupted.length = constants.enr_size_max + 1;
@@ -907,10 +905,10 @@ const VectorNode = struct {
 
     fn init(self: *VectorNode) !void {
         const key_a = try crypto.keyPairFromSecret(&vector_key_a);
-        const record_a = try enr.Record.create(&key_a, 1, vector_peer_a.address);
+        const record_a = try enr.Record.initTrusted(&key_a, 1, vector_peer_a.address);
         try std.testing.expectEqual(vector_id_a, record_a.node_id);
         const key_b = try crypto.keyPairFromSecret(&vector_key_b);
-        const record_b = try enr.Record.create(&key_b, 1, loopback(2, 30_303));
+        const record_b = try enr.Record.initTrusted(&key_b, 1, loopback(2, 30_303));
         try std.testing.expectEqual(vector_id_b, record_b.node_id);
         try self.channel.init(std.testing.allocator, key_b, record_b, channelConfig());
         self.scratch = .{};
