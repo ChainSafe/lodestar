@@ -169,7 +169,7 @@ export function getDebugApi({
 
       const {block, executionOptimistic, finalized} = await getBlockResponse(chain, blockId);
       const fork = config.getForkName(block.message.slot);
-      const blockRoot = sszTypesFor(fork).BeaconBlock.hashTreeRoot(block.message);
+      const blockRootHex = toRootHex(sszTypesFor(fork).BeaconBlock.hashTreeRoot(block.message));
 
       let dataColumnSidecars: DataColumnSidecar[];
 
@@ -178,30 +178,29 @@ export function getDebugApi({
         : 0;
 
       if (isForkPostFulu(fork) && blobCount > 0) {
-        dataColumnSidecars = await chain.getDataColumnSidecars(block.message.slot, toRootHex(blockRoot));
+        dataColumnSidecars = await chain.getDataColumnSidecars(block.message.slot, blockRootHex);
 
         if (dataColumnSidecars.length === 0) {
           throw Error(
-            `dataColumnSidecars not found in db for slot=${block.message.slot} root=${toRootHex(blockRoot)} blobs=${blobCount}`
+            `dataColumnSidecars not found in db for slot=${block.message.slot} root=${blockRootHex} blobs=${blobCount}`
           );
         }
       } else {
         dataColumnSidecars = [];
       }
 
-      // Post-gloas sidecars belong to the block's own payload, its FULL variant only exists once imported
-      const payload = finalized ? null : chain.forkChoice.getBlockHex(toRootHex(blockRoot), PayloadStatus.FULL);
+      let payloadExecutionOptimistic = executionOptimistic;
+      if (isForkPostGloas(fork)) {
+        const payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
+        const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+        payloadExecutionOptimistic = !payloadFinalized && (payload === null || isOptimisticBlock(payload));
+      }
+
       return {
         data: (indices
           ? dataColumnSidecars.filter(({index}) => indices.includes(index))
           : dataColumnSidecars) as DataColumnSidecars,
-        meta: {
-          executionOptimistic: isForkPostGloas(fork)
-            ? !finalized && (payload === null || isOptimisticBlock(payload))
-            : executionOptimistic,
-          finalized,
-          version: fork,
-        },
+        meta: {executionOptimistic: payloadExecutionOptimistic, finalized, version: fork},
       };
     },
   };
