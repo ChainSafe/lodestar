@@ -21,7 +21,8 @@ const HashOne_1 = struct {
 
     pub fn run(self: *HashOne_1, allocator: std.mem.Allocator) void {
         _ = allocator;
-        hashOne1(self.out, self.obj1, self.obj1);
+        hashOne1(self.out, self.obj1, self.obj2);
+        std.mem.doNotOptimizeAway(self.out.*);
     }
 };
 
@@ -33,6 +34,7 @@ const HashOne_2 = struct {
     pub fn run(self: *HashOne_2, allocator: std.mem.Allocator) void {
         _ = allocator;
         hashOne2(self.out, self.obj1, self.obj2);
+        std.mem.doNotOptimizeAway(self.out.*);
     }
 };
 

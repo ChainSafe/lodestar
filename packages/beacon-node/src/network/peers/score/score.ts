@@ -24,6 +24,7 @@ export class RealScore implements IPeerScore {
   /** The final score, computed from the above */
   private score: number;
   private lastUpdate: number;
+  private reconnectionCoolDownUntil: number;
   private readonly metrics: NetworkCoreMetrics | null;
 
   constructor(metrics: NetworkCoreMetrics | null = null) {
@@ -32,11 +33,12 @@ export class RealScore implements IPeerScore {
     this.score = DEFAULT_SCORE;
     this.ignoreNegativeGossipScore = false;
     this.lastUpdate = Date.now();
+    this.reconnectionCoolDownUntil = 0;
     this.metrics = metrics;
   }
 
   isCoolingDown(): boolean {
-    return Date.now() < this.lastUpdate;
+    return Date.now() < this.reconnectionCoolDownUntil;
   }
 
   getScore(): number {
@@ -75,8 +77,7 @@ export class RealScore implements IPeerScore {
         coolDownMin = 240;
         break;
     }
-    // set banning period to time in ms in the future from now
-    this.lastUpdate = Date.now() + coolDownMin * 60 * 1000;
+    this.reconnectionCoolDownUntil = Date.now() + coolDownMin * 60 * 1000;
     return coolDownMin;
   }
 

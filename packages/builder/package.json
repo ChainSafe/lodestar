@@ -46,7 +46,7 @@
     "blockchain"
   ],
   "dependencies": {
-    "@chainsafe/ssz": "^1.9.2",
+    "@chainsafe/ssz": "^1.9.3",
     "@lodestar/api": "workspace:^",
     "@lodestar/config": "workspace:^",
     "@lodestar/native": "workspace:^",

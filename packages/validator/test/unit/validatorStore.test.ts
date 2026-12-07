@@ -21,7 +21,7 @@ import {
   computeStartSlotAtEpoch,
 } from "@lodestar/state-transition";
 import {bellatrix, ssz} from "@lodestar/types";
-import {ValidatorProposerConfig, ValidatorStore} from "../../src/services/validatorStore.js";
+import {ValidatorProposerConfig, ValidatorStore, defaultOptions} from "../../src/services/validatorStore.js";
 import {InvalidAttestationErrorCode, InvalidBlockErrorCode} from "../../src/slashingProtection/index.js";
 import {getApiClientStub, mockApiResponse} from "../utils/apiStub.js";
 import {getMockedLogger} from "../utils/logger.js";
@@ -123,6 +123,50 @@ describe("ValidatorStore", () => {
     expect(validatorStore.getGasLimit(toHexString(pubkeys[1]), 0)).toBe(
       valProposerConfig.defaultConfig.builder?.gasLimit
     );
+  });
+
+  it.each([
+    {strict: false, set: false, check: false},
+    {strict: false, set: true, check: true},
+    {strict: true, set: false, check: true},
+    {strict: true, set: true, check: true},
+  ])("shouldCheckFeeRecipient strict=$strict set=$set check=$check", async ({strict, set, check}) => {
+    const store = await initValidatorStore(secretKeys, api, chainConfig, {
+      proposerConfig: {},
+      defaultConfig: {strictFeeRecipientCheck: strict, feeRecipient: set ? `0x${"cc".repeat(20)}` : undefined},
+    });
+
+    expect(store.shouldCheckFeeRecipient(toHexString(pubkeys[0]))).toBe(check);
+  });
+
+  it("checks a fee recipient set per key until it is deleted", async () => {
+    const configured = toHexString(pubkeys[0]);
+    const fallback = toHexString(pubkeys[1]);
+    const store = await initValidatorStore(secretKeys, api, chainConfig, {
+      proposerConfig: {[configured]: {feeRecipient: `0x${"aa".repeat(20)}`}},
+      defaultConfig: {},
+    });
+
+    expect(store.shouldCheckFeeRecipient(configured)).toBe(true);
+    expect(store.shouldCheckFeeRecipient(fallback)).toBe(false);
+    expect(store.getFeeRecipient(fallback)).toBe(defaultOptions.suggestedFeeRecipient);
+    expect(store.getFeeRecipientByIndex(0)).toBe(defaultOptions.suggestedFeeRecipient);
+
+    store.setFeeRecipient(fallback, `0x${"bb".repeat(20)}`);
+    expect(store.shouldCheckFeeRecipient(fallback)).toBe(true);
+
+    store.deleteFeeRecipient(fallback);
+    expect(store.shouldCheckFeeRecipient(fallback)).toBe(false);
+    expect(store.getFeeRecipient(fallback)).toBe(defaultOptions.suggestedFeeRecipient);
+  });
+
+  it("checks the configured default fee recipient after a per key one is deleted", () => {
+    const pubkey = toHexString(pubkeys[1]);
+    validatorStore.setFeeRecipient(pubkey, `0x${"bb".repeat(20)}`);
+    validatorStore.deleteFeeRecipient(pubkey);
+
+    expect(validatorStore.getFeeRecipient(pubkey)).toBe(valProposerConfig.defaultConfig.feeRecipient);
+    expect(validatorStore.shouldCheckFeeRecipient(pubkey)).toBe(true);
   });
 
   it("getBuilderSelectionParams resolves fork-aware defaults and aliases", async () => {

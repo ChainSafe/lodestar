@@ -123,8 +123,6 @@ export const defaultChainOptions: IChainOptions = {
   maxSkipSlots: 32,
   disableProposerSlashings: false,
   // should be less than or equal to MIN_SIGNATURE_SETS_TO_BATCH_VERIFY
-  // batching too much may block the I/O thread so if useWorker=false, suggest this value to be 32
-  // since this batch attestation work is designed to work with useWorker=true, make this the lowest value
   minSameMessageSignatureSetsToBatch: 2,
   // as of Feb 2025, this option turned out to be very useful:
   //   - it allows to share a persisted checkpoint state to other nodes

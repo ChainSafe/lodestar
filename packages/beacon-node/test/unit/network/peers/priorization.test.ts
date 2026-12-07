@@ -678,7 +678,7 @@ describe("network / peers / priorization", async () => {
   it("requests subnet peers at target when advertised peers have no usable subscriptions", () => {
     const connectedPeers = peers.slice(0, 6).map((id) => ({
       id,
-      direction: null,
+      direction: "outbound" as const,
       status,
       attnets: getAttnets([3]),
       syncnets: getSyncnets([1]),
@@ -753,6 +753,98 @@ describe("network / peers / priorization", async () => {
 
     expect(result.attnetQueries).toEqual([{subnet: 3, toSlot: 10, maxPeersToDiscover: 1}]);
     expect(result.syncnetQueries).toEqual([]);
+  });
+
+  it.each([
+    {name: "dials missing outbound peers at target peers", inbound: 4, outbound: 0, maxPeers: 8, peersToConnect: 2},
+    {name: "dials missing outbound peers above target peers", inbound: 5, outbound: 0, maxPeers: 8, peersToConnect: 2},
+    {name: "dials outbound peers only up to maxPeers", inbound: 4, outbound: 0, maxPeers: 5, peersToConnect: 1},
+    {name: "does not dial with enough outbound peers", inbound: 2, outbound: 2, maxPeers: 8, peersToConnect: 0},
+    {
+      name: "does not dial when at maxPeers with unprunable direct peers",
+      inbound: 5,
+      outbound: 0,
+      direct: 5,
+      maxPeers: 5,
+      peersToConnect: 0,
+    },
+    {
+      name: "dials only up to peers selected for pruning when at maxPeers",
+      inbound: 5,
+      outbound: 0,
+      direct: 4,
+      maxPeers: 5,
+      peersToConnect: 1,
+    },
+    {
+      name: "dials only up to free slots when excess direct peers cannot be pruned",
+      inbound: 5,
+      outbound: 0,
+      direct: 5,
+      maxPeers: 6,
+      peersToConnect: 1,
+    },
+  ])("$name", ({inbound, outbound, direct = 0, maxPeers, peersToConnect}) => {
+    const connectedPeers = peers.slice(0, inbound + outbound).map((id, i) => ({
+      id,
+      direct: i < direct,
+      direction: i < inbound ? ("inbound" as const) : ("outbound" as const),
+      status,
+      attnets: getAttnets([i]),
+      syncnets: none,
+      samplingGroups: null,
+      score: 0,
+    }));
+    const result = prioritizePeers(
+      connectedPeers,
+      [],
+      [],
+      undefined,
+      {...defaultOpts, targetPeers: 4, maxPeers, outboundPeersRatio: 0.5},
+      config,
+      null
+    );
+
+    expect(result.peersToConnect).toBe(peersToConnect);
+  });
+
+  it.each([
+    {
+      name: "as too grouped on a subnet",
+      attnets: [[1], [1, 2], [1, 3], [1, 4]],
+      activeAttnets: [1],
+      reason: ExcessPeerDisconnectReason.TOO_GROUPED_SUBNET,
+    },
+    {
+      name: "to find better peers",
+      attnets: [[0], [1], [2], [3]],
+      activeAttnets: [0, 1, 2, 3],
+      reason: ExcessPeerDisconnectReason.FIND_BETTER_PEERS,
+    },
+  ])("does not prune outbound peers below the outbound ratio $name", ({attnets, activeAttnets, reason}) => {
+    const connectedPeers = attnets.map((subnets, i) => ({
+      id: peers[i],
+      direction: i === 0 ? ("outbound" as const) : ("inbound" as const),
+      status,
+      attnets: getAttnets(subnets),
+      syncnets: none,
+      samplingGroups: null,
+      // The outbound peer is the worst peer otherwise
+      score: i === 0 ? -1 : 0,
+    }));
+    const result = prioritizePeers(
+      connectedPeers,
+      activeAttnets.map((subnet) => ({subnet, toSlot: 0, peerCount: attnets.length})),
+      [],
+      undefined,
+      {...defaultOpts, targetPeers: 3, maxPeers: 3, outboundPeersRatio: 0.25},
+      config,
+      null
+    );
+
+    const disconnected = result.peersToDisconnect.get(reason) ?? [];
+    expect(disconnected).toHaveLength(1);
+    expect(disconnected).not.toContain(peers[0]);
   });
 
   function cleanResult(res: Result): Omit<Result, "peersToDisconnect"> & {peersToDisconnect: string[]} {

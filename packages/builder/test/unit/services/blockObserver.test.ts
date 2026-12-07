@@ -99,7 +99,6 @@ describe("BlockObserver", () => {
     expect(observed.version).toBe(ForkName.heze);
     expect(observed.block).toBe(block);
     expect(observed.signedBid).toBe(block.message.body.signedExecutionPayloadBid);
-    expect(block.message.body.signedExecutionPayloadBid.message.inclusionListBits.get(0)).toBe(true);
   });
 
   it("suppresses sequential duplicate block roots", async () => {
@@ -484,7 +483,6 @@ function hezeBlock(): SignedBeaconBlock<typeof ForkName.heze> {
   bid.value = 1_000_000;
   bid.blockHash = rootBytes(10);
   bid.parentBlockHash = rootBytes(11);
-  bid.inclusionListBits.set(0, true);
   return block;
 }
 

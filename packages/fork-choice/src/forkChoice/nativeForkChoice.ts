@@ -694,8 +694,9 @@ export class NativeForkChoice implements IForkChoice {
         }
       }
       const didRecomputeHead = this.runFastConfirmation();
-      // A checkpoint pulled up at the epoch boundary can move the head before the next block arrives
-      if (didUpdateCheckpoints && !didRecomputeHead) {
+      // The tick applies queued votes, drops the proposer boost and, at an epoch boundary, pulls up
+      // checkpoints. Each can move the head before the next block arrives
+      if (!didRecomputeHead) {
         this.updateHead();
       }
     }
@@ -1286,30 +1287,6 @@ export class NativeForkChoice implements IForkChoice {
       throw new ForkChoiceError({code: ForkChoiceErrorCode.MISSING_PROTO_ARRAY_BLOCK, root: head.blockRoot});
     }
     return this.store.shouldBuildOnFull(headNode, slot);
-  }
-
-  recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean): boolean {
-    const blockIndex = this.blockIndexByRoot.get(blockRoot);
-    if (blockIndex === undefined) {
-      return false;
-    }
-    this.mutated();
-    const changed = this.store.recordInclusionListSatisfaction(blockIndex, satisfied);
-    if (changed && !satisfied) {
-      this.metrics?.forkChoice.unsatisfiedInclusionListBlocks.inc();
-      this.logger?.verbose("Payload does not satisfy the inclusion list constraints, not extending it", {blockRoot});
-    }
-    return changed;
-  }
-
-  isPayloadInclusionListSatisfied(blockRoot: RootHex): boolean {
-    const blockIndex = this.blockIndexByRoot.get(blockRoot);
-    return blockIndex !== undefined && this.store.isPayloadInclusionListSatisfied(blockIndex);
-  }
-
-  getPayloadInclusionListSatisfaction(blockRoot: RootHex): boolean | null {
-    const blockIndex = this.blockIndexByRoot.get(blockRoot);
-    return blockIndex === undefined ? null : (this.store.inclusionListSatisfaction(blockIndex) ?? null);
   }
 
   // Block queries

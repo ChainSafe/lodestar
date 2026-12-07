@@ -165,7 +165,7 @@ pub fn initStore(allocator: Allocator, opts: Opts) !Bench {
 
     try store.onTick(store.slotStartMs(opts.initial_block_count));
     // Every Gloas block builds on its parent's payload, so each payload must be verified first.
-    if (opts.gloas_boosted) try store.onExecutionPayloadEnvelope(anchor_root, .valid, null);
+    if (opts.gloas_boosted) try store.onExecutionPayloadEnvelope(anchor_root, .valid);
 
     // A chain that justifies every epoch: a block in epoch E has realized checkpoints
     // (E-1, E-2) and unrealized (E, E-1), so the store's checkpoints follow the tip and
@@ -191,7 +191,7 @@ pub fn initStore(allocator: Allocator, opts: Opts) !Bench {
             // Each block builds on the parent's payload, so Gloas chains link FULL variants.
             .bid_parent_block_hash = if (opts.gloas_boosted) payloadHash(slot - 1) else ZERO_HASH,
         });
-        if (opts.gloas_boosted) try store.onExecutionPayloadEnvelope(root, .valid, null);
+        if (opts.gloas_boosted) try store.onExecutionPayloadEnvelope(root, .valid);
         parent_root = root;
     }
 
