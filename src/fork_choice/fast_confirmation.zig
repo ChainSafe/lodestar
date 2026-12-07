@@ -1,61 +1,11 @@
-//! Fast confirmation rule: the spec `on_fast_confirmation` and its helpers, with the Bellatrix
-//! and Gloas changes.
+//! Fast confirmation with Bellatrix and Gloas changes.
 //! https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/fast-confirmation.md
 //!
-//! `FastConfirmation` holds the spec `FastConfirmationStore` fields. Once per slot,
-//! `onFastConfirmation` finds the latest confirmed block and stores it in `confirmed_root`. It
-//! reads the fork choice `Store` and gets state balances from the store's `StateProvider`
-//! (`checkpointBalanceSource` and `pulledUpBalanceSource`). `is_one_confirmed` also rejects a
-//! block whose payload chain is not yet `VALID`.
-//!
-//! Rationale
-//!
-//! Spec `get_attestation_score` scans every validator, and one call checks many blocks and slot
-//! ranges. A `Run` therefore computes these inputs once:
-//!
-//! - Block scores: each balance source's votes are summed once per distinct vote, then added up
-//!   the block array from child to parent, as in `head.zig`. `is_one_confirmed` reads a block's
-//!   score directly.
-//! - Committee membership: one byte per validator per epoch holds the slot of its committee,
-//!   built once from the head state's shuffling.
-//! - Committee weights: prefix sums by distance from a range's end slot, so the weight of any
-//!   range ending at that slot is one lookup.
-//!
-//! `FastConfirmation` keeps its fields as roots and checkpoints, so `prune` cannot invalidate
-//! them; each run resolves them to block indices once. A run fixes the head and every input for
-//! its duration, and allocates from one arena that is freed when the run ends.
-//!
-//! Layout
-//!
-//! Committee weights for one end slot, with 4 slots per epoch to keep the example short.
-//! `end_slot` is 5, offset 1 of epoch 1. Each validator has 32 ETH and sits in one committee per
-//! epoch:
-//!
-//! ```text
-//! Validator:            0      1      2      3
-//! Slot in epoch 0:      3      1      2      0
-//! Slot in epoch 1:      4      5      7      6
-//! Latest slot <= 5:     4      5      2      0
-//! Distance to slot 5:   1      0      3      5
-//!
-//! Distance i:           0      1      2      3      4      5
-//! Bucket (ETH):         32     32     0      32     0      32
-//! weights[i] (ETH):     32     64     64     96     96     128
-//! ```
-//!
-//! Operations
-//!
-//! `committeeWeightBetweenSlots(start, end)` returns `weights[end - start]` from the table for
-//! `end`, building it on first use and rebuilding it when a range first reaches into the previous
-//! epoch. A range that covers a full epoch returns the total active balance instead. In the
-//! example:
-//!
-//! ```text
-//! Range      Lookup        Weight (ETH)
-//! [5, 5]     weights[0]    32
-//! [3, 5]     weights[2]    64   (validator 0 sits in slots 3 and 4 but counts once)
-//! [2, 5]     weights[3]    96
-//! ```
+//! Each run fixes the head and inputs, caching scores per balance source and committee weights
+//! as prefix sums by distance from the range's end slot. Each active validator counts once,
+//! even across an epoch boundary. Block scores accumulate child-to-parent as in `head.zig`.
+//! Persistent fields use roots/checkpoints so pruning cannot invalidate them; temporary indices
+//! and caches live in a per-run arena. Syncing or invalid payload chains cannot be confirmed.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -77,7 +27,6 @@ const computeEpochAtSlot = store_mod.computeEpochAtSlot;
 const computeStartSlotAtEpoch = store_mod.computeStartSlotAtEpoch;
 const computeSlotsSinceEpochStart = store_mod.computeSlotsSinceEpochStart;
 
-/// Spec `FastConfirmationStore` without its `store` field.
 pub const FastConfirmation = struct {
     confirmed_root: Root,
     previous_epoch_observed_justified_checkpoint: Checkpoint,
@@ -113,7 +62,6 @@ pub const FastConfirmation = struct {
         self.confirmed_root = try run.getLatestConfirmed();
     }
 
-    /// Spec `update_fast_confirmation_variables`.
     fn updateFastConfirmationVariables(self: *FastConfirmation, store: *Store) !void {
         const head_root = store.blockRoot((try store.getHead()).block);
         self.previous_slot_head = self.current_slot_head;
@@ -171,7 +119,6 @@ const CommitteeWeights = struct {
     weights: [MAX_PARTIAL_RANGE_SLOTS]u64,
 };
 
-/// One `on_fast_confirmation` run. The head and every input are fixed for its duration.
 const Run = struct {
     store: *Store,
     fcr: *const FastConfirmation,
@@ -195,8 +142,6 @@ const Run = struct {
             .head = (try store.getHead()).block,
         };
     }
-
-    // --- block helpers ----------------------------------------------------------------
 
     fn slotOf(self: *const Run, block: BlockIndex) Slot {
         return self.store.blockSlot(block);
@@ -257,8 +202,6 @@ const Run = struct {
         return &.{};
     }
 
-    // --- balance sources ----------------------------------------------------------------
-
     fn checkpointOf(self: *const Run, kind: SourceKind) Checkpoint {
         return switch (kind) {
             .previous => self.fcr.previous_epoch_observed_justified_checkpoint,
@@ -296,7 +239,6 @@ const Run = struct {
         };
     }
 
-    /// Votes of active, unslashed, non-equivocating validators summed per distinct vote.
     fn voteWeights(self: *const Run, balances: *const BalanceSource) ![]u64 {
         const weights = try self.allocator.alloc(u64, self.store.distinct_votes.len());
         @memset(weights, 0);
@@ -307,8 +249,6 @@ const Run = struct {
         return weights;
     }
 
-    /// Spec `get_attestation_score` for every block. A vote counts toward every ancestor of the
-    /// block it supports, so one child-to-parent pass over the block array adds them up.
     fn blockScores(self: *const Run, balances: *const BalanceSource) ![]u64 {
         const vote_weights = try self.voteWeights(balances);
         const scores = try self.allocator.alloc(u64, self.store.blocks.len);
@@ -325,8 +265,6 @@ const Run = struct {
         }
         return scores;
     }
-
-    // --- committees -----------------------------------------------------------------------
 
     /// Spec `get_slot_committee` for every slot of `epoch`, from the head state.
     fn committeeEpoch(self: *Run, epoch: Epoch) ![]const u8 {
@@ -351,7 +289,6 @@ const Run = struct {
         return offsets.items;
     }
 
-    /// Whether `validator` sits in a committee of a slot in `[start_slot, end_slot]`.
     fn isInCommittees(self: *Run, validator: ValidatorIndex, start_slot: Slot, end_slot: Slot) !bool {
         var epoch = computeEpochAtSlot(start_slot);
         while (epoch <= computeEpochAtSlot(end_slot)) : (epoch += 1) {
@@ -390,8 +327,6 @@ const Run = struct {
         return @max(preset.EFFECTIVE_BALANCE_INCREMENT, entry.weights[end_slot - start_slot]);
     }
 
-    // --- LMD-GHOST helpers ----------------------------------------------------------------
-
     /// Spec `get_node_support_between_slots`.
     fn nodeSupportBetweenSlots(self: *Run, balances: *const BalanceSource, nodes: []const ForkChoiceNode, start_slot: Slot, end_slot: Slot) !u64 {
         if (start_slot > end_slot) return 0;
@@ -424,7 +359,6 @@ const Run = struct {
         return score;
     }
 
-    /// Spec `compute_adversarial_weight`.
     fn computeAdversarialWeight(self: *Run, src: *const Source, start_slot: Slot, end_slot: Slot) !u64 {
         const maximum_weight = try self.committeeWeightBetweenSlots(src, start_slot, end_slot);
         const max_adversarial_weight = maximum_weight / 100 * self.store.config.chain.CONFIRMATION_BYZANTINE_THRESHOLD;
@@ -454,7 +388,6 @@ const Run = struct {
         return parent_support -| adversarial_weight;
     }
 
-    /// Spec `compute_safety_threshold`.
     fn computeSafetyThreshold(self: *Run, src: *const Source, block: BlockIndex) !u64 {
         const parent_slot = self.slotOf(self.parentOf(block));
         const maximum_support = try self.committeeWeightBetweenSlots(src, parent_slot + 1, self.current_slot - 1);
@@ -464,7 +397,6 @@ const Run = struct {
         return (maximum_support + src.proposer_score + 2 * adversarial_weight - support_discount) / 2;
     }
 
-    /// Spec `is_one_confirmed`, false for a block whose payload chain is not `VALID`.
     fn isOneConfirmed(self: *Run, kind: SourceKind, block: BlockIndex) !bool {
         if (self.current_slot == 0 or self.parentOf(block) == NO_BLOCK) return false;
         switch (try self.store.executionStatus(Store.pendingNode(block))) {
@@ -475,7 +407,6 @@ const Run = struct {
         return src.block_score[block] > try self.computeSafetyThreshold(src, block);
     }
 
-    /// Spec `is_confirmed_chain_safe`.
     fn isConfirmedChainSafe(self: *Run, confirmed: BlockIndex) !bool {
         const observed = self.fcr.current_epoch_observed_justified_checkpoint;
         if (!self.isCheckpointOf(observed, confirmed, observed.epoch)) return false;
@@ -492,10 +423,6 @@ const Run = struct {
         return true;
     }
 
-    // --- FFG helpers ----------------------------------------------------------------------
-
-    /// Spec `get_current_target_score`: sums the pulled-up head state's votes per vote target,
-    /// then checks each target's checkpoint once.
     fn currentTargetScore(self: *Run) !u64 {
         const src = try self.pulledUpSource();
         const target = self.currentTarget() orelse return 0;
@@ -523,7 +450,6 @@ const Run = struct {
         return support;
     }
 
-    /// Spec `will_no_conflicting_checkpoint_be_justified`.
     fn willNoConflictingCheckpointBeJustified(self: *Run) !bool {
         if (self.currentTarget()) |target| {
             if (checkpointEql(target, self.store.unrealized_justified_checkpoint)) return true;
@@ -532,15 +458,11 @@ const Run = struct {
         return 3 * try self.honestFfgSupport() > src.total_active;
     }
 
-    /// Spec `will_current_target_be_justified`.
     fn willCurrentTargetBeJustified(self: *Run) !bool {
         const src = try self.pulledUpSource();
         return 3 * try self.honestFfgSupport() >= 2 * src.total_active;
     }
 
-    // --- confirmation ---------------------------------------------------------------------
-
-    /// Spec `find_latest_confirmed_descendant`.
     fn findLatestConfirmedDescendant(self: *Run, latest_confirmed: BlockIndex) !BlockIndex {
         const is_epoch_start = isStartSlotAtEpoch(self.current_slot);
         const previous_head = self.store.blockIndex(self.fcr.previous_slot_head);
@@ -583,7 +505,6 @@ const Run = struct {
         return confirmed;
     }
 
-    /// Spec `get_latest_confirmed`.
     fn getLatestConfirmed(self: *Run) !Root {
         const finalized = self.store.blockIndex(self.store.finalized_checkpoint.root) orelse return error.UnknownBlock;
         const is_epoch_start = isStartSlotAtEpoch(self.current_slot);
@@ -614,7 +535,6 @@ const Run = struct {
     }
 };
 
-/// Spec `is_start_slot_at_epoch`.
 fn isStartSlotAtEpoch(slot: Slot) bool {
     return computeSlotsSinceEpochStart(slot) == 0;
 }
@@ -646,19 +566,17 @@ fn activeTotals(balances: *const BalanceSource) ActiveTotals {
     };
 }
 
-/// Effective balance of an active, unslashed validator, zero otherwise.
 fn unslashedWeight(balances: *const BalanceSource, validator: usize) u64 {
     if (validator >= balances.effective_balance_increments.len) return 0;
     if (!balances.active.isSet(validator) or balances.slashed.isSet(validator)) return 0;
     return @as(u64, balances.effective_balance_increments[validator]) * preset.EFFECTIVE_BALANCE_INCREMENT;
 }
 
-/// Spec `is_full_validator_set_covered`.
 fn isFullValidatorSetCovered(start_slot: Slot, end_slot: Slot) bool {
     return computeEpochAtSlot(start_slot + preset.SLOTS_PER_EPOCH - 1) < computeEpochAtSlot(end_slot + 1);
 }
 
-/// Prefix sums of committee weight by distance from `end_slot`, as in the module doc example.
+/// Prefix sums by distance from `end_slot`; each active validator counts once, including slashed ones.
 fn committeeWeights(
     balances: *const BalanceSource,
     end_slot: Slot,

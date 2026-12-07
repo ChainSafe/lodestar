@@ -102,7 +102,6 @@ const Chain = struct {
         return self.test_state.cached_state;
     }
 
-    /// A valid empty block on `parent_state`; `graffiti` tells siblings apart.
     fn addBlock(self: *Chain, parent_state: *CachedBeaconState, parent_root: [32]u8, graffiti: u8) !struct { root: [32]u8, state: *CachedBeaconState } {
         const allocator = self.allocator;
         const signed = try allocator.create(ct.electra.SignedBeaconBlock.Type);
@@ -261,7 +260,6 @@ test "store tracks blocks, votes, equivocations and pruning on a two-branch chai
     not_slashable.attestation_2 = vote;
     try testing.expectError(error.NotSlashableAttestationData, store.onAttesterSlashing(.{ .electra = &not_slashable }));
 
-    // Pruning at the anchor does nothing; finalizing `a` drops the anchor and the sibling.
     try testing.expectEqual(@as(usize, 0), try store.prune());
     store.finalized_checkpoint = .{ .epoch = target.epoch, .root = a.root };
     store.justified_checkpoint = store.finalized_checkpoint;
@@ -470,7 +468,6 @@ test "getHead keeps incremental vote weights equal to a full recount" {
             branches = 1;
             try expectVoteWeightsMatchRecount(&store);
 
-            // A vote identical to one on a kept block reuses that entry's renumbered id.
             const kept_vote = for (0..validator_count) |validator| {
                 const message = store.latestMessage(validator) orelse continue;
                 if (message.block != NO_BLOCK) break message;
@@ -548,7 +545,7 @@ test "onAttestation shares an entry between identical votes and keeps the vote t
         // Few enough validators change between checks to stay on the incremental path.
         if (slot % 16 == 0) try expectVoteWeightsMatchRecount(&store);
     }
-    // About 5000 distinct votes were added, so the table only stays this small by compacting.
+    // The table stays below this bound only if compaction runs while finality is stalled.
     try testing.expect(store.distinct_votes.len() < distinct_votes_mod.MIN_COMPACT_AT);
     for (0..validator_count) |validator| {
         const newest = last_slot - (last_slot + validator_count - validator) % validator_count;
@@ -859,7 +856,6 @@ test "onPayloadValid validates down to the merge boundary and onPayloadInvalid r
     try testing.expectEqual(ExecutionStatus.pre_merge, try store.executionStatus(pendingOf(&store, 1)));
     try testing.expect(!try store.isOptimistic(pendingOf(&store, 0x30)));
 
-    // The engine rejects a child of 0x31 with latest valid hash 0x30, so only 0x31 is invalidated.
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), tagHash(0x30), .child_payload));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x31)));
     try testing.expectEqual(pendingOf(&store, 0x30), try store.getHead());
@@ -935,7 +931,6 @@ test "onPayloadInvalid never crosses the justified block or a resolved payload" 
 
     try testing.expectError(error.UnknownBlock, store.onPayloadInvalid(tagRoot(0x31), tagHash(0x30), null, .from_block));
 
-    // With a null or unknown hash, a rejected child payload leaves nothing to invalidate.
     try testing.expectEqual(VerdictResult.unusable_lvh, try store.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), null, .child_payload));
     try testing.expectEqual(VerdictResult.unusable_lvh, try store.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), tagHash(0x77), .child_payload));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x31)));
@@ -2023,7 +2018,6 @@ test "onPayloadInvalid does not invalidate an unfinalized anchor's own payload" 
     try testing.expectEqual(VerdictResult.nothing_to_invalidate, try store.onPayloadInvalid(tagRoot(1), tagHash(1), null, .from_block));
     try testing.expectEqual(pendingOf(&store, 1), try store.getHead());
 
-    // A descendant's payload is still invalidated, and the head falls back to the anchor.
     try store.onBlockSummary(unfinalizedSummary(.{ .tag = 0x20, .parent = 1, .slot = unfinalized_anchor_slot + 1 }));
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x20), tagHash(0x20), null, .from_block));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 1)));

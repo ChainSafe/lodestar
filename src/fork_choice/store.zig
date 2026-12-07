@@ -1,102 +1,19 @@
-//! Fork choice store: the spec `Store` and its handlers, with the Gloas (ePBS) changes.
+//! Fork choice store and handlers, including Gloas (ePBS).
 //! https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/fork-choice.md
 //!
-//! The store keeps the block tree down to the finalized block, each validator's latest vote and
-//! the execution engine's verdict on each payload. It holds no beacon states. Handlers take what
-//! they need from a state as arguments, and `StateProvider` loads balances and committees on
-//! demand.
+//! Blocks are topologically ordered: parents precede children, and indices stay stable until
+//! `prune`. Each block reserves node ids `block * 3 + payload_status` (`empty = 0`, `full = 1`,
+//! `pending = 2`); pre-Gloas blocks use only `pending`. Gloas children extend the parent node
+//! selected by `get_parent_payload_status`.
 //!
-//! Rationale
+//! Engine verdicts belong to payloads, shared by every block delivering the same payload.
+//! A node's execution status is derived from the worst verdict in its payload chain:
+//! its own payload before Gloas or for a `full` node, then the payloads its parent node builds on.
 //!
-//! The spec keeps blocks in maps keyed by root and walks the tree recursively. Here blocks sit in
-//! one array where a parent always comes before its children, so `head.zig` computes every
-//! weight in passes over the array, without recursion or child lists, and `prune` drops
-//! finalized history by compacting it.
-//!
-//! Proto-array keeps an execution status per node. Here the engine's verdict belongs to the
-//! payload: from Gloas a block may never get its envelope, and equivocating blocks can deliver
-//! the same payload. Verdicts therefore live in their own payload table, and a verdict on one
-//! payload reaches every block that delivers it.
-//!
-//! Layout
-//!
-//! Blocks sit in `blocks` in insertion order. `onBlock` needs a known parent, so a parent always
-//! has a smaller index than its children. Indexes stay the same until `prune`. Each block has
-//! three fork choice nodes with ids `block * 3 + payload_status` (`empty = 0`, `full = 1`,
-//! `pending = 2`). A pre-Gloas block only uses `pending`. A Gloas block extends the parent node
-//! that `get_parent_payload_status` picks. Each validator's latest vote is an id into
-//! `distinct_votes`.
-//!
-//! Example: pre-Gloas anchor A, Gloas block B on A, then C on B's full node and D on B's
-//! empty node.
-//!
-//! ```text
-//! Block index:   0 (A)      1 (B)       2 (C)      3 (D)
-//! Fork:          electra    gloas       gloas      gloas
-//! Parent node:   -          A pending   B full     B empty
-//! Node ids:      2          3 4 5       6 7 8      9 10 11
-//! ```
-//!
-//! Delivered payloads sit in `payloads`, one row per payload, holding the parent payload's row
-//! and the engine's verdict. Each block's `own_payload` points at its row. A node's payload
-//! chain is the payloads it builds on: its block's own payload (before Gloas, or for a `full`
-//! node) and every payload below it, down to the store's root. A node's status is never stored:
-//! `head.zig` derives it as the worst verdict in the node's payload chain.
-//!
-//! Example: pre-Gloas blocks B and B' equivocate and deliver the same payload p1, and C on B
-//! delivers p2.
-//!
-//! ```text
-//! Payload row:   0 (p0)     1 (p1)     2 (p2)
-//! Parent row:    -          0          1
-//! Verdict:       valid      syncing    syncing
-//! Delivered by:  A          B, B'      C
-//! ```
-//!
-//! Operations
-//!
-//! Handlers run their checks and fallible loads before changing any fork choice state, so a
-//! failed call can be retried. Starting with anchor A at slot 0 and the clock at slot 1, apply
-//! these operations in order:
-//!
-//! ```text
-//! Operation                       Result
-//! onBlock(B on A, slot 1)         B gets index 1
-//! onAttestation(slot 1, for B)    slot 1 has not ended, so the vote is queued
-//! onTick(start of slot 2)         the tick applies the queued vote
-//! onBlock(C on B, slot 2)         C gets index 2
-//! prune (B finalized)             A is dropped, B and C move to 0 and 1, the vote follows B
-//! ```
-//!
-//! Engine verdicts change payload rows. Starting from the payload example:
-//!
-//! ```text
-//! Operation                               p0       p1       p2
-//! onPayloadValid(p1)                      valid    valid    syncing
-//! onPayloadInvalid(from C, p2, lvh p1)    valid    valid    invalid
-//! ```
-//!
-//! B and B' share p1, so both become valid together. `onPayloadValid` also validates every
-//! syncing payload below, and `onPayloadInvalid` marks payloads down to the latest valid hash.
-//! Neither overrides a verdict the engine already gave, and invalidation never reaches the
-//! justified block's payloads. `getHead` then treats C and its descendants as invalid.
-//!
-//! Differences from the spec
-//!
-//! - The store holds no beacon states, as described above.
-//! - Attestations for a slot that has not ended are queued until the tick that ends it. The
-//!   spec rejects them and expects the caller to retry, but gossip delivers attestations during
-//!   their own slot.
-//! - `prune` drops everything except the finalized block and its descendants, keeping the store
-//!   bounded by finality. The spec never prunes.
-//! - `initFromUnfinalizedSummary` can anchor at a block that is not finalized, starting from the
-//!   anchor state's own checkpoints.
-//! - `validate_merge_block` is not rerun when a merge block becomes valid, and `on_merge_block`
-//!   is not implemented.
-//! - `should_override_forkchoice_update` is not implemented. consensus-specs removed it in
-//!   https://github.com/ethereum/consensus-specs/pull/5174.
-//! - `getAncestor` returns null below the store's first block, where the spec's lookup would
-//!   fail.
+//! Unlike the spec, own-slot attestations are queued until their slot ends, and `prune` drops
+//! finalized history. `initFromUnfinalizedSummary` can start from an unfinalized anchor.
+//! `validate_merge_block` is not rerun on validation; `on_merge_block` is not implemented.
+//! `should_override_forkchoice_update` is omitted (removed in consensus-specs#5174).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -183,14 +100,13 @@ pub const Error = error{
 
 /// Which payload the engine returned `INVALID` for, relative to the node where the walk starts.
 pub const InvalidJudged = enum {
-    /// The start node's own payload, for example the head sent in `forkchoiceUpdated`.
+    /// The first payload in the start node's chain, such as the head hash sent in `forkchoiceUpdated`.
     from_block,
     /// A payload built on the start node that the store does not hold, for example one `newPayload` rejected.
     child_payload,
 };
 
-/// Whether an engine verdict changed the store, and if not, why. Mirrors proto-array's
-/// `LVHNotAppliedReason`.
+/// Whether an engine verdict changed the store, and if not, why.
 pub const VerdictResult = enum {
     applied,
     /// A `VALID` verdict whose latest valid hash is not in the store.
@@ -238,7 +154,6 @@ pub const ForkChoiceNode = struct {
 /// Index of a `ForkChoiceNode` into the per-node arrays: `block * NODES_PER_BLOCK + status`.
 pub const NodeId = u32;
 pub const NO_NODE: NodeId = std.math.maxInt(NodeId);
-/// One node per `PayloadStatus`.
 pub const NODES_PER_BLOCK: comptime_int = @typeInfo(PayloadStatus).@"enum".field_names.len;
 
 pub fn nodeId(node: ForkChoiceNode) NodeId {
@@ -278,7 +193,6 @@ pub const PtcVote = packed struct(u8) {
 
 pub const PtcVotes = [preset.PTC_SIZE]PtcVote;
 
-/// PTC positions held by one validator (spec `ptc_indices`).
 pub const PtcPositions = struct {
     buffer: [preset.PTC_SIZE]u16 = undefined,
     len: usize = 0,
@@ -305,8 +219,6 @@ const PtcMessages = struct {
     }
 };
 
-/// Columns of the block table. Head computation reads `parent`, `slot`, `fork`,
-/// `parent_payload_status` and `own_payload` for every block; the rest is read one block at a time.
 pub const Block = struct {
     root: Root,
     parent: BlockIndex,
@@ -344,8 +256,7 @@ pub const Payload = struct {
     status: ExecutionStatus,
 };
 
-/// What `on_block` reads from a block and its post-state. Callers that already have these
-/// values (block import, restart from the database) can skip the state.
+/// Caller-supplied block/post-state facts; the store does not retain beacon states.
 pub const BlockSummary = struct {
     root: Root,
     parent_root: Root,
@@ -409,11 +320,8 @@ pub const BlockSummary = struct {
     }
 };
 
-/// An ancestor of an unfinalized anchor, known only by its root.
-/// - Keeps the block tree connected down to the finalized checkpoint.
-/// - `slot` may be later than the block's real slot, never earlier.
-/// - Its payload is unknown, so payload chains stop at the anchor.
-/// - The store accepts a block built on it, but a caller without its state cannot make one.
+/// Stand-in ancestor connecting an unfinalized anchor to its checkpoints. `slot` may be later
+/// than the real slot, never earlier. Payloads are unknown, so payload chains stop at the anchor.
 pub const AnchorAncestor = struct {
     root: Root,
     slot: Slot,
@@ -455,8 +363,7 @@ const LoadedBalances = struct {
     }
 };
 
-/// The checkpoints `update_checkpoints` and `update_unrealized_checkpoints` will set, plus
-/// any balances the store does not hold yet. Built before the handler's first write.
+/// Checkpoint/balance update prepared before the handler's first write.
 const CheckpointUpdate = struct {
     justified: Checkpoint,
     finalized: Checkpoint,
@@ -504,10 +411,9 @@ pub const StateProvider = struct {
         /// Members of every beacon committee of `slot` in the state of block `root`, appended to
         /// `out` (spec `is_head_weak`).
         slotCommitteeMembers: *const fn (ctx: *anyopaque, allocator: Allocator, root: Root, slot: Slot, out: *std.ArrayList(ValidatorIndex)) anyerror!void,
-        /// Effective balance increments of `validators` in the state of block `root`, written to `out`.
-        /// - Only needed when the justified balances zero out slashed and inactive validators.
-        /// - `is_head_weak` then calls it for equivocators that read as zero there.
-        /// - Leave it null when the justified balances are the spec's raw balances.
+        /// Raw effective balance increments of `validators` at `root`, written to `out`.
+        /// `is_head_weak` needs these for equivocators zeroed in the justified balances; leave null
+        /// when the justified balances already contain the spec's raw balances.
         stateBalanceIncrements: ?*const fn (ctx: *anyopaque, allocator: Allocator, root: Root, validators: []const ValidatorIndex, out: []u16) anyerror!void = null,
         /// Fast confirmation only: the state at `checkpoint` (spec `store.checkpoint_states`).
         checkpointBalanceSource: ?*const fn (ctx: *anyopaque, allocator: Allocator, checkpoint: Checkpoint) anyerror!BalanceSource = null,
@@ -524,7 +430,6 @@ pub const StateProvider = struct {
         return self.vtable.slotCommitteeMembers(self.ctx, allocator, root, slot, out);
     }
 
-    /// False when the provider has no `stateBalanceIncrements`.
     pub fn stateBalanceIncrements(self: StateProvider, allocator: Allocator, root: Root, validators: []const ValidatorIndex, out: []u16) !bool {
         const get = self.vtable.stateBalanceIncrements orelse return false;
         try get(self.ctx, allocator, root, validators, out);
@@ -581,10 +486,7 @@ pub const Store = struct {
     /// Votes whose slot has not ended yet, one per validator like `latest_votes`. The tick
     /// that ends their slot applies them.
     queued_votes: std.ArrayList(VoteId),
-    /// The validators with a queued vote. Few validators attest per slot, so the tick
-    /// visits these instead of every entry of `queued_votes`.
     queued_validators: std.bit_set.Dynamic,
-    /// Number of set bits in `queued_validators`, so a tick with nothing queued skips the scan.
     queued_count: usize,
     distinct_votes: DistinctVotes,
     justified_balances: JustifiedBalances,
@@ -697,11 +599,6 @@ pub const Store = struct {
         unrealized_finalized: Checkpoint,
     };
 
-    /// Shared setup of both anchored inits.
-    /// - Appends `ancestors` as stand-in blocks, oldest first, after checking roots and slots.
-    /// - Appends the anchor block, with a payload row for a post-merge pre-Gloas anchor.
-    /// - Checks that the justified and finalized checkpoint blocks are ancestors of the anchor.
-    /// - Loads the justified balances.
     fn initAnchored(
         allocator: Allocator,
         config: *const BeaconConfig,
@@ -842,8 +739,6 @@ pub const Store = struct {
         self.* = undefined;
     }
 
-    // --- time -------------------------------------------------------------------------
-
     /// Spec `get_current_slot`.
     pub fn currentSlot(self: *const Store) Slot {
         return slot_math.slotAtMs(self.clock_config, self.time_ms).?;
@@ -891,8 +786,6 @@ pub const Store = struct {
     pub fn isGloas(self: *const Store) bool {
         return self.config.forkSeq(self.currentSlot()).gte(.gloas);
     }
-
-    // --- block table ------------------------------------------------------------------
 
     pub fn blockIndex(self: *const Store, root: Root) ?BlockIndex {
         return self.index_by_root.get(root);
@@ -975,7 +868,6 @@ pub const Store = struct {
         return current;
     }
 
-    /// Spec `is_ancestor`.
     pub fn isAncestor(self: *const Store, node: ForkChoiceNode, ancestor: ForkChoiceNode) bool {
         const node_ancestor = self.getAncestor(node, self.blockSlot(ancestor.block)) orelse return false;
         if (node_ancestor.block != ancestor.block) return false;
@@ -994,19 +886,13 @@ pub const Store = struct {
         return self.blockRoot(node.block);
     }
 
-    // --- checkpoints ------------------------------------------------------------------
-
-    /// Spec `update_checkpoints`.
     pub fn updateCheckpoints(self: *Store, justified: Checkpoint, finalized: Checkpoint) !void {
         var update = try self.prepareCheckpoints(justified, finalized, self.unrealized_justified_checkpoint, self.unrealized_finalized_checkpoint);
         defer update.deinit(self.allocator);
         self.commitCheckpoints(&update);
     }
 
-    /// The fallible half of `update_checkpoints` followed by `update_unrealized_checkpoints`.
-    /// - Loads balances for a newer justified checkpoint, and for a newer unrealized one that
-    ///   stays ahead of it, unless the store already holds them.
-    /// - Writes nothing, so handlers call it before their first write.
+    /// Loads missing checkpoint balances without mutating the store; call before the handler's first write.
     fn prepareCheckpoints(
         self: *const Store,
         justified: Checkpoint,
@@ -1124,8 +1010,6 @@ pub const Store = struct {
         return self.committeeFraction(self.config.chain.PROPOSER_SCORE_BOOST);
     }
 
-    // --- on_tick ----------------------------------------------------------------------
-
     /// Spec `on_tick`. Fails only before genesis: the epoch start pulls up balances that block
     /// import already loaded.
     pub fn onTick(self: *Store, time_ms: u64) error{PreGenesisTime}!void {
@@ -1138,7 +1022,6 @@ pub const Store = struct {
         self.onTickPerSlot(time_ms);
     }
 
-    /// Spec `on_tick_per_slot`.
     fn onTickPerSlot(self: *Store, time_ms: u64) void {
         const previous_slot = self.currentSlot();
         self.time_ms = time_ms;
@@ -1152,8 +1035,6 @@ pub const Store = struct {
         }
         if (current_slot > previous_slot) self.drainQueuedMessages(current_slot);
     }
-
-    // --- on_block ---------------------------------------------------------------------
 
     /// The `on_block` checks that come before `state_transition`. Callers run this before paying
     /// for the transition; `onBlock` runs it again.
@@ -1228,15 +1109,8 @@ pub const Store = struct {
         try self.importBlock(&summary, &.{});
     }
 
-    /// Writes a block that passed `validateSummary` into the store.
-    /// - Rejects the block when its parent node's payload chain is invalid.
-    /// - Finds the payload row the block delivers again, or reserves a new one (pre-Gloas blocks
-    ///   deliver their payload at import).
-    /// - Loads checkpoint balances and reserves memory before the first write.
-    /// - A `.valid` payload validates every not yet validated payload below it.
-    /// - Appends the block and its PTC votes, records timeliness and proposer boost, then
-    ///   commits the checkpoints.
-    /// - A failed import leaves the store unchanged, so a retry is not skipped as a known block.
+    /// Requires `validateSummary`. Finish fallible loads and reservations before the first write,
+    /// so a failed import can be retried rather than skipped as an already-known block.
     fn importBlock(self: *Store, summary: *const BlockSummary, ptc_messages: []const PtcMessage) !void {
         try checkExecutionStatus(summary);
         const parent = self.blockIndex(summary.parent_root).?;
@@ -1316,7 +1190,6 @@ pub const Store = struct {
         return if (std.mem.eql(u8, &summary.bid_parent_block_hash, &parent_bid_block_hash)) .full else .empty;
     }
 
-    /// Spec `record_block_timeliness`.
     fn recordBlockTimeliness(self: *Store, index: BlockIndex, time_into_slot_ms: u64) void {
         const is_current_slot = self.currentSlot() == self.blockSlot(index);
         self.blocks.items(.timely)[index] = .{
@@ -1325,7 +1198,6 @@ pub const Store = struct {
         };
     }
 
-    /// Spec `update_proposer_boost_root`.
     fn updateProposerBoostRoot(self: *Store, head: BlockIndex, index: BlockIndex) void {
         const is_first_block = std.mem.eql(u8, &self.proposer_boost_root, &constants.ZERO_HASH);
         const is_timely = self.blocks.items(.timely)[index][ATTESTATION_TIMELINESS_INDEX];
@@ -1382,8 +1254,6 @@ pub const Store = struct {
             else => unreachable,
         }
     }
-
-    // --- on_attestation ---------------------------------------------------------------
 
     /// Spec `validate_on_attestation` without its last check; `onAttestation` handles that case by queueing the vote.
     pub fn validateOnAttestation(self: *const Store, data: *const AttestationData, is_from_block: bool) Error!void {
@@ -1447,7 +1317,6 @@ pub const Store = struct {
         }
     }
 
-    /// The id of `message` in `distinct_votes`, compacting the table first when it has grown.
     fn internVote(self: *Store, message: LatestMessage) !VoteId {
         if (self.distinct_votes.needsCompaction()) {
             try self.distinct_votes.compact(self.allocator, &.{ self.latest_votes.items, self.queued_votes.items, self.head_cache.applied_votes.items });
@@ -1487,12 +1356,10 @@ pub const Store = struct {
         }
     }
 
-    /// Applies the queued votes whose slot has ended.
     fn drainQueuedMessages(self: *Store, current_slot: Slot) void {
         const queued = self.queued_votes.items;
         std.debug.assert(queued.len <= self.latest_votes.items.len);
         var validators = self.queued_validators.iterator(.{});
-        // Stops at the last queued validator instead of scanning the empty words after it.
         for (0..self.queued_count) |_| {
             const index = validators.next().?;
             const id = &queued[index];
@@ -1506,7 +1373,6 @@ pub const Store = struct {
         }
     }
 
-    /// Validators with a vote waiting for its slot to end.
     pub fn queuedVoteCount(self: *const Store) usize {
         return self.queued_count;
     }
@@ -1516,8 +1382,6 @@ pub const Store = struct {
         const id = self.latest_votes.items[validator_index];
         return if (id == NO_VOTE) null else self.distinct_votes.messages.items[id];
     }
-
-    // --- on_attester_slashing ---------------------------------------------------------
 
     /// Spec `on_attester_slashing` for a slashing whose indexed attestations the caller
     /// verified against the justified checkpoint state.
@@ -1563,8 +1427,6 @@ pub const Store = struct {
     pub fn isEquivocating(self: *const Store, validator_index: ValidatorIndex) bool {
         return validator_index < self.equivocating_indices.bit_length and self.equivocating_indices.isSet(validator_index);
     }
-
-    // --- Gloas payload handlers -------------------------------------------------------
 
     /// Spec `on_payload_attestation_message` up to the vote update.
     /// - `ptc` is the committee for `data.slot` from the attested block's state.
@@ -1664,8 +1526,6 @@ pub const Store = struct {
         self.blocks.items(.own_payload)[block] = payload;
         self.head_cache.dirty = true;
     }
-
-    // --- optimistic sync --------------------------------------------------------------
 
     /// Iterates, nearest first, the blocks whose own payload is in a node's payload chain.
     /// - A block's own payload is in the chain before Gloas and for its `.full` node.
@@ -1801,16 +1661,14 @@ pub const Store = struct {
         self.head_cache.dirty = true;
     }
 
-    /// Optimistic sync `NOT_VALIDATED -> INVALIDATED` from an engine `INVALID` verdict, like
-    /// proto-array's `validateLatestHash`.
+    /// Optimistic sync `NOT_VALIDATED -> INVALIDATED` from an engine `INVALID` verdict.
     /// - The walk starts at the node that `from_root` and `from_block_hash` identify, or fails
     ///   with `error.UnknownBlock`, for example for a Gloas `.full` node whose payload has not
     ///   arrived.
     /// - It marks payloads `invalid` from there down to `latest_valid_hash`, exclusive. A zero
     ///   hash goes down through the merge block.
-    /// - With a null or unknown `latest_valid_hash`: `.from_block` invalidates only the start
-    ///   node's own payload; `.child_payload` means the rejected payload is not in the store, so
-    ///   nothing changes.
+    /// - With a null or unknown `latest_valid_hash`, `.from_block` invalidates only the first
+    ///   payload in the selected node's chain; `.child_payload` changes nothing.
     pub fn onPayloadInvalid(self: *Store, from_root: Root, from_block_hash: Root, latest_valid_hash: ?Root, judged: InvalidJudged) Error!VerdictResult {
         const from = self.blockIndex(from_root) orelse return error.UnknownBlock;
         const start = self.nodeByPayloadHash(from, &from_block_hash) orelse return error.UnknownBlock;
@@ -1879,8 +1737,7 @@ pub const Store = struct {
         return .applied;
     }
 
-    /// The node of `block` whose payload is `hash`, like proto-array's
-    /// `getNodeIndexByRootAndBlockHash`. A Gloas `.full` node exists only once its payload arrived.
+    /// A Gloas `.full` node can be selected by its hash only once its payload arrived.
     fn nodeByPayloadHash(self: *const Store, block: BlockIndex, hash: *const Root) ?ForkChoiceNode {
         if (self.blocks.items(.fork)[block].lt(.gloas)) {
             const own = std.mem.eql(u8, &self.payloadHash(self.blocks.items(.own_payload)[block]), hash);
@@ -1917,12 +1774,10 @@ pub const Store = struct {
         return try self.executionStatus(node) == .syncing;
     }
 
-    /// Spec `is_payload_verified`.
     pub fn isPayloadVerified(self: *const Store, block: BlockIndex) bool {
         return self.blocks.items(.fork)[block].gte(.gloas) and self.blocks.items(.own_payload)[block] != NO_PAYLOAD;
     }
 
-    /// Spec `payload_timeliness`.
     pub fn payloadTimeliness(self: *const Store, block: BlockIndex, timely: bool) bool {
         if (!self.isPayloadVerified(block)) return !timely;
         var matching: u64 = 0;
@@ -1932,7 +1787,6 @@ pub const Store = struct {
         return matching > PAYLOAD_TIMELY_THRESHOLD;
     }
 
-    /// Spec `payload_data_availability`.
     pub fn payloadDataAvailability(self: *const Store, block: BlockIndex, available: bool) bool {
         if (!self.isPayloadVerified(block)) return !available;
         var matching: u64 = 0;
@@ -1942,13 +1796,11 @@ pub const Store = struct {
         return matching > DATA_AVAILABILITY_TIMELY_THRESHOLD;
     }
 
-    /// Spec `is_previous_slot_payload_decision`.
     pub fn isPreviousSlotPayloadDecision(self: *const Store, node: ForkChoiceNode) bool {
         const is_previous_slot = self.blockSlot(node.block) + 1 == self.currentSlot();
         return is_previous_slot and node.payload_status != .pending;
     }
 
-    /// Spec `should_extend_payload`.
     pub fn shouldExtendPayload(self: *const Store, block: BlockIndex) Error!bool {
         if (self.blockSlot(block) + 1 != self.currentSlot()) return error.PayloadNotFromPreviousSlot;
         if (!self.isPayloadVerified(block)) return false;
@@ -1971,16 +1823,8 @@ pub const Store = struct {
         return true;
     }
 
-    // --- prune ------------------------------------------------------------------------
-
-    /// Drops every block other than the finalized block and its descendants, then compacts the
-    /// table.
-    /// - Block indices held by callers are invalid afterwards.
-    /// - Latest messages for dropped blocks keep their slot but lose their block.
-    /// - Numbers the kept blocks and payloads, then carries votes and per-node weights over.
-    /// - Saves the dropped ancestors' execution status in `root_base_status`.
-    /// - Moves kept rows down and rebuilds the root and hash lookups.
-    /// - Payloads whose parent was dropped now build on the store's base.
+    /// Retains only the finalized block and its descendants; caller-held block indices become invalid.
+    /// Dropped votes keep their slot for replacement; dropped ancestors' execution status survives in `root_base_status`.
     pub fn prune(self: *Store) !usize {
         const finalized = self.blockIndex(self.finalized_checkpoint.root) orelse return error.UnknownBlock;
         if (finalized == 0) return 0;
@@ -2056,8 +1900,6 @@ pub const Store = struct {
         return n - kept;
     }
 
-    // --- head -------------------------------------------------------------------------
-
     /// Spec `get_head`. Results are cached until the next store mutation.
     pub fn getHead(self: *Store) !ForkChoiceNode {
         try head_mod.ensureComputed(self);
@@ -2094,7 +1936,6 @@ pub fn computeSlotsSinceEpochStart(slot: Slot) Slot {
     return slot - computeStartSlotAtEpoch(computeEpochAtSlot(slot));
 }
 
-/// Spec `compute_shuffling_dependent_slot`.
 pub fn computeShufflingDependentSlot(epoch: Epoch) Slot {
     const lookahead_epoch = epoch -| preset.MIN_SEED_LOOKAHEAD;
     return computeStartSlotAtEpoch(lookahead_epoch) -| 1;

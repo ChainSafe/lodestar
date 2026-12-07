@@ -1,63 +1,14 @@
-//! Head computation: the spec `get_head`, `get_weight` and `filter_node_tree`.
+//! Cached LMD-GHOST head computation with FFG viability filtering.
 //!
-//! Computes every node's weight, viability and execution status in a few passes over the store's
-//! arrays, then walks from the justified block to the head. The result is cached in `Cache` and
-//! recomputed only after the store changes.
+//! Direct vote weights persist between runs; only validators whose vote or balance changed
+//! are updated, with a full recount when most changed. A reverse topological pass accumulates
+//! weights and viability, while a forward pass derives payload-chain execution status.
+//! Invalid nodes contribute no weight to their parents and cannot be viable.
+//! Proposer boost stays separate so reorg helpers can read unboosted attestation scores.
 //!
-//! Rationale
-//!
-//! The spec computes `get_weight` for each node by scanning every latest message, and
-//! `filter_node_tree` recurses through the tree. Here each vote adds its weight to the one node it
-//! supports, and one pass from the newest block to the oldest adds each node's total to its parent
-//! node. A vote counts toward every node on the path from its node up to the justified root, so
-//! this sum is the spec's weight.
-//!
-//! Recounting every vote on each run is still costly: on one mainnet node, TypeScript
-//! `computeDeltas` scanned 2.4 million validator entries to find about 25,400 changed votes per
-//! call (https://github.com/ChainSafe/lodestar/pull/10564). The per-node vote weights therefore
-//! persist between runs, and a run moves only the votes of validators whose vote or balance
-//! changed. When more than half changed, a full recount is cheaper and runs instead. New
-//! justified balances adjust only the validators whose balance changed, and `prune` renumbers
-//! nodes in place, so neither recounts every vote either.
-//!
-//! Layout
-//!
-//! `Cache` keeps one entry per node id (vote weight, total weight, flags, execution status, best
-//! child) and one per validator (the vote currently counted for it).
-//!
-//! Example: pre-Gloas blocks with A justified. Validators 0 and 1 vote for C, validator 2 for D,
-//! 32 ETH each.
-//!
-//! ```text
-//! Block:                  A      B      C      D
-//! Parent:                 -      A      B      B
-//! Vote weight (ETH):      0      0      64     32
-//! Weight after the pass:  96     96     64     32
-//! Best child:             B      C      -      -
-//! ```
-//!
-//! Operations
-//!
-//! `compute` runs these steps:
-//!
-//! 1. Update the vote weights from the validators that changed.
-//! 2. Oldest to newest block: derive each node's execution status and which nodes exist. A node
-//!    whose payload chain is invalid does not exist: its weight does not reach its parent and it
-//!    is never viable.
-//! 3. Newest to oldest block: decide viability (`filter_node_tree`) and add each node's weight
-//!    to its parent node.
-//! 4. Mark the proposer boost path when the boost applies. The boost stays apart from the
-//!    weights, so plain `get_attestation_score` remains available for the reorg helpers.
-//! 5. Pick each node's best viable child by weight, then root, then payload tiebreaker, and
-//!    follow best children from the justified block to the head.
-//!
-//! Continuing the example, validator 0 then moves its vote from C to D:
-//!
-//! ```text
-//! Run       Validators recounted   Vote weight of C, D   Head
-//! first     0, 1, 2                64, 32                C
-//! second    0                      32, 64                D
-//! ```
+//! `Cache` arrays are indexed by node id, except applied/changed votes, indexed by validator.
+//! Mutations dirty the cache; head selection follows the best viable child from the justified
+//! block, ordered by weight, root, then payload status tiebreaker.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -89,7 +40,6 @@ const NodeFlags = packed struct(u8) {
     viable: bool = false,
     has_children: bool = false,
     any_viable_child: bool = false,
-    /// Set only when the boost applies, so `weight` can add it without checking again.
     on_boost_chain: bool = false,
     /// Set on `pending` nodes whose checkpoint block at the finalized epoch is the finalized block.
     finalized_descendant: bool = false,
@@ -116,7 +66,6 @@ pub const Cache = struct {
     applied_votes: std.ArrayList(VoteId) = .empty,
     /// Validators below `applied_votes.items.len` whose message or weight changed since the last run.
     changed_votes: std.bit_set.Dynamic = .{},
-    /// Number of set bits in `changed_votes`, so a run with no changes skips the scan.
     changed_count: usize = 0,
     /// Summed over all runs: validators whose message or weight was re-checked, plus those
     /// counted for the first time. A full recount adds only the pending changes.
@@ -137,9 +86,7 @@ pub const Cache = struct {
         self.* = .empty;
     }
 
-    /// Moves the counted votes from the `old` to the `new` per-validator balance increments.
-    /// - Marks each validator whose balance changed, so the next run re-checks whether its vote counts.
-    /// - `vote_nodes` is `DistinctVotes.nodes`.
+    /// `vote_nodes` is `DistinctVotes.nodes`; changed balances also require rechecking vote eligibility.
     pub fn applyBalanceChange(self: *Cache, vote_nodes: []const NodeId, old: []const u16, new: []const u16) void {
         if (self.rescan_votes) return;
         const validator_count = self.applied_votes.items.len;
@@ -169,9 +116,7 @@ pub const Cache = struct {
         self.markVoteChanged(validator_index);
     }
 
-    /// Carries the per-node vote totals over a `prune` that moved block `b` to `remap[b]`.
-    /// - Weight on dropped blocks (`NO_BLOCK`) is discarded.
-    /// - The cache must be up to date.
+    /// Requires an up-to-date cache. `remap[b]` is the new block index, or `NO_BLOCK` if dropped.
     pub fn remapVoteWeight(self: *Cache, remap: []const BlockIndex, kept: usize) void {
         std.debug.assert(!self.rescan_votes and self.vote_weight.items.len == remap.len * NODES_PER_BLOCK);
         const vote_weight = self.vote_weight.items;
@@ -197,7 +142,6 @@ pub fn ensureComputed(store: *Store) !void {
     try compute(store);
 }
 
-/// Recomputes weights, viability, execution status and the head; the steps are in the module doc.
 fn compute(store: *Store) !void {
     const allocator = store.allocator;
     const cache = &store.head_cache;
@@ -225,7 +169,6 @@ fn compute(store: *Store) !void {
     const finalized_slot = computeStartSlotAtEpoch(store.finalized_checkpoint.epoch);
     const finalized_index = store.blockIndex(store.finalized_checkpoint.root) orelse NO_BLOCK;
     const finalized_at_genesis = store.finalized_checkpoint.epoch == GENESIS_EPOCH;
-    // Each block needs only its own row and its parent's results, so one pass is enough.
     for (0..n) |i| {
         const index: BlockIndex = @intCast(i);
         const parent = parents[i];
@@ -256,7 +199,6 @@ fn compute(store: *Store) !void {
         }
     }
 
-    // Spec `filter_node_tree` plus weight accumulation, children before parents.
     var b: usize = n;
     while (b > 0) {
         b -= 1;
@@ -309,7 +251,6 @@ fn compute(store: *Store) !void {
         }
     }
 
-    // Spec `get_head` child selection: `max(children, key=(get_weight, root, tiebreaker))`.
     for (0..n) |i| {
         const index: BlockIndex = @intCast(i);
         const pending: ForkChoiceNode = Store.pendingNode(index);
@@ -366,7 +307,6 @@ fn updateVoteWeights(store: *Store, node_count: usize) !void {
 
     const applied_count = cache.applied_votes.items.len;
     var changed = cache.changed_votes.iterator(.{});
-    // Stops at the last changed validator instead of scanning the rest of the bit set.
     for (0..cache.changed_count) |_| {
         const validator_index = changed.next().?;
         const applied = &cache.applied_votes.items[validator_index];
@@ -393,9 +333,6 @@ fn updateVoteWeights(store: *Store, node_count: usize) !void {
     }
 }
 
-/// The vote id counted for this validator, or `NO_VOTE` (spec `get_attestation_score`).
-/// - Only active, unslashed, non-equivocating validators count.
-/// - The vote counts toward its `get_supported_node`, which `DistinctVotes` resolved once per distinct vote.
 fn countedVote(store: *const Store, validator_index: usize) VoteId {
     const id = store.latest_votes.items[validator_index];
     if (store.distinct_votes.nodes.items[id] == NO_NODE) return NO_VOTE;
@@ -419,7 +356,7 @@ pub fn supportedNode(store: *const Store, message: LatestMessage) ForkChoiceNode
     return Store.pendingNode(block);
 }
 
-/// The leaf case of spec `filter_node_tree`: the voting source and finalized checkpoint checks.
+/// Leaf viability in spec `filter_node_tree`.
 fn leafViable(store: *const Store, block: BlockIndex, current_epoch: Epoch, finalized_ok: bool) bool {
     const block_epoch = computeEpochAtSlot(store.blocks.items(.slot)[block]);
     // Spec `get_voting_source`
@@ -539,7 +476,6 @@ pub fn isHeadWeak(store: *Store, block: BlockIndex) !bool {
     return head_weight < reorg_threshold;
 }
 
-/// Spec `is_parent_strong`.
 pub fn isParentStrong(store: *Store, block: BlockIndex) bool {
     const parent_threshold = store.committeeFraction(store.config.chain.REORG_PARENT_WEIGHT_THRESHOLD);
     const parent = store.blocks.items(.parent)[block];

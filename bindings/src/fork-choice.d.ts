@@ -143,24 +143,19 @@ export type KeepHeadReason =
   | "parent_not_strong";
 
 /**
- * The Zig fork choice store, which owns the block tree and makes every decision.
- * - Blocks are addressed by block index and nodes by node id (`blockIndex * 3 + payloadStatus`).
- * - Both stay stable until `prune`.
- * - Failed calls throw an `Error` whose `code` is the Zig error name.
+ * Blocks use block indices; node ids are `blockIndex * 3 + payloadStatus`. Both are stable until `prune`.
+ * Failed calls throw an `Error` whose `code` is the Zig error name.
  */
 export declare class ForkChoice {
   /**
-   * Creates the store from an anchor block.
-   * - `anchor.slot` is the anchor block's slot; its checkpoints are its state's.
-   * - Without `unfinalizedAncestors`, the anchor is both the justified and the finalized checkpoint
-   *   (spec `get_forkchoice_store`), at the first epoch starting at or after `anchor.stateSlot`.
-   * - With them, the anchor is not finalized and the store starts from the anchor's checkpoints.
-   *   Its unrealized checkpoints must then equal its realized ones.
-   * - Ancestors run oldest first from the finalized block to the anchor: at most seven, with
-   *   distinct non-zero roots and ascending slots.
-   * - They must include the justified and finalized checkpoint blocks, unless the anchor is that block.
-   * - They should also include the checkpoint blocks of the anchor's epoch and the previous epoch;
-   *   otherwise the head cannot be computed once the chain justifies a block the store lacks.
+   * `anchor.slot` is the block's slot; its checkpoints are its state's.
+   * With `unfinalizedAncestors` omitted, the anchor becomes both checkpoints at the first epoch
+   * starting at or after `anchor.stateSlot` (spec `get_forkchoice_store`). When provided, the store
+   * uses the anchor's checkpoints, and its unrealized checkpoints must equal its realized ones.
+   * Ancestors run oldest first from the finalized block toward the anchor: at most seven,
+   * with distinct non-zero roots and ascending slots. Include the finalized and justified blocks
+   * unless the anchor is that block. Also include checkpoint blocks of the anchor's epoch and previous
+   * epoch when available: head computation fails if the chain justifies a block missing from the store.
    */
   constructor(
     config: BeaconConfig,
@@ -173,7 +168,7 @@ export declare class ForkChoice {
   readonly timeMs: number;
   readonly currentSlot: number;
   readonly blockCount: number;
-  /** Length of the per-validator latest message array: one past the highest attesting index seen */
+  /** Length of the per-validator latest message array, not the number of validators that voted */
   readonly voteCount: number;
   readonly queuedVoteCount: number;
   readonly equivocatingCount: number;
@@ -192,7 +187,7 @@ export declare class ForkChoice {
 
   /** Spec `on_block` from a block summary. Returns the block's index */
   onBlock(block: BlockSummary): number;
-  /** Spec `on_attestation` for an attestation verified against its target state */
+  /** Verified against its target state. Own-slot votes are queued until the tick that ends their slot. */
   onAttestation(
     slot: number,
     index: number,
@@ -202,14 +197,14 @@ export declare class ForkChoice {
     attestingIndices: Uint32Array,
     isFromBlock: boolean
   ): void;
-  /** Spec `on_attester_slashing`; both index lists sorted ascending */
+  /** Attestations verified against the justified state; both index lists sorted ascending */
   onAttesterSlashing(
     data1: AttestationData,
     indices1: Uint32Array,
     data2: AttestationData,
     indices2: Uint32Array
   ): void;
-  /** Spec `notify_ptc_messages` for one resolved payload attestation. `positions` are the PTC positions that voted */
+  /** Resolved payload attestation; `positions` are PTC positions, not validator indices */
   onPtcVotes(
     beaconBlockRoot: Uint8Array,
     slot: number,
@@ -221,7 +216,7 @@ export declare class ForkChoice {
   onExecutionPayload(beaconBlockRoot: Uint8Array, executionStatus: ExecutionStatus): void;
   /** Optimistic sync: marks the payload with `blockHash`, and every payload below it, valid */
   onPayloadValid(blockHash: Uint8Array): VerdictResult;
-  /** Optimistic sync: the engine returned INVALID for a payload. The walk starts at the node of block `fromRoot` whose payload chain starts at `fromBlockHash` */
+  /** Engine INVALID verdict, starting at the node of `fromRoot` whose payload chain starts at `fromBlockHash` */
   onPayloadInvalid(
     fromRoot: Uint8Array,
     fromBlockHash: Uint8Array,
@@ -233,10 +228,7 @@ export declare class ForkChoice {
 
   /** Spec `get_head` as a node id */
   getHead(): number;
-  /**
-   * Spec `get_proposer_head`, proposing `msIntoSlot` into the current slot. Returns the node id to
-   * build on when the head is reorged out, otherwise the reason it is kept
-   */
+  /** Node id to build on if reorging, otherwise the first keep reason; `msIntoSlot` does not tick the store. */
   getProposerHead(headNode: number, slot: number, msIntoSlot: number): number | KeepHeadReason;
   isHeadWeak(blockIndex: number): boolean;
   /** Spec `is_parent_strong` for the parent of the block */
@@ -248,11 +240,14 @@ export declare class ForkChoice {
   attestationScores(): BigUint64Array;
   /** Best child of each node id, `NO_NODE` for a node without a viable child */
   bestChildren(): Uint32Array;
-  /** Worst engine verdict in each node id's payload chain. Still returned when the justified block's chain has an invalidated payload and there is no head */
+  /** Worst payload-chain verdict per node id, available even when an invalid justified chain prevents a head */
   executionStatuses(): Uint8Array;
   viableHeads(): {root: Uint8Array; payloadStatus: PayloadStatus; weight: bigint}[];
 
-  /** Spec `on_fast_confirmation`. Call once per slot, after the tick that applies the past slots' votes */
+  /**
+   * Call once per slot, after the tick applies past-slot votes. Do not retry failures in the same slot:
+   * slot variables may already have shifted. On failure the confirmed root falls back to finalized.
+   */
   onFastConfirmation(): void;
   fastConfirmationStore(): FastConfirmationStore;
 
