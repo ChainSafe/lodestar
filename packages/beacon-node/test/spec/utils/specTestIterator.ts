@@ -4,6 +4,7 @@ import {beforeEach, describe, it} from "vitest";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName} from "@lodestar/params";
 import {describeDirectorySpecTest} from "@lodestar/spec-test-util";
+import {consensusSpecFixtureVersion} from "@lodestar/spec-test-util/fixtures";
 import {nativeStateTransition} from "./stateTransition.js";
 import {RunnerType, TestRunner} from "./types.js";
 
@@ -72,7 +73,9 @@ const coveredTestRunners = [
 // ],
 // ```
 export const defaultSkipOpts: SkipOpts = {
-  skippedForks: [],
+  // v1.7.0-beta.5 still has EIP-7805 in Heze, removed in https://github.com/ethereum/consensus-specs/pull/5927.
+  // Remove with the next spec release
+  skippedForks: consensusSpecFixtureVersion() === "v1.7.0-beta.5" ? [ForkName.heze] : [],
   skippedTestSuites: [
     // Merge transition tests are skipped because we no longer support performing the merge transition.
     // All networks have already completed the merge, so this code path is no longer needed.

@@ -2,9 +2,9 @@ const std = @import("std");
 const BeaconConfig = @import("BeaconConfig.zig");
 const DOMAIN_VOLUNTARY_EXIT = @import("constants").DOMAIN_VOLUNTARY_EXIT;
 
-test "Heze fork activation and inclusion list domains" {
+test "Heze fork activation and domains" {
     const preset = @import("preset").preset;
-    const domain_type = @import("constants").DOMAIN_INCLUSION_LIST_COMMITTEE;
+    const domain_type = @import("constants").DOMAIN_BEACON_ATTESTER;
     const chain = @import("networks/mainnet.zig").chain_config.merge(.{ .GLOAS_FORK_EPOCH = 1, .HEZE_FORK_EPOCH = 3 });
     const config = BeaconConfig.init(chain, @splat(7));
     try std.testing.expectEqual(.gloas, config.forkInfo(3 * preset.SLOTS_PER_EPOCH - 1).fork_seq);
@@ -31,17 +31,16 @@ test "getDomainAtEpoch selects the fork from the message epoch" {
 
 test "slot component durations derive from the slot duration" {
     const mainnet = @import("networks/mainnet.zig").chain_config;
-    // slot duration, attestation due, gloas attestation due, proposer reorg cutoff, inclusion list due
+    // slot duration, attestation due, gloas attestation due, proposer reorg cutoff
     inline for (.{
-        .{ 12000, 4000, 3000, 2000, 9000 },
-        .{ 6000, 2000, 1500, 1000, 4500 },
+        .{ 12000, 4000, 3000, 2000 },
+        .{ 6000, 2000, 1500, 1000 },
     }) |case| {
         const config = BeaconConfig.init(mainnet.merge(.{ .SLOT_DURATION_MS = case[0] }), @splat(0));
         try std.testing.expectEqual(case[0], config.getSlotDurationMs(.fulu));
         try std.testing.expectEqual(case[1], config.getAttestationDueMs(.fulu));
         try std.testing.expectEqual(case[2], config.getAttestationDueMs(.gloas));
         try std.testing.expectEqual(case[3], config.getProposerReorgCutoffMs(.fulu));
-        try std.testing.expectEqual(case[4], config.getInclusionListDueMs(.heze));
     }
 }
 
