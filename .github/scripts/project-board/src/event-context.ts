@@ -14,7 +14,7 @@ export interface EventContext {
   isDependabotPullRequest: boolean;
 }
 
-export type MissingTokenSkipReason = "unmanaged_repository" | "fork_pull_request_review" | "dependabot_event";
+export type MissingTokenSkipReason = "unmanaged_repository" | "fork_pull_request" | "dependabot_event";
 
 export const MISSING_TOKEN_ERROR_CODE = "PROJECT_BOARD_CONFIG_TOKEN_MISSING";
 
@@ -57,8 +57,9 @@ export function buildEventContext(
   const headRepository = stringValue(headRepositoryNode?.full_name);
   const baseRepository = stringValue(baseRepositoryNode?.full_name) ?? stringValue(repositoryNode?.full_name);
   const isForkPullRequest =
-    headRepositoryNode?.fork === true ||
-    (headRepository !== null && baseRepository !== null && headRepository !== baseRepository);
+    headRepository !== null && baseRepository !== null
+      ? headRepository !== baseRepository
+      : headRepositoryNode?.fork === true;
 
   return {
     eventName,
@@ -76,14 +77,15 @@ export function missingTokenSkipReason(context: EventContext, projectOrg = "Chai
     return "unmanaged_repository";
   }
 
-  if (context.eventName === "pull_request_review" && context.isForkPullRequest) {
-    return "fork_pull_request_review";
+  const isPullRequestOrReview = context.eventName === "pull_request" || context.eventName === "pull_request_review";
+  if (isPullRequestOrReview && context.isForkPullRequest) {
+    return "fork_pull_request";
   }
 
   if (
     context.actor === "dependabot[bot]" &&
     context.isDependabotPullRequest &&
-    (context.eventName === "pull_request_review" || context.eventName === "pull_request_target")
+    (isPullRequestOrReview || context.eventName === "pull_request_target")
   ) {
     return "dependabot_event";
   }
