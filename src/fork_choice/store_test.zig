@@ -1703,6 +1703,40 @@ test "onTick applies queued votes once their slot is past" {
     try testing.expectEqual(@as(u64, 6), store.latestMessage(3).?.slot);
 }
 
+test "a queued vote for a block pruned before the drain takes the weight off the validator's earlier vote" {
+    const allocator = testing.allocator;
+    const config = &@import("config").mainnet.config;
+    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
+    defer store.deinit();
+    // Blocks from past slots, so no proposer boost.
+    try store.onTick(store.slotStartMs(3));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .status = .pre_merge }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 1, .slot = 1, .status = .pre_merge }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x30, .slot = 2, .status = .pre_merge }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x50, .parent = 0x30, .slot = 2, .status = .pre_merge }));
+    // No votes: ties break on the higher root.
+    try testing.expectEqual(store.blockIndex(tagRoot(0x50)).?, (try store.getHead()).block);
+
+    var v0 = [_]u64{0};
+    var vote_epoch_0 = indexedAttestation(&v0, 2, tagRoot(0x40), .{ .epoch = 0, .root = tagRoot(1) });
+    try store.onAttestation(.{ .electra = &vote_epoch_0 }, false);
+    try testing.expectEqual(store.blockIndex(tagRoot(0x40)).?, (try store.getHead()).block);
+
+    // A later-epoch vote for the sibling branch waits in the queue while that branch is pruned.
+    try store.onTick(store.slotStartMs(preset.SLOTS_PER_EPOCH));
+    var vote_epoch_1 = indexedAttestation(&v0, preset.SLOTS_PER_EPOCH, tagRoot(0x20), .{ .epoch = 1, .root = tagRoot(0x20) });
+    try store.onAttestation(.{ .electra = &vote_epoch_1 }, false);
+    store.finalized_checkpoint = .{ .epoch = 0, .root = tagRoot(0x30) };
+    store.justified_checkpoint = store.finalized_checkpoint;
+    try testing.expectEqual(@as(usize, 2), try store.prune());
+    try testing.expectEqual(store.blockIndex(tagRoot(0x40)).?, (try store.getHead()).block);
+
+    try store.onTick(store.slotStartMs(preset.SLOTS_PER_EPOCH + 1));
+    try testing.expectEqual(NO_BLOCK, store.latestMessage(0).?.block);
+    try testing.expectEqual(@as(u64, 0), try store.getWeight(Store.pendingNode(store.blockIndex(tagRoot(0x40)).?)));
+    try testing.expectEqual(store.blockIndex(tagRoot(0x50)).?, (try store.getHead()).block);
+}
+
 test "getHead returns the justified EMPTY node when nothing under a Gloas justified block is viable" {
     const config = gloasConfig();
     var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
