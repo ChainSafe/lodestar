@@ -18,6 +18,11 @@ const Nodes = struct {
 
 pub const RawRecords = [types.findnode_result_max][]const u8;
 
+// One prefix byte and two length bytes cover any list inside a 1280-byte packet.
+const list_prefix_size_max: usize = 3;
+// One prefix byte and at most eight ID bytes.
+const request_id_size_max: usize = 1 + 8;
+
 peer: types.Endpoint = undefined,
 records: [types.findnode_result_max]enr.Record = undefined,
 boundaries: [types.findnode_response_packets_max + 1]u8 = undefined,
@@ -96,40 +101,26 @@ pub fn prepareNodes(
     if (record_count > types.findnode_result_max) return Error.InvalidMessage;
     response.peer = peer;
     response.encoded = 0;
-    if (record_count == 0) {
-        response.boundaries[0] = 0;
-        response.boundaries[1] = 0;
-        setNodes(response, request_id, 1);
-        return;
-    }
-    var raw_records: RawRecords = undefined;
-    const raw = sliceRecords(response.records[0..record_count], &raw_records);
 
-    var packet_count: u8 = 0;
-    var record_start: usize = 0;
-    var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
-    while (record_start < record_count) {
-        std.debug.assert(packet_count < types.findnode_response_packets_max);
-        response.boundaries[packet_count] = @intCast(record_start);
-        var record_end = record_start;
-        while (record_end < record_count) {
-            const candidate = message.Message{
-                .nodes = .{
-                    .request_id = request_id,
-                    // Counts 1 through 16 have the same one-byte RLP width.
-                    .total = types.findnode_response_packets_max,
-                    .enrs = raw[record_start .. record_end + 1],
-                },
-            };
-            _ = candidate.encode(&encoded) catch |err| switch (err) {
-                message.Error.InvalidMessage => break,
-                else => return err,
-            };
-            record_end += 1;
+    const id = request_id.slice();
+    const id_size: usize = if (id.len == 1 and id[0] < 0x80) 1 else 1 + id.len;
+    // Message type, message list prefix, request ID, total, record list prefix. A list prefix is
+    // shorter than `list_prefix_size_max` only while its payload is at most 255 bytes, and a
+    // message that small fits under either size. Totals 1 through 16 encode as one byte.
+    const overhead = 1 + list_prefix_size_max + id_size + 1 + list_prefix_size_max;
+
+    var packet_count: u8 = 1;
+    var used: usize = overhead;
+    response.boundaries[0] = 0;
+    for (response.records[0..record_count], 0..) |*record, index| {
+        if (used + record.length > constants.ordinary_plaintext_size_max) {
+            std.debug.assert(used > overhead);
+            std.debug.assert(packet_count < types.findnode_response_packets_max);
+            response.boundaries[packet_count] = @intCast(index);
+            packet_count += 1;
+            used = overhead;
         }
-        if (record_end == record_start) return Error.InvalidMessage;
-        packet_count += 1;
-        record_start = record_end;
+        used += record.length;
     }
     response.boundaries[packet_count] = @intCast(record_count);
     setNodes(response, request_id, packet_count);
@@ -151,6 +142,9 @@ fn setNodes(response: *PendingResponse, request_id: message.RequestId, packet_co
 
 comptime {
     std.debug.assert(@sizeOf(PendingResponse) <= 8 * 1_024);
+    // One record always fits beside the largest overhead, so no packet is cut empty.
+    std.debug.assert(1 + list_prefix_size_max + request_id_size_max + 1 + list_prefix_size_max +
+        constants.enr_size_max <= constants.ordinary_plaintext_size_max);
 }
 
 test {
