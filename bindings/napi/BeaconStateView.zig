@@ -754,13 +754,13 @@ pub fn effectiveBalanceIncrements(self: *BeaconStateView) !js.Uint16Array {
 }
 
 pub fn getEffectiveBalanceIncrementsZeroInactive(self: *BeaconStateView) !js.Uint16Array {
-    const env = js.env();
     const cached_state = try self.acquireState();
     defer self.finishState();
-    const allocator = cached_state.allocator;
-    var result = try st.getEffectiveBalanceIncrementsZeroInactive(allocator, cached_state);
-    defer result.deinit(allocator);
-    return .{ .val = try numberSliceToNapiValue(env, u16, result.items, .{ .typed_array = .uint16 }) };
+
+    const validator_count = try cached_state.state.validatorsCount();
+    const result = try js.Uint16Array.alloc(validator_count);
+    try st.getEffectiveBalanceIncrementsZeroInactiveInto(cached_state, try result.toSlice());
+    return result;
 }
 
 pub fn getBalance(self: *BeaconStateView, index_arg: js.Number) !js.Number {
@@ -801,8 +801,10 @@ pub fn getValidatorStatus(self: *BeaconStateView, index_arg: js.Number) !js.Stri
     var validator_view = try validators.get(index_value);
     var validator: ct.phase0.Validator.Type = undefined;
     try validator_view.toValue(allocator, &validator);
+    var balances = try cached_state.state.balances();
+    const balance = try balances.get(index_value);
 
-    const status = st.getValidatorStatus(&validator, current_epoch);
+    const status = st.getValidatorStatus(&validator, balance, current_epoch);
     return js.String.from(status.toString());
 }
 
@@ -873,11 +875,14 @@ pub fn getValidatorsByStatus(self: *BeaconStateView, statuses_set: js.Value, cur
 
     const validators = try cached_state.state.validatorsSlice(allocator);
     defer allocator.free(validators);
+    const balances = try cached_state.state.balancesSlice(allocator);
+    defer allocator.free(balances);
+    std.debug.assert(balances.len == validators.len);
 
     const result = try env.createArray();
     var out_idx: u32 = 0;
-    for (validators) |*validator| {
-        if (wanted.contains(st.getValidatorStatus(validator, current_epoch))) {
+    for (validators, balances) |*validator, balance| {
+        if (wanted.contains(st.getValidatorStatus(validator, balance, current_epoch))) {
             const v_napi = try sszValueToNapiValue(env, ct.phase0.Validator, validator);
             try result.setElement(out_idx, v_napi);
             out_idx += 1;
@@ -1250,7 +1255,6 @@ pub fn loadOtherState(
     self: *BeaconStateView,
     state_bytes: js.Uint8Array,
     seed_validators_bytes: ?js.Uint8Array,
-    opts: ?js.Value,
 ) !BeaconStateView {
     var diagnostics: st.Diagnostics = .{};
     const old_cached_state = try self.acquireState();
@@ -1301,30 +1305,6 @@ pub fn loadOtherState(
     );
     new_cached_state_initialized = true;
 
-    if (opts) |value| {
-        const raw = value.toValue();
-        if (try raw.hasNamedProperty("preloadValidatorsAndBalances") and
-            (try (try raw.getNamedProperty("preloadValidatorsAndBalances")).getValueBool()))
-        {
-            //TODO(bing): These unnecessarily allocate and return memory that we throw away.
-            // This doesn't matter for typescript lodestar because GC clears it anyway,
-            // but we're losing some savings here. Consider implementating something like
-            // a `prefetchAll` that only does `populateAllNodes` that returns void
-            const validators_view = try new_cached_state.state.validators();
-            const validators = validators_view.getAllReadonlyValues(allocator) catch |err| {
-                try js.env().throwError("STATE_ERROR", "Failed to preload validators");
-                return err;
-            };
-            allocator.free(validators);
-            const balances_view = try new_cached_state.state.balances();
-            const balances = balances_view.getAll(allocator) catch |err| {
-                try js.env().throwError("STATE_ERROR", "Failed to preload balances");
-                return err;
-            };
-            allocator.free(balances);
-        }
-    }
-
     return .{
         .cached_state = new_cached_state,
         .pool_rc = self.pool_rc.?.ref(),
@@ -1333,13 +1313,15 @@ pub fn loadOtherState(
 }
 
 pub fn serialize(self: *BeaconStateView) !js.Uint8Array {
-    const env = js.env();
     const cached_state = try self.acquireState();
     defer self.finishState();
-    const allocator = cached_state.allocator;
-    const result = try cached_state.state.serialize(allocator);
-    defer allocator.free(result);
-    return .{ .val = try numberSliceToNapiValue(env, u8, result, .{ .typed_array = .uint8 }) };
+    return switch (cached_state.state.*) {
+        inline else => |state| blk: {
+            const result = try js.Uint8Array.alloc(try state.serializedSize());
+            _ = try state.serializeIntoBytes(try result.toSlice());
+            break :blk result;
+        },
+    };
 }
 
 pub fn preVerifyBuilderDepositsPreGloas(
@@ -1782,23 +1764,6 @@ fn readPayloadTimelinessCommittee(cached_state: *CachedBeaconState, slot_value: 
     };
     var committee = try window.getReadonly(epoch_offset * preset.SLOTS_PER_EPOCH + slot_value % preset.SLOTS_PER_EPOCH);
     try committee.toValue(cached_state.allocator, out);
-}
-
-pub fn getInclusionListCommittee(self: *BeaconStateView, slot_arg: js.Number) !js.Uint32Array {
-    var diagnostics: st.Diagnostics = .{};
-    const cached_state = try self.acquireState();
-    defer self.finishState();
-    const slot_value = slot_arg.toSafeInteger() catch return error.InvalidSlot;
-    const shuffling = cached_state.epoch_cache.getShufflingAtEpochOrNull(st.computeEpochAtSlot(slot_value)) orelse {
-        return throwStfValidationError(
-            &diagnostics,
-            error.ShufflingNotAvailable,
-            "slot={d} epoch={d}",
-            .{ slot_value, st.computeEpochAtSlot(slot_value) },
-        );
-    };
-    const committee = st.getInclusionListCommittee(shuffling, slot_value, &diagnostics) catch |err| return throwStfError(&diagnostics, err);
-    return js_types.wrap(js.Uint32Array, try numberSliceToNapiValue(js.env(), u64, &committee, .{ .typed_array = .uint32 }));
 }
 
 pub fn getPayloadTimelinessCommittee(self: *BeaconStateView, slot_arg: js.Number) !js.Uint32Array {

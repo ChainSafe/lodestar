@@ -101,7 +101,6 @@ export async function nativeNetworkFixture(
         ...defaultNetworkOptions,
         backend,
         native,
-        useWorker: backend === "native",
         tcp: false,
         localMultiaddrs,
         targetPeers: 8,

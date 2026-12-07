@@ -22,7 +22,7 @@ const Peers = struct {
             const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{@as(u8, @intCast(100 + i))}));
             var sockets = try SocketPair.bind(std.testing.io, .{ .ip4 = .{ .bytes = .{ 127, 1, @intCast(i), 1 }, .port = 0 } });
             errdefer sockets.close(std.testing.io);
-            const record = try d.identity.enr.Record.create(&key, 1, d.types.Address.fromNetwork(sockets.primary().address));
+            const record = try d.identity.enr.Record.initTrusted(&key, 1, d.types.Address.fromNetwork(sockets.primary().address));
             try node.init(std.testing.allocator, sockets, key, record, .{});
             initialized += 1;
         }

@@ -25,7 +25,6 @@ import {
   capella,
   fulu,
   gloas,
-  heze,
   isGloasDataColumnSidecar,
   phase0,
 } from "@lodestar/types";
@@ -36,7 +35,7 @@ import {ChainEvent, IBeaconChain} from "../chain/index.js";
 import {computeSubnetForDataColumnSidecar} from "../chain/validation/dataColumnSidecar.js";
 import {GoodByeReasonCode} from "../constants/index.js";
 import {IBeaconDb} from "../db/interface.js";
-import {Metrics, RegistryMetricCreator} from "../metrics/index.js";
+import {Metrics} from "../metrics/index.js";
 import {IClock} from "../util/clock.js";
 import {CustodyConfig} from "../util/dataColumns.js";
 import {PeerIdStr, peerIdToString} from "../util/peerId.js";
@@ -46,7 +45,7 @@ import {
   DataColumnSidecarsByRootRequest,
   ExecutionPayloadEnvelopesByRootRequest,
 } from "../util/types.js";
-import {INetworkCore, NetworkCore, WorkerNetworkCore} from "./core/index.js";
+import {INetworkCore, WorkerNetworkCore} from "./core/index.js";
 import {NativeGossipExecutor} from "./core/native/executor.js";
 import {NativeNetworkCore} from "./core/native/nativeNetworkCore.js";
 import {INetworkEventBus, NetworkEvent, NetworkEventBus, NetworkEventData} from "./events.js";
@@ -109,12 +108,7 @@ export type NetworkInitModules = {
 };
 
 /**
- * Must support running both on worker and on main thread.
- *
- * Exists a front class that's what consumers interact with.
- * This class will multiplex between:
- * - libp2p in worker
- * - libp2p in main thread
+ * Front class that consumers interact with. libp2p runs in a worker thread.
  */
 export class Network implements INetwork {
   readonly peerId: PeerId;
@@ -184,10 +178,6 @@ export class Network implements INetwork {
     const initialStatus = chain.getStatus();
     const initialCustodyGroupCount = chain.custodyConfig.targetCustodyGroupCount;
 
-    if (opts.useWorker && opts.backend !== "native") {
-      logger.info("running libp2p instance in worker thread");
-    }
-
     let core: INetworkCore;
     if (opts.backend === "native") {
       core = await NativeNetworkCore.init({
@@ -204,38 +194,23 @@ export class Network implements INetwork {
         activeValidatorCount,
       });
     } else {
-      core = opts.useWorker
-        ? await WorkerNetworkCore.init({
-            opts: {
-              ...opts,
-              peerStoreDir,
-              metricsEnabled: Boolean(metrics),
-              activeValidatorCount,
-              genesisTime: chain.genesisTime,
-              initialStatus,
-              initialCustodyGroupCount,
-            },
-            config,
-            privateKey,
-            logger,
-            events,
-            metrics,
-            getReqRespHandler,
-          })
-        : await NetworkCore.init({
-            opts,
-            config,
-            privateKey,
-            peerStoreDir,
-            logger,
-            clock: chain.clock,
-            events,
-            getReqRespHandler,
-            metricsRegistry: metrics ? new RegistryMetricCreator() : null,
-            initialStatus,
-            initialCustodyGroupCount,
-            activeValidatorCount,
-          });
+      core = await WorkerNetworkCore.init({
+        opts: {
+          ...opts,
+          peerStoreDir,
+          metricsEnabled: Boolean(metrics),
+          activeValidatorCount,
+          genesisTime: chain.genesisTime,
+          initialStatus,
+          initialCustodyGroupCount,
+        },
+        config,
+        privateKey,
+        logger,
+        events,
+        metrics,
+        getReqRespHandler,
+      });
     }
 
     let networkProcessor: NetworkProcessor | NativeGossipExecutor | undefined;
@@ -591,16 +566,6 @@ export class Network implements INetwork {
     return this.publishGossip<GossipType.payload_attestation_message>(
       {type: GossipType.payload_attestation_message, boundary},
       payloadAttestationMessage
-    );
-  }
-
-  async publishInclusionList(signedInclusionList: heze.SignedInclusionList): Promise<number> {
-    const epoch = computeEpochAtSlot(signedInclusionList.message.slot);
-    const boundary = this.config.getForkBoundaryAtEpoch(epoch);
-
-    return this.publishGossip<GossipType.inclusion_list>(
-      {type: GossipType.inclusion_list, boundary},
-      signedInclusionList
     );
   }
 

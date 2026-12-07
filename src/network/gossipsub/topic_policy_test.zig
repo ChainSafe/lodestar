@@ -23,7 +23,7 @@ fn canonical() !void {
         .{ "bls_to_execution_change", 76 },      .{ "data_column_sidecar_0", 77 },
         .{ "data_column_sidecar_127", 204 },     .{ "execution_payload", 205 },
         .{ "payload_attestation_message", 206 }, .{ "execution_payload_bid", 207 },
-        .{ "proposer_preferences", 208 },        .{ "inclusion_list", 209 },
+        .{ "proposer_preferences", 208 },
     };
     inline for (cases) |case| {
         const first = ns.lookup("/eth2/01020304/" ++ case[0] ++ "/ssz_snappy").?;
@@ -57,9 +57,9 @@ test "topic namespace validates descriptors before allocation" {
     try std.testing.expectError(error.InvalidTopicPolicy, p.Namespace.init(a, &excessive));
     var maximum = try p.Namespace.init(a, excessive[0..64]);
     defer maximum.deinit(a);
-    try std.testing.expectEqual(@as(u16, 13440), maximum.topic_count);
+    try std.testing.expectEqual(@as(u16, 13376), maximum.topic_count);
     var name: [root.topic.topic_max_len]u8 = undefined;
-    try std.testing.expectEqual(@as(u16, 13439), maximum.lookup(root.topic.buildCanonical(maximum.topicAt(13439), &name)).?.ordinal);
+    try std.testing.expectEqual(@as(u16, 13375), maximum.lookup(root.topic.buildCanonical(maximum.topicAt(13375), &name)).?.ordinal);
     inline for (.{ 0, 2, 7, 11 }) |kind| {
         boundary = full(.{ 1, 2, 3, 4 });
         boundary.rules[kind].count += 1;
@@ -89,7 +89,7 @@ test "topic namespace storage matches its plan and frees every allocation prefix
     const boundaries = hoodi();
     var ledger: CountingAllocator = .{ .backing = std.testing.allocator };
     var ns = try root.topic_policy.Namespace.init(ledger.allocator(), &boundaries);
-    try std.testing.expectEqual(@as(u16, 794), ns.topic_count);
+    try std.testing.expectEqual(@as(u16, 789), ns.topic_count);
     try std.testing.expectEqual(root.topic_policy.Namespace.backingBytes(&boundaries), ledger.bytes);
     ns.deinit(ledger.allocator());
     try std.testing.expectEqual(@as(usize, 0), ledger.bytes);

@@ -238,7 +238,7 @@ test "discovery ready steps retain one family mask through the drain" {
     var sockets = try SocketPair.bind(std.testing.io, .{ .dual = .{ .ip4 = .loopback(0), .ip6 = .loopback(0) } });
     var owned = true;
     defer if (owned) sockets.close(std.testing.io);
-    const record = try enr.Record.create(&key, 1, sockets.localAddress());
+    const record = try enr.Record.initTrusted(&key, 1, sockets.localAddress());
     var transport: Transport = undefined;
     try transport.init(std.testing.allocator, sockets, key, record, .{});
     owned = false;
@@ -284,7 +284,7 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
         var sockets = try SocketPair.bind(io, .single(.{ .ip4 = .loopback(0) }));
         var owned = true;
         defer if (owned) sockets.close(io);
-        record.* = try enr.Record.create(&key, 1, sockets.localAddress());
+        record.* = try enr.Record.initTrusted(&key, 1, sockets.localAddress());
         try transport.init(std.testing.allocator, sockets, key, record.*, config);
         owned = false;
         initialized += 1;
