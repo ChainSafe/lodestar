@@ -1,0 +1,19 @@
+# Lodestar only, through the gloas and heze forks. Lodestar calls the amsterdam engine methods at heze, so the EL
+# has to accept them for the bogota fork, see https://github.com/ethereum/execution-apis/pull/1059.
+participants:
+  - el_type: nethermind
+    el_image: ethpandaops/nethermind:master
+    cl_type: lodestar
+    cl_image: chainsafe/lodestar:kurtosis-ci
+    count: 2
+network_params:
+  preset: minimal
+  gloas_fork_epoch: 1
+  heze_fork_epoch: 2
+additional_services:
+  - assertoor
+assertoor_params:
+  run_stability_check: true
+  run_block_proposal_check: true
+  run_transaction_test: true
+  run_blob_transaction_test: true

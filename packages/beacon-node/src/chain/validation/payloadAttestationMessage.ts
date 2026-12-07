@@ -105,8 +105,8 @@ async function validatePayloadAttestationMessage(
   }
 
   // [REJECT] The message's validator index is within the payload committee in
-  // `get_ptc(state, data.slot)`. The `state` is the head state corresponding to
-  // processing the block up to the current slot as determined by the fork choice.
+  // `get_ptc(state, data.slot)`. The `state` is the post-state of the attested block,
+  // so the committee is the one of the block's branch, as in fork choice.
   // The validator may occupy multiple PTC positions because `compute_ptc` samples
   // by effective balance — collect all of them so duplicate votes are counted.
   const validatorCommitteeIndices = state.getIndicesInPayloadTimelinessCommittee(validatorIndex, data.slot);
@@ -128,6 +128,16 @@ async function validatePayloadAttestationMessage(
   if (!(await chain.bls.verifySignatureSets([signatureSet], {batchable: true, priority: prioritizeBls}))) {
     throw new PayloadAttestationError(GossipAction.REJECT, {
       code: PayloadAttestationErrorCode.INVALID_SIGNATURE,
+    });
+  }
+
+  // Re-check after the await: concurrent messages from the same validator all pass the check above
+  if (chain.seenPayloadAttesters.isKnown(data.slot, validatorIndex)) {
+    throw new PayloadAttestationError(GossipAction.IGNORE, {
+      code: PayloadAttestationErrorCode.PAYLOAD_ATTESTATION_ALREADY_KNOWN,
+      validatorIndex,
+      slot: data.slot,
+      blockRoot: toRootHex(data.beaconBlockRoot),
     });
   }
 

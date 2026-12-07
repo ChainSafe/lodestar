@@ -83,9 +83,7 @@ function formatActiveResources(): string {
 }
 
 /**
- * This class is meant to work both:
- * - In a libp2p worker
- * - In the main thread
+ * This class runs in the libp2p worker.
  *
  * libp2p holds the reference to the TCP transport socket. libp2p is in a worker, what components
  * must be in a worker too?

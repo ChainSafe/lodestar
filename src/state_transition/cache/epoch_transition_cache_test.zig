@@ -22,10 +22,10 @@ test "shuffling job records completed builds" {
         defer test_state.deinit();
 
         const cache = test_state.epoch_transition_cache;
-        const seed = [_]u8{0} ** 32;
+        const seed = @as([32]u8, @splat(0));
         const epoch = cache.current_epoch + 2;
         try cache.startShuffling(allocator, std.testing.io, seed, epoch);
-        const shuffling = try cache.joinShuffling();
+        const shuffling = try cache.joinShuffling(null);
         shuffling.deinit();
 
         try cache.startShuffling(allocator, std.testing.io, seed, epoch);
@@ -47,15 +47,16 @@ test "EpochTransitionCache - finalProcessEpoch" {
     defer test_state.deinit();
 
     const fulu_state = try upgradeStateToFulu(
-        allocator,
+        std.testing.io,
         test_state.cached_state.config,
         test_state.cached_state.epoch_cache,
         try test_state.cached_state.state.tryCastToFork(.electra),
+        null,
     );
     test_state.cached_state.state.* = .{ .fulu = fulu_state.inner };
 
     const epoch_cache = test_state.cached_state.epoch_cache;
-    try epoch_cache.finalProcessEpoch(test_state.cached_state.state);
+    try epoch_cache.finalProcessEpoch(std.testing.io, test_state.cached_state.state, null);
 }
 
 test "EpochTransitionCache stores added compounding flags in a fixed tail" {
@@ -90,6 +91,7 @@ test "EpochTransitionCache.beforeProcessEpoch" {
 
         var epoch_transition_cache = try EpochTransitionCache.init(
             allocator,
+            std.testing.io,
             test_state.cached_state.config,
             test_state.cached_state.epoch_cache,
             test_state.cached_state.state,
@@ -123,6 +125,7 @@ test "memory_safety: fixed compounding flag tail does not allocate for sequentia
 
     var cache = try EpochTransitionCache.init(
         second_caller.allocator(),
+        std.testing.io,
         test_state.cached_state.config,
         test_state.cached_state.epoch_cache,
         test_state.cached_state.state,
@@ -169,6 +172,7 @@ test "native progressive balance mismatch negative control reaches scraped count
     for (0..2) |_| {
         var cache = try EpochTransitionCache.init(
             allocator,
+            std.testing.io,
             test_state.cached_state.config,
             epoch_cache,
             test_state.cached_state.state,

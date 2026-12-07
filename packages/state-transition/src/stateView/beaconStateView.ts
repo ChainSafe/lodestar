@@ -63,7 +63,7 @@ import {
   isGloasStateType,
   isMergeTransitionComplete,
 } from "../util/execution.js";
-import {canBuilderCoverBid} from "../util/gloas.js";
+import {canBuilderCoverBid, getBuilderBidLimit} from "../util/gloas.js";
 import {loadState} from "../util/loadState/loadState.js";
 import {PreVerifyBuilderDepositsResult, preVerifyBuilderDepositsPreGloas} from "../util/preVerifyBuilderDeposits.js";
 import {getRandaoMix} from "../util/seed.js";
@@ -469,6 +469,14 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
     return canBuilderCoverBid(this.cachedState as CachedBeaconStateGloas, builderIndex, bidAmount);
   }
 
+  getBuilderBidLimit(builderIndex: BuilderIndex): number {
+    if (this.config.getForkSeq(this.cachedState.slot) < ForkSeq.gloas) {
+      throw new Error("Builders are not supported before Gloas");
+    }
+
+    return getBuilderBidLimit(this.cachedState as CachedBeaconStateGloas, builderIndex);
+  }
+
   /**
    * Return the PTCs for an epoch
    */
@@ -656,9 +664,11 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
   getValidatorsByStatus(statuses: Set<string>, currentEpoch: Epoch): phase0.Validator[] {
     const validators: phase0.Validator[] = [];
     const validatorsArr = this.cachedState.validators.getAllReadonlyValues();
+    const balances = this.cachedState.balances.getAll();
 
-    for (const validator of validatorsArr) {
-      const validatorStatus = getValidatorStatus(validator, currentEpoch);
+    for (let i = 0; i < validatorsArr.length; i++) {
+      const validator = validatorsArr[i];
+      const validatorStatus = getValidatorStatus(validator, balances[i], currentEpoch);
       if (statuses.has(validatorStatus) || statuses.has(mapToGeneralStatus(validatorStatus))) {
         validators.push(validator);
       }
@@ -914,6 +924,8 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
     const stateCopy = this.cachedState.clone(true) as CachedBeaconStateGloas;
 
     applyParentExecutionPayload(stateCopy, executionRequests);
+    // Getters such as executionPayloadAvailability read committed nodes
+    stateCopy.commit();
 
     const stateView = new BeaconStateView(stateCopy);
     if (!isStatePostGloas(stateView)) {

@@ -20,7 +20,9 @@
 //!    protected from untrusted modification.
 
 const std = @import("std");
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const bls = @import("bls");
+const getBit = @import("bit_array").getBit;
 const types = @import("consensus_types");
 const Validator = types.phase0.Validator.Type;
 
@@ -207,14 +209,32 @@ pub const PubkeyCache = struct {
         indices: []const u64,
         out: []bls.PublicKey,
     ) !void {
-        if (indices.len != out.len) return error.InvalidLength;
+        self.getParticipantPubkeys(io, indices, out, null) catch |err| switch (err) {
+            error.PubkeyNotFound => return error.InvalidIndex,
+            else => return err,
+        };
+    }
+
+    pub fn getParticipantPubkeys(
+        self: *const PubkeyCache,
+        io: std.Io,
+        indices: []const u64,
+        out: []bls.PublicKey,
+        diag: ?*Diagnostics,
+    ) !void {
+        if (indices.len != out.len) try Diagnostics.fail(diag, error.InvalidLength, "indices={d} output_len={d}", .{ indices.len, out.len });
 
         self.lockShared(io);
         defer self.unlockShared(io);
 
         const values = self.entries.values();
-        for (indices) |index| {
-            if (index >= values.len) return error.InvalidIndex;
+        for (indices, 0..) |index, position| {
+            if (index >= values.len) try Diagnostics.fail(
+                diag,
+                error.PubkeyNotFound,
+                "validator_index={d} cached_validators={d} position={d}",
+                .{ index, values.len, position },
+            );
         }
         for (indices, out) |index, *pubkey| {
             pubkey.* = values[@intCast(index)];
@@ -263,13 +283,60 @@ pub const PubkeyCache = struct {
         defer self.unlockShared(io);
 
         const values = self.entries.values();
-        if (indices[0] >= values.len) return error.InvalidIndex;
-        var aggregate_pubkey = values[@intCast(indices[0])].toAggregate();
-        for (indices[1..]) |index| {
+        var aggregate_pubkey: bls.AggregatePublicKey = .{};
+        var adder = bls.AggregatePublicKey.BatchAdder.init(&aggregate_pubkey);
+        for (indices) |index| {
             if (index >= values.len) return error.InvalidIndex;
-            aggregate_pubkey.add(&values[@intCast(index)]);
+            adder.add(&values[@intCast(index)]);
         }
+        adder.finish();
         return aggregate_pubkey.toPublicKey();
+    }
+
+    /// Add the pubkeys at `indices` to `sum`.
+    pub fn sumIndices(
+        self: *const PubkeyCache,
+        io: std.Io,
+        indices: []const u32,
+        sum: *bls.AggregatePublicKey,
+    ) !void {
+        self.lockShared(io);
+        defer self.unlockShared(io);
+
+        const values = self.entries.values();
+        var adder = bls.AggregatePublicKey.BatchAdder.init(sum);
+        for (indices) |index| {
+            if (index >= values.len) return error.InvalidIndex;
+            adder.add(&values[index]);
+        }
+        adder.finish();
+    }
+
+    /// Add to `sum` the pubkeys of the `members` whose bit at `bit_offset + i`
+    /// in `bits` equals `participating`. `bits` must cover every member.
+    pub fn sumMembersByBit(
+        self: *const PubkeyCache,
+        io: std.Io,
+        members: []const u32,
+        bits: []const u8,
+        bit_offset: usize,
+        participating: bool,
+        sum: *bls.AggregatePublicKey,
+    ) !void {
+        std.debug.assert(bit_offset + members.len <= bits.len * 8);
+
+        self.lockShared(io);
+        defer self.unlockShared(io);
+
+        const values = self.entries.values();
+        var adder = bls.AggregatePublicKey.BatchAdder.init(sum);
+        for (members, bit_offset..) |index, bit| {
+            const is_set = getBit(bits, bit);
+            if (is_set != participating) continue;
+            if (index >= values.len) return error.InvalidIndex;
+            adder.add(&values[index]);
+        }
+        adder.finish();
     }
 
     /// Append a compressed pubkey at the next validator index. Supplying an
@@ -280,6 +347,17 @@ pub const PubkeyCache = struct {
         pubkey: [48]u8,
         index: u64,
     ) !void {
+        return self.appendWithDiagnostics(io, pubkey, index, null);
+    }
+
+    pub fn appendWithDiagnostics(
+        self: *PubkeyCache,
+        io: std.Io,
+        pubkey: [48]u8,
+        index: u64,
+        diag: ?*Diagnostics,
+    ) !void {
+        errdefer Diagnostics.fallback(diag, "operation=append_validator_pubkey validator_index={d} pubkey=0x{x}", .{ index, &pubkey });
         const affine = try bls.PublicKey.uncompress(&pubkey);
 
         try self.lock.lock(io);
@@ -291,12 +369,17 @@ pub const PubkeyCache = struct {
                 u8,
                 &self.entries.keys()[@intCast(index)],
                 &pubkey,
-            )) return error.ConflictingPubkey;
+            )) try Diagnostics.fail(
+                diag,
+                error.ConflictingPubkey,
+                "validator_index={d} expected=0x{x} actual=0x{x}",
+                .{ index, &self.entries.keys()[@intCast(index)], &pubkey },
+            );
             return;
         }
-        if (index > current_len) return error.InvalidIndexToAppend;
-        if (self.entries.getIndexContext(pubkey, self.hashContext()) != null) {
-            return error.DuplicatePubkey;
+        if (index > current_len) try Diagnostics.fail(diag, error.InvalidIndexToAppend, "expected={d} actual={d}", .{ current_len, index });
+        if (self.entries.getIndexContext(pubkey, self.hashContext())) |existing_index| {
+            try Diagnostics.fail(diag, error.DuplicatePubkey, "existing_index={d} new_index={d} pubkey=0x{x}", .{ existing_index, index, &pubkey });
         }
 
         try validateCapacity(current_len + 1);
@@ -312,6 +395,7 @@ pub const PubkeyCache = struct {
     /// entries are trusted as the application's unforkable singleton history.
     pub fn syncPubkeys(
         self: *PubkeyCache,
+        allocator: std.mem.Allocator,
         io: std.Io,
         validators: []const *const Validator,
     ) !void {
@@ -329,12 +413,12 @@ pub const PubkeyCache = struct {
         if (validators.len <= old_len) return;
 
         const suffix = validators[old_len..];
-        const prepared = try self.allocator.alloc(bls.PublicKey, suffix.len);
-        defer self.allocator.free(prepared);
+        const prepared = try allocator.alloc(bls.PublicKey, suffix.len);
+        defer allocator.free(prepared);
 
         const batch_count = (suffix.len - 1) / uncompress_batch_size + 1;
-        const batch_errors = try self.allocator.alloc(?bls.BlstError, batch_count);
-        defer self.allocator.free(batch_errors);
+        const batch_errors = try allocator.alloc(?bls.BlstError, batch_count);
+        defer allocator.free(batch_errors);
         @memset(batch_errors, null);
 
         var group: std.Io.Group = .init;

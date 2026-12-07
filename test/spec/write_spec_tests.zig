@@ -3,6 +3,10 @@ const ForkSeq = @import("config").ForkSeq;
 const spec_test_options = @import("spec_test_options");
 const RunnerKind = @import("./runner_kind.zig").RunnerKind;
 
+// v1.7.0-beta.5 still has EIP-7805 in Heze, removed in https://github.com/ethereum/consensus-specs/pull/5927.
+// Remove with the next spec release.
+const skip_heze = std.mem.eql(u8, spec_test_options.spec_test_version, "v1.7.0-beta.5");
+
 const supported_forks = [_]ForkSeq{
     .phase0,
     .altair,
@@ -12,8 +16,7 @@ const supported_forks = [_]ForkSeq{
     .electra,
     .fulu,
     .gloas,
-    .heze,
-};
+} ++ if (skip_heze) [_]ForkSeq{} else [_]ForkSeq{.heze};
 
 const supported_test_runners = [_]RunnerKind{
     .merkle_proof,
@@ -25,6 +28,10 @@ const supported_test_runners = [_]RunnerKind{
     .transition,
     .random,
     .finality,
+    .fork_choice,
+    .fork_choice_compliance,
+    .fast_confirmation,
+    .sync,
 };
 
 const presets = [_][]const u8{
@@ -57,14 +64,18 @@ fn TestWriter(comptime kind: RunnerKind) type {
         .transition => @import("./writer/transition.zig"),
         .random => @import("./writer/random.zig"),
         .finality => @import("./writer/finality.zig"),
+        .fork_choice => @import("./writer/fork_choice.zig"),
+        .fork_choice_compliance => @import("./writer/fork_choice_compliance.zig"),
+        .fast_confirmation => @import("./writer/fast_confirmation.zig"),
+        .sync => @import("./writer/sync.zig"),
         else => @compileError("Unsupported test runner"),
     };
 }
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
-    defer std.debug.assert(gpa.deinit() == .ok);
+    var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+    defer std.debug.assert(gpa.deinit() == 0);
     const allocator = gpa.allocator();
 
     const test_case_dir = "test/spec/test_case/";
@@ -124,6 +135,10 @@ pub fn writeTests(
     writer: *std.Io.Writer,
 ) !void {
     @setEvalBranchQuota(8000);
+    const preset_dirs: []const []const u8 = comptime if (@hasDecl(TestWriter(kind), "preset_dirs"))
+        &TestWriter(kind).preset_dirs
+    else
+        &presets;
     try TestWriter(kind).writeHeader(writer);
 
     var root_dir = try std.Io.Dir.openDir(.cwd(), io, spec_test_options.spec_test_out_dir ++ "/" ++ spec_test_options.spec_test_version, .{});
@@ -139,7 +154,7 @@ pub fn writeTests(
 
             var keys: std.ArrayList(Key) = .empty;
 
-            for (presets) |preset| {
+            for (preset_dirs) |preset| {
                 try collectCases(io, a, root_dir, preset, fork_path, comptime handler.suiteName(), comptime kind.hasSuiteCase(), &keys);
             }
 

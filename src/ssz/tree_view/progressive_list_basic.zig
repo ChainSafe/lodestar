@@ -39,7 +39,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
         const Self = @This();
         const items_per_chunk = 32 / ST.Element.fixed_size;
         const use_chunked_leaf = ST.opts.chunked_leaf;
-        const length_gindex: Gindex = @enumFromInt(3);
+        const length_gindex: Gindex = @fromBackingInt(3);
         pub const max_length: usize = ST.limit;
 
         pub fn init(allocator: Allocator, pool: *Node.Pool, root: Node.Id) !*Self {
@@ -162,7 +162,8 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
                         ST.Element.tree.fromValuePackedIntoChunk,
                     );
                 } else {
-                    // Growth can address a new subtree before commit installs its zero scaffold.
+                    // A subtree added by uncommitted growth is not in the tree yet, so seed its
+                    // leaf before staging looks it up.
                     try self.state.children_nodes.put(self.allocator, gindex, node);
                     try self.state.editChunkedLeaf(
                         gindex,
@@ -183,7 +184,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
             // TODO: Share leaf copy-on-write logic with BasicPackedChunks.set via TreeViewState.editLeaf.
             if (state.isLeaf() and state.refCount() == 0) {
                 ST.Element.tree.fromValuePackedIntoChunk(
-                    &self.state.pool.nodes.items(.root)[@intFromEnum(node)],
+                    &self.state.pool.nodes.items(.root)[@backingInt(node)],
                     index % items_per_chunk,
                     &value,
                 );
@@ -200,6 +201,133 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
 
             try self.state.setChildNode(gindex, replacement);
             self.cached_leaf = .{ .position = position, .node = replacement };
+        }
+
+        /// Reads and writes by index, resolving each chunked leaf once. Borrows the view, which
+        /// must outlive it. Until `deinit`, do not commit, hash, resize, `clearCache`, clone with
+        /// `transfer_cache`, or write the view another way. `get` and `set` assert that the
+        /// view's root is unchanged, which catches only a commit, best effort since node ids are
+        /// reused.
+        pub const Editor = if (use_chunked_leaf) struct {
+            view: *Self,
+            view_root: Node.Id,
+            len: usize,
+            leaves: []Leaf,
+
+            /// The editor's handle on one chunked leaf node (K chunks), not a single-chunk Merkle
+            /// leaf: not looked up yet, borrowed for reads, or staged in the view and writable.
+            const Leaf = union(enum) {
+                unresolved,
+                readonly: *align(64) const [ChunkedLeaf.K][32]u8,
+                writable: *align(64) [ChunkedLeaf.K][32]u8,
+            };
+
+            const zero_chunks: [ChunkedLeaf.K][32]u8 align(64) = @splat(@splat(0));
+
+            // Folded subtrees are contiguous and each spans a multiple of K chunks, so chunked leaf
+            // i starts at chunk first_folded_chunk + i * K. Earlier chunks are unfolded and go
+            // through the view.
+            const first_folded_chunk = blk: {
+                var subtree_index: usize = 0;
+                while (foldedDepth(subtree_index) == 0) : (subtree_index += 1) {}
+                break :blk progressive.subtreeStartChunk(subtree_index);
+            };
+
+            pub fn deinit(self: *Editor) void {
+                self.view.allocator.free(self.leaves);
+                self.* = undefined;
+            }
+
+            pub fn get(self: *Editor, index: usize) !Element {
+                std.debug.assert(self.view.state.root == self.view_root);
+                if (index >= self.len) return error.IndexOutOfBounds;
+                const chunk_index = index / items_per_chunk;
+                if (chunk_index < first_folded_chunk) return self.view.get(index);
+                const folded_chunk = chunk_index - first_folded_chunk;
+                const leaf_index = folded_chunk / ChunkedLeaf.K;
+                const chunks = switch (self.leaves[leaf_index]) {
+                    .unresolved => try self.resolve(leaf_index),
+                    .readonly => |readonly| readonly,
+                    .writable => |writable| writable,
+                };
+                var value: Element = undefined;
+                ST.Element.tree.toValuePackedFromBytes(
+                    &chunks[folded_chunk % ChunkedLeaf.K],
+                    index % items_per_chunk,
+                    &value,
+                );
+                return value;
+            }
+
+            pub fn set(self: *Editor, index: usize, value: Element) !void {
+                std.debug.assert(self.view.state.root == self.view_root);
+                if (index >= self.len) return error.IndexOutOfBounds;
+                const chunk_index = index / items_per_chunk;
+                if (chunk_index < first_folded_chunk) return self.view.set(index, value);
+                const folded_chunk = chunk_index - first_folded_chunk;
+                const leaf_index = folded_chunk / ChunkedLeaf.K;
+                const chunks = switch (self.leaves[leaf_index]) {
+                    .unresolved, .readonly => try self.stage(leaf_index),
+                    .writable => |writable| writable,
+                };
+                ST.Element.tree.fromValuePackedIntoChunk(
+                    &chunks[folded_chunk % ChunkedLeaf.K],
+                    index % items_per_chunk,
+                    &value,
+                );
+            }
+
+            fn resolve(self: *Editor, leaf_index: usize) !*align(64) const [ChunkedLeaf.K][32]u8 {
+                const pool = self.view.state.pool;
+                const node = try self.view.getLeaf(leafPosition(leaf_index));
+                const chunks = if (node.getState(pool).isZero())
+                    &zero_chunks
+                else
+                    try node.getChunkedLeafChunks(pool);
+                self.leaves[leaf_index] = .{ .readonly = chunks };
+                return chunks;
+            }
+
+            fn stage(self: *Editor, leaf_index: usize) !*align(64) [ChunkedLeaf.K][32]u8 {
+                const position = leafPosition(leaf_index);
+                const state = &self.view.state;
+                // A subtree added by uncommitted growth is not in the tree yet, so seed its
+                // leaf before staging looks it up.
+                try state.children_nodes.put(
+                    self.view.allocator,
+                    position.gindex,
+                    try self.view.getLeaf(position),
+                );
+                const valid_chunks: u16 = @intCast(@min(
+                    ChunkedLeaf.K,
+                    chunkCount(self.len) - position.first_chunk,
+                ));
+                const chunks = try state.beginChunkedLeafEdit(position.gindex, valid_chunks);
+                // Staging can replace the leaf's node, which the view may have cached.
+                self.view.cached_leaf = null;
+                self.leaves[leaf_index] = .{ .writable = chunks };
+                return chunks;
+            }
+
+            fn leafPosition(leaf_index: usize) Position {
+                return Position.init(first_folded_chunk + leaf_index * ChunkedLeaf.K);
+            }
+        } else @compileError("ProgressiveListBasicTreeView.Editor requires a chunked-leaf list");
+
+        /// Returns an editor over the current length. The caller must `deinit` it.
+        pub fn editor(self: *Self) !Editor {
+            const folded_chunks = chunkCount(self._len) -| Editor.first_folded_chunk;
+            const leaves = try self.allocator.alloc(
+                Editor.Leaf,
+                (folded_chunks + ChunkedLeaf.K - 1) / ChunkedLeaf.K,
+            );
+            @memset(leaves, .unresolved);
+            return .{
+                .view = self,
+                .view_root = self.state.root,
+                .len = self._len,
+                .leaves = leaves,
+            };
         }
 
         pub fn push(self: *Self, value: Element) !void {
@@ -323,7 +451,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
             view: *const Self,
             index: usize,
             subtree_end: usize = 0,
-            gindex: Gindex = @enumFromInt(0),
+            gindex: Gindex = @fromBackingInt(0),
             folded_depth: Depth = 0,
             iterator: Node.DepthIterator = undefined,
 
@@ -342,7 +470,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
                     const root = if (subtree_index < progressive.subtreeCount(chunkCount(self.view._orig_len)))
                         try self.view.state.root.getNode(pool, progressive.subtreeGindex(subtree_index))
                     else
-                        @as(Node.Id, @enumFromInt(depth));
+                        @as(Node.Id, @fromBackingInt(depth));
                     self.iterator = Node.DepthIterator.init(
                         pool,
                         root,
@@ -365,7 +493,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
                     .folded_depth = self.folded_depth,
                 };
                 self.index += block.chunk_count;
-                self.gindex = @enumFromInt(@intFromEnum(self.gindex) + 1);
+                self.gindex = @fromBackingInt(@backingInt(self.gindex) + 1);
                 return block;
             }
         };
@@ -418,7 +546,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
             defer pool.unref(trimmed);
 
             const sliced = blk: {
-                var contents = try pool.createBranch(trimmed, @enumFromInt(0));
+                var contents = try pool.createBranch(trimmed, @fromBackingInt(0));
                 errdefer pool.unref(contents);
 
                 var i = subtree_index;
@@ -470,7 +598,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
             const gindex = position.gindex;
             const node = self.state.children_nodes.get(gindex) orelse
                 if (position.first_chunk >= chunkCount(self._orig_len))
-                    @as(Node.Id, @enumFromInt(position.folded_depth))
+                    @as(Node.Id, @fromBackingInt(position.folded_depth))
                 else
                     try self.state.getChildNode(gindex);
             self.cached_leaf = .{ .position = position, .node = node };
@@ -511,12 +639,12 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
                 const start = progressive.subtreeStartChunk(subtree_index);
                 const folded_depth = foldedDepth(subtree_index);
                 const leaf_index = (chunk_index - start) >> folded_depth;
-                const prefix = @intFromEnum(progressive.subtreeGindex(subtree_index)) <<
+                const prefix = @backingInt(progressive.subtreeGindex(subtree_index)) <<
                     @intCast(2 * subtree_index - folded_depth);
                 return .{
                     .first_chunk = start + (leaf_index << folded_depth),
                     .folded_depth = folded_depth,
-                    .gindex = @enumFromInt(prefix + leaf_index),
+                    .gindex = @fromBackingInt(prefix + leaf_index),
                 };
             }
         };

@@ -1,4 +1,5 @@
 const std = @import("std");
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const metrics = @import("../metrics.zig");
 const Allocator = std.mem.Allocator;
 const types = @import("consensus_types");
@@ -17,7 +18,7 @@ const RootCache = @import("../cache/root_cache.zig").RootCache;
 const validateAttestation = @import("./process_attestation_phase0.zig").validateAttestation;
 const MAX_AGGREGATION_BITS = @import("./process_attestation_phase0.zig").MAX_AGGREGATION_BITS;
 const getAttestationWithIndicesSignatureSet = @import("../signature_sets/indexed_attestation.zig").getAttestationWithIndicesSignatureSet;
-const verifyAggregatedSignatureSet = @import("../utils/signature_sets.zig").verifyAggregatedSignatureSet;
+const validateAggregatedSignatureSet = @import("../utils/signature_sets.zig").validateAggregatedSignatureSet;
 const getBeaconProposer = @import("../cache/get_beacon_proposer.zig").getBeaconProposer;
 const Checkpoint = types.phase0.Checkpoint.Type;
 const isTimelyTarget = @import("./process_attestation_phase0.zig").isTimelyTarget;
@@ -47,7 +48,13 @@ pub fn processAttestationsAltair(
     attestations: []const ForkTypes(fork).Attestation.Type,
     parent_slot: ?u64,
     verify_signature: bool,
+    diag: ?*Diagnostics,
 ) !void {
+    errdefer Diagnostics.fallback(
+        diag,
+        "operation=processAttestations fork={s} epoch={d} attestations={d}",
+        .{ @tagName(fork), epoch_cache.epoch, attestations.len },
+    );
     const effective_balance_increments = epoch_cache.effective_balance_increments.get().items;
     const state_slot = try state.slot();
     const current_epoch = epoch_cache.epoch;
@@ -73,16 +80,22 @@ pub fn processAttestationsAltair(
     const attesting_indices_buffer = try allocator.alloc(ValidatorIndex, buffer_len);
     defer allocator.free(attesting_indices_buffer);
 
-    for (attestations) |*attestation| {
+    var current_participation = try (try state.currentEpochParticipation()).editor();
+    defer current_participation.deinit();
+    var previous_participation = try (try state.previousEpochParticipation()).editor();
+    defer previous_participation.deinit();
+
+    for (attestations, 0..) |*attestation, i| {
+        errdefer Diagnostics.fallback(diag, "operation=attestation index={d} slot={d}", .{ i, attestation.data.slot });
         const data = &attestation.data;
-        try validateAttestation(fork, epoch_cache, state, attestation);
+        try validateAttestation(fork, epoch_cache, state, attestation, diag);
 
         // Retrieve the validator indices from the attestation participation bitfield
         const attesting_indices =
-            try epoch_cache.getAttestingIndicesInto(fork, attestation, attesting_indices_buffer);
+            try epoch_cache.getAttestingIndicesInto(fork, attestation, attesting_indices_buffer, diag);
 
         // this check is done last because its the most expensive (if signature verification is toggled on)
-        // Unlike phase0 which calls isValidIndexedAttestation, altair+ only verifies the signature
+        // Unlike phase0 which calls validateIndexedAttestation, altair+ only verifies the signature
         // since the other checks (sorting, bounds) are already done in validateAttestation above.
         if (verify_signature) {
             const sig_set = try getAttestationWithIndicesSignatureSet(
@@ -93,17 +106,17 @@ pub fn processAttestationsAltair(
                 &attestation.data,
                 attestation.signature,
                 attesting_indices,
+                diag,
             );
             defer allocator.free(sig_set.pubkeys);
-            if (!try verifyAggregatedSignatureSet(&sig_set)) {
-                return error.InvalidSignature;
-            }
+            try validateAggregatedSignatureSet(&sig_set, data.slot, error.InvalidSignature, "attestation.signature", diag);
         }
 
         const in_current_epoch = data.target.epoch == current_epoch;
-        var epoch_participation = if (in_current_epoch) try state.currentEpochParticipation() else try state.previousEpochParticipation();
-        const flags_attestation = try getAttestationParticipationStatus(fork, data, state_slot - data.slot, current_epoch, root_cache, parent_slot);
-        const same_slot = if (comptime fork.gte(.gloas)) try isAttestationSameSlotRootCache(fork, root_cache, data) else false;
+        const epoch_participation =
+            if (in_current_epoch) &current_participation else &previous_participation;
+        const flags_attestation = try getAttestationParticipationStatus(fork, data, state_slot - data.slot, current_epoch, root_cache, parent_slot, diag);
+        const same_slot = if (comptime fork.gte(.gloas)) try isAttestationSameSlotRootCache(fork, root_cache, data, diag) else false;
 
         // For each participant, update their participation
         // In epoch processing, this participation info is used to calculate balance updates
@@ -177,7 +190,7 @@ pub fn processAttestationsAltair(
     metrics.state_transition.new_seen_attesters_effective_balance_per_block.set(new_seen_attesters_effective_balance);
     metrics.state_transition.attestations_per_block.set(@intCast(attestations.len));
 
-    try increaseBalance(fork, state, try getBeaconProposer(fork, epoch_cache, state, state_slot), proposer_reward);
+    try increaseBalance(fork, state, try getBeaconProposer(fork, epoch_cache, state, state_slot, diag), proposer_reward);
     proposer_rewards.attestations = proposer_reward;
 }
 
@@ -188,26 +201,37 @@ pub fn getAttestationParticipationStatus(
     current_epoch: Epoch,
     root_cache: *RootCache(fork),
     parent_slot: ?u64,
+    diag: ?*Diagnostics,
 ) !u8 {
     const justified_checkpoint = if (data.target.epoch == current_epoch)
         &root_cache.current_justified_checkpoint
     else
         &root_cache.previous_justified_checkpoint;
     const is_matching_source = checkpointValueEquals(&data.source, justified_checkpoint);
-    if (!is_matching_source) return error.InvalidAttestationSource;
+    if (!is_matching_source) try Diagnostics.fail(
+        diag,
+        error.InvalidAttestationSource,
+        "expected_epoch={d} expected_root=0x{x} actual_epoch={d} actual_root=0x{x}",
+        .{ justified_checkpoint.epoch, &justified_checkpoint.root, data.source.epoch, &data.source.root },
+    );
 
-    const is_matching_target = std.mem.eql(u8, &data.target.root, try root_cache.getBlockRoot(data.target.epoch));
+    const is_matching_target = std.mem.eql(u8, &data.target.root, try root_cache.getBlockRoot(data.target.epoch, diag));
 
     // a timely head is only be set if the target is _also_ matching
     var is_matching_head =
-        is_matching_target and std.mem.eql(u8, &data.beacon_block_root, try root_cache.getBlockRootAtSlot(data.slot));
+        is_matching_target and std.mem.eql(u8, &data.beacon_block_root, try root_cache.getBlockRootAtSlot(data.slot, diag));
 
     if (comptime fork.gte(.gloas)) {
-        const same_slot = try isAttestationSameSlotRootCache(fork, root_cache, data);
+        const same_slot = try isAttestationSameSlotRootCache(fork, root_cache, data, diag);
         if (same_slot) {
-            if (data.index != 0) return error.SameSlotAttestationMustIndicateEmptyPayload;
+            if (data.index != 0) try Diagnostics.fail(
+                diag,
+                error.SameSlotAttestationMustIndicateEmptyPayload,
+                "slot={d} expected=0 actual={d}",
+                .{ data.slot, data.index },
+            );
         } else {
-            if (data.index > 1) return error.InvalidAttestationPayloadIndex;
+            if (data.index > 1) try Diagnostics.fail(diag, error.InvalidAttestationPayloadIndex, "slot={d} max=1 actual={d}", .{ data.slot, data.index });
             const parent = parent_slot orelse try root_cache.state.latestBlockHeaderSlot();
             var availability = try root_cache.state.inner.getReadonly("execution_payload_availability");
             is_matching_head = is_matching_head and ((data.index == 1) == try availability.get(parent % preset.SLOTS_PER_HISTORICAL_ROOT));

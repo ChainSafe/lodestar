@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const metrics = @import("../metrics.zig");
 const observeEpochTransitionStep = metrics.observeEpochTransitionStep;
@@ -37,85 +38,110 @@ pub fn processEpoch(
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     cache: *EpochTransitionCache,
+    diag: ?*Diagnostics,
 ) !void {
+    var step: []const u8 = "process_epoch";
+    errdefer Diagnostics.fallback(diag, "step={s} epoch={d} fork={s}", .{ step, cache.current_epoch, @tagName(fork) });
     if (comptime fork.gte(.fulu)) {
+        step = "start_proposer_lookahead_shuffling";
         try startProposerLookaheadShuffling(fork, io, epoch_cache, state, cache);
     }
 
     var timer = time.start(io);
-    try processJustificationAndFinalization(fork, state, cache);
+    step = "process_justification_and_finalization";
+    try processJustificationAndFinalization(fork, state, cache, diag);
     try observeEpochTransitionStep(.{ .step = .process_justification_and_finalization }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
 
     if (comptime fork.gte(.altair)) {
         timer = time.start(io);
-        try processInactivityUpdates(fork, config, epoch_cache, state, cache);
+        step = "process_inactivity_updates";
+        try processInactivityUpdates(fork, io, config, epoch_cache, state, cache);
         try observeEpochTransitionStep(.{ .step = .process_inactivity_updates }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
     }
 
     metrics.state_transition.validators_in_activation_queue.set(@intCast(cache.indices_eligible_for_activation_queue.items.len));
     metrics.state_transition.validators_in_exit_queue.set(@intCast(cache.indices_to_eject.items.len));
     timer = time.start(io);
-    try processRegistryUpdates(fork, config, epoch_cache, state, cache);
+    step = "process_registry_updates";
+    try processRegistryUpdates(fork, config, epoch_cache, state, cache, diag);
     try observeEpochTransitionStep(.{ .step = .process_registry_updates }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
 
     timer = time.start(io);
+    step = "process_slashings";
     const slashing_penalties = try processSlashings(fork, epoch_cache, state, cache, false);
     try observeEpochTransitionStep(.{ .step = .process_slashings }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
 
     timer = time.start(io);
-    try processRewardsAndPenalties(fork, config, epoch_cache, state, cache, slashing_penalties);
+    step = "process_rewards_and_penalties";
+    try processRewardsAndPenalties(fork, io, config, epoch_cache, state, cache, slashing_penalties, diag);
     try observeEpochTransitionStep(.{ .step = .process_rewards_and_penalties }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
 
-    if (comptime fork.lt(.heze)) try processEth1DataReset(fork, state, cache);
+    if (comptime fork.lt(.heze)) {
+        step = "process_eth1_data_reset";
+        try processEth1DataReset(fork, state, cache);
+    }
 
     if (comptime fork.gte(.electra)) {
         timer = time.start(io);
-        try processPendingDeposits(fork, allocator, io, config, epoch_cache, state, cache);
+        step = "process_pending_deposits";
+        try processPendingDeposits(fork, allocator, io, config, epoch_cache, state, cache, diag);
         try observeEpochTransitionStep(.{ .step = .process_pending_deposits }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
 
         timer = time.start(io);
+        step = "process_pending_consolidations";
         try processPendingConsolidations(fork, epoch_cache, state, cache);
         try observeEpochTransitionStep(.{ .step = .process_pending_consolidations }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
     }
 
     if (comptime fork.gte(.gloas)) {
+        step = "process_builder_pending_payments";
         try processBuilderPendingPayments(fork, allocator, state, epoch_cache);
     }
 
     timer = time.start(io);
-    const num_update = try processEffectiveBalanceUpdates(fork, allocator, epoch_cache, state, cache);
+    step = "process_effective_balance_updates";
+    const num_update = try processEffectiveBalanceUpdates(fork, allocator, io, epoch_cache, state, cache);
     try observeEpochTransitionStep(.{ .step = .process_effective_balance_updates }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
     metrics.state_transition.num_effective_balance_updates.set(@intCast(num_update));
 
+    step = "process_slashings_reset";
     try processSlashingsReset(fork, epoch_cache, state, cache);
+    step = "process_randao_mixes_reset";
     try processRandaoMixesReset(fork, state, cache);
 
     if (comptime fork.gte(.capella)) {
+        step = "process_historical_summaries_update";
         try processHistoricalSummariesUpdate(fork, state, cache);
     } else {
+        step = "process_historical_roots_update";
         try processHistoricalRootsUpdate(fork, state, cache);
     }
 
     if (comptime fork == .phase0) {
+        step = "process_participation_record_updates";
         try processParticipationRecordUpdates(fork, state);
     } else {
         timer = time.start(io);
+        step = "process_participation_flag_updates";
         try processParticipationFlagUpdates(fork, state);
         try observeEpochTransitionStep(.{ .step = .process_participation_flag_updates }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
     }
 
     if (comptime fork.gte(.altair)) {
         timer = time.start(io);
-        try processSyncCommitteeUpdates(fork, allocator, io, epoch_cache, state);
+        step = "process_sync_committee_updates";
+        try processSyncCommitteeUpdates(fork, allocator, io, epoch_cache, state, diag);
         try observeEpochTransitionStep(.{ .step = .process_sync_committee_updates }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
     }
 
     if (comptime fork.gte(.fulu)) {
         timer = time.start(io);
-        try processProposerLookahead(fork, allocator, epoch_cache, state, cache);
+        step = "process_proposer_lookahead";
+        try processProposerLookahead(fork, io, epoch_cache, state, cache, diag);
         try observeEpochTransitionStep(.{ .step = .process_proposer_lookahead }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
     }
     if (comptime fork.gte(.gloas)) {
-        try processPtcWindow(fork, allocator, epoch_cache, state, cache);
+        step = "process_ptc_window";
+        try processPtcWindow(fork, allocator, io, epoch_cache, state, cache);
     }
 }

@@ -15,7 +15,7 @@ test "getChildNode does not publish a cache entry when lookup fails" {
     });
     defer pool.deinit();
 
-    const root = try pool.createLeaf(&([_]u8{0} ** 32));
+    const root = try pool.createLeaf(&(@as([32]u8, @splat(0))));
     var state: TreeViewState = undefined;
     try state.init(allocator, &pool, root);
     defer state.deinit();
@@ -28,9 +28,8 @@ test "getChildNode does not publish a cache entry when lookup fails" {
 
 test "editChunkedLeaf copies shared storage once and preserves snapshots" {
     const allocator = std.testing.allocator;
-    var counter = std.testing.FailingAllocator.init(allocator, .{});
     var view_counter = std.testing.FailingAllocator.init(allocator, .{});
-    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = counter.allocator(), .pool_size = 4 });
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 4 });
     defer pool.deinit();
 
     const root = try pool.createChunkedLeafEmpty(2);
@@ -41,20 +40,20 @@ test "editChunkedLeaf copies shared storage once and preserves snapshots" {
     try snapshot.init(allocator, &pool, root);
     defer snapshot.deinit();
 
-    const gindex: Gindex = @enumFromInt(1);
+    const gindex: Gindex = @fromBackingInt(1);
     const original_hash = root.getRoot(&pool).*;
-    const allocations_before = counter.alloc_index;
+    const storage_before = pool.chunkedLeafBytesInUse();
     try state.editChunkedLeaf(gindex, 0, 2, u64, 0, &42, Uint64.tree.fromValuePackedIntoChunk);
     const pending = try state.getChildNode(gindex);
     try std.testing.expect(pending != root);
-    try std.testing.expectEqual(allocations_before + 1, counter.alloc_index);
+    try std.testing.expectEqual(storage_before + @sizeOf(ChunkedLeaf), pool.chunkedLeafBytesInUse());
     try std.testing.expectEqual(@as(usize, 1), state.changed.count());
     const first_hash = pending.getRoot(&pool).*;
     const view_allocations = view_counter.alloc_index;
 
     try state.editChunkedLeaf(gindex, 1, 2, u64, 4, &99, Uint64.tree.fromValuePackedIntoChunk);
     try std.testing.expectEqual(pending, try state.getChildNode(gindex));
-    try std.testing.expectEqual(allocations_before + 1, counter.alloc_index);
+    try std.testing.expectEqual(storage_before + @sizeOf(ChunkedLeaf), pool.chunkedLeafBytesInUse());
     try std.testing.expectEqual(view_allocations, view_counter.alloc_index);
     try std.testing.expect(!std.mem.eql(u8, &first_hash, pending.getRoot(&pool)));
     try std.testing.expectEqualSlices(u8, &original_hash, snapshot.root.getRoot(&pool));
@@ -66,7 +65,7 @@ test "editChunkedLeaf copies shared storage once and preserves snapshots" {
     const committed_hash = state.root.getRoot(&pool).*;
     try state.editChunkedLeaf(gindex, 0, 2, u64, 1, &123, Uint64.tree.fromValuePackedIntoChunk);
     try std.testing.expect(pending != try state.getChildNode(gindex));
-    try std.testing.expectEqual(allocations_before + 2, counter.alloc_index);
+    try std.testing.expectEqual(storage_before + 2 * @sizeOf(ChunkedLeaf), pool.chunkedLeafBytesInUse());
     try std.testing.expectEqualSlices(u8, &committed_hash, state.root.getRoot(&pool));
 }
 
@@ -75,12 +74,12 @@ test "editChunkedLeaf materializes sparse storage and grows valid chunks" {
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 2 });
     defer pool.deinit();
 
-    const root: Node.Id = @enumFromInt(ChunkedLeaf.k_log2);
+    const root: Node.Id = @fromBackingInt(ChunkedLeaf.k_log2);
     var state: TreeViewState = undefined;
     try state.init(allocator, &pool, root);
     defer state.deinit();
 
-    const gindex: Gindex = @enumFromInt(1);
+    const gindex: Gindex = @fromBackingInt(1);
     try state.editChunkedLeaf(gindex, 0, 3, u64, 0, &42, Uint64.tree.fromValuePackedIntoChunk);
     const pending = try state.getChildNode(gindex);
     try std.testing.expectEqual(@as(u16, 3), try pending.getChunkedLeafLen(&pool));
@@ -98,7 +97,7 @@ fn editWithAllocationFailures(allocator: std.mem.Allocator, sparse: bool) !void 
     var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = allocator, .pool_size = 2 });
     defer pool.deinit();
 
-    const root: Node.Id = if (sparse) @enumFromInt(ChunkedLeaf.k_log2) else try pool.createChunkedLeafEmpty(1);
+    const root: Node.Id = if (sparse) @fromBackingInt(ChunkedLeaf.k_log2) else try pool.createChunkedLeafEmpty(1);
     var state: TreeViewState = undefined;
     state.init(allocator, &pool, root) catch |err| {
         pool.unref(root);
@@ -108,7 +107,7 @@ fn editWithAllocationFailures(allocator: std.mem.Allocator, sparse: bool) !void 
 
     const original_hash = root.getRoot(&pool).*;
     const nodes_before = pool.getNodesInUse();
-    const gindex: Gindex = @enumFromInt(1);
+    const gindex: Gindex = @fromBackingInt(1);
     state.editChunkedLeaf(gindex, 0, 1, u64, 0, &42, Uint64.tree.fromValuePackedIntoChunk) catch |err| {
         try std.testing.expectEqual(error.OutOfMemory, err);
         try std.testing.expectEqual(nodes_before, pool.getNodesInUse());
@@ -133,7 +132,7 @@ test "memory_safety: editChunkedLeaf pool exhaustion preserves values and owners
         var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1 });
         defer pool.deinit();
 
-        const root: Node.Id = if (sparse) @enumFromInt(ChunkedLeaf.k_log2) else try pool.createChunkedLeafEmpty(1);
+        const root: Node.Id = if (sparse) @fromBackingInt(ChunkedLeaf.k_log2) else try pool.createChunkedLeafEmpty(1);
         const blocker: ?Node.Id = if (sparse) try pool.createLeafFromUint(0) else null;
         defer if (blocker) |node| pool.unref(node);
         var state: TreeViewState = undefined;
@@ -142,7 +141,7 @@ test "memory_safety: editChunkedLeaf pool exhaustion preserves values and owners
 
         const original_hash = root.getRoot(&pool).*;
         const nodes_before = pool.getNodesInUse();
-        const gindex: Gindex = @enumFromInt(1);
+        const gindex: Gindex = @fromBackingInt(1);
         try std.testing.expectError(error.PoolExhausted, state.editChunkedLeaf(gindex, 0, 1, u64, 0, &42, Uint64.tree.fromValuePackedIntoChunk));
         try std.testing.expectEqual(nodes_before, pool.getNodesInUse());
         try std.testing.expectEqual(@as(usize, 0), state.changed.count());
@@ -159,18 +158,18 @@ test "memory_safety: commitNodes restores acquired references when a later retai
 
     {
         var state: TreeViewState = undefined;
-        try state.init(allocator, &pool, @enumFromInt(1));
+        try state.init(allocator, &pool, @fromBackingInt(1));
         defer state.deinit();
         const first = try pool.createLeafFromUint(1);
         const saturated = try pool.createLeafFromUint(2);
-        try state.setChildNode(@enumFromInt(2), first);
-        try state.setChildNode(@enumFromInt(3), saturated);
-        const saturated_state = &pool.nodes.items(.state)[@intFromEnum(saturated)];
+        try state.setChildNode(@fromBackingInt(2), first);
+        try state.setChildNode(@fromBackingInt(3), saturated);
+        const saturated_state = &pool.nodes.items(.state)[@backingInt(saturated)];
         saturated_state.* = Node.State.initInUse(.leaf, Node.max_ref_count);
         defer saturated_state.* = Node.State.initInUse(.leaf, 0);
 
         try std.testing.expectError(error.RefCountOverflow, state.commitNodes());
-        try std.testing.expectEqual(@as(Node.Id, @enumFromInt(1)), state.root);
+        try std.testing.expectEqual(@as(Node.Id, @fromBackingInt(1)), state.root);
         try std.testing.expectEqual(@as(u32, 0), first.getState(&pool).refCount());
         try std.testing.expect(!first.getState(&pool).isFree());
         try std.testing.expectEqual(Node.max_ref_count, saturated_state.refCount());
@@ -187,15 +186,15 @@ test "memory_safety: commitNodes balances duplicate replacement references" {
 
     {
         var state: TreeViewState = undefined;
-        try state.init(allocator, &pool, @enumFromInt(1));
+        try state.init(allocator, &pool, @fromBackingInt(1));
         defer state.deinit();
         const replacement = try pool.createLeafFromUint(42);
-        try state.setChildNode(@enumFromInt(2), replacement);
-        try state.setChildNode(@enumFromInt(3), replacement);
+        try state.setChildNode(@fromBackingInt(2), replacement);
+        try state.setChildNode(@fromBackingInt(3), replacement);
         try state.commitNodes();
         try std.testing.expectEqual(@as(u32, 2), replacement.getState(&pool).refCount());
-        try std.testing.expectEqual(replacement, try state.root.getNode(&pool, @enumFromInt(2)));
-        try std.testing.expectEqual(replacement, try state.root.getNode(&pool, @enumFromInt(3)));
+        try std.testing.expectEqual(replacement, try state.root.getNode(&pool, @fromBackingInt(2)));
+        try std.testing.expectEqual(replacement, try state.root.getNode(&pool, @fromBackingInt(3)));
     }
     try std.testing.expectEqual(baseline, pool.getNodesInUse());
 }
@@ -208,11 +207,11 @@ test "memory_safety: commitNodes retains a borrowed replacement through root pub
 
     {
         const child = try pool.createLeafFromUint(42);
-        const root = try pool.createBranch(child, @enumFromInt(0));
+        const root = try pool.createBranch(child, @fromBackingInt(0));
         var state: TreeViewState = undefined;
         try state.init(allocator, &pool, root);
         defer state.deinit();
-        try state.setChildNode(@enumFromInt(1), child);
+        try state.setChildNode(@fromBackingInt(1), child);
         try state.commitNodes();
         try std.testing.expectEqual(child, state.root);
         try std.testing.expectEqual(@as(u32, 1), child.getState(&pool).refCount());
@@ -226,7 +225,7 @@ test "commitNodes preserves changed lookups after failed sorted commit" {
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 32 });
     defer pool.deinit();
     var state: TreeViewState = undefined;
-    try state.init(allocator, &pool, @enumFromInt(5));
+    try state.init(allocator, &pool, @fromBackingInt(5));
     defer state.deinit();
     for (0..32) |i| {
         const gindex = Gindex.fromDepth(5, 31 - i);
@@ -234,4 +233,33 @@ test "commitNodes preserves changed lookups after failed sorted commit" {
     }
     try std.testing.expectError(error.PoolExhausted, state.commitNodes());
     for (0..32) |i| try std.testing.expect(state.changed.contains(Gindex.fromDepth(5, i)));
+}
+
+test "memory_safety: setChildNode keeps a pending node set twice at one gindex" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 4 });
+    defer pool.deinit();
+    const baseline = pool.getNodesInUse();
+
+    {
+        var state: TreeViewState = undefined;
+        try state.init(allocator, &pool, @fromBackingInt(1));
+        defer state.deinit();
+        const gindex: Gindex = @fromBackingInt(2);
+        const leaf = try pool.createLeafFromUint(42);
+        try state.setChildNode(gindex, leaf);
+        try state.setChildNode(gindex, leaf);
+        try std.testing.expect(!leaf.getState(&pool).isFree());
+
+        const other = try pool.createLeafFromUint(7);
+        defer pool.unref(other);
+        try std.testing.expect(other != leaf);
+
+        try state.commitNodes();
+        const expected = (try pool.createLeafFromUint(42));
+        defer pool.unref(expected);
+        try std.testing.expectEqual(leaf, try state.root.getNode(&pool, gindex));
+        try std.testing.expectEqualSlices(u8, expected.getRoot(&pool), leaf.getRoot(&pool));
+    }
+    try std.testing.expectEqual(baseline, pool.getNodesInUse());
 }

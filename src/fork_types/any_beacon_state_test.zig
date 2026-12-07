@@ -3,6 +3,7 @@
 const std = @import("std");
 const expect = std.testing.expect;
 const Node = @import("persistent_merkle_tree").Node;
+const ChunkedLeaf = @import("persistent_merkle_tree").ChunkedLeaf;
 const ct = @import("consensus_types");
 const BeaconState = @import("./beacon_state.zig").BeaconState;
 const AnyBeaconState = @import("any_beacon_state.zig").AnyBeaconState;
@@ -28,7 +29,7 @@ test "Heze state wrappers reject removed legacy fields" {
 
 fn expectListRoot(comptime List: type, value: *const List.Type, actual: *const [32]u8) !void {
     var expected: [32]u8 = undefined;
-    try List.hashTreeRoot(std.testing.allocator, value, &expected);
+    try List.hashTreeRoot(value, &expected);
     try std.testing.expectEqualSlices(u8, &expected, actual);
 }
 
@@ -43,15 +44,41 @@ test "electra - sanity" {
     try beacon_state.setSlot(12345);
 
     try std.testing.expect((try beacon_state.genesisTime()) == 0);
-    try std.testing.expectEqualSlices(u8, &[_]u8{0} ** 32, (try beacon_state.genesisValidatorsRoot())[0..]);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat(0)), (try beacon_state.genesisValidatorsRoot())[0..]);
     try std.testing.expect((try beacon_state.slot()) == 12345);
     try beacon_state.setSlot(2025);
     try std.testing.expect((try beacon_state.slot()) == 2025);
 
     const out: *const [32]u8 = try beacon_state.hashTreeRoot();
-    try expect(!std.mem.eql(u8, (&[_]u8{0} ** 32)[0..], out.*[0..]));
+    try expect(!std.mem.eql(u8, (&@as([32]u8, @splat(0)))[0..], out.*[0..]));
 
     // TODO: more tests
+}
+
+test "hashTreeRootParallel should match hashTreeRoot on a state with lazy balances leaves" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 500_000 });
+    defer pool.deinit();
+
+    const balances_per_leaf = ChunkedLeaf.K * 4;
+    // One more full leaf than a hashing task takes, plus a partial leaf.
+    const balance_count = (Node.Id.chunked_leaf_roots_per_task + 1) * balances_per_leaf + 3;
+    var balances: ct.electra.Balances.Type = .empty;
+    defer balances.deinit(allocator);
+    try balances.resize(allocator, balance_count);
+    for (balances.items, 0..) |*balance, i| balance.* = i * 7919 + 1;
+
+    var roots: [2][32]u8 = undefined;
+    for (&roots, 0..) |*root, i| {
+        var beacon_state = try AnyBeaconState.fromValue(allocator, &pool, .electra, &ct.electra.BeaconState.default_value);
+        defer beacon_state.deinit();
+        try beacon_state.castToFork(.electra).setBalances(&balances);
+        root.* = if (i == 0)
+            (try beacon_state.hashTreeRoot()).*
+        else
+            (try beacon_state.hashTreeRootParallel(std.testing.io)).*;
+    }
+    try std.testing.expectEqualSlices(u8, &roots[0], &roots[1]);
 }
 
 test "clone - sanity" {
@@ -166,8 +193,8 @@ test "single proof: validators[0].withdrawal_credentials" {
     // Bootstrap one validator so `validators[0]` exists.
     var validators_view = try beacon_state.validators();
     const validator_value = ct.electra.Validator.Type{
-        .pubkey = [_]u8{1} ** 48,
-        .withdrawal_credentials = [_]u8{0xab} ** 32,
+        .pubkey = @as([48]u8, @splat(1)),
+        .withdrawal_credentials = @as([32]u8, @splat(0xab)),
         .effective_balance = 32_000_000_000,
         .slashed = false,
         .activation_eligibility_epoch = 0,
@@ -179,14 +206,14 @@ test "single proof: validators[0].withdrawal_credentials" {
     try beacon_state.commit();
 
     const gindex = ssz.getPathGindex(ct.electra.BeaconState, "validators.0.withdrawal_credentials");
-    var proof = try beacon_state.getSingleProof(allocator, @intFromEnum(gindex));
+    var proof = try beacon_state.getSingleProof(allocator, @backingInt(gindex));
     defer proof.deinit(allocator);
 
     // The proof should be non-empty and the leaf should match the value
     // we set above. (We do not yet verify witness chain correctness — just
     // that proof generation does not error out with InvalidNode.)
     try std.testing.expect(proof.witnesses.len > 0);
-    try std.testing.expectEqualSlices(u8, &[_]u8{0xab} ** 32, &proof.leaf);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat(0xab)), &proof.leaf);
 }
 
 test "single proof: balances[0]" {
@@ -208,13 +235,13 @@ test "single proof: balances[0]" {
     try beacon_state.commit();
 
     const gindex = ssz.getPathGindex(ct.electra.BeaconState, "balances.0");
-    var proof = try beacon_state.getSingleProof(allocator, @intFromEnum(gindex));
+    var proof = try beacon_state.getSingleProof(allocator, @backingInt(gindex));
     defer proof.deinit(allocator);
 
     try std.testing.expect(proof.witnesses.len > 0);
     // balances[0] is a packed u64; only the low 8 bytes of the leaf carry
     // the value (LE-encoded), the rest of the chunk is zero-padded.
-    var expected_leaf: [32]u8 = [_]u8{0} ** 32;
+    var expected_leaf: [32]u8 = @as([32]u8, @splat(0));
     std.mem.writeInt(u64, expected_leaf[0..8], 31_000_000_000, .little);
     try std.testing.expectEqualSlices(u8, &expected_leaf, &proof.leaf);
 }

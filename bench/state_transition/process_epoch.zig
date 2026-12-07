@@ -1,7 +1,7 @@
 //! Benchmark for fork-specific epoch processing.
 //!
 //! Uses a mainnet state at slot 13180928.
-//! Run with: zig build run:bench_process_epoch -Doptimize=ReleaseSafe -Dcpu=baseline
+//! Run with: zig build run:bench_process_epoch -Doptimize=safe -Dcpu=baseline
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -36,6 +36,7 @@ fn ProcessJustificationAndFinalizationBench(comptime fork: ForkSeq) type {
                 fork,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
+                null,
             ) catch unreachable;
         }
     };
@@ -46,11 +47,12 @@ fn ProcessBeforeProcessEpochBench(comptime fork: ForkSeq) type {
     return struct {
         io: std.Io,
 
-        pub fn run(_: *@This(), allocator: std.mem.Allocator) void {
+        pub fn run(self: *@This(), allocator: std.mem.Allocator) void {
             BenchState.cloned_cached_state.state.commit() catch unreachable;
 
             var epoch_transition_cache = EpochTransitionCache.init(
                 allocator,
+                self.io,
                 BenchState.cloned_cached_state.config,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state,
@@ -63,12 +65,14 @@ fn ProcessBeforeProcessEpochBench(comptime fork: ForkSeq) type {
 fn ProcessInactivityUpdatesBench(comptime fork: ForkSeq) type {
     return struct {
         epoch_transition_cache: *EpochTransitionCache,
+        io: std.Io,
 
         pub fn run(self: *@This(), _: std.mem.Allocator) void {
             const cache = self.epoch_transition_cache;
 
             state_transition.processInactivityUpdates(
                 fork,
+                self.io,
                 BenchState.cloned_cached_state.config,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
@@ -81,16 +85,19 @@ fn ProcessInactivityUpdatesBench(comptime fork: ForkSeq) type {
 fn ProcessRewardsAndPenaltiesBench(comptime fork: ForkSeq) type {
     return struct {
         epoch_transition_cache: *EpochTransitionCache,
+        io: std.Io,
 
         pub fn run(self: *@This(), _: std.mem.Allocator) void {
             const cache = self.epoch_transition_cache;
 
             state_transition.processRewardsAndPenalties(
                 fork,
+                self.io,
                 BenchState.cloned_cached_state.config,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
+                null,
                 null,
             ) catch unreachable;
         }
@@ -111,6 +118,7 @@ fn ProcessRegistryUpdatesBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
+                null,
             ) catch unreachable;
         }
     };
@@ -168,6 +176,7 @@ fn ProcessPendingDepositsBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
+                null,
             ) catch unreachable;
         }
     };
@@ -194,6 +203,7 @@ fn ProcessPendingConsolidationsBench(comptime fork: ForkSeq) type {
 fn ProcessEffectiveBalanceUpdatesBench(comptime fork: ForkSeq) type {
     return struct {
         epoch_transition_cache: *EpochTransitionCache,
+        io: std.Io,
 
         pub fn beforeEach() void {
             BenchState.beforeEach();
@@ -206,6 +216,7 @@ fn ProcessEffectiveBalanceUpdatesBench(comptime fork: ForkSeq) type {
             _ = state_transition.processEffectiveBalanceUpdates(
                 fork,
                 allocator,
+                self.io,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
@@ -293,6 +304,7 @@ fn ProcessSyncCommitteeUpdatesBench(comptime fork: ForkSeq) type {
                 self.io,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
+                null,
             ) catch unreachable;
         }
     };
@@ -316,6 +328,7 @@ fn ProcessSyncCommitteeRotationBench(comptime fork: ForkSeq) type {
                 self.io,
                 epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
+                null,
             ) catch unreachable;
         }
     };
@@ -324,6 +337,7 @@ fn ProcessSyncCommitteeRotationBench(comptime fork: ForkSeq) type {
 fn ProcessProposerLookaheadBench(comptime fork: ForkSeq) type {
     return struct {
         epoch_transition_cache: *EpochTransitionCache,
+        io: std.Io,
         var cache_to_release: ?*EpochTransitionCache = null;
 
         pub fn afterEach() void {
@@ -335,16 +349,17 @@ fn ProcessProposerLookaheadBench(comptime fork: ForkSeq) type {
             BenchState.afterEach();
         }
 
-        pub fn run(self: *@This(), allocator: std.mem.Allocator) void {
+        pub fn run(self: *@This(), _: std.mem.Allocator) void {
             const cache = self.epoch_transition_cache;
             std.debug.assert(cache.next_shuffling == null);
 
             state_transition.processProposerLookahead(
                 fork,
-                allocator,
+                self.io,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
+                null,
             ) catch unreachable;
             cache_to_release = cache;
         }
@@ -376,8 +391,8 @@ const Step = enum {
 };
 
 const step_count = std.enums.values(Step).len;
-var step_durations_ns: [step_count]u128 = [_]u128{0} ** step_count;
-var step_run_counts: [step_count]u64 = [_]u64{0} ** step_count;
+var step_durations_ns: [step_count]u128 = @as([step_count]u128, @splat(0));
+var step_run_counts: [step_count]u64 = @as([step_count]u64, @splat(0));
 
 fn resetSegmentStats() void {
     for (&step_durations_ns) |*v| v.* = 0;
@@ -385,7 +400,7 @@ fn resetSegmentStats() void {
 }
 
 fn recordSegment(step: Step, duration_ns: u64) void {
-    const idx = @intFromEnum(step);
+    const idx = @backingInt(step);
     step_durations_ns[idx] += duration_ns;
     step_run_counts[idx] += 1;
 }
@@ -395,7 +410,7 @@ fn printSegmentStats(stdout: *std.Io.Writer) !void {
     try stdout.print("{s:<28} {s:<8} {s:<14} {s:<14}\n", .{ "step", "runs", "total time", "time/run (avg)" });
     try stdout.print("{s:-<66}\n", .{""});
     for (std.enums.values(Step)) |step| {
-        const idx = @intFromEnum(step);
+        const idx = @backingInt(step);
         const count = step_run_counts[idx];
         if (count == 0) continue;
         const total_ns = step_durations_ns[idx];
@@ -419,6 +434,7 @@ fn ProcessEpochBench(comptime fork: ForkSeq) type {
         pub fn run(self: *@This(), allocator: std.mem.Allocator) void {
             var cache = EpochTransitionCache.init(
                 allocator,
+                self.io,
                 BenchState.cloned_cached_state.config,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state,
@@ -433,10 +449,11 @@ fn ProcessEpochBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 &cache,
+                null,
             ) catch unreachable;
             // hashTreeRoot, not commit: the re-merkleization runs here — the
             // real per-epoch cost (state_root is verified each epoch).
-            _ = BenchState.cloned_cached_state.state.hashTreeRoot() catch unreachable;
+            _ = BenchState.cloned_cached_state.state.hashTreeRootParallel(self.io) catch unreachable;
         }
     };
 }
@@ -453,6 +470,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
             BenchState.cloned_cached_state.state.commit() catch unreachable;
             var cache_val = EpochTransitionCache.init(
                 allocator,
+                io,
                 BenchState.cloned_cached_state.config,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state,
@@ -477,13 +495,14 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
             const epoch_cache = BenchState.cloned_cached_state.epoch_cache;
 
             const jf_start = time.start(io);
-            state_transition.processJustificationAndFinalization(fork, fork_state, cache) catch unreachable;
+            state_transition.processJustificationAndFinalization(fork, fork_state, cache, null) catch unreachable;
             recordSegment(.justification_finalization, @as(u64, @intCast(time.since(io, jf_start).nanoseconds)));
 
             if (comptime fork.gte(.altair)) {
                 const inactivity_start = time.start(io);
                 state_transition.processInactivityUpdates(
                     fork,
+                    io,
                     BenchState.cloned_cached_state.config,
                     epoch_cache,
                     fork_state,
@@ -499,6 +518,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                 epoch_cache,
                 fork_state,
                 cache,
+                null,
             ) catch unreachable;
             recordSegment(.registry_updates, @as(u64, @intCast(time.since(io, registry_start).nanoseconds)));
 
@@ -515,11 +535,13 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
             const rewards_start = time.start(io);
             state_transition.processRewardsAndPenalties(
                 fork,
+                io,
                 BenchState.cloned_cached_state.config,
                 epoch_cache,
                 fork_state,
                 cache,
                 slashing_penalties,
+                null,
             ) catch unreachable;
             recordSegment(.rewards_and_penalties, @as(u64, @intCast(time.since(io, rewards_start).nanoseconds)));
 
@@ -539,6 +561,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                     epoch_cache,
                     fork_state,
                     cache,
+                    null,
                 ) catch unreachable;
                 recordSegment(.pending_deposits, @as(u64, @intCast(time.since(io, pending_deposits_start).nanoseconds)));
 
@@ -556,6 +579,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
             _ = state_transition.processEffectiveBalanceUpdates(
                 fork,
                 allocator,
+                io,
                 epoch_cache,
                 fork_state,
                 cache,
@@ -603,6 +627,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                     io,
                     epoch_cache,
                     fork_state,
+                    null,
                 ) catch unreachable;
                 recordSegment(.sync_committee_updates, @as(u64, @intCast(time.since(io, sync_updates_start).nanoseconds)));
             }
@@ -611,16 +636,17 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                 const lookahead_start = time.start(io);
                 state_transition.processProposerLookahead(
                     fork,
-                    allocator,
+                    io,
                     epoch_cache,
                     fork_state,
                     cache,
+                    null,
                 ) catch unreachable;
                 recordSegment(.proposer_lookahead, @as(u64, @intCast(time.since(io, lookahead_start).nanoseconds)));
             }
 
             const state_root_start = time.start(io);
-            _ = BenchState.cloned_cached_state.state.hashTreeRoot() catch unreachable;
+            _ = BenchState.cloned_cached_state.state.hashTreeRootParallel(io) catch unreachable;
             recordSegment(.state_root, @as(u64, @intCast(time.since(io, state_root_start).nanoseconds)));
 
             recordSegment(.epoch_total, @as(u64, @intCast(time.since(io, epoch_start).nanoseconds)));
@@ -634,7 +660,7 @@ fn loadStateBytesFromConfiguredEraFiles(allocator: std.mem.Allocator, io: std.Io
     var last_err: ?anyerror = null;
 
     for (download_era_options.era_files) |era_file| {
-        const era_path = try std.fs.path.join(
+        const era_path = try std.Io.Dir.path.join(
             allocator,
             &[_][]const u8{ download_era_options.era_out_dir, era_file },
         );
@@ -661,12 +687,12 @@ fn loadStateBytesFromConfiguredEraFiles(allocator: std.mem.Allocator, io: std.Io
     return error.NoUsableEraStateFound;
 }
 
-var gpa: std.heap.DebugAllocator(.{}) = .init;
+var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
 
 pub fn main(init: std.process.Init) !void {
-    defer if (builtin.mode == .Debug) std.debug.assert(gpa.deinit() == .ok);
+    defer if (builtin.optimize == .debug) std.debug.assert(gpa.deinit() == 0);
 
-    const allocator = if (builtin.mode == .Debug)
+    const allocator = if (builtin.optimize == .debug)
         gpa.allocator()
     else
         std.heap.c_allocator;
@@ -748,6 +774,7 @@ fn runBenchmark(
 
     var epoch_transition_cache = try EpochTransitionCache.init(
         allocator,
+        io,
         cached_state.config,
         cached_state.epoch_cache,
         cached_state.state,
@@ -775,11 +802,13 @@ fn runBenchmark(
     if (comptime fork.gte(.altair)) {
         try bench.addParam("inactivity_updates", &ProcessInactivityUpdatesBench(fork){
             .epoch_transition_cache = &epoch_transition_cache,
+            .io = io,
         }, .{ .hooks = hooks });
     }
 
     try bench.addParam("rewards_and_penalties", &ProcessRewardsAndPenaltiesBench(fork){
         .epoch_transition_cache = &epoch_transition_cache,
+        .io = io,
     }, .{ .hooks = hooks });
 
     try bench.addParam("registry_updates", &ProcessRegistryUpdatesBench(fork){
@@ -809,6 +838,7 @@ fn runBenchmark(
 
     try bench.addParam("effective_balance_updates", &ProcessEffectiveBalanceUpdatesBench(fork){
         .epoch_transition_cache = &epoch_transition_cache,
+        .io = io,
     }, .{ .hooks = effective_balance_hooks });
 
     try bench.addParam("slashings_reset", &ProcessSlashingsResetBench(fork){
@@ -839,6 +869,7 @@ fn runBenchmark(
     if (comptime fork.gte(.fulu)) {
         try bench.addParam("proposer_lookahead(sync)", &ProcessProposerLookaheadBench(fork){
             .epoch_transition_cache = &epoch_transition_cache,
+            .io = io,
         }, .{ .hooks = .{
             .before_each = BenchState.beforeEach,
             .after_each = ProcessProposerLookaheadBench(fork).afterEach,

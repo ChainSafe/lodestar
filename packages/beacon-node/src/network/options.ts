@@ -28,7 +28,6 @@ export interface NetworkOptions
   /** Include the version in libp2p Identify. Private mode takes precedence. */
   advertiseVersion?: boolean;
   private?: boolean;
-  useWorker?: boolean;
   xrayAddress?: string;
   xrayWaitForAttach?: boolean;
   xrayMaxBufferBytes?: number;
@@ -70,7 +69,6 @@ export const defaultNetworkOptions: NetworkOptions = {
   /** disabled by default */
   discv5: null,
   rateLimitMultiplier: 1,
-  useWorker: true,
   // set after testing before 1.19.0, see https://github.com/ChainSafe/lodestar/issues/6596
   disableFloodPublish: true,
   // default set via research in https://github.com/ChainSafe/lodestar/issues/2115

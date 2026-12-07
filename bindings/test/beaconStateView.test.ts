@@ -1,10 +1,10 @@
 import {config} from "@lodestar/config/default";
 import * as era from "@lodestar/era";
+import {eraFilePaths} from "@lodestar/spec-test-util/fixtures";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {type phase0, ssz} from "@lodestar/types";
 import {afterAll, beforeAll, describe, expect, it} from "vitest";
 import bindings from "../src/index.js";
-import {getFirstEraFilePath} from "./eraFiles.ts";
 
 const MAINNET_PUBKEY_CACHE_LIMIT = 2_000_000;
 const SYNTHETIC_VALIDATOR_COUNT = 16;
@@ -71,7 +71,7 @@ describe("BeaconStateView", () => {
   };
 
   beforeAll(async () => {
-    const reader = await era.era.EraReader.open(config, getFirstEraFilePath());
+    const reader = await era.era.EraReader.open(config, eraFilePaths()[0]);
     try {
       stateBytes = await reader.readSerializedState();
     } finally {
@@ -620,6 +620,26 @@ describe("BeaconStateView", () => {
       const expectedValidators = state.serializeValidators();
       expect(Buffer.compare(output, expectedValidators)).toBe(0);
     });
+
+    it("serializeToBytes should throw on a too small buffer", () => {
+      const size = state.serializedSize();
+      const short = new Uint8Array(size - 1);
+      expect(() => state.serializeToBytes({dataView: new DataView(short.buffer), uint8Array: short}, 0)).toThrow();
+      const exact = new Uint8Array(size);
+      expect(() => state.serializeToBytes({dataView: new DataView(exact.buffer), uint8Array: exact}, 1)).toThrow();
+    });
+
+    it("serializeValidatorsToBytes should throw on a too small buffer", () => {
+      const size = state.serializedValidatorsSize();
+      const short = new Uint8Array(size - 1);
+      expect(() =>
+        state.serializeValidatorsToBytes({dataView: new DataView(short.buffer), uint8Array: short}, 0)
+      ).toThrow();
+      const exact = new Uint8Array(size);
+      expect(() =>
+        state.serializeValidatorsToBytes({dataView: new DataView(exact.buffer), uint8Array: exact}, 1)
+      ).toThrow();
+    });
   }, 10_000); // slow
 
   /*TODO: This tests passes locally on a long timeout but the worker crashes on GitHub CI.
@@ -792,7 +812,10 @@ describe("BeaconStateView", () => {
         expect(() => state.stateTransition(dummyBlockBytes, false, opts)).toThrow();
       }
       expect(() => state.stateTransition(dummyBlockBytes, false, {source: "unknown"})).toThrow(
-        "InvalidProcessBlockSource"
+        expect.objectContaining({
+          code: "InvalidProcessBlockSource",
+          message: 'InvalidProcessBlockSource source expected=block|regen|get_historical_state actual="unknown"',
+        })
       );
     });
   });
@@ -802,6 +825,39 @@ describe("BeaconStateView", () => {
       const increments = state.getEffectiveBalanceIncrementsZeroInactive();
       expect(increments).toBeInstanceOf(Uint16Array);
       expect(increments.length).toBe(state.validatorCount);
+    });
+
+    it("getEffectiveBalanceIncrementsZeroInactive should zero inactive and slashed validators", () => {
+      const increments = state.getEffectiveBalanceIncrementsZeroInactive();
+      const allIncrements = state.effectiveBalanceIncrements;
+      const epoch = computeEpochAtSlot(state.slot);
+      const step = Math.max(1, Math.floor(state.validatorCount / 2000));
+      let nonZeroCount = 0;
+      for (let i = 0; i < state.validatorCount; i += step) {
+        const v = state.getValidator(i);
+        const isActive = v.activationEpoch <= epoch && epoch < v.exitEpoch;
+        const expected = isActive && !v.slashed ? allIncrements[i] : 0;
+        if (increments[i] !== expected) {
+          expect.fail(`wrong increment for validator ${i}: expected ${expected} got ${increments[i]}`);
+        }
+        if (expected > 0) nonZeroCount++;
+      }
+      expect(nonZeroCount).toBeGreaterThan(0);
+    });
+
+    it("getEffectiveBalanceIncrementsZeroInactive should return an independent buffer per call", () => {
+      const first = state.getEffectiveBalanceIncrementsZeroInactive();
+      const second = state.getEffectiveBalanceIncrementsZeroInactive();
+      expect(second.buffer).not.toBe(first.buffer);
+      expect(first.byteOffset).toBe(0);
+      expect(first.buffer.byteLength).toBe(state.validatorCount * Uint16Array.BYTES_PER_ELEMENT);
+      expect(Buffer.from(second.buffer).equals(Buffer.from(first.buffer))).toBe(true);
+
+      const index = first.findIndex((increment) => increment > 0);
+      expect(index).toBeGreaterThanOrEqual(0);
+      const original = second[index];
+      first[index] = 0;
+      expect(second[index]).toBe(original);
     });
   });
 });

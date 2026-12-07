@@ -6,8 +6,9 @@ import {
   isForkPostElectra,
   isForkPostGloas,
 } from "@lodestar/params";
-import {BeaconBlock, Slot, altair, phase0, rewards} from "@lodestar/types";
+import {BeaconBlock, Slot, altair, gloas, phase0, rewards} from "@lodestar/types";
 import {processAttestationsAltair} from "../block/processAttestationsAltair.js";
+import {processParentExecutionPayload} from "../block/processParentExecutionPayload.js";
 import {RewardCache} from "../cache/rewardCache.js";
 import {
   CachedBeaconStateAllForks,
@@ -16,6 +17,7 @@ import {
   CachedBeaconStatePhase0,
 } from "../cache/stateCache.js";
 import {getAttesterSlashableIndices} from "../util/attestation.js";
+import {isSlashableValidator} from "../util/validator.js";
 
 type SubRewardValue = number; // All reward values should be integer
 
@@ -42,7 +44,12 @@ export async function computeBlockRewards(
   let syncAggregateReward = cachedSyncAggregateReward;
 
   if (blockAttestationReward === 0) {
-    const parentSlot = isForkPostGloas(fork) ? (preState as CachedBeaconStateGloas).latestBlockHeader.slot : null;
+    let parentSlot: Slot | null = null;
+    if (isForkPostGloas(fork)) {
+      const gloasState = preState as CachedBeaconStateGloas;
+      parentSlot = gloasState.latestBlockHeader.slot;
+      processParentExecutionPayload(gloasState, block as gloas.BeaconBlock);
+    }
     blockAttestationReward =
       fork === ForkName.phase0
         ? computeBlockAttestationRewardPhase0(block as phase0.BeaconBlock, preState as CachedBeaconStatePhase0)
@@ -58,8 +65,10 @@ export async function computeBlockRewards(
     syncAggregateReward = computeSyncAggregateReward(block as altair.BeaconBlock, preState as CachedBeaconStateAltair);
   }
 
-  const blockProposerSlashingReward = computeBlockProposerSlashingReward(fork, block, preState);
-  const blockAttesterSlashingReward = computeBlockAttesterSlashingReward(fork, block, preState);
+  // Validators that an earlier slashing of this block slashes are not slashable again
+  const slashedIndices = new Set<number>();
+  const blockProposerSlashingReward = computeBlockProposerSlashingReward(fork, block, preState, slashedIndices);
+  const blockAttesterSlashingReward = computeBlockAttesterSlashingReward(fork, block, preState, slashedIndices);
 
   const total =
     blockAttestationReward + syncAggregateReward + blockProposerSlashingReward + blockAttesterSlashingReward;
@@ -120,7 +129,8 @@ function computeSyncAggregateReward(block: altair.BeaconBlock, preState: CachedB
 function computeBlockProposerSlashingReward(
   fork: ForkName,
   block: BeaconBlock,
-  state: CachedBeaconStateAllForks
+  state: CachedBeaconStateAllForks,
+  slashedIndices: Set<number>
 ): SubRewardValue {
   let proposerSlashingReward = 0;
 
@@ -132,6 +142,7 @@ function computeBlockProposerSlashingReward(
       : WHISTLEBLOWER_REWARD_QUOTIENT;
 
     proposerSlashingReward += Math.floor(offendingProposerBalance / whistleblowerRewardQuotient);
+    slashedIndices.add(offendingProposerIndex);
   }
 
   return proposerSlashingReward;
@@ -144,13 +155,21 @@ function computeBlockProposerSlashingReward(
 function computeBlockAttesterSlashingReward(
   fork: ForkName,
   block: BeaconBlock,
-  preState: CachedBeaconStateAllForks
+  preState: CachedBeaconStateAllForks,
+  slashedIndices: Set<number>
 ): SubRewardValue {
   let attesterSlashingReward = 0;
+  const epoch = preState.epochCtx.epoch;
 
   for (const attesterSlashing of block.body.attesterSlashings) {
     for (const offendingAttesterIndex of getAttesterSlashableIndices(attesterSlashing)) {
-      const offendingAttesterBalance = preState.validators.getReadonly(offendingAttesterIndex).effectiveBalance;
+      // Only validators that `process_attester_slashing` slashes earn the proposer a reward
+      const offendingAttester = preState.validators.getReadonly(offendingAttesterIndex);
+      if (slashedIndices.has(offendingAttesterIndex) || !isSlashableValidator(offendingAttester, epoch)) {
+        continue;
+      }
+      slashedIndices.add(offendingAttesterIndex);
+      const offendingAttesterBalance = offendingAttester.effectiveBalance;
       const whistleblowerRewardQuotient = isForkPostElectra(fork)
         ? WHISTLEBLOWER_REWARD_QUOTIENT_ELECTRA
         : WHISTLEBLOWER_REWARD_QUOTIENT;

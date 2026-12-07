@@ -10,14 +10,16 @@ import {
   ForkPostCapella,
   ForkSeq,
   SLOTS_PER_EPOCH,
+  isForkPostElectra,
 } from "@lodestar/params";
 import {computeTimeAtSlot} from "@lodestar/state-transition";
-import {ExecutionPayload, RootHex, bellatrix, deneb, gloas, ssz} from "@lodestar/types";
+import {ExecutionPayload, RootHex, bellatrix, deneb, gloas, ssz, sszTypesFor} from "@lodestar/types";
 import {fromHex, toRootHex} from "@lodestar/utils";
 import {ZERO_HASH_HEX} from "../../constants/index.js";
 import {INTEROP_BLOCK_HASH} from "../../node/utils/interop/state.js";
 import {kzgCommitmentToVersionedHash} from "../../util/blobs.js";
 import {kzg} from "../../util/kzg.js";
+import {computeExecutionBlockHash} from "./blockHash.js";
 import {ClientCode, ExecutionPayloadStatus, PayloadIdCache} from "./interface.js";
 import {
   BlobsBundleRpc,
@@ -138,12 +140,10 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
       engine_newPayloadV3: this.notifyNewPayload.bind(this),
       engine_newPayloadV4: this.notifyNewPayload.bind(this),
       engine_newPayloadV5: this.notifyNewPayload.bind(this),
-      engine_newPayloadV6: this.notifyNewPayload.bind(this),
       engine_forkchoiceUpdatedV1: this.notifyForkchoiceUpdate.bind(this),
       engine_forkchoiceUpdatedV2: this.notifyForkchoiceUpdate.bind(this),
       engine_forkchoiceUpdatedV3: this.notifyForkchoiceUpdate.bind(this),
       engine_forkchoiceUpdatedV4: this.notifyForkchoiceUpdate.bind(this),
-      engine_forkchoiceUpdatedV5: this.notifyForkchoiceUpdate.bind(this),
       engine_getPayloadV1: this.getPayloadV1.bind(this),
       engine_getPayloadV2: this.getPayloadV5.bind(this),
       engine_getPayloadV3: this.getPayloadV5.bind(this),
@@ -153,7 +153,6 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
       engine_getPayloadBodiesByHashV2: this.getPayloadBodiesByHashV2.bind(this),
       engine_getClientVersionV1: this.getClientVersionV1.bind(this),
       engine_getBlobsV2: this.getBlobsV2.bind(this),
-      engine_getInclusionListV1: this.getInclusionList.bind(this),
     };
   }
 
@@ -237,13 +236,7 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
     // IF the payload has been fully validated while processing the call
     // RETURN payload status from the Payload validation process
     // If validation succeeds, the response MUST contain {status: VALID, latestValidHash: payload.blockHash}
-    // The mock does not check inclusion list constraints, so every payload satisfies them (PayloadStatusV2)
-    return {
-      status: ExecutionPayloadStatus.VALID,
-      latestValidHash: blockHash,
-      validationError: null,
-      inclusionListSatisfied: true,
-    };
+    return {status: ExecutionPayloadStatus.VALID, latestValidHash: blockHash, validationError: null};
   }
 
   /**
@@ -351,7 +344,6 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
       executionPayload.gasLimit = INTEROP_GAS_LIMIT;
       executionPayload.gasUsed = Math.floor(0.5 * INTEROP_GAS_LIMIT);
       executionPayload.timestamp = payloadAttributes.timestamp;
-      executionPayload.blockHash = crypto.randomBytes(32);
       const transactions: Uint8Array[] = [];
 
       // Between 0 and 4 transactions for all forks
@@ -401,6 +393,15 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
         (executionPayload as gloas.ExecutionPayload).slotNumber = payloadAttributes.slotNumber;
       }
 
+      const executionRequests = isForkPostElectra(fork) ? sszTypesFor(fork).ExecutionRequests.defaultValue() : null;
+
+      executionPayload.blockHash = computeExecutionBlockHash(
+        fork,
+        executionPayload,
+        payloadAttributes.parentBeaconBlockRoot ?? null,
+        executionRequests
+      );
+
       this.preparingPayloads.set(payloadId, {
         executionPayload: serializeExecutionPayload(fork, executionPayload),
         blobsBundle: serializeBlobsBundle({
@@ -408,23 +409,13 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
           blobs,
           proofs,
         }),
-        executionRequests: serializeExecutionRequests(
-          fork,
-          ForkSeq[fork] >= ForkSeq.gloas
-            ? ssz.gloas.ExecutionRequests.defaultValue()
-            : ssz.electra.ExecutionRequests.defaultValue()
-        ),
+        executionRequests: executionRequests !== null ? serializeExecutionRequests(fork, executionRequests) : [],
       });
 
       // IF the payload is deemed VALID and the build process has begun
       // {payloadStatus: {status: VALID, latestValidHash: forkchoiceState.headBlockHash, validationError: null}, payloadId: buildProcessId}
       return {
-        payloadStatus: {
-          status: ExecutionPayloadStatus.VALID,
-          latestValidHash: null,
-          validationError: null,
-          inclusionListSatisfied: true,
-        },
+        payloadStatus: {status: ExecutionPayloadStatus.VALID, latestValidHash: null, validationError: null},
         payloadId: String(payloadId as number),
       };
     }
@@ -433,12 +424,7 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
     // IF the payload is deemed VALID and a build process hasn't been started
     // {payloadStatus: {status: VALID, latestValidHash: forkchoiceState.headBlockHash, validationError: null}, payloadId: null}
     return {
-      payloadStatus: {
-        status: ExecutionPayloadStatus.VALID,
-        latestValidHash: null,
-        validationError: null,
-        inclusionListSatisfied: true,
-      },
+      payloadStatus: {status: ExecutionPayloadStatus.VALID, latestValidHash: null, validationError: null},
       payloadId: null,
     };
   }
@@ -499,10 +485,6 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
     _versionedHashes: EngineApiRpcParamTypes["engine_getBlobsV2"][0]
   ): EngineApiRpcReturnTypes["engine_getBlobsV2"] {
     return null;
-  }
-
-  private getInclusionList(): EngineApiRpcReturnTypes["engine_getInclusionListV1"] {
-    return [];
   }
 
   private timestampToFork(timestamp: number): ForkPostBellatrix {

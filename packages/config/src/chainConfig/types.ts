@@ -59,7 +59,6 @@ export type ChainConfig = {
   /** @deprecated Use `SLOT_DURATION_MS` instead. */
   SECONDS_PER_SLOT: number;
   SLOT_DURATION_MS: number;
-  SLOT_DURATION_MS_HEZE: number;
   SECONDS_PER_ETH1_BLOCK: number;
   MIN_VALIDATOR_WITHDRAWABILITY_DELAY: number;
   MIN_BUILDER_WITHDRAWABILITY_DELAY: number;
@@ -78,8 +77,6 @@ export type ChainConfig = {
   CONTRIBUTION_DUE_BPS_GLOAS: number;
   PAYLOAD_ATTESTATION_DUE_BPS: number;
   PAYLOAD_DUE_BPS: number;
-
-  INCLUSION_LIST_DUE_BPS: number;
 
   // Validator cycle
   INACTIVITY_SCORE_BIAS: number;
@@ -118,7 +115,6 @@ export type ChainConfig = {
   MAX_REQUEST_BLOCKS_DENEB: number;
   MIN_EPOCHS_FOR_BLOB_SIDECARS_REQUESTS: number;
   MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS: number;
-  MIN_BLOB_DATA_RETENTION_MS: number;
   BLOB_SIDECAR_SUBNET_COUNT: number;
   MAX_BLOBS_PER_BLOCK: number;
   MAX_REQUEST_BLOB_SIDECARS: number;
@@ -144,11 +140,6 @@ export type ChainConfig = {
 
   // Gas Limit Scheduling
   GAS_LIMIT_SCHEDULE: GasLimitSchedule;
-
-  // HEZE
-  MAX_REQUEST_INCLUSION_LIST: number;
-  MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS: number;
-  MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST: number;
 
   // Fast Confirmation Rule
   CONFIRMATION_BYZANTINE_THRESHOLD: number;
@@ -198,7 +189,6 @@ export const chainConfigTypes: SpecTypes<ChainConfig> = {
   // Time parameters
   SECONDS_PER_SLOT: "number",
   SLOT_DURATION_MS: "number",
-  SLOT_DURATION_MS_HEZE: "number",
   SECONDS_PER_ETH1_BLOCK: "number",
   MIN_VALIDATOR_WITHDRAWABILITY_DELAY: "number",
   MIN_BUILDER_WITHDRAWABILITY_DELAY: "number",
@@ -217,8 +207,6 @@ export const chainConfigTypes: SpecTypes<ChainConfig> = {
   CONTRIBUTION_DUE_BPS_GLOAS: "number",
   PAYLOAD_ATTESTATION_DUE_BPS: "number",
   PAYLOAD_DUE_BPS: "number",
-
-  INCLUSION_LIST_DUE_BPS: "number",
 
   // Validator cycle
   INACTIVITY_SCORE_BIAS: "number",
@@ -257,7 +245,6 @@ export const chainConfigTypes: SpecTypes<ChainConfig> = {
   MAX_REQUEST_BLOCKS_DENEB: "number",
   MIN_EPOCHS_FOR_BLOB_SIDECARS_REQUESTS: "number",
   MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS: "number",
-  MIN_BLOB_DATA_RETENTION_MS: "number",
   BLOB_SIDECAR_SUBNET_COUNT: "number",
   DATA_COLUMN_SIDECAR_SUBNET_COUNT: "number",
   MAX_BLOBS_PER_BLOCK: "number",
@@ -273,11 +260,6 @@ export const chainConfigTypes: SpecTypes<ChainConfig> = {
   CUSTODY_REQUIREMENT: "number",
   VALIDATOR_CUSTODY_REQUIREMENT: "number",
   BALANCE_PER_ADDITIONAL_CUSTODY_GROUP: "number",
-
-  // HEZE
-  MAX_REQUEST_INCLUSION_LIST: "number",
-  MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS: "number",
-  MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST: "number",
 
   // Gloas
   MAX_REQUEST_PAYLOADS: "number",

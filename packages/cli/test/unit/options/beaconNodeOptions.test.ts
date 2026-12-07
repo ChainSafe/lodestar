@@ -1,6 +1,6 @@
 import os from "node:os";
 import {describe, expect, it} from "vitest";
-import {ArchiveMode, IBeaconNodeOptions} from "@lodestar/beacon-node";
+import {ArchiveMode, IBeaconNodeOptions, defaultOptions} from "@lodestar/beacon-node";
 import {RecursivePartial} from "@lodestar/utils";
 import {BeaconNodeArgs, parseBeaconNodeArgs} from "../../../src/options/beaconNodeOptions/index.js";
 import {
@@ -11,6 +11,49 @@ import {
 } from "../../../src/options/beaconNodeOptions/network.js";
 
 describe("options / beaconNodeOptions", () => {
+  it.each([
+    [0, 1],
+    [1, 2],
+    [2, 3],
+    [9, 10],
+    [10, 11],
+    [25, 27],
+    [100, 110],
+  ])("defaults maxPeers above targetPeers=%s to %s", (targetPeers, maxPeers) => {
+    expect(parseNetworkArgs({targetPeers, listenAddress: "127.0.0.1"})).toMatchObject({targetPeers, maxPeers});
+  });
+
+  it("preserves the network defaults when targetPeers is omitted", () => {
+    expect(parseNetworkArgs({listenAddress: "127.0.0.1"})).toMatchObject({
+      targetPeers: defaultOptions.network.targetPeers,
+      maxPeers: defaultOptions.network.maxPeers,
+    });
+  });
+
+  it.each([1, 5])("preserves an explicit maxPeers=%s", (maxPeers) => {
+    expect(parseNetworkArgs({targetPeers: 1, "network.maxPeers": maxPeers, listenAddress: "127.0.0.1"})).toMatchObject({
+      targetPeers: 1,
+      maxPeers,
+    });
+  });
+
+  it.each([
+    [-1, undefined],
+    [-0.5, undefined],
+    [-100, undefined],
+    [-1, 2],
+  ])("rejects targetPeers=%s with maxPeers=%s", (targetPeers, maxPeers) => {
+    expect(() => parseNetworkArgs({targetPeers, "network.maxPeers": maxPeers, listenAddress: "127.0.0.1"})).toThrow(
+      "targetPeers must be greater than or equal to 0"
+    );
+  });
+
+  it("still rejects an explicit maxPeers below targetPeers", () => {
+    expect(() => parseNetworkArgs({targetPeers: 2, "network.maxPeers": 1, listenAddress: "127.0.0.1"})).toThrow(
+      "network.maxPeers must be greater than or equal to targetPeers"
+    );
+  });
+
   it("Should parse BeaconNodeArgs", () => {
     // Cast to match the expected fully defined type
     const beaconNodeArgsPartial = {
@@ -38,7 +81,6 @@ describe("options / beaconNodeOptions", () => {
       "chain.preaggregateSlotDistance": 1,
       "chain.singleAttestationIgnoreProposalDuty": true,
       "chain.attDataCacheSlotDistance": 2,
-      "chain.computeUnrealized": true,
       suggestedFeeRecipient: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "chain.maxSkipSlots": 100,
       "chain.disableProposerSlashings": true,
@@ -93,10 +135,6 @@ describe("options / beaconNodeOptions", () => {
       "network.maxPeers": 30,
       "network.connectToDiscv5Bootnodes": true,
       "network.discv5FirstQueryDelayMs": 1000,
-      "network.requestCountPeerLimit": 5,
-      "network.blockCountTotalLimit": 1000,
-      "network.blockCountPeerLimit": 500,
-      "network.rateTrackerTimeoutMs": 60000,
       "network.dontSendGossipAttestationsToForkchoice": true,
       "network.allowPublishToZeroPeers": true,
       "network.gossipsubD": 4,
@@ -105,7 +143,6 @@ describe("options / beaconNodeOptions", () => {
       "network.gossipsubAwaitHandler": true,
       "network.rateLimitMultiplier": 1,
       "network.maxGossipTopicConcurrency": 64,
-      "network.useWorker": true,
       "network.maxYoungGenerationSizeMb": 152,
       "network.targetGroupPeers": 12,
       directPeers: ["/ip4/192.168.1.1/tcp/9000/p2p/16Uiu2HAkuWPWqF4W3aw9oo5Yw79v5muzBaaGTGKMmuqjPfEyfkwu"],
@@ -144,7 +181,6 @@ describe("options / beaconNodeOptions", () => {
         preaggregateSlotDistance: 1,
         singleAttestationIgnoreProposalDuty: true,
         attDataCacheSlotDistance: 2,
-        computeUnrealized: true,
         suggestedFeeRecipient: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         maxSkipSlots: 100,
         disableProposerSlashings: true,
@@ -156,12 +192,14 @@ describe("options / beaconNodeOptions", () => {
         archiveMode: ArchiveMode.Frequency,
         graffitiAppend: false,
         nHistoricalStatesFileDataStore: true,
-        nativeStateTransition: false,
+        nativeStateTransition: true,
+        nativeForkChoice: false,
         maxBlockStates: 100,
         maxCPStateEpochsInMemory: 100,
         maxCPStateEpochsOnDisk: 1000,
         faultInspectionWindow: 32,
         allowedFaults: 8,
+        pruneHistory: true,
       },
       executionEngine: {
         urls: ["http://localhost:8551"],
@@ -218,7 +256,6 @@ describe("options / beaconNodeOptions", () => {
         quic: true,
         rateLimitMultiplier: 1,
         maxGossipTopicConcurrency: 64,
-        useWorker: true,
         maxYoungGenerationSizeMb: 152,
         targetGroupPeers: 12,
         tcp: true,
@@ -234,6 +271,16 @@ describe("options / beaconNodeOptions", () => {
 
     const options = parseBeaconNodeArgs(beaconNodeArgsPartial);
     expect(options).toEqual(expectedOptions);
+  });
+
+  it("should prune history by default unless serving historical state", () => {
+    expect(parseBeaconNodeArgs({} as BeaconNodeArgs).chain?.pruneHistory).toBe(true);
+    expect(parseBeaconNodeArgs({serveHistoricalState: true} as BeaconNodeArgs).chain?.pruneHistory).toBe(false);
+    expect(
+      parseBeaconNodeArgs({serveHistoricalState: true, "chain.pruneHistory": true} as BeaconNodeArgs).chain
+        ?.pruneHistory
+    ).toBe(true);
+    expect(parseBeaconNodeArgs({"chain.pruneHistory": false} as BeaconNodeArgs).chain?.pruneHistory).toBe(false);
   });
 });
 

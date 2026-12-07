@@ -28,6 +28,10 @@ pub fn BeaconState(comptime f: ForkSeq) type {
             return try self.inner.hashTreeRoot();
         }
 
+        pub fn hashTreeRootParallel(self: *Self, io: std.Io) !*const [32]u8 {
+            return try self.inner.hashTreeRootParallel(io);
+        }
+
         pub fn deinit(self: *Self) void {
             self.inner.deinit();
         }
@@ -79,6 +83,10 @@ pub fn BeaconState(comptime f: ForkSeq) type {
 
         pub fn blockRoots(self: *Self) !*ForkTypes(f).HistoricalBlockRoots.TreeView {
             return try self.inner.get("block_roots");
+        }
+
+        pub fn blockRootsReadonly(self: *Self) !*ForkTypes(f).HistoricalBlockRoots.TreeView {
+            return try self.inner.getReadonly("block_roots");
         }
 
         pub fn blockRootsRoot(self: *Self) !*const [32]u8 {
@@ -261,6 +269,10 @@ pub fn BeaconState(comptime f: ForkSeq) type {
 
         pub fn justificationBits(self: *Self) !*ct.phase0.JustificationBits.TreeView {
             return try self.inner.get("justification_bits");
+        }
+
+        pub fn justificationBitsReadonly(self: *Self) !*ct.phase0.JustificationBits.TreeView {
+            return try self.inner.getReadonly("justification_bits");
         }
 
         pub fn setJustificationBits(self: *Self, bits: *const ct.phase0.JustificationBits.Type) !void {

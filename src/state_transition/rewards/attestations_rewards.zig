@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const preset = @import("preset").preset;
 const CachedBeaconState = @import("../cache/state_cache.zig").CachedBeaconState;
@@ -42,11 +43,20 @@ const AttestationsPenalty = struct {
 /// while an empty slice selects none. Serialize with other EpochTransitionCache borrowers.
 pub fn computeAttestationsRewards(
     allocator: std.mem.Allocator,
+    io: std.Io,
     pre_state: *CachedBeaconState,
     validator_indices: ?[]const u64,
+    diag: ?*Diagnostics,
 ) !AttestationsRewards {
+    if (diag) |d| d.* = .{};
+    errdefer Diagnostics.fallback(diag, "operation=compute_attestations_rewards epoch={d}", .{pre_state.epoch_cache.epoch});
     const fork = pre_state.state.forkSeq();
-    if (fork == .phase0) return error.AttestationsRewardsUnsupportedFork;
+    if (fork == .phase0) try Diagnostics.fail(
+        diag,
+        error.AttestationsRewardsUnsupportedFork,
+        "fork={s} first_supported=altair",
+        .{@tagName(pre_state.state.forkSeq())},
+    );
     if (validator_indices) |indices| std.debug.assert(std.sort.isSorted(u64, indices, {}, std.sort.asc(u64)));
 
     try pre_state.state.commit();
@@ -56,7 +66,7 @@ pub fn computeAttestationsRewards(
         allocator.destroy(state);
     }
 
-    var cache = try EpochTransitionCache.init(allocator, state.config, state.epoch_cache, state.state);
+    var cache = try EpochTransitionCache.initWithDiagnostics(allocator, io, state.config, state.epoch_cache, state.state, diag);
     defer cache.deinit();
 
     // Epoch rewards use the finality and inactivity scores after these updates.
@@ -64,8 +74,8 @@ pub fn computeAttestationsRewards(
         .phase0 => unreachable,
         inline else => |_, state_fork| {
             const fork_state = state.state.castToFork(state_fork);
-            try processJustificationAndFinalization(state_fork, fork_state, &cache);
-            try processInactivityUpdates(state_fork, state.config, state.epoch_cache, fork_state, &cache);
+            try processJustificationAndFinalization(state_fork, fork_state, &cache, diag);
+            try processInactivityUpdates(state_fork, io, state.config, state.epoch_cache, fork_state, &cache);
         },
     }
 
