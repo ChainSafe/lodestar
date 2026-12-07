@@ -16,7 +16,6 @@ pub const Kind = enum(u8) {
     payload_attestation_message,
     execution_payload_bid,
     proposer_preferences,
-    inclusion_list,
 };
 pub const kind_count = @typeInfo(Kind).@"enum".field_names.len;
 pub const capacity_max = 65535;
@@ -42,7 +41,7 @@ pub fn items(limits: *const Limits) usize {
     return total;
 }
 
-pub const priority = [_]Kind{ .beacon_block, .execution_payload, .data_column_sidecar, .beacon_aggregate_and_proof, .voluntary_exit, .bls_to_execution_change, .beacon_attestation, .proposer_slashing, .attester_slashing, .sync_committee_contribution_and_proof, .sync_committee, .light_client_finality_update, .light_client_optimistic_update, .payload_attestation_message, .execution_payload_bid, .proposer_preferences, .inclusion_list };
+pub const priority = [_]Kind{ .beacon_block, .execution_payload, .data_column_sidecar, .beacon_aggregate_and_proof, .voluntary_exit, .bls_to_execution_change, .beacon_attestation, .proposer_slashing, .attester_slashing, .sync_committee_contribution_and_proof, .sync_committee, .light_client_finality_update, .light_client_optimistic_update, .payload_attestation_message, .execution_payload_bid, .proposer_preferences };
 
 comptime {
     std.debug.assert(priority.len == kind_count);
@@ -92,7 +91,6 @@ pub const plan: [kind_count]Plan = blk: {
         .{ Kind.payload_attestation_message, 1024, 2, 4, 1 },
         .{ Kind.execution_payload_bid, 128, 4, 2, 1 },
         .{ Kind.proposer_preferences, 128, 1, 1, 1 },
-        .{ Kind.inclusion_list, 128, 2, 2, 1 },
     };
     for (entries) |entry| result[@backingInt(entry[0])] = .{ .items = entry[1], .mib = entry[2], .execution_items = entry[3], .execution_bytes = entry[4] };
     break :blk result;
