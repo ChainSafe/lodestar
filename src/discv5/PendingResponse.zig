@@ -18,9 +18,9 @@ const Nodes = struct {
 
 pub const RawRecords = [types.findnode_result_max][]const u8;
 
-// One prefix byte and two length bytes cover any list inside a 1280-byte packet.
+/// One prefix byte and two length bytes cover any list inside a 1280-byte packet.
 const list_prefix_size_max: usize = 3;
-// One prefix byte and at most eight ID bytes.
+/// One prefix byte and at most eight ID bytes.
 const request_id_size_max: usize = 1 + 8;
 
 peer: types.Endpoint = undefined,
