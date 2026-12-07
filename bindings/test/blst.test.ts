@@ -367,7 +367,7 @@ describe("blst", () => {
   describe("signature aggregation", () => {
     const aggregators: [string, (sigs: Signature[], sigsGroupcheck?: boolean) => Signature][] = [
       ["aggregateSignatures", aggregateSignatures],
-      ["Signature.aggregate", (sigs, sigsGroupcheck) => Signature.aggregate(sigs, sigsGroupcheck as boolean)],
+      ["Signature.aggregate", (sigs, sigsGroupcheck) => Signature.aggregate(sigs, sigsGroupcheck)],
     ];
     let sigs: Signature[];
     let pks: PublicKey[];
