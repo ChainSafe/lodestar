@@ -995,42 +995,7 @@ test "onPayloadInvalid never crosses the justified block or a resolved payload" 
     try testing.expectEqual(ExecutionStatus.valid, try resolved.executionStatus(pendingOf(&resolved, 0x30)));
 }
 
-test "getHead returns the EMPTY node of a Heze block while its payload fails its inclusion list" {
-    const allocator = testing.allocator;
-    const config_mod = @import("config");
-    const chain_config = config_mod.mainnet.chain_config.merge(.{
-        .ALTAIR_FORK_EPOCH = 0,
-        .BELLATRIX_FORK_EPOCH = 0,
-        .CAPELLA_FORK_EPOCH = 0,
-        .DENEB_FORK_EPOCH = 0,
-        .ELECTRA_FORK_EPOCH = 0,
-        .FULU_FORK_EPOCH = 0,
-        .GLOAS_FORK_EPOCH = 0,
-        .HEZE_FORK_EPOCH = 0,
-    });
-    const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
-    var store = try Store.initFromSummary(allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .heze }), 0, Provider.stateProvider());
-    defer store.deinit();
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, true);
-    try store.onTick(store.slotStartMs(1));
-    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .heze, .bid_parent = 1 }));
-    const block = store.blockIndex(tagRoot(0x20)).?;
-
-    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, false);
-    try testing.expect(!store.isPayloadInclusionListSatisfied(block));
-    try testing.expectEqual(store_mod.ForkChoiceNode{ .block = block, .payload_status = .empty }, try store.getHead());
-
-    try testing.expect(store.recordInclusionListSatisfaction(block, true));
-    try testing.expectEqual(fullOf(&store, 0x20), try store.getHead());
-
-    // The anchor starts satisfied, as `get_forkchoice_store` has it since v1.7.0-beta.5.
-    var anchored = try Store.initFromSummary(allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .heze }), 0, Provider.stateProvider());
-    defer anchored.deinit();
-    try anchored.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
-    try testing.expect(anchored.isPayloadInclusionListSatisfied(0));
-}
-
-test "isPayloadInclusionListSatisfied accepts a delivered payload before Heze, and shouldBuildOnFull accepts a pre-Gloas head" {
+test "shouldBuildOnFull accepts a pre-Gloas head" {
     const allocator = testing.allocator;
     const config_mod = @import("config");
     const chain_config = config_mod.mainnet.chain_config.merge(.{
@@ -1047,13 +1012,6 @@ test "isPayloadInclusionListSatisfied accepts a delivered payload before Heze, a
     defer store.deinit();
     const slot = preset.SLOTS_PER_EPOCH;
     try testing.expect(store.shouldBuildOnFull(pendingOf(&store, 1), slot));
-
-    try store.onTick(store.slotStartMs(slot));
-    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = slot, .fork = .gloas, .bid_parent = 1 }));
-    const block = store.blockIndex(tagRoot(0x20)).?;
-    try testing.expect(!store.isPayloadInclusionListSatisfied(block));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
-    try testing.expect(store.isPayloadInclusionListSatisfied(block));
 }
 
 test "onAttestation accepts a payload vote for a pre-Gloas block, and for a Gloas block once its payload is delivered" {
@@ -1085,7 +1043,7 @@ test "onAttestation accepts a payload vote for a pre-Gloas block, and for a Gloa
     var gloas_vote = indexedAttestation(&gloas_voter, slot + 1, tagRoot(0x20), .{ .epoch = 1, .root = tagRoot(0x20) });
     gloas_vote.data.index = 1;
     try testing.expectError(error.AttestationPayloadNotVerified, store.onAttestation(.{ .electra = &gloas_vote }, false));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
     try store.onAttestation(.{ .electra = &gloas_vote }, false);
     try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, store.latestMessage(1).?.block);
 }
@@ -1173,14 +1131,14 @@ test "executionStatus skips the parent's own payload across a Gloas empty link" 
     const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
     var store = try Store.initFromSummary(allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
     defer store.deinit();
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try store.onTick(store.slotStartMs(8));
     // 0x20 extends the anchor's payload (full link); 0x21 extends the anchor's payload
     // too, hanging off 0x20's empty node, so 0x20's own payload is not below it.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x21, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 1 }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x21), .syncing, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x21), .syncing);
 
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(fullOf(&store, 1)));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x20)));
@@ -1215,10 +1173,10 @@ test "onExecutionPayloadEnvelope rejects a valid payload that stands on an inval
     const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
     var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
     defer store.deinit();
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try store.onTick(store.slotStartMs(8));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x21, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
     // 0x21 has no full node before its envelope arrives.
     try testing.expectError(error.UnknownBlock, store.onPayloadInvalid(tagRoot(0x21), tagHash(0x21), null, .from_block));
@@ -1227,7 +1185,7 @@ test "onExecutionPayloadEnvelope rejects a valid payload that stands on an inval
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x20), tagHash(0x20), tagHash(1), .child_payload));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(pendingOf(&store, 0x21)));
 
-    try testing.expectError(error.PayloadInvalidToValid, store.onExecutionPayloadEnvelope(tagRoot(0x21), .valid, null));
+    try testing.expectError(error.PayloadInvalidToValid, store.onExecutionPayloadEnvelope(tagRoot(0x21), .valid));
     const block = store.blockIndex(tagRoot(0x21)).?;
     try testing.expectEqual(.syncing, store.ownPayloadStatus(block));
     try testing.expect(!store.isPayloadVerified(block));
@@ -1251,10 +1209,10 @@ test "onPayloadInvalid starts a Gloas from_block verdict at the node its hash na
     // The bid's parent hash names 0x21's empty node, which stands on 0x20's payload.
     var store = try Store.initFromSummary(allocator, &config, 0, anchor, anchor.slot, Provider.stateProvider());
     defer store.deinit();
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try store.onTick(store.slotStartMs(8));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x21, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x21), tagHash(0x20), null, .from_block));
     try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(fullOf(&store, 0x20)));
@@ -1265,10 +1223,10 @@ test "onPayloadInvalid starts a Gloas from_block verdict at the node its hash na
     // A Gloas justified block's own payload is not in the checkpoint: its pending node stays the head.
     var justified = try Store.initFromSummary(allocator, &config, 0, anchor, anchor.slot, Provider.stateProvider());
     defer justified.deinit();
-    try justified.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try justified.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try justified.onTick(justified.slotStartMs(8));
     try justified.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
-    try justified.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
+    try justified.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
     justified.justified_checkpoint.root = tagRoot(0x20);
     try testing.expectEqual(VerdictResult.applied, try justified.onPayloadInvalid(tagRoot(0x20), tagHash(0x20), null, .from_block));
     try testing.expectEqual(ExecutionStatus.invalid, try justified.executionStatus(fullOf(&justified, 0x20)));
@@ -1293,7 +1251,7 @@ test "getAncestor takes each Gloas link's payload status from the child" {
     const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
     var store = try Store.initFromSummary(allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
     defer store.deinit();
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try store.onTick(store.slotStartMs(8));
     // 0x20 builds on the anchor's payload, 0x21 on 0x20 without 0x20's payload.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
@@ -1349,14 +1307,14 @@ test "onBlockSummary and onExecutionPayloadEnvelope validate the payloads below 
     const gloas_config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
     var gloas = try Store.initFromSummary(allocator, &gloas_config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
     defer gloas.deinit();
-    try gloas.onExecutionPayloadEnvelope(tagRoot(1), .syncing, null);
+    try gloas.onExecutionPayloadEnvelope(tagRoot(1), .syncing);
     try gloas.onTick(gloas.slotStartMs(8));
     try gloas.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
-    try gloas.onExecutionPayloadEnvelope(tagRoot(0x20), .valid, null);
+    try gloas.onExecutionPayloadEnvelope(tagRoot(0x20), .valid);
     try testing.expectEqual(ExecutionStatus.valid, try gloas.executionStatus(fullOf(&gloas, 1)));
     try testing.expectEqual(ExecutionStatus.valid, try gloas.executionStatus(fullOf(&gloas, 0x20)));
     // A later syncing verdict never downgrades a validated payload.
-    try gloas.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
+    try gloas.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
     try testing.expectEqual(ExecutionStatus.valid, try gloas.executionStatus(fullOf(&gloas, 0x20)));
 }
 
@@ -1379,14 +1337,14 @@ fn gloasConfig() @import("config").BeaconConfig {
 fn bidOnlyStore(allocator: std.mem.Allocator, config: *const @import("config").BeaconConfig) !Store {
     var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
     errdefer store.deinit();
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try store.onTick(store.slotStartMs(8));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x30), .syncing, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x30), .syncing);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x40), .syncing, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x40), .syncing);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x41, .parent = 0x40, .slot = 3, .fork = .gloas, .bid_parent = 0x40, .payload = 0x30 }));
     return store;
 }
@@ -1471,8 +1429,8 @@ test "onExecutionPayloadEnvelope rejects an envelope delivering an invalidated p
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x30), tagHash(0x30), tagHash(0x20), .from_block));
     try testing.expectEqual(ExecutionStatus.syncing, ownStatus(&store, 0x31));
 
-    try testing.expectError(error.PayloadInvalidToValid, store.onExecutionPayloadEnvelope(tagRoot(0x31), .syncing, null));
-    try testing.expectError(error.PayloadInvalidToValid, store.onExecutionPayloadEnvelope(tagRoot(0x31), .valid, null));
+    try testing.expectError(error.PayloadInvalidToValid, store.onExecutionPayloadEnvelope(tagRoot(0x31), .syncing));
+    try testing.expectError(error.PayloadInvalidToValid, store.onExecutionPayloadEnvelope(tagRoot(0x31), .valid));
     try testing.expectEqual(ExecutionStatus.syncing, ownStatus(&store, 0x31));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(fullOf(&store, 0x20)));
     try testing.expect(!store.isPayloadVerified(store.blockIndex(tagRoot(0x31)).?));
@@ -1518,7 +1476,7 @@ test "onExecutionPayloadEnvelope applies a valid verdict to every block deliveri
     defer store.deinit();
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x31, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20, .payload = 0x30 }));
 
-    try store.onExecutionPayloadEnvelope(tagRoot(0x31), .valid, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x31), .valid);
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(fullOf(&store, 0x30)));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(fullOf(&store, 0x31)));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(fullOf(&store, 0x20)));
@@ -1548,7 +1506,7 @@ test "onExecutionPayloadEnvelope rejects a payload delivered on another parent p
     var store = try bidOnlyStore(testing.allocator, &config);
     defer store.deinit();
 
-    try testing.expectError(error.PayloadParentMismatch, store.onExecutionPayloadEnvelope(tagRoot(0x41), .syncing, null));
+    try testing.expectError(error.PayloadParentMismatch, store.onExecutionPayloadEnvelope(tagRoot(0x41), .syncing));
     try testing.expect(!store.isPayloadVerified(store.blockIndex(tagRoot(0x41)).?));
     try testing.expectEqual(ExecutionStatus.syncing, ownStatus(&store, 0x41));
     try expectPayloadsConsistent(&store);
@@ -1562,7 +1520,7 @@ test "onExecutionPayloadEnvelope rejects an envelope for a pre-Gloas block" {
     try store.onTick(store.slotStartMs(8));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
 
-    try testing.expectError(error.PreGloasBlock, store.onExecutionPayloadEnvelope(tagRoot(0x20), .valid, null));
+    try testing.expectError(error.PreGloasBlock, store.onExecutionPayloadEnvelope(tagRoot(0x20), .valid));
     try testing.expectEqual(ExecutionStatus.syncing, ownStatus(&store, 0x20));
     try testing.expect(!store.isPayloadVerified(store.blockIndex(tagRoot(0x20)).?));
 }
@@ -1604,7 +1562,7 @@ test "executionStatus reports a Gloas anchor as syncing until the engine judges 
 
     var enveloped = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas, .bid_parent = 5 }), 0, Provider.stateProvider());
     defer enveloped.deinit();
-    try enveloped.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try enveloped.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try testing.expectEqual(ExecutionStatus.valid, try enveloped.executionStatus(empty));
 }
 
@@ -1625,7 +1583,7 @@ test "prune drops payloads no kept block delivers" {
     // 0x20's payload now stands on the dropped anchor's, the store's base.
     try store.onTick(store.slotStartMs(preset.SLOTS_PER_EPOCH + 1));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x31, .parent = 0x20, .slot = preset.SLOTS_PER_EPOCH + 1, .fork = .gloas, .bid_parent = 0x20, .payload = 0x30 }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x31), .valid, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x31), .valid);
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(fullOf(&store, 0x30)));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(fullOf(&store, 0x20)));
     try testing.expectEqual(@as(usize, 2), store.payloads.len);
@@ -1650,26 +1608,26 @@ test "onExecutionPayloadEnvelope keeps payloads under a zero hash separate for e
     const config = gloasConfig();
     var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
     defer store.deinit();
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try store.onTick(store.slotStartMs(8));
     // 0x20 and 0x40 deliver payloads under a zero hash; 0x30 builds on 0x20's.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1, .status = .pre_merge }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1, .status = .pre_merge }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x40), .syncing, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x40), .syncing);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .status = .pre_merge }));
     try testing.expect(store.isPayloadVerified(store.blockIndex(tagRoot(0x20)).?));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(fullOf(&store, 0x20)));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x30)));
 
-    try store.onExecutionPayloadEnvelope(tagRoot(0x30), .valid, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x30), .valid);
     try testing.expectEqual(ExecutionStatus.valid, ownStatus(&store, 0x20));
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(fullOf(&store, 0x30)));
     try testing.expectEqual(ExecutionStatus.syncing, ownStatus(&store, 0x40));
 
     // Invalidating one payload under a zero hash leaves the other alone.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x41, .parent = 0x40, .slot = 2, .fork = .gloas, .status = .pre_merge }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x41), .syncing, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x41), .syncing);
     try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x41), ZERO, null, .from_block));
     try testing.expectEqual(ExecutionStatus.invalid, ownStatus(&store, 0x41));
     try testing.expectEqual(ExecutionStatus.syncing, ownStatus(&store, 0x40));
@@ -1749,11 +1707,11 @@ test "getHead returns the justified EMPTY node when nothing under a Gloas justif
     const config = gloasConfig();
     var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
     defer store.deinit();
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try store.onTick(store.slotStartMs(3 * preset.SLOTS_PER_EPOCH));
     // 0x30 hangs off 0x20's FULL node, so 0x20 has a FULL child and a childless EMPTY node.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .valid, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .valid);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
     try testing.expectEqual(store.blockIndex(tagRoot(0x30)).?, (try store.getHead()).block);
 
@@ -1761,6 +1719,68 @@ test "getHead returns the justified EMPTY node when nothing under a Gloas justif
     // too old for the current epoch 3: no leaf under 0x20 is viable.
     store.justified_checkpoint = .{ .epoch = 1, .root = tagRoot(0x20) };
     store.head_cache.dirty = true;
+    const head = try store.getHead();
+    try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, head.block);
+    try testing.expectEqual(store_mod.PayloadStatus.empty, head.payload_status);
+}
+
+test "getHead skips a block whose children all turn non-viable, whichever child was heavier before" {
+    const allocator = testing.allocator;
+    const config = &@import("config").mainnet.config;
+    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
+    defer store.deinit();
+    const target: Checkpoint = .{ .epoch = 0, .root = tagRoot(1) };
+    try store.onTick(store.slotStartMs(3));
+    // 0x20's voting source is epoch 1, its children 0x30 and 0x40 keep the genesis checkpoint.
+    var parent = optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .status = .pre_merge });
+    parent.justified_checkpoint = .{ .epoch = 1, .root = tagRoot(1) };
+    parent.unrealized_justified_checkpoint = parent.justified_checkpoint;
+    try store.onBlockSummary(parent);
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .status = .pre_merge }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x20, .slot = 2, .status = .pre_merge }));
+
+    // The lower root carries the vote, so it is the head and the parent's best child.
+    var v0 = [_]u64{0};
+    var vote_low = indexedAttestation(&v0, 2, tagRoot(0x30), target);
+    try store.onAttestation(.{ .electra = &vote_low }, false);
+    try testing.expectEqual(store.blockIndex(tagRoot(0x30)).?, (try store.getHead()).block);
+
+    // The other child overtakes it in the same run that makes both children non-viable.
+    var v12 = [_]u64{ 1, 2 };
+    var vote_high = indexedAttestation(&v12, 2, tagRoot(0x40), target);
+    try store.onAttestation(.{ .electra = &vote_high }, false);
+    try store.onTick(store.slotStartMs(3 * preset.SLOTS_PER_EPOCH));
+    store.justified_checkpoint = .{ .epoch = 1, .root = tagRoot(1) };
+    store.head_cache.dirty = true;
+
+    // Neither child is viable, so 0x20 is not either (only leaves are checked) and the
+    // head is the justified block.
+    const head = try store.getHead();
+    try testing.expectEqual(store.blockIndex(tagRoot(1)).?, head.block);
+}
+
+test "getHead takes the EMPTY node of a Gloas block whose FULL node only has non-viable children" {
+    const config = gloasConfig();
+    var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
+    defer store.deinit();
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
+    try store.onTick(store.slotStartMs(3));
+    // 0x20 hangs off 1's FULL node with voting source epoch 1. 0x30 and 0x40 hang off
+    // 0x20's FULL node and keep the genesis checkpoint.
+    var parent = optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 });
+    parent.justified_checkpoint = .{ .epoch = 1, .root = tagRoot(1) };
+    parent.unrealized_justified_checkpoint = parent.justified_checkpoint;
+    try store.onBlockSummary(parent);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .valid);
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
+    try testing.expectEqual(store.blockIndex(tagRoot(0x40)).?, (try store.getHead()).block);
+
+    try store.onTick(store.slotStartMs(3 * preset.SLOTS_PER_EPOCH));
+    store.justified_checkpoint = .{ .epoch = 1, .root = tagRoot(1) };
+    store.head_cache.dirty = true;
+
+    // 0x20's FULL node has children and none is viable, so only its childless EMPTY node is.
     const head = try store.getHead();
     try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, head.block);
     try testing.expectEqual(store_mod.PayloadStatus.empty, head.payload_status);
@@ -1781,16 +1801,16 @@ test "prune keeps the status a Gloas root inherited from dropped ancestors" {
     const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
     var store = try Store.initFromSummary(allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
     defer store.deinit();
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try store.onTick(store.slotStartMs(8));
     // 0x20 and 0x30 extend the previous payload (full links); 0x30's payload is syncing.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x30), .syncing, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x30), .syncing);
     // 0x40 hangs off 0x30's empty node, so it stands on 0x20's syncing payload.
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x30, .slot = 3, .fork = .gloas, .bid_parent = 0x20 }));
-    try store.onExecutionPayloadEnvelope(tagRoot(0x40), .syncing, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(0x40), .syncing);
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x30)));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x40)));
 
@@ -1963,7 +1983,7 @@ test "initFromUnfinalizedSummary hangs a Gloas anchor from its ancestors' empty 
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 1)));
 
     try store.onTick(store.slotStartMs(unfinalized_anchor_slot + 1));
-    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid, null);
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
     try store.onBlockSummary(unfinalizedSummary(.{ .tag = 0x20, .parent = 1, .slot = unfinalized_anchor_slot + 1, .fork = .gloas, .bid_parent = 1 }));
     try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, (try store.getHead()).block);
     try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 0x20)));

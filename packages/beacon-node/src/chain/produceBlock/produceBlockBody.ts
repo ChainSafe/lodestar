@@ -56,7 +56,6 @@ import {
   electra,
   fulu,
   gloas,
-  heze,
   ssz,
 } from "@lodestar/types";
 import {
@@ -81,7 +80,7 @@ import {BeaconProposerCache} from "../beaconProposerCache.js";
 import type {BeaconChain} from "../chain.js";
 import {ForkChoiceExecutionEngine} from "../forkChoiceExecutionEngine.js";
 import {CommonBlockBody} from "../interface.js";
-import {InclusionListStore, ProposerPreferencesPool} from "../opPools/index.js";
+import {ProposerPreferencesPool} from "../opPools/index.js";
 import {validateBlobsAndKzgCommitments, validateCellsAndKzgCommitments} from "./validateBlobsAndKzgCommitments.js";
 
 // Time to provide the EL to generate a payload from new payload id
@@ -372,21 +371,6 @@ export async function produceBlockBody<T extends BlockType>(
       blobKzgCommitments: blobsBundle.commitments,
       executionRequestsRoot: ssz.gloas.ExecutionRequests.hashTreeRoot(executionRequests as gloas.ExecutionRequests),
     };
-    if (ForkSeq[fork] >= ForkSeq.heze) {
-      // Built from the full view (only_timely=False), a superset of the receiver's timely-only
-      // is_inclusion_list_bits_inclusive check
-      const inclusionListSlot = blockSlot - 1;
-      (bid as heze.ExecutionPayloadBid).inclusionListBits = this.inclusionListStore.getInclusionListBits(
-        inclusionListSlot,
-        getShufflingDependentRoot(
-          this.forkChoice,
-          computeEpochAtSlot(inclusionListSlot),
-          computeEpochAtSlot(parentBlock.slot),
-          parentBlock
-        ),
-        false
-      );
-    }
     const signedBid: gloas.SignedExecutionPayloadBid = {
       message: bid,
       signature: G2_POINT_AT_INFINITY,
@@ -719,7 +703,6 @@ export async function prepareExecutionPayload(
     config: ChainForkConfig;
     forkChoice: IForkChoice;
     proposerPreferencesPool: ProposerPreferencesPool;
-    inclusionListStore: InclusionListStore;
   },
   logger: Logger,
   fork: ForkPostBellatrix,
@@ -739,25 +722,11 @@ export async function prepareExecutionPayload(
   const timestamp = computeTimeAtSlot(chain.config, state.slot, state.genesisTime);
   const prevRandao = state.getRandaoMix(state.epoch);
 
-  // Post-heze the inclusion lists are part of the cache key, so a list set that changed since the
-  // payload was prepared triggers a new forkchoiceUpdated instead of reusing a payload built without them
-  let attributes = payloadAttributes;
-  if (attributes === undefined && ForkSeq[fork] >= ForkSeq.heze) {
-    attributes = preparePayloadAttributes(fork, chain, {
-      prepareState: state,
-      prepareSlot: state.slot,
-      parentBlockRoot,
-      parentBlockHash,
-      feeRecipient: suggestedFeeRecipient,
-    });
-  }
-
   const payloadIdCached = chain.executionEngine.payloadIdCache.get({
     headBlockHash: toRootHex(parentBlockHash),
     timestamp: numToQuantity(timestamp),
     prevRandao: toHex(prevRandao),
     suggestedFeeRecipient,
-    inclusionListTransactions: attributes?.inclusionListTransactions,
   });
 
   // prepareExecutionPayload will throw error via notifyForkchoiceUpdate if
@@ -779,20 +748,23 @@ export async function prepareExecutionPayload(
       prepType = PayloadPreparationType.Fresh;
     }
 
+    const attributes: PayloadAttributes =
+      payloadAttributes ??
+      preparePayloadAttributes(fork, chain, {
+        prepareState: state,
+        prepareSlot: state.slot,
+        parentBlockRoot,
+        parentBlockHash,
+        feeRecipient: suggestedFeeRecipient,
+      });
+
     payloadId = await chain.executionEngine.notifyForkchoiceUpdate(
       fork,
       toRootHex(parentBlockRoot),
       toRootHex(parentBlockHash),
       safeBlockHash,
       finalizedBlockHash,
-      attributes ??
-        preparePayloadAttributes(fork, chain, {
-          prepareState: state,
-          prepareSlot: state.slot,
-          parentBlockRoot,
-          parentBlockHash,
-          feeRecipient: suggestedFeeRecipient,
-        })
+      attributes
     );
     preparedAtMs = performance.now();
     logger.verbose("Prepared payload id from execution engine", {payloadId});
@@ -854,7 +826,6 @@ export function getPayloadAttributesForSSE(
     config: ChainForkConfig;
     forkChoice: IForkChoice;
     proposerPreferencesPool: ProposerPreferencesPool;
-    inclusionListStore: InclusionListStore;
   },
   {
     prepareState,
@@ -911,7 +882,6 @@ function preparePayloadAttributes(
     config: ChainForkConfig;
     forkChoice: IForkChoice;
     proposerPreferencesPool: ProposerPreferencesPool;
-    inclusionListStore: InclusionListStore;
   },
   {
     prepareState,
@@ -977,30 +947,6 @@ function preparePayloadAttributes(
       parentBlockRoot,
       parentBlockHash
     );
-  }
-
-  if (ForkSeq[fork] >= ForkSeq.heze) {
-    // Built from the full view including untimely lists (only_timely=False in prepare_execution_payload),
-    // a superset of the timely-only set every validator enforces
-    const parentBlockRootHex = toRootHex(parentBlockRoot);
-    const parentBlock = chain.forkChoice.getBlockHexAndBlockHash(parentBlockRootHex, toRootHex(parentBlockHash));
-    if (parentBlock === null) {
-      throw new Error(
-        `Parent block not in fork choice for Heze payload attributes parentBlockRoot=${parentBlockRootHex} parentBlockHash=${toRootHex(parentBlockHash)}`
-      );
-    }
-    const inclusionListSlot = prepareSlot - 1;
-    (payloadAttributes as heze.SSEPayloadAttributes["payloadAttributes"]).inclusionListTransactions =
-      chain.inclusionListStore.getInclusionListTransactions(
-        inclusionListSlot,
-        getShufflingDependentRoot(
-          chain.forkChoice,
-          computeEpochAtSlot(inclusionListSlot),
-          computeEpochAtSlot(parentBlock.slot),
-          parentBlock
-        ),
-        false
-      );
   }
 
   return payloadAttributes;

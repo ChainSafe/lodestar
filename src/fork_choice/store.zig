@@ -1,5 +1,5 @@
 //! Spec `Store` and handlers: https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/fork-choice.md
-//! with the Gloas (ePBS) and Heze (FOCIL) modifications.
+//! with the Gloas (ePBS) modifications.
 //!
 //! Blocks live in a struct-of-arrays list ordered by insertion. Because `onBlock`
 //! requires a known parent, every block's parent has a smaller index; `head.zig`
@@ -200,8 +200,6 @@ pub const PtcVote = packed struct(u8) {
 
 pub const PtcVotes = [preset.PTC_SIZE]PtcVote;
 
-pub const InclusionListSatisfaction = enum(u8) { unknown, unsatisfied, satisfied };
-
 /// PTC positions held by one validator (spec `ptc_indices`).
 pub const PtcPositions = struct {
     buffer: [preset.PTC_SIZE]u16 = undefined,
@@ -256,8 +254,6 @@ pub const Block = struct {
     /// envelope from Gloas on (there, spec `root in store.payloads`). Node status is derived
     /// from the payloads on a node's chain (see `head.zig`), never stored.
     own_payload: PayloadIndex,
-    /// Spec `store.payload_inclusion_list_satisfaction[root]`.
-    inclusion_list_satisfaction: InclusionListSatisfaction,
 };
 
 /// One delivered payload, shared by every block that delivers it: the engine's verdict
@@ -698,7 +694,6 @@ pub const Store = struct {
                 .bid_block_hash = constants.ZERO_HASH,
                 .bid_parent_block_hash = constants.ZERO_HASH,
                 .own_payload = NO_PAYLOAD,
-                .inclusion_list_satisfaction = .unknown,
             });
             parent = index;
             parent_fork = fork;
@@ -728,7 +723,6 @@ pub const Store = struct {
             .bid_block_hash = if (gloas_anchor) anchor.payload_block_hash else constants.ZERO_HASH,
             .bid_parent_block_hash = anchor.bid_parent_block_hash,
             .own_payload = anchor_payload,
-            .inclusion_list_satisfaction = .satisfied,
         });
         // `get_head` starts at the justified block and `on_block` checks the finalized one.
         for ([_]Checkpoint{ checkpoints.justified, checkpoints.finalized }) |checkpoint| {
@@ -1213,7 +1207,6 @@ pub const Store = struct {
             .bid_block_hash = if (summary.fork.gte(.gloas)) summary.payload_block_hash else constants.ZERO_HASH,
             .bid_parent_block_hash = summary.bid_parent_block_hash,
             .own_payload = own_payload,
-            .inclusion_list_satisfaction = .unknown,
         });
         for (ptc_messages) |*message| {
             const votes = &self.ptc_votes.items[message.block];
@@ -1552,24 +1545,12 @@ pub const Store = struct {
         self.head_cache.dirty = true;
     }
 
-    /// Records the engine's inclusion list verdict on the payload of `block` outside
-    /// `onExecutionPayloadEnvelope`, for an engine that reports it separately. Returns
-    /// whether the verdict changed.
-    pub fn recordInclusionListSatisfaction(self: *Store, block: BlockIndex, satisfied: bool) bool {
-        const verdict: InclusionListSatisfaction = if (satisfied) .satisfied else .unsatisfied;
-        const current = &self.blocks.items(.inclusion_list_satisfaction)[block];
-        if (current.* == verdict) return false;
-        current.* = verdict;
-        self.head_cache.dirty = true;
-        return true;
-    }
-
     /// Spec `on_execution_payload_envelope` after the caller verified the envelope and
     /// data availability. `execution_status` is the engine's verdict on the payload,
-    /// `.valid` or `.syncing`; `inclusion_list_satisfied` carries the Heze engine verdict.
+    /// `.valid` or `.syncing`.
     /// `error.PayloadInvalidToValid` means the engine contradicted an earlier verdict; on
     /// any error the store is unchanged.
-    pub fn onExecutionPayloadEnvelope(self: *Store, beacon_block_root: Root, execution_status: ExecutionStatus, inclusion_list_satisfied: ?bool) Error!void {
+    pub fn onExecutionPayloadEnvelope(self: *Store, beacon_block_root: Root, execution_status: ExecutionStatus) Error!void {
         const block = self.blockIndex(beacon_block_root) orelse return error.UnknownBlock;
         if (execution_status != .valid and execution_status != .syncing) return error.ExecutionStatusMismatch;
         if (self.blocks.items(.fork)[block].lt(.gloas)) return error.PreGloasBlock;
@@ -1588,9 +1569,6 @@ pub const Store = struct {
             }
         }
 
-        if (inclusion_list_satisfied) |satisfied| {
-            self.blocks.items(.inclusion_list_satisfaction)[block] = if (satisfied) .satisfied else .unsatisfied;
-        }
         const payload = delivered orelse self.appendPayloadAssumeCapacity(.{ .hash = hash, .parent = parent_payload, .status = execution_status });
         if (execution_status == .valid) {
             self.payloads.items(.status)[payload] = .valid;
@@ -1881,14 +1859,6 @@ pub const Store = struct {
         return matching > DATA_AVAILABILITY_TIMELY_THRESHOLD;
     }
 
-    /// Spec `is_payload_inclusion_list_satisfied`; a payload from before Heze has no
-    /// inclusion list to satisfy.
-    pub fn isPayloadInclusionListSatisfied(self: *const Store, block: BlockIndex) bool {
-        if (!self.isPayloadVerified(block)) return false;
-        if (self.blocks.items(.fork)[block].lt(.heze)) return true;
-        return self.blocks.items(.inclusion_list_satisfaction)[block] == .satisfied;
-    }
-
     /// Spec `is_previous_slot_payload_decision`.
     pub fn isPreviousSlotPayloadDecision(self: *const Store, node: ForkChoiceNode) bool {
         const is_previous_slot = self.blockSlot(node.block) + 1 == self.currentSlot();
@@ -1899,7 +1869,6 @@ pub const Store = struct {
     pub fn shouldExtendPayload(self: *const Store, block: BlockIndex) Error!bool {
         if (self.blockSlot(block) + 1 != self.currentSlot()) return error.PayloadNotFromPreviousSlot;
         if (!self.isPayloadVerified(block)) return false;
-        if (self.blocks.items(.fork)[block].gte(.heze) and !self.isPayloadInclusionListSatisfied(block)) return false;
         const payload_is_timely = self.payloadTimeliness(block, true);
         const payload_data_is_available = self.payloadDataAvailability(block, true);
         if (payload_is_timely and payload_data_is_available) return true;

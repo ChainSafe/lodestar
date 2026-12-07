@@ -1296,30 +1296,6 @@ export class NativeForkChoice implements IForkChoice {
     return this.store.shouldBuildOnFull(headNode, slot);
   }
 
-  recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean): boolean {
-    const blockIndex = this.blockIndexByRoot.get(blockRoot);
-    if (blockIndex === undefined) {
-      return false;
-    }
-    this.mutated();
-    const changed = this.store.recordInclusionListSatisfaction(blockIndex, satisfied);
-    if (changed && !satisfied) {
-      this.metrics?.forkChoice.unsatisfiedInclusionListBlocks.inc();
-      this.logger?.verbose("Payload does not satisfy the inclusion list constraints, not extending it", {blockRoot});
-    }
-    return changed;
-  }
-
-  isPayloadInclusionListSatisfied(blockRoot: RootHex): boolean {
-    const blockIndex = this.blockIndexByRoot.get(blockRoot);
-    return blockIndex !== undefined && this.store.isPayloadInclusionListSatisfied(blockIndex);
-  }
-
-  getPayloadInclusionListSatisfaction(blockRoot: RootHex): boolean | null {
-    const blockIndex = this.blockIndexByRoot.get(blockRoot);
-    return blockIndex === undefined ? null : (this.store.inclusionListSatisfaction(blockIndex) ?? null);
-  }
-
   // Block queries
 
   hasBlock(blockRoot: Root): boolean {

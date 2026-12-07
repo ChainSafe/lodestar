@@ -76,7 +76,7 @@ describe("proposer boost reorg", () => {
       params: testParams,
       options: {
         sync: {isSingleNode: true},
-        network: {allowPublishToZeroPeers: true, mdns: true, useWorker: false},
+        network: {allowPublishToZeroPeers: true, mdns: true},
         chain: {
           blsVerifyAllMainThread: true,
           forkchoiceConstructor: TimelinessForkChoice,

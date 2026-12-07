@@ -13,7 +13,6 @@ import {LightClientServer} from "../../src/chain/lightClient/index.js";
 import {ExecutionPayloadBidPool} from "../../src/chain/opPools/executionPayloadBidPool.js";
 import {
   AggregatedAttestationPool,
-  InclusionListStore,
   OpPool,
   SingleAttestationPool,
   SyncContributionAndProofPool,
@@ -64,9 +63,6 @@ vi.mock("@lodestar/fork-choice", async (importActual) => {
       getHead: vi.fn(),
       getHeadRoot: vi.fn(),
       getDependentRoot: vi.fn(),
-      recordPayloadInclusionListSatisfaction: vi.fn(),
-      isPayloadInclusionListSatisfied: vi.fn(),
-      getPayloadInclusionListSatisfaction: vi.fn(),
       getBlockHex: vi.fn(),
       getBlock: vi.fn(),
       getBlockDefaultStatus: vi.fn(),
@@ -193,7 +189,6 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
         checkStatus: vi.fn().mockResolvedValue(undefined),
       },
       opPool: new OpPool(config as BeaconConfig),
-      inclusionListStore: new InclusionListStore(config as BeaconConfig),
       aggregatedAttestationPool: new AggregatedAttestationPool(config as BeaconConfig),
       singleAttestationPool: new SingleAttestationPool(),
       proposerTracker: new ProposerTracker(),
