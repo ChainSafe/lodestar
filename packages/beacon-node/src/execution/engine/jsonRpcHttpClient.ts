@@ -384,6 +384,13 @@ export class ErrorJsonRpcResponse extends Error {
   }
 }
 
+/** Engine API error of an EL that refuses a forkchoiceUpdated rewinding its head further than its reorg limit */
+const TOO_DEEP_REORG_ERROR_CODE = -38006;
+
+export function isTooDeepReorgError(e: unknown): boolean {
+  return e instanceof ErrorJsonRpcResponse && e.response.error?.code === TOO_DEEP_REORG_ERROR_CODE;
+}
+
 /** JSON RPC endpoint returned status code != 200 */
 export class HttpRpcError extends Error {
   constructor(

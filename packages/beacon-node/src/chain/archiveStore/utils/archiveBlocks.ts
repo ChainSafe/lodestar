@@ -11,14 +11,18 @@ import {
 } from "@lodestar/fork-choice";
 import {ForkSeq, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {computeEpochAtSlot, computeStartSlotAtEpoch, getBlobDataRetentionStartEpoch} from "@lodestar/state-transition";
-import {Epoch, Slot} from "@lodestar/types";
+import {Epoch, RootHex, Slot} from "@lodestar/types";
 import {Logger, fromHex, prettyPrintIndices, toRootHex} from "@lodestar/utils";
 import {IBeaconDb} from "../../../db/index.js";
 import {BlockArchiveBatchPutBinaryItem, encodeArchivedHeaderEnvelope} from "../../../db/repositories/index.js";
 import {Metrics} from "../../../metrics/metrics.js";
 import {ensureDir, writeIfNotExist} from "../../../util/file.js";
 import {toSignedHeaderEnvelope} from "../../../util/headerEnvelope.js";
-import {BlockRootHex} from "../../../util/sszBytes.js";
+import {
+  BlockRootHex,
+  getSlotFromExecutionPayloadEnvelopeSerialized,
+  getSlotFromSignedBeaconBlockSerialized,
+} from "../../../util/sszBytes.js";
 import {LightClientServer} from "../../lightClient/index.js";
 
 // Process in chunks to avoid OOM
@@ -100,10 +104,8 @@ export async function archiveBlocks(
   metrics: Metrics | null,
   isNodeSynced: boolean,
   archiveDataEpochs?: number,
-  persistOrphanedBlocks?: boolean,
-  persistOrphanedBlocksDir?: string,
   dedupePayloads = true
-): Promise<void> {
+): Promise<OrphanedBlocks> {
   // Use fork choice to determine the blocks to archive and delete.
   // `ancestors` is the canonical walk back from the finalized root, including the previous finalized
   // block as its last element.
@@ -200,65 +202,6 @@ export async function archiveBlocks(
   }
   const orphanedBlockRoots = orphanedBlocks.map((block) => fromHex(block.blockRoot));
 
-  if (orphanedPayloads.length > 0) {
-    const orphanedPayloadRoots = orphanedPayloads.map((block) => fromHex(block.blockRoot));
-    const orphanedPayloadLogCtx = {
-      ...logCtx,
-      count: orphanedPayloads.length,
-      slotRange: prettyPrintIndices(orphanedPayloads.map((block) => block.slot).sort((a, b) => a - b)),
-    };
-
-    const columnItems = orphanedPayloads
-      .filter((block) => config.getForkSeq(block.slot) >= ForkSeq.fulu)
-      .map((block) => ({slot: block.slot, blockRoot: block.blockRoot}));
-    if (columnItems.length > 0) {
-      // Delete sidecars first so their block roots remain available to retry cleanup after a failure or crash.
-      await db.dataColumns.deleteMany(columnItems);
-      logger.verbose("Deleted non canonical data columns of blocks", {
-        ...logCtx,
-        blocks: columnItems.length,
-        slotRange: prettyPrintIndices(columnItems.map(({slot}) => slot).sort((a, b) => a - b)),
-      });
-    }
-
-    if (finalizedPostDeneb) {
-      await db.blobSidecars.batchDelete(orphanedPayloadRoots);
-      logger.verbose("Deleted non canonical blobSidecars from hot DB", orphanedPayloadLogCtx);
-    }
-
-    if (finalizedPostGloas) {
-      await db.executionPayloadEnvelope.batchDelete(orphanedPayloadRoots);
-      logger.verbose("Deleted non canonical executionPayloadEnvelopes from hot DB", orphanedPayloadLogCtx);
-    }
-  }
-
-  if (orphanedBlocks.length > 0) {
-    if (persistOrphanedBlocks) {
-      // Persist orphaned blocks to disk before deleting them from hot db
-      await Promise.all(
-        orphanedBlocks.map(async (block) => {
-          const blockBytes = await db.block.getBinary(fromHex(block.blockRoot));
-          const blockLogCtx = {slot: block.slot, root: block.blockRoot};
-          if (blockBytes) {
-            await persistOrphanedBlock(block.slot, block.blockRoot, blockBytes, {
-              persistOrphanedBlocksDir: persistOrphanedBlocksDir ?? "orphaned_blocks",
-            });
-            logger.verbose("Persisted orphaned block", {...logCtx, ...blockLogCtx});
-          } else {
-            logger.debug("Tried to persist orphaned block but no block found", {...logCtx, ...blockLogCtx});
-          }
-        })
-      );
-    }
-
-    await db.block.batchDelete(orphanedBlockRoots);
-    logger.verbose("Deleted non canonical blocks from hot DB", {
-      ...logCtx,
-      count: orphanedBlocks.length,
-      slotRange: prettyPrintIndices(orphanedBlocks.map((block) => block.slot).sort((a, b) => a - b)),
-    });
-  }
-
   // Delete expired blobs
   // Keep only `[current_epoch - max(MIN_EPOCHS_FOR_BLOB_SIDECARS_REQUESTS, archiveDataEpochs)]`
   // if archiveDataEpochs set to Infinity do not prune`
@@ -329,6 +272,252 @@ export async function archiveBlocks(
     ...logCtx,
     totalArchived: finalizedCanonicalBlocks.length,
   });
+
+  return {blocks: orphanedBlocks, payloads: orphanedPayloads};
+}
+
+/**
+ * Hot DB data of non-canonical blocks and payloads found by `archiveBlocks()`. Deleted separately with
+ * `deleteOrphanedBlocks()` once fork choice is pruned, so the last persisted fork choice never references a
+ * deleted block.
+ */
+export type OrphanedBlocks = {
+  /** Non-canonical block nodes, whose block is deleted */
+  blocks: ProtoBlock[];
+  /** Non-canonical FULL nodes, whose payload envelope, blobs and data columns are deleted */
+  payloads: ProtoBlock[];
+};
+
+export async function deleteOrphanedBlocks(
+  config: ChainForkConfig,
+  db: IBeaconDb,
+  logger: Logger,
+  orphans: OrphanedBlocks,
+  finalizedCheckpoint: CheckpointWithHex,
+  currentEpoch: Epoch,
+  persistOrphanedBlocks?: boolean,
+  persistOrphanedBlocksDir?: string
+): Promise<void> {
+  const {blocks: orphanedBlocks, payloads: orphanedPayloads} = orphans;
+  const finalizedPostDeneb = finalizedCheckpoint.epoch >= config.DENEB_FORK_EPOCH;
+  const finalizedPostGloas = finalizedCheckpoint.epoch >= config.GLOAS_FORK_EPOCH;
+  const logCtx = {currentEpoch, finalizedEpoch: finalizedCheckpoint.epoch, finalizedRoot: finalizedCheckpoint.rootHex};
+  const orphanedBlockRoots = orphanedBlocks.map((block) => fromHex(block.blockRoot));
+
+  if (orphanedPayloads.length > 0) {
+    const orphanedPayloadRoots = orphanedPayloads.map((block) => fromHex(block.blockRoot));
+    const orphanedPayloadLogCtx = {
+      ...logCtx,
+      count: orphanedPayloads.length,
+      slotRange: prettyPrintIndices(orphanedPayloads.map((block) => block.slot).sort((a, b) => a - b)),
+    };
+
+    const columnItems = orphanedPayloads
+      .filter((block) => config.getForkSeq(block.slot) >= ForkSeq.fulu)
+      .map((block) => ({slot: block.slot, blockRoot: block.blockRoot}));
+    if (columnItems.length > 0) {
+      // Delete sidecars first so their block roots remain available to retry cleanup after a failure or crash.
+      await db.dataColumns.deleteMany(columnItems);
+      logger.verbose("Deleted non canonical data columns of blocks", {
+        ...logCtx,
+        blocks: columnItems.length,
+        slotRange: prettyPrintIndices(columnItems.map(({slot}) => slot).sort((a, b) => a - b)),
+      });
+    }
+
+    if (finalizedPostDeneb) {
+      await db.blobSidecars.batchDelete(orphanedPayloadRoots);
+      logger.verbose("Deleted non canonical blobSidecars from hot DB", orphanedPayloadLogCtx);
+    }
+
+    if (finalizedPostGloas) {
+      await db.executionPayloadEnvelope.batchDelete(orphanedPayloadRoots);
+      logger.verbose("Deleted non canonical executionPayloadEnvelopes from hot DB", orphanedPayloadLogCtx);
+    }
+  }
+
+  if (orphanedBlocks.length > 0) {
+    if (persistOrphanedBlocks) {
+      // Persist orphaned blocks to disk before deleting them from hot db
+      await Promise.all(
+        orphanedBlocks.map(async (block) => {
+          const blockBytes = await db.block.getBinary(fromHex(block.blockRoot));
+          const blockLogCtx = {slot: block.slot, root: block.blockRoot};
+          if (blockBytes) {
+            await persistOrphanedBlock(block.slot, block.blockRoot, blockBytes, {
+              persistOrphanedBlocksDir: persistOrphanedBlocksDir ?? "orphaned_blocks",
+            });
+            logger.verbose("Persisted orphaned block", {...logCtx, ...blockLogCtx});
+          } else {
+            logger.debug("Tried to persist orphaned block but no block found", {...logCtx, ...blockLogCtx});
+          }
+        })
+      );
+    }
+
+    await db.block.batchDelete(orphanedBlockRoots);
+    logger.verbose("Deleted non canonical blocks from hot DB", {
+      ...logCtx,
+      count: orphanedBlocks.length,
+      slotRange: prettyPrintIndices(orphanedBlocks.map((block) => block.slot).sort((a, b) => a - b)),
+    });
+  }
+}
+
+type HotEntry = {slot: Slot; parentRoot: RootHex | null};
+
+/** Hot DB entries unknown to fork choice that were not old enough to sweep yet, kept to avoid re-reading them */
+export type UnknownHotEntries = {
+  blocks: Map<RootHex, HotEntry>;
+  payloadEnvelopes: Map<RootHex, HotEntry>;
+  /** Envelopes of canonical blocks the sweep keeps, not read again */
+  keptPayloadEnvelopes: Set<RootHex>;
+};
+
+/**
+ * Clean up hot DB blocks and payload envelopes that fork choice does not know and that are older than the finalized
+ * block. `deleteOrphanedBlocks()` only sees orphans that are still in fork choice. This catches the rest, such as
+ * blocks written after the last persisted fork choice before a crash, or a cleanup interrupted after pruning.
+ *
+ * Canonical blocks can be in the same state, when their write landed after the archive run that should have migrated
+ * them, or when a restart anchors on a finalized state archived before its blocks. A block is canonical when an
+ * archived block, the finalized block or another canonical block has it as parent. Going from the newest slot down,
+ * canonical blocks are migrated to the archive instead of deleted. Envelopes of canonical blocks are kept, since
+ * whether their payload is canonical is not known here.
+ *
+ * Precondition: hot DB writes of imported blocks have completed.
+ */
+export async function sweepUnknownHotBlocks(
+  config: ChainForkConfig,
+  db: IBeaconDb,
+  forkChoice: IForkChoice,
+  logger: Logger,
+  finalizedBlock: ProtoBlock,
+  currentEpoch: Epoch,
+  unknownHotEntries: UnknownHotEntries,
+  persistOrphanedBlocks?: boolean,
+  persistOrphanedBlocksDir?: string
+): Promise<{migratedBlocks: number; deletedBlocks: number; deletedPayloadEnvelopes: number}> {
+  const finalizedBlockSlot = finalizedBlock.slot;
+
+  const oldBlocks = await findOldUnknownEntries(
+    await db.block.keys(),
+    (rootHex) => forkChoice.hasBlockHexUnsafe(rootHex),
+    (root) => db.block.getBinary(root),
+    (bytes) => ({
+      slot: getSlotFromSignedBeaconBlockSerialized(bytes),
+      parentRoot: toRootHex(getParentRootFromSignedBlock(bytes)),
+    }),
+    unknownHotEntries.blocks,
+    finalizedBlockSlot
+  );
+
+  const canonical: BlockRootSlot[] = [];
+  const orphans: {root: Uint8Array; slot: Slot}[] = [];
+  const canonicalParents = new Set([finalizedBlock.parentRoot]);
+  for (const {root, rootHex, entry} of oldBlocks.sort((a, b) => b.entry.slot - a.entry.slot)) {
+    if (canonicalParents.has(rootHex) || (await db.blockArchive.getSlotByParentRoot(root)) !== null) {
+      canonical.push({slot: entry.slot, root});
+      if (entry.parentRoot !== null) canonicalParents.add(entry.parentRoot);
+    } else {
+      orphans.push({root, slot: entry.slot});
+    }
+  }
+  const canonicalRoots = new Set(canonical.map(({root}) => toRootHex(root)));
+
+  if (canonical.length > 0) {
+    const migratedSlots = await migrateBlocksFromHotToColdDb(db, logger, canonical);
+    await migrateBlobSidecarsFromHotToColdDb(config, db, logger, canonical, currentEpoch);
+    logger.warn("Migrated canonical blocks missed by archiving", {slotRange: prettyPrintIndices(migratedSlots)});
+  }
+
+  const oldPayloads = await findOldUnknownEntries(
+    await db.executionPayloadEnvelope.keys(),
+    (rootHex) => forkChoice.hasPayloadHexUnsafe(rootHex) || unknownHotEntries.keptPayloadEnvelopes.has(rootHex),
+    (root) => db.executionPayloadEnvelope.getBinary(root),
+    (bytes) => ({slot: getSlotFromExecutionPayloadEnvelopeSerialized(bytes), parentRoot: null}),
+    unknownHotEntries.payloadEnvelopes,
+    finalizedBlockSlot
+  );
+  const orphanedPayloads: {root: Uint8Array; slot: Slot}[] = [];
+  for (const {root, rootHex, entry} of oldPayloads) {
+    if (canonicalRoots.has(rootHex) || (await db.blockArchive.getSlotByRoot(root)) !== null) {
+      unknownHotEntries.keptPayloadEnvelopes.add(rootHex);
+      continue;
+    }
+    orphanedPayloads.push({root, slot: entry.slot});
+  }
+
+  const columnItems = [...orphans, ...orphanedPayloads]
+    .filter(({slot}) => config.getForkSeq(slot) >= ForkSeq.fulu)
+    .map(({root, slot}) => ({slot, blockRoot: toRootHex(root)}));
+  // Sidecars first, so a failure leaves the block key behind to retry on the next run
+  if (columnItems.length > 0) await db.dataColumns.deleteMany(columnItems);
+  if (orphanedPayloads.length > 0) {
+    await db.executionPayloadEnvelope.batchDelete(orphanedPayloads.map(({root}) => root));
+  }
+  if (orphans.length > 0) {
+    if (persistOrphanedBlocks) {
+      for (const {root, slot} of orphans) {
+        const bytes = await db.block.getBinary(root);
+        if (bytes) {
+          await persistOrphanedBlock(slot, toRootHex(root), bytes, {
+            persistOrphanedBlocksDir: persistOrphanedBlocksDir ?? "orphaned_blocks",
+          });
+        }
+      }
+    }
+    const roots = orphans.map(({root}) => root);
+    await db.blobSidecars.batchDelete(roots);
+    await db.block.batchDelete(roots);
+  }
+
+  if (orphans.length > 0 || orphanedPayloads.length > 0) {
+    logger.verbose("Swept hot DB entries unknown to fork choice", {
+      finalizedBlockSlot,
+      blocks: orphans.length,
+      blockSlots: prettyPrintIndices(orphans.map(({slot}) => slot).sort((a, b) => a - b)),
+      payloadEnvelopes: orphanedPayloads.length,
+      payloadEnvelopeSlots: prettyPrintIndices(orphanedPayloads.map(({slot}) => slot).sort((a, b) => a - b)),
+    });
+  }
+  return {
+    migratedBlocks: canonical.length,
+    deletedBlocks: orphans.length,
+    deletedPayloadEnvelopes: orphanedPayloads.length,
+  };
+}
+
+/**
+ * Hot DB entries unknown to fork choice with a slot below `finalizedBlockSlot`. Entries not old enough yet are
+ * remembered in `pending`, replacing its previous content, so the next run does not read them again.
+ */
+async function findOldUnknownEntries(
+  roots: Uint8Array[],
+  isKnown: (rootHex: RootHex) => boolean,
+  getBinary: (root: Uint8Array) => Promise<Uint8Array | null>,
+  parse: (bytes: Uint8Array) => {slot: Slot | null; parentRoot: RootHex | null},
+  pending: Map<RootHex, HotEntry>,
+  finalizedBlockSlot: Slot
+): Promise<{root: Uint8Array; rootHex: RootHex; entry: HotEntry}[]> {
+  const old: {root: Uint8Array; rootHex: RootHex; entry: HotEntry}[] = [];
+  const stillPending = new Map<RootHex, HotEntry>();
+  for (const root of roots) {
+    const rootHex = toRootHex(root);
+    if (isKnown(rootHex)) continue;
+    let entry = pending.get(rootHex) ?? null;
+    if (entry === null) {
+      const bytes = await getBinary(root);
+      const parsed = bytes ? parse(bytes) : null;
+      if (parsed === null || parsed.slot === null) continue;
+      entry = {slot: parsed.slot, parentRoot: parsed.parentRoot};
+    }
+    if (entry.slot < finalizedBlockSlot) old.push({root, rootHex, entry});
+    else stillPending.set(rootHex, entry);
+  }
+  pending.clear();
+  for (const [rootHex, entry] of stillPending) pending.set(rootHex, entry);
+  return old;
 }
 
 async function migrateBlocksFromHotToColdDb(db: IBeaconDb, logger: Logger, blocks: BlockRootSlot[]): Promise<Slot[]> {

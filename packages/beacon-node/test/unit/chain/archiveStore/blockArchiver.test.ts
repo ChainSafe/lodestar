@@ -11,6 +11,8 @@ import {
   LateCanonicalBlockReason,
   MAX_PRUNE_DATA_COLUMN_SLOTS_PER_RUN,
   archiveBlocks,
+  deleteOrphanedBlocks,
+  sweepUnknownHotBlocks,
 } from "../../../../src/chain/archiveStore/utils/archiveBlocks.js";
 import {ZERO_HASH_HEX} from "../../../../src/constants/index.js";
 import type {Metrics} from "../../../../src/metrics/metrics.js";
@@ -51,6 +53,77 @@ describe("block archiver task", () => {
     vi.clearAllMocks();
   });
 
+  it("migrates canonical hot blocks missed by archiving and deletes the unknown rest", async () => {
+    const root = (n: number): Uint8Array<ArrayBuffer> => new Uint8Array(32).fill(n);
+    const blockAtSlot = (slot: number, parentRoot: Uint8Array): Uint8Array => {
+      const block = ssz.phase0.SignedBeaconBlock.defaultValue();
+      block.message.slot = slot;
+      block.message.parentRoot = parentRoot;
+      return ssz.phase0.SignedBeaconBlock.serialize(block);
+    };
+    const envelopeAtSlot = (slot: number): Uint8Array => {
+      const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
+      envelope.message.payload.slotNumber = slot;
+      return ssz.gloas.SignedExecutionPayloadEnvelope.serialize(envelope);
+    };
+    // Canonical chain: 5 <- 6 (hot, write landed after its archive run) <- 7 (archived) <- finalized block.
+    // 8 and 9 are orphans, 3 is above the finalized slot, 1 is known to fork choice.
+    const hotBlocks = new Map([
+      [toHexString(root(1)), blockAtSlot(10, root(0))],
+      [toHexString(root(3)), blockAtSlot(40, root(0))],
+      [toHexString(root(5)), blockAtSlot(18, root(4))],
+      [toHexString(root(6)), blockAtSlot(20, root(5))],
+      [toHexString(root(8)), blockAtSlot(19, root(5))],
+      [toHexString(root(9)), blockAtSlot(21, root(8))],
+    ]);
+    const hotEnvelopes = new Map([
+      [toHexString(root(1)), envelopeAtSlot(10)],
+      [toHexString(root(6)), envelopeAtSlot(20)],
+      [toHexString(root(9)), envelopeAtSlot(21)],
+    ]);
+    // Repositories share prototype methods, so stub each instance separately
+    dbStub.block.keys = vi.fn(async () => [...hotBlocks.keys()].map((hex) => fromHexString(hex)));
+    dbStub.block.getBinary = vi.fn(async (key: Uint8Array) => hotBlocks.get(toHexString(key)) ?? null);
+    dbStub.block.batchDelete = vi.fn(async (keys: Uint8Array[]) => {
+      for (const key of keys) hotBlocks.delete(toHexString(key));
+    });
+    dbStub.executionPayloadEnvelope.keys = vi.fn(async () => [...hotEnvelopes.keys()].map((hex) => fromHexString(hex)));
+    dbStub.executionPayloadEnvelope.getBinary = vi.fn(
+      async (key: Uint8Array) => hotEnvelopes.get(toHexString(key)) ?? null
+    );
+    dbStub.blockArchive.getSlotByParentRoot = vi.fn(async (key: Uint8Array) =>
+      toHexString(key) === toHexString(root(6)) ? 22 : null
+    );
+    dbStub.blockArchive.getSlotByRoot = vi.fn(async () => null);
+    vi.spyOn(dbStub.executionPayloadEnvelope, "batchDelete");
+    vi.spyOn(dbStub.blobSidecars, "batchDelete");
+    const known = toHexString(root(1));
+    forkChoiceStub.hasBlockHexUnsafe = vi.fn((blockRoot: string) => blockRoot === known);
+    forkChoiceStub.hasPayloadHexUnsafe = vi.fn((blockRoot: string) => blockRoot === known);
+    const finalizedBlock = generateProtoBlock({slot: 32, parentRoot: toHexString(root(7))});
+    const unknownHotEntries = {blocks: new Map(), payloadEnvelopes: new Map(), keptPayloadEnvelopes: new Set<string>()};
+
+    const swept = await sweepUnknownHotBlocks(
+      defaultConfig,
+      dbStub,
+      forkChoiceStub,
+      logger,
+      finalizedBlock,
+      1,
+      unknownHotEntries
+    );
+
+    expect(swept).toEqual({migratedBlocks: 2, deletedBlocks: 2, deletedPayloadEnvelopes: 1});
+    expect(dbStub.blockArchive.batchPutBinary).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({slot: 18}), expect.objectContaining({slot: 20})])
+    );
+    expect(dbStub.block.batchDelete).toHaveBeenLastCalledWith([root(9), root(8)]);
+    expect(dbStub.executionPayloadEnvelope.batchDelete).toHaveBeenCalledWith([root(9)]);
+    // the block above the finalized slot is remembered instead of read again next run
+    expect([...unknownHotEntries.blocks.keys()]).toEqual([toHexString(root(3))]);
+    expect([...unknownHotEntries.keptPayloadEnvelopes]).toEqual([toHexString(root(6))]);
+  });
+
   it("should archive finalized blocks", async () => {
     const config = defaultConfig;
     const blockBytes = ssz.phase0.SignedBeaconBlock.serialize(ssz.phase0.SignedBeaconBlock.defaultValue());
@@ -70,7 +143,7 @@ describe("block archiver task", () => {
       ancestors: canonicalBlocks,
       nonAncestors: nonCanonicalBlocks,
     });
-    await archiveBlocks(
+    await archiveBlocksAndDeleteOrphans(
       config,
       dbStub,
       forkChoiceStub,
@@ -139,7 +212,7 @@ describe("block archiver task", () => {
       nonAncestors: [],
     });
 
-    await archiveBlocks(
+    await archiveBlocksAndDeleteOrphans(
       config,
       dbStub,
       forkChoiceStub,
@@ -195,7 +268,7 @@ describe("block archiver task", () => {
       nonAncestors: [],
     });
 
-    await archiveBlocks(
+    await archiveBlocksAndDeleteOrphans(
       config,
       dbStub,
       forkChoiceStub,
@@ -279,7 +352,7 @@ describe("block archiver task", () => {
       nonAncestors: nonCanonicalBlocks,
     });
 
-    await archiveBlocks(
+    await archiveBlocksAndDeleteOrphans(
       config,
       dbStub,
       forkChoiceStub,
@@ -355,7 +428,7 @@ describe("block archiver task", () => {
       nonAncestors: [danglingFull],
     });
 
-    await archiveBlocks(
+    await archiveBlocksAndDeleteOrphans(
       config,
       dbStub,
       forkChoiceStub,
@@ -395,7 +468,7 @@ describe("block archiver task", () => {
       nonAncestors: [nonCanonicalEmpty, nonCanonicalFull],
     });
 
-    await archiveBlocks(
+    await archiveBlocksAndDeleteOrphans(
       config,
       dbStub,
       forkChoiceStub,
@@ -423,7 +496,7 @@ describe("block archiver task", () => {
       ancestors: [],
       nonAncestors: [],
     });
-    await archiveBlocks(
+    await archiveBlocksAndDeleteOrphans(
       config,
       dbStub,
       forkChoiceStub,
@@ -453,7 +526,7 @@ describe("block archiver task", () => {
     vi.mocked(dbStub.dataColumns.deleteMany).mockRejectedValueOnce(deleteError);
 
     await expect(
-      archiveBlocks(
+      archiveBlocksAndDeleteOrphans(
         config,
         dbStub,
         forkChoiceStub,
@@ -501,7 +574,7 @@ describe("block archiver task", () => {
       const currentEpoch = 10;
       const verbose = vi.spyOn(logger, LogLevel.verbose);
       vi.mocked(dbStub.dataColumns.pruneBefore).mockResolvedValue(prunedSlots);
-      await archiveBlocks(
+      await archiveBlocksAndDeleteOrphans(
         config,
         dbStub,
         forkChoiceStub,
@@ -587,7 +660,7 @@ describe("block archiver task", () => {
       });
       const {metrics, inc} = getMetricsWithIncSpy();
 
-      await archiveBlocks(
+      await archiveBlocksAndDeleteOrphans(
         defaultConfig,
         dbStub,
         forkChoiceStub,
@@ -612,7 +685,7 @@ describe("block archiver task", () => {
       });
       const {metrics, inc} = getMetricsWithIncSpy();
 
-      await archiveBlocks(
+      await archiveBlocksAndDeleteOrphans(
         defaultConfig,
         dbStub,
         forkChoiceStub,
@@ -628,3 +701,10 @@ describe("block archiver task", () => {
     });
   });
 });
+
+/** Archive, then delete orphans as the archive store does once fork choice is pruned */
+async function archiveBlocksAndDeleteOrphans(...args: Parameters<typeof archiveBlocks>): Promise<void> {
+  const orphans = await archiveBlocks(...args);
+  const [config, db, , , logger, finalizedCheckpoint, currentEpoch] = args;
+  await deleteOrphanedBlocks(config, db, logger, orphans, finalizedCheckpoint, currentEpoch);
+}

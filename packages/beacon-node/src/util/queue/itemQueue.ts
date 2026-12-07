@@ -26,6 +26,8 @@ export class JobItemQueue<Args extends any[], R> {
   private lastYield = 0;
   /** Resolvers waiting for space in the queue */
   private spaceWaiters: (() => void)[] = [];
+  /** Settles with each queued or running job, so `drain()` can wait without consuming job results */
+  private readonly unsettledJobs = new Set<Promise<void>>();
 
   constructor(
     private readonly itemProcessor: (...args: Args) => Promise<R>,
@@ -57,14 +59,14 @@ export class JobItemQueue<Args extends any[], R> {
       this.metrics?.droppedJobs.inc();
       if (this.opts.type === QueueType.LIFO) {
         // In LIFO queues keep the latest job and drop the oldest
-        this.jobs.shift();
+        this.jobs.shift()?.reject(new QueueError({code: QueueErrorCode.QUEUE_MAX_LENGTH}));
       } else {
         // In FIFO queues drop the latest job
         throw new QueueError({code: QueueErrorCode.QUEUE_MAX_LENGTH});
       }
     }
 
-    return new Promise<R>((resolve, reject) => {
+    const result = new Promise<R>((resolve, reject) => {
       this.jobs.push({args, resolve, reject, addedTimeMs: Date.now()});
       if (this.jobs.length === 1 && this.opts.noYieldIfOneItem) {
         void this.runJob();
@@ -72,6 +74,20 @@ export class JobItemQueue<Args extends any[], R> {
         callInNextEventLoop(() => void this.runJob());
       }
     });
+    const onSettled = (): void => {
+      this.unsettledJobs.delete(settled);
+    };
+    const settled = result.then(onSettled, onSettled);
+    this.unsettledJobs.add(settled);
+    return result;
+  }
+
+  /**
+   * Resolves once every job pushed before this call has settled. Jobs pushed afterwards are not
+   * awaited, so a producer that keeps pushing cannot hold this promise open forever.
+   */
+  async drain(): Promise<void> {
+    await Promise.all(Array.from(this.unsettledJobs));
   }
 
   /**
@@ -123,7 +139,9 @@ export class JobItemQueue<Args extends any[], R> {
   }
 
   dropAllJobs = (): void => {
+    const dropped = this.jobs.map((job) => job.reject);
     this.jobs.clear();
+    for (const reject of dropped) reject(new QueueError({code: QueueErrorCode.QUEUE_ABORTED}));
     this.notifySpaceWaiters();
   };
 

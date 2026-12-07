@@ -23,6 +23,9 @@ import {ValidatorMonitor} from "../validatorMonitor.js";
 import {RegenError, RegenErrorCode} from "./errors.js";
 import {IStateRegeneratorInternal, RegenCaller, StateRegenerationOpts} from "./interface.js";
 
+/** Regen replays at most this many epochs of blocks from the closest cached state */
+export const MAX_EPOCH_TO_PROCESS = 5;
+
 export type RegenModules = {
   db: IBeaconDb;
   forkChoice: IForkChoice;
@@ -180,7 +183,6 @@ export class StateRegenerator implements IStateRegeneratorInternal {
     }
 
     const blockCount = blocksToReplay.length;
-    const MAX_EPOCH_TO_PROCESS = 5;
     if (blockCount > MAX_EPOCH_TO_PROCESS * SLOTS_PER_EPOCH) {
       throw new RegenError({
         code: RegenErrorCode.TOO_MANY_BLOCK_PROCESSED,

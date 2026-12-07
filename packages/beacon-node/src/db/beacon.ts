@@ -164,9 +164,9 @@ export class BeaconDb implements IBeaconDb {
     });
   }
 
-  async pruneHotDb(): Promise<void> {
-    // Prune all hot blobs
-    await this.blobSidecars.batchDelete(await this.blobSidecars.keys());
+  async pruneHotDb({keepBlobSidecars = false}: {keepBlobSidecars?: boolean} = {}): Promise<void> {
+    // Without a restored fork choice the unfinalized blocks are synced again, so their blobs are not needed
+    if (!keepBlobSidecars) await this.blobSidecars.batchDelete(await this.blobSidecars.keys());
     // New columns are persisted in flat files, so this bucket only contains legacy hot data.
     await this.deleteBucketData(Bucket.allForks_dataColumnSidecars);
     // Compact even if empty to reclaim tombstones left by previous startups.

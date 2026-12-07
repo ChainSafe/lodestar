@@ -37,6 +37,7 @@ export type ChainArgs = {
   "chain.nHistoricalStatesFileDataStore"?: boolean;
   "chain.nativeStateTransition"?: boolean;
   "chain.nativeForkChoice"?: boolean;
+  "chain.ignorePersistedForkChoice"?: boolean;
   "chain.maxBlockStates"?: number;
   "chain.maxCPStateEpochsInMemory"?: number;
   "chain.maxCPStateEpochsOnDisk"?: number;
@@ -82,6 +83,8 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs): IBeaconNodeOpti
       args["chain.nHistoricalStatesFileDataStore"] ?? defaultOptions.chain.nHistoricalStatesFileDataStore,
     nativeStateTransition: args["chain.nativeStateTransition"] ?? defaultOptions.chain.nativeStateTransition,
     nativeForkChoice: args["chain.nativeForkChoice"] ?? defaultOptions.chain.nativeForkChoice,
+    ignorePersistedForkChoice:
+      args["chain.ignorePersistedForkChoice"] ?? defaultOptions.chain.ignorePersistedForkChoice,
     maxBlockStates: args["chain.maxBlockStates"] ?? defaultOptions.chain.maxBlockStates,
     maxCPStateEpochsInMemory: args["chain.maxCPStateEpochsInMemory"] ?? defaultOptions.chain.maxCPStateEpochsInMemory,
     maxCPStateEpochsOnDisk: args["chain.maxCPStateEpochsOnDisk"] ?? defaultOptions.chain.maxCPStateEpochsOnDisk,
@@ -334,6 +337,14 @@ Will double processing times. Use only for debugging purposes.",
     description: "Use native (Zig) fork choice instead of JS implementation",
     type: "boolean",
     default: defaultOptions.chain.nativeForkChoice,
+    group: "chain",
+  },
+
+  "chain.ignorePersistedForkChoice": {
+    description:
+      "Start from the finalized state instead of resuming from the fork choice persisted on the previous shutdown. Use it to recover from a bad head, e.g. after an EL bug",
+    type: "boolean",
+    default: defaultOptions.chain.ignorePersistedForkChoice,
     group: "chain",
   },
 

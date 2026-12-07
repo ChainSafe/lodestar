@@ -330,6 +330,34 @@ export function createLodestarMetrics(
       }),
     },
 
+    forkChoiceSnapshot: {
+      writeDuration: register.histogram<{reason: string}>({
+        name: "lodestar_fork_choice_snapshot_write_seconds",
+        help: "Time to capture, encode and write a fork choice snapshot in seconds",
+        labelNames: ["reason"],
+        buckets: [0.05, 0.1, 0.5, 1, 5, 20],
+      }),
+      writeErrors: register.counter<{reason: string}>({
+        name: "lodestar_fork_choice_snapshot_write_errors_total",
+        help: "Count of fork choice snapshot writes that failed or were refused",
+        labelNames: ["reason"],
+      }),
+      sizeBytes: register.gauge({
+        name: "lodestar_fork_choice_snapshot_size_bytes",
+        help: "Size of the last written fork choice snapshot file in bytes",
+      }),
+      restoreDuration: register.histogram({
+        name: "lodestar_fork_choice_snapshot_restore_seconds",
+        help: "Time to load and validate a persisted fork choice on startup in seconds",
+        buckets: [0.1, 0.5, 1, 5, 20, 60],
+      }),
+      restoreResult: register.counter<{result: string}>({
+        name: "lodestar_fork_choice_snapshot_restore_total",
+        help: "Count of persisted fork choice restore attempts by result",
+        labelNames: ["result"],
+      }),
+    },
+
     columnReconstructionQueue: {
       length: register.gauge({
         name: "lodestar_column_reconstruction_queue_length",

@@ -3,6 +3,7 @@ import {ChainForkConfig} from "@lodestar/config";
 import {
   ExecutionStatus,
   ForkChoice,
+  ForkChoiceSnapshot,
   ForkChoiceStateGetter,
   ForkChoiceStore,
   IForkChoice,
@@ -102,6 +103,30 @@ export function initializeForkChoice(
         metrics,
         logger
       );
+}
+
+/**
+ * Initialize fork choice from a persisted snapshot, at the slot it was captured. The caller advances it with
+ * `updateTime()` once listeners of its checkpoint events are attached.
+ */
+export function initializeForkChoiceFromSnapshot(
+  config: ChainForkConfig,
+  emitter: ChainEventEmitter,
+  snapshot: ForkChoiceSnapshot,
+  opts: ForkChoiceOpts,
+  justifiedBalancesGetter: JustifiedBalancesGetter,
+  stateGetter: ForkChoiceStateGetter,
+  metrics: Metrics | null,
+  logger?: Logger
+): ForkChoice {
+  const store = ForkChoiceStore.fromSnapshot(snapshot, justifiedBalancesGetter, stateGetter, {
+    onJustified: (cp) => emitter.emit(ChainEvent.forkChoiceJustified, cp),
+    onFinalized: (cp) => emitter.emit(ChainEvent.forkChoiceFinalized, cp),
+    onFastConfirmation: ({block, slot, currentSlot}) =>
+      emitter.emit(routes.events.EventType.fastConfirmation, {block, slot, currentSlot}),
+    onPtcQuorum: (data) => emitter.emit(ChainEvent.forkChoicePtcQuorum, data),
+  });
+  return ForkChoice.fromSnapshot(config, store, snapshot, metrics, opts, logger);
 }
 
 /**

@@ -42,6 +42,7 @@ import {BuilderCircuitBreaker} from "./builderCircuitBreaker.js";
 import {ColumnReconstructionTracker} from "./ColumnReconstructionTracker.js";
 import {ChainEventEmitter} from "./emitter.js";
 import {ForkchoiceCaller} from "./forkChoice/index.js";
+import {PersistForkChoiceReason} from "./forkChoice/persistForkChoice.js";
 import {ForkChoiceExecutionEngine} from "./forkChoiceExecutionEngine.js";
 import {GetBlobsTracker} from "./GetBlobsTracker.js";
 import {LightClientServer} from "./lightClient/index.js";
@@ -182,6 +183,19 @@ export interface IBeaconChain {
   loadFromDisk(): Promise<void>;
   /** Persist in-memory data to the DB. Call at least once before stopping the process */
   persistToDisk(): Promise<void>;
+  /**
+   * Wait for hot DB writes of blocks and payload envelopes pushed so far. Bounded because a column write can wait
+   * for data availability. Returns false on timeout.
+   */
+  drainUnfinalizedWrites(): Promise<boolean>;
+  /** Write a fork choice snapshot for the next restart, errors are logged and not thrown */
+  persistForkChoice(reason: PersistForkChoiceReason, skipIfBusy?: boolean): Promise<void>;
+  /**
+   * Set once a block or payload envelope imported to fork choice failed to reach the hot DB, or the writes could not
+   * be drained on shutdown. A persisted fork choice must never reference data that is not durable, so persistence
+   * stops for this run.
+   */
+  hotDbWritePoisoned: boolean;
 
   validatorSeenAtEpoch(index: ValidatorIndex, epoch: Epoch): boolean;
 

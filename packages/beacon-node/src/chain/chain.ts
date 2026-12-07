@@ -7,6 +7,7 @@ import {
   AncestorStatus,
   CheckpointWithHex,
   EpochDifference,
+  ForkChoice,
   ForkChoiceError,
   ForkChoiceErrorCode,
   ForkChoiceStateGetter,
@@ -14,6 +15,8 @@ import {
   PayloadStatus,
   ProtoBlock,
   UpdateHeadOpt,
+  getFinalizedExecutionBlockHash,
+  getSafeExecutionBlockHash,
 } from "@lodestar/fork-choice";
 import {LoggerNode} from "@lodestar/logger/node";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
@@ -23,6 +26,7 @@ import {
   type ForkPostGloas,
   GENESIS_SLOT,
   SLOTS_PER_EPOCH,
+  ZERO_HASH_HEX,
   isForkPostFulu,
   isForkPostGloas,
 } from "@lodestar/params";
@@ -61,7 +65,16 @@ import {
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
-import {Logger, fromHex, gweiToWei, isErrorAborted, pruneSetToMax, sleep, toRootHex} from "@lodestar/utils";
+import {
+  Logger,
+  fromHex,
+  gweiToWei,
+  isErrorAborted,
+  pruneSetToMax,
+  sleep,
+  toRootHex,
+  withTimeout,
+} from "@lodestar/utils";
 import {ProcessShutdownCallback} from "@lodestar/validator";
 import {GENESIS_EPOCH, HALF_SLOT_BPS, ZERO_HASH} from "../constants/index.js";
 import {IBeaconDb} from "../db/index.js";
@@ -95,7 +108,10 @@ import {BlsMultiThreadWorkerPool, BlsSingleThreadVerifier, IBlsVerifier} from ".
 import {BuilderCircuitBreaker} from "./builderCircuitBreaker.js";
 import {ColumnReconstructionTracker, RECONSTRUCTED_COLUMNS_WAIT_BPS} from "./ColumnReconstructionTracker.js";
 import {ChainEvent, ChainEventEmitter, ReorgEventData} from "./emitter.js";
-import {ForkchoiceCaller, initializeForkChoice} from "./forkChoice/index.js";
+import {ForkchoiceCaller, initializeForkChoice, initializeForkChoiceFromSnapshot} from "./forkChoice/index.js";
+import {RestoredForkChoice} from "./forkChoice/loadPersistedForkChoice.js";
+import {ForkChoicePersister, PersistForkChoiceReason} from "./forkChoice/persistForkChoice.js";
+import {ForkChoiceSnapshotStore} from "./forkChoice/snapshotStore.js";
 import {ForkChoiceExecutionEngine} from "./forkChoiceExecutionEngine.js";
 import {GetBlobsTracker} from "./GetBlobsTracker.js";
 import {CommonBlockBody, FindHeadFnName, IBeaconChain, ProposerPreparationData, StateGetOpts} from "./interface.js";
@@ -164,6 +180,16 @@ const DEFAULT_MAX_CACHED_PRODUCED_RESULTS = 4;
 const DEFAULT_MAX_PENDING_UNFINALIZED_BLOCK_WRITES = 16;
 
 /**
+ * Upper bound for flushing pending hot DB writes. Above BLOB_AVAILABILITY_TIMEOUT so a column write that is still
+ * waiting for data can finish.
+ */
+const DRAIN_UNFINALIZED_WRITES_TIMEOUT_MS = 15_000;
+
+/** Epochs without finality before fork choice is also persisted periodically, and how often */
+const NON_FINALITY_PERSIST_MIN_EPOCHS = 2;
+const NON_FINALITY_PERSIST_EVERY_EPOCHS = 4;
+
+/**
  * The maximum number of pending unfinalized payload envelope writes to the database before backpressure is applied.
  * Payload envelope write queue entries hold references to payload inputs (including columns),
  * keeping them in memory. Keep moderate to avoid OOM during sync.
@@ -197,6 +223,12 @@ export class BeaconChain implements IBeaconChain {
   readonly archiveStore: ArchiveStore;
   readonly unfinalizedBlockWrites: JobItemQueue<[IBlockInput], void>;
   readonly unfinalizedPayloadEnvelopeWrites: JobItemQueue<[PayloadEnvelopeInput], void>;
+  hotDbWritePoisoned = false;
+  /** Head epoch of the last forkchoiceUpdated sent while catching up through range sync */
+  lastCatchUpFcuEpoch: Epoch | null = null;
+  private readonly forkChoiceSnapshotStore: ForkChoiceSnapshotStore;
+  private readonly forkChoicePersister: ForkChoicePersister;
+  private readonly isForkChoiceRestored: boolean;
 
   // Ops pool
   readonly attestationPool: AttestationPool;
@@ -299,6 +331,7 @@ export class BeaconChain implements IBeaconChain {
       executionEngine,
       executionBuilder,
       builderApiClientOpts,
+      restoredForkChoice,
     }: {
       privateKey: PrivateKey;
       config: BeaconConfig;
@@ -319,6 +352,8 @@ export class BeaconChain implements IBeaconChain {
       executionEngine: IExecutionEngine;
       executionBuilder?: IExecutionBuilder;
       builderApiClientOpts?: BuilderApiClientOpts;
+      /** Fork choice persisted by the previous run, validated against the DB and the anchor state */
+      restoredForkChoice?: RestoredForkChoice | null;
     }
   ) {
     this.opts = opts;
@@ -433,18 +468,45 @@ export class BeaconChain implements IBeaconChain {
       return null;
     };
 
-    const forkChoice = initializeForkChoice(
-      config,
-      emitter,
-      clock.currentSlot,
-      anchorState,
-      isAnchorStateFinalized,
-      opts,
-      this.justifiedBalancesGetter.bind(this),
-      forkChoiceStateGetter,
+    const seedState = restoredForkChoice?.seedState;
+    if (seedState) {
+      blockStateCache.add(seedState);
+      blockStateCache.setHeadState(seedState);
+      checkpointStateCache.add(seedState.computeAnchorCheckpoint().checkpoint, seedState);
+    }
+
+    const forkChoice = restoredForkChoice
+      ? initializeForkChoiceFromSnapshot(
+          config,
+          emitter,
+          restoredForkChoice.snapshot,
+          opts,
+          this.justifiedBalancesGetter.bind(this),
+          forkChoiceStateGetter,
+          metrics,
+          logger
+        )
+      : initializeForkChoice(
+          config,
+          emitter,
+          clock.currentSlot,
+          anchorState,
+          isAnchorStateFinalized,
+          opts,
+          this.justifiedBalancesGetter.bind(this),
+          forkChoiceStateGetter,
+          metrics,
+          logger
+        );
+    this.isForkChoiceRestored = restoredForkChoice != null;
+    this.forkChoiceSnapshotStore = new ForkChoiceSnapshotStore(dataDir);
+    this.forkChoicePersister = new ForkChoicePersister({
+      store: this.forkChoiceSnapshotStore,
+      checkpointStateCache,
+      genesisValidatorsRoot: anchorState.genesisValidatorsRoot,
+      logger,
       metrics,
-      logger
-    );
+    });
 
     const regen = new QueuedStateRegenerator({
       config,
@@ -587,6 +649,32 @@ export class BeaconChain implements IBeaconChain {
 
   async init(): Promise<void> {
     await this.archiveStore.init();
+    await this.regen.init();
+    if (this.isForkChoiceRestored) {
+      // Rebuild the head state from the seed or anchor state with hot DB blocks before anything reads it
+      let head = this.forkChoice.getHead();
+      try {
+        // Ticking slot by slot expires the proposer boost and pulls up checkpoints at epoch boundaries as if live.
+        // Fast confirmation would recompute the head on every slot of the downtime, sync resumes it once synced.
+        this.forkChoice.pauseFastConfirmation();
+        this.forkChoice.updateTime(this.clock.currentSlot);
+        head = this.forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead}).head;
+        if (this.regen.getClosestHeadState(head) === null) {
+          const headState = await this.regen.getState(head.stateRoot, RegenCaller.restoreForkChoice);
+          this.regen.updateHeadState(head, headState);
+        }
+        this.notifyHeadToExecutionEngine(head);
+      } catch (e) {
+        // Without this the same snapshot would be restored and fail on every start
+        await this.forkChoiceSnapshotStore.quarantine();
+        this.logger.error(
+          "Failed to resume the restored fork choice, the next start uses the finalized state",
+          {slot: head.slot, root: head.blockRoot},
+          e as Error
+        );
+        throw e;
+      }
+    }
     await this.loadFromDisk();
   }
 
@@ -594,9 +682,7 @@ export class BeaconChain implements IBeaconChain {
     await this.archiveStore.close();
     await this.bls.close();
 
-    // Since we don't persist unfinalized fork-choice,
-    // we can abort any ongoing unfinalized block writes.
-    // TODO: persist fork choice to disk and allow unfinalized block writes to complete.
+    // Writes still pending here were not drained by persistToDisk() in time
     this.unfinalizedBlockWrites.dropAllJobs();
     this.unfinalizedPayloadEnvelopeWrites.dropAllJobs();
 
@@ -646,16 +732,77 @@ export class BeaconChain implements IBeaconChain {
 
   /** Populate in-memory caches with persisted data. Call at least once on startup */
   async loadFromDisk(): Promise<void> {
-    await this.regen.init();
     await this.opPool.fromPersisted(this.db, this.getHeadState(), this.bls, this.clock.currentSlot);
     await this.proposerPreferencesPool.fromPersisted(this.db, this.clock.currentSlot);
   }
 
   /** Persist in-memory data to the DB. Call at least once before stopping the process */
   async persistToDisk(): Promise<void> {
+    if (!(await this.drainUnfinalizedWrites())) this.hotDbWritePoisoned = true;
     await this.archiveStore.persistToDisk();
+    await this.persistForkChoice(PersistForkChoiceReason.shutdown);
     await this.opPool.toPersisted(this.db);
     await this.proposerPreferencesPool.toPersisted(this.db);
+  }
+
+  /** Point the EL at the head without waiting for the next imported block */
+  private notifyHeadToExecutionEngine(head: ProtoBlock): void {
+    const headBlockHash = head.executionPayloadBlockHash;
+    if (this.opts.disableImportExecutionFcU || headBlockHash === null || headBlockHash === ZERO_HASH_HEX) return;
+    const finalizedBlockHash = getFinalizedExecutionBlockHash(this.forkChoice);
+    this.executionEngine
+      .notifyForkchoiceUpdate(
+        this.config.getForkName(head.slot),
+        head.blockRoot,
+        headBlockHash,
+        getSafeExecutionBlockHash(this.forkChoice, this.logger),
+        finalizedBlockHash
+      )
+      .catch((e) => {
+        this.logger.warn("Error notifying the head to the execution engine", {headBlockHash}, e as Error);
+      });
+  }
+
+  async persistForkChoice(reason: PersistForkChoiceReason, skipIfBusy = false): Promise<void> {
+    // The native fork choice has no snapshot support yet
+    if (!(this.forkChoice instanceof ForkChoice)) return;
+    if (this.hotDbWritePoisoned) {
+      this.metrics?.forkChoiceSnapshot.writeErrors.inc({reason});
+      this.logger.warn("Not persisting fork choice after a failed hot DB write", {reason});
+      return;
+    }
+    try {
+      const written = await this.forkChoicePersister.persist(
+        this.forkChoice,
+        reason,
+        async () => (await this.drainUnfinalizedWrites()) && !this.hotDbWritePoisoned,
+        skipIfBusy
+      );
+      if (!written) this.logger.debug("Skipped persisting fork choice", {reason, skipIfBusy});
+    } catch (e) {
+      this.metrics?.forkChoiceSnapshot.writeErrors.inc({reason});
+      this.logger.error("Error persisting fork choice", {reason}, e as Error);
+    }
+  }
+
+  async drainUnfinalizedWrites(): Promise<boolean> {
+    try {
+      await withTimeout(
+        () => Promise.all([this.unfinalizedBlockWrites.drain(), this.unfinalizedPayloadEnvelopeWrites.drain()]),
+        DRAIN_UNFINALIZED_WRITES_TIMEOUT_MS
+      );
+      return true;
+    } catch (e) {
+      this.logger.warn(
+        "Timed out draining unfinalized hot DB writes",
+        {
+          pendingBlocks: this.unfinalizedBlockWrites.jobLen,
+          pendingPayloadEnvelopes: this.unfinalizedPayloadEnvelopeWrites.jobLen,
+        },
+        e as Error
+      );
+      return false;
+    }
   }
 
   getHeadState(): IBeaconStateView {
@@ -1996,6 +2143,18 @@ export class BeaconChain implements IBeaconChain {
     this.seenAggregatedAttestations.prune(epoch);
     this.seenBlockAttesters.prune(epoch);
     this.beaconProposerCache.prune(epoch);
+
+    // Range sync sends one fcU per head epoch while catching up, the blocks after it in that epoch reach the EL here
+    if (this.lastCatchUpFcuEpoch !== null) {
+      this.lastCatchUpFcuEpoch = null;
+      this.notifyHeadToExecutionEngine(this.forkChoice.getHead());
+    }
+
+    // Finalization persists fork choice on its own, without it the crash window would grow with non-finality
+    const finalizedEpoch = this.forkChoice.getFinalizedCheckpoint().epoch;
+    if (epoch - finalizedEpoch > NON_FINALITY_PERSIST_MIN_EPOCHS && epoch % NON_FINALITY_PERSIST_EVERY_EPOCHS === 0) {
+      void this.persistForkChoice(PersistForkChoiceReason.nonFinality, true);
+    }
   }
 
   protected onNewHead(head: ProtoBlock): void {

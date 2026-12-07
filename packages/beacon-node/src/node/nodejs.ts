@@ -24,6 +24,8 @@ import {defer, sleep, toRootHex} from "@lodestar/utils";
 import {ProcessShutdownCallback} from "@lodestar/validator";
 import {BeaconRestApiServer, getApi} from "../api/index.js";
 import {getDataColumnSidecarsMinEpoch} from "../chain/archiveStore/utils/archiveBlocks.js";
+import {loadPersistedForkChoice} from "../chain/forkChoice/loadPersistedForkChoice.js";
+import {ForkChoiceSnapshotStore} from "../chain/forkChoice/snapshotStore.js";
 import {BeaconChain, IBeaconChain, initBeaconMetrics} from "../chain/index.js";
 import {ValidatorMonitor, createValidatorMonitor} from "../chain/validatorMonitor.js";
 import {IBeaconDb} from "../db/index.js";
@@ -232,9 +234,22 @@ export class BeaconNode {
 
     await db.init();
 
+    const restoredForkChoice =
+      opts.chain.ignorePersistedForkChoice || opts.chain.nativeForkChoice
+        ? null
+        : await loadPersistedForkChoice({
+            config,
+            store: new ForkChoiceSnapshotStore(dataDir),
+            db,
+            anchorState,
+            currentSlot: clock.currentSlot,
+            logger: logger.child({module: LoggerModule.chain}),
+            metrics,
+          });
+
     // Prune hot db repos
     // TODO: Should this call be awaited?
-    await db.pruneHotDb();
+    await db.pruneHotDb({keepBlobSidecars: restoredForkChoice !== null});
 
     // Delete deprecated eth1 data to free up disk space for users
     logger.debug("Deleting deprecated eth1 data from database");
@@ -296,6 +311,7 @@ export class BeaconNode {
       executionBuilder: opts.executionBuilder.enabled
         ? initializeExecutionBuilder(opts.executionBuilder, config, metrics, logger)
         : undefined,
+      restoredForkChoice,
       builderApiClientOpts: {
         timeout: opts.executionBuilder.timeout,
         bidDeadline: opts.executionBuilder.bidDeadline,
