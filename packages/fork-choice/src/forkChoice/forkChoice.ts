@@ -423,24 +423,6 @@ export class ForkChoice implements IForkChoice {
     return this.protoArray.shouldExtendPayload(blockRoot, this.proposerBoostRoot);
   }
 
-  /** Inclusion list verdict for the payload of `blockRoot`, as reported by the execution engine */
-  recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean): boolean {
-    const changed = this.protoArray.recordPayloadInclusionListSatisfaction(blockRoot, satisfied);
-    if (changed && !satisfied) {
-      this.metrics?.forkChoice.unsatisfiedInclusionListBlocks.inc();
-      this.logger?.verbose("Payload does not satisfy the inclusion list constraints, not extending it", {blockRoot});
-    }
-    return changed;
-  }
-
-  isPayloadInclusionListSatisfied(blockRoot: RootHex): boolean {
-    return this.protoArray.isPayloadInclusionListSatisfied(blockRoot);
-  }
-
-  getPayloadInclusionListSatisfaction(blockRoot: RootHex): boolean | null {
-    return this.protoArray.getPayloadInclusionListSatisfaction(blockRoot);
-  }
-
   /** Spec: should_build_on_full(store, head, slot) */
   shouldBuildOnFull(head: ProtoBlock, slot: Slot): boolean {
     return this.protoArray.shouldBuildOnFull(head, slot);
@@ -1734,7 +1716,7 @@ export class ForkChoice implements IForkChoice {
    * Return true if the block is "weak" ie. its weight is below REORG_HEAD_WEIGHT_THRESHOLD of the
    * total attester weight per slot.
    *
-   * https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.11/specs/phase0/fork-choice.md#is_head_weak
+   * https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/fork-choice.md#is_head_weak
    * https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.11/specs/gloas/fork-choice.md#modified-is_head_weak
    */
   private isHeadWeak(blockRoot: RootHex): boolean {
@@ -1752,10 +1734,6 @@ export class ForkChoice implements IForkChoice {
       slotsPerEpoch: SLOTS_PER_EPOCH,
       committeePercent: this.config.REORG_HEAD_WEIGHT_THRESHOLD,
     });
-
-    if (!isForkPostGloas(this.config.getForkName(node.slot))) {
-      return node.weight < reorgThreshold;
-    }
 
     let headWeight = node.attestationScore;
 
@@ -1797,7 +1775,7 @@ export class ForkChoice implements IForkChoice {
    * Return true if the parent block is "strong" ie. its weight exceeds REORG_PARENT_WEIGHT_THRESHOLD
    * of the total attester weight per slot.
    *
-   * https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.12/specs/phase0/fork-choice.md#is_parent_strong
+   * https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/fork-choice.md#is_parent_strong
    * https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.12/specs/gloas/fork-choice.md#modified-is_parent_strong
    */
   private isParentStrong(parentRoot: RootHex): boolean {
@@ -1812,9 +1790,7 @@ export class ForkChoice implements IForkChoice {
       committeePercent: this.config.REORG_PARENT_WEIGHT_THRESHOLD,
     });
 
-    // pre-gloas uses get_weight() (boost-inclusive), gloas uses get_attestation_score() (boost-excluded)
-    const parentWeight = isForkPostGloas(this.config.getForkName(node.slot)) ? node.attestationScore : node.weight;
-    return parentWeight > parentThreshold;
+    return node.attestationScore > parentThreshold;
   }
 
   /**

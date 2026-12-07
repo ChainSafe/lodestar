@@ -99,7 +99,7 @@ Note that to run `test:e2e`, first ensure that the environment is correctly setu
 ./scripts/run_e2e_env.sh start
 ```
 
-Similarly, run `pnpm download-spec-tests` before running `pnpm test:spec`.
+Similarly, run `zig build run:download_spec_tests` before running `pnpm test:spec`.
 
 Contributing to tests:
 
@@ -152,6 +152,11 @@ zig build test:spec_tests -Dpreset=mainnet
 
 The spec test version is pinned in `build.zig.zon`. To run the full Zig test suite,
 use `zig build test`.
+
+The downloads are several GB. Set `LODESTAR_TEST_DATA_DIR` to a directory outside the
+checkout to share one copy between checkouts. Spec tests go to
+`<dir>/spec_tests` and era files to `<dir>/era`, and both the Zig and TypeScript tests
+read them from there. Set it for the download, `run:write_*` and test commands alike.
 
 ### Native Bindings
 

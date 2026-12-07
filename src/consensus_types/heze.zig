@@ -126,48 +126,8 @@ pub const PayloadAttestations = gloas.PayloadAttestations;
 pub const DataColumn = gloas.DataColumn;
 pub const KZGProofs = gloas.KZGProofs;
 pub const PayloadTimelinessCommitteeWindow = gloas.PayloadTimelinessCommitteeWindow;
-
-pub const InclusionListCommittee = ssz.FixedVectorType(p.ValidatorIndex, preset.INCLUSION_LIST_COMMITTEE_SIZE, .{});
-pub const InclusionListBits = ssz.BitVectorType(preset.INCLUSION_LIST_COMMITTEE_SIZE);
-
-pub const InclusionList = ssz.VariableContainerType(struct {
-    slot: p.Slot,
-    validator_index: p.ValidatorIndex,
-    dependent_root: p.Root,
-    transactions: Transactions,
-});
-
-pub const SignedInclusionList = ssz.VariableContainerType(struct {
-    message: InclusionList,
-    signature: p.BLSSignature,
-});
-
-pub const InclusionListsByIndicesRequest = ssz.FixedContainerType(struct {
-    slot: p.Slot,
-    dependent_root: p.Root,
-    indices: InclusionListBits,
-});
-
-pub const ExecutionPayloadBid = ssz.VariableProgressiveContainerType(struct {
-    parent_block_hash: p.Bytes32,
-    parent_block_root: p.Root,
-    block_hash: p.Bytes32,
-    prev_randao: p.Bytes32,
-    fee_recipient: p.ExecutionAddress,
-    gas_limit: p.Uint64,
-    builder_index: BuilderIndex,
-    slot: p.Slot,
-    value: p.Uint64,
-    execution_payment: p.Uint64,
-    blob_kzg_commitments: BlobKzgCommitments,
-    execution_requests_root: p.Root,
-    inclusion_list_bits: InclusionListBits,
-}, &@as([13]u1, @splat(1)));
-
-pub const SignedExecutionPayloadBid = ssz.VariableContainerType(struct {
-    message: ExecutionPayloadBid,
-    signature: p.BLSSignature,
-});
+pub const ExecutionPayloadBid = gloas.ExecutionPayloadBid;
+pub const SignedExecutionPayloadBid = gloas.SignedExecutionPayloadBid;
 
 pub const BeaconBlockBody = ssz.VariableProgressiveContainerType(struct {
     randao_reveal: p.BLSSignature,

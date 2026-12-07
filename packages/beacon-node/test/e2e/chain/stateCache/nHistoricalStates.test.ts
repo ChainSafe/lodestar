@@ -302,7 +302,7 @@ describe("regen/reload states with n-historical states configuration", () => {
         params: testParams,
         options: {
           sync: {isSingleNode: true},
-          network: {allowPublishToZeroPeers: true, mdns: true, useWorker: false},
+          network: {allowPublishToZeroPeers: true, mdns: true},
           // by default, maxCPStateEpochsInMemory is 3 so that it does not have to persist/reload checkpoint states
           chain: {
             blsVerifyAllMainThread: true,
@@ -323,7 +323,7 @@ describe("regen/reload states with n-historical states configuration", () => {
         params: testParams,
         options: {
           api: {rest: {enabled: false}},
-          network: {mdns: true, useWorker: false},
+          network: {mdns: true},
           // configure this node to be reloaded via maxBlockStates, maxCPStateEpochsInMemory options
           chain: {
             blsVerifyAllMainThread: true,
