@@ -42,7 +42,8 @@ export const gossipValidation: {
   /**
    * Publishes the fork choice blocks (32-byte roots, parent roots and target roots, slots, and the
    * state of each block's FULL payload variant: 0 absent, 1 valid, 2 syncing, 3 invalid) with the
-   * shufflings of `headState`. Only the first caller's environment may publish.
+   * shufflings of `headState` and those `cacheShufflings` kept, dropping kept ones before the
+   * previous epoch of `headState`. Only the first caller's environment may publish.
    * `maxSkipSlots` below zero disables that check.
    */
   publish(
@@ -55,6 +56,11 @@ export const gossipValidation: {
     finalizedSlot: number,
     maxSkipSlots: number
   ): void;
+  /**
+   * Keeps the shufflings of `state` so later snapshots validate votes for blocks on its chain.
+   * Publisher only. Returns whether any was new.
+   */
+  cacheShufflings(state: BeaconStateView): boolean;
   /** Drops the snapshot; validation falls back until the next publish. */
   clear(): void;
   /**

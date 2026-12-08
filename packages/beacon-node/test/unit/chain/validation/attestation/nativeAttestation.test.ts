@@ -7,6 +7,7 @@ import {
   nativeAttestationCode,
 } from "@lodestar/native/gossip-validation";
 import {ForkName} from "@lodestar/params";
+import {IBeaconStateView, NativeBeaconStateView} from "@lodestar/state-transition";
 import {AttestationError, AttestationErrorCode, GossipAction} from "../../../../../src/chain/errors/index.js";
 import {IBeaconChain} from "../../../../../src/chain/index.js";
 import {SeenAttesters} from "../../../../../src/chain/seenCache/seenAttesters.js";
@@ -25,6 +26,7 @@ vi.mock("@lodestar/native/gossip-validation", async (importOriginal) => {
     ...original,
     gossipValidation: {
       publish: vi.fn(),
+      cacheShufflings: vi.fn(() => true),
       clear: vi.fn(),
       validateAttestations: vi.fn(),
       advanceSeen: vi.fn(),
@@ -94,6 +96,7 @@ describe("NativeAttestationValidator", () => {
       seenAttesters: new SeenAttesters(),
       opts: {minSameMessageSignatureSetsToBatch: 2},
       getHeadState: () => ({}),
+      shufflingCache: {setStateListener: vi.fn()},
       forkChoice: {
         getAllNodes: () => [],
         getFinalizedBlock: () => ({slot: 0}),
@@ -172,6 +175,38 @@ describe("NativeAttestationValidator", () => {
       AttestationErrorCode.UNKNOWN_OR_PREFINALIZED_BEACON_BLOCK_ROOT,
       AttestationErrorCode.FUTURE_SLOT,
     ]);
+  });
+
+  it("keeps the shufflings of native states the shuffling cache processes until closed", async () => {
+    const setStateListener = vi.mocked(chain.shufflingCache.setStateListener);
+    const listener = setStateListener.mock.calls[0][0];
+    if (listener === null) throw Error("no state listener");
+    const binding = {};
+    const nativeState = Object.assign(Object.create(NativeBeaconStateView.prototype), {binding}) as IBeaconStateView;
+    const nextTick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+    // The mocked head state is not native, so each publish clears the snapshot.
+    const publishes = vi.mocked(gossipValidation.clear);
+    await nextTick();
+    publishes.mockClear();
+
+    listener({} as IBeaconStateView);
+    expect(gossipValidation.cacheShufflings).not.toHaveBeenCalled();
+    vi.mocked(gossipValidation.cacheShufflings).mockReturnValueOnce(false);
+    listener(nativeState);
+    await nextTick();
+    expect(publishes).not.toHaveBeenCalled();
+    listener(nativeState);
+    expect(gossipValidation.cacheShufflings).toHaveBeenCalledWith(binding);
+    await nextTick();
+    expect(publishes).toHaveBeenCalledOnce();
+
+    vi.mocked(gossipValidation.cacheShufflings).mockImplementationOnce(() => {
+      throw Error("released");
+    });
+    expect(() => listener(nativeState)).not.toThrow();
+
+    validator.close();
+    expect(setStateListener).toHaveBeenLastCalledWith(null);
   });
 
   it("uses the TypeScript path when native validation fails or the fork is unsupported", async () => {

@@ -1,5 +1,5 @@
 //! Native gossip attestation validation. The environment that owns fork choice publishes a
-//! snapshot of fork choice and the head state's shufflings after each head change;
+//! snapshot of fork choice and the shufflings it caches after each head change;
 //! `validateAttestations` checks one batch on the libuv pool against the latest snapshot.
 //! Only that environment may publish or clear; any environment may validate.
 
@@ -20,7 +20,8 @@ const message_len = attestation.single_attestation_len;
 const max_batch = 1024;
 
 /// Publishes the fork choice blocks (32-byte roots, parent roots and target roots, slots, and
-/// the `Projection.FullPayload` of each) and the shufflings of `head_state`. `max_skip_slots`
+/// the `Projection.FullPayload` of each) with the shufflings of `head_state` and the ones
+/// `cacheShufflings` kept, dropping kept ones before the head's previous epoch. `max_skip_slots`
 /// below zero disables that check.
 pub fn publish(
     head_state: js.Value,
@@ -56,6 +57,15 @@ pub fn publish(
         .full_payload = std.enums.fromInt(Projection.FullPayload, full_payloads[i]) orelse return error.InvalidFullPayload,
     };
     try state.publishSnapshot(view, blocks, finalized_slot, if (max_skip_slots < 0) null else @intCast(max_skip_slots));
+}
+
+/// Keeps the shufflings of `state`, so later snapshots validate votes for blocks on its chain.
+/// Returns whether any was new.
+pub fn cacheShufflings(state_arg: js.Value) !js.Boolean {
+    try state.requireOwner();
+    const raw = state_arg.toValue();
+    const view = try js.convertArg(*BeaconStateView, AddonIdentity, raw.value, raw.env);
+    return js.Boolean.from(try state.cacheShufflings(view));
 }
 
 /// Drops the snapshot; validation falls back until the next publish.

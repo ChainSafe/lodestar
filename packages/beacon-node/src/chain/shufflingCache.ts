@@ -64,6 +64,7 @@ export class ShufflingCache {
   );
 
   private readonly maxEpochs: number;
+  private stateListener: ((state: IBeaconStateView) => void) | null = null;
 
   constructor(
     readonly metrics: Metrics | null = null,
@@ -170,6 +171,11 @@ export class ShufflingCache {
     return cacheItem !== undefined && isShufflingCacheItem(cacheItem);
   }
 
+  /** Receives every state `processState` gets, after its shufflings are cached. */
+  setStateListener(listener: ((state: IBeaconStateView) => void) | null): void {
+    this.stateListener = listener;
+  }
+
   /**
    * Process a state to extract and cache all shufflings (previous, current, next).
    * Uses the stored decision roots from epochCtx.
@@ -189,6 +195,8 @@ export class ShufflingCache {
     if (!this.has(currentEpoch + 1, state.nextDecisionRoot)) {
       this.set(state.getNextShuffling(), state.nextDecisionRoot);
     }
+
+    this.stateListener?.(state);
   }
 
   /**

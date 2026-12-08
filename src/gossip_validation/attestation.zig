@@ -1,6 +1,6 @@
 //! Gossip validation of `SingleAttestation`s from electra on that share one `AttestationData`,
 //! for threads other than the one that owns fork choice. Reads a published fork choice
-//! `Projection`, the head state's shufflings and the shared `PubkeyCache`.
+//! `Projection`, the shufflings published with it and the shared `PubkeyCache`.
 //!
 //! Mirrors `validateAttestationNoSignatureCheck` and `validateGossipAttestationsSameAttData`:
 //! the same checks in the same order with the same outcomes. A message whose outcome needs

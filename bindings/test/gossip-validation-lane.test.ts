@@ -97,6 +97,12 @@ describe("native validation lane", () => {
     expect(gossipQueues.pollCompleted(id)).toEqual([]);
   });
 
+  it("keeps the shufflings of a state once", () => {
+    const view = state as Parameters<typeof gossipValidation.cacheShufflings>[0];
+    expect(gossipValidation.cacheShufflings(view)).toBe(true);
+    expect(gossipValidation.cacheShufflings(view)).toBe(false);
+  });
+
   it("shares seen attesters with the host", () => {
     gossipValidation.advanceSeen(10);
     expect(gossipValidation.isSeen(10, 7)).toBe(false);

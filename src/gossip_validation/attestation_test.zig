@@ -271,6 +271,35 @@ test "a vote whose shuffling the snapshot lacks goes to the fallback" {
     try std.testing.expectEqual(attestation.Code.fallback, one[0].code);
 }
 
+test "a vote uses the shuffling of its decision root among several of its epoch" {
+    const allocator = std.testing.allocator;
+    const f = try Fixture.create(allocator);
+    defer f.destroy();
+
+    const fork_shuffling = blk: {
+        const active = try allocator.alloc(u32, validator_count);
+        errdefer allocator.free(active);
+        for (active, 0..) |*index, i| index.* = @intCast(i);
+        break :blk try attestation.EpochShuffling.init(allocator, std.testing.io, @splat(8), 2, active);
+    };
+    defer fork_shuffling.deinit();
+
+    const committee = f.committee();
+    const m = try f.message(goodData(), 0, committee[1], committee[1]);
+    var ctx = f.context();
+    const both: [2]attestation.Shuffling = .{
+        .{ .epoch = 2, .decision_root = root(9), .shuffling = fork_shuffling },
+        .{ .epoch = 2, .decision_root = root(1), .shuffling = f.shuffling },
+    };
+    ctx.shufflings = &both;
+    var one: [1]attestation.MessageResult = undefined;
+    var batch: attestation.BatchResult = .{};
+    try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{f.subnet()}, &.{.fulu}, &.{false}, null, window, &.{&m}, &one, &batch);
+    try std.testing.expectEqual(attestation.Code.valid, one[0].code);
+    try std.testing.expectEqual(@as(u32, 1), one[0].committee_position);
+    try std.testing.expect(one[0].signature_valid);
+}
+
 test "swapped signatures cancel out in a plain aggregate but fail the randomized check" {
     const f = try Fixture.create(std.testing.allocator);
     defer f.destroy();

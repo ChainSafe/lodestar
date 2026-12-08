@@ -8,6 +8,7 @@ import {
 } from "@lodestar/native/gossip-validation";
 import {ForkName, ForkSeq, isForkPostGloas} from "@lodestar/params";
 import {
+  IBeaconStateView,
   NativeBeaconStateView,
   computeEpochAtSlot,
   createIndexedSignatureSetFromComponents,
@@ -132,7 +133,9 @@ export class NativeSeenAttesters extends SeenAttesters {
 
 /**
  * Validates gossip `SingleAttestation`s, the format since electra, on native threads, against a snapshot
- * of fork choice and the head state's shufflings that this class publishes after each head change.
+ * of fork choice and shufflings that this class publishes after each head change. The shufflings are
+ * the head state's and recent ones of other native states the shuffling cache processes, so votes for
+ * blocks off the head's chain validate natively too.
  *
  * The native checks mirror `validateGossipAttestationsSameAttData`. What they cannot decide from the
  * snapshot falls back to it, and the seen attester check stays here, between the native structural
@@ -155,6 +158,7 @@ export class NativeAttestationValidator {
     chain.emitter.on(routes.events.EventType.block, this.schedulePublish);
     chain.emitter.on(ChainEvent.forkChoiceFinalized, this.schedulePublish);
     chain.emitter.on(routes.events.EventType.executionPayload, this.schedulePublish);
+    chain.shufflingCache.setStateListener(this.cacheShufflings);
     this.schedulePublish();
     // Native seen attesters exist from the first move; the clock's epoch event moves them on.
     if (chain.seenAttesters instanceof NativeSeenAttesters) {
@@ -169,6 +173,7 @@ export class NativeAttestationValidator {
     this.chain.emitter.off(routes.events.EventType.block, this.schedulePublish);
     this.chain.emitter.off(ChainEvent.forkChoiceFinalized, this.schedulePublish);
     this.chain.emitter.off(routes.events.EventType.executionPayload, this.schedulePublish);
+    this.chain.shufflingCache.setStateListener(null);
     this.clearSnapshot();
   }
 
@@ -191,6 +196,16 @@ export class NativeAttestationValidator {
     if (native === null) return validateGossipAttestationsSameAttData(fork, this.chain, attestations);
     return this.apply(fork, attestations, native);
   }
+
+  private readonly cacheShufflings = (state: IBeaconStateView): void => {
+    if (this.closed || !(state instanceof NativeBeaconStateView)) return;
+    try {
+      const binding = state.binding as Parameters<typeof gossipValidation.cacheShufflings>[0];
+      if (gossipValidation.cacheShufflings(binding)) this.schedulePublish();
+    } catch (e) {
+      this.logger.debug("Failed to cache shufflings for native gossip validation", {}, e as Error);
+    }
+  };
 
   private readonly schedulePublish = (): void => {
     if (this.publishScheduled || this.closed) return;
