@@ -90,7 +90,6 @@ import {BlockProcessor, ImportBlockOpts} from "./blocks/index.js";
 import {PayloadEnvelopeInputSource} from "./blocks/payloadEnvelopeInput/index.js";
 import {PayloadEnvelopeProcessor} from "./blocks/payloadEnvelopeProcessor.js";
 import {ImportPayloadOpts, ProcessBlocksResult} from "./blocks/types.js";
-import {RejectedSlashingBlockRoots} from "./blocks/utils/slashingLimit.js";
 import {persistBlockInput} from "./blocks/writeBlockInputToDb.js";
 import {persistPayloadEnvelopeInput} from "./blocks/writePayloadEnvelopeInputToDb.js";
 import {BlsMultiThreadWorkerPool, BlsSingleThreadVerifier, IBlsVerifier} from "./bls/index.js";
@@ -251,7 +250,6 @@ export class BeaconChain implements IBeaconChain {
   readonly blockProductionCache = new Map<RootHex, ProduceResult>();
 
   readonly blacklistedBlocks: Map<RootHex, Slot | null>;
-  readonly rejectedSlashingBlockRoots = new RejectedSlashingBlockRoots();
 
   readonly serializedCache: SerializedCache;
 

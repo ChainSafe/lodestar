@@ -29,7 +29,6 @@ export function verifyBlocksSanityChecks(
     config: ChainForkConfig;
     opts: IChainOptions;
     blacklistedBlocks: Map<RootHex, Slot | null>;
-    rejectedSlashingBlockRoots: Set<RootHex>;
   },
   blocks: IBlockInput[],
   payloadEnvelopes: Map<Slot, PayloadEnvelopeInput> | null,
@@ -51,15 +50,6 @@ export function verifyBlocksSanityChecks(
     const block = blockInput.getBlock();
     const blockSlot = block.message.slot;
     const blockHash = toRootHex(chain.config.getForkTypes(block.message.slot).BeaconBlock.hashTreeRoot(block.message));
-
-    if (
-      chain.opts.limitBlockSlashings &&
-      (chain.rejectedSlashingBlockRoots.has(blockHash) ||
-        chain.rejectedSlashingBlockRoots.has(toRootHex(block.message.parentRoot)))
-    ) {
-      chain.rejectedSlashingBlockRoots.add(blockHash);
-      throw new BlockError(block, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
-    }
 
     if (chain.blacklistedBlocks.has(blockHash)) {
       // Blacklisting blocks via CLI flag only requires to set the block hash

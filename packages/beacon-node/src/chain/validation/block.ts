@@ -107,13 +107,7 @@ export async function validateGossipBlock(
   // [REJECT] The current finalized_checkpoint is an ancestor of block -- i.e.
   // get_ancestor(store, block.parent_root, compute_start_slot_at_epoch(store.finalized_checkpoint.epoch)) == store.finalized_checkpoint.root
   const parentRoot = toRootHex(block.parentRoot);
-  if (
-    chain.opts.limitBlockSlashings &&
-    (chain.rejectedSlashingBlockRoots.has(blockRoot) ||
-      chain.rejectedSlashingBlockRoots.has(parentRoot) ||
-      block.body.attesterSlashings.some(exceedsAttesterSlashingLimit))
-  ) {
-    chain.rejectedSlashingBlockRoots.add(blockRoot);
+  if (chain.opts.limitBlockSlashings && block.body.attesterSlashings.some(exceedsAttesterSlashingLimit)) {
     throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
   }
   const parentBlock = chain.forkChoice.getBlockHexDefaultStatus(parentRoot);
@@ -272,7 +266,6 @@ export async function validateGossipBlock(
     throw new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.PARENT_BLOCK_UNKNOWN, parentRoot});
   });
   if (checkSlashedValidators && exceedsBlockSlashingLimit(block.body, state)) {
-    chain.rejectedSlashingBlockRoots.add(blockRoot);
     throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
   }
 

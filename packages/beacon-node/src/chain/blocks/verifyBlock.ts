@@ -9,7 +9,6 @@ import {
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
 import {IndexedAttestation, Slot, deneb} from "@lodestar/types";
-import {toRootHex} from "@lodestar/utils";
 import {getBlobKzgCommitments} from "../../util/dataColumns.js";
 import {callInNextEventLoop} from "../../util/eventLoop.js";
 import type {BeaconChain} from "../chain.js";
@@ -66,12 +65,8 @@ export async function verifyBlocksInEpoch(
   const block0Epoch = computeEpochAtSlot(block0.message.slot);
 
   if (this.opts.limitBlockSlashings) {
-    for (const [i, block] of blocks.entries()) {
-      if (
-        block.message.body.attesterSlashings.some(exceedsAttesterSlashingLimit) ||
-        this.rejectedSlashingBlockRoots.has(toRootHex(block.message.parentRoot))
-      ) {
-        this.rejectedSlashingBlockRoots.add(blockInputs[i].blockRootHex);
+    for (const block of blocks) {
+      if (block.message.body.attesterSlashings.some(exceedsAttesterSlashingLimit)) {
         throw new BlockError(block, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
       }
     }
@@ -233,7 +228,7 @@ export async function verifyBlocksInEpoch(
         this.validatorMonitor,
         abortController.signal,
         opts,
-        this.opts.limitBlockSlashings ? this.rejectedSlashingBlockRoots : undefined
+        this.opts.limitBlockSlashings
       ),
 
       // TODO GLOAS: can verify payload signatures in batch too

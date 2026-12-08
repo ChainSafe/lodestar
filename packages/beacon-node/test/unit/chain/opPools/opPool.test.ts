@@ -327,15 +327,15 @@ describe("slashing limits in block production", () => {
     expect(pool.getSlashingsAndExits(state, type, null)[0]).toEqual([allowed]);
   });
 
-  it("counts distinct validators across proposer and attester slashings before Electra", () => {
+  it("counts up to 512 newly slashed attesters across proofs in addition to the slashed proposer", () => {
     const state = makeState(beforeSlot);
     vi.spyOn(state, "getValidator").mockReturnValue(state.getValidator(0));
     const pool = new OpPool(config, true);
     const proposer = makeProposerSlashing(beforeSlot, beforeSlot);
     pool.insertProposerSlashing(proposer, getProposerSlashingSignatureDomain(config, beforeSlot, proposer));
     const first = insertAttesterSlashing(pool, indices.slice(1, 511), indices.slice(1, 511));
-    insertAttesterSlashing(pool, [511, 512], [511, 512]);
-    const last = insertAttesterSlashing(pool, [0, 511], [0, 511]);
+    insertAttesterSlashing(pool, [511, 512, 513], [511, 512, 513]);
+    const last = insertAttesterSlashing(pool, [0, 510, 511, 512], [0, 510, 511, 512]);
     const [attesters, proposers] = pool.getSlashingsAndExits(state, BlockType.Full, null);
     expect(proposers).toEqual([proposer]);
     expect(attesters).toEqual([first, last]);

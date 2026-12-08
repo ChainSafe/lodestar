@@ -163,7 +163,6 @@ export interface IBeaconChain {
 
   readonly shufflingCache: ShufflingCache;
   readonly blacklistedBlocks: Map<RootHex, Slot | null>;
-  readonly rejectedSlashingBlockRoots: Set<RootHex>;
   // Cache for serialized objects
   readonly serializedCache: SerializedCache;
 

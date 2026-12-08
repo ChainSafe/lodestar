@@ -4,7 +4,6 @@ import {
   IBeaconStateView,
   StateHashTreeRootSource,
 } from "@lodestar/state-transition";
-import {RootHex} from "@lodestar/types";
 import {ErrorAborted, Logger, byteArrayEquals} from "@lodestar/utils";
 import {Metrics} from "../../metrics/index.js";
 import {nextEventLoop} from "../../util/eventLoop.js";
@@ -34,7 +33,7 @@ export async function verifyBlocksStateTransitionOnly(
   validatorMonitor: ValidatorMonitor | null,
   signal: AbortSignal,
   opts: BlockProcessOpts & ImportBlockOpts,
-  rejectedSlashingBlockRoots?: Set<RootHex>
+  limitBlockSlashings = false
 ): Promise<{postStates: IBeaconStateView[]; proposerBalanceDeltas: number[]; verifyStateTime: number}> {
   const postStates: IBeaconStateView[] = [];
   const proposerBalanceDeltas: number[] = [];
@@ -48,11 +47,10 @@ export async function verifyBlocksStateTransitionOnly(
     const dataAvailabilityStatus = dataAvailabilityStatuses[i];
 
     if (
-      rejectedSlashingBlockRoots &&
+      limitBlockSlashings &&
       mayExceedBlockSlashingLimit(block.message.body) &&
       exceedsBlockSlashingLimit(block.message.body, preState)
     ) {
-      rejectedSlashingBlockRoots.add(blockInput.blockRootHex);
       throw new BlockError(block, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
     }
 

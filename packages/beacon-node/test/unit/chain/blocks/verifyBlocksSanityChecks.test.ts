@@ -33,14 +33,7 @@ describe("chain / blocks / verifyBlocksSanityChecks", () => {
       rootHex: "",
     });
     clock = new ClockStopped(currentSlot);
-    modules = {
-      config,
-      forkChoice,
-      clock,
-      opts: {} as IChainOptions,
-      blacklistedBlocks: new Map(),
-      rejectedSlashingBlockRoots: new Set(),
-    };
+    modules = {config, forkChoice, clock, opts: {} as IChainOptions, blacklistedBlocks: new Map()};
     // On first call, parentRoot is known
     forkChoice.getBlockHexDefaultStatus.mockReturnValue({} as ProtoBlock);
   });
