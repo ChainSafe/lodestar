@@ -32,13 +32,11 @@ test "maintenance promptly probes unverified contacts and retries failed seeds o
         try std.testing.expect(first != null);
         try std.testing.expectEqual(peer, first.?.peer);
         try std.testing.expect(controller.onFailure(&core, first.?.call.handle, 110, .expired));
-        const retry = (try start(&controller, &core, &out, 2, 115)).?;
-        try std.testing.expect(controller.onFailure(&core, retry.call.handle, 215, .expired));
         try std.testing.expectEqual(@as(?u64, null), core.routing.get(&peer.node_id).?.last_verified_ms);
-        for ([_]u64{ 216, 1000, 300_214 }) |now_ms| {
+        for ([_]u64{ 111, 1000, 300_109 }) |now_ms| {
             try std.testing.expect((try start(&controller, &core, &out, 3, now_ms)) == null);
         }
-        const later = try start(&controller, &core, &out, 4, 300_224);
+        const later = try start(&controller, &core, &out, 4, 300_119);
         try std.testing.expect(later != null);
         try std.testing.expectEqual(peer, later.?.peer);
         try std.testing.expectEqual(@as(usize, 1), core.routing.count());
@@ -109,7 +107,7 @@ test "a local failure defers a verified entry without a retry and keeps its live
     try std.testing.expect((try start(&controller, &core, &out, 2, 1000)) == null);
 }
 
-test "maintenance probes a quiet partial table on its explicit timer and retries only twice" {
+test "maintenance probes a quiet partial table on its explicit timer and does not resend a timed-out probe" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
     const remote = try record(2, 1);
@@ -140,16 +138,6 @@ test "maintenance probes a quiet partial table on its explicit timer and retries
     const tick = core.expire(110, &expired);
     try std.testing.expectEqual(@as(usize, 1), tick.calls);
     try std.testing.expect(controller.onFailure(&core, expired[0].handle, 110, .expired));
-    try std.testing.expectEqual(@as(?u64, 115), controller.nextDeadlineMs(&core));
-    const retry = (try controller.startNext(
-        &core,
-        &out,
-        try message.RequestId.init(&.{2}),
-        115,
-        &sealEntropy(2),
-    )).?;
-    _ = core.expire(215, &expired);
-    try std.testing.expect(controller.onFailure(&core, retry.call.handle, 215, .expired));
     try std.testing.expectEqual(@as(usize, 1), core.routing.count());
     try std.testing.expect(core.routing.get(&peer.node_id).?.last_verified_ms == null);
     try std.testing.expect((try start(&controller, &core, &out, 3, 1000)) == null);
@@ -994,7 +982,7 @@ fn expectReplacementEndpointMove(retry_first: bool) !void {
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
 
-test "a peer that moves on every probe and never answers is unresponsive within three probes" {
+test "a peer that moves on every probe and never answers is unresponsive within two probes" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
     const key = try test_support.keyPair(2);
@@ -1016,7 +1004,7 @@ test "a peer that moves on every probe and never answers is unresponsive within 
         try std.testing.expect(controller.onFailure(&core, probe.call.handle, now_ms + 100, .expired));
         now_ms = controller.next_start_ms.?;
     }
-    try std.testing.expectEqual(Maintenance.probe_attempts_max + 1, probes);
+    try std.testing.expectEqual(@as(u8, 2), probes);
     const failed = core.routing.get(&remote.node_id).?;
     try std.testing.expectEqual(@as(?u64, null), failed.last_verified_ms);
     try std.testing.expectEqual(now_ms + controller.config.reprobe_interval_ms, failed.probe_after_ms);
@@ -1085,7 +1073,7 @@ test "a peer that moves away and back during a probe still earns one more attemp
         try std.testing.expect(controller.onFailure(&core, probe.call.handle, now_ms + 100, .expired));
         now_ms = controller.next_start_ms.?;
     }
-    try std.testing.expectEqual(Maintenance.probe_attempts_max + 1, probes);
+    try std.testing.expectEqual(@as(u8, 2), probes);
     try std.testing.expectEqual(now_ms + controller.config.reprobe_interval_ms, core.routing.get(&home.node_id).?.probe_after_ms);
 }
 
@@ -1125,7 +1113,7 @@ test "a silent dual-stack peer cannot keep or regain liveness by sending request
         try std.testing.expect(controller.onFailure(&core, probe.call.handle, now_ms + 100, .expired));
         now_ms = controller.next_start_ms.?;
     }
-    try std.testing.expectEqual(Maintenance.probe_attempts_max, probes);
+    try std.testing.expectEqual(@as(u8, 1), probes);
     const failed = core.routing.get(&remote.node_id).?;
     try std.testing.expectEqual(stored, failed.peer);
     try std.testing.expectEqual(@as(?u64, null), failed.last_verified_ms);
@@ -1151,7 +1139,7 @@ test "a silent dual-stack peer cannot keep or regain liveness by sending request
         try std.testing.expect(controller.onFailure(&core, probe.call.handle, now_ms + 100, .expired));
         now_ms = controller.next_start_ms.?;
     }
-    try std.testing.expectEqual(Maintenance.probe_attempts_max + 1, probes);
+    try std.testing.expectEqual(@as(u8, 2), probes);
     const silent = core.routing.get(&remote.node_id).?;
     try std.testing.expectEqual(@as(?u64, null), silent.last_verified_ms);
     try std.testing.expectEqual(now_ms + controller.config.reprobe_interval_ms, silent.probe_after_ms);
@@ -1170,15 +1158,11 @@ test "a dual-stack peer whose verified endpoint died is verified at its other en
     try controller.init(0, .{ .probe_interval_ms = 10, .stale_after_ms = 10, .retry_interval_ms = 5, .reprobe_interval_ms = 1_000 }, .dual);
     defer controller.cancel(&core);
     var out: [1_280]u8 = undefined;
-    var now_ms: u64 = 10;
-    for (0..Maintenance.probe_attempts_max) |attempt| {
-        const probe = (try start(&controller, &core, &out, @intCast(attempt + 1), now_ms)).?;
-        try std.testing.expectEqual(dead, probe.peer);
-        _ = try core.routing.upsertContact(&alive, &remote);
-        try std.testing.expectEqual(dead, core.routing.get(&remote.node_id).?.peer);
-        try std.testing.expect(controller.onFailure(&core, probe.call.handle, now_ms + 100, .expired));
-        now_ms = controller.next_start_ms.?;
-    }
+    const stale = (try start(&controller, &core, &out, 1, 10)).?;
+    try std.testing.expectEqual(dead, stale.peer);
+    _ = try core.routing.upsertContact(&alive, &remote);
+    try std.testing.expectEqual(dead, core.routing.get(&remote.node_id).?.peer);
+    try std.testing.expect(controller.onFailure(&core, stale.call.handle, 110, .expired));
     const lost = core.routing.get(&remote.node_id).?;
     try std.testing.expectEqual(dead, lost.peer);
     try std.testing.expectEqual(@as(?u64, null), lost.last_verified_ms);

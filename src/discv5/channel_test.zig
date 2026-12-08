@@ -448,6 +448,17 @@ test "session preflight leaves handshake work gated and a miss does not retry AE
     try std.testing.expectEqualStrings("ordinary", direct.authenticated.plaintext);
 }
 
+test "a packet without a session has the same length whatever the request" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+
+    const short = try pair.node_a.seal(&pair.a_to_b, pair.peerB(), "ping", &sealEntropy(0x10), 1);
+    const long = try pair.node_a.seal(&pair.a_to_b, pair.peerB(), &@as([200]u8, @splat(1)), &sealEntropy(0x20), 1);
+    try std.testing.expectEqual(@as(u16, constants.ordinary_packet_overhead + 28), short.packet_length);
+    try std.testing.expectEqual(short.packet_length, long.packet_length);
+}
+
 test "a pending challenge is resent unchanged without admission credit" {
     var pair: Pair = undefined;
     try pair.init();
