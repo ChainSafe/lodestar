@@ -46,12 +46,12 @@ test "transport polls no later than a pending call deadline" {
     } };
     var output: [1_280]u8 = undefined;
     _ = try pair.transport_a.engine.startCall(
-        &output,
         endpoint(&pair.record_b),
         &pair.record_b,
         &request,
         0,
         &test_support.sealEntropy(0x33),
+        &output,
     );
     var host: test_support.ManualIo = .{ .now_ms = 100, .receive_failure = error.ConcurrencyUnavailable };
     var expired: [4]CallTable.Expired = undefined;
