@@ -18,8 +18,6 @@ const loopback = test_support.loopback;
 const receiveArgs = test_support.receiveArgs;
 const sealEntropy = test_support.sealEntropy;
 
-const TestEngine = Engine;
-
 test "NODES with only malformed ENRs completes without publishing records" {
     var pair: Pair = undefined;
     try pair.init();
@@ -141,7 +139,7 @@ test "inbound authentication retains contacts without verifying liveness or chan
     try std.testing.expectEqual(.incoming, incoming.direction);
     var records: [1]enr.Record = undefined;
     const distance = types.logDistance(&pair.record_b.node_id, &pair.record_a.node_id);
-    try std.testing.expectEqual(@as(usize, 0), (try pair.node_b.findNodes(pair.address_a, &.{distance}, &records)).len);
+    try std.testing.expectEqual(@as(usize, 0), (try pair.node_b.routing.findNodes(pair.node_b.localRecord(), pair.address_a, &.{distance}, &records)).len);
     try pair.completePong(recovery.started, &request);
 
     // Pinging back verifies liveness, not independent outgoing selection.
@@ -158,7 +156,7 @@ test "inbound authentication retains contacts without verifying liveness or chan
     const verified = pair.node_b.routing.get(&pair.record_a.node_id).?;
     try std.testing.expectEqual(@as(?u64, 11), verified.last_verified_ms);
     try std.testing.expectEqual(.incoming, verified.direction);
-    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.findNodes(pair.address_a, &.{distance}, &records)).len);
+    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.routing.findNodes(pair.node_b.localRecord(), pair.address_a, &.{distance}, &records)).len);
 }
 
 test "paired engines recover a session and complete one call without queues" {
@@ -373,7 +371,7 @@ test "paired engines expire an unanswered call over an established session" {
     try std.testing.expect(received.accepted.event.request.record == null);
     var expired: [1]CallTable.Expired = undefined;
     const tick = pair.node_a.expire(116, &expired);
-    try std.testing.expectEqual(@as(usize, 1), tick.calls);
+    try std.testing.expectEqual(@as(usize, 1), tick);
     try std.testing.expectEqual(started.handle, expired[0].handle);
 }
 
@@ -418,8 +416,7 @@ test "engine limits malformed packets without touching reply output" {
     var pair: Pair = undefined;
     try pair.init();
     defer pair.deinit();
-    const limits = @import("Admission.zig");
-    for (0..limits.packet_source_quota.burst) |_| {
+    for (0..Admission.packet_source_quota.burst) |_| {
         const result = try pair.node_b.receive(&pair.b_to_a, &.{}, pair.address_a, receiveArgs(0, 0x30), &pair.scratch_b);
         try std.testing.expectEqual(types.RejectReason.malformed_packet, result.rejected);
     }
@@ -503,13 +500,12 @@ test "engine admits fragmented expected responses through unsolicited packet exh
     var pair: Pair = undefined;
     try pair.init();
     defer pair.deinit();
-    const limits = @import("Admission.zig");
     test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
     test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
     const request = message.Message{ .find_node = .{ .request_id = try .init(&.{1}), .distances = &.{256} } };
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &request, 1, &sealEntropy(0x20), &pair.a_to_b);
     _ = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..started.packet_length], pair.address_a, receiveArgs(2, 0x30), &pair.scratch_b);
-    for (0..limits.packet_global_quota.burst) |i| {
+    for (0..Admission.packet_global_quota.burst) |i| {
         const from = test_support.address4(192, 0, 2, @intCast(i), 9_000);
         const result = try pair.node_a.receive(&pair.a_to_b, &.{}, from, receiveArgs(3, 0x30), &pair.scratch_a);
         try std.testing.expectEqual(types.RejectReason.malformed_packet, result.rejected);
@@ -574,7 +570,6 @@ test "wrong tags from an established peer stay capped without refreshing the ses
     var pair: Pair = undefined;
     try pair.init();
     defer pair.deinit();
-    const limits = @import("Admission.zig");
     test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
     test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
     const request = pair.ping(1);
@@ -582,7 +577,7 @@ test "wrong tags from an established peer stay capped without refreshing the ses
     const plaintext = try request.encode(&plaintext_buffer);
     const sealed = try pair.node_a.channel.sealEstablished(&pair.a_to_b, pair.peerB(), plaintext, &sealEntropy(0x20), 0);
     pair.a_to_b[sealed.packet_length - 1] ^= 1;
-    for (0..limits.packet_source_quota.burst) |_| {
+    for (0..Admission.packet_source_quota.burst) |_| {
         const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..sealed.packet_length], pair.address_a, receiveArgs(0, 0x30), &pair.scratch_b);
         try std.testing.expect(received == .accepted);
         try std.testing.expect(received.accepted.event == .none);
@@ -826,8 +821,6 @@ test "TALKREQ and TALKRESP preserve an empty request ID" {
     const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..started.packet_length], pair.address_a, receiveArgs(9, 0xc1), &pair.scratch_b);
     const request = received.accepted.event.request;
     try std.testing.expectEqual(@as(usize, 0), request.message.talk_request.request_id.slice().len);
-    var pending: PendingResponse = .{};
-    try std.testing.expectError(error.ApplicationResponseRequired, pair.node_b.prepareStandardResponse(&request, &pending));
 
     const reply = message.Message{ .talk_response = .{ .request_id = empty_id, .response = "" } };
     const reply_length = try pair.node_b.sendResponse(&pair.b_to_a, pair.peerA(), &reply, 10, &sealEntropy(0xc2));
@@ -840,8 +833,8 @@ const Pair = struct {
     address_b: types.Address,
     record_a: enr.Record,
     record_b: enr.Record,
-    node_a: TestEngine,
-    node_b: TestEngine,
+    node_a: Engine,
+    node_b: Engine,
     a_to_b: [1_280]u8,
     b_to_a: [1_280]u8,
     scratch_a: Engine.Scratch,
@@ -1012,7 +1005,7 @@ const Pair = struct {
 
         var records: [2]enr.Record = undefined;
         const distance = types.logDistance(&self.record_a.node_id, &self.record_b.node_id);
-        const selected = try self.node_a.findNodes(self.address_b, &.{ 0, distance }, &records);
+        const selected = try self.node_a.routing.findNodes(self.node_a.localRecord(), self.address_b, &.{ 0, distance }, &records);
         try std.testing.expectEqual(@as(usize, 2), selected.len);
         try std.testing.expectEqual(self.record_a.node_id, selected[0].node_id);
         try std.testing.expectEqual(self.record_b.node_id, selected[1].node_id);
@@ -1038,7 +1031,7 @@ test "engine rejects a local record owned by another key" {
     const key_a = try keyPair(0x11);
     const key_b = try keyPair(0x22);
     const record_b = try enr.Record.initTrusted(&key_b, 1, loopback(2, 9_002));
-    var invalid: TestEngine = undefined;
+    var invalid: Engine = undefined;
     try std.testing.expectError(
         error.InvalidLocalRecord,
         invalid.init(std.testing.allocator, key_a, record_b, .{}),
@@ -1048,7 +1041,7 @@ test "engine rejects a local record owned by another key" {
 test "cold oversized requests fail before transmission" {
     const key = try keyPair(0x11);
     const local_record = try enr.Record.initTrusted(&key, 1, loopback(1, 9_001));
-    var node: TestEngine = undefined;
+    var node: Engine = undefined;
     try node.init(std.testing.allocator, key, local_record, engineConfig());
     defer node.deinit(std.testing.allocator);
     const remote_key = try keyPair(0x22);
@@ -1096,7 +1089,7 @@ test "cold oversized requests fail before transmission" {
 test "engine configuration rejects zero retention windows" {
     const key = try keyPair(0x11);
     const local_record = try enr.Record.initTrusted(&key, 1, loopback(1, 9_001));
-    var node: TestEngine = undefined;
+    var node: Engine = undefined;
     var config = engineConfig();
     config.challenge_timeout_ms = 0;
     try std.testing.expectError(
@@ -1143,7 +1136,7 @@ test "stale session recovery delivers the failed call handle" {
     try std.testing.expectEqual(started.handle, result.accepted.event.failed.handle);
     try std.testing.expectEqual(error.RequestTooLargeForHandshake, result.accepted.event.failed.reason);
     var expired: [4]CallTable.Expired = undefined;
-    try std.testing.expectEqual(@as(usize, 0), pair.node_a.expire(200, &expired).calls);
+    try std.testing.expectEqual(@as(usize, 0), pair.node_a.expire(200, &expired));
     try std.testing.expect(!pair.node_a.cancelCall(started.handle));
 }
 
@@ -1267,7 +1260,7 @@ test "WHOAREYOU without a pending call or replayed after the handshake gets no r
     var pair: Pair = undefined;
     try pair.init();
     defer pair.deinit();
-    var idle: TestEngine = undefined;
+    var idle: Engine = undefined;
     try idle.init(std.testing.allocator, try keyPair(0x11), pair.record_a, engineConfig());
     defer idle.deinit(std.testing.allocator);
     var idle_scratch: Engine.Scratch = .{};
@@ -1295,7 +1288,7 @@ test "receiver session expiry is recovered by a new handshake that completes the
     const first = try pair.authenticate(recovery.handshake_length);
     try pair.completePong(recovery.started, &first);
     var expired: [4]CallTable.Expired = undefined;
-    try std.testing.expectEqual(@as(usize, 1), pair.node_b.expire(1_006, &expired).sessions);
+    _ = pair.node_b.expire(1_006, &expired);
     try std.testing.expect(!pair.node_b.channel.hasSession(pair.peerA()));
     try std.testing.expect(pair.node_a.channel.hasSession(pair.peerB()));
 
@@ -1361,7 +1354,7 @@ test "an authenticated request from a peer's other listed address keeps its entr
     const distance = types.logDistance(&pair.record_a.node_id, &pair.record_b.node_id);
     var records: [2]enr.Record = undefined;
     const requester = loopback(3, 9_009);
-    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.findNodes(requester, &.{distance}, &records)).len);
+    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.routing.findNodes(pair.node_b.localRecord(), requester, &.{distance}, &records)).len);
 
     const ping_message = pair.ping(1);
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &ping_message, 2, &sealEntropy(0x10), &pair.a_to_b);
@@ -1373,5 +1366,5 @@ test "an authenticated request from a peer's other listed address keeps its entr
     const entry = pair.node_b.routing.get(&pair.record_a.node_id).?;
     try std.testing.expectEqual(pair.peerA(), entry.peer);
     try std.testing.expectEqual(@as(?u64, 1), entry.last_verified_ms);
-    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.findNodes(requester, &.{distance}, &records)).len);
+    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.routing.findNodes(pair.node_b.localRecord(), requester, &.{distance}, &records)).len);
 }

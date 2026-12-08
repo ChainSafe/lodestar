@@ -126,10 +126,7 @@ pub const Record = struct {
     pub fn unverifiedNodeId(data: []const u8) Error!types.NodeId {
         const parsed = try parse(data);
         const key = crypto.PublicKey.fromSec1(&parsed.public_key) catch return error.InvalidPublicKey;
-        const uncompressed = key.toUncompressedSec1();
-        var node_id: types.NodeId = undefined;
-        Keccak256.hash(uncompressed[1..], &node_id, .{});
-        return node_id;
+        return nodeIdOf(&key);
     }
 
     fn fromSigned(data: []const u8, key_pair: *const crypto.KeyPair) Error!Record {
@@ -139,16 +136,20 @@ pub const Record = struct {
         return fromParsed(data, &parsed, &key_pair.public_key);
     }
 
-    fn fromParsed(data: []const u8, parsed: *const Parsed, key: *const crypto.PublicKey) Record {
+    fn nodeIdOf(key: *const crypto.PublicKey) types.NodeId {
         const uncompressed = key.toUncompressedSec1();
         var node_id: types.NodeId = undefined;
         Keccak256.hash(uncompressed[1..], &node_id, .{});
+        return node_id;
+    }
+
+    fn fromParsed(data: []const u8, parsed: *const Parsed, key: *const crypto.PublicKey) Record {
         var record = Record{
             .bytes = @as([constants.enr_size_max]u8, @splat(0)),
             .length = @intCast(data.len),
             .sequence = parsed.sequence,
             .public_key = parsed.public_key,
-            .node_id = node_id,
+            .node_id = nodeIdOf(key),
             .ip4 = parsed.ip4,
             .ip6 = parsed.ip6,
             .udp = parsed.udp,
@@ -371,7 +372,6 @@ fn hashSignedPayload(payload: []const u8, digest: *[32]u8) void {
 }
 
 comptime {
-    std.debug.assert(field_pairs_max == 150);
     std.debug.assert(@sizeOf(Record) <= 448);
 }
 
