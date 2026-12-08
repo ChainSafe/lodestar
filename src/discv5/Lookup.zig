@@ -12,15 +12,13 @@ const message = @import("wire/message.zig");
 
 pub const result_max: usize = RoutingTable.bucket_size;
 pub const parallelism: usize = 3;
-pub const request_distance_count: usize = 3;
+const request_distance_count: usize = 3;
 pub const candidate_capacity: usize = RoutingTable.table_capacity;
 pub const discovered_port_min: u16 = 1_025;
 
 pub const Error = Engine.Error || error{
     InvalidSeed,
     TooManySeeds,
-    UnexpectedResponse,
-    UnknownQuery,
 };
 
 pub const FinishReason = enum {
@@ -72,7 +70,7 @@ queries_started: u16,
 capacity_drops: u32,
 finish_reason: ?FinishReason,
 filter: ?Filter = null,
-ip_mode: types.Mode = .dual,
+ip_mode: types.Mode,
 query_limit: u16 = candidate_capacity,
 
 /// Borrows `candidates` for the life of the lookup and allocates nothing.
@@ -120,8 +118,9 @@ pub fn statistics(self: *const Lookup) Statistics {
     return .{ .queries_started = self.queries_started, .capacity_drops = self.capacity_drops };
 }
 
-/// Starts at most one call to the closest eligible unqueried candidate. Busy peers remain
-/// candidates for a later call, so a temporarily blocked lookup does not finish.
+/// Starts at most one call to the closest eligible unqueried candidate, preferring one the
+/// filter matches. Busy peers remain candidates for a later call, so a temporarily blocked
+/// lookup does not finish.
 pub fn startNext(
     self: *Lookup,
     core: *Engine,
@@ -166,7 +165,6 @@ pub fn startNext(
     candidate.state = .{ .waiting = started.handle };
     self.waiting_count += 1;
     self.queries_started += 1;
-    std.debug.assert(self.queries_started <= candidate_capacity);
     return .{ .call = started, .peer = candidate.peer };
 }
 
@@ -178,17 +176,15 @@ pub fn onEvent(
     core: *Engine,
     event: *const Engine.Event,
     now_ms: u64,
-) Error!Engine.Event.Consumption {
+) Engine.Event.Consumption {
     const response = switch (event.*) {
         .response => |*response| response,
         .failed => |failed| return .{ .consumed = self.onFailure(core, failed.handle) },
         else => return .{},
     };
     const index = self.waitingIndex(response.matched.handle) orelse return .{};
-    errdefer self.failCandidate(core, index, response.matched.handle);
-    if (response.matched.response != .nodes) return error.UnexpectedResponse;
-    if (!response.peer.eql(&self.candidates[index].peer))
-        return error.UnknownQuery;
+    std.debug.assert(response.matched.response == .nodes);
+    std.debug.assert(response.peer.eql(&self.candidates[index].peer));
     const result = Engine.Event.Consumption{
         .consumed = true,
         .responder = if (response.matched.terminal) self.candidates[index].record else null,
@@ -255,7 +251,7 @@ fn failCandidate(self: *Lookup, core: *Engine, index: usize, handle: CallTable.H
 
 pub fn cancel(self: *Lookup, core: *Engine) void {
     if (self.isFinished()) return;
-    for (self.activeCandidatesMut()) |*candidate| switch (candidate.state) {
+    for (self.candidates[0..self.candidate_count]) |*candidate| switch (candidate.state) {
         .waiting => |handle| {
             _ = core.cancelCall(handle);
             candidate.state = .failed;
@@ -410,10 +406,6 @@ fn waitingIndex(self: *const Lookup, handle: CallTable.Handle) ?usize {
 }
 
 fn activeCandidates(self: *const Lookup) []const Candidate {
-    return self.candidates[0..self.candidate_count];
-}
-
-fn activeCandidatesMut(self: *Lookup) []Candidate {
     return self.candidates[0..self.candidate_count];
 }
 

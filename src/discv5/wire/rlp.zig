@@ -68,9 +68,7 @@ pub const Writer = struct {
 
         var prefix: [prefix_size_max]u8 = undefined;
         const prefix_length = encodeLengthPrefix(&prefix, 0x80, 0xb7, data.len);
-        const encoded_length = std.math.add(usize, prefix_length, data.len) catch
-            return error.Overflow;
-        try self.ensureUnused(encoded_length);
+        try self.ensureUnused(prefix_length + data.len);
         @memcpy(self.buffer[self.length..][0..prefix_length], prefix[0..prefix_length]);
         self.length += prefix_length;
         @memcpy(self.buffer[self.length..][0..data.len], data);
@@ -184,7 +182,7 @@ pub const Reader = struct {
     fn readLong(self: *Reader, kind: Kind, length_size_u8: u8) Error!Item {
         const length_size: usize = length_size_u8;
         const length_start = self.position + 1;
-        if (length_size == 0) return error.InvalidEncoding;
+        std.debug.assert(length_size > 0);
         if (length_size > @sizeOf(usize)) return error.InvalidEncoding;
         if (length_size > self.data.len - length_start) return error.InvalidEncoding;
         const length_bytes = self.data[length_start..][0..length_size];

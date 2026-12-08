@@ -3,7 +3,6 @@ const types = @import("types.zig");
 const Admission = @This();
 
 pub const Stage = enum { challenge, handshake, packet, response, record };
-const Outcome = enum { allowed, source_limit, global_limit, source_capacity };
 const stage_count = @typeInfo(Stage).@"enum".field_names.len;
 
 const Quota = struct {
@@ -100,18 +99,14 @@ pub fn allowRecords(self: *Admission, address: *const types.Address, count: u8, 
 }
 
 fn allowCost(self: *Admission, stage: Stage, address: *const types.Address, cost: u16, now_ms: u64) bool {
-    return self.charge(stage, address, cost, now_ms) == .allowed;
-}
-
-fn charge(self: *Admission, stage: Stage, address: *const types.Address, cost: u16, now_ms: u64) Outcome {
     const index = @backingInt(stage);
     const limits = quotas(stage);
-    const global_next = self.global[index].next(limits.global, cost, now_ms) orelse return .global_limit;
-    const source = self.findSource(address, now_ms) orelse return .source_capacity;
-    const source_next = source.buckets[index].next(limits.source, cost, now_ms) orelse return .source_limit;
+    const global_next = self.global[index].next(limits.global, cost, now_ms) orelse return false;
+    const source = self.findSource(address, now_ms) orelse return false;
+    const source_next = source.buckets[index].next(limits.source, cost, now_ms) orelse return false;
     source.buckets[index].charged_until_ms = source_next;
     self.global[index].charged_until_ms = global_next;
-    return .allowed;
+    return true;
 }
 
 fn findSource(self: *Admission, address: *const types.Address, now_ms: u64) ?*Source {
