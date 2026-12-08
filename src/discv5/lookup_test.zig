@@ -115,12 +115,12 @@ test "lookup skips the busy closest peer and retries it after release" {
         .enr_sequence = 1,
     } };
     const unrelated = try core.startCall(
-        &packet_buffer,
         seeds[0].peer,
         &seeds[0].record,
         &request,
         1,
         &sealEntropy(1),
+        &packet_buffer,
     );
     var operation: Lookup = undefined;
     var candidates: Lookup.Candidates = undefined;
@@ -489,7 +489,7 @@ test "lookup confirmed result retains global IPv6 provenance over private IPv4 r
     installSession(&core, source, 0x55);
     var candidates: Lookup.Candidates = undefined;
     var operation: Lookup = undefined;
-    try operation.init(&candidates, core.localRecord().node_id, record.node_id, &.{core.peerRecord(&record.node_id).?}, .dual);
+    try operation.init(&candidates, core.localRecord().node_id, record.node_id, &.{core.routing.get(&record.node_id).?}, .dual);
     defer operation.cancel(&core);
     var output: [1280]u8 = undefined;
     const request_id = try message.RequestId.init(&.{1});
@@ -498,7 +498,7 @@ test "lookup confirmed result retains global IPv6 provenance over private IPv4 r
     try completeNodes(&core, &operation, started, request_id, &.{}, 2);
     try std.testing.expect((try operation.startNext(&core, &output, try message.RequestId.init(&.{2}), 3, &sealEntropy(2))) == null);
     try std.testing.expect(operation.isFinished());
-    const confirmed = core.peerRecord(&record.node_id).?;
+    const confirmed = core.routing.get(&record.node_id).?;
     try std.testing.expectEqualDeep(source, confirmed.peer);
     try std.testing.expectEqualSlices(u8, record.slice(), confirmed.record.slice());
     try std.testing.expect(!address_policy.relayAllowed(confirmed.peer.address, target));
@@ -616,7 +616,7 @@ test "dual lookup retries the alternate signed seed endpoint and confirms its ex
         try std.testing.expectEqual(@as(usize, 1), lookup.candidateCount());
         try completeNodes(&core, &lookup, second, id, &.{}, 3);
         try std.testing.expect((try lookup.startNext(&core, &out, id, 4, &sealEntropy(3))) == null);
-        try std.testing.expectEqualDeep(second.peer, core.peerRecord(&record.node_id).?.peer);
+        try std.testing.expectEqualDeep(second.peer, core.routing.get(&record.node_id).?.peer);
         try std.testing.expectEqual(@as(u16, 2), lookup.statistics().queries_started);
     }
 }
@@ -800,7 +800,7 @@ test "lookup ignores stale events and releases owned calls on failure" {
         }
         try std.testing.expectEqual(@as(usize, 0), operation.waitingCount());
         try std.testing.expectEqual(@as(usize, 0), core.calls.count());
-        try std.testing.expect(core.peerRecord(&seed.peer.node_id) == null);
+        try std.testing.expect(core.routing.get(&seed.peer.node_id) == null);
         try std.testing.expect(!(try operation.onEvent(&core, &event, 3)).consumed);
         try std.testing.expect(!operation.onFailure(&core, started.call.handle));
     }
@@ -872,7 +872,7 @@ test "a lookup response does not bring back an entry its newer record superseded
     }
     var candidates: Lookup.Candidates = undefined;
     var lookup: Lookup = undefined;
-    try lookup.init(&candidates, core.localRecord().node_id, seed.peer.node_id, &.{core.peerRecord(&seed.peer.node_id).?}, .ip4);
+    try lookup.init(&candidates, core.localRecord().node_id, seed.peer.node_id, &.{core.routing.get(&seed.peer.node_id).?}, .ip4);
     defer lookup.cancel(&core);
     var out: [1280]u8 = undefined;
     const id = try message.RequestId.init(&.{1});
