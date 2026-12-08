@@ -76,7 +76,7 @@ const Node = struct {
         var entries = self.transport.engine.routing.iterator(&cursor);
         var verified: usize = 0;
         while (entries.next()) |entry| verified += @intFromBool(entry.last_verified_ms != null);
-        const peers = self.transport.engine.peerCount();
+        const peers = self.transport.engine.routing.count();
         if (peers == self.peers_logged and verified == self.verified_logged) return;
         self.peers_logged = peers;
         self.verified_logged = verified;
@@ -151,7 +151,7 @@ const Node = struct {
             var target: types.NodeId = undefined;
             try io.randomSecure(&target);
             var seeds: [Lookup.result_max]RoutingTable.Entry = undefined;
-            const closest = engine.closestNodes(&target, &seeds);
+            const closest = engine.routing.closest(&target, &seeds);
             if (closest.len == 0) return;
             try self.lookup.init(&self.candidates, engine.localRecord().node_id, target, closest, self.transport.sockets.mode());
             self.lookup_active = true;
@@ -171,7 +171,7 @@ const Node = struct {
             self.lookup.statistics().queries_started,
             self.lookup.candidateCount(),
             succeeded,
-            engine.peerCount(),
+            engine.routing.count(),
         });
         self.lookup_active = false;
         self.lookup_due_ms = now_ms +| lookup_interval_ms;

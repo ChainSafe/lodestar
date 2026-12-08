@@ -136,7 +136,7 @@ test "inbound authentication retains contacts without verifying liveness or chan
     defer pair.deinit();
     const recovery = try pair.beginRecovery();
     const request = try pair.authenticate(recovery.handshake_length);
-    const incoming = pair.node_b.peerRecord(&pair.record_a.node_id).?;
+    const incoming = pair.node_b.routing.get(&pair.record_a.node_id).?;
     try std.testing.expectEqual(@as(?u64, null), incoming.last_verified_ms);
     try std.testing.expectEqual(.incoming, incoming.direction);
     var records: [1]enr.Record = undefined;
@@ -149,13 +149,13 @@ test "inbound authentication retains contacts without verifying liveness or chan
     const started = try pair.node_b.startCall(pair.peerA(), &pair.record_a, &ping, 8, &sealEntropy(0x90), &pair.b_to_a);
     const received = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..started.packet_length], pair.address_b, receiveArgs(9, 0x91), &pair.scratch_a);
     try std.testing.expect(received.accepted.event == .request);
-    try std.testing.expectEqual(@as(?u64, 7), pair.node_a.peerRecord(&pair.record_b.node_id).?.last_verified_ms);
+    try std.testing.expectEqual(@as(?u64, 7), pair.node_a.routing.get(&pair.record_b.node_id).?.last_verified_ms);
     var response: PendingResponse = .{};
     try pair.node_a.prepareStandardResponse(&received.accepted.event.request, &response);
     const length = (try pair.node_a.encodeNextStandardResponse(&pair.a_to_b, &response, 10, &sealEntropy(0x92))).?;
     const completed = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..length], pair.address_a, receiveArgs(11, 0x93), &pair.scratch_b);
     try std.testing.expectEqual(started.handle, completed.accepted.event.response.matched.handle);
-    const verified = pair.node_b.peerRecord(&pair.record_a.node_id).?;
+    const verified = pair.node_b.routing.get(&pair.record_a.node_id).?;
     try std.testing.expectEqual(@as(?u64, 11), verified.last_verified_ms);
     try std.testing.expectEqual(.incoming, verified.direction);
     try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.findNodes(pair.address_a, &.{distance}, &records)).len);

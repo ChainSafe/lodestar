@@ -166,7 +166,7 @@ test "transport fails a call whose handshake is not sent so maintenance keeps th
         try pair.init(std.testing.io, 1_000, false);
         defer pair.deinit();
         try pair.fillBucket();
-        const incumbent = pair.transport_a.engine.peerRecord(&pair.record_b.node_id).?;
+        const incumbent = pair.transport_a.engine.routing.get(&pair.record_b.node_id).?;
         const now_ms = try Transport.monotonicMilliseconds(std.testing.io);
         var controller: Maintenance = undefined;
         try controller.init(now_ms, .{}, .ip4);
@@ -193,7 +193,7 @@ test "transport fails a call whose handshake is not sent so maintenance keeps th
         try std.testing.expect(pair.transport_a.engine.routing.contains(&pair.record_b.node_id));
         try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.candidate_id));
         try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&pair.transport_a.engine.routing));
-        try std.testing.expectEqual(incumbent.last_verified_ms, pair.transport_a.engine.peerRecord(&pair.record_b.node_id).?.last_verified_ms);
+        try std.testing.expectEqual(incumbent.last_verified_ms, pair.transport_a.engine.routing.get(&pair.record_b.node_id).?.last_verified_ms);
         // A local failure retries the probe after its interval, and the failed call never expires.
         const retry_ms = controller.nextDeadlineMs(&pair.transport_a.engine).?;
         try std.testing.expect(retry_ms > unsent.now_ms);
@@ -302,7 +302,7 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
     const origin = &transports[0];
     var candidates: Lookup.Candidates = undefined;
     var lookup: Lookup = undefined;
-    try lookup.init(&candidates, records[0].node_id, target, &.{origin.engine.peerRecord(&records[1].node_id).?}, .ip4);
+    try lookup.init(&candidates, records[0].node_id, target, &.{origin.engine.routing.get(&records[1].node_id).?}, .ip4);
     defer lookup.cancel(&origin.engine);
     var expired: [4]CallTable.Expired = undefined;
     for (0..200) |_| {
