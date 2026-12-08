@@ -7,6 +7,7 @@ const address_policy = @import("address_policy.zig");
 const enr = @import("identity/enr.zig");
 const types = @import("types.zig");
 
+/// Number of entries per bucket. Defined by spec: https://github.com/ethereum/devp2p/blob/277ceb399c15df86efb17d51eb58200c26879784/discv5/discv5-theory.md?plain=1#L220
 pub const bucket_size: usize = 16;
 pub const bucket_count: usize = 17;
 pub const table_capacity: usize = bucket_size * bucket_count;
