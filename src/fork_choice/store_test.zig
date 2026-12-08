@@ -72,7 +72,7 @@ const Chain = struct {
         self.anchor_block.slot = try cached_state.state.slot();
         var header = ct.phase0.BeaconBlockHeader.default_value;
         header.slot = self.anchor_block.slot;
-        try ct.electra.BeaconBlockBody.hashTreeRoot(&self.anchor_block.body, &header.body_root);
+        try ct.electra.BeaconBlockBody.value.hashTreeRoot(&self.anchor_block.body, &header.body_root);
         try cached_state.state.setLatestBlockHeader(&header);
         self.anchor_block.state_root = (try cached_state.state.hashTreeRoot()).*;
         const block: AnyBeaconBlock = .{ .full_electra = &self.anchor_block };
@@ -90,7 +90,7 @@ const Chain = struct {
         }
         self.states.deinit(self.allocator);
         for (self.blocks.items) |block| {
-            ct.electra.SignedBeaconBlock.deinit(self.allocator, block);
+            ct.electra.SignedBeaconBlock.value.deinit(self.allocator, block);
             self.allocator.destroy(block);
         }
         self.blocks.deinit(self.allocator);
