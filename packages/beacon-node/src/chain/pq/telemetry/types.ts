@@ -27,12 +27,13 @@ export enum ClEvent {
   objectReceived = "eth.cl.object_received",
   objectProcessed = "eth.cl.object_processed",
   objectStage = "eth.cl.object_stage",
+  attestationSubscription = "eth.cl.attestation_subscription",
 }
 
 export type TelemetryEvent = PqEvent | ClEvent;
 
 /** A family of events `--telemetry-events` selects */
-export type TelemetryFamily = "pq" | "cl";
+export type TelemetryFamily = "pq" | "cl" | "cl-ptc" | "cl-attestation";
 
 /** Why a record this process made is not delivered */
 export type DropReason = "queue_full" | "export_failed" | "shutdown";

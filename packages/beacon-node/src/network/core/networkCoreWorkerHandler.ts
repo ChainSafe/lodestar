@@ -86,13 +86,6 @@ export class WorkerNetworkCore implements INetworkCore {
       (data) => modules.getReqRespHandler(data.method)(data.req, peerIdFromString(data.peerId), data.peerClient)
     );
 
-    wireEventsOnMainThread<NetworkEventData>(
-      NetworkWorkerThreadEventType.networkEvent,
-      modules.events,
-      modules.worker as unknown as workerThreads.Worker,
-      modules.metrics,
-      networkEventDirection
-    );
     wireEventsOnMainThread<ReqRespBridgeEventData>(
       NetworkWorkerThreadEventType.reqRespBridgeEvents,
       this.reqRespBridgeEventBus,
@@ -157,6 +150,16 @@ export class WorkerNetworkCore implements INetworkCore {
     };
 
     const worker = new Worker(path.join(workerDir, "networkCoreWorker.js"), workerOpts);
+
+    // Attached before spawn's own message listener starts the port, so the events of the
+    // worker's initialization, like the first attestation subnet subscriptions, are not lost
+    wireEventsOnMainThread<NetworkEventData>(
+      NetworkWorkerThreadEventType.networkEvent,
+      modules.events,
+      worker as unknown as workerThreads.Worker,
+      modules.metrics,
+      networkEventDirection
+    );
 
     // biome-ignore lint/suspicious/noExplicitAny: Don't know any specific interface for the spawn
     const networkThreadApi = (await spawn<any>(worker, {

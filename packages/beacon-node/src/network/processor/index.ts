@@ -1,8 +1,15 @@
 import {TopicValidatorResult} from "@libp2p/gossipsub";
 import {routes} from "@lodestar/api";
-import {ForkName, ForkSeq, NUMBER_OF_COLUMNS, isForkPostGloas} from "@lodestar/params";
+import {
+  ForkName,
+  ForkPostElectra,
+  ForkSeq,
+  NUMBER_OF_COLUMNS,
+  isForkPostElectra,
+  isForkPostGloas,
+} from "@lodestar/params";
 import {computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
-import {RootHex, Slot, SlotRootHex} from "@lodestar/types";
+import {RootHex, SingleAttestation, Slot, SlotRootHex, electra, gloas, pq, ssz} from "@lodestar/types";
 import {Logger, MapDef, mapValues, sleep} from "@lodestar/utils";
 import {BlockInputSource} from "../../chain/blocks/blockInput/types.js";
 import {ChainEvent} from "../../chain/emitter.js";
@@ -21,6 +28,8 @@ import {
   getParentBlockRootFromSignedExecutionPayloadBidSerialized,
   getParentRootFromSignedBeaconBlockSerialized,
   getPayloadPresentFromPayloadAttestationMessageSerialized,
+  getSlotFromBeaconAttestationSerialized,
+  getSlotFromPayloadAttestationMessageSerialized,
 } from "../../util/sszBytes.js";
 import {INetworkCore} from "../core/index.js";
 import {NetworkEvent, NetworkEventBus} from "../events.js";
@@ -31,6 +40,7 @@ import {
   GossipValidatorBatchFn,
   GossipValidatorFn,
 } from "../gossip/interface.js";
+import {sszDeserialize} from "../gossip/topic.js";
 import {MAX_PEERS_PER_ROOT} from "./constants.js";
 import {createExtractBlockSlotRootFns} from "./extractSlotRootFns.js";
 import {GossipHandlerOpts, ValidatorFnsModules, getGossipHandlers} from "./gossipHandlers.js";
@@ -460,6 +470,51 @@ export class NetworkProcessor {
         message.msgId,
         message.msg.data
       );
+    }
+    if (
+      message.topic.type === GossipType.beacon_attestation &&
+      this.chain.attestationTelemetry !== null &&
+      isForkPostElectra(message.topic.boundary.fork)
+    ) {
+      const telemetry = this.chain.attestationTelemetry;
+      const {fork} = message.topic.boundary;
+      const {subnet} = message.topic;
+      const slot = getSlotFromBeaconAttestationSerialized(fork, message.msg.data);
+      if (slot === null) {
+        telemetry.countReceiptLoss();
+      } else {
+        telemetry.voteReceived(message.msg.topic, message.msgId, slot, subnet, () => {
+          const value = sszDeserialize(message.topic, message.msg.data) as SingleAttestation<ForkPostElectra>;
+          return {
+            kind: "single_attestation",
+            value,
+            signedVoteRoot:
+              fork === ForkName.pq
+                ? ssz.pq.SingleAttestation.hashTreeRoot(value as pq.SingleAttestation)
+                : ssz.electra.SingleAttestation.hashTreeRoot(value as electra.SingleAttestation),
+          };
+        });
+      }
+    }
+    if (topicType === GossipType.payload_attestation_message && this.chain.ptcTelemetry !== null) {
+      const telemetry = this.chain.ptcTelemetry;
+      const {fork} = message.topic.boundary;
+      const slot = getSlotFromPayloadAttestationMessageSerialized(message.msg.data);
+      if (slot === null) {
+        telemetry.countReceiptLoss();
+      } else {
+        telemetry.voteReceived(message.msg.topic, message.msgId, slot, null, () => {
+          const value = sszDeserialize(message.topic, message.msg.data) as gloas.PayloadAttestationMessage;
+          return {
+            kind: "payload_attestation_message",
+            value,
+            signedVoteRoot:
+              fork === ForkName.pq
+                ? ssz.pq.PayloadAttestationMessage.hashTreeRoot(value as pq.PayloadAttestationMessage)
+                : ssz.gloas.PayloadAttestationMessage.hashTreeRoot(value),
+          };
+        });
+      }
     }
     if (this.fatalPeers.has(message.propagationSource)) {
       this.metrics?.networkProcessor.gossipValidationError.inc({topic: topicType, error: GossipErrorCode.FATAL_PEER});

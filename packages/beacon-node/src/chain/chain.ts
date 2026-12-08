@@ -128,6 +128,8 @@ import {
   OtlpPqTelemetryExporter,
   PqTelemetry,
   TelemetrySession,
+  VoteTelemetry,
+  allVoteSlotPositions,
   readOtlpEnv,
 } from "./pq/telemetry/index.js";
 import {PqTiming} from "./pq/timing.js";
@@ -235,6 +237,8 @@ export class BeaconChain implements IBeaconChain {
   readonly telemetry: TelemetrySession | null = null;
   readonly pqTelemetry: PqTelemetry | null = null;
   readonly clTelemetry: ClTelemetry | null = null;
+  readonly ptcTelemetry: VoteTelemetry | null = null;
+  readonly attestationTelemetry: VoteTelemetry | null = null;
   readonly pqAttestationPool: PqAttestationPool;
   readonly pqAggregationScheduler: PqAggregationScheduler;
   readonly syncCommitteeMessagePool: SyncCommitteeMessagePool;
@@ -408,6 +412,37 @@ export class BeaconChain implements IBeaconChain {
             genesisTime: this.genesisTime,
             slotDurationMs: config.getSlotDurationMs(config.getForkName(anchorState.slot)),
           },
+          this.telemetry
+        );
+      }
+      const voteTelemetryOpts = {
+        nodeId: otlpEnv.nodeId,
+        clientCommit: opts.telemetry.version,
+        genesisTime: this.genesisTime,
+        slotDurationMs: config.getSlotDurationMs(config.getForkName(anchorState.slot)),
+        getCurrentSlot: () => this.clock.currentSlot,
+      };
+      if (telemetryFamilies.includes("cl-ptc")) {
+        this.ptcTelemetry = new VoteTelemetry(
+          config,
+          "payload_attestation_message",
+          {
+            slotsPerEpoch: SLOTS_PER_EPOCH,
+            slotPositions: opts.telemetry.ptcSlotPositions ?? allVoteSlotPositions(SLOTS_PER_EPOCH),
+          },
+          voteTelemetryOpts,
+          this.telemetry
+        );
+      }
+      if (telemetryFamilies.includes("cl-attestation")) {
+        this.attestationTelemetry = new VoteTelemetry(
+          config,
+          "single_attestation",
+          {
+            slotsPerEpoch: SLOTS_PER_EPOCH,
+            slotPositions: opts.telemetry.attestationSlotPositions ?? allVoteSlotPositions(SLOTS_PER_EPOCH),
+          },
+          voteTelemetryOpts,
           this.telemetry
         );
       }
