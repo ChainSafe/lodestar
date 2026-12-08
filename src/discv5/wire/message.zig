@@ -83,19 +83,14 @@ pub const Message = union(enum) {
     talk_request: TalkRequest,
     talk_response: TalkResponse,
 
-    pub fn encode(self: *const Message, out: []u8) Error![]u8 {
-        var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
-        encoded[0] = self.code();
-        var writer = rlp.Writer.init(encoded[1..]);
+    pub fn encode(self: *const Message, out: *[constants.ordinary_plaintext_size_max]u8) Error![]u8 {
+        out[0] = self.code();
+        var writer = rlp.Writer.init(out[1..]);
         encodePayload(self, &writer) catch |err| switch (err) {
             error.BufferTooSmall => return error.InvalidMessage,
             else => return err,
         };
-        const encoded_length = writer.bytes().len + 1;
-        std.debug.assert(encoded_length <= encoded.len);
-        if (out.len < encoded_length) return error.BufferTooSmall;
-        @memcpy(out[0..encoded_length], encoded[0..encoded_length]);
-        return out[0..encoded_length];
+        return out[0 .. 1 + writer.bytes().len];
     }
 
     pub fn decode(data: []const u8, scratch: *DecodeScratch) Error!Message {

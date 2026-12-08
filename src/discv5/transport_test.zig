@@ -3,6 +3,7 @@ const CallTable = @import("CallTable.zig");
 const Transport = @import("Transport.zig");
 const Maintenance = @import("Maintenance.zig");
 const Lookup = @import("Lookup.zig");
+const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
 const test_support = @import("test_support.zig");
 const Pair = @import("transport_test_support.zig").Pair;
@@ -106,7 +107,7 @@ test "transport authenticates ordinary traffic before admission without receive 
     defer pair.deinit();
     const limits = @import("Admission.zig");
     const request: message.Message = .{ .talk_request = .{ .request_id = try .init(&.{1}), .protocol = "test", .request = "hello" } };
-    var plaintext: [1_280]u8 = undefined;
+    var plaintext: [constants.ordinary_plaintext_size_max]u8 = undefined;
     var raw: [1_280]u8 = undefined;
     const sealed = try pair.transport_b.engine.channel.sealEstablished(&raw, endpoint(&pair.record_a), try request.encode(&plaintext), &test_support.sealEntropy(0x20), 0);
     var expired: [4]CallTable.Expired = undefined;
