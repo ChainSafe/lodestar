@@ -47,7 +47,7 @@ pub const Matched = struct {
     terminal: bool,
 };
 
-pub const AcceptedNodes = std.StaticBitSet(types.findnode_result_max);
+pub const AcceptedNodes = std.bit_set.Static(types.findnode_result_max);
 
 pub const MatchResult = struct {
     matched: Matched,
@@ -60,7 +60,7 @@ pub const Expired = struct {
 };
 
 const NodesState = struct {
-    distances: std.StaticBitSet(types.distance_count),
+    distances: std.bit_set.Static(types.distance_count),
     seen: [types.findnode_result_max]types.NodeId = undefined,
     accepted: u8 = 0,
     total: u8 = 0,
@@ -89,7 +89,7 @@ const Entry = struct {
 };
 
 entries: []?Entry,
-next_generations: []u64,
+next_generation: u64 = 1,
 next_deadline_ms: ?u64 = null,
 
 pub fn init(
@@ -100,20 +100,12 @@ pub fn init(
     if (capacity == 0 or capacity > capacity_max) return error.InvalidCapacity;
 
     const entries = try allocator.alloc(?Entry, capacity);
-    errdefer allocator.free(entries);
-    const next_generations = try allocator.alloc(u64, capacity);
-
     @memset(entries, null);
-    @memset(next_generations, 1);
-    self.* = .{
-        .entries = entries,
-        .next_generations = next_generations,
-    };
+    self.* = .{ .entries = entries };
 }
 
 pub fn deinit(self: *CallTable, allocator: std.mem.Allocator) void {
     for (self.entries) |*entry| clearEntry(entry);
-    allocator.free(self.next_generations);
     allocator.free(self.entries);
     self.* = undefined;
 }
@@ -134,9 +126,8 @@ pub fn begin(
     const request_bytes = try request.encode(&encoded);
     if (request_bytes.len > request_capacity) return error.RequestTooLarge;
     const index = try self.availableIndex();
-    const generation = self.next_generations[index];
+    const generation = self.next_generation;
     std.debug.assert(generation < std.math.maxInt(u64));
-    const successor = generation + 1;
     var entry = Entry{
         .generation = generation,
         .peer = peer,
@@ -149,7 +140,7 @@ pub fn begin(
     };
     @memcpy(entry.request[0..request_bytes.len], request_bytes);
     self.entries[index] = entry;
-    self.next_generations[index] = successor;
+    self.next_generation = generation + 1;
     self.next_deadline_ms = @min(self.next_deadline_ms orelse deadline_ms, deadline_ms);
     return .{ .index = @intCast(index), .generation = generation };
 }
@@ -468,7 +459,7 @@ fn expectedResponse(request: *const message.Message) Error!Expected {
         .find_node => |find_node| blk: {
             if (find_node.distances.len > types.distance_count)
                 return error.InvalidMessage;
-            var distances = std.StaticBitSet(types.distance_count).empty;
+            var distances = std.bit_set.Static(types.distance_count).empty;
             for (find_node.distances) |distance| {
                 if (distance > types.distance_max) return error.InvalidMessage;
                 distances.set(distance);

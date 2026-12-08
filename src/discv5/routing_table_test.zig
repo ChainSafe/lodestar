@@ -37,7 +37,7 @@ test "inbound contacts preserve record freshness, pending replacement and the in
     _ = try table.upsertContact(&incumbent.peer, &incumbent.record);
     try std.testing.expectEqual(@as(u64, 2), table.get(&incumbent.peer.node_id).?.record.sequence);
     try std.testing.expectEqual(incumbent.last_verified_ms, table.get(&incumbent.peer.node_id).?.last_verified_ms);
-    try std.testing.expectEqual(@as(usize, 1), table.pendingCount());
+    try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&table));
     _ = try table.resolveRevalidation(&incumbent.peer.node_id, false, 12);
     try std.testing.expect(table.contains(&candidate.node_id));
 }
@@ -89,7 +89,7 @@ test "known routing contacts obey capacity and precede responsive replacement in
     }
     const candidate = fakeRecord(nodeAtDistance(256, 33), address4(203, 33, 1, 1, 9000), 1);
     try std.testing.expect(!try table.addKnown(&test_support.endpoint(&candidate), &candidate));
-    try std.testing.expectEqual(@as(usize, 0), table.pendingCount());
+    try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&table));
     _ = try table.upsertVerified(&test_support.endpoint(&candidate), &candidate, 1, .outgoing);
     const incumbent = table.revalidationTarget().?;
     try std.testing.expect(incumbent.last_verified_ms == null);
@@ -178,7 +178,7 @@ test "routing table revalidates the least recent entry before replacement" {
     };
     const first_pending = try table.upsertVerified(&candidate_peer, &candidate_record, 20, .outgoing);
     try expectPending(first_pending, &ids[0]);
-    try std.testing.expectEqual(@as(usize, 1), table.pendingCount());
+    try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&table));
     const first_target = table.revalidationTarget().?;
     try std.testing.expectEqualSlices(u8, &ids[0], &first_target.peer.node_id);
 
@@ -188,7 +188,7 @@ test "routing table revalidates the least recent entry before replacement" {
         RoutingTable.PutResult.refreshed,
         try table.upsertVerified(&first_peer, &first_record, 21, .outgoing),
     );
-    try std.testing.expectEqual(@as(usize, 0), table.pendingCount());
+    try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&table));
     try std.testing.expect(table.revalidationTarget() == null);
 
     const second_pending = try table.upsertVerified(&candidate_peer, &candidate_record, 22, .outgoing);
@@ -278,7 +278,7 @@ test "routing table exempts LAN contacts from diversity quotas even in one full 
             .pending => |id| id,
             else => return error.TestUnexpectedResult,
         };
-        try std.testing.expectEqual(@as(usize, 1), table.pendingCount());
+        try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&table));
         _ = try table.resolveRevalidation(&incumbent, false, 2);
         try std.testing.expect(table.contains(&candidate.node_id));
         try std.testing.expectEqual(@as(usize, 16), table.count());
@@ -364,7 +364,7 @@ test "public routing quota counts pending contacts while LAN contacts remain adm
     const public_update = fakeRecord(local.node_id, rejected.endpoint().?, 2);
     try std.testing.expectError(error.AddressLimit, table.upsertVerified(&test_support.endpoint(&public_update), &public_update, 5, .outgoing));
     try std.testing.expect(!table.contains(&local.node_id));
-    try std.testing.expectEqual(@as(usize, 1), table.pendingCount());
+    try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&table));
 }
 
 test "public pending contact reserves the second bucket subnet slot" {
@@ -388,7 +388,7 @@ test "public pending contact reserves the second bucket subnet slot" {
     try std.testing.expect(!table.contains(&id));
     try std.testing.expect(table.contains(&pending.node_id));
     try std.testing.expectEqual(RoutingTable.bucket_size, table.count());
-    try std.testing.expectEqual(@as(usize, 0), table.pendingCount());
+    try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&table));
     try expectRoutingInvariants(&table);
 }
 
@@ -612,13 +612,13 @@ test "an endpoint move without a response sends the entry to the front of its bu
     _ = try table.upsertVerified(&test_support.endpoint(&first), &first, 1, .outgoing);
     _ = try table.upsertVerified(&test_support.endpoint(&second), &second, 2, .outgoing);
     var cursor: usize = 0;
-    var iterator = table.iterate(&cursor);
+    var iterator = table.iterator(&cursor);
     try std.testing.expectEqual(first.node_id, iterator.next().?.peer.node_id);
 
     const moved = fakeRecord(second.node_id, address4(203, 0, 113, 2, 9000), 2);
     try std.testing.expectEqual(RoutingTable.PutResult.updated, try table.upsertContact(&test_support.endpoint(&moved), &moved));
     cursor = 0;
-    iterator = table.iterate(&cursor);
+    iterator = table.iterator(&cursor);
     const front = iterator.next().?;
     try std.testing.expectEqual(second.node_id, front.peer.node_id);
     try std.testing.expectEqual(@as(?u64, null), front.last_verified_ms);
@@ -962,7 +962,7 @@ test "LAN routing exemption cannot admit unusable or unnormalized endpoints" {
         try std.testing.expectError(error.InvalidRemoteRecord, table.addKnown(&peer, &record));
         try std.testing.expectError(error.InvalidRemoteRecord, table.upsertVerified(&peer, &record, 0, .outgoing));
         try std.testing.expectEqual(@as(usize, 0), table.count());
-        try std.testing.expectEqual(@as(usize, 0), table.pendingCount());
+        try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&table));
     }
 }
 
@@ -1027,7 +1027,7 @@ test "routing periodic maintenance leaves pending replacements to revalidation" 
     const periodic = table.maintenanceTarget(&cursor, 100, 100).?;
     try std.testing.expect(!std.mem.eql(u8, &incumbent.peer.node_id, &periodic.peer.node_id));
     try std.testing.expect(!table.markUnresponsive(&incumbent.peer.node_id, 0));
-    try std.testing.expectEqual(@as(usize, 1), table.pendingCount());
+    try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&table));
     try std.testing.expectEqual(RoutingTable.bucket_size, table.count());
 }
 
@@ -1052,12 +1052,12 @@ test "routing table reserves half of each bucket for outgoing peers" {
     try std.testing.expectEqual(RoutingTable.PutResult.inserted, try table.upsertVerified(&peer, &record, 2, .outgoing));
 }
 
-test "routing traversal is bounded ordered and returns independent copies" {
+test "routing traversal is bounded and ordered" {
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, @splat(0));
     defer table.deinit(std.testing.allocator);
     var cursor: usize = 13;
-    var empty = table.iterate(&cursor);
+    var empty = table.iterator(&cursor);
     try std.testing.expect(empty.next() == null);
     try std.testing.expectEqual(@as(usize, 13), cursor);
     try std.testing.expect(empty.next() == null);
@@ -1074,20 +1074,18 @@ test "routing traversal is bounded ordered and returns independent copies" {
         }
     }
     cursor = 0;
-    var iterator = table.iterate(&cursor);
+    var iterator = table.iterator(&cursor);
     for (ids, 0..) |id, i| {
-        var entry = iterator.next().?;
+        const entry = iterator.next().?;
         try std.testing.expectEqual(id, entry.peer.node_id);
         try std.testing.expectEqual(i == 1, entry.last_verified_ms == null);
-        entry.record.sequence = 99;
-        try std.testing.expectEqual(@as(u64, 1), table.get(&id).?.record.sequence);
     }
     try std.testing.expect(iterator.next() == null);
     try std.testing.expectEqual(@as(usize, 0), cursor);
     try std.testing.expect(iterator.next() == null);
 
     cursor = RoutingTable.table_capacity - 1;
-    var wrapped = table.iterate(&cursor);
+    var wrapped = table.iterator(&cursor);
     for (ids) |id| try std.testing.expectEqual(id, wrapped.next().?.peer.node_id);
     try std.testing.expect(wrapped.next() == null);
     try std.testing.expectEqual(RoutingTable.table_capacity - 1, cursor);
@@ -1113,7 +1111,7 @@ test "routing table holds sixteen entries per distance and queues the seventeent
         }
     }
     try std.testing.expectEqual(5 * RoutingTable.bucket_size, table.count());
-    try std.testing.expectEqual(@as(usize, 5), table.pendingCount());
+    try std.testing.expectEqual(@as(usize, 5), test_support.pendingCount(&table));
 }
 
 test "replacing a moved node releases its current subnet quota" {
@@ -1176,21 +1174,21 @@ test "a signed move into a full subnet removes the entry its record supersedes" 
                 try putVerified(&table, replacement, address4(10, 0, 1, 1, 9000));
                 try std.testing.expectEqual(moved, table.revalidationTarget().?.peer.node_id);
             } else try putVerified(&table, moved, old_address);
-            try std.testing.expectEqual(@as(usize, 1), table.pendingCount());
+            try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&table));
         }
         const residents = table.count();
-        const pending = table.pendingCount();
+        const pending = test_support.pendingCount(&table);
         for ([_]u64{ 0, 1 }) |sequence| {
             _ = try table.upsertContact(&.{ .node_id = moved, .address = new_address }, &fakeRecord(moved, new_address, sequence));
             try std.testing.expectEqual(residents, table.count());
-            try std.testing.expectEqual(pending, table.pendingCount());
+            try std.testing.expectEqual(pending, test_support.pendingCount(&table));
         }
         try std.testing.expectError(
             error.AddressLimit,
             table.upsertContact(&.{ .node_id = moved, .address = new_address }, &fakeRecord(moved, new_address, 2)),
         );
         try std.testing.expect(!table.contains(&moved));
-        try std.testing.expectEqual(@as(usize, 0), table.pendingCount());
+        try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&table));
         try std.testing.expectEqual(role == .incumbent, table.contains(&replacement));
         try putVerified(&table, nodeAtDistance(255, 50), address4(1, 2, 3, 6, 20302));
         try expectRoutingInvariants(&table);
@@ -1275,7 +1273,7 @@ fn expectRoutingInvariants(table: *const RoutingTable) !void {
     var slot_count: usize = 0;
     var resident: [RoutingTable.table_capacity]types.NodeId = undefined;
     var cursor: usize = 0;
-    var iterator = table.iterate(&cursor);
+    var iterator = table.iterator(&cursor);
     while (iterator.next()) |entry| {
         try std.testing.expectEqual(entry.peer.node_id, entry.record.node_id);
         for (resident[0..slot_count]) |seen| try std.testing.expect(!std.mem.eql(u8, &seen, &entry.peer.node_id));

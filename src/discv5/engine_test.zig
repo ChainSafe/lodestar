@@ -66,7 +66,7 @@ test "NODES skips invalid records without hiding later valid identities" {
         .total = 2,
         .enrs = &.{ &.{0xc0}, bad_port, bad_signature, pair.record_b.slice(), pair.record_b.slice(), pair.record_a.slice() },
     } };
-    var plaintext_buffer: [1_280]u8 = undefined;
+    var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
     const sealed = try pair.node_b.channel.sealEstablished(&pair.b_to_a, pair.peerA(), try response.encode(&plaintext_buffer), &sealEntropy(0x30), 2);
     const length = sealed.packet_length;
     const first = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(3, 0x40), &pair.scratch_a);
@@ -124,7 +124,7 @@ fn receiveMalformedNodes(pair: *Pair) !Engine.Outcome {
         .total = 1,
         .enrs = &.{&.{0xc0}},
     } };
-    var buffer: [1_280]u8 = undefined;
+    var buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
     const plaintext = try response.encode(&buffer);
     const sealed = try pair.node_b.channel.sealEstablished(&pair.b_to_a, pair.peerA(), plaintext, &sealEntropy(0x30), 2);
     return pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..sealed.packet_length], pair.address_b, receiveArgs(2, 0x40), &pair.scratch_a);
@@ -437,7 +437,7 @@ test "authenticated PING and FINDNODE do not spend packet credit after global ex
     defer pair.deinit();
     test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
     test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
-    var plaintext_buffer: [1_280]u8 = undefined;
+    var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
     const ping = pair.ping(1);
     const sealed = try pair.node_a.channel.sealEstablished(&pair.a_to_b, pair.peerB(), try ping.encode(&plaintext_buffer), &sealEntropy(0x20), 10);
     // Four spoofed endpoints exhaust the global burst with real ordinary packets. None
@@ -578,7 +578,7 @@ test "wrong tags from an established peer stay capped without refreshing the ses
     test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
     test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
     const request = pair.ping(1);
-    var plaintext_buffer: [1_280]u8 = undefined;
+    var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
     const plaintext = try request.encode(&plaintext_buffer);
     const sealed = try pair.node_a.channel.sealEstablished(&pair.a_to_b, pair.peerB(), plaintext, &sealEntropy(0x20), 0);
     pair.a_to_b[sealed.packet_length - 1] ^= 1;
@@ -610,7 +610,7 @@ test "alternate session read key authenticates without spoofable admission credi
         try std.testing.expectEqual(types.RejectReason.malformed_packet, junk.rejected);
     }
     const credit = pair.node_b.channel.admission.global;
-    var plaintext: [1_280]u8 = undefined;
+    var plaintext: [constants.ordinary_plaintext_size_max]u8 = undefined;
     const ping = pair.ping(1);
     const sealed = try pair.node_a.channel.sealEstablished(&pair.a_to_b, pair.peerB(), try ping.encode(&plaintext), &sealEntropy(0x20), 0);
     const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..sealed.packet_length], pair.address_a, receiveArgs(0, 0x30), &pair.scratch_b);
@@ -646,7 +646,7 @@ test "matched NODES consumes record credit before validation and retains the cal
     var corrupt = pair.record_b.bytes;
     corrupt[10] ^= 1;
     const response = message.Message{ .nodes = .{ .request_id = request.find_node.request_id, .total = 1, .enrs = &.{corrupt[0..pair.record_b.length]} } };
-    var plaintext_buffer: [1_280]u8 = undefined;
+    var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
     const plaintext = try response.encode(&plaintext_buffer);
     const sealed = try pair.node_b.channel.sealEstablished(&pair.b_to_a, pair.peerA(), plaintext, &sealEntropy(0x30), 1);
     for (0..2) |_| try std.testing.expect(pair.node_a.channel.admission.allowRecords(&pair.address_b, types.findnode_result_max, 0));
@@ -1252,7 +1252,7 @@ test "NODES excludes irrelevant identities before signature verification" {
         var corrupt = invalid.bytes;
         corrupt[10] ^= 1;
         const response: message.Message = .{ .nodes = .{ .request_id = request.find_node.request_id, .total = if (filter == .capacity) 4 else 1, .enrs = &.{ valid.slice(), corrupt[0..invalid.length] } } };
-        var plaintext_buffer: [1_280]u8 = undefined;
+        var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
         const plaintext = try response.encode(&plaintext_buffer);
         const hostile = try pair.node_b.channel.sealEstablished(&pair.b_to_a, pair.peerA(), plaintext, &sealEntropy(0x50), 4);
         const received = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..hostile.packet_length], pair.address_b, receiveArgs(5, 0x60), &pair.scratch_a);

@@ -3,6 +3,7 @@ const CallTable = @import("CallTable.zig");
 const Transport = @import("Transport.zig");
 const Maintenance = @import("Maintenance.zig");
 const Lookup = @import("Lookup.zig");
+const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
 const test_support = @import("test_support.zig");
 const Pair = @import("transport_test_support.zig").Pair;
@@ -106,7 +107,7 @@ test "transport authenticates ordinary traffic before admission without receive 
     defer pair.deinit();
     const limits = @import("Admission.zig");
     const request: message.Message = .{ .talk_request = .{ .request_id = try .init(&.{1}), .protocol = "test", .request = "hello" } };
-    var plaintext: [1_280]u8 = undefined;
+    var plaintext: [constants.ordinary_plaintext_size_max]u8 = undefined;
     var raw: [1_280]u8 = undefined;
     const sealed = try pair.transport_b.engine.channel.sealEstablished(&raw, endpoint(&pair.record_a), try request.encode(&plaintext), &test_support.sealEntropy(0x20), 0);
     var expired: [4]CallTable.Expired = undefined;
@@ -207,7 +208,7 @@ test "maintenance bounds local replacement probe retries without blocking transp
     const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), 0, &test_support.sealEntropy(10))).?;
     try std.testing.expect(controller.onFailure(&pair.transport_a.engine, started.call.handle, 0, .local));
     try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
-    try std.testing.expectEqual(@as(usize, 1), pair.transport_a.engine.routing.pendingCount());
+    try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&pair.transport_a.engine.routing));
     for (0..32) |_| try std.testing.expect((try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 999, &test_support.sealEntropy(11))) == null);
     setup_io.now_ms = 999;
     setup_io.datagram = .{ .from = pair.transport_b.localAddress(), .bytes = &.{0xff}, .truncated = true };
@@ -218,7 +219,7 @@ test "maintenance bounds local replacement probe retries without blocking transp
     const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 1_000, &test_support.sealEntropy(11))).?;
     try std.testing.expect(controller.onFailure(&pair.transport_a.engine, retry.call.handle, 1_000, .local));
     try std.testing.expect(controller.pending == null);
-    try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.routing.pendingCount());
+    try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&pair.transport_a.engine.routing));
     try std.testing.expect(pair.transport_a.engine.routing.contains(&started.peer.node_id));
     try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.candidate_id));
     try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
@@ -239,7 +240,7 @@ test "maintenance keeps the incumbent when one replacement probe failed locally 
     const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 1_000, &test_support.sealEntropy(11))).?;
     try std.testing.expect(controller.onFailure(&pair.transport_a.engine, retry.call.handle, 2_000, .expired));
     try std.testing.expect(controller.pending == null);
-    try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.routing.pendingCount());
+    try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&pair.transport_a.engine.routing));
     try std.testing.expect(pair.transport_a.engine.routing.contains(&started.peer.node_id));
     try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.candidate_id));
 }

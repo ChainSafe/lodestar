@@ -36,7 +36,7 @@ test "maintenance retains a routing incumbent that answers through Transport" {
     const completed = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(completed.event == .response);
     try std.testing.expect(controller.onEvent(&pair.transport_a.engine, &completed.event, completed.now_ms).consumed);
-    try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.routing.pendingCount());
+    try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&pair.transport_a.engine.routing));
     try std.testing.expect(pair.transport_a.engine.routing.contains(&pair.record_b.node_id));
     try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.candidate_id));
     try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
@@ -192,7 +192,7 @@ test "transport fails a call whose handshake is not sent so maintenance keeps th
         try std.testing.expect(controller.onEvent(&pair.transport_a.engine, &unsent.event, unsent.now_ms).consumed);
         try std.testing.expect(pair.transport_a.engine.routing.contains(&pair.record_b.node_id));
         try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.candidate_id));
-        try std.testing.expectEqual(@as(usize, 1), pair.transport_a.engine.routing.pendingCount());
+        try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&pair.transport_a.engine.routing));
         try std.testing.expectEqual(incumbent.last_verified_ms, pair.transport_a.engine.routing.get(&pair.record_b.node_id).?.last_verified_ms);
         // A local failure retries the probe after its interval, and the failed call never expires.
         const retry_ms = controller.nextDeadlineMs(&pair.transport_a.engine).?;
