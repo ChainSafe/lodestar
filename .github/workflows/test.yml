@@ -318,6 +318,7 @@ jobs:
       - uses: ./.github/actions/restore-build
         with:
           node: ${{ matrix.node }}
+      - uses: ./.github/actions/setup-llvm
       - uses: ./.github/actions/setup-zig
       - name: Restore era files cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -374,6 +375,7 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-llvm
       - name: Install Zig
         uses: ./.github/actions/setup-zig
         with:
@@ -479,6 +481,7 @@ jobs:
           zig build test:discv5 -Doptimize=safe
           zig build test:fault_io
           zig build test:udp
+          zig build test:network
 
       - name: Build benchmarks
         run: |
@@ -494,6 +497,7 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-llvm
       - name: Install Zig
         uses: ./.github/actions/setup-zig
         with:
@@ -518,6 +522,7 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-llvm
       - name: Install Zig
         uses: ./.github/actions/setup-zig
         with:
@@ -575,6 +580,7 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-llvm
       - name: Install Zig
         uses: ./.github/actions/setup-zig
         with:
@@ -611,6 +617,7 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-llvm
       - name: Install Zig
         uses: ./.github/actions/setup-zig
         with:
@@ -666,6 +673,7 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-llvm
       - name: Install Zig
         uses: ./.github/actions/setup-zig
         with:
@@ -730,6 +738,7 @@ jobs:
       - uses: ./.github/actions/setup-node
         with:
           node: 26
+      - uses: ./.github/actions/setup-llvm
       - uses: ./.github/actions/setup-zig
       - name: Build release artifacts
         run: |
