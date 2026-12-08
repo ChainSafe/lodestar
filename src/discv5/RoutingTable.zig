@@ -125,8 +125,6 @@ pub fn get(self: *const RoutingTable, node_id: *const types.NodeId) ?Entry {
     return self.bucketEntries(index)[position];
 }
 
-/// Visits each slot at most once, starting at and advancing `cursor`. Entries borrow the
-/// table; callers must not mutate the table during a traversal.
 /// Visits each slot at most once, starting at and advancing `cursor`.
 ///
 /// The iterator and returned pointers are invalidated if the table is modified.
