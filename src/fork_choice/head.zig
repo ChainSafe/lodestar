@@ -3,9 +3,11 @@
 //!
 //! Each vote adds its weight to the one node it supports, and one pass from the newest block to
 //! the oldest adds each node's total to its parent node. A vote counts toward the node it supports
-//! and every ancestor of that node, so this sum is the spec's weight. The per-node vote weights
-//! persist between runs, and a run moves only the votes of validators whose vote or balance
-//! changed.
+//! and every ancestor of that node, so this sum is the spec's weight. Recounting every vote on each
+//! run is what makes this costly: on one mainnet node only about 25,400 of 2.4 million validators
+//! had a changed vote per run (https://github.com/ChainSafe/lodestar/pull/10564). So the per-node
+//! vote weights persist between runs, and a run moves only the votes of validators whose vote or
+//! balance changed.
 //!
 //! A node whose payload chain is invalid does not exist: its weight does not reach its parent and
 //! it is never viable.

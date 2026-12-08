@@ -8,14 +8,20 @@
 //! has a smaller index than its children: `head.zig` computes weights in passes over the array
 //! without recursion, and `prune` compacts it. Indices stay the same until `prune`. Each block has
 //! three fork choice nodes with ids `block * 3 + payload_status` (`empty = 0`, `full = 1`,
-//! `pending = 2`); a pre-Gloas block only uses `pending`.
+//! `pending = 2`); a pre-Gloas block only uses `pending`. `blocks` and `payloads` are
+//! `MultiArrayList`s and nodes refer to each other by index, so a pass reads only the fields it
+//! needs from contiguous arrays, nodes cost no allocation each, and `prune` renumbers in place.
 //!
 //! The engine's verdict belongs to a payload, not a node: a Gloas block may never get its
 //! envelope, and equivocating blocks can deliver the same payload. Verdicts live in `payloads`,
 //! one row per delivered payload, so a verdict reaches every block that delivers it. A node's
 //! payload chain is its block's own payload (before Gloas, or for a `full` node) and every
 //! payload below it. A node's execution status is never stored: `head.zig` derives it as the
-//! worst verdict in the node's payload chain.
+//! worst verdict in the node's payload chain. One verdict changes the status of every node whose
+//! chain contains that payload, including the nodes of equivocating blocks that share it. Storing
+//! a status per node would make each verdict find and update all of them, which proto-array got
+//! wrong in #10660. Deriving it in the oldest-to-newest pass that `head.zig` already runs keeps
+//! the payload table the only source of truth.
 //!
 //! Handlers run their checks and fallible loads before changing any fork choice state, so a
 //! failed call can be retried.
