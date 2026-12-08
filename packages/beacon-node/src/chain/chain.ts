@@ -387,7 +387,6 @@ export class BeaconChain implements IBeaconChain {
     });
 
     this.beaconProposerCache = new BeaconProposerCache(opts);
-    this.checkpointBalancesCache = new CheckpointBalancesCache();
     this.serializedCache = new SerializedCache();
     this.seenBlockInputCache = new SeenBlockInput({
       config,
@@ -443,6 +442,7 @@ export class BeaconChain implements IBeaconChain {
     blockStateCache.add(anchorState);
     blockStateCache.setHeadState(anchorState);
     checkpointStateCache.add(checkpoint, anchorState);
+    this.checkpointBalancesCache = new CheckpointBalancesCache(checkpointStateCache);
 
     const forkChoiceStateGetter: ForkChoiceStateGetter = ({stateRoot, checkpoint}) => {
       if (stateRoot) return blockStateCache.get(stateRoot);
@@ -496,6 +496,9 @@ export class BeaconChain implements IBeaconChain {
       logger,
       metrics,
     });
+    // Intentionally send sampledColumns (min SAMPLES_PER_SLOT) rather than custodyColumns (min CUSTODY_REQUIREMENT)
+    // so the EL blobpool fetches every column getBlobsV4 requests on a default non-validating node (8 vs 4)
+    this.executionEngine.setCustodyColumns(this.custodyConfig.sampledColumns);
 
     this.builderCircuitBreaker = new BuilderCircuitBreaker(
       {faultInspectionWindow: opts.faultInspectionWindow, allowedFaults: opts.allowedFaults},
@@ -2185,6 +2188,7 @@ export class BeaconChain implements IBeaconChain {
     if (targetCustodyGroupCount > this.custodyConfig.targetCustodyGroupCount) {
       // No await between the check and the update, so an older result cannot lower the count
       this.custodyConfig.updateTargetCustodyGroupCount(targetCustodyGroupCount);
+      this.executionEngine.setCustodyColumns(this.custodyConfig.sampledColumns);
       // Block inputs keep the custody columns they were created with, inputs may already exist for the
       // current slot and for the next slot if it is within gossip clock disparity
       const nextSlot = this.clock.currentSlotWithGossipDisparity + 1;

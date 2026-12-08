@@ -73,7 +73,7 @@ fn fuzzFixedList(
     data: []const u8,
 ) void {
     var value: ListT.Type = ListT.Type.empty;
-    ListT.deserializeFromBytes(
+    ListT.bytes.toValue(
         allocator,
         data,
         &value,
@@ -87,13 +87,13 @@ fn fuzzFixedList(
     );
 
     // Round-trip invariant.
-    const serialized_size = ListT.serializedSize(&value);
+    const serialized_size = ListT.value.serializedSize(&value);
     assert(serialized_size == data.len);
     const output = allocator.alloc(
         u8,
         serialized_size,
     ) catch return;
-    const written = ListT.serializeIntoBytes(&value, output);
+    const written = ListT.value.toBytes(&value, output);
     assert(written == serialized_size);
     assert(std.mem.eql(u8, output, data));
 }
@@ -104,7 +104,7 @@ fn fuzzVariableList(
     data: []const u8,
 ) void {
     var value: ListT.Type = ListT.Type.empty;
-    ListT.deserializeFromBytes(
+    ListT.bytes.toValue(
         allocator,
         data,
         &value,
@@ -114,13 +114,13 @@ fn fuzzVariableList(
     assert(value.items.len <= ListT.limit);
 
     // Round-trip invariant.
-    const serialized_size = ListT.serializedSize(&value);
+    const serialized_size = ListT.value.serializedSize(&value);
     assert(serialized_size == data.len);
     const output = allocator.alloc(
         u8,
         serialized_size,
     ) catch return;
-    const written = ListT.serializeIntoBytes(&value, output);
+    const written = ListT.value.toBytes(&value, output);
     assert(written == serialized_size);
     assert(std.mem.eql(u8, output, data));
 }

@@ -135,6 +135,7 @@ export class ForkChoice implements IForkChoice {
   private readonly queuedAttestations: MapDef<Slot, MapDef<RootHex, Map<ValidatorIndex, PayloadStatus>>> = new MapDef(
     () => new MapDef(() => new Map())
   );
+  private readonly queuedValidators = new MapDef<Slot, Set<ValidatorIndex>>(() => new Set());
 
   /**
    * It's inconsistent to count number of queued attestations at different intervals of slot.
@@ -867,7 +868,7 @@ export class ForkChoice implements IForkChoice {
       block.body.proposerSlashings.length === 0 &&
       block.body.attesterSlashings.length === 0 &&
       parentBlock.unrealizedJustifiedEpoch === blockEpoch &&
-      parentBlock.unrealizedFinalizedEpoch + 1 >= blockEpoch
+      parentBlock.unrealizedFinalizedEpoch + 1 === blockEpoch
     ) {
       // reuse from parent, happens at 1/3 last blocks of epoch as monitored in mainnet
       unrealizedJustifiedCheckpoint = {
@@ -1034,7 +1035,8 @@ export class ForkChoice implements IForkChoice {
     //
     // https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.11/specs/gloas/fork-choice.md#modified-get_supported_node
     let payloadStatus: PayloadStatus;
-    const block = this.getBlockHexDefaultStatus(blockRootHex);
+    // Unfiltered lookup to match validateAttestationData and processAttestationQueue for retained non-finalized-descendant blocks
+    const block = this.protoArray.getNodeDefaultStatus(blockRootHex);
 
     if (block && isGloasBlock(block)) {
       // Post-Gloas block: determine FULL/EMPTY/PENDING based on slot and committee index
@@ -1062,9 +1064,10 @@ export class ForkChoice implements IForkChoice {
     }
 
     if (slot < this.fcStore.currentSlot) {
+      const nextRoot = block ? blockRootHex : null;
       for (const validatorIndex of attestation.attestingIndices) {
         if (!this.fcStore.equivocatingIndices.has(validatorIndex)) {
-          this.addLatestMessage(validatorIndex, slot, blockRootHex, payloadStatus);
+          this.addLatestMessage(validatorIndex, slot, nextRoot, payloadStatus);
         }
       }
     } else {
@@ -1076,8 +1079,11 @@ export class ForkChoice implements IForkChoice {
       // ```
       const byRoot = this.queuedAttestations.getOrDefault(slot);
       const validatorVotes = byRoot.getOrDefault(blockRootHex);
+      const queuedValidators = this.queuedValidators.getOrDefault(slot);
       for (const validatorIndex of attestation.attestingIndices) {
-        if (!this.fcStore.equivocatingIndices.has(validatorIndex)) {
+        // Within a slot the first vote wins, as update_latest_messages applied in arrival order does
+        if (!this.fcStore.equivocatingIndices.has(validatorIndex) && !queuedValidators.has(validatorIndex)) {
+          queuedValidators.add(validatorIndex);
           validatorVotes.set(validatorIndex, payloadStatus);
         }
       }
@@ -2248,6 +2254,7 @@ export class ForkChoice implements IForkChoice {
     for (const [slot, byRoot] of this.queuedAttestations.entries()) {
       if (slot < currentSlot) {
         this.queuedAttestations.delete(slot);
+        this.queuedValidators.delete(slot);
         for (const [blockRoot, validatorVotes] of byRoot.entries()) {
           const nextRoot = this.protoArray.hasBlock(blockRoot) ? blockRoot : null;
           for (const [validatorIndex, payloadStatus] of validatorVotes.entries()) {

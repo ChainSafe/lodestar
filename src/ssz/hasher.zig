@@ -80,10 +80,10 @@ pub fn Hasher(comptime ST: type) type {
             } else {
                 switch (ST.kind) {
                     .progressive_list, .progressive_bit_list, .progressive_container, .compatible_union => {
-                        try ST.hashTreeRoot(value, out);
+                        try ST.value.hashTreeRoot(value, out);
                     },
                     .list => {
-                        const chunk_count = ST.chunkCount(value);
+                        const chunk_count = ST.value.chunkCount(value);
                         const hasher_size = if (chunk_count % 2 == 1) chunk_count + 1 else chunk_count;
                         try scratch.chunks.resize(scratch.allocator, hasher_size);
                         @memset(scratch.chunks.items, @as([32]u8, @splat(0)));
@@ -91,7 +91,7 @@ pub fn Hasher(comptime ST: type) type {
                             const scratch_bytes: []u8 = @ptrCast(scratch.chunks.items[0..chunk_count]);
                             @memcpy(scratch_bytes[0..value.data.items.len], value.data.items);
                         } else if (comptime isBasicType(ST.Element)) {
-                            _ = ST.serializeIntoBytes(value, @ptrCast(scratch.chunks.items));
+                            _ = ST.value.toBytes(value, @ptrCast(scratch.chunks.items));
                         } else {
                             for (value.items, 0..) |element, i| {
                                 try Hasher(ST.Element).hash(&scratch.children.?[0], &element, &scratch.chunks.items[i]);
@@ -107,7 +107,7 @@ pub fn Hasher(comptime ST: type) type {
                     .vector => {
                         @memset(scratch.chunks.items, @as([32]u8, @splat(0)));
                         if (comptime isBasicType(ST.Element)) {
-                            _ = ST.serializeIntoBytes(value, @ptrCast(scratch.chunks.items));
+                            _ = ST.value.toBytes(value, @ptrCast(scratch.chunks.items));
                         } else {
                             for (value, 0..) |element, i| {
                                 try Hasher(ST.Element).hash(&scratch.children.?[0], &element, &scratch.chunks.items[i]);
