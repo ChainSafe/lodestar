@@ -123,11 +123,6 @@ test "response matching validates type ID and NODES packet count before mutation
         error.RequestIdMismatch,
         accept(&table, peer, &wrong_id, 99, &.{}),
     );
-    const invalid_total = nodesResponse(1, 0);
-    try std.testing.expectError(
-        error.InvalidResponseCount,
-        accept(&table, peer, &invalid_total, 99, &.{}),
-    );
 
     const first = nodesResponse(1, 2);
     const first_result = try accept(&table, peer, &first, 98, &.{});
@@ -141,6 +136,22 @@ test "response matching validates type ID and NODES packet count before mutation
     const second = nodesResponse(1, 2);
     const second_result = try accept(&table, peer, &second, 99, &.{});
     try std.testing.expect(second_result.matched.terminal);
+    try std.testing.expectEqual(@as(usize, 0), table.count());
+}
+
+test "a NODES total of zero is one response" {
+    var table: CallTable = undefined;
+    try table.init(std.testing.allocator, 1);
+    defer table.deinit(std.testing.allocator);
+    const peer = fakeEndpoint(1, 9_001);
+    const request = message.Message{ .find_node = .{
+        .request_id = try message.RequestId.init(&.{0x01}),
+        .distances = &.{256},
+    } };
+    const handle = try begin(&table, peer, &request, 100);
+    try table.markSent(handle, &(@as([12]u8, @splat(0x11))), 100);
+    const only = try accept(&table, peer, &nodesResponse(1, 0), 1, &.{});
+    try std.testing.expect(only.matched.terminal);
     try std.testing.expectEqual(@as(usize, 0), table.count());
 }
 
