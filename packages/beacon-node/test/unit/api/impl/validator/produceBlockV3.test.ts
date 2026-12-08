@@ -78,7 +78,9 @@ describe("api/validator - produceBlockV3", () => {
   ] of testCases) {
     it(`produceBlockV3  - ${finalSelection} produces block`, async () => {
       const fullBlock = ssz.bellatrix.BeaconBlock.defaultValue();
+      fullBlock.proposerIndex = 1;
       const blindedBlock = ssz.bellatrix.BlindedBeaconBlock.defaultValue();
+      blindedBlock.proposerIndex = 2;
 
       const slot = 1 * SLOTS_PER_EPOCH;
       const randaoReveal = fullBlock.body.randaoReveal;
@@ -146,6 +148,10 @@ describe("api/validator - produceBlockV3", () => {
 
       expect(block).toEqual(expectedBlock);
       expect(meta.executionPayloadBlinded).toEqual(expectedExecution);
+      expect(modules.chain.bls.verifySignatureSets).toHaveBeenCalledWith(
+        [expect.objectContaining({index: finalSelection === "builder" ? 2 : 1, signature: randaoReveal})],
+        {verifyOnMainThread: true}
+      );
 
       // check call counts
       if (builderSelection === routes.validator.BuilderSelection.ExecutionOnly) {

@@ -118,6 +118,44 @@ describe("api/validator - produceBlockV4", () => {
     expect(meta.version).toBe(ForkName.gloas);
   });
 
+  it("rejects a randao reveal not signed by the produced block's proposer", async () => {
+    modules.chain.builderCircuitBreaker.isActive.mockReturnValue(true);
+    vi.mocked(modules.chain.bls.verifySignatureSets).mockResolvedValue(false);
+
+    await expect(
+      api.produceBlockV4({
+        slot,
+        randaoReveal,
+        graffiti,
+        feeRecipient,
+        includePayload: false,
+        builderConfig: getBuilderConfig(),
+      })
+    ).rejects.toThrow(`Invalid randao reveal for proposer ${engineBlock.proposerIndex} at slot ${slot}`);
+    expect(modules.chain.bls.verifySignatureSets).toHaveBeenCalledWith(
+      [expect.objectContaining({index: engineBlock.proposerIndex, signature: randaoReveal})],
+      {verifyOnMainThread: true}
+    );
+  });
+
+  it("skips the randao reveal check when asked to", async () => {
+    modules.chain.builderCircuitBreaker.isActive.mockReturnValue(true);
+    vi.mocked(modules.chain.bls.verifySignatureSets).mockResolvedValue(false);
+
+    const {data: block} = await api.produceBlockV4({
+      slot,
+      randaoReveal,
+      graffiti,
+      skipRandaoVerification: true,
+      feeRecipient,
+      includePayload: false,
+      builderConfig: getBuilderConfig(),
+    });
+
+    expect(block).toEqual(engineBlock);
+    expect(modules.chain.bls.verifySignatureSets).not.toHaveBeenCalled();
+  });
+
   it("picks local block when local payload value is higher", async () => {
     modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
     modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(builderBid));
