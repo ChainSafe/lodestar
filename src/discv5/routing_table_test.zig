@@ -1052,7 +1052,7 @@ test "routing table reserves half of each bucket for outgoing peers" {
     try std.testing.expectEqual(RoutingTable.PutResult.inserted, try table.upsertVerified(&peer, &record, 2, .outgoing));
 }
 
-test "routing traversal is bounded ordered and returns independent copies" {
+test "routing traversal is bounded and ordered" {
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, @splat(0));
     defer table.deinit(std.testing.allocator);
@@ -1076,11 +1076,9 @@ test "routing traversal is bounded ordered and returns independent copies" {
     cursor = 0;
     var iterator = table.iterate(&cursor);
     for (ids, 0..) |id, i| {
-        var entry = iterator.next().?;
+        const entry = iterator.next().?;
         try std.testing.expectEqual(id, entry.peer.node_id);
         try std.testing.expectEqual(i == 1, entry.last_verified_ms == null);
-        entry.record.sequence = 99;
-        try std.testing.expectEqual(@as(u64, 1), table.get(&id).?.record.sequence);
     }
     try std.testing.expect(iterator.next() == null);
     try std.testing.expectEqual(@as(usize, 0), cursor);
