@@ -37,6 +37,8 @@ pub const Config = struct {
     session_idle_timeout_ms: u64,
 };
 
+const sessionless_message: [28]u8 = @splat(0);
+
 pub const SealEntropy = struct {
     masking_iv: [constants.masking_iv_size]u8,
     nonce: [constants.nonce_size]u8,
@@ -176,8 +178,8 @@ pub fn requestCapacity(self: *const Channel, peer: types.Endpoint) Error!usize {
     return packet.handshakePlaintextCapacity(self.local_record.length);
 }
 
-/// Encrypts with the session for `peer`. Without a session it uses `entropy.sessionless_key`,
-/// which the recipient cannot decrypt and so must challenge.
+/// Encrypts with the session for `peer`. Without a session it sends random content instead of
+/// `plaintext`, zeros under the discarded `entropy.sessionless_key`, so the recipient must challenge.
 pub fn seal(
     self: *Channel,
     out: []u8,
@@ -194,7 +196,8 @@ pub fn seal(
     };
     const write_key = if (outbound) |*active| &active.write_key else &entropy.sessionless_key;
     const nonce = if (outbound) |*active| &active.nonce else &entropy.nonce;
-    return self.encodeOrdinary(out, peer, &entropy.masking_iv, nonce, write_key, plaintext);
+    const message = if (outbound != null) plaintext else &sessionless_message;
+    return self.encodeOrdinary(out, peer, &entropy.masking_iv, nonce, write_key, message);
 }
 
 /// Encrypts like `seal` but fails without a session, because responses never go out

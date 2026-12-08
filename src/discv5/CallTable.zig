@@ -486,8 +486,7 @@ fn containsNode(nodes: []const types.NodeId, target: *const types.NodeId) bool {
 }
 
 fn validateNodesHeader(state: *const NodesState, total_value: u64) Error!u8 {
-    if (total_value == 0) return error.InvalidResponseCount;
-    const total: u8 = @intCast(@min(total_value, types.findnode_response_packets_max));
+    const total: u8 = @intCast(std.math.clamp(total_value, 1, types.findnode_response_packets_max));
     if (state.total != 0 and state.total != total) return error.InvalidResponseCount;
     if (state.received >= total) return error.InvalidResponseCount;
     return total;
