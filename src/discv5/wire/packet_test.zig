@@ -279,7 +279,7 @@ test "WHOAREYOU decode rejects message data and every truncation" {
     try std.testing.expectEqual(@as(u64, 1), decoded.form.whoareyou.enr_sequence);
     var encoded: [constants.whoareyou_packet_size]u8 = undefined;
     try std.testing.expectEqualSlices(u8, raw, try packet.encodeWhoareyou(&encoded, .{
-        .masking_iv = decoded.maskingIv(),
+        .masking_iv = decoded.associated_data[0..constants.masking_iv_size],
         .recipient_id = &node_b_id,
         .request_nonce = &decoded.static_header.nonce,
         .id_nonce = &decoded.form.whoareyou.id_nonce,

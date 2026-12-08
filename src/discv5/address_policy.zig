@@ -24,7 +24,7 @@ pub fn sameSubnet(left: types.Address, right: types.Address) bool {
 pub fn relayAllowed(source: types.Address, candidate: types.Address) bool {
     const source_class = addressClass(source);
     const candidate_class = addressClass(candidate);
-    if (source_class == .invalid or candidate_class == .invalid) return false;
+    if (source_class == .invalid) return false;
     return switch (candidate_class) {
         .public => true,
         .private, .loopback, .link_local => source_class == candidate_class and
@@ -60,7 +60,7 @@ fn classifyIp4(ip: [4]u8) AddressClass {
 }
 
 fn classifyIp6(ip: [16]u8) AddressClass {
-    if (std.mem.allEqual(u8, &ip, 0) or ip[0] == 0xff) return .invalid;
+    if (ip[0] == 0xff) return .invalid;
     if (std.mem.allEqual(u8, ip[0..15], 0) and ip[15] == 1) return .loopback;
     if (types.Address.isIp4Mapped(ip)) return .invalid;
     if (std.mem.allEqual(u8, ip[0..12], 0)) return .invalid;
