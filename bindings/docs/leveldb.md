@@ -38,7 +38,9 @@ and a terminated worker do the same.
 LevelDB allows one open per directory per process. Handles opened with `multithreading: true` on the same
 resolved path share one engine through the registry in `src/leveldb/shared.zig`: other handles, worker
 threads, and Zig code calling `leveldb.shared.Database.open`. Engine options come from the first opener
-and the last release closes the engine. The 64-cursor limit applies across all of them.
+and the last release closes the engine. The 64-cursor limit applies across all of them. At the limit an
+iterator waits for one of its own handle's iterators to close and takes its snapshot then. A handle with
+no open iterators cannot observe the others' releases, so it rejects with `CursorCapacity`.
 
 ## Limits
 

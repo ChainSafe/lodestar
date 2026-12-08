@@ -90,7 +90,8 @@ export declare class LevelDb {
   batch(operations: readonly LevelDbOperation[], options?: LevelDbWriteOptions): Promise<void>;
   /**
    * Iterates a snapshot taken at this call, in byte order, descending when reverse is true.
-   * At most 64 cursors may be live per shared database; the next one rejects with CursorCapacity.
+   * At most 64 cursors may be live per shared database. Past that, an iterator waits for one of this
+   * handle's iterators to close and takes its snapshot then; with none open it rejects with CursorCapacity.
    * The first next() reads one row; later refills read up to 1000 rows or 16 KiB.
    * for-await iteration, return(), close(), read errors and database close release the cursor.
    */

@@ -30,6 +30,8 @@ function submit(native, method, args = []) {
 export class LevelDb {
   #native = new bindings.NativeLevelDb();
   #closing;
+  #cursors = 0;
+  #cursorWaiters = [];
 
   static async open(path, options = {}) {
     const database = new LevelDb();
@@ -106,20 +108,49 @@ export class LevelDb {
   #iterator(options, projection) {
     this.#assertOpen();
     const limit = readLimit(options.limit, MAX_LIMIT);
-    const cursor = submit(this.#native, "cursor", [
-      {
-        fillCache: options.fillCache ?? false,
-        gt: options.gt ?? null,
-        gte: options.gte ?? null,
-        keys: projection === "entries" ? (options.keys ?? true) : projection === "keys",
-        limit,
-        lt: options.lt ?? null,
-        lte: options.lte ?? null,
-        reverse: options.reverse ?? false,
-        values: projection === "entries" ? (options.values ?? true) : projection === "values",
-      },
-    ]);
-    return new LevelDbIterator(this.#native, cursor, () => this.#closing, projection);
+    const cursor = this.#openCursor({
+      fillCache: options.fillCache ?? false,
+      gt: options.gt ?? null,
+      gte: options.gte ?? null,
+      keys: projection === "entries" ? (options.keys ?? true) : projection === "keys",
+      limit,
+      lt: options.lt ?? null,
+      lte: options.lte ?? null,
+      reverse: options.reverse ?? false,
+      values: projection === "entries" ? (options.values ?? true) : projection === "values",
+    });
+    return new LevelDbIterator(
+      this.#native,
+      cursor,
+      () => this.#closing,
+      () => this.#releaseCursor(),
+      projection
+    );
+  }
+
+  // At capacity, waits for one of this handle's own cursors to close. With none open the
+  // capacity is held by other handles, whose releases are not observable here, so it rejects.
+  async #openCursor(options) {
+    for (;;) {
+      this.#cursors++;
+      try {
+        return await submit(this.#native, "cursor", [options]);
+      } catch (error) {
+        this.#cursors--;
+        if (error?.message !== "CursorCapacity") {
+          this.#cursorWaiters.shift()?.();
+          throw error;
+        }
+        if (this.#cursors === 0) throw error;
+        await new Promise((resolve) => this.#cursorWaiters.push(resolve));
+        this.#assertOpen();
+      }
+    }
+  }
+
+  #releaseCursor() {
+    this.#cursors--;
+    this.#cursorWaiters.shift()?.();
   }
 
   async clear() {
@@ -166,6 +197,7 @@ export class LevelDb {
   }
 
   async #close() {
+    for (const wake of this.#cursorWaiters.splice(0)) wake();
     await submit(this.#native, "close");
   }
 }
@@ -174,6 +206,7 @@ class LevelDbIterator {
   #native;
   #cursor;
   #databaseClosing;
+  #release;
   #projection;
   #entries = [];
   #index = 0;
@@ -184,13 +217,14 @@ class LevelDbIterator {
   #closing;
   #reading;
 
-  constructor(native, cursor, databaseClosing, projection) {
+  constructor(native, cursor, databaseClosing, release, projection) {
     this.#native = native;
     this.#cursor = cursor.then(
       (id) => ({id}),
       (error) => ({error})
     );
     this.#databaseClosing = databaseClosing;
+    this.#release = release;
     this.#projection = projection;
   }
 
@@ -279,8 +313,12 @@ class LevelDbIterator {
     // A cursor admits one native operation at a time. The pull reports its own failure.
     await this.#reading?.catch(() => undefined);
     const closing = this.#databaseClosing();
-    if (closing !== undefined) await closing;
-    else await submit(this.#native, "closeCursor", [cursor.id]);
+    if (closing !== undefined) {
+      await closing;
+      return;
+    }
+    await submit(this.#native, "closeCursor", [cursor.id]);
+    this.#release();
   }
 
   async return() {

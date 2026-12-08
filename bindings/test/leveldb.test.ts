@@ -283,7 +283,7 @@ it("closes cursors and databases despite saturated admission and persists accept
   );
 });
 
-it("enforces the live cursor cap and reuses capacity after explicit close", async () => {
+it("makes an iterator past the live cursor cap wait for a close", async () => {
   await withDatabase(async (db) => {
     await db.batch([
       {key: bytes(1), type: "put", value: bytes(2)},
@@ -297,12 +297,15 @@ it("enforces the live cursor cap and reuses capacity after explicit close", asyn
         expect((await cursor.next()).value).toEqual({key: bytes(1), value: bytes(2)});
       }
       const excess = db.iterator();
-      await expect(excess.next()).rejects.toThrow("CursorCapacity");
-      await excess.close();
+      cursors.push(excess);
+      let settled = false;
+      const first = excess.next().finally(() => {
+        settled = true;
+      });
+      await db.put(bytes(0), bytes(9));
+      expect(settled).toBe(false);
       await cursors[0].close();
-      const replacement = db.iterator();
-      cursors[0] = replacement;
-      expect((await replacement.next()).value).toEqual({key: bytes(1), value: bytes(2)});
+      expect((await first).value).toEqual({key: bytes(0), value: bytes(9)});
     } finally {
       await Promise.all(cursors.map((cursor) => cursor.close()));
     }
