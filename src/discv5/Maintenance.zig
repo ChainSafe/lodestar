@@ -201,17 +201,20 @@ pub fn onFailure(
                     return true;
                 }
                 if (pending.origin == .replacement and pending.kind == .ping) {
-                    if (core.routing.get(&pending.entry.peer.node_id)) |entry| {
-                        if (entry.last_verified_ms != null and
-                            entry.last_verified_ms != pending.entry.last_verified_ms)
-                        {
-                            core.routing.abandonRevalidation(&pending.entry.peer.node_id);
-                            self.pending = null;
-                            self.next_start_ms = now_ms;
-                            return true;
-                        }
-                        pending.follow(&entry);
+                    const entry = core.routing.get(&pending.entry.peer.node_id) orelse {
+                        self.pending = null;
+                        self.next_start_ms = now_ms;
+                        return true;
+                    };
+                    if (entry.last_verified_ms != null and
+                        entry.last_verified_ms != pending.entry.last_verified_ms)
+                    {
+                        core.routing.abandonRevalidation(&pending.entry.peer.node_id);
+                        self.pending = null;
+                        self.next_start_ms = now_ms;
+                        return true;
                     }
+                    pending.follow(&entry);
                     if (reason == .local) pending.failed_locally = true;
                     if (pending.attempts < pending.attemptsMax()) {
                         pending.handle = null;
@@ -225,14 +228,10 @@ pub fn onFailure(
                         self.next_start_ms = now_ms;
                         return true;
                     }
-                    if (core.routing.get(&pending.entry.peer.node_id)) |entry| {
-                        if (entry.last_verified_ms == pending.entry.last_verified_ms) {
-                            _ = core.routing.resolveRevalidation(&entry.peer.node_id, false, now_ms) catch |err| switch (err) {
-                                error.NoPendingRevalidation => {},
-                                else => unreachable,
-                            };
-                        }
-                    }
+                    _ = core.routing.resolveRevalidation(&entry.peer.node_id, false, now_ms) catch |err| switch (err) {
+                        error.NoPendingRevalidation => {},
+                        else => unreachable,
+                    };
                     self.pending = null;
                     self.next_start_ms = now_ms;
                     return true;
@@ -368,10 +367,11 @@ fn onProbeResponse(
             std.debug.assert(response.matched.response == .pong);
             const record = response.record orelse pending.entry.record;
             _ = core.confirmPeer(&response.peer, &record, now_ms) catch {};
-            const known = core.routing.get(&response.peer.node_id);
-            const sequence = if (known) |entry| entry.record.sequence else record.sequence;
-            const refresh_after_ms = if (known) |entry| entry.enr_refresh_after_ms else 0;
-            if (response.matched.response.pong.enr_sequence > sequence and now_ms >= refresh_after_ms) {
+            const known = core.routing.get(&response.peer.node_id) orelse {
+                self.pending = null;
+                return;
+            };
+            if (response.matched.response.pong.enr_sequence > known.record.sequence and now_ms >= known.enr_refresh_after_ms) {
                 pending.kind = .enr;
                 pending.handle = null;
                 pending.ready_ms = now_ms;

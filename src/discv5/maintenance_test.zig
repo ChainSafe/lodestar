@@ -1518,3 +1518,42 @@ test "NODES to an ENR fetch in flight does not bring back an entry its newer rec
     try std.testing.expect(controller.pending == null);
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
+
+test "a replacement probe ends when a newer record supersedes its incumbent" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const old = try record(2, 1);
+    const old_peer = test_support.endpoint(&old);
+    for (1..RoutingTable.bucket_size) |salt| {
+        var id = old.node_id;
+        id[31] ^= @intCast(salt);
+        const address = if (salt <= RoutingTable.bucket_subnet_limit)
+            test_support.address4(198, 51, 100, @intCast(salt), 9_000)
+        else
+            test_support.address4(10, @intCast(salt), 0, 1, 9_000);
+        _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 5, .outgoing);
+    }
+    try std.testing.expectEqual(RoutingTable.PutResult.inserted, try core.routing.upsertContact(&old_peer, &old));
+    var candidate_id = old.node_id;
+    candidate_id[31] ^= RoutingTable.bucket_size;
+    const candidate_address = test_support.address4(10, 200, 0, 1, 9_000);
+    _ = try core.routing.upsertVerified(&.{ .node_id = candidate_id, .address = candidate_address }, &test_support.fakeRecord(candidate_id, candidate_address, 1), 6, .outgoing);
+    try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&core.routing));
+
+    var controller: Maintenance = undefined;
+    try controller.init(0, testConfig(), .dual);
+    defer controller.cancel(&core);
+    var out: [1_280]u8 = undefined;
+    const probe = (try start(&controller, &core, &out, 1, 10)).?;
+    try std.testing.expectEqual(old_peer, probe.peer);
+    try std.testing.expect(controller.pending.?.origin == .replacement);
+
+    const full = test_support.address4(198, 51, 100, 9, 9_500);
+    try std.testing.expectError(error.AddressLimit, core.routing.upsertContact(&.{ .node_id = old.node_id, .address = full }, &test_support.fakeRecord(old.node_id, full, 2)));
+    try std.testing.expect(!core.routing.contains(&old.node_id));
+    try std.testing.expect(core.routing.contains(&candidate_id));
+
+    try std.testing.expect(controller.onFailure(&core, probe.call.handle, 11, .expired));
+    try std.testing.expect(controller.pending == null);
+    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+}
