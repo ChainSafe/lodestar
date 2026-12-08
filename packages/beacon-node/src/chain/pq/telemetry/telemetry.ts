@@ -164,7 +164,9 @@ export class PqTelemetry {
               "AggregateDissemination on the network worker, via NetworkEvent.pqAggregateIncomplete: proof " +
               "reassembly failure (failed/assembly_error), rejected header (failed/invalid), tracking expiry " +
               "(expired/timeout), and competing header drop, local publish of the same aggregate or the topic " +
-              "engine stopping on unsubscribe or close (cancelled/cancelled)",
+              "engine stopping on unsubscribe (cancelled/cancelled). A receive still open when the node closes " +
+              "is right-censored: the exporter closes before the network, so its cancelled record is dropped " +
+              "and counted as shutdown",
           },
           publish: {
             code_location:
