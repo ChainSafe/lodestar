@@ -192,7 +192,7 @@ export declare class ForkChoice {
     attestingIndices: Uint32Array,
     isFromBlock: boolean
   ): void;
-  /** Spec `on_attester_slashing`; caller verifies signatures at the current or block slot fork. Indices sorted ascending */
+  /** Spec `on_attester_slashing` for attestations the caller verified; both index lists sorted ascending */
   onAttesterSlashing(
     data1: AttestationData,
     indices1: Uint32Array,

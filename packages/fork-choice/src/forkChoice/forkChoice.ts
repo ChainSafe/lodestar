@@ -1087,9 +1087,8 @@ export class ForkChoice implements IForkChoice {
   }
 
   /**
-   * Differs from spec `on_attester_slashing`: signatures are not checked against the justified state.
-   * Callers verify them with the fork of the current or block slot, as the state transition does.
-   * Right after a fork the justified state can still be pre-fork and would select the wrong domain.
+   * Spec `on_attester_slashing` without its checks. Callers must have verified that both
+   * attestations are slashable and validly signed.
    */
   onAttesterSlashing(attesterSlashing: AttesterSlashing): void {
     // TODO: we already call in in state-transition, find a way not to recompute it again

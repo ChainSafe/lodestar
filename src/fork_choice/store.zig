@@ -1406,8 +1406,8 @@ pub const Store = struct {
 
     // --- on_attester_slashing ---------------------------------------------------------
 
-    /// Spec `on_attester_slashing` without its justified-state signature check. The caller
-    /// verifies signatures with the fork of the current or block slot, as the state transition does.
+    /// Spec `on_attester_slashing` without the signature check. The caller must have verified
+    /// both indexed attestations.
     pub fn onAttesterSlashing(self: *Store, slashing: AnyAttesterSlashing) !void {
         const data_1, const data_2 = switch (slashing) {
             inline else => |s| .{ &s.attestation_1.data, &s.attestation_2.data },
