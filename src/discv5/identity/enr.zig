@@ -28,7 +28,7 @@ pub const Field = struct {
 ///
 /// Bytes are the source of truth but we cache them so we don't re-parse bytes.
 /// Caller must treat all fields as read-only so they stay consistent with `bytes`.
-/// 
+///
 /// A record with a valid signature does not prove the advertised endpoint is reachable.
 pub const Record = struct {
     bytes: [constants.enr_size_max]u8,
