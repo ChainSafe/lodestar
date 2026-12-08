@@ -82,7 +82,7 @@ test "Gloas upgrade rechecks pending validators queued after a dropped invalid b
 
 fn sourceState(allocator: std.mem.Allocator, pool: *Node.Pool, config: *const BeaconConfig, include_pending: bool) !AnyBeaconState {
     var value = ct.fulu.BeaconState.default_value;
-    defer ct.fulu.BeaconState.deinit(allocator, &value);
+    defer ct.fulu.BeaconState.value.deinit(allocator, &value);
     value.slot = preset.SLOTS_PER_EPOCH;
     value.fork = .{ .previous_version = config.chain.ELECTRA_FORK_VERSION, .current_version = config.chain.FULU_FORK_VERSION, .epoch = 0 };
     value.latest_block_header.slot = value.slot - 1;

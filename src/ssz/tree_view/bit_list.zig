@@ -10,6 +10,7 @@ const type_root = @import("../type/root.zig");
 const chunkDepth = type_root.chunkDepth;
 
 const BitArray = @import("bit_array.zig").BitArray;
+const Constructors = @import("utils/constructors.zig").Constructors;
 const assertTreeViewType = @import("utils/assert.zig").assertTreeViewType;
 const CloneOpts = @import("utils/clone_opts.zig").CloneOpts;
 
@@ -35,6 +36,9 @@ pub fn BitListTreeView(comptime ST: type) type {
         const base_chunk_depth: Depth = @intCast(ST.chunk_depth);
         const chunk_depth: Depth = chunkDepth(Depth, base_chunk_depth, ST);
         const BitOps = BitArray(chunk_depth);
+
+        pub const fromBytes = Constructors(Self).fromBytes;
+        pub const fromValue = Constructors(Self).fromValue;
 
         pub fn init(allocator: Allocator, pool: *Node.Pool, root: Node.Id) !*Self {
             const ptr = try allocator.create(Self);
@@ -67,9 +71,13 @@ pub fn BitListTreeView(comptime ST: type) type {
             self.data.clearCache();
         }
 
-        pub fn hashTreeRoot(self: *Self, out: *[32]u8) !void {
+        pub fn hashTreeRoot(self: *Self) !*const [32]u8 {
             try self.commit();
-            out.* = self.data.state.root.getRoot(self.data.state.pool).*;
+            return self.data.state.root.getRoot(self.data.state.pool);
+        }
+
+        pub fn hashTreeRootInto(self: *Self, out: *[32]u8) !void {
+            out.* = (try self.hashTreeRoot()).*;
         }
 
         pub fn getRoot(self: *const Self) Node.Id {
@@ -90,6 +98,20 @@ pub fn BitListTreeView(comptime ST: type) type {
         pub fn set(self: *Self, index: usize, value: Element) !void {
             const list_length = try self.readLength();
             try self.data.set(index, value, list_length);
+        }
+
+        pub fn toValue(self: *Self, allocator: Allocator, out: *ST.Type) !void {
+            try self.commit();
+            try ST.tree.toValue(allocator, self.data.state.root, self.data.state.pool, out);
+        }
+
+        pub fn toBytes(self: *Self, out: []u8) !usize {
+            try self.commit();
+            return ST.tree.toBytes(self.data.state.root, self.data.state.pool, out);
+        }
+
+        pub fn serializedSize(self: *Self) !usize {
+            return ST.tree.serializedSize(self.data.state.root, self.data.state.pool);
         }
 
         /// Caller must free the returned slice.
