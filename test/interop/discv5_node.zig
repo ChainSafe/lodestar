@@ -112,11 +112,7 @@ const Node = struct {
         if (self.maintenance.onEvent(engine, event, now_ms).consumed) {
             owner = "maintenance";
         } else if (self.lookup_active) {
-            const consumption = self.lookup.onEvent(engine, event, now_ms) catch |err| blk: {
-                log.warn("lookup_response_rejected now_ms={d} reason={s}", .{ now_ms, @errorName(err) });
-                break :blk Engine.Event.Consumption{ .consumed = true };
-            };
-            if (consumption.consumed) owner = "lookup";
+            if (self.lookup.onEvent(engine, event, now_ms).consumed) owner = "lookup";
         }
         switch (event.*) {
             .response => |*response| log.info("response now_ms={d} peer={x} kind={s} records={d} terminal={} owner={s}", .{

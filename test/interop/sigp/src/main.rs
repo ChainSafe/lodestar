@@ -12,7 +12,6 @@
 //!     <tag> <name> lookup <target-node-id>
 //!     <tag> <name> talk <enr> <protocol> <request-hex>
 //!     <tag> <name> set <key> <value-hex>
-//!     <tag> <name> enr
 //!     <tag> <name> table
 //!   Each answers with one stdout line, `<tag> ok ...` or `<tag> err ...`. Discovery events are
 //!   printed as `event <name> ...`. Library logs go to stderr under RUST_LOG. `findnode` is
@@ -326,11 +325,6 @@ async fn command(node: &Discv5, words: &[String]) -> Result<String, Failure> {
                 node.local_enr().to_base64()
             ))
         }
-        "enr" => Ok(format!(
-            "seq={} {}",
-            node.local_enr().seq(),
-            node.local_enr().to_base64()
-        )),
         "table" => {
             let entries = node.table_entries();
             let mut text = format!("n={}", entries.len());

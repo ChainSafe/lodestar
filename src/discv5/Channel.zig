@@ -12,7 +12,7 @@ const constants = @import("wire/constants.zig");
 const packet = @import("wire/packet.zig");
 const Admission = @import("Admission.zig");
 
-pub const Error = crypto.Error || enr.Error || packet.Error || SessionStore.Error || error{
+pub const Error = crypto.Error || packet.Error || SessionStore.Error || error{
     InvalidLocalRecord,
     MissingSession,
     RequestTooLargeForHandshake,
@@ -139,14 +139,13 @@ pub fn init(
         return error.InvalidTimeout;
     if (config.challenge_capacity == 0 or config.challenge_capacity > SessionStore.challenge_capacity_max)
         return error.InvalidCapacity;
-    var resolved = config;
-    resolved.challenge_capacity = @intCast(@min(config.challenge_capacity, Admission.global_quota.maximumDuring(config.challenge_timeout_ms)));
-    try self.sessions.init(allocator, resolved.session_capacity, resolved.challenge_capacity);
+    const challenge_capacity: usize = @intCast(@min(config.challenge_capacity, Admission.global_quota.maximumDuring(config.challenge_timeout_ms)));
+    try self.sessions.init(allocator, config.session_capacity, challenge_capacity);
     errdefer self.sessions.deinit(allocator);
     self.admission = try Admission.init(allocator);
     self.local_key = local_key;
     self.local_record = local_record;
-    self.config = resolved;
+    self.config = config;
 }
 
 pub fn deinit(self: *Channel, allocator: std.mem.Allocator) void {
@@ -163,7 +162,7 @@ pub fn hasSession(self: *const Channel, peer: types.Endpoint) bool {
 /// Installs an immutable authenticated Record from an ENR constructor. Identity and freshness
 /// remain channel invariants; hostile encoded bytes must pass Record.init before this call.
 pub fn updateLocalRecord(self: *Channel, record: *const enr.Record) Error!void {
-    if (record.length > record.bytes.len) return error.InvalidLocalRecord;
+    std.debug.assert(record.length <= record.bytes.len);
     const public_key = crypto.compressedPublicKey(&self.local_key);
     if (!std.mem.eql(u8, &public_key, &record.public_key)) return error.InvalidLocalRecord;
     if (!std.mem.eql(u8, &record.node_id, &self.local_record.node_id)) return error.InvalidLocalRecord;
