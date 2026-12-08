@@ -6,7 +6,7 @@ const varint = @import("../wire/varint.zig");
 const constants_mod = @import("../constants.zig");
 
 const assert = std.debug.assert;
-const Crc32c = std.hash.crc.Crc32Iscsi;
+const Crc32c = std.hash.crc.@"CRC-32/ISCSI";
 
 pub const identifier = [_]u8{ 0xff, 0x06, 0x00, 0x00, 0x73, 0x4e, 0x61, 0x50, 0x70, 0x59 };
 pub const frame_header_length: usize = 4;
@@ -474,4 +474,8 @@ comptime {
     assert(frame_body_max < 1 << 24);
     assert(frame_scratch_max >= checksum_length + constants.frame_uncompressed_max);
     assert(header_max == 25);
+}
+
+test {
+    _ = @import("codec_test.zig");
 }
