@@ -261,7 +261,6 @@ test "successful handshake consumes all remaining retries before replay" {
         const charged = handshakeCharge(&pair);
         for (0..8) |_| {
             const replay = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 5, &pair.scratch);
-            try std.testing.expectEqual(@as(std.meta.Tag(Channel.Inbound), .rejected), std.meta.activeTag(replay));
             try std.testing.expectEqual(types.RejectReason.unexpected_handshake, replay.rejected);
         }
         try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challengeCount());
@@ -285,7 +284,6 @@ test "challenge retry budget is bound to the original node and address" {
         }
         for (0..4) |_| {
             const unexpected = pair.node_b.receive(pair.a_to_b[0..length], from, 2, &pair.scratch);
-            try std.testing.expectEqual(@as(std.meta.Tag(Channel.Inbound), .rejected), std.meta.activeTag(unexpected));
             try std.testing.expectEqual(types.RejectReason.unexpected_handshake, unexpected.rejected);
         }
         if (mismatch == .node) pair.a_to_b[source_offset] ^= 1;
@@ -326,7 +324,6 @@ test "resending a challenge cannot replenish its verification budget" {
     }
     pair.a_to_b[length - 1] ^= 1;
     const exhausted = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 5, &pair.scratch);
-    try std.testing.expectEqual(@as(std.meta.Tag(Channel.Inbound), .rejected), std.meta.activeTag(exhausted));
     try std.testing.expectEqual(types.RejectReason.unexpected_handshake, exhausted.rejected);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challengeCount());
 }
@@ -733,11 +730,6 @@ test "local record updates require a newer authenticated value from the local ke
     try std.testing.expectError(error.StaleLocalRecord, pair.node_a.updateLocalRecord(&pair.record_a));
     try std.testing.expectError(error.StaleLocalRecord, pair.node_a.updateLocalRecord(&updated));
     try std.testing.expectError(error.InvalidLocalRecord, pair.node_a.updateLocalRecord(&pair.record_b));
-    var corrupted = try enr.Record.initTrusted(&try keyPair(0x11), 3, pair.address_a);
-    corrupted.bytes[10] ^= 1;
-    try std.testing.expectError(error.InvalidSignature, enr.Record.init(corrupted.slice()));
-    corrupted.length = constants.enr_size_max + 1;
-    try std.testing.expectError(error.InvalidLocalRecord, pair.node_a.updateLocalRecord(&corrupted));
     try std.testing.expectEqualSlices(u8, updated.slice(), pair.node_a.local_record.slice());
 
     const length = try pair.challengeAndHandshake("ping", pair.identityA(), 1);

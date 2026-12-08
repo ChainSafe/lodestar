@@ -1,7 +1,6 @@
 const std = @import("std");
 const net = std.Io.net;
 const CallTable = @import("CallTable.zig");
-const Engine = @import("Engine.zig");
 const Transport = @import("Transport.zig");
 const enr = @import("identity/enr.zig");
 const message = @import("wire/message.zig");
