@@ -135,6 +135,7 @@ export class ForkChoice implements IForkChoice {
   private readonly queuedAttestations: MapDef<Slot, MapDef<RootHex, Map<ValidatorIndex, PayloadStatus>>> = new MapDef(
     () => new MapDef(() => new Map())
   );
+  private readonly queuedValidators = new MapDef<Slot, Set<ValidatorIndex>>(() => new Set());
 
   /**
    * It's inconsistent to count number of queued attestations at different intervals of slot.
@@ -1078,8 +1079,11 @@ export class ForkChoice implements IForkChoice {
       // ```
       const byRoot = this.queuedAttestations.getOrDefault(slot);
       const validatorVotes = byRoot.getOrDefault(blockRootHex);
+      const queuedValidators = this.queuedValidators.getOrDefault(slot);
       for (const validatorIndex of attestation.attestingIndices) {
-        if (!this.fcStore.equivocatingIndices.has(validatorIndex)) {
+        // Within a slot the first vote wins, as update_latest_messages applied in arrival order does
+        if (!this.fcStore.equivocatingIndices.has(validatorIndex) && !queuedValidators.has(validatorIndex)) {
+          queuedValidators.add(validatorIndex);
           validatorVotes.set(validatorIndex, payloadStatus);
         }
       }
@@ -2250,6 +2254,7 @@ export class ForkChoice implements IForkChoice {
     for (const [slot, byRoot] of this.queuedAttestations.entries()) {
       if (slot < currentSlot) {
         this.queuedAttestations.delete(slot);
+        this.queuedValidators.delete(slot);
         for (const [blockRoot, validatorVotes] of byRoot.entries()) {
           const nextRoot = this.protoArray.hasBlock(blockRoot) ? blockRoot : null;
           for (const [validatorIndex, payloadStatus] of validatorVotes.entries()) {
