@@ -72,7 +72,8 @@ export class RealScore implements IPeerScore {
       case GoodByeReasonCode.IRRELEVANT_NETWORK:
         coolDownMin = 240;
         break;
-      default:
+      case GoodByeReasonCode.BANNED:
+      case GoodByeReasonCode.SCORE_TOO_LOW:
         // Score-based disconnects already depend on score decay.
         return NO_COOL_DOWN_APPLIED;
     }
