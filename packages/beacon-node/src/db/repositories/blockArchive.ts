@@ -97,6 +97,16 @@ export class BlockArchiveRepository extends Repository<Slot, SignedBeaconBlock> 
     );
   }
 
+  /** Archive blocks and delete their hot counterparts (`hotKey` pre-encoded) in one atomic batch */
+  async batchArchiveAndDeleteHot(items: (BlockArchiveBatchPutBinaryItem & {hotKey: Uint8Array})[]): Promise<void> {
+    const batch: DbBatch<Uint8Array, Uint8Array> = [];
+    for (const item of items) {
+      for (const entry of this.indexedBlockEntries(item)) batch.push({type: "put", ...entry});
+      batch.push({type: "del", key: item.hotKey});
+    }
+    await this.db.batch(batch, this.dbReqOpts);
+  }
+
   async delete(slot: Slot): Promise<void> {
     await this.batchDelete([slot]);
   }

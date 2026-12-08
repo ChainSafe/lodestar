@@ -345,7 +345,7 @@ async function migrateBlocksFromHotToColdDb(db: IBeaconDb, logger: Logger, block
     // load Buffer instead of SignedBeaconBlock to improve performance
     const canonicalBlockEntries = (
       await Promise.all(
-        canonicalBlocks.map(async (block): Promise<BlockArchiveBatchPutBinaryItem | null> => {
+        canonicalBlocks.map(async (block): Promise<(BlockArchiveBatchPutBinaryItem & {hotKey: Uint8Array}) | null> => {
           const blockBuffer = await db.block.getBinary(block.root);
           if (!blockBuffer) {
             logger.debug("Block in forkchoice but missing in hot db, could be already archived", {
@@ -361,17 +361,15 @@ async function migrateBlocksFromHotToColdDb(db: IBeaconDb, logger: Logger, block
             blockRoot: block.root,
             // TODO: Benchmark if faster to slice Buffer or fromHex()
             parentRoot: getParentRootFromSignedBlock(blockBuffer),
+            hotKey: db.block.encodeKey(block.root),
           };
         })
       )
-    ).filter((entry): entry is BlockArchiveBatchPutBinaryItem => entry !== null);
+    ).filter((entry) => entry !== null);
 
     if (canonicalBlockEntries.length === 0) continue;
 
-    await Promise.all([
-      db.blockArchive.batchPutBinary(canonicalBlockEntries),
-      db.block.batchDelete(canonicalBlockEntries.map((entry) => entry.blockRoot)),
-    ]);
+    await db.blockArchive.batchArchiveAndDeleteHot(canonicalBlockEntries);
     for (const entry of canonicalBlockEntries) migratedSlots.push(entry.slot);
   }
   // Ancestor walk is newest to oldest; sort ascending so `prettyPrintIndices` renders cleanly.
@@ -429,10 +427,10 @@ async function migrateBlobSidecarsFromHotToColdDb(
       )
     ).filter((e): e is KeyValue<Slot, Uint8Array> => e !== null);
 
-    await Promise.all([
-      db.blobSidecarsArchive.batchPutBinary(canonicalBlobSidecarsEntries),
-      db.blobSidecars.batchDelete(canonicalBlocks.map((block) => block.root)),
-    ]);
+    await db.blobSidecarsArchive.batchArchiveAndDeleteHot(
+      canonicalBlobSidecarsEntries,
+      canonicalBlocks.map((block) => db.blobSidecars.encodeKey(block.root))
+    );
     migratedWrappedBlobSidecars += canonicalBlobSidecarsEntries.length;
   }
 
