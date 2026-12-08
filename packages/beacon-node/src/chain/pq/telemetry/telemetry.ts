@@ -162,7 +162,8 @@ export class PqTelemetry {
             code_location:
               "AggregateDissemination on the network worker, via NetworkEvent.pqAggregateIncomplete: proof " +
               "reassembly failure (failed/assembly_error), rejected header (failed/invalid), tracking expiry " +
-              "(expired/timeout) and competing header drop (cancelled/cancelled)",
+              "(expired/timeout), and competing header drop or local publish of the same aggregate " +
+              "(cancelled/cancelled)",
           },
           publish: {
             code_location:

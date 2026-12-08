@@ -191,7 +191,7 @@ export class AggregateDissemination {
       }
     }
     aggregate.completed = true;
-    aggregate.receiveTelemetry = null;
+    this.reportIncomplete(aggregate, "cancelled", "cancelled", null);
     this.announceNow(aggregate);
 
     this.callbacks.push(aggregate.objectId);

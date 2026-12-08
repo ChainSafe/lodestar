@@ -385,6 +385,28 @@ describe("network / waggle / AggregateDissemination", () => {
     expect(receiver.incomplete[0].progress?.pieceOffsetsUs.filter((v) => v !== WAGGLE_PIECE_MISSING)).toHaveLength(1);
   });
 
+  it("cancels an open receive when the same aggregate is published locally", () => {
+    const origin = node(true);
+    const receiver = node(true);
+    const [originPeer, receiverPeer] = peers;
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+
+    const first = origin.engine.getPieces(objectId, undefined, receiverPeer) as {pieces: Uint8Array};
+    receiver.engine.onPieces({from: originPeer, objectId, pieces: first.pieces});
+    receiver.validateHeaders();
+    receiver.engine.publishLocalAggregate(signedHeader, proof);
+    expect(receiver.incomplete).toHaveLength(1);
+    expect(receiver.incomplete[0]).toMatchObject({
+      outcome: "cancelled",
+      reason: "cancelled",
+      reconstructionReady: null,
+    });
+
+    vi.advanceTimersByTime(60_000);
+    expect(receiver.incomplete).toHaveLength(1);
+    expect(receiver.completed).toHaveLength(0);
+  });
+
   it("reports incomplete receive once on rejected header and on competing header drop", () => {
     const origin = node(true);
     const [originPeer, receiverPeer] = peers;
