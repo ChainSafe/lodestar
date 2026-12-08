@@ -64,6 +64,9 @@ import {
  * (`proposerRewards`, `clonedCount`, `clonedCountWithTransferCache`) stay
  * pass-through. Methods with arguments are pass-through too — caching them
  * would need a per-arg map and isn't worth it without a hot-path signal.
+ * One-time methods that are not state fields (`toValue`, `serialize`,
+ * `serializeValidators`, `getAllValidators`, `getAllBalances`) are pass-through:
+ * each call returns a new copy, so caching would keep it alive as long as the view.
  */
 export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   // phase0
