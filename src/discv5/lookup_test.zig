@@ -868,7 +868,7 @@ test "a lookup response does not bring back an entry its newer record superseded
     for (3..3 + RoutingTable.bucket_subnet_limit) |k| {
         const id = nodeId(@intCast(k));
         const address = address4(198, 51, 100, @intCast(k), 9_000);
-        _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 0, .outgoing);
+        _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 0);
     }
     var candidates: Lookup.Candidates = undefined;
     var lookup: Lookup = undefined;

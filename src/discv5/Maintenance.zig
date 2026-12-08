@@ -3,7 +3,6 @@
 const std = @import("std");
 const CallTable = @import("CallTable.zig");
 const Engine = @import("Engine.zig");
-const enr = @import("identity/enr.zig");
 const message = @import("wire/message.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const types = @import("types.zig");
@@ -74,10 +73,10 @@ pub fn init(
 
 pub fn nextDeadlineMs(self: *const Maintenance, core: *const Engine) ?u64 {
     var next = self.next_start_ms orelse return null;
-    if (self.pending == null) if (core.routing.revalidationTarget()) |entry| {
-        if (self.ip_mode.supports(entry.peer.address) and !core.isPeerBusy(&entry.peer.node_id)) return 0;
-    };
     if (self.pending == null) {
+        if (core.routing.revalidationTarget()) |entry| {
+            if (self.ip_mode.supports(entry.peer.address) and !core.isPeerBusy(&entry.peer.node_id)) return 0;
+        }
         var cursor: usize = 0;
         var iterator = core.routing.iterator(&cursor);
         while (iterator.next()) |entry| {
@@ -103,9 +102,7 @@ pub fn startNext(
     self.next_start_ms = now_ms +| self.config.retry_interval_ms;
     self.selectProbe(core, now_ms, entropy);
     if (self.pending) |*pending| {
-        if (pending.handle == null and now_ms >= pending.ready_ms and
-            !core.isPeerBusy(&pending.entry.peer.node_id))
-        {
+        if (pending.handle == null and now_ms >= pending.ready_ms) {
             const request = switch (pending.kind) {
                 .ping => message.Message{ .ping = .{
                     .request_id = request_id,
@@ -228,10 +225,7 @@ pub fn onFailure(
                         self.next_start_ms = now_ms;
                         return true;
                     }
-                    _ = core.routing.resolveRevalidation(&entry.peer.node_id, false, now_ms) catch |err| switch (err) {
-                        error.NoPendingRevalidation => {},
-                        else => unreachable,
-                    };
+                    core.routing.replaceIncumbent(&entry.peer.node_id);
                     self.pending = null;
                     self.next_start_ms = now_ms;
                     return true;
@@ -255,7 +249,7 @@ pub fn onFailure(
                         self.next_start_ms = pending.ready_ms;
                         return true;
                     }
-                    _ = core.routing.deferProbe(&pending.entry, now_ms +| self.config.reprobe_interval_ms);
+                    core.routing.deferProbe(&pending.entry, now_ms +| self.config.reprobe_interval_ms);
                     if (reason == .expired) {
                         _ = core.routing.markUnresponsive(
                             &pending.entry.peer.node_id,

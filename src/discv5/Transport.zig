@@ -177,7 +177,7 @@ pub fn advance(self: *Transport, io: std.Io, now_ms: u64, expired_calls: []CallT
     if (expired_calls.len == 0) return error.MissingExpiryStorage;
     var result: AdvanceResult = .{ .now_ms = now_ms };
     const expired = self.engine.expire(now_ms, expired_calls);
-    result.calls_expired = expired.calls;
+    result.calls_expired = expired;
     const datagram = input catch |err| switch (err) {
         error.Timeout => null,
         error.InvalidSourceAddress, error.InvalidDestinationAddress => blk: {

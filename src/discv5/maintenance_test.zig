@@ -136,7 +136,7 @@ test "maintenance probes a quiet partial table on its explicit timer and does no
     try std.testing.expectEqual(@as(usize, 1), core.calls.count());
     var expired: [4]CallTable.Expired = undefined;
     const tick = core.expire(110, &expired);
-    try std.testing.expectEqual(@as(usize, 1), tick.calls);
+    try std.testing.expectEqual(@as(usize, 1), tick);
     try std.testing.expect(controller.onFailure(&core, expired[0].handle, 110, .expired));
     try std.testing.expectEqual(@as(usize, 1), core.routing.count());
     try std.testing.expect(core.routing.get(&peer.node_id).?.last_verified_ms == null);
@@ -939,7 +939,7 @@ fn expectReplacementEndpointMove(retry_first: bool) !void {
     var expired: [4]CallTable.Expired = undefined;
     var expiry_ms: u64 = 1;
     if (retry_first) {
-        try std.testing.expectEqual(@as(usize, 1), core.expire(expiry_ms, &expired).calls);
+        try std.testing.expectEqual(@as(usize, 1), core.expire(expiry_ms, &expired));
         try std.testing.expect(controller.onFailure(core, expired[0].handle, expiry_ms, .expired));
         try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&core.routing));
         const retry_ms = controller.next_start_ms.?;
@@ -963,7 +963,7 @@ fn expectReplacementEndpointMove(retry_first: bool) !void {
 
     var probes: u8 = if (retry_first) 2 else 1;
     for (0..Maintenance.probe_attempts_max + 1) |_| {
-        try std.testing.expectEqual(@as(usize, 1), core.expire(expiry_ms, &expired).calls);
+        try std.testing.expectEqual(@as(usize, 1), core.expire(expiry_ms, &expired));
         try std.testing.expect(controller.onFailure(core, expired[0].handle, expiry_ms, .expired));
         if (controller.pending == null) break;
         try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&core.routing));
@@ -1201,7 +1201,7 @@ test "maintenance replaces an expired incumbent but preserves later authenticate
         if (authenticated_later) _ = try pair.transport_a.engine.confirmPeer(&started.peer, &pair.record_b, std.math.maxInt(u64));
         var expired: [4]CallTable.Expired = undefined;
         const result = pair.transport_a.engine.expire(1, &expired);
-        try std.testing.expectEqual(@as(usize, 1), result.calls);
+        try std.testing.expectEqual(@as(usize, 1), result);
         try std.testing.expect(controller.onFailure(&pair.transport_a.engine, expired[0].handle, 1, .expired));
         if (!authenticated_later) {
             try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&pair.transport_a.engine.routing));
@@ -1209,7 +1209,7 @@ test "maintenance replaces an expired incumbent but preserves later authenticate
             const retried = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), retry_ms, &test_support.sealEntropy(11))).?;
             try std.testing.expect(started.peer.eql(&retried.peer));
             const retried_expiry = pair.transport_a.engine.expire(retry_ms + 1, &expired);
-            try std.testing.expectEqual(@as(usize, 1), retried_expiry.calls);
+            try std.testing.expectEqual(@as(usize, 1), retried_expiry);
             try std.testing.expect(controller.onFailure(&pair.transport_a.engine, expired[0].handle, retry_ms + 1, .expired));
         }
         try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&pair.transport_a.engine.routing));
@@ -1312,7 +1312,7 @@ const Swarm = struct {
     fn start(self: *Swarm, index: usize) !void {
         const node = &self.nodes[index];
         var expired: [64]CallTable.Expired = undefined;
-        for (expired[0..node.core.expire(self.now_ms, &expired).calls]) |call| {
+        for (expired[0..node.core.expire(self.now_ms, &expired)]) |call| {
             const owned = if (node.lookup) |*lookup| lookup.onFailure(&node.core, call.handle) else false;
             if (!owned) _ = node.maintenance.onFailure(&node.core, call.handle, self.now_ms, .expired);
         }
@@ -1433,7 +1433,7 @@ test "a PONG to a probe in flight does not bring back an entry its newer record 
             var id = old.node_id;
             id[31] ^= @intCast(salt);
             const address = test_support.address4(198, 51, 100, @intCast(salt), 9_000);
-            _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 10, .outgoing);
+            _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 10);
         }
         test_support.installSession(&core, old_peer, 0x55);
 
@@ -1485,7 +1485,7 @@ test "NODES to an ENR fetch in flight does not bring back an entry its newer rec
         var id = old.node_id;
         id[31] ^= @intCast(salt);
         const address = test_support.address4(198, 51, 100, @intCast(salt), 9_000);
-        _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 5, .outgoing);
+        _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 5);
     }
     test_support.installSession(&core, peer, 0x55);
     var controller: Maintenance = undefined;
@@ -1531,13 +1531,13 @@ test "a replacement probe ends when a newer record supersedes its incumbent" {
             test_support.address4(198, 51, 100, @intCast(salt), 9_000)
         else
             test_support.address4(10, @intCast(salt), 0, 1, 9_000);
-        _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 5, .outgoing);
+        _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 5);
     }
     try std.testing.expectEqual(RoutingTable.PutResult.inserted, try core.routing.upsertContact(&old_peer, &old));
     var candidate_id = old.node_id;
     candidate_id[31] ^= RoutingTable.bucket_size;
     const candidate_address = test_support.address4(10, 200, 0, 1, 9_000);
-    _ = try core.routing.upsertVerified(&.{ .node_id = candidate_id, .address = candidate_address }, &test_support.fakeRecord(candidate_id, candidate_address, 1), 6, .outgoing);
+    _ = try core.routing.upsertVerified(&.{ .node_id = candidate_id, .address = candidate_address }, &test_support.fakeRecord(candidate_id, candidate_address, 1), 6);
     try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&core.routing));
 
     var controller: Maintenance = undefined;

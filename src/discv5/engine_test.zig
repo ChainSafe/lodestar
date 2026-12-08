@@ -141,7 +141,7 @@ test "inbound authentication retains contacts without verifying liveness or chan
     try std.testing.expectEqual(.incoming, incoming.direction);
     var records: [1]enr.Record = undefined;
     const distance = types.logDistance(&pair.record_b.node_id, &pair.record_a.node_id);
-    try std.testing.expectEqual(@as(usize, 0), (try pair.node_b.findNodes(pair.address_a, &.{distance}, &records)).len);
+    try std.testing.expectEqual(@as(usize, 0), (try pair.node_b.routing.findNodes(pair.node_b.localRecord(), pair.address_a, &.{distance}, &records)).len);
     try pair.completePong(recovery.started, &request);
 
     // Pinging back verifies liveness, not independent outgoing selection.
@@ -158,7 +158,7 @@ test "inbound authentication retains contacts without verifying liveness or chan
     const verified = pair.node_b.routing.get(&pair.record_a.node_id).?;
     try std.testing.expectEqual(@as(?u64, 11), verified.last_verified_ms);
     try std.testing.expectEqual(.incoming, verified.direction);
-    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.findNodes(pair.address_a, &.{distance}, &records)).len);
+    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.routing.findNodes(pair.node_b.localRecord(), pair.address_a, &.{distance}, &records)).len);
 }
 
 test "paired engines recover a session and complete one call without queues" {
@@ -373,7 +373,7 @@ test "paired engines expire an unanswered call over an established session" {
     try std.testing.expect(received.accepted.event.request.record == null);
     var expired: [1]CallTable.Expired = undefined;
     const tick = pair.node_a.expire(116, &expired);
-    try std.testing.expectEqual(@as(usize, 1), tick.calls);
+    try std.testing.expectEqual(@as(usize, 1), tick);
     try std.testing.expectEqual(started.handle, expired[0].handle);
 }
 
@@ -826,8 +826,6 @@ test "TALKREQ and TALKRESP preserve an empty request ID" {
     const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..started.packet_length], pair.address_a, receiveArgs(9, 0xc1), &pair.scratch_b);
     const request = received.accepted.event.request;
     try std.testing.expectEqual(@as(usize, 0), request.message.talk_request.request_id.slice().len);
-    var pending: PendingResponse = .{};
-    try std.testing.expectError(error.ApplicationResponseRequired, pair.node_b.prepareStandardResponse(&request, &pending));
 
     const reply = message.Message{ .talk_response = .{ .request_id = empty_id, .response = "" } };
     const reply_length = try pair.node_b.sendResponse(&pair.b_to_a, pair.peerA(), &reply, 10, &sealEntropy(0xc2));
@@ -1012,7 +1010,7 @@ const Pair = struct {
 
         var records: [2]enr.Record = undefined;
         const distance = types.logDistance(&self.record_a.node_id, &self.record_b.node_id);
-        const selected = try self.node_a.findNodes(self.address_b, &.{ 0, distance }, &records);
+        const selected = try self.node_a.routing.findNodes(self.node_a.localRecord(), self.address_b, &.{ 0, distance }, &records);
         try std.testing.expectEqual(@as(usize, 2), selected.len);
         try std.testing.expectEqual(self.record_a.node_id, selected[0].node_id);
         try std.testing.expectEqual(self.record_b.node_id, selected[1].node_id);
@@ -1143,7 +1141,7 @@ test "stale session recovery delivers the failed call handle" {
     try std.testing.expectEqual(started.handle, result.accepted.event.failed.handle);
     try std.testing.expectEqual(error.RequestTooLargeForHandshake, result.accepted.event.failed.reason);
     var expired: [4]CallTable.Expired = undefined;
-    try std.testing.expectEqual(@as(usize, 0), pair.node_a.expire(200, &expired).calls);
+    try std.testing.expectEqual(@as(usize, 0), pair.node_a.expire(200, &expired));
     try std.testing.expect(!pair.node_a.cancelCall(started.handle));
 }
 
@@ -1295,7 +1293,7 @@ test "receiver session expiry is recovered by a new handshake that completes the
     const first = try pair.authenticate(recovery.handshake_length);
     try pair.completePong(recovery.started, &first);
     var expired: [4]CallTable.Expired = undefined;
-    try std.testing.expectEqual(@as(usize, 1), pair.node_b.expire(1_006, &expired).sessions);
+    _ = pair.node_b.expire(1_006, &expired);
     try std.testing.expect(!pair.node_b.channel.hasSession(pair.peerA()));
     try std.testing.expect(pair.node_a.channel.hasSession(pair.peerB()));
 
@@ -1361,7 +1359,7 @@ test "an authenticated request from a peer's other listed address keeps its entr
     const distance = types.logDistance(&pair.record_a.node_id, &pair.record_b.node_id);
     var records: [2]enr.Record = undefined;
     const requester = loopback(3, 9_009);
-    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.findNodes(requester, &.{distance}, &records)).len);
+    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.routing.findNodes(pair.node_b.localRecord(), requester, &.{distance}, &records)).len);
 
     const ping_message = pair.ping(1);
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &ping_message, 2, &sealEntropy(0x10), &pair.a_to_b);
@@ -1373,5 +1371,5 @@ test "an authenticated request from a peer's other listed address keeps its entr
     const entry = pair.node_b.routing.get(&pair.record_a.node_id).?;
     try std.testing.expectEqual(pair.peerA(), entry.peer);
     try std.testing.expectEqual(@as(?u64, 1), entry.last_verified_ms);
-    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.findNodes(requester, &.{distance}, &records)).len);
+    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.routing.findNodes(pair.node_b.localRecord(), requester, &.{distance}, &records)).len);
 }
