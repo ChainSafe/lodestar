@@ -2,60 +2,12 @@
 //! and Gloas changes.
 //! https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/fast-confirmation.md
 //!
-//! `FastConfirmation` holds the spec `FastConfirmationStore` fields. Once per slot,
-//! `onFastConfirmation` finds the latest confirmed block and stores it in `confirmed_root`. It
-//! reads the fork choice `Store` and gets state balances from the store's `StateProvider`
-//! (`checkpointBalanceSource` and `pulledUpBalanceSource`). `is_one_confirmed` also rejects a
-//! block whose payload chain is not yet `VALID`.
+//! Unlike the spec, `is_one_confirmed` also rejects a block whose payload chain is not yet `VALID`.
 //!
-//! Rationale
-//!
-//! Spec `get_attestation_score` scans every validator, and one call checks many blocks and slot
-//! ranges. A `Run` therefore computes these inputs once:
-//!
-//! - Block scores: each balance source's votes are summed once per distinct vote, then added up
-//!   the block array from child to parent, as in `head.zig`. `is_one_confirmed` reads a block's
-//!   score directly.
-//! - Committee membership: one byte per validator per epoch holds the slot of its committee,
-//!   built once from the head state's shuffling.
-//! - Committee weights: prefix sums by distance from a range's end slot, so the weight of any
-//!   range ending at that slot is one lookup.
-//!
-//! `FastConfirmation` keeps its fields as roots and checkpoints, so `prune` cannot invalidate
-//! them; each run resolves them to block indices once. A run fixes the head and every input for
-//! its duration, and allocates from one arena that is freed when the run ends.
-//!
-//! Layout
-//!
-//! Committee weights for one end slot, with 4 slots per epoch to keep the example short.
-//! `end_slot` is 5, offset 1 of epoch 1. Each validator has 32 ETH and sits in one committee per
-//! epoch:
-//!
-//! ```text
-//! Validator:            0      1      2      3
-//! Slot in epoch 0:      3      1      2      0
-//! Slot in epoch 1:      4      5      7      6
-//! Latest slot <= 5:     4      5      2      0
-//! Distance to slot 5:   1      0      3      5
-//!
-//! Distance i:           0      1      2      3      4      5
-//! Bucket (ETH):         32     32     0      32     0      32
-//! weights[i] (ETH):     32     64     64     96     96     128
-//! ```
-//!
-//! Operations
-//!
-//! `committeeWeightBetweenSlots(start, end)` returns `weights[end - start]` from the table for
-//! `end`, building it on first use and rebuilding it when a range first reaches into the previous
-//! epoch. A range that covers a full epoch returns the total active balance instead. In the
-//! example:
-//!
-//! ```text
-//! Range      Lookup        Weight (ETH)
-//! [5, 5]     weights[0]    32
-//! [3, 5]     weights[2]    64   (validator 0 sits in slots 3 and 4 but counts once)
-//! [2, 5]     weights[3]    96
-//! ```
+//! `FastConfirmation` keeps roots and checkpoints, not block indices, so `prune` cannot invalidate
+//! it. A `Run` fixes the head and computes once what the spec recomputes per call: block scores,
+//! summed child to parent as in `head.zig`, each validator's committee slot per epoch, and
+//! committee weights as prefix sums by distance from a range's end slot.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -494,8 +446,7 @@ const Run = struct {
 
     // --- FFG helpers ----------------------------------------------------------------------
 
-    /// Spec `get_current_target_score`: sums the pulled-up head state's votes per vote target,
-    /// then checks each target's checkpoint once.
+    /// Spec `get_current_target_score`, checking each distinct vote's target once.
     fn currentTargetScore(self: *Run) !u64 {
         const src = try self.pulledUpSource();
         const target = self.currentTarget() orelse return 0;
@@ -658,7 +609,8 @@ fn isFullValidatorSetCovered(start_slot: Slot, end_slot: Slot) bool {
     return computeEpochAtSlot(start_slot + preset.SLOTS_PER_EPOCH - 1) < computeEpochAtSlot(end_slot + 1);
 }
 
-/// Prefix sums of committee weight by distance from `end_slot`, as in the module doc example.
+/// Prefix sums of committee weight by distance from `end_slot`. Each validator counts once, at its
+/// latest committee slot at or before `end_slot`.
 fn committeeWeights(
     balances: *const BalanceSource,
     end_slot: Slot,

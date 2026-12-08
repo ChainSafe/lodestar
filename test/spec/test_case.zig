@@ -84,7 +84,7 @@ pub fn TestCaseUtils(comptime fork: ForkSeq) type {
             const ForkPreTypes = @field(types, fork_pre.name());
             var pre_state = ForkPreTypes.BeaconState.default_value;
             try loadSszSnappyValue(ForkPreTypes.BeaconState, allocator, dir, "pre.ssz_snappy", &pre_state);
-            defer ForkPreTypes.BeaconState.deinit(allocator, &pre_state);
+            defer ForkPreTypes.BeaconState.value.deinit(allocator, &pre_state);
 
             const pre_state_all_forks = try allocator.create(AnyBeaconState);
             errdefer allocator.destroy(pre_state_all_forks);
@@ -108,7 +108,7 @@ pub fn TestCaseUtils(comptime fork: ForkSeq) type {
         pub fn loadCachedState(allocator: Allocator, pool: *Node.Pool, dir: std.Io.Dir, file_name: []const u8) !TestCachedBeaconState {
             var pre_state = ForkTypes.BeaconState.default_value;
             try loadSszSnappyValue(ForkTypes.BeaconState, allocator, dir, file_name, &pre_state);
-            defer ForkTypes.BeaconState.deinit(allocator, &pre_state);
+            defer ForkTypes.BeaconState.value.deinit(allocator, &pre_state);
 
             const pre_state_all_forks = try allocator.create(AnyBeaconState);
             errdefer allocator.destroy(pre_state_all_forks);
@@ -134,7 +134,7 @@ pub fn TestCaseUtils(comptime fork: ForkSeq) type {
                 error.FileNotFound => return null,
                 else => return err,
             };
-            defer ForkTypes.BeaconState.deinit(allocator, &post_state);
+            defer ForkTypes.BeaconState.value.deinit(allocator, &post_state);
 
             const post_state_all_forks = try allocator.create(AnyBeaconState);
             errdefer allocator.destroy(post_state_all_forks);
@@ -474,7 +474,7 @@ pub fn loadSignedBeaconBlock(allocator: std.mem.Allocator, fork: ForkSeq, dir: s
             const out = try allocator.create(heze.SignedBeaconBlock.Type);
             errdefer allocator.destroy(out);
             out.* = heze.SignedBeaconBlock.default_value;
-            errdefer heze.SignedBeaconBlock.deinit(allocator, out);
+            errdefer heze.SignedBeaconBlock.value.deinit(allocator, out);
             try loadSszSnappyValue(types.heze.SignedBeaconBlock, allocator, dir, file_name, out);
             break :blk AnySignedBeaconBlock{
                 .full_heze = out,
@@ -487,59 +487,59 @@ pub fn loadSignedBeaconBlock(allocator: std.mem.Allocator, fork: ForkSeq, dir: s
 pub fn deinitSignedBeaconBlock(signed_block: AnySignedBeaconBlock, allocator: std.mem.Allocator) void {
     switch (signed_block) {
         .phase0 => |b| {
-            phase0.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            phase0.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .altair => |b| {
-            altair.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            altair.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .full_bellatrix => |b| {
-            bellatrix.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            bellatrix.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .blinded_bellatrix => |b| {
-            bellatrix.SignedBlindedBeaconBlock.deinit(allocator, @constCast(b));
+            bellatrix.SignedBlindedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .full_capella => |b| {
-            capella.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            capella.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .blinded_capella => |b| {
-            capella.SignedBlindedBeaconBlock.deinit(allocator, @constCast(b));
+            capella.SignedBlindedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .full_deneb => |b| {
-            deneb.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            deneb.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .blinded_deneb => |b| {
-            deneb.SignedBlindedBeaconBlock.deinit(allocator, @constCast(b));
+            deneb.SignedBlindedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .full_electra => |b| {
-            electra.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            electra.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .blinded_electra => |b| {
-            electra.SignedBlindedBeaconBlock.deinit(allocator, @constCast(b));
+            electra.SignedBlindedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .full_fulu => |b| {
-            fulu.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            fulu.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .blinded_fulu => |b| {
-            fulu.SignedBlindedBeaconBlock.deinit(allocator, @constCast(b));
+            fulu.SignedBlindedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .full_gloas => |b| {
-            gloas.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            gloas.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .full_heze => |b| {
-            heze.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            heze.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
     }
@@ -556,9 +556,9 @@ pub fn loadSszSnappyValue(comptime ST: type, allocator: std.mem.Allocator, dir: 
     const serialized = serialized_buf[0..serialized_len];
 
     if (comptime isFixedType(ST)) {
-        try ST.deserializeFromBytes(serialized, out);
+        try ST.bytes.toValue(serialized, out);
     } else {
-        try ST.deserializeFromBytes(allocator, serialized, out);
+        try ST.bytes.toValue(allocator, serialized, out);
     }
 }
 

@@ -15,9 +15,7 @@ export declare enum ExecutionStatus {
   Invalid = 3,
 }
 
-/** Fork choice nodes per block, one per `PayloadStatus`. */
 export declare const NODES_PER_BLOCK: number;
-/** Node id of no node, as reported by `bestChildren` and `latestMessages`. */
 export declare const NO_NODE: number;
 /** Block index of a block dropped by `prune`. */
 export declare const NO_BLOCK: number;
@@ -47,24 +45,18 @@ export interface BlockSummary {
   bidParentBlockHash?: Uint8Array;
   /** `PreMerge` exactly when the block has no payload, `Syncing` for a Gloas block with a bid */
   executionStatus: ExecutionStatus;
-  /** When the block arrived, in milliseconds into its slot. Defaults to the store's time */
+  /** Defaults to the store's time */
   arrivalMsIntoSlot?: number;
-  /** Post-state registry length. Attesting indices must stay below the largest length seen plus what epoch transitions since finality can add */
+  /** Post-state registry length. Attesting indices must stay below the largest length seen plus the deposits that epoch transitions since finality can add */
   validatorCount: number;
 }
 
-/**
- * An ancestor of an unfinalized anchor, known only by its root.
- * - `slot` may be later than the block's real slot, never earlier.
- * - Its payload is unknown.
- * - The store accepts a block built on it, but a caller without its state cannot make one.
- */
+/** An ancestor of an unfinalized anchor, known only by its root. `slot` may be later than the block's real slot, never earlier */
 export interface AnchorAncestor {
   root: Uint8Array;
   slot: number;
 }
 
-/** The block a store starts from, and its state's slot */
 export interface AnchorSummary extends BlockSummary {
   /**
    * The anchor state's slot, later than `slot` when the state was advanced through empty slots.
@@ -143,15 +135,13 @@ export type KeepHeadReason =
   | "parent_not_strong";
 
 /**
- * The Zig fork choice store, which owns the block tree and makes every decision.
- * - Blocks are addressed by block index and nodes by node id (`blockIndex * 3 + payloadStatus`).
- * - Both stay stable until `prune`.
- * - Failed calls throw an `Error` whose `code` is the Zig error name.
+ * The Zig fork choice store. Blocks are addressed by block index and nodes by node id
+ * (`blockIndex * 3 + payloadStatus`); both stay stable until `prune`. Failed calls throw an `Error`
+ * whose `code` is the Zig error name.
  */
 export declare class ForkChoice {
   /**
    * Creates the store from an anchor block.
-   * - `anchor.slot` is the anchor block's slot; its checkpoints are its state's.
    * - Without `unfinalizedAncestors`, the anchor is both the justified and the finalized checkpoint
    *   (spec `get_forkchoice_store`), at the first epoch starting at or after `anchor.stateSlot`.
    * - With them, the anchor is not finalized and the store starts from the anchor's checkpoints.
@@ -202,7 +192,7 @@ export declare class ForkChoice {
     attestingIndices: Uint32Array,
     isFromBlock: boolean
   ): void;
-  /** Spec `on_attester_slashing`; both index lists sorted ascending */
+  /** Spec `on_attester_slashing` for attestations verified against the justified state; both index lists sorted ascending */
   onAttesterSlashing(
     data1: AttestationData,
     indices1: Uint32Array,

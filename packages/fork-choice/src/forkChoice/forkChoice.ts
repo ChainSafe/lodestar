@@ -867,7 +867,7 @@ export class ForkChoice implements IForkChoice {
       block.body.proposerSlashings.length === 0 &&
       block.body.attesterSlashings.length === 0 &&
       parentBlock.unrealizedJustifiedEpoch === blockEpoch &&
-      parentBlock.unrealizedFinalizedEpoch + 1 >= blockEpoch
+      parentBlock.unrealizedFinalizedEpoch + 1 === blockEpoch
     ) {
       // reuse from parent, happens at 1/3 last blocks of epoch as monitored in mainnet
       unrealizedJustifiedCheckpoint = {
@@ -1034,7 +1034,8 @@ export class ForkChoice implements IForkChoice {
     //
     // https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.11/specs/gloas/fork-choice.md#modified-get_supported_node
     let payloadStatus: PayloadStatus;
-    const block = this.getBlockHexDefaultStatus(blockRootHex);
+    // Unfiltered lookup to match validateAttestationData and processAttestationQueue for retained non-finalized-descendant blocks
+    const block = this.protoArray.getNodeDefaultStatus(blockRootHex);
 
     if (block && isGloasBlock(block)) {
       // Post-Gloas block: determine FULL/EMPTY/PENDING based on slot and committee index
@@ -1062,9 +1063,10 @@ export class ForkChoice implements IForkChoice {
     }
 
     if (slot < this.fcStore.currentSlot) {
+      const nextRoot = block ? blockRootHex : null;
       for (const validatorIndex of attestation.attestingIndices) {
         if (!this.fcStore.equivocatingIndices.has(validatorIndex)) {
-          this.addLatestMessage(validatorIndex, slot, blockRootHex, payloadStatus);
+          this.addLatestMessage(validatorIndex, slot, nextRoot, payloadStatus);
         }
       }
     } else {
