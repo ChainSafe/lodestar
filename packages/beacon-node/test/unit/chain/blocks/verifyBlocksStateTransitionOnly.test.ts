@@ -1,14 +1,47 @@
-import {describe, expect, it} from "vitest";
+import {describe, expect, it, vi} from "vitest";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {ForkName} from "@lodestar/params";
-import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
+import {BeaconStateView, DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {verifyBlocksStateTransitionOnly} from "../../../../src/chain/blocks/verifyBlocksStateTransitionOnly.js";
 import {BlockError, BlockErrorCode} from "../../../../src/chain/errors/index.js";
 import {SerializedCache} from "../../../../src/util/serializedCache.js";
 import {MockBlockInput} from "../../../utils/blockInput.js";
+import {generateCachedState} from "../../../utils/state.js";
 
 describe("chain / blocks / verifyBlocksStateTransitionOnly", () => {
+  it("refuses a block slashing 513 distinct validators before either state transition backend runs", async () => {
+    const state = new BeaconStateView(generateCachedState());
+    vi.spyOn(state, "validatorCount", "get").mockReturnValue(513);
+    vi.spyOn(state, "getValidator").mockReturnValue(state.getValidator(0));
+    const transition = vi.spyOn(state, "stateTransition");
+    const blockInput = new MockBlockInput({forkName: ForkName.electra, slot: 1});
+    const block = ssz.electra.SignedBeaconBlock.defaultValue();
+    block.message.slot = 1;
+    const slashing = ssz.electra.AttesterSlashing.defaultValue();
+    slashing.attestation1.attestingIndices = Array.from({length: 512}, (_, i) => i + 1);
+    slashing.attestation2.attestingIndices = slashing.attestation1.attestingIndices;
+    block.message.body.attesterSlashings = [slashing];
+    block.message.body.proposerSlashings = [ssz.phase0.ProposerSlashing.defaultValue()];
+    blockInput.block = block;
+
+    await expect(
+      verifyBlocksStateTransitionOnly(
+        state,
+        [blockInput],
+        [DataAvailabilityStatus.Available],
+        new SerializedCache(),
+        testLogger(),
+        null,
+        null,
+        new AbortController().signal,
+        {validSignatures: true},
+        new Set()
+      )
+    ).rejects.toMatchObject({type: {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED}});
+    expect(transition).not.toHaveBeenCalled();
+  });
+
   // A block with an invalid deposit/attestation/operation makes preState.stateTransition() throw a
   // plain Error. It must surface as a specific, peer-attributable PER_BLOCK_PROCESSING_ERROR (carrying
   // the block root) rather than a generic BEACON_CHAIN_ERROR — otherwise range sync never blames the

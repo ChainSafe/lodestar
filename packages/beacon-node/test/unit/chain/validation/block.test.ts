@@ -80,6 +80,58 @@ describe("gossip block validation", () => {
     setupChain();
   });
 
+  it.each([
+    {enabled: true, proposer: 512, previouslySlashed: false, excluded: true},
+    {enabled: true, proposer: 511, previouslySlashed: false, excluded: false},
+    {enabled: true, proposer: 512, previouslySlashed: true, excluded: false},
+    {enabled: false, proposer: 512, previouslySlashed: false, excluded: false},
+  ])("block slashing limit %j", async ({enabled, proposer, previouslySlashed, excluded}) => {
+    chain.opts.limitBlockSlashings = enabled;
+    const signedBlock = ssz.phase0.SignedBeaconBlock.defaultValue();
+    signedBlock.message.slot = clockSlot;
+    const slashing = ssz.phase0.AttesterSlashing.defaultValue();
+    slashing.attestation1.attestingIndices = Array.from({length: 512}, (_, i) => i);
+    slashing.attestation2.attestingIndices = slashing.attestation1.attestingIndices;
+    signedBlock.message.body.attesterSlashings = [slashing];
+    const proposerSlashing = ssz.phase0.ProposerSlashing.defaultValue();
+    proposerSlashing.signedHeader1.message.proposerIndex = proposer;
+    proposerSlashing.signedHeader2.message.proposerIndex = proposer;
+    signedBlock.message.body.proposerSlashings = [proposerSlashing];
+
+    forkChoice.getBlockHexDefaultStatus
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce({slot: clockSlot - 1} as ProtoBlock);
+    const state = new BeaconStateView(generateCachedState({slot: clockSlot}));
+    const validator = state.getValidator(0);
+    vi.spyOn(state, "validatorCount", "get").mockReturnValue(513);
+    vi.spyOn(state, "getValidator").mockImplementation((index) => ({
+      ...validator,
+      slashed: previouslySlashed && index === 0,
+    }));
+    vi.spyOn(state, "getBeaconProposer").mockReturnValue(proposerIndex);
+    regen.getState.mockResolvedValue(state);
+    regen.getPreState.mockResolvedValue(state);
+
+    const result = validateGossipBlock(config, chain, signedBlock, ForkName.phase0);
+    if (excluded) {
+      await expect(result).rejects.toMatchObject({
+        action: GossipAction.REJECT,
+        type: {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED},
+      });
+      expect(verifySignature).not.toHaveBeenCalled();
+      const child = ssz.phase0.SignedBeaconBlock.defaultValue();
+      child.message.slot = clockSlot;
+      child.message.parentRoot = config.getForkTypes(clockSlot).BeaconBlock.hashTreeRoot(signedBlock.message);
+      await expect(validateGossipBlock(config, chain, child, ForkName.phase0)).rejects.toMatchObject({
+        action: GossipAction.REJECT,
+        type: {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED},
+      });
+    } else {
+      await expect(result).resolves.toMatchObject({skippedSlots: 0});
+    }
+    if (enabled) expect(regen.getPreState).toHaveBeenCalledOnce();
+  });
+
   it("FUTURE_SLOT", async () => {
     // Set the block slot to after the current clock
     const signedBlock = {signature, message: {...block, slot: clockSlot + 1}};

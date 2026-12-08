@@ -1,4 +1,4 @@
-import {afterEach, beforeEach, describe, it, vi} from "vitest";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {chainConfig as chainConfigDef} from "@lodestar/config/default";
 import {BeaconStateView} from "@lodestar/state-transition";
@@ -28,6 +28,20 @@ describe("GossipMessageValidator", () => {
   });
 
   describe("validate attester slashing", () => {
+    it("ignores an oversized attestation before checking the seen cache or signatures", async () => {
+      chainStub.opts.limitBlockSlashings = true;
+      const slashing = ssz.electra.AttesterSlashing.defaultValue();
+      slashing.attestation1.attestingIndices = [0];
+      slashing.attestation2.attestingIndices = Array.from({length: 513}, (_, i) => i);
+
+      await expectRejectedWithLodestarError(
+        validateGossipAttesterSlashing(chainStub, slashing),
+        AttesterSlashingErrorCode.TOO_MANY_INDICES
+      );
+      expect(opPool.hasSeenAttesterSlashing).not.toHaveBeenCalled();
+      expect(chainStub.bls.verifySignatureSets).not.toHaveBeenCalled();
+    });
+
     it("should return invalid attester slashing - already exisits", async () => {
       const attesterSlashing = ssz.phase0.AttesterSlashing.defaultValue();
       opPool.hasSeenAttesterSlashing.mockReturnValue(true);

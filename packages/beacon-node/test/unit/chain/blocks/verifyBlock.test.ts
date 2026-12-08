@@ -7,7 +7,7 @@ import {ForkName} from "@lodestar/params";
 import {DataAvailabilityStatus, EpochShuffling, IBeaconStateView} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
-import {BlockInputNoData} from "../../../../src/chain/blocks/blockInput/blockInput.js";
+import {BlockInputNoData, BlockInputPreData} from "../../../../src/chain/blocks/blockInput/blockInput.js";
 import {BlockInputSource} from "../../../../src/chain/blocks/blockInput/types.js";
 import {PayloadEnvelopeInput} from "../../../../src/chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {PayloadEnvelopeInputSource} from "../../../../src/chain/blocks/payloadEnvelopeInput/types.js";
@@ -15,6 +15,7 @@ import {verifyBlocksInEpoch} from "../../../../src/chain/blocks/verifyBlock.js";
 import {verifyBlocksExecutionPayload} from "../../../../src/chain/blocks/verifyBlocksExecutionPayloads.js";
 import {verifyBlocksSignatures} from "../../../../src/chain/blocks/verifyBlocksSignatures.js";
 import {verifyBlocksStateTransitionOnly} from "../../../../src/chain/blocks/verifyBlocksStateTransitionOnly.js";
+import {BlockErrorCode} from "../../../../src/chain/errors/index.js";
 import {SeenBlockProposers} from "../../../../src/chain/seenCache/seenBlockProposers.js";
 import {getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {generateProtoBlock} from "../../../utils/typeGenerator.js";
@@ -26,6 +27,37 @@ vi.mock("../../../../src/chain/blocks/verifyBlocksStateTransitionOnly.js");
 describe("chain / blocks / verifyBlocksInEpoch", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("checks even later blocks of a segment for oversized attestations before BLS verification", async () => {
+    const chain = getMockedBeaconChain();
+    chain.opts.limitBlockSlashings = true;
+    const blocks = [1, 2].map((slot) => {
+      const block = ssz.electra.SignedBeaconBlock.defaultValue();
+      block.message.slot = slot;
+      if (slot === 2) {
+        const slashing = ssz.electra.AttesterSlashing.defaultValue();
+        slashing.attestation1.attestingIndices = Array.from({length: 513}, (_, i) => i);
+        slashing.attestation2.attestingIndices = [0];
+        block.message.body.attesterSlashings = [slashing];
+      }
+      return BlockInputPreData.createFromBlock({
+        block,
+        blockRootHex: toRootHex(ssz.electra.BeaconBlock.hashTreeRoot(block.message)),
+        forkName: ForkName.electra,
+        daOutOfRange: true,
+        source: BlockInputSource.byRange,
+        seenTimestampSec: 0,
+      });
+    });
+    await expect(
+      verifyBlocksInEpoch.call(chain, generateProtoBlock({slot: 0}), blocks, null, {})
+    ).rejects.toMatchObject({
+      type: {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED},
+      signedBlock: blocks[1].getBlock(),
+    });
+    expect(chain.regen.getPreState).not.toHaveBeenCalled();
+    expect(verifyBlocksSignatures).not.toHaveBeenCalled();
   });
 
   it.each([

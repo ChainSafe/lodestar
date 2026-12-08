@@ -12,6 +12,11 @@ import {
 } from "@lodestar/state-transition";
 import {RootHex, SignedBeaconBlock, deneb, gloas, isGloasBeaconBlock, ssz} from "@lodestar/types";
 import {byteArrayEquals, sleep, toRootHex} from "@lodestar/utils";
+import {
+  exceedsAttesterSlashingLimit,
+  exceedsBlockSlashingLimit,
+  mayExceedBlockSlashingLimit,
+} from "../blocks/utils/slashingLimit.js";
 import {BlockErrorCode, BlockGossipError, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../interface.js";
 import {RegenCaller} from "../regen/index.js";
@@ -102,6 +107,15 @@ export async function validateGossipBlock(
   // [REJECT] The current finalized_checkpoint is an ancestor of block -- i.e.
   // get_ancestor(store, block.parent_root, compute_start_slot_at_epoch(store.finalized_checkpoint.epoch)) == store.finalized_checkpoint.root
   const parentRoot = toRootHex(block.parentRoot);
+  if (
+    chain.opts.limitBlockSlashings &&
+    (chain.rejectedSlashingBlockRoots.has(blockRoot) ||
+      chain.rejectedSlashingBlockRoots.has(parentRoot) ||
+      block.body.attesterSlashings.some(exceedsAttesterSlashingLimit))
+  ) {
+    chain.rejectedSlashingBlockRoots.add(blockRoot);
+    throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
+  }
   const parentBlock = chain.forkChoice.getBlockHexDefaultStatus(parentRoot);
   if (parentBlock === null) {
     // If fork choice does *not* consider the parent to be a descendant of the finalized block,
@@ -218,7 +232,10 @@ export async function validateGossipBlock(
   // this is something we should change this in the future to make the code airtight to the spec.
   // [IGNORE] The block's parent (defined by block.parent_root) has been seen (via both gossip and non-gossip sources) (a client MAY queue blocks for processing once the parent block is retrieved).
   // [REJECT] The block's parent (defined by block.parent_root) passes validation.
-  const canUseParentState = blockEpoch - computeEpochAtSlot(parentBlock.slot) <= MIN_SEED_LOOKAHEAD;
+  const checkSlashedValidators = chain.opts.limitBlockSlashings && mayExceedBlockSlashingLimit(block.body);
+  const parentEpoch = computeEpochAtSlot(parentBlock.slot);
+  const canUseParentState =
+    blockEpoch - parentEpoch <= MIN_SEED_LOOKAHEAD && (!checkSlashedValidators || parentEpoch === blockEpoch);
 
   const getValidationState = async () => {
     const getPreState = () =>
@@ -240,7 +257,7 @@ export async function validateGossipBlock(
         return getPreState();
       }
     }
-    // parent is >1 epoch behind (deep skip) → beyond proposer-lookahead range, must dial forward
+    // Proposer lookahead or the slashing limit requires a state advanced to the block's epoch.
     chain.metrics?.gossipBlock.preStateSource.inc({source: "preState"});
     chain.logger.debug("Cannot use parent state for gossip block validation, dialing forward via getPreState", {
       slot: blockSlot,
@@ -254,6 +271,10 @@ export async function validateGossipBlock(
   const state = await getValidationState().catch(() => {
     throw new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.PARENT_BLOCK_UNKNOWN, parentRoot});
   });
+  if (checkSlashedValidators && exceedsBlockSlashingLimit(block.body, state)) {
+    chain.rejectedSlashingBlockRoots.add(blockRoot);
+    throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
+  }
 
   // in forky condition, make sure to populate ShufflingCache with regened state
   chain.shufflingCache.processState(state);

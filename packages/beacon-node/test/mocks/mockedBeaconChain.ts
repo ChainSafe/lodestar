@@ -153,6 +153,7 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
     return {
       config,
       opts: {},
+      rejectedSlashingBlockRoots: new Set<string>(),
       genesisTime,
       clock,
       forkChoice: getMockedForkChoice(),

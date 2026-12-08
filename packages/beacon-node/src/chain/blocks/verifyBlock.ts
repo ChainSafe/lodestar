@@ -9,6 +9,7 @@ import {
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
 import {IndexedAttestation, Slot, deneb} from "@lodestar/types";
+import {toRootHex} from "@lodestar/utils";
 import {getBlobKzgCommitments} from "../../util/dataColumns.js";
 import {callInNextEventLoop} from "../../util/eventLoop.js";
 import type {BeaconChain} from "../chain.js";
@@ -22,6 +23,7 @@ import {DENEB_BLOWFISH_BANNER} from "./utils/blowfishBanner.js";
 import {ELECTRA_GIRAFFE_BANNER} from "./utils/giraffeBanner.js";
 import {CAPELLA_OWL_BANNER} from "./utils/ownBanner.js";
 import {GLOAS_POLAR_BEAR_BANNER} from "./utils/polarBearBanner.js";
+import {exceedsAttesterSlashingLimit} from "./utils/slashingLimit.js";
 import {FULU_ZEBRA_BANNER} from "./utils/zebraBanner.js";
 import {verifyBlocksDataAvailability} from "./verifyBlocksDataAvailability.js";
 import {SegmentExecStatus, verifyBlocksExecutionPayload} from "./verifyBlocksExecutionPayloads.js";
@@ -62,6 +64,18 @@ export async function verifyBlocksInEpoch(
 
   const block0 = blocks[0];
   const block0Epoch = computeEpochAtSlot(block0.message.slot);
+
+  if (this.opts.limitBlockSlashings) {
+    for (const [i, block] of blocks.entries()) {
+      if (
+        block.message.body.attesterSlashings.some(exceedsAttesterSlashingLimit) ||
+        this.rejectedSlashingBlockRoots.has(toRootHex(block.message.parentRoot))
+      ) {
+        this.rejectedSlashingBlockRoots.add(blockInputs[i].blockRootHex);
+        throw new BlockError(block, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
+      }
+    }
+  }
 
   // Ensure all blocks are in the same epoch
   for (let i = 1; i < blocks.length; i++) {
@@ -218,7 +232,8 @@ export async function verifyBlocksInEpoch(
         this.metrics,
         this.validatorMonitor,
         abortController.signal,
-        opts
+        opts,
+        this.opts.limitBlockSlashings ? this.rejectedSlashingBlockRoots : undefined
       ),
 
       // TODO GLOAS: can verify payload signatures in batch too

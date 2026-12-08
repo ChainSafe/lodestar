@@ -17,6 +17,10 @@ import {phase0, ssz} from "@lodestar/types";
 import {BlsSingleThreadVerifier} from "../../../../src/chain/bls/singleThread.js";
 import {BlockType} from "../../../../src/chain/interface.js";
 import {OpPool} from "../../../../src/chain/opPools/opPool.js";
+import {
+  getAttesterSlashingSignatureDomains,
+  getProposerSlashingSignatureDomain,
+} from "../../../../src/chain/opPools/utils.js";
 import {validateGossipAttesterSlashing} from "../../../../src/chain/validation/attesterSlashing.js";
 import {validateGossipProposerSlashing} from "../../../../src/chain/validation/proposerSlashing.js";
 import {getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
@@ -292,6 +296,55 @@ describe.each(forkTransitions)("slashing signature domains: $name", ({beaconConf
     const [attesterSlashings, proposerSlashings] = pool.getSlashingsAndExits(state, BlockType.Full, null);
     expect(proposerSlashings).toEqual([proposerSlashing]);
     expect(attesterSlashings).toEqual([attesterSlashing]);
+  });
+});
+
+describe("slashing limits in block production", () => {
+  const indices = Array.from({length: 512}, (_, i) => i);
+
+  function insertAttesterSlashing(pool: OpPool, first: number[], second: number[], beaconConfig = config) {
+    const slashing = ssz.electra.AttesterSlashing.defaultValue();
+    slashing.attestation1.attestingIndices = first;
+    slashing.attestation2.attestingIndices = second;
+    slashing.attestation2.data.beaconBlockRoot = Buffer.alloc(32, 1);
+    pool.insertAttesterSlashing(
+      beaconConfig.getForkName(beforeSlot),
+      slashing,
+      getAttesterSlashingSignatureDomains(beaconConfig, beforeSlot, slashing)
+    );
+    return slashing;
+  }
+
+  it.each([BlockType.Full, BlockType.Blinded])("skips either oversized list in a %s block and includes 512", (type) => {
+    const beaconConfig = forkTransitions[1].beaconConfig;
+    const state = makeState(beforeSlot, beaconConfig);
+    vi.spyOn(state, "getValidator").mockReturnValue(state.getValidator(0));
+    const pool = new OpPool(beaconConfig, true);
+    const oversized = [...indices, 512];
+    insertAttesterSlashing(pool, oversized, [0], beaconConfig);
+    insertAttesterSlashing(pool, [0], oversized, beaconConfig);
+    const allowed = insertAttesterSlashing(pool, indices, indices, beaconConfig);
+    expect(pool.getSlashingsAndExits(state, type, null)[0]).toEqual([allowed]);
+  });
+
+  it("counts distinct validators across proposer and attester slashings before Electra", () => {
+    const state = makeState(beforeSlot);
+    vi.spyOn(state, "getValidator").mockReturnValue(state.getValidator(0));
+    const pool = new OpPool(config, true);
+    const proposer = makeProposerSlashing(beforeSlot, beforeSlot);
+    pool.insertProposerSlashing(proposer, getProposerSlashingSignatureDomain(config, beforeSlot, proposer));
+    const first = insertAttesterSlashing(pool, indices.slice(1, 511), indices.slice(1, 511));
+    insertAttesterSlashing(pool, [511, 512], [511, 512]);
+    const last = insertAttesterSlashing(pool, [0, 511], [0, 511]);
+    const [attesters, proposers] = pool.getSlashingsAndExits(state, BlockType.Full, null);
+    expect(proposers).toEqual([proposer]);
+    expect(attesters).toEqual([first, last]);
+  });
+
+  it("can propose an oversized attestation when the policy is disabled", () => {
+    const pool = new OpPool(config);
+    const large = insertAttesterSlashing(pool, [...indices, 512], [0]);
+    expect(pool.getSlashingsAndExits(makeState(beforeSlot), BlockType.Full, null)[0]).toEqual([large]);
   });
 });
 

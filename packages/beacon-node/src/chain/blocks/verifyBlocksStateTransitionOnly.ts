@@ -4,6 +4,7 @@ import {
   IBeaconStateView,
   StateHashTreeRootSource,
 } from "@lodestar/state-transition";
+import {RootHex} from "@lodestar/types";
 import {ErrorAborted, Logger, byteArrayEquals} from "@lodestar/utils";
 import {Metrics} from "../../metrics/index.js";
 import {nextEventLoop} from "../../util/eventLoop.js";
@@ -13,6 +14,7 @@ import {BlockProcessOpts} from "../options.js";
 import {ValidatorMonitor} from "../validatorMonitor.js";
 import {IBlockInput} from "./blockInput/index.js";
 import {ImportBlockOpts} from "./types.js";
+import {exceedsBlockSlashingLimit, mayExceedBlockSlashingLimit} from "./utils/slashingLimit.js";
 
 /**
  * Verifies 1 or more blocks are fully valid running the full state transition; from a linear sequence of blocks.
@@ -31,7 +33,8 @@ export async function verifyBlocksStateTransitionOnly(
   metrics: Metrics | null,
   validatorMonitor: ValidatorMonitor | null,
   signal: AbortSignal,
-  opts: BlockProcessOpts & ImportBlockOpts
+  opts: BlockProcessOpts & ImportBlockOpts,
+  rejectedSlashingBlockRoots?: Set<RootHex>
 ): Promise<{postStates: IBeaconStateView[]; proposerBalanceDeltas: number[]; verifyStateTime: number}> {
   const postStates: IBeaconStateView[] = [];
   const proposerBalanceDeltas: number[] = [];
@@ -43,6 +46,15 @@ export async function verifyBlocksStateTransitionOnly(
     const block = blockInput.getBlock();
     const preState = i === 0 ? preState0 : postStates[i - 1];
     const dataAvailabilityStatus = dataAvailabilityStatuses[i];
+
+    if (
+      rejectedSlashingBlockRoots &&
+      mayExceedBlockSlashingLimit(block.message.body) &&
+      exceedsBlockSlashingLimit(block.message.body, preState)
+    ) {
+      rejectedSlashingBlockRoots.add(blockInput.blockRootHex);
+      throw new BlockError(block, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
+    }
 
     // STFN - per_slot_processing() + per_block_processing()
     // NOTE: `regen.getPreState()` should have dialed forward the state already caching checkpoint states
