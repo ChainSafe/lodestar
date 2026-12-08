@@ -247,7 +247,6 @@ test "store tracks blocks, votes, equivocations and pruning on a two-branch chai
     try store.onAttestation(.{ .electra = &same_epoch }, false);
     try testing.expectEqual(a2_index, store.latestMessage(0).?.block);
 
-    // Equivocation removes the vote.
     var slashing = ct.electra.AttesterSlashing.default_value;
     slashing.attestation_1 = vote;
     slashing.attestation_2 = same_epoch;
@@ -359,7 +358,6 @@ fn expectVoteWeightsMatchRecount(store: *Store) !void {
     try testing.expectEqual(vote_changes_total, cache.vote_changes_total);
     const weights = try testing.allocator.dupe(u64, cache.vote_weight.items);
     defer testing.allocator.free(weights);
-    // A run with no changes leaves the totals as they are.
     cache.dirty = true;
     _ = try store.getHead();
     try testing.expectEqualSlices(u64, weights, cache.vote_weight.items);
