@@ -3,6 +3,7 @@ const Channel = @import("Channel.zig");
 const crypto = @import("identity/crypto.zig");
 const Engine = @import("Engine.zig");
 const enr = @import("identity/enr.zig");
+const RoutingTable = @import("RoutingTable.zig");
 const SessionStore = @import("SessionStore.zig");
 const types = @import("types.zig");
 
@@ -51,6 +52,14 @@ pub fn installSession(core: *Engine, peer: types.Endpoint, key_byte: u8) void {
     const key = @as([16]u8, @splat(key_byte));
     const active = SessionStore.Session{ .read_key = key, .write_key = key };
     core.channel.sessions.install(peer, &active, 0);
+}
+
+pub fn pendingCount(table: *const RoutingTable) usize {
+    var count_value: usize = 0;
+    for (table.pending) |candidate| {
+        if (candidate != null) count_value += 1;
+    }
+    return count_value;
 }
 
 pub fn sealEntropy(seed: u8) Channel.SealEntropy {

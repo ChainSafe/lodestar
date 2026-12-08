@@ -1,5 +1,8 @@
-//! These sizes come from the discv5 wire spec. Each one is a protocol fact rather than a tuning
-//! knob.
+//! These constants are either defined or derived from the discv5 wire spec.
+//!
+//! The only exception is `gcm_tag_size`, defined here to derive sizes of encrypted packets.
+//!
+//! https://github.com/ethereum/devp2p/blob/277ceb399c15df86efb17d51eb58200c26879784/discv5/discv5-wire.md
 
 const std = @import("std");
 

@@ -146,7 +146,7 @@ test "a response arriving on another local address completes its call" {
     const peer = endpoint(&nodes.records[1]);
     var output: [1_280]u8 = undefined;
     const now_ms = try Transport.monotonicMilliseconds(io);
-    const started = try caller.engine.startCall(&output, peer, &nodes.records[1], &try ping(0x45, 1), now_ms, &test_support.sealEntropy(0x33));
+    const started = try caller.engine.startCall(peer, &nodes.records[1], &try ping(0x45, 1), now_ms, &test_support.sealEntropy(0x33), &output);
     try caller.transmit(io, peer.address, other, output[0..started.packet_length]);
     var result: Transport.AdvanceResult = undefined;
     try std.testing.expectEqualDeep(other, try nodes.step(io, 1, &result));
