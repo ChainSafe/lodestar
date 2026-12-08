@@ -6,3 +6,4 @@ export * from "./session.js";
 export * from "./telemetry.js";
 export * from "./traffic.js";
 export * from "./types.js";
+export * from "./votes.js";

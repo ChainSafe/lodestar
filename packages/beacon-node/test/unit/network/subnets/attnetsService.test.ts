@@ -5,12 +5,14 @@ import {ATTESTATION_SUBNET_COUNT, ForkName, GENESIS_EPOCH, SLOTS_PER_EPOCH} from
 import {ZERO_HASH, getCurrentSlot} from "@lodestar/state-transition";
 import {SubnetID} from "@lodestar/types";
 import {bigIntToBytes} from "@lodestar/utils";
+import {AttnetSubscriptionUpdate} from "../../../../src/chain/pq/telemetry/votes.js";
+import {NetworkEvent, NetworkEventBus} from "../../../../src/network/events.js";
 import {Eth2Gossipsub} from "../../../../src/network/gossip/gossipsub.js";
 import {MetadataController} from "../../../../src/network/metadata.js";
 import {NetworkConfig} from "../../../../src/network/networkConfig.js";
 import {AttnetsService} from "../../../../src/network/subnets/attnetsService.js";
 import {CommitteeSubscription} from "../../../../src/network/subnets/interface.js";
-import {Clock, IClock} from "../../../../src/util/clock.js";
+import {Clock, ClockEvent, IClock} from "../../../../src/util/clock.js";
 import {CustodyConfig} from "../../../../src/util/dataColumns.js";
 
 vi.mock("../../../../src/network/gossip/gossipsub.js");
@@ -264,5 +266,128 @@ describe("AttnetsService", () => {
       service.addLocalProposalSlots([proposalSlot]);
       expect(gossipStub.subscribeTopic).toBeCalledTimes(config.SUBNETS_PER_NODE);
     });
+  });
+});
+
+describe("AttnetsService subscription recorder", () => {
+  const nodeId = bigIntToBytes(
+    BigInt("88752428858350697756262172400162263450541348766581994718383409852729519486397"),
+    32,
+    "be"
+  );
+  const ALTAIR_FORK_EPOCH = 100;
+  const config = createBeaconConfig({ALTAIR_FORK_EPOCH}, ZERO_HASH);
+  const logger = testLogger();
+  let gossipStub: MockedObject<Eth2Gossipsub>;
+  let service: AttnetsService;
+  let updates: AttnetSubscriptionUpdate[];
+  let clock: Clock;
+  let transportTopics: string[];
+
+  beforeEach(() => {
+    vi.useFakeTimers({now: Date.now()});
+    transportTopics = [];
+    gossipStub = vi.mocked(new Eth2Gossipsub({} as any, {} as any));
+    vi.spyOn(gossipStub, "subscribeTopic").mockReturnValue(undefined);
+    vi.spyOn(gossipStub, "unsubscribeTopic").mockReturnValue(undefined);
+    vi.spyOn(gossipStub, "getTopics").mockImplementation((() => transportTopics) as never);
+    Object.defineProperty(gossipStub, "mesh", {value: new Map()});
+    clock = new Clock({
+      genesisTime: Math.floor(Date.now() / 1000),
+      config,
+      signal: new AbortController().signal,
+    });
+    const networkConfig: NetworkConfig = {nodeId, config, custodyConfig: new CustodyConfig({nodeId, config})};
+    const metadata = new MetadataController({}, {networkConfig, logger, onSetValue: () => null});
+    const events = new NetworkEventBus();
+    updates = [];
+    events.on(NetworkEvent.clAttnetSubscription, (update) => updates.push(update));
+    service = new AttnetsService(
+      config,
+      clock,
+      gossipStub,
+      metadata,
+      logger,
+      null,
+      nodeId,
+      {slotsToSubscribeBeforeAggregatorDuty: 2, slotsToSubscribeBeforeProposalDuty: 0, clAttnetSubscriptions: true},
+      events
+    );
+  });
+
+  afterEach(() => {
+    service.close();
+    vi.clearAllMocks();
+  });
+
+  it("starts its stream with a snapshot and records the long lived subscriptions", () => {
+    const digest = `0x${config.forkBoundary2ForkDigestHex(config.getForkBoundaryAtEpoch(GENESIS_EPOCH))}`;
+    expect(updates.map((update) => update.operation)).toEqual(["snapshot", "subscribe", "subscribe"]);
+    expect(updates.map((update) => update.subscriptionSeq)).toEqual([0, 1, 2]);
+    expect(updates[0].subnets).toEqual([]);
+    for (const update of updates) {
+      expect(update.forkDigest).toBe(digest);
+      expect(BigInt(update.wallNs)).toBeGreaterThan(0n);
+      expect(BigInt(update.hrtimeNs)).toBeGreaterThanOrEqual(0n);
+    }
+  });
+
+  it("records only effective changes", () => {
+    const boundary = config.getForkBoundaryAtEpoch(GENESIS_EPOCH);
+    const [, firstSubscribe] = updates;
+    const already = firstSubscribe.subnets[0];
+    const before = updates.length;
+    service.recordAttnetSubscription(boundary, "subscribe", already);
+    expect(updates.length).toBe(before);
+    service.recordAttnetSubscription(boundary, "unsubscribe", already);
+    expect(updates.length).toBe(before + 1);
+    expect(updates.at(-1)?.operation).toBe("unsubscribe");
+    expect(updates.at(-1)?.subnets).toEqual([already]);
+  });
+
+  it("does not open a stream for an unsubscribe of an untracked fork digest", () => {
+    const before = updates.length;
+    service.recordAttnetSubscription(config.getForkBoundaryAtEpoch(ALTAIR_FORK_EPOCH), "unsubscribe", 0);
+    expect(updates.length).toBe(before);
+  });
+
+  it("reads the transport's own membership for a stream's first snapshot", () => {
+    const altairBoundary = config.getForkBoundaryAtEpoch(ALTAIR_FORK_EPOCH);
+    const altairDigest = config.forkBoundary2ForkDigestHex(altairBoundary);
+    transportTopics = [
+      `/eth2/${altairDigest}/beacon_attestation_7/ssz_snappy`,
+      `/eth2/${altairDigest}/beacon_attestation_2/ssz_snappy`,
+      `/eth2/${altairDigest}/beacon_block/ssz_snappy`,
+      "/eth2/ffffffff/beacon_attestation_9/ssz_snappy",
+    ];
+    service.recordAttnetSubscription(altairBoundary, "subscribe", 5);
+    const stream = updates.filter((update) => update.forkDigest === `0x${altairDigest}`);
+    expect(stream.map((update) => update.operation)).toEqual(["snapshot", "subscribe"]);
+    expect(stream[0].subnets).toEqual([2, 7]);
+    expect(stream[1].subnets).toEqual([5]);
+  });
+
+  it("re-reads the transport at the epoch snapshot and leaves a gap when it drifted", () => {
+    const boundary = config.getForkBoundaryAtEpoch(GENESIS_EPOCH);
+    const genesisDigest = config.forkBoundary2ForkDigestHex(boundary);
+    const tracked = updates.filter((update) => update.forkDigest === `0x${genesisDigest}`);
+    const trackedSubnets = tracked
+      .filter((update) => update.operation === "subscribe")
+      .map((update) => update.subnets[0]);
+    const lastSeq = tracked.at(-1)?.subscriptionSeq ?? 0;
+
+    transportTopics = trackedSubnets.map((subnet) => `/eth2/${genesisDigest}/beacon_attestation_${subnet}/ssz_snappy`);
+    clock.emit(ClockEvent.epoch, 1);
+    const cleanSnapshot = updates.at(-1);
+    expect(cleanSnapshot?.operation).toBe("snapshot");
+    expect(cleanSnapshot?.subnets).toEqual([...trackedSubnets].sort((a, b) => a - b));
+    expect(cleanSnapshot?.subscriptionSeq).toBe(lastSeq + 1);
+
+    transportTopics = [...transportTopics, `/eth2/${genesisDigest}/beacon_attestation_15/ssz_snappy`];
+    clock.emit(ClockEvent.epoch, 2);
+    const driftedSnapshot = updates.at(-1);
+    expect(driftedSnapshot?.operation).toBe("snapshot");
+    expect(driftedSnapshot?.subnets).toContain(15);
+    expect(driftedSnapshot?.subscriptionSeq).toBe(lastSeq + 3);
   });
 });

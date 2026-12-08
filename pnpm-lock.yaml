@@ -398,6 +398,9 @@ importers:
       '@lodestar/test-utils':
         specifier: workspace:^
         version: link:../test-utils
+      '@opentelemetry/otlp-transformer':
+        specifier: ^0.301.2
+        version: 0.301.2(@opentelemetry/api@1.10.0)
       '@types/js-yaml':
         specifier: ^4.0.5
         version: 4.0.5
