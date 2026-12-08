@@ -3,13 +3,13 @@ const zapi = @import("zapi:zapi");
 const js = zapi.js;
 const napi = zapi.napi;
 const leveldb = @import("leveldb");
-const Runtime = @import("leveldb_runtime.zig").Runtime;
+const Handle = @import("leveldb_handle.zig").Handle;
 const Job = @import("leveldb_job.zig").Job;
 const v = @import("leveldb_values.zig");
 
 pub const js_meta = js.class(.{});
 
-runtime: ?*Runtime = null,
+handle: ?*Handle = null,
 entered: bool = false,
 
 pub fn init() @This() {
@@ -17,8 +17,8 @@ pub fn init() @This() {
 }
 
 pub fn deinit(self: *@This()) void {
-    if (self.runtime) |runtime| runtime.abandon();
-    self.runtime = null;
+    if (self.handle) |handle| handle.abandon();
+    self.handle = null;
 }
 
 fn enter(self: *@This()) !void {
@@ -26,16 +26,16 @@ fn enter(self: *@This()) !void {
     self.entered = true;
 }
 
-fn owner(self: *@This()) !*Runtime {
-    const runtime = self.runtime orelse return error.DatabaseClosed;
-    if (runtime.closing) return error.DatabaseClosed;
-    return runtime;
+fn owner(self: *@This()) !*Handle {
+    const handle = self.handle orelse return error.DatabaseClosed;
+    if (handle.closing or !handle.opened) return error.DatabaseClosed;
+    return handle;
 }
 
 pub fn open(self: *@This(), path_value: js.Value, options_value: js.Value, callback: js.Value) !void {
     try self.enter();
     defer self.entered = false;
-    if (self.runtime != null) return error.DatabaseAlreadyOpen;
+    if (self.handle != null) return error.DatabaseAlreadyOpen;
     const options = try v.parseOptions(options_value.val);
     const multithreading = try v.optionalBoolean(options_value.val, "multithreading", false);
     const operation_limit = try v.optionalInteger(options_value.val, "maxPendingOperations", 4096, v.pending_operations_max);
@@ -43,13 +43,13 @@ pub fn open(self: *@This(), path_value: js.Value, options_value: js.Value, callb
     var path_buffer: [v.path_bytes_max + 1]u8 = undefined;
     const path = try v.path(path_value.val, &path_buffer);
 
-    const runtime = try Runtime.create(js.env(), operation_limit, byte_limit);
-    errdefer runtime.destroyPrepared();
-    const job = try Job.create(runtime, &.{ .open = .{ .options = options, .multithreading = multithreading } }, path.len + 1, 0, callback.val);
+    const handle = try Handle.create(js.env(), operation_limit, byte_limit);
+    errdefer handle.destroyUnused();
+    const job = try Job.create(handle, &.{ .open = .{ .options = options, .multithreading = multithreading } }, path.len + 1, 0, callback.val);
     errdefer job.destroy();
     @memcpy(job.input, path[0 .. path.len + 1]);
-    try runtime.enqueue(job);
-    self.runtime = runtime;
+    try job.work.queue();
+    self.handle = handle;
 }
 
 const Input = struct {
@@ -59,7 +59,7 @@ const Input = struct {
     value_length: usize = 0,
 };
 
-fn collect(runtime: *const Runtime, keys: napi.Value, values: ?napi.Value) ![]Input {
+fn collect(runtime: *const Handle, keys: napi.Value, values: ?napi.Value) ![]Input {
     const count = try v.array(keys);
     if (values) |array| if (try v.array(array) != count) return error.InvalidOptions;
     if (runtime.pending_operations == runtime.operation_limit) return error.PendingOperationsExceeded;
@@ -126,7 +126,7 @@ pub fn getMany(self: *@This(), keys: js.Value, fill_cache: js.Value, callback: j
     const job = try Job.create(runtime, &.{ .get_many = .{ .fill_cache = cache } }, input_size, inputs.len, callback.val);
     errdefer job.destroy();
     try copyInputs(job, inputs);
-    try runtime.enqueue(job);
+    try job.work.queue();
 }
 
 pub fn write(self: *@This(), keys: js.Value, values: js.Value, sync: js.Value, callback: js.Value) !void {
@@ -140,7 +140,7 @@ pub fn write(self: *@This(), keys: js.Value, values: js.Value, sync: js.Value, c
     const job = try Job.create(runtime, &.{ .write = .{ .sync = sync_value } }, size, inputs.len, callback.val);
     errdefer job.destroy();
     try copyInputs(job, inputs);
-    try runtime.enqueue(job);
+    try job.work.queue();
 }
 
 pub fn cursor(self: *@This(), options: js.Value, callback: js.Value) !void {
@@ -163,7 +163,14 @@ pub fn cursor(self: *@This(), options: js.Value, callback: js.Value) !void {
         slice.* = try v.bytes(bound, leveldb.max_key_bytes, error.KeyTooLarge);
         total += slice.*.?.len;
     }
-    const job = try Job.create(runtime, &.{ .cursor = .{} }, total, 0, callback.val);
+    const slot = runtime.freeCursor() orelse return error.CursorCapacity;
+    if (runtime.next_cursor_id == std.math.maxInt(u32)) return error.CursorCapacity;
+    // Taken here so the cursor excludes writes issued after this call, whichever pool thread opens it.
+    var snapshot = try runtime.database.?.database.snapshot();
+    const job = Job.create(runtime, &.{ .cursor = .{ .slot = slot, .snapshot = snapshot } }, total, 0, callback.val) catch |err| {
+        runtime.database.?.database.releaseSnapshot(&snapshot);
+        return err;
+    };
     errdefer job.destroy();
     var offset: usize = 0;
     for (&slices) |*slice| {
@@ -184,8 +191,13 @@ pub fn cursor(self: *@This(), options: js.Value, callback: js.Value) !void {
         .keys = keys,
         .values = values,
         .limit = @intCast(count),
+        .snapshot = &job.operation.cursor.snapshot,
     };
-    try runtime.enqueue(job);
+    // The pool thread stores the cursor in the slot, so reserve it before queueing.
+    slot.* = .{ .id = runtime.next_cursor_id + 1, .state = .opening };
+    errdefer slot.* = .{};
+    try job.work.queue();
+    runtime.next_cursor_id += 1;
 }
 
 pub fn readCursor(self: *@This(), id: js.Value, max_entries: js.Value, callback: js.Value) !void {
@@ -194,45 +206,38 @@ pub fn readCursor(self: *@This(), id: js.Value, max_entries: js.Value, callback:
     const runtime = try self.owner();
     const cursor_id = try v.positive(id.val, std.math.maxInt(u32));
     const count = try v.positive(max_entries.val, leveldb.max_bulk_entries);
-    const job = try Job.create(runtime, &.{ .read_cursor = .{ .id = @intCast(cursor_id) } }, 0, count, callback.val);
+    const slot = runtime.findCursor(@intCast(cursor_id)) orelse return error.CursorClosed;
+    if (slot.state != .idle) return error.CursorBusy;
+    const job = try Job.create(runtime, &.{ .read_cursor = .{ .slot = slot } }, 0, count, callback.val);
     errdefer job.destroy();
-    try runtime.enqueue(job);
+    slot.state = .busy;
+    errdefer slot.state = .idle;
+    try job.work.queue();
 }
 
-pub fn seekCursor(self: *@This(), id: js.Value, target: js.Value, callback: js.Value) !void {
+/// Closing an unknown cursor succeeds: a failed read has already retired it.
+pub fn closeCursor(self: *@This(), id: js.Value, callback: js.Value) !void {
     try self.enter();
     defer self.entered = false;
     const runtime = try self.owner();
     const cursor_id = try v.positive(id.val, std.math.maxInt(u32));
-    const key = try v.bytes(target.val, leveldb.max_key_bytes, error.KeyTooLarge);
-    const job = try Job.create(runtime, &.{ .seek_cursor = @intCast(cursor_id) }, key.len, 0, callback.val);
-    errdefer job.destroy();
-    @memcpy(job.input, key);
-    try runtime.enqueue(job);
-}
-
-pub fn closeCursor(self: *@This(), id: js.Value, callback: js.Value) !void {
-    try self.enter();
-    defer self.entered = false;
-    const cursor_id = try v.positive(id.val, std.math.maxInt(u32));
-    const runtime = self.runtime orelse return error.DatabaseClosed;
-    if (runtime.closing) return runtime.close(callback.val);
-    const known = runtime.knownCursor(@intCast(cursor_id)) orelse {
+    const slot = runtime.findCursor(@intCast(cursor_id)) orelse {
         const reference = try v.callback(callback.val);
         defer reference.delete() catch {};
         return v.notify(js.env(), reference, null, try js.env().getUndefined());
     };
-    if (known.closing) return error.CursorClosing;
-    const job = try Job.create(runtime, &.{ .close_cursor = @intCast(cursor_id) }, 0, 0, callback.val);
+    if (slot.state != .idle) return error.CursorBusy;
+    const job = try Job.create(runtime, &.{ .close_cursor = slot }, 0, 0, callback.val);
     errdefer job.destroy();
-    try runtime.enqueue(job);
-    known.closing = true;
+    slot.state = .busy;
+    errdefer slot.state = .idle;
+    try job.work.queue();
 }
 
 pub fn close(self: *@This(), callback: js.Value) !void {
     try self.enter();
     defer self.entered = false;
-    if (self.runtime) |runtime| return runtime.close(callback.val);
+    if (self.handle) |handle| return handle.close(callback.val);
     const reference = try v.callback(callback.val);
     defer reference.delete() catch {};
     try v.notify(js.env(), reference, null, try js.env().getUndefined());
@@ -244,7 +249,7 @@ pub fn clear(self: *@This(), callback: js.Value) !void {
     const runtime = try self.owner();
     const job = try Job.create(runtime, &.clear, 0, 0, callback.val);
     errdefer job.destroy();
-    try runtime.enqueue(job);
+    try job.work.queue();
 }
 
 pub fn approximateSize(self: *@This(), start: js.Value, end: js.Value, callback: js.Value) !void {
@@ -277,7 +282,7 @@ fn maintenance(self: *@This(), kind: Job.Kind, start: napi.Value, end: napi.Valu
         .compact_range => |*range| range.* = copied,
         else => unreachable,
     }
-    try runtime.enqueue(job);
+    try job.work.queue();
 }
 
 pub fn property(self: *@This(), name: js.Value, callback: js.Value) !void {
@@ -289,20 +294,20 @@ pub fn property(self: *@This(), name: js.Value, callback: js.Value) !void {
     const job = try Job.create(runtime, &.{ .property = null }, text.len + 1, 0, callback.val);
     errdefer job.destroy();
     @memcpy(job.input, text[0 .. text.len + 1]);
-    try runtime.enqueue(job);
+    try job.work.queue();
 }
 
 pub fn destroy(self: *@This(), path_value: js.Value, callback: js.Value) !void {
     try self.enter();
     defer self.entered = false;
-    if (self.runtime != null) return error.DatabaseAlreadyOpen;
+    if (self.handle != null) return error.DatabaseAlreadyOpen;
     var buffer: [v.path_bytes_max + 1]u8 = undefined;
     const path = try v.path(path_value.val, &buffer);
-    const runtime = try Runtime.create(js.env(), 1, 2 * 1024 * 1024 * 1024);
-    errdefer runtime.destroyPrepared();
-    const job = try Job.create(runtime, &.destroy, path.len + 1, 0, callback.val);
+    const handle = try Handle.create(js.env(), 1, 2 * 1024 * 1024 * 1024);
+    errdefer handle.destroyUnused();
+    const job = try Job.create(handle, &.destroy, path.len + 1, 0, callback.val);
     errdefer job.destroy();
     @memcpy(job.input, path[0 .. path.len + 1]);
-    try runtime.enqueue(job);
-    self.runtime = runtime;
+    try job.work.queue();
+    self.handle = handle;
 }

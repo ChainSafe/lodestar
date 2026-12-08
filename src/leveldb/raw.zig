@@ -300,22 +300,6 @@ pub const Options = extern struct {
     pub fn setCache(options: *Options, cache: *Cache) void {
         leveldb.leveldb_options_set_cache(options.inner, cache.inner);
     }
-
-    pub fn setBlockSize(options: *Options, size: usize) void {
-        leveldb.leveldb_options_set_block_size(options.inner, size);
-    }
-
-    pub fn setBlockRestartInterval(options: *Options, interval: c_int) void {
-        leveldb.leveldb_options_set_block_restart_interval(options.inner, interval);
-    }
-
-    pub fn setMaxFileSize(options: *Options, size: usize) void {
-        leveldb.leveldb_options_set_max_file_size(options.inner, size);
-    }
-
-    pub fn setCompression(options: *Options, compression: c_int) void {
-        leveldb.leveldb_options_set_compression(options.inner, compression);
-    }
 };
 
 pub const ReadOptions = extern struct {
@@ -411,14 +395,6 @@ pub fn destroyDB(options: *Options, name: [:0]const u8, diagnostics: ?*Diagnosti
 
 pub fn free(ptr: [*]const u8) void {
     leveldb.leveldb_free(@ptrCast(@constCast(ptr)));
-}
-
-pub fn majorVersion() c_int {
-    return leveldb.leveldb_major_version();
-}
-
-pub fn minorVersion() c_int {
-    return leveldb.leveldb_minor_version();
 }
 
 test {

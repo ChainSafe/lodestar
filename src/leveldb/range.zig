@@ -12,6 +12,8 @@ pub const Options = struct {
     keys: bool = true,
     values: bool = true,
     limit: u32 = std.math.maxInt(u32),
+    /// The view to iterate, from Database.snapshot. Null takes the view at cursor creation.
+    snapshot: ?*const raw.Snapshot = null,
 };
 
 pub const Range = struct {
@@ -69,19 +71,6 @@ pub const Range = struct {
             } else iterator.seekToFirst();
         }
         try iterator.getError(diagnostics);
-    }
-
-    pub fn seekTarget(self: *const Range, iterator: *raw.Iterator, target: []const u8, diagnostics: ?*raw.Diagnostics) !bool {
-        if (!self.contains(target)) return false;
-        iterator.seek(target);
-        try iterator.getError(diagnostics);
-        if (self.reverse) {
-            if (!iterator.valid()) {
-                iterator.seekToLast();
-            } else if (std.mem.order(u8, iterator.key(), target) == .gt) iterator.prev();
-        }
-        try iterator.getError(diagnostics);
-        return true;
     }
 
     pub fn contains(self: *const Range, key: []const u8) bool {

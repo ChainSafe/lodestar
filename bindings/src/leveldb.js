@@ -1,4 +1,3 @@
-import {types} from "node:util";
 import bindings from "./bindings.js";
 
 const DEFAULT_PAGE_ENTRIES = 1000;
@@ -183,7 +182,7 @@ class LevelDbIterator {
   #finished = false;
   #busy = false;
   #closing;
-  #seekTarget;
+  #reading;
 
   constructor(native, cursor, databaseClosing, projection) {
     this.#native = native;
@@ -211,30 +210,6 @@ class LevelDbIterator {
     };
   }
 
-  seek(target) {
-    if (this.#finished) return;
-    if (this.#busy) throw failure("IteratorBusy");
-    if (this.#databaseClosing() !== undefined) throw failure("DatabaseClosed");
-    if (!types.isUint8Array(target)) throw failure("InvalidBytes");
-    const prototype = Object.getPrototypeOf(Uint8Array.prototype);
-    const buffer = Reflect.get(prototype, "buffer", target);
-    if (!types.isArrayBuffer(buffer)) throw failure("InvalidBytes");
-    const length = Reflect.get(prototype, "byteLength", target);
-    if (length > 4096) throw failure("KeyTooLarge");
-    const key = new Uint8Array(length);
-    try {
-      key.set(target);
-    } catch {
-      throw failure("InvalidBytes");
-    }
-    this.#first = true;
-    this.#pageDone = false;
-    this.#entries = [];
-    this.#index = 0;
-    // Keep only the last copied target until the next pull positions the native snapshot.
-    this.#seekTarget = key;
-  }
-
   async next() {
     const entries = await this.#pull(1, true);
     return entries.length === 0 ? {done: true, value: undefined} : {done: false, value: entries[0]};
@@ -258,14 +233,8 @@ class LevelDbIterator {
         if ("error" in cursor) throw cursor.error;
         if (this.#finished || this.#pageDone) return [];
         if (this.#databaseClosing() !== undefined) throw failure("DatabaseClosed");
-        if (this.#seekTarget !== undefined) {
-          const target = this.#seekTarget;
-          this.#seekTarget = undefined;
-          await submit(this.#native, "seekCursor", [cursor.id, target]);
-          if (this.#finished) return [];
-          if (this.#databaseClosing() !== undefined) throw failure("DatabaseClosed");
-        }
-        const page = await submit(this.#native, "readCursor", [cursor.id, count]);
+        this.#reading = submit(this.#native, "readCursor", [cursor.id, count]);
+        const page = await this.#reading;
         if (this.#finished) return [];
         if (this.#databaseClosing() !== undefined) throw failure("DatabaseClosed");
         this.#entries = page.entries;
@@ -295,7 +264,6 @@ class LevelDbIterator {
 
   close() {
     this.#finished = true;
-    this.#seekTarget = undefined;
     this.#entries = [];
     this.#index = 0;
     this.#closing ??= this.#close().catch((error) => {
@@ -308,6 +276,8 @@ class LevelDbIterator {
   async #close() {
     const cursor = await this.#cursor;
     if ("error" in cursor) return;
+    // A cursor admits one native operation at a time. The pull reports its own failure.
+    await this.#reading?.catch(() => undefined);
     const closing = this.#databaseClosing();
     if (closing !== undefined) await closing;
     else await submit(this.#native, "closeCursor", [cursor.id]);

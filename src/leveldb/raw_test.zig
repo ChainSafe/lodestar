@@ -426,10 +426,6 @@ test "sync batch persists binary keys and values through reopen" {
     options.setCache(&cache);
     options.setWriteBufferSize(64 * 1024);
     options.setMaxOpenFiles(64);
-    options.setBlockSize(1024);
-    options.setBlockRestartInterval(8);
-    options.setMaxFileSize(1024 * 1024);
-    options.setCompression(1);
     options.setParanoidChecks(true);
 
     var write_options = try WriteOptions.create();

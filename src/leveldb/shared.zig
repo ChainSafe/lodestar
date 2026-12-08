@@ -1,5 +1,5 @@
 const std = @import("std");
-const leveldb = @import("leveldb");
+const leveldb = @import("root.zig");
 const allocator = std.heap.c_allocator;
 
 var mutex: std.Io.Mutex = .init;

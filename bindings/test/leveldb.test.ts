@@ -154,7 +154,7 @@ it("iterates byte-sorted half-open ranges with a total row limit", async () => {
 it("takes its snapshot and copies range bounds at iterator creation before the first pull", async () => {
   await withDatabase(async (db) => {
     await db.put(bytes(1), bytes(11));
-    const beforeSnapshot = db.put(bytes(2), bytes(22));
+    await db.put(bytes(2), bytes(22));
     const gte = bytes(1);
     const lt = bytes(3);
     const iterator = db.iterator({gte, lt});
@@ -165,7 +165,7 @@ it("takes its snapshot and copies range bounds at iterator creation before the f
       {key: bytes(2), type: "put", value: bytes(33)},
       {key: bytes(3), type: "put", value: bytes(44)},
     ]);
-    await Promise.all([beforeSnapshot, afterSnapshot]);
+    await afterSnapshot;
     const entries = await collect(iterator);
     expect(entries).toEqual([
       {key: bytes(1), value: bytes(11)},
@@ -340,10 +340,8 @@ it("reserves cursor cleanup for new snapshots after 64 explicit closes", async (
           old.push(cursor);
           await cursor.next();
         }
-        const terminal = old.map((cursor) => cursor.close());
-        await Promise.resolve();
+        await Promise.all(old.map((cursor) => cursor.close()));
         for (let index = 0; index < 64; index++) fresh.push(db.iterator());
-        await Promise.all(terminal);
         await Promise.all(fresh.map((cursor) => cursor.next()));
         await Promise.all(fresh.map((cursor) => cursor.close()));
         expect((await collect(db.iterator())).length).toBe(2);

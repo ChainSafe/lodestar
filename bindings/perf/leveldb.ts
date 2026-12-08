@@ -133,7 +133,7 @@ async function measure(path: string, archiveWrites: boolean, archive: Buffer) {
       await timed(samples, "range_open", () => cursor.next());
       for (let round = 0; round < rounds; round++) {
         const key = keys[(round * 73) % keys.length];
-        cursor.seek(key);
+        const range = db.iterator({fillCache: false, gte: key, limit: 8, lte: keys.at(-1)});
         const operations: Promise<unknown>[] = [];
         if (archiveWrites && round % 8 === 0) {
           operations.push(timed(samples, "archive_write", () => db.put(archiveKey, archive)));
@@ -144,10 +144,12 @@ async function measure(path: string, archiveWrites: boolean, archive: Buffer) {
             pointBytes += value.byteLength;
           }),
           timed(samples, "point_miss", () => db.get(missingKey)).then((value) => assert.equal(value, null)),
-          timed(samples, "range_page", () => cursor.nextv(8)).then((entries) => {
-            assert(entries.length > 0);
-            for (const entry of entries) rangeBytes += entry.key.byteLength + entry.value.byteLength;
-          }),
+          timed(samples, "range_page", () => range.nextv(8))
+            .then((entries) => {
+              assert(entries.length > 0);
+              for (const entry of entries) rangeBytes += entry.key.byteLength + entry.value.byteLength;
+            })
+            .finally(() => range.close()),
           timed(samples, "block_write", () => db.put(blockKey, block))
         );
         if (round % 8 === 4) {

@@ -82,15 +82,6 @@ pub fn errorValue(env: napi.Env, err: anyerror, detail: ?[]const u8) !Value {
     return env.createError(name, message);
 }
 
-pub fn completionFailure(env: napi.Env) !Value {
-    // A retained Error created during open can root the native receiver through its captured stack.
-    const result = try env.createObject();
-    const message = try env.createStringUtf8("LevelDbCompletionFailed");
-    try result.setNamedProperty("message", message);
-    try result.setNamedProperty("code", message);
-    return result;
-}
-
 pub fn callback(value: Value) !napi.Ref {
     if (try value.typeof() != .function) return error.InvalidCallback;
     return napi.Ref.create(value.env, value, 1);
@@ -100,12 +91,4 @@ pub fn notify(env: napi.Env, reference: napi.Ref, reason: ?Value, result: Value)
     _ = try env.callFunction(try reference.getValue(), try env.getUndefined(), .{
         if (reason) |value| value else try env.getNull(), result,
     });
-}
-
-pub fn failureReason(env: napi.Env, fallback: napi.Ref, err: anyerror, detail: ?[]const u8) !Value {
-    if (try env.isExceptionPending()) return env.getAndClearLastException();
-    return errorValue(env, err, detail) catch {
-        if (try env.isExceptionPending()) return env.getAndClearLastException();
-        return fallback.getValue();
-    };
 }

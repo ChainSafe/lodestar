@@ -16,7 +16,6 @@ keys: bool,
 values: bool,
 remaining: u32,
 closed: bool = false,
-positioned: bool = true,
 
 /// The iterator owns its consistent view, including across seeks. The database must outlive this cursor.
 pub fn init(database: *Database, range: leveldb.RangeOptions, diagnostics: ?*Diagnostics) !Cursor {
@@ -33,6 +32,7 @@ pub fn init(database: *Database, range: leveldb.RangeOptions, diagnostics: ?*Dia
     defer options.destroy();
     options.setFillCache(range.fill_cache);
     options.setVerifyChecksums(true);
+    if (range.snapshot) |snapshot| options.setSnapshot(snapshot);
     var iterator = try db.createIterator(&options);
     errdefer iterator.destroy();
 
@@ -56,17 +56,9 @@ pub fn close(self: *Cursor) void {
     std.debug.assert(previous > 0);
 }
 
-/// Repositions within the original snapshot and bounds without resetting the consumed row limit.
-pub fn seek(self: *Cursor, target: []const u8, diagnostics: ?*Diagnostics) !void {
-    if (self.closed) return error.CursorClosed;
-    errdefer self.close();
-    try checkKey(target);
-    self.positioned = try self.bounds.seekTarget(&self.iterator, target, diagnostics);
-}
-
 /// Caller frees each selected slice in entries[0..page.count] with Database.allocator.
 /// Entries must contain no live allocations. Errors free partial entries and close the cursor.
-/// The soft watermark includes the crossing row. Exhaustion preserves the view for seek until explicit close.
+/// The soft watermark includes the crossing row.
 pub fn readOwned(
     self: *Cursor,
     entries: []Entry,
@@ -117,7 +109,7 @@ pub fn readOwned(
 
 fn hasNext(self: *Cursor, diagnostics: ?*Diagnostics) !bool {
     try self.iterator.getError(diagnostics);
-    if (!self.positioned or self.remaining == 0 or !self.iterator.valid()) return false;
+    if (self.remaining == 0 or !self.iterator.valid()) return false;
     return self.bounds.contains(self.iterator.key());
 }
 

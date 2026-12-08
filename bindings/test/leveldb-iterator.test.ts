@@ -49,9 +49,6 @@ it("reads one row first, refills 1000, and drains cached rows before a mixed nex
       expect(cached.map(indexOf)).toEqual(Array.from({length: 999}, (_, i) => i + 2));
       expect((await iterator.nextv(5000)).map(indexOf)).toEqual(Array.from({length: 204}, (_, i) => i + 1001));
       expect(await nextIndex(iterator)).toBeUndefined();
-      iterator.seek(key(50));
-      expect(await nextIndex(iterator)).toBe(50);
-      expect((await iterator.nextv(5)).map(indexOf)).toEqual([51, 52, 53, 54, 55]);
     } finally {
       await iterator.close();
     }
@@ -139,122 +136,19 @@ it("supports explicit bulk nextv above 1024 and validates its size", async () =>
   });
 });
 
-it("seek discards the cache, copies targets immediately and preserves the original snapshot", async () => {
-  await withDatabase(async (db) => {
-    await seed(db, 20);
-    const iterator = db.iterator();
-    try {
-      const target = key(5);
-      iterator.seek(target);
-      target.fill(255);
-      await db.put(key(5), bytes(99));
-      expect((await iterator.next()).value).toEqual({key: key(5), value: bytes(5)});
-      expect(await nextIndex(iterator)).toBe(6);
-      iterator.seek(key(2));
-      expect(await nextIndex(iterator)).toBe(2);
-      iterator.seek(key(100));
-      expect(await nextIndex(iterator)).toBeUndefined();
-      iterator.seek(key(5));
-      expect((await iterator.next()).value).toEqual({key: key(5), value: bytes(5)});
-      iterator.seek(key(7));
-      iterator.seek(key(8));
-      expect(await nextIndex(iterator)).toBe(8);
-    } finally {
-      await iterator.close();
-    }
-  });
-});
-
-it("seek honors inclusive precedence, exclusive ranges and absent targets in both directions", async () => {
-  await withDatabase(async (db) => {
-    for (const i of [1, 3, 5]) await db.put(key(i), bytes(i));
-    for (const reverse of [false, true]) {
-      const iterator = db.iterator({gt: key(0), gte: key(1), lt: key(4), lte: key(5), reverse});
-      try {
-        for (const [target, forward, backward] of [
-          [0, undefined, undefined],
-          [1, 1, 1],
-          [2, 3, 1],
-          [5, 5, 5],
-          [6, undefined, undefined],
-        ] as const) {
-          iterator.seek(key(target));
-          expect(await nextIndex(iterator)).toBe(reverse ? backward : forward);
-        }
-      } finally {
-        await iterator.close();
-      }
-      const exclusive = db.iterator({gt: key(1), lt: key(5), reverse});
-      try {
-        for (const target of [1, 5]) {
-          exclusive.seek(key(target));
-          expect(await nextIndex(exclusive)).toBeUndefined();
-        }
-        exclusive.seek(key(3));
-        expect(await nextIndex(exclusive)).toBe(3);
-      } finally {
-        await exclusive.close();
-      }
-    }
-    const reverse = db.iterator({reverse: true});
-    try {
-      reverse.seek(key(100));
-      expect(await nextIndex(reverse)).toBe(5);
-    } finally {
-      await reverse.close();
-    }
-  });
-});
-
-it("seek preserves consumed limits including discarded prefetched rows", async () => {
-  await withDatabase(async (db) => {
-    await seed(db, 10);
-    const iterator = db.iterator({limit: 5});
-    try {
-      expect(await nextIndex(iterator)).toBe(0);
-      expect(await nextIndex(iterator)).toBe(1);
-      iterator.seek(key(0));
-      expect(await nextIndex(iterator)).toBeUndefined();
-      expect(await iterator.nextv(10)).toEqual([]);
-    } finally {
-      await iterator.close();
-    }
-    const single = db.iterator({limit: 3});
-    try {
-      for (let i = 0; i < 3; i++) {
-        single.seek(key(2));
-        expect(await nextIndex(single)).toBe(2);
-      }
-      single.seek(key(1));
-      expect(await nextIndex(single)).toBeUndefined();
-    } finally {
-      await single.close();
-    }
-  });
-});
-
-it("rejects concurrent pulls and seek, validates copied seek bytes, and cancels queued positioning", async () => {
+it("rejects concurrent pulls and cancels a pull queued behind close", async () => {
   await withDatabase(async (db) => {
     await seed(db, 3);
     const iterator = db.iterator();
     const pull = iterator.nextv(1);
     await expect(iterator.next()).rejects.toThrow("IteratorBusy");
     await expect(iterator.nextv(1)).rejects.toThrow("IteratorBusy");
-    expect(() => iterator.seek(key(1))).toThrow("IteratorBusy");
     await pull;
-    const detached = key(0);
-    structuredClone(detached, {transfer: [detached.buffer]});
-    for (const invalid of [detached, new Uint8Array(new SharedArrayBuffer(2)), new Int8Array(2)]) {
-      expect(() => iterator.seek(invalid as Uint8Array)).toThrow("InvalidBytes");
-    }
-    expect(() => iterator.seek(new Uint8Array(4097))).toThrow("KeyTooLarge");
     expect(await nextIndex(iterator)).toBe(1);
     await iterator.close();
-    iterator.seek(key(0));
     expect(await iterator.nextv(1)).toEqual([]);
     for (let i = 0; i < 65; i++) {
       const cancelled = db.iterator();
-      cancelled.seek(key(1));
       const pending = cancelled.nextv(10);
       const closing = cancelled.close();
       expect(cancelled.close()).toBe(closing);
@@ -265,45 +159,13 @@ it("rejects concurrent pulls and seek, validates copied seek bytes, and cancels 
   });
 });
 
-it("for-await releases naturally exhausted cursors while manual exhaustion stays seekable", async () => {
+it("for-await releases naturally exhausted cursors", async () => {
   await withDatabase(async (db) => {
     await seed(db, 1);
     for (let i = 0; i < 65; i++) {
       const all: LevelDbEntry[] = [];
       for await (const entry of db.iterator()) all.push(entry);
       expect(all).toHaveLength(1);
-    }
-    const manual = db.iterator();
-    try {
-      expect(await nextIndex(manual)).toBe(0);
-      expect(await nextIndex(manual)).toBeUndefined();
-      manual.seek(key(0));
-      expect(await nextIndex(manual)).toBe(0);
-    } finally {
-      await manual.close();
-    }
-  });
-});
-
-it("seekable snapshots survive shared-handle writes and another handle closing", async () => {
-  await withDatabase(async (first, path) => {
-    await seed(first, 4);
-    const second = await LevelDb.open(path, {multithreading: true});
-    try {
-      const iterator = second.values({reverse: true});
-      try {
-        expect(await iterator.nextv(10)).toEqual([bytes(3), bytes(2), bytes(1), bytes(0)]);
-        await first.put(key(2), bytes(99));
-        await first.close();
-        iterator.seek(key(2));
-        expect((await iterator.next()).value).toEqual(bytes(2));
-        expect(await iterator.nextv(10)).toEqual([bytes(1), bytes(0)]);
-      } finally {
-        await iterator.close();
-      }
-      expect(await second.get(key(2))).toEqual(bytes(99));
-    } finally {
-      await second.close();
     }
   });
 });

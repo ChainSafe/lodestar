@@ -70,7 +70,7 @@ it("returns the selected key and value projections", async () => {
   });
 });
 
-it("keeps reverse snapshots and copied bounds stable while clear and later writes are queued", async () => {
+it("keeps reverse snapshots and copied bounds stable across clear and later writes", async () => {
   await withDatabase(async (db) => {
     await db.batch([
       {key: bytes(1), type: "put", value: bytes(11)},
@@ -81,10 +81,9 @@ it("keeps reverse snapshots and copied bounds stable while clear and later write
     const snapshot = db.iterator({gte, lte, reverse: true});
     gte.fill(9);
     lte.fill(0);
-    const before = db.put(bytes(3), bytes(33));
-    const clearing = db.clear();
-    const after = db.put(bytes(4), bytes(44));
-    await Promise.all([before, clearing, after]);
+    await db.put(bytes(3), bytes(33));
+    await db.clear();
+    await db.put(bytes(4), bytes(44));
     expect(await collect(snapshot)).toEqual([
       {key: bytes(2), value: bytes(22)},
       {key: bytes(1), value: bytes(11)},
@@ -228,7 +227,7 @@ it("keeps concurrent multi-gets consistent while atomic batches replace their ke
   });
 });
 
-it("drains concurrent reads and serialized writes before close", async () => {
+it("drains concurrent reads and writes before close", async () => {
   await withDatabase(async (db, path) => {
     const value = new Uint8Array(1024 * 1024).fill(7);
     await db.put(bytes(1), value);

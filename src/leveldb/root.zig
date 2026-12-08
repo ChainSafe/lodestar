@@ -9,6 +9,7 @@ const maintenance = @import("maintenance.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Diagnostics = raw.Diagnostics;
+pub const Snapshot = raw.Snapshot;
 
 pub const max_key_bytes = 4096;
 pub const max_path_bytes = 4096;
@@ -172,7 +173,17 @@ pub const Database = struct {
         return try maintenance.copyProperty(self.allocator, value);
     }
 
-    /// Takes a snapshot now. The cursor must close before the database; its address need not be stable.
+    /// Pins the current view for a cursor created later, possibly on another thread.
+    /// Release it once that cursor exists; the cursor keeps the view.
+    pub fn snapshot(self: *Database) !Snapshot {
+        return (try self.handle()).createSnapshot();
+    }
+
+    pub fn releaseSnapshot(self: *Database, pinned: *Snapshot) void {
+        self.inner.?.releaseSnapshot(pinned);
+    }
+
+    /// Takes a snapshot now unless the range carries one. The cursor must close before the database; its address need not be stable.
     pub fn cursor(self: *Database, range: RangeOptions, diagnostics: ?*Diagnostics) !Cursor {
         return Cursor.init(self, range, diagnostics);
     }
@@ -183,6 +194,9 @@ pub const Database = struct {
 };
 
 pub const Cursor = @import("Cursor.zig");
+/// Refcounted handles keyed by resolved path. One process opens each directory once, so JavaScript
+/// handles, worker threads and Zig callers reach the same engine through this registry.
+pub const shared = @import("shared.zig");
 
 /// All controllers for this physical directory must be closed, including other engine copies.
 pub fn destroy(path: [:0]const u8, diagnostics: ?*Diagnostics) !void {

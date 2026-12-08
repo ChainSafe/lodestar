@@ -52,10 +52,6 @@ test "cursor keeps its creation snapshot across updates deletes and inserts" {
         try testing.expectEqual(i == 1, page.done);
     }
     try testing.expect((try cursor.readOwned(&entries, 16, 32, 32, null)).done);
-    try cursor.seek("a", null);
-    const again = try cursor.readOwned(&entries, 16, 32, 32, null);
-    try expectEntry(&entries[0], "a", "old a");
-    helpers.freeEntries(allocator, entries[0..again.count]);
     cursor.close();
     try testing.expectError(error.CursorClosed, cursor.readOwned(&entries, 16, 32, 32, null));
     try expectValue(&fixture.db, "a", "new a");
@@ -344,71 +340,6 @@ test "range allocation failures release both copied bounds" {
     }
 }
 
-test "seek honors original exclusive bounds and byte order in both directions" {
-    var fixture: helpers.Fixture = undefined;
-    try fixture.init(allocator);
-    defer fixture.deinit();
-    for ([_][]const u8{ "a", "c", "e" }) |key| try fixture.put(key, key, false);
-    for ([_]bool{ false, true }) |reverse| {
-        var cursor = try fixture.db.cursor(.{ .gt = "a", .lte = "e", .reverse = reverse }, null);
-        defer cursor.close();
-        const Case = struct { target: []const u8, forward: ?[]const u8, backward: ?[]const u8 };
-        const cases = [_]Case{
-            .{ .target = "a", .forward = null, .backward = null },
-            .{ .target = "b", .forward = "c", .backward = null },
-            .{ .target = "c", .forward = "c", .backward = "c" },
-            .{ .target = "d", .forward = "e", .backward = "c" },
-            .{ .target = "e", .forward = "e", .backward = "e" },
-            .{ .target = "f", .forward = null, .backward = null },
-        };
-        for (cases) |case| {
-            try cursor.seek(case.target, null);
-            var entries: [1]leveldb.Entry = undefined;
-            const page = try cursor.readOwned(&entries, 1, 2, 0, null);
-            defer helpers.freeEntries(allocator, entries[0..page.count]);
-            if (if (reverse) case.backward else case.forward) |expected| {
-                try testing.expectEqual(@as(usize, 1), page.count);
-                try testing.expectEqualStrings(expected, entries[0].key);
-            } else try testing.expectEqual(@as(usize, 0), page.count);
-        }
-    }
-    var reverse = try fixture.db.cursor(.{ .reverse = true }, null);
-    defer reverse.close();
-    try reverse.seek("z", null);
-    var entries: [1]leveldb.Entry = undefined;
-    const page = try reverse.readOwned(&entries, 1, 2, 0, null);
-    defer helpers.freeEntries(allocator, entries[0..page.count]);
-    try testing.expectEqualStrings("e", entries[0].key);
-}
-
-test "seek retains snapshot and consumed limit across repositions and exhaustion" {
-    var fixture: helpers.Fixture = undefined;
-    try fixture.init(allocator);
-    defer fixture.deinit();
-    try fixture.put("a", "A", false);
-    try fixture.put("b", "B", false);
-    var cursor = try fixture.db.cursor(.{ .limit = 2 }, null);
-    defer cursor.close();
-    try fixture.put("a", "new", false);
-    var entries: [1]leveldb.Entry = undefined;
-    for (0..2) |_| {
-        try cursor.seek("a", null);
-        const page = try cursor.readOwned(&entries, 1, 2, 0, null);
-        defer helpers.freeEntries(allocator, entries[0..page.count]);
-        try testing.expectEqual(@as(usize, 1), page.count);
-        try testing.expectEqualStrings("A", entries[0].value);
-    }
-    try cursor.seek("b", null);
-    try testing.expectEqual(@as(usize, 0), (try cursor.readOwned(&entries, 1, 2, 0, null)).count);
-    cursor.close();
-    try testing.expectError(error.CursorClosed, cursor.seek("a", null));
-    var invalid = try fixture.db.cursor(.{}, null);
-    defer invalid.close();
-    const target: [leveldb.max_key_bytes + 1]u8 = @splat(0);
-    try testing.expectError(error.KeyTooLarge, invalid.seek(&target, null));
-    try testing.expect(invalid.closed);
-}
-
 test "owned pages allocate actual bytes and defer rows without losing iterator position" {
     var failing = testing.FailingAllocator.init(allocator, .{});
     var fixture: helpers.Fixture = undefined;
@@ -483,7 +414,7 @@ test "owned pages reject first row aggregate overflow and invalid metadata count
     try testing.expectEqual(@as(u32, 0), fixture.db.cursors.load(.monotonic));
 }
 
-test "owned batch soft watermark includes the crossing row and keeps exhausted snapshots seekable" {
+test "owned batch soft watermark includes the crossing row" {
     var fixture: helpers.Fixture = undefined;
     try fixture.init(allocator);
     defer fixture.deinit();
@@ -503,10 +434,6 @@ test "owned batch soft watermark includes the crossing row and keeps exhausted s
     helpers.freeEntries(allocator, entries[0..oversized.count]);
     try testing.expectEqual(@as(u32, 1), fixture.db.cursors.load(.monotonic));
     try testing.expectEqual(@as(usize, 0), (try cursor.readOwned(&entries, 3, 100, 4, null)).count);
-    try cursor.seek("b", null);
-    const again = try cursor.readOwned(entries[0..1], 3, 100, 4, null);
-    defer helpers.freeEntries(allocator, entries[0..again.count]);
-    try testing.expectEqualStrings("b", entries[0].key);
     cursor.close();
     try fixture.close();
 }

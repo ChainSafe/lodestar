@@ -1,5 +1,5 @@
 import {mkdir} from "node:fs/promises";
-import {LevelDb, LevelDbIteratorOptions} from "@lodestar/native/leveldb";
+import {LevelDb, LevelDbIterator, LevelDbIteratorOptions} from "@lodestar/native/leveldb";
 import {Logger} from "@lodestar/utils";
 import {DatabaseController, DatabaseOptions, DbBatch, DbReqOpts, FilterOptions, KeyValue} from "./interface.js";
 import {LevelDbControllerMetrics} from "./metrics.js";
@@ -22,6 +22,7 @@ export type LevelDbControllerModules = {
 const BUCKET_ID_UNKNOWN = "unknown";
 
 /** Time between capturing metric for db size, every few minutes is sufficient */
+const ALL_PAGE_ENTRIES = 1000;
 const DB_SIZE_METRIC_INTERVAL_MS = 5 * 60 * 1000;
 
 /**
@@ -50,7 +51,14 @@ export class LevelDbController implements DatabaseController<Uint8Array, Uint8Ar
     if (db === undefined) {
       const path = opts.name || "beaconchain";
       await mkdir(path, {recursive: true});
-      db = await LevelDb.open(path, {multithreading: true});
+      try {
+        db = await LevelDb.open(path, {multithreading: true});
+      } catch (e) {
+        if ((e as LevelDbError).code === "IOError" && (e as Error).message.includes("LOCK")) {
+          throw new Error("Database already in use by another process");
+        }
+        throw e;
+      }
     }
 
     return new LevelDbController(logger, db, metrics ?? null);
@@ -154,15 +162,15 @@ export class LevelDbController implements DatabaseController<Uint8Array, Uint8Ar
   }
 
   async keys(opts: FilterOptions<Uint8Array> = {}): Promise<Uint8Array[]> {
-    return Array.fromAsync(this.keysStream(opts));
+    return this.metricsAll(this.db.keys(levelIteratorOptions(opts)), opts.bucketId ?? BUCKET_ID_UNKNOWN);
   }
 
   async values(opts: FilterOptions<Uint8Array> = {}): Promise<Uint8Array[]> {
-    return Array.fromAsync(this.valuesStream(opts));
+    return this.metricsAll(this.db.values(levelIteratorOptions(opts)), opts.bucketId ?? BUCKET_ID_UNKNOWN);
   }
 
   async entries(opts: FilterOptions<Uint8Array> = {}): Promise<KeyValue<Uint8Array, Uint8Array>[]> {
-    return Array.fromAsync(this.entriesStream(opts));
+    return this.metricsAll(this.db.iterator(levelIteratorOptions(opts)), opts.bucketId ?? BUCKET_ID_UNKNOWN);
   }
 
   /**
@@ -178,6 +186,22 @@ export class LevelDbController implements DatabaseController<Uint8Array, Uint8Ar
    */
   compactRange(start: Uint8Array, end: Uint8Array): Promise<void> {
     return this.db.compactRange(start, end);
+  }
+
+  /** Reads a whole range in native pages instead of one row per await. */
+  private async metricsAll<T>(iterator: LevelDbIterator<T>, bucket: string): Promise<T[]> {
+    this.metrics?.dbReadReq.inc({bucket}, 1);
+    const items: T[] = [];
+    try {
+      for (let page = await iterator.nextv(ALL_PAGE_ENTRIES); page.length > 0; ) {
+        for (const item of page) items.push(item);
+        page = await iterator.nextv(ALL_PAGE_ENTRIES);
+      }
+    } finally {
+      await iterator.close();
+    }
+    this.metrics?.dbReadItems.inc({bucket}, items.length);
+    return items;
   }
 
   private metricsIterator<T>(
@@ -264,3 +288,5 @@ function levelIteratorOptions(opts: FilterOptions<Uint8Array>): LevelDbIteratorO
     limit: limit !== undefined && Number.isInteger(limit) && limit >= 0 ? limit : undefined,
   };
 }
+
+type LevelDbError = {code?: string};
