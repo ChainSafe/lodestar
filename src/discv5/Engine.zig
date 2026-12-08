@@ -218,6 +218,9 @@ pub fn startCall(
     return .{ .handle = handle, .packet_length = sealed.packet_length };
 }
 
+/// Encode and encrypt an outgoing message.
+///
+/// Returns the length of the encrypted packet.
 pub fn sendResponse(
     self: *Engine,
     out: []u8,
@@ -226,8 +229,14 @@ pub fn sendResponse(
     now_ms: u64,
     entropy: *const StartEntropy,
 ) Error!u16 {
-    try validateResponse(response);
-    return self.sendPreparedResponse(out, peer, response, now_ms, entropy);
+    switch (response.*) {
+        .pong, .nodes, .talk_response => {},
+        else => return error.UnexpectedResponse,
+    }
+    var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
+    const plaintext = try response.encode(&plaintext_buffer);
+    const sealed = try self.channel.sealEstablished(out, peer, plaintext, entropy, now_ms);
+    return sealed.packet_length;
 }
 
 /// Stages the PONG or NODES reply to a request. TALKREQ is the host's to answer through
@@ -268,7 +277,7 @@ pub fn encodeNextStandardResponse(
 ) Error!?u16 {
     var raw_records: PendingResponse.RawRecords = undefined;
     const message_response = response.next(&raw_records) orelse return null;
-    const packet_length = try self.sendPreparedResponse(
+    const packet_length = try self.sendResponse(
         out,
         response.peer,
         &message_response,
@@ -277,20 +286,6 @@ pub fn encodeNextStandardResponse(
     );
     response.advance();
     return packet_length;
-}
-
-fn sendPreparedResponse(
-    self: *Engine,
-    out: []u8,
-    peer: types.Endpoint,
-    response: *const message.Message,
-    now_ms: u64,
-    entropy: *const StartEntropy,
-) Error!u16 {
-    var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
-    const plaintext = try response.encode(&plaintext_buffer);
-    const sealed = try self.channel.sealEstablished(out, peer, plaintext, entropy, now_ms);
-    return sealed.packet_length;
 }
 
 /// Processes one datagram. `out` receives at most one immediate reply, either a WHOAREYOU or
@@ -639,20 +634,6 @@ fn requestEvent(peer: types.Endpoint, request: Request, record: ?enr.Record) Eve
 fn deadline(now_ms: u64, timeout_ms: u64) Error!u64 {
     std.debug.assert(timeout_ms != 0);
     return std.math.add(u64, now_ms, timeout_ms) catch error.ClockOverflow;
-}
-
-fn validateResponse(value: *const message.Message) Error!void {
-    switch (value.*) {
-        .pong, .talk_response => {},
-        .nodes => |nodes| {
-            if (nodes.total == 0 or nodes.total > types.findnode_response_packets_max)
-                return error.InvalidResponseCount;
-            if (nodes.enrs.len > types.findnode_result_max)
-                return error.InvalidMessage;
-            for (nodes.enrs) |raw| _ = try enr.Record.init(raw);
-        },
-        else => return error.UnexpectedResponse,
-    }
 }
 
 comptime {
