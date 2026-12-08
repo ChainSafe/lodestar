@@ -30,9 +30,10 @@ runs:
         key: zig-packages-${{ hashFiles('build.zig.zon') }}
         restore-keys: zig-packages-
 
+    # Runs on a cache hit too: it unpacks the restored tarballs into zig-pkg, which Zig reads before any
+    # cache. Without it, a build that sets its own global cache directory downloads every package.
     # `all` includes lazy dependencies, which the default skips.
     - name: Fetch Zig packages
-      if: steps.packages.outputs.cache-hit != 'true'
       shell: bash
       run: zig build --fetch=all
 
