@@ -99,10 +99,9 @@ pub fn startCall(
 }
 
 pub fn startLookup(self: *Transport, io: std.Io, lookup: *Lookup, now_ms: u64) (Error || Lookup.Error)!StartResult {
-    var entropy: Engine.StartEntropy = undefined;
-    try io.randomSecure(std.mem.asBytes(&entropy));
+    var entropy = try startEntropy(io);
     defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
-    const started = try lookup.startNext(&self.engine, &self.output, try Transport.requestId(io), now_ms, &entropy) orelse return .{};
+    const started = try lookup.startNext(&self.engine, &self.output, try requestId(io), now_ms, &entropy) orelse return .{};
     self.transmit(io, started.peer.address, null, self.output[0..started.call.packet_length]) catch |err| {
         const released = if (err == error.DestinationUnreachable)
             lookup.onFailure(&self.engine, started.call.handle)
@@ -115,10 +114,9 @@ pub fn startLookup(self: *Transport, io: std.Io, lookup: *Lookup, now_ms: u64) (
 }
 
 pub fn startMaintenance(self: *Transport, io: std.Io, maintenance: *Maintenance, now_ms: u64) (Error || Maintenance.Error)!StartResult {
-    var entropy: Engine.StartEntropy = undefined;
-    try io.randomSecure(std.mem.asBytes(&entropy));
+    var entropy = try startEntropy(io);
     defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
-    const started = try maintenance.startNext(&self.engine, &self.output, try Transport.requestId(io), now_ms, &entropy) orelse return .{};
+    const started = try maintenance.startNext(&self.engine, &self.output, try requestId(io), now_ms, &entropy) orelse return .{};
     self.transmit(io, started.peer.address, null, self.output[0..started.call.packet_length]) catch |err| {
         const failed = maintenance.onFailure(&self.engine, started.call.handle, now_ms, .local);
         std.debug.assert(failed);

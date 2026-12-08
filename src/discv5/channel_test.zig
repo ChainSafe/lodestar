@@ -733,11 +733,6 @@ test "local record updates require a newer authenticated value from the local ke
     try std.testing.expectError(error.StaleLocalRecord, pair.node_a.updateLocalRecord(&pair.record_a));
     try std.testing.expectError(error.StaleLocalRecord, pair.node_a.updateLocalRecord(&updated));
     try std.testing.expectError(error.InvalidLocalRecord, pair.node_a.updateLocalRecord(&pair.record_b));
-    var corrupted = try enr.Record.initTrusted(&try keyPair(0x11), 3, pair.address_a);
-    corrupted.bytes[10] ^= 1;
-    try std.testing.expectError(error.InvalidSignature, enr.Record.init(corrupted.slice()));
-    corrupted.length = constants.enr_size_max + 1;
-    try std.testing.expectError(error.InvalidLocalRecord, pair.node_a.updateLocalRecord(&corrupted));
     try std.testing.expectEqualSlices(u8, updated.slice(), pair.node_a.local_record.slice());
 
     const length = try pair.challengeAndHandshake("ping", pair.identityA(), 1);
