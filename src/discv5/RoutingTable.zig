@@ -127,7 +127,10 @@ pub fn get(self: *const RoutingTable, node_id: *const types.NodeId) ?Entry {
 
 /// Visits each slot at most once, starting at and advancing `cursor`. Entries borrow the
 /// table; callers must not mutate the table during a traversal.
-pub fn iterator(self: *const RoutingTable, cursor: *usize) Iterator {
+/// Visits each slot at most once, starting at and advancing `cursor`.
+///
+/// The iterator and returned pointers are invalidated if the table is modified.
+pub fn iterate(self: *const RoutingTable, cursor: *usize) Iterator {
     std.debug.assert(cursor.* < table_capacity);
     return .{ .table = self, .cursor = cursor };
 }
