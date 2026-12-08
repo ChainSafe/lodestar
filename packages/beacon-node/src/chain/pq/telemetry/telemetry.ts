@@ -1,9 +1,11 @@
 import os from "node:os";
 import {BeaconConfig} from "@lodestar/config";
 import {ForkName} from "@lodestar/params";
-import {computeTimeAtSlot} from "@lodestar/state-transition";
-import {CommitteeIndex, RootHex, Slot, pq} from "@lodestar/types";
-import {toHex} from "@lodestar/utils";
+import {computeEpochAtSlot, computeTimeAtSlot} from "@lodestar/state-transition";
+import {CommitteeIndex, RootHex, Slot, pq, ssz} from "@lodestar/types";
+import {toHex, toRootHex} from "@lodestar/utils";
+import {PUSH_PHASE_MS, REQUEST_DELAY_MS} from "../../../network/waggle/aggregateDissemination.js";
+import {waggleTopicAtBoundary} from "../../../network/waggle/eth2Waggle.js";
 import {PqAggregateAttempt, getAggregateMetadata, getGossipId} from "./aggregate.js";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
 import {TelemetrySession} from "./session.js";
@@ -24,6 +26,11 @@ import {
   Ref,
   TelemetryRecord,
   TimePoint,
+  WaggleAggregateMessage,
+  WaggleCompletedTelemetry,
+  WaggleIncompleteEvent,
+  WaggleProgressRaw,
+  WagglePublishObserver,
   Workload,
 } from "./types.js";
 
@@ -141,19 +148,73 @@ export class PqTelemetry {
               "stream took the message",
           },
         },
+        waggle: {
+          identity_rule: "woof-aggregate-id-v1",
+          receipt: {
+            code_location:
+              "subscribePqAggregateEvents on NetworkEvent.pqAggregateCompleted, on the main thread: after the " +
+              "network worker reassembled the proof and handed the header and proof over, before deserialization " +
+              "and full aggregate validation",
+            decompression: "before",
+            deduplication: "before",
+          },
+          incomplete_receive: {
+            coverage: "observed",
+            code_location:
+              "AggregateDissemination on the network worker, via NetworkEvent.pqAggregateIncomplete: proof " +
+              "reassembly failure (failed/assembly_error), rejected header (failed/invalid), tracking expiry " +
+              "(expired/timeout), and competing header drop, local publish of the same aggregate or the topic " +
+              "engine stopping on unsubscribe (cancelled/cancelled). A receive still open when the node closes " +
+              "is right-censored: the exporter closes before the network, so its cancelled record is dropped " +
+              "and counted as shutdown",
+          },
+          publish: {
+            code_location:
+              "Network.publishPqAggregate on the main thread captures handoff before header serialization and the " +
+              "worker hop; Eth2Waggle.publishPqAggregate on the network worker captures invoked and result around " +
+              "AggregateDissemination.publishLocalAggregate, or failed/local/no_topic if no waggle topic is " +
+              "subscribed",
+            acceptance: "origin_admission",
+            origin_dispatch:
+              "unavailable: waggle pushes chunks asynchronously in the network worker after publishLocalAggregate returns",
+          },
+          reconstruction: {
+            coverage: "observed",
+            code_location:
+              "AggregateDissemination.processChunk on the network worker, stamped when the final validated proof " +
+              "chunk is retained before proofFromChunks, header serialization, advertisement or pushing",
+            condition: "Validated signed header and all 64 inclusion-verified proof chunks retained",
+          },
+          piece_progress: {
+            coverage: "observed",
+            code_location:
+              "AggregateDissemination.onHeaderVerdict (header_ready) and AggregateDissemination.processChunk " +
+              "(first_valid_piece and per-index offsets on first validated retention) on the network worker",
+            sampling_policy: "all non-local receive trackers selected at tracker creation",
+            format: "woof_all_64_v1",
+          },
+          dissemination_policy: {
+            push_phase_ms: PUSH_PHASE_MS,
+            request_delay_ms: REQUEST_DELAY_MS,
+          },
+        },
       },
       instrumentation_revision: `${INSTRUMENTATION_SCOPE}/${INSTRUMENTATION_VERSION}`,
       hooks: {
         validation_start:
-          "before validateGossipAggregateAndProof in the beacon_aggregate_and_proof gossip handler, after SSZ " +
-          "decoding: it holds the cheap gates, the state and committee lookups and the verification of the " +
-          "signatures and the proof, with their waits: the shuffling of the target epoch, which can wait for a " +
-          "state to be regenerated, and the BLS and leanVM verifier queues. submitted is " +
-          "NetworkProcessor.pushPendingGossipsubMessageToQueue, whose queue takes every message: a later eviction " +
-          "to make room is not observed. A message dropped before validation (a banned peer, the slot range, the " +
-          "wait for an unknown block, an eviction) has a receipt and no summary",
-        validation_finish: "when validateGossipAggregateAndProof returns or throws",
-        usable: "PqAttestationPool.addAggregate returning a new aggregate, on the event loop turn after validation",
+          "before validateGossipAggregateAndProof in the beacon_aggregate_and_proof gossip handler or " +
+          "validateApiPqAggregate in pqAggregateHandlers on NetworkEvent.pqAggregateCompleted, after SSZ decoding: " +
+          "it holds the cheap gates, the state and committee lookups and the verification of the signatures and the " +
+          "proof, with their waits: the shuffling of the target epoch, which can wait for a state to be regenerated, " +
+          "and the BLS and leanVM verifier queues. For gossipsub, submitted is " +
+          "NetworkProcessor.pushPendingGossipsubMessageToQueue, whose queue takes every message (a later eviction " +
+          "to make room is not observed; a message dropped before validation has a receipt and no summary). For " +
+          "waggle, pqAggregateHandlers runs inline with no queue (submitted and admission are not_applicable)",
+        validation_finish:
+          "when validateGossipAggregateAndProof (gossipsub) or validateApiPqAggregate (waggle) returns or throws",
+        usable:
+          "PqAttestationPool.addAggregate returning a new aggregate: on the event loop turn after validation for " +
+          "gossipsub, inline after validation for waggle",
         backend_start: "unavailable: the leanVM addon does not expose it",
         backend_finish: "unavailable: the leanVM addon does not expose it",
         backend_scope: "unavailable: the leanVM addon does not expose the native call",
@@ -292,7 +353,7 @@ export class PqTelemetry {
       selection_time: selectionTime,
       parent_root: parentRoot,
       selected_operations: proofSource && "id" in proofSource ? [proofSource] : [],
-      reused_messages: proofSource && "gossip_message_id" in proofSource ? [proofSource] : [],
+      reused_messages: proofSource && "transport" in proofSource ? [proofSource] : [],
       attestation_records: attestations.length,
       claims_by_slot: Array.from(claimsBySlot, ([voteSlot, claims]) => ({slot: voteSlot, claims})).sort(
         (a, b) => a.slot - b.slot
@@ -339,40 +400,19 @@ export class PqTelemetry {
 
   private observeAggregatePublication({message}: pq.SignedAggregateAndProof): PqPublishObserver {
     const publication = this.newRef("publication");
-    const committeeIndex = message.aggregate.committeeBits.getSingleTrueBit();
-    const dutyId = committeeIndex === null ? null : committeeDutyId(message.aggregate.data.slot, committeeIndex);
-    const duty = dutyId === null ? undefined : this.duties.get(dutyId);
-    const dutyRef = dutyId !== null && duty ? {duty: this.ref(dutyId), duty_revision: 0} : {};
-
     let published: {topic: string; data: Uint8Array; invoked: TimePoint} | null = null;
     const end = (result: Extract<PublicationResult, {at: TimePoint}>, fields: RecordData = {}): void => {
       if (published === null) return;
       const {topic, data, invoked} = published;
-      this.emit(
-        PqEvent.aggregatePublication,
-        {
-          message: {topic, transport: "gossipsub", gossip_message_id: getGossipId(topic, data)},
-          publication,
-          invoked,
-          origin_dispatch: NOT_EXPOSED,
-          result,
-          ...dutyRef,
-          ...fields,
-          // The committee was read when the aggregate was validated, which this path does not see
-          ...getAggregateMetadata(message, data.length, {missing: "not_exposed"}),
-          closed: {at: result.at, cause: "resolved"},
-        },
-        result.at
+      this.finishAggregatePublication(
+        publication,
+        {topic, transport: "gossipsub", gossip_message_id: getGossipId(topic, data)},
+        message,
+        data.length,
+        invoked,
+        result,
+        fields
       );
-      if (dutyId === null || !duty) return;
-      if (result.outcome === "accepted") {
-        this.completeDuty(dutyId, duty, "published", result.reason, result.at, {
-          publication,
-          published_at: invoked,
-        });
-      } else {
-        this.completeDuty(dutyId, duty, "failed", "other", result.at, {publication});
-      }
     };
 
     return {
@@ -392,6 +432,145 @@ export class PqTelemetry {
       failed: (e) => {
         const reason = e instanceof Error && /NoPeers|InsufficientPeers/.test(e.message) ? "no_peers" : "other";
         end({outcome: "failed", stage: "network", at: this.now(), reason});
+      },
+    };
+  }
+
+  /**
+   * For the publish of a waggle/WOOF aggregate: captures handoff on the main thread, records
+   * native admission or local refusal, and ends the committee aggregator duty if it is this node's.
+   */
+  waggleAggregatePublication(signedPqAggregate: pq.SignedPqAggregate): WagglePublishObserver | undefined {
+    const hook = "pq.waggleAggregatePublication";
+    return this.guard(hook, () => {
+      const handoff = this.now();
+      const publication = this.newRef("publication");
+      const {
+        signedAggregateHeader: {message: header},
+        proof,
+      } = signedPqAggregate;
+      const slot = header.aggregate.data.slot;
+      const topic = waggleTopicAtBoundary(this.config, this.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot)));
+      const message = waggleMessage(topic, {
+        headerRoot: ssz.pq.AggregateHeader.hashTreeRoot(header),
+        slot,
+        aggregatorIndex: header.aggregatorIndex,
+      });
+
+      return (outcome) => {
+        this.guard(hook, () => {
+          let invoked: TimePoint | typeof NOT_REACHED | typeof NOT_EXPOSED = NOT_REACHED;
+          let result: Extract<PublicationResult, {at: TimePoint}>;
+          if (outcome === "network_error") {
+            invoked = NOT_EXPOSED;
+            result = {outcome: "failed", stage: "network", at: this.now(), reason: "other"};
+          } else if (outcome === "encode_error") {
+            result = {outcome: "failed", stage: "local", at: this.now(), reason: outcome};
+          } else if (outcome.outcome === "accepted") {
+            invoked = this.session.toTimePoint(outcome.invoked);
+            result = {outcome: "accepted", stage: "network", at: this.session.toTimePoint(outcome.at), reason: "none"};
+          } else {
+            result = {outcome: "failed", stage: "local", at: this.session.toTimePoint(outcome.at), reason: "no_topic"};
+          }
+          this.finishAggregatePublication(
+            publication,
+            message,
+            {aggregate: header.aggregate, proof},
+            null,
+            invoked,
+            result,
+            {handoff}
+          );
+        });
+      };
+    });
+  }
+
+  private finishAggregatePublication(
+    publication: Ref,
+    message: AggregateMessage,
+    aggregateAndProof: Pick<pq.AggregateAndProof, "aggregate" | "proof">,
+    sszBytes: number | null,
+    invoked: TimePoint | typeof NOT_REACHED | typeof NOT_EXPOSED,
+    result: Extract<PublicationResult, {at: TimePoint}>,
+    fields: RecordData
+  ): void {
+    const committeeIndex = aggregateAndProof.aggregate.committeeBits.getSingleTrueBit();
+    const dutyId =
+      committeeIndex === null ? null : committeeDutyId(aggregateAndProof.aggregate.data.slot, committeeIndex);
+    const duty = dutyId === null ? undefined : this.duties.get(dutyId);
+    const dutyRef = dutyId !== null && duty ? {duty: this.ref(dutyId), duty_revision: 0} : {};
+
+    this.emit(
+      PqEvent.aggregatePublication,
+      {
+        message,
+        publication,
+        invoked,
+        origin_dispatch: invoked === NOT_REACHED ? NOT_REACHED : NOT_EXPOSED,
+        result,
+        ...dutyRef,
+        ...fields,
+        // The committee was read when the aggregate was validated, which this path does not see
+        ...getAggregateMetadata(aggregateAndProof, sszBytes, {missing: "not_exposed"}),
+        closed: {at: result.at, cause: "resolved"},
+      },
+      result.at
+    );
+    if (dutyId === null || !duty) return;
+    if (result.outcome === "accepted" && "mono_ns" in invoked) {
+      this.completeDuty(dutyId, duty, "published", result.reason, result.at, {
+        publication,
+        published_at: invoked,
+      });
+    } else {
+      this.completeDuty(dutyId, duty, "failed", "other", result.at, {publication});
+    }
+  }
+
+  /** A completed waggle aggregate delivered to the main thread after proof reassembly */
+  waggleAggregateReceived(topic: string, telemetry: WaggleCompletedTelemetry): PqAggregateAttempt | undefined {
+    return this.guard(
+      "pq.waggleAggregateReceived",
+      () =>
+        new PqAggregateAttempt(this, waggleMessage(topic, telemetry.id), {
+          tracking: this.ref(telemetry.trackingId),
+          reconstruction_ready: this.session.toTimePoint(telemetry.reconstructionReady),
+          ...this.waggleProgressFields(telemetry.progress),
+        })
+    );
+  }
+
+  /** A waggle tracker that ended before complete application delivery */
+  waggleAggregateIncomplete(event: WaggleIncompleteEvent): void {
+    this.guard("pq.waggleAggregateIncomplete", () => {
+      const terminal = this.session.toTimePoint(event.terminal);
+      this.emit(
+        PqEvent.aggregateReceiveIncomplete,
+        {
+          message: waggleMessage(event.topic, event.id),
+          tracking: this.ref(event.trackingId),
+          terminal,
+          outcome: event.outcome,
+          reason: event.reason,
+          reconstruction_ready: event.reconstructionReady
+            ? this.session.toTimePoint(event.reconstructionReady)
+            : NOT_REACHED,
+          ...this.waggleProgressFields(event.progress),
+        },
+        terminal
+      );
+    });
+  }
+
+  private waggleProgressFields(progress?: WaggleProgressRaw): {waggle_progress?: RecordData} {
+    if (!progress) return {};
+    return {
+      waggle_progress: {
+        format: "woof_all_64_v1",
+        header_ready: progress.headerReady ? this.session.toTimePoint(progress.headerReady) : NOT_REACHED,
+        first_valid_piece: progress.firstValidPiece ? this.session.toTimePoint(progress.firstValidPiece) : NOT_REACHED,
+        piece_offsets_us: progress.pieceOffsetsUs,
       },
     };
   }
@@ -669,6 +848,16 @@ export class PqMergePlan {
         }))
     );
   }
+}
+
+function waggleMessage(topic: string, id: pq.AggregateId): WaggleAggregateMessage {
+  return {
+    topic,
+    transport: "waggle",
+    woof_header_root: toRootHex(id.headerRoot),
+    slot: id.slot,
+    aggregator_index: id.aggregatorIndex,
+  };
 }
 
 function committeeDutyId(slot: Slot, committeeIndex: CommitteeIndex): string {

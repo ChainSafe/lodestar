@@ -10,6 +10,7 @@ import {isForkPostFulu} from "@lodestar/params";
 import {ResponseIncoming} from "@lodestar/reqresp";
 import {Epoch, Slot, Status, fulu, sszTypesFor} from "@lodestar/types";
 import {formatNodePeer} from "../../api/impl/node/utils.js";
+import {WagglePublishResult} from "../../chain/pq/telemetry/types.js";
 import {GoodByeReasonCode} from "../../constants/index.js";
 import {RegistryMetricCreator} from "../../metrics/index.js";
 import {ClockEvent, IClock} from "../../util/clock.js";
@@ -220,6 +221,7 @@ export class NetworkCore implements INetworkCore {
       clock,
       events,
       reportPeer: (peer, action, actionName) => peerRpcScores.applyAction(peerIdFromString(peer), action, actionName),
+      telemetryEnabled: opts.pqWaggleTelemetry,
     });
 
     // Note: should not be necessary, already called in createNodeJsLibp2p()
@@ -403,8 +405,8 @@ export class NetworkCore implements INetworkCore {
     return this.reqResp.sendRequestWithoutEncoding(peerId, data.method, data.versions, data.requestData);
   }
 
-  async publishPqAggregate(headerBytes: Uint8Array, proofBytes: Uint8Array): Promise<void> {
-    this.waggle.publishPqAggregate(headerBytes, proofBytes);
+  async publishPqAggregate(headerBytes: Uint8Array, proofBytes: Uint8Array): Promise<WagglePublishResult> {
+    return this.waggle.publishPqAggregate(headerBytes, proofBytes);
   }
 
   async publishGossip(topic: string, data: Uint8Array, opts?: PublishOpts | undefined): Promise<number> {

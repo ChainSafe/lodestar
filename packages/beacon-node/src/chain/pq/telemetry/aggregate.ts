@@ -6,6 +6,7 @@ import {InsertOutcome} from "../../opPools/types.js";
 import type {PqTelemetry} from "./telemetry.js";
 import {
   ADMISSION_ACCEPTED,
+  ADMISSION_NOT_APPLICABLE,
   ADMISSION_UNKNOWN,
   AggregateMessage,
   NOT_APPLICABLE,
@@ -16,6 +17,7 @@ import {
   Reason,
   RecordData,
   Ref,
+  TimePoint,
 } from "./types.js";
 
 const MESSAGE_DOMAIN_VALID_SNAPPY = Buffer.from("01000000", "hex");
@@ -42,11 +44,12 @@ export function getGossipId(topic: string, data: Uint8Array): string {
 
 /**
  * What an aggregate claims, and its sizes. `sszBytes` is the length of the signed aggregate as
- * gossip carries it, `committee` what is known of the committee it was read against.
+ * gossip carries it (or null for waggle, which carries a header and proof chunks), `committee`
+ * what is known of the committee it was read against.
  */
 export function getAggregateMetadata(
-  {aggregate, proof}: pq.AggregateAndProof,
-  sszBytes: number,
+  {aggregate, proof}: Pick<pq.AggregateAndProof, "aggregate" | "proof">,
+  sszBytes: number | null,
   committee: RecordData
 ): RecordData {
   const {aggregationBits, committeeBits, data} = aggregate;
@@ -64,30 +67,44 @@ export function getAggregateMetadata(
           : {bit_length: bitLength, ssz: toHex(ssz.pq.Attestation.fields.aggregationBits.serialize(aggregationBits))},
       committee,
     },
-    sizes: {ssz_bytes: sszBytes, compressed_payload_bytes: NOT_EXPOSED, proof_bytes: proof.length},
+    sizes: {
+      ssz_bytes: sszBytes === null ? NOT_EXPOSED : sszBytes,
+      compressed_payload_bytes: NOT_EXPOSED,
+      proof_bytes: proof.length,
+    },
   };
 }
 
+type WaggleReceipt = {
+  tracking: Ref;
+  reconstruction_ready: TimePoint;
+  waggle_progress?: RecordData;
+};
+
 /**
- * An aggregate from gossip, from when the network hands it over to what validation and the pool
- * make of it. One dropped before its validation begins has a receipt and no summary.
+ * An aggregate from the network, from when it is handed over to what validation and the pool make
+ * of it. One dropped before its validation begins has a receipt and no summary.
  */
 export class PqAggregateAttempt {
   private readonly attempt: Ref;
   private queued: Point = NOT_REACHED;
   private started: Point = NOT_REACHED;
   private finished: Point = NOT_REACHED;
-  private decoded: {aggregateAndProof: pq.AggregateAndProof; sszBytes: number} | null = null;
+  private decoded: {
+    aggregateAndProof: Pick<pq.AggregateAndProof, "aggregate" | "proof">;
+    sszBytes: number | null;
+  } | null = null;
   private committee: RecordData = {missing: "not_exposed"};
   private ended = false;
 
   constructor(
     private readonly telemetry: PqTelemetry,
-    private readonly message: AggregateMessage
+    private readonly message: AggregateMessage,
+    waggleReceipt?: WaggleReceipt
   ) {
     this.attempt = telemetry.newRef("aggregate");
     const received = telemetry.now();
-    telemetry.emit(PqEvent.aggregateReceived, {message, attempt: this.attempt, received}, received);
+    telemetry.emit(PqEvent.aggregateReceived, {message, attempt: this.attempt, received, ...waggleReceipt}, received);
   }
 
   onQueued(): void {
@@ -104,10 +121,14 @@ export class PqAggregateAttempt {
     );
   }
 
-  /** `sszBytes` is the length of the message `signedAggregateAndProof` was decoded from */
-  onValidationStart(signedAggregateAndProof: pq.SignedAggregateAndProof, sszBytes: number): void {
+  /** `sszBytes` is the length of the gossip message decoded from, or null on waggle */
+  onValidationStart(
+    aggregateAndProof: pq.SignedAggregateAndProof | Pick<pq.AggregateAndProof, "aggregate" | "proof">,
+    sszBytes: number | null
+  ): void {
     this.telemetry.guard("pq.aggregate.onValidationStart", () => {
-      this.decoded = {aggregateAndProof: signedAggregateAndProof.message, sszBytes};
+      const decoded = "message" in aggregateAndProof ? aggregateAndProof.message : aggregateAndProof;
+      this.decoded = {aggregateAndProof: decoded, sszBytes};
       this.started = this.telemetry.now();
     });
   }
@@ -173,8 +194,14 @@ export class PqAggregateAttempt {
     if (this.ended) return;
     this.ended = true;
     const closed = this.telemetry.now();
-    // Only the queue hook can have failed to see a submission: an attempt has no other way to its handler
-    const submitted = this.queued === NOT_REACHED ? NOT_EXPOSED : this.queued;
+    // Only the queue hook can have failed to see a gossipsub submission; waggle runs inline with no queue
+    const inline = this.message.transport === "waggle";
+    const submitted = inline ? NOT_APPLICABLE : this.queued === NOT_REACHED ? NOT_EXPOSED : this.queued;
+    const admission = inline
+      ? ADMISSION_NOT_APPLICABLE
+      : submitted === NOT_EXPOSED
+        ? ADMISSION_UNKNOWN
+        : ADMISSION_ACCEPTED;
     this.telemetry.emit(
       PqEvent.aggregateProcessed,
       {
@@ -182,7 +209,7 @@ export class PqAggregateAttempt {
         attempt: this.attempt,
         receipt_attempt: this.attempt,
         submitted,
-        admission: submitted === NOT_EXPOSED ? ADMISSION_UNKNOWN : ADMISSION_ACCEPTED,
+        admission,
         started: this.started,
         finished: this.finished,
         usable,

@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import {generateKeyPair} from "@libp2p/crypto/keys";
 import type {PeerId} from "@libp2p/interface";
 import {peerIdFromPrivateKey} from "@libp2p/peer-id";
@@ -6,13 +7,15 @@ import snappyWasm from "@chainsafe/snappy-wasm";
 import {BitArray} from "@chainsafe/ssz";
 import {createBeaconConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
-import {TOTAL_PROOF_CHUNKS} from "@lodestar/params";
+import {PROOF_CHUNK_INCLUSION_PROOF_DEPTH, TOTAL_PROOF_CHUNKS} from "@lodestar/params";
 import {buildProofChunks} from "@lodestar/state-transition";
 import {pq, ssz} from "@lodestar/types";
+import {WAGGLE_PIECE_MISSING, WaggleCompletedTelemetry} from "../../../../src/chain/pq/telemetry/types.js";
 import {
   ANNOUNCE_INTERVAL_MS,
   AggregateDissemination,
   AggregateDisseminationCallbacks,
+  AggregateIncompleteNotification,
   PUSH_PEERS,
   REQUEST_DELAY_MS,
   TICK_INTERVAL_MS,
@@ -52,37 +55,69 @@ const allChunks = Array.from({length: TOTAL_PROOF_CHUNKS}, (_, index) => index);
 
 type Node = {
   engine: AggregateDissemination;
-  callbacks: {[K in keyof AggregateDisseminationCallbacks]: ReturnType<typeof vi.fn>};
+  callbacks: {
+    validateHeader: ReturnType<typeof vi.fn>;
+    onCompleted: ReturnType<typeof vi.fn>;
+    onIncomplete: ReturnType<typeof vi.fn>;
+    push: ReturnType<typeof vi.fn>;
+    advertise: ReturnType<typeof vi.fn>;
+    forget: ReturnType<typeof vi.fn>;
+    penalize: ReturnType<typeof vi.fn>;
+  };
   /** Applies the header verdicts asked for, which the beacon node gives asynchronously */
-  validateHeaders: () => void;
+  validateHeaders: (verdict?: {valid: boolean; reject: boolean}) => void;
   completed: Uint8Array[];
+  completedTelemetry: Array<WaggleCompletedTelemetry | undefined>;
+  incomplete: AggregateIncompleteNotification[];
 };
 
-function createNode(): Node {
+function createNode(telemetryEnabled = false): Node {
   const config = createBeaconConfig({}, Buffer.alloc(32));
   const pendingVerdicts: string[] = [];
   const completed: Uint8Array[] = [];
+  const completedTelemetry: Array<WaggleCompletedTelemetry | undefined> = [];
+  const incomplete: AggregateIncompleteNotification[] = [];
   const callbacks = {
     validateHeader: vi.fn((key: string) => {
       pendingVerdicts.push(key);
     }),
-    onCompleted: vi.fn((_key: string, _headerBytes: Uint8Array, proofBytes: Uint8Array) => {
-      completed.push(proofBytes);
+    onCompleted: vi.fn(
+      (
+        _key: string,
+        _headerBytes: Uint8Array,
+        proofBytes: Uint8Array,
+        _from: string,
+        telemetry?: WaggleCompletedTelemetry
+      ) => {
+        completed.push(proofBytes);
+        completedTelemetry.push(telemetry);
+      }
+    ),
+    onIncomplete: vi.fn((event: AggregateIncompleteNotification) => {
+      incomplete.push(event);
     }),
     push: vi.fn(),
     advertise: vi.fn(),
     forget: vi.fn(),
     penalize: vi.fn(),
   };
-  const engine = new AggregateDissemination(config, new ClockStatic(SLOT), testLogger(), callbacks);
+  const engine = new AggregateDissemination(
+    config,
+    new ClockStatic(SLOT),
+    testLogger(),
+    callbacks as AggregateDisseminationCallbacks,
+    telemetryEnabled
+  );
   engine.start();
   return {
     engine,
     callbacks,
     completed,
-    validateHeaders: () => {
+    completedTelemetry,
+    incomplete,
+    validateHeaders: (verdict = {valid: true, reject: false}) => {
       for (const key of pendingVerdicts.splice(0)) {
-        engine.onHeaderVerdict(key, {valid: true, reject: false});
+        engine.onHeaderVerdict(key, verdict);
       }
     },
   };
@@ -103,8 +138,8 @@ describe("network / waggle / AggregateDissemination", () => {
   let peers: PeerId[];
   const nodes: Node[] = [];
 
-  function node(): Node {
-    const created = createNode();
+  function node(telemetryEnabled = false): Node {
+    const created = createNode(telemetryEnabled);
     nodes.push(created);
     return created;
   }
@@ -176,8 +211,8 @@ describe("network / waggle / AggregateDissemination", () => {
   });
 
   it("a receiver asks a peer for one chunk at a time and reassembles the proof", () => {
-    const origin = node();
-    const receiver = node();
+    const origin = node(true);
+    const receiver = node(true);
     const [originPeer, receiverPeer] = peers;
     origin.engine.publishLocalAggregate(signedHeader, proof);
 
@@ -215,6 +250,25 @@ describe("network / waggle / AggregateDissemination", () => {
     expect(Buffer.from(receiver.completed[0]).equals(Buffer.from(proof))).toBe(true);
     expect(receiver.callbacks.penalize).not.toHaveBeenCalled();
     expect(decodeMetadata(receiver.engine.getMetadata(objectId, originPeer))).toEqual({have: allChunks, request: []});
+
+    const telemetry = receiver.completedTelemetry[0];
+    expect(telemetry).toBeDefined();
+    expect(telemetry?.id).toEqual(ssz.pq.AggregateId.deserialize(objectId));
+    expect(telemetry?.progress?.headerReady).not.toBeNull();
+    expect(telemetry?.progress?.firstValidPiece).not.toBeNull();
+    const offsets = telemetry?.progress?.pieceOffsetsUs ?? [];
+    expect(offsets).toHaveLength(TOTAL_PROOF_CHUNKS);
+    expect(offsets.every((v) => v < WAGGLE_PIECE_MISSING)).toBe(true);
+    expect(Math.min(...offsets)).toBe(0);
+    const expectedMax = Number(
+      ((telemetry?.reconstructionReady.monoNs ?? 0n) - (telemetry?.progress?.firstValidPiece?.monoNs ?? 0n)) / 1000n
+    );
+    expect(Math.max(...offsets)).toBe(expectedMax);
+
+    // Expiring after completion or origin publish does not emit incomplete
+    vi.advanceTimersByTime(60_000);
+    expect(receiver.incomplete).toHaveLength(0);
+    expect(origin.incomplete).toHaveLength(0);
   });
 
   it("two peers that announced the same chunks are asked for different ones", () => {
@@ -309,5 +363,173 @@ describe("network / waggle / AggregateDissemination", () => {
     const result = receiver.engine.onPieces({from: originPeer, objectId, pieces: compressed.subarray(0, length)});
     expect(result.verdict).toBe("reject");
     expect(receiver.callbacks.penalize).toHaveBeenCalledWith(originPeer.toString(), "invalid_proof_chunk");
+  });
+
+  it("reports incomplete receive on expiry", () => {
+    const origin = node(true);
+    const receiver = node(true);
+    const [originPeer, receiverPeer] = peers;
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+
+    const first = origin.engine.getPieces(objectId, undefined, receiverPeer) as {pieces: Uint8Array};
+    receiver.engine.onPieces({from: originPeer, objectId, pieces: first.pieces});
+    receiver.validateHeaders();
+    vi.advanceTimersByTime(60_000);
+    expect(receiver.incomplete).toHaveLength(1);
+    expect(receiver.incomplete[0]).toMatchObject({
+      id: {slot: SLOT, aggregatorIndex: 7},
+      outcome: "expired",
+      reason: "timeout",
+      reconstructionReady: null,
+    });
+    expect(receiver.incomplete[0].progress?.pieceOffsetsUs.filter((v) => v !== WAGGLE_PIECE_MISSING)).toHaveLength(1);
+  });
+
+  it("cancels an open receive when the same aggregate is published locally", () => {
+    const origin = node(true);
+    const receiver = node(true);
+    const [originPeer, receiverPeer] = peers;
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+
+    const first = origin.engine.getPieces(objectId, undefined, receiverPeer) as {pieces: Uint8Array};
+    receiver.engine.onPieces({from: originPeer, objectId, pieces: first.pieces});
+    receiver.validateHeaders();
+    receiver.engine.publishLocalAggregate(signedHeader, proof);
+    expect(receiver.incomplete).toHaveLength(1);
+    expect(receiver.incomplete[0]).toMatchObject({
+      outcome: "cancelled",
+      reason: "cancelled",
+      reconstructionReady: null,
+    });
+
+    vi.advanceTimersByTime(60_000);
+    expect(receiver.incomplete).toHaveLength(1);
+    expect(receiver.completed).toHaveLength(0);
+  });
+
+  it("cancels an open receive when the engine stops", () => {
+    const origin = node(true);
+    const receiver = node(true);
+    const [originPeer, receiverPeer] = peers;
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+
+    const first = origin.engine.getPieces(objectId, undefined, receiverPeer) as {pieces: Uint8Array};
+    receiver.engine.onPieces({from: originPeer, objectId, pieces: first.pieces});
+    receiver.validateHeaders();
+    receiver.engine.stop();
+    origin.engine.stop();
+    expect(receiver.incomplete).toHaveLength(1);
+    expect(receiver.incomplete[0]).toMatchObject({
+      outcome: "cancelled",
+      reason: "cancelled",
+      reconstructionReady: null,
+    });
+    expect(origin.incomplete).toHaveLength(0);
+  });
+
+  it("reports incomplete receive once on rejected header and on competing header drop", () => {
+    const origin = node(true);
+    const [originPeer, receiverPeer] = peers;
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+    const first = origin.engine.getPieces(objectId, undefined, receiverPeer) as {pieces: Uint8Array};
+
+    // 1. Rejected header reports failed/invalid once (not again on expiry)
+    const receiver = node(true);
+    receiver.engine.onPieces({from: originPeer, objectId, pieces: first.pieces});
+    receiver.validateHeaders({valid: false, reject: true});
+    expect(receiver.incomplete).toHaveLength(1);
+    expect(receiver.incomplete[0]).toMatchObject({
+      outcome: "failed",
+      reason: "invalid",
+      reconstructionReady: null,
+    });
+
+    // 2. Competing aggregate dropped when another header for the same (slot, aggregator) validates
+    const competingHeader = ssz.pq.SignedAggregateHeader.clone(signedHeader);
+    competingHeader.message.proofChunksRoot = Buffer.alloc(32, 0xee);
+    const competingId = ssz.pq.AggregateId.serialize({
+      slot: SLOT,
+      aggregatorIndex: 7,
+      headerRoot: ssz.pq.AggregateHeader.hashTreeRoot(competingHeader.message),
+    });
+    const receiver2 = node(true);
+    receiver2.engine.onMetadata({from: originPeer, objectId: competingId, metadata: encodeMetadata([0])});
+    receiver2.engine.onPieces({from: originPeer, objectId, pieces: first.pieces});
+    receiver2.validateHeaders();
+    expect(receiver2.incomplete).toHaveLength(1);
+    expect(receiver2.incomplete[0]).toMatchObject({
+      outcome: "cancelled",
+      reason: "cancelled",
+      reconstructionReady: null,
+    });
+
+    // Expiring after failed/invalid does not emit a duplicate incomplete record
+    vi.advanceTimersByTime(60_000);
+    expect(receiver.incomplete).toHaveLength(1);
+  });
+
+  it("reports failed/assembly_error with reconstruction readiness when proof reassembly fails", () => {
+    const receiver = node(true);
+    const [originPeer] = peers;
+    // Non-canonical chunk lengths: chunk 0 has 1 byte, chunk 1 has 2 bytes, rest empty.
+    // All 64 chunks verify against their Merkle root, but proofFromChunks rejects the non-canonical split.
+    const rawChunks = Array.from({length: TOTAL_PROOF_CHUNKS}, (_, i) =>
+      i === 0 ? Uint8Array.from([1]) : i === 1 ? Uint8Array.from([2, 3]) : new Uint8Array(0)
+    );
+    const sha256 = (bytes: Uint8Array): Uint8Array => Uint8Array.from(createHash("sha256").update(bytes).digest());
+    const layers: Uint8Array[][] = [rawChunks.map(sha256)];
+    for (let depth = 0; depth < PROOF_CHUNK_INCLUSION_PROOF_DEPTH; depth++) {
+      const prev = layers[depth];
+      const next: Uint8Array[] = [];
+      for (let i = 0; i < prev.length; i += 2) {
+        next.push(sha256(Buffer.concat([prev[i], prev[i + 1]])));
+      }
+      layers.push(next);
+    }
+    const badHeader = ssz.pq.SignedAggregateHeader.clone(signedHeader);
+    badHeader.message.proofChunksRoot = layers[PROOF_CHUNK_INCLUSION_PROOF_DEPTH][0];
+    const badObjectId = ssz.pq.AggregateId.serialize({
+      slot: SLOT,
+      aggregatorIndex: 7,
+      headerRoot: ssz.pq.AggregateHeader.hashTreeRoot(badHeader.message),
+    });
+
+    const encoder = new snappyWasm.Encoder();
+    for (let index = 0; index < TOTAL_PROOF_CHUNKS; index++) {
+      const chunkInclusionProof = Array.from(
+        {length: PROOF_CHUNK_INCLUSION_PROOF_DEPTH},
+        (_, depth) => layers[depth][(index >> depth) ^ 1]
+      );
+      const pieceBytes = ssz.pq.AggregatePiece.serialize({
+        signedHeader: index === 0 ? [badHeader] : [],
+        chunk: {index, chunk: rawChunks[index], chunkInclusionProof},
+      });
+      const compressed = Buffer.alloc(snappyWasm.max_compress_len(pieceBytes.length));
+      const len = encoder.compress_into(pieceBytes, compressed);
+      receiver.engine.onPieces({from: originPeer, objectId: badObjectId, pieces: compressed.subarray(0, len)});
+      if (index === 0) receiver.validateHeaders();
+    }
+
+    expect(receiver.completed).toHaveLength(0);
+    expect(receiver.incomplete).toHaveLength(1);
+    expect(receiver.incomplete[0]).toMatchObject({
+      id: {slot: SLOT, aggregatorIndex: 7},
+      outcome: "failed",
+      reason: "assembly_error",
+    });
+    expect(receiver.incomplete[0].reconstructionReady).not.toBeNull();
+    const offsets = receiver.incomplete[0].progress?.pieceOffsetsUs ?? [];
+    expect(offsets).toHaveLength(TOTAL_PROOF_CHUNKS);
+    expect(offsets.every((v) => v < WAGGLE_PIECE_MISSING)).toBe(true);
+    const expectedMax = Number(
+      ((receiver.incomplete[0].reconstructionReady?.monoNs ?? 0n) -
+        (receiver.incomplete[0].progress?.firstValidPiece?.monoNs ?? 0n)) /
+        1000n
+    );
+    expect(Math.max(...offsets)).toBe(expectedMax);
+
+    // Expiring later does not emit a second incomplete record
+    vi.advanceTimersByTime(60_000);
+    expect(receiver.incomplete).toHaveLength(1);
   });
 });

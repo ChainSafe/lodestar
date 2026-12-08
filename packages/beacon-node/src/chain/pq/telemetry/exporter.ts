@@ -96,6 +96,9 @@ export function getErrorType({event_name, data}: TelemetryRecord): string | null
         [data.admission, "outcome", ["rejected"], "reason"],
       ];
       break;
+    case PqEvent.aggregateReceiveIncomplete:
+      checks = [[data, "outcome", ["failed", "expired"], "reason"]];
+      break;
     case PqEvent.aggregatePublication:
     case ClEvent.objectPublication:
       checks = [[data.result, "outcome", ["failed"], "reason"]];
