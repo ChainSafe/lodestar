@@ -9,6 +9,7 @@ export enum AllocSource {
   PERSISTENT_CHECKPOINTS_CACHE_VALIDATORS = "persistent_checkpoints_cache_validators",
   PERSISTENT_CHECKPOINTS_CACHE_STATE = "persistent_checkpoints_cache_state",
   ARCHIVE_STATE = "archive_state",
+  FORK_CHOICE_SEED_STATE = "fork_choice_seed_state",
 }
 
 /**

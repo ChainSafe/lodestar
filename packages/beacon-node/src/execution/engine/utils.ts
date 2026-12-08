@@ -7,6 +7,7 @@ import {
   IJsonRpcHttpClient,
   JsonRpcHttpClientEvent,
   JsonRpcHttpClientEventEmitter,
+  isTooDeepReorgError,
 } from "./jsonRpcHttpClient.js";
 import {EngineRestError, EngineRestResponseError} from "./restHttpClient.js";
 
@@ -190,7 +191,8 @@ function getExecutionEngineStateForPayloadError(
   payloadError: unknown,
   oldState: ExecutionEngineState
 ): ExecutionEngineState {
-  if (isErrorAborted(payloadError) || isQueueErrorAborted(payloadError)) {
+  // A forkchoiceUpdated refused as too deep a reorg says nothing about the EL syncing
+  if (isErrorAborted(payloadError) || isQueueErrorAborted(payloadError) || isTooDeepReorgError(payloadError)) {
     return oldState;
   }
 

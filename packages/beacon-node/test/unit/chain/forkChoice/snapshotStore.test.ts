@@ -20,7 +20,7 @@ describe("ForkChoiceSnapshotStore", () => {
     seedState:
       seedEpoch === null
         ? null
-        : {epoch: seedEpoch, root: toHex(Buffer.alloc(32, seedEpoch)), stateRoot: toHex(Buffer.alloc(32, 9))},
+        : {epoch: seedEpoch, root: toHex(Buffer.alloc(32, seedEpoch)), bytesHash: toHex(Buffer.alloc(32, 9))},
   });
 
   beforeEach(async () => {

@@ -95,22 +95,12 @@ export class ArchiveStore {
     } else {
       throw new Error(`State archive strategy "${opts.archiveMode}" currently not supported.`);
     }
-
-    if (!opts.disableArchiveOnCheckpoint) {
-      this.chain.emitter.on(ChainEvent.forkChoiceFinalized, this.onFinalizedCheckpoint);
-      this.chain.emitter.on(ChainEvent.checkpoint, this.onCheckpoint);
-
-      this.signal.addEventListener(
-        "abort",
-        () => {
-          this.chain.emitter.off(ChainEvent.forkChoiceFinalized, this.onFinalizedCheckpoint);
-          this.chain.emitter.off(ChainEvent.checkpoint, this.onCheckpoint);
-        },
-        {once: true}
-      );
-    }
   }
 
+  /**
+   * Prepares the archive and starts processing checkpoints. Finality reached before is not processed, the caller
+   * announces it again.
+   */
   async init(): Promise<void> {
     if (this.opts.pruneHistory) {
       this.logger.info("Pruning historical data");
@@ -146,6 +136,20 @@ export class ArchiveStore {
         logger: this.logger,
         signal: this.signal,
       });
+    }
+
+    if (!this.opts.disableArchiveOnCheckpoint) {
+      this.chain.emitter.on(ChainEvent.forkChoiceFinalized, this.onFinalizedCheckpoint);
+      this.chain.emitter.on(ChainEvent.checkpoint, this.onCheckpoint);
+
+      this.signal.addEventListener(
+        "abort",
+        () => {
+          this.chain.emitter.off(ChainEvent.forkChoiceFinalized, this.onFinalizedCheckpoint);
+          this.chain.emitter.off(ChainEvent.checkpoint, this.onCheckpoint);
+        },
+        {once: true}
+      );
     }
   }
 

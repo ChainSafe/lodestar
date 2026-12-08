@@ -47,6 +47,7 @@ describe("ForkChoicePersister", () => {
       store,
       checkpointStateCache: {} as CheckpointStateCache,
       genesisValidatorsRoot: Buffer.alloc(32, 1),
+      bufferPool: null,
       logger: testLogger(),
       metrics: null,
     });
@@ -78,6 +79,7 @@ describe("ForkChoicePersister", () => {
       store,
       checkpointStateCache: {} as CheckpointStateCache,
       genesisValidatorsRoot: Buffer.alloc(32, 1),
+      bufferPool: null,
       logger: testLogger(),
       metrics: null,
     });

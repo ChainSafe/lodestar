@@ -1,14 +1,11 @@
 import {BitArray} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
 import {
-  ExecutionStatus,
   ForkChoiceError,
   ForkChoiceErrorCode,
   InvalidBlockCode,
   NotReorgedReason,
   ProtoBlock,
-  getFinalizedExecutionBlockHash,
-  getSafeExecutionBlockHash,
 } from "@lodestar/fork-choice";
 import {
   ForkPostAltair,
@@ -38,10 +35,9 @@ import {
   phase0,
   ssz,
 } from "@lodestar/types";
-import {isErrorAborted, toRootHex} from "@lodestar/utils";
-import {GENESIS_SLOT, ZERO_HASH_HEX} from "../../constants/index.js";
+import {toRootHex} from "@lodestar/utils";
+import {GENESIS_SLOT} from "../../constants/index.js";
 import {ExecutionPayloadStatus} from "../../execution/engine/interface.js";
-import {isTooDeepReorgError} from "../../execution/engine/jsonRpcHttpClient.js";
 import {callInNextEventLoop} from "../../util/eventLoop.js";
 import {isOptimisticBlock} from "../../util/forkChoice.js";
 import {isQueueErrorAborted} from "../../util/queue/index.js";
@@ -438,57 +434,11 @@ export async function importBlock(
     }
   }
 
-  // Catching up through range sync, an EL that already validated the payload does not need each intermediate head and
-  // may be further ahead, e.g. after a restart without a persisted fork choice. Rewinding it on every block is wasted
-  // work or refused, so send one fcU per epoch until the head is within an epoch of the clock.
-  const newHeadEpoch = computeEpochAtSlot(newHead.slot);
-  const isCatchingUpWithValidEL =
-    opts.fromRangeSync === true &&
-    this.clock.currentSlot - newHead.slot > SLOTS_PER_EPOCH &&
-    newHead.executionStatus === ExecutionStatus.Valid;
-  const skipCatchUpFcu = isCatchingUpWithValidEL && this.lastCatchUpFcuEpoch === newHeadEpoch;
-
-  if (
-    !this.opts.disableImportExecutionFcU &&
-    (newHead.blockRoot !== oldHead.blockRoot || currFinalizedEpoch !== prevFinalizedEpoch) &&
-    !shouldOverrideFcu &&
-    !skipCatchUpFcu
-  ) {
-    this.lastCatchUpFcuEpoch = isCatchingUpWithValidEL ? newHeadEpoch : null;
-    /**
-     * On post BELLATRIX_EPOCH but pre TTD, blocks include empty execution payload with a zero block hash.
-     * The consensus clients must not send notifyForkchoiceUpdate before TTD since the execution client will error.
-     * So we must check that:
-     * - `headBlockHash !== null` -> Pre BELLATRIX_EPOCH
-     * - `headBlockHash !== ZERO_HASH` -> Pre TTD
-     */
-    const fcuHead = this.forkChoice.getHead();
-    const headBlockHash = fcuHead.executionPayloadBlockHash ?? ZERO_HASH_HEX;
-    /**
-     * After BELLATRIX_EPOCH and TTD it's okay to send a zero hash block hash for the finalized block. This will happen if
-     * the current finalized block does not contain any execution payload at all (pre MERGE_EPOCH) or if it contains a
-     * zero block hash (pre TTD)
-     */
-    const safeBlockHash = getSafeExecutionBlockHash(this.forkChoice, this.logger);
-    const finalizedBlockHash = getFinalizedExecutionBlockHash(this.forkChoice);
-    if (headBlockHash !== ZERO_HASH_HEX) {
-      this.executionEngine
-        .notifyForkchoiceUpdate(
-          this.config.getForkName(fcuHead.slot),
-          fcuHead.blockRoot,
-          headBlockHash,
-          safeBlockHash,
-          finalizedBlockHash
-        )
-        .catch((e) => {
-          if (isTooDeepReorgError(e)) {
-            // A policy refusal by the EL, the head is still valid
-            this.logger.warn("Execution engine refused a deep reorg", {headBlockHash, finalizedBlockHash}, e);
-          } else if (!isErrorAborted(e) && !isQueueErrorAborted(e)) {
-            this.logger.error("Error pushing notifyForkchoiceUpdate()", {headBlockHash, finalizedBlockHash}, e);
-          }
-        });
-    }
+  if ((newHead.blockRoot !== oldHead.blockRoot || currFinalizedEpoch !== prevFinalizedEpoch) && !shouldOverrideFcu) {
+    this.notifyHeadToExecutionEngine(this.forkChoice.getHead(), {
+      fromRangeSync: opts.fromRangeSync,
+      finalizedAdvanced: currFinalizedEpoch !== prevFinalizedEpoch,
+    });
   }
 
   if (!postState.isStateValidatorsNodesPopulated()) {

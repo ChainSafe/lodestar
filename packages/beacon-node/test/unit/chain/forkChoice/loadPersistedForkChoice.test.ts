@@ -14,7 +14,11 @@ import {
   ForkChoiceRestoreResult,
   loadPersistedForkChoice,
 } from "../../../../src/chain/forkChoice/loadPersistedForkChoice.js";
-import {ForkChoiceSnapshotMeta, ForkChoiceSnapshotStore} from "../../../../src/chain/forkChoice/snapshotStore.js";
+import {
+  ForkChoiceSnapshotMeta,
+  ForkChoiceSnapshotStore,
+  hashSeedStateBytes,
+} from "../../../../src/chain/forkChoice/snapshotStore.js";
 import {MAX_EPOCH_TO_PROCESS} from "../../../../src/chain/regen/regen.js";
 import {MockedBeaconDb, getMockedBeaconDb} from "../../../mocks/mockedBeaconDb.js";
 import {generateProtoBlock} from "../../../utils/typeGenerator.js";
@@ -95,6 +99,7 @@ describe("loadPersistedForkChoice", () => {
     replayed = [];
     db.block.has = vi.fn(async (key: Uint8Array) => hotBlocks.has(toHex(key)));
     db.block.get = vi.fn(async (key: Uint8Array) => hotBlocks.get(toHex(key)) ?? null);
+    db.blockArchive.getSlotByRoot = vi.fn(async () => null);
   });
 
   afterEach(async () => {
@@ -189,6 +194,16 @@ describe("loadPersistedForkChoice", () => {
     expect(rejections(warn)).toEqual([ForkChoiceRestoreResult.missingBlock]);
   });
 
+  it("restores nodes whose blocks were migrated to the archive before the snapshot was replaced", async () => {
+    // A crash between archiving newly finalized blocks and persisting the pruned fork choice
+    const blockB = hotBlocks.get(rootB);
+    hotBlocks.clear();
+    db.blockArchive.getSlotByRoot = vi.fn(async (key: Uint8Array) => (toHex(key) === rootB ? finalizedSlot + 1 : null));
+    db.blockArchive.getByRoot = vi.fn(async (key: Uint8Array) => (toHex(key) === rootB ? (blockB ?? null) : null));
+    await write();
+    expect((await load())?.head.blockRoot).toBe(rootB);
+  });
+
   it("rejects a snapshot whose replayed head state does not match the head", async () => {
     const warn = vi.spyOn(logger, LogLevel.warn);
     await write();
@@ -268,17 +283,28 @@ describe("loadPersistedForkChoice", () => {
     });
     data.voteNextIndices.fill(2);
     data.voteNextSlots.fill(seedSlot + 1);
-    const seed = {epoch: 2, root: rootB, stateRoot: root(0xb2)};
-    await store.writeSeedState(seed, new Uint8Array([1]));
+    const seedBytes = new Uint8Array([1, 2, 3]);
+    const seed = {epoch: 2, root: rootB, bytesHash: hashSeedStateBytes(seedBytes)};
+    await store.writeSeedState(seed, seedBytes);
     await write({seedState: seed}, data);
     const anchor = anchorState();
-    anchor.loadOtherState = () => state({slot: seedSlot, stateRoot: seed.stateRoot, epoch: 2, rootHex: rootB});
+    const seedStateRoot = root(0xb2);
+    anchor.loadOtherState = () => state({slot: seedSlot, stateRoot: seedStateRoot, epoch: 2, rootHex: rootB});
 
     const restored = await load(anchor, seedSlot + 3);
 
     expect(toHex(restored?.headState.hashTreeRoot() ?? new Uint8Array())).toBe(stateRootC);
-    expect(toHex(restored?.baseState?.hashTreeRoot() ?? new Uint8Array())).toBe(seed.stateRoot);
+    expect(toHex(restored?.baseState?.hashTreeRoot() ?? new Uint8Array())).toBe(seedStateRoot);
     expect(replayed).toEqual([seedSlot + 1]);
+
+    // A seed file that does not match its hash is rejected before it is loaded
+    const warn = vi.spyOn(logger, LogLevel.warn);
+    const loadOtherState = vi.fn(anchor.loadOtherState);
+    anchor.loadOtherState = loadOtherState;
+    await store.writeSeedState(seed, new Uint8Array([9]));
+    expect(await load(anchor, seedSlot + 3)).toBeNull();
+    expect(loadOtherState).not.toHaveBeenCalled();
+    expect(rejections(warn)).toEqual([ForkChoiceRestoreResult.seedStateMismatch]);
   });
 
   it("rejects a seed state that the head chain does not go through when finalized is too far to replay", async () => {
@@ -290,7 +316,7 @@ describe("loadPersistedForkChoice", () => {
     const data = snapshot(headSlot + 1);
     data.nodes[1] = {...data.nodes[1], slot: headSlot};
     data.voteNextSlots.fill(headSlot);
-    await write({seedState: {epoch: seedEpoch, root: rootA, stateRoot: rootA}}, data);
+    await write({seedState: {epoch: seedEpoch, root: rootA, bytesHash: rootA}}, data);
     expect(await load(anchorState(), headSlot + 2)).toBeNull();
     expect(rejections(warn)).toEqual([ForkChoiceRestoreResult.headNotFromSeedState]);
   });
@@ -304,7 +330,7 @@ describe("loadPersistedForkChoice", () => {
       ...generateProtoBlock({slot: finalizedSlot + 1, blockRoot: rootC, parentRoot: rootA, ...checkpoints}),
       parent: 0,
     });
-    await write({seedState: {epoch: 2, root: rootC, stateRoot: rootC}}, data);
+    await write({seedState: {epoch: 2, root: rootC, bytesHash: rootC}}, data);
     const restored = await load();
     expect(restored?.head.blockRoot).toBe(rootB);
     expect(restored?.baseState).toBeNull();
@@ -313,7 +339,7 @@ describe("loadPersistedForkChoice", () => {
   it("falls back to the older generation when the seed state of the newest one is missing", async () => {
     const warn = vi.spyOn(logger, LogLevel.warn);
     await write({generation: 1}, snapshot(finalizedSlot + 2));
-    await write({generation: 2, seedState: {epoch: 1, root: rootA, stateRoot: rootA}}, snapshot(finalizedSlot + 3));
+    await write({generation: 2, seedState: {epoch: 1, root: rootA, bytesHash: rootA}}, snapshot(finalizedSlot + 3));
     expect((await load())?.snapshot.currentSlot).toBe(finalizedSlot + 2);
     expect(rejections(warn)).toEqual([ForkChoiceRestoreResult.noSeedState]);
   });

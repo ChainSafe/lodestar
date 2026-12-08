@@ -235,7 +235,8 @@ export class BeaconNode {
     await db.init();
 
     const restoredForkChoice =
-      opts.chain.ignorePersistedForkChoice || opts.chain.nativeForkChoice
+      // A start from an unfinalized state deliberately does not resume the previous fork choice
+      opts.chain.ignorePersistedForkChoice || opts.chain.nativeForkChoice || !isAnchorStateFinalized
         ? null
         : await loadPersistedForkChoice({
             config,

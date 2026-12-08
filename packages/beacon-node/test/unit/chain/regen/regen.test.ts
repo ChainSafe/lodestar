@@ -1,11 +1,13 @@
-import {beforeEach, describe, expect, it} from "vitest";
+import {beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {chainConfig as chainConfigDef} from "@lodestar/config/default";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconStateView, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {ssz} from "@lodestar/types";
+import {fromHex, toRootHex} from "@lodestar/utils";
 import {RegenCaller} from "../../../../src/chain/regen/interface.js";
-import {processSlotsToNearestCheckpoint} from "../../../../src/chain/regen/regen.js";
+import {RegenModules, StateRegenerator, processSlotsToNearestCheckpoint} from "../../../../src/chain/regen/regen.js";
 import {FIFOBlockStateCache} from "../../../../src/chain/stateCache/fifoBlockStateCache.js";
 import {PersistentCheckpointStateCache} from "../../../../src/chain/stateCache/persistentCheckpointsCache.js";
 import {getTestDatastore} from "../../../utils/chain/stateCache/datastore.js";
@@ -140,6 +142,39 @@ describe("regen", () => {
 
       // there are 2 epoch transitions, so the checkpoint states of epoch 20 should be pruned
       expect(fileApisBuffer.size).toEqual(1);
+    });
+  });
+
+  describe("getState", () => {
+    it("replays a block already migrated to the archive", async () => {
+      const seedStateRoot = toRootHex(Buffer.alloc(32, 1));
+      const stateRoot = toRootHex(Buffer.alloc(32, 2));
+      const blockRoot = toRootHex(Buffer.alloc(32, 3));
+      const protoBlock = {slot: 10, blockRoot, stateRoot};
+      const seedBlock = {stateRoot: seedStateRoot};
+      const archivedBlock = ssz.phase0.SignedBeaconBlock.defaultValue();
+      const postState = {slot: 10, hashTreeRoot: () => fromHex(stateRoot)};
+      const stateTransition = vi.fn((_block: unknown) => postState);
+      const getByRoot = vi.fn(async () => archivedBlock);
+
+      const regen = new StateRegenerator({
+        db: {block: {get: async () => null}, blockArchive: {getByRoot}},
+        forkChoice: {
+          forwarditerateAncestorBlocks: () => [protoBlock],
+          iterateAncestorBlocks: () => [seedBlock],
+        },
+        blockStateCache: {get: (root: string) => (root === seedStateRoot ? {stateTransition} : null)},
+        checkpointStateCache: {},
+        seenBlockInputCache: {get: () => undefined},
+        serializedCache: {get: () => undefined},
+        logger: testLogger(),
+        metrics: null,
+        validatorMonitor: null,
+      } as unknown as RegenModules);
+
+      expect(await regen.getState(stateRoot, RegenCaller.restoreForkChoice)).toBe(postState);
+      expect(getByRoot).toHaveBeenCalledWith(fromHex(blockRoot));
+      expect(stateTransition.mock.calls[0][0]).toMatchObject({block: archivedBlock});
     });
   });
 });

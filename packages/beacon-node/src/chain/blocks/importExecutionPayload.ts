@@ -7,11 +7,9 @@ import {
   LVHInvalidJudged,
   PayloadExecutionStatus,
   PayloadStatus,
-  getFinalizedExecutionBlockHash,
-  getSafeExecutionBlockHash,
 } from "@lodestar/fork-choice";
 import {DataAvailabilityStatus, isStatePostGloas} from "@lodestar/state-transition";
-import {isErrorAborted, toRootHex} from "@lodestar/utils";
+import {toRootHex} from "@lodestar/utils";
 import {ExecutionPayloadStatus} from "../../execution/index.js";
 import {isQueueErrorAborted} from "../../util/queue/index.js";
 import {BeaconChain} from "../chain.js";
@@ -321,20 +319,8 @@ export async function importExecutionPayload(
   }
 
   // 7. Queue notifyForkchoiceUpdate to engine api
-  if (
-    !this.opts.disableImportExecutionFcU &&
-    blockRootHex === head.blockRoot &&
-    head.payloadStatus === PayloadStatus.FULL
-  ) {
-    const safeBlockHash = getSafeExecutionBlockHash(this.forkChoice, this.logger);
-    const finalizedBlockHash = getFinalizedExecutionBlockHash(this.forkChoice);
-    this.executionEngine
-      .notifyForkchoiceUpdate(fork, blockRootHex, blockHashHex, safeBlockHash, finalizedBlockHash)
-      .catch((e) => {
-        if (!isErrorAborted(e) && !isQueueErrorAborted(e)) {
-          this.logger.error("Error pushing notifyForkchoiceUpdate()", {blockHashHex, finalizedBlockHash}, e);
-        }
-      });
+  if (blockRootHex === head.blockRoot && head.payloadStatus === PayloadStatus.FULL) {
+    this.notifyHeadToExecutionEngine(head, {fromRangeSync: opts.fromRangeSync});
   }
 
   // 8. Record metrics for payload envelope and column sources

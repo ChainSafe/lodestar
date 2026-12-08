@@ -1,11 +1,14 @@
 import {CheckpointWithHex, ForkChoice, encodeForkChoiceSnapshot} from "@lodestar/fork-choice";
 import {ACTIVE_PRESET, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {IBeaconStateView, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {Epoch, RootHex} from "@lodestar/types";
 import {Logger, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../../metrics/index.js";
+import {AllocSource, BufferPool} from "../../util/bufferPool.js";
 import {MAX_EPOCH_TO_PROCESS} from "../regen/regen.js";
+import {serializeState} from "../serializeState.js";
 import {CheckpointStateCache} from "../stateCache/types.js";
-import {ForkChoiceSnapshotMeta, ForkChoiceSnapshotStore, SeedStateRef} from "./snapshotStore.js";
+import {ForkChoiceSnapshotMeta, ForkChoiceSnapshotStore, SeedStateRef, hashSeedStateBytes} from "./snapshotStore.js";
 
 export enum PersistForkChoiceReason {
   shutdown = "shutdown",
@@ -24,6 +27,7 @@ type ForkChoicePersisterModules = {
   store: ForkChoiceSnapshotStore;
   checkpointStateCache: CheckpointStateCache;
   genesisValidatorsRoot: Uint8Array;
+  bufferPool: BufferPool | null;
   logger: Logger;
   metrics: Metrics | null;
 };
@@ -43,8 +47,9 @@ export class ForkChoicePersister {
   /**
    * Capture and write a snapshot. `awaitDurable` must resolve true once every block and payload imported so far is in
    * the hot DB; it runs after the capture, so the snapshot never references data that is not on disk. Returns the
-   * finalized checkpoint of the written snapshot, or null when the write was skipped, either because another write is
-   * running and `skipIfBusy` is set, the imported data could not be made durable, or the clock is before genesis.
+   * finalized checkpoint of the written snapshot, or null when the write was skipped: another write is running and
+   * `skipIfBusy` is set, the imported data could not be made durable, the clock is before genesis, or the head is too
+   * far from finality and no checkpoint state is cached to seed the next start.
    */
   async persist(
     forkChoice: ForkChoice,
@@ -75,6 +80,11 @@ export class ForkChoicePersister {
     // Capture fork choice and pick the seed state synchronously, so both belong to the same view
     const snapshot = forkChoice.captureSnapshot();
     const seed = this.selectSeedState(forkChoice);
+    if (seed === null) {
+      // The next start could not rebuild the head state, keep the snapshots already on disk
+      logger.debug("Skipped persisting fork choice without a seed state", {reason, slot: snapshot.currentSlot});
+      return null;
+    }
     if (!(await awaitDurable())) return null;
     const timer = metrics?.forkChoiceSnapshot.writeDuration.startTimer({reason});
 
@@ -88,15 +98,28 @@ export class ForkChoicePersister {
     const generation = this.generation + 1;
     const snapshotBytes = encodeForkChoiceSnapshot(snapshot);
 
-    if (seed !== null && !this.seedStates.some((s) => s?.epoch === seed.ref.epoch && s.root === seed.ref.root)) {
-      await store.writeSeedState(seed.ref, seed.serialize());
+    let seedState: SeedStateRef | null = null;
+    if (seed !== undefined) {
+      const written = this.seedStates.find((s) => s?.epoch === seed.epoch && s.root === seed.root);
+      seedState =
+        written && (await store.hasSeedState(written))
+          ? written
+          : await serializeState(
+              seed.state,
+              AllocSource.FORK_CHOICE_SEED_STATE,
+              async (bytes) => {
+                await store.writeSeedState(seed, bytes);
+                return {epoch: seed.epoch, root: seed.root, bytesHash: hashSeedStateBytes(bytes)};
+              },
+              this.modules.bufferPool
+            );
     }
     const meta: ForkChoiceSnapshotMeta = {
       generation,
       createdAtSlot: snapshot.currentSlot,
       genesisValidatorsRoot: toRootHex(this.modules.genesisValidatorsRoot),
       preset: ACTIVE_PRESET,
-      seedState: seed?.ref ?? null,
+      seedState,
     };
     const size = await store.write(meta, snapshotBytes);
     // Only once written, so a failed write is retried into the same slot instead of overwriting the newest one
@@ -112,26 +135,26 @@ export class ForkChoicePersister {
       slot: snapshot.currentSlot,
       nodes: snapshot.nodes.length,
       sizeBytes: size,
-      seedEpoch: seed?.ref.epoch ?? null,
+      seedEpoch: seedState?.epoch ?? null,
     });
     return snapshot.finalized;
   }
 
-  /** The newest in-memory checkpoint state on the head chain, when the head is too far from finality to regen */
-  private selectSeedState(forkChoice: ForkChoice): {ref: SeedStateRef; serialize: () => Uint8Array} | null {
+  /**
+   * The newest in-memory checkpoint state on the head chain when the head is too far from finality to replay from
+   * there: undefined when not needed, null when needed but none is cached
+   */
+  private selectSeedState(
+    forkChoice: ForkChoice
+  ): {epoch: Epoch; root: RootHex; state: IBeaconStateView} | null | undefined {
     const head = forkChoice.getHead();
-    const finalizedSlot = computeStartSlotAtEpoch(forkChoice.getFinalizedCheckpoint().epoch);
-    if (head.slot - finalizedSlot <= SEED_STATE_MIN_SLOTS_FROM_FINALIZED) return null;
-
     const finalizedEpoch = forkChoice.getFinalizedCheckpoint().epoch;
+    if (head.slot - computeStartSlotAtEpoch(finalizedEpoch) <= SEED_STATE_MIN_SLOTS_FROM_FINALIZED) return undefined;
+
     for (let epoch = computeEpochAtSlot(head.slot); epoch > finalizedEpoch; epoch--) {
       const checkpointBlock = forkChoice.getAncestor(head.blockRoot, computeStartSlotAtEpoch(epoch));
       const state = this.modules.checkpointStateCache.get({rootHex: checkpointBlock.blockRoot, epoch});
-      if (state === null) continue;
-      return {
-        ref: {epoch, root: checkpointBlock.blockRoot, stateRoot: toRootHex(state.hashTreeRoot())},
-        serialize: () => state.serialize(),
-      };
+      if (state !== null) return {epoch, root: checkpointBlock.blockRoot, state};
     }
     return null;
   }

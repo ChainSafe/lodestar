@@ -199,9 +199,11 @@ export class StateRegenerator implements IStateRegeneratorInternal {
     for (const [i, protoBlock] of protoBlocksAsc.entries()) {
       replaySlots[i] = protoBlock.slot;
       const blockInput = this.modules.seenBlockInputCache.get(protoBlock.blockRoot);
+      const root = fromHex(protoBlock.blockRoot);
+      // Finalized blocks are archived before fork choice prunes them
       blockPromises[i] = blockInput?.hasBlock()
         ? Promise.resolve(blockInput.getBlock())
-        : this.modules.db.block.get(fromHex(protoBlock.blockRoot));
+        : this.modules.db.block.get(root).then((block) => block ?? this.modules.db.blockArchive.getByRoot(root));
     }
 
     const logCtx = {stateRoot, caller, replaySlots: replaySlots.join(",")};

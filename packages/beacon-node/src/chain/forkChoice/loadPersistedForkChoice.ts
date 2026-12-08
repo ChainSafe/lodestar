@@ -5,6 +5,7 @@ import {
   ForkChoiceOpts,
   ForkChoiceSnapshot,
   ForkChoiceStore,
+  IForkChoice,
   PayloadStatus,
   ProtoBlock,
   UpdateHeadOpt,
@@ -23,7 +24,7 @@ import {IBeaconDb} from "../../db/index.js";
 import {Metrics} from "../../metrics/index.js";
 import {PERSIST_TEMP_STATE_EVERY_EPOCHS} from "../archiveStore/strategies/frequencyStateArchiveStrategy.js";
 import {MAX_EPOCH_TO_PROCESS} from "../regen/regen.js";
-import {ForkChoiceSnapshotMeta, ForkChoiceSnapshotStore} from "./snapshotStore.js";
+import {ForkChoiceSnapshotMeta, ForkChoiceSnapshotStore, hashSeedStateBytes} from "./snapshotStore.js";
 
 /**
  * A persisted fork choice validated against the DB, with the state of its head already rebuilt, so the chain starts
@@ -169,8 +170,8 @@ async function validateSnapshot(
   }
   const head = dryRun.getHead();
 
-  // Unfinalized blocks and payloads must still be in the hot DB. Older nodes, kept when the snapshot was taken between
-  // archiving and pruning, may only be in the archive, and the head state replay does not use them.
+  // Unfinalized blocks and payloads must still be stored. Nodes up to the finalized block are skipped, the head state
+  // replay starts above them.
   const finalizedBlockSlot = snapshot.nodes.find((node) => node.blockRoot === finalized.rootHex)?.slot ?? 0;
   for (const node of snapshot.nodes) {
     // A late payload variant left behind by pruning references an orphan whose data is already deleted
@@ -178,6 +179,9 @@ async function validateSnapshot(
     if (node.slot <= finalizedBlockSlot || isPrunedPayloadVariant) continue;
     const root = fromHex(node.blockRoot);
     if (!(await db.block.has(root))) {
+      // A crash between migrating newly finalized blocks to the archive and persisting the pruned fork choice leaves
+      // canonical nodes whose block and payload are only in the archive
+      if ((await db.blockArchive.getSlotByRoot(root)) !== null) continue;
       throw new RestoreRejected(ForkChoiceRestoreResult.missingBlock, {slot: node.slot, root: node.blockRoot});
     }
     if (
@@ -209,14 +213,15 @@ async function validateSnapshot(
     } catch {
       throw new RestoreRejected(ForkChoiceRestoreResult.noSeedState, {seedEpoch: seed.epoch});
     }
+    // Checked before loading, which adds the state's validators to the shared pubkey cache
+    if (hashSeedStateBytes(seedBytes) !== seed.bytesHash) {
+      throw new RestoreRejected(ForkChoiceRestoreResult.seedStateMismatch, {seedEpoch: seed.epoch});
+    }
     // Shares validators with the anchor state, and adds validators deposited since to the shared pubkey cache
     const seedState = anchorState.loadOtherState(seedBytes, undefined, {
       preloadValidatorsAndBalances: true,
       skipSyncPubkeys: false,
     });
-    if (toRootHex(seedState.hashTreeRoot()) !== seed.stateRoot) {
-      throw new RestoreRejected(ForkChoiceRestoreResult.seedStateMismatch, {seedEpoch: seed.epoch});
-    }
     base = {state: seedState, root: seed.root, isAnchor: false};
   } else {
     if (head.slot - computeStartSlotAtEpoch(finalized.epoch) > maxSlotsToReplay) {
@@ -250,7 +255,7 @@ async function validateSnapshot(
  * with fast confirmation paused since it would recompute the head on every slot of the downtime. Sync pauses it again
  * while not synced.
  */
-export function advanceRestoredForkChoice(forkChoice: ForkChoice, slot: Slot): void {
+export function advanceRestoredForkChoice(forkChoice: IForkChoice, slot: Slot): void {
   forkChoice.pauseFastConfirmation();
   try {
     forkChoice.updateTime(slot);
@@ -260,7 +265,7 @@ export function advanceRestoredForkChoice(forkChoice: ForkChoice, slot: Slot): v
   forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead});
 }
 
-/** Replay the hot DB blocks between the base checkpoint state and the head */
+/** Replay the stored blocks between the base checkpoint state and the head */
 async function replayToHeadState(
   db: IBeaconDb,
   forkChoice: ForkChoice,
@@ -278,7 +283,8 @@ async function replayToHeadState(
 
   let state = base.state;
   for (const [i, rootHex] of roots.reverse().entries()) {
-    const block = await db.block.get(fromHex(rootHex));
+    const root = fromHex(rootHex);
+    const block = (await db.block.get(root)) ?? (await db.blockArchive.getByRoot(root));
     if (block === null) throw new RestoreRejected(ForkChoiceRestoreResult.missingBlock, {root: rootHex});
     state = transitionReplayedBlock(state, block, i === 0);
   }

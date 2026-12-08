@@ -7,7 +7,7 @@ import {IBeaconDb} from "../../../db/index.js";
 import {Metrics} from "../../../metrics/metrics.js";
 import {AllocSource, BufferPool} from "../../../util/bufferPool.js";
 import {getStateSlotFromBytes} from "../../../util/multifork.js";
-import {IStateRegenerator} from "../../regen/interface.js";
+import {IStateRegenerator, RegenCaller} from "../../regen/interface.js";
 import {serializeState} from "../../serializeState.js";
 import {StateArchiveStrategy, StatesArchiveOpts} from "../interface.js";
 
@@ -108,13 +108,13 @@ export class FrequencyStateArchiveStrategy implements StateArchiveStrategy {
     // starting from Mar 2024, the finalized state could be from disk or in memory
     let timer = metrics?.processFinalizedCheckpoint.frequencyStateArchive.startTimer();
     const finalizedHex = {epoch: finalized.epoch, rootHex: finalized.rootHex};
-    const finalizedStateOrBytes = await this.regen.getCheckpointStateOrBytes(finalizedHex);
+    // Not cached when the node started from a persisted fork choice, which only builds the states its head needs
+    const finalizedStateOrBytes =
+      (await this.regen.getCheckpointStateOrBytes(finalizedHex)) ??
+      (await this.regen.regenCheckpointState(finalizedHex, RegenCaller.onForkChoiceFinalized));
     timer?.({step: FrequencyStateArchiveStep.GetFinalizedState});
 
     const {rootHex} = finalized;
-    if (!finalizedStateOrBytes) {
-      throw Error(`No state in cache for finalized checkpoint state epoch #${finalized.epoch} root ${rootHex}`);
-    }
     if (finalizedStateOrBytes instanceof Uint8Array) {
       const slot = getStateSlotFromBytes(finalizedStateOrBytes);
       timer = metrics?.processFinalizedCheckpoint.frequencyStateArchive.startTimer();

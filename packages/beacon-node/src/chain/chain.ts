@@ -7,6 +7,7 @@ import {
   AncestorStatus,
   CheckpointWithHex,
   EpochDifference,
+  ExecutionStatus,
   ForkChoice,
   ForkChoiceError,
   ForkChoiceErrorCode,
@@ -81,6 +82,7 @@ import {IBeaconDb} from "../db/index.js";
 import {decodeArchivedEnvelope} from "../db/repositories/index.js";
 import {BuilderApiClient, BuilderApiClientOpts} from "../execution/builder/apiClient.js";
 import {BuilderStatus} from "../execution/builder/http.js";
+import {isTooDeepReorgError} from "../execution/engine/jsonRpcHttpClient.js";
 import {IExecutionBuilder, IExecutionEngine} from "../execution/index.js";
 import {Metrics} from "../metrics/index.js";
 import {computeNodeIdFromPrivateKey} from "../network/subnets/interface.js";
@@ -91,6 +93,7 @@ import {callInNextEventLoop} from "../util/eventLoop.js";
 import {ReconstructMissPolicy, isRebuildMiss, reconstructExecutionPayloadEnvelopes} from "../util/execution.js";
 import {ensureDir, writeIfNotExist} from "../util/file.js";
 import {isOptimisticBlock} from "../util/forkChoice.js";
+import {isQueueErrorAborted} from "../util/queue/index.js";
 import {JobItemQueue} from "../util/queue/itemQueue.js";
 import {SerializedCache} from "../util/serializedCache.js";
 import {getSlotFromSignedBeaconBlockSerialized} from "../util/sszBytes.js";
@@ -110,7 +113,7 @@ import {BuilderCircuitBreaker} from "./builderCircuitBreaker.js";
 import {ColumnReconstructionTracker, RECONSTRUCTED_COLUMNS_WAIT_BPS} from "./ColumnReconstructionTracker.js";
 import {ChainEvent, ChainEventEmitter, ReorgEventData} from "./emitter.js";
 import {ForkchoiceCaller, initializeForkChoice, initializeForkChoiceFromSnapshot} from "./forkChoice/index.js";
-import {RestoredForkChoice} from "./forkChoice/loadPersistedForkChoice.js";
+import {RestoredForkChoice, advanceRestoredForkChoice} from "./forkChoice/loadPersistedForkChoice.js";
 import {ForkChoicePersister, PersistForkChoiceReason} from "./forkChoice/persistForkChoice.js";
 import {ForkChoiceSnapshotStore} from "./forkChoice/snapshotStore.js";
 import {ForkChoiceExecutionEngine} from "./forkChoiceExecutionEngine.js";
@@ -226,10 +229,10 @@ export class BeaconChain implements IBeaconChain {
   readonly unfinalizedPayloadEnvelopeWrites: JobItemQueue<[PayloadEnvelopeInput], void>;
   hotDbWritePoisoned = false;
   /** Head epoch of the last forkchoiceUpdated sent while catching up through range sync */
-  lastCatchUpFcuEpoch: Epoch | null = null;
+  private lastCatchUpFcuEpoch: Epoch | null = null;
   private readonly forkChoicePersister: ForkChoicePersister;
-  /** Finalized checkpoint of the restored fork choice, null when started from the anchor state */
-  private readonly restoredFinalized: CheckpointWithHex | null;
+  private readonly isForkChoiceRestored: boolean;
+  private readonly finalizedEpochBeforeInit: Epoch;
 
   // Ops pool
   readonly attestationPool: AttestationPool;
@@ -504,11 +507,14 @@ export class BeaconChain implements IBeaconChain {
           metrics,
           logger
         );
-    this.restoredFinalized = restoredForkChoice?.snapshot.finalized ?? null;
+    this.isForkChoiceRestored = restoredForkChoice != null;
+    this.finalizedEpochBeforeInit =
+      restoredForkChoice?.snapshot.finalized.epoch ?? forkChoice.getFinalizedCheckpoint().epoch;
     this.forkChoicePersister = new ForkChoicePersister({
       store: new ForkChoiceSnapshotStore(dataDir),
       checkpointStateCache,
       genesisValidatorsRoot: anchorState.genesisValidatorsRoot,
+      bufferPool: this.bufferPool,
       logger,
       metrics,
     });
@@ -566,17 +572,24 @@ export class BeaconChain implements IBeaconChain {
       logger,
     });
 
-    const anchorBlockSlot = anchorState.latestBlockHeader.slot;
-    const anchorBlockFork = config.getForkName(anchorBlockSlot);
-    // A pre-Gloas anchor in a state upgraded to Gloas carried its own payload, no envelope follows it
-    if (isStatePostGloas(anchorState) && anchorBlockSlot > 0 && isForkPostGloas(anchorBlockFork)) {
-      const anchorBid = anchorState.latestExecutionPayloadBid;
+    // The payload envelope of the start block may still arrive, by gossip only once its input exists
+    const startState = restoredForkChoice?.headState ?? anchorState;
+    const startBlockRoot = restoredForkChoice?.head.blockRoot ?? toRootHex(checkpoint.root);
+    const startBlockSlot = startState.latestBlockHeader.slot;
+    const startBlockFork = config.getForkName(startBlockSlot);
+    // A pre-Gloas block in a state upgraded to Gloas carried its own payload, no envelope follows it
+    if (
+      isStatePostGloas(startState) &&
+      startBlockSlot > 0 &&
+      isForkPostGloas(startBlockFork) &&
+      !forkChoice.hasPayloadHexUnsafe(startBlockRoot)
+    ) {
       this.seenPayloadEnvelopeInputCache.addFromBid({
-        blockRootHex: toRootHex(checkpoint.root),
-        slot: anchorBlockSlot,
-        forkName: anchorBlockFork,
-        proposerIndex: anchorState.latestBlockHeader.proposerIndex,
-        bid: anchorBid,
+        blockRootHex: startBlockRoot,
+        slot: startBlockSlot,
+        forkName: startBlockFork,
+        proposerIndex: startState.latestBlockHeader.proposerIndex,
+        bid: startState.latestExecutionPayloadBid,
         sampledColumns: this.custodyConfig.sampledColumns,
         custodyColumns: this.custodyConfig.custodyColumns,
         seenTimestampSec: Date.now() / 1000,
@@ -653,12 +666,25 @@ export class BeaconChain implements IBeaconChain {
   }
 
   async init(): Promise<void> {
-    await this.archiveStore.init();
+    if (this.isForkChoiceRestored && this.clock.currentSlot > this.forkChoice.getTime()) {
+      // Restoring may have taken slots. Catch up before any await, so no block of those slots fails as a future block.
+      advanceRestoredForkChoice(this.forkChoice, this.clock.currentSlot);
+    }
     await this.regen.init();
-    if (this.restoredFinalized !== null) {
-      // Finality reached while advancing the restored fork choice was emitted before the archive store listened
-      const finalized = this.forkChoice.getFinalizedCheckpoint();
-      if (finalized.epoch > this.restoredFinalized.epoch) this.emitter.emit(ChainEvent.forkChoiceFinalized, finalized);
+    // The restore only built the states of its base and head, and the head may have moved since. Regenerate it before
+    // the archive store listens, archiving prunes the fork choice below the new finalized block, which cuts the replay
+    // off from its base state.
+    const head = this.forkChoice.getHead();
+    if (this.regen.getClosestHeadState(head) === null) {
+      this.regen.updateHeadState(head, await this.regen.getState(head.stateRoot, RegenCaller.restoreForkChoice));
+    }
+    await this.archiveStore.init();
+    const finalized = this.forkChoice.getFinalizedCheckpoint();
+    if (finalized.epoch > this.finalizedEpochBeforeInit) {
+      // Reached before the archive store listened
+      this.emitter.emit(ChainEvent.forkChoiceFinalized, finalized);
+    }
+    if (this.isForkChoiceRestored) {
       // Point the EL at the restored head right away instead of waiting for the next imported block
       this.notifyHeadToExecutionEngine(this.forkChoice.getHead());
     }
@@ -729,7 +755,6 @@ export class BeaconChain implements IBeaconChain {
     // The clock still ticks and can move finality, so archive the finalized state the snapshot refers to.
     // The next start anchors on it, sparing a replay from an older archived state.
     const finalized = await this.persistForkChoice(PersistForkChoiceReason.shutdown);
-    // The state may no longer be cached, e.g. restored from a seed state, the next start then replays from the archive
     await this.archiveStore.persistToDisk(finalized ?? undefined).catch((e) => {
       this.logger.warn("Error archiving the finalized state on shutdown", {epoch: finalized?.epoch}, e as Error);
     });
@@ -737,10 +762,28 @@ export class BeaconChain implements IBeaconChain {
     await this.proposerPreferencesPool.toPersisted(this.db);
   }
 
-  /** Point the EL at the head without waiting for the next imported block */
-  private notifyHeadToExecutionEngine(head: ProtoBlock): void {
+  /**
+   * Send forkchoiceUpdated for the head. Catching up through range sync, an EL that already validated the head does
+   * not need each intermediate head and may be further ahead, e.g. after a restart without a persisted fork choice.
+   * Rewinding it on every block is wasted work or refused, so at most one is sent per head epoch until the head is
+   * within an epoch of the clock, unless finality moved.
+   */
+  notifyHeadToExecutionEngine(
+    head: ProtoBlock,
+    {fromRangeSync = false, finalizedAdvanced = false}: {fromRangeSync?: boolean; finalizedAdvanced?: boolean} = {}
+  ): void {
+    // Pre BELLATRIX_EPOCH blocks have no payload and pre TTD payloads a zero hash, the EL errors on both
     const headBlockHash = head.executionPayloadBlockHash;
     if (this.opts.disableImportExecutionFcU || headBlockHash === null || headBlockHash === ZERO_HASH_HEX) return;
+
+    const headEpoch = computeEpochAtSlot(head.slot);
+    const isCatchingUp =
+      fromRangeSync &&
+      this.clock.currentSlot - head.slot > SLOTS_PER_EPOCH &&
+      head.executionStatus === ExecutionStatus.Valid;
+    if (isCatchingUp && !finalizedAdvanced && this.lastCatchUpFcuEpoch === headEpoch) return;
+    this.lastCatchUpFcuEpoch = isCatchingUp ? headEpoch : null;
+
     const finalizedBlockHash = getFinalizedExecutionBlockHash(this.forkChoice);
     this.executionEngine
       .notifyForkchoiceUpdate(
@@ -751,7 +794,12 @@ export class BeaconChain implements IBeaconChain {
         finalizedBlockHash
       )
       .catch((e) => {
-        this.logger.warn("Error notifying the head to the execution engine", {headBlockHash}, e as Error);
+        if (isTooDeepReorgError(e)) {
+          // A policy refusal by the EL, the head is still valid
+          this.logger.warn("Execution engine refused a deep reorg", {headBlockHash, finalizedBlockHash}, e);
+        } else if (!isErrorAborted(e) && !isQueueErrorAborted(e)) {
+          this.logger.error("Error pushing notifyForkchoiceUpdate()", {headBlockHash, finalizedBlockHash}, e);
+        }
       });
   }
 
@@ -2139,10 +2187,7 @@ export class BeaconChain implements IBeaconChain {
     this.beaconProposerCache.prune(epoch);
 
     // Range sync sends one fcU per head epoch while catching up, the blocks after it in that epoch reach the EL here
-    if (this.lastCatchUpFcuEpoch !== null) {
-      this.lastCatchUpFcuEpoch = null;
-      this.notifyHeadToExecutionEngine(this.forkChoice.getHead());
-    }
+    if (this.lastCatchUpFcuEpoch !== null) this.notifyHeadToExecutionEngine(this.forkChoice.getHead());
 
     // Finalization persists fork choice on its own, without it the crash window would grow with non-finality
     const finalizedEpoch = this.forkChoice.getFinalizedCheckpoint().epoch;
