@@ -65,12 +65,13 @@ const Source = struct {
     }
 };
 
-sources: std.AutoHashMapUnmanaged(types.Address, Source),
+sources: std.array_hash_map.Auto(types.Address, Source),
 global: [stage_count]Bucket = @splat(.{}),
 challenge_shares: [@typeInfo(ChallengeShare).@"enum".field_names.len]Bucket = @splat(.{}),
 
 pub fn init(allocator: std.mem.Allocator) std.mem.Allocator.Error!Admission {
-    var sources: std.AutoHashMapUnmanaged(types.Address, Source) = .empty;
+    var sources: std.array_hash_map.Auto(types.Address, Source) = .empty;
+    errdefer sources.deinit(allocator);
     try sources.ensureTotalCapacity(allocator, source_capacity);
     return .{ .sources = sources };
 }
@@ -125,18 +126,11 @@ fn findSource(self: *Admission, address: *const types.Address, now_ms: u64) ?*So
     }
     if (self.sources.getPtr(group)) |source| return source;
     if (self.sources.count() == source_capacity) {
-        var iterator = self.sources.iterator();
-        var reusable: ?types.Address = null;
-        while (iterator.next()) |entry| {
-            if (entry.value_ptr.reusable(now_ms)) {
-                reusable = entry.key_ptr.*;
-                break;
-            }
-        }
         // Replacing only replenished entries prevents source churn from refunding credit.
-        const old = reusable orelse return null;
-        const removed = self.sources.remove(old);
-        std.debug.assert(removed);
+        const reusable = for (self.sources.values(), 0..) |*source, index| {
+            if (source.reusable(now_ms)) break index;
+        } else return null;
+        self.sources.swapRemoveAt(reusable);
     }
     self.sources.putAssumeCapacityNoClobber(group, .{});
     return self.sources.getPtr(group).?;
