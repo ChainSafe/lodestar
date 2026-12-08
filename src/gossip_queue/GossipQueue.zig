@@ -97,6 +97,8 @@ pub const MessageCell = struct {
     wait_for: ?WaitFor = null,
     /// Snappy-decompressed SSZ encoding of the gossip message.
     ssz_bytes: []const u8 = &.{},
+    /// Attestation subnet of the topic the message arrived on.
+    subnet: ?u8 = null,
     kind: Kind = .beacon_block,
     metadata: metadata_mod.Metadata = .{},
     check_notification: u64 = 0,
@@ -207,6 +209,8 @@ pub const GossipMessage = struct {
     ssz_bytes: []const u8,
     /// A verdict at or after this time is dropped. Never earlier than a prior message's deadline.
     deadline_ms: u64,
+    /// Attestation subnet of the topic, for native validation of `beacon_attestation`.
+    subnet: ?u8 = null,
 };
 pub const ClockSnapshot = struct {
     now_ms: u64,
@@ -291,6 +295,7 @@ pub fn enqueue(self: *GossipQueue, message: GossipMessage, clock: ClockSnapshot)
         .deadline = message.deadline_ms,
         .admitted_ms = clock.now_ms,
         .source_charge = cost,
+        .subnet = message.subnet,
     };
     const row = self.sources.getOrPutAssumeCapacity(message.peer);
     if (!row.found_existing) row.value_ptr.* = .{};
@@ -377,16 +382,19 @@ fn freed(self: *GossipQueue, index: u32) void {
     if (cell.generation == std.math.maxInt(u48)) self.queue(cell.kind, .free).remove(self.cells, index);
 }
 /// Work an exchange can take now: dependency checks, and executable urgent and ordinary jobs.
-pub const Work = struct { checks: bool = false, urgent: bool = false, ordinary: bool = false };
+/// With native attestation validation, `attestations` reports those apart from `ordinary`.
+pub const Work = struct { checks: bool = false, urgent: bool = false, ordinary: bool = false, attestations: bool = false };
 /// O(kinds).
-pub fn readiness(self: *const GossipQueue) Work {
+pub fn readiness(self: *const GossipQueue, lane: Lane) Work {
     var result: Work = .{};
     if (self.closed) return result;
     for (policy.priority) |kind| {
         if (self.queueValue(kind, .needs_check).len > 0) result.checks = true;
         const index = self.nextKind(kind);
         if (index == none or !self.executable(&self.cells[index])) continue;
-        if (policy.urgent(kind)) result.urgent = true else result.ordinary = true;
+        if (lane == .except_attestations and kind == .beacon_attestation) {
+            result.attestations = true;
+        } else if (policy.urgent(kind)) result.urgent = true else result.ordinary = true;
     }
     return result;
 }
@@ -481,8 +489,17 @@ pub fn close(self: *GossipQueue) void {
         if (cell.state != .copying) self.retire(self.token(@intCast(i)));
     }
 }
+/// Which kinds a claim may take. Native attestation validation claims `attestations` while the
+/// host claims everything else.
+pub const Lane = enum { all, except_attestations, attestations };
 /// One claim's bounds; `ordinary` admits ordinary kinds besides the urgent ones.
-pub const Claim = struct { items: usize = batch_max, bytes: usize = batch_bytes, ordinary: bool = true };
+pub const Claim = struct {
+    items: usize = batch_max,
+    bytes: usize = batch_bytes,
+    ordinary: bool = true,
+    lane: Lane = .all,
+    jobs: usize = batch_max,
+};
 /// Whether the kind's execution limits admit `cell`.
 fn executable(self: *const GossipQueue, cell: *const MessageCell) bool {
     const execution = &self.execution;
@@ -507,8 +524,13 @@ pub fn claimDemand(self: *GossipQueue, now: u64, demand: Claim) Batch {
     var work: usize = 0;
     for (policy.priority) |kind| {
         if (!demand.ordinary and !policy.urgent(kind)) continue;
+        switch (demand.lane) {
+            .all => {},
+            .except_attestations => if (kind == .beacon_attestation) continue,
+            .attestations => if (kind != .beacon_attestation) continue,
+        }
         for (0..batch_max) |_| {
-            if (batch.len >= @min(batch_max, demand.items) or work == batch_max) return batch;
+            if (batch.len >= @min(batch_max, demand.items) or work == batch_max or batch.job_count == demand.jobs) return batch;
             const index = self.nextKind(kind);
             if (index == none) break;
             const cell = &self.cells[index];

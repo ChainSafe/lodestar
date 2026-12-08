@@ -1,3 +1,5 @@
+import type {NativeAttestationResults} from "./gossip-validation.js";
+
 export const gossipDependencyDecision: Readonly<{ready: 0; awaitBlock: 1; awaitPayload: 2; fatalPeer: 3}>;
 export type GossipDependencyDecision = (typeof gossipDependencyDecision)[keyof typeof gossipDependencyDecision];
 
@@ -17,6 +19,16 @@ export interface GossipDelivery {
   group: Uint8Array | null;
   data: Uint8Array;
   queueSeconds: number;
+}
+/** An attestation batch validated on the native lane. */
+export interface NativeValidatedBatch {
+  tokens: BigUint64Array;
+  receipts: string[];
+  messages: Uint8Array[];
+  slots: (number | null)[];
+  groups: (Uint8Array | null)[];
+  queueSeconds: Float64Array;
+  results: NativeAttestationResults;
 }
 export interface GossipWaitStats {
   current: number;
@@ -41,7 +53,9 @@ export const gossipQueues: {
     context: string,
     data: Uint8Array,
     currentSlot: number,
-    latestSlot: number
+    latestSlot: number,
+    /** The attestation subnet of the topic, or -1 to leave the message to the host's validation. */
+    subnet: number
   ): boolean;
   stats(id: number): {
     topics: Record<
@@ -59,12 +73,18 @@ export const gossipQueues: {
   };
   dump(id: number, kind: string): {context: string; data: Uint8Array}[];
   checks(id: number, slot: number): DependencyCheck[];
-  /** Apply one decision per claimed token and select the jobs eligible in this turn. */
+  /**
+   * Apply one decision per claimed token and select the jobs eligible in this turn. With native
+   * validation configured, ready attestation batches go to its workers instead; `latestSlot` and
+   * `earliestEpoch` bound their propagation range.
+   */
   drain(
     id: number,
     ready: boolean,
     tokens: BigUint64Array,
-    decisions: Uint8Array
+    decisions: Uint8Array,
+    latestSlot: number,
+    earliestEpoch: number
   ): {
     jobs: GossipDelivery[][];
     delay: number;
@@ -74,4 +94,11 @@ export const gossipQueues: {
   notify(id: number, root: Uint8Array): void;
   dropQueued(id: number): void;
   setPeerFatal(id: number, peer: string, fatal: boolean): void;
+  /**
+   * Validates `beacon_attestation` batches on `workers` native threads while a gossip validation
+   * snapshot is published. `onComplete` runs when batches are ready for `pollCompleted`.
+   */
+  configureNativeValidation(id: number, workers: number, onComplete: () => void): void;
+  /** Validated batches since the last call. The host completes every token. */
+  pollCompleted(id: number): NativeValidatedBatch[];
 };

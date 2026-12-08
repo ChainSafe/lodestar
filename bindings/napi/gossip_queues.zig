@@ -4,14 +4,71 @@ const std = @import("std");
 const js = @import("zapi:zapi").js;
 const napi = @import("zapi:zapi").napi;
 const GossipQueue = @import("gossip_queue");
+const WorkerPool = @import("gossip_validation").WorkerPool;
+const native_validation = @import("./gossip_validation_state.zig");
 const alloc = std.heap.c_allocator;
 const RegisteredQueue = struct {
     id: u32,
     owner: napi.c.napi_env,
     queue: GossipQueue,
     signalled: bool = false,
+    /// Native validation of `beacon_attestation`, when configured.
+    lane: ?*NativeLane = null,
     next: ?*RegisteredQueue,
 };
+
+/// Attestation batches claimed for native validation. The owner environment claims, submits and
+/// collects them; worker threads only touch the pool's slots.
+const NativeLane = struct {
+    pool: *WorkerPool = undefined,
+    tsfn: Tsfn = undefined,
+    /// Per pool slot, owner only: the claimed receipts and the message buffers the slot borrows.
+    claims: [WorkerPool.max_slots]Claimed = @splat(.{}),
+    /// Clock bounds of the propagation range at the last drain.
+    window: native_validation.Window = .{ .latest_slot = 0, .earliest_epoch = 0 },
+
+    const Claimed = struct {
+        count: usize = 0,
+        tokens: [GossipQueue.batch_max]GossipQueue.Token = undefined,
+        receipts: [GossipQueue.batch_max][]const u8 = undefined,
+        data: [GossipQueue.batch_max][]const u8 = undefined,
+        slots: [GossipQueue.batch_max]?u64 = undefined,
+        groups: [GossipQueue.batch_max]?GossipQueue.AttestationDataBytes = undefined,
+        queued_ms: [GossipQueue.batch_max]u64 = undefined,
+
+        fn release(self: *Claimed) void {
+            for (self.receipts[0..self.count], self.data[0..self.count]) |receipt, data| {
+                alloc.free(receipt);
+                alloc.free(data);
+            }
+            self.count = 0;
+        }
+    };
+
+    fn validate(_: *anyopaque, slot: *WorkerPool.Slot) void {
+        native_validation.validateQueued(slot);
+    }
+
+    fn notify(ctx: *anyopaque) void {
+        const self: *NativeLane = @ptrCast(@alignCast(ctx));
+        self.tsfn.call(&notify_data, .non_blocking) catch {};
+    }
+
+    /// Owner only, after the queue stopped claiming. Validates what was submitted first.
+    fn destroy(self: *NativeLane) void {
+        self.pool.destroy();
+        for (&self.claims) |*claimed| claimed.release();
+        self.tsfn.release(.abort) catch {};
+        alloc.destroy(self);
+    }
+};
+const Tsfn = napi.ThreadSafeFunction(NativeLane, u8);
+comptime {
+    std.debug.assert(WorkerPool.batch_max >= GossipQueue.batch_max);
+}
+var notify_data: u8 = 0;
+/// Marks a message whose topic had no attestation subnet; native validation leaves it to the host.
+const no_subnet = 255;
 var lock: std.Io.Mutex = .init;
 var head: ?*RegisteredQueue = null;
 var next_id: u32 = 0;
@@ -60,6 +117,7 @@ fn remove(target: *RegisteredQueue) void {
         const q = link.*.?;
         if (q == target) {
             link.* = q.next;
+            if (q.lane) |lane| lane.destroy();
             q.queue.deinit();
             alloc.destroy(q);
             count -= 1;
@@ -107,6 +165,7 @@ pub fn offer(
     data_arg: js.Uint8Array,
     slot_arg: js.Number,
     latest_arg: js.Number,
+    subnet_arg: js.Number,
 ) !js.Boolean {
     const id = try id_arg.toU32Exact();
     const kind = try parseKind(kind_arg);
@@ -120,6 +179,8 @@ pub fn offer(
     const bytes = try data_arg.toSlice();
     const slot = try slot_arg.toSafeInteger();
     const latest = try latest_arg.toSafeInteger();
+    const subnet_value = try subnet_arg.toI64();
+    const subnet: ?u8 = if (subnet_value >= 0 and subnet_value < 64) @intCast(subnet_value) else null;
     lock.lockUncancelable(js.io());
     defer lock.unlock(js.io());
     const q = lookup(id, false) catch return js.Boolean.from(false);
@@ -133,6 +194,7 @@ pub fn offer(
         .receipt = context,
         .ssz_bytes = bytes,
         .deadline_ms = now + 30_000,
+        .subnet = subnet,
     }, .{
         .now_ms = now,
         .current_slot = slot,
@@ -238,14 +300,73 @@ pub fn checks(id_arg: js.Number, slot_arg: js.Number) !js.Array {
 
 const Classification = struct { token: GossipQueue.Token, decision: GossipQueue.Decision };
 
-fn select(id: u32, ordinary: bool, decisions: []const Classification, result: *Selection) !void {
+/// Pool slots claimed in one drain, submitted after the queue lock is released.
+const NativeClaims = struct {
+    lane: ?*NativeLane = null,
+    slots: [WorkerPool.max_slots]u8 = undefined,
+    count: usize = 0,
+
+    fn submit(self: *const NativeClaims) void {
+        const lane = self.lane orelse return;
+        for (self.slots[0..self.count]) |index| lane.pool.submit(index);
+    }
+};
+
+/// Moves ready attestation batches into free pool slots. Their buffers move to the lane, and
+/// the cells stay delivered until the host completes their tokens.
+fn claimNative(queue: *GossipQueue, lane: *NativeLane, now: u64, claims: *NativeClaims) void {
+    claims.lane = lane;
+    while (lane.pool.freeSlots() > 0) {
+        var batch = queue.claimDemand(now, .{ .lane = .attestations, .jobs = 1, .bytes = 8 * 1024 * 1024 });
+        if (batch.len == 0) return;
+        const index = lane.pool.acquire().?;
+        const slot = &lane.pool.slots[index];
+        const claimed = &lane.claims[index];
+        for (batch.tokens[0..batch.len], 0..) |token, i| {
+            const cell = queue.get(token).?;
+            const buffers = queue.take(token);
+            claimed.tokens[i] = token;
+            claimed.receipts[i] = buffers.receipt;
+            claimed.data[i] = buffers.ssz_bytes;
+            claimed.slots[i] = cell.metadata.slot;
+            claimed.groups[i] = cell.metadata.group;
+            claimed.queued_ms[i] = now -| cell.queued_ms;
+            slot.messages[i] = buffers.ssz_bytes;
+            slot.subnets[i] = cell.subnet orelse no_subnet;
+        }
+        claimed.count = batch.len;
+        slot.count = batch.len;
+        slot.window = lane.window;
+        queue.finish(&batch);
+        claims.slots[claims.count] = index;
+        claims.count += 1;
+    }
+}
+
+fn select(
+    id: u32,
+    ordinary: bool,
+    decisions: []const Classification,
+    window: native_validation.Window,
+    result: *Selection,
+    claims: *NativeClaims,
+) !void {
     lock.lockUncancelable(js.io());
     defer lock.unlock(js.io());
-    const queue = &(try lookup(id, true)).queue;
+    const q = try lookup(id, true);
+    const queue = &q.queue;
     const now = nowMs();
     queue.expire(now);
     for (decisions) |item| _ = queue.classify(item.token, item.decision);
-    result.batch = queue.claimDemand(now, .{ .items = GossipQueue.batch_max, .bytes = 8 * 1024 * 1024, .ordinary = ordinary });
+    // Without a snapshot every native result would fall back, so the host validates directly.
+    const lane = if (q.lane != null and native_validation.ready()) q.lane else null;
+    // Native signature checks share the BLS pool, so the lane waits with the host's ordinary work.
+    if (lane) |l| {
+        l.window = window;
+        if (ordinary) claimNative(queue, l, now, claims);
+    }
+    const lane_kinds: GossipQueue.Lane = if (lane != null) .except_attestations else .all;
+    result.batch = queue.claimDemand(now, .{ .items = GossipQueue.batch_max, .bytes = 8 * 1024 * 1024, .ordinary = ordinary, .lane = lane_kinds });
     for (result.batch.tokens[0..result.batch.len], 0..) |token, i| {
         const c = queue.get(token).?;
         const buffers = queue.take(token);
@@ -259,13 +380,23 @@ fn select(id: u32, ordinary: bool, decisions: []const Classification, result: *S
         };
     }
     queue.finish(&result.batch);
-    const ready = queue.readiness();
-    result.blocked = !ordinary and ready.ordinary;
-    if (queue.pending() or ready.checks or ready.urgent or (ordinary and ready.ordinary)) {
+    const ready = queue.readiness(lane_kinds);
+    result.blocked = !ordinary and (ready.ordinary or (lane != null and ready.attestations));
+    const native_ready = if (lane) |l| ordinary and ready.attestations and l.pool.freeSlots() > 0 else false;
+    if (queue.pending() or ready.checks or ready.urgent or (ordinary and ready.ordinary) or native_ready) {
         result.delay = 0;
     } else if (queue.deadline()) |deadline| result.delay = @intCast(deadline -| now);
 }
-pub fn drain(id_arg: js.Number, ready_arg: js.Boolean, tokens_arg: js.BigUint64Array, decisions_arg: js.Uint8Array) !js.Value {
+/// `latest_slot` and `earliest_epoch` are the clock bounds of the attestation propagation range,
+/// used by native validation of the batches this drain claims.
+pub fn drain(
+    id_arg: js.Number,
+    ready_arg: js.Boolean,
+    tokens_arg: js.BigUint64Array,
+    decisions_arg: js.Uint8Array,
+    latest_slot_arg: js.Number,
+    earliest_epoch_arg: js.Number,
+) !js.Value {
     const id = try id_arg.toU32Exact();
     const tokens = try tokens_arg.toSlice();
     const decisions = try decisions_arg.toSlice();
@@ -275,8 +406,14 @@ pub fn drain(id_arg: js.Number, ready_arg: js.Boolean, tokens_arg: js.BigUint64A
         .token = .{ .index = @truncate(token), .generation = token >> 16 },
         .decision = std.enums.fromInt(GossipQueue.Decision, decision) orelse return error.InvalidGossipCheckDecision,
     };
+    const window: native_validation.Window = .{
+        .latest_slot = try latest_slot_arg.toU32Exact(),
+        .earliest_epoch = try earliest_epoch_arg.toU32Exact(),
+    };
     var selection: Selection = .{};
-    try select(id, try ready_arg.toBool(), batch[0..tokens.len], &selection);
+    var claims: NativeClaims = .{};
+    try select(id, try ready_arg.toBool(), batch[0..tokens.len], window, &selection, &claims);
+    claims.submit();
     defer selection.release();
     errdefer {
         lock.lockUncancelable(js.io());
@@ -437,4 +574,102 @@ pub fn stats(id_arg: js.Number) !js.Value {
     try out.setNamedProperty("topics", topics);
     try out.setNamedProperty("keyAgeMs", js_ages.val);
     return .{ .val = out };
+}
+
+/// Starts native validation of `beacon_attestation` on `workers` threads. `on_complete` runs on
+/// this environment when batches are ready for `pollCompleted`.
+pub fn configureNativeValidation(id_arg: js.Number, workers_arg: js.Number, on_complete: js.Value) !void {
+    const id = try id_arg.toU32Exact();
+    const workers = try workers_arg.toU32Exact();
+    const env = js.env();
+    lock.lockUncancelable(js.io());
+    defer lock.unlock(js.io());
+    const q = try lookup(id, true);
+    if (q.lane != null) return error.NativeValidationConfigured;
+
+    const lane = try alloc.create(NativeLane);
+    errdefer alloc.destroy(lane);
+    lane.* = .{};
+
+    lane.tsfn = try env.createThreadSafeFunction(
+        NativeLane,
+        u8,
+        on_complete.toValue(),
+        null,
+        try env.createStringUtf8("gossipNativeValidation"),
+        0,
+        1,
+        lane,
+        null,
+        null,
+    );
+    errdefer lane.tsfn.release(.abort) catch {};
+    // Pending completions must not keep the process alive.
+    try lane.tsfn.unref(env);
+
+    lane.pool = try WorkerPool.create(alloc, js.io(), workers, lane, NativeLane.validate, NativeLane.notify);
+    q.lane = lane;
+}
+
+/// Collects validated attestation batches: per batch the claimed tokens, receipts and messages,
+/// with the native results. The host completes every token.
+pub fn pollCompleted(id_arg: js.Number) !js.Array {
+    const id = try id_arg.toU32Exact();
+    const lane = blk: {
+        lock.lockUncancelable(js.io());
+        defer lock.unlock(js.io());
+        break :blk (try lookup(id, true)).lane orelse return error.NativeValidationNotConfigured;
+    };
+    var done: [WorkerPool.max_slots]u8 = undefined;
+    const n = lane.pool.collect(&done);
+    defer for (done[0..n]) |index| {
+        lane.claims[index].release();
+        lane.pool.release(index);
+    };
+    // Batches that never reach the host would hold their cells delivered forever.
+    errdefer {
+        lock.lockUncancelable(js.io());
+        defer lock.unlock(js.io());
+        if (lookup(id, true)) |q| {
+            for (done[0..n]) |index| {
+                const claimed = &lane.claims[index];
+                for (claimed.tokens[0..claimed.count]) |token| if (q.queue.get(token)) |_| q.queue.retire(token);
+            }
+        } else |_| {}
+    }
+    const env = js.env();
+    const out = try env.createArrayWithLength(n);
+    for (done[0..n], 0..) |index, b| {
+        const slot = &lane.pool.slots[index];
+        const claimed = &lane.claims[index];
+        try out.setElement(@intCast(b), try batchValue(env, slot, claimed));
+    }
+    return .{ .val = out };
+}
+
+fn batchValue(env: napi.Env, slot: *const WorkerPool.Slot, claimed: *const NativeLane.Claimed) !napi.Value {
+    const n = claimed.count;
+    const obj = try env.createObject();
+    const tokens = try js.BigUint64Array.alloc(n);
+    const receipts = try env.createArrayWithLength(n);
+    const messages = try env.createArrayWithLength(n);
+    const slots = try env.createArrayWithLength(n);
+    const groups = try env.createArrayWithLength(n);
+    const queue_seconds = try js.Float64Array.alloc(n);
+    for (0..n) |i| {
+        (try tokens.toSlice())[i] = (@as(u64, claimed.tokens[i].generation) << 16) | claimed.tokens[i].index;
+        try receipts.setElement(@intCast(i), try env.createStringUtf8(claimed.receipts[i]));
+        try messages.setElement(@intCast(i), try copyBytes(claimed.data[i]));
+        try slots.setElement(@intCast(i), if (claimed.slots[i]) |v| js.Number.from(v).val else try env.getNull());
+        try groups.setElement(@intCast(i), if (claimed.groups[i]) |*v| try copyBytes(v) else try env.getNull());
+        (try queue_seconds.toSlice())[i] = @as(f64, @floatFromInt(claimed.queued_ms[i])) / 1000;
+    }
+    try obj.setNamedProperty("tokens", tokens.val);
+    try obj.setNamedProperty("receipts", receipts);
+    try obj.setNamedProperty("messages", messages);
+    try obj.setNamedProperty("slots", slots);
+    try obj.setNamedProperty("groups", groups);
+    try obj.setNamedProperty("queueSeconds", queue_seconds.val);
+    try obj.setNamedProperty("results", try native_validation.resultsValue(env, slot.results[0..n], &slot.batch));
+    return obj;
 }

@@ -140,6 +140,7 @@ export function getGossipValidatorBatchFn(
             serializedData: messageInfo.msg.data,
             msgSlot: messageInfo.msgSlot,
             indexed: messageInfo.indexed,
+            nativeAttestation: messageInfo.nativeAttestation,
           },
           topic: messageInfo.topic,
           peerIdStr: messageInfo.propagationSource,

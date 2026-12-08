@@ -143,6 +143,7 @@ import {CPStateDatastore} from "./stateCache/datastore/types.js";
 import {FIFOBlockStateCache} from "./stateCache/fifoBlockStateCache.js";
 import {PersistentCheckpointStateCache} from "./stateCache/persistentCheckpointsCache.js";
 import {CheckpointStateCache} from "./stateCache/types.js";
+import {NativeAttestationValidator, NativeSeenAttesters} from "./validation/nativeAttestation.js";
 import {validateApiProposerSlashing} from "./validation/proposerSlashing.js";
 import {ValidatorMonitor} from "./validatorMonitor.js";
 
@@ -217,7 +218,8 @@ export class BeaconChain implements IBeaconChain {
   readonly deferredVoluntaryExitPool: DeferredVoluntaryExitPool;
 
   // Gossip seen cache
-  readonly seenAttesters = new SeenAttesters();
+  readonly seenAttesters: SeenAttesters;
+  readonly nativeAttestationValidator: NativeAttestationValidator | null = null;
   readonly seenAggregators = new SeenAggregators();
   readonly seenPayloadAttesters = new SeenPayloadAttesters();
   readonly seenAggregatedAttestations: SeenAggregatedAttestations;
@@ -322,6 +324,10 @@ export class BeaconChain implements IBeaconChain {
     }
   ) {
     this.opts = opts;
+    this.seenAttesters =
+      opts.nativeGossipValidation === "on" && opts.nativeStateTransition
+        ? new NativeSeenAttesters()
+        : new SeenAttesters();
     this.config = config;
     this.db = db;
     this.logger = logger;
@@ -587,6 +593,15 @@ export class BeaconChain implements IBeaconChain {
     emitter.addListener(ChainEvent.forkChoiceFinalized, this.onForkChoiceFinalized.bind(this));
     emitter.addListener(ChainEvent.forkChoiceJustified, this.onForkChoiceJustified.bind(this));
     emitter.addListener(ChainEvent.checkpoint, this.onCheckpoint.bind(this));
+
+    const nativeGossipValidation = opts.nativeGossipValidation ?? "off";
+    if (nativeGossipValidation !== "off") {
+      if (opts.nativeStateTransition) {
+        this.nativeAttestationValidator = new NativeAttestationValidator(this, nativeGossipValidation, logger, metrics);
+      } else {
+        logger.warn("Native gossip validation needs the native state transition; using the JS path");
+      }
+    }
   }
 
   async init(): Promise<void> {
@@ -595,6 +610,7 @@ export class BeaconChain implements IBeaconChain {
   }
 
   async close(): Promise<void> {
+    this.nativeAttestationValidator?.close();
     await this.archiveStore.close();
     await this.bls.close();
 

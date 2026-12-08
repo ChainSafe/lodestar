@@ -1,4 +1,10 @@
-import {ArchiveMode, DEFAULT_ARCHIVE_MODE, IBeaconNodeOptions, defaultOptions} from "@lodestar/beacon-node";
+import {
+  ArchiveMode,
+  DEFAULT_ARCHIVE_MODE,
+  IBeaconNodeOptions,
+  type NativeGossipValidationMode,
+  defaultOptions,
+} from "@lodestar/beacon-node";
 import {CliCommandOptions} from "@lodestar/utils";
 import {ensure0xPrefix} from "../../util/format.js";
 import {CircuitBreakerArgs} from "./builder.js";
@@ -37,6 +43,7 @@ export type ChainArgs = {
   "chain.nHistoricalStatesFileDataStore"?: boolean;
   "chain.nativeStateTransition"?: boolean;
   "chain.nativeForkChoice"?: boolean;
+  "chain.nativeGossipValidation"?: NativeGossipValidationMode;
   "chain.maxBlockStates"?: number;
   "chain.maxCPStateEpochsInMemory"?: number;
   "chain.maxCPStateEpochsOnDisk"?: number;
@@ -82,6 +89,7 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs): IBeaconNodeOpti
       args["chain.nHistoricalStatesFileDataStore"] ?? defaultOptions.chain.nHistoricalStatesFileDataStore,
     nativeStateTransition: args["chain.nativeStateTransition"] ?? defaultOptions.chain.nativeStateTransition,
     nativeForkChoice: args["chain.nativeForkChoice"] ?? defaultOptions.chain.nativeForkChoice,
+    nativeGossipValidation: args["chain.nativeGossipValidation"] ?? defaultOptions.chain.nativeGossipValidation,
     maxBlockStates: args["chain.maxBlockStates"] ?? defaultOptions.chain.maxBlockStates,
     maxCPStateEpochsInMemory: args["chain.maxCPStateEpochsInMemory"] ?? defaultOptions.chain.maxCPStateEpochsInMemory,
     maxCPStateEpochsOnDisk: args["chain.maxCPStateEpochsOnDisk"] ?? defaultOptions.chain.maxCPStateEpochsOnDisk,
@@ -334,6 +342,16 @@ Will double processing times. Use only for debugging purposes.",
     description: "Use native (Zig) fork choice instead of JS implementation",
     type: "boolean",
     default: defaultOptions.chain.nativeForkChoice,
+    group: "chain",
+  },
+
+  "chain.nativeGossipValidation": {
+    hidden: true,
+    description:
+      "Validate gossip attestations on native threads: `shadow` only compares with the JS verdicts, `on` uses the native ones",
+    type: "string",
+    choices: ["off", "shadow", "on"],
+    default: defaultOptions.chain.nativeGossipValidation,
     group: "chain",
   },
 

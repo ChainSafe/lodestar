@@ -1,9 +1,11 @@
+import {availableParallelism} from "node:os";
 import {TopicValidatorResult} from "@libp2p/gossipsub";
 import {routes} from "@lodestar/api";
 import {
   DependencyCheck,
   GossipDelivery,
   GossipDependencyDecision,
+  NativeValidatedBatch,
   gossipDependencyDecision,
   gossipQueues,
 } from "@lodestar/native/gossip-queues";
@@ -29,9 +31,11 @@ import {
   ReprocessRejectReason,
 } from "./index.js";
 import {GossipReceipt} from "./nativeIngress.js";
-import {PendingGossipsubMessage} from "./types.js";
+import {NativeAttestationRef, PendingGossipsubMessage} from "./types.js";
 
 const DRAIN_RETRY_MS = 250;
+/** Native attestation workers; signature batches run on the shared BLS pool. */
+const NATIVE_VALIDATION_WORKERS = Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2)));
 
 export class NativeGossipProcessor {
   private readonly topics: GossipTopicCache;
@@ -44,6 +48,7 @@ export class NativeGossipProcessor {
   private immediate?: NodeJS.Immediate;
   private timer?: NodeJS.Timeout;
   private readonly searches: GossipRootSearch;
+  private readonly nativeLane: boolean;
 
   constructor(
     private readonly id: number,
@@ -66,6 +71,9 @@ export class NativeGossipProcessor {
     modules.chain.emitter.on(routes.events.EventType.block, this.onBlock);
     modules.chain.emitter.on(routes.events.EventType.executionPayload, this.onPayload);
     const metrics = modules.metrics;
+    const validator = modules.chain.nativeAttestationValidator;
+    this.nativeLane = validator?.mode === "on";
+    if (this.nativeLane) gossipQueues.configureNativeValidation(id, NATIVE_VALIDATION_WORKERS, this.onNativeComplete);
     metrics?.gossipValidationQueue.length.addCollect(() => {
       if (this.stopped) return;
       const stats = gossipQueues.stats(id);
@@ -155,7 +163,15 @@ export class NativeGossipProcessor {
       }
     }
     if (this.stopped) return;
-    const {jobs, delay, blocked} = gossipQueues.drain(this.id, reason === null, tokens, decisions);
+    const window = chain.nativeAttestationValidator?.window() ?? {latestSlot: 0, earliestEpoch: 0};
+    const {jobs, delay, blocked} = gossipQueues.drain(
+      this.id,
+      reason === null,
+      tokens,
+      decisions,
+      window.latestSlot,
+      window.earliestEpoch
+    );
     if (blocked && reason !== null) this.modules.metrics?.networkProcessor.canNotAcceptWork.inc({reason});
     if (jobs.length)
       this.modules.metrics?.networkProcessor.jobsSubmitted.observe(jobs.reduce((count, job) => count + job.length, 0));
@@ -165,14 +181,45 @@ export class NativeGossipProcessor {
     else if (delay > 0) this.timer = setTimeout(this.wake, delay);
   }
 
-  private async processJob(job: GossipDelivery[]): Promise<void> {
+  /** Runs on the owner thread after native workers finished attestation batches. */
+  private readonly onNativeComplete = (): void => {
+    if (this.stopped) return;
+    let batches: NativeValidatedBatch[];
+    try {
+      batches = gossipQueues.pollCompleted(this.id);
+    } catch (error) {
+      this.modules.logger.error("Failed to collect native gossip validation", {queueId: this.id}, error as Error);
+      this.wake();
+      return;
+    }
+    for (const batch of batches) {
+      const job = batch.messages.map(
+        (data, i): GossipDelivery => ({
+          token: batch.tokens[i],
+          context: batch.receipts[i],
+          slot: batch.slots[i],
+          group: batch.groups[i],
+          data,
+          queueSeconds: batch.queueSeconds[i],
+        })
+      );
+      void this.processJob(job, batch.results).catch((error) =>
+        this.modules.logger.error("Error executing native gossip job", {}, error)
+      );
+    }
+    // Workers freed their slots.
+    this.wake();
+  };
+
+  private async processJob(job: GossipDelivery[], native?: NativeValidatedBatch["results"]): Promise<void> {
     const {events, metrics, core} = this.modules;
     const started = Date.now() / 1000;
     const messages: PendingGossipsubMessage[] = [];
     const tokens: bigint[] = [];
+    const nativeRefs: NativeAttestationRef[] = [];
     let results: TopicValidatorResult[] = [];
     try {
-      for (const item of job) {
+      for (const [index, item] of job.entries()) {
         const message = this.decode(item, started);
         const type = message.topic.type;
         if (this.fatalPeers.has(message.propagationSource)) {
@@ -186,6 +233,7 @@ export class NativeGossipProcessor {
         );
         tokens.push(item.token);
         messages.push(message);
+        if (native) nativeRefs.push({results: native, index});
       }
       if (messages.length === 0) return;
       const first = messages[0];
@@ -195,7 +243,11 @@ export class NativeGossipProcessor {
         metrics?.networkProcessor.gossipValidationReject.inc({topic: first.topic.type});
         results = [TopicValidatorResult.Reject];
       } else {
-        const infos = messages.map((msg) => ({...msg, msgSlot: msg.msgSlot ?? null}));
+        const infos = messages.map((msg, i) => ({
+          ...msg,
+          msgSlot: msg.msgSlot ?? null,
+          nativeAttestation: nativeRefs[i],
+        }));
         results =
           first.topic.type === GossipType.beacon_attestation
             ? await this.validateBatch(infos)

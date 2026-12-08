@@ -78,6 +78,7 @@ import {SeenBlockAttesters} from "./seenCache/seenBlockAttesters.js";
 import {SeenBlockInput} from "./seenCache/seenGossipBlockInput.js";
 import {PayloadEnvelopeInput, SeenPayloadEnvelopeInput} from "./seenCache/seenPayloadEnvelopeInput.js";
 import {ShufflingCache} from "./shufflingCache.js";
+import type {NativeAttestationValidator} from "./validation/nativeAttestation.js";
 import {ValidatorMonitor} from "./validatorMonitor.js";
 
 export {type AssembledBlockType, BlockType, type ProposerPreparationData};
@@ -141,6 +142,8 @@ export interface IBeaconChain {
 
   // Gossip seen cache
   readonly seenAttesters: SeenAttesters;
+  /** Set when `chain.nativeGossipValidation` is not off */
+  readonly nativeAttestationValidator: NativeAttestationValidator | null;
   readonly seenAggregators: SeenAggregators;
   readonly seenPayloadAttesters: SeenPayloadAttesters;
   readonly seenAggregatedAttestations: SeenAggregatedAttestations;

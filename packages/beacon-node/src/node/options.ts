@@ -1,6 +1,12 @@
 import {BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS} from "../api/impl/validator/index.js";
 import {ApiOptions, defaultApiOptions} from "../api/options.js";
-import {ArchiveMode, DEFAULT_ARCHIVE_MODE, IChainOptions, defaultChainOptions} from "../chain/options.js";
+import {
+  ArchiveMode,
+  DEFAULT_ARCHIVE_MODE,
+  IChainOptions,
+  type NativeGossipValidationMode,
+  defaultChainOptions,
+} from "../chain/options.js";
 import {ValidatorMonitorOpts, defaultValidatorMonitorOpts} from "../chain/validatorMonitor.js";
 import {DatabaseOptions, defaultDbOptions} from "../db/options.js";
 import {BUILDER_BID_LAG_BUFFER_MS} from "../execution/builder/apiClient.js";
@@ -21,7 +27,7 @@ import {SyncOptions, defaultSyncOptions} from "../sync/options.js";
 
 // Re-export so the CLI doesn't need to depend on lodestar-api
 export {allNamespaces} from "../api/rest/index.js";
-export type {EngineApiMode};
+export type {EngineApiMode, NativeGossipValidationMode};
 // Re-export to use as default values and for validation in CLI args
 export {
   ArchiveMode,

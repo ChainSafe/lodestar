@@ -22,6 +22,7 @@ import {AttestationError, AttestationErrorType} from "../../chain/errors/attesta
 import {GossipActionError} from "../../chain/errors/gossipValidation.js";
 import {IBeaconChain} from "../../chain/index.js";
 import {JobItemQueue} from "../../util/queue/index.js";
+import type {NativeAttestationRef} from "../processor/types.js";
 
 export enum GossipType {
   beacon_block = "beacon_block",
@@ -173,6 +174,7 @@ export type GossipMessageInfo = {
   seenTimestampSec: number;
   msgSlot: Slot | null;
   indexed?: string;
+  nativeAttestation?: NativeAttestationRef;
 };
 
 export type GossipValidatorFn = (messageInfo: GossipMessageInfo) => Promise<TopicValidatorResult>;
@@ -189,6 +191,7 @@ export type GossipData = {
   serializedData: Uint8Array;
   msgSlot?: Slot | null;
   indexed?: string;
+  nativeAttestation?: NativeAttestationRef;
 };
 
 export type GossipHandlerParam = {
