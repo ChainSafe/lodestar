@@ -152,7 +152,7 @@ test "transport settles authenticated responses despite spoofed response exhaust
     const limits = @import("Admission.zig");
     const ping: message.Message = .{ .ping = .{ .request_id = try .init(&.{1}), .enr_sequence = pair.record_a.sequence } };
     var raw: [1_280]u8 = undefined;
-    const started = try pair.transport_a.engine.startCall(&raw, endpoint(&pair.record_b), &pair.record_b, &ping, 1, &test_support.sealEntropy(0x20));
+    const started = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &ping, 1, &test_support.sealEntropy(0x20), &raw);
     const pong: message.Message = .{ .pong = .{
         .request_id = ping.ping.request_id,
         .enr_sequence = pair.record_b.sequence,
@@ -255,12 +255,12 @@ test "transport reports truncation alongside already produced expiries" {
     } };
     var output: [1_280]u8 = undefined;
     const started = try pair.transport_a.engine.startCall(
-        &output,
         endpoint(&pair.record_b),
         &pair.record_b,
         &request,
         0,
         &test_support.sealEntropy(0x33),
+        &output,
     );
     var host: test_support.ManualIo = .{
         .now_ms = 1_000,
@@ -287,12 +287,12 @@ test "transport preserves expiry delivery when the host cannot receive" {
     } };
     var output: [1_280]u8 = undefined;
     const started = try pair.transport_a.engine.startCall(
-        &output,
         endpoint(&pair.record_b),
         &pair.record_b,
         &request,
         0,
         &test_support.sealEntropy(0x33),
+        &output,
     );
     var host: test_support.ManualIo = .{ .now_ms = 100, .receive_failure = error.ConcurrencyUnavailable };
     var expired: [4]CallTable.Expired = undefined;
@@ -379,10 +379,10 @@ test "transport advance expires at supplied time without reading the host clock"
     try pair.init(host.io(), 100, true);
     defer pair.deinit();
     var output: [1280]u8 = undefined;
-    const started = try pair.transport_a.engine.startCall(&output, endpoint(&pair.record_b), &pair.record_b, &.{ .ping = .{
+    const started = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &.{ .ping = .{
         .request_id = try .init(&.{1}),
         .enr_sequence = 1,
-    } }, 0, &test_support.sealEntropy(4));
+    } }, 0, &test_support.sealEntropy(4), &output);
     var faults: fault_io = .{ .base = host.io(), .clock = .{} };
     var expired: [1]CallTable.Expired = undefined;
     const before = try pair.transport_a.advance(faults.io(), 99, &expired, null);

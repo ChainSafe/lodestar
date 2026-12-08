@@ -117,12 +117,12 @@ pub fn startNext(
                 } },
             };
             const call = core.startCall(
-                out,
                 pending.entry.peer,
                 &pending.entry.record,
                 &request,
                 now_ms,
                 entropy,
+                out,
             ) catch |err| switch (err) {
                 error.PeerBusy, error.TableFull => return null,
                 else => return err,
