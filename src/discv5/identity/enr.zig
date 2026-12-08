@@ -22,9 +22,14 @@ pub const Field = struct {
     pub const Value = union(enum) { bytes: []const u8, uint: u64, raw: []const u8 };
 };
 
-/// An immutable authenticated ENR. Construct with init/initText for hostile bytes, or
-/// initTrusted/initFieldsTrusted for local signing. Trusted callers must preserve bytes and cached fields
-/// together; a copied Record retains the same contract. Authentication does not imply reachability.
+/// An immutable authenticated ENR.
+/// Construct with init/initText for hostile bytes, or
+/// initTrusted/initFieldsTrusted for local signing.
+///
+/// Bytes are the source of truth but we cache them so we don't re-parse bytes.
+/// Caller must treat all fields as read-only so they stay consistent with `bytes`.
+/// 
+/// A record with a valid signature does not prove the advertised endpoint is reachable.
 pub const Record = struct {
     bytes: [constants.enr_size_max]u8,
     length: u16,
