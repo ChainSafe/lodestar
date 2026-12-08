@@ -177,10 +177,7 @@ export class NetworkCore implements INetworkCore {
       config,
       custodyConfig: new CustodyConfig({nodeId, config, initialCustodyGroupCount}),
     };
-    const metadata = new MetadataController(
-      {seqNumberFile: metadataFile},
-      {networkConfig, logger, onSetValue: onMetadataSetValue}
-    );
+    const metadata = new MetadataController({metadataFile}, {networkConfig, logger, onSetValue: onMetadataSetValue});
 
     const reqResp = new ReqRespBeaconNode(
       {

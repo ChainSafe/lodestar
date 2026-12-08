@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import {BitArray} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
 import {ForkSeq} from "@lodestar/params";
@@ -30,7 +31,7 @@ export type MetadataOpts = {
    * File to persist `seqNumber` to. Must only be set if the node id persists across restarts: peers that remember
    * the metadata of a node id reject a lower `seqNumber` from it.
    */
-  seqNumberFile?: string;
+  metadataFile?: string;
 };
 
 export type MetadataModules = {
@@ -49,13 +50,13 @@ export class MetadataController {
   private networkConfig: NetworkConfig;
   private logger: Logger;
   private metadata: fulu.Metadata;
-  private readonly seqNumberFile: string | undefined;
+  private readonly metadataFile: string | undefined;
 
   constructor(opts: MetadataOpts, modules: MetadataModules) {
     this.networkConfig = modules.networkConfig;
     this.logger = modules.logger;
     this.onSetValue = modules.onSetValue;
-    this.seqNumberFile = opts.seqNumberFile;
+    this.metadataFile = opts.metadataFile;
     this.metadata = opts.metadata ?? {
       ...ssz.fulu.Metadata.defaultValue(),
       custodyGroupCount: modules.networkConfig.custodyConfig.targetCustodyGroupCount,
@@ -170,36 +171,48 @@ export class MetadataController {
   }
 
   private readPersistedSeqNumber(): bigint | null {
-    if (this.seqNumberFile === undefined) {
+    if (this.metadataFile === undefined) {
       return null;
     }
 
     try {
-      const persisted = JSON.parse(fs.readFileSync(this.seqNumberFile, "utf8")) as {nodeId: string; seqNumber: string};
+      const persisted = JSON.parse(fs.readFileSync(this.metadataFile, "utf8")) as {nodeId: string; seqNumber: string};
       // A seqNumber persisted for another node id says nothing about what peers know of this one
       return persisted.nodeId === toHex(this.networkConfig.nodeId) ? BigInt(persisted.seqNumber) : null;
     } catch (e) {
       if ((e as {code?: string}).code !== "ENOENT") {
-        this.logger.warn("Unable to read persisted metadata seqNumber", {file: this.seqNumberFile}, e as Error);
+        this.logger.warn("Unable to read persisted metadata seqNumber", {file: this.metadataFile}, e as Error);
       }
       return null;
     }
   }
 
   private persistSeqNumber(): void {
-    if (this.seqNumberFile === undefined) {
+    if (this.metadataFile === undefined) {
       return;
     }
 
     try {
-      const tmpFile = `${this.seqNumberFile}.tmp`;
-      fs.writeFileSync(
-        tmpFile,
-        JSON.stringify({nodeId: toHex(this.networkConfig.nodeId), seqNumber: this.metadata.seqNumber.toString()})
-      );
-      fs.renameSync(tmpFile, this.seqNumberFile);
+      const tmpFile = `${this.metadataFile}.tmp`;
+      const fd = fs.openSync(tmpFile, "w");
+      try {
+        fs.writeSync(
+          fd,
+          JSON.stringify({nodeId: toHex(this.networkConfig.nodeId), seqNumber: this.metadata.seqNumber.toString()})
+        );
+        fs.fdatasyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tmpFile, this.metadataFile);
+      const dirFd = fs.openSync(path.dirname(this.metadataFile), "r");
+      try {
+        fs.fsyncSync(dirFd);
+      } finally {
+        fs.closeSync(dirFd);
+      }
     } catch (e) {
-      this.logger.warn("Unable to persist metadata seqNumber", {file: this.seqNumberFile}, e as Error);
+      this.logger.warn("Unable to persist metadata seqNumber", {file: this.metadataFile}, e as Error);
     }
   }
 }

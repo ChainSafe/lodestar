@@ -118,19 +118,19 @@ describe("network / metadata", () => {
     });
 
     describe("persisted seqNumber", () => {
-      let seqNumberFile: string;
+      let metadataFile: string;
 
       function getMetadataController(nodeId: Uint8Array): MetadataController {
         const networkConfig: NetworkConfig = {nodeId, config, custodyConfig: new CustodyConfig({nodeId, config})};
-        return new MetadataController({seqNumberFile}, {onSetValue: vi.fn(), networkConfig, logger});
+        return new MetadataController({metadataFile}, {onSetValue: vi.fn(), networkConfig, logger});
       }
 
       beforeEach(() => {
-        seqNumberFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "lodestar-metadata-")), "metadata.json");
+        metadataFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "lodestar-metadata-")), "metadata.json");
       });
 
       afterEach(() => {
-        fs.rmSync(path.dirname(seqNumberFile), {recursive: true});
+        fs.rmSync(path.dirname(metadataFile), {recursive: true});
       });
 
       it("should start above the seqNumber persisted for the same node id", () => {
@@ -156,7 +156,7 @@ describe("network / metadata", () => {
       });
 
       it("should start at 0 if the persisted file is not readable", () => {
-        fs.writeFileSync(seqNumberFile, "not json");
+        fs.writeFileSync(metadataFile, "not json");
         const nodeId = computeNodeId(getValidPeerId());
         expect(getMetadataController(nodeId).seqNumber).toBe(0n);
         expect(getMetadataController(nodeId).seqNumber).toBe(1n);
