@@ -1087,8 +1087,9 @@ export class ForkChoice implements IForkChoice {
   }
 
   /**
-   * Spec `on_attester_slashing` without its checks. Callers must have verified that both
-   * attestations are slashable and validly signed.
+   * Spec `on_attester_slashing` without its checks. `is_slashable_attestation_data` and
+   * `is_valid_indexed_attestation` already run in the state transition for slashings in blocks
+   * and in gossip / API validation for all others.
    */
   onAttesterSlashing(attesterSlashing: AttesterSlashing): void {
     // TODO: we already call in in state-transition, find a way not to recompute it again
