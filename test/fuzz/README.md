@@ -139,6 +139,20 @@ cat afl-out/ssz_basic/default/crashes/<filename> | __AFL_DEFER_FORKSRV=1 zig-out
 fork server itself, and without it the binary aborts with "forkserver is
 already up" before reading any input.
 
+## Building libraries for fixture replay
+
+From `test/fuzz`, run the library-only build.
+
+```sh
+zig build -Dharness-libs-only=true
+```
+
+This installs the native harness archives, blst, and hashtree under
+`zig-out/lib/`. Each harness exports the C functions `zig_fuzz_init` and
+`zig_fuzz_test` for fixture replay. The library build does not require AFL++.
+When linking the Debug archives with Clang, pass `-fsanitize=undefined` for
+the sanitizer checks in the native dependencies.
+
 ## Corpus Management
 
 After a fuzzing run, the queue in `afl-out/<target>/default/queue/` typically
