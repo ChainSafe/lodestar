@@ -11,7 +11,7 @@ Run targeted tests from `/src`.
 pnpm vitest run --project unit packages/reqresp/test/unit/encodingStrategies/sszSnappy/decode.test.ts
 pnpm vitest run --project unit packages/validator/test/unit/slashingProtection/block.test.ts
 pnpm vitest run --project spec-minimal packages/beacon-node/test/spec/presets/transition.test.ts -t transition_with_voluntary_exit_right_after_fork
-pnpm --filter @lodestar/native test
+pnpm --filter @lodestar/native test test/execution-proof-verifier.test.ts
 zig build test:ssz
 zig build test:fork_choice
 zig build test:spec_tests -Dpreset=minimal
