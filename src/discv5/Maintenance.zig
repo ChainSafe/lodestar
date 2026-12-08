@@ -3,7 +3,6 @@
 const std = @import("std");
 const CallTable = @import("CallTable.zig");
 const Engine = @import("Engine.zig");
-const enr = @import("identity/enr.zig");
 const message = @import("wire/message.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const types = @import("types.zig");
@@ -74,10 +73,10 @@ pub fn init(
 
 pub fn nextDeadlineMs(self: *const Maintenance, core: *const Engine) ?u64 {
     var next = self.next_start_ms orelse return null;
-    if (self.pending == null) if (core.routing.revalidationTarget()) |entry| {
-        if (self.ip_mode.supports(entry.peer.address) and !core.isPeerBusy(&entry.peer.node_id)) return 0;
-    };
     if (self.pending == null) {
+        if (core.routing.revalidationTarget()) |entry| {
+            if (self.ip_mode.supports(entry.peer.address) and !core.isPeerBusy(&entry.peer.node_id)) return 0;
+        }
         var cursor: usize = 0;
         var iterator = core.routing.iterator(&cursor);
         while (iterator.next()) |entry| {
@@ -103,9 +102,7 @@ pub fn startNext(
     self.next_start_ms = now_ms +| self.config.retry_interval_ms;
     self.selectProbe(core, now_ms, entropy);
     if (self.pending) |*pending| {
-        if (pending.handle == null and now_ms >= pending.ready_ms and
-            !core.isPeerBusy(&pending.entry.peer.node_id))
-        {
+        if (pending.handle == null and now_ms >= pending.ready_ms) {
             const request = switch (pending.kind) {
                 .ping => message.Message{ .ping = .{
                     .request_id = request_id,
@@ -201,17 +198,20 @@ pub fn onFailure(
                     return true;
                 }
                 if (pending.origin == .replacement and pending.kind == .ping) {
-                    if (core.routing.get(&pending.entry.peer.node_id)) |entry| {
-                        if (entry.last_verified_ms != null and
-                            entry.last_verified_ms != pending.entry.last_verified_ms)
-                        {
-                            core.routing.abandonRevalidation(&pending.entry.peer.node_id);
-                            self.pending = null;
-                            self.next_start_ms = now_ms;
-                            return true;
-                        }
-                        pending.follow(&entry);
+                    const entry = core.routing.get(&pending.entry.peer.node_id) orelse {
+                        self.pending = null;
+                        self.next_start_ms = now_ms;
+                        return true;
+                    };
+                    if (entry.last_verified_ms != null and
+                        entry.last_verified_ms != pending.entry.last_verified_ms)
+                    {
+                        core.routing.abandonRevalidation(&pending.entry.peer.node_id);
+                        self.pending = null;
+                        self.next_start_ms = now_ms;
+                        return true;
                     }
+                    pending.follow(&entry);
                     if (reason == .local) pending.failed_locally = true;
                     if (pending.attempts < pending.attemptsMax()) {
                         pending.handle = null;
@@ -225,14 +225,7 @@ pub fn onFailure(
                         self.next_start_ms = now_ms;
                         return true;
                     }
-                    if (core.routing.get(&pending.entry.peer.node_id)) |entry| {
-                        if (entry.last_verified_ms == pending.entry.last_verified_ms) {
-                            _ = core.routing.resolveRevalidation(&entry.peer.node_id, false, now_ms) catch |err| switch (err) {
-                                error.NoPendingRevalidation => {},
-                                else => unreachable,
-                            };
-                        }
-                    }
+                    core.routing.replaceIncumbent(&entry.peer.node_id);
                     self.pending = null;
                     self.next_start_ms = now_ms;
                     return true;
@@ -256,7 +249,7 @@ pub fn onFailure(
                         self.next_start_ms = pending.ready_ms;
                         return true;
                     }
-                    _ = core.routing.deferProbe(&pending.entry, now_ms +| self.config.reprobe_interval_ms);
+                    core.routing.deferProbe(&pending.entry, now_ms +| self.config.reprobe_interval_ms);
                     if (reason == .expired) {
                         _ = core.routing.markUnresponsive(
                             &pending.entry.peer.node_id,
@@ -368,10 +361,11 @@ fn onProbeResponse(
             std.debug.assert(response.matched.response == .pong);
             const record = response.record orelse pending.entry.record;
             _ = core.confirmPeer(&response.peer, &record, now_ms) catch {};
-            const known = core.routing.get(&response.peer.node_id);
-            const sequence = if (known) |entry| entry.record.sequence else record.sequence;
-            const refresh_after_ms = if (known) |entry| entry.enr_refresh_after_ms else 0;
-            if (response.matched.response.pong.enr_sequence > sequence and now_ms >= refresh_after_ms) {
+            const known = core.routing.get(&response.peer.node_id) orelse {
+                self.pending = null;
+                return;
+            };
+            if (response.matched.response.pong.enr_sequence > known.record.sequence and now_ms >= known.enr_refresh_after_ms) {
                 pending.kind = .enr;
                 pending.handle = null;
                 pending.ready_ms = now_ms;

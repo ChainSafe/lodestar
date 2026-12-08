@@ -84,15 +84,8 @@ while IFS=$'\t' read -r -u 3 name verdict pattern reason; do
     pass:pass) echo "PASS     $name" ;;
     pass:fail) problem "$name: failed, expected to pass" ;;
     fail:pass) problem "$name: passed, remove it from $expected_name" ;;
-    fail:fail)
-      if grep -Eq -- "$pattern" "$out/$name.txt"; then
-        echo "XFAIL    $name ($reason)"
-      else
-        problem "$name: failed differently, expected /$pattern/"
-      fi
-      ;;
     either:pass) echo "PASS     $name (either verdict accepted: $reason)" ;;
-    either:fail)
+    fail:fail | either:fail)
       if grep -Eq -- "$pattern" "$out/$name.txt"; then
         echo "XFAIL    $name ($reason)"
       else
