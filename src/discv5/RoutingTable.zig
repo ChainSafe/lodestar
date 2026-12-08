@@ -1,13 +1,23 @@
-//! Known contacts seed lookups without claiming reachability. Responsive contacts follow them
-//! in least-to-most recently verified order. A full bucket holds one pending candidate until
-//! a revalidation PING decides whether the incumbent stays.
+//! Kademlia routing table implementation.
+//!
+//! Each bucket is ordered coldest-to-freshest:
+//! 1) unverified contacts (bootnodes, inbound-only, or unresponsive peers),
+//! 2) verified peers from oldest to newest.
+//!
+//! When a bucket is full, one newcomer waits in `pending`
+//! until a revalidation `PING` checks whether `bucket[0]` is still alive.
+//!
+//! [spec]: https://github.com/ethereum/devp2p/blob/master/discv5/discv5-theory.md#node-table
 
 const std = @import("std");
 const address_policy = @import("address_policy.zig");
 const enr = @import("identity/enr.zig");
 const types = @import("types.zig");
 
+/// Number of entries per bucket. Defined by spec: https://github.com/ethereum/devp2p/blob/277ceb399c15df86efb17d51eb58200c26879784/discv5/discv5-theory.md?plain=1#L220
 pub const bucket_size: usize = 16;
+// The below consts follow geth:
+// https://github.com/ethereum/go-ethereum/blob/849a9dfaabc9875c506b10bde7d0c64a3bfa26af/p2p/discover/table.go#L45-L60
 pub const bucket_count: usize = 17;
 pub const table_capacity: usize = bucket_size * bucket_count;
 pub const bucket_subnet_limit: usize = 2;
@@ -33,7 +43,7 @@ pub const Entry = struct {
     peer: types.Endpoint,
     record: enr.Record,
     last_verified_ms: ?u64,
-    // Starts at verified admission so responses to other calls cannot postpone the next PING.
+    /// Starts at verified admission so responses to other calls cannot postpone the next PING.
     last_ping_ms: u64 = 0,
     probe_after_ms: u64 = 0,
     enr_sequence_hint: u64 = 0,
@@ -95,14 +105,6 @@ pub fn count(self: *const RoutingTable) usize {
     return self.total;
 }
 
-pub fn pendingCount(self: *const RoutingTable) usize {
-    var count_value: usize = 0;
-    for (self.pending) |candidate| {
-        if (candidate != null) count_value += 1;
-    }
-    return count_value;
-}
-
 /// Returns the incumbent that a pending candidate is waiting to replace, if there is one.
 pub fn revalidationTarget(self: *const RoutingTable) ?Entry {
     for (self.pending, 0..) |candidate, index| {
@@ -125,9 +127,10 @@ pub fn get(self: *const RoutingTable, node_id: *const types.NodeId) ?Entry {
     return self.bucketEntries(index)[position];
 }
 
-/// Visits each slot at most once, starting at and advancing `cursor`. Entries are copied;
-/// callers must not mutate the table during a traversal.
-pub fn iterate(self: *const RoutingTable, cursor: *usize) Iterator {
+/// Visits each slot at most once, starting at and advancing `cursor`.
+///
+/// The iterator and returned pointers are invalidated if the table is modified.
+pub fn iterator(self: *const RoutingTable, cursor: *usize) Iterator {
     std.debug.assert(cursor.* < table_capacity);
     return .{ .table = self, .cursor = cursor };
 }
@@ -137,13 +140,13 @@ pub const Iterator = struct {
     cursor: *usize,
     remaining: usize = table_capacity,
 
-    pub fn next(self: *Iterator) ?Entry {
+    pub fn next(self: *Iterator) ?*const Entry {
         while (self.remaining > 0) {
             self.remaining -= 1;
             const offset = self.cursor.*;
             self.cursor.* = (offset + 1) % table_capacity;
             if (offset % bucket_size >= self.table.counts[offset / bucket_size]) continue;
-            return self.table.entries[offset];
+            return &self.table.entries[offset];
         }
         return null;
     }
@@ -155,8 +158,8 @@ pub fn maintenanceTarget(
     now_ms: u64,
     stale_after_ms: u64,
 ) ?Entry {
-    var iterator = self.iterate(cursor);
-    while (iterator.next()) |entry| {
+    var it = self.iterator(cursor);
+    while (it.next()) |entry| {
         if (now_ms < entry.probe_after_ms) continue;
         if (entry.last_verified_ms) |verified_ms| {
             if (now_ms -| @min(verified_ms, entry.last_ping_ms) < stale_after_ms) continue;
@@ -165,7 +168,7 @@ pub fn maintenanceTarget(
         if (self.pending[index]) |candidate| {
             if (std.mem.eql(u8, &candidate.replace_id, &entry.peer.node_id)) continue;
         }
-        return entry;
+        return entry.*;
     }
     return null;
 }
@@ -237,7 +240,7 @@ pub fn addKnown(self: *RoutingTable, peer: *const types.Endpoint, record: *const
     try self.requireAddressCapacity(index, peer.address, &peer.node_id);
     const offset = bucketOffset(index);
     const entries = self.entries[offset .. offset + length + 1];
-    std.mem.copyBackwards(Entry, entries[1..], entries[0..length]);
+    @memmove(entries[1..], entries[0..length]);
     entries[0] = .{ .direction = .outgoing, .peer = peer.*, .record = record.*, .last_verified_ms = null };
     self.counts[index] += 1;
     self.total += 1;
@@ -326,7 +329,7 @@ fn upsert(
         const offset = bucketOffset(index);
         const position = if (verified_ms == null) 0 else bucket_length;
         const entries = self.entries[offset .. offset + bucket_length + 1];
-        std.mem.copyBackwards(Entry, entries[position + 1 ..], entries[position..bucket_length]);
+        @memmove(entries[position + 1 ..], entries[position..bucket_length]);
         entries[position] = makeEntry(peer, record, verified_ms, direction);
         self.counts[index] += 1;
         self.total += 1;
@@ -378,7 +381,7 @@ fn insert(self: *RoutingTable, index: usize, entry: *const Entry) void {
     const offset = bucketOffset(index);
     const insertion = if (entry.last_verified_ms == null) 0 else bucket_length;
     const entries = self.entries[offset .. offset + bucket_length + 1];
-    std.mem.copyBackwards(Entry, entries[insertion + 1 ..], entries[insertion..bucket_length]);
+    @memmove(entries[insertion + 1 ..], entries[insertion..bucket_length]);
     entries[insertion] = entry.*;
     self.counts[index] += 1;
     self.total += 1;
@@ -485,7 +488,7 @@ fn touch(
     var entry = entries[position];
     entry.last_verified_ms = now_ms;
     entry.probe_after_ms = 0;
-    std.mem.copyForwards(Entry, entries[position .. entries.len - 1], entries[position + 1 ..]);
+    @memmove(entries[position .. entries.len - 1], entries[position + 1 ..]);
     entries[entries.len - 1] = entry;
 }
 
@@ -493,14 +496,14 @@ fn moveToFront(self: *RoutingTable, bucket_index: usize, position: usize) void {
     const entries = self.bucketEntriesMut(bucket_index);
     std.debug.assert(position < entries.len);
     const entry = entries[position];
-    std.mem.copyBackwards(Entry, entries[1 .. position + 1], entries[0..position]);
+    @memmove(entries[1 .. position + 1], entries[0..position]);
     entries[0] = entry;
 }
 
 fn removeAt(self: *RoutingTable, bucket_index: usize, position: usize) void {
     const entries = self.bucketEntriesMut(bucket_index);
     std.debug.assert(position < entries.len);
-    std.mem.copyForwards(Entry, entries[position .. entries.len - 1], entries[position + 1 ..]);
+    @memmove(entries[position .. entries.len - 1], entries[position + 1 ..]);
     self.counts[bucket_index] -= 1;
     self.total -= 1;
 }

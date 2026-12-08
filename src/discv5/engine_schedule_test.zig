@@ -40,7 +40,7 @@ const Network = struct {
             .request_id = try message.RequestId.init(&.{1}),
             .enr_sequence = 1,
         } };
-        const started = try self.nodes[0].startCall(&out.bytes, support.endpoint(&self.records[1]), &self.records[1], &request, 1, &support.sealEntropy(10));
+        const started = try self.nodes[0].startCall(support.endpoint(&self.records[1]), &self.records[1], &request, 1, &support.sealEntropy(10), &out.bytes);
         self.handle = started.handle;
         out.sender = 0;
         out.length = started.packet_length;

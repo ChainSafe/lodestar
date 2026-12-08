@@ -154,12 +154,12 @@ pub fn startNext(
         .distances = &distances,
     } };
     const started = try core.startCall(
-        out,
         candidate.peer,
         &candidate.record,
         &request,
         now_ms,
         entropy,
+        out,
     );
     candidate.attempted_families |= familyBit(candidate.peer.address);
     candidate.resident = core.routing.contains(&candidate.peer.node_id);

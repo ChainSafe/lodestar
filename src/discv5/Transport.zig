@@ -83,12 +83,12 @@ pub fn startCall(
     var entropy = try startEntropy(io);
     defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
     const started = try self.engine.startCall(
-        &self.output,
         peer,
         record,
         request,
         now_ms,
         &entropy,
+        &self.output,
     );
     self.transmit(io, peer.address, null, self.output[0..started.packet_length]) catch |err| {
         const cancelled = self.engine.cancelCall(started.handle);
