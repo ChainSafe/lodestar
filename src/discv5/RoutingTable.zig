@@ -240,7 +240,7 @@ pub fn addKnown(self: *RoutingTable, peer: *const types.Endpoint, record: *const
     try self.requireAddressCapacity(index, peer.address, &peer.node_id);
     const offset = bucketOffset(index);
     const entries = self.entries[offset .. offset + length + 1];
-    std.mem.copyBackwards(Entry, entries[1..], entries[0..length]);
+    @memmove(entries[1..], entries[0..length]);
     entries[0] = .{ .direction = .outgoing, .peer = peer.*, .record = record.*, .last_verified_ms = null };
     self.counts[index] += 1;
     self.total += 1;
@@ -329,7 +329,7 @@ fn upsert(
         const offset = bucketOffset(index);
         const position = if (verified_ms == null) 0 else bucket_length;
         const entries = self.entries[offset .. offset + bucket_length + 1];
-        std.mem.copyBackwards(Entry, entries[position + 1 ..], entries[position..bucket_length]);
+        @memmove(entries[position + 1 ..], entries[position..bucket_length]);
         entries[position] = makeEntry(peer, record, verified_ms, direction);
         self.counts[index] += 1;
         self.total += 1;
@@ -381,7 +381,7 @@ fn insert(self: *RoutingTable, index: usize, entry: *const Entry) void {
     const offset = bucketOffset(index);
     const insertion = if (entry.last_verified_ms == null) 0 else bucket_length;
     const entries = self.entries[offset .. offset + bucket_length + 1];
-    std.mem.copyBackwards(Entry, entries[insertion + 1 ..], entries[insertion..bucket_length]);
+    @memmove(entries[insertion + 1 ..], entries[insertion..bucket_length]);
     entries[insertion] = entry.*;
     self.counts[index] += 1;
     self.total += 1;
@@ -488,7 +488,7 @@ fn touch(
     var entry = entries[position];
     entry.last_verified_ms = now_ms;
     entry.probe_after_ms = 0;
-    std.mem.copyForwards(Entry, entries[position .. entries.len - 1], entries[position + 1 ..]);
+    @memmove(entries[position .. entries.len - 1], entries[position + 1 ..]);
     entries[entries.len - 1] = entry;
 }
 
@@ -496,14 +496,14 @@ fn moveToFront(self: *RoutingTable, bucket_index: usize, position: usize) void {
     const entries = self.bucketEntriesMut(bucket_index);
     std.debug.assert(position < entries.len);
     const entry = entries[position];
-    std.mem.copyBackwards(Entry, entries[1 .. position + 1], entries[0..position]);
+    @memmove(entries[1 .. position + 1], entries[0..position]);
     entries[0] = entry;
 }
 
 fn removeAt(self: *RoutingTable, bucket_index: usize, position: usize) void {
     const entries = self.bucketEntriesMut(bucket_index);
     std.debug.assert(position < entries.len);
-    std.mem.copyForwards(Entry, entries[position .. entries.len - 1], entries[position + 1 ..]);
+    @memmove(entries[position .. entries.len - 1], entries[position + 1 ..]);
     self.counts[bucket_index] -= 1;
     self.total -= 1;
 }

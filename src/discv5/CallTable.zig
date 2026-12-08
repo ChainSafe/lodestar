@@ -47,7 +47,7 @@ pub const Matched = struct {
     terminal: bool,
 };
 
-pub const AcceptedNodes = std.StaticBitSet(types.findnode_result_max);
+pub const AcceptedNodes = std.bit_set.Static(types.findnode_result_max);
 
 pub const MatchResult = struct {
     matched: Matched,
@@ -60,7 +60,7 @@ pub const Expired = struct {
 };
 
 const NodesState = struct {
-    distances: std.StaticBitSet(types.distance_count),
+    distances: std.bit_set.Static(types.distance_count),
     seen: [types.findnode_result_max]types.NodeId = undefined,
     accepted: u8 = 0,
     total: u8 = 0,
@@ -468,7 +468,7 @@ fn expectedResponse(request: *const message.Message) Error!Expected {
         .find_node => |find_node| blk: {
             if (find_node.distances.len > types.distance_count)
                 return error.InvalidMessage;
-            var distances = std.StaticBitSet(types.distance_count).empty;
+            var distances = std.bit_set.Static(types.distance_count).empty;
             for (find_node.distances) |distance| {
                 if (distance > types.distance_max) return error.InvalidMessage;
                 distances.set(distance);
