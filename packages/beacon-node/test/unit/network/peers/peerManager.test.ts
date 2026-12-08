@@ -23,7 +23,7 @@ import type {NetworkConfig} from "../../../../src/network/networkConfig.js";
 import {PeerDiscovery} from "../../../../src/network/peers/discover.js";
 import {type IReqRespBeaconNodePeerManager, PeerManager} from "../../../../src/network/peers/peerManager.js";
 import {PeersData} from "../../../../src/network/peers/peersData.js";
-import {PeerRpcScoreStore} from "../../../../src/network/peers/score/index.js";
+import {PeerAction, PeerRpcScoreStore} from "../../../../src/network/peers/score/index.js";
 import {LocalStatusCache} from "../../../../src/network/statusCache.js";
 import {type SubnetsService, computeNodeId} from "../../../../src/network/subnets/index.js";
 import {ClockStopped} from "../../../mocks/clock.js";
@@ -48,6 +48,7 @@ function createConnection(peerId: PeerId): Connection {
     status: "open",
     remotePeer: peerId,
     remoteAddr: multiaddr("/ip4/127.0.0.1/tcp/9000"),
+    timeline: {open: Date.now()},
   } as Connection;
 }
 
@@ -118,16 +119,17 @@ describe("network / peers / PeerManager ENRs", () => {
       });
     }
     const subnetsService = {getActiveSubnets: () => []} as unknown as SubnetsService;
+    const reqResp = {
+      sendPing: vi.fn<IReqRespBeaconNodePeerManager["sendPing"]>(),
+      sendStatus: vi.fn<IReqRespBeaconNodePeerManager["sendStatus"]>(),
+      sendMetadata: vi.fn<IReqRespBeaconNodePeerManager["sendMetadata"]>(),
+      sendGoodbye: vi.fn<IReqRespBeaconNodePeerManager["sendGoodbye"]>(),
+    };
     const manager = new PeerManager(
       {
         ...modules,
         events: new NetworkEventBus(),
-        reqResp: {
-          sendPing: vi.fn<IReqRespBeaconNodePeerManager["sendPing"]>(),
-          sendStatus: vi.fn<IReqRespBeaconNodePeerManager["sendStatus"]>(),
-          sendMetadata: vi.fn<IReqRespBeaconNodePeerManager["sendMetadata"]>(),
-          sendGoodbye: vi.fn<IReqRespBeaconNodePeerManager["sendGoodbye"]>(),
-        },
+        reqResp,
         gossip: {scoreParams: {}, isDirectPeer: () => false, getScore: () => 0} as unknown as Eth2Gossipsub,
         attnetsService: subnetsService,
         syncnetsService: subnetsService,
@@ -167,6 +169,8 @@ describe("network / peers / PeerManager ENRs", () => {
 
     return {
       manager,
+      reqResp,
+      peerRpcScores: modules.peerRpcScores,
       discovery,
       peersData,
       networkCore,
@@ -178,6 +182,18 @@ describe("network / peers / PeerManager ENRs", () => {
       churn,
     };
   }
+
+  it("sends one goodbye to a banned peer when heartbeats overlap", async () => {
+    const {manager, reqResp, peerRpcScores, connect} = setup();
+    const peerId = createEnr(1).peerId;
+    connect(peerId);
+    peerRpcScores.applyAction(peerId, PeerAction.Fatal, "test");
+    manager.onCommitteeSubscriptions();
+    manager.onCommitteeSubscriptions();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(reqResp.sendGoodbye).toHaveBeenCalledOnce();
+  });
 
   it("keeps a connected peer ENR in API responses after discovery cache eviction", async () => {
     const {networkCore, discover, connect, churn} = setup();

@@ -168,6 +168,8 @@ export class PeerManager {
   private opts: PeerManagerOpts;
   private intervals: NodeJS.Timeout[] = [];
   private updatingPeerEnrs = false;
+  /** Peers rate-limit Goodbye and may ban a sender that exceeds it, so a peer gets at most one at a time */
+  private readonly goodbyesInFlight = new Map<PeerIdStr, Promise<void>>();
 
   constructor(modules: PeerManagerModules, opts: PeerManagerOpts, discovery: PeerDiscovery | null) {
     const {networkConfig} = modules;
@@ -981,7 +983,17 @@ export class PeerManager {
     }
   }
 
-  async goodbyeAndDisconnect(peer: PeerId, goodbye: GoodByeReasonCode): Promise<void> {
+  goodbyeAndDisconnect(peer: PeerId, goodbye: GoodByeReasonCode): Promise<void> {
+    const peerIdStr = peer.toString();
+    let inFlight = this.goodbyesInFlight.get(peerIdStr);
+    if (inFlight === undefined) {
+      inFlight = this.sendGoodbyeAndDisconnect(peer, goodbye).finally(() => this.goodbyesInFlight.delete(peerIdStr));
+      this.goodbyesInFlight.set(peerIdStr, inFlight);
+    }
+    return inFlight;
+  }
+
+  private async sendGoodbyeAndDisconnect(peer: PeerId, goodbye: GoodByeReasonCode): Promise<void> {
     const reason = GOODBYE_KNOWN_CODES[goodbye.toString()] || "";
     const peerIdStr = peer.toString();
     try {
