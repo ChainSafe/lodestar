@@ -75,7 +75,7 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
 
     await expect(api.submitPoolAttestationsV2({signedAttestations: [attestation]})).resolves.not.toThrow();
 
-    expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet);
+    expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet, undefined);
   });
 
   it("publishes the attestation on the subnet", async () => {
@@ -83,7 +83,7 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
 
     await api.submitPoolAttestationsV2({signedAttestations: [attestation]});
 
-    expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet);
+    expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet, undefined);
   });
 
   it("exposes a submitted single attestation through the filtered pool endpoint", async () => {

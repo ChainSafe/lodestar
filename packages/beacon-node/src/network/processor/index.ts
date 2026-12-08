@@ -471,12 +471,13 @@ export class NetworkProcessor {
         message.msg.data
       );
     }
+    const attestationTelemetry = this.chain.attestationTelemetry;
     if (
       message.topic.type === GossipType.beacon_attestation &&
-      this.chain.attestationTelemetry !== null &&
+      attestationTelemetry &&
       isForkPostElectra(message.topic.boundary.fork)
     ) {
-      const telemetry = this.chain.attestationTelemetry;
+      const telemetry = attestationTelemetry;
       const {fork} = message.topic.boundary;
       const {subnet} = message.topic;
       const slot = getSlotFromBeaconAttestationSerialized(fork, message.msg.data);
@@ -496,8 +497,9 @@ export class NetworkProcessor {
         });
       }
     }
-    if (topicType === GossipType.payload_attestation_message && this.chain.ptcTelemetry !== null) {
-      const telemetry = this.chain.ptcTelemetry;
+    const ptcTelemetry = this.chain.ptcTelemetry;
+    if (topicType === GossipType.payload_attestation_message && ptcTelemetry) {
+      const telemetry = ptcTelemetry;
       const {fork} = message.topic.boundary;
       const slot = getSlotFromPayloadAttestationMessageSerialized(message.msg.data);
       if (slot === null) {

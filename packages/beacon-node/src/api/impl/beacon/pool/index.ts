@@ -188,26 +188,25 @@ export function getBeaconPoolApi({
               );
             }
 
-            const voteObserver =
-              isForkPostElectra(fork) && chain.attestationTelemetry !== null
-                ? chain.attestationTelemetry.votePublication(
-                    slot,
-                    chain.config.forkBoundary2ForkDigestHex(
-                      chain.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot))
-                    ),
-                    () => {
-                      const single = attestation as SingleAttestation<ForkPostElectra>;
-                      return {
-                        kind: "single_attestation",
-                        value: single,
-                        signedVoteRoot: isPqSingleAttestation(single)
-                          ? ssz.pq.SingleAttestation.hashTreeRoot(single)
-                          : ssz.electra.SingleAttestation.hashTreeRoot(single),
-                      };
-                    },
-                    subnet
-                  )
-                : undefined;
+            const voteObserver = isForkPostElectra(fork)
+              ? chain.attestationTelemetry?.votePublication(
+                  slot,
+                  chain.config.forkBoundary2ForkDigestHex(
+                    chain.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot))
+                  ),
+                  () => {
+                    const single = attestation as SingleAttestation<ForkPostElectra>;
+                    return {
+                      kind: "single_attestation",
+                      value: single,
+                      signedVoteRoot: isPqSingleAttestation(single)
+                        ? ssz.pq.SingleAttestation.hashTreeRoot(single)
+                        : ssz.electra.SingleAttestation.hashTreeRoot(single),
+                    };
+                  },
+                  subnet
+                )
+              : undefined;
             const sentPeers = await network.publishBeaconAttestation(attestation, subnet, voteObserver);
             chain.validatorMonitor?.onPoolSubmitUnaggregatedAttestation(
               seenTimestampSec,
