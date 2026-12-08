@@ -41,7 +41,7 @@ export type IChainOptions = BlockProcessOpts &
     maxSkipSlots?: number;
     /** Do not produce proposer slashings from observed equivocations and do not include proposer slashings in produced blocks */
     disableProposerSlashings?: boolean;
-    /** Limit each attester slashing in proposed and imported blocks. */
+    /** Limit the length of each index list in standalone and in-block attester slashings. */
     limitAttesterSlashingIndices?: boolean;
     /** Ensure blobs returned by the execution engine are valid */
     sanityCheckExecutionEngineBlobs?: boolean;

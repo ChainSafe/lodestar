@@ -101,6 +101,7 @@ export class OpPool {
     // Persisted operations have no verification context. Rebuild it before they can enter the pool.
     // The startup anchor may precede a fork whose slashings are already persisted.
     for (const {key, value: attesterSlashing} of attesterSlashings) {
+      if (this.limitAttesterSlashingIndices && exceedsAttesterSlashingLimit(attesterSlashing)) continue;
       try {
         assertValidAttesterSlashing(this.config, currentSlot, state.validatorCount, attesterSlashing, false);
       } catch {
