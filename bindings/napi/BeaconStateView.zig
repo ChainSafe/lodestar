@@ -582,14 +582,15 @@ pub fn getShufflingDecisionRoot(self: *BeaconStateView, epoch_arg: js.Number) !j
     return rootToHexString(&root);
 }
 
-pub fn previousProposers(self: *BeaconStateView) !?js.Array {
+pub fn previousProposers(self: *BeaconStateView) !js.Array {
     const env = js.env();
     const cached_state = try self.acquireState();
     defer self.finishState();
     if (cached_state.epoch_cache.proposers_prev_epoch) |*proposers| {
         return .{ .val = try numberSliceToNapiValue(env, u64, proposers, .{}) };
     }
-    return null;
+    // A returned Zig null reaches JS as undefined, callers check for null
+    return jsNullAs(js.Array);
 }
 
 pub fn currentProposers(self: *BeaconStateView) !js.Array {

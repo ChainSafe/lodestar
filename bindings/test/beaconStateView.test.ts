@@ -521,6 +521,10 @@ describe("BeaconStateView", () => {
       }
     });
 
+    it("previousProposers should be null on a state loaded from bytes", () => {
+      expect(state.previousProposers).toBeNull();
+    });
+
     it("nextProposers should be an array of validator indices", () => {
       const proposers = state.nextProposers;
       expect(Array.isArray(proposers)).toBe(true);
