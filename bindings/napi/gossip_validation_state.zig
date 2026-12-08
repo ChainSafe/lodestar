@@ -19,6 +19,7 @@ const attestation = gossip_validation.attestation;
 const Projection = gossip_validation.Projection;
 const SeenAttesters = gossip_validation.SeenAttesters;
 const WorkerPool = gossip_validation.WorkerPool;
+const ForkSeq = @import("config").ForkSeq;
 const alloc = std.heap.c_allocator;
 
 pub const Window = attestation.Window;
@@ -150,6 +151,7 @@ pub fn isSeen(epoch: u64, index: u64) bool {
 /// state it needs is missing. `check_seen` runs the seen attester check here instead of the host.
 pub fn validate(
     subnets: []const u8,
+    forks: []const ForkSeq,
     skip_signature: []const bool,
     check_seen: bool,
     window: Window,
@@ -165,7 +167,7 @@ pub fn validate(
     defer gossip_validation.Publisher(Snapshot).release(entry);
 
     const ctx = entry.value.context();
-    attestation.validateBatch(&ctx, pool, &pubkeys.state.cache, js.io(), subnets, skip_signature, attesters, window, messages, results, batch) catch
+    attestation.validateBatch(&ctx, pool, &pubkeys.state.cache, js.io(), subnets, forks, skip_signature, attesters, window, messages, results, batch) catch
         return @memset(results, fallback);
 }
 
@@ -178,7 +180,7 @@ pub fn validateQueued(slot: *WorkerPool.Slot) void {
         if (subnet >= subnet_count) return @memset(slot.results[0..n], .{ .code = .fallback });
     }
     const skip: [WorkerPool.batch_max]bool = @splat(false);
-    validate(slot.subnets[0..n], skip[0..n], true, slot.window, slot.messages[0..n], slot.results[0..n], &slot.batch);
+    validate(slot.subnets[0..n], slot.forks[0..n], skip[0..n], true, slot.window, slot.messages[0..n], slot.results[0..n], &slot.batch);
 }
 
 /// The `NativeAttestationResults` object for `results`.

@@ -91,6 +91,8 @@ pub const MessageCell = struct {
     receipt: []const u8 = &.{},
 
     fork_digest: [4]u8 = @splat(0),
+    /// Fork of the topic the message arrived on.
+    fork: ForkSeq = .phase0,
     deadline: u64 = 0,
     admitted_ms: u64 = 0,
     queued_ms: u64 = 0,
@@ -290,6 +292,7 @@ pub fn enqueue(self: *GossipQueue, message: GossipMessage, clock: ClockSnapshot)
         .receipt = receipt,
         .metadata = metadata,
         .fork_digest = message.fork_digest,
+        .fork = message.fork,
         .deneb = deneb,
         .peer = message.peer,
         .deadline = message.deadline_ms,

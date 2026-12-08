@@ -24,9 +24,8 @@ export function offerGossip(
     seenTimestampSec,
   };
   const seq = ForkSeq[topic.boundary.fork];
-  // Native attestation validation serves electra SingleAttestations up to gloas.
-  const subnet =
-    topic.type === GossipType.beacon_attestation && seq >= ForkSeq.electra && seq < ForkSeq.gloas ? topic.subnet : -1;
+  // Native attestation validation serves SingleAttestations, from electra on.
+  const subnet = topic.type === GossipType.beacon_attestation && seq >= ForkSeq.electra ? topic.subnet : -1;
   return gossipQueues.offer(
     id,
     topic.type,

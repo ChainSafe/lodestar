@@ -17,4 +17,9 @@ export const nativeAttestationCode = Object.freeze({
   pastEpoch: 10,
   tooManySkippedSlots: 11,
   attestationAlreadyKnown: 12,
+  invalidPayloadStatusValue: 13,
+  prematurelyIndicatedPayloadPresent: 14,
+  executionPayloadNotSeen: 15,
+  executionPayloadOptimistic: 16,
+  executionPayloadInvalid: 17,
 });

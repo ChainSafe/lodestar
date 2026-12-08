@@ -333,6 +333,7 @@ fn claimNative(queue: *GossipQueue, lane: *NativeLane, now: u64, claims: *Native
             claimed.queued_ms[i] = now -| cell.queued_ms;
             slot.messages[i] = buffers.ssz_bytes;
             slot.subnets[i] = cell.subnet orelse no_subnet;
+            slot.forks[i] = cell.fork;
         }
         claimed.count = batch.len;
         slot.count = batch.len;

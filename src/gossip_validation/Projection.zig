@@ -1,6 +1,6 @@
 //! Immutable snapshot of the fork choice block tree, built on the thread that owns fork choice
-//! and read by gossip validation threads. Only the default payload variant of each block is
-//! included, so a root appears once.
+//! and read by gossip validation threads. A root appears once, with the default payload variant
+//! of its block and the state of its FULL variant.
 
 const std = @import("std");
 const preset = @import("preset").preset;
@@ -12,6 +12,7 @@ roots: []const [32]u8,
 parent_roots: []const [32]u8,
 target_roots: []const [32]u8,
 slots: []const u64,
+full_payloads: []const FullPayload,
 /// Slot of the finalized block. Dependent root walks stop below it, as fork choice does.
 finalized_slot: u64,
 index: std.AutoHashMapUnmanaged([32]u8, u32),
@@ -21,7 +22,12 @@ pub const Block = struct {
     parent_root: [32]u8,
     target_root: [32]u8,
     slot: u64,
+    full_payload: FullPayload = .absent,
 };
+
+/// The FULL payload variant of a block in fork choice, which gloas attestations voting for the
+/// payload depend on: absent until the payload is imported, then by its execution status.
+pub const FullPayload = enum(u8) { absent = 0, valid = 1, syncing = 2, invalid = 3 };
 
 pub const EpochDifference = enum(u1) { current = 0, previous = 1 };
 
@@ -40,6 +46,9 @@ pub fn init(allocator: std.mem.Allocator, blocks: []const Block, finalized_slot:
     const slots = try allocator.alloc(u64, blocks.len);
     errdefer allocator.free(slots);
 
+    const full_payloads = try allocator.alloc(FullPayload, blocks.len);
+    errdefer allocator.free(full_payloads);
+
     var index: std.AutoHashMapUnmanaged([32]u8, u32) = .empty;
     errdefer index.deinit(allocator);
     try index.ensureTotalCapacity(allocator, @intCast(blocks.len));
@@ -49,6 +58,7 @@ pub fn init(allocator: std.mem.Allocator, blocks: []const Block, finalized_slot:
         parent_roots[i] = block.parent_root;
         target_roots[i] = block.target_root;
         slots[i] = block.slot;
+        full_payloads[i] = block.full_payload;
         const entry = index.getOrPutAssumeCapacity(block.root);
         if (entry.found_existing) return error.DuplicateRoot;
         entry.value_ptr.* = @intCast(i);
@@ -60,6 +70,7 @@ pub fn init(allocator: std.mem.Allocator, blocks: []const Block, finalized_slot:
         .parent_roots = parent_roots,
         .target_roots = target_roots,
         .slots = slots,
+        .full_payloads = full_payloads,
         .finalized_slot = finalized_slot,
         .index = index,
     };
@@ -71,6 +82,7 @@ pub fn deinit(self: *Projection) void {
     self.allocator.free(self.parent_roots);
     self.allocator.free(self.target_roots);
     self.allocator.free(self.slots);
+    self.allocator.free(self.full_payloads);
     self.* = undefined;
 }
 

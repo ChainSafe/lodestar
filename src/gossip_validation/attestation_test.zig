@@ -27,6 +27,8 @@ const Fixture = struct {
     beacon_config: config.BeaconConfig,
     shufflings: [1]attestation.Shuffling,
     pool: *bls.ThreadPool,
+    /// Fork of the topic the fixture's messages arrive on.
+    topic_fork: config.ForkSeq,
 
     // Chain: A (slot 31) <- B (slot 63) <- T (slot 64) <- H (slot 65). A vote at slot 66 for H
     // targets T, and the epoch 2 shuffling depends on A, the last block before epoch 1.
@@ -50,16 +52,21 @@ const Fixture = struct {
         self.shuffling = try attestation.EpochShuffling.init(allocator, io, @splat(7), 2, active);
         errdefer self.shuffling.deinit();
 
-        self.projection = try Projection.init(allocator, &.{
-            .{ .root = root(1), .parent_root = root(0), .target_root = root(0), .slot = spe - 1 },
-            .{ .root = root(2), .parent_root = root(1), .target_root = root(1), .slot = 2 * spe - 1 },
-            .{ .root = root(3), .parent_root = root(2), .target_root = root(3), .slot = 2 * spe },
-            .{ .root = root(4), .parent_root = root(3), .target_root = root(3), .slot = 2 * spe + 1 },
-        }, 0);
+        self.projection = try Projection.init(allocator, &chain(.absent), 0);
         self.beacon_config = config.BeaconConfig.init(config.mainnet.chain_config, @splat(0));
+        self.topic_fork = .fulu;
         self.shufflings = .{.{ .epoch = 2, .decision_root = root(1), .shuffling = self.shuffling }};
         self.pool = try bls.ThreadPool.init(allocator, io, .{ .n_workers = 2 });
         return self;
+    }
+
+    /// Gloas from `fork_epoch` on gloas topics, with the FULL payload of H in `head_payload`.
+    fn useGloas(self: *Fixture, head_payload: Projection.FullPayload, fork_epoch: u64) !void {
+        self.projection.deinit();
+        self.projection = try Projection.init(self.allocator, &chain(head_payload), 0);
+        const gloas = config.mainnet.chain_config.merge(.{ .GLOAS_FORK_EPOCH = fork_epoch });
+        self.beacon_config = config.BeaconConfig.init(gloas, @splat(0));
+        self.topic_fork = .gloas;
     }
 
     fn destroy(self: *Fixture) void {
@@ -102,6 +109,15 @@ const Fixture = struct {
     }
 };
 
+fn chain(head_payload: Projection.FullPayload) [4]Projection.Block {
+    return .{
+        .{ .root = root(1), .parent_root = root(0), .target_root = root(0), .slot = spe - 1 },
+        .{ .root = root(2), .parent_root = root(1), .target_root = root(1), .slot = 2 * spe - 1 },
+        .{ .root = root(3), .parent_root = root(2), .target_root = root(3), .slot = 2 * spe },
+        .{ .root = root(4), .parent_root = root(3), .target_root = root(3), .slot = 2 * spe + 1, .full_payload = head_payload },
+    };
+}
+
 fn goodData() AttestationData.Type {
     return .{
         .slot = att_slot,
@@ -118,8 +134,9 @@ fn run(f: *const Fixture, subnet: u8, messages: []const []const u8, results: []a
     var batch: attestation.BatchResult = .{};
     const ctx = f.context();
     var subnets: [8]u8 = @splat(subnet);
+    const forks: [8]config.ForkSeq = @splat(f.topic_fork);
     const skip: [8]bool = @splat(false);
-    try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, subnets[0..messages.len], skip[0..messages.len], null, window, messages, results, &batch);
+    try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, subnets[0..messages.len], forks[0..messages.len], skip[0..messages.len], null, window, messages, results, &batch);
     return batch;
 }
 
@@ -184,7 +201,7 @@ test "message checks: committee range, membership and subnet" {
     var mixed: [2]attestation.MessageResult = undefined;
     var batch: attestation.BatchResult = .{};
     const ctx = f.context();
-    try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{ f.subnet() +% 1, f.subnet() }, &.{ false, false }, null, window, &.{ &member, &member }, &mixed, &batch);
+    try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{ f.subnet() +% 1, f.subnet() }, &.{ .fulu, .fulu }, &.{ false, false }, null, window, &.{ &member, &member }, &mixed, &batch);
     try std.testing.expectEqual(attestation.Code.invalid_subnet_id, mixed[0].code);
     try std.testing.expectEqual(attestation.Code.valid, mixed[1].code);
 }
@@ -250,7 +267,7 @@ test "a vote whose shuffling the snapshot lacks goes to the fallback" {
     ctx.shufflings = &other;
     var one: [1]attestation.MessageResult = undefined;
     var batch: attestation.BatchResult = .{};
-    try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{f.subnet()}, &.{false}, null, window, &.{&m}, &one, &batch);
+    try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{f.subnet()}, &.{.fulu}, &.{false}, null, window, &.{&m}, &one, &batch);
     try std.testing.expectEqual(attestation.Code.fallback, one[0].code);
 }
 
@@ -279,7 +296,7 @@ test "signatures of already seen attesters are not checked" {
     var one: [1]attestation.MessageResult = undefined;
     var batch: attestation.BatchResult = .{};
     const ctx = f.context();
-    try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{f.subnet()}, &.{true}, null, window, &.{&m}, &one, &batch);
+    try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{f.subnet()}, &.{.fulu}, &.{true}, null, window, &.{&m}, &one, &batch);
     try std.testing.expectEqual(attestation.Code.valid, one[0].code);
     try std.testing.expect(!one[0].signature_valid);
 }
@@ -300,7 +317,7 @@ test "with seen attesters, known and duplicate attesters are ignored and the fir
     var batch: attestation.BatchResult = .{};
     const ctx = f.context();
     const s = f.subnet();
-    try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{ s, s, s, s }, &.{ false, false, false, false }, &seen, window, &.{ &known, &fresh, &duplicate, &forged }, &results, &batch);
+    try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{ s, s, s, s }, &.{ .fulu, .fulu, .fulu, .fulu }, &.{ false, false, false, false }, &seen, window, &.{ &known, &fresh, &duplicate, &forged }, &results, &batch);
     try std.testing.expectEqual(attestation.Code.attestation_already_known, results[0].code);
     try std.testing.expectEqual(attestation.Code.valid, results[1].code);
     try std.testing.expect(results[1].signature_valid);
@@ -315,6 +332,87 @@ test "with seen attesters, known and duplicate attesters are ignored and the fir
     var late = try SeenAttesters.init(std.testing.allocator, validator_count);
     defer late.deinit();
     var one: [1]attestation.MessageResult = undefined;
-    try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{s}, &.{false}, &late, window, &.{&fresh}, &one, &batch);
+    try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{s}, &.{.fulu}, &.{false}, &late, window, &.{&fresh}, &one, &batch);
+    try std.testing.expectEqual(attestation.Code.fallback, one[0].code);
+}
+
+test "gloas payload status checks" {
+    const f = try Fixture.create(std.testing.allocator);
+    defer f.destroy();
+    const committee = f.committee();
+    const Case = struct { payload: Projection.FullPayload, index: u64, slot: u64 = att_slot, code: attestation.Code };
+    const cases = [_]Case{
+        .{ .payload = .valid, .index = 0, .code = .valid },
+        .{ .payload = .valid, .index = 1, .code = .valid },
+        .{ .payload = .valid, .index = 2, .code = .invalid_payload_status_value },
+        // Voting for the payload of a block from the vote's own slot.
+        .{ .payload = .valid, .index = 1, .slot = 2 * spe + 1, .code = .prematurely_indicated_payload_present },
+        .{ .payload = .absent, .index = 1, .code = .execution_payload_not_seen },
+        .{ .payload = .syncing, .index = 1, .code = .execution_payload_optimistic },
+        .{ .payload = .invalid, .index = 1, .code = .execution_payload_invalid },
+        // A vote for the empty payload does not depend on the FULL variant.
+        .{ .payload = .absent, .index = 0, .code = .valid },
+    };
+    for (cases, 0..) |c, i| {
+        try f.useGloas(c.payload, 0);
+        var data = goodData();
+        data.index = c.index;
+        data.slot = c.slot;
+        const m = try f.message(data, 0, committee[0], committee[0]);
+        var one: [1]attestation.MessageResult = undefined;
+        _ = try run(f, f.subnet(), &.{&m}, &one);
+        std.testing.expectEqual(c.code, one[0].code) catch |err| {
+            std.debug.print("case {}\n", .{i});
+            return err;
+        };
+        if (c.code == .valid) try std.testing.expect(one[0].signature_valid);
+    }
+}
+
+test "gloas payload status needs a gloas topic, and mixed topic forks fall back" {
+    const f = try Fixture.create(std.testing.allocator);
+    defer f.destroy();
+    try f.useGloas(.valid, 0);
+    const committee = f.committee();
+    var data = goodData();
+    data.index = 1;
+    const m = try f.message(data, 0, committee[0], committee[0]);
+    const n = try f.message(data, 0, committee[1], committee[1]);
+
+    // A topic from before gloas keeps the zero index rule even for a gloas slot.
+    f.topic_fork = .fulu;
+    var one: [1]attestation.MessageResult = undefined;
+    _ = try run(f, f.subnet(), &.{&m}, &one);
+    try std.testing.expectEqual(attestation.Code.non_zero_attestation_data_index, one[0].code);
+
+    const ctx = f.context();
+    var two: [2]attestation.MessageResult = undefined;
+    var batch: attestation.BatchResult = .{};
+    try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{ f.subnet(), f.subnet() }, &.{ .gloas, .fulu }, &.{ false, false }, null, window, &.{ &m, &n }, &two, &batch);
+    try std.testing.expectEqual(attestation.Code.valid, two[0].code);
+    try std.testing.expectEqual(attestation.Code.fallback, two[1].code);
+}
+
+test "gloas index rules need a gloas slot, and a payload vote for an unknown block falls back" {
+    const f = try Fixture.create(std.testing.allocator);
+    defer f.destroy();
+    const committee = f.committee();
+    var data = goodData();
+    data.index = 1;
+    var one: [1]attestation.MessageResult = undefined;
+
+    // A gloas topic carrying a vote from a slot before the fork keeps the zero index rule.
+    try f.useGloas(.valid, att_slot / spe + 1);
+    const early = try f.message(data, 0, committee[0], committee[0]);
+    _ = try run(f, f.subnet(), &.{&early}, &one);
+    try std.testing.expectEqual(attestation.Code.non_zero_attestation_data_index, one[0].code);
+
+    // Fork choice may hold the block and its payload state even when the snapshot does not, and
+    // decides them before the epoch checks.
+    try f.useGloas(.valid, 0);
+    data.beacon_block_root = root(9);
+    data.target.epoch = 1;
+    const unknown = try f.message(data, 0, committee[0], committee[0]);
+    _ = try run(f, f.subnet(), &.{&unknown}, &one);
     try std.testing.expectEqual(attestation.Code.fallback, one[0].code);
 }

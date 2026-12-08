@@ -70,6 +70,7 @@ describe("native validation lane", () => {
       new Uint8Array(32),
       new Uint8Array(32).fill(1),
       Uint32Array.of(0),
+      new Uint8Array(1),
       0,
       -1
     );

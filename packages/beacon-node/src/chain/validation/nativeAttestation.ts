@@ -1,11 +1,12 @@
 import {routes} from "@lodestar/api";
+import {ExecutionStatus, PayloadStatus} from "@lodestar/fork-choice";
 import {
   type NativeAttestationCode,
   type NativeAttestationResults,
   gossipValidation,
   nativeAttestationCode,
 } from "@lodestar/native/gossip-validation";
-import {ForkName, ForkSeq} from "@lodestar/params";
+import {ForkName, ForkSeq, isForkPostGloas} from "@lodestar/params";
 import {
   NativeBeaconStateView,
   computeEpochAtSlot,
@@ -37,7 +38,7 @@ type NativeMode = "shadow" | "on";
 type Window = {latestSlot: number; earliestEpoch: number};
 type AttestationResult = BatchResult["results"][number];
 
-/** Outcomes TypeScript reaches only after finding the voted block in fork choice. */
+/** Outcomes native validation reaches only after finding the voted block in its snapshot. */
 const afterHeadCheck = new Set<NativeAttestationCode>([
   nativeAttestationCode.valid,
   nativeAttestationCode.tooManySkippedSlots,
@@ -45,6 +46,10 @@ const afterHeadCheck = new Set<NativeAttestationCode>([
   nativeAttestationCode.committeeIndexOutOfRange,
   nativeAttestationCode.attesterNotInCommittee,
   nativeAttestationCode.invalidSubnetId,
+  nativeAttestationCode.prematurelyIndicatedPayloadPresent,
+  nativeAttestationCode.executionPayloadNotSeen,
+  nativeAttestationCode.executionPayloadOptimistic,
+  nativeAttestationCode.executionPayloadInvalid,
 ]);
 
 const nativeErrorCodes: Record<NativeAttestationCode, AttestationErrorCode | null> = {
@@ -61,7 +66,26 @@ const nativeErrorCodes: Record<NativeAttestationCode, AttestationErrorCode | nul
   [nativeAttestationCode.pastEpoch]: AttestationErrorCode.PAST_EPOCH,
   [nativeAttestationCode.tooManySkippedSlots]: AttestationErrorCode.TOO_MANY_SKIPPED_SLOTS,
   [nativeAttestationCode.attestationAlreadyKnown]: AttestationErrorCode.ATTESTATION_ALREADY_KNOWN,
+  [nativeAttestationCode.invalidPayloadStatusValue]: AttestationErrorCode.INVALID_PAYLOAD_STATUS_VALUE,
+  [nativeAttestationCode.prematurelyIndicatedPayloadPresent]:
+    AttestationErrorCode.PREMATURELY_INDICATED_PAYLOAD_PRESENT,
+  [nativeAttestationCode.executionPayloadNotSeen]: AttestationErrorCode.EXECUTION_PAYLOAD_NOT_SEEN,
+  [nativeAttestationCode.executionPayloadOptimistic]: AttestationErrorCode.EXECUTION_PAYLOAD_OPTIMISTIC,
+  [nativeAttestationCode.executionPayloadInvalid]: AttestationErrorCode.EXECUTION_PAYLOAD_INVALID,
 };
+
+/** Every outcome of a gloas vote for the payload that native validation draws from its snapshot. */
+const payloadVoteCodes: ReadonlySet<number> = new Set(
+  Object.values(nativeAttestationCode).filter(
+    (code) => code !== nativeAttestationCode.fallback && code !== nativeAttestationCode.invalidPayloadStatusValue
+  )
+);
+
+/** `Projection.FullPayload` in `src/gossip_validation/Projection.zig`. */
+const FULL_PAYLOAD_ABSENT = 0;
+const FULL_PAYLOAD_VALID = 1;
+const FULL_PAYLOAD_SYNCING = 2;
+const FULL_PAYLOAD_INVALID = 3;
 
 /**
  * Native seen attesters take u32 values. Callers may pass an epoch or index from an unchecked
@@ -107,7 +131,7 @@ export class NativeSeenAttesters extends SeenAttesters {
 }
 
 /**
- * Validates gossip `SingleAttestation`s of electra and fulu on native threads, against a snapshot
+ * Validates gossip `SingleAttestation`s, the format since electra, on native threads, against a snapshot
  * of fork choice and the head state's shufflings that this class publishes after each head change.
  *
  * The native checks mirror `validateGossipAttestationsSameAttData`. What they cannot decide from the
@@ -130,6 +154,7 @@ export class NativeAttestationValidator {
     chain.emitter.on(routes.events.EventType.head, this.schedulePublish);
     chain.emitter.on(routes.events.EventType.block, this.schedulePublish);
     chain.emitter.on(ChainEvent.forkChoiceFinalized, this.schedulePublish);
+    chain.emitter.on(routes.events.EventType.executionPayload, this.schedulePublish);
     this.schedulePublish();
     // Native seen attesters exist from the first move; the clock's epoch event moves them on.
     if (chain.seenAttesters instanceof NativeSeenAttesters) {
@@ -143,25 +168,26 @@ export class NativeAttestationValidator {
     this.chain.emitter.off(routes.events.EventType.head, this.schedulePublish);
     this.chain.emitter.off(routes.events.EventType.block, this.schedulePublish);
     this.chain.emitter.off(ChainEvent.forkChoiceFinalized, this.schedulePublish);
+    this.chain.emitter.off(routes.events.EventType.executionPayload, this.schedulePublish);
     this.clearSnapshot();
   }
 
   async validate(fork: ForkName, attestations: GossipAttestation[]): Promise<BatchResult> {
     const seq = ForkSeq[fork];
-    if (attestations.length === 0 || seq < ForkSeq.electra || seq >= ForkSeq.gloas) {
+    if (attestations.length === 0 || seq < ForkSeq.electra) {
       return validateGossipAttestationsSameAttData(fork, this.chain, attestations);
     }
     if (this.mode === "shadow") {
-      const native = this.runNative(attestations);
+      const native = this.runNative(seq, attestations);
       const result = await validateGossipAttestationsSameAttData(fork, this.chain, attestations);
       native
         .then((nativeResult) => {
-          if (nativeResult !== null) this.compare(attestations, result, nativeResult);
+          if (nativeResult !== null) this.compare(fork, attestations, result, nativeResult);
         })
         .catch((e) => this.logger.debug("Failed to compare native gossip attestation verdicts", {}, e as Error));
       return result;
     }
-    const native = await this.runNative(attestations);
+    const native = await this.runNative(seq, attestations);
     if (native === null) return validateGossipAttestationsSameAttData(fork, this.chain, attestations);
     return this.apply(fork, attestations, native);
   }
@@ -180,7 +206,7 @@ export class NativeAttestationValidator {
     try {
       const head = this.chain.getHeadState();
       const nodes = forkChoice.getAllNodes();
-      if (!(head instanceof NativeBeaconStateView) || nodes.length > MAX_PROJECTION_BLOCKS) {
+      if (!(head instanceof NativeBeaconStateView)) {
         this.clearSnapshot();
         return;
       }
@@ -188,7 +214,8 @@ export class NativeAttestationValidator {
       const parentRoots = new Uint8Array(nodes.length * 32);
       const targetRoots = new Uint8Array(nodes.length * 32);
       const slots = new Uint32Array(nodes.length);
-      // Gloas has a node per payload variant of a block; the native path only serves earlier forks.
+      const fullPayloads = new Uint8Array(nodes.length);
+      // Gloas has a node per payload variant of a block; the snapshot holds a block once.
       const seen = new Set<string>();
       let n = 0;
       for (const node of nodes) {
@@ -196,10 +223,15 @@ export class NativeAttestationValidator {
         seen.add(node.blockRoot);
         // Fork choice treats a block that does not descend from finality as unknown.
         if (forkChoice.getBlockHexDefaultStatus(node.blockRoot) === null) continue;
+        if (n === MAX_PROJECTION_BLOCKS) {
+          this.clearSnapshot();
+          return;
+        }
         roots.set(Buffer.from(node.blockRoot.slice(2), "hex"), n * 32);
         parentRoots.set(Buffer.from(node.parentRoot.slice(2), "hex"), n * 32);
         targetRoots.set(Buffer.from(node.targetRoot.slice(2), "hex"), n * 32);
         slots[n] = node.slot;
+        fullPayloads[n] = this.fullPayload(node.blockRoot);
         n++;
       }
       gossipValidation.publish(
@@ -208,6 +240,7 @@ export class NativeAttestationValidator {
         parentRoots.subarray(0, n * 32),
         targetRoots.subarray(0, n * 32),
         slots.subarray(0, n),
+        fullPayloads.subarray(0, n),
         forkChoice.getFinalizedBlock().slot,
         this.chain.opts.maxSkipSlots ?? -1
       );
@@ -216,6 +249,15 @@ export class NativeAttestationValidator {
       this.logger.debug("Failed to publish native gossip validation snapshot", {}, e as Error);
       this.clearSnapshot();
     }
+  }
+
+  /** The state of the block's FULL payload variant, as a gloas vote for the payload checks it. */
+  private fullPayload(blockRoot: string): number {
+    const full = this.chain.forkChoice.getBlockHex(blockRoot, PayloadStatus.FULL);
+    if (full === null) return FULL_PAYLOAD_ABSENT;
+    if (full.executionStatus === ExecutionStatus.Syncing) return FULL_PAYLOAD_SYNCING;
+    if (full.executionStatus === ExecutionStatus.Invalid) return FULL_PAYLOAD_INVALID;
+    return FULL_PAYLOAD_VALID;
   }
 
   private clearSnapshot(): void {
@@ -237,7 +279,7 @@ export class NativeAttestationValidator {
   }
 
   /** Resolves with null when the whole batch must use the TypeScript path. */
-  private async runNative(attestations: GossipAttestation[]): Promise<NativeAttestationResults | null> {
+  private async runNative(fork: ForkSeq, attestations: GossipAttestation[]): Promise<NativeAttestationResults | null> {
     if (this.inFlight >= MAX_IN_FLIGHT_BATCHES) {
       this.metrics?.nativeGossipValidation.messages.inc({path: "busy"}, attestations.length);
       return null;
@@ -258,7 +300,7 @@ export class NativeAttestationValidator {
     const timer = this.metrics?.nativeGossipValidation.batchTime.startTimer();
     this.inFlight++;
     try {
-      return await gossipValidation.validateAttestations(messages, subnets, known, latestSlot, earliestEpoch);
+      return await gossipValidation.validateAttestations(messages, subnets, known, fork, latestSlot, earliestEpoch);
     } catch (e) {
       this.metrics?.nativeGossipValidation.errors.inc();
       this.logger.debug("Native gossip attestation validation failed", {}, e as Error);
@@ -289,10 +331,10 @@ export class NativeAttestationValidator {
       return data;
     };
 
-    const headPruned = this.headPruned(native, getData);
+    const stale = this.staleCodes(fork, native, getData);
     const knownBefore = new Map<number, boolean>();
     for (const [i, attestation] of attestations.entries()) {
-      const code = this.code(native, i, headPruned);
+      const code = this.code(native, i, stale);
       if (code === nativeAttestationCode.fallback) {
         fallback.push(i);
       } else if (code !== nativeAttestationCode.valid) {
@@ -379,11 +421,11 @@ export class NativeAttestationValidator {
         validatorIndex: native.validatorIndices[j],
       });
 
-    const headPruned = this.headPruned(native, getData);
+    const stale = this.staleCodes(fork, native, getData);
     let signatures = 0;
     for (const [i, attestation] of attestations.entries()) {
       const j = refs[i].index;
-      const code = this.code(native, j, headPruned);
+      const code = this.code(native, j, stale);
       if (code === nativeAttestationCode.fallback) {
         fallback.push(i);
       } else if (code === nativeAttestationCode.attestationAlreadyKnown) {
@@ -421,21 +463,48 @@ export class NativeAttestationValidator {
   }
 
   /**
-   * Whether fork choice no longer knows the voted block although the native snapshot did: it was
-   * pruned by finality after the snapshot was published. TypeScript ignores such votes.
+   * The native codes that may no longer hold because the snapshot they were drawn from is stale,
+   * or null when it is current. Fork choice may have pruned the voted block by finality since. For
+   * a gloas vote for the payload, every outcome past the payload check also depends on the state
+   * of the block's FULL payload, which may have changed. Those messages go to the TypeScript path.
    */
-  private headPruned(native: NativeAttestationResults, getData: () => phase0.AttestationData): boolean {
-    for (const code of native.codes) {
-      if (afterHeadCheck.has(code as NativeAttestationCode)) {
-        return this.chain.forkChoice.getBlockDefaultStatus(getData().beaconBlockRoot) === null;
-      }
+  private staleCodes(
+    fork: ForkName,
+    native: NativeAttestationResults,
+    getData: () => phase0.AttestationData
+  ): ReadonlySet<number> | null {
+    const decided = native.codes.find(
+      (code) => code !== nativeAttestationCode.fallback && code !== nativeAttestationCode.invalidPayloadStatusValue
+    );
+    if (decided === undefined) return null;
+    const data = getData();
+    if (!(isForkPostGloas(fork) && data.index === 1)) {
+      if (!native.codes.some((code) => afterHeadCheck.has(code as NativeAttestationCode))) return null;
+      return this.chain.forkChoice.getBlockDefaultStatus(data.beaconBlockRoot) === null ? afterHeadCheck : null;
     }
-    return false;
+    // Native validation reached every such code with the voted block in its snapshot.
+    if (this.chain.forkChoice.getBlockDefaultStatus(data.beaconBlockRoot) === null) return payloadVoteCodes;
+    // Decided by the index rules, before the payload state.
+    if (
+      decided === nativeAttestationCode.prematurelyIndicatedPayloadPresent ||
+      decided === nativeAttestationCode.nonZeroAttestationDataIndex
+    ) {
+      return null;
+    }
+    const snapshotPayload =
+      decided === nativeAttestationCode.executionPayloadNotSeen
+        ? FULL_PAYLOAD_ABSENT
+        : decided === nativeAttestationCode.executionPayloadOptimistic
+          ? FULL_PAYLOAD_SYNCING
+          : decided === nativeAttestationCode.executionPayloadInvalid
+            ? FULL_PAYLOAD_INVALID
+            : FULL_PAYLOAD_VALID;
+    return this.fullPayload(toRootHex(data.beaconBlockRoot)) !== snapshotPayload ? payloadVoteCodes : null;
   }
 
-  private code(native: NativeAttestationResults, i: number, headPruned: boolean): NativeAttestationCode {
+  private code(native: NativeAttestationResults, i: number, stale: ReadonlySet<number> | null): NativeAttestationCode {
     const code = native.codes[i] as NativeAttestationCode;
-    return headPruned && afterHeadCheck.has(code) ? nativeAttestationCode.fallback : code;
+    return stale?.has(code) ? nativeAttestationCode.fallback : code;
   }
 
   private toResult(
@@ -526,21 +595,50 @@ export class NativeAttestationValidator {
           headBlockSlot: this.chain.forkChoice.getBlockDefaultStatus(getData().beaconBlockRoot)?.slot ?? -1,
           attestationSlot: slot,
         });
+      case nativeAttestationCode.invalidPayloadStatusValue:
+        return new AttestationError(GossipAction.REJECT, {
+          code: AttestationErrorCode.INVALID_PAYLOAD_STATUS_VALUE,
+          attDataIndex: getData().index,
+        });
+      case nativeAttestationCode.prematurelyIndicatedPayloadPresent:
+        return new AttestationError(GossipAction.REJECT, {
+          code: AttestationErrorCode.PREMATURELY_INDICATED_PAYLOAD_PRESENT,
+        });
+      case nativeAttestationCode.executionPayloadNotSeen:
+        return new AttestationError(GossipAction.IGNORE, {
+          code: AttestationErrorCode.EXECUTION_PAYLOAD_NOT_SEEN,
+          beaconBlockRoot: toRootHex(getData().beaconBlockRoot),
+        });
+      case nativeAttestationCode.executionPayloadOptimistic:
+        return new AttestationError(GossipAction.IGNORE, {
+          code: AttestationErrorCode.EXECUTION_PAYLOAD_OPTIMISTIC,
+          beaconBlockRoot: toRootHex(getData().beaconBlockRoot),
+        });
+      case nativeAttestationCode.executionPayloadInvalid:
+        return new AttestationError(GossipAction.REJECT, {
+          code: AttestationErrorCode.EXECUTION_PAYLOAD_INVALID,
+          beaconBlockRoot: toRootHex(getData().beaconBlockRoot),
+        });
       default:
         throw Error(`Unexpected native attestation code ${code}`);
     }
   }
 
   /** Shadow mode: counts where the native verdict differs from the TypeScript one. */
-  private compare(attestations: GossipAttestation[], ts: BatchResult, native: NativeAttestationResults): void {
+  private compare(
+    fork: ForkName,
+    attestations: GossipAttestation[],
+    ts: BatchResult,
+    native: NativeAttestationResults
+  ): void {
     const metrics = this.metrics?.nativeGossipValidation;
     let data: phase0.AttestationData | null = null;
-    const headPruned = this.headPruned(native, () => {
+    const stale = this.staleCodes(fork, native, () => {
       data ??= ssz.phase0.AttestationData.deserialize(attestations[0].serializedData.subarray(16, 144));
       return data;
     });
     for (const [i, attestation] of attestations.entries()) {
-      const code = this.code(native, i, headPruned);
+      const code = this.code(native, i, stale);
       if (code === nativeAttestationCode.fallback) {
         metrics?.messages.inc({path: "fallback"});
         continue;

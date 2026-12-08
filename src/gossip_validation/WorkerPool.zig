@@ -3,6 +3,7 @@
 //! releases it. Slots are reused, so a batch allocates nothing.
 
 const std = @import("std");
+const ForkSeq = @import("config").ForkSeq;
 const attestation = @import("attestation.zig");
 
 const WorkerPool = @This();
@@ -16,6 +17,7 @@ pub const Slot = struct {
     /// Borrowed from the owner, which keeps them alive until it collects the slot.
     messages: [batch_max][]const u8 = undefined,
     subnets: [batch_max]u8 = undefined,
+    forks: [batch_max]ForkSeq = undefined,
     window: attestation.Window = undefined,
     results: [batch_max]attestation.MessageResult = undefined,
     batch: attestation.BatchResult = .{},

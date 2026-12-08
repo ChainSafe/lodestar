@@ -14,6 +14,11 @@ export const nativeAttestationCode: Readonly<{
   pastEpoch: 10;
   tooManySkippedSlots: 11;
   attestationAlreadyKnown: 12;
+  invalidPayloadStatusValue: 13;
+  prematurelyIndicatedPayloadPresent: 14;
+  executionPayloadNotSeen: 15;
+  executionPayloadOptimistic: 16;
+  executionPayloadInvalid: 17;
 }>;
 export type NativeAttestationCode = (typeof nativeAttestationCode)[keyof typeof nativeAttestationCode];
 
@@ -35,8 +40,9 @@ export interface NativeAttestationResults {
 
 export const gossipValidation: {
   /**
-   * Publishes the fork choice blocks (32-byte roots, parent roots and target roots, and slots)
-   * with the shufflings of `headState`. Only the first caller's environment may publish.
+   * Publishes the fork choice blocks (32-byte roots, parent roots and target roots, slots, and the
+   * state of each block's FULL payload variant: 0 absent, 1 valid, 2 syncing, 3 invalid) with the
+   * shufflings of `headState`. Only the first caller's environment may publish.
    * `maxSkipSlots` below zero disables that check.
    */
   publish(
@@ -45,6 +51,7 @@ export const gossipValidation: {
     parentRoots: Uint8Array,
     targetRoots: Uint8Array,
     slots: Uint32Array,
+    fullPayloads: Uint8Array,
     finalizedSlot: number,
     maxSkipSlots: number
   ): void;
@@ -53,12 +60,13 @@ export const gossipValidation: {
   /**
    * Validates concatenated 240-byte electra SingleAttestations sharing one attestation data on the
    * libuv pool. `subnets[i]` is the subnet message i arrived on; a nonzero `known[i]` marks an
-   * attester already seen, whose signature is not checked.
+   * attester already seen, whose signature is not checked. `fork` is the `ForkSeq` of the topic.
    */
   validateAttestations(
     messages: Uint8Array,
     subnets: Uint8Array,
     known: Uint8Array,
+    fork: number,
     latestSlot: number,
     earliestEpoch: number
   ): Promise<NativeAttestationResults>;

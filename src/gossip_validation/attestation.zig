@@ -1,4 +1,4 @@
-//! Gossip validation of electra and fulu `SingleAttestation`s that share one `AttestationData`,
+//! Gossip validation of `SingleAttestation`s from electra on that share one `AttestationData`,
 //! for threads other than the one that owns fork choice. Reads a published fork choice
 //! `Projection`, the head state's shufflings and the shared `PubkeyCache`.
 //!
@@ -14,6 +14,7 @@ const constants = @import("constants");
 const consensus_types = @import("consensus_types");
 const preset = @import("preset").preset;
 const BeaconConfig = @import("config").BeaconConfig;
+const ForkSeq = @import("config").ForkSeq;
 const state_transition = @import("state_transition");
 const PubkeyCache = state_transition.PubkeyCache;
 const EpochShufflingRc = state_transition.EpochShufflingRc;
@@ -50,6 +51,17 @@ pub const Code = enum(u8) {
     /// Only with a `SeenAttesters`: the attester was seen before this message, or another
     /// thread marked it first.
     attestation_already_known = 12,
+    // From gloas, for the payload status in `attestation.data.index`.
+    /// REJECT
+    invalid_payload_status_value = 13,
+    /// REJECT
+    prematurely_indicated_payload_present = 14,
+    /// IGNORE
+    execution_payload_not_seen = 15,
+    /// IGNORE
+    execution_payload_optimistic = 16,
+    /// REJECT
+    execution_payload_invalid = 17,
 };
 
 pub const Shuffling = struct {
@@ -104,9 +116,32 @@ const DataCheck = struct {
     shuffling: ?*const EpochShuffling = null,
 };
 
-fn checkData(ctx: *const Context, window: Window, data: *const AttestationData.Type) DataCheck {
-    // [REJECT] attestation.data.index == 0
-    if (data.index != 0) return .{ .code = .non_zero_attestation_data_index };
+/// `fork` is the fork of the topic the attestation arrived on.
+fn checkData(ctx: *const Context, window: Window, fork: ForkSeq, data: *const AttestationData.Type) DataCheck {
+    const projection = ctx.projection;
+    const voted = projection.find(&data.beacon_block_root);
+    if (fork.gte(.gloas) and ctx.config.forkSeq(data.slot).gte(.gloas)) {
+        // [REJECT] attestation.data.index < 2: it is the payload status of the vote.
+        if (data.index >= 2) return .{ .code = .invalid_payload_status_value };
+        // [REJECT] attestation.data.index == 0 if block.slot == attestation.data.slot.
+        if (voted) |v| {
+            if (projection.slots[v] == data.slot and data.index != 0) return .{ .code = .prematurely_indicated_payload_present };
+        }
+    } else if (data.index != 0) {
+        // [REJECT] attestation.data.index == 0
+        return .{ .code = .non_zero_attestation_data_index };
+    }
+    // A vote for the payload depends on the FULL variant of the voted block, checked before the
+    // epoch checks. A block the snapshot lacks may still be in fork choice, which then decides.
+    if (fork.gte(.gloas) and data.index == 1) {
+        const v = voted orelse return .{ .code = .fallback };
+        switch (projection.full_payloads[v]) {
+            .absent => return .{ .code = .execution_payload_not_seen },
+            .syncing => return .{ .code = .execution_payload_optimistic },
+            .invalid => return .{ .code = .execution_payload_invalid },
+            .valid => {},
+        }
+    }
     const slot = data.slot;
     const epoch = slot / preset.SLOTS_PER_EPOCH;
     // [REJECT] attestation.data.target.epoch == compute_epoch_at_slot(attestation.data.slot)
@@ -116,8 +151,7 @@ fn checkData(ctx: *const Context, window: Window, data: *const AttestationData.T
     if (epoch > window.latest_slot / preset.SLOTS_PER_EPOCH) return .{ .code = .future_epoch };
     if (epoch < window.earliest_epoch) return .{ .code = .past_epoch };
 
-    const projection = ctx.projection;
-    const head = projection.find(&data.beacon_block_root) orelse return .{ .code = .fallback };
+    const head = voted orelse return .{ .code = .fallback };
     const head_slot = projection.slots[head];
     if (ctx.max_skip_slots) |max| {
         if (slot > head_slot and slot - head_slot > max) return .{ .code = .too_many_skipped_slots };
@@ -134,18 +168,20 @@ fn checkData(ctx: *const Context, window: Window, data: *const AttestationData.T
 }
 
 /// Validates `messages`, which gossip groups by their attestation data bytes, into `results`.
-/// `subnets` holds the subnet each message arrived on: one data can be voted for on several.
+/// `subnets` and `forks` hold the subnet and topic fork each message arrived on: one data can be
+/// voted for on several subnets, and on two forks around a fork boundary.
 /// Signatures are not checked where `skip_signature` is set: the caller ignores those messages
 /// as already seen. With `seen`, the seen attester check runs here instead, where TypeScript
 /// runs it: before the signature, and as a mark after it, so of two valid messages from one
-/// attester only the first marker keeps `valid`. A message whose data differs from the first
-/// one's is left to the fallback.
+/// attester only the first marker keeps `valid`. A message whose data or topic fork differs from
+/// the first one's is left to the fallback.
 pub fn validateBatch(
     ctx: *const Context,
     pool: *bls.ThreadPool,
     pubkey_cache: *const PubkeyCache,
     io: std.Io,
     subnets: []const u8,
+    forks: []const ForkSeq,
     skip_signature: []const bool,
     seen: ?*SeenAttesters,
     window: Window,
@@ -155,6 +191,7 @@ pub fn validateBatch(
 ) !void {
     std.debug.assert(messages.len == results.len);
     std.debug.assert(messages.len == subnets.len);
+    std.debug.assert(messages.len == forks.len);
     std.debug.assert(messages.len == skip_signature.len);
     @memset(results, .{});
     if (messages.len == 0 or messages[0].len != single_attestation_len) return;
@@ -162,7 +199,7 @@ pub fn validateBatch(
 
     var data: AttestationData.Type = undefined;
     try AttestationData.deserializeFromBytes(data_bytes, &data);
-    const check = checkData(ctx, window, &data);
+    const check = checkData(ctx, window, forks[0], &data);
 
     if (check.code == .valid) {
         try AttestationData.hashTreeRoot(&data, &batch.data_root);
@@ -171,8 +208,8 @@ pub fn validateBatch(
         try state_transition.computeSigningRoot(AttestationData, &data, domain, &batch.signing_root);
     }
 
-    for (messages, subnets, results) |message, subnet, *result| {
-        if (message.len != single_attestation_len or !std.mem.eql(u8, message[data_start..data_end], data_bytes)) {
+    for (messages, subnets, forks, results) |message, subnet, fork, *result| {
+        if (fork != forks[0] or message.len != single_attestation_len or !std.mem.eql(u8, message[data_start..data_end], data_bytes)) {
             result.code = .fallback;
             continue;
         }

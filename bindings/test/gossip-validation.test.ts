@@ -2,6 +2,7 @@ import {describe, expect, it} from "vitest";
 import {gossipValidation, nativeAttestationCode} from "../src/gossip-validation.js";
 
 const SINGLE_ATTESTATION_SIZE = 240;
+const FULU = 6;
 
 describe("gossipValidation", () => {
   it("leaves every attestation to the fallback without a snapshot", async () => {
@@ -10,6 +11,7 @@ describe("gossipValidation", () => {
       new Uint8Array(3 * SINGLE_ATTESTATION_SIZE),
       Uint8Array.from([0, 1, 2]),
       new Uint8Array(3),
+      FULU,
       100,
       2
     );
@@ -20,13 +22,14 @@ describe("gossipValidation", () => {
 
   it("rejects malformed batches", () => {
     expect(() =>
-      gossipValidation.validateAttestations(new Uint8Array(239), Uint8Array.from([0]), new Uint8Array(1), 0, 0)
+      gossipValidation.validateAttestations(new Uint8Array(239), Uint8Array.from([0]), new Uint8Array(1), FULU, 0, 0)
     ).toThrow();
     expect(() =>
       gossipValidation.validateAttestations(
         new Uint8Array(SINGLE_ATTESTATION_SIZE),
         Uint8Array.from([0, 1]),
         new Uint8Array(2),
+        FULU,
         0,
         0
       )
@@ -36,6 +39,7 @@ describe("gossipValidation", () => {
         new Uint8Array(SINGLE_ATTESTATION_SIZE),
         Uint8Array.from([64]),
         new Uint8Array(1),
+        FULU,
         0,
         0
       )

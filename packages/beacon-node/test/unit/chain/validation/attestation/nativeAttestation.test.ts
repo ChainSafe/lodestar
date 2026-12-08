@@ -1,5 +1,6 @@
 import {EventEmitter} from "node:events";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {ExecutionStatus} from "@lodestar/fork-choice";
 import {
   type NativeAttestationResults,
   gossipValidation,
@@ -37,10 +38,23 @@ vi.mock("../../../../../src/chain/validation/attestation.js", async (importOrigi
   return {...original, validateGossipAttestationsSameAttData: vi.fn()};
 });
 
-const {valid, fallback, invalidSubnetId, futureSlot, attestationAlreadyKnown} = nativeAttestationCode;
+const {
+  valid,
+  fallback,
+  invalidSubnetId,
+  futureSlot,
+  attestationAlreadyKnown,
+  executionPayloadNotSeen,
+  invalidPayloadStatusValue,
+  badTargetEpoch,
+  nonZeroAttestationDataIndex,
+} = nativeAttestationCode;
 
-function attestation(subnet = 3): GossipAttestation {
-  return {attestation: null, serializedData: new Uint8Array(240), attSlot: 0, attDataBase64: "", subnet};
+function attestation(subnet = 3, payloadVote = false): GossipAttestation {
+  const serializedData = new Uint8Array(240);
+  // AttestationData.index, the payload status of a gloas vote.
+  serializedData[24] = payloadVote ? 1 : 0;
+  return {attestation: null, serializedData, attSlot: 0, attDataBase64: "", subnet};
 }
 
 function nativeResults(
@@ -84,6 +98,7 @@ describe("NativeAttestationValidator", () => {
         getAllNodes: () => [],
         getFinalizedBlock: () => ({slot: 0}),
         getBlockDefaultStatus: () => ({slot: 0, blockRoot: "0x", targetRoot: "0x"}),
+        getBlockHex: () => ({executionStatus: ExecutionStatus.Valid}),
       },
     } as unknown as IBeaconChain;
     validator = new NativeAttestationValidator(chain, "on", {debug: vi.fn(), warn: vi.fn()} as never, null);
@@ -166,7 +181,7 @@ describe("NativeAttestationValidator", () => {
     expect(await validator.validate(ForkName.fulu, [attestation()])).toBe(tsResult);
     expect(await validator.validate(ForkName.gloas, [attestation()])).toBe(tsResult);
     expect(await validator.validate(ForkName.deneb, [attestation()])).toBe(tsResult);
-    expect(validateNative).toHaveBeenCalledTimes(1);
+    expect(validateNative).toHaveBeenCalledTimes(2);
   });
 
   it("counts shadow matches and mismatches against the TypeScript verdicts", async () => {
@@ -278,6 +293,62 @@ describe("NativeAttestationValidator", () => {
       vi.mocked(gossipValidation.isSeen).mockClear();
       expect(seen.isKnown(5, 2 ** 40)).toBe(false);
       expect(gossipValidation.isSeen).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("gloas", () => {
+    it("maps payload status verdicts that still hold", async () => {
+      chain.forkChoice.getBlockHex = () => null;
+      validateNative.mockResolvedValue(nativeResults([executionPayloadNotSeen, invalidPayloadStatusValue]));
+      const {results} = await validator.validate(ForkName.gloas, [attestation(3, true), attestation(3, true)]);
+      const [notSeen, badIndex] = results.map((r) => r.err as AttestationError);
+      expect(notSeen.action).toBe(GossipAction.IGNORE);
+      expect(notSeen.type.code).toBe(AttestationErrorCode.EXECUTION_PAYLOAD_NOT_SEEN);
+      expect(badIndex.action).toBe(GossipAction.REJECT);
+      expect(badIndex.type).toEqual({code: AttestationErrorCode.INVALID_PAYLOAD_STATUS_VALUE, attDataIndex: 1});
+      expect(validateTs).not.toHaveBeenCalled();
+    });
+
+    it("leaves votes for a payload whose state changed since the snapshot to the TypeScript path", async () => {
+      const tsResult = {results: [{err: null}], batchableBls: false} as never;
+      validateTs.mockResolvedValue(tsResult);
+      // The snapshot had no FULL payload; it has been imported since.
+      validateNative.mockResolvedValue(nativeResults([executionPayloadNotSeen]));
+      const imported = await validator.validate(ForkName.gloas, [attestation(3, true)]);
+      expect(imported.results[0].err).toBeNull();
+      // The snapshot had a valid payload; the execution layer has since found it invalid.
+      chain.forkChoice.getBlockHex = () => ({executionStatus: ExecutionStatus.Invalid}) as never;
+      validateNative.mockResolvedValue(nativeResults([valid]));
+      await validator.validate(ForkName.gloas, [attestation(3, true)]);
+      expect(validateTs).toHaveBeenCalledTimes(2);
+      // Outcomes past the payload check, such as an epoch check, were drawn from it too.
+      validateNative.mockResolvedValue(nativeResults([badTargetEpoch]));
+      await validator.validate(ForkName.gloas, [attestation(3, true)]);
+      expect(validateTs).toHaveBeenCalledTimes(3);
+      // So was the native seen attester check of a queued batch.
+      await validator.applyQueued(
+        ForkName.gloas,
+        [attestation(3, true)],
+        [{results: nativeResults([attestationAlreadyKnown]), index: 0}]
+      );
+      expect(validateTs).toHaveBeenCalledTimes(4);
+    });
+
+    it("keeps index rule verdicts decided before the payload state", async () => {
+      // A gloas topic carrying a vote from a slot before the fork keeps the zero index rule.
+      chain.forkChoice.getBlockHex = () => null;
+      validateNative.mockResolvedValue(nativeResults([nonZeroAttestationDataIndex]));
+      const {results} = await validator.validate(ForkName.gloas, [attestation(3, true)]);
+      expect((results[0].err as AttestationError).type.code).toBe(AttestationErrorCode.NON_ZERO_ATTESTATION_DATA_INDEX);
+      expect(validateTs).not.toHaveBeenCalled();
+    });
+
+    it("keeps native verdicts for votes for the empty payload when the FULL payload changed", async () => {
+      chain.forkChoice.getBlockHex = () => ({executionStatus: ExecutionStatus.Invalid}) as never;
+      validateNative.mockResolvedValue(nativeResults([valid]));
+      const {results} = await validator.validate(ForkName.gloas, [attestation(3, false)]);
+      expect(results[0].err).toBeNull();
+      expect(validateTs).not.toHaveBeenCalled();
     });
   });
 });
