@@ -380,13 +380,12 @@ describe("network / waggle / AggregateDissemination", () => {
     expect(origin.incomplete).toHaveLength(0);
   });
 
-  it("reports incomplete receive on expiry, rejected header, and competing header drop", () => {
+  it("reports incomplete receive on expiry", () => {
     const origin = node(true);
     const receiver = node(true);
     const [originPeer, receiverPeer] = peers;
     origin.engine.publishLocalAggregate(signedHeader, proof);
 
-    // 1. Partial receipt that expires incomplete
     const first = origin.engine.getPieces(objectId, undefined, receiverPeer) as {pieces: Uint8Array};
     receiver.engine.onPieces({from: originPeer, objectId, pieces: first.pieces});
     receiver.validateHeaders();
@@ -400,21 +399,26 @@ describe("network / waggle / AggregateDissemination", () => {
       reconstructionReady: null,
     });
     expect(receiver.incomplete[0].progress?.pieceOffsetsUs.filter((v) => v !== WAGGLE_PIECE_MISSING)).toHaveLength(1);
+  });
 
-    // 2. Rejected header reports failed/invalid once (not again on expiry)
-    const receiver2 = node(true);
-    receiver2.engine.onPieces({from: originPeer, objectId, pieces: first.pieces});
-    receiver2.validateHeaders({valid: false, reject: true});
-    expect(receiver2.incomplete).toHaveLength(1);
-    expect(receiver2.incomplete[0]).toMatchObject({
+  it("reports incomplete receive once on rejected header and on competing header drop", () => {
+    const origin = node(true);
+    const [originPeer, receiverPeer] = peers;
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+    const first = origin.engine.getPieces(objectId, undefined, receiverPeer) as {pieces: Uint8Array};
+
+    // 1. Rejected header reports failed/invalid once (not again on expiry)
+    const receiver = node(true);
+    receiver.engine.onPieces({from: originPeer, objectId, pieces: first.pieces});
+    receiver.validateHeaders({valid: false, reject: true});
+    expect(receiver.incomplete).toHaveLength(1);
+    expect(receiver.incomplete[0]).toMatchObject({
       outcome: "failed",
       reason: "invalid",
       reconstructionReady: null,
     });
-    vi.advanceTimersByTime(60_000);
-    expect(receiver2.incomplete).toHaveLength(1);
 
-    // 3. Competing aggregate dropped when another header for the same (slot, aggregator) validates
+    // 2. Competing aggregate dropped when another header for the same (slot, aggregator) validates
     const competingHeader = ssz.pq.SignedAggregateHeader.clone(signedHeader);
     competingHeader.message.proofChunksRoot = Buffer.alloc(32, 0xee);
     const competingId = ssz.pq.AggregateId.serialize({
@@ -422,16 +426,20 @@ describe("network / waggle / AggregateDissemination", () => {
       aggregatorIndex: 7,
       headerRoot: ssz.pq.AggregateHeader.hashTreeRoot(competingHeader.message),
     });
-    const receiver3 = node(true);
-    receiver3.engine.onMetadata({from: originPeer, objectId: competingId, metadata: encodeMetadata([0])});
-    receiver3.engine.onPieces({from: originPeer, objectId, pieces: first.pieces});
-    receiver3.validateHeaders();
-    expect(receiver3.incomplete).toHaveLength(1);
-    expect(receiver3.incomplete[0]).toMatchObject({
+    const receiver2 = node(true);
+    receiver2.engine.onMetadata({from: originPeer, objectId: competingId, metadata: encodeMetadata([0])});
+    receiver2.engine.onPieces({from: originPeer, objectId, pieces: first.pieces});
+    receiver2.validateHeaders();
+    expect(receiver2.incomplete).toHaveLength(1);
+    expect(receiver2.incomplete[0]).toMatchObject({
       outcome: "cancelled",
       reason: "cancelled",
       reconstructionReady: null,
     });
+
+    // Expiring after failed/invalid does not emit a duplicate incomplete record
+    vi.advanceTimersByTime(60_000);
+    expect(receiver.incomplete).toHaveLength(1);
   });
 
   it("reports failed/assembly_error with reconstruction readiness when proof reassembly fails", () => {
