@@ -428,6 +428,8 @@ jobs:
       - name: Run consensus-type tests
         run: |
           zig build test:consensus_types
+      - name: Run gossip queue tests
+        run: zig build test:gossip_queue
       - name: Run fork_types tests
         run: |
           zig build test:fork_types

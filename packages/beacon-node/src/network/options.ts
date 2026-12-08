@@ -28,6 +28,7 @@ export interface NetworkOptions
   /** Include the version in libp2p Identify. Private mode takes precedence. */
   advertiseVersion?: boolean;
   private?: boolean;
+  nativeGossipQueues?: boolean;
   maxYoungGenerationSizeMb?: number;
   disableLightClientServer?: boolean;
   /**
