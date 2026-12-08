@@ -1,9 +1,7 @@
-//! Interned `LatestMessage`s: validators voting alike share a `VoteId`, with id 0 for no vote.
-//! `messages[id]` holds the vote and `nodes[id]` its supported node; `ids` provides the reverse
-//! lookup. Pruning remaps these entries rather than every validator's vote, retaining the slot
-//! when a voted block is dropped so the replacement rule still applies.
-//! Compaction renumbers live entries and every supplied id list. It runs independently of
-//! pruning to bound the table even when finality stalls.
+//! Interned votes: validators with the same `LatestMessage` share one entry, and each
+//! validator's latest vote is a 4-byte id into this table. Each entry also stores the node the
+//! vote supports, so `get_supported_node` runs once per entry and `prune` updates entries instead
+//! of every validator's vote.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -17,6 +15,7 @@ const nodeId = store_mod.nodeId;
 const nodeAt = store_mod.nodeAt;
 
 pub const VoteId = u32;
+/// Its entry is `LatestMessage.none`.
 pub const NO_VOTE: VoteId = 0;
 pub const MIN_COMPACT_AT: usize = 4096;
 
@@ -25,6 +24,8 @@ pub const DistinctVotes = struct {
     /// Per entry: the node the vote supports (spec `get_supported_node`), or `NO_NODE` once `prune` dropped its block.
     nodes: std.ArrayList(NodeId) = .empty,
     ids: std.AutoHashMapUnmanaged(LatestMessage, VoteId) = .empty,
+    /// Twice the entries the last compaction kept, at least `MIN_COMPACT_AT`, so the table stays
+    /// small even when finality stalls and `prune` stops running.
     compact_at: usize = MIN_COMPACT_AT,
 
     pub fn init(allocator: Allocator) !DistinctVotes {
@@ -84,6 +85,7 @@ pub const DistinctVotes = struct {
         const old_len = self.messages.items.len;
         const id_remap = try allocator.alloc(VoteId, old_len);
         defer allocator.free(id_remap);
+        // Both passes over the votes are branch-free.
         @memset(id_remap, 0);
         for (id_lists) |ids| {
             for (ids) |id| id_remap[id] = 1;

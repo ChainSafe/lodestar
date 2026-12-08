@@ -1,10 +1,11 @@
-//! Native `fork_choice.Store` binding; public API contracts are in `bindings/src/fork-choice.d.ts`.
+//! JavaScript binding for `fork_choice.Store`. The API contract is in
+//! `bindings/src/fork-choice.d.ts`.
 //!
-//! Each instance owns a heap-allocated store. State-provider callbacks run synchronously inside
-//! store calls and must not throw for a checkpoint or block just supplied to the store.
-//! Callbacks are weakly referenced to avoid ownership cycles; `fork-choice.js` keeps them alive.
-//! Reentrant binding calls from callbacks fail with `ReentrantCall` rather than access mid-call
-//! state. JavaScript attesting indices are bounded because they size per-validator arrays.
+//! Beacon states stay in JavaScript. The `provider` callbacks run synchronously inside the store
+//! call that needs them. They are held through weak references, so a provider that captures its
+//! owner does not keep the owner alive; `fork-choice.js` must keep them reachable. A call into the
+//! binding from inside a callback fails with `error.ReentrantCall` instead of touching a
+//! half-updated store.
 
 const std = @import("std");
 const napi = @import("zapi:zapi").napi;
@@ -60,16 +61,18 @@ const Inner = struct {
     fast_confirmation: ?FastConfirmation = null,
     indices: std.ArrayList(ValidatorIndex) = .empty,
     indices_2: std.ArrayList(ValidatorIndex) = .empty,
+    /// The largest `validatorCount` among the anchor and the imported blocks.
     validator_count: u64,
-    /// Set while a provider runs or its result is read (getters included), because the store is mid-call.
+    /// Set while a provider runs or its result is read, getters included, because the store is
+    /// mid-call.
     in_provider: bool = false,
 };
 
 inner: *Inner,
 const ForkChoice = @This();
 
-/// The anchor keeps its block's fork, not its advanced state's: a pre-Gloas anchor still carries
-/// its own payload when its state is past Gloas. See the public constructor contract in `fork-choice.d.ts`.
+/// See the `ForkChoice` constructor in `fork-choice.d.ts`. The anchor keeps its block's fork, so a
+/// pre-Gloas anchor carries its own payload even when its state is past the Gloas fork.
 pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Value, provider: js.Value, unfinalized_ancestors: ?js.Array) !ForkChoice {
     const env = js.env();
     const provider_value = provider.toValue();
@@ -265,6 +268,8 @@ fn typedArraySlice(comptime T: type, comptime Element: type, value: napi.Value) 
     return js_types.wrap(T, value).toSlice();
 }
 
+// --- argument conversion ----------------------------------------------------------
+
 fn toU64(value: napi.Value) !u64 {
     return js_types.wrap(js.Number, value).toSafeInteger();
 }
@@ -355,6 +360,7 @@ fn validatorLimit(inner: *const Inner) u64 {
     return inner.validator_count +| preset.MAX_PENDING_DEPOSITS_PER_EPOCH *| epochs;
 }
 
+/// The store sizes its per-validator arrays by the largest index, so indices must be bounded.
 fn widenIndices(list: *std.ArrayList(ValidatorIndex), indices: []const u32, limit: u64) ![]const ValidatorIndex {
     if (indices.len > max_attesting_indices) return error.TooManyAttestingIndices;
     list.clearRetainingCapacity();
@@ -382,6 +388,8 @@ fn nodeNumber(node: ForkChoiceNode) js.Number {
     return js.Number.from(fork_choice.store.nodeId(node));
 }
 
+// --- time -------------------------------------------------------------------------
+
 pub fn timeMs(self: *ForkChoice) js.Number {
     return js.Number.from(self.inner.store.time_ms);
 }
@@ -390,13 +398,11 @@ pub fn currentSlot(self: *ForkChoice) js.Number {
     return js.Number.from(self.inner.store.currentSlot());
 }
 
-/// Spec `compute_time_at_slot_ms`.
 pub fn timeAtSlotMs(self: *ForkChoice, slot: js.Number) !js.Number {
     try self.enter();
     return js.Number.from(self.inner.store.slotStartMs(try slot.toSafeInteger()));
 }
 
-/// Spec `on_tick`. Time does not run backwards: an earlier `time_ms` is ignored.
 pub fn onTick(self: *ForkChoice, time_ms: js.Number) !void {
     try self.enter();
     const time = try time_ms.toSafeInteger();
@@ -404,7 +410,8 @@ pub fn onTick(self: *ForkChoice, time_ms: js.Number) !void {
     try self.inner.store.onTick(time);
 }
 
-/// Spec `on_block` from a block summary. Returns the block's index.
+// --- handlers ---------------------------------------------------------------------
+
 pub fn onBlock(self: *ForkChoice, block: js.Value) !js.Number {
     try self.enter();
     const store = &self.inner.store;
@@ -415,7 +422,6 @@ pub fn onBlock(self: *ForkChoice, block: js.Value) !js.Number {
     return js.Number.from(store.blockIndex(summary.root).?);
 }
 
-/// Spec `on_attestation` for an attestation verified against its target state.
 pub fn onAttestation(
     self: *ForkChoice,
     slot: js.Number,
@@ -438,8 +444,6 @@ pub fn onAttestation(
     try self.inner.store.onAttestationData(&data, indices, try is_from_block.toBool());
 }
 
-/// Spec `on_attester_slashing` for two attestations verified against the justified
-/// state, each `{slot, index, beaconBlockRoot, source, target}` with its sorted indices.
 pub fn onAttesterSlashing(
     self: *ForkChoice,
     data_1: js.Value,
@@ -456,8 +460,6 @@ pub fn onAttesterSlashing(
     try self.inner.store.onAttesterSlashingData(&attestation_1, wide_1, &attestation_2, wide_2);
 }
 
-/// Spec `notify_ptc_messages` for one resolved payload attestation. `positions` are the
-/// PTC positions that voted.
 pub fn onPtcVotes(
     self: *ForkChoice,
     beacon_block_root: js.Uint8Array,
@@ -476,7 +478,6 @@ pub fn onPtcVotes(
     );
 }
 
-/// Spec `on_execution_payload_envelope` for a verified envelope.
 pub fn onExecutionPayload(self: *ForkChoice, beacon_block_root: js.Uint8Array, execution_status: js.Number) !void {
     try self.enter();
     try self.inner.store.onExecutionPayloadEnvelope(
@@ -517,7 +518,8 @@ pub fn prune(self: *ForkChoice) !?js.Uint32Array {
     return remap;
 }
 
-/// Spec `get_head` as a node id.
+// --- head -------------------------------------------------------------------------
+
 pub fn getHead(self: *ForkChoice) !js.Number {
     try self.enter();
     return nodeNumber(try self.inner.store.getHead());
@@ -541,7 +543,6 @@ pub fn isHeadWeak(self: *ForkChoice, block: js.Number) !js.Boolean {
     return js.Boolean.from(try fork_choice.head.isHeadWeak(store, index));
 }
 
-/// Spec `is_parent_strong` for the parent of `block`.
 pub fn isParentStrong(self: *ForkChoice, block: js.Number) !js.Boolean {
     try self.enter();
     const store = &self.inner.store;
@@ -556,7 +557,6 @@ pub fn isProposerEquivocation(self: *ForkChoice, block: js.Number) !js.Boolean {
     return js.Boolean.from(fork_choice.proposer_head.isProposerEquivocation(&self.inner.store, try self.blockArg(block)));
 }
 
-/// Spec `get_weight` per node id, in Gwei.
 pub fn weights(self: *ForkChoice) !js.BigUint64Array {
     try self.enter();
     const store = &self.inner.store;
@@ -568,7 +568,6 @@ pub fn weights(self: *ForkChoice) !js.BigUint64Array {
     return out;
 }
 
-/// Spec `get_attestation_score` per node id, in Gwei.
 pub fn attestationScores(self: *ForkChoice) !js.BigUint64Array {
     try self.enter();
     const store = &self.inner.store;
@@ -583,7 +582,6 @@ pub fn bestChildren(self: *ForkChoice) !js.Uint32Array {
     return js.Uint32Array.from(store.head_cache.best_child.items);
 }
 
-/// Execution statuses remain available when `getHead` fails on an invalid justified payload chain.
 pub fn executionStatuses(self: *ForkChoice) !js.Uint8Array {
     try self.enter();
     const store = &self.inner.store;
@@ -591,6 +589,7 @@ pub fn executionStatuses(self: *ForkChoice) !js.Uint8Array {
     return js.Uint8Array.from(@ptrCast(store.head_cache.execution.items));
 }
 
+/// Leaves of the filtered block tree as `{root, payloadStatus, weight}`.
 pub fn viableHeads(self: *ForkChoice) !js.Array {
     try self.enter();
     const env = js.env();
@@ -606,6 +605,8 @@ pub fn viableHeads(self: *ForkChoice) !js.Array {
     }
     return js_types.wrap(js.Array, out);
 }
+
+// --- store state ------------------------------------------------------------------
 
 pub fn blockCount(self: *ForkChoice) js.Number {
     return js.Number.from(self.inner.store.blockCount());
@@ -635,6 +636,8 @@ pub fn justifiedTotalBalance(self: *ForkChoice) js.BigInt {
     return js.BigInt.from(self.inner.store.justified_total_balance);
 }
 
+// --- fast confirmation --------------------------------------------------------------
+
 fn fastConfirmation(self: *ForkChoice) !*FastConfirmation {
     if (self.inner.fast_confirmation) |*fcr| return fcr;
     return error.FastConfirmationDisabled;
@@ -645,7 +648,6 @@ pub fn onFastConfirmation(self: *ForkChoice) !void {
     try (try self.fastConfirmation()).onFastConfirmation(&self.inner.store);
 }
 
-/// Spec `fcr_store.confirmed_root`.
 pub fn confirmedRoot(self: *ForkChoice) !js.Uint8Array {
     try self.enter();
     return js.Uint8Array.from(&(try self.fastConfirmation()).confirmed_root);
@@ -692,13 +694,13 @@ pub fn parentNode(self: *ForkChoice, block: js.Number) !?js.Number {
     return nodeNumber(.{ .block = parent, .payload_status = store.blocks.items(.parent_payload_status)[index] });
 }
 
-/// Spec `get_ancestor` on node ids, null when the ancestor is older than the store.
 pub fn getAncestor(self: *ForkChoice, node: js.Number, slot: js.Number) !?js.Number {
     try self.enter();
     const ancestor = self.inner.store.getAncestor(try self.nodeArg(node), try slot.toSafeInteger()) orelse return null;
     return nodeNumber(ancestor);
 }
 
+/// Whether the block descends from, or is, the store's finalized block.
 pub fn isFinalizedDescendant(self: *ForkChoice, block: js.Number) !js.Boolean {
     try self.enter();
     const store = &self.inner.store;
@@ -706,7 +708,6 @@ pub fn isFinalizedDescendant(self: *ForkChoice, block: js.Number) !js.Boolean {
     return js.Boolean.from(std.mem.eql(u8, &store.blockRoot(ancestor), &store.finalized_checkpoint.root));
 }
 
-/// Spec `[proposer-timely, PTC-timely]` of `store.block_timeliness[root]`.
 pub fn blockTimeliness(self: *ForkChoice, block: js.Number) !js.Array {
     try self.enter();
     const env = js.env();
@@ -722,13 +723,11 @@ pub fn ptcVotes(self: *ForkChoice, block: js.Number) !js.Uint8Array {
     return js.Uint8Array.from(@ptrCast(votes));
 }
 
-/// Spec `should_extend_payload`. The block must be from the slot before the store's.
 pub fn shouldExtendPayload(self: *ForkChoice, block: js.Number) !js.Boolean {
     try self.enter();
     return js.Boolean.from(try self.inner.store.shouldExtendPayload(try self.blockArg(block)));
 }
 
-/// Spec `should_build_on_full` for an `empty` or `full` head node.
 pub fn shouldBuildOnFull(self: *ForkChoice, head: js.Number, slot: js.Number) !js.Boolean {
     try self.enter();
     const node = try self.nodeArg(head);

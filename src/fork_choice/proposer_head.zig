@@ -15,6 +15,7 @@ const computeEpochAtSlot = store_mod.computeEpochAtSlot;
 
 pub const Error = error{ UnknownBlock, UnknownParent, ProposerBoostNotWornOff };
 
+/// Why `get_proposer_head` keeps the head, in the order `decide` checks them.
 pub const KeepReason = enum {
     head_timely,
     shuffling_not_stable,
@@ -29,6 +30,7 @@ pub const KeepReason = enum {
 };
 
 pub const Decision = union(enum) {
+    /// Build on the parent node: the head is reorged out.
     reorg: ForkChoiceNode,
     keep: KeepReason,
 };
@@ -42,8 +44,11 @@ pub fn getProposerHead(store: *Store, head: ForkChoiceNode, slot: Slot) !ForkCho
     };
 }
 
-/// Reports the first keep reason at `time_into_slot_ms` without ticking the store's clock.
-/// Proposer boost not worn off is a keep reason here, where the spec asserts.
+/// `get_proposer_head` that also reports the first check that keeps the head.
+/// - Proposes `time_into_slot_ms` into the current slot instead of ticking, so the store's
+///   clock and head cache stay as they are.
+/// - Where the spec asserts that the proposer boost has worn off, this returns it as a keep
+///   reason like the others.
 pub fn decide(store: *Store, head: ForkChoiceNode, slot: Slot, time_into_slot_ms: u64) !Decision {
     try head_mod.ensureComputed(store);
     const slots = store.blocks.items(.slot);
@@ -70,19 +75,23 @@ pub fn decide(store: *Store, head: ForkChoiceNode, slot: Slot, time_into_slot_ms
     return .{ .reorg = parent_node };
 }
 
+/// Spec `is_head_late`.
 pub fn isHeadLate(store: *const Store, block: BlockIndex) bool {
     return !store.blocks.items(.timely)[block][store_mod.ATTESTATION_TIMELINESS_INDEX];
 }
 
+/// Spec `is_shuffling_stable`.
 pub fn isShufflingStable(slot: Slot) bool {
     return slot % preset.SLOTS_PER_EPOCH != 0;
 }
 
+/// Spec `is_ffg_competitive`.
 pub fn isFfgCompetitive(store: *const Store, block: BlockIndex, parent: BlockIndex) bool {
     const unrealized = store.blocks.items(.unrealized_justified_checkpoint);
     return store_mod.checkpointEql(unrealized[block], unrealized[parent]);
 }
 
+/// Spec `is_finalization_ok`.
 pub fn isFinalizationOk(store: *const Store, slot: Slot) bool {
     const epochs_since_finalization = computeEpochAtSlot(slot) -| store.finalized_checkpoint.epoch;
     return epochs_since_finalization <= store.config.chain.REORG_MAX_EPOCHS_SINCE_FINALIZATION;
@@ -93,6 +102,7 @@ pub fn isProposingOnTime(store: *const Store, time_into_slot_ms: u64) bool {
     return time_into_slot_ms <= store.proposerReorgCutoffMs();
 }
 
+/// Spec `is_proposer_equivocation`.
 pub fn isProposerEquivocation(store: *const Store, block: BlockIndex) bool {
     const slots = store.blocks.items(.slot);
     const proposers = store.blocks.items(.proposer_index);
