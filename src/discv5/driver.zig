@@ -27,7 +27,7 @@ pub fn step(transport: *Transport, io: std.Io, expired: []CallTable.Expired, opt
     }
     std.debug.assert(options.wait_max.nanoseconds >= 0);
     const wait_ns = @min(options.wait_max.nanoseconds, std.time.ns_per_s, @max(0, before_stamp.durationTo(deadline).raw.nanoseconds));
-    const wait_ms: u64 = @intCast(@divTrunc(wait_ns, std.time.ns_per_ms) + @intFromBool(@mod(wait_ns, std.time.ns_per_ms) != 0));
+    const wait_ms: u64 = @intCast(@divCeil(wait_ns, std.time.ns_per_ms));
     var ready: [2]bool = @splat(true);
     const input: Transport.Input = if (wait_ms == 0)
         transport.receive(io, &ready)

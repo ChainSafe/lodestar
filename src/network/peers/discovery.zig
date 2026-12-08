@@ -296,7 +296,7 @@ pub const Discovery = struct {
             var target: d.types.NodeId = undefined;
             try std.Io.randomSecure(io, &target);
             var seeds: [d.Lookup.result_max]d.RoutingTable.Entry = undefined;
-            const closest = self.transport.engine.closestNodes(&target, &seeds);
+            const closest = self.transport.engine.routing.closest(&target, &seeds);
             var lookup: d.Lookup = undefined;
             try lookup.init(&self.storage.candidates, self.transport.engine.localRecord().node_id, target, closest, self.transport.sockets.mode());
             lookup.filter = .{ .context = &self.context, .matches = matchesNetwork };

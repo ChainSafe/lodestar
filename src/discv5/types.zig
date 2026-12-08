@@ -80,7 +80,7 @@ pub fn insertClosest(
     }
     if (position == out.len) return length;
     const new_length = @min(length + 1, out.len);
-    std.mem.copyBackwards(T, out[position + 1 .. new_length], out[position .. new_length - 1]);
+    @memmove(out[position + 1 .. new_length], out[position .. new_length - 1]);
     out[position] = item;
     return new_length;
 }
