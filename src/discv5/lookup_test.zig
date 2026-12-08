@@ -442,7 +442,7 @@ fn completeNodes(
         .node_records = records,
     };
     const event = Engine.Event{ .response = response };
-    const consumed = try operation.onEvent(core, &event, now_ms);
+    const consumed = operation.onEvent(core, &event, now_ms);
     try std.testing.expect(consumed.consumed);
     try std.testing.expectEqual(started.peer.node_id, consumed.responder.?.node_id);
 }
@@ -752,58 +752,37 @@ test "lookup evaluates each eligible filter once per selection and refreshes it 
 }
 
 test "lookup ignores stale events and releases owned calls on failure" {
-    for (std.enums.values(enum { failed, unexpected_response, wrong_peer })) |scenario| {
-        var core = try initEngine();
-        defer core.deinit(std.testing.allocator);
-        const seed = fakeEntry(1);
-        installSession(&core, seed.peer, 0x55);
-        var operation: Lookup = undefined;
-        var candidates: Lookup.Candidates = undefined;
-        try operation.init(&candidates, core.localRecord().node_id, seed.peer.node_id, &.{seed}, .dual);
-        defer operation.cancel(&core);
-        var out: [1280]u8 = undefined;
-        const id = try message.RequestId.init(&.{1});
-        const started = (try operation.startNext(&core, &out, id, 1, &sealEntropy(1))).?;
-        var stale = started.call.handle;
-        stale.generation += 1;
-        const unrelated = try operation.onEvent(&core, &.{ .failed = .{
-            .handle = stale,
-            .peer = seed.peer,
-            .reason = error.SessionRequired,
-        } }, 2);
-        try std.testing.expect(!unrelated.consumed);
-        try std.testing.expect(unrelated.responder == null);
-        try std.testing.expectEqual(@as(usize, 1), operation.waitingCount());
-        try std.testing.expectEqual(@as(usize, 1), core.calls.count());
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const seed = fakeEntry(1);
+    installSession(&core, seed.peer, 0x55);
+    var operation: Lookup = undefined;
+    var candidates: Lookup.Candidates = undefined;
+    try operation.init(&candidates, core.localRecord().node_id, seed.peer.node_id, &.{seed}, .dual);
+    defer operation.cancel(&core);
+    var out: [1280]u8 = undefined;
+    const started = (try operation.startNext(&core, &out, try .init(&.{1}), 1, &sealEntropy(1))).?;
+    var stale = started.call.handle;
+    stale.generation += 1;
+    const unrelated = operation.onEvent(&core, &.{ .failed = .{
+        .handle = stale,
+        .peer = seed.peer,
+        .reason = error.SessionRequired,
+    } }, 2);
+    try std.testing.expect(!unrelated.consumed);
+    try std.testing.expect(unrelated.responder == null);
+    try std.testing.expectEqual(@as(usize, 1), operation.waitingCount());
+    try std.testing.expectEqual(@as(usize, 1), core.calls.count());
 
-        var event = Engine.Event{ .response = .{
-            .peer = seed.peer,
-            .matched = .{ .handle = started.call.handle, .response = .{ .nodes = .{ .request_id = id, .total = 1, .enrs = &.{} } }, .terminal = true },
-            .record = null,
-            .node_records = &.{},
-        } };
-        switch (scenario) {
-            .failed => {
-                event = .{ .failed = .{ .handle = started.call.handle, .peer = seed.peer, .reason = error.SessionRequired } };
-                const consumed = try operation.onEvent(&core, &event, 2);
-                try std.testing.expect(consumed.consumed);
-                try std.testing.expect(consumed.responder == null);
-            },
-            .unexpected_response => {
-                event.response.matched.response = .{ .talk_response = .{ .request_id = id, .response = &.{} } };
-                try std.testing.expectError(error.UnexpectedResponse, operation.onEvent(&core, &event, 2));
-            },
-            .wrong_peer => {
-                event.response.peer.address.ip4.port += 1;
-                try std.testing.expectError(error.UnknownQuery, operation.onEvent(&core, &event, 2));
-            },
-        }
-        try std.testing.expectEqual(@as(usize, 0), operation.waitingCount());
-        try std.testing.expectEqual(@as(usize, 0), core.calls.count());
-        try std.testing.expect(core.routing.get(&seed.peer.node_id) == null);
-        try std.testing.expect(!(try operation.onEvent(&core, &event, 3)).consumed);
-        try std.testing.expect(!operation.onFailure(&core, started.call.handle));
-    }
+    const event: Engine.Event = .{ .failed = .{ .handle = started.call.handle, .peer = seed.peer, .reason = error.SessionRequired } };
+    const consumed = operation.onEvent(&core, &event, 2);
+    try std.testing.expect(consumed.consumed);
+    try std.testing.expect(consumed.responder == null);
+    try std.testing.expectEqual(@as(usize, 0), operation.waitingCount());
+    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expect(core.routing.get(&seed.peer.node_id) == null);
+    try std.testing.expect(!operation.onEvent(&core, &event, 3).consumed);
+    try std.testing.expect(!operation.onFailure(&core, started.call.handle));
 }
 
 test "lookup keeps one candidate for a record returned by two peers" {

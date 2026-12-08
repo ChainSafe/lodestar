@@ -315,7 +315,7 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
         const stepped = try driver.step(origin, io, &expired, .{ .wait_max = .fromMilliseconds(5) });
         try std.testing.expect(stepped.failure == null);
         for (expired[0..stepped.calls_expired]) |call| _ = lookup.onFailure(&origin.engine, call.handle);
-        _ = try lookup.onEvent(&origin.engine, &stepped.event, stepped.now_ms);
+        _ = lookup.onEvent(&origin.engine, &stepped.event, stepped.now_ms);
         for (transports[1..]) |*transport| {
             const answered = try driver.step(transport, io, &expired, .{ .wait_max = .fromMilliseconds(5) });
             try std.testing.expect(answered.failure == null);

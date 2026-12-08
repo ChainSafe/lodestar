@@ -119,7 +119,7 @@ pub fn begin(
     deadline_ms: u64,
     request_capacity: usize,
 ) Error!Handle {
-    if (self.findNode(&peer.node_id) != null) return error.PeerBusy;
+    if (self.isPeerBusy(&peer.node_id)) return error.PeerBusy;
     const expected = try expectedResponse(request);
     var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
     defer std.crypto.secureZero(u8, &encoded);
@@ -161,7 +161,11 @@ pub fn endpoint(self: *const CallTable, handle: Handle) ?types.Endpoint {
 }
 
 pub fn isPeerBusy(self: *const CallTable, node_id: *const types.NodeId) bool {
-    return self.findNode(node_id) != null;
+    for (self.entries) |entry| {
+        const stored = entry orelse continue;
+        if (std.mem.eql(u8, &stored.peer.node_id, node_id)) return true;
+    }
+    return false;
 }
 
 pub fn nextDeadlineMs(self: *const CallTable) ?u64 {
@@ -270,15 +274,10 @@ pub fn accept(
 ) Error!MatchResult {
     const entry = self.getMut(handle) orelse return error.StaleHandle;
     if (!expectsResponse(entry.expected, response)) return error.UnexpectedResponse;
-    const index: usize = handle.index;
     return switch (response.*) {
-        .pong => |pong| self.complete(index, handle, .{ .pong = pong }),
-        .talk_response => |talk| self.complete(
-            index,
-            handle,
-            .{ .talk_response = talk },
-        ),
-        .nodes => |nodes| try self.acceptNodes(index, handle, nodes, node_ids, nonce),
+        .pong => |pong| self.complete(handle, .{ .pong = pong }),
+        .talk_response => |talk| self.complete(handle, .{ .talk_response = talk }),
+        .nodes => |nodes| try self.acceptNodes(handle, nodes, node_ids, nonce),
         else => unreachable,
     };
 }
@@ -297,11 +296,8 @@ pub fn checkResponseNonce(
 }
 
 pub fn cancel(self: *CallTable, handle: Handle) bool {
-    const index: usize = handle.index;
-    if (index >= self.entries.len) return false;
-    const entry = self.entries[index] orelse return false;
-    if (entry.generation != handle.generation) return false;
-    clearEntry(&self.entries[index]);
+    if (self.get(handle) == null) return false;
+    clearEntry(&self.entries[handle.index]);
     self.refreshDeadline();
     return true;
 }
@@ -339,7 +335,6 @@ pub fn count(self: *const CallTable) usize {
 
 fn acceptNodes(
     self: *CallTable,
-    index: usize,
     handle: Handle,
     nodes: message.Nodes,
     node_ids: []const types.NodeId,
@@ -347,15 +342,15 @@ fn acceptNodes(
 ) Error!MatchResult {
     if (node_ids.len != nodes.enrs.len or node_ids.len > types.findnode_result_max)
         return error.InvalidNodeCount;
-    const state = &self.entries[index].?.expected.nodes;
+    const entry = &self.entries[handle.index].?;
+    const state = &entry.expected.nodes;
     try self.checkResponseNonce(handle, nonce);
     const total = try validateNodesHeader(state, nodes.total);
 
     var accepted_nodes = AcceptedNodes.empty;
     for (node_ids, 0..) |*node_id, node_index| {
         if (state.accepted == types.findnode_result_max) break;
-        const distance = types.logDistance(&self.entries[index].?.peer.node_id, node_id);
-        if (!state.distances.isSet(distance)) continue;
+        if (!state.distances.isSet(types.logDistance(&entry.peer.node_id, node_id))) continue;
         if (containsNode(state.seen[0..state.accepted], node_id)) continue;
         state.seen[state.accepted] = node_id.*;
         state.accepted += 1;
@@ -376,19 +371,14 @@ fn acceptNodes(
         .accepted_nodes = accepted_nodes,
     };
     if (terminal) {
-        clearEntry(&self.entries[index]);
+        clearEntry(&self.entries[handle.index]);
         self.refreshDeadline();
     }
     return result;
 }
 
-fn complete(
-    self: *CallTable,
-    index: usize,
-    handle: Handle,
-    response: Response,
-) MatchResult {
-    clearEntry(&self.entries[index]);
+fn complete(self: *CallTable, handle: Handle, response: Response) MatchResult {
+    clearEntry(&self.entries[handle.index]);
     self.refreshDeadline();
     return .{ .matched = .{
         .handle = handle,
@@ -411,11 +401,8 @@ fn get(self: *const CallTable, handle: Handle) ?*const Entry {
 }
 
 fn getMut(self: *CallTable, handle: Handle) ?*Entry {
-    const index: usize = handle.index;
-    if (index >= self.entries.len) return null;
-    const entry = if (self.entries[index]) |*value| value else return null;
-    if (entry.generation != handle.generation) return null;
-    return entry;
+    if (self.get(handle) == null) return null;
+    return &self.entries[handle.index].?;
 }
 
 fn findPeer(self: *const CallTable, peer: types.Endpoint) ?usize {
@@ -423,14 +410,6 @@ fn findPeer(self: *const CallTable, peer: types.Endpoint) ?usize {
         const stored = entry orelse continue;
         if (!stored.sent) continue;
         if (stored.peer.eql(&peer)) return index;
-    }
-    return null;
-}
-
-fn findNode(self: *const CallTable, node_id: *const types.NodeId) ?usize {
-    for (self.entries, 0..) |entry, index| {
-        const stored = entry orelse continue;
-        if (std.mem.eql(u8, &stored.peer.node_id, node_id)) return index;
     }
     return null;
 }

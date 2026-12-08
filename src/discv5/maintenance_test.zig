@@ -1364,7 +1364,7 @@ const Swarm = struct {
                 },
                 .response, .failed => {
                     var consumption: Engine.Event.Consumption = .{};
-                    if (node.lookup) |*lookup| consumption = try lookup.onEvent(&node.core, &accepted.event, self.now_ms);
+                    if (node.lookup) |*lookup| consumption = lookup.onEvent(&node.core, &accepted.event, self.now_ms);
                     if (!consumption.consumed) _ = node.maintenance.onEvent(&node.core, &accepted.event, self.now_ms);
                 },
             }
