@@ -11,6 +11,7 @@ import {
   TelemetryGuard,
   TelemetryRecord,
   TelemetrySession,
+  captureRawTimePoint,
 } from "../../../../../src/chain/pq/telemetry/index.js";
 import {ExecutionPayloadStatus} from "../../../../../src/execution/engine/interface.js";
 
@@ -182,6 +183,30 @@ describe("telemetry that fails", () => {
     aggregate?.onPoolError();
     aggregate?.onRefused(Error("refused"));
     aggregate?.onMalformed();
+    const waggleAggregate = ssz.pq.SignedPqAggregate.defaultValue();
+    const rawNow = captureRawTimePoint();
+    const wagglePub = pqTelemetry.waggleAggregatePublication(waggleAggregate, TOPIC);
+    wagglePub.returned({outcome: "accepted", invoked: rawNow, at: rawNow});
+    wagglePub.failedLocal("encode_error");
+    wagglePub.failedNetwork();
+    const waggleAttempt = pqTelemetry.waggleAggregateReceived(
+      {topic: TOPIC, transport: "waggle", woof_header_root: ROOT, slot: 10, aggregator_index: 1},
+      {trackingId: "waggle-track-1", reconstructionReady: rawNow}
+    );
+    waggleAttempt?.onValidationStart(signed.message, null);
+    waggleAttempt?.onValidated(160);
+    waggleAttempt?.onPool(InsertOutcome.NewData);
+    pqTelemetry.waggleAggregateIncomplete({
+      topic: TOPIC,
+      woofHeaderRoot: ROOT,
+      slot: 10,
+      aggregatorIndex: 1,
+      trackingId: "waggle-track-2",
+      terminal: rawNow,
+      outcome: "expired",
+      reason: "timeout",
+      reconstructionReady: null,
+    });
     pqTelemetry.aggregateTraffic({
       windows: [{topic: TOPIC, startMonoNs: process.hrtime.bigint(), counts: new Array(40).fill(0)}],
       lostWindows: 1,

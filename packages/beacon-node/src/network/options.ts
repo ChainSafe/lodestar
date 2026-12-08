@@ -51,6 +51,8 @@ export interface NetworkOptions
   disconnectThreshold?: number;
   quic?: boolean;
   tcp?: boolean;
+  /** Capture waggle/WOOF aggregate receive and incomplete telemetry on the network thread */
+  pqWaggleTelemetry?: boolean;
 }
 
 export const defaultNetworkOptions: NetworkOptions = {

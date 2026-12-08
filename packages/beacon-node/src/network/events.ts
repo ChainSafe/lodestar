@@ -1,8 +1,9 @@
 import {EventEmitter} from "node:events";
 import type {TopicValidatorResult} from "@libp2p/gossipsub";
 import type {PeerId} from "@libp2p/interface";
-import {CustodyIndex, Status} from "@lodestar/types";
+import {CustodyIndex, RootHex, Slot, Status, ValidatorIndex} from "@lodestar/types";
 import type {PqTrafficBatch} from "../chain/pq/telemetry/traffic.js";
+import type {WaggleCompletedTelemetry, WaggleIncompleteEvent} from "../chain/pq/telemetry/types.js";
 import {PeerIdStr} from "../util/peerId.js";
 import {StrictEventEmitterSingleArg} from "../util/strictEvents.js";
 import {PendingGossipsubMessage} from "./processor/types.js";
@@ -30,6 +31,8 @@ export enum NetworkEvent {
   pqAggregateHeaderValidationResult = "waggle.pqAggregateHeaderValidationResult",
   /** (Network -> App) Every chunk of an aggregate arrived and its proof reassembled */
   pqAggregateCompleted = "waggle.pqAggregateCompleted",
+  /** (Network -> App) A tracked waggle aggregate ended without complete delivery */
+  pqAggregateIncomplete = "waggle.pqAggregateIncomplete",
   /** (App -> Network) A reassembled aggregate failed its full checks */
   pqAggregateInvalid = "waggle.pqAggregateInvalid",
 }
@@ -54,10 +57,16 @@ export type NetworkEventData = {
   [NetworkEvent.pqAggregateHeaderValidationResult]: {aggregateKey: string; valid: boolean; reject: boolean};
   [NetworkEvent.pqAggregateCompleted]: {
     aggregateKey: string;
+    topic: string;
+    woofHeaderRoot: RootHex;
+    slot: Slot;
+    aggregatorIndex: ValidatorIndex;
     headerBytes: Uint8Array;
     proofBytes: Uint8Array;
     from: PeerIdStr;
+    telemetry?: WaggleCompletedTelemetry;
   };
+  [NetworkEvent.pqAggregateIncomplete]: WaggleIncompleteEvent;
   [NetworkEvent.pqAggregateInvalid]: {aggregateKey: string};
 };
 
@@ -78,6 +87,7 @@ export const networkEventDirection: Record<NetworkEvent, EventDirection> = {
   [NetworkEvent.pqAggregateHeaderToValidate]: EventDirection.workerToMain,
   [NetworkEvent.pqAggregateHeaderValidationResult]: EventDirection.mainToWorker,
   [NetworkEvent.pqAggregateCompleted]: EventDirection.workerToMain,
+  [NetworkEvent.pqAggregateIncomplete]: EventDirection.workerToMain,
   [NetworkEvent.pqAggregateInvalid]: EventDirection.mainToWorker,
 };
 

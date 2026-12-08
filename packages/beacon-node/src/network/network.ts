@@ -35,7 +35,7 @@ import {
 import {defer, prettyPrintIndices, sleep} from "@lodestar/utils";
 import {BlockInputSource} from "../chain/blocks/blockInput/types.js";
 import {ChainEvent, IBeaconChain} from "../chain/index.js";
-import {PqPublishObserver, joinPublishObservers} from "../chain/pq/telemetry/index.js";
+import {PqPublishObserver, WagglePublishResult, joinPublishObservers} from "../chain/pq/telemetry/index.js";
 import {computeSubnetForDataColumnSidecar} from "../chain/validation/dataColumnSidecar.js";
 import {GoodByeReasonCode} from "../constants/index.js";
 import {IBeaconDb} from "../db/interface.js";
@@ -75,6 +75,7 @@ import {
 import {collectSequentialBlocksInRange} from "./reqresp/utils/collectSequentialBlocksInRange.js";
 import {CommitteeSubscription} from "./subnets/index.js";
 import {isPublishDuplicateError, prettyPrintPeerIdStr} from "./util.js";
+import {waggleTopicAtBoundary} from "./waggle/eth2Waggle.js";
 
 type NetworkModules = {
   opts: NetworkOptions;
@@ -183,7 +184,11 @@ export class Network implements INetwork {
       logger.info("running libp2p instance in worker thread");
     }
 
-    const coreOpts = {...opts, pqAggregateTraffic: Boolean(chain.pqTelemetry)};
+    const coreOpts = {
+      ...opts,
+      pqAggregateTraffic: Boolean(chain.pqTelemetry),
+      pqWaggleTelemetry: Boolean(chain.pqTelemetry),
+    };
     const core = opts.useWorker
       ? await WorkerNetworkCore.init({
           opts: {
@@ -424,10 +429,27 @@ export class Network implements INetwork {
   }
 
   async publishPqAggregate(signedPqAggregate: pq.SignedPqAggregate): Promise<void> {
-    return this.core.publishPqAggregate(
-      ssz.pq.SignedAggregateHeader.serialize(signedPqAggregate.signedAggregateHeader),
-      signedPqAggregate.proof
-    );
+    const slot = signedPqAggregate.signedAggregateHeader.message.aggregate.data.slot;
+    const boundary = this.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot));
+    const topic = waggleTopicAtBoundary(this.config, boundary);
+    const observer = this.chain.pqTelemetry?.waggleAggregatePublication(signedPqAggregate, topic);
+
+    let headerBytes: Uint8Array;
+    try {
+      headerBytes = ssz.pq.SignedAggregateHeader.serialize(signedPqAggregate.signedAggregateHeader);
+    } catch (e) {
+      observer?.failedLocal("encode_error");
+      throw e;
+    }
+
+    let result: WagglePublishResult;
+    try {
+      result = await this.core.publishPqAggregate(headerBytes, signedPqAggregate.proof);
+    } catch (e) {
+      observer?.failedNetwork();
+      throw e;
+    }
+    observer?.returned(result);
   }
 
   async publishBeaconAggregateAndProof(aggregateAndProof: SignedAggregateAndProof): Promise<number> {

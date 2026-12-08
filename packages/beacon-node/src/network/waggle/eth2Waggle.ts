@@ -3,8 +3,9 @@ import {BeaconConfig, ForkBoundary} from "@lodestar/config";
 import {AGGREGATORS_PER_COMMITTEE, ForkName, MAX_COMMITTEES_PER_SLOT_PQ, TOTAL_PROOF_CHUNKS} from "@lodestar/params";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
-import {Logger} from "@lodestar/utils";
+import {Logger, toRootHex} from "@lodestar/utils";
 import {Waggle, waggle} from "@lodestar/waggle";
+import {WagglePublishResult, captureRawTimePoint} from "../../chain/pq/telemetry/types.js";
 import {IClock} from "../../util/clock.js";
 import {NetworkEvent, NetworkEventBus} from "../events.js";
 import {Libp2p} from "../interface.js";
@@ -18,6 +19,11 @@ const FIRST_ANNOUNCEMENTS_PER_SECOND = 4 * MAX_COMMITTEES_PER_SLOT_PQ * AGGREGAT
 /** One step sends a peer one chunk, so no push needs more steps than this */
 const MAX_PUSH_STEPS = PUSH_PEERS * TOTAL_PROOF_CHUNKS;
 
+export function waggleTopicAtBoundary(config: BeaconConfig, boundary: ForkBoundary): string {
+  const forkDigestHex = config.forkBoundary2ForkDigestHex(boundary);
+  return `/eth2/${forkDigestHex}/${WAGGLE_TOPIC_TYPE}/ssz_snappy`;
+}
+
 export type Eth2WaggleModules = {
   config: BeaconConfig;
   libp2p: Libp2p;
@@ -25,6 +31,7 @@ export type Eth2WaggleModules = {
   clock: IClock;
   events: NetworkEventBus;
   reportPeer: (peer: string, action: PeerAction, actionName: string) => void;
+  telemetryEnabled?: boolean;
 };
 
 /**
@@ -38,6 +45,7 @@ export class Eth2Waggle {
   private readonly clock: IClock;
   private readonly events: NetworkEventBus;
   private readonly reportPeer: Eth2WaggleModules["reportPeer"];
+  private readonly telemetryEnabled: boolean;
   private readonly waggle: Waggle;
   private readonly engines = new Map<string, AggregateDissemination>();
   private readonly engineByAggregate = new Map<AggregateKey, AggregateDissemination>();
@@ -50,6 +58,7 @@ export class Eth2Waggle {
     this.clock = modules.clock;
     this.events = modules.events;
     this.reportPeer = modules.reportPeer;
+    this.telemetryEnabled = modules.telemetryEnabled ?? false;
 
     this.waggle = waggle({
       maxFrameSize: snappyWasm.max_compress_len(maxPieceLength()) + WAGGLE_FRAME_HEADROOM,
@@ -108,37 +117,56 @@ export class Eth2Waggle {
       return;
     }
 
-    const topic = this.topicAtBoundary(boundary);
+    const topic = waggleTopicAtBoundary(this.config, boundary);
     if (this.engines.has(topic)) {
       return;
     }
 
-    const engine = new AggregateDissemination(this.config, this.clock, this.logger, {
-      validateHeader: (key, headerBytes, from) => {
-        this.engineByAggregate.set(key, engine);
-        this.events.emit(NetworkEvent.pqAggregateHeaderToValidate, {aggregateKey: key, headerBytes, from});
+    const engine = new AggregateDissemination(
+      this.config,
+      this.clock,
+      this.logger,
+      {
+        validateHeader: (key, headerBytes, from) => {
+          this.engineByAggregate.set(key, engine);
+          this.events.emit(NetworkEvent.pqAggregateHeaderToValidate, {aggregateKey: key, headerBytes, from});
+        },
+        onCompleted: (key, id, headerBytes, proofBytes, from, telemetry) => {
+          this.events.emit(NetworkEvent.pqAggregateCompleted, {
+            aggregateKey: key,
+            topic,
+            woofHeaderRoot: toRootHex(id.headerRoot),
+            slot: id.slot,
+            aggregatorIndex: id.aggregatorIndex,
+            headerBytes,
+            proofBytes,
+            from,
+            telemetry,
+          });
+        },
+        onIncomplete: (event) => {
+          this.events.emit(NetworkEvent.pqAggregateIncomplete, {topic, ...event});
+        },
+        push: (objectId) => {
+          this.push(topic, objectId).catch((e) => {
+            this.logger.debug("Error pushing aggregate pieces", {topic}, e as Error);
+          });
+        },
+        advertise: (objectId) => {
+          this.waggle.advertise(topic, objectId).catch((e) => {
+            this.logger.debug("Error advertising aggregate", {topic}, e as Error);
+          });
+        },
+        forget: (objectId) => {
+          this.waggle.forget(topic, objectId);
+        },
+        penalize: (peer, reason) => {
+          this.logger.debug("Penalizing waggle peer", {peer, reason});
+          this.reportPeer(peer, PeerAction.MidToleranceError, reason);
+        },
       },
-      onCompleted: (key, headerBytes, proofBytes, from) => {
-        this.events.emit(NetworkEvent.pqAggregateCompleted, {aggregateKey: key, headerBytes, proofBytes, from});
-      },
-      push: (objectId) => {
-        this.push(topic, objectId).catch((e) => {
-          this.logger.debug("Error pushing aggregate pieces", {topic}, e as Error);
-        });
-      },
-      advertise: (objectId) => {
-        this.waggle.advertise(topic, objectId).catch((e) => {
-          this.logger.debug("Error advertising aggregate", {topic}, e as Error);
-        });
-      },
-      forget: (objectId) => {
-        this.waggle.forget(topic, objectId);
-      },
-      penalize: (peer, reason) => {
-        this.logger.debug("Penalizing waggle peer", {peer, reason});
-        this.reportPeer(peer, PeerAction.MidToleranceError, reason);
-      },
-    });
+      this.telemetryEnabled
+    );
 
     this.engines.set(topic, engine);
     engine.start();
@@ -162,7 +190,7 @@ export class Eth2Waggle {
       return;
     }
 
-    const topic = this.topicAtBoundary(boundary);
+    const topic = waggleTopicAtBoundary(this.config, boundary);
     const engine = this.engines.get(topic);
     if (engine == null) {
       return;
@@ -175,18 +203,20 @@ export class Eth2Waggle {
   }
 
   /** The aggregator's own aggregate enters dissemination with every chunk held */
-  publishPqAggregate(headerBytes: Uint8Array, proofBytes: Uint8Array): void {
+  publishPqAggregate(headerBytes: Uint8Array, proofBytes: Uint8Array): WagglePublishResult {
     const signedHeader = ssz.pq.SignedAggregateHeader.deserialize(headerBytes);
     const slot = signedHeader.message.aggregate.data.slot;
     const boundary = this.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot));
-    const topic = this.topicAtBoundary(boundary);
+    const topic = waggleTopicAtBoundary(this.config, boundary);
     const engine = this.engines.get(topic);
     if (engine == null) {
       this.logger.warn("No waggle topic subscribed for aggregate", {slot});
-      return;
+      return {outcome: "no_topic", at: captureRawTimePoint()};
     }
 
+    const invoked = captureRawTimePoint();
     engine.publishLocalAggregate(signedHeader, proofBytes);
+    return {outcome: "accepted", invoked, at: captureRawTimePoint()};
   }
 
   /**
@@ -212,10 +242,5 @@ export class Eth2Waggle {
     } finally {
       this.pushing.delete(objectKey);
     }
-  }
-
-  private topicAtBoundary(boundary: ForkBoundary): string {
-    const forkDigestHex = this.config.forkBoundary2ForkDigestHex(boundary);
-    return `/eth2/${forkDigestHex}/${WAGGLE_TOPIC_TYPE}/ssz_snappy`;
   }
 }

@@ -12,6 +12,16 @@ import {
 import {buildProofChunks, proofFromChunks, verifyProofChunkInclusionProof} from "@lodestar/state-transition";
 import {Slot, pq, ssz} from "@lodestar/types";
 import {Logger, toRootHex} from "@lodestar/utils";
+import {
+  RawTimePoint,
+  WAGGLE_PIECE_MISSING,
+  WaggleCompletedTelemetry,
+  WaggleIncompleteEvent,
+  WaggleIncompleteOutcome,
+  WaggleIncompleteReason,
+  WaggleProgressRaw,
+  captureRawTimePoint,
+} from "../../chain/pq/telemetry/types.js";
 import {IClock} from "../../util/clock.js";
 
 export const PUSH_PEERS = 2;
@@ -40,14 +50,25 @@ export function maxPieceLength(): number {
 
 const encoder = new snappyWasm.Encoder();
 const decoder = new snappyWasm.Decoder();
+let nextTrackingSeq = 0;
 
 export type AggregateKey = string;
 
 export type HeaderVerdict = {valid: boolean; reject: boolean};
 
+export type AggregateIncompleteNotification = Omit<WaggleIncompleteEvent, "topic">;
+
 export interface AggregateDisseminationCallbacks {
   validateHeader(key: AggregateKey, headerBytes: Uint8Array, from: string): void;
-  onCompleted(key: AggregateKey, headerBytes: Uint8Array, proofBytes: Uint8Array, from: string): void;
+  onCompleted(
+    key: AggregateKey,
+    id: pq.AggregateId,
+    headerBytes: Uint8Array,
+    proofBytes: Uint8Array,
+    from: string,
+    telemetry?: WaggleCompletedTelemetry
+  ): void;
+  onIncomplete?(event: AggregateIncompleteNotification): void;
   /** Offer every peer the chunk `getPieces` has for it, again and again until none is left to send */
   push(objectId: Uint8Array): void;
   /** Send every peer the metadata `getMetadata` has for it, if it differs from what the peer was last sent */
@@ -94,6 +115,12 @@ type TrackedAggregate = {
   announceAtMs: number;
   requestAtMs: number;
   expiresAtMs: number;
+  trackingId: string;
+  terminalReported: boolean;
+  headerReady: RawTimePoint | null;
+  firstValidPiece: RawTimePoint | null;
+  pieceOffsetsUs: number[] | null;
+  progressValid: boolean;
 };
 
 type ChunkOutcome = "gained" | "duplicate" | "invalid";
@@ -121,7 +148,13 @@ export class AggregateDissemination {
   private readonly tracked = new Map<AggregateKey, TrackedAggregate>();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(config: BeaconConfig, clock: IClock, logger: Logger, callbacks: AggregateDisseminationCallbacks) {
+  constructor(
+    config: BeaconConfig,
+    clock: IClock,
+    logger: Logger,
+    callbacks: AggregateDisseminationCallbacks,
+    private readonly telemetryEnabled = false
+  ) {
     this.config = config;
     this.clock = clock;
     this.logger = logger;
@@ -159,6 +192,7 @@ export class AggregateDissemination {
       }
     }
     aggregate.completed = true;
+    aggregate.terminalReported = true;
     this.announceNow(aggregate);
 
     this.callbacks.push(aggregate.objectId);
@@ -178,10 +212,16 @@ export class AggregateDissemination {
       aggregate.headerFrom = null;
       aggregate.headerStatus = verdict.reject ? "invalid" : "none";
       aggregate.pendingPieces = [];
+      if (verdict.reject) {
+        this.reportIncomplete(aggregate, "failed", "invalid", null);
+      }
       return;
     }
 
     aggregate.headerStatus = "valid";
+    if (this.telemetryEnabled) {
+      aggregate.headerReady = captureRawTimePoint();
+    }
     const pending = aggregate.pendingPieces;
     aggregate.pendingPieces = [];
     for (const {piece, from} of pending) {
@@ -195,6 +235,7 @@ export class AggregateDissemination {
       aggregate.signedHeader = null;
       aggregate.headerFrom = null;
       aggregate.headerStatus = "none";
+      aggregate.headerReady = null;
       return;
     }
 
@@ -445,14 +486,49 @@ export class AggregateDissemination {
       aggregate.firstChunkValidAtMs = Date.now();
     }
 
+    let retainedAt: RawTimePoint | null = null;
+    if (this.telemetryEnabled) {
+      retainedAt = captureRawTimePoint();
+      if (aggregate.firstValidPiece === null) {
+        aggregate.firstValidPiece = retainedAt;
+      }
+      if (aggregate.progressValid && aggregate.pieceOffsetsUs !== null) {
+        const deltaNs = retainedAt.monoNs - aggregate.firstValidPiece.monoNs;
+        const offsetUs = Number(deltaNs / 1000n);
+        if (deltaNs < 0n || !Number.isSafeInteger(offsetUs) || offsetUs >= WAGGLE_PIECE_MISSING) {
+          aggregate.progressValid = false;
+        } else {
+          aggregate.pieceOffsetsUs[chunk.index] = offsetUs;
+        }
+      }
+    }
+
     if (aggregate.chunkCount === TOTAL_PROOF_CHUNKS && !aggregate.completed) {
       aggregate.completed = true;
+      const reconstructionReady = retainedAt ?? (this.telemetryEnabled ? captureRawTimePoint() : null);
       const proof = proofFromChunks(aggregate.chunks.map((held) => (held as pq.ProofChunk).chunk));
       if (proof === null) {
         aggregate.invalid = true;
+        this.reportIncomplete(aggregate, "failed", "assembly_error", reconstructionReady);
       } else {
+        aggregate.terminalReported = true;
         this.logger.debug("Aggregate proof complete", {key: keyOf(aggregate.id), slot: aggregate.id.slot});
-        this.callbacks.onCompleted(keyOf(aggregate.id), ssz.pq.SignedAggregateHeader.serialize(header), proof, from);
+        const telemetry: WaggleCompletedTelemetry | undefined =
+          this.telemetryEnabled && reconstructionReady !== null
+            ? {
+                trackingId: aggregate.trackingId,
+                reconstructionReady,
+                progress: this.buildProgress(aggregate),
+              }
+            : undefined;
+        this.callbacks.onCompleted(
+          keyOf(aggregate.id),
+          aggregate.id,
+          ssz.pq.SignedAggregateHeader.serialize(header),
+          proof,
+          from,
+          telemetry
+        );
         this.announceNow(aggregate);
         this.callbacks.advertise(aggregate.objectId);
       }
@@ -476,6 +552,7 @@ export class AggregateDissemination {
             headerStatus: aggregate.headerStatus,
           });
         }
+        this.reportIncomplete(aggregate, "expired", "timeout", null);
         this.tracked.delete(key);
         this.callbacks.forget(aggregate.objectId);
         continue;
@@ -623,10 +700,53 @@ export class AggregateDissemination {
         announceAtMs: 0,
         requestAtMs: Date.now() + REQUEST_DELAY_MS,
         expiresAtMs: this.trackingEndMs(id.slot),
+        trackingId: `waggle-track-${++nextTrackingSeq}`,
+        terminalReported: false,
+        headerReady: null,
+        firstValidPiece: null,
+        pieceOffsetsUs: this.telemetryEnabled ? new Array<number>(TOTAL_PROOF_CHUNKS).fill(WAGGLE_PIECE_MISSING) : null,
+        progressValid: this.telemetryEnabled,
       };
       this.tracked.set(key, aggregate);
     }
     return aggregate;
+  }
+
+  private buildProgress(aggregate: TrackedAggregate): WaggleProgressRaw | undefined {
+    if (!aggregate.progressValid || aggregate.pieceOffsetsUs === null) {
+      return undefined;
+    }
+    return {
+      headerReady: aggregate.headerReady,
+      firstValidPiece: aggregate.firstValidPiece,
+      pieceOffsetsUs: aggregate.pieceOffsetsUs.slice(),
+    };
+  }
+
+  private reportIncomplete(
+    aggregate: TrackedAggregate,
+    outcome: WaggleIncompleteOutcome,
+    reason: WaggleIncompleteReason,
+    reconstructionReady: RawTimePoint | null
+  ): void {
+    if (aggregate.terminalReported || aggregate.publishedLocally) {
+      return;
+    }
+    aggregate.terminalReported = true;
+    if (!this.telemetryEnabled || !this.callbacks.onIncomplete) {
+      return;
+    }
+    this.callbacks.onIncomplete({
+      woofHeaderRoot: toRootHex(aggregate.id.headerRoot),
+      slot: aggregate.id.slot,
+      aggregatorIndex: aggregate.id.aggregatorIndex,
+      trackingId: aggregate.trackingId,
+      terminal: captureRawTimePoint(),
+      outcome,
+      reason,
+      reconstructionReady,
+      progress: this.buildProgress(aggregate),
+    });
   }
 
   private getOrCreatePeerState(aggregate: TrackedAggregate, peer: string): PeerAggregateState {
@@ -669,6 +789,7 @@ export class AggregateDissemination {
         aggregate.id.slot === winner.id.slot &&
         aggregate.id.aggregatorIndex === winner.id.aggregatorIndex
       ) {
+        this.reportIncomplete(aggregate, "cancelled", "cancelled", null);
         this.tracked.delete(key);
         this.callbacks.forget(aggregate.objectId);
       }

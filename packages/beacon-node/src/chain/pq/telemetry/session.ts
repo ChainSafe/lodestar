@@ -6,6 +6,7 @@ import {
   DropReason,
   PqPublishObserver,
   PqTelemetryExporter,
+  RawTimePoint,
   RecordData,
   Ref,
   SCHEMA_VERSION,
@@ -55,6 +56,15 @@ export class TelemetrySession {
       process_id: this.processId,
       unix_ns: String(BigInt(Date.now()) * 1_000_000n),
       mono_ns: String(process.hrtime.bigint() - this.originMonoNs),
+    };
+  }
+
+  /** Formats a clock reading taken on any thread of this process in this session's monotonic origin */
+  toTimePoint(raw: RawTimePoint): TimePoint {
+    return {
+      process_id: this.processId,
+      unix_ns: String(raw.unixNs),
+      mono_ns: String(raw.monoNs - this.originMonoNs),
     };
   }
 

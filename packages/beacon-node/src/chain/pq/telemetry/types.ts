@@ -8,6 +8,7 @@ export const SCHEMA_VERSION = "eth.telemetry/0.6";
 export enum PqEvent {
   context = "pq.context",
   aggregateReceived = "pq.aggregate_received",
+  aggregateReceiveIncomplete = "pq.aggregate_receive_incomplete",
   aggregateProcessed = "pq.aggregate_processed",
   aggregatePublication = "pq.aggregate_publication",
   operationAdmitted = "pq.operation_admitted",
@@ -38,6 +39,13 @@ export type TelemetryFamily = "pq" | "cl";
 export type DropReason = "queue_full" | "export_failed" | "shutdown";
 
 export type TimePoint = {process_id: string; unix_ns: string; mono_ns: string};
+/** Raw wall and monotonic clock pair captured on any thread of this process */
+export type RawTimePoint = {unixNs: bigint; monoNs: bigint};
+
+export function captureRawTimePoint(): RawTimePoint {
+  return {unixNs: BigInt(Date.now()) * 1_000_000n, monoNs: process.hrtime.bigint()};
+}
+
 export type Missing<R extends string> = {missing: R};
 export type Point = TimePoint | Missing<"not_reached" | "not_exposed" | "not_applicable">;
 export const NOT_EXPOSED: Point = {missing: "not_exposed"};
@@ -46,17 +54,29 @@ export const NOT_APPLICABLE: Point = {missing: "not_applicable"};
 export type Ref = {process_id: string; id: string};
 /** A gossip message of the `cl` family, by the topic it is on and its message id */
 export type Message = {topic: string; gossip_id: string};
+export type GossipsubAggregateMessage = {topic: string; transport: "gossipsub"; gossip_message_id: string};
+export type WaggleAggregateMessage = {
+  topic: string;
+  transport: "waggle";
+  woof_header_root: string;
+  slot: number;
+  aggregator_index: number;
+};
 /** An aggregate, by the transport that carries it and the id that transport gives it */
-export type AggregateMessage = {topic: string; transport: "gossipsub"; gossip_message_id: string};
+export type AggregateMessage = GossipsubAggregateMessage | WaggleAggregateMessage;
 
 /**
  * What the queue an attempt was submitted to made of it. Every gossip queue of this node takes what
  * it is given, so an attempt is accepted or its submission is unknown: a later eviction to make
- * room is not observed.
+ * room is not observed. Inline waggle processing has no queue (`not_applicable`).
  */
-export type Admission = {outcome: "accepted"; at: Missing<"not_exposed">} | {outcome: "unknown"};
+export type Admission =
+  | {outcome: "accepted"; at: Missing<"not_exposed">}
+  | {outcome: "unknown"}
+  | {outcome: "not_applicable"};
 export const ADMISSION_ACCEPTED: Admission = {outcome: "accepted", at: {missing: "not_exposed"}};
 export const ADMISSION_UNKNOWN: Admission = {outcome: "unknown"};
+export const ADMISSION_NOT_APPLICABLE: Admission = {outcome: "not_applicable"};
 
 /** The summary of an attempt or a publication, closed with what came of it, at its expiry, or on shutdown */
 export type Closed = {at: TimePoint; cause: "resolved" | "expired" | "interrupted"};
@@ -70,7 +90,8 @@ export type PublicationResult =
   | {outcome: "pending" | "unknown"}
   | {outcome: "accepted"; stage: "network"; at: TimePoint; reason: "none" | "accepted_zero_recipients"}
   | {outcome: "duplicate_suppressed"; stage: "network"; at: TimePoint; reason: "duplicate"}
-  | {outcome: "failed"; stage: "local" | "network"; at: TimePoint; reason: "encode_error" | "no_peers" | "other"};
+  | {outcome: "failed"; stage: "local"; at: TimePoint; reason: "encode_error" | "no_topic" | "no_peers" | "other"}
+  | {outcome: "failed"; stage: "network"; at: TimePoint; reason: "encode_error" | "no_peers" | "other"};
 
 export type Reason =
   | "none"
@@ -159,6 +180,48 @@ export interface PqPublishObserver {
   returned(recipients: number): void;
   /** With what the publish threw. Without `requested` before it, the message could not be serialized. */
   failed(e: unknown): void;
+}
+
+/** Sentinel offset in `waggle_progress.piece_offsets_us` for a chunk never retained */
+export const WAGGLE_PIECE_MISSING = 0xffffffff;
+
+export type WaggleProgressRaw = {
+  headerReady: RawTimePoint | null;
+  firstValidPiece: RawTimePoint | null;
+  pieceOffsetsUs: number[];
+};
+
+export type WaggleCompletedTelemetry = {
+  trackingId: string;
+  reconstructionReady: RawTimePoint;
+  progress?: WaggleProgressRaw;
+};
+
+export type WaggleIncompleteOutcome = "failed" | "expired" | "cancelled";
+export type WaggleIncompleteReason = "assembly_error" | "invalid" | "timeout" | "cancelled";
+
+export type WaggleIncompleteEvent = {
+  topic: string;
+  woofHeaderRoot: string;
+  slot: number;
+  aggregatorIndex: number;
+  trackingId: string;
+  terminal: RawTimePoint;
+  outcome: WaggleIncompleteOutcome;
+  reason: WaggleIncompleteReason;
+  reconstructionReady: RawTimePoint | null;
+  progress?: WaggleProgressRaw;
+};
+
+export type WagglePublishResult =
+  | {outcome: "accepted"; invoked: RawTimePoint; at: RawTimePoint}
+  | {outcome: "no_topic"; at: RawTimePoint};
+
+/** Told of one waggle aggregate publish, from handoff to native admission or refusal */
+export interface WagglePublishObserver {
+  returned(result: WagglePublishResult): void;
+  failedLocal(reason: "encode_error"): void;
+  failedNetwork(): void;
 }
 
 /** One observer of several, or none of none */

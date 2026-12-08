@@ -5,6 +5,7 @@ import {SpecJson} from "@lodestar/config";
 import {LoggerNodeOpts} from "@lodestar/logger/node";
 import {ResponseIncoming} from "@lodestar/reqresp";
 import {Slot, Status} from "@lodestar/types";
+import {WagglePublishResult} from "../../chain/pq/telemetry/types.js";
 import {GoodByeReasonCode} from "../../constants/index.js";
 import {PeerIdStr} from "../../util/peerId.js";
 import {NetworkOptions} from "../options.js";
@@ -70,7 +71,7 @@ export interface INetworkCore extends INetworkCorePublic {
   sendReqRespRequest(data: OutgoingRequestArgs): AsyncIterable<ResponseIncoming>;
   /** Publish gossip message to peers */
   publishGossip(topic: string, data: Uint8Array, opts?: PublishOpts): Promise<number>;
-  publishPqAggregate(headerBytes: Uint8Array, proofBytes: Uint8Array): Promise<void>;
+  publishPqAggregate(headerBytes: Uint8Array, proofBytes: Uint8Array): Promise<WagglePublishResult>;
 
   close(): Promise<void>;
   scrapeMetrics(): Promise<string>;
@@ -120,7 +121,7 @@ export type NetworkWorkerApi = INetworkCorePublic & {
 
   // sendReqRespRequest - implemented via events
   publishGossip(topic: string, data: Uint8Array, opts?: PublishOpts): Promise<number>;
-  publishPqAggregate(headerBytes: Uint8Array, proofBytes: Uint8Array): Promise<void>;
+  publishPqAggregate(headerBytes: Uint8Array, proofBytes: Uint8Array): Promise<WagglePublishResult>;
 
   close(): Promise<void>;
   scrapeMetrics(): Promise<string>;
