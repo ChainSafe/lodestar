@@ -11,7 +11,7 @@ const Quota = struct {
     burst: u16,
 
     pub fn maximumDuring(self: Quota, duration_ms: u64) u64 {
-        return self.burst +| (duration_ms / self.interval_ms) +| @intFromBool(duration_ms % self.interval_ms != 0);
+        return self.burst +| @divCeil(duration_ms, self.interval_ms);
     }
 };
 pub const source_quota: Quota = .{ .interval_ms = 250, .burst = 4 };

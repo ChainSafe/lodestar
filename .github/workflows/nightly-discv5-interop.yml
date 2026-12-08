@@ -38,11 +38,11 @@ jobs:
         with:
           cache-key: ubuntu-latest
 
-      # ReleaseSafe keeps FindnodeResults close to its usual failure: five handshakes from one IP
+      # The safe build keeps FindnodeResults close to its usual failure: five handshakes from one IP
       # inside the 250 ms per-source refill. A slower runner may pass it, which the list accepts.
       - name: Build the interop node
         id: node
-        run: zig build build-exe:discv5_interop_node -Doptimize=ReleaseSafe
+        run: zig build build-exe:discv5_interop_node -Doptimize=safe
 
       - name: Restore devp2p
         id: devp2p

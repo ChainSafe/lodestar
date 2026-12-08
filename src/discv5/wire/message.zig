@@ -221,7 +221,7 @@ fn decodeFindNode(data: []const u8, scratch: *DecodeScratch) Error!FindNode {
     var list = try readMessageList(data);
     const request_id = try readRequestId(&list);
     var distances = try readList(&list);
-    var seen = std.StaticBitSet(types.distance_count).empty;
+    var seen = std.bit_set.Static(types.distance_count).empty;
     var distances_count: usize = 0;
     while (!distances.atEnd()) {
         const distance = try readUint(&distances);
