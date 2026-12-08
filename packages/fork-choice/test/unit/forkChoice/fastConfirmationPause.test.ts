@@ -60,6 +60,7 @@ describe("fast confirmation pause/resume", () => {
       currentSlot: genesisSlot + 1,
       justified: {checkpoint, balances: new Uint16Array([32]), totalBalance: 32},
       unrealizedJustified: {checkpoint, balances: new Uint16Array([32])},
+      finalizedBlockDependentRoots: null,
       finalizedCheckpoint: checkpoint,
       unrealizedFinalizedCheckpoint: checkpoint,
       justifiedBalancesGetter: () => new Uint16Array([32]),

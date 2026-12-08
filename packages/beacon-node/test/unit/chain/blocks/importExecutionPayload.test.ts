@@ -164,6 +164,7 @@ describe("chain / blocks / importExecutionPayload head", () => {
       currentSlot,
       checkpoint,
       checkpoint,
+      null,
       balances,
       () => balances,
       () => null

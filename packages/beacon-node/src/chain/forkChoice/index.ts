@@ -2,6 +2,7 @@ import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {
   ExecutionStatus,
+  FinalizedBlockDependentRoots,
   ForkChoice,
   ForkChoiceStateGetter,
   ForkChoiceStore,
@@ -13,7 +14,7 @@ import {
   ProtoBlock,
   ForkChoiceOpts as RawForkChoiceOpts,
 } from "@lodestar/fork-choice";
-import {ForkSeq, SLOTS_PER_HISTORICAL_ROOT, ZERO_HASH_HEX, isForkPostGloas} from "@lodestar/params";
+import {ForkSeq, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT, ZERO_HASH_HEX, isForkPostGloas} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
   IBeaconStateView,
@@ -23,7 +24,7 @@ import {
   isStatePostBellatrix,
   isStatePostGloas,
 } from "@lodestar/state-transition";
-import {Slot, phase0, ssz} from "@lodestar/types";
+import {RootHex, Slot, phase0, ssz} from "@lodestar/types";
 import {Logger, fromHex, toRootHex} from "@lodestar/utils";
 import {GENESIS_SLOT} from "../../constants/index.js";
 import {Metrics} from "../../metrics/index.js";
@@ -137,6 +138,7 @@ export function initializeForkChoiceFromFinalizedState(
       currentSlot,
       justifiedCheckpoint,
       finalizedCheckpoint,
+      getAnchorDependentRoots(state, blockHeader.slot, toRootHex(checkpoint.root)),
       justifiedBalances,
       justifiedBalancesGetter,
       stateGetter,
@@ -262,6 +264,9 @@ export function initializeNativeForkChoice(
     currentSlot,
     justifiedCheckpoint,
     finalizedCheckpoint,
+    // An unfinalized anchor's finalized block is a placeholder with a zero parent root, so its dependent roots are
+    // unknown. Records computed as finality advances past the placeholders are exact, which happens quickly while syncing
+    isFinalizedState ? getAnchorDependentRoots(state, blockHeader.slot, anchorRoot) : null,
     // For an unfinalized anchor this is not the justified state, but no other state is at hand
     state.getEffectiveBalanceIncrementsZeroInactive(),
     justifiedBalancesGetter,
@@ -433,6 +438,9 @@ export function initializeForkChoiceFromUnfinalizedState(
     currentSlot,
     justifiedCheckpoint,
     finalizedCheckpoint,
+    // An unfinalized anchor's finalized block is a placeholder with a zero parent root, so its dependent roots are
+    // unknown. Records computed as finality advances past the placeholders are exact, which happens quickly while syncing
+    null,
     justifiedBalances,
     justifiedBalancesGetter,
     stateGetter,
@@ -546,4 +554,31 @@ export function initializeForkChoiceFromUnfinalizedState(
   const forkchoiceConstructor = opts.forkchoiceConstructor ?? ForkChoice;
 
   return new forkchoiceConstructor(config, store, protoArray, unfinalizedState.validatorCount, metrics, opts, logger);
+}
+
+/**
+ * Dependent roots of a finalized anchor block, read from the anchor state: the roots at the last slot before the anchor
+ * block's epoch (`current`) and before the epoch preceding it (`previous`). Both slots are below the anchor block slot,
+ * which is at most `state.slot`. Returns null when the state's block roots no longer hold the older slot, which happens
+ * when the anchor block is about `SLOTS_PER_HISTORICAL_ROOT` slots older than the state: the record is an optional
+ * cache, so startup must not depend on it.
+ */
+function getAnchorDependentRoots(
+  state: IBeaconStateView,
+  anchorSlot: Slot,
+  anchorRoot: RootHex
+): FinalizedBlockDependentRoots | null {
+  if (anchorSlot === GENESIS_SLOT) return null;
+  const epochStartSlot = computeStartSlotAtEpoch(computeEpochAtSlot(anchorSlot));
+  // Clamped for an anchor in epoch 0 or 1: getDependentRoot returns the genesis root for those slots without reading
+  // the record
+  const previousRootSlot = Math.max(epochStartSlot - SLOTS_PER_EPOCH - 1, 0);
+  const currentRootSlot = Math.max(epochStartSlot - 1, 0);
+  // Spec get_block_root_at_slot: `slot < state.slot <= slot + SLOTS_PER_HISTORICAL_ROOT`
+  if (state.slot > previousRootSlot + SLOTS_PER_HISTORICAL_ROOT) return null;
+  return {
+    blockRoot: anchorRoot,
+    previous: toRootHex(state.getBlockRootAtSlot(previousRootSlot)),
+    current: toRootHex(state.getBlockRootAtSlot(currentRootSlot)),
+  };
 }
