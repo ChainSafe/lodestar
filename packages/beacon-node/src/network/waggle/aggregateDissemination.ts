@@ -180,7 +180,7 @@ export class AggregateDissemination {
     const id = aggregateIdOf(signedHeader);
     const key = keyOf(id);
 
-    const aggregate = this.getOrCreateTracked(key, id);
+    const aggregate = this.getOrCreateTracked(key, id, true);
     aggregate.signedHeader = signedHeader;
     aggregate.headerStatus = "valid";
     aggregate.publishedLocally = true;
@@ -668,7 +668,7 @@ export class AggregateDissemination {
     return aggregate.firstChunkValidAtMs !== null && Date.now() - aggregate.firstChunkValidAtMs < PUSH_PHASE_MS;
   }
 
-  private getOrCreateTracked(key: AggregateKey, id: pq.AggregateId): TrackedAggregate {
+  private getOrCreateTracked(key: AggregateKey, id: pq.AggregateId, publishedLocally = false): TrackedAggregate {
     let aggregate = this.tracked.get(key);
     if (aggregate == null) {
       aggregate = {
@@ -685,23 +685,24 @@ export class AggregateDissemination {
         peers: new Map(),
         pendingPieces: [],
         firstChunkValidAtMs: null,
-        publishedLocally: false,
+        publishedLocally,
         completed: false,
         invalid: false,
         moreToServe: false,
         announceAtMs: 0,
         requestAtMs: Date.now() + REQUEST_DELAY_MS,
         expiresAtMs: this.trackingEndMs(id.slot),
-        receiveTelemetry: this.telemetryEnabled
-          ? {
-              trackingId: `waggle-track-${++nextTrackingSeq}`,
-              progress: {
-                headerReady: null,
-                firstValidPiece: null,
-                pieceOffsetsUs: new Array<number>(TOTAL_PROOF_CHUNKS).fill(WAGGLE_PIECE_MISSING),
-              },
-            }
-          : null,
+        receiveTelemetry:
+          this.telemetryEnabled && !publishedLocally
+            ? {
+                trackingId: `waggle-track-${++nextTrackingSeq}`,
+                progress: {
+                  headerReady: null,
+                  firstValidPiece: null,
+                  pieceOffsetsUs: new Array<number>(TOTAL_PROOF_CHUNKS).fill(WAGGLE_PIECE_MISSING),
+                },
+              }
+            : null,
       };
       this.tracked.set(key, aggregate);
     }

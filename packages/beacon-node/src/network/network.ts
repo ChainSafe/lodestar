@@ -35,7 +35,12 @@ import {
 import {defer, prettyPrintIndices, sleep} from "@lodestar/utils";
 import {BlockInputSource} from "../chain/blocks/blockInput/types.js";
 import {ChainEvent, IBeaconChain} from "../chain/index.js";
-import {PqPublishObserver, WagglePublishObserver, joinPublishObservers} from "../chain/pq/telemetry/index.js";
+import {
+  PqPublishObserver,
+  WagglePublishObserver,
+  WagglePublishResult,
+  joinPublishObservers,
+} from "../chain/pq/telemetry/index.js";
 import {computeSubnetForDataColumnSidecar} from "../chain/validation/dataColumnSidecar.js";
 import {GoodByeReasonCode} from "../constants/index.js";
 import {IBeaconDb} from "../db/interface.js";
@@ -184,7 +189,11 @@ export class Network implements INetwork {
       logger.info("running libp2p instance in worker thread");
     }
 
-    const coreOpts = {...opts, pqAggregateTraffic: Boolean(chain.pqTelemetry)};
+    const coreOpts = {
+      ...opts,
+      pqAggregateTraffic: Boolean(chain.pqTelemetry),
+      pqWaggleTelemetry: Boolean(chain.pqTelemetry),
+    };
     const core = opts.useWorker
       ? await WorkerNetworkCore.init({
           opts: {
@@ -435,15 +444,22 @@ export class Network implements INetwork {
       );
     }
 
-    let headerBytes: Uint8Array | null = null;
+    let headerBytes: Uint8Array;
     try {
       headerBytes = ssz.pq.SignedAggregateHeader.serialize(signedPqAggregate.signedAggregateHeader);
-      const result = await this.core.publishPqAggregate(headerBytes, signedPqAggregate.proof);
-      observer?.(result);
     } catch (e) {
-      observer?.(headerBytes === null ? "encode_error" : "network_error");
+      observer?.("encode_error");
       throw e;
     }
+
+    let result: WagglePublishResult;
+    try {
+      result = await this.core.publishPqAggregate(headerBytes, signedPqAggregate.proof);
+    } catch (e) {
+      observer?.("network_error");
+      throw e;
+    }
+    observer?.(result);
   }
 
   async publishBeaconAggregateAndProof(aggregateAndProof: SignedAggregateAndProof): Promise<number> {
