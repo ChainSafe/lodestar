@@ -502,7 +502,7 @@ test "peer discovery consumes actual response and expiry alongside failure befor
     try std.testing.expectEqual(@as(usize, 1), active);
     var stale = controller.storage.candidates[0].state.waiting;
     stale.generation += 1;
-    const stale_result = controller.consume(&.{ .now_ms = now, .event = .{ .failed = .{ .handle = stale, .peer = .{ .node_id = b.transport.engine.localRecord().node_id, .address = b.transport.localAddress() }, .reason = error.InvalidRecord } } }, &.{}, &output);
+    const stale_result = controller.consume(&.{ .now_ms = now, .event = .{ .failed = .{ .handle = stale, .peer = .{ .node_id = b.transport.engine.localRecord().node_id, .address = b.transport.localAddress() }, .reason = error.SessionRequired } } }, &.{}, &output);
     try std.testing.expectEqual(@as(usize, 0), stale_result.candidates);
     try std.testing.expectEqual(@as(usize, 1), controller.lookup.?.waitingCount());
     try std.testing.expectEqual(active, a.transport.engine.calls.count());
@@ -690,7 +690,7 @@ test "peer discovery refused maintenance probe stays a local failure and the ste
     defer a.deinit();
     _ = try a.transport.engine.confirmPeer(&refused, c.transport.engine.localRecord(), now);
     const seed = a.transport.engine.routing.get(&b.transport.engine.localRecord().node_id).?;
-    try std.testing.expect(a.transport.engine.routing.deferProbe(&seed, now + interval + 1));
+    a.transport.engine.routing.deferProbe(&seed, now + interval + 1);
     const controller = &a.owner;
     try controller.request(.{ .general = true });
     network.now_ms = now + interval;
