@@ -953,7 +953,7 @@ fn expectReplacementEndpointMove(retry_first: bool) !void {
     if (retry_first) {
         try std.testing.expectEqual(@as(usize, 1), core.expire(expiry_ms, &expired).calls);
         try std.testing.expect(controller.onFailure(core, expired[0].handle, expiry_ms, .expired));
-        try std.testing.expectEqual(@as(usize, 1), core.routing.pendingCount());
+        try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&core.routing));
         const retry_ms = controller.next_start_ms.?;
         const retry = (try start(&controller, core, &out, 2, retry_ms)).?;
         try std.testing.expectEqual(first.peer, retry.peer);
@@ -970,7 +970,7 @@ fn expectReplacementEndpointMove(retry_first: bool) !void {
     try std.testing.expectEqual(RoutingTable.PutResult.updated, try core.routing.upsertContact(&moved_peer, &moved));
     try std.testing.expectEqual(moved_peer, core.peerRecord(&moved.node_id).?.peer);
     try std.testing.expectEqual(@as(?u64, null), core.peerRecord(&moved.node_id).?.last_verified_ms);
-    try std.testing.expectEqual(@as(usize, 1), core.routing.pendingCount());
+    try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&core.routing));
     try std.testing.expectEqual(first.peer, controller.pending.?.entry.peer);
 
     var probes: u8 = if (retry_first) 2 else 1;
@@ -978,7 +978,7 @@ fn expectReplacementEndpointMove(retry_first: bool) !void {
         try std.testing.expectEqual(@as(usize, 1), core.expire(expiry_ms, &expired).calls);
         try std.testing.expect(controller.onFailure(core, expired[0].handle, expiry_ms, .expired));
         if (controller.pending == null) break;
-        try std.testing.expectEqual(@as(usize, 1), core.routing.pendingCount());
+        try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&core.routing));
         const retry_ms = controller.next_start_ms.?;
         const retry = (try start(&controller, core, &out, 3 + probes, retry_ms)).?;
         try std.testing.expectEqual(moved_peer, retry.peer);
@@ -989,7 +989,7 @@ fn expectReplacementEndpointMove(retry_first: bool) !void {
     try std.testing.expect(!core.routing.contains(&moved.node_id));
     try std.testing.expect(core.routing.contains(&pair.candidate_id));
     try std.testing.expectEqual(RoutingTable.bucket_size, core.peerCount());
-    try std.testing.expectEqual(@as(usize, 0), core.routing.pendingCount());
+    try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&core.routing));
     try std.testing.expect(controller.pending == null);
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
@@ -1220,7 +1220,7 @@ test "maintenance replaces an expired incumbent but preserves later authenticate
         try std.testing.expectEqual(@as(usize, 1), result.calls);
         try std.testing.expect(controller.onFailure(&pair.transport_a.engine, expired[0].handle, 1, .expired));
         if (!authenticated_later) {
-            try std.testing.expectEqual(@as(usize, 1), pair.transport_a.engine.routing.pendingCount());
+            try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&pair.transport_a.engine.routing));
             const retry_ms = controller.next_start_ms.?;
             const retried = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), retry_ms, &test_support.sealEntropy(11))).?;
             try std.testing.expect(started.peer.eql(&retried.peer));
@@ -1228,7 +1228,7 @@ test "maintenance replaces an expired incumbent but preserves later authenticate
             try std.testing.expectEqual(@as(usize, 1), retried_expiry.calls);
             try std.testing.expect(controller.onFailure(&pair.transport_a.engine, expired[0].handle, retry_ms + 1, .expired));
         }
-        try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.routing.pendingCount());
+        try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&pair.transport_a.engine.routing));
         try std.testing.expectEqual(authenticated_later, pair.transport_a.engine.routing.contains(&pair.record_b.node_id));
         try std.testing.expectEqual(!authenticated_later, pair.transport_a.engine.routing.contains(&pair.candidate_id));
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());

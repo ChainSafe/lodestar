@@ -95,14 +95,6 @@ pub fn count(self: *const RoutingTable) usize {
     return self.total;
 }
 
-pub fn pendingCount(self: *const RoutingTable) usize {
-    var count_value: usize = 0;
-    for (self.pending) |candidate| {
-        if (candidate != null) count_value += 1;
-    }
-    return count_value;
-}
-
 /// Returns the incumbent that a pending candidate is waiting to replace, if there is one.
 pub fn revalidationTarget(self: *const RoutingTable) ?Entry {
     for (self.pending, 0..) |candidate, index| {
