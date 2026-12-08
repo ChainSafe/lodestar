@@ -65,12 +65,12 @@ const Source = struct {
     }
 };
 
-sources: std.AutoArrayHashMapUnmanaged(types.Address, Source),
+sources: std.array_hash_map.Auto(types.Address, Source),
 global: [stage_count]Bucket = @splat(.{}),
 challenge_shares: [@typeInfo(ChallengeShare).@"enum".field_names.len]Bucket = @splat(.{}),
 
 pub fn init(allocator: std.mem.Allocator) std.mem.Allocator.Error!Admission {
-    var sources: std.AutoArrayHashMapUnmanaged(types.Address, Source) = .empty;
+    var sources: std.array_hash_map.Auto(types.Address, Source) = .empty;
     errdefer sources.deinit(allocator);
     try sources.ensureTotalCapacity(allocator, source_capacity);
     return .{ .sources = sources };
