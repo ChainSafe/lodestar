@@ -34,6 +34,7 @@ test {
     _ = @import("ChunkedLeaf.zig");
     _ = @import("ChunkedLeafSlab.zig");
     _ = @import("FreeSlotBitmap.zig");
+    _ = @import("Reservation.zig");
     _ = @import("gindex.zig");
     _ = @import("Node.zig");
     _ = @import("proof.zig");

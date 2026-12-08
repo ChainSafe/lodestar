@@ -47,24 +47,26 @@
 //! stays nonzero. With u32 slot indexes, lookup and mutation visit at most six
 //! levels, independent of the number of slots in use.
 //!
-//! `init` allocates one buffer for all levels. Lookup and mutation do not
-//! allocate. `deinit` frees the buffer with the allocator passed to `init`.
+//! `init` reserves one buffer for all levels. It is not written until a slot in it
+//! is freed, so a bitmap sized for a large capacity costs memory only for the part in
+//! use. Lookup and mutation do not allocate.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
+const Reservation = @import("Reservation.zig");
 
 const FreeSlotBitmap = @This();
 
 /// 64^6 slots exceed the range of a u32 slot index.
 const max_levels = 6;
 
+reservation: Reservation,
 words: []u64,
 levels: [max_levels][]u64,
 level_count: u8,
 capacity: u32,
 
 /// Creates the bitmap for slots `0..capacity`, with slots `first_free..capacity` free.
-pub fn init(allocator: Allocator, capacity: u32, first_free: u32) Allocator.Error!FreeSlotBitmap {
+pub fn init(capacity: u32, first_free: u32) error{OutOfMemory}!FreeSlotBitmap {
     std.debug.assert(capacity > 0);
     std.debug.assert(first_free <= capacity);
 
@@ -81,9 +83,17 @@ pub fn init(allocator: Allocator, capacity: u32, first_free: u32) Allocator.Erro
     }
     std.debug.assert(bits == 1);
 
-    const words = try allocator.alloc(u64, total);
-    @memset(words, 0);
-    var self: FreeSlotBitmap = .{ .words = words, .levels = undefined, .level_count = level_count, .capacity = capacity };
+    var reservation = try Reservation.init(total * @sizeOf(u64));
+    errdefer reservation.deinit();
+    try reservation.commit(0, total * @sizeOf(u64));
+    const words: []u64 = @ptrCast(reservation.memory[0 .. total * @sizeOf(u64)]);
+    var self: FreeSlotBitmap = .{
+        .reservation = reservation,
+        .words = words,
+        .levels = undefined,
+        .level_count = level_count,
+        .capacity = capacity,
+    };
     var offset: usize = 0;
     for (lens[0..level_count], 0..) |len, level| {
         self.levels[level] = words[offset..][0..len];
@@ -103,9 +113,14 @@ pub fn init(allocator: Allocator, capacity: u32, first_free: u32) Allocator.Erro
     return self;
 }
 
-pub fn deinit(self: *FreeSlotBitmap, allocator: Allocator) void {
-    allocator.free(self.words);
+pub fn deinit(self: *FreeSlotBitmap) void {
+    self.reservation.deinit();
     self.* = undefined;
+}
+
+/// Level-0 bytes that cover slots `0..slots`. The upper levels add under 2%.
+pub fn bytesForSlots(slots: usize) usize {
+    return (slots + 63) / 64 * @sizeOf(u64);
 }
 
 /// Returns the lowest free slot, or `capacity` when no slot is free.
