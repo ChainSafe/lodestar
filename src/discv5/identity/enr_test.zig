@@ -2,7 +2,7 @@ const std = @import("std");
 const crypto = @import("crypto.zig");
 const enr = @import("enr.zig");
 const types = @import("../types.zig");
-const rlp_mod = @import("../wire/rlp.zig");
+const rlp = @import("../wire/rlp.zig");
 
 // A record list prefix of two bytes and the 66-byte signature item precede the signed content.
 const signed_content_offset = 68;
@@ -16,7 +16,7 @@ test "ENR content hash identifies signed fields independently of signature nonce
     if (std.mem.readInt(u256, &signature.s, .big) > scalar.field_order / 2) {
         signature.s = try scalar.neg(signature.s, .big);
     }
-    var outer = rlp_mod.Reader.init(original.slice());
+    var outer = rlp.Reader.init(original.slice());
     var fields = try outer.readList();
     const old_signature = try fields.readBytes();
     const offset = @intFromPtr(old_signature.ptr) - @intFromPtr(original.bytes[0..].ptr);
@@ -182,14 +182,12 @@ test "ENR generic raw extensions validate nested canonical RLP before signing" {
     }
 }
 
-// Literal signed malformed record retained from the independent review probe.
 test "ENR verified record rejects signed malformed nested extension" {
     const bytes = hexBytes(122, "f878b840814e3ece4bf074b9bacac98322a3e4b6fe737c48105d59cf7a756fdf21e0cf9b6a0af549bad074a4c16948d4caa6d8d8529d383be1cc0d7bdbaa16d975c697380182696482763489736563703235366b31a102c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee578c1ff");
     try std.testing.expectError(error.InvalidRecord, enr.Record.init(&bytes));
 }
 
 test "ENR nested raw extension reaches exact size bound without recursive parsing" {
-    const rlp = @import("../wire/rlp.zig");
     var nested: [300]u8 = undefined;
     nested[0] = 0xc0;
     var length: usize = 1;
@@ -444,14 +442,14 @@ const enr_buffer_size = 512;
 
 fn signedRecord(buffer: *[enr_buffer_size]u8, key_pair: *const crypto.KeyPair, pairs: []const [2][]const u8) ![]const u8 {
     var content_buffer: [enr_buffer_size]u8 = undefined;
-    var content = rlp_mod.Writer.init(&content_buffer);
+    var content = rlp.Writer.init(&content_buffer);
     const content_mark = try content.beginList();
     try writePairs(&content, pairs);
     content.finishList(content_mark);
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha3.Keccak256.hash(content.bytes(), &digest, .{});
     const signature = try crypto.sign(&digest, key_pair);
-    var writer = rlp_mod.Writer.init(buffer);
+    var writer = rlp.Writer.init(buffer);
     const mark = try writer.beginList();
     try writer.writeBytes(&signature);
     try writePairs(&writer, pairs);
@@ -459,7 +457,7 @@ fn signedRecord(buffer: *[enr_buffer_size]u8, key_pair: *const crypto.KeyPair, p
     return writer.bytes();
 }
 
-fn writePairs(writer: *rlp_mod.Writer, pairs: []const [2][]const u8) !void {
+fn writePairs(writer: *rlp.Writer, pairs: []const [2][]const u8) !void {
     try writer.writeUint(1);
     for (pairs) |pair| {
         try writer.writeBytes(pair[0]);

@@ -56,7 +56,6 @@ pub const RejectReason = enum {
     unexpected_handshake,
     invalid_handshake,
     unexpected_challenge,
-    request_too_large,
     unsolicited_response,
     invalid_response,
     duplicate_response,

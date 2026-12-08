@@ -200,7 +200,7 @@ test "transport fails a call whose handshake is not sent so maintenance keeps th
         const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), retry_ms, &test_support.sealEntropy(11))).?;
         try std.testing.expectEqual(started.peer, retry.peer);
         const later = pair.transport_a.engine.expire(retry_ms + 2_000, &expired);
-        try std.testing.expectEqual(@as(usize, 1), later.calls);
+        try std.testing.expectEqual(@as(usize, 1), later);
         try std.testing.expectEqual(retry.call.handle, expired[0].handle);
     }
 }
@@ -315,7 +315,7 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
         const stepped = try driver.step(origin, io, &expired, .{ .wait_max = .fromMilliseconds(5) });
         try std.testing.expect(stepped.failure == null);
         for (expired[0..stepped.calls_expired]) |call| _ = lookup.onFailure(&origin.engine, call.handle);
-        _ = try lookup.onEvent(&origin.engine, &stepped.event, stepped.now_ms);
+        _ = lookup.onEvent(&origin.engine, &stepped.event, stepped.now_ms);
         for (transports[1..]) |*transport| {
             const answered = try driver.step(transport, io, &expired, .{ .wait_max = .fromMilliseconds(5) });
             try std.testing.expect(answered.failure == null);

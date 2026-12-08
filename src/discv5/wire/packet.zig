@@ -56,14 +56,6 @@ pub const Packet = struct {
     static_header: StaticHeader,
     ciphertext: []const u8,
     form: Form,
-
-    pub fn maskingIv(self: *const Packet) *const [constants.masking_iv_size]u8 {
-        return self.associated_data[0..constants.masking_iv_size];
-    }
-
-    pub fn header(self: *const Packet) []const u8 {
-        return self.associated_data[constants.masking_iv_size..];
-    }
 };
 
 pub const DecodeScratch = struct {
@@ -122,11 +114,7 @@ pub fn decode(
     const static_header_bytes = scratch.associated_data[constants.masking_iv_size..static_end];
     aesCtr(masking_key, masking_iv, static_header_bytes);
     const static_header = try parseStaticHeader(static_header_bytes);
-    const header_size = std.math.add(
-        usize,
-        constants.static_header_size,
-        static_header.authdata_size,
-    ) catch return error.InvalidPacket;
+    const header_size = constants.static_header_size + @as(usize, static_header.authdata_size);
     if (header_size > constants.header_size_max) return error.InvalidAuthdata;
     const message_offset = constants.masking_iv_size + header_size;
     if (message_offset > raw.len) return error.InvalidPacket;
@@ -269,11 +257,7 @@ fn encodeMessage(
         return error.InvalidPacket;
     const packet_size = std.math.add(usize, tag_offset, constants.gcm_tag_size) catch
         return error.InvalidPacket;
-    const ciphertext_size = std.math.add(
-        usize,
-        args.plaintext.len,
-        constants.gcm_tag_size,
-    ) catch return error.InvalidPacket;
+    const ciphertext_size = packet_size - message_offset;
     try validateForm(flag, authdata, ciphertext_size, packet_size);
     if (out.len < packet_size) return error.BufferTooSmall;
 

@@ -246,7 +246,7 @@ quiet() {
   local name
   check "node still running" kill -0 "$zig_pid"
   check "node refused no sigp packet, record or handshake" absent -hE \
-    " rejected .*reason=(admission_limited|record_admission_limited|invalid_record|invalid_handshake|invalid_response|malformed_packet|malformed_message|oversized_datagram|request_too_large)" \
+    " rejected .*reason=(admission_limited|record_admission_limited|invalid_record|invalid_handshake|invalid_response|malformed_packet|malformed_message|oversized_datagram)" \
     "$dir"/zig-*.log
   check "no sigp node banned a peer" absent -lE "Blacklisting|Banning|banned" "$dir"/*.log
   check "no sigp node changed its ENR socket or refused the node's record" absent -hE "socket_updated|unverifiable_enr" "$dir"/*.out

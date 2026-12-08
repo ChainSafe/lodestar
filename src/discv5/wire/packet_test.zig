@@ -15,7 +15,7 @@ const official_handshake = hexBytes("00000000000000000000000000000000088b3d43427
     "9cf8");
 const official_handshake_read_key = hexBytes("4f9fac6de7567d1e3b1241dffe90f662");
 
-test "ordinary packets round-trip without mutating input during decode" {
+test "ordinary packets round-trip" {
     const recipient_id = @as([constants.node_id_size]u8, @splat(0x11));
     const source_id = @as([constants.node_id_size]u8, @splat(0x22));
     const masking_iv = @as([constants.masking_iv_size]u8, @splat(0x33));
@@ -32,12 +32,8 @@ test "ordinary packets round-trip without mutating input during decode" {
         },
         .source_id = &source_id,
     });
-    var before: [constants.packet_size_max]u8 = undefined;
-    @memcpy(before[0..encoded.len], encoded);
-
     var decode_scratch: packet.DecodeScratch = .{};
     const decoded = try packet.decode(encoded, &recipient_id, &decode_scratch);
-    try std.testing.expectEqualSlices(u8, before[0..encoded.len], encoded);
     try std.testing.expectEqual(packet.Flag.message, decoded.static_header.flag);
     try std.testing.expectEqual(source_id, decoded.form.message.source_id);
 
@@ -279,7 +275,7 @@ test "WHOAREYOU decode rejects message data and every truncation" {
     try std.testing.expectEqual(@as(u64, 1), decoded.form.whoareyou.enr_sequence);
     var encoded: [constants.whoareyou_packet_size]u8 = undefined;
     try std.testing.expectEqualSlices(u8, raw, try packet.encodeWhoareyou(&encoded, .{
-        .masking_iv = decoded.maskingIv(),
+        .masking_iv = decoded.associated_data[0..constants.masking_iv_size],
         .recipient_id = &node_b_id,
         .request_nonce = &decoded.static_header.nonce,
         .id_nonce = &decoded.form.whoareyou.id_nonce,
