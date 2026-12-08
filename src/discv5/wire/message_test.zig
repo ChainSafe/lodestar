@@ -14,7 +14,7 @@ test "request IDs preserve length and reject more than eight bytes" {
     );
 }
 
-test "all RPC messages round-trip without allocation" {
+test "all RPC messages round-trip" {
     const request_id = try message.RequestId.init(&.{ 0x01, 0x00 });
     const enr = [_]u8{ 0x83, 'e', 'n', 'r' };
     const enrs = [_][]const u8{&enr};

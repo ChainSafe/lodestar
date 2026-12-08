@@ -14,18 +14,15 @@ const message = @import("wire/message.zig");
 const SessionStore = @import("SessionStore.zig");
 const Admission = @import("Admission.zig");
 
-pub const Error = CallTable.Error || Channel.Error || RoutingTable.Error ||
-    PendingResponse.Error || error{
-    ApplicationResponseRequired,
+pub const Error = CallTable.Error || Channel.Error || RoutingTable.Error || error{
     ClockOverflow,
     HandshakeUnsent,
-    MissingCall,
     RecordAdmissionLimited,
     SessionRequired,
     UnexpectedChallenge,
 };
 
-pub const InitError = Channel.InitError || CallTable.InitError || RoutingTable.InitError || error{InvalidTimeout};
+pub const InitError = Channel.InitError || CallTable.InitError || RoutingTable.InitError;
 
 pub const StartEntropy = Channel.SealEntropy;
 
@@ -42,12 +39,6 @@ pub const StartResult = struct {
 pub const OutboundCall = struct {
     call: StartResult,
     peer: types.Endpoint,
-};
-
-pub const ExpiryCounts = struct {
-    calls: usize,
-    challenges: usize,
-    sessions: usize,
 };
 
 pub const Request = union(enum) {
@@ -212,7 +203,7 @@ pub fn startCall(
         const cancelled = self.calls.cancel(handle);
         std.debug.assert(cancelled);
     }
-    const plaintext = self.calls.requestBytes(handle) orelse return error.MissingCall;
+    const plaintext = self.calls.requestBytes(handle).?;
     const sealed = try self.channel.seal(out, peer, plaintext, entropy, now_ms);
     try self.calls.markSent(handle, &sealed.nonce, deadline_ms);
     return .{ .handle = handle, .packet_length = sealed.packet_length };
@@ -239,33 +230,30 @@ pub fn sendResponse(
     return sealed.packet_length;
 }
 
-/// Stages the PONG or NODES reply to a request. TALKREQ is the host's to answer through
-/// `sendResponse`.
+/// Stages the PONG or NODES reply to a request. `request` must not be a TALKREQ, which is the
+/// host's to answer through `sendResponse`.
 pub fn prepareStandardResponse(
     self: *const Engine,
     request: *const AuthenticatedRequest,
     response: *PendingResponse,
 ) Error!void {
-    return switch (request.message) {
+    switch (request.message) {
         .ping => |ping| response.preparePong(
             request.peer,
             ping.request_id,
             self.channel.local_record.sequence,
         ),
-        .find_node => |find_node| blk: {
-            const records = try self.findNodes(
+        .find_node => |find_node| {
+            const records = try self.routing.findNodes(
+                &self.channel.local_record,
                 request.peer.address,
                 find_node.distances,
                 &response.records,
             );
-            break :blk try response.prepareNodes(
-                request.peer,
-                find_node.request_id,
-                records.len,
-            );
+            response.prepareNodes(request.peer, find_node.request_id, records.len);
         },
-        .talk_request => error.ApplicationResponseRequired,
-    };
+        .talk_request => unreachable,
+    }
 }
 
 pub fn encodeNextStandardResponse(
@@ -315,10 +303,7 @@ pub fn receiveEstablished(
     scratch: *Scratch,
 ) Error!?Outcome {
     const authenticated = self.channel.receiveEstablished(raw, from, now_ms, &scratch.channel) orelse return null;
-    return self.receiveAuthenticated(authenticated, now_ms, scratch) catch |err| {
-        const reason = rejectReason(err) orelse return err;
-        return .{ .rejected = reason };
-    };
+    return try toOutcome(self.receiveAuthenticated(authenticated, now_ms, scratch));
 }
 
 pub fn admitDatagram(self: *Engine, from: *const types.Address, now_ms: u64) bool {
@@ -338,21 +323,7 @@ pub fn receiveAdmitted(
     args: ReceiveArgs,
     scratch: *Scratch,
 ) Error!Outcome {
-    return self.process(out, raw, from, args, scratch) catch |err| {
-        const reason = rejectReason(err) orelse return err;
-        return .{ .rejected = reason };
-    };
-}
-
-fn process(
-    self: *Engine,
-    out: []u8,
-    raw: []const u8,
-    from: types.Address,
-    args: ReceiveArgs,
-    scratch: *Scratch,
-) Error!Outcome {
-    return switch (self.channel.receiveAfterSessionMiss(raw, from, args.now_ms, &scratch.channel)) {
+    return toOutcome(switch (self.channel.receiveAfterSessionMiss(raw, from, args.now_ms, &scratch.channel)) {
         .authenticated => |authenticated| self.receiveAuthenticated(
             authenticated,
             args.now_ms,
@@ -361,22 +332,18 @@ fn process(
         .unauthenticated => |unauthenticated| self.issueChallenge(out, unauthenticated, args),
         .whoareyou => |whoareyou| self.recoverCall(out, whoareyou, args),
         .rejected => |reason| .{ .rejected = reason },
-    };
+    });
 }
 
-/// Expires calls, challenges, and sessions. Every call expiry is returned to its host owner.
+/// Expires calls, challenges, and sessions. Every call expiry is returned to its host owner in
+/// `expired_calls`, and their count is the result.
 pub fn expire(
     self: *Engine,
     now_ms: u64,
     expired_calls: []CallTable.Expired,
-) ExpiryCounts {
-    const expired_count = self.calls.expire(now_ms, expired_calls);
-    const expired = self.channel.expire(now_ms);
-    return .{
-        .calls = expired_count,
-        .challenges = expired.challenges,
-        .sessions = expired.sessions,
-    };
+) usize {
+    _ = self.channel.expire(now_ms);
+    return self.calls.expire(now_ms, expired_calls);
 }
 
 pub fn cancelCall(self: *Engine, handle: CallTable.Handle) bool {
@@ -397,16 +364,7 @@ pub fn confirmPeer(
     record: *const enr.Record,
     now_ms: u64,
 ) RoutingTable.Error!RoutingTable.PutResult {
-    return self.routing.upsertVerified(peer, record, now_ms, .outgoing);
-}
-
-pub fn findNodes(
-    self: *const Engine,
-    requester: types.Address,
-    distances: []const u16,
-    out: []enr.Record,
-) RoutingTable.Error![]enr.Record {
-    return self.routing.findNodes(&self.channel.local_record, requester, distances, out);
+    return self.routing.upsertVerified(peer, record, now_ms);
 }
 
 fn receiveAuthenticated(
@@ -427,7 +385,7 @@ fn receiveAuthenticated(
         scratch,
         &authenticated.nonce,
     );
-    self.routeAuthenticated(authenticated.peer, authenticated.record, now_ms, if (event == .response) .outgoing else .incoming);
+    self.routeAuthenticated(authenticated.peer, authenticated.record, now_ms, event == .response);
     // Persist hints before Transport consumes standard requests; no host event forwarding
     // is needed, and a busy maintenance controller cannot lose the advertisement.
     switch (decoded) {
@@ -483,9 +441,8 @@ fn recoverAcceptedCall(
     whoareyou: Channel.Whoareyou,
     args: ReceiveArgs,
 ) Error!u16 {
-    const remote_public_key = self.calls.remotePublicKey(handle) orelse
-        return error.MissingCall;
-    const plaintext = self.calls.requestBytes(handle) orelse return error.MissingCall;
+    const remote_public_key = self.calls.remotePublicKey(handle).?;
+    const plaintext = self.calls.requestBytes(handle).?;
     const deadline_ms = try deadline(args.now_ms, self.config.request_timeout_ms);
     // Reserve the nonce before encoding so a collision cannot leave a session behind for a
     // cancelled call.
@@ -556,7 +513,6 @@ fn dispatchResponse(
                     break;
                 }
                 scratch.node_records[count] = enr.Record.init(raw) catch continue;
-                scratch.node_ids[count] = scratch.node_records[count].node_id;
                 scratch.message_decode.enrs[count] = raw;
                 count += 1;
             }
@@ -580,23 +536,25 @@ fn dispatchResponse(
     } };
 }
 
-// Unsolicited authenticated peers may occupy at most half of a routing bucket.
 fn routeAuthenticated(
     self: *Engine,
     peer: types.Endpoint,
     supplied_record: ?enr.Record,
     now_ms: u64,
-    direction: RoutingTable.Direction,
+    responded: bool,
 ) void {
     const record = supplied_record orelse
         (self.routing.get(&peer.node_id) orelse return).record;
-    _ = if (direction == .outgoing)
-        self.routing.upsertVerified(&peer, &record, now_ms, direction) catch return
+    _ = (if (responded)
+        self.routing.upsertVerified(&peer, &record, now_ms)
     else
-        self.routing.upsertContact(&peer, &record) catch return;
+        self.routing.upsertContact(&peer, &record)) catch return;
 }
 
-// Admission pressure and invalid input become values here. Unmapped errors are local failures.
+fn toOutcome(result: Error!Outcome) Error!Outcome {
+    return result catch |err| .{ .rejected = rejectReason(err) orelse return err };
+}
+
 fn rejectReason(err: Error) ?types.RejectReason {
     return switch (err) {
         error.AdmissionLimited => .admission_limited,
@@ -607,15 +565,11 @@ fn rejectReason(err: Error) ?types.RejectReason {
         error.Overflow,
         error.UnexpectedType,
         => .malformed_message,
-        error.InvalidRecord,
-        error.TooManyFields,
-        error.UnsupportedScheme,
         error.InvalidSignature,
         error.InvalidPublicKey,
         error.InvalidRemoteRecord,
         => .invalid_record,
         error.UnexpectedChallenge, error.HandshakeAttempted => .unexpected_challenge,
-        error.RequestTooLargeForHandshake => .request_too_large,
         error.UnknownCall,
         error.CallExpired,
         error.RequestIdMismatch,
