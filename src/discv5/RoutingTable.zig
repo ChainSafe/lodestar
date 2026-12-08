@@ -33,7 +33,7 @@ pub const Entry = struct {
     peer: types.Endpoint,
     record: enr.Record,
     last_verified_ms: ?u64,
-    // Starts at verified admission so responses to other calls cannot postpone the next PING.
+    /// Starts at verified admission so responses to other calls cannot postpone the next PING.
     last_ping_ms: u64 = 0,
     probe_after_ms: u64 = 0,
     enr_sequence_hint: u64 = 0,
