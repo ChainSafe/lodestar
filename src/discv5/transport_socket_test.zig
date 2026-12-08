@@ -136,12 +136,12 @@ test "transport drops replies its destination refuses and keeps the step's expir
         } };
         var output: [1_280]u8 = undefined;
         const expiring = try pair.transport_a.engine.startCall(
-            &output,
             endpoint(&pair.record_b),
             &pair.record_b,
             &request,
             0,
             &test_support.sealEntropy(0x33),
+            &output,
         );
         _ = try pair.transport_b.startCall(std.testing.io, endpoint(&pair.record_a), &pair.record_a, &request, try Transport.monotonicMilliseconds(std.testing.io));
         try waitForDatagram(pair.transport_a.sockets.primary());
@@ -210,10 +210,10 @@ test "discovery ready steps expire calls with no eligible socket and preserve la
     try pair.init(std.testing.io, 1, true);
     defer pair.deinit();
     var output: [1280]u8 = undefined;
-    const started = try pair.transport_a.engine.startCall(&output, endpoint(&pair.record_b), &pair.record_b, &.{ .ping = .{
+    const started = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &.{ .ping = .{
         .request_id = try .init(&.{0x55}),
         .enr_sequence = pair.record_a.sequence,
-    } }, 0, &test_support.sealEntropy(0x33));
+    } }, 0, &test_support.sealEntropy(0x33), &output);
     var faults: fault_io = .{ .receive = .{} };
     var eligible: [2]bool = @splat(false);
     var expired: [4]CallTable.Expired = undefined;

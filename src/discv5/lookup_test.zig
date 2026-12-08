@@ -115,12 +115,12 @@ test "lookup skips the busy closest peer and retries it after release" {
         .enr_sequence = 1,
     } };
     const unrelated = try core.startCall(
-        &packet_buffer,
         seeds[0].peer,
         &seeds[0].record,
         &request,
         1,
         &sealEntropy(1),
+        &packet_buffer,
     );
     var operation: Lookup = undefined;
     var candidates: Lookup.Candidates = undefined;
