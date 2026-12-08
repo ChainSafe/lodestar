@@ -29,9 +29,7 @@ pub const Error = error{
     AddressLimit,
     IncomingLimit,
     InvalidDistance,
-    InvalidRecord,
     InvalidRemoteRecord,
-    NoPendingRevalidation,
     SelfEntry,
     TooManyDistances,
 };
@@ -56,11 +54,6 @@ pub const PutResult = union(enum) {
     updated,
     pending: types.NodeId,
     pending_busy,
-};
-
-pub const ResolveResult = union(enum) {
-    retained,
-    replaced: types.NodeId,
 };
 
 const Pending = struct {
@@ -174,40 +167,27 @@ pub fn maintenanceTarget(
 }
 
 pub fn notePing(self: *RoutingTable, peer: *const types.Endpoint, now_ms: u64) void {
-    const index = bucketIndex(types.logDistance(&self.local_id, &peer.node_id));
-    const position = self.findInBucket(index, &peer.node_id) orelse return;
-    const entry = &self.bucketEntriesMut(index)[position];
+    const entry = self.find(&peer.node_id) orelse return;
     if (entry.peer.eql(peer)) entry.last_ping_ms = now_ms;
 }
 
-/// Coalesces authenticated advertisements in bounded routing storage, including while the
-/// maintenance owner is busy. Unknown identities/endpoints allocate nothing.
 pub fn noteEnrSequence(self: *RoutingTable, peer: *const types.Endpoint, sequence: u64) void {
-    const index = bucketIndex(types.logDistance(&self.local_id, &peer.node_id));
-    const position = self.findInBucket(index, &peer.node_id) orelse return;
-    const entry = &self.bucketEntriesMut(index)[position];
+    const entry = self.find(&peer.node_id) orelse return;
     if (!entry.peer.eql(peer) or sequence <= entry.record.sequence) return;
     entry.enr_sequence_hint = @max(entry.enr_sequence_hint, sequence);
 }
 
-/// Rate-limit actual refresh calls, not advertisements. A newer hint cannot reset the
-/// cooldown, and completing an older fetch cannot consume a newer hint.
 pub fn deferEnrRefresh(self: *RoutingTable, peer: *const types.Endpoint, until_ms: u64) void {
-    const index = bucketIndex(types.logDistance(&self.local_id, &peer.node_id));
-    const position = self.findInBucket(index, &peer.node_id) orelse return;
-    const entry = &self.bucketEntriesMut(index)[position];
+    const entry = self.find(&peer.node_id) orelse return;
     if (!entry.peer.eql(peer)) return;
     entry.enr_refresh_after_ms = until_ms;
 }
 
 /// Defers a completed probe only while its endpoint and liveness snapshot still match.
-pub fn deferProbe(self: *RoutingTable, expected: *const Entry, until_ms: u64) bool {
-    const index = bucketIndex(types.logDistance(&self.local_id, &expected.peer.node_id));
-    const position = self.findInBucket(index, &expected.peer.node_id) orelse return false;
-    const entry = &self.bucketEntriesMut(index)[position];
-    if (!entry.peer.eql(&expected.peer) or entry.last_verified_ms != expected.last_verified_ms) return false;
+pub fn deferProbe(self: *RoutingTable, expected: *const Entry, until_ms: u64) void {
+    const entry = self.find(&expected.peer.node_id) orelse return;
+    if (!entry.peer.eql(&expected.peer) or entry.last_verified_ms != expected.last_verified_ms) return;
     entry.probe_after_ms = until_ms;
-    return true;
 }
 
 /// Retains an unresponsive contact for future lookups without displacing newer responses.
@@ -232,19 +212,9 @@ pub fn addKnown(self: *RoutingTable, peer: *const types.Endpoint, record: *const
     try validateEntry(&self.local_id, peer, record);
     const index = bucketIndex(types.logDistance(&self.local_id, &peer.node_id));
     if (self.findInBucket(index, &peer.node_id) != null) return false;
-    if (self.pending[index]) |candidate| {
-        if (std.mem.eql(u8, &candidate.entry.peer.node_id, &peer.node_id)) return false;
-    }
-    const length = self.counts[index];
-    if (length == bucket_size) return false;
+    if (self.counts[index] == bucket_size) return false;
     try self.requireAddressCapacity(index, peer.address, &peer.node_id);
-    const offset = bucketOffset(index);
-    const entries = self.entries[offset .. offset + length + 1];
-    @memmove(entries[1..], entries[0..length]);
-    entries[0] = .{ .direction = .outgoing, .peer = peer.*, .record = record.*, .last_verified_ms = null };
-    self.counts[index] += 1;
-    self.total += 1;
-    std.debug.assert(self.total <= table_capacity);
+    self.insert(index, &makeEntry(peer, record, null, .outgoing));
     return true;
 }
 
@@ -254,7 +224,7 @@ pub fn upsertContact(
     peer: *const types.Endpoint,
     record: *const enr.Record,
 ) Error!PutResult {
-    return self.upsert(peer, record, null, .incoming);
+    return self.upsert(peer, record, null);
 }
 
 /// Admits or refreshes a matched responder. Selection origin is immutable: probing an
@@ -264,9 +234,8 @@ pub fn upsertVerified(
     peer: *const types.Endpoint,
     record: *const enr.Record,
     now_ms: u64,
-    direction: Direction,
 ) Error!PutResult {
-    return self.upsert(peer, record, now_ms, direction);
+    return self.upsert(peer, record, now_ms);
 }
 
 // A full bucket retains one candidate while its incumbent is revalidated. `record` must have a
@@ -277,9 +246,9 @@ fn upsert(
     peer: *const types.Endpoint,
     record: *const enr.Record,
     verified_ms: ?u64,
-    direction: Direction,
 ) Error!PutResult {
     try validateEntry(&self.local_id, peer, record);
+    const direction: Direction = if (verified_ms == null) .incoming else .outgoing;
     const index = bucketIndex(types.logDistance(&self.local_id, &peer.node_id));
     if (self.findInBucket(index, &peer.node_id)) |position| {
         const entry = &self.entries[bucketOffset(index) + position];
@@ -324,16 +293,8 @@ fn upsert(
         if (incoming >= bucket_size / 2) return error.IncomingLimit;
     }
     try self.requireAddressCapacity(index, peer.address, &peer.node_id);
-    const bucket_length: usize = self.counts[index];
-    if (bucket_length < bucket_size) {
-        const offset = bucketOffset(index);
-        const position = if (verified_ms == null) 0 else bucket_length;
-        const entries = self.entries[offset .. offset + bucket_length + 1];
-        @memmove(entries[position + 1 ..], entries[position..bucket_length]);
-        entries[position] = makeEntry(peer, record, verified_ms, direction);
-        self.counts[index] += 1;
-        self.total += 1;
-        std.debug.assert(self.total <= table_capacity);
+    if (self.counts[index] < bucket_size) {
+        self.insert(index, &makeEntry(peer, record, verified_ms, direction));
         return .inserted;
     }
 
@@ -351,28 +312,14 @@ pub fn abandonRevalidation(self: *RoutingTable, node_id: *const types.NodeId) vo
     if (std.mem.eql(u8, &candidate.replace_id, node_id)) self.pending[index] = null;
 }
 
-/// An alive incumbent becomes the most recent entry; a dead one is replaced.
-pub fn resolveRevalidation(
-    self: *RoutingTable,
-    node_id: *const types.NodeId,
-    alive: bool,
-    now_ms: u64,
-) Error!ResolveResult {
+/// Replaces a dead incumbent with the candidate waiting on it, if one still is.
+pub fn replaceIncumbent(self: *RoutingTable, node_id: *const types.NodeId) void {
     const index = bucketIndex(types.logDistance(&self.local_id, node_id));
-    const candidate = self.pending[index] orelse return error.NoPendingRevalidation;
-    if (!std.mem.eql(u8, &candidate.replace_id, node_id))
-        return error.NoPendingRevalidation;
-    const position = self.findInBucket(index, node_id) orelse
-        return error.NoPendingRevalidation;
+    const candidate = self.pending[index] orelse return;
+    if (!std.mem.eql(u8, &candidate.replace_id, node_id)) return;
     self.pending[index] = null;
-    if (alive) {
-        self.touch(index, position, now_ms);
-        return .retained;
-    }
-
-    self.removeAt(index, position);
+    self.removeAt(index, self.findInBucket(index, node_id).?);
     self.insert(index, &candidate.entry);
-    return .{ .replaced = candidate.entry.peer.node_id };
 }
 
 fn insert(self: *RoutingTable, index: usize, entry: *const Entry) void {
@@ -419,7 +366,7 @@ pub fn findNodes(
         if (result_length == limit) break;
         if (distance == 0 or !requested[distance]) continue;
         requested[distance] = false;
-        const index = bucketIndex(@intCast(distance));
+        const index = bucketIndex(distance);
         const entries = self.bucketEntries(index);
         var position = entries.len;
         while (position > 0 and result_length < limit) {
@@ -535,6 +482,12 @@ fn requireAddressCapacity(
         return error.AddressLimit;
 }
 
+fn find(self: *RoutingTable, node_id: *const types.NodeId) ?*Entry {
+    const index = bucketIndex(types.logDistance(&self.local_id, node_id));
+    const position = self.findInBucket(index, node_id) orelse return null;
+    return &self.bucketEntriesMut(index)[position];
+}
+
 fn findInBucket(
     self: *const RoutingTable,
     bucket_index: usize,
@@ -547,13 +500,11 @@ fn findInBucket(
 }
 
 fn bucketEntries(self: *const RoutingTable, bucket_index: usize) []const Entry {
-    std.debug.assert(bucket_index < bucket_count);
     const offset = bucketOffset(bucket_index);
     return self.entries[offset .. offset + self.counts[bucket_index]];
 }
 
 fn bucketEntriesMut(self: *RoutingTable, bucket_index: usize) []Entry {
-    std.debug.assert(bucket_index < bucket_count);
     const offset = bucketOffset(bucket_index);
     return self.entries[offset .. offset + self.counts[bucket_index]];
 }
@@ -581,7 +532,7 @@ fn validateEntry(
     if (std.mem.eql(u8, local_id, &peer.node_id)) return error.SelfEntry;
     if (!std.mem.eql(u8, &peer.node_id, &record.node_id))
         return error.InvalidRemoteRecord;
-    if (record.length > record.bytes.len) return error.InvalidRecord;
+    std.debug.assert(record.length <= record.bytes.len);
     if (!recordHasAddress(record, peer.address)) return error.InvalidRemoteRecord;
     if (!peer.address.isUsable()) return error.InvalidRemoteRecord;
 }
@@ -631,7 +582,6 @@ fn bucketOffset(index: usize) usize {
 
 comptime {
     std.debug.assert(bucket_count == types.distance_max / 15);
-    std.debug.assert(table_capacity == 272);
     std.debug.assert(bucket_subnet_limit <= bucket_size);
     std.debug.assert(table_subnet_limit <= table_capacity);
 }

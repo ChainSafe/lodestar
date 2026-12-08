@@ -19,17 +19,17 @@ test "inbound contacts preserve record freshness, pending replacement and the in
         const peer = test_support.endpoint(&record);
         _ = try table.upsertContact(&peer, &record);
         try std.testing.expectEqual(@as(?u64, null), table.get(&peer.node_id).?.last_verified_ms);
-        _ = try table.upsertVerified(&peer, &record, 10, .outgoing);
+        _ = try table.upsertVerified(&peer, &record, 10);
         try std.testing.expectEqual(.incoming, table.get(&peer.node_id).?.direction);
     }
     const blocked = fakeRecord(nodeAtDistance(256, 9), address4(10, 0, 0, 9, 9000), 1);
     try std.testing.expectError(error.IncomingLimit, table.upsertContact(&test_support.endpoint(&blocked), &blocked));
     for (9..RoutingTable.bucket_size + 1) |i| {
         const record = fakeRecord(nodeAtDistance(256, @intCast(i)), address4(10, 0, 0, @intCast(i), 9000), 1);
-        _ = try table.upsertVerified(&test_support.endpoint(&record), &record, 10, .outgoing);
+        _ = try table.upsertVerified(&test_support.endpoint(&record), &record, 10);
     }
     const candidate = fakeRecord(nodeAtDistance(256, 17), address4(10, 0, 0, 17, 9000), 1);
-    _ = try table.upsertVerified(&test_support.endpoint(&candidate), &candidate, 11, .outgoing);
+    _ = try table.upsertVerified(&test_support.endpoint(&candidate), &candidate, 11);
     const incumbent = table.revalidationTarget().?;
     var updated = incumbent.record;
     updated.sequence = 2;
@@ -38,7 +38,7 @@ test "inbound contacts preserve record freshness, pending replacement and the in
     try std.testing.expectEqual(@as(u64, 2), table.get(&incumbent.peer.node_id).?.record.sequence);
     try std.testing.expectEqual(incumbent.last_verified_ms, table.get(&incumbent.peer.node_id).?.last_verified_ms);
     try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&table));
-    _ = try table.resolveRevalidation(&incumbent.peer.node_id, false, 12);
+    table.replaceIncumbent(&incumbent.peer.node_id);
     try std.testing.expect(table.contains(&candidate.node_id));
 }
 
@@ -62,7 +62,7 @@ test "known routing contacts seed lookups and maintenance but require a response
     var records: [1]enr.Record = undefined;
     try std.testing.expectEqual(@as(usize, 0), (try table.findNodes(&local, null, &.{256}, &records)).len);
 
-    _ = try table.upsertVerified(&peer, &record, 0, .outgoing);
+    _ = try table.upsertVerified(&peer, &record, 0);
     try std.testing.expectEqual(@as(?u64, 0), table.get(&id).?.last_verified_ms);
     try std.testing.expect(!try table.addKnown(&peer, &record));
     try std.testing.expectEqual(@as(?u64, 0), table.get(&id).?.last_verified_ms);
@@ -72,7 +72,7 @@ test "known routing contacts seed lookups and maintenance but require a response
     try std.testing.expectEqual(@as(usize, 1), table.closest(&id, &closest).len);
     try std.testing.expectEqual(peer, table.maintenanceTarget(&cursor, 1000, 1).?.peer);
     try std.testing.expectEqual(@as(usize, 0), (try table.findNodes(&local, null, &.{256}, &records)).len);
-    _ = try table.upsertVerified(&peer, &record, 1001, .outgoing);
+    _ = try table.upsertVerified(&peer, &record, 1001);
     try std.testing.expectEqual(@as(?u64, 1001), table.get(&id).?.last_verified_ms);
     try std.testing.expect(!table.markUnresponsive(&id, 0));
 }
@@ -82,7 +82,7 @@ test "known routing contacts obey capacity and precede responsive replacement in
     try table.init(std.testing.allocator, @splat(0));
     defer table.deinit(std.testing.allocator);
     const responsive = fakeRecord(nodeAtDistance(256, 1), address4(203, 1, 1, 1, 9000), 1);
-    _ = try table.upsertVerified(&test_support.endpoint(&responsive), &responsive, 0, .outgoing);
+    _ = try table.upsertVerified(&test_support.endpoint(&responsive), &responsive, 0);
     for (2..RoutingTable.bucket_size + 1) |i| {
         const record = fakeRecord(nodeAtDistance(256, @intCast(i)), address4(203, @intCast(i), 1, 1, 9000), 1);
         try std.testing.expect(try table.addKnown(&test_support.endpoint(&record), &record));
@@ -90,10 +90,10 @@ test "known routing contacts obey capacity and precede responsive replacement in
     const candidate = fakeRecord(nodeAtDistance(256, 33), address4(203, 33, 1, 1, 9000), 1);
     try std.testing.expect(!try table.addKnown(&test_support.endpoint(&candidate), &candidate));
     try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&table));
-    _ = try table.upsertVerified(&test_support.endpoint(&candidate), &candidate, 1, .outgoing);
+    _ = try table.upsertVerified(&test_support.endpoint(&candidate), &candidate, 1);
     const incumbent = table.revalidationTarget().?;
     try std.testing.expect(incumbent.last_verified_ms == null);
-    _ = try table.resolveRevalidation(&incumbent.peer.node_id, false, 2);
+    table.replaceIncumbent(&incumbent.peer.node_id);
     try std.testing.expectEqual(@as(?u64, 0), table.get(&responsive.node_id).?.last_verified_ms);
     try std.testing.expectEqual(@as(?u64, 1), table.get(&candidate.node_id).?.last_verified_ms);
     try std.testing.expectEqual(RoutingTable.bucket_size, table.count());
@@ -110,7 +110,7 @@ test "known routing contacts consume prefix quotas and cannot replace an authent
     const rejected = fakeRecord(nodeAtDistance(256, 3), address4(203, 1, 1, 3, 9000), 1);
     try std.testing.expectError(error.AddressLimit, table.addKnown(&test_support.endpoint(&rejected), &rejected));
     const verified = fakeRecord(nodeAtDistance(256, 1), address4(203, 1, 1, 1, 9000), 1);
-    _ = try table.upsertVerified(&test_support.endpoint(&verified), &verified, 10, .outgoing);
+    _ = try table.upsertVerified(&test_support.endpoint(&verified), &verified, 10);
     const advertised = fakeRecord(verified.node_id, address4(198, 2, 1, 1, 9000), 2);
     try std.testing.expect(!try table.addKnown(&test_support.endpoint(&advertised), &advertised));
     try std.testing.expectEqualDeep(test_support.endpoint(&verified), table.get(&verified.node_id).?.peer);
@@ -164,7 +164,7 @@ test "routing table revalidates the least recent entry before replacement" {
         const peer = types.Endpoint{ .node_id = ids[index], .address = address };
         try std.testing.expectEqual(
             RoutingTable.PutResult.inserted,
-            try table.upsertVerified(&peer, &record, @intCast(index), .outgoing),
+            try table.upsertVerified(&peer, &record, @intCast(index)),
         );
     }
     try std.testing.expectEqual(RoutingTable.bucket_size, table.count());
@@ -176,7 +176,7 @@ test "routing table revalidates the least recent entry before replacement" {
         .node_id = ids[RoutingTable.bucket_size],
         .address = candidate_address,
     };
-    const first_pending = try table.upsertVerified(&candidate_peer, &candidate_record, 20, .outgoing);
+    const first_pending = try table.upsertVerified(&candidate_peer, &candidate_record, 20);
     try expectPending(first_pending, &ids[0]);
     try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&table));
     const first_target = table.revalidationTarget().?;
@@ -186,12 +186,12 @@ test "routing table revalidates the least recent entry before replacement" {
     const first_peer = types.Endpoint{ .node_id = ids[0], .address = first_record.endpoint().? };
     try std.testing.expectEqual(
         RoutingTable.PutResult.refreshed,
-        try table.upsertVerified(&first_peer, &first_record, 21, .outgoing),
+        try table.upsertVerified(&first_peer, &first_record, 21),
     );
     try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&table));
     try std.testing.expect(table.revalidationTarget() == null);
 
-    const second_pending = try table.upsertVerified(&candidate_peer, &candidate_record, 22, .outgoing);
+    const second_pending = try table.upsertVerified(&candidate_peer, &candidate_record, 22);
     try expectPending(second_pending, &ids[1]);
     ids[RoutingTable.bucket_size + 1] = nodeAtDistance(256, 18);
     const busy_address = address4(10, 18, 0, 1, 9_018);
@@ -202,27 +202,20 @@ test "routing table revalidates the least recent entry before replacement" {
     };
     try std.testing.expectEqual(
         RoutingTable.PutResult.pending_busy,
-        try table.upsertVerified(&busy_peer, &busy_record, 23, .outgoing),
+        try table.upsertVerified(&busy_peer, &busy_record, 23),
     );
 
+    var second_record = fakeRecord(ids[1], address4(10, 2, 0, 1, 9_001), 1);
     try std.testing.expectEqual(
-        RoutingTable.ResolveResult.retained,
-        try table.resolveRevalidation(&ids[1], true, 24),
+        RoutingTable.PutResult.refreshed,
+        try table.upsertVerified(&test_support.endpoint(&second_record), &second_record, 24),
     );
-    const third_pending = try table.upsertVerified(&candidate_peer, &candidate_record, 25, .outgoing);
+    const third_pending = try table.upsertVerified(&candidate_peer, &candidate_record, 25);
     try expectPending(third_pending, &ids[2]);
     candidate_record.sequence = 2;
-    const updated_pending = try table.upsertVerified(&candidate_peer, &candidate_record, 26, .outgoing);
+    const updated_pending = try table.upsertVerified(&candidate_peer, &candidate_record, 26);
     try expectPending(updated_pending, &ids[2]);
-    const resolution = try table.resolveRevalidation(&ids[2], false, 27);
-    switch (resolution) {
-        .replaced => |node_id| try std.testing.expectEqualSlices(
-            u8,
-            &ids[RoutingTable.bucket_size],
-            &node_id,
-        ),
-        .retained => return error.TestUnexpectedResult,
-    }
+    table.replaceIncumbent(&ids[2]);
     try std.testing.expect(!table.contains(&ids[2]));
     try std.testing.expect(table.contains(&ids[RoutingTable.bucket_size]));
     try std.testing.expectEqual(
@@ -230,10 +223,6 @@ test "routing table revalidates the least recent entry before replacement" {
         table.get(&ids[RoutingTable.bucket_size]).?.record.sequence,
     );
     try std.testing.expectEqual(RoutingTable.bucket_size, table.count());
-    try std.testing.expectError(
-        error.NoPendingRevalidation,
-        table.resolveRevalidation(&ids[2], false, 28),
-    );
 }
 
 test "routing table exempts LAN contacts from diversity quotas even in one full bucket" {
@@ -266,7 +255,7 @@ test "routing table exempts LAN contacts from diversity quotas even in one full 
             if (i % 2 == 0) {
                 try std.testing.expect(try table.addKnown(&peer, &record));
             } else {
-                try std.testing.expectEqual(RoutingTable.PutResult.inserted, try table.upsertVerified(&peer, &record, 0, .outgoing));
+                try std.testing.expectEqual(RoutingTable.PutResult.inserted, try table.upsertVerified(&peer, &record, 0));
             }
             try std.testing.expectEqualDeep(peer, table.get(&record.node_id).?.peer);
         }
@@ -274,12 +263,12 @@ test "routing table exempts LAN contacts from diversity quotas even in one full 
         try std.testing.expectEqual(@as(usize, 16), table.count());
         const candidate = fakeRecord(nodeAtDistance(256, 17), base, 1);
         try std.testing.expect(!try table.addKnown(&test_support.endpoint(&candidate), &candidate));
-        const incumbent = switch (try table.upsertVerified(&test_support.endpoint(&candidate), &candidate, 1, .outgoing)) {
+        const incumbent = switch (try table.upsertVerified(&test_support.endpoint(&candidate), &candidate, 1)) {
             .pending => |id| id,
             else => return error.TestUnexpectedResult,
         };
         try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&table));
-        _ = try table.resolveRevalidation(&incumbent, false, 2);
+        table.replaceIncumbent(&incumbent);
         try std.testing.expect(table.contains(&candidate.node_id));
         try std.testing.expectEqual(@as(usize, 16), table.count());
     }
@@ -296,7 +285,7 @@ test "routing table enforces bucket and table subnet limits" {
         const address = address4(192, 0, 2, @intCast(salt), @intCast(9_000 + salt));
         var record = fakeRecord(node_id, address, 1);
         const peer = types.Endpoint{ .node_id = node_id, .address = address };
-        _ = try table.upsertVerified(&peer, &record, 1, .outgoing);
+        _ = try table.upsertVerified(&peer, &record, 1);
     }
     const rejected_id = nodeAtDistance(256, 3);
     const rejected_address = address4(192, 0, 2, 3, 9_003);
@@ -307,7 +296,7 @@ test "routing table enforces bucket and table subnet limits" {
     };
     try std.testing.expectError(
         error.AddressLimit,
-        table.upsertVerified(&rejected_peer, &rejected_record, 1, .outgoing),
+        table.upsertVerified(&rejected_peer, &rejected_record, 1),
     );
 
     var other_table: RoutingTable = undefined;
@@ -318,7 +307,7 @@ test "routing table enforces bucket and table subnet limits" {
         const address = address4(198, 51, 100, @intCast(index + 1), @intCast(10_000 + index));
         var record = fakeRecord(node_id, address, 1);
         const peer = types.Endpoint{ .node_id = node_id, .address = address };
-        _ = try other_table.upsertVerified(&peer, &record, 1, .outgoing);
+        _ = try other_table.upsertVerified(&peer, &record, 1);
     }
     const table_rejected_id = nodeAtDistance(251, 11);
     const table_rejected_address = address4(198, 51, 100, 11, 10_011);
@@ -329,7 +318,7 @@ test "routing table enforces bucket and table subnet limits" {
     };
     try std.testing.expectError(
         error.AddressLimit,
-        other_table.upsertVerified(&table_rejected_peer, &table_rejected_record, 1, .outgoing),
+        other_table.upsertVerified(&table_rejected_peer, &table_rejected_record, 1),
     );
 }
 
@@ -345,24 +334,24 @@ test "public routing quota counts pending contacts while LAN contacts remain adm
     // A full LAN bucket can hold a public candidate without installing it yet.
     for (0..RoutingTable.bucket_size) |i| {
         const record = fakeRecord(nodeAtDistance(256, @intCast(i + 1)), address4(10, 0, 0, @intCast(i + 1), 9000), 1);
-        _ = try table.upsertVerified(&test_support.endpoint(&record), &record, 0, .outgoing);
+        _ = try table.upsertVerified(&test_support.endpoint(&record), &record, 0);
     }
     const pending = fakeRecord(nodeAtDistance(256, 17), address4(198, 51, 100, 10, 9000), 1);
-    try expectPending(try table.upsertVerified(&test_support.endpoint(&pending), &pending, 1, .outgoing), &nodeAtDistance(256, 1));
+    try expectPending(try table.upsertVerified(&test_support.endpoint(&pending), &pending, 1), &nodeAtDistance(256, 1));
     const rejected = fakeRecord(nodeAtDistance(250, 1), address4(198, 51, 100, 11, 9000), 1);
     try std.testing.expectError(error.AddressLimit, table.addKnown(&test_support.endpoint(&rejected), &rejected));
-    try std.testing.expectError(error.AddressLimit, table.upsertVerified(&test_support.endpoint(&rejected), &rejected, 2, .outgoing));
+    try std.testing.expectError(error.AddressLimit, table.upsertVerified(&test_support.endpoint(&rejected), &rejected, 2));
     // Public saturation must not prevent either a LAN insertion or an endpoint update into LAN.
     const local = fakeRecord(rejected.node_id, address4(10, 0, 0, 17, 9000), 1);
-    _ = try table.upsertVerified(&test_support.endpoint(&local), &local, 2, .outgoing);
+    _ = try table.upsertVerified(&test_support.endpoint(&local), &local, 2);
     const moved = fakeRecord(nodeAtDistance(241, 1), address4(10, 0, 0, 18, 9000), 2);
-    try std.testing.expectEqual(RoutingTable.PutResult.updated, try table.upsertVerified(&test_support.endpoint(&moved), &moved, 3, .outgoing));
+    try std.testing.expectEqual(RoutingTable.PutResult.updated, try table.upsertVerified(&test_support.endpoint(&moved), &moved, 3));
     try std.testing.expectEqualDeep(test_support.endpoint(&moved), table.get(&moved.node_id).?.peer);
     // Moving back to public consumes the freed slot; a second public subnet member is still rejected.
     const restored = fakeRecord(moved.node_id, address4(198, 51, 100, 1, 9000), 3);
-    _ = try table.upsertVerified(&test_support.endpoint(&restored), &restored, 4, .outgoing);
+    _ = try table.upsertVerified(&test_support.endpoint(&restored), &restored, 4);
     const public_update = fakeRecord(local.node_id, rejected.endpoint().?, 2);
-    try std.testing.expectError(error.AddressLimit, table.upsertVerified(&test_support.endpoint(&public_update), &public_update, 5, .outgoing));
+    try std.testing.expectError(error.AddressLimit, table.upsertVerified(&test_support.endpoint(&public_update), &public_update, 5));
     try std.testing.expect(!table.contains(&local.node_id));
     try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&table));
 }
@@ -374,17 +363,17 @@ test "public pending contact reserves the second bucket subnet slot" {
     for (0..RoutingTable.bucket_size) |i| {
         const address = if (i == 0) address4(198, 51, 100, 1, 9000) else address4(10, 0, 0, @intCast(i + 1), 9000);
         const record = fakeRecord(nodeAtDistance(256, @intCast(i + 1)), address, 1);
-        _ = try table.upsertVerified(&test_support.endpoint(&record), &record, 0, .outgoing);
+        _ = try table.upsertVerified(&test_support.endpoint(&record), &record, 0);
     }
     const pending = fakeRecord(nodeAtDistance(256, 17), address4(198, 51, 100, 2, 9000), 1);
-    try expectPending(try table.upsertVerified(&test_support.endpoint(&pending), &pending, 1, .outgoing), &nodeAtDistance(256, 1));
+    try expectPending(try table.upsertVerified(&test_support.endpoint(&pending), &pending, 1), &nodeAtDistance(256, 1));
     const id = nodeAtDistance(256, 2);
     const before = table.get(&id).?;
     const same_sequence = fakeRecord(id, address4(198, 51, 100, 3, 9000), 1);
-    _ = try table.upsertVerified(&test_support.endpoint(&same_sequence), &same_sequence, 2, .outgoing);
+    _ = try table.upsertVerified(&test_support.endpoint(&same_sequence), &same_sequence, 2);
     try std.testing.expectEqualDeep(before.peer, table.get(&id).?.peer);
     const rejected = fakeRecord(id, address4(198, 51, 100, 3, 9000), 2);
-    try std.testing.expectError(error.AddressLimit, table.upsertVerified(&test_support.endpoint(&rejected), &rejected, 2, .outgoing));
+    try std.testing.expectError(error.AddressLimit, table.upsertVerified(&test_support.endpoint(&rejected), &rejected, 2));
     try std.testing.expect(!table.contains(&id));
     try std.testing.expect(table.contains(&pending.node_id));
     try std.testing.expectEqual(RoutingTable.bucket_size, table.count());
@@ -408,7 +397,7 @@ test "routing table compresses distances one through 240 into one bucket" {
         const peer = types.Endpoint{ .node_id = node_id, .address = address };
         try std.testing.expectEqual(
             RoutingTable.PutResult.inserted,
-            try table.upsertVerified(&peer, &record, 1, .outgoing),
+            try table.upsertVerified(&peer, &record, 1),
         );
     }
     const candidate_id = nodeAtDistance(224, 17);
@@ -419,7 +408,7 @@ test "routing table compresses distances one through 240 into one bucket" {
         .address = candidate_address,
     };
     try expectPending(
-        try table.upsertVerified(&candidate_peer, &candidate_record, 2, .outgoing),
+        try table.upsertVerified(&candidate_peer, &candidate_record, 2),
         &oldest,
     );
 }
@@ -434,14 +423,14 @@ test "routing table applies ENR updates atomically and ignores stale endpoints" 
     const original_address = address4(203, 0, 113, 1, 9_000);
     var original_record = fakeRecord(node_id, original_address, 2);
     const original_peer = types.Endpoint{ .node_id = node_id, .address = original_address };
-    _ = try table.upsertVerified(&original_peer, &original_record, 1, .outgoing);
+    _ = try table.upsertVerified(&original_peer, &original_record, 1);
 
     const stale_address = address4(198, 51, 100, 1, 9_001);
     var stale_record = fakeRecord(node_id, stale_address, 1);
     const stale_peer = types.Endpoint{ .node_id = node_id, .address = stale_address };
     try std.testing.expectEqual(
         RoutingTable.PutResult.refreshed,
-        try table.upsertVerified(&stale_peer, &stale_record, 2, .outgoing),
+        try table.upsertVerified(&stale_peer, &stale_record, 2),
     );
     try std.testing.expect(std.meta.eql(
         original_address,
@@ -451,7 +440,7 @@ test "routing table applies ENR updates atomically and ignores stale endpoints" 
     var updated_record = fakeRecord(node_id, stale_address, 3);
     try std.testing.expectEqual(
         RoutingTable.PutResult.updated,
-        try table.upsertVerified(&stale_peer, &updated_record, 3, .outgoing),
+        try table.upsertVerified(&stale_peer, &updated_record, 3),
     );
     const updated = table.get(&node_id).?;
     try std.testing.expect(std.meta.eql(stale_address, updated.peer.address));
@@ -467,7 +456,7 @@ test "routing table refreshes authenticated resident and pending endpoints indep
             const id = nodeAtDistance(256, @intCast(index + 1));
             const ip = address4(10, @intCast(index + 1), 0, 1, 9000);
             const record = fakeRecord(id, ip, 1);
-            _ = try table.upsertVerified(&.{ .node_id = id, .address = ip }, &record, 0, .outgoing);
+            _ = try table.upsertVerified(&.{ .node_id = id, .address = ip }, &record, 0);
         };
         const id = nodeAtDistance(256, 17);
         const ip4 = address4(192, 0, 2, 1, 9000);
@@ -475,8 +464,8 @@ test "routing table refreshes authenticated resident and pending endpoints indep
         var record = fakeRecord(id, ip4, 2);
         record.ip6 = ip6.ip6.octets;
         record.udp6 = ip6.port();
-        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1, .outgoing);
-        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip6 }, &record, 2, .outgoing);
+        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1);
+        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip6 }, &record, 2);
         const refreshed = if (pending) table.pending[RoutingTable.bucket_count - 1].?.entry else table.get(&id).?;
         try std.testing.expectEqualDeep(ip6, refreshed.peer.address);
         try std.testing.expectEqualDeep(record, refreshed.record);
@@ -484,7 +473,7 @@ test "routing table refreshes authenticated resident and pending endpoints indep
 
         var older = record;
         older.sequence = 1;
-        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &older, 3, .outgoing);
+        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &older, 3);
         const retained = if (pending) table.pending[RoutingTable.bucket_count - 1].?.entry else table.get(&id).?;
         try std.testing.expectEqualDeep(ip4, retained.peer.address);
         try std.testing.expectEqualDeep(record, retained.record);
@@ -492,13 +481,13 @@ test "routing table refreshes authenticated resident and pending endpoints indep
         var newer = record;
         newer.sequence = 3;
         newer.ip4 = null;
-        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip6 }, &newer, 4, .outgoing);
-        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 5, .outgoing);
+        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip6 }, &newer, 4);
+        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 5);
         older.sequence = 3;
-        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &older, 6, .outgoing);
+        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &older, 6);
         if (pending) {
             const incumbent = table.revalidationTarget().?;
-            _ = try table.resolveRevalidation(&incumbent.peer.node_id, false, 7);
+            table.replaceIncumbent(&incumbent.peer.node_id);
         }
         const current = table.get(&id).?;
         try std.testing.expectEqualDeep(ip6, current.peer.address);
@@ -527,9 +516,9 @@ test "an endpoint move without a response clears liveness until the new endpoint
     const ip4 = address4(192, 0, 2, 1, 9000);
     const ip6 = address6(.{ 0x20, 1, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1}, 9001);
     const record = fakeRecord(id, ip4, 1);
-    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1, .outgoing);
+    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1);
     const other = fakeRecord(nodeAtDistance(256, 2), address4(10, 0, 0, 2, 9000), 1);
-    _ = try table.upsertVerified(&test_support.endpoint(&other), &other, 1, .outgoing);
+    _ = try table.upsertVerified(&test_support.endpoint(&other), &other, 1);
     var cursor: usize = 0;
     try std.testing.expect(table.maintenanceTarget(&cursor, 2, 1_000) == null);
 
@@ -545,7 +534,7 @@ test "an endpoint move without a response clears liveness until the new endpoint
     try std.testing.expectEqual(@as(usize, 1), relayed.len);
     try std.testing.expectEqual(other.node_id, relayed[0].node_id);
 
-    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip6 }, &moved, 3, .outgoing);
+    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip6 }, &moved, 3);
     try std.testing.expectEqual(@as(?u64, 3), table.get(&id).?.last_verified_ms);
     try std.testing.expectEqual(@as(usize, 2), (try table.findNodes(&fakeRecord(@splat(0), ip4, 1), null, &.{256}, &out)).len);
 }
@@ -557,7 +546,7 @@ test "a request from another listed address leaves a verified entry at its endpo
         defer table.deinit(std.testing.allocator);
         if (pending) for (0..RoutingTable.bucket_size) |index| {
             const filler = fakeRecord(nodeAtDistance(256, @intCast(index + 1)), address4(10, @intCast(index + 1), 0, 1, 9000), 1);
-            _ = try table.upsertVerified(&test_support.endpoint(&filler), &filler, 0, .outgoing);
+            _ = try table.upsertVerified(&test_support.endpoint(&filler), &filler, 0);
         };
         const id = nodeAtDistance(256, 17);
         const ip4 = address4(192, 0, 2, 1, 9000);
@@ -565,7 +554,7 @@ test "a request from another listed address leaves a verified entry at its endpo
         var record = fakeRecord(id, ip4, 1);
         record.ip6 = ip6.ip6.octets;
         record.udp6 = ip6.port();
-        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1, .outgoing);
+        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1);
 
         _ = try table.upsertContact(&.{ .node_id = id, .address = ip6 }, &record);
         var newer = record;
@@ -579,7 +568,7 @@ test "a request from another listed address leaves a verified entry at its endpo
         var out: [1]enr.Record = undefined;
         try std.testing.expectEqual(@as(usize, 1), (try table.findNodes(&fakeRecord(@splat(0), ip4, 1), null, &.{256}, &out)).len);
 
-        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip6 }, &newer, 2, .outgoing);
+        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip6 }, &newer, 2);
         try std.testing.expectEqualDeep(ip6, table.get(&id).?.peer.address);
         try std.testing.expectEqual(@as(?u64, 2), table.get(&id).?.last_verified_ms);
     }
@@ -595,7 +584,7 @@ test "a request from another listed address moves an entry that is not verified"
     var record = fakeRecord(id, ip4, 1);
     record.ip6 = ip6.ip6.octets;
     record.udp6 = ip6.port();
-    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1, .outgoing);
+    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1);
     try std.testing.expect(table.markUnresponsive(&id, 1));
 
     try std.testing.expectEqual(RoutingTable.PutResult.refreshed, try table.upsertContact(&.{ .node_id = id, .address = ip6 }, &record));
@@ -609,8 +598,8 @@ test "an endpoint move without a response sends the entry to the front of its bu
     defer table.deinit(std.testing.allocator);
     const first = fakeRecord(nodeAtDistance(256, 1), address4(192, 0, 2, 1, 9000), 1);
     const second = fakeRecord(nodeAtDistance(256, 2), address4(198, 51, 100, 2, 9000), 1);
-    _ = try table.upsertVerified(&test_support.endpoint(&first), &first, 1, .outgoing);
-    _ = try table.upsertVerified(&test_support.endpoint(&second), &second, 2, .outgoing);
+    _ = try table.upsertVerified(&test_support.endpoint(&first), &first, 1);
+    _ = try table.upsertVerified(&test_support.endpoint(&second), &second, 2);
     var cursor: usize = 0;
     var iterator = table.iterator(&cursor);
     try std.testing.expectEqual(first.node_id, iterator.next().?.peer.node_id);
@@ -635,14 +624,14 @@ test "an older record that omits the stored endpoint does not remove the entry" 
     var record = fakeRecord(id, ip4, 2);
     record.ip6 = ip6.ip6.octets;
     record.udp6 = ip6.port();
-    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1, .outgoing);
+    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1);
     for (2..2 + RoutingTable.bucket_subnet_limit) |salt| {
         const neighbour = address6(.{ 0x20, 1, 0x0d, 0xb8, 0, 1 } ++ @as([9]u8, @splat(0)) ++ .{@as(u8, @intCast(salt))}, 9001);
         try putVerified(&table, nodeAtDistance(256, @intCast(salt)), neighbour);
     }
 
     const older = fakeRecord(id, ip6, 1);
-    try std.testing.expectError(error.AddressLimit, table.upsertVerified(&.{ .node_id = id, .address = ip6 }, &older, 2, .outgoing));
+    try std.testing.expectError(error.AddressLimit, table.upsertVerified(&.{ .node_id = id, .address = ip6 }, &older, 2));
     const kept = table.get(&id).?;
     try std.testing.expectEqualDeep(ip4, kept.peer.address);
     try std.testing.expectEqual(@as(u64, 2), kept.record.sequence);
@@ -659,8 +648,8 @@ test "a PING to another endpoint or without a response does not postpone the nex
     var record = fakeRecord(id, ip4, 1);
     record.ip6 = ip6.ip6.octets;
     record.udp6 = ip6.port();
-    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1, .outgoing);
-    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 600, .outgoing);
+    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1);
+    _ = try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 600);
     var cursor: usize = 0;
 
     table.notePing(&.{ .node_id = id, .address = ip6 }, 700);
@@ -684,22 +673,22 @@ test "routing table preflights endpoint refresh quotas before changing entries o
     var subject_record = fakeRecord(subject_id, address4(10, 1, 0, 1, 9000), 1);
     subject_record.ip6 = ip6.ip6.octets;
     subject_record.udp6 = ip6.port();
-    _ = try table.upsertVerified(&.{ .node_id = subject_id, .address = subject_record.endpoint().? }, &subject_record, 1, .outgoing);
+    _ = try table.upsertVerified(&.{ .node_id = subject_id, .address = subject_record.endpoint().? }, &subject_record, 1);
     for (1..RoutingTable.bucket_size) |index| {
         const id = nodeAtDistance(256, @intCast(index + 1));
         var ip = if (index <= RoutingTable.bucket_subnet_limit) ip6 else address4(10, @intCast(index + 1), 0, 1, 9000);
         if (ip == .ip6) ip.ip6.octets[15] = @intCast(index + 1);
         const record = fakeRecord(id, ip, 1);
-        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip }, &record, 1, .outgoing);
+        _ = try table.upsertVerified(&.{ .node_id = id, .address = ip }, &record, 1);
     }
     var pending_record = fakeRecord(pending_id, address4(10, 17, 0, 1, 9000), 1);
     pending_record.ip6 = ip6.ip6.octets;
     pending_record.udp6 = ip6.port();
-    _ = try table.upsertVerified(&.{ .node_id = pending_id, .address = pending_record.endpoint().? }, &pending_record, 1, .outgoing);
+    _ = try table.upsertVerified(&.{ .node_id = pending_id, .address = pending_record.endpoint().? }, &pending_record, 1);
     const subject_before = table.get(&subject_id).?;
     const pending_before = table.pending[RoutingTable.bucket_count - 1].?;
     for ([_]*const enr.Record{ &subject_record, &pending_record }) |record| {
-        try std.testing.expectError(error.AddressLimit, table.upsertVerified(&.{ .node_id = record.node_id, .address = ip6 }, record, 2, .outgoing));
+        try std.testing.expectError(error.AddressLimit, table.upsertVerified(&.{ .node_id = record.node_id, .address = ip6 }, record, 2));
         try std.testing.expectEqualDeep(subject_before, table.get(&subject_id).?);
         try std.testing.expectEqualDeep(pending_before, table.pending[RoutingTable.bucket_count - 1].?);
         try std.testing.expectEqualDeep(subject_id, table.revalidationTarget().?.peer.node_id);
@@ -724,7 +713,7 @@ test "routing table applies bucket limits across IPv6 subnets in one /48" {
         } };
         var record = fakeRecord(node_id, address, 1);
         const peer = types.Endpoint{ .node_id = node_id, .address = address };
-        _ = try table.upsertVerified(&peer, &record, 1, .outgoing);
+        _ = try table.upsertVerified(&peer, &record, 1);
     }
     const rejected_id = nodeAtDistance(256, 3);
     var rejected_octets = @as([16]u8, @splat(0));
@@ -742,12 +731,12 @@ test "routing table applies bucket limits across IPv6 subnets in one /48" {
     };
     try std.testing.expectError(
         error.AddressLimit,
-        table.upsertVerified(&rejected_peer, &rejected_record, 1, .outgoing),
+        table.upsertVerified(&rejected_peer, &rejected_record, 1),
     );
     var distinct_peer = rejected_peer;
     distinct_peer.address.ip6.octets[5] += 1;
     var distinct_record = fakeRecord(distinct_peer.node_id, distinct_peer.address, 1);
-    _ = try table.upsertVerified(&distinct_peer, &distinct_record, 1, .outgoing);
+    _ = try table.upsertVerified(&distinct_peer, &distinct_record, 1);
 }
 
 test "routing table applies table limits across IPv6 subnets in one /48" {
@@ -764,9 +753,9 @@ test "routing table applies table limits across IPv6 subnets in one /48" {
         const peer: types.Endpoint = .{ .node_id = node_id, .address = .{ .ip6 = .{ .octets = octets, .port = 9000 } } };
         var record = fakeRecord(peer.node_id, peer.address, 1);
         if (index < RoutingTable.table_subnet_limit) {
-            _ = try table.upsertVerified(&peer, &record, 1, .outgoing);
+            _ = try table.upsertVerified(&peer, &record, 1);
         } else {
-            try std.testing.expectError(error.AddressLimit, table.upsertVerified(&peer, &record, 1, .outgoing));
+            try std.testing.expectError(error.AddressLimit, table.upsertVerified(&peer, &record, 1));
         }
     }
 }
@@ -783,7 +772,7 @@ test "routing FINDNODE selection filters exact distances and caps the aggregate"
         const address = address4(10, @intCast(index + 1), 0, 1, @intCast(9_001 + index));
         var record = fakeRecord(node_id, address, 1);
         const peer = types.Endpoint{ .node_id = node_id, .address = address };
-        _ = try table.upsertVerified(&peer, &record, 1, .outgoing);
+        _ = try table.upsertVerified(&peer, &record, 1);
     }
     const distance_241_id = nodeAtDistance(241, 1);
     const distance_241_address = address4(172, 16, 1, 1, 10_001);
@@ -792,7 +781,7 @@ test "routing FINDNODE selection filters exact distances and caps the aggregate"
         .node_id = distance_241_id,
         .address = distance_241_address,
     };
-    _ = try table.upsertVerified(&distance_241_peer, &distance_241_record, 1, .outgoing);
+    _ = try table.upsertVerified(&distance_241_peer, &distance_241_record, 1);
 
     var out: [types.findnode_result_max + 4]enr.Record = undefined;
     const selected = try table.findNodes(&local_record, null, &.{ 0, 241, 241, 256 }, &out);
@@ -838,7 +827,7 @@ test "routing closest selection is sorted and bounded" {
         const address = address4(10, @intCast(index + 1), 2, 1, @intCast(12_000 + index));
         var record = fakeRecord(node_id, address, 1);
         const peer = types.Endpoint{ .node_id = node_id, .address = address };
-        _ = try table.upsertVerified(&peer, &record, 1, .outgoing);
+        _ = try table.upsertVerified(&peer, &record, 1);
     }
 
     var out: [RoutingTable.bucket_size + 4]RoutingTable.Entry = undefined;
@@ -872,12 +861,12 @@ test "routing FINDNODE does not relay special-scope addresses" {
     const private_address = address4(10, 0, 0, 1, 9_001);
     var private_record = fakeRecord(private_id, private_address, 1);
     const private_peer = types.Endpoint{ .node_id = private_id, .address = private_address };
-    _ = try table.upsertVerified(&private_peer, &private_record, 1, .outgoing);
+    _ = try table.upsertVerified(&private_peer, &private_record, 1);
     const public_id = nodeAtDistance(255, 2);
     const public_address = address4(198, 51, 100, 1, 9_002);
     var public_record = fakeRecord(public_id, public_address, 1);
     const public_peer = types.Endpoint{ .node_id = public_id, .address = public_address };
-    _ = try table.upsertVerified(&public_peer, &public_record, 1, .outgoing);
+    _ = try table.upsertVerified(&public_peer, &public_record, 1);
 
     var out: [3]enr.Record = undefined;
     const selected = try table.findNodes(
@@ -921,26 +910,26 @@ test "routing table rejects inconsistent records and unusable endpoints" {
     var peer = types.Endpoint{ .node_id = local_id, .address = address };
     try std.testing.expectError(
         error.SelfEntry,
-        table.upsertVerified(&peer, &record, 1, .outgoing),
+        table.upsertVerified(&peer, &record, 1),
     );
 
     peer.node_id = remote_id;
     record.node_id = nodeAtDistance(255, 2);
     try std.testing.expectError(
         error.InvalidRemoteRecord,
-        table.upsertVerified(&peer, &record, 1, .outgoing),
+        table.upsertVerified(&peer, &record, 1),
     );
     record.node_id = remote_id;
     peer.address = address4(203, 0, 113, 2, 9_000);
     try std.testing.expectError(
         error.InvalidRemoteRecord,
-        table.upsertVerified(&peer, &record, 1, .outgoing),
+        table.upsertVerified(&peer, &record, 1),
     );
     peer.address = address4(203, 0, 113, 1, 0);
     record.udp = 0;
     try std.testing.expectError(
         error.InvalidRemoteRecord,
-        table.upsertVerified(&peer, &record, 1, .outgoing),
+        table.upsertVerified(&peer, &record, 1),
     );
 }
 
@@ -960,7 +949,7 @@ test "LAN routing exemption cannot admit unusable or unnormalized endpoints" {
         const record = fakeRecord(id, address, 1);
         const peer: types.Endpoint = .{ .node_id = id, .address = address };
         try std.testing.expectError(error.InvalidRemoteRecord, table.addKnown(&peer, &record));
-        try std.testing.expectError(error.InvalidRemoteRecord, table.upsertVerified(&peer, &record, 0, .outgoing));
+        try std.testing.expectError(error.InvalidRemoteRecord, table.upsertVerified(&peer, &record, 0));
         try std.testing.expectEqual(@as(usize, 0), table.count());
         try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&table));
     }
@@ -984,7 +973,7 @@ fn nodeAtDistance(distance: u16, salt: u8) types.NodeId {
     return node_id;
 }
 
-test "routing maintenance selects quiet peers fairly and protects recent traffic from eviction" {
+test "a stale mark does not clear liveness verified after the probe started" {
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, @as([32]u8, @splat(0)));
     defer table.deinit(std.testing.allocator);
@@ -996,14 +985,14 @@ test "routing maintenance selects quiet peers fairly and protects recent traffic
     const second_record = fakeRecord(second_id, second_address, 1);
     const first_peer = types.Endpoint{ .node_id = first_id, .address = first_address };
     const second_peer = types.Endpoint{ .node_id = second_id, .address = second_address };
-    _ = try table.upsertVerified(&first_peer, &first_record, 0, .outgoing);
-    _ = try table.upsertVerified(&second_peer, &second_record, 0, .outgoing);
+    _ = try table.upsertVerified(&first_peer, &first_record, 0);
+    _ = try table.upsertVerified(&second_peer, &second_record, 0);
     var cursor: usize = 0;
     try std.testing.expect(table.maintenanceTarget(&cursor, 99, 100) == null);
     const first = table.maintenanceTarget(&cursor, 100, 100).?;
     const second = table.maintenanceTarget(&cursor, 100, 100).?;
     try std.testing.expect(!std.mem.eql(u8, &first.peer.node_id, &second.peer.node_id));
-    _ = try table.upsertVerified(&first.peer, &first.record, 101, .outgoing);
+    _ = try table.upsertVerified(&first.peer, &first.record, 101);
     try std.testing.expect(!table.markUnresponsive(&first.peer.node_id, 0));
     try std.testing.expect(table.markUnresponsive(&second.peer.node_id, 0));
     try std.testing.expectEqual(@as(usize, 2), table.count());
@@ -1020,7 +1009,7 @@ test "routing periodic maintenance leaves pending replacements to revalidation" 
         const address = address4(10, @intCast(index + 1), 0, 1, @intCast(9_000 + index));
         const remote_record = fakeRecord(node_id, address, 1);
         const peer = types.Endpoint{ .node_id = node_id, .address = address };
-        _ = try table.upsertVerified(&peer, &remote_record, 0, .outgoing);
+        _ = try table.upsertVerified(&peer, &remote_record, 0);
     }
     const incumbent = table.revalidationTarget().?;
     var cursor: usize = 0;
@@ -1029,27 +1018,6 @@ test "routing periodic maintenance leaves pending replacements to revalidation" 
     try std.testing.expect(!table.markUnresponsive(&incumbent.peer.node_id, 0));
     try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&table));
     try std.testing.expectEqual(RoutingTable.bucket_size, table.count());
-}
-
-test "routing table reserves half of each bucket for outgoing peers" {
-    var table: RoutingTable = undefined;
-    try table.init(std.testing.allocator, @splat(0));
-    defer table.deinit(std.testing.allocator);
-    for (0..RoutingTable.bucket_size / 2) |index| {
-        const id = nodeAtDistance(256, @intCast(index + 1));
-        const address = address4(10, @intCast(index + 1), 0, 1, 9000);
-        const record = fakeRecord(id, address, 1);
-        const peer: types.Endpoint = .{ .node_id = id, .address = address };
-        try std.testing.expectEqual(RoutingTable.PutResult.inserted, try table.upsertVerified(&peer, &record, 0, .incoming));
-        _ = try table.upsertVerified(&peer, &record, 1, .outgoing);
-        try std.testing.expectEqual(RoutingTable.Direction.incoming, table.get(&id).?.direction);
-    }
-    const id = nodeAtDistance(256, 20);
-    const address = address4(10, 20, 0, 1, 9000);
-    const record = fakeRecord(id, address, 1);
-    const peer: types.Endpoint = .{ .node_id = id, .address = address };
-    try std.testing.expectError(error.IncomingLimit, table.upsertVerified(&peer, &record, 2, .incoming));
-    try std.testing.expectEqual(RoutingTable.PutResult.inserted, try table.upsertVerified(&peer, &record, 2, .outgoing));
 }
 
 test "routing traversal is bounded and ordered" {
@@ -1070,7 +1038,7 @@ test "routing traversal is bounded and ordered" {
         if (i == 1) {
             try std.testing.expect(try table.addKnown(&peer, &record));
         } else {
-            _ = try table.upsertVerified(&peer, &record, 0, .outgoing);
+            _ = try table.upsertVerified(&peer, &record, 0);
         }
     }
     cursor = 0;
@@ -1102,7 +1070,7 @@ test "routing table holds sixteen entries per distance and queues the seventeent
             const id = nodeAtDistance(distance, @intCast(salt));
             const address = address4(10, @intCast(offset), 0, @intCast(salt), 9000);
             const record = fakeRecord(id, address, 1);
-            const result = try table.upsertVerified(&.{ .node_id = id, .address = address }, &record, 1, .outgoing);
+            const result = try table.upsertVerified(&.{ .node_id = id, .address = address }, &record, 1);
             if (salt <= RoutingTable.bucket_size) {
                 try std.testing.expectEqual(RoutingTable.PutResult.inserted, result);
             } else {
@@ -1121,35 +1089,36 @@ test "replacing a moved node releases its current subnet quota" {
     for (0..4) |bucket| for (1..3) |salt| {
         const id = nodeAtDistance(@intCast(255 - bucket), @intCast(salt));
         const address = address4(1, 2, 4, @intCast(10 * bucket + salt), 20302);
-        _ = try table.upsertVerified(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 0, .outgoing);
+        _ = try table.upsertVerified(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 0);
     };
     const moved = nodeAtDistance(256, 1);
     const old_address = address4(1, 2, 3, 4, 20302);
     const new_address = address4(1, 2, 4, 4, 20302);
-    _ = try table.upsertVerified(&.{ .node_id = moved, .address = old_address }, &fakeRecord(moved, old_address, 1), 0, .outgoing);
+    _ = try table.upsertVerified(&.{ .node_id = moved, .address = old_address }, &fakeRecord(moved, old_address, 1), 0);
     try std.testing.expectEqual(
         RoutingTable.PutResult.updated,
-        try table.upsertVerified(&.{ .node_id = moved, .address = new_address }, &fakeRecord(moved, new_address, 2), 1, .outgoing),
+        try table.upsertVerified(&.{ .node_id = moved, .address = new_address }, &fakeRecord(moved, new_address, 2), 1),
     );
     for (2..RoutingTable.bucket_size + 1) |salt| {
         const id = nodeAtDistance(256, @intCast(salt));
         const address = address4(10, 0, 0, @intCast(salt), 9000);
-        _ = try table.upsertVerified(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 2, .outgoing);
+        _ = try table.upsertVerified(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 2);
     }
     const candidate = nodeAtDistance(256, 40);
     const candidate_address = address4(10, 0, 1, 1, 9000);
     try expectPending(
-        try table.upsertVerified(&.{ .node_id = candidate, .address = candidate_address }, &fakeRecord(candidate, candidate_address, 1), 3, .outgoing),
+        try table.upsertVerified(&.{ .node_id = candidate, .address = candidate_address }, &fakeRecord(candidate, candidate_address, 1), 3),
         &moved,
     );
-    try std.testing.expectEqual(RoutingTable.ResolveResult{ .replaced = candidate }, try table.resolveRevalidation(&moved, false, 4));
+    table.replaceIncumbent(&moved);
+    try std.testing.expect(table.contains(&candidate));
     try std.testing.expect(!table.contains(&moved));
     for (1..3) |salt| {
         const id = nodeAtDistance(251, @intCast(salt));
         const address = address4(1, 2, 4, @intCast(100 + salt), 20302);
         try std.testing.expectEqual(
             RoutingTable.PutResult.inserted,
-            try table.upsertVerified(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 5, .outgoing),
+            try table.upsertVerified(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 5),
         );
     }
 }
@@ -1196,7 +1165,7 @@ test "a signed move into a full subnet removes the entry its record supersedes" 
 }
 
 fn putVerified(table: *RoutingTable, node_id: types.NodeId, address: types.Address) !void {
-    _ = try table.upsertVerified(&.{ .node_id = node_id, .address = address }, &fakeRecord(node_id, address, 1), 0, .outgoing);
+    _ = try table.upsertVerified(&.{ .node_id = node_id, .address = address }, &fakeRecord(node_id, address, 1), 0);
 }
 
 test "randomized routing updates preserve membership and subnet quota invariants" {
@@ -1236,7 +1205,7 @@ test "randomized routing updates preserve membership and subnet quota invariants
         const put: RoutingTable.Error!?RoutingTable.PutResult = switch (random.uintLessThan(u8, 6)) {
             0 => if (table.addKnown(&peer, &record)) |_| null else |err| err,
             1 => if (table.upsertContact(&peer, &record)) |result| result else |err| err,
-            2, 3 => if (table.upsertVerified(&peer, &record, now_ms, if (random.boolean()) .outgoing else .incoming)) |result| result else |err| err,
+            2, 3 => if (table.upsertVerified(&peer, &record, now_ms)) |result| result else |err| err,
             4 => blk: {
                 if (table.get(&ids[index])) |entry| _ = table.markUnresponsive(&ids[index], entry.last_verified_ms);
                 break :blk null;
@@ -1247,8 +1216,8 @@ test "randomized routing updates preserve membership and subnet quota invariants
                     table.abandonRevalidation(&target.peer.node_id);
                     break :blk null;
                 }
-                const resolved = try table.resolveRevalidation(&target.peer.node_id, random.boolean(), now_ms);
-                replacements += @intFromBool(resolved == .replaced);
+                table.replaceIncumbent(&target.peer.node_id);
+                replacements += 1;
                 break :blk null;
             },
         };

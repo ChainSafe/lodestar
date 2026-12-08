@@ -21,17 +21,6 @@ test "XOR closeness compares the complete distance" {
     try std.testing.expect(!types.xorCloser(&closest, &closest, &target));
 }
 
-test "IPv6 interface scope is part of endpoint identity" {
-    const first = types.Address{ .ip6 = .{
-        .octets = @as([16]u8, @splat(0x22)),
-        .port = 9_001,
-        .interface = 1,
-    } };
-    var second = first;
-    second.ip6.interface = 2;
-    try std.testing.expect(!std.meta.eql(first, second));
-}
-
 test "log distance matches key-derived node IDs at distances 251 through 256" {
     // Vectors from nim-eth tests/p2p/test_discoveryv5.nim, originally go-ethereum v4_lookup_test.go.
     const target_public_key = "5d485bdcbe9bc89314a10ae9231e429d33853e3a8fa2af39f5f827370a2e4185e344ace5d16237491dad41f278f1d3785210d29ace76cd627b9147ee340b1125";

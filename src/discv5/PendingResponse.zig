@@ -9,8 +9,6 @@ const message = @import("wire/message.zig");
 
 const PendingResponse = @This();
 
-pub const Error = message.Error;
-
 const Nodes = struct {
     request_id: message.RequestId,
     packet_count: u8,
@@ -71,39 +69,34 @@ pub fn complete(self: *const PendingResponse) bool {
 }
 
 pub fn preparePong(
-    response: *PendingResponse,
+    self: *PendingResponse,
     peer: types.Endpoint,
     request_id: message.RequestId,
     local_enr_sequence: u64,
 ) void {
-    response.peer = peer;
-    response.encoded = 0;
-    response.body = .{ .pong = switch (peer.address) {
-        .ip4 => |address| .{
-            .request_id = request_id,
-            .enr_sequence = local_enr_sequence,
-            .recipient_ip = .{ .ip4 = address.octets },
-            .recipient_port = address.port,
+    self.peer = peer;
+    self.encoded = 0;
+    self.body = .{ .pong = .{
+        .request_id = request_id,
+        .enr_sequence = local_enr_sequence,
+        .recipient_ip = switch (peer.address) {
+            .ip4 => |address| .{ .ip4 = address.octets },
+            .ip6 => |address| .{ .ip6 = address.octets },
         },
-        .ip6 => |address| .{
-            .request_id = request_id,
-            .enr_sequence = local_enr_sequence,
-            .recipient_ip = .{ .ip6 = address.octets },
-            .recipient_port = address.port,
-        },
+        .recipient_port = peer.address.port(),
     } };
 }
 
 /// Cuts `records[0..record_count]` into packets. The caller fills `records` in place first.
 pub fn prepareNodes(
-    response: *PendingResponse,
+    self: *PendingResponse,
     peer: types.Endpoint,
     request_id: message.RequestId,
     record_count: usize,
-) Error!void {
-    if (record_count > types.findnode_result_max) return Error.InvalidMessage;
-    response.peer = peer;
-    response.encoded = 0;
+) void {
+    std.debug.assert(record_count <= types.findnode_result_max);
+    self.peer = peer;
+    self.encoded = 0;
 
     const id = request_id.slice();
     const id_size: usize = if (id.len == 1 and id[0] < 0x80) 1 else 1 + id.len;
@@ -119,33 +112,27 @@ pub fn prepareNodes(
 
     var packet_count: u8 = 1;
     var records_size: usize = 0;
-    response.boundaries[0] = 0;
-    for (response.records[0..record_count], 0..) |*record, index| {
+    self.boundaries[0] = 0;
+    for (self.records[0..record_count], 0..) |*record, index| {
         if (records_size + record.length > records_size_max) {
             std.debug.assert(records_size > 0);
             std.debug.assert(packet_count < types.findnode_response_packets_max);
-            response.boundaries[packet_count] = @intCast(index);
+            self.boundaries[packet_count] = @intCast(index);
             packet_count += 1;
             records_size = 0;
         }
         records_size += record.length;
     }
-    response.boundaries[packet_count] = @intCast(record_count);
-    setNodes(response, request_id, packet_count);
+    self.boundaries[packet_count] = @intCast(record_count);
+    self.body = .{ .nodes = .{
+        .request_id = request_id,
+        .packet_count = packet_count,
+    } };
 }
 
 fn sliceRecords(records: []const enr.Record, raw: *RawRecords) []const []const u8 {
     for (records, raw[0..records.len]) |*record, *slice| slice.* = record.slice();
     return raw[0..records.len];
-}
-
-fn setNodes(response: *PendingResponse, request_id: message.RequestId, packet_count: u8) void {
-    std.debug.assert(packet_count > 0);
-    std.debug.assert(packet_count <= types.findnode_response_packets_max);
-    response.body = .{ .nodes = .{
-        .request_id = request_id,
-        .packet_count = packet_count,
-    } };
 }
 
 comptime {
