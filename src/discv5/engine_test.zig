@@ -18,8 +18,6 @@ const loopback = test_support.loopback;
 const receiveArgs = test_support.receiveArgs;
 const sealEntropy = test_support.sealEntropy;
 
-const TestEngine = Engine;
-
 test "NODES with only malformed ENRs completes without publishing records" {
     var pair: Pair = undefined;
     try pair.init();
@@ -418,8 +416,7 @@ test "engine limits malformed packets without touching reply output" {
     var pair: Pair = undefined;
     try pair.init();
     defer pair.deinit();
-    const limits = @import("Admission.zig");
-    for (0..limits.packet_source_quota.burst) |_| {
+    for (0..Admission.packet_source_quota.burst) |_| {
         const result = try pair.node_b.receive(&pair.b_to_a, &.{}, pair.address_a, receiveArgs(0, 0x30), &pair.scratch_b);
         try std.testing.expectEqual(types.RejectReason.malformed_packet, result.rejected);
     }
@@ -503,13 +500,12 @@ test "engine admits fragmented expected responses through unsolicited packet exh
     var pair: Pair = undefined;
     try pair.init();
     defer pair.deinit();
-    const limits = @import("Admission.zig");
     test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
     test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
     const request = message.Message{ .find_node = .{ .request_id = try .init(&.{1}), .distances = &.{256} } };
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &request, 1, &sealEntropy(0x20), &pair.a_to_b);
     _ = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..started.packet_length], pair.address_a, receiveArgs(2, 0x30), &pair.scratch_b);
-    for (0..limits.packet_global_quota.burst) |i| {
+    for (0..Admission.packet_global_quota.burst) |i| {
         const from = test_support.address4(192, 0, 2, @intCast(i), 9_000);
         const result = try pair.node_a.receive(&pair.a_to_b, &.{}, from, receiveArgs(3, 0x30), &pair.scratch_a);
         try std.testing.expectEqual(types.RejectReason.malformed_packet, result.rejected);
@@ -574,7 +570,6 @@ test "wrong tags from an established peer stay capped without refreshing the ses
     var pair: Pair = undefined;
     try pair.init();
     defer pair.deinit();
-    const limits = @import("Admission.zig");
     test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
     test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
     const request = pair.ping(1);
@@ -582,7 +577,7 @@ test "wrong tags from an established peer stay capped without refreshing the ses
     const plaintext = try request.encode(&plaintext_buffer);
     const sealed = try pair.node_a.channel.sealEstablished(&pair.a_to_b, pair.peerB(), plaintext, &sealEntropy(0x20), 0);
     pair.a_to_b[sealed.packet_length - 1] ^= 1;
-    for (0..limits.packet_source_quota.burst) |_| {
+    for (0..Admission.packet_source_quota.burst) |_| {
         const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..sealed.packet_length], pair.address_a, receiveArgs(0, 0x30), &pair.scratch_b);
         try std.testing.expect(received == .accepted);
         try std.testing.expect(received.accepted.event == .none);
@@ -838,8 +833,8 @@ const Pair = struct {
     address_b: types.Address,
     record_a: enr.Record,
     record_b: enr.Record,
-    node_a: TestEngine,
-    node_b: TestEngine,
+    node_a: Engine,
+    node_b: Engine,
     a_to_b: [1_280]u8,
     b_to_a: [1_280]u8,
     scratch_a: Engine.Scratch,
@@ -1036,7 +1031,7 @@ test "engine rejects a local record owned by another key" {
     const key_a = try keyPair(0x11);
     const key_b = try keyPair(0x22);
     const record_b = try enr.Record.initTrusted(&key_b, 1, loopback(2, 9_002));
-    var invalid: TestEngine = undefined;
+    var invalid: Engine = undefined;
     try std.testing.expectError(
         error.InvalidLocalRecord,
         invalid.init(std.testing.allocator, key_a, record_b, .{}),
@@ -1046,7 +1041,7 @@ test "engine rejects a local record owned by another key" {
 test "cold oversized requests fail before transmission" {
     const key = try keyPair(0x11);
     const local_record = try enr.Record.initTrusted(&key, 1, loopback(1, 9_001));
-    var node: TestEngine = undefined;
+    var node: Engine = undefined;
     try node.init(std.testing.allocator, key, local_record, engineConfig());
     defer node.deinit(std.testing.allocator);
     const remote_key = try keyPair(0x22);
@@ -1094,7 +1089,7 @@ test "cold oversized requests fail before transmission" {
 test "engine configuration rejects zero retention windows" {
     const key = try keyPair(0x11);
     const local_record = try enr.Record.initTrusted(&key, 1, loopback(1, 9_001));
-    var node: TestEngine = undefined;
+    var node: Engine = undefined;
     var config = engineConfig();
     config.challenge_timeout_ms = 0;
     try std.testing.expectError(
@@ -1265,7 +1260,7 @@ test "WHOAREYOU without a pending call or replayed after the handshake gets no r
     var pair: Pair = undefined;
     try pair.init();
     defer pair.deinit();
-    var idle: TestEngine = undefined;
+    var idle: Engine = undefined;
     try idle.init(std.testing.allocator, try keyPair(0x11), pair.record_a, engineConfig());
     defer idle.deinit(std.testing.allocator);
     var idle_scratch: Engine.Scratch = .{};

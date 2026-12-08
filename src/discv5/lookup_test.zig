@@ -6,7 +6,6 @@ const enr = @import("identity/enr.zig");
 const Lookup = @import("Lookup.zig");
 const message = @import("wire/message.zig");
 const RoutingTable = @import("RoutingTable.zig");
-const SessionStore = @import("SessionStore.zig");
 const test_support = @import("test_support.zig");
 const types = @import("types.zig");
 
@@ -316,7 +315,7 @@ test "filtered lookup stops at its query budget after retiring pending calls" {
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
 
-test "lookup initialization cleans up after an invalid seed" {
+test "lookup rejects a seed whose record has another node ID" {
     var seed = fakeEntry(1);
     seed.record.node_id = nodeId(2);
     var operation: Lookup = undefined;
@@ -423,8 +422,6 @@ fn completeNodes(
     records: []const enr.Record,
     now_ms: u64,
 ) !void {
-    var node_ids: [Lookup.result_max]types.NodeId = undefined;
-    for (records, node_ids[0..records.len]) |record, *node_id| node_id.* = record.node_id;
     const raw_records = [_][]const u8{};
     const response_message = message.Message{ .nodes = .{
         .request_id = request_id,
@@ -434,7 +431,7 @@ fn completeNodes(
     const handle = try core.calls.match(started.peer, &response_message, now_ms);
     var nonce = @as([12]u8, @splat(0));
     std.mem.writeInt(u64, nonce[0..8], now_ms, .big);
-    const matched = try core.calls.accept(handle, &response_message, node_ids[0..0], &nonce);
+    const matched = try core.calls.accept(handle, &response_message, &.{}, &nonce);
     const response = Engine.AuthenticatedResponse{
         .peer = started.peer,
         .matched = matched.matched,

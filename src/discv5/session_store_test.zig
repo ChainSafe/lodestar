@@ -1,11 +1,10 @@
 const std = @import("std");
 const SessionStore = @import("SessionStore.zig");
-const types = @import("types.zig");
 const test_support = @import("test_support.zig");
 
 const fakeEndpoint = test_support.fakeEndpoint;
 
-test "session table keeps key direction and bounded nonces" {
+test "session store keeps key direction and bounded nonces" {
     var table: SessionStore = undefined;
     try table.init(std.testing.allocator, 2, 2);
     defer table.deinit(std.testing.allocator);
@@ -25,7 +24,7 @@ test "session table keeps key direction and bounded nonces" {
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 2 }, second.nonce[0..4]);
 }
 
-test "session table rejects zero and excessive configured capacities" {
+test "session store rejects zero and excessive configured capacities" {
     var table: SessionStore = undefined;
     try std.testing.expectError(
         error.InvalidCapacity,
@@ -183,7 +182,7 @@ test "next deadline chooses pending work and saturates at the clock limit" {
     try std.testing.expect(table.nextDeadlineMs(20, 100) == null);
 }
 
-test "a full session table evicts the least recently touched session" {
+test "a full session store evicts the least recently touched session" {
     var table: SessionStore = undefined;
     try table.init(std.testing.allocator, 2, 1);
     defer table.deinit(std.testing.allocator);

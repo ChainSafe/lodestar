@@ -973,7 +973,7 @@ fn nodeAtDistance(distance: u16, salt: u8) types.NodeId {
     return node_id;
 }
 
-test "routing maintenance selects quiet peers fairly and protects recent traffic from eviction" {
+test "a stale mark does not clear liveness verified after the probe started" {
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, @as([32]u8, @splat(0)));
     defer table.deinit(std.testing.allocator);

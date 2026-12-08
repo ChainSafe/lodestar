@@ -261,7 +261,6 @@ test "successful handshake consumes all remaining retries before replay" {
         const charged = handshakeCharge(&pair);
         for (0..8) |_| {
             const replay = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 5, &pair.scratch);
-            try std.testing.expectEqual(@as(std.meta.Tag(Channel.Inbound), .rejected), std.meta.activeTag(replay));
             try std.testing.expectEqual(types.RejectReason.unexpected_handshake, replay.rejected);
         }
         try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challengeCount());
@@ -285,7 +284,6 @@ test "challenge retry budget is bound to the original node and address" {
         }
         for (0..4) |_| {
             const unexpected = pair.node_b.receive(pair.a_to_b[0..length], from, 2, &pair.scratch);
-            try std.testing.expectEqual(@as(std.meta.Tag(Channel.Inbound), .rejected), std.meta.activeTag(unexpected));
             try std.testing.expectEqual(types.RejectReason.unexpected_handshake, unexpected.rejected);
         }
         if (mismatch == .node) pair.a_to_b[source_offset] ^= 1;
@@ -326,7 +324,6 @@ test "resending a challenge cannot replenish its verification budget" {
     }
     pair.a_to_b[length - 1] ^= 1;
     const exhausted = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 5, &pair.scratch);
-    try std.testing.expectEqual(@as(std.meta.Tag(Channel.Inbound), .rejected), std.meta.activeTag(exhausted));
     try std.testing.expectEqual(types.RejectReason.unexpected_handshake, exhausted.rejected);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challengeCount());
 }

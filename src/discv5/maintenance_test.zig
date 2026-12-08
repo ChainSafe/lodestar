@@ -778,7 +778,7 @@ test "observation incoming-only table cannot establish a quorum even after ping-
     const Votes = @import("AddressVotes.zig");
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
-    // Synthetic IDs spread the fixture across buckets; this makes no claim about ID grinding cost.
+    // Synthetic IDs spread the fixture across buckets.
     for (0..Votes.quorum) |i| {
         var id = core.localRecord().node_id;
         id[i / 8] ^= @as(u8, 0x80) >> @as(u3, @intCast(i % 8));
@@ -797,11 +797,7 @@ test "observation incoming-only table cannot establish a quorum even after ping-
     var out: [1280]u8 = undefined;
     for (1..2 * Votes.quorum + 1) |i| {
         const now_ms = i * Votes.probe_interval_ms;
-        if (try start(&controller, &core, &out, @intCast(i), now_ms)) |call| {
-            const pong: message.Pong = .{ .request_id = try .init(&.{1}), .enr_sequence = 1, .recipient_ip = .{ .ip4 = .{ 203, 200, 1, 1 } }, .recipient_port = 9000 };
-            try std.testing.expect(votes.observe(&call.peer, call.call.handle, &pong, now_ms) == null);
-            try std.testing.expect(controller.onFailure(&core, call.call.handle, now_ms, .local));
-        }
+        try std.testing.expect(try start(&controller, &core, &out, @intCast(i), now_ms) == null);
     }
     try std.testing.expectEqual(@as(usize, 0), votes.count(0, 20_000));
 }
