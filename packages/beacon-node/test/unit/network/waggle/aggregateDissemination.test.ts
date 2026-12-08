@@ -407,6 +407,26 @@ describe("network / waggle / AggregateDissemination", () => {
     expect(receiver.completed).toHaveLength(0);
   });
 
+  it("cancels an open receive when the engine stops", () => {
+    const origin = node(true);
+    const receiver = node(true);
+    const [originPeer, receiverPeer] = peers;
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+
+    const first = origin.engine.getPieces(objectId, undefined, receiverPeer) as {pieces: Uint8Array};
+    receiver.engine.onPieces({from: originPeer, objectId, pieces: first.pieces});
+    receiver.validateHeaders();
+    receiver.engine.stop();
+    origin.engine.stop();
+    expect(receiver.incomplete).toHaveLength(1);
+    expect(receiver.incomplete[0]).toMatchObject({
+      outcome: "cancelled",
+      reason: "cancelled",
+      reconstructionReady: null,
+    });
+    expect(origin.incomplete).toHaveLength(0);
+  });
+
   it("reports incomplete receive once on rejected header and on competing header drop", () => {
     const origin = node(true);
     const [originPeer, receiverPeer] = peers;

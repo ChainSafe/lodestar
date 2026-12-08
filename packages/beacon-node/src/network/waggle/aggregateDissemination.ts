@@ -171,6 +171,9 @@ export class AggregateDissemination {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
     }
+    for (const aggregate of this.tracked.values()) {
+      this.reportIncomplete(aggregate, "cancelled", "cancelled", null);
+    }
     this.tracked.clear();
   }
 

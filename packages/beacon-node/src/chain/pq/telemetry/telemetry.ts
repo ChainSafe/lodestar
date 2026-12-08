@@ -1,10 +1,11 @@
 import os from "node:os";
 import {BeaconConfig} from "@lodestar/config";
 import {ForkName} from "@lodestar/params";
-import {computeTimeAtSlot} from "@lodestar/state-transition";
+import {computeEpochAtSlot, computeTimeAtSlot} from "@lodestar/state-transition";
 import {CommitteeIndex, RootHex, Slot, pq, ssz} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
 import {PUSH_PHASE_MS, REQUEST_DELAY_MS} from "../../../network/waggle/aggregateDissemination.js";
+import {waggleTopicAtBoundary} from "../../../network/waggle/eth2Waggle.js";
 import {PqAggregateAttempt, getAggregateMetadata, getGossipId} from "./aggregate.js";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
 import {TelemetrySession} from "./session.js";
@@ -162,8 +163,8 @@ export class PqTelemetry {
             code_location:
               "AggregateDissemination on the network worker, via NetworkEvent.pqAggregateIncomplete: proof " +
               "reassembly failure (failed/assembly_error), rejected header (failed/invalid), tracking expiry " +
-              "(expired/timeout), and competing header drop or local publish of the same aggregate " +
-              "(cancelled/cancelled)",
+              "(expired/timeout), and competing header drop, local publish of the same aggregate or the topic " +
+              "engine stopping on unsubscribe or close (cancelled/cancelled)",
           },
           publish: {
             code_location:
@@ -437,10 +438,7 @@ export class PqTelemetry {
    * For the publish of a waggle/WOOF aggregate: captures handoff on the main thread, records
    * native admission or local refusal, and ends the committee aggregator duty if it is this node's.
    */
-  waggleAggregatePublication(
-    signedPqAggregate: pq.SignedPqAggregate,
-    topic: string
-  ): WagglePublishObserver | undefined {
+  waggleAggregatePublication(signedPqAggregate: pq.SignedPqAggregate): WagglePublishObserver | undefined {
     const hook = "pq.waggleAggregatePublication";
     return this.guard(hook, () => {
       const handoff = this.now();
@@ -449,9 +447,11 @@ export class PqTelemetry {
         signedAggregateHeader: {message: header},
         proof,
       } = signedPqAggregate;
+      const slot = header.aggregate.data.slot;
+      const topic = waggleTopicAtBoundary(this.config, this.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot)));
       const message = waggleMessage(topic, {
         headerRoot: ssz.pq.AggregateHeader.hashTreeRoot(header),
-        slot: header.aggregate.data.slot,
+        slot,
         aggregatorIndex: header.aggregatorIndex,
       });
 

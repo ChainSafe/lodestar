@@ -8,6 +8,7 @@ import {BitArray} from "@chainsafe/ssz";
 import {createBeaconConfig, createChainForkConfig, defaultChainConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {MAX_COMMITTEES_PER_SLOT_PQ, TOTAL_PROOF_CHUNKS} from "@lodestar/params";
+import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {pq, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {AttestationError, AttestationErrorCode, GossipAction} from "../../../../../src/chain/errors/index.js";
@@ -31,6 +32,7 @@ import {
 import {msgIdFn, msgIdToStrFn} from "../../../../../src/network/gossip/encoding.js";
 import {GossipType} from "../../../../../src/network/gossip/interface.js";
 import {GossipTopicCache, stringifyGossipTopic} from "../../../../../src/network/gossip/topic.js";
+import {waggleTopicAtBoundary} from "../../../../../src/network/waggle/eth2Waggle.js";
 
 // The schema of ethDreamer/pq-measurement-spec at 2644078e0afb5e9f3d5de3f77cbd3767ea3882a4
 const schemaPath = path.join(
@@ -436,18 +438,18 @@ describe("PqTelemetry", () => {
     telemetry.committeeDuty(10, 1, 10, 0);
     telemetry.closeCollection(10, 1, 10, 3);
 
-    const pub = telemetry.waggleAggregatePublication(signed, topic);
+    const pub = telemetry.waggleAggregatePublication(signed);
     const invoked = captureRawTimePoint();
     const acceptedAt = {unixNs: invoked.unixNs + 1_000_000n, monoNs: invoked.monoNs + 1_000_000n};
     pub?.({outcome: "accepted", invoked, at: acceptedAt});
 
-    const noTopic = telemetry.waggleAggregatePublication(signed, topic);
+    const noTopic = telemetry.waggleAggregatePublication(signed);
     noTopic?.({outcome: "no_topic", at: captureRawTimePoint()});
 
-    const encodeFail = telemetry.waggleAggregatePublication(signed, topic);
+    const encodeFail = telemetry.waggleAggregatePublication(signed);
     encodeFail?.("encode_error");
 
-    const netFail = telemetry.waggleAggregatePublication(signed, topic);
+    const netFail = telemetry.waggleAggregatePublication(signed);
     netFail?.("network_error");
 
     expectValid();
@@ -457,7 +459,13 @@ describe("PqTelemetry", () => {
     const completed = dataOf(PqEvent.dutyCompleted);
 
     expect(pubs[0].data).toMatchObject({
-      message: {topic, transport: "waggle", woof_header_root: toRootHex(id.headerRoot), slot: 10, aggregator_index: 7},
+      message: {
+        topic: waggleTopicAtBoundary(config, config.getForkBoundaryAtEpoch(computeEpochAtSlot(10))),
+        transport: "waggle",
+        woof_header_root: toRootHex(id.headerRoot),
+        slot: 10,
+        aggregator_index: 7,
+      },
       duty: scheduled.duty,
       duty_revision: 0,
       origin_dispatch: {missing: "not_exposed"},

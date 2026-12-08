@@ -185,7 +185,7 @@ describe("telemetry that fails", () => {
     aggregate?.onMalformed();
     const waggleAggregate = ssz.pq.SignedPqAggregate.defaultValue();
     const rawNow = captureRawTimePoint();
-    const wagglePub = pqTelemetry.waggleAggregatePublication(waggleAggregate, TOPIC);
+    const wagglePub = pqTelemetry.waggleAggregatePublication(waggleAggregate);
     wagglePub?.({outcome: "accepted", invoked: rawNow, at: rawNow});
     const id = {headerRoot: ssz.Root.defaultValue(), slot: 10, aggregatorIndex: 1};
     const waggleAttempt = pqTelemetry.waggleAggregateReceived(TOPIC, {
