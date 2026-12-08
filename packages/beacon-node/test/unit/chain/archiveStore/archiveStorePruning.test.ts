@@ -50,7 +50,6 @@ describe("chain / archiveStore / state pruning progress", () => {
     await db.stateArchive.putBinary(0, new Uint8Array([0]));
     await db.stateArchive.putBinary(previousSlot, new Uint8Array([1]));
     await store.init();
-    store.start();
   });
 
   afterEach(async () => {

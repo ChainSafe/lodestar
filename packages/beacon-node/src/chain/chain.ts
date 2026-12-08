@@ -227,9 +227,9 @@ export class BeaconChain implements IBeaconChain {
   hotDbWritePoisoned = false;
   /** Head epoch of the last forkchoiceUpdated sent while catching up through range sync */
   lastCatchUpFcuEpoch: Epoch | null = null;
-  private readonly forkChoiceSnapshotStore: ForkChoiceSnapshotStore;
   private readonly forkChoicePersister: ForkChoicePersister;
-  private readonly isForkChoiceRestored: boolean;
+  /** Finalized checkpoint of the restored fork choice, null when started from the anchor state */
+  private readonly restoredFinalized: CheckpointWithHex | null;
 
   // Ops pool
   readonly attestationPool: AttestationPool;
@@ -469,18 +469,23 @@ export class BeaconChain implements IBeaconChain {
       return null;
     };
 
-    const seedState = restoredForkChoice?.seedState;
-    if (seedState) {
-      blockStateCache.add(seedState);
-      blockStateCache.setHeadState(seedState);
-      checkpointStateCache.add(seedState.computeAnchorCheckpoint().checkpoint, seedState);
+    if (restoredForkChoice) {
+      const {baseState, headState} = restoredForkChoice;
+      if (baseState) {
+        blockStateCache.add(baseState);
+        checkpointStateCache.add(baseState.computeAnchorCheckpoint().checkpoint, baseState);
+      }
+      blockStateCache.add(headState);
+      blockStateCache.setHeadState(headState);
+      this.shufflingCache.processState(headState);
+      this.checkpointBalancesCache.processState(restoredForkChoice.head.blockRoot, headState);
     }
 
     const forkChoice = restoredForkChoice
       ? initializeForkChoiceFromSnapshot(
           config,
           emitter,
-          restoredForkChoice.snapshot,
+          restoredForkChoice,
           opts,
           this.justifiedBalancesGetter.bind(this),
           forkChoiceStateGetter,
@@ -499,10 +504,9 @@ export class BeaconChain implements IBeaconChain {
           metrics,
           logger
         );
-    this.isForkChoiceRestored = restoredForkChoice != null;
-    this.forkChoiceSnapshotStore = new ForkChoiceSnapshotStore(dataDir);
+    this.restoredFinalized = restoredForkChoice?.snapshot.finalized ?? null;
     this.forkChoicePersister = new ForkChoicePersister({
-      store: this.forkChoiceSnapshotStore,
+      store: new ForkChoiceSnapshotStore(dataDir),
       checkpointStateCache,
       genesisValidatorsRoot: anchorState.genesisValidatorsRoot,
       logger,
@@ -635,8 +639,12 @@ export class BeaconChain implements IBeaconChain {
       metrics.clockSlot.addCollect(() => this.onScrapeMetrics(metrics));
     }
 
-    // A restored head has no state until init() regenerates it, clock handlers read it
-    if (!this.isForkChoiceRestored) this.startClockHandlers();
+    // always run PrepareNextSlotScheduler except for fork_choice spec tests
+    if (!opts?.disablePrepareNextSlot) {
+      new PrepareNextSlotScheduler(this, this.config, metrics, this.logger, signal);
+    }
+    clock.addListener(ClockEvent.slot, this.onClockSlot.bind(this));
+    clock.addListener(ClockEvent.epoch, this.onClockEpoch.bind(this));
 
     // Event handlers. emitter is created internally and dropped on close(). Not need to .removeListener()
     emitter.addListener(ChainEvent.forkChoiceFinalized, this.onForkChoiceFinalized.bind(this));
@@ -644,57 +652,17 @@ export class BeaconChain implements IBeaconChain {
     emitter.addListener(ChainEvent.checkpoint, this.onCheckpoint.bind(this));
   }
 
-  private startClockHandlers(): void {
-    // always run PrepareNextSlotScheduler except for fork_choice spec tests
-    if (!this.opts.disablePrepareNextSlot) {
-      new PrepareNextSlotScheduler(this, this.config, this.metrics, this.logger, this.abortController.signal);
-    }
-    this.clock.addListener(ClockEvent.slot, this.onClockSlot.bind(this));
-    this.clock.addListener(ClockEvent.epoch, this.onClockEpoch.bind(this));
-  }
-
   async init(): Promise<void> {
     await this.archiveStore.init();
     await this.regen.init();
-    if (this.isForkChoiceRestored) {
-      await this.resumeRestoredForkChoice();
-      this.startClockHandlers();
+    if (this.restoredFinalized !== null) {
+      // Finality reached while advancing the restored fork choice was emitted before the archive store listened
+      const finalized = this.forkChoice.getFinalizedCheckpoint();
+      if (finalized.epoch > this.restoredFinalized.epoch) this.emitter.emit(ChainEvent.forkChoiceFinalized, finalized);
+      // Point the EL at the restored head right away instead of waiting for the next imported block
+      this.notifyHeadToExecutionEngine(this.forkChoice.getHead());
     }
-    // Finalizations of the restore tick are archived from here on, after the head state regen read its blocks
-    this.archiveStore.start();
     await this.loadFromDisk();
-  }
-
-  /** Advance the restored fork choice to the clock and rebuild its head state from the seed or anchor state */
-  private async resumeRestoredForkChoice(): Promise<void> {
-    let head = this.forkChoice.getHead();
-    try {
-      // Fast confirmation would recompute the head on every slot of the downtime. Sync pauses it again if not synced
-      this.forkChoice.pauseFastConfirmation();
-      try {
-        this.forkChoice.updateTime(this.clock.currentSlot);
-      } finally {
-        this.forkChoice.resumeFastConfirmation();
-      }
-      head = this.forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead}).head;
-      let headState = this.regen.getClosestHeadState(head);
-      if (headState === null) {
-        headState = await this.regen.getState(head.stateRoot, RegenCaller.restoreForkChoice);
-        this.regen.updateHeadState(head, headState);
-      }
-      this.shufflingCache.processState(headState);
-      this.checkpointBalancesCache.processState(head.blockRoot, headState);
-      this.notifyHeadToExecutionEngine(head);
-    } catch (e) {
-      // Without this the same snapshot would be restored and fail on every start
-      await this.forkChoiceSnapshotStore.quarantine();
-      this.logger.error(
-        "Failed to resume the restored fork choice, the next start uses the finalized state",
-        {slot: head.slot, root: head.blockRoot},
-        e as Error
-      );
-      throw e;
-    }
   }
 
   async close(): Promise<void> {

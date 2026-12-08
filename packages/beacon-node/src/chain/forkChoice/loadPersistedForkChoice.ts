@@ -2,9 +2,12 @@ import {BeaconConfig} from "@lodestar/config";
 import {
   CheckpointWithHex,
   ForkChoice,
+  ForkChoiceOpts,
   ForkChoiceSnapshot,
   ForkChoiceStore,
   PayloadStatus,
+  ProtoBlock,
+  UpdateHeadOpt,
   decodeForkChoiceSnapshot,
 } from "@lodestar/fork-choice";
 import {ACTIVE_PRESET, SLOTS_PER_EPOCH} from "@lodestar/params";
@@ -13,9 +16,8 @@ import {
   ExecutionPayloadStatus,
   IBeaconStateView,
   computeStartSlotAtEpoch,
-  createBeaconStateView,
 } from "@lodestar/state-transition";
-import {SignedBeaconBlock, Slot} from "@lodestar/types";
+import {RootHex, SignedBeaconBlock, Slot} from "@lodestar/types";
 import {Logger, byteArrayEquals, fromHex, toRootHex} from "@lodestar/utils";
 import {IBeaconDb} from "../../db/index.js";
 import {Metrics} from "../../metrics/index.js";
@@ -23,10 +25,18 @@ import {PERSIST_TEMP_STATE_EVERY_EPOCHS} from "../archiveStore/strategies/freque
 import {MAX_EPOCH_TO_PROCESS} from "../regen/regen.js";
 import {ForkChoiceSnapshotMeta, ForkChoiceSnapshotStore} from "./snapshotStore.js";
 
+/**
+ * A persisted fork choice validated against the DB, with the state of its head already rebuilt, so the chain starts
+ * with every state its head needs
+ */
 export type RestoredForkChoice = {
   snapshot: ForkChoiceSnapshot;
-  /** Checkpoint state to regen the head from, null when the anchor state is the snapshot's finalized state */
-  seedState: IBeaconStateView | null;
+  /** Slot the fork choice was advanced to, the chain advances its own instance to the same slot */
+  slot: Slot;
+  head: {blockRoot: RootHex; stateRoot: RootHex};
+  headState: IBeaconStateView;
+  /** Checkpoint state the head state was replayed from, null when it is the anchor state */
+  baseState: IBeaconStateView | null;
 };
 
 /** Upper bound of the replay from an archived anchor, which lags finality by at most one archive interval */
@@ -108,7 +118,7 @@ export async function loadPersistedForkChoice(
 
 type LoadModules = {
   config: BeaconConfig;
-  nativeStateTransition: boolean;
+  forkChoiceOpts: ForkChoiceOpts;
   store: ForkChoiceSnapshotStore;
   db: IBeaconDb;
   anchorState: IBeaconStateView;
@@ -119,7 +129,7 @@ type LoadModules = {
 async function validateSnapshot(
   meta: ForkChoiceSnapshotMeta,
   snapshotBytes: Uint8Array,
-  {config, nativeStateTransition, store, db, anchorState, currentSlot, logger}: LoadModules
+  {config, forkChoiceOpts, store, db, anchorState, currentSlot, logger}: LoadModules
 ): Promise<RestoredForkChoice> {
   if (meta.genesisValidatorsRoot !== toRootHex(anchorState.genesisValidatorsRoot) || meta.preset !== ACTIVE_PRESET) {
     throw new RestoreRejected(ForkChoiceRestoreResult.otherNetwork, {preset: meta.preset});
@@ -143,7 +153,8 @@ async function validateSnapshot(
     throw new RestoreRejected(ForkChoiceRestoreResult.missingFinalizedNode, {root: finalized.rootHex});
   }
 
-  // Restore and advance a throwaway fork choice, so an error falls back here instead of failing the node start
+  // Restore and advance a throwaway fork choice the same way the chain will, to find the head and fall back here on
+  // any error instead of failing the node start
   let dryRun: ForkChoice;
   try {
     const store = ForkChoiceStore.fromSnapshot(
@@ -151,32 +162,15 @@ async function validateSnapshot(
       () => snapshot.justified.balances,
       () => null
     );
-    dryRun = ForkChoice.fromSnapshot(config, store, snapshot, null);
-    dryRun.updateTime(currentSlot);
-    dryRun.updateHead();
+    dryRun = ForkChoice.fromSnapshot(config, store, snapshot, null, forkChoiceOpts);
+    advanceRestoredForkChoice(dryRun, currentSlot);
   } catch (e) {
     throw new RestoreRejected(ForkChoiceRestoreResult.restoreFailed, {error: (e as Error).message});
   }
   const head = dryRun.getHead();
 
-  // The head state is regenerated from the seed state, or else from the finalized state, replaying hot DB blocks.
-  // Regen only uses the seed for blocks after its epoch start, so the head chain must go through it there.
-  const {seedState: seed} = meta;
-  const baseEpoch = seed?.epoch ?? finalized.epoch;
-  if (
-    seed !== null &&
-    dryRun.getAncestor(head.blockRoot, computeStartSlotAtEpoch(seed.epoch)).blockRoot !== seed.root
-  ) {
-    throw new RestoreRejected(ForkChoiceRestoreResult.headNotFromSeedState, {seedRoot: seed.root});
-  }
-  let maxNodeSlot = 0;
-  for (const node of snapshot.nodes) maxNodeSlot = Math.max(maxNodeSlot, node.slot);
-  if (maxNodeSlot - computeStartSlotAtEpoch(baseEpoch) > MAX_EPOCH_TO_PROCESS * SLOTS_PER_EPOCH) {
-    throw new RestoreRejected(ForkChoiceRestoreResult.tooFarToRegen, {baseEpoch, maxNodeSlot});
-  }
-
   // Unfinalized blocks and payloads must still be in the hot DB. Older nodes, kept when the snapshot was taken between
-  // archiving and pruning, may only be in the archive, and the head state regen does not replay them.
+  // archiving and pruning, may only be in the archive, and the head state replay does not use them.
   const finalizedBlockSlot = snapshot.nodes.find((node) => node.blockRoot === finalized.rootHex)?.slot ?? 0;
   for (const node of snapshot.nodes) {
     // A late payload variant left behind by pruning references an orphan whose data is already deleted
@@ -198,23 +192,128 @@ async function validateSnapshot(
     }
   }
 
-  if (seed !== null) {
+  // The head state is replayed from a checkpoint state on the head chain: the seed state when the head chain goes
+  // through it at its epoch start, else the finalized one
+  const maxSlotsToReplay = MAX_EPOCH_TO_PROCESS * SLOTS_PER_EPOCH;
+  const {seedState: seed} = meta;
+  const isOnSeedChain =
+    seed !== null && dryRun.getAncestor(head.blockRoot, computeStartSlotAtEpoch(seed.epoch)).blockRoot === seed.root;
+  let base: {state: IBeaconStateView; root: RootHex; isAnchor: boolean};
+  if (seed !== null && isOnSeedChain) {
+    if (head.slot - computeStartSlotAtEpoch(seed.epoch) > maxSlotsToReplay) {
+      throw new RestoreRejected(ForkChoiceRestoreResult.tooFarToRegen, {baseEpoch: seed.epoch, headSlot: head.slot});
+    }
     let seedBytes: Uint8Array;
     try {
       seedBytes = await store.readSeedState(seed);
     } catch {
       throw new RestoreRejected(ForkChoiceRestoreResult.noSeedState, {seedEpoch: seed.epoch});
     }
-    // A full load also adds validators deposited since the anchor to the shared pubkey cache
-    const seedState = createBeaconStateView({nativeStateTransition, config, stateBytes: seedBytes});
+    // Shares validators with the anchor state, and adds validators deposited since to the shared pubkey cache
+    const seedState = anchorState.loadOtherState(seedBytes, undefined, {
+      preloadValidatorsAndBalances: true,
+      skipSyncPubkeys: false,
+    });
     if (toRootHex(seedState.hashTreeRoot()) !== seed.stateRoot) {
       throw new RestoreRejected(ForkChoiceRestoreResult.seedStateMismatch, {seedEpoch: seed.epoch});
     }
-    return {snapshot, seedState};
+    base = {state: seedState, root: seed.root, isAnchor: false};
+  } else {
+    if (head.slot - computeStartSlotAtEpoch(finalized.epoch) > maxSlotsToReplay) {
+      throw new RestoreRejected(
+        seed !== null ? ForkChoiceRestoreResult.headNotFromSeedState : ForkChoiceRestoreResult.tooFarToRegen,
+        {baseEpoch: finalized.epoch, headSlot: head.slot}
+      );
+    }
+    base =
+      anchorRootHex === finalized.rootHex
+        ? {state: anchorState, root: anchorRootHex, isAnchor: true}
+        : {
+            state: await replayToFinalizedState(db, anchorState, finalized, logger),
+            root: finalized.rootHex,
+            isAnchor: false,
+          };
   }
 
-  if (anchorRootHex === finalized.rootHex) return {snapshot, seedState: null};
-  return {snapshot, seedState: await replayToFinalizedState(db, anchorState, finalized, logger)};
+  const headState = await replayToHeadState(db, dryRun, head, base);
+  return {
+    snapshot,
+    slot: currentSlot,
+    head: {blockRoot: head.blockRoot, stateRoot: head.stateRoot},
+    headState,
+    baseState: base.isAnchor ? null : base.state,
+  };
+}
+
+/**
+ * Advance a restored fork choice to `slot`. Ticking slot by slot pulls up checkpoints at epoch boundaries as if live,
+ * with fast confirmation paused since it would recompute the head on every slot of the downtime. Sync pauses it again
+ * while not synced.
+ */
+export function advanceRestoredForkChoice(forkChoice: ForkChoice, slot: Slot): void {
+  forkChoice.pauseFastConfirmation();
+  try {
+    forkChoice.updateTime(slot);
+  } finally {
+    forkChoice.resumeFastConfirmation();
+  }
+  forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead});
+}
+
+/** Replay the hot DB blocks between the base checkpoint state and the head */
+async function replayToHeadState(
+  db: IBeaconDb,
+  forkChoice: ForkChoice,
+  head: ProtoBlock,
+  base: {state: IBeaconStateView; root: RootHex}
+): Promise<IBeaconStateView> {
+  // The head is the base block itself, whose checkpoint state serves as head state like for a fresh anchor
+  if (head.blockRoot === base.root) return base.state;
+
+  const roots: RootHex[] = [head.blockRoot];
+  for (const block of forkChoice.iterateAncestorBlocks(head.blockRoot, head.payloadStatus)) {
+    if (block.blockRoot === base.root) break;
+    roots.push(block.blockRoot);
+  }
+
+  let state = base.state;
+  for (const [i, rootHex] of roots.reverse().entries()) {
+    const block = await db.block.get(fromHex(rootHex));
+    if (block === null) throw new RestoreRejected(ForkChoiceRestoreResult.missingBlock, {root: rootHex});
+    state = transitionReplayedBlock(state, block, i === 0);
+  }
+  if (toRootHex(state.hashTreeRoot()) !== head.stateRoot) {
+    throw new RestoreRejected(ForkChoiceRestoreResult.replayFailed, {slot: head.slot, root: head.blockRoot});
+  }
+  return state;
+}
+
+/** Apply an already imported block, trusting its signatures, payload and data availability */
+function transitionReplayedBlock(
+  state: IBeaconStateView,
+  block: SignedBeaconBlock,
+  keepSourceCaches: boolean
+): IBeaconStateView {
+  try {
+    return state.stateTransition(
+      {block},
+      {
+        executionPayloadStatus: ExecutionPayloadStatus.valid,
+        dataAvailabilityStatus: DataAvailabilityStatus.Available,
+        verifyStateRoot: false,
+        verifyProposer: false,
+        verifySignatures: false,
+        // The source state stays in use, by the chain or the state caches
+        dontTransferCache: keepSourceCaches,
+      },
+      {}
+    );
+  } catch (e) {
+    throw new RestoreRejected(ForkChoiceRestoreResult.replayFailed, {
+      slot: block.message.slot,
+      error: (e as Error).message,
+    });
+  }
 }
 
 /**
@@ -256,27 +355,7 @@ async function replayToFinalizedState(
   for (const [i, root] of roots.reverse().entries()) {
     const block = await getBlock(root);
     if (block === null) throw new RestoreRejected(ForkChoiceRestoreResult.replayFailed, {root: toRootHex(root)});
-    try {
-      state = state.stateTransition(
-        {block},
-        {
-          // Replaying finalized blocks, assume valid and available
-          executionPayloadStatus: ExecutionPayloadStatus.valid,
-          dataAvailabilityStatus: DataAvailabilityStatus.Available,
-          verifyStateRoot: false,
-          verifyProposer: false,
-          verifySignatures: false,
-          // The anchor state keeps its caches, it is still used by the chain
-          dontTransferCache: i === 0,
-        },
-        {}
-      );
-    } catch (e) {
-      throw new RestoreRejected(ForkChoiceRestoreResult.replayFailed, {
-        slot: block.message.slot,
-        error: (e as Error).message,
-      });
-    }
+    state = transitionReplayedBlock(state, block, i === 0);
     if (!byteArrayEquals(state.hashTreeRoot(), block.message.stateRoot)) {
       throw new RestoreRejected(ForkChoiceRestoreResult.replayFailed, {slot: block.message.slot});
     }

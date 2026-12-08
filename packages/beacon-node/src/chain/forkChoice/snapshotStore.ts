@@ -1,4 +1,4 @@
-import {readFile, readdir, rename, rm} from "node:fs/promises";
+import {readFile, readdir, rm} from "node:fs/promises";
 import path from "node:path";
 import {promisify} from "node:util";
 import zlib from "node:zlib";
@@ -85,16 +85,6 @@ export class ForkChoiceSnapshotStore {
     }
     snapshots.sort((a, b) => b.meta.generation - a.meta.generation);
     return {snapshots, errors};
-  }
-
-  /** Move the slot files aside so the next start does not load them again, kept for debugging */
-  async quarantine(): Promise<void> {
-    for (const slot of [0, 1]) {
-      const file = this.slotPath(slot);
-      await rename(file, `${file}.rejected`).catch((e: NodeJS.ErrnoException) => {
-        if (e.code !== "ENOENT") throw e;
-      });
-    }
   }
 
   async writeSeedState(seed: SeedStateRef, stateBytes: Uint8Array): Promise<void> {
