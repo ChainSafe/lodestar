@@ -73,7 +73,7 @@ const Node = struct {
 
     fn logRouting(self: *Node, now_ms: u64) void {
         var cursor: usize = 0;
-        var entries = self.transport.engine.routing.iterate(&cursor);
+        var entries = self.transport.engine.routing.iterator(&cursor);
         var verified: usize = 0;
         while (entries.next()) |entry| verified += @intFromBool(entry.last_verified_ms != null);
         const peers = self.transport.engine.peerCount();

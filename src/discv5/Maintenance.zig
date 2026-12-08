@@ -79,7 +79,7 @@ pub fn nextDeadlineMs(self: *const Maintenance, core: *const Engine) ?u64 {
     };
     if (self.pending == null) {
         var cursor: usize = 0;
-        var iterator = core.routing.iterate(&cursor);
+        var iterator = core.routing.iterator(&cursor);
         while (iterator.next()) |entry| {
             if (entry.enr_sequence_hint <= entry.record.sequence or
                 !self.ip_mode.supports(entry.peer.address) or core.isPeerBusy(&entry.peer.node_id)) continue;
@@ -308,7 +308,7 @@ fn selectProbe(self: *Maintenance, core: *Engine, now_ms: u64, entropy: *const E
                 return;
             }
         }
-        var refreshes = core.routing.iterate(&self.enr_cursor);
+        var refreshes = core.routing.iterator(&self.enr_cursor);
         while (refreshes.next()) |entry| {
             if (entry.enr_sequence_hint <= entry.record.sequence or now_ms < entry.enr_refresh_after_ms) continue;
             if (!self.ip_mode.supports(entry.peer.address) or core.isPeerBusy(&entry.peer.node_id)) continue;
@@ -334,7 +334,7 @@ fn selectObservation(self: *Maintenance, core: *Engine, family: usize, now_ms: u
     // Randomize each bounded scan using caller entropy, not an OS RNG. Modulo bias
     // from 64 bits over 272 slots is negligible; sparse slots are not uniform peers.
     var cursor: usize = @intCast(std.mem.readInt(u64, entropy.masking_iv[0..8], .little) % RoutingTable.table_capacity);
-    var iterator = core.routing.iterate(&cursor);
+    var iterator = core.routing.iterator(&cursor);
     while (iterator.next()) |stored| {
         if (stored.direction != .outgoing) continue;
         var entry = stored.*;

@@ -127,7 +127,7 @@ pub fn get(self: *const RoutingTable, node_id: *const types.NodeId) ?Entry {
 
 /// Visits each slot at most once, starting at and advancing `cursor`. Entries borrow the
 /// table; callers must not mutate the table during a traversal.
-pub fn iterate(self: *const RoutingTable, cursor: *usize) Iterator {
+pub fn iterator(self: *const RoutingTable, cursor: *usize) Iterator {
     std.debug.assert(cursor.* < table_capacity);
     return .{ .table = self, .cursor = cursor };
 }
@@ -155,8 +155,8 @@ pub fn maintenanceTarget(
     now_ms: u64,
     stale_after_ms: u64,
 ) ?Entry {
-    var iterator = self.iterate(cursor);
-    while (iterator.next()) |entry| {
+    var it = self.iterator(cursor);
+    while (it.next()) |entry| {
         if (now_ms < entry.probe_after_ms) continue;
         if (entry.last_verified_ms) |verified_ms| {
             if (now_ms -| @min(verified_ms, entry.last_ping_ms) < stale_after_ms) continue;

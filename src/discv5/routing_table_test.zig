@@ -612,13 +612,13 @@ test "an endpoint move without a response sends the entry to the front of its bu
     _ = try table.upsertVerified(&test_support.endpoint(&first), &first, 1, .outgoing);
     _ = try table.upsertVerified(&test_support.endpoint(&second), &second, 2, .outgoing);
     var cursor: usize = 0;
-    var iterator = table.iterate(&cursor);
+    var iterator = table.iterator(&cursor);
     try std.testing.expectEqual(first.node_id, iterator.next().?.peer.node_id);
 
     const moved = fakeRecord(second.node_id, address4(203, 0, 113, 2, 9000), 2);
     try std.testing.expectEqual(RoutingTable.PutResult.updated, try table.upsertContact(&test_support.endpoint(&moved), &moved));
     cursor = 0;
-    iterator = table.iterate(&cursor);
+    iterator = table.iterator(&cursor);
     const front = iterator.next().?;
     try std.testing.expectEqual(second.node_id, front.peer.node_id);
     try std.testing.expectEqual(@as(?u64, null), front.last_verified_ms);
@@ -1057,7 +1057,7 @@ test "routing traversal is bounded and ordered" {
     try table.init(std.testing.allocator, @splat(0));
     defer table.deinit(std.testing.allocator);
     var cursor: usize = 13;
-    var empty = table.iterate(&cursor);
+    var empty = table.iterator(&cursor);
     try std.testing.expect(empty.next() == null);
     try std.testing.expectEqual(@as(usize, 13), cursor);
     try std.testing.expect(empty.next() == null);
@@ -1074,7 +1074,7 @@ test "routing traversal is bounded and ordered" {
         }
     }
     cursor = 0;
-    var iterator = table.iterate(&cursor);
+    var iterator = table.iterator(&cursor);
     for (ids, 0..) |id, i| {
         const entry = iterator.next().?;
         try std.testing.expectEqual(id, entry.peer.node_id);
@@ -1085,7 +1085,7 @@ test "routing traversal is bounded and ordered" {
     try std.testing.expect(iterator.next() == null);
 
     cursor = RoutingTable.table_capacity - 1;
-    var wrapped = table.iterate(&cursor);
+    var wrapped = table.iterator(&cursor);
     for (ids) |id| try std.testing.expectEqual(id, wrapped.next().?.peer.node_id);
     try std.testing.expect(wrapped.next() == null);
     try std.testing.expectEqual(RoutingTable.table_capacity - 1, cursor);
@@ -1273,7 +1273,7 @@ fn expectRoutingInvariants(table: *const RoutingTable) !void {
     var slot_count: usize = 0;
     var resident: [RoutingTable.table_capacity]types.NodeId = undefined;
     var cursor: usize = 0;
-    var iterator = table.iterate(&cursor);
+    var iterator = table.iterator(&cursor);
     while (iterator.next()) |entry| {
         try std.testing.expectEqual(entry.peer.node_id, entry.record.node_id);
         for (resident[0..slot_count]) |seen| try std.testing.expect(!std.mem.eql(u8, &seen, &entry.peer.node_id));
