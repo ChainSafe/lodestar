@@ -68,14 +68,14 @@ test "dual-stack discovery confirms both families in one routing table" {
             const remote = try d.driver.step(node.transport, io, &expiries, .{ .wait_max = .fromMilliseconds(10) });
             if (remote.failure) |failure| return failure.cause;
         }
-        if (hub.transport.engine.peerRecord(&ipv4.transport.engine.localRecord().node_id).?.last_verified_ms != null and
-            hub.transport.engine.peerRecord(&ipv6.transport.engine.localRecord().node_id).?.last_verified_ms != null) break;
+        if (hub.transport.engine.routing.get(&ipv4.transport.engine.localRecord().node_id).?.last_verified_ms != null and
+            hub.transport.engine.routing.get(&ipv6.transport.engine.localRecord().node_id).?.last_verified_ms != null) break;
     }
-    try std.testing.expectEqual(@as(usize, 2), hub.transport.engine.peerCount());
-    try std.testing.expect(hub.transport.engine.peerRecord(&ipv4.transport.engine.localRecord().node_id).?.last_verified_ms != null);
-    try std.testing.expect(hub.transport.engine.peerRecord(&ipv6.transport.engine.localRecord().node_id).?.last_verified_ms != null);
-    try std.testing.expect(hub.transport.engine.peerRecord(&ipv4.transport.engine.localRecord().node_id).?.peer.address == .ip4);
-    try std.testing.expect(hub.transport.engine.peerRecord(&ipv6.transport.engine.localRecord().node_id).?.peer.address == .ip6);
+    try std.testing.expectEqual(@as(usize, 2), hub.transport.engine.routing.count());
+    try std.testing.expect(hub.transport.engine.routing.get(&ipv4.transport.engine.localRecord().node_id).?.last_verified_ms != null);
+    try std.testing.expect(hub.transport.engine.routing.get(&ipv6.transport.engine.localRecord().node_id).?.last_verified_ms != null);
+    try std.testing.expect(hub.transport.engine.routing.get(&ipv4.transport.engine.localRecord().node_id).?.peer.address == .ip4);
+    try std.testing.expect(hub.transport.engine.routing.get(&ipv6.transport.engine.localRecord().node_id).?.peer.address == .ip6);
 }
 
 test "IPv6-only discovery bootstraps a dual-stack record over IPv6" {
@@ -95,8 +95,8 @@ test "IPv6-only discovery bootstraps a dual-stack record over IPv6" {
         if (result.failure) |failure| return failure.cause;
         const response = try d.driver.step(seed.transport, io, &expiries, .{ .wait_max = .fromMilliseconds(10) });
         if (response.failure) |failure| return failure.cause;
-        if (node.transport.engine.peerRecord(&seed.transport.engine.localRecord().node_id).?.last_verified_ms != null) break;
+        if (node.transport.engine.routing.get(&seed.transport.engine.localRecord().node_id).?.last_verified_ms != null) break;
     }
-    try std.testing.expect(node.transport.engine.peerRecord(&seed.transport.engine.localRecord().node_id).?.peer.address == .ip6);
-    try std.testing.expect(node.transport.engine.peerRecord(&seed.transport.engine.localRecord().node_id).?.last_verified_ms != null);
+    try std.testing.expect(node.transport.engine.routing.get(&seed.transport.engine.localRecord().node_id).?.peer.address == .ip6);
+    try std.testing.expect(node.transport.engine.routing.get(&seed.transport.engine.localRecord().node_id).?.last_verified_ms != null);
 }

@@ -36,7 +36,7 @@ test "maintenance retains a routing incumbent that answers through Transport" {
     const completed = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(completed.event == .response);
     try std.testing.expect(controller.onEvent(&pair.transport_a.engine, &completed.event, completed.now_ms).consumed);
-    try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.routing.pendingCount());
+    try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&pair.transport_a.engine.routing));
     try std.testing.expect(pair.transport_a.engine.routing.contains(&pair.record_b.node_id));
     try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.candidate_id));
     try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
@@ -136,12 +136,12 @@ test "transport drops replies its destination refuses and keeps the step's expir
         } };
         var output: [1_280]u8 = undefined;
         const expiring = try pair.transport_a.engine.startCall(
-            &output,
             endpoint(&pair.record_b),
             &pair.record_b,
             &request,
             0,
             &test_support.sealEntropy(0x33),
+            &output,
         );
         _ = try pair.transport_b.startCall(std.testing.io, endpoint(&pair.record_a), &pair.record_a, &request, try Transport.monotonicMilliseconds(std.testing.io));
         try waitForDatagram(pair.transport_a.sockets.primary());
@@ -166,7 +166,7 @@ test "transport fails a call whose handshake is not sent so maintenance keeps th
         try pair.init(std.testing.io, 1_000, false);
         defer pair.deinit();
         try pair.fillBucket();
-        const incumbent = pair.transport_a.engine.peerRecord(&pair.record_b.node_id).?;
+        const incumbent = pair.transport_a.engine.routing.get(&pair.record_b.node_id).?;
         const now_ms = try Transport.monotonicMilliseconds(std.testing.io);
         var controller: Maintenance = undefined;
         try controller.init(now_ms, .{}, .ip4);
@@ -192,8 +192,8 @@ test "transport fails a call whose handshake is not sent so maintenance keeps th
         try std.testing.expect(controller.onEvent(&pair.transport_a.engine, &unsent.event, unsent.now_ms).consumed);
         try std.testing.expect(pair.transport_a.engine.routing.contains(&pair.record_b.node_id));
         try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.candidate_id));
-        try std.testing.expectEqual(@as(usize, 1), pair.transport_a.engine.routing.pendingCount());
-        try std.testing.expectEqual(incumbent.last_verified_ms, pair.transport_a.engine.peerRecord(&pair.record_b.node_id).?.last_verified_ms);
+        try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&pair.transport_a.engine.routing));
+        try std.testing.expectEqual(incumbent.last_verified_ms, pair.transport_a.engine.routing.get(&pair.record_b.node_id).?.last_verified_ms);
         // A local failure retries the probe after its interval, and the failed call never expires.
         const retry_ms = controller.nextDeadlineMs(&pair.transport_a.engine).?;
         try std.testing.expect(retry_ms > unsent.now_ms);
@@ -210,10 +210,10 @@ test "discovery ready steps expire calls with no eligible socket and preserve la
     try pair.init(std.testing.io, 1, true);
     defer pair.deinit();
     var output: [1280]u8 = undefined;
-    const started = try pair.transport_a.engine.startCall(&output, endpoint(&pair.record_b), &pair.record_b, &.{ .ping = .{
+    const started = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &.{ .ping = .{
         .request_id = try .init(&.{0x55}),
         .enr_sequence = pair.record_a.sequence,
-    } }, 0, &test_support.sealEntropy(0x33));
+    } }, 0, &test_support.sealEntropy(0x33), &output);
     var faults: fault_io = .{ .receive = .{} };
     var eligible: [2]bool = @splat(false);
     var expired: [4]CallTable.Expired = undefined;
@@ -302,7 +302,7 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
     const origin = &transports[0];
     var candidates: Lookup.Candidates = undefined;
     var lookup: Lookup = undefined;
-    try lookup.init(&candidates, records[0].node_id, target, &.{origin.engine.peerRecord(&records[1].node_id).?}, .ip4);
+    try lookup.init(&candidates, records[0].node_id, target, &.{origin.engine.routing.get(&records[1].node_id).?}, .ip4);
     defer lookup.cancel(&origin.engine);
     var expired: [4]CallTable.Expired = undefined;
     for (0..200) |_| {

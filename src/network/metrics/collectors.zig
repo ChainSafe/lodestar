@@ -48,7 +48,7 @@ fn writePeers(self: *const Context, w: *prom.Encoder) prom.Error!void {
 fn writeRuntime(self: *const Context, w: *prom.Encoder) prom.Error!void {
     if (self.owner.discovery) |discovery| {
         try w.scalar(.{ .name = "lodestar_discv5_active_session_count", .kind = .gauge, .help = "Stored discovery sessions" }, discovery.transport.engine.channel.sessions.sessionCount());
-        try w.scalar(.{ .name = "lodestar_discv5_kad_table_size", .kind = .gauge, .help = "Discovery routing table entries" }, discovery.transport.engine.peerCount());
+        try w.scalar(.{ .name = "lodestar_discv5_kad_table_size", .kind = .gauge, .help = "Discovery routing table entries" }, discovery.transport.engine.routing.count());
     }
     try w.scalar(.{ .name = "lodestar_network_transport_failures_total", .kind = .counter, .help = "Failed owner clock reads and transport receive steps" }, self.owner.counters.transport_failures);
     try w.scalar(.{ .name = "lodestar_network_readiness_failures_total", .kind = .counter, .help = "Failed owner readiness polls" }, self.owner.counters.readiness_failures);
