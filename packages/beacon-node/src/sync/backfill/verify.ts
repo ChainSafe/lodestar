@@ -11,6 +11,7 @@ import {BuilderIndex, Root, SignedBeaconBlock, Slot, gloas, ssz} from "@lodestar
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {IBlsVerifier} from "../../chain/bls/index.js";
 import {computeExecutionBlockHash} from "../../execution/engine/blockHash.js";
+import {nextEventLoop} from "../../util/eventLoop.js";
 import {ValidatedBlock} from "../utils/downloadByRange.js";
 import {BackfillSyncError, BackfillSyncErrorCode} from "./errors.js";
 
@@ -21,13 +22,13 @@ import {BackfillSyncError, BackfillSyncErrorCode} from "./errors.js";
  * The response may start above `startSlot` but must not end short: any block between the last one returned
  * and `endSlot` would have to be an ancestor of the stored block, so the last one returned is its parent.
  */
-export function assertLinearChainToRoot(
+export async function assertLinearChainToRoot(
   config: BeaconConfig,
   blocks: SignedBeaconBlock[],
   expectedRoot: Root,
   startSlot: Slot,
   endSlot: Slot
-): ValidatedBlock[] {
+): Promise<ValidatedBlock[]> {
   const verified = new Array<ValidatedBlock>(blocks.length);
   let childSlot = endSlot;
   let childParentRoot = expectedRoot;
@@ -43,6 +44,8 @@ export function assertLinearChainToRoot(
     }
 
     const blockRoot = config.getForkTypes(slot).BeaconBlock.hashTreeRoot(block.message);
+    // Hashing a large block takes milliseconds, a batch of them in one tick would delay gossip validation
+    await nextEventLoop();
     if (!byteArrayEquals(blockRoot, childParentRoot)) {
       throw new BackfillSyncError({
         code: BackfillSyncErrorCode.NOT_LINEAR,

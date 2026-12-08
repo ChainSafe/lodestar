@@ -361,7 +361,7 @@ export class BackfillSync {
       }
     }
 
-    const verified = assertLinearChainToRoot(this.config, blocks, cursor.parentRoot, minSlot, endSlot);
+    const verified = await assertLinearChainToRoot(this.config, blocks, cursor.parentRoot, minSlot, endSlot);
     await verifyProposerSignatures(this.config, this.chain.bls, this.chain.pubkeyCache.size, verified);
     return verified;
   }
