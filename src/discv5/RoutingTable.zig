@@ -1,6 +1,13 @@
-//! Known contacts seed lookups without claiming reachability. Responsive contacts follow them
-//! in least-to-most recently verified order. A full bucket holds one pending candidate until
-//! a revalidation PING decides whether the incumbent stays.
+//! Kademlia routing table implementation.
+//!
+//! Each bucket is ordered coldest-to-freshest:
+//! 1) unverified contacts (bootnodes, inbound-only, or unresponsive peers),
+//! 2) verified peers from oldest to newest.
+//!
+//! When a bucket is full, one newcomer waits in `pending`
+//! until a revalidation `PING` checks whether `bucket[0]` is still alive.
+//!
+//! [spec]: https://github.com/ethereum/devp2p/blob/master/discv5/discv5-theory.md#node-table
 
 const std = @import("std");
 const address_policy = @import("address_policy.zig");
