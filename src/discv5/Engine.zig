@@ -205,12 +205,12 @@ pub fn markPeerUnresponsive(self: *Engine, node_id: *const types.NodeId, verifie
 /// on failure nothing is registered.
 pub fn startCall(
     self: *Engine,
-    out: []u8,
     peer: types.Endpoint,
     remote_record: *const enr.Record,
     request: *const message.Message,
     now_ms: u64,
     entropy: *const StartEntropy,
+    out: []u8,
 ) Error!StartResult {
     if (!std.mem.eql(u8, &peer.node_id, &remote_record.node_id))
         return error.InvalidRemoteRecord;
