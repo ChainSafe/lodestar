@@ -1,7 +1,7 @@
 import {EventEmitter} from "node:events";
 import type {TopicValidatorResult} from "@libp2p/gossipsub";
 import type {PeerId} from "@libp2p/interface";
-import {CustodyIndex, RootHex, Slot, Status, ValidatorIndex} from "@lodestar/types";
+import {CustodyIndex, Status} from "@lodestar/types";
 import type {PqTrafficBatch} from "../chain/pq/telemetry/traffic.js";
 import type {WaggleCompletedTelemetry, WaggleIncompleteEvent} from "../chain/pq/telemetry/types.js";
 import {PeerIdStr} from "../util/peerId.js";
@@ -57,14 +57,10 @@ export type NetworkEventData = {
   [NetworkEvent.pqAggregateHeaderValidationResult]: {aggregateKey: string; valid: boolean; reject: boolean};
   [NetworkEvent.pqAggregateCompleted]: {
     aggregateKey: string;
-    topic: string;
-    woofHeaderRoot: RootHex;
-    slot: Slot;
-    aggregatorIndex: ValidatorIndex;
     headerBytes: Uint8Array;
     proofBytes: Uint8Array;
     from: PeerIdStr;
-    telemetry?: WaggleCompletedTelemetry;
+    telemetry?: WaggleCompletedTelemetry & {topic: string};
   };
   [NetworkEvent.pqAggregateIncomplete]: WaggleIncompleteEvent;
   [NetworkEvent.pqAggregateInvalid]: {aggregateKey: string};

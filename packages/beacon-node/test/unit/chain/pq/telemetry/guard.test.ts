@@ -186,21 +186,19 @@ describe("telemetry that fails", () => {
     const waggleAggregate = ssz.pq.SignedPqAggregate.defaultValue();
     const rawNow = captureRawTimePoint();
     const wagglePub = pqTelemetry.waggleAggregatePublication(waggleAggregate, TOPIC);
-    wagglePub.returned({outcome: "accepted", invoked: rawNow, at: rawNow});
-    wagglePub.failedLocal("encode_error");
-    wagglePub.failedNetwork();
-    const waggleAttempt = pqTelemetry.waggleAggregateReceived(
-      {topic: TOPIC, transport: "waggle", woof_header_root: ROOT, slot: 10, aggregator_index: 1},
-      {trackingId: "waggle-track-1", reconstructionReady: rawNow}
-    );
+    wagglePub?.({outcome: "accepted", invoked: rawNow, at: rawNow});
+    const id = {headerRoot: ssz.Root.defaultValue(), slot: 10, aggregatorIndex: 1};
+    const waggleAttempt = pqTelemetry.waggleAggregateReceived(TOPIC, {
+      id,
+      trackingId: "waggle-track-1",
+      reconstructionReady: rawNow,
+    });
     waggleAttempt?.onValidationStart(signed.message, null);
     waggleAttempt?.onValidated(160);
     waggleAttempt?.onPool(InsertOutcome.NewData);
     pqTelemetry.waggleAggregateIncomplete({
       topic: TOPIC,
-      woofHeaderRoot: ROOT,
-      slot: 10,
-      aggregatorIndex: 1,
+      id,
       trackingId: "waggle-track-2",
       terminal: rawNow,
       outcome: "expired",

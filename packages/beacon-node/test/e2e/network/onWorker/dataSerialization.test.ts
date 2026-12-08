@@ -113,14 +113,12 @@ describe("data serialization through worker boundary", () => {
     [NetworkEvent.pqAggregateHeaderValidationResult]: {aggregateKey: ZERO_HASH_HEX, valid: true, reject: false},
     [NetworkEvent.pqAggregateCompleted]: {
       aggregateKey: ZERO_HASH_HEX,
-      topic: "/eth2/00000000/beacon_aggregate_and_proof/ssz_snappy",
-      woofHeaderRoot: ZERO_HASH_HEX,
-      slot: 0,
-      aggregatorIndex: 0,
       headerBytes: bytes,
       proofBytes: bytes,
       from: peer,
       telemetry: {
+        topic: "/eth2/00000000/beacon_aggregate_and_proof/ssz_snappy",
+        id: {headerRoot: bytes, slot: 0, aggregatorIndex: 0},
         trackingId: "waggle-track-1",
         reconstructionReady: {unixNs: 1_000_000n, monoNs: 1_000n},
         progress: {
@@ -132,9 +130,7 @@ describe("data serialization through worker boundary", () => {
     },
     [NetworkEvent.pqAggregateIncomplete]: {
       topic: "/eth2/00000000/beacon_aggregate_and_proof/ssz_snappy",
-      woofHeaderRoot: ZERO_HASH_HEX,
-      slot: 0,
-      aggregatorIndex: 0,
+      id: {headerRoot: bytes, slot: 0, aggregatorIndex: 0},
       trackingId: "waggle-track-2",
       terminal: {unixNs: 2_000_000n, monoNs: 2_000n},
       outcome: "expired",

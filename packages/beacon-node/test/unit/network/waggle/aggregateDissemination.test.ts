@@ -7,7 +7,7 @@ import snappyWasm from "@chainsafe/snappy-wasm";
 import {BitArray} from "@chainsafe/ssz";
 import {createBeaconConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
-import {TOTAL_PROOF_CHUNKS} from "@lodestar/params";
+import {PROOF_CHUNK_INCLUSION_PROOF_DEPTH, TOTAL_PROOF_CHUNKS} from "@lodestar/params";
 import {buildProofChunks} from "@lodestar/state-transition";
 import {pq, ssz} from "@lodestar/types";
 import {WAGGLE_PIECE_MISSING, WaggleCompletedTelemetry} from "../../../../src/chain/pq/telemetry/types.js";
@@ -84,7 +84,6 @@ function createNode(telemetryEnabled = false): Node {
     onCompleted: vi.fn(
       (
         _key: string,
-        _id: pq.AggregateId,
         _headerBytes: Uint8Array,
         proofBytes: Uint8Array,
         _from: string,
@@ -212,8 +211,8 @@ describe("network / waggle / AggregateDissemination", () => {
   });
 
   it("a receiver asks a peer for one chunk at a time and reassembles the proof", () => {
-    const origin = node();
-    const receiver = node();
+    const origin = node(true);
+    const receiver = node(true);
     const [originPeer, receiverPeer] = peers;
     origin.engine.publishLocalAggregate(signedHeader, proof);
 
@@ -251,6 +250,25 @@ describe("network / waggle / AggregateDissemination", () => {
     expect(Buffer.from(receiver.completed[0]).equals(Buffer.from(proof))).toBe(true);
     expect(receiver.callbacks.penalize).not.toHaveBeenCalled();
     expect(decodeMetadata(receiver.engine.getMetadata(objectId, originPeer))).toEqual({have: allChunks, request: []});
+
+    const telemetry = receiver.completedTelemetry[0];
+    expect(telemetry).toBeDefined();
+    expect(telemetry?.id).toEqual(ssz.pq.AggregateId.deserialize(objectId));
+    expect(telemetry?.progress?.headerReady).not.toBeNull();
+    expect(telemetry?.progress?.firstValidPiece).not.toBeNull();
+    const offsets = telemetry?.progress?.pieceOffsetsUs ?? [];
+    expect(offsets).toHaveLength(TOTAL_PROOF_CHUNKS);
+    expect(offsets.every((v) => v < WAGGLE_PIECE_MISSING)).toBe(true);
+    expect(Math.min(...offsets)).toBe(0);
+    const expectedMax = Number(
+      ((telemetry?.reconstructionReady.monoNs ?? 0n) - (telemetry?.progress?.firstValidPiece?.monoNs ?? 0n)) / 1000n
+    );
+    expect(Math.max(...offsets)).toBe(expectedMax);
+
+    // Expiring after completion or origin publish does not emit incomplete
+    vi.advanceTimersByTime(60_000);
+    expect(receiver.incomplete).toHaveLength(0);
+    expect(origin.incomplete).toHaveLength(0);
   });
 
   it("two peers that announced the same chunks are asked for different ones", () => {
@@ -347,39 +365,6 @@ describe("network / waggle / AggregateDissemination", () => {
     expect(receiver.callbacks.penalize).toHaveBeenCalledWith(originPeer.toString(), "invalid_proof_chunk");
   });
 
-  it("reports reconstruction readiness and piece progress on completed receive", () => {
-    const origin = node(true);
-    const receiver = node(true);
-    const [originPeer, receiverPeer] = peers;
-    origin.engine.publishLocalAggregate(signedHeader, proof);
-
-    for (let step = 0; step < TOTAL_PROOF_CHUNKS; step++) {
-      const sent = origin.engine.getPieces(objectId, undefined, receiverPeer) as {pieces: Uint8Array};
-      receiver.engine.onPieces({from: originPeer, objectId, pieces: sent.pieces});
-      receiver.validateHeaders();
-    }
-
-    expect(receiver.completed).toHaveLength(1);
-    const telemetry = receiver.completedTelemetry[0];
-    expect(telemetry).toBeDefined();
-    expect(telemetry?.trackingId).toMatch(/^waggle-track-\d+$/);
-    expect(telemetry?.progress?.headerReady).not.toBeNull();
-    expect(telemetry?.progress?.firstValidPiece).not.toBeNull();
-    const offsets = telemetry?.progress?.pieceOffsetsUs ?? [];
-    expect(offsets).toHaveLength(TOTAL_PROOF_CHUNKS);
-    expect(offsets.every((v) => v < WAGGLE_PIECE_MISSING)).toBe(true);
-    expect(Math.min(...offsets)).toBe(0);
-    const expectedMax = Number(
-      ((telemetry?.reconstructionReady.monoNs ?? 0n) - (telemetry?.progress?.firstValidPiece?.monoNs ?? 0n)) / 1000n
-    );
-    expect(Math.max(...offsets)).toBe(expectedMax);
-
-    // Expiring after completion or origin publish does not emit incomplete
-    vi.advanceTimersByTime(60_000);
-    expect(receiver.incomplete).toHaveLength(0);
-    expect(origin.incomplete).toHaveLength(0);
-  });
-
   it("reports incomplete receive on expiry", () => {
     const origin = node(true);
     const receiver = node(true);
@@ -392,8 +377,7 @@ describe("network / waggle / AggregateDissemination", () => {
     vi.advanceTimersByTime(60_000);
     expect(receiver.incomplete).toHaveLength(1);
     expect(receiver.incomplete[0]).toMatchObject({
-      slot: SLOT,
-      aggregatorIndex: 7,
+      id: {slot: SLOT, aggregatorIndex: 7},
       outcome: "expired",
       reason: "timeout",
       reconstructionReady: null,
@@ -452,7 +436,7 @@ describe("network / waggle / AggregateDissemination", () => {
     );
     const sha256 = (bytes: Uint8Array): Uint8Array => Uint8Array.from(createHash("sha256").update(bytes).digest());
     const layers: Uint8Array[][] = [rawChunks.map(sha256)];
-    for (let depth = 0; depth < 6; depth++) {
+    for (let depth = 0; depth < PROOF_CHUNK_INCLUSION_PROOF_DEPTH; depth++) {
       const prev = layers[depth];
       const next: Uint8Array[] = [];
       for (let i = 0; i < prev.length; i += 2) {
@@ -461,7 +445,7 @@ describe("network / waggle / AggregateDissemination", () => {
       layers.push(next);
     }
     const badHeader = ssz.pq.SignedAggregateHeader.clone(signedHeader);
-    badHeader.message.proofChunksRoot = layers[6][0];
+    badHeader.message.proofChunksRoot = layers[PROOF_CHUNK_INCLUSION_PROOF_DEPTH][0];
     const badObjectId = ssz.pq.AggregateId.serialize({
       slot: SLOT,
       aggregatorIndex: 7,
@@ -470,7 +454,10 @@ describe("network / waggle / AggregateDissemination", () => {
 
     const encoder = new snappyWasm.Encoder();
     for (let index = 0; index < TOTAL_PROOF_CHUNKS; index++) {
-      const chunkInclusionProof = Array.from({length: 6}, (_, depth) => layers[depth][(index >> depth) ^ 1]);
+      const chunkInclusionProof = Array.from(
+        {length: PROOF_CHUNK_INCLUSION_PROOF_DEPTH},
+        (_, depth) => layers[depth][(index >> depth) ^ 1]
+      );
       const pieceBytes = ssz.pq.AggregatePiece.serialize({
         signedHeader: index === 0 ? [badHeader] : [],
         chunk: {index, chunk: rawChunks[index], chunkInclusionProof},
@@ -484,8 +471,7 @@ describe("network / waggle / AggregateDissemination", () => {
     expect(receiver.completed).toHaveLength(0);
     expect(receiver.incomplete).toHaveLength(1);
     expect(receiver.incomplete[0]).toMatchObject({
-      slot: SLOT,
-      aggregatorIndex: 7,
+      id: {slot: SLOT, aggregatorIndex: 7},
       outcome: "failed",
       reason: "assembly_error",
     });

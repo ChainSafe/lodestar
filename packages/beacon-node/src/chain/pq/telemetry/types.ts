@@ -1,3 +1,5 @@
+import type {pq} from "@lodestar/types";
+
 /**
  * The records of the `pq.*` measurement events, in the normalized form of the contract:
  * https://github.com/ethDreamer/pq-measurement-spec/blob/2644078e0afb5e9f3d5de3f77cbd3767ea3882a4/spec/pq.md
@@ -192,6 +194,7 @@ export type WaggleProgressRaw = {
 };
 
 export type WaggleCompletedTelemetry = {
+  id: pq.AggregateId;
   trackingId: string;
   reconstructionReady: RawTimePoint;
   progress?: WaggleProgressRaw;
@@ -202,9 +205,7 @@ export type WaggleIncompleteReason = "assembly_error" | "invalid" | "timeout" | 
 
 export type WaggleIncompleteEvent = {
   topic: string;
-  woofHeaderRoot: string;
-  slot: number;
-  aggregatorIndex: number;
+  id: pq.AggregateId;
   trackingId: string;
   terminal: RawTimePoint;
   outcome: WaggleIncompleteOutcome;
@@ -218,11 +219,7 @@ export type WagglePublishResult =
   | {outcome: "no_topic"; at: RawTimePoint};
 
 /** Told of one waggle aggregate publish, from handoff to native admission or refusal */
-export interface WagglePublishObserver {
-  returned(result: WagglePublishResult): void;
-  failedLocal(reason: "encode_error"): void;
-  failedNetwork(): void;
-}
+export type WagglePublishObserver = (result: WagglePublishResult | "encode_error" | "network_error") => void;
 
 /** One observer of several, or none of none */
 export function joinPublishObservers(...observers: (PqPublishObserver | undefined)[]): PqPublishObserver | undefined {

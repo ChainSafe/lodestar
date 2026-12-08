@@ -221,7 +221,7 @@ export class NetworkCore implements INetworkCore {
       clock,
       events,
       reportPeer: (peer, action, actionName) => peerRpcScores.applyAction(peerIdFromString(peer), action, actionName),
-      telemetryEnabled: opts.pqWaggleTelemetry,
+      telemetryEnabled: opts.pqAggregateTraffic,
     });
 
     // Note: should not be necessary, already called in createNodeJsLibp2p()

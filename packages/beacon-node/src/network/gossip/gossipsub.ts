@@ -100,7 +100,7 @@ export type Eth2GossipsubOpts = {
    * or ENR strings (e.g., "enr:-IS4QHCYrYZbAKWCBRlAy5zzaDZXJBGkcnh4MHcBFZntXNFrdvJjX04jRzjzCBOo...")
    */
   directPeers?: string[];
-  /** Count the copies of pq aggregates received and sent, for `NetworkEvent.pqAggregateTraffic` */
+  /** Collect pq aggregate telemetry on the network thread: gossipsub copy counts and waggle receive tracking */
   pqAggregateTraffic?: boolean;
 };
 

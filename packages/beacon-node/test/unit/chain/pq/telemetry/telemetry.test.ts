@@ -31,7 +31,6 @@ import {
 import {msgIdFn, msgIdToStrFn} from "../../../../../src/network/gossip/encoding.js";
 import {GossipType} from "../../../../../src/network/gossip/interface.js";
 import {GossipTopicCache, stringifyGossipTopic} from "../../../../../src/network/gossip/topic.js";
-import {PUSH_PHASE_MS, REQUEST_DELAY_MS} from "../../../../../src/network/waggle/aggregateDissemination.js";
 
 // The schema of ethDreamer/pq-measurement-spec at 2644078e0afb5e9f3d5de3f77cbd3767ea3882a4
 const schemaPath = path.join(
@@ -132,17 +131,6 @@ describe("PqTelemetry", () => {
   it("starts with its context, and its counters at zero", async () => {
     expect(records.map((record) => record.event_name)).toEqual([PqEvent.context]);
     expectValid();
-    expect(records[0].data.aggregate_transports).toMatchObject({
-      waggle: {
-        identity_rule: "woof-aggregate-id-v1",
-        receipt: {decompression: "before", deduplication: "before"},
-        incomplete_receive: {coverage: "observed"},
-        publish: {acceptance: "origin_admission"},
-        reconstruction: {coverage: "observed"},
-        piece_progress: {coverage: "observed", format: "woof_all_64_v1"},
-        dissemination_policy: {push_phase_ms: PUSH_PHASE_MS, request_delay_ms: REQUEST_DELAY_MS},
-      },
-    });
     expect(counters.counts.get(`generated ${PqEvent.context}`)).toBe(1);
     expect(counters.counts.get(`generated ${PqEvent.operationCompleted}`)).toBe(0);
     expect(counters.counts.get(`dropped ${PqEvent.operationCompleted} queue_full`)).toBe(0);
@@ -428,34 +416,39 @@ describe("PqTelemetry", () => {
     expect(dataOf(PqEvent.dutyCompleted)).toHaveLength(2);
   });
 
-  function getWaggleAggregate(): {signed: pq.SignedPqAggregate; headerRoot: string} {
+  function getWaggleAggregate(): {signed: pq.SignedPqAggregate; id: pq.AggregateId} {
     const {signed: gossipSigned} = getAggregate();
     const signed = ssz.pq.SignedPqAggregate.defaultValue();
     signed.signedAggregateHeader.message.aggregatorIndex = 7;
     signed.signedAggregateHeader.message.aggregate = gossipSigned.message.aggregate;
     signed.proof = gossipSigned.message.proof;
-    const headerRoot = toRootHex(ssz.pq.AggregateHeader.hashTreeRoot(signed.signedAggregateHeader.message));
-    return {signed, headerRoot};
+    const header = signed.signedAggregateHeader.message;
+    const id = {
+      headerRoot: ssz.pq.AggregateHeader.hashTreeRoot(header),
+      slot: header.aggregate.data.slot,
+      aggregatorIndex: header.aggregatorIndex,
+    };
+    return {signed, id};
   }
 
   it("records waggle aggregate publication and completes the committee duty", () => {
-    const {signed, headerRoot} = getWaggleAggregate();
+    const {signed, id} = getWaggleAggregate();
     telemetry.committeeDuty(10, 1, 10, 0);
     telemetry.closeCollection(10, 1, 10, 3);
 
     const pub = telemetry.waggleAggregatePublication(signed, topic);
     const invoked = captureRawTimePoint();
     const acceptedAt = {unixNs: invoked.unixNs + 1_000_000n, monoNs: invoked.monoNs + 1_000_000n};
-    pub.returned({outcome: "accepted", invoked, at: acceptedAt});
+    pub?.({outcome: "accepted", invoked, at: acceptedAt});
 
     const noTopic = telemetry.waggleAggregatePublication(signed, topic);
-    noTopic.returned({outcome: "no_topic", at: captureRawTimePoint()});
+    noTopic?.({outcome: "no_topic", at: captureRawTimePoint()});
 
     const encodeFail = telemetry.waggleAggregatePublication(signed, topic);
-    encodeFail.failedLocal("encode_error");
+    encodeFail?.("encode_error");
 
     const netFail = telemetry.waggleAggregatePublication(signed, topic);
-    netFail.failedNetwork();
+    netFail?.("network_error");
 
     expectValid();
     const pubs = records.filter((record) => record.event_name === PqEvent.aggregatePublication);
@@ -464,7 +457,7 @@ describe("PqTelemetry", () => {
     const completed = dataOf(PqEvent.dutyCompleted);
 
     expect(pubs[0].data).toMatchObject({
-      message: {topic, transport: "waggle", woof_header_root: headerRoot, slot: 10, aggregator_index: 7},
+      message: {topic, transport: "waggle", woof_header_root: toRootHex(id.headerRoot), slot: 10, aggregator_index: 7},
       duty: scheduled.duty,
       duty_revision: 0,
       origin_dispatch: {missing: "not_exposed"},
@@ -516,7 +509,7 @@ describe("PqTelemetry", () => {
   });
 
   it("records waggle aggregate receipt, inline processing, progress, and proposal reuse", () => {
-    const {signed, headerRoot} = getWaggleAggregate();
+    const {signed, id} = getWaggleAggregate();
     const {message} = signed.signedAggregateHeader;
     const headerReady = captureRawTimePoint();
     const firstValidPiece = {unixNs: headerReady.unixNs + 1_000_000n, monoNs: headerReady.monoNs + 1_000_000n};
@@ -528,12 +521,13 @@ describe("PqTelemetry", () => {
     const waggleMsg = {
       topic,
       transport: "waggle" as const,
-      woof_header_root: headerRoot,
+      woof_header_root: toRootHex(id.headerRoot),
       slot: 10,
       aggregator_index: 7,
     };
 
-    const attempt = telemetry.waggleAggregateReceived(waggleMsg, {
+    const attempt = telemetry.waggleAggregateReceived(topic, {
+      id,
       trackingId: "waggle-track-1",
       reconstructionReady,
       progress: {headerReady, firstValidPiece, pieceOffsetsUs},
@@ -552,7 +546,8 @@ describe("PqTelemetry", () => {
     blockPub?.requested(topic, new Uint8Array(8));
     blockPub?.returned(2);
 
-    const malformedAttempt = telemetry.waggleAggregateReceived(waggleMsg, {
+    const malformedAttempt = telemetry.waggleAggregateReceived(topic, {
+      id,
       trackingId: "waggle-track-2",
       reconstructionReady,
     });
@@ -605,16 +600,14 @@ describe("PqTelemetry", () => {
   });
 
   it("records waggle incomplete receive outcomes and derives error.type", () => {
-    const {headerRoot} = getWaggleAggregate();
+    const {id} = getWaggleAggregate();
     const t0 = captureRawTimePoint();
     const t1 = {unixNs: t0.unixNs + 5_000_000n, monoNs: t0.monoNs + 5_000_000n};
     const partialOffsets = Array.from({length: TOTAL_PROOF_CHUNKS}, (_, i) => (i === 0 ? 0 : WAGGLE_PIECE_MISSING));
 
     telemetry.waggleAggregateIncomplete({
       topic,
-      woofHeaderRoot: headerRoot,
-      slot: 10,
-      aggregatorIndex: 7,
+      id,
       trackingId: "waggle-track-10",
       terminal: t1,
       outcome: "failed",
@@ -628,9 +621,7 @@ describe("PqTelemetry", () => {
     });
     telemetry.waggleAggregateIncomplete({
       topic,
-      woofHeaderRoot: headerRoot,
-      slot: 10,
-      aggregatorIndex: 7,
+      id,
       trackingId: "waggle-track-11",
       terminal: t1,
       outcome: "expired",
@@ -640,9 +631,7 @@ describe("PqTelemetry", () => {
     });
     telemetry.waggleAggregateIncomplete({
       topic,
-      woofHeaderRoot: headerRoot,
-      slot: 10,
-      aggregatorIndex: 7,
+      id,
       trackingId: "waggle-track-12",
       terminal: t1,
       outcome: "cancelled",

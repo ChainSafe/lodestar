@@ -1,5 +1,4 @@
 import {createHash} from "node:crypto";
-import {TOTAL_PROOF_CHUNKS} from "@lodestar/params";
 import {pq, ssz} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
 import {AttestationErrorCode, GossipAction, GossipActionError} from "../../errors/index.js";
@@ -18,7 +17,7 @@ import {
   Reason,
   RecordData,
   Ref,
-  WaggleProgressRaw,
+  TimePoint,
 } from "./types.js";
 
 const MESSAGE_DOMAIN_VALID_SNAPPY = Buffer.from("01000000", "hex");
@@ -76,19 +75,10 @@ export function getAggregateMetadata(
   };
 }
 
-export function formatWaggleProgress(telemetry: PqTelemetry, progress: WaggleProgressRaw): RecordData | undefined {
-  if (progress.pieceOffsetsUs.length !== TOTAL_PROOF_CHUNKS) return undefined;
-  return {
-    format: "woof_all_64_v1",
-    header_ready: progress.headerReady ? telemetry.toTimePoint(progress.headerReady) : NOT_REACHED,
-    first_valid_piece: progress.firstValidPiece ? telemetry.toTimePoint(progress.firstValidPiece) : NOT_REACHED,
-    piece_offsets_us: progress.pieceOffsetsUs,
-  };
-}
-
-export type PqAggregateAttemptOpts = {
-  inline?: boolean;
-  receiptFields?: RecordData;
+type WaggleReceipt = {
+  tracking: Ref;
+  reconstruction_ready: TimePoint;
+  waggle_progress?: RecordData;
 };
 
 /**
@@ -97,7 +87,6 @@ export type PqAggregateAttemptOpts = {
  */
 export class PqAggregateAttempt {
   private readonly attempt: Ref;
-  private readonly inline: boolean;
   private queued: Point = NOT_REACHED;
   private started: Point = NOT_REACHED;
   private finished: Point = NOT_REACHED;
@@ -111,16 +100,11 @@ export class PqAggregateAttempt {
   constructor(
     private readonly telemetry: PqTelemetry,
     private readonly message: AggregateMessage,
-    opts: PqAggregateAttemptOpts = {}
+    waggleReceipt?: WaggleReceipt
   ) {
-    this.inline = opts.inline ?? false;
     this.attempt = telemetry.newRef("aggregate");
     const received = telemetry.now();
-    telemetry.emit(
-      PqEvent.aggregateReceived,
-      {message, attempt: this.attempt, received, ...opts.receiptFields},
-      received
-    );
+    telemetry.emit(PqEvent.aggregateReceived, {message, attempt: this.attempt, received, ...waggleReceipt}, received);
   }
 
   onQueued(): void {
@@ -211,8 +195,9 @@ export class PqAggregateAttempt {
     this.ended = true;
     const closed = this.telemetry.now();
     // Only the queue hook can have failed to see a gossipsub submission; waggle runs inline with no queue
-    const submitted = this.inline ? NOT_APPLICABLE : this.queued === NOT_REACHED ? NOT_EXPOSED : this.queued;
-    const admission = this.inline
+    const inline = this.message.transport === "waggle";
+    const submitted = inline ? NOT_APPLICABLE : this.queued === NOT_REACHED ? NOT_EXPOSED : this.queued;
+    const admission = inline
       ? ADMISSION_NOT_APPLICABLE
       : submitted === NOT_EXPOSED
         ? ADMISSION_UNKNOWN

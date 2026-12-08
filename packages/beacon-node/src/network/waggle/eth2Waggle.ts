@@ -3,14 +3,20 @@ import {BeaconConfig, ForkBoundary} from "@lodestar/config";
 import {AGGREGATORS_PER_COMMITTEE, ForkName, MAX_COMMITTEES_PER_SLOT_PQ, TOTAL_PROOF_CHUNKS} from "@lodestar/params";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
-import {Logger, toRootHex} from "@lodestar/utils";
+import {Logger} from "@lodestar/utils";
 import {Waggle, waggle} from "@lodestar/waggle";
 import {WagglePublishResult, captureRawTimePoint} from "../../chain/pq/telemetry/types.js";
 import {IClock} from "../../util/clock.js";
 import {NetworkEvent, NetworkEventBus} from "../events.js";
 import {Libp2p} from "../interface.js";
 import {PeerAction} from "../peers/score/interface.js";
-import {AggregateDissemination, AggregateKey, PUSH_PEERS, maxPieceLength} from "./aggregateDissemination.js";
+import {
+  AggregateDissemination,
+  AggregateDisseminationCallbacks,
+  AggregateKey,
+  PUSH_PEERS,
+  maxPieceLength,
+} from "./aggregateDissemination.js";
 
 const WAGGLE_TOPIC_TYPE = "beacon_aggregate_and_proof";
 const WAGGLE_FRAME_HEADROOM = 1024;
@@ -122,51 +128,42 @@ export class Eth2Waggle {
       return;
     }
 
-    const engine = new AggregateDissemination(
-      this.config,
-      this.clock,
-      this.logger,
-      {
-        validateHeader: (key, headerBytes, from) => {
-          this.engineByAggregate.set(key, engine);
-          this.events.emit(NetworkEvent.pqAggregateHeaderToValidate, {aggregateKey: key, headerBytes, from});
-        },
-        onCompleted: (key, id, headerBytes, proofBytes, from, telemetry) => {
-          this.events.emit(NetworkEvent.pqAggregateCompleted, {
-            aggregateKey: key,
-            topic,
-            woofHeaderRoot: toRootHex(id.headerRoot),
-            slot: id.slot,
-            aggregatorIndex: id.aggregatorIndex,
-            headerBytes,
-            proofBytes,
-            from,
-            telemetry,
-          });
-        },
-        onIncomplete: (event) => {
-          this.events.emit(NetworkEvent.pqAggregateIncomplete, {topic, ...event});
-        },
-        push: (objectId) => {
-          this.push(topic, objectId).catch((e) => {
-            this.logger.debug("Error pushing aggregate pieces", {topic}, e as Error);
-          });
-        },
-        advertise: (objectId) => {
-          this.waggle.advertise(topic, objectId).catch((e) => {
-            this.logger.debug("Error advertising aggregate", {topic}, e as Error);
-          });
-        },
-        forget: (objectId) => {
-          this.waggle.forget(topic, objectId);
-        },
-        penalize: (peer, reason) => {
-          this.logger.debug("Penalizing waggle peer", {peer, reason});
-          this.reportPeer(peer, PeerAction.MidToleranceError, reason);
-        },
+    const callbacks: AggregateDisseminationCallbacks = {
+      validateHeader: (key, headerBytes, from) => {
+        this.engineByAggregate.set(key, engine);
+        this.events.emit(NetworkEvent.pqAggregateHeaderToValidate, {aggregateKey: key, headerBytes, from});
       },
-      this.telemetryEnabled
-    );
+      onCompleted: (key, headerBytes, proofBytes, from, telemetry) => {
+        this.events.emit(NetworkEvent.pqAggregateCompleted, {
+          aggregateKey: key,
+          headerBytes,
+          proofBytes,
+          from,
+          telemetry: telemetry && {...telemetry, topic},
+        });
+      },
+      onIncomplete: (event) => {
+        this.events.emit(NetworkEvent.pqAggregateIncomplete, {topic, ...event});
+      },
+      push: (objectId) => {
+        this.push(topic, objectId).catch((e) => {
+          this.logger.debug("Error pushing aggregate pieces", {topic}, e as Error);
+        });
+      },
+      advertise: (objectId) => {
+        this.waggle.advertise(topic, objectId).catch((e) => {
+          this.logger.debug("Error advertising aggregate", {topic}, e as Error);
+        });
+      },
+      forget: (objectId) => {
+        this.waggle.forget(topic, objectId);
+      },
+      penalize: (peer, reason) => {
+        this.logger.debug("Penalizing waggle peer", {peer, reason});
+        this.reportPeer(peer, PeerAction.MidToleranceError, reason);
+      },
+    };
+    const engine = new AggregateDissemination(this.config, this.clock, this.logger, callbacks, this.telemetryEnabled);
 
     this.engines.set(topic, engine);
     engine.start();

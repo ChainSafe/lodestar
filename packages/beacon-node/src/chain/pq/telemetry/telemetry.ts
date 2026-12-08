@@ -5,7 +5,7 @@ import {computeTimeAtSlot} from "@lodestar/state-transition";
 import {CommitteeIndex, RootHex, Slot, pq, ssz} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
 import {PUSH_PHASE_MS, REQUEST_DELAY_MS} from "../../../network/waggle/aggregateDissemination.js";
-import {PqAggregateAttempt, formatWaggleProgress, getAggregateMetadata, getGossipId} from "./aggregate.js";
+import {PqAggregateAttempt, getAggregateMetadata, getGossipId} from "./aggregate.js";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
 import {TelemetrySession} from "./session.js";
 import {PqTrafficBatch, TRAFFIC_BUCKETS, TRAFFIC_BUCKET_NS} from "./traffic.js";
@@ -19,7 +19,6 @@ import {
   PqEvent,
   PqPublishObserver,
   PublicationResult,
-  RawTimePoint,
   ReadyKind,
   Reason,
   RecordData,
@@ -29,6 +28,7 @@ import {
   WaggleAggregateMessage,
   WaggleCompletedTelemetry,
   WaggleIncompleteEvent,
+  WaggleProgressRaw,
   WagglePublishObserver,
   Workload,
 } from "./types.js";
@@ -237,10 +237,6 @@ export class PqTelemetry {
     return this.session.timeAt(hrtimeNs);
   }
 
-  toTimePoint(raw: RawTimePoint): TimePoint {
-    return this.session.toTimePoint(raw);
-  }
-
   guard<T>(hook: string, fn: () => T): T | undefined {
     return this.session.guard(hook, fn);
   }
@@ -410,7 +406,6 @@ export class PqTelemetry {
         message,
         data.length,
         invoked,
-        NOT_EXPOSED,
         result,
         fields
       );
@@ -441,77 +436,51 @@ export class PqTelemetry {
    * For the publish of a waggle/WOOF aggregate: captures handoff on the main thread, records
    * native admission or local refusal, and ends the committee aggregator duty if it is this node's.
    */
-  waggleAggregatePublication(signedPqAggregate: pq.SignedPqAggregate, topic: string): WagglePublishObserver {
-    const observer = this.guard("pq.waggleAggregatePublication", () =>
-      this.observeWaggleAggregatePublication(signedPqAggregate, topic)
-    );
-    return {
-      returned: (result) => {
-        this.guard("pq.waggleAggregatePublication", () => observer?.returned(result));
-      },
-      failedLocal: (reason) => {
-        this.guard("pq.waggleAggregatePublication", () => observer?.failedLocal(reason));
-      },
-      failedNetwork: () => {
-        this.guard("pq.waggleAggregatePublication", () => observer?.failedNetwork());
-      },
-    };
-  }
-
-  private observeWaggleAggregatePublication(
+  waggleAggregatePublication(
     signedPqAggregate: pq.SignedPqAggregate,
     topic: string
-  ): WagglePublishObserver {
-    const handoff = this.now();
-    const publication = this.newRef("publication");
-    const {signedAggregateHeader, proof} = signedPqAggregate;
-    const {message: header} = signedAggregateHeader;
-    const message: WaggleAggregateMessage = {
-      topic,
-      transport: "waggle",
-      woof_header_root: toRootHex(ssz.pq.AggregateHeader.hashTreeRoot(header)),
-      slot: header.aggregate.data.slot,
-      aggregator_index: header.aggregatorIndex,
-    };
+  ): WagglePublishObserver | undefined {
+    const hook = "pq.waggleAggregatePublication";
+    return this.guard(hook, () => {
+      const handoff = this.now();
+      const publication = this.newRef("publication");
+      const {
+        signedAggregateHeader: {message: header},
+        proof,
+      } = signedPqAggregate;
+      const message = waggleMessage(topic, {
+        headerRoot: ssz.pq.AggregateHeader.hashTreeRoot(header),
+        slot: header.aggregate.data.slot,
+        aggregatorIndex: header.aggregatorIndex,
+      });
 
-    let ended = false;
-    const end = (
-      invoked: TimePoint | typeof NOT_REACHED | typeof NOT_EXPOSED,
-      originDispatch: typeof NOT_REACHED | typeof NOT_EXPOSED,
-      result: Extract<PublicationResult, {at: TimePoint}>
-    ): void => {
-      if (ended) return;
-      ended = true;
-      this.finishAggregatePublication(
-        publication,
-        message,
-        {aggregate: header.aggregate, proof},
-        null,
-        invoked,
-        originDispatch,
-        result,
-        {handoff}
-      );
-    };
-
-    return {
-      returned: (result) => {
-        if (result.outcome === "accepted") {
-          const invoked = this.toTimePoint(result.invoked);
-          const at = this.toTimePoint(result.at);
-          end(invoked, NOT_EXPOSED, {outcome: "accepted", stage: "network", at, reason: "none"});
-        } else {
-          const at = this.toTimePoint(result.at);
-          end(NOT_REACHED, NOT_REACHED, {outcome: "failed", stage: "local", at, reason: "no_topic"});
-        }
-      },
-      failedLocal: (reason) => {
-        end(NOT_REACHED, NOT_REACHED, {outcome: "failed", stage: "local", at: this.now(), reason});
-      },
-      failedNetwork: () => {
-        end(NOT_EXPOSED, NOT_EXPOSED, {outcome: "failed", stage: "network", at: this.now(), reason: "other"});
-      },
-    };
+      return (outcome) => {
+        this.guard(hook, () => {
+          let invoked: TimePoint | typeof NOT_REACHED | typeof NOT_EXPOSED = NOT_REACHED;
+          let result: Extract<PublicationResult, {at: TimePoint}>;
+          if (outcome === "network_error") {
+            invoked = NOT_EXPOSED;
+            result = {outcome: "failed", stage: "network", at: this.now(), reason: "other"};
+          } else if (outcome === "encode_error") {
+            result = {outcome: "failed", stage: "local", at: this.now(), reason: outcome};
+          } else if (outcome.outcome === "accepted") {
+            invoked = this.session.toTimePoint(outcome.invoked);
+            result = {outcome: "accepted", stage: "network", at: this.session.toTimePoint(outcome.at), reason: "none"};
+          } else {
+            result = {outcome: "failed", stage: "local", at: this.session.toTimePoint(outcome.at), reason: "no_topic"};
+          }
+          this.finishAggregatePublication(
+            publication,
+            message,
+            {aggregate: header.aggregate, proof},
+            null,
+            invoked,
+            result,
+            {handoff}
+          );
+        });
+      };
+    });
   }
 
   private finishAggregatePublication(
@@ -520,7 +489,6 @@ export class PqTelemetry {
     aggregateAndProof: Pick<pq.AggregateAndProof, "aggregate" | "proof">,
     sszBytes: number | null,
     invoked: TimePoint | typeof NOT_REACHED | typeof NOT_EXPOSED,
-    originDispatch: typeof NOT_REACHED | typeof NOT_EXPOSED,
     result: Extract<PublicationResult, {at: TimePoint}>,
     fields: RecordData
   ): void {
@@ -536,7 +504,7 @@ export class PqTelemetry {
         message,
         publication,
         invoked,
-        origin_dispatch: originDispatch,
+        origin_dispatch: invoked === NOT_REACHED ? NOT_REACHED : NOT_EXPOSED,
         result,
         ...dutyRef,
         ...fields,
@@ -558,51 +526,50 @@ export class PqTelemetry {
   }
 
   /** A completed waggle aggregate delivered to the main thread after proof reassembly */
-  waggleAggregateReceived(
-    message: WaggleAggregateMessage,
-    telemetry?: WaggleCompletedTelemetry
-  ): PqAggregateAttempt | undefined {
-    return this.guard("pq.waggleAggregateReceived", () => {
-      const tracking = telemetry ? this.ref(telemetry.trackingId) : this.newRef("waggle-track");
-      const reconstructionReady = telemetry ? this.toTimePoint(telemetry.reconstructionReady) : NOT_EXPOSED;
-      const progress = telemetry?.progress ? formatWaggleProgress(this, telemetry.progress) : undefined;
-      return new PqAggregateAttempt(this, message, {
-        inline: true,
-        receiptFields: {
-          tracking,
-          reconstruction_ready: reconstructionReady,
-          ...(progress ? {waggle_progress: progress} : {}),
-        },
-      });
-    });
+  waggleAggregateReceived(topic: string, telemetry: WaggleCompletedTelemetry): PqAggregateAttempt | undefined {
+    return this.guard(
+      "pq.waggleAggregateReceived",
+      () =>
+        new PqAggregateAttempt(this, waggleMessage(topic, telemetry.id), {
+          tracking: this.ref(telemetry.trackingId),
+          reconstruction_ready: this.session.toTimePoint(telemetry.reconstructionReady),
+          ...this.waggleProgressFields(telemetry.progress),
+        })
+    );
   }
 
   /** A waggle tracker that ended before complete application delivery */
   waggleAggregateIncomplete(event: WaggleIncompleteEvent): void {
     this.guard("pq.waggleAggregateIncomplete", () => {
-      const terminal = this.toTimePoint(event.terminal);
-      const progress = event.progress ? formatWaggleProgress(this, event.progress) : undefined;
-      const message: WaggleAggregateMessage = {
-        topic: event.topic,
-        transport: "waggle",
-        woof_header_root: event.woofHeaderRoot,
-        slot: event.slot,
-        aggregator_index: event.aggregatorIndex,
-      };
+      const terminal = this.session.toTimePoint(event.terminal);
       this.emit(
         PqEvent.aggregateReceiveIncomplete,
         {
-          message,
+          message: waggleMessage(event.topic, event.id),
           tracking: this.ref(event.trackingId),
           terminal,
           outcome: event.outcome,
           reason: event.reason,
-          reconstruction_ready: event.reconstructionReady ? this.toTimePoint(event.reconstructionReady) : NOT_REACHED,
-          ...(progress ? {waggle_progress: progress} : {}),
+          reconstruction_ready: event.reconstructionReady
+            ? this.session.toTimePoint(event.reconstructionReady)
+            : NOT_REACHED,
+          ...this.waggleProgressFields(event.progress),
         },
         terminal
       );
     });
+  }
+
+  private waggleProgressFields(progress?: WaggleProgressRaw): {waggle_progress?: RecordData} {
+    if (!progress) return {};
+    return {
+      waggle_progress: {
+        format: "woof_all_64_v1",
+        header_ready: progress.headerReady ? this.session.toTimePoint(progress.headerReady) : NOT_REACHED,
+        first_valid_piece: progress.firstValidPiece ? this.session.toTimePoint(progress.firstValidPiece) : NOT_REACHED,
+        piece_offsets_us: progress.pieceOffsetsUs,
+      },
+    };
   }
 
   /** An aggregate from gossip, as the network hands it over. `data` is its uncompressed message. */
@@ -878,6 +845,16 @@ export class PqMergePlan {
         }))
     );
   }
+}
+
+function waggleMessage(topic: string, id: pq.AggregateId): WaggleAggregateMessage {
+  return {
+    topic,
+    transport: "waggle",
+    woof_header_root: toRootHex(id.headerRoot),
+    slot: id.slot,
+    aggregator_index: id.aggregatorIndex,
+  };
 }
 
 function committeeDutyId(slot: Slot, committeeIndex: CommitteeIndex): string {
