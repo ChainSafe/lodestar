@@ -340,10 +340,7 @@ pub const Discovery = struct {
         }
         var consumption: d.Engine.Event.Consumption = .{};
         if (self.lookup) |*lookup| {
-            consumption = lookup.onEvent(&self.transport.engine, &progress.event, progress.now_ms) catch |err| {
-                result.failure = result.failure orelse .{ .cause = err, .stage = .coordinator };
-                return;
-            };
+            consumption = lookup.onEvent(&self.transport.engine, &progress.event, progress.now_ms);
             if (consumption.consumed) self.refill_due_ms = progress.now_ms;
         }
         if (!consumption.consumed) consumption = self.maintenance.onEvent(&self.transport.engine, &progress.event, progress.now_ms);
