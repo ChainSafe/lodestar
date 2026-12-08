@@ -216,12 +216,13 @@ describe("PqTelemetry", () => {
     return records.filter((record) => record.event_name === event).map((record) => record.data);
   }
 
-  it("records an aggregate from gossip, from its receipt to the pool", () => {
+  it("records an aggregate from gossip, from its receipt to the pool", async () => {
     const {signed, bytes} = getAggregate();
     telemetry.aggregateReceived(topic, gossipId, bytes);
     const attempt = telemetry.aggregateAttempt(bytes);
     attempt?.onQueued();
     attempt?.onValidationStart(signed, bytes.length);
+    await expect(attempt?.timeProofVerify(async () => true)).resolves.toBe(true);
     attempt?.onValidated(10);
     expect(dataOf(PqEvent.aggregateProcessed)).toHaveLength(0);
     attempt?.onPool(InsertOutcome.Aggregated);
@@ -253,6 +254,8 @@ describe("PqTelemetry", () => {
       sizes: {ssz_bytes: bytes.length, compressed_payload_bytes: {missing: "not_exposed"}, proof_bytes: 1234},
     });
     expect(processed.pool_reason).toBeUndefined();
+    expect(processed.proof_verify_ns).toMatch(/^[1-9][0-9]*$/);
+    expect(processed.proof_verify_scope).toBe("caller");
     expect(processed.closed).toMatchObject({cause: "resolved"});
     for (const point of ["submitted", "started", "finished", "usable"]) {
       expect(processed[point], point).toHaveProperty("mono_ns");
@@ -311,6 +314,8 @@ describe("PqTelemetry", () => {
         usable: {missing: "not_reached"},
         vote: {committee: {missing: "not_exposed"}},
       });
+      expect(processed[i].data.proof_verify_ns, outcome).toBeUndefined();
+      expect(processed[i].data.proof_verify_scope, outcome).toBeUndefined();
       expect(getErrorType(processed[i]), outcome).toBe(errorType);
     }
     expect(processed[3].data).toMatchObject({
@@ -332,6 +337,39 @@ describe("PqTelemetry", () => {
       pool_reason: "already_covered",
       usable: {missing: "not_applicable"},
     });
+  });
+
+  it("times the check of a proof that fails or throws, and gives what the check gave", async () => {
+    const verifierError = Error("verifier failed");
+    const checks: [() => Promise<boolean>, unknown][] = [
+      [async () => false, new AttestationError(GossipAction.REJECT, {code: AttestationErrorCode.INVALID_SIGNATURE})],
+      [
+        async () => {
+          throw verifierError;
+        },
+        verifierError,
+      ],
+    ];
+    for (const [verify, refusal] of checks) {
+      const {signed, bytes} = getAggregate();
+      telemetry.aggregateReceived(topic, gossipId, bytes);
+      const attempt = telemetry.aggregateAttempt(bytes);
+      attempt?.onValidationStart(signed, bytes.length);
+      if (refusal === verifierError) {
+        await expect(attempt?.timeProofVerify(verify)).rejects.toBe(verifierError);
+      } else {
+        await expect(attempt?.timeProofVerify(verify)).resolves.toBe(false);
+      }
+      attempt?.onRefused(refusal);
+    }
+
+    expectValid();
+    const processed = dataOf(PqEvent.aggregateProcessed);
+    expect(processed.map(({outcome}) => outcome)).toEqual(["rejected", "error"]);
+    for (const data of processed) {
+      expect(data.proof_verify_ns, String(data.outcome)).toMatch(/^[1-9][0-9]*$/);
+      expect(data.proof_verify_scope, String(data.outcome)).toBe("caller");
+    }
   });
 
   it("ends the duty of an aggregator with the publish of its aggregate", () => {
