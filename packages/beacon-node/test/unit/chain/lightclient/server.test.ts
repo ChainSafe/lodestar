@@ -29,6 +29,7 @@ import {
   BlockLightClientCache,
   LightClientServer,
   blockToLightClientHeader,
+  extractAnchorData,
 } from "../../../../src/chain/lightClient/index.js";
 import {getSyncCommitteesWitness} from "../../../../src/chain/lightClient/proofs.js";
 import {IBeaconDb} from "../../../../src/db/index.js";
@@ -330,7 +331,7 @@ describe("LightClientServer.updateHead", () => {
       checkpointHeader: {get: vi.fn(async () => null), put: vi.fn(async () => undefined)},
     } as unknown as IBeaconDb;
     const server = new LightClientServer(
-      {},
+      {maxCachedSyncPeriods: 4},
       {
         config,
         db,
@@ -976,7 +977,7 @@ function siblingSigningBlocks(parent: BlockLightClientCache, slot: number): Bloc
 async function initAnchorAt(server: LightClientServer, slot: number): Promise<Uint8Array> {
   const header = createBlockData(slot).attestedHeader;
   const root = ssz.phase0.BeaconBlockHeader.hashTreeRoot(header.beacon);
-  await server.initAnchor(root, header, createStubState());
+  await server.initAnchor(root, header, extractAnchorData(createStubState()));
   return root;
 }
 

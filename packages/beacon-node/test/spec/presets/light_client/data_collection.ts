@@ -25,7 +25,11 @@ import {
 } from "@lodestar/types";
 import {fromHex, toRootHex} from "@lodestar/utils";
 import {createGenesisBlock} from "../../../../src/chain/initState.js";
-import {LightClientServer, blockToLightClientHeader} from "../../../../src/chain/lightClient/index.js";
+import {
+  LightClientServer,
+  blockToLightClientHeader,
+  extractAnchorData,
+} from "../../../../src/chain/lightClient/index.js";
 import {createCachedBeaconStateTest} from "../../../utils/cachedBeaconState.js";
 import {startIsolatedTmpBeaconDb} from "../../../utils/db.js";
 import {TestRunnerFn} from "../../utils/types.js";
@@ -94,7 +98,8 @@ export const dataCollection: TestRunnerFn<DataCollectionTestCase, void> = (fork)
         let deferredHeads = 0;
         try {
           const server = new LightClientServer(
-            {},
+            // The vectors cross unaligned reorgs over up to four sync periods
+            {maxCachedSyncPeriods: 4},
             {
               config,
               db,
@@ -126,7 +131,7 @@ export const dataCollection: TestRunnerFn<DataCollectionTestCase, void> = (fork)
           expect(toRootHex(ssz.phase0.BeaconBlockHeader.hashTreeRoot(genesisLightClientHeader.beacon))).toEqual(
             genesisRoot
           );
-          await server.initAnchor(fromHex(genesisRoot), genesisLightClientHeader, genesisView);
+          await server.initAnchor(fromHex(genesisRoot), genesisLightClientHeader, extractAnchorData(genesisView));
 
           const getFile = (name: string): Uint8Array => {
             const bytes = testcase.files.get(name);
@@ -169,8 +174,10 @@ export const dataCollection: TestRunnerFn<DataCollectionTestCase, void> = (fork)
                   !isNewBlockStep(nextStep) &&
                   nextStep.new_head.head_block_root === blockRootHex;
                 if (becomesHead) {
+                  const before = server.getOptimisticUpdate();
                   await server.updateHead(fromHex(blockRootHex), postState.finalizedCheckpoint);
-                  expect(server["pendingHead"]?.blockRootHex).toEqual(blockRootHex);
+                  // The head is deferred until the block is collected, so nothing is served for it yet
+                  expect(server.getOptimisticUpdate()).toBe(before);
                 }
 
                 await server.onImportBlock(
@@ -181,7 +188,6 @@ export const dataCollection: TestRunnerFn<DataCollectionTestCase, void> = (fork)
                 statesByRoot.set(blockRootHex, postState);
 
                 if (becomesHead) {
-                  expect(server["pendingHead"]).toBeNull();
                   appliedHeadRootHex = blockRootHex;
                   deferredHeads++;
                 }
