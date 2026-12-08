@@ -3,9 +3,10 @@
 # so everything the tests need is fetched here.
 FROM node:26-slim
 
+# The scan VM has 8 GiB total. Leave room for native allocations and scanner tools.
 ENV DEBIAN_FRONTEND=noninteractive \
     CI=true \
-    NODE_OPTIONS=--max-old-space-size=6144
+    NODE_OPTIONS="--max-old-space-size=6144 --max-semi-space-size=64"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates git g++ make python3 python3-setuptools curl xz-utils \

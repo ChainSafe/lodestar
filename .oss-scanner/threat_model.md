@@ -4,7 +4,7 @@ Lodestar is an Ethereum consensus client: a beacon node, a validator client, and
 reusable consensus libraries. It is written in TypeScript (`packages/`) with a
 native Zig core (`src/`) loaded into Node.js through NAPI bindings (`bindings/`).
 It processes adversarial network traffic and helps protect Ethereum consensus and
-validator funds. Scan the `unstable` branch.
+validator funds. Scan the `unstable` branch, including upcoming forks.
 
 ## Where untrusted input enters
 
@@ -59,59 +59,33 @@ are in scope but rank below the node and validator paths.
 Generated `packages/*/lib` files are build outputs. Generated Zig spec tests
 under `test/spec` are not sources either.
 
-## How to exercise it
-
-The checkout and all development dependencies are in `/src`. The image has
-Node.js, the repository-selected pnpm, Zig 0.17.1, built TypeScript packages,
-the native addon for the mainnet, minimal, and gnosis presets, fetched Zig
-packages, the consensus spec test fixtures, and the era and execution-proof
-fixtures used by the binding tests. The separate fork-choice compliance vectors
-are outside the offline image.
-
-Run targeted tests from `/src`, for example:
-
-```sh
-pnpm vitest run --project unit packages/reqresp/test/unit/encodingStrategies/sszSnappy/decode.test.ts
-pnpm vitest run --project unit packages/validator/test/unit/slashingProtection/block.test.ts
-pnpm vitest run --project spec-minimal packages/beacon-node/test/spec/presets/transition.test.ts -t transition_with_voluntary_exit_right_after_fork
-pnpm --filter @lodestar/native test
-zig build test:ssz
-zig build test:fork_choice
-zig build test:spec_tests -Dpreset=minimal
-```
-
-The transition test uses TypeScript by default. Prefix the command with
-`LODESTAR_NATIVE_STATE_TRANSITION=true` to run the same case through the Zig addon.
-
-After changing Zig or binding sources, rebuild the addon with
-`pnpm --filter @lodestar/native prepare-mainnet` (or `prepare-minimal`) before
-running TypeScript tests against it. `LODESTAR_PRESET` selects which addon loads.
-`test/fuzz` holds fuzz targets and corpora for the native parsers.
-
-Browser binaries, Docker-backed end-to-end environments, live networks, and large
-historical-chain datasets are not provisioned. Check both presets when an issue
-depends on mainnet versus minimal limits.
+See the [scanner image guide](./README.md) for available fixtures and test commands.
 
 ## How we rate severity
 
-- Critical: remotely reachable consensus divergence or finality failure, unsafe
-  validator signing (slashable messages), key disclosure, or code execution.
+- Critical: a remotely reachable consensus split between honest nodes, including
+  one triggered by a single message, or network-wide loss of finality. Unsafe validator signing
+  (slashable messages), key disclosure, and remote code execution are also critical.
 - High: memory corruption in native code reachable from peer input without a
-  demonstrated exploit, or a remote crash or stall that a single peer can repeat
-  cheaply against a default configuration.
+  demonstrated exploit, or a remote crash or stall that a peer can cheaply and
+  repeatedly trigger on an individual node in its default configuration.
 - Medium: denial of service that needs many peers, significant stake, sustained
   traffic, or a non-default configuration, and resource exhaustion that recovers
   on its own.
 - Low: issues that need a trusted party (operator, configured execution engine,
   signer, or builder) to misbehave, and local-only faults.
 
-Judge availability issues by realistic cost, reach, and persistence. Do not claim
-theft, slashing, or network-wide impact from a local crash alone. Separate
-currently reachable vulnerabilities from future-fork readiness issues and
-ordinary correctness bugs.
+For availability findings, report how many nodes are affected, the cost per node,
+and how service recovers.
 
-## Anything to leave alone
+## Upcoming forks
 
-- Forks not yet scheduled on mainnet are development targets. Report issues
-  there as readiness bugs, not vulnerabilities.
+Assess the affected code on every network where it is active, including public
+testnets. Rate a public-testnet finding by its impact there and report it privately.
+Issues confined to short-lived devnets before public-testnet activation can be
+discussed publicly. If the same code also affects a public testnet or mainnet,
+follow [SECURITY.md](../SECURITY.md).
+
+## Out of scope
+
 - Test-only code, mocks, and `packages/*/test` fixtures.

@@ -22,6 +22,8 @@
 ## Style
 
 - Plain and succinct. No filler.
-- Reproducers are deterministic, local, and offline, written as a test that runs
-  with the commands in the threat model.
-- Follow `SECURITY.md`. Do not open public issues.
+- Include a deterministic regression test that runs in the [offline scanner image](./README.md).
+- For node-level findings, prefer a maintainer A/B check on a local Kurtosis devnet.
+  Give the node configuration and the observable result for the affected and
+  patched builds using the same test. [Lodestar Kurtosis guide](../docs/pages/contribution/testing/kurtosis.md)
+- Send vulnerability reports privately as described in [SECURITY.md](../SECURITY.md).
