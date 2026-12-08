@@ -104,8 +104,8 @@ test "bounded dropped duplicated and delayed packets deliver one terminal outcom
             try std.testing.expectEqual(@as(u8, if (drop_at == 4) 1 else 0), network.completions);
             var expired: [4]CallTable.Expired = undefined;
             const terminal = network.nodes[0].expire(200, &expired);
-            try std.testing.expectEqual(@as(usize, 1), terminal.calls + network.completions);
-            if (terminal.calls == 1) try std.testing.expectEqual(network.handle, expired[0].handle);
+            try std.testing.expectEqual(@as(usize, 1), terminal + network.completions);
+            if (terminal == 1) try std.testing.expectEqual(network.handle, expired[0].handle);
             _ = network.nodes[1].expire(200, &expired);
             if (held) |packet| {
                 current = packet;
@@ -115,7 +115,7 @@ test "bounded dropped duplicated and delayed packets deliver one terminal outcom
                     current = next;
                 }
             }
-            try std.testing.expectEqual(@as(usize, 0), network.nodes[0].expire(400, &expired).calls);
+            try std.testing.expectEqual(@as(usize, 0), network.nodes[0].expire(400, &expired));
             try std.testing.expectEqual(@as(usize, 0), network.nodes[0].calls.count());
             try std.testing.expectEqual(@as(u8, if (drop_at == 4) 1 else 0), network.completions);
         }

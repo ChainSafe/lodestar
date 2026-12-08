@@ -17,7 +17,7 @@ test "an unprepared response is complete and yields nothing" {
 
 test "empty NODES response is one packet" {
     var response: PendingResponse = .{};
-    try response.prepareNodes(
+    response.prepareNodes(
         fakeEndpoint(0x11, 9_001),
         try message.RequestId.init(&.{0x01}),
         0,
@@ -34,7 +34,7 @@ test "empty NODES response is one packet" {
 test "maximum ENRs are fragmented by encoded size" {
     var response: PendingResponse = .{};
     for (&response.records) |*record| record.* = maximumRecord();
-    try response.prepareNodes(
+    response.prepareNodes(
         fakeEndpoint(0x11, 9_001),
         try message.RequestId.init(&.{0x01}),
         response.records.len,
@@ -70,7 +70,7 @@ test "NODES packets are cut where one more record stops fitting" {
             for (&response.records, 0..) |*record, index| {
                 record.* = recordOfSize(sizes[(index * 3 + offset) % sizes.len]);
             }
-            try response.prepareNodes(fakeEndpoint(0x11, 9_001), request_id, response.records.len);
+            response.prepareNodes(fakeEndpoint(0x11, 9_001), request_id, response.records.len);
 
             var raw: PendingResponse.RawRecords = undefined;
             var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
@@ -97,7 +97,7 @@ test "NODES packets are cut where one more record stops fitting" {
 test "small records share one NODES packet" {
     var response: PendingResponse = .{};
     for (&response.records) |*record| record.* = recordOfSize(12);
-    try response.prepareNodes(
+    response.prepareNodes(
         fakeEndpoint(0x11, 9_001),
         try message.RequestId.init(&.{0x01}),
         response.records.len,

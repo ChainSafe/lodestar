@@ -8,7 +8,7 @@ const Pair = @import("transport_test_support.zig").Pair;
 const endpoint = test_support.endpoint;
 const driver = @import("driver.zig");
 
-test "transport returns call expiries when rejecting a malformed datagram" {
+test "driver step returns call expiries when rejecting a malformed datagram" {
     var setup_io: test_support.ManualIo = .{};
     var pair: Pair = undefined;
     try pair.init(setup_io.io(), 1, true);
@@ -35,7 +35,7 @@ test "transport returns call expiries when rejecting a malformed datagram" {
     try std.testing.expectEqual(@as(usize, 0), next.calls_expired);
 }
 
-test "transport polls no later than a pending call deadline" {
+test "driver step polls no later than a pending call deadline" {
     var setup_io: test_support.ManualIo = .{};
     var pair: Pair = undefined;
     try pair.init(setup_io.io(), 105, true);
@@ -63,7 +63,7 @@ test "transport polls no later than a pending call deadline" {
     try std.testing.expectEqual(@as(i96, 2), host.poll_ms.?);
 }
 
-test "discovery driver preserves received input when its post-wait clock fails" {
+test "driver step preserves received input when its post-wait clock fails" {
     var host: test_support.ManualIo = .{ .now_ms = 100 };
     var pair: Pair = undefined;
     try pair.init(host.io(), 100, false);

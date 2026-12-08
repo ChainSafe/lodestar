@@ -106,7 +106,7 @@ test "only sent calls participate in nonce and response matching" {
     );
 }
 
-test "response matching validates type ID and NODES packet count before mutation" {
+test "response matching validates request ID and NODES packet count before mutation" {
     var table: CallTable = undefined;
     try table.init(std.testing.allocator, 2);
     defer table.deinit(std.testing.allocator);
@@ -223,7 +223,7 @@ test "expected endpoints and cached deadlines follow sent call lifetimes" {
     try std.testing.expect(table.nextDeadlineMs() == null);
 }
 
-test "FINDNODE accepts only requested unique records and caps the exchange" {
+test "FINDNODE caps the records of one exchange" {
     var table: CallTable = undefined;
     try table.init(std.testing.allocator, 1);
     defer table.deinit(std.testing.allocator);
