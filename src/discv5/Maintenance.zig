@@ -169,7 +169,7 @@ pub fn onEvent(
             if (self.pending == null and self.next_start_ms != null and
                 response.matched.response == .pong)
             {
-                const entry = core.peerRecord(&response.peer.node_id) orelse return .{};
+                const entry = core.routing.get(&response.peer.node_id) orelse return .{};
                 if (!entry.peer.eql(&response.peer)) return .{};
                 if (entry.enr_sequence_hint > entry.record.sequence and now_ms >= entry.enr_refresh_after_ms) {
                     self.pending = .{ .entry = entry, .kind = .enr, .ready_ms = now_ms };
@@ -201,7 +201,7 @@ pub fn onFailure(
                     return true;
                 }
                 if (pending.origin == .replacement and pending.kind == .ping) {
-                    if (core.peerRecord(&pending.entry.peer.node_id)) |entry| {
+                    if (core.routing.get(&pending.entry.peer.node_id)) |entry| {
                         if (entry.last_verified_ms != null and
                             entry.last_verified_ms != pending.entry.last_verified_ms)
                         {
@@ -225,7 +225,7 @@ pub fn onFailure(
                         self.next_start_ms = now_ms;
                         return true;
                     }
-                    if (core.peerRecord(&pending.entry.peer.node_id)) |entry| {
+                    if (core.routing.get(&pending.entry.peer.node_id)) |entry| {
                         if (entry.last_verified_ms == pending.entry.last_verified_ms) {
                             _ = core.routing.resolveRevalidation(&entry.peer.node_id, false, now_ms) catch |err| switch (err) {
                                 error.NoPendingRevalidation => {},
@@ -238,7 +238,7 @@ pub fn onFailure(
                     return true;
                 }
                 if (pending.kind == .ping) {
-                    const current = core.peerRecord(&pending.entry.peer.node_id);
+                    const current = core.routing.get(&pending.entry.peer.node_id);
                     if (current == null or (current.?.last_verified_ms != null and
                         current.?.last_verified_ms != pending.entry.last_verified_ms))
                     {
@@ -257,7 +257,7 @@ pub fn onFailure(
                     }
                     _ = core.routing.deferProbe(&pending.entry, now_ms +| self.config.reprobe_interval_ms);
                     if (reason == .expired) {
-                        _ = core.markPeerUnresponsive(
+                        _ = core.routing.markUnresponsive(
                             &pending.entry.peer.node_id,
                             pending.entry.last_verified_ms,
                         );
@@ -318,7 +318,7 @@ fn selectProbe(self: *Maintenance, core: *Engine, now_ms: u64, entropy: *const E
         }
         if (now_ms < self.probe_due_ms) continue;
         self.probe_due_ms = now_ms +| self.config.probe_interval_ms;
-        const entry = core.maintenanceTarget(&self.probe_cursor, now_ms, self.config.stale_after_ms) orelse continue;
+        const entry = core.routing.maintenanceTarget(&self.probe_cursor, now_ms, self.config.stale_after_ms) orelse continue;
         if (!self.ip_mode.supports(entry.peer.address) or core.isPeerBusy(&entry.peer.node_id)) continue;
         self.pending = .{ .entry = entry, .ready_ms = now_ms };
         self.prefer_observation = true;
@@ -367,7 +367,7 @@ fn onProbeResponse(
             std.debug.assert(response.matched.response == .pong);
             const record = response.record orelse pending.entry.record;
             _ = core.confirmPeer(&response.peer, &record, now_ms) catch {};
-            const known = core.peerRecord(&response.peer.node_id);
+            const known = core.routing.get(&response.peer.node_id);
             const sequence = if (known) |entry| entry.record.sequence else record.sequence;
             const refresh_after_ms = if (known) |entry| entry.enr_refresh_after_ms else 0;
             if (response.matched.response.pong.enr_sequence > sequence and now_ms >= refresh_after_ms) {
