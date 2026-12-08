@@ -8,7 +8,8 @@ validator funds. Scan the `unstable` branch.
 
 ## Where untrusted input enters
 
-- Peer traffic: gossip, req/resp, and discovery. Bytes are Snappy-framed SSZ.
+- Gossip carries SSZ in raw Snappy blocks. Req/resp uses Snappy framing.
+  Peer discovery uses discv5.
 - Externally supplied API payloads, builder responses, and unauthenticated
   checkpoint bytes.
 - Native code: SSZ bytes, blocks, attestations, signatures, and proofs that
@@ -63,8 +64,9 @@ under `test/spec` are not sources either.
 The checkout and all development dependencies are in `/src`. The image has
 Node.js, the repository-selected pnpm, Zig 0.17.1, built TypeScript packages,
 the native addon for the mainnet, minimal, and gnosis presets, fetched Zig
-packages, the consensus spec test fixtures, and the era files the binding tests
-read.
+packages, the consensus spec test fixtures, and the era and execution-proof
+fixtures used by the binding tests. The separate fork-choice compliance vectors
+are outside the offline image.
 
 Run targeted tests from `/src`, for example:
 
@@ -77,6 +79,9 @@ zig build test:ssz
 zig build test:fork_choice
 zig build test:spec_tests -Dpreset=minimal
 ```
+
+The transition test uses TypeScript by default. Prefix the command with
+`LODESTAR_NATIVE_STATE_TRANSITION=true` to run the same case through the Zig addon.
 
 After changing Zig or binding sources, rebuild the addon with
 `pnpm --filter @lodestar/native prepare-mainnet` (or `prepare-minimal`) before

@@ -34,7 +34,10 @@ RUN npm install -g corepack@0.36.0 && corepack enable && corepack prepare --acti
 
 # `all` includes lazy dependencies, so Zig tests build offline.
 RUN zig build --fetch=all \
-    && zig build run:download_spec_tests run:download_era_files \
+    && zig build run:download_spec_tests run:download_era_files run:download_ere_fixtures \
     && zig build run:write_spec_tests run:write_ssz_generic_spec_tests run:write_ssz_static_spec_tests run:write_bls_spec_tests
+
+RUN --network=none pnpm vitest run --project unit --passWithNoTests=false \
+    packages/reqresp/test/unit/encodingStrategies/sszSnappy/decode.test.ts
 
 CMD ["bash"]
