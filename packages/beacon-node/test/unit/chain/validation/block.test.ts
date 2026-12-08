@@ -80,77 +80,18 @@ describe("gossip block validation", () => {
     setupChain();
   });
 
-  it.each([
-    {enabled: true, proposer: 513, secondProof: false, previouslySlashed: false, excluded: false},
-    {enabled: true, proposer: 513, secondProof: true, previouslySlashed: false, excluded: true},
-    {enabled: true, proposer: 511, secondProof: true, previouslySlashed: false, excluded: false},
-    {enabled: true, proposer: 513, secondProof: true, previouslySlashed: true, excluded: false},
-    {enabled: false, proposer: 513, secondProof: true, previouslySlashed: false, excluded: false},
-  ])("block slashing limit %j", async ({enabled, proposer, secondProof, previouslySlashed, excluded}) => {
-    chain.opts.limitBlockSlashings = enabled;
-    const signedBlock = ssz.phase0.SignedBeaconBlock.defaultValue();
-    signedBlock.message.slot = clockSlot;
+  it("rejects a block containing an oversized attester slashing", async () => {
+    chain.opts.limitAttesterSlashingIndices = true;
+    const block = ssz.phase0.SignedBeaconBlock.defaultValue();
+    block.message.slot = clockSlot;
     const slashing = ssz.phase0.AttesterSlashing.defaultValue();
-    slashing.attestation1.attestingIndices = Array.from({length: 512}, (_, i) => i);
-    slashing.attestation2.attestingIndices = slashing.attestation1.attestingIndices;
-    signedBlock.message.body.attesterSlashings = [slashing];
-    if (secondProof) {
-      const second = ssz.phase0.AttesterSlashing.defaultValue();
-      second.attestation1.attestingIndices = [510, 512];
-      second.attestation2.attestingIndices = [510, 512];
-      signedBlock.message.body.attesterSlashings.push(second);
-    }
-    const proposerSlashing = ssz.phase0.ProposerSlashing.defaultValue();
-    proposerSlashing.signedHeader1.message.proposerIndex = proposer;
-    proposerSlashing.signedHeader2.message.proposerIndex = proposer;
-    signedBlock.message.body.proposerSlashings = [proposerSlashing];
-
-    forkChoice.getBlockHexDefaultStatus
-      .mockReturnValueOnce(null)
-      .mockReturnValueOnce({slot: clockSlot - 1} as ProtoBlock);
-    const state = new BeaconStateView(generateCachedState({slot: clockSlot}));
-    const validator = state.getValidator(0);
-    vi.spyOn(state, "validatorCount", "get").mockReturnValue(514);
-    vi.spyOn(state, "getValidator").mockImplementation((index) => ({
-      ...validator,
-      slashed: previouslySlashed && index === 0,
-    }));
-    vi.spyOn(state, "getBeaconProposer").mockReturnValue(proposerIndex);
-    regen.getState.mockResolvedValue(state);
-    regen.getPreState.mockResolvedValue(state);
-
-    const result = validateGossipBlock(config, chain, signedBlock, ForkName.phase0);
-    if (excluded) {
-      await expect(result).rejects.toMatchObject({
-        action: GossipAction.REJECT,
-        type: {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED},
-      });
-      expect(verifySignature).not.toHaveBeenCalled();
-    } else {
-      await expect(result).resolves.toMatchObject({skippedSlots: 0});
-    }
-    expect(regen.getPreState).toHaveBeenCalledTimes(enabled && secondProof ? 1 : 0);
-  });
-
-  it("rejects an oversized proof and handles its child's missing parent through fork choice", async () => {
-    chain.opts.limitBlockSlashings = true;
-    const parent = ssz.phase0.SignedBeaconBlock.defaultValue();
-    parent.message.slot = clockSlot - 1;
-    const slashing = ssz.phase0.AttesterSlashing.defaultValue();
-    slashing.attestation1.attestingIndices = Array.from({length: 513}, (_, i) => i);
-    slashing.attestation2.attestingIndices = [0];
-    parent.message.body.attesterSlashings = [slashing];
-    const child = ssz.phase0.SignedBeaconBlock.defaultValue();
-    child.message.slot = clockSlot;
-    child.message.parentRoot = ssz.phase0.BeaconBlock.hashTreeRoot(parent.message);
+    slashing.attestation1.attestingIndices = [0];
+    slashing.attestation2.attestingIndices = Array.from({length: 513}, (_, i) => i);
+    block.message.body.attesterSlashings = [slashing];
 
     await expectRejectedWithLodestarError(
-      validateGossipBlock(config, chain, parent, ForkName.phase0),
+      validateGossipBlock(config, chain, block, ForkName.phase0),
       BlockErrorCode.SLASHING_LIMIT_EXCEEDED
-    );
-    await expectRejectedWithLodestarError(
-      validateGossipBlock(config, chain, child, ForkName.phase0),
-      BlockErrorCode.PARENT_BLOCK_UNKNOWN
     );
   });
 

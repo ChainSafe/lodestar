@@ -36,11 +36,11 @@ import {byteArrayEquals, fromHex, toHex, toRootHex} from "@lodestar/utils";
 import {IBeaconDb} from "../../db/index.js";
 import {Metrics} from "../../metrics/metrics.js";
 import {SignedBLSToExecutionChangeVersioned} from "../../util/types.js";
-import {MAX_ATTESTERS_SLASHED_PER_BLOCK, exceedsAttesterSlashingLimit} from "../blocks/utils/slashingLimit.js";
 import {IBlsVerifier} from "../bls/interface.js";
 import {BlockType} from "../interface.js";
 import {BlockProductionStep} from "../produceBlock/produceBlockBody.js";
 import {
+  exceedsAttesterSlashingLimit,
   getAttesterSlashingSignatureDomains,
   getProposerSlashingSignatureDomain,
   isValidBlsToExecutionChangeForBlockInclusion,
@@ -72,7 +72,7 @@ export class OpPool {
 
   constructor(
     private readonly config: BeaconConfig,
-    private readonly limitBlockSlashings = false
+    private readonly limitAttesterSlashingIndices = false
   ) {}
 
   // Getters for metrics
@@ -101,7 +101,6 @@ export class OpPool {
     // Persisted operations have no verification context. Rebuild it before they can enter the pool.
     // The startup anchor may precede a fork whose slashings are already persisted.
     for (const {key, value: attesterSlashing} of attesterSlashings) {
-      if (this.limitBlockSlashings && exceedsAttesterSlashingLimit(attesterSlashing)) continue;
       try {
         assertValidAttesterSlashing(this.config, currentSlot, state.validatorCount, attesterSlashing, false);
       } catch {
@@ -296,10 +295,11 @@ export class OpPool {
 
     const endAttesterSlashings = stepsMetrics?.startTimer();
     const attesterSlashings: AttesterSlashing[] = [];
-    let remainingAttesters = this.limitBlockSlashings ? MAX_ATTESTERS_SLASHED_PER_BLOCK : Infinity;
     const maxAttesterSlashings = stateFork >= ForkSeq.electra ? MAX_ATTESTER_SLASHINGS_ELECTRA : MAX_ATTESTER_SLASHINGS;
     for (const [key, attesterSlashing] of this.attesterSlashings) {
-      if (this.limitBlockSlashings && exceedsAttesterSlashingLimit(attesterSlashing.attesterSlashing)) continue;
+      if (this.limitAttesterSlashingIndices && exceedsAttesterSlashingLimit(attesterSlashing.attesterSlashing)) {
+        continue;
+      }
       const domains = getAttesterSlashingSignatureDomains(this.config, state.slot, attesterSlashing.attesterSlashing);
       if (!attesterSlashing.verifiedDomains.every((domain, i) => byteArrayEquals(domain, domains[i]))) {
         this.attesterSlashings.delete(key);
@@ -322,9 +322,8 @@ export class OpPool {
 
       // If there were slashable indices in this slashing
       // Then include the slashing and count the slashable indices
-      if (slashableIndices.size > 0 && slashableIndices.size <= remainingAttesters) {
+      if (slashableIndices.size > 0) {
         attesterSlashings.push(attesterSlashing.attesterSlashing);
-        remainingAttesters -= slashableIndices.size;
         for (const index of slashableIndices) {
           toBeSlashedIndices.add(index);
         }

@@ -6,6 +6,15 @@ import {IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transit
 import {AttesterSlashing, Domain, Slot, capella, phase0} from "@lodestar/types";
 import {AggregateFast, AggregateFastElectra} from "./attestationPool.js";
 
+const MAX_ATTESTING_INDICES_PER_ATTESTATION = 512;
+
+export function exceedsAttesterSlashingLimit(slashing: AttesterSlashing): boolean {
+  return (
+    slashing.attestation1.attestingIndices.length > MAX_ATTESTING_INDICES_PER_ATTESTATION ||
+    slashing.attestation2.attestingIndices.length > MAX_ATTESTING_INDICES_PER_ATTESTATION
+  );
+}
+
 export function getProposerSlashingSignatureDomain(
   config: BeaconConfig,
   stateSlot: Slot,

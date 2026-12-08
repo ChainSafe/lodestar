@@ -17,10 +17,7 @@ import {phase0, ssz} from "@lodestar/types";
 import {BlsSingleThreadVerifier} from "../../../../src/chain/bls/singleThread.js";
 import {BlockType} from "../../../../src/chain/interface.js";
 import {OpPool} from "../../../../src/chain/opPools/opPool.js";
-import {
-  getAttesterSlashingSignatureDomains,
-  getProposerSlashingSignatureDomain,
-} from "../../../../src/chain/opPools/utils.js";
+import {getAttesterSlashingSignatureDomains} from "../../../../src/chain/opPools/utils.js";
 import {validateGossipAttesterSlashing} from "../../../../src/chain/validation/attesterSlashing.js";
 import {validateGossipProposerSlashing} from "../../../../src/chain/validation/proposerSlashing.js";
 import {getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
@@ -327,18 +324,13 @@ describe("slashing limits in block production", () => {
     expect(pool.getSlashingsAndExits(state, type, null)[0]).toEqual([allowed]);
   });
 
-  it("counts up to 512 newly slashed attesters across proofs in addition to the slashed proposer", () => {
+  it("includes two proofs covering 513 distinct validators before Electra", () => {
     const state = makeState(beforeSlot);
     vi.spyOn(state, "getValidator").mockReturnValue(state.getValidator(0));
     const pool = new OpPool(config, true);
-    const proposer = makeProposerSlashing(beforeSlot, beforeSlot);
-    pool.insertProposerSlashing(proposer, getProposerSlashingSignatureDomain(config, beforeSlot, proposer));
-    const first = insertAttesterSlashing(pool, indices.slice(1, 511), indices.slice(1, 511));
-    insertAttesterSlashing(pool, [511, 512, 513], [511, 512, 513]);
-    const last = insertAttesterSlashing(pool, [0, 510, 511, 512], [0, 510, 511, 512]);
-    const [attesters, proposers] = pool.getSlashingsAndExits(state, BlockType.Full, null);
-    expect(proposers).toEqual([proposer]);
-    expect(attesters).toEqual([first, last]);
+    const first = insertAttesterSlashing(pool, indices, indices);
+    const second = insertAttesterSlashing(pool, [512], [512]);
+    expect(pool.getSlashingsAndExits(state, BlockType.Full, null)[0]).toEqual([first, second]);
   });
 
   it("can propose an oversized attestation when the policy is disabled", () => {

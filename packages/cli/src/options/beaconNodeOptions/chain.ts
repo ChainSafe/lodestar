@@ -28,7 +28,7 @@ export type ChainArgs = {
   "chain.fastConfirmation"?: boolean;
   "chain.maxSkipSlots"?: number;
   "chain.disableProposerSlashings"?: boolean;
-  "chain.limitBlockSlashings"?: boolean;
+  "chain.limitAttesterSlashingIndices"?: boolean;
   emitPayloadAttributes?: boolean;
   "chain.minSameMessageSignatureSetsToBatch"?: number;
   "chain.maxShufflingCacheEpochs"?: number;
@@ -72,7 +72,7 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs): IBeaconNodeOpti
     fastConfirmation: args["chain.fastConfirmation"],
     maxSkipSlots: args["chain.maxSkipSlots"],
     disableProposerSlashings: args["chain.disableProposerSlashings"],
-    limitBlockSlashings: args["chain.limitBlockSlashings"],
+    limitAttesterSlashingIndices: args["chain.limitAttesterSlashingIndices"],
     emitPayloadAttributes: args.emitPayloadAttributes,
     minSameMessageSignatureSetsToBatch:
       args["chain.minSameMessageSignatureSetsToBatch"] ?? defaultOptions.chain.minSameMessageSignatureSetsToBatch,
@@ -274,12 +274,12 @@ Will double processing times. Use only for debugging purposes.",
     group: "chain",
   },
 
-  "chain.limitBlockSlashings": {
+  "chain.limitAttesterSlashingIndices": {
     hidden: true,
     type: "boolean",
     description:
-      "Ignore attester slashings with more than 512 indices in either attestation. Reject blocks containing such proofs or slashing more than 512 distinct validators through attester slashings. Nodes using this flag can diverge from other nodes.",
-    defaultDescription: String(defaultOptions.chain.limitBlockSlashings),
+      "Exclude attester slashings with more than 512 indices in either attestation from proposals and reject blocks containing them. Nodes using this flag can diverge from other nodes.",
+    defaultDescription: String(defaultOptions.chain.limitAttesterSlashingIndices),
     group: "chain",
   },
 

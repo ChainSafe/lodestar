@@ -31,7 +31,7 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
 
   it("checks even later blocks of a segment for oversized attestations before BLS verification", async () => {
     const chain = getMockedBeaconChain();
-    chain.opts.limitBlockSlashings = true;
+    chain.opts.limitAttesterSlashingIndices = true;
     const blocks = [1, 2].map((slot) => {
       const block = ssz.electra.SignedBeaconBlock.defaultValue();
       block.message.slot = slot;
