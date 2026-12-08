@@ -46,7 +46,7 @@ test "all RPC messages round-trip without allocation" {
 }
 
 test "message decoder rejects trailing fields and bytes" {
-    var buffer: [64]u8 = undefined;
+    var buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
     const ping = message.Message{ .ping = .{
         .request_id = try message.RequestId.init(&.{0x01}),
         .enr_sequence = 2,
@@ -69,7 +69,7 @@ test "message decoder rejects trailing fields and bytes" {
 }
 
 test "FINDNODE skips out-of-range decoded distances and preserves valid values" {
-    var encoded: [128]u8 = undefined;
+    var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
     var scratch: message.DecodeScratch = .{};
     for ([_]struct { input: []const u64, expected: []const u16 }{
         .{ .input = &.{ 257, 0, 65_536, 256, std.math.maxInt(u64), 1, 256 }, .expected = &.{ 0, 256, 1 } },
@@ -106,7 +106,7 @@ test "FINDNODE still rejects malformed and noncanonical distance encodings" {
 }
 
 test "FINDNODE local encoding still rejects out-of-range distances" {
-    var encoded: [64]u8 = undefined;
+    var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
     for ([_]u16{ 257, std.math.maxInt(u16) }) |distance| {
         const outbound: message.Message = .{ .find_node = .{ .request_id = try .init(&.{1}), .distances = &.{ 0, distance } } };
         try std.testing.expectError(error.InvalidMessage, outbound.encode(&encoded));
@@ -160,7 +160,7 @@ test "FINDNODE decoding publishes each distance once" {
         .request_id = request_id,
         .distances = &.{ 256, 0, 256, 1, 0 },
     } };
-    var encoded: [64]u8 = undefined;
+    var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
     const bytes = try find_node.encode(&encoded);
     var scratch: message.DecodeScratch = .{};
     const decoded = try message.Message.decode(bytes, &scratch);
@@ -168,7 +168,7 @@ test "FINDNODE decoding publishes each distance once" {
 }
 
 test "FINDNODE decoder bounds large duplicate lists by distinct values" {
-    var encoded: [1_200]u8 = undefined;
+    var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
     encoded[0] = 0x03;
     var writer = rlp.Writer.init(encoded[1..]);
     const outer = try writer.beginList();
@@ -294,7 +294,7 @@ test "message decoder rejects extra data around TALKRESP fields" {
     const decoded = try message.Message.decode(&valid, &scratch);
     try std.testing.expectEqualSlices(u8, &.{0}, decoded.talk_response.request_id.slice());
     try std.testing.expectEqualSlices(u8, &.{75}, decoded.talk_response.response);
-    var encoded: [8]u8 = undefined;
+    var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
     try std.testing.expectEqualSlices(u8, &valid, try decoded.encode(&encoded));
 
     for ([_][]const u8{

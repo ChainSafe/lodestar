@@ -3,6 +3,7 @@ const CallTable = @import("CallTable.zig");
 const Transport = @import("Transport.zig");
 const Maintenance = @import("Maintenance.zig");
 const Lookup = @import("Lookup.zig");
+const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
 const test_support = @import("test_support.zig");
 const Pair = @import("transport_test_support.zig").Pair;
@@ -42,7 +43,7 @@ test "transport inbound PING refreshes ENR through FINDNODE zero even while main
         const answered = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(100) });
         try std.testing.expectEqual(@as(u8, 1), answered.standard_responses);
         try std.testing.expect(answered.event == .none); // Transport intentionally swallows standard requests.
-        try std.testing.expectEqual(@as(?u64, null), pair.transport_a.engine.peerRecord(&pair.record_b.node_id).?.last_verified_ms);
+        try std.testing.expectEqual(@as(?u64, null), pair.transport_a.engine.routing.get(&pair.record_b.node_id).?.last_verified_ms);
         const pong = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(100) });
         try std.testing.expectEqual(ping_handle, pong.event.response.matched.handle);
         try std.testing.expect(pong.event.response.matched.response == .pong);
@@ -66,7 +67,7 @@ test "transport inbound PING refreshes ENR through FINDNODE zero even while main
         const nodes = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(100) });
         try std.testing.expectEqual(fetch.?.call.handle, nodes.event.response.matched.handle);
         try std.testing.expect(controller.onEvent(&pair.transport_a.engine, &nodes.event, nodes.now_ms).consumed);
-        const retained = pair.transport_a.engine.peerRecord(&pair.record_b.node_id).?;
+        const retained = pair.transport_a.engine.routing.get(&pair.record_b.node_id).?;
         try std.testing.expectEqual(@as(u64, 2), retained.record.sequence);
         try std.testing.expectEqualSlices(u8, updated.slice(), retained.record.slice());
         try std.testing.expectEqual(@as(?u64, nodes.now_ms), retained.last_verified_ms);
@@ -106,7 +107,7 @@ test "transport authenticates ordinary traffic before admission without receive 
     defer pair.deinit();
     const limits = @import("Admission.zig");
     const request: message.Message = .{ .talk_request = .{ .request_id = try .init(&.{1}), .protocol = "test", .request = "hello" } };
-    var plaintext: [1_280]u8 = undefined;
+    var plaintext: [constants.ordinary_plaintext_size_max]u8 = undefined;
     var raw: [1_280]u8 = undefined;
     const sealed = try pair.transport_b.engine.channel.sealEstablished(&raw, endpoint(&pair.record_a), try request.encode(&plaintext), &test_support.sealEntropy(0x20), 0);
     var expired: [4]CallTable.Expired = undefined;
@@ -152,7 +153,7 @@ test "transport settles authenticated responses despite spoofed response exhaust
     const limits = @import("Admission.zig");
     const ping: message.Message = .{ .ping = .{ .request_id = try .init(&.{1}), .enr_sequence = pair.record_a.sequence } };
     var raw: [1_280]u8 = undefined;
-    const started = try pair.transport_a.engine.startCall(&raw, endpoint(&pair.record_b), &pair.record_b, &ping, 1, &test_support.sealEntropy(0x20));
+    const started = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &ping, 1, &test_support.sealEntropy(0x20), &raw);
     const pong: message.Message = .{ .pong = .{
         .request_id = ping.ping.request_id,
         .enr_sequence = pair.record_b.sequence,
@@ -207,7 +208,7 @@ test "maintenance bounds local replacement probe retries without blocking transp
     const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), 0, &test_support.sealEntropy(10))).?;
     try std.testing.expect(controller.onFailure(&pair.transport_a.engine, started.call.handle, 0, .local));
     try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
-    try std.testing.expectEqual(@as(usize, 1), pair.transport_a.engine.routing.pendingCount());
+    try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&pair.transport_a.engine.routing));
     for (0..32) |_| try std.testing.expect((try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 999, &test_support.sealEntropy(11))) == null);
     setup_io.now_ms = 999;
     setup_io.datagram = .{ .from = pair.transport_b.localAddress(), .bytes = &.{0xff}, .truncated = true };
@@ -218,7 +219,7 @@ test "maintenance bounds local replacement probe retries without blocking transp
     const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 1_000, &test_support.sealEntropy(11))).?;
     try std.testing.expect(controller.onFailure(&pair.transport_a.engine, retry.call.handle, 1_000, .local));
     try std.testing.expect(controller.pending == null);
-    try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.routing.pendingCount());
+    try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&pair.transport_a.engine.routing));
     try std.testing.expect(pair.transport_a.engine.routing.contains(&started.peer.node_id));
     try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.candidate_id));
     try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
@@ -239,7 +240,7 @@ test "maintenance keeps the incumbent when one replacement probe failed locally 
     const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 1_000, &test_support.sealEntropy(11))).?;
     try std.testing.expect(controller.onFailure(&pair.transport_a.engine, retry.call.handle, 2_000, .expired));
     try std.testing.expect(controller.pending == null);
-    try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.routing.pendingCount());
+    try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&pair.transport_a.engine.routing));
     try std.testing.expect(pair.transport_a.engine.routing.contains(&started.peer.node_id));
     try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.candidate_id));
 }
@@ -255,12 +256,12 @@ test "transport reports truncation alongside already produced expiries" {
     } };
     var output: [1_280]u8 = undefined;
     const started = try pair.transport_a.engine.startCall(
-        &output,
         endpoint(&pair.record_b),
         &pair.record_b,
         &request,
         0,
         &test_support.sealEntropy(0x33),
+        &output,
     );
     var host: test_support.ManualIo = .{
         .now_ms = 1_000,
@@ -287,12 +288,12 @@ test "transport preserves expiry delivery when the host cannot receive" {
     } };
     var output: [1_280]u8 = undefined;
     const started = try pair.transport_a.engine.startCall(
-        &output,
         endpoint(&pair.record_b),
         &pair.record_b,
         &request,
         0,
         &test_support.sealEntropy(0x33),
+        &output,
     );
     var host: test_support.ManualIo = .{ .now_ms = 100, .receive_failure = error.ConcurrencyUnavailable };
     var expired: [4]CallTable.Expired = undefined;
@@ -329,7 +330,7 @@ test "transport send failure releases lookup call ownership" {
         try pair.init(setup_io.io(), 1_000, true);
         defer pair.deinit();
         _ = try pair.transport_a.engine.confirmPeer(&endpoint(&pair.record_b), &pair.record_b, 0);
-        const seed = pair.transport_a.engine.peerRecord(&pair.record_b.node_id).?;
+        const seed = pair.transport_a.engine.routing.get(&pair.record_b.node_id).?;
         var candidates: Lookup.Candidates = undefined;
         var lookup: Lookup = undefined;
         try lookup.init(&candidates, pair.record_a.node_id, pair.record_b.node_id, &.{seed}, .ip4);
@@ -367,7 +368,7 @@ test "transport send failure releases maintenance call ownership" {
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
         try std.testing.expect(maintenance.pending == null);
         try std.testing.expect(!pair.transport_a.engine.isPeerBusy(&pair.record_b.node_id));
-        try std.testing.expectEqual(@as(?u64, 0), pair.transport_a.engine.peerRecord(&pair.record_b.node_id).?.last_verified_ms);
+        try std.testing.expectEqual(@as(?u64, 0), pair.transport_a.engine.routing.get(&pair.record_b.node_id).?.last_verified_ms);
         var expired: [4]CallTable.Expired = undefined;
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.expire(2_000, &expired).calls);
     }
@@ -379,10 +380,10 @@ test "transport advance expires at supplied time without reading the host clock"
     try pair.init(host.io(), 100, true);
     defer pair.deinit();
     var output: [1280]u8 = undefined;
-    const started = try pair.transport_a.engine.startCall(&output, endpoint(&pair.record_b), &pair.record_b, &.{ .ping = .{
+    const started = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &.{ .ping = .{
         .request_id = try .init(&.{1}),
         .enr_sequence = 1,
-    } }, 0, &test_support.sealEntropy(4));
+    } }, 0, &test_support.sealEntropy(4), &output);
     var faults: fault_io = .{ .base = host.io(), .clock = .{} };
     var expired: [1]CallTable.Expired = undefined;
     const before = try pair.transport_a.advance(faults.io(), 99, &expired, null);
@@ -409,7 +410,7 @@ test "a local send failure after an endpoint move is retried on the retry interv
     moved_address.ip4.port = if (moved_address.ip4.port == 65_535) 65_534 else moved_address.ip4.port + 1;
     const moved = try enr.Record.initTrusted(&try test_support.keyPair(0x22), 2, moved_address);
     _ = try core.routing.upsertContact(&endpoint(&moved), &moved);
-    try std.testing.expectEqual(@as(?u64, null), core.peerRecord(&moved.node_id).?.last_verified_ms);
+    try std.testing.expectEqual(@as(?u64, null), core.routing.get(&moved.node_id).?.last_verified_ms);
 
     var maintenance: Maintenance = undefined;
     try maintenance.init(0, .{}, .ip4);
@@ -418,7 +419,7 @@ test "a local send failure after an endpoint move is retried on the retry interv
     const refused = try pair.transport_a.startMaintenance(faults.io(), &maintenance, 1_000);
     try std.testing.expect(refused.started);
     try std.testing.expectEqual(@as(?Transport.Error, error.SystemResources), refused.failure);
-    try std.testing.expectEqual(@as(u64, 0), core.peerRecord(&moved.node_id).?.probe_after_ms);
+    try std.testing.expectEqual(@as(u64, 0), core.routing.get(&moved.node_id).?.probe_after_ms);
 
     const retry_ms = 1_000 + maintenance.config.retry_interval_ms;
     try std.testing.expect(!(try pair.transport_a.startMaintenance(setup_io.io(), &maintenance, retry_ms - 1)).started);

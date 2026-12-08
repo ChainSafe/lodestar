@@ -166,10 +166,6 @@ pub fn localRecord(self: *const Engine) *const enr.Record {
     return &self.channel.local_record;
 }
 
-pub fn peerCount(self: *const Engine) usize {
-    return self.routing.count();
-}
-
 pub fn isPeerBusy(self: *const Engine, node_id: *const types.NodeId) bool {
     return self.calls.isPeerBusy(node_id);
 }
@@ -184,33 +180,16 @@ pub fn updateLocalRecord(self: *Engine, record: *const enr.Record) Error!void {
     try self.channel.updateLocalRecord(record);
 }
 
-pub fn maintenanceTarget(
-    self: *const Engine,
-    cursor: *usize,
-    now_ms: u64,
-    stale_after_ms: u64,
-) ?RoutingTable.Entry {
-    return self.routing.maintenanceTarget(cursor, now_ms, stale_after_ms);
-}
-
-pub fn peerRecord(self: *const Engine, node_id: *const types.NodeId) ?RoutingTable.Entry {
-    return self.routing.get(node_id);
-}
-
-pub fn markPeerUnresponsive(self: *Engine, node_id: *const types.NodeId, verified_at_ms: ?u64) bool {
-    return self.routing.markUnresponsive(node_id, verified_at_ms);
-}
-
 /// Encodes, seals, and registers one request. The packet in `out` is the caller's to send, and
 /// on failure nothing is registered.
 pub fn startCall(
     self: *Engine,
-    out: []u8,
     peer: types.Endpoint,
     remote_record: *const enr.Record,
     request: *const message.Message,
     now_ms: u64,
     entropy: *const StartEntropy,
+    out: []u8,
 ) Error!StartResult {
     if (!std.mem.eql(u8, &peer.node_id, &remote_record.node_id))
         return error.InvalidRemoteRecord;
@@ -433,14 +412,6 @@ pub fn findNodes(
     out: []enr.Record,
 ) RoutingTable.Error![]enr.Record {
     return self.routing.findNodes(&self.channel.local_record, requester, distances, out);
-}
-
-pub fn closestNodes(
-    self: *const Engine,
-    target: *const types.NodeId,
-    out: []RoutingTable.Entry,
-) []RoutingTable.Entry {
-    return self.routing.closest(target, out);
 }
 
 fn receiveAuthenticated(
