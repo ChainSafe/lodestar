@@ -120,9 +120,10 @@ pub fn get(self: *const RoutingTable, node_id: *const types.NodeId) ?Entry {
     return self.bucketEntries(index)[position];
 }
 
-/// Visits each slot at most once, starting at and advancing `cursor`. Entries are copied;
-/// callers must not mutate the table during a traversal.
-pub fn iterate(self: *const RoutingTable, cursor: *usize) Iterator {
+/// Visits each slot at most once, starting at and advancing `cursor`.
+///
+/// The iterator and returned pointers are invalidated if the table is modified.
+pub fn iterator(self: *const RoutingTable, cursor: *usize) Iterator {
     std.debug.assert(cursor.* < table_capacity);
     return .{ .table = self, .cursor = cursor };
 }
@@ -132,13 +133,13 @@ pub const Iterator = struct {
     cursor: *usize,
     remaining: usize = table_capacity,
 
-    pub fn next(self: *Iterator) ?Entry {
+    pub fn next(self: *Iterator) ?*const Entry {
         while (self.remaining > 0) {
             self.remaining -= 1;
             const offset = self.cursor.*;
             self.cursor.* = (offset + 1) % table_capacity;
             if (offset % bucket_size >= self.table.counts[offset / bucket_size]) continue;
-            return self.table.entries[offset];
+            return &self.table.entries[offset];
         }
         return null;
     }
@@ -150,8 +151,8 @@ pub fn maintenanceTarget(
     now_ms: u64,
     stale_after_ms: u64,
 ) ?Entry {
-    var iterator = self.iterate(cursor);
-    while (iterator.next()) |entry| {
+    var it = self.iterator(cursor);
+    while (it.next()) |entry| {
         if (now_ms < entry.probe_after_ms) continue;
         if (entry.last_verified_ms) |verified_ms| {
             if (now_ms -| @min(verified_ms, entry.last_ping_ms) < stale_after_ms) continue;
@@ -160,7 +161,7 @@ pub fn maintenanceTarget(
         if (self.pending[index]) |candidate| {
             if (std.mem.eql(u8, &candidate.replace_id, &entry.peer.node_id)) continue;
         }
-        return entry;
+        return entry.*;
     }
     return null;
 }
