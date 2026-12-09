@@ -213,6 +213,17 @@ pub const Record = struct {
     }
 };
 
+const Parsed = struct {
+    signature: [64]u8,
+    signed_payload: []const u8,
+    sequence: u64,
+    public_key: [33]u8,
+    ip4: ?[4]u8 = null,
+    ip6: ?[16]u8 = null,
+    udp: ?u16 = null,
+    udp6: ?u16 = null,
+};
+
 fn writeGenericFields(writer: *rlp.Writer, sequence: u64, fields: []const Field) Error!void {
     try writer.writeUint(sequence);
     var previous: ?[]const u8 = null;
@@ -269,17 +280,6 @@ fn writeFields(
         },
     }
 }
-
-const Parsed = struct {
-    signature: [64]u8,
-    signed_payload: []const u8,
-    sequence: u64,
-    public_key: [33]u8,
-    ip4: ?[4]u8 = null,
-    ip6: ?[16]u8 = null,
-    udp: ?u16 = null,
-    udp6: ?u16 = null,
-};
 
 fn parse(data: []const u8) Error!Parsed {
     if (data.len > constants.enr_size_max) return error.InvalidRecord;

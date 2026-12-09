@@ -70,7 +70,7 @@ test "peer discovery counts selected observation probes but not ordinary matched
     defer local.deinit();
     const peer: d.types.Endpoint = .{
         .node_id = remote.transport.engine.localRecord().node_id,
-        .address = remote.transport.localAddress(),
+        .address = remote.transport.sockets.localAddress(),
     };
     const probe_ms = local.owner.maintenance.config.probe_interval_ms;
     for (0..3) |phase| {
@@ -119,7 +119,7 @@ test "peer discovery answers unknown TALK protocols without demand or candidate 
         } };
         const handle = try requester.transport.startCall(io, .{
             .node_id = responder.transport.engine.localRecord().node_id,
-            .address = responder.transport.localAddress(),
+            .address = responder.transport.sockets.localAddress(),
         }, responder.transport.engine.localRecord(), &request, try d.Transport.monotonicMilliseconds(io));
         var completed = false;
         for (0..100) |_| {
@@ -154,8 +154,8 @@ test "peer discovery refused TALK reply fails only its destination and preserves
     try responder.init(io, 34, 9034, &.{});
     defer responder.deinit();
     const now = try d.Transport.monotonicMilliseconds(io);
-    const from: d.types.Endpoint = .{ .node_id = requester.transport.engine.localRecord().node_id, .address = requester.transport.localAddress() };
-    const to: d.types.Endpoint = .{ .node_id = responder.transport.engine.localRecord().node_id, .address = responder.transport.localAddress() };
+    const from: d.types.Endpoint = .{ .node_id = requester.transport.engine.localRecord().node_id, .address = requester.transport.sockets.localAddress() };
+    const to: d.types.Endpoint = .{ .node_id = responder.transport.engine.localRecord().node_id, .address = responder.transport.sockets.localAddress() };
     const session: d.SessionStore.Session = .{ .read_key = @splat(7), .write_key = @splat(7) };
     requester.transport.engine.channel.sessions.install(to, &session, now);
     responder.transport.engine.channel.sessions.install(from, &session, now);
@@ -199,8 +199,8 @@ fn referralCase(rejection: ?discovery.Discovery.Rejection, custody_only: bool) !
     try c.init(io, 7, if (rejection == .no_quic) null else if (rejection == .endpoint_scope) 1024 else 9003, &.{});
     defer c.deinit();
     const now = try d.Transport.monotonicMilliseconds(io);
-    const b_peer: d.types.Endpoint = .{ .node_id = b.transport.engine.localRecord().node_id, .address = b.transport.localAddress() };
-    const c_peer: d.types.Endpoint = .{ .node_id = c.transport.engine.localRecord().node_id, .address = c.transport.localAddress() };
+    const b_peer: d.types.Endpoint = .{ .node_id = b.transport.engine.localRecord().node_id, .address = b.transport.sockets.localAddress() };
+    const c_peer: d.types.Endpoint = .{ .node_id = c.transport.engine.localRecord().node_id, .address = c.transport.sockets.localAddress() };
     _ = try b.transport.engine.confirmPeer(&c_peer, c.transport.engine.localRecord(), now);
     var fork = context;
     if (custody_only) {
@@ -261,7 +261,7 @@ test "peer discovery publishes authenticated lookup responders outside a full ro
     try controller.request(.{ .general = true });
     const seed: d.RoutingTable.Entry = .{
         .direction = .outgoing,
-        .peer = .{ .node_id = b.transport.engine.localRecord().node_id, .address = b.transport.localAddress() },
+        .peer = .{ .node_id = b.transport.engine.localRecord().node_id, .address = b.transport.sockets.localAddress() },
         .record = b.transport.engine.localRecord().*,
         .last_verified_ms = null,
     };
@@ -317,7 +317,7 @@ test "peer discovery reserves output for the responder alongside a full referral
     try b.init(io, 2, 9002, &.{});
     defer b.deinit();
     const now = try d.Transport.monotonicMilliseconds(io);
-    const peer: d.types.Endpoint = .{ .node_id = b.transport.engine.localRecord().node_id, .address = b.transport.localAddress() };
+    const peer: d.types.Endpoint = .{ .node_id = b.transport.engine.localRecord().node_id, .address = b.transport.sockets.localAddress() };
     var records: [d.types.findnode_result_max]d.identity.enr.Record = undefined;
     var raw: [records.len][]const u8 = undefined;
     for (&records, &raw, 3..) |*record, *bytes, scalar| {
@@ -502,7 +502,7 @@ test "peer discovery consumes actual response and expiry alongside failure befor
     try std.testing.expectEqual(@as(usize, 1), active);
     var stale = controller.storage.candidates[0].state.waiting;
     stale.generation += 1;
-    const stale_result = controller.consume(&.{ .now_ms = now, .event = .{ .failed = .{ .handle = stale, .peer = .{ .node_id = b.transport.engine.localRecord().node_id, .address = b.transport.localAddress() }, .reason = error.SessionRequired } } }, &.{}, &output);
+    const stale_result = controller.consume(&.{ .now_ms = now, .event = .{ .failed = .{ .handle = stale, .peer = .{ .node_id = b.transport.engine.localRecord().node_id, .address = b.transport.sockets.localAddress() }, .reason = error.SessionRequired } } }, &.{}, &output);
     try std.testing.expectEqual(@as(usize, 0), stale_result.candidates);
     try std.testing.expectEqual(@as(usize, 1), controller.lookup.?.waitingCount());
     try std.testing.expectEqual(active, a.transport.engine.calls.count());
@@ -642,7 +642,7 @@ test "peer discovery refused lookup send releases its call and continues with ot
     defer a.deinit();
     const controller = &a.owner;
     try controller.request(.{ .general = true });
-    var host = SendFailure{ .base = io, .receive_enabled = true, .refused_port = c.transport.localAddress().port() };
+    var host = SendFailure{ .base = io, .receive_enabled = true, .refused_port = c.transport.sockets.localAddress().port() };
     var output: [1]adapter.Candidate = undefined;
     const result = try support.advance(controller, host.io(), now, &output);
     if (result.failure) |failure| return failure.cause;
@@ -683,7 +683,7 @@ test "peer discovery refused maintenance probe stays a local failure and the ste
     try c.init(io, 3, 9003, &.{});
     defer c.deinit();
     const now = try d.Transport.monotonicMilliseconds(io);
-    const refused: d.types.Endpoint = .{ .node_id = c.transport.engine.localRecord().node_id, .address = c.transport.localAddress() };
+    const refused: d.types.Endpoint = .{ .node_id = c.transport.engine.localRecord().node_id, .address = c.transport.sockets.localAddress() };
     const interval = 10;
     var a: Node = undefined;
     try a.init(io, 1, 9001, &.{ .bootstrap = &.{b.transport.engine.localRecord().*}, .discovery = .{ .maintenance = .{ .probe_interval_ms = interval, .stale_after_ms = interval, .retry_interval_ms = interval } } });
@@ -720,7 +720,7 @@ test "peer discovery fork and subnet filtering plus output pressure preserve con
             const dual = try adapter.build(&key, 2, &.{
                 .fork = .{ .digest = context.digest, .next_version = @splat(0), .next_epoch = 0 },
                 .ip4 = .{ 127, 0, 0, 1 },
-                .udp = b.transport.localAddress().port(),
+                .udp = b.transport.sockets.localAddress().port(),
                 .ip6 = @as([15]u8, @splat(0)) ++ .{1},
                 .quic6 = 9003,
             }, &context);
@@ -788,7 +788,7 @@ test "peer discovery foreground retains authenticated IPv6 source over alternate
         var b: Node = undefined;
         try b.init(io, 2, 9001, &.{ .bindings = .{ .ip6 = .loopback(0) }, .alternate_ip4 = alternate });
         defer b.deinit();
-        _ = try b.transport.startCall(io, .{ .node_id = a.transport.engine.localRecord().node_id, .address = a.transport.localAddress() }, a.transport.engine.localRecord(), &.{ .ping = .{ .request_id = try d.wire.message.RequestId.init(&.{1}), .enr_sequence = 1 } }, try d.Transport.monotonicMilliseconds(io));
+        _ = try b.transport.startCall(io, .{ .node_id = a.transport.engine.localRecord().node_id, .address = a.transport.sockets.localAddress() }, a.transport.engine.localRecord(), &.{ .ping = .{ .request_id = try d.wire.message.RequestId.init(&.{1}), .enr_sequence = 1 } }, try d.Transport.monotonicMilliseconds(io));
         var expiries: [d.CallTable.capacity_max]d.CallTable.Expired = undefined;
         var authenticated = false;
         for (0..30) |_| {
@@ -804,7 +804,7 @@ test "peer discovery foreground retains authenticated IPv6 source over alternate
         }
         try std.testing.expect(authenticated);
         const entry = a.transport.engine.routing.get(&b.transport.engine.localRecord().node_id).?;
-        try std.testing.expectEqualDeep(b.transport.localAddress(), entry.peer.address);
+        try std.testing.expectEqualDeep(b.transport.sockets.localAddress(), entry.peer.address);
         try std.testing.expect(entry.record.endpoint().? == .ip4);
         const controller = &a.owner;
         try controller.request(.{ .general = true });

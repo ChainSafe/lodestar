@@ -36,7 +36,7 @@ const Peers = struct {
         const owner = node.discovery.?;
         for (self.nodes[0..peers]) |*remote| {
             const record = remote.engine.localRecord();
-            const peer: d.types.Endpoint = .{ .node_id = record.node_id, .address = remote.localAddress() };
+            const peer: d.types.Endpoint = .{ .node_id = record.node_id, .address = remote.sockets.localAddress() };
             const now_ms = try d.Transport.monotonicMilliseconds(std.testing.io);
             const handle = try owner.transport.startCall(std.testing.io, peer, record, &.{ .ping = .{
                 .request_id = try .init(&.{id}),
