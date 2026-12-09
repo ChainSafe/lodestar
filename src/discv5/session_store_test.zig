@@ -54,7 +54,7 @@ test "nonce counter wraps and keeps the session" {
     table.install(peer, &active, 1);
     const wrapped = table.outbound(peer, &(@as([8]u8, @splat(0x22))), 2).?;
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, wrapped.nonce[0..4]);
-    try std.testing.expectEqual(@as(usize, 1), table.sessionCount());
+    try std.testing.expectEqual(@as(usize, 1), table.sessions.count());
 }
 
 test "challenge churn preserves established sessions" {
@@ -70,7 +70,7 @@ test "challenge churn preserves established sessions" {
     try std.testing.expect(table.putChallenge(fakeEndpoint(3, 9_003), &challenge, null, 3));
     try std.testing.expect(table.putChallenge(fakeEndpoint(4, 9_004), &challenge, null, 4));
 
-    try std.testing.expectEqual(@as(usize, 1), table.sessionCount());
+    try std.testing.expectEqual(@as(usize, 1), table.sessions.count());
     try std.testing.expectEqual(key, table.get(established).?.value.read_key);
     try std.testing.expect(table.getChallenge(fakeEndpoint(2, 9_002)) == null);
     try std.testing.expect(table.getChallenge(fakeEndpoint(3, 9_003)) != null);
@@ -99,7 +99,7 @@ test "install preserves a challenge until explicit consumption" {
     try std.testing.expect(table.putChallenge(fakeEndpoint(2, 9_002), &challenge, null, 30));
     try std.testing.expectEqual(@as(usize, 1), table.expireChallenges(40, 10));
     try std.testing.expectEqual(@as(usize, 0), table.challenge_count);
-    try std.testing.expectEqual(@as(usize, 1), table.sessionCount());
+    try std.testing.expectEqual(@as(usize, 1), table.sessions.count());
 }
 
 test "idle session expiration is independent from challenges" {
@@ -114,7 +114,7 @@ test "idle session expiration is independent from challenges" {
     try std.testing.expect(table.putChallenge(fakeEndpoint(2, 9_002), &challenge, null, 15));
     try std.testing.expectEqual(key, table.get(peer).?.value.read_key);
     try std.testing.expectEqual(@as(usize, 1), table.expireSessions(20, 10));
-    try std.testing.expectEqual(@as(usize, 0), table.sessionCount());
+    try std.testing.expectEqual(@as(usize, 0), table.sessions.count());
     try std.testing.expectEqual(@as(usize, 1), table.challenge_count);
 }
 
@@ -187,7 +187,7 @@ test "a full session store evicts the least recently refreshed session" {
     table.install(fakeEndpoint(2, 9_002), &active, 2);
     try std.testing.expect(table.refresh(fakeEndpoint(1, 9_001), 3));
     table.install(fakeEndpoint(3, 9_003), &active, 4);
-    try std.testing.expectEqual(@as(usize, 2), table.sessionCount());
+    try std.testing.expectEqual(@as(usize, 2), table.sessions.count());
     try std.testing.expect(table.hasSession(fakeEndpoint(1, 9_001)));
     try std.testing.expect(!table.hasSession(fakeEndpoint(2, 9_002)));
     try std.testing.expect(table.hasSession(fakeEndpoint(3, 9_003)));
@@ -202,7 +202,7 @@ test "reading a session key does not protect it from eviction" {
     table.install(fakeEndpoint(2, 9_002), &active, 2);
     try std.testing.expectEqual(active.read_key, table.get(fakeEndpoint(1, 9_001)).?.value.read_key);
     table.install(fakeEndpoint(3, 9_003), &active, 3);
-    try std.testing.expectEqual(@as(usize, 2), table.sessionCount());
+    try std.testing.expectEqual(@as(usize, 2), table.sessions.count());
     try std.testing.expect(!table.hasSession(fakeEndpoint(1, 9_001)));
     try std.testing.expect(table.hasSession(fakeEndpoint(2, 9_002)));
     try std.testing.expect(table.hasSession(fakeEndpoint(3, 9_003)));

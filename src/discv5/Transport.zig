@@ -66,10 +66,6 @@ pub fn deinit(self: *Transport, allocator: std.mem.Allocator, io: std.Io) void {
     self.* = undefined;
 }
 
-pub fn localAddress(self: *const Transport) types.Address {
-    return self.sockets.localAddress();
-}
-
 /// Encodes and sends one request immediately. A failed send cancels the call, so no unsent
 /// request lingers.
 pub fn startCall(
@@ -91,7 +87,7 @@ pub fn startCall(
         &self.output,
     );
     self.transmit(io, peer.address, null, self.output[0..started.packet_length]) catch |err| {
-        const cancelled = self.engine.cancelCall(started.handle);
+        const cancelled = self.engine.calls.cancel(started.handle);
         std.debug.assert(cancelled);
         return err;
     };
