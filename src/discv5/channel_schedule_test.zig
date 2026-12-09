@@ -40,7 +40,7 @@ const Pair = struct {
             try std.testing.expect(decoded_cold.form == .message);
             try std.testing.expect(self.nodes[recipient].openOrdinary(&decoded_cold, self.peer(sender).address, 1, &self.scratch) == null);
             var challenge: Datagram = .{};
-            challenge.length = try self.nodes[recipient].challenge(&challenge.bytes, self.peer(sender), &decoded_cold.static_header.nonce, null, .open, &support.challengeEntropy(@intCast(0x20 + sender)), 1);
+            challenge.length = try self.nodes[recipient].challenge(&challenge.bytes, self.peer(sender), &decoded_cold.static_header.nonce, null, &support.challengeEntropy(@intCast(0x20 + sender)), 1);
             const decoded_who = try self.nodes[sender].decode(challenge.slice(), &self.scratch);
             try std.testing.expect(decoded_who.form == .whoareyou);
             self.challenges[sender] = decoded_who.associated_data[0..constants.whoareyou_packet_size].*;

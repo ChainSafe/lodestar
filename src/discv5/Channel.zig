@@ -10,20 +10,17 @@ const SessionStore = @import("SessionStore.zig");
 const types = @import("types.zig");
 const constants = @import("wire/constants.zig");
 const packet = @import("wire/packet.zig");
-const Admission = @import("Admission.zig");
 
 local_key: crypto.KeyPair,
 local_record: enr.Record,
 config: Config,
 sessions: SessionStore,
-admission: Admission,
 
 pub const Error = crypto.Error || packet.Error || error{
     InvalidLocalRecord,
     MissingSession,
     RequestTooLargeForHandshake,
     StaleLocalRecord,
-    AdmissionLimited,
 };
 
 pub const InitError = SessionStore.InitError || error{ InvalidLocalRecord, InvalidTimeout };
@@ -37,7 +34,6 @@ pub const KnownIdentity = SessionStore.KnownIdentity;
 
 pub const Config = struct {
     session_capacity: usize,
-    /// Ceiling; admission rate and challenge lifetime may require fewer entries.
     challenge_capacity: usize,
     challenge_timeout_ms: u64,
     session_idle_timeout_ms: u64,
@@ -122,19 +118,13 @@ pub fn init(
         return error.InvalidLocalRecord;
     if (config.challenge_timeout_ms == 0 or config.session_idle_timeout_ms == 0)
         return error.InvalidTimeout;
-    if (config.challenge_capacity == 0 or config.challenge_capacity > SessionStore.challenge_capacity_max)
-        return error.InvalidCapacity;
-    const challenge_capacity: usize = @intCast(@min(config.challenge_capacity, Admission.global_quota.maximumDuring(config.challenge_timeout_ms)));
-    try self.sessions.init(allocator, config.session_capacity, challenge_capacity);
-    errdefer self.sessions.deinit(allocator);
-    self.admission = try Admission.init(allocator);
+    try self.sessions.init(allocator, config.session_capacity, config.challenge_capacity);
     self.local_key = local_key;
     self.local_record = local_record;
     self.config = config;
 }
 
 pub fn deinit(self: *Channel, allocator: std.mem.Allocator) void {
-    self.admission.deinit(allocator);
     self.sessions.deinit(allocator);
     std.crypto.secureZero(u8, std.mem.asBytes(&self.local_key));
     self.* = undefined;
@@ -252,7 +242,12 @@ pub fn openOrdinary(
     };
 }
 
-/// Re-encodes an existing live WHOAREYOU unchanged without spending admission or entropy.
+/// Returns whether a live WHOAREYOU challenge exists for `peer`, pruning it if expired.
+pub fn hasLiveChallenge(self: *Channel, peer: types.Endpoint, now_ms: u64) bool {
+    return self.liveChallenge(peer, now_ms) != null;
+}
+
+/// Re-encodes an existing live WHOAREYOU unchanged without spending entropy.
 /// Returns null when no live challenge exists for `peer`.
 pub fn resendChallenge(
     self: *Channel,
@@ -266,23 +261,20 @@ pub fn resendChallenge(
 }
 
 /// Sends a WHOAREYOU for the packet that carried `request_nonce`. `known` sets the ENR sequence
-/// to ask for and the key to verify the handshake against. AdmissionLimited leaves no new
-/// challenge. While a challenge for `peer` is live, it is resent unchanged without admission,
-/// ignoring `request_nonce`, `known`, and `entropy`, since the sender may already be answering
-/// it and a resend creates no state.
+/// to ask for and the key to verify the handshake against. While a challenge for `peer` is live,
+/// it is resent unchanged, ignoring `request_nonce`, `known`, and `entropy`, since the sender may
+/// already be answering it and a resend creates no state.
 pub fn challenge(
     self: *Channel,
     out: []u8,
     peer: types.Endpoint,
     request_nonce: *const [constants.nonce_size]u8,
     known: ?KnownIdentity,
-    share: Admission.ChallengeShare,
     entropy: *const ChallengeEntropy,
     now_ms: u64,
 ) Error!u16 {
     if (try self.resendChallenge(out, peer, now_ms)) |len| return len;
     if (out.len < constants.whoareyou_packet_size) return error.BufferTooSmall;
-    if (!self.admission.allowChallenge(share, &peer.address, now_ms)) return error.AdmissionLimited;
     var challenge_data: [constants.whoareyou_packet_size]u8 = undefined;
     const encoded = try packet.encodeWhoareyou(out, .{
         .masking_iv = &entropy.masking_iv,
@@ -378,7 +370,6 @@ pub fn receiveHandshake(
     const peer: types.Endpoint = .{ .node_id = authdata.source_id, .address = from };
     const stored = self.liveChallenge(peer, now_ms) orelse
         return .{ .rejected = .unexpected_handshake };
-    if (!self.admission.allow(.handshake, &peer.address, now_ms)) return .{ .rejected = .admission_limited };
     // Failed authentication may retry, but each attempt spends a fixed per-challenge budget.
     self.sessions.useChallengeAttempt(peer);
     const identity = selectIdentity(authdata.enr, stored.known, &peer.node_id) catch |err|

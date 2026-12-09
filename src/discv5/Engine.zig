@@ -18,6 +18,7 @@ config: Config,
 channel: Channel,
 calls: CallTable,
 routing: RoutingTable,
+admission: Admission,
 
 pub const Error = CallTable.Error || Channel.Error || RoutingTable.Error || error{
     ClockOverflow,
@@ -146,9 +147,15 @@ pub fn init(
     config: Config,
 ) InitError!void {
     if (config.request_timeout_ms == 0) return error.InvalidTimeout;
+    // The clamp below would hide an oversized ceiling from the session store's own check.
+    if (config.challenge_capacity > SessionStore.challenge_capacity_max) return error.InvalidCapacity;
+    const challenge_capacity: usize = @intCast(@min(
+        config.challenge_capacity,
+        Admission.global_quota.maximumDuring(config.challenge_timeout_ms),
+    ));
     try self.channel.init(allocator, local_key, local_record, .{
         .session_capacity = config.session_capacity,
-        .challenge_capacity = config.challenge_capacity,
+        .challenge_capacity = challenge_capacity,
         .challenge_timeout_ms = config.challenge_timeout_ms,
         .session_idle_timeout_ms = config.session_idle_timeout_ms,
     });
@@ -156,10 +163,13 @@ pub fn init(
     try self.calls.init(allocator, config.call_capacity);
     errdefer self.calls.deinit(allocator);
     try self.routing.init(allocator, local_record.node_id);
+    errdefer self.routing.deinit(allocator);
+    self.admission = try Admission.init(allocator);
     self.config = config;
 }
 
 pub fn deinit(self: *Engine, allocator: std.mem.Allocator) void {
+    self.admission.deinit(allocator);
     self.routing.deinit(allocator);
     self.calls.deinit(allocator);
     self.channel.deinit(allocator);
@@ -307,6 +317,10 @@ pub fn receive(
             const peer: types.Endpoint = .{ .node_id = ordinary.source_id, .address = from };
             if (try self.channel.resendChallenge(out, peer, now_ms)) |packet_length|
                 break :blk .{ .done = .{ .accepted = .{ .packet_length = packet_length } } };
+            const entry = self.routing.get(&peer.node_id);
+            const share: Admission.ChallengeShare = if (entry != null and entry.?.peer.eql(&peer)) .routed else .open;
+            if (!self.admission.allowChallenge(share, &from, now_ms))
+                break :blk .{ .done = .{ .rejected = .admission_limited } };
             break :blk .{ .needs_challenge = .{
                 .peer = peer,
                 .request_nonce = decoded.static_header.nonce,
@@ -326,8 +340,13 @@ pub fn receive(
                 .enr_sequence = who.enr_sequence,
             } };
         },
-        .handshake => blk: {
+        .handshake => |authdata| blk: {
             if (!self.admitDatagram(&from, now_ms))
+                break :blk .{ .done = .{ .rejected = .admission_limited } };
+            const peer: types.Endpoint = .{ .node_id = authdata.source_id, .address = from };
+            if (!self.channel.hasLiveChallenge(peer, now_ms))
+                break :blk .{ .done = .{ .rejected = .unexpected_handshake } };
+            if (!self.admission.allow(.handshake, &from, now_ms))
                 break :blk .{ .done = .{ .rejected = .admission_limited } };
             break :blk .{ .done = switch (self.channel.receiveHandshake(&decoded, from, now_ms, &scratch.channel)) {
                 .authenticated => |authenticated| try toOutcome(self.receiveAuthenticated(authenticated, now_ms, scratch)),
@@ -346,15 +365,14 @@ pub fn finishChallenge(
     out: []u8,
 ) Error!Outcome {
     const entry = self.routing.get(&pending.peer.node_id);
-    const packet_length = self.channel.challenge(
+    const packet_length = try self.channel.challenge(
         out,
         pending.peer,
         &pending.request_nonce,
         if (entry) |known| .{ .sequence = known.record.sequence, .public_key = known.record.public_key } else null,
-        if (entry != null and entry.?.peer.eql(&pending.peer)) .routed else .open,
         entropy,
         now_ms,
-    ) catch |err| return .{ .rejected = rejectReason(err) orelse return err };
+    );
     return .{ .accepted = .{ .packet_length = packet_length } };
 }
 
@@ -371,7 +389,7 @@ pub fn finishHandshake(
 
 fn admitDatagram(self: *Engine, from: *const types.Address, now_ms: u64) bool {
     const stage: Admission.Stage = if (self.calls.expectsResponseFrom(from, now_ms)) .response else .packet;
-    return self.channel.admission.allow(stage, from, now_ms);
+    return self.admission.allow(stage, from, now_ms);
 }
 
 /// Expires calls, challenges, and sessions. Every call expiry is returned to its host owner in
@@ -507,7 +525,7 @@ fn dispatchResponse(
                 // suppress a later valid record claiming the same identity.
                 const selected = try self.calls.selectNodes(handle, scratch.node_ids[0 .. count + 1]);
                 if (!selected.isSet(count)) continue;
-                if (!self.channel.admission.allowRecords(&peer.address, 1, now_ms)) {
+                if (!self.admission.allowRecords(&peer.address, 1, now_ms)) {
                     if (count == 0) return error.RecordAdmissionLimited;
                     break;
                 }
@@ -556,7 +574,6 @@ fn toOutcome(result: Error!Outcome) Error!Outcome {
 
 fn rejectReason(err: Error) ?types.RejectReason {
     return switch (err) {
-        error.AdmissionLimited => .admission_limited,
         error.RecordAdmissionLimited => .record_admission_limited,
         error.InvalidMessage,
         error.UnsupportedMessage,

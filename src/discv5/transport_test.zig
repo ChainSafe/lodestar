@@ -88,7 +88,7 @@ test "transport refuses exhausted packet admission before receive entropy" {
     const limits = @import("Admission.zig");
     for (0..limits.packet_global_quota.burst) |i| {
         const source = address4(192, 0, 2, @intCast(i), 9_000);
-        try std.testing.expect(pair.transport_a.engine.channel.admission.allow(.packet, &source, 0));
+        try std.testing.expect(pair.transport_a.engine.admission.allow(.packet, &source, 0));
     }
     setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = &(@as([63]u8, @splat(0))) };
     var host = fault_io{ .base = setup_io.io(), .entropy = .{} };
@@ -121,7 +121,7 @@ test "transport authenticates ordinary traffic before admission without receive 
         try std.testing.expect(junk.datagram == .accepted);
         try std.testing.expect(junk.event == .none);
     }
-    const credit = pair.transport_a.engine.channel.admission.global;
+    const credit = pair.transport_a.engine.admission.global;
     setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = raw[0..sealed.packet_length] };
     // Receiving an authenticated TALKREQ does not need response or handshake entropy.
     var host = fault_io{ .base = setup_io.io(), .entropy = .{} };
@@ -132,7 +132,7 @@ test "transport authenticates ordinary traffic before admission without receive 
     try std.testing.expectEqualStrings("hello", received.event.request.message.talk_request.request);
     try std.testing.expectEqual(pair.record_b.node_id, received.event.request.peer.node_id);
     try std.testing.expectEqualDeep(pair.transport_a.sockets.localAddress(), received.local.?);
-    try std.testing.expectEqualDeep(credit, pair.transport_a.engine.channel.admission.global);
+    try std.testing.expectEqualDeep(credit, pair.transport_a.engine.admission.global);
     try std.testing.expectEqual(@as(usize, 0), host.entropy_calls);
     try std.testing.expectEqual(@as(usize, 0), host.send_calls);
 
@@ -171,7 +171,7 @@ test "transport settles authenticated responses despite spoofed response exhaust
         try std.testing.expect(spoof.datagram == .accepted);
         try std.testing.expect(spoof.event == .none);
     }
-    const credit = pair.transport_a.engine.channel.admission.global;
+    const credit = pair.transport_a.engine.admission.global;
     var host = fault_io{ .base = setup_io.io(), .entropy = .{} };
     setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = raw[0..length] };
     const denied = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
@@ -190,7 +190,7 @@ test "transport settles authenticated responses despite spoofed response exhaust
     const replay = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(replay.failure == null);
     try std.testing.expectEqual(types.RejectReason.unsolicited_response, replay.datagram.rejected);
-    try std.testing.expectEqualDeep(credit, pair.transport_a.engine.channel.admission.global);
+    try std.testing.expectEqualDeep(credit, pair.transport_a.engine.admission.global);
     try std.testing.expectEqual(@as(usize, 0), host.entropy_calls);
     try std.testing.expectEqual(@as(usize, 0), host.send_calls);
 }
@@ -463,7 +463,8 @@ test "transport skips receive entropy on malformed packets, challenge resends, u
     var whoareyou: [constants.whoareyou_packet_size]u8 = undefined;
     @memcpy(&whoareyou, pair.transport_b.output[0..constants.whoareyou_packet_size]);
 
-    // Malformed datagrams, live WHOAREYOU resends, and unsolicited WHOAREYOU need no receive entropy.
+    // Malformed datagrams, live WHOAREYOU resends, challenge-limited cold packets, and unsolicited
+    // WHOAREYOU need no receive entropy.
     var no_entropy = fault_io{ .base = setup_io.io(), .entropy = .{} };
     setup_io.datagram = .{ .from = pair.transport_a.sockets.localAddress(), .bytes = &.{} };
     const malformed = try driver.step(&pair.transport_b, no_entropy.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
@@ -475,6 +476,16 @@ test "transport skips receive entropy on malformed packets, challenge resends, u
     try std.testing.expect(resent.failure == null);
     try std.testing.expect(resent.datagram == .accepted);
     try std.testing.expectEqualSlices(u8, &whoareyou, pair.transport_b.output[0..constants.whoareyou_packet_size]);
+
+    const limits = @import("Admission.zig");
+    const other_source = address4(198, 51, 100, 1, 9_001);
+    for (0..limits.source_quota.burst) |_| {
+        try std.testing.expect(pair.transport_b.engine.admission.allowChallenge(.open, &other_source, 2));
+    }
+    setup_io.datagram = .{ .from = other_source, .bytes = a_to_b[0..started.packet_length] };
+    const throttled = try driver.step(&pair.transport_b, no_entropy.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
+    try std.testing.expect(throttled.failure == null);
+    try std.testing.expectEqual(types.RejectReason.admission_limited, throttled.datagram.rejected);
 
     var unsolicited_whoareyou: [constants.whoareyou_packet_size]u8 = undefined;
     _ = try packet.encodeWhoareyou(&unsolicited_whoareyou, .{

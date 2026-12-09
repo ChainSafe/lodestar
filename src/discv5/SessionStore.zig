@@ -189,7 +189,7 @@ pub fn getChallenge(self: *const SessionStore, peer: types.Endpoint) ?Challenge 
 }
 
 /// Charges a pending challenge before verification, without refreshing its lifetime.
-/// The caller must have checked that the challenge is live and passed handshake admission.
+/// The caller must have checked that the challenge is live.
 pub fn useChallengeAttempt(self: *SessionStore, peer: types.Endpoint) void {
     const index = self.findChallenge(peer) orelse unreachable;
     const stored = &self.challenges[index].?.value;
