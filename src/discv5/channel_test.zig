@@ -128,7 +128,10 @@ const Pair = struct {
             .entropy = &entropy,
             .now_ms = now_ms,
         });
-        try std.testing.expectEqual(Channel.handshakeNonce(&entropy), handshake.nonce);
+        try std.testing.expectEqual(
+            SessionStore.makeNonce(SessionStore.first_nonce_counter, &entropy.nonce_tail),
+            handshake.nonce,
+        );
         return handshake.packet_length;
     }
 };

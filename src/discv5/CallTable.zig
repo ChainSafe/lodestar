@@ -223,16 +223,20 @@ pub fn matchChallenge(
     return .{ .index = @intCast(index), .generation = entry.generation };
 }
 
-/// Claims the live call whose packet carried `nonce` for one handshake attempt. Returns null
-/// when no live call matches.
+/// Claims the live call whose packet carried `nonce` for one handshake attempt and extends its
+/// deadline to `deadline_ms`. Returns null when no live call matches.
 pub fn acceptChallenge(
     self: *CallTable,
     address: types.Address,
     nonce: *const [constants.nonce_size]u8,
     now_ms: u64,
+    deadline_ms: u64,
 ) Error!?Handle {
     const handle = (try self.matchChallenge(address, nonce, now_ms)) orelse return null;
-    self.entries[handle.index].?.handshake_attempted = true;
+    const entry = &self.entries[handle.index].?;
+    entry.handshake_attempted = true;
+    entry.deadline_ms = deadline_ms;
+    self.refreshDeadline();
     return handle;
 }
 

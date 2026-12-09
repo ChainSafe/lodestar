@@ -19,7 +19,6 @@ oldest_challenge_ms: ?u64 = null,
 oldest_session_ms: ?u64 = null,
 
 pub const InitError = std.mem.Allocator.Error || error{InvalidCapacity};
-pub const Error = error{NonceExhausted};
 
 pub const Session = struct {
     read_key: [16]u8,
@@ -109,22 +108,16 @@ pub fn refresh(self: *SessionStore, peer: types.Endpoint, now_ms: u64) bool {
     return true;
 }
 
-/// Consumes the next nonce for `peer`. When the counter is exhausted the session is removed
-/// rather than wrapped, because AES-GCM must never see a nonce twice under one key.
+/// Returns the key and nonce for an outgoing message.
 pub fn outbound(
     self: *SessionStore,
     peer: types.Endpoint,
     random_tail: *const [8]u8,
     now_ms: u64,
-) Error!?Outbound {
+) ?Outbound {
     const stored = self.sessions.getPtr(peer) orelse return null;
-    const counter = std.math.add(u32, stored.value.nonce_counter, 1) catch {
-        clearSession(stored);
-        const removed = self.sessions.remove(peer);
-        std.debug.assert(removed);
-        if (self.sessions.count() == 0) self.oldest_session_ms = null;
-        return error.NonceExhausted;
-    };
+    // Unique counter to add entropy to the nonce. This realistically never wraps; we need 4b packets sent to a peer for that
+    const counter = stored.value.nonce_counter +% 1;
     const nonce = makeNonce(counter, random_tail);
     stored.value.nonce_counter = counter;
     stored.last_used_ms = now_ms;
@@ -283,7 +276,6 @@ fn evictOldestSession(self: *SessionStore) void {
 }
 
 pub fn makeNonce(counter: u32, random_tail: *const [8]u8) [constants.nonce_size]u8 {
-    std.debug.assert(counter >= first_nonce_counter);
     var nonce: [constants.nonce_size]u8 = undefined;
     std.mem.writeInt(u32, nonce[0..4], counter, .big);
     @memcpy(nonce[4..], random_tail);

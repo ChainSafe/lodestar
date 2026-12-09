@@ -59,23 +59,23 @@ test "call table owns encoded request bytes and tracks challenge nonce" {
     );
     try std.testing.expectEqual(
         handle,
-        (try table.acceptChallenge(peer.address, &nonce, 9)).?,
+        (try table.acceptChallenge(peer.address, &nonce, 9, 20)).?,
     );
+    try std.testing.expectEqual(@as(?u64, 20), table.nextDeadlineMs());
     try std.testing.expectError(
         error.HandshakeAttempted,
         table.matchChallenge(peer.address, &nonce, 9),
     );
     try std.testing.expectError(
         error.HandshakeAttempted,
-        table.acceptChallenge(peer.address, &nonce, 9),
+        table.acceptChallenge(peer.address, &nonce, 9, 25),
     );
-    const replacement_nonce = @as([12]u8, @splat(0x22));
-    try table.markSent(handle, &replacement_nonce, 20);
-    try std.testing.expect((try table.acceptChallenge(peer.address, &nonce, 9)) == null);
     try std.testing.expectError(
         error.HandshakeAttempted,
-        table.acceptChallenge(peer.address, &replacement_nonce, 19),
+        table.acceptChallenge(peer.address, &nonce, 19, 25),
     );
+    try std.testing.expect((try table.acceptChallenge(peer.address, &nonce, 20, 25)) == null);
+    try std.testing.expectEqual(@as(?u64, 20), table.nextDeadlineMs());
 }
 
 test "call table rejects zero and excessive configured capacities" {

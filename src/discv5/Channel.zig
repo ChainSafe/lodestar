@@ -16,7 +16,7 @@ local_record: enr.Record,
 config: Config,
 sessions: SessionStore,
 
-pub const Error = crypto.Error || packet.Error || SessionStore.Error || error{
+pub const Error = crypto.Error || packet.Error || error{
     InvalidLocalRecord,
     MissingSession,
     RequestTooLargeForHandshake,
@@ -160,7 +160,7 @@ pub fn seal(
 ) Error!Sealed {
     if (out.len < try packet.ordinaryPacketLength(plaintext.len))
         return error.BufferTooSmall;
-    var outbound = try self.sessions.outbound(peer, &entropy.nonce_tail, now_ms);
+    var outbound = self.sessions.outbound(peer, &entropy.nonce_tail, now_ms);
     defer if (outbound) |*active| {
         std.crypto.secureZero(u8, std.mem.asBytes(active));
     };
@@ -182,7 +182,7 @@ pub fn sealEstablished(
 ) Error!Sealed {
     if (out.len < try packet.ordinaryPacketLength(plaintext.len))
         return error.BufferTooSmall;
-    var outbound = (try self.sessions.outbound(peer, &entropy.nonce_tail, now_ms)) orelse
+    var outbound = self.sessions.outbound(peer, &entropy.nonce_tail, now_ms) orelse
         return error.MissingSession;
     defer std.crypto.secureZero(u8, std.mem.asBytes(&outbound));
     return self.encodeOrdinary(
@@ -321,7 +321,7 @@ pub fn answerChallenge(self: *Channel, out: []u8, args: HandshakeArgs) Error!Sea
         .ephemeral_key = &ephemeral_public_key,
         .enr = local_enr,
     });
-    const nonce = handshakeNonce(args.entropy);
+    const nonce = SessionStore.makeNonce(SessionStore.first_nonce_counter, &args.entropy.nonce_tail);
     const encoded = try packet.encodeHandshake(out, .{
         .packet = .{
             .masking_iv = &args.entropy.masking_iv,
@@ -438,11 +438,6 @@ fn encodeOrdinary(
         .source_id = &self.local_record.node_id,
     });
     return .{ .packet_length = @intCast(encoded.len), .nonce = nonce.* };
-}
-
-/// Returns the nonce `answerChallenge` will use for `entropy`, so a caller can reserve it first.
-pub fn handshakeNonce(entropy: *const HandshakeEntropy) [constants.nonce_size]u8 {
-    return SessionStore.makeNonce(SessionStore.first_nonce_counter, &entropy.nonce_tail);
 }
 
 fn selectIdentity(

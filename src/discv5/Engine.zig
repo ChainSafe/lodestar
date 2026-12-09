@@ -456,38 +456,17 @@ fn recoverCall(
     now_ms: u64,
     out: []u8,
 ) Error!Outcome {
+    const deadline_ms = try deadline(now_ms, self.config.request_timeout_ms);
     const handle = (try self.calls.acceptChallenge(
         pending.from,
         &pending.request_nonce,
         now_ms,
+        deadline_ms,
     )) orelse return error.UnexpectedChallenge;
     const peer = self.calls.endpoint(handle) orelse unreachable;
-    const packet_length = self.recoverAcceptedCall(handle, peer, pending, entropy, now_ms, out) catch |err| {
-        return .{ .accepted = .{ .event = self.failCall(handle, err) } };
-    };
-    return .{ .accepted = .{ .packet_length = packet_length, .call = handle } };
-}
-
-fn recoverAcceptedCall(
-    self: *Engine,
-    handle: CallTable.Handle,
-    peer: types.Endpoint,
-    pending: PendingHandshake,
-    entropy: *const HandshakeEntropy,
-    now_ms: u64,
-    out: []u8,
-) Error!u16 {
     const remote_public_key = self.calls.remotePublicKey(handle).?;
     const plaintext = self.calls.requestBytes(handle).?;
-    const deadline_ms = try deadline(now_ms, self.config.request_timeout_ms);
-    // Reserve the nonce before encoding so a collision cannot leave a session behind for a
-    // cancelled call.
-    try self.calls.markSent(
-        handle,
-        &Channel.handshakeNonce(entropy),
-        deadline_ms,
-    );
-    const sealed = try self.channel.answerChallenge(out, .{
+    const sealed = self.channel.answerChallenge(out, .{
         .peer = peer,
         .remote_public_key = &remote_public_key,
         .plaintext = plaintext,
@@ -495,8 +474,10 @@ fn recoverAcceptedCall(
         .enr_sequence = pending.enr_sequence,
         .entropy = entropy,
         .now_ms = now_ms,
-    });
-    return sealed.packet_length;
+    }) catch |err| {
+        return .{ .accepted = .{ .event = self.failCall(handle, err) } };
+    };
+    return .{ .accepted = .{ .packet_length = sealed.packet_length, .call = handle } };
 }
 
 fn dispatch(
