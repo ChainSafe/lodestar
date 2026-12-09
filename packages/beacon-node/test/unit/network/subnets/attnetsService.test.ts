@@ -326,9 +326,10 @@ describe("AttnetsService subscription recorder", () => {
     expect(updates.map((update) => update.subscriptionSeq)).toEqual([0, 1, 2]);
     expect(updates[0].subnets).toEqual([]);
     for (const update of updates) {
-      expect(update.forkDigest).toBe(digest);
-      expect(BigInt(update.wallNs)).toBeGreaterThan(0n);
-      expect(BigInt(update.hrtimeNs)).toBeGreaterThanOrEqual(0n);
+      const at = `update digest=${update.forkDigest} seq=${update.subscriptionSeq}`;
+      expect(update.forkDigest, `wrong fork digest for ${at}`).toBe(digest);
+      expect(BigInt(update.wallNs), `wall clock not set for ${at}`).toBeGreaterThan(0n);
+      expect(BigInt(update.hrtimeNs), `monotonic clock negative for ${at}`).toBeGreaterThanOrEqual(0n);
     }
   });
 
