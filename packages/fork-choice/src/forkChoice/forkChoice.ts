@@ -197,13 +197,17 @@ export class ForkChoice implements IForkChoice {
       metrics?.fastConfirmation.paused.set(0);
     }
 
+    // Collect functions cannot be removed, a weak reference lets a discarded instance be garbage collected
+    const ref = new WeakRef(this);
     metrics?.forkChoice.votes.addCollect(() => {
-      metrics.forkChoice.votes.set(this.voteNextSlots.length);
-      metrics.forkChoice.queuedAttestations.set(this.queuedAttestationsPreviousSlot);
-      metrics.forkChoice.validatedAttestationDatas.set(this.validatedAttestationDatas.size);
-      metrics.forkChoice.balancesLength.set(this.balances.length);
-      metrics.forkChoice.nodes.set(this.protoArray.nodes.length);
-      metrics.forkChoice.indices.set(this.protoArray.indices.size);
+      const forkChoice = ref.deref();
+      if (forkChoice === undefined) return;
+      metrics.forkChoice.votes.set(forkChoice.voteNextSlots.length);
+      metrics.forkChoice.queuedAttestations.set(forkChoice.queuedAttestationsPreviousSlot);
+      metrics.forkChoice.validatedAttestationDatas.set(forkChoice.validatedAttestationDatas.size);
+      metrics.forkChoice.balancesLength.set(forkChoice.balances.length);
+      metrics.forkChoice.nodes.set(forkChoice.protoArray.nodes.length);
+      metrics.forkChoice.indices.set(forkChoice.protoArray.indices.size);
     });
   }
 

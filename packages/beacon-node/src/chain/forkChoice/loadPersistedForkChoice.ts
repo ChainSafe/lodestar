@@ -60,6 +60,8 @@ export enum ForkChoiceRestoreResult {
   missingPayloadEnvelope = "missing_payload_envelope",
   noSeedState = "no_seed_state",
   seedStateMismatch = "seed_state_mismatch",
+  /** Validated here but the chain failed to rebuild the same fork choice */
+  chainInitFailed = "chain_init_failed",
 }
 
 class RestoreRejected extends Error {
@@ -88,9 +90,9 @@ export async function loadPersistedForkChoice(
 
   for (const {meta, snapshotBytes} of snapshots) {
     try {
+      // Counted as restored by the chain once it rebuilds the fork choice
       const restored = await validateSnapshot(meta, snapshotBytes, modules);
-      metrics?.forkChoiceSnapshot.restoreResult.inc({result: ForkChoiceRestoreResult.restored});
-      logger.info("Restored persisted fork choice", {
+      logger.info("Validated persisted fork choice", {
         generation: meta.generation,
         snapshotSlot: restored.snapshot.currentSlot,
         nodes: restored.snapshot.nodes.length,

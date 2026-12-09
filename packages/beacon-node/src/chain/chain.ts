@@ -113,7 +113,11 @@ import {BuilderCircuitBreaker} from "./builderCircuitBreaker.js";
 import {ColumnReconstructionTracker, RECONSTRUCTED_COLUMNS_WAIT_BPS} from "./ColumnReconstructionTracker.js";
 import {ChainEvent, ChainEventEmitter, ReorgEventData} from "./emitter.js";
 import {ForkchoiceCaller, initializeForkChoice, initializeForkChoiceFromSnapshot} from "./forkChoice/index.js";
-import {RestoredForkChoice, advanceRestoredForkChoice} from "./forkChoice/loadPersistedForkChoice.js";
+import {
+  ForkChoiceRestoreResult,
+  RestoredForkChoice,
+  advanceRestoredForkChoice,
+} from "./forkChoice/loadPersistedForkChoice.js";
 import {ForkChoicePersister, PersistForkChoiceReason} from "./forkChoice/persistForkChoice.js";
 import {ForkChoiceSnapshotStore} from "./forkChoice/snapshotStore.js";
 import {ForkChoiceExecutionEngine} from "./forkChoiceExecutionEngine.js";
@@ -472,8 +476,34 @@ export class BeaconChain implements IBeaconChain {
       return null;
     };
 
-    if (restoredForkChoice) {
-      const {baseState, headState} = restoredForkChoice;
+    let restored = restoredForkChoice ?? null;
+    let snapshotForkChoice: IForkChoice | null = null;
+    if (restored) {
+      try {
+        snapshotForkChoice = initializeForkChoiceFromSnapshot(
+          config,
+          emitter,
+          restored,
+          opts,
+          this.justifiedBalancesGetter.bind(this),
+          forkChoiceStateGetter,
+          metrics,
+          logger
+        );
+        metrics?.forkChoiceSnapshot.restoreResult.inc({result: ForkChoiceRestoreResult.restored});
+      } catch (e) {
+        metrics?.forkChoiceSnapshot.restoreResult.inc({result: ForkChoiceRestoreResult.chainInitFailed});
+        logger.warn(
+          "Ignoring persisted fork choice, starting from the anchor state",
+          {finalizedEpoch: restored.snapshot.finalized.epoch, headRoot: restored.head.blockRoot},
+          e as Error
+        );
+        restored = null;
+      }
+    }
+
+    if (restored) {
+      const {baseState, headState} = restored;
       if (baseState) {
         blockStateCache.add(baseState);
         checkpointStateCache.add(baseState.computeAnchorCheckpoint().checkpoint, baseState);
@@ -481,35 +511,25 @@ export class BeaconChain implements IBeaconChain {
       blockStateCache.add(headState);
       blockStateCache.setHeadState(headState);
       this.shufflingCache.processState(headState);
-      this.checkpointBalancesCache.processState(restoredForkChoice.head.blockRoot, headState);
+      this.checkpointBalancesCache.processState(restored.head.blockRoot, headState);
     }
 
-    const forkChoice = restoredForkChoice
-      ? initializeForkChoiceFromSnapshot(
-          config,
-          emitter,
-          restoredForkChoice,
-          opts,
-          this.justifiedBalancesGetter.bind(this),
-          forkChoiceStateGetter,
-          metrics,
-          logger
-        )
-      : initializeForkChoice(
-          config,
-          emitter,
-          clock.currentSlot,
-          anchorState,
-          isAnchorStateFinalized,
-          opts,
-          this.justifiedBalancesGetter.bind(this),
-          forkChoiceStateGetter,
-          metrics,
-          logger
-        );
-    this.isForkChoiceRestored = restoredForkChoice != null;
-    this.finalizedEpochBeforeInit =
-      restoredForkChoice?.snapshot.finalized.epoch ?? forkChoice.getFinalizedCheckpoint().epoch;
+    const forkChoice =
+      snapshotForkChoice ??
+      initializeForkChoice(
+        config,
+        emitter,
+        clock.currentSlot,
+        anchorState,
+        isAnchorStateFinalized,
+        opts,
+        this.justifiedBalancesGetter.bind(this),
+        forkChoiceStateGetter,
+        metrics,
+        logger
+      );
+    this.isForkChoiceRestored = restored !== null;
+    this.finalizedEpochBeforeInit = restored?.snapshot.finalized.epoch ?? forkChoice.getFinalizedCheckpoint().epoch;
     this.forkChoicePersister = new ForkChoicePersister({
       store: new ForkChoiceSnapshotStore(dataDir),
       checkpointStateCache,
@@ -573,8 +593,8 @@ export class BeaconChain implements IBeaconChain {
     });
 
     // The payload envelope of the start block may still arrive, by gossip only once its input exists
-    const startState = restoredForkChoice?.headState ?? anchorState;
-    const startBlockRoot = restoredForkChoice?.head.blockRoot ?? toRootHex(checkpoint.root);
+    const startState = restored?.headState ?? anchorState;
+    const startBlockRoot = restored?.head.blockRoot ?? toRootHex(checkpoint.root);
     const startBlockSlot = startState.latestBlockHeader.slot;
     const startBlockFork = config.getForkName(startBlockSlot);
     // A pre-Gloas block in a state upgraded to Gloas carried its own payload, no envelope follows it

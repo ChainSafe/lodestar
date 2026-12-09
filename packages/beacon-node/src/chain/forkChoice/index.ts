@@ -108,7 +108,7 @@ export function initializeForkChoice(
 /**
  * Initialize fork choice from a validated persisted snapshot, advanced to the slot the head state was rebuilt for.
  * Checkpoint events of that advance are emitted before most listeners are attached, the chain emits the finalized
- * checkpoint again once started.
+ * checkpoint again once started. Throws if the rebuilt head differs from the replayed head.
  */
 export function initializeForkChoiceFromSnapshot(
   config: ChainForkConfig,
@@ -134,7 +134,7 @@ export function initializeForkChoiceFromSnapshot(
   if (head.blockRoot !== restored.head.blockRoot || head.stateRoot !== restored.head.stateRoot) {
     throw Error(
       `Restored fork choice head ${head.blockRoot} state ${head.stateRoot} differs from the replayed head ` +
-        `${restored.head.blockRoot} state ${restored.head.stateRoot}, start with --chain.ignorePersistedForkChoice`
+        `${restored.head.blockRoot} state ${restored.head.stateRoot}`
     );
   }
   return forkChoice;
