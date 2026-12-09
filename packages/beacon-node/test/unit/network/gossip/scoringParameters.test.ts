@@ -31,7 +31,6 @@ describe("computeGossipPeerScoreParams", () => {
   // Cheap stub on new BeaconConfig instance
   config.forkBoundary2ForkDigest = () => Buffer.alloc(4, 1);
   config.forkDigest2ForkBoundary = () => ({fork: ForkName.phase0, epoch: GENESIS_EPOCH});
-  const networkConfig = getTestNetworkConfig(config);
 
   const TOLERANCE = 0.00005;
 
@@ -46,7 +45,7 @@ describe("computeGossipPeerScoreParams", () => {
     expect(gossipScoreThresholds.graylistThreshold).toEqual(-16000);
     expect(gossipScoreThresholds.acceptPXThreshold).toEqual(100);
     expect(gossipScoreThresholds.opportunisticGraftThreshold).toEqual(5);
-    const params = computeGossipPeerScoreParams({networkConfig, eth2Context});
+    const params = computeGossipPeerScoreParams({config, eth2Context});
     const allTopics = params.topics;
     if (!allTopics) {
       throw new Error("No scoring params for topics");
@@ -69,7 +68,7 @@ describe("computeGossipPeerScoreParams", () => {
     expect(gossipScoreThresholds.graylistThreshold).toEqual(-16000);
     expect(gossipScoreThresholds.acceptPXThreshold).toEqual(100);
     expect(gossipScoreThresholds.opportunisticGraftThreshold).toEqual(5);
-    const params = computeGossipPeerScoreParams({networkConfig, eth2Context});
+    const params = computeGossipPeerScoreParams({config, eth2Context});
     const allTopics = params.topics;
     if (!allTopics) {
       throw new Error("No scoring params for topics");
@@ -97,10 +96,9 @@ describe("computeGossipPeerScoreParams", () => {
       },
       ZERO_HASH
     );
-    const networkConfig = getTestNetworkConfig(config);
     const scoresAtEpoch = (currentEpoch: number) =>
       computeGossipPeerScoreParams({
-        networkConfig,
+        config,
         eth2Context: {
           activeValidatorCount: config.MIN_GENESIS_ACTIVE_VALIDATOR_COUNT,
           currentEpoch,
@@ -154,7 +152,7 @@ describe("computeGossipPeerScoreParams", () => {
 
       for (const currentEpoch of epochs) {
         it(`${id} at epoch ${currentEpoch}`, () => {
-          const params = computeGossipPeerScoreParams({networkConfig, eth2Context: eth2ContextAtEpoch(currentEpoch)});
+          const params = computeGossipPeerScoreParams({config, eth2Context: eth2ContextAtEpoch(currentEpoch)});
           const activeForkDigests = new Set(
             getActiveForkBoundaries(config, currentEpoch, Infinity).map((boundary) =>
               config.forkBoundary2ForkDigestHex(boundary)
@@ -181,7 +179,7 @@ describe("computeGossipPeerScoreParams", () => {
       const currentEpoch = 20;
       const topics =
         computeGossipPeerScoreParams({
-          networkConfig: getTestNetworkConfig(config),
+          config,
           eth2Context: eth2ContextAtEpoch(currentEpoch),
         }).topics ?? {};
       const boundary = config.getForkBoundaryAtEpoch(currentEpoch);
@@ -204,7 +202,7 @@ describe("computeGossipPeerScoreParams", () => {
       const config = createBeaconConfig(forksChainConfig, ZERO_HASH);
       const currentEpoch = 20;
       const params = computeGossipPeerScoreParams({
-        networkConfig: getTestNetworkConfig(config),
+        config,
         eth2Context: eth2ContextAtEpoch(currentEpoch),
       });
       const topic = stringifyGossipTopic(config, {
