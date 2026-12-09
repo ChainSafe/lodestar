@@ -10,10 +10,13 @@ import {
   MAX_COMMITTEES_PER_SLOT_PQ,
   MIN_ATTESTATION_INCLUSION_DELAY_PQ,
   SLOTS_PER_EPOCH,
+  TIMELY_HEAD_WEIGHT,
+  TIMELY_SOURCE_WEIGHT,
+  TIMELY_TARGET_WEIGHT,
 } from "@lodestar/params";
 import {IBeaconStateView, IBeaconStateViewAltair, computeEpochAtSlot} from "@lodestar/state-transition";
 import {CommitteeIndex, Epoch, RootHex, Slot, phase0, pq} from "@lodestar/types";
-import {MapDef, byteArrayEquals, sleep} from "@lodestar/utils";
+import {MapDef, byteArrayEquals, intSqrt, sleep} from "@lodestar/utils";
 import {Metrics} from "../../metrics/metrics.js";
 import {PqMergePlan, PqOperation, PqTelemetry} from "../pq/telemetry/index.js";
 import {PqExperiment, PqTiming, PqTimingFields, PqTimingJob, proofId} from "../pq/timing.js";
@@ -105,6 +108,8 @@ export type PqPreparedBlock = {
  */
 const MERGE_TIME_FACTOR = 1.6;
 const MERGE_TIME_SLACK_MS = 500;
+
+const SLOTS_PER_EPOCH_SQRT = intSqrt(SLOTS_PER_EPOCH);
 
 /**
  * Attestations from the pq fork on. An attestation carries no signature, so aggregating is
@@ -309,16 +314,12 @@ export class PqAttestationPool {
           : XMSS_AGGREGATE_MAX_CHILDREN;
       if (msToSlot <= MERGE_TIME_SLACK_MS || budget < 1) return null;
       if (selection.committees.length > budget) {
-        // Only an attestation included at the minimum delay earns its head flag, and an older one
-        // is likely in the block before this one
-        const timelySlot = blockSlot - MIN_ATTESTATION_INCLUSION_DELAY_PQ;
         const ranked = selection.committees
           .map((committee) => ({
             committee,
-            isTimely: committee.data.slot === timelySlot,
-            participation: countNew([committee], filters),
+            reward: countNew([committee], filters) * getFlagWeight(blockSlot - committee.data.slot),
           }))
-          .sort((a, b) => Number(b.isTimely) - Number(a.isTimely) || b.participation - a.participation);
+          .sort((a, b) => b.reward - a.reward);
         selection = this.select(
           blockSlot,
           filters,
@@ -646,6 +647,19 @@ export function getPqAttestationFilters(state: IBeaconStateView, blockSlot: Slot
       return (position) => participation[committee[position]] !== 0;
     },
   };
+}
+
+/**
+ * The weight of the flags a correct attestation sets when a block includes it `inclusionDelay`
+ * slots after its own, which is what its attesters and the proposer are rewarded by
+ *
+ * https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/_features/pq/beacon-chain.md#modified-get_attestation_participation_flag_indices
+ */
+function getFlagWeight(inclusionDelay: number): number {
+  let weight = TIMELY_TARGET_WEIGHT;
+  if (inclusionDelay <= SLOTS_PER_EPOCH_SQRT) weight += TIMELY_SOURCE_WEIGHT;
+  if (inclusionDelay === MIN_ATTESTATION_INCLUSION_DELAY_PQ) weight += TIMELY_HEAD_WEIGHT;
+  return weight;
 }
 
 /** Attesters of `committees` without an attestation for their target epoch in the state */

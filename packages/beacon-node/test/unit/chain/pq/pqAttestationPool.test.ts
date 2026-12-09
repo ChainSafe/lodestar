@@ -263,34 +263,52 @@ describe("PqAttestationPool", () => {
     expect(await verifier.verifyProofSets([{claims: Buffer.concat(claims), proof: packed.proof}])).toBe(true);
   }, 120_000);
 
-  it("uses the merge budget for the committees of the newest includable slot before older ones adding more attesters", async () => {
-    const pool = new PqAttestationPool();
-    const earlier = {...data, slot: data.slot - 1};
-    pool.addSingle(0, earlier, "0x02", 0, committeeSize, signed[0]);
-    const all: PqAttestationFilters = {isIncludable: () => true, isOnChain: () => () => false};
-    // Measure one committee at one second, independent of the test machine.
-    const clock = vi.spyOn(Date, "now").mockReturnValueOnce(5000).mockReturnValue(6000);
-    const calibration = await pool
-      .mergeForBlock(earlier.slot + MIN_ATTESTATION_INCLUSION_DELAY_PQ, all, 60_000, null)
-      .finally(() => clock.mockRestore());
-    if (!calibration) throw Error("missing calibration proof");
-    pool.addAggregate(0, data, dataRootHex, calibration.attestations[0].aggregationBits, calibration.proof, claims[0]);
-    pool.addSingle(0, data, dataRootHex, 1, committeeSize, signed[1]);
-    pool.addSingle(0, earlier, "0x02", 1, committeeSize, signed[1]);
-    pool.addSingle(0, earlier, "0x02", 2, committeeSize, signed[2]);
+  it.each([
+    {name: "a newer committee over an older one adding a few more attesters", newer: [1, 2], expected: "newer"},
+    {name: "an older committee adding many more attesters over a newer one", newer: [], expected: "older"},
+  ])(
+    "uses the merge budget for $name",
+    async ({newer, expected}) => {
+      const pool = new PqAttestationPool();
+      const earlier = {...data, slot: data.slot - 1};
+      pool.addSingle(0, earlier, "0x02", 0, committeeSize, signed[0]);
+      const all: PqAttestationFilters = {isIncludable: () => true, isOnChain: () => () => false};
+      // Measure one committee at one second, independent of the test machine.
+      const clock = vi.spyOn(Date, "now").mockReturnValueOnce(5000).mockReturnValue(6000);
+      const calibration = await pool
+        .mergeForBlock(earlier.slot + MIN_ATTESTATION_INCLUSION_DELAY_PQ, all, 60_000, null)
+        .finally(() => clock.mockRestore());
+      if (!calibration) throw Error("missing calibration proof");
+      pool.addAggregate(
+        0,
+        data,
+        dataRootHex,
+        calibration.attestations[0].aggregationBits,
+        calibration.proof,
+        claims[0]
+      );
+      for (const position of newer) pool.addSingle(0, data, dataRootHex, position, committeeSize, signed[position]);
+      for (const position of [1, 2, 3]) pool.addSingle(0, earlier, "0x02", position, committeeSize, signed[position]);
 
-    const blockSlot = data.slot + MIN_ATTESTATION_INCLUSION_DELAY_PQ;
-    await pool.prepareBlock(blockSlot, all, 0);
-    // Time for one committee
-    await pool.prepareBlock(blockSlot, all, 2500);
-    const packed = await pool.getAttestationsForBlock(blockSlot, all, 0);
-    expect(packed.source).toBe("prepared");
-    expect(packed.attestations.map((attestation) => attestation.data.slot)).toEqual([data.slot]);
-    expect(packed.attestations[0].aggregationBits.getTrueBitIndexes()).toEqual([0, 1]);
-    expect(await verifier.verifyProofSets([{claims: Buffer.concat(claims.slice(0, 2)), proof: packed.proof}])).toBe(
-      true
-    );
-  }, 120_000);
+      const blockSlot = data.slot + MIN_ATTESTATION_INCLUSION_DELAY_PQ;
+      await pool.prepareBlock(blockSlot, all, 0);
+      // Time for one committee
+      await pool.prepareBlock(blockSlot, all, 2500);
+      const packed = await pool.getAttestationsForBlock(blockSlot, all, 0);
+      expect(packed.source).toBe("prepared");
+      const positions = expected === "newer" ? [0, ...newer] : [0, 1, 2, 3];
+      expect(packed.attestations.map((attestation) => attestation.data.slot)).toEqual([
+        expected === "newer" ? data.slot : earlier.slot,
+      ]);
+      expect(packed.attestations[0].aggregationBits.getTrueBitIndexes()).toEqual(positions);
+      expect(
+        await verifier.verifyProofSets([
+          {claims: Buffer.concat(positions.map((position) => claims[position])), proof: packed.proof},
+        ])
+      ).toBe(true);
+    },
+    120_000
+  );
 
   it("accepts an empty proof for no claims only", async () => {
     expect(await verifier.verifyProofSets([{claims: new Uint8Array(0), proof: new Uint8Array(0)}])).toBe(true);
