@@ -110,7 +110,7 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     @memcpy(pq_a_same_prefix[0..32], pq_a[0..32]);
 
     var requests = ct.heze.ExecutionRequests.default_value;
-    defer ct.heze.ExecutionRequests.deinit(allocator, &requests);
+    defer ct.heze.ExecutionRequests.value.deinit(allocator, &requests);
     try requests.validator_pq_registrations.appendSlice(allocator, &.{
         .{ .source_address = addr0, .validator_pubkey = pk0, .pq_data = pq_a },
         .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a_same_prefix },
@@ -192,7 +192,7 @@ test "Heze verifies a pre-Heze full parent against gloas.ExecutionRequests" {
     try header.set("slot", parent_bid_slot);
 
     var gloas_root: [32]u8 = undefined;
-    try ct.gloas.ExecutionRequests.hashTreeRoot(&ct.gloas.ExecutionRequests.default_value, &gloas_root);
+    try ct.gloas.ExecutionRequests.value.hashTreeRoot(&ct.gloas.ExecutionRequests.default_value, &gloas_root);
     var bid = ct.gloas.ExecutionPayloadBid.default_value;
     bid.slot = parent_bid_slot;
     bid.block_hash = @splat(0x77);
@@ -216,7 +216,7 @@ test "Heze verifies a pre-Heze full parent against gloas.ExecutionRequests" {
     defer cache.deinit();
 
     var block: BeaconBlock(.full, .heze) = .{ .inner = ct.heze.BeaconBlock.default_value };
-    defer ct.heze.BeaconBlock.deinit(allocator, &block.inner);
+    defer ct.heze.BeaconBlock.value.deinit(allocator, &block.inner);
     block.inner.slot = heze_fork_epoch * preset.SLOTS_PER_EPOCH;
     block.inner.body.signed_execution_payload_bid.message.parent_block_hash = bid.block_hash;
 

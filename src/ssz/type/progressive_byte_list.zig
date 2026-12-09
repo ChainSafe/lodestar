@@ -31,16 +31,8 @@ pub fn ProgressiveByteListType(comptime _opts: TypeOpts) type {
         pub const init = Bytes.init;
         pub const default_root = Bytes.default_root;
 
-        pub const equals = Bytes.equals;
-        pub const deinit = Bytes.deinit;
-        pub const clone = Bytes.clone;
-        pub const cloneInto = Bytes.cloneInto;
-        pub const chunkCount = Bytes.chunkCount;
-        pub const hashTreeRoot = Bytes.hashTreeRoot;
-        pub const serializedSize = Bytes.serializedSize;
-        pub const serializeIntoBytes = Bytes.serializeIntoBytes;
-        pub const deserializeFromBytes = Bytes.deserializeFromBytes;
-        pub const serialized = Bytes.serialized;
+        pub const value = Bytes.value;
+        pub const bytes = Bytes.bytes;
         pub const tree = Bytes.tree;
 
         pub fn serializeIntoJson(allocator: std.mem.Allocator, writer: anytype, in: *const Type) !void {

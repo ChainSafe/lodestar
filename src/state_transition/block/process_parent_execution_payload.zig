@@ -101,12 +101,12 @@ pub fn processParentExecutionPayload(
                 .builder_deposits = requests.builder_deposits,
                 .builder_exits = requests.builder_exits,
             };
-            try ForkTypes(.gloas).ExecutionRequests.hashTreeRoot(&gloas_requests, &requests_root);
+            try ForkTypes(.gloas).ExecutionRequests.value.hashTreeRoot(&gloas_requests, &requests_root);
         } else {
-            try ForkTypes(fork).ExecutionRequests.hashTreeRoot(requests, &requests_root);
+            try ForkTypes(fork).ExecutionRequests.value.hashTreeRoot(requests, &requests_root);
         }
     } else {
-        try ForkTypes(fork).ExecutionRequests.hashTreeRoot(requests, &requests_root);
+        try ForkTypes(fork).ExecutionRequests.value.hashTreeRoot(requests, &requests_root);
     }
     const expected_root = try parent_bid.getFieldRoot("execution_requests_root");
     if (!std.mem.eql(u8, &requests_root, expected_root)) {

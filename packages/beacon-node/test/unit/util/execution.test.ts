@@ -1,9 +1,9 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {SerializedList} from "@chainsafe/ssz";
-import {createChainForkConfig} from "@lodestar/config";
+import {createChainForkConfig, defaultChainConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {ForkName} from "@lodestar/params";
-import {gloas, ssz} from "@lodestar/types";
+import {DataColumnSidecar, SignedBeaconBlock, gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {BlockInputColumns} from "../../../src/chain/blocks/blockInput/index.js";
 import {BlockInputSource} from "../../../src/chain/blocks/blockInput/types.js";
@@ -280,6 +280,93 @@ describe("reconstructExecutionPayloadEnvelopesByRange", () => {
 });
 
 describe("getDataColumnSidecarsFromExecution", () => {
+  const config = createChainForkConfig({
+    ...defaultChainConfig,
+    ALTAIR_FORK_EPOCH: 0,
+    BELLATRIX_FORK_EPOCH: 0,
+    CAPELLA_FORK_EPOCH: 0,
+    DENEB_FORK_EPOCH: 0,
+    ELECTRA_FORK_EPOCH: 0,
+    FULU_FORK_EPOCH: 0,
+  });
+  const cell = (blob: number, column: number): Uint8Array => new Uint8Array(2048).fill(blob * 100 + column);
+  const proof = (blob: number, column: number): Uint8Array => new Uint8Array(48).fill(blob * 100 + column);
+
+  function createBlockInput(): BlockInputColumns {
+    const block = ssz.fulu.SignedBeaconBlock.defaultValue();
+    block.message.slot = 1;
+    block.message.body.blobKzgCommitments = [new Uint8Array(48), new Uint8Array(48).fill(1)];
+    return BlockInputColumns.createFromBlock({
+      block: block as SignedBeaconBlock<typeof ForkName.fulu>,
+      blockRootHex: toRootHex(ssz.fulu.BeaconBlock.hashTreeRoot(block.message)),
+      forkName: ForkName.fulu,
+      daOutOfRange: false,
+      seenTimestampSec: 0,
+      source: BlockInputSource.gossip,
+      sampledColumns: [70, 3],
+      custodyColumns: [70, 3],
+    });
+  }
+
+  function cellsOf(columns: number[], missing?: {blob: number; column: number}) {
+    return [0, 1].map((blob) => ({
+      cells: columns.map((column) => (missing?.blob === blob && missing.column === column ? null : cell(blob, column))),
+      proofs: columns.map((column) =>
+        missing?.blob === blob && missing.column === column ? null : proof(blob, column)
+      ),
+    }));
+  }
+
+  it("builds the missing sampled columns from getBlobsV4 cells", async () => {
+    const getBlobs = vi.fn();
+    const getBlobsV4 = vi.fn(async (_hashes: Uint8Array[], columns: number[]) => cellsOf(columns));
+    const executionEngine = {getBlobs, getBlobsV4, supportsGetBlobsV4: () => true} as unknown as IExecutionEngine;
+    const emitter = new ChainEventEmitter();
+    const published: DataColumnSidecar[] = [];
+    emitter.on(ChainEvent.publishDataColumns, (sidecars) => published.push(...sidecars));
+    const input = createBlockInput();
+
+    const result = await getDataColumnSidecarsFromExecution(
+      config,
+      executionEngine,
+      emitter,
+      new SeenDataColumnSidecars(),
+      input,
+      null
+    );
+
+    expect(result).toBe(DataColumnEngineResult.SuccessResolved);
+    expect(getBlobs).not.toHaveBeenCalled();
+    expect(getBlobsV4).toHaveBeenCalledWith(input.getVersionedHashes(), [3, 70]);
+    expect(published.map((sidecar) => sidecar.index)).toEqual([3, 70]);
+    expect(input.hasAllData()).toBe(true);
+    for (const column of [3, 70]) {
+      const sidecar = input.getColumn(column);
+      expect(sidecar?.column).toEqual([cell(0, column), cell(1, column)]);
+      expect(sidecar?.kzgProofs).toEqual([proof(0, column), proof(1, column)]);
+    }
+  });
+
+  it("treats a missing cell as a miss", async () => {
+    const getBlobsV4 = vi.fn(async (_hashes: Uint8Array[], columns: number[]) =>
+      cellsOf(columns, {blob: 1, column: 70})
+    );
+    const executionEngine = {getBlobsV4, supportsGetBlobsV4: () => true} as unknown as IExecutionEngine;
+    const input = createBlockInput();
+
+    const result = await getDataColumnSidecarsFromExecution(
+      config,
+      executionEngine,
+      new ChainEventEmitter(),
+      new SeenDataColumnSidecars(),
+      input,
+      null
+    );
+
+    expect(result).toBe(DataColumnEngineResult.NullResponse);
+    expect(input.hasColumn(3)).toBe(false);
+  });
+
   it("records the columns of a fulu block for the repeat proposal check", async () => {
     const {block, blobs, columnSidecars, rootHex} = generateBlockWithColumnSidecars({
       forkName: ForkName.fulu,
@@ -307,7 +394,7 @@ describe("getDataColumnSidecarsFromExecution", () => {
 
     const result = await getDataColumnSidecarsFromExecution(
       columnsConfig,
-      {getBlobs: async () => blobsAndProofs} as unknown as Pick<IExecutionEngine, "getBlobs">,
+      {getBlobs: async () => blobsAndProofs, supportsGetBlobsV4: () => false} as unknown as IExecutionEngine,
       new ChainEventEmitter(),
       seenDataColumnSidecars,
       input,
@@ -358,7 +445,7 @@ describe("getDataColumnSidecarsFromExecution", () => {
 
     const result = await getDataColumnSidecarsFromExecution(
       columnsConfig,
-      {getBlobs: async () => blobsAndProofs} as unknown as Pick<IExecutionEngine, "getBlobs">,
+      {getBlobs: async () => blobsAndProofs, supportsGetBlobsV4: () => false} as unknown as IExecutionEngine,
       emitter,
       seenDataColumnSidecars,
       input,
@@ -405,7 +492,7 @@ describe("getDataColumnSidecarsFromExecution", () => {
 
     const result = await getDataColumnSidecarsFromExecution(
       columnsConfig,
-      {getBlobs: async () => blobsAndProofs} as unknown as Pick<IExecutionEngine, "getBlobs">,
+      {getBlobs: async () => blobsAndProofs, supportsGetBlobsV4: () => false} as unknown as IExecutionEngine,
       emitter,
       seenDataColumnSidecars,
       input,

@@ -67,31 +67,31 @@ pub const AnyBeaconState = union(ForkSeq) {
     pub fn deserialize(allocator: Allocator, pool: *Node.Pool, fork_seq: ForkSeq, bytes: []const u8) !AnyBeaconState {
         return switch (fork_seq) {
             .phase0 => .{
-                .phase0 = try ct.phase0.BeaconState.TreeView.deserialize(allocator, pool, bytes),
+                .phase0 = try ct.phase0.BeaconState.TreeView.fromBytes(allocator, pool, bytes),
             },
             .altair => .{
-                .altair = try ct.altair.BeaconState.TreeView.deserialize(allocator, pool, bytes),
+                .altair = try ct.altair.BeaconState.TreeView.fromBytes(allocator, pool, bytes),
             },
             .bellatrix => .{
-                .bellatrix = try ct.bellatrix.BeaconState.TreeView.deserialize(allocator, pool, bytes),
+                .bellatrix = try ct.bellatrix.BeaconState.TreeView.fromBytes(allocator, pool, bytes),
             },
             .capella => .{
-                .capella = try ct.capella.BeaconState.TreeView.deserialize(allocator, pool, bytes),
+                .capella = try ct.capella.BeaconState.TreeView.fromBytes(allocator, pool, bytes),
             },
             .deneb => .{
-                .deneb = try ct.deneb.BeaconState.TreeView.deserialize(allocator, pool, bytes),
+                .deneb = try ct.deneb.BeaconState.TreeView.fromBytes(allocator, pool, bytes),
             },
             .electra => .{
-                .electra = try ct.electra.BeaconState.TreeView.deserialize(allocator, pool, bytes),
+                .electra = try ct.electra.BeaconState.TreeView.fromBytes(allocator, pool, bytes),
             },
             .fulu => .{
-                .fulu = try ct.fulu.BeaconState.TreeView.deserialize(allocator, pool, bytes),
+                .fulu = try ct.fulu.BeaconState.TreeView.fromBytes(allocator, pool, bytes),
             },
             .gloas => .{
-                .gloas = try ct.gloas.BeaconState.TreeView.deserialize(allocator, pool, bytes),
+                .gloas = try ct.gloas.BeaconState.TreeView.fromBytes(allocator, pool, bytes),
             },
             .heze => .{
-                .heze = try ct.heze.BeaconState.TreeView.deserialize(allocator, pool, bytes),
+                .heze = try ct.heze.BeaconState.TreeView.fromBytes(allocator, pool, bytes),
             },
         };
     }
@@ -102,55 +102,55 @@ pub const AnyBeaconState = union(ForkSeq) {
             .phase0 => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .altair => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .bellatrix => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .capella => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .deneb => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .electra => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .fulu => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .gloas => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
             .heze => |state| {
                 const out = try allocator.alloc(u8, try state.serializedSize());
                 errdefer allocator.free(out);
-                _ = try state.serializeIntoBytes(out);
+                _ = try state.toBytes(out);
                 return out;
             },
         }

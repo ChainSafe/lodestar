@@ -139,15 +139,15 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
 
             // load the op
             if (!no_input) try loadSszValue(OpType, allocator, dir, comptime operation.inputName() ++ ".ssz_snappy", &tc.op);
-            errdefer if (comptime @hasDecl(OpType, "deinit")) OpType.deinit(allocator, &tc.op);
+            errdefer if (comptime @hasDecl(OpType.value, "deinit")) OpType.value.deinit(allocator, &tc.op);
             if (operation == .execution_payload) tc.execution_payload_status = try test_case.loadExecutionPayloadStatus(allocator, dir);
 
             return tc;
         }
 
         pub fn deinit(self: *Self) void {
-            if (comptime @hasDecl(OpType, "deinit")) {
-                OpType.deinit(self.pre.allocator, &self.op);
+            if (comptime @hasDecl(OpType.value, "deinit")) {
+                OpType.value.deinit(self.pre.allocator, &self.op);
             }
             self.pre.deinit();
             if (self.post) |post| {
@@ -332,7 +332,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
 
                     var payload_withdrawals_root: Root = @splat(0);
                     if (comptime fork.lt(.gloas)) {
-                        try ssz.capella.Withdrawals.hashTreeRoot(&self.op.withdrawals, &payload_withdrawals_root);
+                        try ssz.capella.Withdrawals.value.hashTreeRoot(&self.op.withdrawals, &payload_withdrawals_root);
                     }
 
                     try state_transition.processWithdrawals(
