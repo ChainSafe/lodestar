@@ -681,6 +681,16 @@ export class ValidatorStore {
       throw new InvalidBlockError({code: InvalidBlockErrorCode.SLOT_MISMATCH, slot: blindedOrFull.slot, dutySlot});
     }
 
+    // Duties fetched from another head can make the beacon node build the block for a different proposer
+    const validatorIndex = this.indicesService.getValidatorIndex(toPubkeyHex(pubkey));
+    if (validatorIndex !== undefined && blindedOrFull.proposerIndex !== validatorIndex) {
+      throw new InvalidBlockError({
+        code: InvalidBlockErrorCode.PROPOSER_INDEX_MISMATCH,
+        proposerIndex: blindedOrFull.proposerIndex,
+        validatorIndex,
+      });
+    }
+
     // Duties are filtered before-hard by doppelganger-safe, this assert should never throw
     this.assertDoppelgangerSafe(pubkey);
 

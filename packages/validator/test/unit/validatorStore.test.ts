@@ -89,6 +89,36 @@ describe("ValidatorStore", () => {
       });
     }
 
+    it("rejects a block for another proposer", async () => {
+      api.beacon.postStateValidators.mockResolvedValue(
+        mockApiResponse({
+          data: [
+            {
+              index: 5,
+              balance: 32e9,
+              status: "active_ongoing",
+              validator: {...ssz.phase0.Validator.defaultValue(), pubkey: pubkeys[0]},
+            },
+          ],
+          meta: {executionOptimistic: false, finalized: false},
+        })
+      );
+      await validatorStore.pollValidatorIndices();
+      const block = blinded ? ssz.fulu.BlindedBeaconBlock.defaultValue() : ssz.fulu.BeaconBlock.defaultValue();
+      block.slot = 32;
+      block.proposerIndex = 6;
+      const insertBlockProposal = vi.spyOn(SlashingProtectionMock.prototype, "checkAndInsertBlockProposal");
+
+      await expect(validatorStore.signBlock(pubkeys[0], block, 32)).rejects.toMatchObject({
+        type: {code: InvalidBlockErrorCode.PROPOSER_INDEX_MISMATCH, proposerIndex: 6, validatorIndex: 5},
+      });
+      expect(insertBlockProposal).not.toHaveBeenCalled();
+
+      block.proposerIndex = 5;
+      await expect(validatorStore.signBlock(pubkeys[0], block, 32)).resolves.toMatchObject({message: block});
+      expect(insertBlockProposal).toHaveBeenCalledOnce();
+    });
+
     it("signs a block matching the duty slot", async () => {
       const block = blinded ? ssz.fulu.BlindedBeaconBlock.defaultValue() : ssz.fulu.BeaconBlock.defaultValue();
       block.slot = 32;
