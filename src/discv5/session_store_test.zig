@@ -15,7 +15,7 @@ test "session store keeps key direction and bounded nonces" {
     table.install(peer, &active, 1);
 
     try std.testing.expectEqual(read_key, table.readKey(peer).?);
-    try std.testing.expect(table.touch(peer, 2));
+    try std.testing.expect(table.refresh(peer, 2));
     const first = (try table.outbound(peer, &(@as([8]u8, @splat(0x33))), 3)).?;
     try std.testing.expectEqual(write_key, first.write_key);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 1 }, first.nonce[0..4]);
@@ -174,7 +174,7 @@ test "next deadline chooses pending work and saturates at the clock limit" {
     try std.testing.expectEqual(@as(usize, 1), table.expireChallenges(30, 20));
     try std.testing.expectEqual(@as(?u64, 140), table.nextDeadlineMs(20, 100));
     const last = std.math.maxInt(u64);
-    try std.testing.expect(table.touch(peer, last - 5));
+    try std.testing.expect(table.refresh(peer, last - 5));
     try std.testing.expectEqual(@as(?u64, 140), table.nextDeadlineMs(20, 100));
     try std.testing.expectEqual(@as(usize, 0), table.expireSessions(last - 1, 100));
     try std.testing.expectEqual(@as(?u64, last), table.nextDeadlineMs(20, 100));
@@ -182,14 +182,14 @@ test "next deadline chooses pending work and saturates at the clock limit" {
     try std.testing.expect(table.nextDeadlineMs(20, 100) == null);
 }
 
-test "a full session store evicts the least recently touched session" {
+test "a full session store evicts the least recently refreshed session" {
     var table: SessionStore = undefined;
     try table.init(std.testing.allocator, 2, 1);
     defer table.deinit(std.testing.allocator);
     const active = SessionStore.Session{ .read_key = @as([16]u8, @splat(0x11)), .write_key = @as([16]u8, @splat(0x22)) };
     table.install(fakeEndpoint(1, 9_001), &active, 1);
     table.install(fakeEndpoint(2, 9_002), &active, 2);
-    try std.testing.expect(table.touch(fakeEndpoint(1, 9_001), 3));
+    try std.testing.expect(table.refresh(fakeEndpoint(1, 9_001), 3));
     table.install(fakeEndpoint(3, 9_003), &active, 4);
     try std.testing.expectEqual(@as(usize, 2), table.sessionCount());
     try std.testing.expect(table.hasSession(fakeEndpoint(1, 9_001)));
