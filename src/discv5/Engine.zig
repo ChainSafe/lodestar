@@ -185,7 +185,7 @@ pub fn startCall(
         try self.channel.requestCapacity(peer),
     ) catch |err| switch (err) {
         // The request would fit an established session but not a handshake packet.
-        error.RequestTooLarge => return if (self.channel.hasSession(peer))
+        error.RequestTooLarge => return if (self.channel.sessions.hasSession(peer))
             err
         else
             error.SessionRequired,

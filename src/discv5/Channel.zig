@@ -155,10 +155,6 @@ pub fn deinit(self: *Channel, allocator: std.mem.Allocator) void {
     self.* = undefined;
 }
 
-pub fn hasSession(self: *const Channel, peer: types.Endpoint) bool {
-    return self.sessions.hasSession(peer);
-}
-
 /// Installs an immutable authenticated Record from an ENR constructor. Identity and freshness
 /// remain channel invariants; hostile encoded bytes must pass Record.init before this call.
 pub fn updateLocalRecord(self: *Channel, record: *const enr.Record) Error!void {
@@ -228,7 +224,7 @@ pub fn sealEstablished(
 /// creates no challenge; callers must apply admission before recovery. Exact endpoint and
 /// node-id lookup plus a valid primary or alternate key tag are required for success.
 /// Header unmasking and up to two AEAD attempts are bounded per packet, not globally.
-/// Like `receive`, plaintext borrows scratch and successful authentication touches the session.
+/// Like `receive`, plaintext borrows scratch and successful authentication refreshes the session.
 pub fn receiveEstablished(
     self: *Channel,
     raw: []const u8,
@@ -415,18 +411,15 @@ fn receiveOrdinary(
     now_ms: u64,
     scratch: *Scratch,
 ) Inbound {
-    var read_key = self.sessions.readKey(peer) orelse return unauthenticated(decoded, peer);
-    defer std.crypto.secureZero(u8, &read_key);
+    const session = self.sessions.get(peer) orelse return unauthenticated(decoded, peer);
     const plaintext = packet.decrypt(
         decoded,
-        &read_key,
+        &session.value.read_key,
         &scratch.packet_decrypt,
     ) catch |err| retry: switch (err) {
         error.DecryptionFailed => {
-            var alternate_key = self.sessions.alternateReadKey(peer) orelse
-                return unauthenticated(decoded, peer);
-            defer std.crypto.secureZero(u8, &alternate_key);
-            break :retry packet.decrypt(decoded, &alternate_key, &scratch.packet_decrypt) catch |alternate_err|
+            const alternate_key = if (session.alternate_read_key) |*key| key else return unauthenticated(decoded, peer);
+            break :retry packet.decrypt(decoded, alternate_key, &scratch.packet_decrypt) catch |alternate_err|
                 return switch (alternate_err) {
                     error.DecryptionFailed => unauthenticated(decoded, peer),
                     else => rejected(.malformed_packet),
@@ -434,8 +427,8 @@ fn receiveOrdinary(
         },
         else => return rejected(.malformed_packet),
     };
-    const touched = self.sessions.touch(peer, now_ms);
-    std.debug.assert(touched);
+    const refreshed = self.sessions.refresh(peer, now_ms);
+    std.debug.assert(refreshed);
     return .{ .authenticated = .{
         .peer = peer,
         .nonce = decoded.static_header.nonce,

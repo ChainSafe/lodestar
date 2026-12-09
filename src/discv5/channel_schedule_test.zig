@@ -126,14 +126,14 @@ test "invalid crossed handshake preserves both read generations for a genuine re
     }, 1);
     try pair.advance(0, 0, 2);
     try pair.advance(1, 0, 3);
-    const current_key = pair.nodes[1].sessions.readKey(pair.peer(0)).?;
-    const alternate_key = pair.nodes[1].sessions.alternateReadKey(pair.peer(0)).?;
+    const current_key = pair.nodes[1].sessions.get(pair.peer(0)).?.value.read_key;
+    const alternate_key = pair.nodes[1].sessions.get(pair.peer(0)).?.alternate_read_key.?;
     pair.handshakes[0].bytes[pair.handshakes[0].length - 1] ^= 1;
     const invalid = pair.nodes[1].receive(pair.handshakes[0].slice(), pair.peer(0).address, 4, &pair.scratch);
     try std.testing.expectEqual(types.RejectReason.invalid_handshake, invalid.rejected);
     try std.testing.expectEqual(@as(usize, 1), pair.nodes[1].sessions.challenge_count);
-    try std.testing.expectEqual(current_key, pair.nodes[1].sessions.readKey(pair.peer(0)).?);
-    try std.testing.expectEqual(alternate_key, pair.nodes[1].sessions.alternateReadKey(pair.peer(0)).?);
+    try std.testing.expectEqual(current_key, pair.nodes[1].sessions.get(pair.peer(0)).?.value.read_key);
+    try std.testing.expectEqual(alternate_key, pair.nodes[1].sessions.get(pair.peer(0)).?.alternate_read_key.?);
     pair.handshakes[0].bytes[pair.handshakes[0].length - 1] ^= 1;
     try pair.advance(0, 1, 5);
     try std.testing.expectEqual(@as(usize, 0), pair.nodes[1].sessions.challenge_count);
@@ -153,8 +153,8 @@ test "forged delayed packets cannot refresh either session generation" {
         try pair.advance(1, 0, 3);
         try pair.advance(0, 1, 4);
         try pair.advance(1, 1, 5);
-        const current_key = pair.nodes[0].sessions.readKey(pair.peer(1)).?;
-        const alternate_key = pair.nodes[0].sessions.alternateReadKey(pair.peer(1)).?;
+        const current_key = pair.nodes[0].sessions.get(pair.peer(1)).?.value.read_key;
+        const alternate_key = pair.nodes[0].sessions.get(pair.peer(1)).?.alternate_read_key.?;
         const deadline_before = pair.nodes[0].nextDeadlineMs();
         pair.replies[0].bytes[pair.replies[0].length - 1] ^= 1;
         const forged = pair.nodes[0].receive(pair.replies[0].slice(), pair.peer(1).address, 100, &pair.scratch);
@@ -166,8 +166,8 @@ test "forged delayed packets cannot refresh either session generation" {
         }
         const expires_ms: u64 = if (deliver_valid) 1_100 else 1_005;
         try std.testing.expectEqual(@as(usize, 0), pair.nodes[0].expire(expires_ms - 1).sessions);
-        try std.testing.expectEqual(current_key, pair.nodes[0].sessions.readKey(pair.peer(1)).?);
-        try std.testing.expectEqual(alternate_key, pair.nodes[0].sessions.alternateReadKey(pair.peer(1)).?);
+        try std.testing.expectEqual(current_key, pair.nodes[0].sessions.get(pair.peer(1)).?.value.read_key);
+        try std.testing.expectEqual(alternate_key, pair.nodes[0].sessions.get(pair.peer(1)).?.alternate_read_key.?);
         try std.testing.expectEqual(@as(usize, 1), pair.nodes[0].expire(expires_ms).sessions);
     }
 }

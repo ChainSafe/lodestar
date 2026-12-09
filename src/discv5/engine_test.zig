@@ -599,7 +599,7 @@ test "alternate session read key authenticates without spoofable admission credi
     test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
     // Simulate simultaneous handshakes: the older key remains the alternate read key.
     test_support.installSession(&pair.node_b, pair.peerA(), 0x66);
-    try std.testing.expectEqual(@as([16]u8, @splat(0x55)), pair.node_b.channel.sessions.alternateReadKey(pair.peerA()).?);
+    try std.testing.expectEqual(@as([16]u8, @splat(0x55)), pair.node_b.channel.sessions.get(pair.peerA()).?.alternate_read_key.?);
     for (0..Admission.packet_source_quota.burst) |_| {
         const junk = try pair.node_b.receive(&pair.b_to_a, &.{}, pair.address_a, receiveArgs(0, 0x30), &pair.scratch_b);
         try std.testing.expectEqual(types.RejectReason.malformed_packet, junk.rejected);
@@ -725,7 +725,7 @@ test "an existing session does not exempt valid handshakes from admission" {
         const denied = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..recovery.handshake_length], pair.address_a, receiveArgs(5, 0x60), &pair.scratch_b);
         try std.testing.expectEqual(types.RejectReason.admission_limited, denied.rejected);
         try std.testing.expectEqualDeep(challenge, pair.node_b.channel.sessions.getChallenge(pair.peerA()).?);
-        try std.testing.expectEqual(@as([16]u8, @splat(0x55)), pair.node_b.channel.sessions.readKey(pair.peerA()).?);
+        try std.testing.expectEqual(@as([16]u8, @splat(0x55)), pair.node_b.channel.sessions.get(pair.peerA()).?.value.read_key);
         try std.testing.expectEqual(credit[@backingInt(Admission.Stage.handshake)].charged_until_ms, pair.node_b.channel.admission.global[@backingInt(Admission.Stage.handshake)].charged_until_ms);
         if (stage == .packet) try std.testing.expectEqualDeep(credit, pair.node_b.channel.admission.global);
         // The unchanged, valid handshake succeeds when admission replenishes.
@@ -751,7 +751,7 @@ test "WHOAREYOU recovery with an existing session still requires response admiss
     const denied = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, receiveArgs(2, 0x40), &pair.scratch_a);
     try std.testing.expectEqual(types.RejectReason.admission_limited, denied.rejected);
     try std.testing.expectEqual(@as(usize, 1), pair.node_a.calls.count());
-    try std.testing.expectEqual(@as([16]u8, @splat(0x55)), pair.node_a.channel.sessions.readKey(pair.peerB()).?);
+    try std.testing.expectEqual(@as([16]u8, @splat(0x55)), pair.node_a.channel.sessions.get(pair.peerB()).?.value.read_key);
     try std.testing.expectEqualDeep(credit, pair.node_a.channel.admission.global);
     const recovered = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, receiveArgs(27, 0x40), &pair.scratch_a);
     try std.testing.expect(recovered == .accepted);
@@ -1289,8 +1289,8 @@ test "receiver session expiry is recovered by a new handshake that completes the
     try pair.completePong(recovery.started, &first);
     var expired: [4]CallTable.Expired = undefined;
     _ = pair.node_b.expire(1_006, &expired);
-    try std.testing.expect(!pair.node_b.channel.hasSession(pair.peerA()));
-    try std.testing.expect(pair.node_a.channel.hasSession(pair.peerB()));
+    try std.testing.expect(!pair.node_b.channel.sessions.hasSession(pair.peerA()));
+    try std.testing.expect(pair.node_a.channel.sessions.hasSession(pair.peerB()));
 
     const ping = pair.ping(2);
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &ping, 1_006, &sealEntropy(0xa0), &pair.a_to_b);
@@ -1300,7 +1300,7 @@ test "receiver session expiry is recovered by a new handshake that completes the
     try std.testing.expectEqual(@as(?CallTable.Handle, started.handle), handshake.accepted.call);
     const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, receiveArgs(1_009, 0xa5), &pair.scratch_b);
     try std.testing.expect(received.accepted.event == .request);
-    try std.testing.expect(pair.node_b.channel.hasSession(pair.peerA()));
+    try std.testing.expect(pair.node_b.channel.sessions.hasSession(pair.peerA()));
     var response: PendingResponse = .{};
     try pair.node_b.prepareStandardResponse(&received.accepted.event.request, &response);
     const length = (try pair.node_b.encodeNextStandardResponse(&pair.b_to_a, &response, 1_010, &sealEntropy(0xa7))).?;
