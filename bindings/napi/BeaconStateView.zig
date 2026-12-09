@@ -589,7 +589,6 @@ pub fn previousProposers(self: *BeaconStateView) !js.Array {
     if (cached_state.epoch_cache.proposers_prev_epoch) |*proposers| {
         return .{ .val = try numberSliceToNapiValue(env, u64, proposers, .{}) };
     }
-    // A returned Zig null reaches JS as undefined, callers check for null
     return jsNullAs(js.Array);
 }
 
