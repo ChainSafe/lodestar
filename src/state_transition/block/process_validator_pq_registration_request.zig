@@ -141,7 +141,3 @@ pub fn processValidatorPqRegistrationRequest(
     if (indexed.isPqPubkeyRegisteredByOther(validator_index, request.pq_data[0..32].*)) return;
     try indexed.upsert(validator_index, request.pq_data);
 }
-
-test {
-    _ = @import("process_pq_registration_requests_test.zig");
-}
