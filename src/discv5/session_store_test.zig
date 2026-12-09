@@ -14,7 +14,7 @@ test "session store keeps key direction and bounded nonces" {
     const active = SessionStore.Session{ .read_key = read_key, .write_key = write_key };
     table.install(peer, &active, 1);
 
-    try std.testing.expectEqual(read_key, table.readKey(peer).?);
+    try std.testing.expectEqual(read_key, table.get(peer).?.value.read_key);
     try std.testing.expect(table.refresh(peer, 2));
     const first = (try table.outbound(peer, &(@as([8]u8, @splat(0x33))), 3)).?;
     try std.testing.expectEqual(write_key, first.write_key);
@@ -74,7 +74,7 @@ test "challenge churn preserves established sessions" {
     try std.testing.expect(table.putChallenge(fakeEndpoint(4, 9_004), &challenge, null, 4));
 
     try std.testing.expectEqual(@as(usize, 1), table.sessionCount());
-    try std.testing.expectEqual(key, table.readKey(established).?);
+    try std.testing.expectEqual(key, table.get(established).?.value.read_key);
     try std.testing.expect(table.getChallenge(fakeEndpoint(2, 9_002)) == null);
     try std.testing.expect(table.getChallenge(fakeEndpoint(3, 9_003)) != null);
     try std.testing.expect(table.getChallenge(fakeEndpoint(4, 9_004)) != null);
@@ -115,7 +115,7 @@ test "idle session expiration is independent from challenges" {
     table.install(peer, &active, 10);
     const challenge = @as([63]u8, @splat(0x55));
     try std.testing.expect(table.putChallenge(fakeEndpoint(2, 9_002), &challenge, null, 15));
-    try std.testing.expectEqual(key, table.readKey(peer).?);
+    try std.testing.expectEqual(key, table.get(peer).?.value.read_key);
     try std.testing.expectEqual(@as(usize, 1), table.expireSessions(20, 10));
     try std.testing.expectEqual(@as(usize, 0), table.sessionCount());
     try std.testing.expectEqual(@as(usize, 1), table.challenge_count);
@@ -147,19 +147,18 @@ test "session transitions retain only the previous distinct read key" {
     const second = SessionStore.Session{ .read_key = @as([16]u8, @splat(0x12)), .write_key = @as([16]u8, @splat(0x22)) };
     const third = SessionStore.Session{ .read_key = @as([16]u8, @splat(0x13)), .write_key = @as([16]u8, @splat(0x23)) };
     table.install(peer, &first, 1);
-    try std.testing.expect(table.alternateReadKey(peer) == null);
+    try std.testing.expect(table.get(peer).?.alternate_read_key == null);
     table.install(peer, &second, 2);
-    try std.testing.expectEqual(first.read_key, table.alternateReadKey(peer).?);
+    try std.testing.expectEqual(first.read_key, table.get(peer).?.alternate_read_key.?);
     table.install(peer, &second, 3);
-    try std.testing.expectEqual(first.read_key, table.alternateReadKey(peer).?);
+    try std.testing.expectEqual(first.read_key, table.get(peer).?.alternate_read_key.?);
     table.install(peer, &third, 4);
-    try std.testing.expectEqual(third.read_key, table.readKey(peer).?);
-    try std.testing.expectEqual(second.read_key, table.alternateReadKey(peer).?);
+    try std.testing.expectEqual(third.read_key, table.get(peer).?.value.read_key);
+    try std.testing.expectEqual(second.read_key, table.get(peer).?.alternate_read_key.?);
     try std.testing.expectEqual(@as(usize, 1), table.expireSessions(14, 10));
-    try std.testing.expect(table.readKey(peer) == null);
-    try std.testing.expect(table.alternateReadKey(peer) == null);
+    try std.testing.expect(table.get(peer) == null);
     table.install(peer, &first, 15);
-    try std.testing.expect(table.alternateReadKey(peer) == null);
+    try std.testing.expect(table.get(peer).?.alternate_read_key == null);
 }
 
 test "next deadline chooses pending work and saturates at the clock limit" {
@@ -204,7 +203,7 @@ test "reading a session key does not protect it from eviction" {
     const active = SessionStore.Session{ .read_key = @as([16]u8, @splat(0x11)), .write_key = @as([16]u8, @splat(0x22)) };
     table.install(fakeEndpoint(1, 9_001), &active, 1);
     table.install(fakeEndpoint(2, 9_002), &active, 2);
-    try std.testing.expectEqual(active.read_key, table.readKey(fakeEndpoint(1, 9_001)).?);
+    try std.testing.expectEqual(active.read_key, table.get(fakeEndpoint(1, 9_001)).?.value.read_key);
     table.install(fakeEndpoint(3, 9_003), &active, 3);
     try std.testing.expectEqual(@as(usize, 2), table.sessionCount());
     try std.testing.expect(!table.hasSession(fakeEndpoint(1, 9_001)));
