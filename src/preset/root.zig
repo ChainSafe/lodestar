@@ -11,6 +11,10 @@ pub const NUMBER_OF_COLUMNS = (preset.FIELD_ELEMENTS_PER_BLOB * 2) / preset.FIEL
 pub const BYTES_PER_CELL = preset.FIELD_ELEMENTS_PER_CELL * c.BYTES_PER_FIELD_ELEMENT;
 pub const CELLS_PER_EXT_BLOB = preset.FIELD_ELEMENTS_PER_EXT_BLOB / preset.FIELD_ELEMENTS_PER_CELL;
 
+// ssz.fulu.BeaconBlockBody.getPathInfo(['blobKzgCommitments']).gindex
+pub const KZG_COMMITMENTS_GINDEX = 27;
+pub const KZG_COMMITMENTS_SUBTREE_INDEX = KZG_COMMITMENTS_GINDEX - std.math.pow(usize, 2, preset.KZG_COMMITMENTS_INCLUSION_PROOF_DEPTH);
+
 // Misc
 pub const GENESIS_EPOCH = 0;
 
