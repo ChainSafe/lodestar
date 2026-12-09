@@ -25,6 +25,7 @@ const bls = @import("bls");
 const getBit = @import("bit_array").getBit;
 const types = @import("consensus_types");
 const Validator = types.phase0.Validator.Type;
+const PqPubkeyRegistrants = @import("./pq_registration_cache.zig").PqPubkeyRegistrants;
 
 const HashKey = [std.hash.SipHash64(1, 3).key_length]u8;
 pub const uncompress_batch_size = 1000;
@@ -96,6 +97,8 @@ pub const PubkeyCache = struct {
     hash_key: HashKey,
     /// Guards movable map storage and serializes cache allocator use.
     lock: std.Io.RwLock,
+    /// Validators that registered each PQ public key, shared by all states like `entries`
+    pq_registrants: PqPubkeyRegistrants,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) PubkeyCache {
         var hash_key: HashKey = undefined;
@@ -105,6 +108,7 @@ pub const PubkeyCache = struct {
             .entries = .empty,
             .hash_key = hash_key,
             .lock = .init,
+            .pq_registrants = .init(allocator, io),
         };
     }
 
@@ -124,6 +128,7 @@ pub const PubkeyCache = struct {
     /// The owner must exclude concurrent users before destroying the cache.
     pub fn deinit(self: *PubkeyCache) void {
         self.entries.deinit(self.allocator);
+        self.pq_registrants.deinit();
         self.* = undefined;
     }
 
@@ -151,6 +156,7 @@ pub const PubkeyCache = struct {
         try self.lock.lock(io);
         defer self.lock.unlock(io);
         self.entries.clearRetainingCapacity();
+        try self.pq_registrants.clear(io);
     }
 
     pub fn count(self: *const PubkeyCache, io: std.Io) u32 {
