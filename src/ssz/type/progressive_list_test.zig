@@ -8,6 +8,7 @@ const progressive = @import("progressive.zig");
 const FixedProgressiveListType = @import("progressive_list.zig").FixedProgressiveListType;
 const VariableProgressiveListType = @import("progressive_list.zig").VariableProgressiveListType;
 const UintType = @import("uint.zig").UintType;
+const isBasicType = @import("type_kind.zig").isBasicType;
 const FixedContainerType = @import("container.zig").FixedContainerType;
 const StructContainerType = @import("container.zig").StructContainerType;
 const FixedProgressiveContainerType = @import("progressive_container.zig").FixedProgressiveContainerType;
@@ -1024,6 +1025,28 @@ test "progressive lists with a zero limit should only accept the empty list" {
     defer variable.deinit(allocator);
     try Variable.bytes.toValue(allocator, &.{}, &variable);
     try std.testing.expectError(error.invalidOffsetCount, Variable.bytes.validate(&.{ 4, 0, 0, 0 }));
+
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 64 });
+    defer pool.deinit();
+    const Pair = FixedContainerType(struct { a: UintType(64), b: UintType(64) });
+    inline for (.{ UintType(64), Pair }) |Element| {
+        const List = FixedProgressiveListType(Element, .{ .limit = 0 });
+        var view = try List.TreeView.init(allocator, &pool, try List.tree.fromValue(&pool, &List.default_value));
+        defer view.deinit();
+        try std.testing.expectError(error.LengthOverLimit, view.growTo(1));
+        if (comptime isBasicType(Element)) {
+            try std.testing.expectError(error.LengthOverLimit, view.push(0));
+        } else {
+            try std.testing.expectError(error.LengthOverLimit, view.pushValue(&Element.default_value));
+        }
+
+        var one: List.Type = .empty;
+        defer one.deinit(allocator);
+        try one.append(allocator, Element.default_value);
+        const one_root = try List.tree.fromValue(&pool, &one);
+        defer pool.unref(one_root);
+        try std.testing.expectError(error.LengthOverLimit, List.TreeView.init(allocator, &pool, one_root));
+    }
 }
 
 test "progressive limits should not change merkleization or serialization" {
