@@ -106,8 +106,7 @@ pub fn refresh(self: *SessionStore, peer: types.Endpoint, now_ms: u64) bool {
     return true;
 }
 
-/// Consumes the next nonce for `peer`. The counter wraps: the random tail keeps a reused counter
-/// value from repeating a nonce under the same key.
+/// Returns the key and nonce for an outgoing message.
 pub fn outbound(
     self: *SessionStore,
     peer: types.Endpoint,
