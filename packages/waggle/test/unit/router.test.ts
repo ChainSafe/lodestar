@@ -192,46 +192,6 @@ describe("router", () => {
     expect(sends[0].kind).to.equal("metadata");
   });
 
-  it("advertise skips peers that already hold everything we would announce", () => {
-    const sends = planDissemination(
-      "advertise",
-      state({
-        subscribers: ["holding", "behind"],
-      }),
-      handler({mayOmitMetadata: (peer) => peer === "holding"}),
-      {...fanouts, metadataFanout: Infinity},
-      takeFirst
-    );
-
-    expect(sends.map((send) => send.peer)).to.deep.equal(["behind"]);
-  });
-
-  it("still updates previously advertised peers that lack chunks of ours", () => {
-    const sends = planDissemination(
-      "forward",
-      state({
-        subscribers: ["holding", "behind"],
-        advertisedTo: new Set(["holding", "behind"]),
-      }),
-      handler({mayOmitMetadata: (peer) => peer === "holding"}),
-      fanouts,
-      takeFirst
-    );
-
-    expect(sends.map((send) => send.peer)).to.deep.equal(["behind"]);
-    expect(sends[0].kind).to.equal("metadata");
-  });
-
-  it("metadata response is silent toward a peer that already holds everything of ours", () => {
-    const send = planMetadataResponse(
-      "holding",
-      state({subscribers: ["holding"], views: new Map([["holding", uint8ArrayFromString("view")]])}),
-      handler({mayOmitMetadata: () => true})
-    );
-
-    expect(send).to.equal(undefined);
-  });
-
   it("metadata response returns the pieces the view lacks", () => {
     const send = planMetadataResponse(
       "a",

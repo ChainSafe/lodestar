@@ -918,8 +918,6 @@ export class WaggleService extends TypedEventEmitter<WaggleEvents> implements Wa
   }
 
   private routerHandler(entry: TopicEntry, record: ObjectRecord): RouterHandler {
-    const mayOmitMetadata = entry.handler.mayOmitMetadata?.bind(entry.handler);
-
     return {
       getMetadata: (peer) => entry.handler.getMetadata(record.objectId, this.peers.getPeer(peer)?.peerId),
       getPieces: (view, peer) => {
@@ -931,14 +929,6 @@ export class WaggleService extends TypedEventEmitter<WaggleEvents> implements Wa
 
         return entry.handler.getPieces(record.objectId, view, peerId);
       },
-      mayOmitMetadata:
-        mayOmitMetadata == null
-          ? undefined
-          : (peer) => {
-              const peerId = this.peers.getPeer(peer)?.peerId;
-
-              return peerId != null && mayOmitMetadata(record.objectId, peerId);
-            },
     };
   }
 
