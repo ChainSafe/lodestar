@@ -1008,6 +1008,24 @@ test "progressive limits should reject longer inputs before allocating" {
     try std.testing.expectError(error.LengthOverLimit, Fixed.deserializeFromJson(std.testing.allocator, &scanner, &json_out));
 }
 
+test "progressive lists with a zero limit should only accept the empty list" {
+    const allocator = std.testing.allocator;
+    const Fixed = FixedProgressiveListType(UintType(64), .{ .limit = 0 });
+    const Variable = VariableProgressiveListType(Fixed, .{ .limit = 0 });
+    try std.testing.expectEqual(@as(usize, 0), Fixed.max_size);
+    try std.testing.expectEqual(@as(usize, 0), Variable.max_size);
+
+    var fixed = Fixed.default_value;
+    defer fixed.deinit(allocator);
+    try Fixed.bytes.toValue(allocator, &.{}, &fixed);
+    try std.testing.expectError(error.LengthOverLimit, Fixed.bytes.toValue(allocator, &@as([8]u8, @splat(0)), &fixed));
+
+    var variable = Variable.default_value;
+    defer variable.deinit(allocator);
+    try Variable.bytes.toValue(allocator, &.{}, &variable);
+    try std.testing.expectError(error.invalidOffsetCount, Variable.bytes.validate(&.{ 4, 0, 0, 0 }));
+}
+
 test "progressive limits should not change merkleization or serialization" {
     const allocator = std.testing.allocator;
     const Limited = FixedProgressiveListType(UintType(8), .{ .limit = 2 });
