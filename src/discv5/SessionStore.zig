@@ -174,7 +174,10 @@ pub fn putChallenge(
     if (self.findChallenge(peer) != null) return false;
     var oldest: usize = 0;
     for (self.challenges, 0..) |entry, index| {
-        const stored = entry orelse return index;
+        const stored = entry orelse {
+            oldest = index;
+            break;
+        };
         if (stored.value.sent_at_ms < self.challenges[oldest].?.value.sent_at_ms)
             oldest = index;
     }
