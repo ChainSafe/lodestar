@@ -878,9 +878,9 @@ export function createLodestarMetrics(
 
     // Gossip attestation
     nativeGossipValidation: {
-      messages: register.counter<{path: "native" | "fallback" | "busy"}>({
+      messages: register.counter<{path: "native" | "undecidable" | "busy"}>({
         name: "lodestar_native_gossip_validation_messages_total",
-        help: "Gossip attestations the native path decided, left to the JS path, or sent there while native was busy",
+        help: "Gossip attestations native validation decided, could not decide, or skipped while busy in shadow mode",
         labelNames: ["path"],
       }),
       batchTime: register.histogram({
@@ -890,7 +890,7 @@ export function createLodestarMetrics(
       }),
       errors: register.counter({
         name: "lodestar_native_gossip_validation_errors_total",
-        help: "Native gossip attestation batches that failed and used the JS path",
+        help: "Shadow mode native gossip attestation batches that failed",
       }),
       shadowComparisons: register.counter<{result: "match" | "mismatch" | "skipped"}>({
         name: "lodestar_native_gossip_validation_shadow_comparisons_total",

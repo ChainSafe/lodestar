@@ -30,7 +30,7 @@ pub fn attach(fork_choice_arg: js.Value, max_skip_slots_arg: js.Number) !void {
     try state.attach(fork_choice, raw, if (max_skip_slots < 0) null else @intCast(max_skip_slots));
 }
 
-/// Releases the fork choice; validation falls back until the next attach.
+/// Releases the fork choice; native validation stops until the next attach.
 pub fn detach() !void {
     try state.requireOwner();
     try state.detach();
@@ -79,6 +79,7 @@ const ValidateTask = struct {
     }
 
     pub fn resolve(self: *ValidateTask, env: napi.Env) !napi.Value {
+        state.recheck(self.messages[0..message_len], self.results);
         return state.resultsValue(env, self.results, &self.batch);
     }
 

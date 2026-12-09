@@ -1497,8 +1497,8 @@ function getBatchHandlers(modules: ValidatorFnsModules, options: GossipHandlerOp
       }
       const {results: validationResults, batchableBls} = !chain.nativeAttestationValidator
         ? await validateGossipAttestationsSameAttData(fork, chain, validationParams)
-        : nativeRefs.length === attestationCount
-          ? await chain.nativeAttestationValidator.applyQueued(fork, validationParams, nativeRefs)
+        : nativeRefs.length === attestationCount && isForkPostElectra(fork)
+          ? chain.nativeAttestationValidator.applyQueued(validationParams, nativeRefs)
           : await chain.nativeAttestationValidator.validate(fork, validationParams);
       // verdicts computed synchronously and returned immediately
       for (const validationResult of validationResults) {

@@ -67,7 +67,8 @@ comptime {
     std.debug.assert(WorkerPool.batch_max >= GossipQueue.batch_max);
 }
 var notify_data: u8 = 0;
-/// Marks a message whose topic had no attestation subnet; native validation leaves it to the host.
+/// Marks a message whose topic had no attestation subnet; native validation decides none of its
+/// batch, which the host then validates.
 const no_subnet = 255;
 var lock: std.Io.Mutex = .init;
 var head: ?*RegisteredQueue = null;
@@ -359,7 +360,7 @@ fn select(
     const now = nowMs();
     queue.expire(now);
     for (decisions) |item| _ = queue.classify(item.token, item.decision);
-    // Without a snapshot every native result would fall back, so the host validates directly.
+    // Without a snapshot native validation decides nothing, so the host validates directly.
     const lane = if (q.lane != null and native_validation.ready()) q.lane else null;
     // Native signature checks share the BLS pool, so the lane waits with the host's ordinary work.
     if (lane) |l| {
@@ -644,6 +645,7 @@ pub fn pollCompleted(id_arg: js.Number) !js.Array {
     for (done[0..n], 0..) |index, b| {
         const slot = &lane.pool.slots[index];
         const claimed = &lane.claims[index];
+        native_validation.recheck(slot.messages[0], slot.results[0..slot.count]);
         try out.setElement(@intCast(b), try batchValue(env, slot, claimed));
     }
     return .{ .val = out };

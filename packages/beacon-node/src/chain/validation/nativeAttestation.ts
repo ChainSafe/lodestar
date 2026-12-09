@@ -1,11 +1,11 @@
-import {ExecutionStatus, NativeForkChoice, PayloadStatus} from "@lodestar/fork-choice";
+import {NativeForkChoice} from "@lodestar/fork-choice";
 import {
   type NativeAttestationCode,
   type NativeAttestationResults,
   gossipValidation,
   nativeAttestationCode,
 } from "@lodestar/native/gossip-validation";
-import {ForkName, ForkSeq, isForkPostGloas} from "@lodestar/params";
+import {ForkName, ForkSeq} from "@lodestar/params";
 import {
   IBeaconStateView,
   NativeBeaconStateView,
@@ -26,8 +26,8 @@ import {BatchResult, GossipAttestation, Step0Result, validateGossipAttestationsS
 const SINGLE_ATTESTATION_SIZE = 240;
 const MAX_MISMATCH_WARNINGS = 20;
 /**
- * Native batches run on the libuv pool, which BLS back-pressure does not see. Past this many in
- * flight, batches use the TypeScript path, which does.
+ * Shadow mode runs native batches on the libuv pool, which BLS back-pressure does not see. Past
+ * this many in flight, batches are not compared.
  */
 const MAX_IN_FLIGHT_BATCHES = 64;
 
@@ -35,23 +35,12 @@ type NativeMode = "shadow" | "on";
 type Window = {latestSlot: number; earliestEpoch: number};
 type AttestationResult = BatchResult["results"][number];
 
-/** Outcomes native validation reaches only after finding the voted block in its snapshot. */
-const afterHeadCheck = new Set<NativeAttestationCode>([
-  nativeAttestationCode.valid,
-  nativeAttestationCode.tooManySkippedSlots,
-  nativeAttestationCode.invalidTargetRoot,
-  nativeAttestationCode.committeeIndexOutOfRange,
-  nativeAttestationCode.attesterNotInCommittee,
-  nativeAttestationCode.invalidSubnetId,
-  nativeAttestationCode.prematurelyIndicatedPayloadPresent,
-  nativeAttestationCode.executionPayloadNotSeen,
-  nativeAttestationCode.executionPayloadOptimistic,
-  nativeAttestationCode.executionPayloadInvalid,
-]);
+const missingShufflingError = Error("No kept shuffling for the voted block's chain");
+const undecidableError = Error("Native validation could not decide the attestation");
 
 const nativeErrorCodes: Record<NativeAttestationCode, AttestationErrorCode | null> = {
   [nativeAttestationCode.valid]: null,
-  [nativeAttestationCode.fallback]: null,
+  [nativeAttestationCode.undecidable]: null,
   [nativeAttestationCode.nonZeroAttestationDataIndex]: AttestationErrorCode.NON_ZERO_ATTESTATION_DATA_INDEX,
   [nativeAttestationCode.badTargetEpoch]: AttestationErrorCode.BAD_TARGET_EPOCH,
   [nativeAttestationCode.invalidTargetRoot]: AttestationErrorCode.INVALID_TARGET_ROOT,
@@ -69,20 +58,9 @@ const nativeErrorCodes: Record<NativeAttestationCode, AttestationErrorCode | nul
   [nativeAttestationCode.executionPayloadNotSeen]: AttestationErrorCode.EXECUTION_PAYLOAD_NOT_SEEN,
   [nativeAttestationCode.executionPayloadOptimistic]: AttestationErrorCode.EXECUTION_PAYLOAD_OPTIMISTIC,
   [nativeAttestationCode.executionPayloadInvalid]: AttestationErrorCode.EXECUTION_PAYLOAD_INVALID,
+  [nativeAttestationCode.unknownBlock]: AttestationErrorCode.UNKNOWN_OR_PREFINALIZED_BEACON_BLOCK_ROOT,
+  [nativeAttestationCode.missingShuffling]: AttestationErrorCode.MISSING_STATE_TO_VERIFY_ATTESTATION,
 };
-
-/** Every outcome of a gloas vote for the payload that native validation draws from its snapshot. */
-const payloadVoteCodes: ReadonlySet<number> = new Set(
-  Object.values(nativeAttestationCode).filter(
-    (code) => code !== nativeAttestationCode.fallback && code !== nativeAttestationCode.invalidPayloadStatusValue
-  )
-);
-
-/** `Projection.FullPayload` in `src/gossip_validation/Projection.zig`. */
-const FULL_PAYLOAD_ABSENT = 0;
-const FULL_PAYLOAD_VALID = 1;
-const FULL_PAYLOAD_SYNCING = 2;
-const FULL_PAYLOAD_INVALID = 3;
 
 /**
  * Native seen attesters take u32 values. Callers may pass an epoch or index from an unchecked
@@ -133,10 +111,12 @@ export class NativeSeenAttesters extends SeenAttesters {
  * states the shuffling cache processes. Those include states off the head's chain, so votes for
  * blocks there validate natively too.
  *
- * The native checks mirror `validateGossipAttestationsSameAttData`. What they cannot decide from the
- * snapshot falls back to it, and the seen attester check stays here, between the native structural
- * checks and the signature result, where TypeScript runs it. In `shadow` mode the TypeScript
- * verdicts are used and the native ones are only compared with them.
+ * The native checks mirror `validateGossipAttestationsSameAttData` and decide every attestation the
+ * gossip queue hands them; what the snapshot cannot support is ignored. Native code rechecks
+ * acceptances against the live store before handing them back. In `on` mode the TypeScript path
+ * validates what native validation does not decide: batches before a snapshot is published,
+ * and forks before electra. In `shadow` mode the TypeScript verdicts are used and native ones, run
+ * beside them, are only compared.
  */
 export class NativeAttestationValidator {
   private closed = false;
@@ -174,24 +154,20 @@ export class NativeAttestationValidator {
     }
   }
 
+  /** Attestations the gossip queue did not hand to native validation. */
   async validate(fork: ForkName, attestations: GossipAttestation[]): Promise<BatchResult> {
     const seq = ForkSeq[fork];
-    if (attestations.length === 0 || seq < ForkSeq.electra) {
+    if (this.mode !== "shadow" || attestations.length === 0 || seq < ForkSeq.electra) {
       return validateGossipAttestationsSameAttData(fork, this.chain, attestations);
     }
-    if (this.mode === "shadow") {
-      const native = this.runNative(seq, attestations);
-      const result = await validateGossipAttestationsSameAttData(fork, this.chain, attestations);
-      native
-        .then((nativeResult) => {
-          if (nativeResult !== null) this.compare(fork, attestations, result, nativeResult);
-        })
-        .catch((e) => this.logger.debug("Failed to compare native gossip attestation verdicts", {}, e as Error));
-      return result;
-    }
-    const native = await this.runNative(seq, attestations);
-    if (native === null) return validateGossipAttestationsSameAttData(fork, this.chain, attestations);
-    return this.apply(fork, attestations, native);
+    const native = this.runNative(seq, attestations);
+    const result = await validateGossipAttestationsSameAttData(fork, this.chain, attestations);
+    native
+      .then((nativeResult) => {
+        if (nativeResult !== null) this.compare(attestations, result, nativeResult);
+      })
+      .catch((e) => this.logger.debug("Failed to compare native gossip attestation verdicts", {}, e as Error));
+    return result;
   }
 
   private readonly cacheShufflings = (state: IBeaconStateView): void => {
@@ -203,15 +179,6 @@ export class NativeAttestationValidator {
     }
   };
 
-  /** The state of the block's FULL payload variant, as a gloas vote for the payload checks it. */
-  private fullPayload(blockRoot: string): number {
-    const full = this.chain.forkChoice.getBlockHex(blockRoot, PayloadStatus.FULL);
-    if (full === null) return FULL_PAYLOAD_ABSENT;
-    if (full.executionStatus === ExecutionStatus.Syncing) return FULL_PAYLOAD_SYNCING;
-    if (full.executionStatus === ExecutionStatus.Invalid) return FULL_PAYLOAD_INVALID;
-    return FULL_PAYLOAD_VALID;
-  }
-
   /** Clock bounds of the attestation propagation range. */
   window(): Window {
     const {clock, config} = this.chain;
@@ -222,7 +189,7 @@ export class NativeAttestationValidator {
     };
   }
 
-  /** Resolves with null when the whole batch must use the TypeScript path. */
+  /** Shadow mode. Resolves with null when native validation is busy or failed. */
   private async runNative(fork: ForkSeq, attestations: GossipAttestation[]): Promise<NativeAttestationResults | null> {
     if (this.inFlight >= MAX_IN_FLIGHT_BATCHES) {
       this.metrics?.nativeGossipValidation.messages.inc({path: "busy"}, attestations.length);
@@ -255,103 +222,11 @@ export class NativeAttestationValidator {
     }
   }
 
-  /**
-   * Turns native results into the verdicts `validateGossipAttestationsSameAttData` gives: the seen
-   * attester check against the state before the batch, then the signature, then the post-signature
-   * seen check and insert in message order.
-   */
-  private async apply(
-    fork: ForkName,
-    attestations: GossipAttestation[],
-    native: NativeAttestationResults
-  ): Promise<BatchResult> {
-    const {seenAttesters} = this.chain;
-    const results = new Array<AttestationResult>(attestations.length);
-    const fallback: number[] = [];
-    const window = this.window();
-    let data: phase0.AttestationData | null = null;
-    const getData = (): phase0.AttestationData => {
-      data ??= ssz.phase0.AttestationData.deserialize(attestations[0].serializedData.subarray(16, 144));
-      return data;
-    };
-
-    const stale = this.staleCodes(fork, native, getData);
-    const knownBefore = new Map<number, boolean>();
-    for (const [i, attestation] of attestations.entries()) {
-      const code = this.code(native, i, stale);
-      if (code === nativeAttestationCode.fallback) {
-        fallback.push(i);
-      } else if (code !== nativeAttestationCode.valid) {
-        results[i] = {err: this.toError(code, attestation, native.expectedSubnets[i], window, getData)};
-      } else {
-        const targetEpoch = getData().target.epoch;
-        knownBefore.set(i, seenAttesters.isKnown(targetEpoch, native.validatorIndices[i]));
-      }
-    }
-
-    let signatures = 0;
-    for (const [i, wasKnown] of knownBefore) {
-      const attestation = attestations[i];
-      const attData = getData();
-      const targetEpoch = attData.target.epoch;
-      const validatorIndex = native.validatorIndices[i];
-      if (wasKnown) {
-        results[i] = {
-          err: new AttestationError(GossipAction.IGNORE, {
-            code: AttestationErrorCode.ATTESTATION_ALREADY_KNOWN,
-            targetEpoch,
-            validatorIndex,
-          }),
-        };
-        continue;
-      }
-      signatures++;
-      if (!native.signatureValid[i]) {
-        results[i] = {err: new AttestationError(GossipAction.REJECT, {code: AttestationErrorCode.INVALID_SIGNATURE})};
-        continue;
-      }
-      if (seenAttesters.isKnown(targetEpoch, validatorIndex)) {
-        results[i] = {
-          err: new AttestationError(GossipAction.IGNORE, {
-            code: AttestationErrorCode.ATTESTATION_ALREADY_KNOWN,
-            targetEpoch,
-            validatorIndex,
-          }),
-        };
-      } else {
-        results[i] = {err: null, result: this.toResult(attestation, native, i, attData)};
-      }
-      seenAttesters.add(targetEpoch, validatorIndex);
-    }
-
-    let batchableBls = signatures >= this.chain.opts.minSameMessageSignatureSetsToBatch;
-    if (fallback.length > 0) {
-      const sub = await validateGossipAttestationsSameAttData(
-        fork,
-        this.chain,
-        fallback.map((i) => attestations[i])
-      );
-      for (const [j, i] of fallback.entries()) results[i] = sub.results[j];
-      batchableBls ||= sub.batchableBls;
-    }
-    this.metrics?.nativeGossipValidation.messages.inc({path: "native"}, attestations.length - fallback.length);
-    this.metrics?.nativeGossipValidation.messages.inc({path: "fallback"}, fallback.length);
-    return {results, batchableBls};
-  }
-
-  /**
-   * Verdicts for attestations a native worker validated from the gossip queue, seen attester check
-   * included. What the worker could not decide goes to `validateGossipAttestationsSameAttData`.
-   */
-  async applyQueued(
-    fork: ForkName,
-    attestations: GossipAttestation[],
-    refs: NativeAttestationRef[]
-  ): Promise<BatchResult> {
+  /** Verdicts for attestations a native worker validated from the gossip queue, seen attester check included. */
+  applyQueued(attestations: GossipAttestation[], refs: NativeAttestationRef[]): BatchResult {
     const seenAttesters = this.chain.seenAttesters;
     const native = refs[0].results;
     const results = new Array<AttestationResult>(attestations.length);
-    const fallback: number[] = [];
     const window = this.window();
     let data: phase0.AttestationData | null = null;
     const getData = (): phase0.AttestationData => {
@@ -365,14 +240,13 @@ export class NativeAttestationValidator {
         validatorIndex: native.validatorIndices[j],
       });
 
-    const stale = this.staleCodes(fork, native, getData);
     let signatures = 0;
+    let undecidable = 0;
     for (const [i, attestation] of attestations.entries()) {
       const j = refs[i].index;
-      const code = this.code(native, j, stale);
-      if (code === nativeAttestationCode.fallback) {
-        fallback.push(i);
-      } else if (code === nativeAttestationCode.attestationAlreadyKnown) {
+      const code = native.codes[j] as NativeAttestationCode;
+      if (code === nativeAttestationCode.undecidable) undecidable++;
+      if (code === nativeAttestationCode.attestationAlreadyKnown) {
         results[i] = {err: alreadyKnown(j)};
       } else if (code !== nativeAttestationCode.valid) {
         results[i] = {err: this.toError(code, attestation, native.expectedSubnets[j], window, getData)};
@@ -391,64 +265,9 @@ export class NativeAttestationValidator {
       }
     }
 
-    let batchableBls = signatures >= this.chain.opts.minSameMessageSignatureSetsToBatch;
-    if (fallback.length > 0) {
-      const sub = await validateGossipAttestationsSameAttData(
-        fork,
-        this.chain,
-        fallback.map((i) => attestations[i])
-      );
-      for (const [k, i] of fallback.entries()) results[i] = sub.results[k];
-      batchableBls ||= sub.batchableBls;
-    }
-    this.metrics?.nativeGossipValidation.messages.inc({path: "native"}, attestations.length - fallback.length);
-    this.metrics?.nativeGossipValidation.messages.inc({path: "fallback"}, fallback.length);
-    return {results, batchableBls};
-  }
-
-  /**
-   * The native codes that may no longer hold because the snapshot they were drawn from is stale,
-   * or null when it is current. Fork choice may have pruned the voted block by finality since. For
-   * a gloas vote for the payload, every outcome past the payload check also depends on the state
-   * of the block's FULL payload, which may have changed. Those messages go to the TypeScript path.
-   */
-  private staleCodes(
-    fork: ForkName,
-    native: NativeAttestationResults,
-    getData: () => phase0.AttestationData
-  ): ReadonlySet<number> | null {
-    const decided = native.codes.find(
-      (code) => code !== nativeAttestationCode.fallback && code !== nativeAttestationCode.invalidPayloadStatusValue
-    );
-    if (decided === undefined) return null;
-    const data = getData();
-    if (!(isForkPostGloas(fork) && data.index === 1)) {
-      if (!native.codes.some((code) => afterHeadCheck.has(code as NativeAttestationCode))) return null;
-      return this.chain.forkChoice.getBlockDefaultStatus(data.beaconBlockRoot) === null ? afterHeadCheck : null;
-    }
-    // Native validation reached every such code with the voted block in its snapshot.
-    if (this.chain.forkChoice.getBlockDefaultStatus(data.beaconBlockRoot) === null) return payloadVoteCodes;
-    // Decided by the index rules, before the payload state.
-    if (
-      decided === nativeAttestationCode.prematurelyIndicatedPayloadPresent ||
-      decided === nativeAttestationCode.nonZeroAttestationDataIndex
-    ) {
-      return null;
-    }
-    const snapshotPayload =
-      decided === nativeAttestationCode.executionPayloadNotSeen
-        ? FULL_PAYLOAD_ABSENT
-        : decided === nativeAttestationCode.executionPayloadOptimistic
-          ? FULL_PAYLOAD_SYNCING
-          : decided === nativeAttestationCode.executionPayloadInvalid
-            ? FULL_PAYLOAD_INVALID
-            : FULL_PAYLOAD_VALID;
-    return this.fullPayload(toRootHex(data.beaconBlockRoot)) !== snapshotPayload ? payloadVoteCodes : null;
-  }
-
-  private code(native: NativeAttestationResults, i: number, stale: ReadonlySet<number> | null): NativeAttestationCode {
-    const code = native.codes[i] as NativeAttestationCode;
-    return stale?.has(code) ? nativeAttestationCode.fallback : code;
+    this.metrics?.nativeGossipValidation.messages.inc({path: "native"}, attestations.length - undecidable);
+    if (undecidable > 0) this.metrics?.nativeGossipValidation.messages.inc({path: "undecidable"}, undecidable);
+    return {results, batchableBls: signatures >= this.chain.opts.minSameMessageSignatureSetsToBatch};
   }
 
   private toResult(
@@ -563,28 +382,33 @@ export class NativeAttestationValidator {
           code: AttestationErrorCode.EXECUTION_PAYLOAD_INVALID,
           beaconBlockRoot: toRootHex(getData().beaconBlockRoot),
         });
+      case nativeAttestationCode.unknownBlock:
+        return new AttestationError(GossipAction.IGNORE, {
+          code: AttestationErrorCode.UNKNOWN_OR_PREFINALIZED_BEACON_BLOCK_ROOT,
+          root: toRootHex(getData().beaconBlockRoot),
+        });
+      case nativeAttestationCode.missingShuffling:
+        return new AttestationError(GossipAction.IGNORE, {
+          code: AttestationErrorCode.MISSING_STATE_TO_VERIFY_ATTESTATION,
+          error: missingShufflingError,
+        });
+      case nativeAttestationCode.undecidable:
+        return new AttestationError(GossipAction.IGNORE, {
+          code: AttestationErrorCode.MISSING_STATE_TO_VERIFY_ATTESTATION,
+          error: undecidableError,
+        });
       default:
         throw Error(`Unexpected native attestation code ${code}`);
     }
   }
 
   /** Shadow mode: counts where the native verdict differs from the TypeScript one. */
-  private compare(
-    fork: ForkName,
-    attestations: GossipAttestation[],
-    ts: BatchResult,
-    native: NativeAttestationResults
-  ): void {
+  private compare(attestations: GossipAttestation[], ts: BatchResult, native: NativeAttestationResults): void {
     const metrics = this.metrics?.nativeGossipValidation;
-    let data: phase0.AttestationData | null = null;
-    const stale = this.staleCodes(fork, native, () => {
-      data ??= ssz.phase0.AttestationData.deserialize(attestations[0].serializedData.subarray(16, 144));
-      return data;
-    });
     for (const [i, attestation] of attestations.entries()) {
-      const code = this.code(native, i, stale);
-      if (code === nativeAttestationCode.fallback) {
-        metrics?.messages.inc({path: "fallback"});
+      const code = native.codes[i] as NativeAttestationCode;
+      if (code === nativeAttestationCode.undecidable) {
+        metrics?.messages.inc({path: "undecidable"});
         continue;
       }
       metrics?.messages.inc({path: "native"});

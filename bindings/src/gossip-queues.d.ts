@@ -54,7 +54,7 @@ export const gossipQueues: {
     data: Uint8Array,
     currentSlot: number,
     latestSlot: number,
-    /** The attestation subnet of the topic, or -1 to leave the message to the host's validation. */
+    /** The attestation subnet of the topic, or -1 for a topic native validation does not serve. */
     subnet: number
   ): boolean;
   stats(id: number): {

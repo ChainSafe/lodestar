@@ -220,7 +220,7 @@ test "data checks in TypeScript order" {
     cases[2].data.slot = window.latest_slot + 1;
     cases[3].code = .past_epoch;
     cases[3].data = .{ .slot = 5, .index = 0, .beacon_block_root = root(4), .source = goodData().source, .target = .{ .epoch = 0, .root = root(3) } };
-    cases[4].code = .fallback; // unknown head
+    cases[4].code = .unknown_block;
     cases[4].data.beacon_block_root = root(9);
     cases[5].code = .invalid_target_root;
     cases[5].data.target.root = root(2);
@@ -242,7 +242,7 @@ test "data checks in TypeScript order" {
     }
 }
 
-test "messages that cannot share the batch data go to the fallback" {
+test "messages that cannot share the batch data are undecidable" {
     const f = try Fixture.create(std.testing.allocator);
     defer f.destroy();
     const committee = f.committee();
@@ -253,11 +253,11 @@ test "messages that cannot share the batch data go to the fallback" {
     var results: [3]attestation.MessageResult = undefined;
     _ = try run(f, f.subnet(), &.{ &first, &other, first[0..100] }, &results);
     try std.testing.expectEqual(attestation.Code.valid, results[0].code);
-    try std.testing.expectEqual(attestation.Code.fallback, results[1].code);
-    try std.testing.expectEqual(attestation.Code.fallback, results[2].code);
+    try std.testing.expectEqual(attestation.Code.undecidable, results[1].code);
+    try std.testing.expectEqual(attestation.Code.undecidable, results[2].code);
 }
 
-test "a vote whose shuffling the snapshot lacks goes to the fallback" {
+test "a vote whose shuffling the snapshot lacks is ignored" {
     const f = try Fixture.create(std.testing.allocator);
     defer f.destroy();
     const committee = f.committee();
@@ -268,7 +268,7 @@ test "a vote whose shuffling the snapshot lacks goes to the fallback" {
     var one: [1]attestation.MessageResult = undefined;
     var batch: attestation.BatchResult = .{};
     try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{f.subnet()}, &.{.fulu}, &.{false}, null, window, &.{&m}, &one, &batch);
-    try std.testing.expectEqual(attestation.Code.fallback, one[0].code);
+    try std.testing.expectEqual(attestation.Code.missing_shuffling, one[0].code);
 }
 
 test "a vote uses the shuffling of its decision root among several of its epoch" {
@@ -357,12 +357,12 @@ test "with seen attesters, known and duplicate attesters are ignored and the fir
     try std.testing.expectEqual(false, seen.isKnown(2, committee[2]).?);
     try std.testing.expectEqual(true, seen.isKnown(2, committee[1]).?);
 
-    // Outside the tracked window the batch is left to the fallback.
+    // Outside the tracked window the attester is undecidable.
     var late = try SeenAttesters.init(std.testing.allocator, validator_count);
     defer late.deinit();
     var one: [1]attestation.MessageResult = undefined;
     try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{s}, &.{.fulu}, &.{false}, &late, window, &.{&fresh}, &one, &batch);
-    try std.testing.expectEqual(attestation.Code.fallback, one[0].code);
+    try std.testing.expectEqual(attestation.Code.undecidable, one[0].code);
 }
 
 test "gloas payload status checks" {
@@ -398,7 +398,7 @@ test "gloas payload status checks" {
     }
 }
 
-test "gloas payload status needs a gloas topic, and mixed topic forks fall back" {
+test "gloas payload status needs a gloas topic, and a batch takes its first message's topic fork" {
     const f = try Fixture.create(std.testing.allocator);
     defer f.destroy();
     try f.useGloas(.valid, 0);
@@ -419,10 +419,10 @@ test "gloas payload status needs a gloas topic, and mixed topic forks fall back"
     var batch: attestation.BatchResult = .{};
     try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{ f.subnet(), f.subnet() }, &.{ .gloas, .fulu }, &.{ false, false }, null, window, &.{ &m, &n }, &two, &batch);
     try std.testing.expectEqual(attestation.Code.valid, two[0].code);
-    try std.testing.expectEqual(attestation.Code.fallback, two[1].code);
+    try std.testing.expectEqual(attestation.Code.valid, two[1].code);
 }
 
-test "gloas index rules need a gloas slot, and a payload vote for an unknown block falls back" {
+test "gloas index rules need a gloas slot, and payload votes for blocks outside the snapshot" {
     const f = try Fixture.create(std.testing.allocator);
     defer f.destroy();
     const committee = f.committee();
@@ -436,12 +436,47 @@ test "gloas index rules need a gloas slot, and a payload vote for an unknown blo
     _ = try run(f, f.subnet(), &.{&early}, &one);
     try std.testing.expectEqual(attestation.Code.non_zero_attestation_data_index, one[0].code);
 
-    // Fork choice may hold the block and its payload state even when the snapshot does not, and
-    // decides them before the epoch checks.
+    // An unknown block is left to the head check, after the epoch checks.
     try f.useGloas(.valid, 0);
     data.beacon_block_root = root(9);
     data.target.epoch = 1;
+    const bad_epoch = try f.message(data, 0, committee[0], committee[0]);
+    _ = try run(f, f.subnet(), &.{&bad_epoch}, &one);
+    try std.testing.expectEqual(attestation.Code.bad_target_epoch, one[0].code);
+    data.target.epoch = 2;
     const unknown = try f.message(data, 0, committee[0], committee[0]);
     _ = try run(f, f.subnet(), &.{&unknown}, &one);
-    try std.testing.expectEqual(attestation.Code.fallback, one[0].code);
+    try std.testing.expectEqual(attestation.Code.unknown_block, one[0].code);
+
+    // A block fork choice holds below finality has no FULL variant, seen before the epoch checks.
+    var rows = chain(.valid);
+    rows[3].known = false;
+    f.projection.deinit();
+    f.projection = try Projection.init(f.allocator, &rows);
+    data.beacon_block_root = root(4);
+    data.target.epoch = 1;
+    const below_finality = try f.message(data, 0, committee[0], committee[0]);
+    _ = try run(f, f.subnet(), &.{&below_finality}, &one);
+    try std.testing.expectEqual(attestation.Code.execution_payload_not_seen, one[0].code);
+}
+
+test "revokeStale revokes acceptances whose voted block fell behind finality" {
+    const allocator = std.testing.allocator;
+    const f = try Fixture.create(allocator);
+    defer f.destroy();
+    const committee = f.committee();
+    const vote = try f.message(goodData(), 0, committee[0], committee[0]);
+    const decided = [_]attestation.MessageResult{ .{ .code = .valid, .signature_valid = true }, .{ .code = .invalid_subnet_id } };
+    var results = decided;
+
+    attestation.revokeStale(&f.projection, &vote, &results);
+    try std.testing.expectEqualDeep(decided, results);
+
+    var rows = chain(.valid);
+    rows[3].known = false;
+    var pruned = try Projection.init(allocator, &rows);
+    defer pruned.deinit();
+    attestation.revokeStale(&pruned, &vote, &results);
+    try std.testing.expectEqual(attestation.Code.unknown_block, results[0].code);
+    try std.testing.expectEqual(attestation.Code.invalid_subnet_id, results[1].code);
 }

@@ -5,7 +5,7 @@ const SINGLE_ATTESTATION_SIZE = 240;
 const FULU = 6;
 
 describe("gossipValidation", () => {
-  it("leaves every attestation to the fallback while no fork choice is attached", async () => {
+  it("decides nothing while no fork choice is attached", async () => {
     gossipValidation.detach();
     const results = await gossipValidation.validateAttestations(
       new Uint8Array(3 * SINGLE_ATTESTATION_SIZE),
@@ -15,7 +15,7 @@ describe("gossipValidation", () => {
       100,
       2
     );
-    expect(Array.from(results.codes)).toEqual(Array(3).fill(nativeAttestationCode.fallback));
+    expect(Array.from(results.codes)).toEqual(Array(3).fill(nativeAttestationCode.undecidable));
     expect(results.validatorIndices).toHaveLength(3);
     expect(results.dataRoot).toHaveLength(32);
   });

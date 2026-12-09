@@ -3,7 +3,7 @@ import type {BeaconStateView} from "./index.js";
 
 export const nativeAttestationCode: Readonly<{
   valid: 0;
-  fallback: 1;
+  undecidable: 1;
   nonZeroAttestationDataIndex: 2;
   badTargetEpoch: 3;
   invalidTargetRoot: 4;
@@ -20,6 +20,8 @@ export const nativeAttestationCode: Readonly<{
   executionPayloadNotSeen: 15;
   executionPayloadOptimistic: 16;
   executionPayloadInvalid: 17;
+  unknownBlock: 18;
+  missingShuffling: 19;
 }>;
 export type NativeAttestationCode = (typeof nativeAttestationCode)[keyof typeof nativeAttestationCode];
 
@@ -46,7 +48,7 @@ export const gossipValidation: {
    * the first caller's environment may attach. `maxSkipSlots` below zero disables that check.
    */
   attach(forkChoice: ForkChoice, maxSkipSlots: number): void;
-  /** Releases the fork choice; validation falls back until the next attach. */
+  /** Releases the fork choice; the host validates until the next attach. */
   detach(): void;
   /** Keeps the shufflings of `state` so votes for blocks on its chain validate natively. Owner only. */
   cacheShufflings(state: BeaconStateView): void;
@@ -54,6 +56,7 @@ export const gossipValidation: {
    * Validates concatenated 240-byte electra SingleAttestations sharing one attestation data on the
    * libuv pool. `subnets[i]` is the subnet message i arrived on; a nonzero `known[i]` marks an
    * attester already seen, whose signature is not checked. `fork` is the `ForkSeq` of the topic.
+   * Acceptances the fork choice store moved past since the snapshot read are revoked on resolve.
    */
   validateAttestations(
     messages: Uint8Array,

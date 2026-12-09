@@ -94,7 +94,7 @@ describe("native validation lane", () => {
     const completed = new Promise<void>((resolve) => {
       onComplete = resolve;
     });
-    // No subnet marks a fork native validation does not serve: the whole batch falls back.
+    // No subnet marks a fork native validation does not serve: none of the batch is decided.
     offerAttestations(id, FULL_GROUP, -1);
     const {jobs} = drainReady(id);
     expect(jobs).toHaveLength(0);
@@ -106,7 +106,7 @@ describe("native validation lane", () => {
     expect(batch.messages.map((m) => String(m[8]))).toEqual(batch.receipts);
     expect(new Set(batch.receipts).size).toBe(FULL_GROUP);
     for (const group of batch.groups) expect(group?.[16]).toBe(1);
-    expect(Array.from(batch.results.codes)).toEqual(Array(FULL_GROUP).fill(nativeAttestationCode.fallback));
+    expect(Array.from(batch.results.codes)).toEqual(Array(FULL_GROUP).fill(nativeAttestationCode.undecidable));
     expect(gossipQueues.stats(id).topics.beacon_attestation.executing).toBe(FULL_GROUP);
     for (const token of batch.tokens) expect(gossipQueues.complete(id, token)).toBe(true);
     expect(gossipQueues.stats(id).topics.beacon_attestation.executing).toBe(0);
@@ -132,7 +132,7 @@ describe("native validation lane", () => {
       (await gossipValidation.validateAttestations(message, Uint8Array.of(0), Uint8Array.of(0), ELECTRA, 10, 0))
         .codes[0];
 
-    expect(await validate()).toBe(nativeAttestationCode.fallback);
+    expect(await validate()).toBe(nativeAttestationCode.unknownBlock);
     forkChoice.onTick(60_000);
     forkChoice.onBlock(blockSummary(voted, genesis.root, 1));
     // The vote's target must be the voted block's checkpoint block for its epoch, the genesis block.

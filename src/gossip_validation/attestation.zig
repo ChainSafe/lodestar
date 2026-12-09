@@ -3,10 +3,11 @@
 //! `Projection`, the shufflings published with it and the shared `PubkeyCache`.
 //!
 //! Mirrors `validateAttestationNoSignatureCheck` and `validateGossipAttestationsSameAttData`:
-//! the same checks in the same order with the same outcomes. A message whose outcome needs
-//! anything the snapshot does not hold is marked `fallback` for the TypeScript path. The seen
-//! attester check, which TypeScript runs between the structural checks and the signature, stays
-//! with the caller: a `valid` code means the message passed every check before it.
+//! the same checks in the same order with the same outcomes. Every message gets a verdict: one
+//! whose outcome needs a block or shuffling the snapshot does not hold is ignored, where
+//! TypeScript would regenerate the state for a shuffling. The seen attester check, which
+//! TypeScript runs between the structural checks and the signature, stays with the caller: a
+//! `valid` code means the message passed every check before it.
 
 const std = @import("std");
 const bls = @import("bls");
@@ -28,14 +29,17 @@ pub const single_attestation_len = consensus_types.electra.SingleAttestation.fix
 const data_start = 16;
 const data_end = data_start + AttestationData.fixed_size;
 const signature_start = data_end;
+/// Offset of `beacon_block_root` in serialized `AttestationData`.
+const data_block_root_start = 16;
 comptime {
     std.debug.assert(single_attestation_len == signature_start + 96);
 }
 
 pub const Code = enum(u8) {
     valid = 0,
-    /// Left to the TypeScript path.
-    fallback = 1,
+    /// IGNORE: something validation relies on failed, such as a pubkey missing for a committee
+    /// member or an attester index beyond the seen attester capacity.
+    undecidable = 1,
     // REJECT
     non_zero_attestation_data_index = 2,
     bad_target_epoch = 3,
@@ -62,6 +66,11 @@ pub const Code = enum(u8) {
     execution_payload_optimistic = 16,
     /// REJECT
     execution_payload_invalid = 17,
+    /// IGNORE: the voted block is unknown, or not a descendant of the finalized block.
+    unknown_block = 18,
+    /// IGNORE: the target or shuffling dependent root of the voted block lies below the snapshot,
+    /// or no kept shuffling matches its chain for the attestation's epoch.
+    missing_shuffling = 19,
 };
 
 pub const Shuffling = struct {
@@ -94,7 +103,7 @@ pub const Window = struct {
 };
 
 pub const MessageResult = struct {
-    code: Code = .fallback,
+    code: Code = .undecidable,
     /// Meaningful when `code` is `valid`.
     signature_valid: bool = false,
     validator_index: u64 = 0,
@@ -132,15 +141,15 @@ fn checkData(ctx: *const Context, window: Window, fork: ForkSeq, data: *const At
         return .{ .code = .non_zero_attestation_data_index };
     }
     // A vote for the payload depends on the FULL variant of the voted block, checked before the
-    // epoch checks. A block the snapshot lacks may still be in fork choice, which then decides.
+    // epoch checks. A block fork choice holds below finality has no FULL variant to read; an
+    // unknown one is left to the head check.
     if (fork.gte(.gloas) and data.index == 1) {
-        const v = voted orelse return .{ .code = .fallback };
-        switch (projection.full_payloads[v]) {
+        if (voted) |v| switch (projection.full_payloads[v]) {
             .absent => return .{ .code = .execution_payload_not_seen },
             .syncing => return .{ .code = .execution_payload_optimistic },
             .invalid => return .{ .code = .execution_payload_invalid },
             .valid => {},
-        }
+        } else if (projection.index.contains(data.beacon_block_root)) return .{ .code = .execution_payload_not_seen };
     }
     const slot = data.slot;
     const epoch = slot / preset.SLOTS_PER_EPOCH;
@@ -151,7 +160,7 @@ fn checkData(ctx: *const Context, window: Window, fork: ForkSeq, data: *const At
     if (epoch > window.latest_slot / preset.SLOTS_PER_EPOCH) return .{ .code = .future_epoch };
     if (epoch < window.earliest_epoch) return .{ .code = .past_epoch };
 
-    const head = voted orelse return .{ .code = .fallback };
+    const head = voted orelse return .{ .code = .unknown_block };
     const head_slot = projection.slots[head];
     if (ctx.max_skip_slots) |max| {
         if (slot > head_slot and slot - head_slot > max) return .{ .code = .too_many_skipped_slots };
@@ -159,22 +168,23 @@ fn checkData(ctx: *const Context, window: Window, fork: ForkSeq, data: *const At
     // [REJECT] the target is an ancestor of the LMD vote block, as `verifyAttestationTargetRoot`.
     const head_epoch = head_slot / preset.SLOTS_PER_EPOCH;
     if (head_epoch > epoch) return .{ .code = .invalid_target_root };
-    const expected_target = if (head_epoch < epoch) projection.roots[head] else projection.targetRoot(head) orelse return .{ .code = .fallback };
+    const expected_target = if (head_epoch < epoch) projection.roots[head] else projection.targetRoot(head) orelse return .{ .code = .missing_shuffling };
     if (!std.mem.eql(u8, &expected_target, &data.target.root)) return .{ .code = .invalid_target_root };
 
-    const dependent_root = projection.shufflingDependentRoot(head, epoch) orelse return .{ .code = .fallback };
-    const shuffling = ctx.shufflingFor(epoch, &dependent_root) orelse return .{ .code = .fallback };
+    const dependent_root = projection.shufflingDependentRoot(head, epoch) orelse return .{ .code = .missing_shuffling };
+    const shuffling = ctx.shufflingFor(epoch, &dependent_root) orelse return .{ .code = .missing_shuffling };
     return .{ .code = .valid, .shuffling = shuffling };
 }
 
 /// Validates `messages`, which gossip groups by their attestation data bytes, into `results`.
 /// `subnets` and `forks` hold the subnet and topic fork each message arrived on: one data can be
-/// voted for on several subnets, and on two forks around a fork boundary.
+/// voted for on several subnets, and on two forks around a fork boundary. As TypeScript does,
+/// the whole batch is validated with the first message's topic fork.
 /// Signatures are not checked where `skip_signature` is set: the caller ignores those messages
 /// as already seen. With `seen`, the seen attester check runs here instead, where TypeScript
 /// runs it: before the signature, and as a mark after it, so of two valid messages from one
-/// attester only the first marker keeps `valid`. A message whose data or topic fork differs from
-/// the first one's is left to the fallback.
+/// attester only the first marker keeps `valid`. A message whose data differs from the first
+/// one's is `undecidable`: the grouping rules it out.
 pub fn validateBatch(
     ctx: *const Context,
     pool: *bls.ThreadPool,
@@ -208,9 +218,9 @@ pub fn validateBatch(
         try state_transition.computeSigningRoot(AttestationData, &data, domain, &batch.signing_root);
     }
 
-    for (messages, subnets, forks, results) |message, subnet, fork, *result| {
-        if (fork != forks[0] or message.len != single_attestation_len or !std.mem.eql(u8, message[data_start..data_end], data_bytes)) {
-            result.code = .fallback;
+    for (messages, subnets, results) |message, subnet, *result| {
+        if (message.len != single_attestation_len or !std.mem.eql(u8, message[data_start..data_end], data_bytes)) {
+            result.code = .undecidable;
             continue;
         }
         result.code = check.code;
@@ -221,7 +231,7 @@ pub fn validateBatch(
     if (seen) |attesters| for (results) |*result| {
         if (result.code != .valid) continue;
         const known = attesters.isKnown(data.target.epoch, result.validator_index) orelse {
-            result.code = .fallback;
+            result.code = .undecidable;
             continue;
         };
         if (known) result.code = .attestation_already_known;
@@ -232,11 +242,30 @@ pub fn validateBatch(
     if (seen) |attesters| for (results) |*result| {
         if (result.code != .valid or !result.signature_valid) continue;
         const first = attesters.markFirst(data.target.epoch, result.validator_index) orelse {
-            result.code = .fallback;
+            result.code = .undecidable;
             continue;
         };
         if (!first) result.code = .attestation_already_known;
     };
+}
+
+/// Revokes the `valid` verdicts of a batch whose first message is `message` when `projection`,
+/// newer than the snapshot they were drawn from, no longer holds the voted block above finality.
+/// Nothing else can turn a verdict into a wrong accept or reject, because ancestry is fixed and
+/// fork choice never flips a payload verdict the engine resolved, such as the valid FULL payload
+/// an accepted gloas payload vote needed. A revoked attester stays marked seen, which only
+/// affects a second vote from it for the same target epoch.
+pub fn revokeStale(projection: *const Projection, message: []const u8, results: []MessageResult) void {
+    for (results) |result| {
+        if (result.code == .valid) break;
+    } else return;
+    // A message passes only with the batch's data, so `message` is a whole SingleAttestation.
+    std.debug.assert(message.len == single_attestation_len);
+    const data = message[data_start..data_end];
+    if (projection.find(data[data_block_root_start..][0..32]) != null) return;
+    for (results) |*result| {
+        if (result.code == .valid) result.* = .{ .code = .unknown_block };
+    }
 }
 
 fn checkMessage(shuffling: *const EpochShuffling, slot: u64, subnet: u8, message: []const u8) MessageResult {
@@ -283,7 +312,7 @@ fn verifySignatures(
     for (messages, skip_signature, results, 0..) |message, skip, *result, i| {
         if (result.code != .valid or skip) continue;
         const pubkey = pubkey_cache.getPubkey(io, result.validator_index) orelse {
-            result.code = .fallback;
+            result.code = .undecidable;
             continue;
         };
         members[batch.count] = @intCast(i);

@@ -28,7 +28,7 @@ const ForkSeq = @import("config").ForkSeq;
 const alloc = std.heap.c_allocator;
 
 pub const Window = attestation.Window;
-/// Validator indices the seen attester window covers; a larger index falls back.
+/// Validator indices the seen attester window covers; a larger index is undecidable.
 const seen_capacity = 1 << 22;
 /// Subnets at or above this were not known on ingress.
 const subnet_count = 64;
@@ -117,7 +117,7 @@ pub fn attach(fork_choice: *ForkChoice, value: napi.Value, max_skip_slots: ?u64)
     attached = .{ .fork_choice = fork_choice, .ref = ref, .max_skip_slots = max_skip_slots };
 }
 
-/// Owner only. Drops the fork choice and the snapshot; validation falls back until the next attach.
+/// Owner only. Drops the fork choice and the snapshot; the host validates until the next attach.
 pub fn detach() !void {
     try publisher.clear(js.io());
     published_tree = null;
@@ -127,8 +127,8 @@ pub fn detach() !void {
 
 /// Publishes a snapshot when the block tree or the kept shufflings changed since the last one.
 /// Does nothing off the owner environment, or while the store is inside a provider call. A
-/// failed build drops the snapshot until the tree or the kept shufflings change, and validation
-/// falls back meanwhile. Building reads only native memory: it calls into no JavaScript.
+/// failed build drops the snapshot until the tree or the kept shufflings change, and the host
+/// validates meanwhile. Building reads only native memory: it calls into no JavaScript.
 pub fn refresh() void {
     if (owner.load(.acquire) != js.env().env) return;
     const a = attached orelse return;
@@ -205,8 +205,9 @@ pub fn isSeen(epoch: u64, index: u64) bool {
     return attesters.isKnown(epoch, index) orelse false;
 }
 
-/// Validates one batch against the latest snapshot, or leaves it all to the fallback when the
-/// state it needs is missing. `check_seen` runs the seen attester check here instead of the host.
+/// Validates one batch against the latest snapshot. Without a snapshot, pubkeys, the BLS pool or,
+/// for `check_seen`, seen attesters, the whole batch is undecidable. `check_seen` runs the seen
+/// attester check here instead of the host.
 pub fn validate(
     subnets: []const u8,
     forks: []const ForkSeq,
@@ -217,25 +218,40 @@ pub fn validate(
     results: []attestation.MessageResult,
     batch: *attestation.BatchResult,
 ) void {
-    const fallback = attestation.MessageResult{ .code = .fallback };
-    const pool = blst.state.thread_pool orelse return @memset(results, fallback);
-    if (!pubkeys.state.initialized) return @memset(results, fallback);
-    const attesters: ?*SeenAttesters = if (check_seen) seen.load(.acquire) orelse return @memset(results, fallback) else null;
-    const entry = publisher.acquire(js.io()) orelse return @memset(results, fallback);
+    const undecidable = attestation.MessageResult{ .code = .undecidable };
+    const pool = blst.state.thread_pool orelse return @memset(results, undecidable);
+    if (!pubkeys.state.initialized) return @memset(results, undecidable);
+    const attesters: ?*SeenAttesters = if (check_seen) seen.load(.acquire) orelse return @memset(results, undecidable) else null;
+    const entry = publisher.acquire(js.io()) orelse return @memset(results, undecidable);
     defer gossip_validation.Publisher(Snapshot).release(entry);
 
     const ctx = entry.value.context();
     attestation.validateBatch(&ctx, pool, &pubkeys.state.cache, js.io(), subnets, forks, skip_signature, attesters, window, messages, results, batch) catch
-        return @memset(results, fallback);
+        return @memset(results, undecidable);
+}
+
+/// Before handing verdicts to the host: revokes acceptances the store moved past since the
+/// snapshot a worker read, see `attestation.revokeStale`. The owner rechecks against the store
+/// itself; another environment against the last published snapshot.
+pub fn recheck(first_message: []const u8, results: []attestation.MessageResult) void {
+    refresh();
+    const entry = publisher.acquire(js.io()) orelse {
+        for (results) |*result| {
+            if (result.code == .valid) result.* = .{ .code = .undecidable };
+        }
+        return;
+    };
+    defer gossip_validation.Publisher(Snapshot).release(entry);
+    attestation.revokeStale(&entry.value.projection, first_message, results);
 }
 
 /// Worker thread: validates a batch claimed from a gossip queue, seen attesters included.
 pub fn validateQueued(slot: *WorkerPool.Slot) void {
     const n = slot.count;
-    // The host marks messages of forks native validation does not serve with no subnet. The
-    // whole batch goes to the host so no attester of it is marked seen here.
+    // The host marks messages of forks before electra, which native validation does not serve,
+    // with no subnet. None of the batch is validated, so no attester of it is marked seen here.
     for (slot.subnets[0..n]) |subnet| {
-        if (subnet >= subnet_count) return @memset(slot.results[0..n], .{ .code = .fallback });
+        if (subnet >= subnet_count) return @memset(slot.results[0..n], .{ .code = .undecidable });
     }
     const skip: [WorkerPool.batch_max]bool = @splat(false);
     validate(slot.subnets[0..n], slot.forks[0..n], skip[0..n], true, slot.window, slot.messages[0..n], slot.results[0..n], &slot.batch);
