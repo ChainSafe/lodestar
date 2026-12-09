@@ -10,31 +10,6 @@ pub const distance_count: usize = distance_max + 1;
 pub const findnode_result_max: usize = 16;
 pub const findnode_response_packets_max: u8 = 16;
 
-/// Returns the log2 XOR distance, which is 0 for equal IDs and 256 when the top bits differ.
-pub fn logDistance(left: *const NodeId, right: *const NodeId) u16 {
-    for (left, right, 0..) |left_byte, right_byte, index| {
-        const difference = left_byte ^ right_byte;
-        if (difference == 0) continue;
-        const leading: u16 = @intCast(@clz(difference));
-        return @intCast(256 - index * 8 - leading);
-    }
-    return 0;
-}
-
-/// Returns true when `left` is strictly closer to `target` than `right`.
-pub fn xorCloser(
-    left: *const NodeId,
-    right: *const NodeId,
-    target: *const NodeId,
-) bool {
-    for (left, right, target) |left_byte, right_byte, target_byte| {
-        const left_distance = left_byte ^ target_byte;
-        const right_distance = right_byte ^ target_byte;
-        if (left_distance != right_distance) return left_distance < right_distance;
-    }
-    return false;
-}
-
 pub const Address = @import("udp").Address;
 pub const Mode = @import("udp").SocketPair.Mode;
 
@@ -62,6 +37,31 @@ pub const RejectReason = enum {
     admission_limited,
     record_admission_limited,
 };
+
+/// Returns the log2 XOR distance, which is 0 for equal IDs and 256 when the top bits differ.
+pub fn logDistance(left: *const NodeId, right: *const NodeId) u16 {
+    for (left, right, 0..) |left_byte, right_byte, index| {
+        const difference = left_byte ^ right_byte;
+        if (difference == 0) continue;
+        const leading: u16 = @intCast(@clz(difference));
+        return @intCast(256 - index * 8 - leading);
+    }
+    return 0;
+}
+
+/// Returns true when `left` is strictly closer to `target` than `right`.
+pub fn xorCloser(
+    left: *const NodeId,
+    right: *const NodeId,
+    target: *const NodeId,
+) bool {
+    for (left, right, target) |left_byte, right_byte, target_byte| {
+        const left_distance = left_byte ^ target_byte;
+        const right_distance = right_byte ^ target_byte;
+        if (left_distance != right_distance) return left_distance < right_distance;
+    }
+    return false;
+}
 
 /// Keeps `out[0..length]` ordered by XOR distance to `target`, dropping the farthest when full.
 pub fn insertClosest(
