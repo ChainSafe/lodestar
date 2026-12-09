@@ -15,7 +15,7 @@ const Admission = @import("Admission.zig");
 const engineConfig = test_support.engineConfig;
 const keyPair = test_support.keyPair;
 const loopback = test_support.loopback;
-const receiveArgs = test_support.receiveArgs;
+const receiveEngine = test_support.receiveEngine;
 const sealEntropy = test_support.sealEntropy;
 
 const Pair = struct {
@@ -82,21 +82,9 @@ const Pair = struct {
             &sealEntropy(0x20),
             &self.a_to_b,
         ));
-        const challenge = try self.node_b.receive(
-            &self.b_to_a,
-            self.a_to_b[0..started.packet_length],
-            self.address_a,
-            receiveArgs(2, 0x30),
-            &self.scratch_b,
-        );
+        const challenge = try receiveEngine(&self.node_b, self.a_to_b[0..started.packet_length], self.address_a, 2, 0x30, &self.scratch_b, &self.b_to_a);
         try std.testing.expectEqual(@as(u16, 63), challenge.accepted.packet_length);
-        const response = try self.node_a.receive(
-            &self.a_to_b,
-            self.b_to_a[0..challenge.accepted.packet_length],
-            self.address_b,
-            receiveArgs(3, 0x40),
-            &self.scratch_a,
-        );
+        const response = try receiveEngine(&self.node_a, self.b_to_a[0..challenge.accepted.packet_length], self.address_b, 3, 0x40, &self.scratch_a, &self.a_to_b);
         try std.testing.expect(response.accepted.packet_length > 63);
         const handshake_packet = try packet.decode(
             self.a_to_b[0..response.accepted.packet_length],
@@ -112,13 +100,7 @@ const Pair = struct {
     }
 
     fn authenticate(self: *Pair, handshake_length: u16) !Engine.AuthenticatedRequest {
-        const authenticated = try self.node_b.receive(
-            &self.b_to_a,
-            self.a_to_b[0..handshake_length],
-            self.address_a,
-            receiveArgs(5, 0x60),
-            &self.scratch_b,
-        );
+        const authenticated = try receiveEngine(&self.node_b, self.a_to_b[0..handshake_length], self.address_a, 5, 0x60, &self.scratch_b, &self.b_to_a);
         try std.testing.expect(authenticated.accepted.event == .request);
         try std.testing.expect(authenticated.accepted.event.request.record != null);
         try std.testing.expectEqual(
@@ -172,13 +154,7 @@ const Pair = struct {
             6,
             &sealEntropy(0x70),
         )) == null);
-        const completed = try self.node_a.receive(
-            &self.a_to_b,
-            self.b_to_a[0..length],
-            self.address_b,
-            receiveArgs(7, 0x80),
-            &self.scratch_a,
-        );
+        const completed = try receiveEngine(&self.node_a, self.b_to_a[0..length], self.address_b, 7, 0x80, &self.scratch_a, &self.a_to_b);
         try std.testing.expect(completed.accepted.event == .response);
         try std.testing.expect(completed.accepted.event.response.matched.terminal);
         try std.testing.expectEqual(
@@ -266,7 +242,7 @@ test "NODES skips invalid records without hiding later valid identities" {
     var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
     const sealed = try pair.node_b.channel.sealEstablished(&pair.b_to_a, pair.peerA(), try response.encode(&plaintext_buffer), &sealEntropy(0x30), 2);
     const length = sealed.packet_length;
-    const first = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(3, 0x40), &pair.scratch_a);
+    const first = try receiveEngine(&pair.node_a, pair.b_to_a[0..length], pair.address_b, 3, 0x40, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(first == .accepted);
     const accepted = first.accepted.event.response;
     try std.testing.expectEqual(started.handle, accepted.matched.handle);
@@ -281,7 +257,7 @@ test "NODES skips invalid records without hiding later valid identities" {
     // The bad signature is charged, but malformed identities and duplicates are not.
     const charged = 3 + 3 * Admission.record_global_quota.interval_ms;
     try std.testing.expectEqual(@as(u64, charged), pair.node_a.channel.admission.global[record_stage].charged_until_ms);
-    const replay = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(4, 0x41), &pair.scratch_a);
+    const replay = try receiveEngine(&pair.node_a, pair.b_to_a[0..length], pair.address_b, 4, 0x41, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(types.RejectReason.duplicate_response, replay.rejected);
     try std.testing.expectEqual(@as(u64, charged), pair.node_a.channel.admission.global[record_stage].charged_until_ms);
 
@@ -293,7 +269,7 @@ test "NODES skips invalid records without hiding later valid identities" {
     } };
     const last_sealed = try pair.node_b.channel.sealEstablished(&pair.b_to_a, pair.peerA(), try last_response.encode(&plaintext_buffer), &sealEntropy(0x50), 5);
     const last_length = last_sealed.packet_length;
-    const last = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..last_length], pair.address_b, receiveArgs(6, 0x60), &pair.scratch_a);
+    const last = try receiveEngine(&pair.node_a, pair.b_to_a[0..last_length], pair.address_b, 6, 0x60, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(last == .accepted);
     try std.testing.expect(last.accepted.event.response.matched.terminal);
     try std.testing.expectEqual(@as(usize, 0), last.accepted.event.response.node_records.len);
@@ -324,7 +300,7 @@ fn receiveMalformedNodes(pair: *Pair) !Engine.Outcome {
     var buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
     const plaintext = try response.encode(&buffer);
     const sealed = try pair.node_b.channel.sealEstablished(&pair.b_to_a, pair.peerA(), plaintext, &sealEntropy(0x30), 2);
-    return pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..sealed.packet_length], pair.address_b, receiveArgs(2, 0x40), &pair.scratch_a);
+    return receiveEngine(&pair.node_a, pair.b_to_a[0..sealed.packet_length], pair.address_b, 2, 0x40, &pair.scratch_a, &pair.a_to_b);
 }
 
 test "inbound authentication retains contacts without verifying liveness or changing selection origin" {
@@ -344,13 +320,13 @@ test "inbound authentication retains contacts without verifying liveness or chan
     // Pinging back verifies liveness, not independent outgoing selection.
     const ping = pair.ping(2);
     const started = try pair.node_b.startCall(pair.peerA(), &pair.record_a, &ping, 8, &sealEntropy(0x90), &pair.b_to_a);
-    const received = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..started.packet_length], pair.address_b, receiveArgs(9, 0x91), &pair.scratch_a);
+    const received = try receiveEngine(&pair.node_a, pair.b_to_a[0..started.packet_length], pair.address_b, 9, 0x91, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(received.accepted.event == .request);
     try std.testing.expectEqual(@as(?u64, 7), pair.node_a.routing.get(&pair.record_b.node_id).?.last_verified_ms);
     var response: PendingResponse = .{};
     try pair.node_a.prepareStandardResponse(&received.accepted.event.request, &response);
     const length = (try pair.node_a.encodeNextStandardResponse(&pair.a_to_b, &response, 10, &sealEntropy(0x92))).?;
-    const completed = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..length], pair.address_a, receiveArgs(11, 0x93), &pair.scratch_b);
+    const completed = try receiveEngine(&pair.node_b, pair.a_to_b[0..length], pair.address_a, 11, 0x93, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(started.handle, completed.accepted.event.response.matched.handle);
     const verified = pair.node_b.routing.get(&pair.record_a.node_id).?;
     try std.testing.expectEqual(@as(?u64, 11), verified.last_verified_ms);
@@ -387,13 +363,7 @@ test "paired engines return the local record for FINDNODE distance zero" {
         &sealEntropy(0xb0),
         &pair.b_to_a,
     );
-    const received = try pair.node_a.receive(
-        &pair.a_to_b,
-        pair.b_to_a[0..started.packet_length],
-        pair.address_b,
-        receiveArgs(9, 0xb1),
-        &pair.scratch_a,
-    );
+    const received = try receiveEngine(&pair.node_a, pair.b_to_a[0..started.packet_length], pair.address_b, 9, 0xb1, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(received.accepted.event == .request);
     var response: PendingResponse = .{};
     try pair.node_a.prepareStandardResponse(
@@ -407,13 +377,7 @@ test "paired engines return the local record for FINDNODE distance zero" {
         &sealEntropy(0xb2),
     )).?;
     try std.testing.expect(response.complete());
-    const completed = try pair.node_b.receive(
-        &pair.b_to_a,
-        pair.a_to_b[0..response_length],
-        pair.address_a,
-        receiveArgs(11, 0xb3),
-        &pair.scratch_b,
-    );
+    const completed = try receiveEngine(&pair.node_b, pair.a_to_b[0..response_length], pair.address_a, 11, 0xb3, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expect(completed.accepted.event == .response);
     try std.testing.expectEqual(
         started.handle,
@@ -443,14 +407,14 @@ test "paired engines answer FINDNODE after skipping invalid distances" {
         const started = try pair.node_b.startCall(pair.peerA(), &pair.record_a, &request, 1, &sealEntropy(0x20), &pair.b_to_a);
         // Bypass strict local construction to model a remote request with invalid values.
         const sealed = try pair.node_b.channel.sealEstablished(&pair.b_to_a, pair.peerA(), case.plaintext, &sealEntropy(0x30), 2);
-        const received = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..sealed.packet_length], pair.address_b, receiveArgs(3, 0x40), &pair.scratch_a);
+        const received = try receiveEngine(&pair.node_a, pair.b_to_a[0..sealed.packet_length], pair.address_b, 3, 0x40, &pair.scratch_a, &pair.a_to_b);
         try std.testing.expect(received == .accepted);
         try std.testing.expectEqualSlices(u16, case.distances, received.accepted.event.request.message.find_node.distances);
         var response: PendingResponse = .{};
         try pair.node_a.prepareStandardResponse(&received.accepted.event.request, &response);
         const length = (try pair.node_a.encodeNextStandardResponse(&pair.a_to_b, &response, 4, &sealEntropy(0x50))).?;
         try std.testing.expect(response.complete());
-        const completed = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..length], pair.address_a, receiveArgs(5, 0x60), &pair.scratch_b);
+        const completed = try receiveEngine(&pair.node_b, pair.a_to_b[0..length], pair.address_a, 5, 0x60, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expect(completed == .accepted);
         const result = completed.accepted.event.response;
         try std.testing.expectEqual(started.handle, result.matched.handle);
@@ -487,13 +451,7 @@ test "paired engines filter NODES records by the requested distance" {
         &sealEntropy(0x81),
         &pair.a_to_b,
     );
-    const received = try pair.node_b.receive(
-        &pair.b_to_a,
-        pair.a_to_b[0..started.packet_length],
-        pair.address_a,
-        receiveArgs(13, 0x82),
-        &pair.scratch_b,
-    );
+    const received = try receiveEngine(&pair.node_b, pair.a_to_b[0..started.packet_length], pair.address_a, 13, 0x82, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expect(received.accepted.event == .request);
 
     const raw_records = [_][]const u8{ pair.record_a.slice(), pair.record_b.slice() };
@@ -509,13 +467,7 @@ test "paired engines filter NODES records by the requested distance" {
         14,
         &sealEntropy(0x83),
     );
-    const completed = try pair.node_a.receive(
-        &pair.a_to_b,
-        pair.b_to_a[0..response_length],
-        pair.address_b,
-        receiveArgs(15, 0x84),
-        &pair.scratch_a,
-    );
+    const completed = try receiveEngine(&pair.node_a, pair.b_to_a[0..response_length], pair.address_b, 15, 0x84, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(completed.accepted.event == .response);
     try std.testing.expectEqual(
         @as(usize, 1),
@@ -558,13 +510,7 @@ test "paired engines expire an unanswered call over an established session" {
         &.{ 0, 0, 0, 2 },
         direct_packet.static_header.nonce[0..4],
     );
-    const received = try pair.node_b.receive(
-        &pair.b_to_a,
-        pair.a_to_b[0..started.packet_length],
-        pair.address_a,
-        receiveArgs(17, 0xa0),
-        &pair.scratch_b,
-    );
+    const received = try receiveEngine(&pair.node_b, pair.a_to_b[0..started.packet_length], pair.address_a, 17, 0xa0, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(@as(u16, 0), received.accepted.packet_length);
     try std.testing.expect(received.accepted.event == .request);
     try std.testing.expect(received.accepted.event.request.record == null);
@@ -582,13 +528,13 @@ test "engine reports source admission pressure without a local failure" {
     var source = pair.address_a;
     for (0..Admission.source_quota.burst) |i| {
         source.ip4.port = @intCast(9_000 + i);
-        const outcome = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..sealed.packet_length], source, receiveArgs(0, 0x30), &pair.scratch_b);
+        const outcome = try receiveEngine(&pair.node_b, pair.a_to_b[0..sealed.packet_length], source, 0, 0x30, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expectEqual(@as(u16, 63), outcome.accepted.packet_length);
     }
     source.ip4.port += 1;
-    const limited = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..sealed.packet_length], source, receiveArgs(249, 0x30), &pair.scratch_b);
+    const limited = try receiveEngine(&pair.node_b, pair.a_to_b[0..sealed.packet_length], source, 249, 0x30, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(types.RejectReason.admission_limited, limited.rejected);
-    const recovered = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..sealed.packet_length], source, receiveArgs(250, 0x30), &pair.scratch_b);
+    const recovered = try receiveEngine(&pair.node_b, pair.a_to_b[0..sealed.packet_length], source, 250, 0x30, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(@as(u16, 63), recovered.accepted.packet_length);
 }
 
@@ -603,11 +549,11 @@ test "sources other than a routing entry's recorded endpoint cannot spend the ch
     var challenged: usize = 0;
     for (0..Admission.global_quota.burst + 1) |i| {
         const spoofed = test_support.address4(192, 0, 2, @intCast(i + 1), 9_001);
-        const outcome = try pair.node_b.receive(&pair.b_to_a, cold, spoofed, receiveArgs(0, 0x30), &pair.scratch_b);
+        const outcome = try receiveEngine(&pair.node_b, cold, spoofed, 0, 0x30, &pair.scratch_b, &pair.b_to_a);
         challenged += @intFromBool(outcome == .accepted);
     }
     try std.testing.expectEqual(@as(usize, Admission.global_quota.burst / 2), challenged);
-    const known = try pair.node_b.receive(&pair.b_to_a, cold, pair.address_a, receiveArgs(0, 0x30), &pair.scratch_b);
+    const known = try receiveEngine(&pair.node_b, cold, pair.address_a, 0, 0x30, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), known.accepted.packet_length);
 }
 
@@ -616,12 +562,12 @@ test "engine limits malformed packets without touching reply output" {
     try pair.init();
     defer pair.deinit();
     for (0..Admission.packet_source_quota.burst) |_| {
-        const result = try pair.node_b.receive(&pair.b_to_a, &.{}, pair.address_a, receiveArgs(0, 0x30), &pair.scratch_b);
+        const result = try receiveEngine(&pair.node_b, &.{}, pair.address_a, 0, 0x30, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expectEqual(types.RejectReason.malformed_packet, result.rejected);
     }
     @memset(&pair.b_to_a, 0xaa);
     @memset(&pair.scratch_b.channel.packet_decode.associated_data, 0xbb);
-    const result = try pair.node_b.receive(&pair.b_to_a, &.{}, pair.address_a, receiveArgs(0, 0x30), &pair.scratch_b);
+    const result = try receiveEngine(&pair.node_b, &.{}, pair.address_a, 0, 0x30, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(types.RejectReason.admission_limited, result.rejected);
     try std.testing.expect(std.mem.allEqual(u8, &pair.b_to_a, 0xaa));
     try std.testing.expect(std.mem.allEqual(u8, &pair.scratch_b.channel.packet_decode.associated_data, 0xbb));
@@ -640,16 +586,16 @@ test "authenticated PING and FINDNODE do not spend packet credit after global ex
     // matches the installed endpoint, so each must take the admitted challenge path.
     for (0..Admission.packet_global_quota.burst) |i| {
         const from = test_support.address4(192, 0, 2, @intCast(i / Admission.packet_source_quota.burst), 9_000);
-        const outcome = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..sealed.packet_length], from, receiveArgs(10, 0x30), &pair.scratch_b);
+        const outcome = try receiveEngine(&pair.node_b, pair.a_to_b[0..sealed.packet_length], from, 10, 0x30, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expect(outcome == .accepted);
         try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), outcome.accepted.packet_length);
         try std.testing.expect(outcome.accepted.event == .none);
     }
-    const unknown = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..sealed.packet_length], loopback(3, 9_003), receiveArgs(10, 0x30), &pair.scratch_b);
+    const unknown = try receiveEngine(&pair.node_b, pair.a_to_b[0..sealed.packet_length], loopback(3, 9_003), 10, 0x30, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(types.RejectReason.admission_limited, unknown.rejected);
     var wrong_port = pair.address_a;
     wrong_port.ip4.port += 1;
-    const moved = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..sealed.packet_length], wrong_port, receiveArgs(10, 0x30), &pair.scratch_b);
+    const moved = try receiveEngine(&pair.node_b, pair.a_to_b[0..sealed.packet_length], wrong_port, 10, 0x30, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(types.RejectReason.admission_limited, moved.rejected);
     // Even a valid tag under a known key does not let another node id use this session.
     var unknown_id_packet: [1_280]u8 = undefined;
@@ -663,7 +609,7 @@ test "authenticated PING and FINDNODE do not spend packet credit after global ex
         },
         .source_id = &(@as([32]u8, @splat(0x77))),
     });
-    const wrong_id = try pair.node_b.receive(&pair.b_to_a, unknown_id, pair.address_a, receiveArgs(10, 0x30), &pair.scratch_b);
+    const wrong_id = try receiveEngine(&pair.node_b, unknown_id, pair.address_a, 10, 0x30, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(types.RejectReason.admission_limited, wrong_id.rejected);
     const credit = pair.node_b.channel.admission.global;
     const sources = pair.node_b.channel.admission.sources.count();
@@ -672,7 +618,7 @@ test "authenticated PING and FINDNODE do not spend packet credit after global ex
     for ([_]message.Message{ ping, find_node }) |request| {
         const ordinary = try pair.node_a.channel.sealEstablished(&pair.a_to_b, pair.peerB(), try request.encode(&plaintext_buffer), &sealEntropy(0x40), 10);
         last_length = ordinary.packet_length;
-        const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..ordinary.packet_length], pair.address_a, receiveArgs(10, 0x50), &pair.scratch_b);
+        const received = try receiveEngine(&pair.node_b, pair.a_to_b[0..ordinary.packet_length], pair.address_a, 10, 0x50, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expect(received == .accepted);
         try std.testing.expectEqual(@as(u16, 0), received.accepted.packet_length);
         try std.testing.expect(received.accepted.event == .request);
@@ -687,7 +633,7 @@ test "authenticated PING and FINDNODE do not spend packet credit after global ex
     }
     // Authentication is not freshness: captured request bytes still pass, now without
     // packet credit. The response matching/deduplication tests cover the other direction.
-    const replay = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..last_length], pair.address_a, receiveArgs(11, 0x50), &pair.scratch_b);
+    const replay = try receiveEngine(&pair.node_b, pair.a_to_b[0..last_length], pair.address_a, 11, 0x50, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expect(replay == .accepted);
     try std.testing.expect(replay.accepted.event == .request);
     try std.testing.expectEqualDeep(credit, pair.node_b.channel.admission.global);
@@ -703,25 +649,25 @@ test "engine admits fragmented expected responses through unsolicited packet exh
     test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
     const request = message.Message{ .find_node = .{ .request_id = try .init(&.{1}), .distances = &.{256} } };
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &request, 1, &sealEntropy(0x20), &pair.a_to_b);
-    _ = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..started.packet_length], pair.address_a, receiveArgs(2, 0x30), &pair.scratch_b);
+    _ = try receiveEngine(&pair.node_b, pair.a_to_b[0..started.packet_length], pair.address_a, 2, 0x30, &pair.scratch_b, &pair.b_to_a);
     for (0..Admission.packet_global_quota.burst) |i| {
         const from = test_support.address4(192, 0, 2, @intCast(i), 9_000);
-        const result = try pair.node_a.receive(&pair.a_to_b, &.{}, from, receiveArgs(3, 0x30), &pair.scratch_a);
+        const result = try receiveEngine(&pair.node_a, &.{}, from, 3, 0x30, &pair.scratch_a, &pair.a_to_b);
         try std.testing.expectEqual(types.RejectReason.malformed_packet, result.rejected);
     }
     var wrong_port = pair.address_b;
     wrong_port.ip4.port += 1;
-    const wrong = try pair.node_a.receive(&pair.a_to_b, &.{}, wrong_port, receiveArgs(3, 0x30), &pair.scratch_a);
+    const wrong = try receiveEngine(&pair.node_a, &.{}, wrong_port, 3, 0x30, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(types.RejectReason.admission_limited, wrong.rejected);
     const response = message.Message{ .nodes = .{ .request_id = request.find_node.request_id, .total = types.findnode_response_packets_max, .enrs = &.{} } };
     for (0..types.findnode_response_packets_max) |i| {
         const length = try pair.node_b.sendResponse(&pair.b_to_a, pair.peerA(), &response, 3, &sealEntropy(0x40));
-        const received = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(3, 0x30), &pair.scratch_a);
+        const received = try receiveEngine(&pair.node_a, pair.b_to_a[0..length], pair.address_b, 3, 0x30, &pair.scratch_a, &pair.a_to_b);
         try std.testing.expectEqual(started.handle, received.accepted.event.response.matched.handle);
         try std.testing.expectEqual(i + 1 == types.findnode_response_packets_max, received.accepted.event.response.matched.terminal);
     }
     try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
-    const late = try pair.node_a.receive(&pair.a_to_b, &.{}, pair.address_b, receiveArgs(3, 0x30), &pair.scratch_a);
+    const late = try receiveEngine(&pair.node_a, &.{}, pair.address_b, 3, 0x30, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(types.RejectReason.admission_limited, late.rejected);
 }
 
@@ -742,25 +688,25 @@ test "authenticated response settles after spoofed peer traffic exhausts respons
     const length = try pair.node_b.sendResponse(&pair.b_to_a, pair.peerA(), &pong, 2, &sealEntropy(0x40));
     pair.b_to_a[length - 1] ^= 1;
     for (0..Admission.packet_source_quota.burst) |_| {
-        const spoof = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(2, 0x50), &pair.scratch_a);
+        const spoof = try receiveEngine(&pair.node_a, pair.b_to_a[0..length], pair.address_b, 2, 0x50, &pair.scratch_a, &pair.a_to_b);
         try std.testing.expect(spoof == .accepted);
         try std.testing.expect(spoof.accepted.event == .none);
         try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), spoof.accepted.packet_length);
     }
-    const denied = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(2, 0x50), &pair.scratch_a);
+    const denied = try receiveEngine(&pair.node_a, pair.b_to_a[0..length], pair.address_b, 2, 0x50, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(types.RejectReason.admission_limited, denied.rejected);
     try std.testing.expectEqual(@as(usize, 1), pair.node_a.calls.count());
     const credit = pair.node_a.channel.admission.global;
     try std.testing.expectEqual(@as(u64, 2 + Admission.packet_source_quota.burst * Admission.packet_global_quota.interval_ms), credit[@backingInt(Admission.Stage.response)].charged_until_ms);
     pair.b_to_a[length - 1] ^= 1;
-    const response = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(2, 0x50), &pair.scratch_a);
+    const response = try receiveEngine(&pair.node_a, pair.b_to_a[0..length], pair.address_b, 2, 0x50, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(response == .accepted);
     try std.testing.expect(response.accepted.event == .response);
     try std.testing.expectEqual(started.handle, response.accepted.event.response.matched.handle);
     try std.testing.expect(response.accepted.event.response.matched.terminal);
     try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
     try std.testing.expectEqualDeep(credit, pair.node_a.channel.admission.global);
-    const replay = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(2, 0x50), &pair.scratch_a);
+    const replay = try receiveEngine(&pair.node_a, pair.b_to_a[0..length], pair.address_b, 2, 0x50, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(types.RejectReason.unsolicited_response, replay.rejected);
     try std.testing.expectEqualDeep(credit, pair.node_a.channel.admission.global);
 }
@@ -777,13 +723,13 @@ test "wrong tags from an established peer stay capped without refreshing the ses
     const sealed = try pair.node_a.channel.sealEstablished(&pair.a_to_b, pair.peerB(), plaintext, &sealEntropy(0x20), 0);
     pair.a_to_b[sealed.packet_length - 1] ^= 1;
     for (0..Admission.packet_source_quota.burst) |_| {
-        const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..sealed.packet_length], pair.address_a, receiveArgs(0, 0x30), &pair.scratch_b);
+        const received = try receiveEngine(&pair.node_b, pair.a_to_b[0..sealed.packet_length], pair.address_a, 0, 0x30, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expect(received == .accepted);
         try std.testing.expect(received.accepted.event == .none);
         try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), received.accepted.packet_length);
     }
     const credit = pair.node_b.channel.admission.global;
-    const refused = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..sealed.packet_length], pair.address_a, receiveArgs(24, 0x30), &pair.scratch_b);
+    const refused = try receiveEngine(&pair.node_b, pair.a_to_b[0..sealed.packet_length], pair.address_a, 24, 0x30, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(types.RejectReason.admission_limited, refused.rejected);
     try std.testing.expectEqualDeep(credit, pair.node_b.channel.admission.global);
     try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challenge_count);
@@ -800,14 +746,14 @@ test "alternate session read key authenticates without spoofable admission credi
     test_support.installSession(&pair.node_b, pair.peerA(), 0x66);
     try std.testing.expectEqual(@as([16]u8, @splat(0x55)), pair.node_b.channel.sessions.get(pair.peerA()).?.alternate_read_key.?);
     for (0..Admission.packet_source_quota.burst) |_| {
-        const junk = try pair.node_b.receive(&pair.b_to_a, &.{}, pair.address_a, receiveArgs(0, 0x30), &pair.scratch_b);
+        const junk = try receiveEngine(&pair.node_b, &.{}, pair.address_a, 0, 0x30, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expectEqual(types.RejectReason.malformed_packet, junk.rejected);
     }
     const credit = pair.node_b.channel.admission.global;
     var plaintext: [constants.ordinary_plaintext_size_max]u8 = undefined;
     const ping = pair.ping(1);
     const sealed = try pair.node_a.channel.sealEstablished(&pair.a_to_b, pair.peerB(), try ping.encode(&plaintext), &sealEntropy(0x20), 0);
-    const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..sealed.packet_length], pair.address_a, receiveArgs(0, 0x30), &pair.scratch_b);
+    const received = try receiveEngine(&pair.node_b, pair.a_to_b[0..sealed.packet_length], pair.address_a, 0, 0x30, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expect(received == .accepted);
     try std.testing.expect(received.accepted.event == .request);
     try std.testing.expectEqualDeep(credit, pair.node_b.channel.admission.global);
@@ -844,10 +790,10 @@ test "matched NODES consumes record credit before validation and retains the cal
     const plaintext = try response.encode(&plaintext_buffer);
     const sealed = try pair.node_b.channel.sealEstablished(&pair.b_to_a, pair.peerA(), plaintext, &sealEntropy(0x30), 1);
     for (0..2) |_| try std.testing.expect(pair.node_a.channel.admission.allowRecords(&pair.address_b, types.findnode_result_max, 0));
-    const refused = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..sealed.packet_length], pair.address_b, receiveArgs(2, 0x40), &pair.scratch_a);
+    const refused = try receiveEngine(&pair.node_a, pair.b_to_a[0..sealed.packet_length], pair.address_b, 2, 0x40, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(types.RejectReason.record_admission_limited, refused.rejected);
     try std.testing.expectEqual(@as(usize, 1), pair.node_a.calls.count());
-    const admitted = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..sealed.packet_length], pair.address_b, receiveArgs(5, 0x40), &pair.scratch_a);
+    const admitted = try receiveEngine(&pair.node_a, pair.b_to_a[0..sealed.packet_length], pair.address_b, 5, 0x40, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(admitted == .accepted);
     try std.testing.expect(admitted.accepted.event.response.matched.terminal);
     try std.testing.expectEqual(@as(usize, 0), admitted.accepted.event.response.node_records.len);
@@ -868,12 +814,12 @@ test "authenticated NODES still gates valid ENR verification on record credit" {
     for (0..2) |_| try std.testing.expect(pair.node_a.channel.admission.allowRecords(&pair.address_b, types.findnode_result_max, 0));
     for (0..Admission.packet_source_quota.burst) |_| try std.testing.expect(pair.node_a.channel.admission.allow(.response, &pair.address_b, 2));
     const credit = pair.node_a.channel.admission.global;
-    const denied = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(2, 0x50), &pair.scratch_a);
+    const denied = try receiveEngine(&pair.node_a, pair.b_to_a[0..length], pair.address_b, 2, 0x50, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(types.RejectReason.record_admission_limited, denied.rejected);
     try std.testing.expectEqual(@as(usize, 1), pair.node_a.calls.count());
     try std.testing.expectEqualDeep(credit, pair.node_a.channel.admission.global);
     // One record credit returns before any response credit does.
-    const received = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(5, 0x50), &pair.scratch_a);
+    const received = try receiveEngine(&pair.node_a, pair.b_to_a[0..length], pair.address_b, 5, 0x50, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(received == .accepted);
     try std.testing.expectEqual(started.handle, received.accepted.event.response.matched.handle);
     try std.testing.expect(received.accepted.event.response.matched.terminal);
@@ -900,7 +846,7 @@ test "NODES keeps the records verified before record credit ran out" {
     const nodes: message.Message = .{ .nodes = .{ .request_id = request.find_node.request_id, .total = 1, .enrs = &.{ pair.record_b.slice(), other.slice() } } };
     const length = try pair.node_b.sendResponse(&pair.b_to_a, pair.peerA(), &nodes, 2, &sealEntropy(0x40));
     for (0..2) |_| try std.testing.expect(pair.node_a.channel.admission.allowRecords(&pair.address_b, types.findnode_result_max, 0));
-    const received = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(5, 0x50), &pair.scratch_a);
+    const received = try receiveEngine(&pair.node_a, pair.b_to_a[0..length], pair.address_b, 5, 0x50, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(received == .accepted);
     try std.testing.expect(received.accepted.event.response.matched.terminal);
     try std.testing.expectEqual(@as(usize, 1), received.accepted.event.response.node_records.len);
@@ -921,14 +867,14 @@ test "an existing session does not exempt valid handshakes from admission" {
         const credit = pair.node_b.channel.admission.global;
         const challenge = pair.node_b.channel.sessions.getChallenge(pair.peerA()).?;
         try std.testing.expectEqual(@as(u8, 3), challenge.attempts_remaining);
-        const denied = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..recovery.handshake_length], pair.address_a, receiveArgs(5, 0x60), &pair.scratch_b);
+        const denied = try receiveEngine(&pair.node_b, pair.a_to_b[0..recovery.handshake_length], pair.address_a, 5, 0x60, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expectEqual(types.RejectReason.admission_limited, denied.rejected);
         try std.testing.expectEqualDeep(challenge, pair.node_b.channel.sessions.getChallenge(pair.peerA()).?);
         try std.testing.expectEqual(@as([16]u8, @splat(0x55)), pair.node_b.channel.sessions.get(pair.peerA()).?.value.read_key);
         try std.testing.expectEqual(credit[@backingInt(Admission.Stage.handshake)].charged_until_ms, pair.node_b.channel.admission.global[@backingInt(Admission.Stage.handshake)].charged_until_ms);
         if (stage == .packet) try std.testing.expectEqualDeep(credit, pair.node_b.channel.admission.global);
         // The unchanged, valid handshake succeeds when admission replenishes.
-        const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..recovery.handshake_length], pair.address_a, receiveArgs(255, 0x60), &pair.scratch_b);
+        const received = try receiveEngine(&pair.node_b, pair.a_to_b[0..recovery.handshake_length], pair.address_a, 255, 0x60, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expect(received == .accepted);
         try std.testing.expect(received.accepted.event == .request);
         try std.testing.expect(received.accepted.event.request.record != null);
@@ -943,16 +889,16 @@ test "WHOAREYOU recovery with an existing session still requires response admiss
     test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
     const ping = pair.ping(1);
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &ping, 1, &sealEntropy(0x20), &pair.a_to_b);
-    const challenge = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..started.packet_length], pair.address_a, receiveArgs(2, 0x30), &pair.scratch_b);
+    const challenge = try receiveEngine(&pair.node_b, pair.a_to_b[0..started.packet_length], pair.address_a, 2, 0x30, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), challenge.accepted.packet_length);
     for (0..Admission.packet_source_quota.burst) |_| try std.testing.expect(pair.node_a.channel.admission.allow(.response, &pair.address_b, 2));
     const credit = pair.node_a.channel.admission.global;
-    const denied = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, receiveArgs(2, 0x40), &pair.scratch_a);
+    const denied = try receiveEngine(&pair.node_a, pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, 2, 0x40, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(types.RejectReason.admission_limited, denied.rejected);
     try std.testing.expectEqual(@as(usize, 1), pair.node_a.calls.count());
     try std.testing.expectEqual(@as([16]u8, @splat(0x55)), pair.node_a.channel.sessions.get(pair.peerB()).?.value.read_key);
     try std.testing.expectEqualDeep(credit, pair.node_a.channel.admission.global);
-    const recovered = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, receiveArgs(27, 0x40), &pair.scratch_a);
+    const recovered = try receiveEngine(&pair.node_a, pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, 27, 0x40, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(recovered == .accepted);
     try std.testing.expectEqual(@as(?CallTable.Handle, started.handle), recovered.accepted.call);
     try std.testing.expect(recovered.accepted.packet_length > constants.whoareyou_packet_size);
@@ -977,7 +923,7 @@ test "a cold packet during a pending challenge receives the same WHOAREYOU" {
     defer pair.deinit();
     const ping_message = pair.ping(1);
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &ping_message, 1, &sealEntropy(0x10), &pair.a_to_b);
-    const first = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..started.packet_length], pair.address_a, receiveArgs(2, 0x30), &pair.scratch_b);
+    const first = try receiveEngine(&pair.node_b, pair.a_to_b[0..started.packet_length], pair.address_a, 2, 0x30, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), first.accepted.packet_length);
     var first_challenge: [constants.whoareyou_packet_size]u8 = undefined;
     @memcpy(&first_challenge, pair.b_to_a[0..constants.whoareyou_packet_size]);
@@ -987,7 +933,7 @@ test "a cold packet during a pending challenge receives the same WHOAREYOU" {
     const second_ping = try pair.ping(2).encode(&plaintext_buffer);
     const sealed = try pair.node_a.channel.seal(&pair.a_to_b, pair.peerB(), second_ping, &sealEntropy(0x50), 3);
     @memset(&pair.b_to_a, 0);
-    const second = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..sealed.packet_length], pair.address_a, receiveArgs(4, 0x60), &pair.scratch_b);
+    const second = try receiveEngine(&pair.node_b, pair.a_to_b[0..sealed.packet_length], pair.address_a, 4, 0x60, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqualSlices(u8, &first_challenge, pair.b_to_a[0..second.accepted.packet_length]);
 }
 
@@ -1001,7 +947,7 @@ test "a session does not authenticate packets from another source address" {
 
     const ping_message = pair.ping(2);
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &ping_message, 8, &sealEntropy(0xa0), &pair.a_to_b);
-    const moved = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..started.packet_length], loopback(3, 9_003), receiveArgs(9, 0xa1), &pair.scratch_b);
+    const moved = try receiveEngine(&pair.node_b, pair.a_to_b[0..started.packet_length], loopback(3, 9_003), 9, 0xa1, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), moved.accepted.packet_length);
     try std.testing.expect(moved.accepted.event == .none);
 }
@@ -1017,13 +963,13 @@ test "TALKREQ and TALKRESP preserve an empty request ID" {
     const empty_id = try message.RequestId.init(&.{});
     const talk = message.Message{ .talk_request = .{ .request_id = empty_id, .protocol = "test-protocol", .request = "" } };
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &talk, 8, &sealEntropy(0xc0), &pair.a_to_b);
-    const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..started.packet_length], pair.address_a, receiveArgs(9, 0xc1), &pair.scratch_b);
+    const received = try receiveEngine(&pair.node_b, pair.a_to_b[0..started.packet_length], pair.address_a, 9, 0xc1, &pair.scratch_b, &pair.b_to_a);
     const request = received.accepted.event.request;
     try std.testing.expectEqual(@as(usize, 0), request.message.talk_request.request_id.slice().len);
 
     const reply = message.Message{ .talk_response = .{ .request_id = empty_id, .response = "" } };
     const reply_length = try pair.node_b.sendResponse(&pair.b_to_a, pair.peerA(), &reply, 10, &sealEntropy(0xc2));
-    const completed = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..reply_length], pair.address_b, receiveArgs(11, 0xc3), &pair.scratch_a);
+    const completed = try receiveEngine(&pair.node_a, pair.b_to_a[0..reply_length], pair.address_b, 11, 0xc3, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(started.handle, completed.accepted.event.response.matched.handle);
 }
 
@@ -1117,20 +1063,8 @@ test "stale session recovery delivers the failed call handle" {
         &sealEntropy(10),
         &pair.a_to_b,
     );
-    const challenge = try pair.node_b.receive(
-        &pair.b_to_a,
-        pair.a_to_b[0..started.packet_length],
-        pair.address_a,
-        receiveArgs(2, 20),
-        &pair.scratch_b,
-    );
-    const result = try pair.node_a.receive(
-        &pair.a_to_b,
-        pair.b_to_a[0..challenge.accepted.packet_length],
-        pair.address_b,
-        receiveArgs(3, 30),
-        &pair.scratch_a,
-    );
+    const challenge = try receiveEngine(&pair.node_b, pair.a_to_b[0..started.packet_length], pair.address_a, 2, 20, &pair.scratch_b, &pair.b_to_a);
+    const result = try receiveEngine(&pair.node_a, pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, 3, 30, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(result == .accepted);
     try std.testing.expect(result.accepted.event == .failed);
     try std.testing.expectEqual(started.handle, result.accepted.event.failed.handle);
@@ -1171,21 +1105,9 @@ test "duplicate NODES datagrams do not complete a fragmented response" {
         2,
         &sealEntropy(20),
     );
-    const first = try pair.node_a.receive(
-        &pair.a_to_b,
-        pair.b_to_a[0..length],
-        pair.address_b,
-        receiveArgs(3, 30),
-        &pair.scratch_a,
-    );
+    const first = try receiveEngine(&pair.node_a, pair.b_to_a[0..length], pair.address_b, 3, 30, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(!first.accepted.event.response.matched.terminal);
-    const duplicate = try pair.node_a.receive(
-        &pair.a_to_b,
-        pair.b_to_a[0..length],
-        pair.address_b,
-        receiveArgs(4, 40),
-        &pair.scratch_a,
-    );
+    const duplicate = try receiveEngine(&pair.node_a, pair.b_to_a[0..length], pair.address_b, 4, 40, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(types.RejectReason.duplicate_response, duplicate.rejected);
     try std.testing.expectEqual(@as(usize, 1), pair.node_a.calls.count());
     const last_length = try pair.node_b.sendResponse(
@@ -1195,13 +1117,7 @@ test "duplicate NODES datagrams do not complete a fragmented response" {
         5,
         &sealEntropy(50),
     );
-    const last = try pair.node_a.receive(
-        &pair.a_to_b,
-        pair.b_to_a[0..last_length],
-        pair.address_b,
-        receiveArgs(6, 60),
-        &pair.scratch_a,
-    );
+    const last = try receiveEngine(&pair.node_a, pair.b_to_a[0..last_length], pair.address_b, 6, 60, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(started.handle, last.accepted.event.response.matched.handle);
     try std.testing.expect(last.accepted.event.response.matched.terminal);
     try std.testing.expectEqual(@as(usize, 0), last.accepted.event.response.node_records.len);
@@ -1235,7 +1151,7 @@ test "NODES excludes irrelevant identities before signature verification" {
                 for (&raw, records[batch * 5 ..][0..5]) |*bytes, *record| bytes.* = record.slice();
                 const response: message.Message = .{ .nodes = .{ .request_id = request.find_node.request_id, .total = 4, .enrs = &raw } };
                 const length = try pair.node_b.sendResponse(&pair.b_to_a, pair.peerA(), &response, 2, &sealEntropy(0x30));
-                const received = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(3, 0x40), &pair.scratch_a);
+                const received = try receiveEngine(&pair.node_a, pair.b_to_a[0..length], pair.address_b, 3, 0x40, &pair.scratch_a, &pair.a_to_b);
                 try std.testing.expect(!received.accepted.event.response.matched.terminal);
                 try std.testing.expectEqual(@as(usize, 5), received.accepted.event.response.node_records.len);
             }
@@ -1248,7 +1164,7 @@ test "NODES excludes irrelevant identities before signature verification" {
         var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
         const plaintext = try response.encode(&plaintext_buffer);
         const hostile = try pair.node_b.channel.sealEstablished(&pair.b_to_a, pair.peerA(), plaintext, &sealEntropy(0x50), 4);
-        const received = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..hostile.packet_length], pair.address_b, receiveArgs(5, 0x60), &pair.scratch_a);
+        const received = try receiveEngine(&pair.node_a, pair.b_to_a[0..hostile.packet_length], pair.address_b, 5, 0x60, &pair.scratch_a, &pair.a_to_b);
         try std.testing.expect(received.accepted.event.response.matched.terminal);
         try std.testing.expectEqual(@as(usize, 1), received.accepted.event.response.node_records.len);
         try std.testing.expectEqual(valid.node_id, received.accepted.event.response.node_records[0].node_id);
@@ -1269,13 +1185,13 @@ test "WHOAREYOU without a pending call or replayed after the handshake gets no r
     @memcpy(&whoareyou, pair.b_to_a[0..constants.whoareyou_packet_size]);
 
     var reply = @as([1_280]u8, @splat(0xee));
-    const unsolicited = try idle.receive(&reply, &whoareyou, pair.address_b, receiveArgs(3, 0x40), &idle_scratch);
+    const unsolicited = try receiveEngine(&idle, &whoareyou, pair.address_b, 3, 0x40, &idle_scratch, &reply);
     try std.testing.expectEqual(types.RejectReason.unexpected_challenge, unsolicited.rejected);
     try std.testing.expect(std.mem.allEqual(u8, &reply, 0xee));
 
     const request = try pair.authenticate(recovery.handshake_length);
     try pair.completePong(recovery.started, &request);
-    const replayed = try pair.node_a.receive(&reply, &whoareyou, pair.address_b, receiveArgs(8, 0x50), &pair.scratch_a);
+    const replayed = try receiveEngine(&pair.node_a, &whoareyou, pair.address_b, 8, 0x50, &pair.scratch_a, &reply);
     try std.testing.expectEqual(types.RejectReason.unexpected_challenge, replayed.rejected);
     try std.testing.expect(std.mem.allEqual(u8, &reply, 0xee));
 }
@@ -1294,17 +1210,17 @@ test "receiver session expiry is recovered by a new handshake that completes the
 
     const ping = pair.ping(2);
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &ping, 1_006, &sealEntropy(0xa0), &pair.a_to_b);
-    const challenge = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..started.packet_length], pair.address_a, receiveArgs(1_007, 0xa1), &pair.scratch_b);
+    const challenge = try receiveEngine(&pair.node_b, pair.a_to_b[0..started.packet_length], pair.address_a, 1_007, 0xa1, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), challenge.accepted.packet_length);
-    const handshake = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, receiveArgs(1_008, 0xa3), &pair.scratch_a);
+    const handshake = try receiveEngine(&pair.node_a, pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, 1_008, 0xa3, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(@as(?CallTable.Handle, started.handle), handshake.accepted.call);
-    const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, receiveArgs(1_009, 0xa5), &pair.scratch_b);
+    const received = try receiveEngine(&pair.node_b, pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, 1_009, 0xa5, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expect(received.accepted.event == .request);
     try std.testing.expect(pair.node_b.channel.sessions.hasSession(pair.peerA()));
     var response: PendingResponse = .{};
     try pair.node_b.prepareStandardResponse(&received.accepted.event.request, &response);
     const length = (try pair.node_b.encodeNextStandardResponse(&pair.b_to_a, &response, 1_010, &sealEntropy(0xa7))).?;
-    const completed = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..length], pair.address_b, receiveArgs(1_011, 0xa8), &pair.scratch_a);
+    const completed = try receiveEngine(&pair.node_a, pair.b_to_a[0..length], pair.address_b, 1_011, 0xa8, &pair.scratch_a, &pair.a_to_b);
     const matched = completed.accepted.event.response.matched;
     try std.testing.expectEqual(started.handle, matched.handle);
     try std.testing.expect(matched.terminal);
@@ -1320,7 +1236,7 @@ test "WHOAREYOU requests the ENR sequence of the stored routing entry" {
     try std.testing.expect(try pair.node_b.routing.addKnown(&peer_a, &stored));
     const ping = pair.ping(1);
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &ping, 1, &sealEntropy(0x10), &pair.a_to_b);
-    const challenge = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..started.packet_length], pair.address_a, receiveArgs(2, 0x30), &pair.scratch_b);
+    const challenge = try receiveEngine(&pair.node_b, pair.a_to_b[0..started.packet_length], pair.address_a, 2, 0x30, &pair.scratch_b, &pair.b_to_a);
     const decoded = try packet.decode(pair.b_to_a[0..challenge.accepted.packet_length], &pair.record_a.node_id, &pair.scratch_a.channel.packet_decode);
     try std.testing.expectEqual(@as(u64, 7), decoded.form.whoareyou.enr_sequence);
     try std.testing.expectEqual(@as(u64, 7), pair.node_b.channel.sessions.getChallenge(peer_a).?.known.?.sequence);
@@ -1358,13 +1274,72 @@ test "an authenticated request from a peer's other listed address keeps its entr
 
     const ping_message = pair.ping(1);
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &ping_message, 2, &sealEntropy(0x10), &pair.a_to_b);
-    const challenge = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..started.packet_length], other_a, receiveArgs(2, 0x30), &pair.scratch_b);
-    const handshake = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, receiveArgs(3, 0x40), &pair.scratch_a);
-    const request = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..handshake.accepted.packet_length], other_a, receiveArgs(4, 0x60), &pair.scratch_b);
+    const challenge = try receiveEngine(&pair.node_b, pair.a_to_b[0..started.packet_length], other_a, 2, 0x30, &pair.scratch_b, &pair.b_to_a);
+    const handshake = try receiveEngine(&pair.node_a, pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, 3, 0x40, &pair.scratch_a, &pair.a_to_b);
+    const request = try receiveEngine(&pair.node_b, pair.a_to_b[0..handshake.accepted.packet_length], other_a, 4, 0x60, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expect(request.accepted.event == .request);
 
     const entry = pair.node_b.routing.get(&pair.record_a.node_id).?;
     try std.testing.expectEqual(pair.peerA(), entry.peer);
     try std.testing.expectEqual(@as(?u64, 1), entry.last_verified_ms);
     try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.routing.findNodes(pair.node_b.localRecord(), requester, &.{distance}, &records)).len);
+}
+
+test "receive suspends for entropy only on new challenges and matched WHOAREYOU recovery" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+
+    // Malformed packets complete without entropy.
+    const malformed = try pair.node_b.receive(&.{}, pair.address_a, 1, &pair.scratch_b, &pair.b_to_a);
+    try std.testing.expectEqual(types.RejectReason.malformed_packet, malformed.done.rejected);
+
+    // Step 1 -> Step 2: first cold packet suspends for challenge entropy.
+    const ping_message = pair.ping(1);
+    const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &ping_message, 1, &sealEntropy(0x10), &pair.a_to_b);
+    const step_challenge = try pair.node_b.receive(pair.a_to_b[0..started.packet_length], pair.address_a, 2, &pair.scratch_b, &pair.b_to_a);
+    try std.testing.expect(step_challenge == .needs_challenge);
+    const challenge = try pair.node_b.finishChallenge(step_challenge.needs_challenge, &test_support.challengeEntropy(0x30), 2, &pair.b_to_a);
+    try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), challenge.accepted.packet_length);
+    var whoareyou: [constants.whoareyou_packet_size]u8 = undefined;
+    @memcpy(&whoareyou, pair.b_to_a[0..constants.whoareyou_packet_size]);
+
+    // A cold packet while a challenge is live resends immediately without entropy.
+    const resent = try pair.node_b.receive(pair.a_to_b[0..started.packet_length], pair.address_a, 3, &pair.scratch_b, &pair.b_to_a);
+    try std.testing.expect(resent == .done);
+    try std.testing.expectEqualSlices(u8, &whoareyou, pair.b_to_a[0..resent.done.accepted.packet_length]);
+
+    // Unsolicited WHOAREYOU addressed to B completes immediately without entropy.
+    var unsolicited_whoareyou: [constants.whoareyou_packet_size]u8 = undefined;
+    _ = try packet.encodeWhoareyou(&unsolicited_whoareyou, .{
+        .masking_iv = &(@as([constants.masking_iv_size]u8, @splat(0x71))),
+        .recipient_id = &pair.record_b.node_id,
+        .request_nonce = &(@as([constants.nonce_size]u8, @splat(0x72))),
+        .id_nonce = &(@as([constants.id_nonce_size]u8, @splat(0x73))),
+        .enr_sequence = 0,
+    }, null);
+    const unsolicited = try pair.node_b.receive(&unsolicited_whoareyou, pair.address_a, 3, &pair.scratch_b, &pair.b_to_a);
+    try std.testing.expectEqual(types.RejectReason.unexpected_challenge, unsolicited.done.rejected);
+
+    // Step 2 -> Step 3: matched WHOAREYOU suspends without burning the call's handshake attempt.
+    const abandoned = try pair.node_a.receive(&whoareyou, pair.address_b, 4, &pair.scratch_a, &pair.a_to_b);
+    try std.testing.expect(abandoned == .needs_handshake);
+    const retried = try pair.node_a.receive(&whoareyou, pair.address_b, 4, &pair.scratch_a, &pair.a_to_b);
+    try std.testing.expect(retried == .needs_handshake);
+    const handshake = try pair.node_a.finishHandshake(retried.needs_handshake, &test_support.handshakeEntropy(0x40), 4, &pair.a_to_b);
+    try std.testing.expectEqual(@as(?CallTable.Handle, started.handle), handshake.accepted.call);
+    try std.testing.expect(handshake.accepted.packet_length > constants.whoareyou_packet_size);
+
+    // Step 4: inbound handshake authenticates immediately without entropy.
+    const authenticated = try pair.node_b.receive(pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, 5, &pair.scratch_b, &pair.b_to_a);
+    try std.testing.expect(authenticated == .done);
+    try std.testing.expect(authenticated.done.accepted.event == .request);
+
+    // Established ordinary packet authenticates immediately without entropy.
+    var pending: PendingResponse = .{};
+    try pair.node_b.prepareStandardResponse(&authenticated.done.accepted.event.request, &pending);
+    const pong_len = (try pair.node_b.encodeNextStandardResponse(&pair.b_to_a, &pending, 6, &sealEntropy(0x50))).?;
+    const completed = try pair.node_a.receive(pair.b_to_a[0..pong_len], pair.address_b, 7, &pair.scratch_a, &pair.a_to_b);
+    try std.testing.expect(completed == .done);
+    try std.testing.expectEqual(started.handle, completed.done.accepted.event.response.matched.handle);
 }

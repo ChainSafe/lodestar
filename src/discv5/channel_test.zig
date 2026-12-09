@@ -62,13 +62,18 @@ const Pair = struct {
         return .{ .sequence = self.record_a.sequence, .public_key = self.record_a.public_key };
     }
 
+    const ChallengePacket = struct {
+        challenge_data: [constants.whoareyou_packet_size]u8,
+        enr_sequence: u64,
+    };
+
     /// A sends a cold packet and B challenges it. Returns the WHOAREYOU as A decoded it.
     fn challenge(
         self: *Pair,
         plaintext: []const u8,
         known: ?Channel.KnownIdentity,
         now_ms: u64,
-    ) !Channel.Whoareyou {
+    ) !ChallengePacket {
         const seal_entropy = sealEntropy(0x10);
         const sealed = try self.node_a.seal(
             &self.a_to_b,
@@ -77,34 +82,34 @@ const Pair = struct {
             &seal_entropy,
             now_ms,
         );
-        const inbound = self.node_b.receive(
-            self.a_to_b[0..sealed.packet_length],
-            self.address_a,
-            now_ms,
-            &self.scratch,
-        );
-        try std.testing.expect(inbound == .unauthenticated);
-        try std.testing.expectEqual(sealed.nonce, inbound.unauthenticated.request_nonce);
+        const decoded_cold = try self.node_b.decode(self.a_to_b[0..sealed.packet_length], &self.scratch);
+        try std.testing.expect(decoded_cold.form == .message);
+        try std.testing.expectEqual(sealed.nonce, decoded_cold.static_header.nonce);
+        try std.testing.expect(self.node_b.openOrdinary(&decoded_cold, self.address_a, now_ms, &self.scratch) == null);
         const challenge_entropy = challengeEntropy(0x20);
         const length = try self.node_b.challenge(
             &self.b_to_a,
-            inbound.unauthenticated.peer,
-            &inbound.unauthenticated.request_nonce,
+            .{ .node_id = decoded_cold.form.message.source_id, .address = self.address_a },
+            &decoded_cold.static_header.nonce,
             known,
             .open,
             &challenge_entropy,
             now_ms,
         );
         try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), length);
-        const who = self.node_a.receive(
-            self.b_to_a[0..length],
-            self.address_b,
-            now_ms,
-            &self.scratch,
-        );
-        try std.testing.expect(who == .whoareyou);
-        try std.testing.expectEqual(sealed.nonce, who.whoareyou.request_nonce);
-        return who.whoareyou;
+        const decoded_who = try self.node_a.decode(self.b_to_a[0..length], &self.scratch);
+        try std.testing.expect(decoded_who.form == .whoareyou);
+        try std.testing.expectEqual(sealed.nonce, decoded_who.static_header.nonce);
+        return .{
+            .challenge_data = decoded_who.associated_data[0..constants.whoareyou_packet_size].*,
+            .enr_sequence = decoded_who.form.whoareyou.enr_sequence,
+        };
+    }
+
+    fn receiveHandshakeB(self: *Pair, length: u16, now_ms: u64) !Channel.HandshakeResult {
+        const decoded = try self.node_b.decode(self.a_to_b[0..length], &self.scratch);
+        try std.testing.expect(decoded.form == .handshake);
+        return self.node_b.receiveHandshake(&decoded, self.address_a, now_ms, &self.scratch);
     }
 
     /// Runs `challenge` and answers it. Returns the handshake packet length in `a_to_b`.
@@ -182,12 +187,7 @@ test "cold packet is challenged and the handshake delivers the sender record" {
     );
     try std.testing.expect(handshake_packet.form.handshake.enr != null);
 
-    const inbound = pair.node_b.receive(
-        pair.a_to_b[0..length],
-        pair.address_a,
-        2,
-        &pair.scratch,
-    );
+    const inbound = try pair.receiveHandshakeB(length, 2);
     try std.testing.expect(inbound == .authenticated);
     try std.testing.expectEqualSlices(u8, plaintext, inbound.authenticated.plaintext);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 1, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31 }, &inbound.authenticated.nonce);
@@ -198,16 +198,11 @@ test "cold packet is challenged and the handshake delivers the sender record" {
 
     const entropy = sealEntropy(0x40);
     const reply = try pair.node_b.sealEstablished(&pair.b_to_a, pair.peerA(), "pong", &entropy, 3);
-    const answered = pair.node_a.receive(
-        pair.b_to_a[0..reply.packet_length],
-        pair.address_b,
-        3,
-        &pair.scratch,
-    );
-    try std.testing.expect(answered == .authenticated);
-    try std.testing.expectEqualSlices(u8, "pong", answered.authenticated.plaintext);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 1, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42 }, &answered.authenticated.nonce);
-    try std.testing.expect(answered.authenticated.record == null);
+    const decoded_reply = try pair.node_a.decode(pair.b_to_a[0..reply.packet_length], &pair.scratch);
+    const answered = pair.node_a.openOrdinary(&decoded_reply, pair.address_b, 3, &pair.scratch).?;
+    try std.testing.expectEqualSlices(u8, "pong", answered.plaintext);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 1, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42 }, &answered.nonce);
+    try std.testing.expect(answered.record == null);
 }
 
 test "handshake omits the local record when the challenger already knows it" {
@@ -223,12 +218,7 @@ test "handshake omits the local record when the challenger already knows it" {
     );
     try std.testing.expect(handshake_packet.form.handshake.enr == null);
 
-    const inbound = pair.node_b.receive(
-        pair.a_to_b[0..length],
-        pair.address_a,
-        2,
-        &pair.scratch,
-    );
+    const inbound = try pair.receiveHandshakeB(length, 2);
     try std.testing.expect(inbound == .authenticated);
     try std.testing.expect(inbound.authenticated.record == null);
     try std.testing.expect(pair.node_b.sessions.hasSession(pair.peerA()));
@@ -250,12 +240,7 @@ test "handshake without a record needs an identity captured at challenge time" {
         .entropy = &entropy,
         .now_ms = 1,
     });
-    const inbound = pair.node_b.receive(
-        pair.a_to_b[0..handshake.packet_length],
-        pair.address_a,
-        2,
-        &pair.scratch,
-    );
+    const inbound = try pair.receiveHandshakeB(handshake.packet_length, 2);
     try std.testing.expectEqual(types.RejectReason.invalid_handshake, inbound.rejected);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.sessions.count());
     try std.testing.expectEqual(@as(usize, 1), pair.node_b.sessions.challenge_count);
@@ -268,7 +253,7 @@ test "handshake without a record needs an identity captured at challenge time" {
         .entropy = &entropy,
         .now_ms = 3,
     });
-    const recovered = pair.node_b.receive(pair.a_to_b[0..retry.packet_length], pair.address_a, 3, &pair.scratch);
+    const recovered = try pair.receiveHandshakeB(retry.packet_length, 3);
     try std.testing.expect(recovered == .authenticated);
     try std.testing.expectEqualStrings("ping", recovered.authenticated.plaintext);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challenge_count);
@@ -281,18 +266,13 @@ test "corrupted handshake tag retains its challenge for a genuine retry" {
 
     const length = try pair.challengeAndHandshake("ping", null, 1);
     pair.a_to_b[length - 1] ^= 1;
-    const corrupted = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 2, &pair.scratch);
+    const corrupted = try pair.receiveHandshakeB(length, 2);
     try std.testing.expectEqual(types.RejectReason.invalid_handshake, corrupted.rejected);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.sessions.count());
     try std.testing.expectEqual(@as(usize, 1), pair.node_b.sessions.challenge_count);
 
     pair.a_to_b[length - 1] ^= 1;
-    const inbound = pair.node_b.receive(
-        pair.a_to_b[0..length],
-        pair.address_a,
-        3,
-        &pair.scratch,
-    );
+    const inbound = try pair.receiveHandshakeB(length, 3);
     try std.testing.expect(inbound == .authenticated);
     try std.testing.expectEqualStrings("ping", inbound.authenticated.plaintext);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challenge_count);
@@ -307,13 +287,13 @@ test "forged handshake proofs leave the final attempt for the genuine packet" {
     const signature_offset = constants.masking_iv_size + constants.static_header_size + constants.handshake_authdata_head_size;
     pair.a_to_b[signature_offset] ^= 1;
     for ([_]u64{ 2, 3 }) |now_ms| {
-        const invalid = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, now_ms, &pair.scratch);
+        const invalid = try pair.receiveHandshakeB(length, now_ms);
         try std.testing.expectEqual(types.RejectReason.invalid_handshake, invalid.rejected);
         try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.sessions.count());
         try std.testing.expectEqual(@as(usize, 1), pair.node_b.sessions.challenge_count);
     }
     pair.a_to_b[signature_offset] ^= 1;
-    const received = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 4, &pair.scratch);
+    const received = try pair.receiveHandshakeB(length, 4);
     try std.testing.expect(received == .authenticated);
     try std.testing.expectEqualStrings("ping", received.authenticated.plaintext);
     try std.testing.expect(pair.node_b.sessions.hasSession(pair.peerA()));
@@ -339,7 +319,7 @@ test "challenge verification stops after three failed proof record or tag attemp
         for (0..3) |attempt| {
             const now_ms = attempt + 2;
             const charged = handshakeCharge(&pair);
-            const invalid = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, now_ms, &pair.scratch);
+            const invalid = try pair.receiveHandshakeB(length, now_ms);
             try std.testing.expectEqual(
                 if (failure == .record) types.RejectReason.invalid_record else types.RejectReason.invalid_handshake,
                 invalid.rejected,
@@ -351,7 +331,7 @@ test "challenge verification stops after three failed proof record or tag attemp
         const charged = handshakeCharge(&pair);
         pair.a_to_b[offset] ^= 1;
         for (0..8) |_| {
-            const exhausted = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 5, &pair.scratch);
+            const exhausted = try pair.receiveHandshakeB(length, 5);
             try std.testing.expectEqual(types.RejectReason.unexpected_handshake, exhausted.rejected);
         }
         try std.testing.expectEqual(charged, handshakeCharge(&pair));
@@ -368,7 +348,7 @@ test "failed handshake retries and challenge resends keep the original expiry" {
         var original: [constants.whoareyou_packet_size]u8 = undefined;
         @memcpy(&original, pair.b_to_a[0..original.len]);
         pair.a_to_b[length - 1] ^= 1;
-        const invalid = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 99, &pair.scratch);
+        const invalid = try pair.receiveHandshakeB(length, 99);
         try std.testing.expectEqual(types.RejectReason.invalid_handshake, invalid.rejected);
         try std.testing.expectEqual(@as(?u64, 101), pair.node_b.nextDeadlineMs());
         const resent = try pair.node_b.challenge(
@@ -386,7 +366,7 @@ test "failed handshake retries and challenge resends keep the original expiry" {
         if (expire_tick) try std.testing.expectEqual(@as(usize, 1), pair.node_b.expire(101).challenges);
         pair.a_to_b[length - 1] ^= 1;
         const charged = handshakeCharge(&pair);
-        const expired = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 101, &pair.scratch);
+        const expired = try pair.receiveHandshakeB(length, 101);
         try std.testing.expectEqual(types.RejectReason.unexpected_handshake, expired.rejected);
         try std.testing.expectEqual(charged, handshakeCharge(&pair));
         try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challenge_count);
@@ -402,16 +382,16 @@ test "successful handshake consumes all remaining retries before replay" {
         const length = try pair.challengeAndHandshake("ping", null, 1);
         pair.a_to_b[length - 1] ^= 1;
         for (0..failed_attempts) |attempt| {
-            const invalid = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, attempt + 2, &pair.scratch);
+            const invalid = try pair.receiveHandshakeB(length, attempt + 2);
             try std.testing.expectEqual(types.RejectReason.invalid_handshake, invalid.rejected);
         }
         pair.a_to_b[length - 1] ^= 1;
-        const received = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 4, &pair.scratch);
+        const received = try pair.receiveHandshakeB(length, 4);
         try std.testing.expect(received == .authenticated);
         try std.testing.expectEqualStrings("ping", received.authenticated.plaintext);
         const charged = handshakeCharge(&pair);
         for (0..8) |_| {
-            const replay = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 5, &pair.scratch);
+            const replay = try pair.receiveHandshakeB(length, 5);
             try std.testing.expectEqual(types.RejectReason.unexpected_handshake, replay.rejected);
         }
         try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challenge_count);
@@ -434,7 +414,8 @@ test "challenge retry budget is bound to the original node and address" {
             .node => pair.a_to_b[source_offset] ^= 1,
         }
         for (0..4) |_| {
-            const unexpected = pair.node_b.receive(pair.a_to_b[0..length], from, 2, &pair.scratch);
+            const decoded = try pair.node_b.decode(pair.a_to_b[0..length], &pair.scratch);
+            const unexpected = pair.node_b.receiveHandshake(&decoded, from, 2, &pair.scratch);
             try std.testing.expectEqual(types.RejectReason.unexpected_handshake, unexpected.rejected);
         }
         if (mismatch == .node) pair.a_to_b[source_offset] ^= 1;
@@ -442,11 +423,11 @@ test "challenge retry budget is bound to the original node and address" {
     try std.testing.expectEqual(charged, handshakeCharge(&pair));
     pair.a_to_b[length - 1] ^= 1;
     for ([_]u64{ 3, 4 }) |now_ms| {
-        const invalid = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, now_ms, &pair.scratch);
+        const invalid = try pair.receiveHandshakeB(length, now_ms);
         try std.testing.expectEqual(types.RejectReason.invalid_handshake, invalid.rejected);
     }
     pair.a_to_b[length - 1] ^= 1;
-    const received = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 5, &pair.scratch);
+    const received = try pair.receiveHandshakeB(length, 5);
     try std.testing.expect(received == .authenticated);
     try std.testing.expectEqualStrings("ping", received.authenticated.plaintext);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challenge_count);
@@ -459,7 +440,7 @@ test "resending a challenge cannot replenish its verification budget" {
     const length = try pair.challengeAndHandshake("ping", null, 1);
     pair.a_to_b[length - 1] ^= 1;
     for ([_]u64{ 2, 3, 4 }) |now_ms| {
-        const invalid = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, now_ms, &pair.scratch);
+        const invalid = try pair.receiveHandshakeB(length, now_ms);
         try std.testing.expectEqual(types.RejectReason.invalid_handshake, invalid.rejected);
         if (now_ms < 4) {
             _ = try pair.node_b.challenge(
@@ -474,7 +455,7 @@ test "resending a challenge cannot replenish its verification budget" {
         }
     }
     pair.a_to_b[length - 1] ^= 1;
-    const exhausted = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 5, &pair.scratch);
+    const exhausted = try pair.receiveHandshakeB(length, 5);
     try std.testing.expectEqual(types.RejectReason.unexpected_handshake, exhausted.rejected);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challenge_count);
 }
@@ -515,13 +496,13 @@ test "throttled handshake retains its original deadline and can recover after re
         try std.testing.expect(pair.node_b.admission.allow(.handshake, &pair.address_a, 0));
     const length = try pair.challengeAndHandshake("ping", null, 200);
     for ([_]u64{ 200, 220, 230, 249 }) |now_ms| {
-        const limited = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, now_ms, &pair.scratch);
+        const limited = try pair.receiveHandshakeB(length, now_ms);
         try std.testing.expectEqual(types.RejectReason.admission_limited, limited.rejected);
         try std.testing.expectEqual(@as(?u64, 300), pair.node_b.nextDeadlineMs());
         try std.testing.expectEqual(@as(usize, 1), pair.node_b.sessions.challenge_count);
         try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.sessions.count());
     }
-    const recovered = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 250, &pair.scratch);
+    const recovered = try pair.receiveHandshakeB(length, 250);
     try std.testing.expect(recovered == .authenticated);
     try std.testing.expectEqualSlices(u8, "ping", recovered.authenticated.plaintext);
 }
@@ -535,11 +516,11 @@ test "throttled challenge expires without a timer tick and cannot regain verific
         try std.testing.expect(pair.node_b.admission.allow(.handshake, &pair.address_a, 0));
     const length = try pair.challengeAndHandshake("ping", null, 1);
     const charged = handshakeCharge(&pair);
-    const limited = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 100, &pair.scratch);
+    const limited = try pair.receiveHandshakeB(length, 100);
     try std.testing.expectEqual(types.RejectReason.admission_limited, limited.rejected);
     try std.testing.expectEqual(@as(?u64, 101), pair.node_b.nextDeadlineMs());
     for ([_]u64{ 101, 250 }) |now_ms| {
-        const expired = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, now_ms, &pair.scratch);
+        const expired = try pair.receiveHandshakeB(length, now_ms);
         try std.testing.expectEqual(types.RejectReason.unexpected_handshake, expired.rejected);
     }
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challenge_count);
@@ -552,7 +533,7 @@ test "established packets work while both discovery admission stages are exhaust
     defer pair.deinit();
 
     const length = try pair.challengeAndHandshake("ping", null, 1);
-    const inbound = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 2, &pair.scratch);
+    const inbound = try pair.receiveHandshakeB(length, 2);
     try std.testing.expect(inbound == .authenticated);
     for (0..admission.source_quota.burst - 1) |_| {
         try std.testing.expect(pair.node_b.admission.allowChallenge(.open, &pair.address_a, 2));
@@ -561,39 +542,37 @@ test "established packets work while both discovery admission stages are exhaust
     try std.testing.expect(!pair.node_b.admission.allowChallenge(.open, &pair.address_a, 3));
     try std.testing.expect(!pair.node_b.admission.allow(.handshake, &pair.address_a, 3));
     const sealed = try pair.node_a.sealEstablished(&pair.a_to_b, pair.peerB(), "still connected", &sealEntropy(0x40), 4);
-    const received = pair.node_b.receive(pair.a_to_b[0..sealed.packet_length], pair.address_a, 4, &pair.scratch);
-    try std.testing.expect(received == .authenticated);
-    try std.testing.expectEqualSlices(u8, "still connected", received.authenticated.plaintext);
+    const decoded = try pair.node_b.decode(pair.a_to_b[0..sealed.packet_length], &pair.scratch);
+    const received = pair.node_b.openOrdinary(&decoded, pair.address_a, 4, &pair.scratch).?;
+    try std.testing.expectEqualSlices(u8, "still connected", received.plaintext);
 }
 
-test "session preflight leaves handshake work gated and a miss does not retry AEAD" {
+test "decode leaves handshake work untouched and openOrdinary rejects bad tags without refreshing" {
     var pair: Pair = undefined;
     try pair.init();
     defer pair.deinit();
     const length = try pair.challengeAndHandshake("ping", null, 1);
     const credit = pair.node_b.admission.global;
-    try std.testing.expect(pair.node_b.receiveEstablished(pair.a_to_b[0..length], pair.address_a, 2, &pair.scratch) == null);
+    const decoded_hs = try pair.node_b.decode(pair.a_to_b[0..length], &pair.scratch);
+    try std.testing.expect(decoded_hs.form == .handshake);
     try std.testing.expectEqualDeep(credit, pair.node_b.admission.global);
     try std.testing.expectEqual(@as(u8, 3), pair.node_b.sessions.getChallenge(pair.peerA()).?.attempts_remaining);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.sessions.count());
-    const handshake = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 2, &pair.scratch);
+
+    const handshake = pair.node_b.receiveHandshake(&decoded_hs, pair.address_a, 2, &pair.scratch);
     try std.testing.expect(handshake == .authenticated);
+
     const sealed = try pair.node_a.sealEstablished(&pair.a_to_b, pair.peerB(), "ordinary", &sealEntropy(0x40), 3);
     pair.a_to_b[sealed.packet_length - 1] ^= 1;
-    try std.testing.expect(pair.node_b.receiveEstablished(pair.a_to_b[0..sealed.packet_length], pair.address_a, 3, &pair.scratch) == null);
-    try std.testing.expect(pair.node_b.admission.allow(.packet, &pair.address_a, 3));
-    @memset(&pair.scratch.packet_decrypt.plaintext, 0xbb);
-    const missed = pair.node_b.receiveAfterSessionMiss(pair.a_to_b[0..sealed.packet_length], pair.address_a, 3, &pair.scratch);
-    try std.testing.expect(missed == .unauthenticated);
-    try std.testing.expectEqualDeep(pair.peerA(), missed.unauthenticated.peer);
-    try std.testing.expectEqual(sealed.nonce, missed.unauthenticated.request_nonce);
-    try std.testing.expect(std.mem.allEqual(u8, &pair.scratch.packet_decrypt.plaintext, 0xbb));
+    const decoded_bad = try pair.node_b.decode(pair.a_to_b[0..sealed.packet_length], &pair.scratch);
+    try std.testing.expect(decoded_bad.form == .message);
+    try std.testing.expect(pair.node_b.openOrdinary(&decoded_bad, pair.address_a, 3, &pair.scratch) == null);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challenge_count);
-    // Direct Channel.receive still owns complete decoding/authentication, not cached misses.
+
     pair.a_to_b[sealed.packet_length - 1] ^= 1;
-    const direct = pair.node_b.receive(pair.a_to_b[0..sealed.packet_length], pair.address_a, 4, &pair.scratch);
-    try std.testing.expect(direct == .authenticated);
-    try std.testing.expectEqualStrings("ordinary", direct.authenticated.plaintext);
+    const decoded_ok = try pair.node_b.decode(pair.a_to_b[0..sealed.packet_length], &pair.scratch);
+    const direct = pair.node_b.openOrdinary(&decoded_ok, pair.address_a, 4, &pair.scratch).?;
+    try std.testing.expectEqualStrings("ordinary", direct.plaintext);
 }
 
 test "a packet without a session has the same length whatever the request" {
@@ -614,17 +593,14 @@ test "a pending challenge is resent unchanged without admission credit" {
 
     const entropy = sealEntropy(0x10);
     const sealed = try pair.node_a.seal(&pair.a_to_b, pair.peerB(), "ping", &entropy, 1);
-    const inbound = pair.node_b.receive(
-        pair.a_to_b[0..sealed.packet_length],
-        pair.address_a,
-        1,
-        &pair.scratch,
-    );
-    const unauthenticated = inbound.unauthenticated;
+    const decoded = try pair.node_b.decode(pair.a_to_b[0..sealed.packet_length], &pair.scratch);
+    try std.testing.expect(decoded.form == .message);
+    try std.testing.expect(pair.node_b.openOrdinary(&decoded, pair.address_a, 1, &pair.scratch) == null);
+    const peer: types.Endpoint = .{ .node_id = decoded.form.message.source_id, .address = pair.address_a };
     const first_length = try pair.node_b.challenge(
         &pair.b_to_a,
-        unauthenticated.peer,
-        &unauthenticated.request_nonce,
+        peer,
+        &decoded.static_header.nonce,
         null,
         .open,
         &challengeEntropy(0x20),
@@ -639,7 +615,7 @@ test "a pending challenge is resent unchanged without admission credit" {
     @memset(&pair.b_to_a, 0);
     const resent_length = try pair.node_b.challenge(
         &pair.b_to_a,
-        unauthenticated.peer,
+        peer,
         &other_nonce,
         null,
         .open,
@@ -701,7 +677,7 @@ test "expire removes stale challenges and idle sessions" {
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challenge_count);
 
     const length = try pair.challengeAndHandshake("ping", null, 200);
-    _ = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 200, &pair.scratch);
+    _ = try pair.receiveHandshakeB(length, 200);
     try std.testing.expect(pair.node_b.sessions.hasSession(pair.peerA()));
     const sessions = pair.node_b.expire(200 + channelConfig().session_idle_timeout_ms);
     try std.testing.expectEqual(@as(usize, 1), sessions.sessions);
@@ -747,7 +723,7 @@ test "channel exposes the next challenge or idle session deadline" {
     _ = pair.node_b.expire(101);
     try std.testing.expect(pair.node_b.nextDeadlineMs() == null);
     const length = try pair.challengeAndHandshake("ping", null, 200);
-    _ = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 200, &pair.scratch);
+    _ = try pair.receiveHandshakeB(length, 200);
     try std.testing.expectEqual(@as(?u64, 1_200), pair.node_b.nextDeadlineMs());
     _ = try pair.node_b.sealEstablished(&pair.b_to_a, pair.peerA(), "pong", &sealEntropy(0x50), 300);
     try std.testing.expectEqual(@as(?u64, 1_200), pair.node_b.nextDeadlineMs());
@@ -771,7 +747,7 @@ test "local record updates require a newer authenticated value from the local ke
     try std.testing.expectEqualSlices(u8, updated.slice(), pair.node_a.local_record.slice());
 
     const length = try pair.challengeAndHandshake("ping", pair.identityA(), 1);
-    const inbound = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 2, &pair.scratch);
+    const inbound = try pair.receiveHandshakeB(length, 2);
     try std.testing.expect(inbound == .authenticated);
     try std.testing.expectEqual(@as(u64, 2), inbound.authenticated.record.?.sequence);
     try std.testing.expectEqual(updated.endpoint(), inbound.authenticated.record.?.endpoint());
@@ -786,7 +762,7 @@ test "sequence zero handshake includes identity for unknown and known zero chall
         const decoded = try packet.decode(pair.a_to_b[0..length], &pair.record_b.node_id, &pair.scratch.packet_decode);
         const record = try enr.Record.init(decoded.form.handshake.enr.?);
         try std.testing.expectEqual(@as(u64, 0), record.sequence);
-        const inbound = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 2, &pair.scratch);
+        const inbound = try pair.receiveHandshakeB(length, 2);
         try std.testing.expect(inbound == .authenticated);
         try std.testing.expectEqualStrings("ping", inbound.authenticated.plaintext);
         try std.testing.expect(pair.node_b.sessions.hasSession(pair.peerA()));
@@ -813,7 +789,7 @@ test "stale handshake ENR still requires a valid signature before known identity
             .entropy = &handshakeEntropy(0x30),
             .now_ms = 1,
         });
-        const inbound = pair.node_b.receive(pair.a_to_b[0..sealed.packet_length], pair.address_a, 2, &pair.scratch);
+        const inbound = try pair.receiveHandshakeB(sealed.packet_length, 2);
         if (corrupt) {
             try std.testing.expectEqual(types.RejectReason.invalid_record, inbound.rejected);
             try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.sessions.count());
@@ -828,7 +804,7 @@ test "stale handshake ENR still requires a valid signature before known identity
                 .entropy = &handshakeEntropy(0x40),
                 .now_ms = 3,
             });
-            const recovered = pair.node_b.receive(pair.a_to_b[0..retry.packet_length], pair.address_a, 3, &pair.scratch);
+            const recovered = try pair.receiveHandshakeB(retry.packet_length, 3);
             try std.testing.expect(recovered == .authenticated);
             try std.testing.expectEqualStrings("ping", recovered.authenticated.plaintext);
             try std.testing.expect(recovered.authenticated.record == null);
@@ -853,10 +829,11 @@ test "official ordinary PING vector authenticates through an installed session" 
     defer node.deinit();
     const session = SessionStore.Session{ .read_key = @as([16]u8, @splat(0)), .write_key = @as([16]u8, @splat(1)) };
     node.channel.sessions.install(vector_peer_a, &session, 0);
-    const inbound = node.channel.receive(&raw, vector_peer_a.address, 1, &node.scratch);
-    try expectVectorPing(inbound, 2);
-    try std.testing.expect(inbound.authenticated.record == null);
-    try std.testing.expectEqual(@as([constants.nonce_size]u8, @splat(0xff)), inbound.authenticated.nonce);
+    const decoded = try node.channel.decode(&raw, &node.scratch);
+    const authenticated = node.channel.openOrdinary(&decoded, vector_peer_a.address, 1, &node.scratch).?;
+    try expectVectorPing(authenticated, 2);
+    try std.testing.expect(authenticated.record == null);
+    try std.testing.expectEqual(@as([constants.nonce_size]u8, @splat(0xff)), authenticated.nonce);
 }
 
 test "official WHOAREYOU vector yields its challenge data and sequence" {
@@ -869,11 +846,11 @@ test "official WHOAREYOU vector yields its challenge data and sequence" {
     var node: VectorNode = undefined;
     try node.init();
     defer node.deinit();
-    const inbound = node.channel.receive(&raw, vector_peer_a.address, 1, &node.scratch);
-    try std.testing.expect(inbound == .whoareyou);
-    try std.testing.expectEqual(vectorChallengeData(0), inbound.whoareyou.challenge_data);
-    try std.testing.expectEqual(hexBytes(12, "0102030405060708090a0b0c"), inbound.whoareyou.request_nonce);
-    try std.testing.expectEqual(@as(u64, 0), inbound.whoareyou.enr_sequence);
+    const decoded = try node.channel.decode(&raw, &node.scratch);
+    try std.testing.expect(decoded.form == .whoareyou);
+    try std.testing.expectEqualSlices(u8, &vectorChallengeData(0), decoded.associated_data);
+    try std.testing.expectEqual(hexBytes(12, "0102030405060708090a0b0c"), decoded.static_header.nonce);
+    try std.testing.expectEqual(@as(u64, 0), decoded.form.whoareyou.enr_sequence);
 }
 
 test "official handshake vector with ENR authenticates an unknown sender" {
@@ -896,8 +873,10 @@ test "official handshake vector with ENR authenticates an unknown sender" {
     try node.init();
     defer node.deinit();
     try node.issueChallenge(null, vectorChallengeData(0));
-    const inbound = node.channel.receive(&raw, vector_peer_a.address, 1, &node.scratch);
-    try expectVectorPing(inbound, 1);
+    const decoded = try node.channel.decode(&raw, &node.scratch);
+    const inbound = node.channel.receiveHandshake(&decoded, vector_peer_a.address, 1, &node.scratch);
+    try std.testing.expect(inbound == .authenticated);
+    try expectVectorPing(inbound.authenticated, 1);
     const record = inbound.authenticated.record.?;
     try std.testing.expectEqual(vector_id_a, record.node_id);
     try std.testing.expectEqual(@as(u64, 1), record.sequence);
@@ -914,8 +893,10 @@ test "official handshake vector without ENR authenticates against the known iden
     const key_a = try crypto.keyPairFromSecret(&vector_key_a);
     const known: Channel.KnownIdentity = .{ .sequence = 1, .public_key = crypto.compressedPublicKey(&key_a) };
     try node.issueChallenge(known, vectorChallengeData(1));
-    const inbound = node.channel.receive(&raw, vector_peer_a.address, 1, &node.scratch);
-    try expectVectorPing(inbound, 1);
+    const decoded = try node.channel.decode(&raw, &node.scratch);
+    const inbound = node.channel.receiveHandshake(&decoded, vector_peer_a.address, 1, &node.scratch);
+    try std.testing.expect(inbound == .authenticated);
+    try expectVectorPing(inbound.authenticated, 1);
     try std.testing.expect(inbound.authenticated.record == null);
     try std.testing.expect(node.channel.sessions.hasSession(vector_peer_a));
     try std.testing.expectEqual(@as(usize, 0), node.channel.sessions.challenge_count);
@@ -929,7 +910,8 @@ test "official handshake vector without ENR is rejected when no identity is know
     defer node.deinit();
     const challenge_data = vectorChallengeData(1);
     try std.testing.expect(node.channel.sessions.putChallenge(vector_peer_a, &challenge_data, null, 0));
-    const inbound = node.channel.receive(&raw, vector_peer_a.address, 1, &node.scratch);
+    const decoded = try node.channel.decode(&raw, &node.scratch);
+    const inbound = node.channel.receiveHandshake(&decoded, vector_peer_a.address, 1, &node.scratch);
     try std.testing.expectEqual(types.RejectReason.invalid_handshake, inbound.rejected);
     try std.testing.expectEqual(@as(usize, 0), node.channel.sessions.sessions.count());
 }
@@ -963,11 +945,10 @@ fn vectorHandshakeWithoutRecord() [194]u8 {
     );
 }
 
-fn expectVectorPing(inbound: Channel.Inbound, sequence: u64) !void {
-    try std.testing.expect(inbound == .authenticated);
-    try std.testing.expectEqual(vector_peer_a, inbound.authenticated.peer);
+fn expectVectorPing(authenticated: Channel.Authenticated, sequence: u64) !void {
+    try std.testing.expectEqual(vector_peer_a, authenticated.peer);
     var scratch: message.DecodeScratch = .{};
-    const decoded = try message.Message.decode(inbound.authenticated.plaintext, &scratch);
+    const decoded = try message.Message.decode(authenticated.plaintext, &scratch);
     try std.testing.expect(decoded == .ping);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 1 }, decoded.ping.request_id.slice());
     try std.testing.expectEqual(sequence, decoded.ping.enr_sequence);

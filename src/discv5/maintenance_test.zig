@@ -111,10 +111,11 @@ const Swarm = struct {
             const node = &self.nodes[datagram.to];
             const from = self.nodes[datagram.from].record.endpoint().?;
             var out: [1_280]u8 = undefined;
-            const outcome = try node.core.receive(&out, datagram.bytes[0..datagram.length], from, .{
-                .now_ms = self.now_ms,
-                .entropy = self.entropy(Engine.ReceiveEntropy),
-            }, &node.scratch);
+            const outcome = switch (try node.core.receive(datagram.bytes[0..datagram.length], from, self.now_ms, &node.scratch, &out)) {
+                .done => |done| done,
+                .needs_challenge => |pending| try node.core.finishChallenge(pending, &self.entropy(Engine.ChallengeEntropy), self.now_ms, &out),
+                .needs_handshake => |pending| try node.core.finishHandshake(pending, &self.entropy(Engine.HandshakeEntropy), self.now_ms, &out),
+            };
             const accepted = switch (outcome) {
                 .accepted => |accepted| accepted,
                 .rejected => continue,
@@ -463,7 +464,7 @@ fn receivePingHint(core: *Engine, remote_record: *const enr.Record, sequence: u6
     const call = try remote.startCall(peer, core.localRecord(), &request, now_ms, &sealEntropy(seed), &packet);
     var out: [1280]u8 = undefined;
     var scratch: Engine.Scratch = .{};
-    const result = try core.receive(&out, packet[0..call.packet_length], remote_record.endpoint().?, test_support.receiveArgs(now_ms, seed), &scratch);
+    const result = try test_support.receiveEngine(core, packet[0..call.packet_length], remote_record.endpoint().?, now_ms, seed, &scratch, &out);
     try std.testing.expect(result == .accepted);
     try std.testing.expect(result.accepted.event == .request);
 }
@@ -533,12 +534,14 @@ fn observeResponse(
     );
     var out: [1_280]u8 = undefined;
     var scratch: Engine.Scratch = .{};
-    const outcome = try core.receive(
-        &out,
+    const outcome = try test_support.receiveEngine(
+        core,
         packet[0..length],
         remote_record.endpoint().?,
-        test_support.receiveArgs(now_ms, entropy_seed),
+        now_ms,
+        entropy_seed,
         &scratch,
+        &out,
     );
     try std.testing.expect(outcome == .accepted);
     const consumed = controller.onEvent(core, &outcome.accepted.event, now_ms);
@@ -1452,9 +1455,9 @@ test "a PONG to a probe in flight does not bring back an entry its newer record 
         var remote_scratch: Engine.Scratch = .{};
         const request: message.Message = .{ .ping = .{ .request_id = try .init(&.{7}), .enr_sequence = 2 } };
         const cold = try remote.startCall(local_peer, core.localRecord(), &request, 11, &sealEntropy(0x10), &to_core);
-        const challenge = try core.receive(&to_remote, to_core[0..cold.packet_length], new_address, test_support.receiveArgs(11, 0x30), &scratch);
-        const handshake = try remote.receive(&to_core, to_remote[0..challenge.accepted.packet_length], local_peer.address, test_support.receiveArgs(12, 0x40), &remote_scratch);
-        const inbound = try core.receive(&to_remote, to_core[0..handshake.accepted.packet_length], new_address, test_support.receiveArgs(13, 0x50), &scratch);
+        const challenge = try test_support.receiveEngine(&core, to_core[0..cold.packet_length], new_address, 11, 0x30, &scratch, &to_remote);
+        const handshake = try test_support.receiveEngine(&remote, to_remote[0..challenge.accepted.packet_length], local_peer.address, 12, 0x40, &remote_scratch, &to_core);
+        const inbound = try test_support.receiveEngine(&core, to_core[0..handshake.accepted.packet_length], new_address, 13, 0x50, &scratch, &to_remote);
         try std.testing.expect(inbound.accepted.event == .request);
         try std.testing.expect(!core.routing.contains(&old.node_id));
 
